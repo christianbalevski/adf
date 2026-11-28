@@ -4,12 +4,12 @@ Browser Studio uses the desktop application's React renderer, stores, styles and
 `AdfApi` factory. It connects to the ADF daemon through a same-origin browser
 session. Agents, files, providers and compute stay on the daemon's machine.
 
-Published npm v0.8.3 does not include browser support. Use a build containing
-this feature or follow [Run from source](#run-from-source).
+It is included in `@agentdocumentformat/cli` v0.8.4 and later. To build it
+yourself, follow [Run from source](#run-from-source).
 
 ## Open locally
 
-With a browser-enabled ADF CLI build installed, run:
+With the ADF CLI installed, run:
 
 ```sh
 adf web
@@ -207,8 +207,8 @@ iPad or browser device.
 
 ## Troubleshooting
 
-- **`adf web` is unknown or `/studio/` is missing:** install a browser-enabled
-  build on the daemon host. From source, run `npm run build:web` before
+- **`adf web` is unknown or `/studio/` is missing:** update the CLI on the
+  daemon host (`npm i -g @agentdocumentformat/cli@latest`). From source, run `npm run build:web` before
   `npm run adf -- web`. Restart an older running daemon after updating it.
 - **The local address shows a sign-in page:** run `adf web` on that machine.
   Opening `/studio/` directly does not create a session. A launch link expires

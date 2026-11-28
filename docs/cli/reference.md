@@ -74,7 +74,7 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 
 ### Browser Studio
 
-This section describes a browser-enabled build; published npm v0.8.3 does not include `adf web`. See [Browser Studio](../guides/studio-web.md) for setup and browser limitations.
+See [Browser Studio](../guides/studio-web.md) for setup and browser limitations.
 
 `adf web --help`:
 

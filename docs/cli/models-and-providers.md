@@ -24,8 +24,7 @@ written to the settings file, never shown again, and never returned (only
 | `/provider remove <id>` | Remove it and its key (asks) |
 
 Desktop Studio in Local mode and the terminal app use the same daemon's
-provider settings and secret store. In a browser-enabled build, Browser
-Studio uses those settings too. Inside Studio (legacy) runs its own backend;
+provider settings and secret store. Browser Studio uses those settings too. Inside Studio (legacy) runs its own backend;
 see [Studio backend](../guides/studio-backend.md).
 
 One-shot: `adf providers` (providers and which agent resolves to which).
@@ -71,8 +70,7 @@ Claude uses the sign-in of Claude Code installed on the daemon's machine.
 Browser Studio's own login is separate from these provider sign-ins. You can
 run the commands above on the host before opening `adf web`; desktop Studio
 is not required. Native OAuth callback windows are unavailable in Browser
-Studio, so use the CLI for provider flows that require them. Browser Studio
-requires a browser-enabled build, not published npm v0.8.3.
+Studio, so use the CLI for provider flows that require them.
 
 Claude requires [Claude Code](https://code.claude.com/docs/en/setup) 2.1.248
 or newer on the daemon's machine. `adf auth logout claude` runs `claude auth

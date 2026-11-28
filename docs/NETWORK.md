@@ -39,7 +39,8 @@ first use of compute (see section 2).
 
 ## Browser Studio transport
 
-A browser-enabled daemon serves Studio assets at `/studio/`. The browser
+The daemon serves Studio assets at `/studio/` (a source build needs
+`npm run build:web` first). The browser
 connects to the same origin for `/web/` requests and streaming events; there is
 no ADF-hosted relay. Local `adf web` exchanges a one-use launch ticket for a
 session cookie. Other devices pair with the host and receive approval before

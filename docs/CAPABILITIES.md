@@ -25,8 +25,6 @@ Items marked *(planned)* are designed but not shipped yet.
 
 *Full reference: [Browser Studio](guides/studio-web.md)*
 
-Browser Studio requires a build containing browser support; published npm v0.8.3 does not include it.
-
 - **Local sign-in** — `adf web` starts the daemon if needed and opens an authenticated browser session. No desktop installation or manual access-token handling is needed.
 - **Remote pairing** — `adf daemon pair` prints a browser address and a two-minute code. The host approves the named browser in the same terminal. Remote access must be enabled on an allowed network.
 - **Shared interface** — desktop and browser clients use the same renderer, typed API factory and daemon handlers for agent conversations, files, settings and approvals.

@@ -83,10 +83,10 @@ that candidate:
   Keep the website and [CLI guide](docs/cli/index.md#studio-and-the-cli)
   consistent with the [backend guide](docs/guides/studio-backend.md).
 - Copy the exact Node engine range for the version being described and
-  check it against that version's startup guard. Current main uses
-  `^22.23.4 || ^24.22.1 || ^26.12.1`; published npm v0.8.3 declares `>=22`.
-  Do not assign main's restrictions to v0.8.3. Recheck both facts for the
-  next candidate rather than treating these values as a permanent policy.
+  check it against that version's startup guard. v0.8.4 and later declare
+  `^22.23.4 || ^24.22.1 || ^26.12.1`; v0.8.3 and earlier declared `>=22`.
+  `tests/unit/brotli-runtime-guard.test.ts` checks the user docs against
+  the engine range; recheck the range for each candidate.
 - Begin the release notes with a short paragraph describing what users can
   do or what problem is fixed, followed by upgrade requirements and known
   limitations. Put the generated commit groups after that opening. Verify
@@ -180,16 +180,24 @@ expected package or failed attestation fails the build job and blocks draft
 publication.
 
 Use an authenticated [GitHub CLI](https://cli.github.com/) with
-[`gh attestation verify`](https://cli.github.com/manual/gh_attestation_verify).
-Download the package itself and require the repository, release workflow and
-tag identities:
+[`gh attestation verify`](https://cli.github.com/manual/gh_attestation_verify),
+requiring the repository, release workflow and tag identities. To check every
+package of a release in one step (on macOS it also checks the notarized app
+inside each DMG):
 
 ```bash
-# Concrete existing release/name example; v0.8.9 predates attestations.
-# For a release built with this workflow, set tag and artifact to its values.
-tag=v0.8.9
-artifact=adf-studio_0.8.9_amd64.deb
-gh release view "$tag" --repo christianbalevski/adf --json assets --jq '.assets[].name'
+node scripts/verify-release.mjs v0.8.10
+```
+
+It downloads the packages listed below, verifies each attestation with the
+signer workflow and source ref pinned, and prints a table with separate
+attestation and OS signature columns. It exits nonzero if any expected package
+is missing, any attestation fails, or (on macOS) any DMG's app fails
+`codesign`, `spctl` or `stapler`. To verify one package by hand:
+
+```bash
+tag=v0.8.10
+artifact=adf-studio_0.8.10_amd64.deb
 gh release download "$tag" --repo christianbalevski/adf \
   --pattern "$artifact" --dir "verify-$tag"
 gh attestation verify "verify-$tag/$artifact" \
@@ -198,33 +206,25 @@ gh attestation verify "verify-$tag/$artifact" \
   --source-ref "refs/tags/$tag"
 ```
 
-These are real downloadable names from
-[`v0.8.9`](https://github.com/christianbalevski/adf/releases/tag/v0.8.9), checked
-on 12 November 2026. Substitute the selected release's version in each name:
-
-| Platform/package | Release asset name |
-| --- | --- |
-| macOS Apple Silicon | `ADF-Studio-0.8.9-arm64.dmg` |
-| macOS universal (Intel and Apple Silicon) | `ADF-Studio-0.8.9-universal.dmg` |
-| macOS Apple Silicon updater | `ADF-Studio-0.8.9-arm64.zip` |
-| macOS universal updater | `ADF-Studio-0.8.9-universal.zip` |
-| Windows x64 | `ADF-Studio-Setup-0.8.9.exe` |
-| Linux x64 DEB | `adf-studio_0.8.9_amd64.deb` |
-| Linux x64 AppImage | `ADF-Studio-0.8.9.AppImage` |
+The attested packages are macOS Apple Silicon and universal DMGs and their
+updater ZIPs, the Windows x64 NSIS installer, and the Linux x64 DEB and
+AppImage. `expectedPackages()` in `scripts/verify-release.mjs` gives their exact
+asset names for a version; `tests/unit/release-verification.test.ts` keeps that
+list in step with the workflow and `electron-builder.yml`.
 
 Require a successful verification exit status. A missing attestation is a
-verification failure, not evidence of provenance; older releases are not
-retroactively covered. **Successful verification of a release built with this
-change is pending the first authorized release containing it.** No release was
-created or republished to validate this change.
+verification failure, not evidence of provenance. v0.8.10 is the first release
+built with attestations; v0.8.9 and earlier are not covered (the v0.8.9 DEB
+returns HTTP 404 from the attestation API).
 
-Validation on 12 November 2026: `actionlint` 1.7.12 passed for
-`.github/workflows/release.yml`. Local fixture checks covered all seven package
-patterns (including Windows filenames with spaces), rejected each missing
-package, and excluded intermediate files and updater metadata. Downloading
-the real `v0.8.9` DEB and running the verification command with GitHub CLI
-2.86.0 exited 1 with HTTP 404 from the attestation API for its digest, as
-expected for a release made before this workflow change.
+### Platform evidence per release
+
+Record each release's results in `docs/release-evidence/<tag>.md`, starting
+from [`v0.8.10.md`](docs/release-evidence/v0.8.10.md): attestation, OS
+signature and first run, one row per package, with the command or CI step
+behind each result. Write "not run" for anything nobody checked. Windows
+SmartScreen and first-run results need a person on a native machine and are
+recorded with the date and OS build.
 
 Provenance identifies the producing repository/workflow and source revision.
 It does not establish that the source is safe or reproducible, and is distinct

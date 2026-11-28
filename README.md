@@ -49,7 +49,7 @@ The [Quick start](#quick-start) below is for developers running ADF from source;
 
 ## Install the ADF CLI from npm
 
-For use without the desktop app (servers, SSH sessions, or Browser Studio in a browser-enabled build), install the [`@agentdocumentformat/cli`](https://www.npmjs.com/package/@agentdocumentformat/cli) package. Current `main` requires Node.js `^22.23.4 || ^24.22.1 || ^26.12.1`; published npm v0.8.3 declares `>=22` (see [Node.js versions](docs/cli/index.md#nodejs-versions)). Native modules install from prebuilt binaries, so no compiler is needed. The desktop app brings its own runtime and does not use the Node.js on your system.
+For use without the desktop app (servers, SSH sessions, or Browser Studio), install the [`@agentdocumentformat/cli`](https://www.npmjs.com/package/@agentdocumentformat/cli) package. It requires Node.js `^22.23.4 || ^24.22.1 || ^26.12.1` (see [Node.js versions](docs/cli/index.md#nodejs-versions)). Native modules install from prebuilt binaries, so no compiler is needed. The desktop app brings its own runtime and does not use the Node.js on your system.
 
 ```bash
 npm i -g @agentdocumentformat/cli
@@ -58,7 +58,7 @@ adf
 
 `adf` opens the terminal app and starts the daemon in the background when it is not running yet (it keeps running after you quit; `adf daemon stop` stops it). A welcome checklist walks you through the owner identity (`/identity`, the same 12 words as Studio), a model (`/login chatgpt` or `/provider add`) and your first agent (`/new`). `adf agents` and the other one-shot commands (`adf help`) start the daemon the same way.
 
-Studio and the CLI share the same settings file and owner identity (OS keychain) on one machine. Studio runs its agents in the ADF daemon on this computer (Local daemon, the default; Settings → Connection), so Studio and `adf` show the same agents at the same time; an install upgraded from 0.7.x switches at its first launch and says what it moved ([Studio backend](docs/guides/studio-backend.md#upgrading-from-07x)). With the legacy Embedded backend, kept for this release only, `adf` will not start a daemon next to a running Studio. After an upgrade run `adf daemon restart`. See the [ADF CLI docs](docs/cli/index.md): [getting started](docs/cli/getting-started.md), [terminal app](docs/cli/terminal-app.md), [reference](docs/cli/reference.md).
+Studio and the CLI share the same settings file and owner identity (OS keychain) on one machine. Studio runs its agents in the ADF daemon on this computer (Local mode, the default; Settings → Connections), so Studio and `adf` show the same agents at the same time; an install upgraded from 0.7.x switches at its first launch and says what it moved ([Studio backend](docs/guides/studio-backend.md#upgrading-from-07x)). In the legacy Inside Studio mode, kept for this release only, Studio runs agents in its own process and `adf` will not start a daemon while that Studio runs on the same settings. After an upgrade run `adf daemon restart`. See the [ADF CLI docs](docs/cli/index.md): [getting started](docs/cli/getting-started.md), [terminal app](docs/cli/terminal-app.md), [reference](docs/cli/reference.md).
 
 ## Capabilities
 
@@ -121,9 +121,8 @@ The `.adf` file it creates is the agent: configuration, memory, files, loops and
 
 ### Run Studio in a browser
 
-With a browser-enabled CLI build, run `adf web` to start the local daemon if
-needed and open Studio in your browser, already signed in. This requires a
-build containing browser support; published npm v0.8.3 does not include it. From a source checkout, run `npm run build:web`
+Run `adf web` to start the local daemon if needed and open Studio in your
+browser, already signed in. From a source checkout, run `npm run build:web`
 and then `npm run adf -- web`. The desktop app is optional; its **Settings →
 Studio → Connections → Open in browser** button opens the same client.
 

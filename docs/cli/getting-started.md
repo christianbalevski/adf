@@ -5,11 +5,9 @@ also has a one-shot command, shown after it.
 
 ## Browser option
 
-This walkthrough uses the terminal app, but a browser-enabled build also
-provides `adf web`: it starts the local daemon if needed and opens Browser
-Studio already signed in. Desktop Studio is optional. Published npm v0.8.3
-does not include this command; see [Browser Studio](../guides/studio-web.md)
-for the source-build workflow.
+This walkthrough uses the terminal app, but `adf web` starts the local daemon
+if needed and opens Browser Studio already signed in. Desktop Studio is
+optional; see [Browser Studio](../guides/studio-web.md).
 
 Identity and provider setup can be completed with the CLI commands below
 before opening the browser. For a daemon on another computer, follow
@@ -146,7 +144,7 @@ The wizard comes prefilled with a goal, tools and a daily 03:00 timer;
 
 ## Next
 
-- In a browser-enabled build, run `adf web` to use the same daemon from Browser Studio.
+- Run `adf web` to use the same daemon from Browser Studio.
 - `?` or `/help` in the app lists every key and command; `Ctrl+K` searches
   everything.
 - Already have `.adf` files? `f` on the Fleet view tracks a folder of agents

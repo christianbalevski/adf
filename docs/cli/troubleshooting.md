@@ -81,14 +81,11 @@ name you used: add it to the daemon's `ADF_DAEMON_ALLOWED_HOSTS`. See
 
 ## Browser Studio sign-in
 
-Browser Studio and `adf web` require a browser-enabled CLI and daemon build;
-published npm v0.8.3 does not include them. Installing the currently published
-package alone does not add browser support. See the
-[Browser Studio guide](../guides/studio-web.md) for source-build instructions.
+See also [Browser Studio troubleshooting](../guides/studio-web.md#troubleshooting).
 
 | Symptom | What to do |
 |---|---|
-| `adf web` is unknown, `/studio/` is missing, or the daemon does not support Browser Studio | Use a build containing browser support. Build its web assets, and check that the running daemon is from that build. An old daemon keeps running after a CLI update; restart it when you are ready to stop its agents. |
+| `adf web` is unknown, `/studio/` is missing, or the daemon does not support Browser Studio | Update the CLI on the daemon host to v0.8.4 or later (from source, run `npm run build:web`), and check that the running daemon is from that version. An old daemon keeps running after a CLI update; restart it when you are ready to stop its agents. |
 | The local daemon is not ready for browser sign-in | Run `adf daemon status`. Start the daemon if needed, and check that CLI and daemon use the same settings/data directory. Both the local token and per-start local proof must be available. |
 | Automatic sign-in refuses a remote address or an unrecognized port | `adf web` only signs in to this computer's daemon. For a known local daemon choose `--port <n>`; for a tunnel or another computer use browser pairing. A saved default CLI remote does not select the browser target. |
 | No browser opens on a headless host | Run `adf daemon remote on`, allow the intended network, then `adf daemon pair`. Open a printed `/studio/` address on your other device, enter the code and approve the request in the host terminal. |

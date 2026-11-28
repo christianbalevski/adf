@@ -8,17 +8,15 @@ the [releases](https://github.com/christianbalevski/adf/releases).
 - `adf`: the **terminal app**. Your fleet of agents in one screen: chat with
   any agent or any of its loops, approve tool calls, edit files, schedule
   inner loops (side loops), watch live events.
-- `adf web`: **Browser Studio**, using the shared desktop renderer. Available
-  in builds that include browser support; published npm v0.8.3 does not include it.
+- `adf web`: **Browser Studio**, using the shared desktop renderer.
 - `adf <command>`: one-shot commands for scripts (`adf help`).
 - `adf daemon`: the background daemon that runs the agents. `adf` starts it
   for you; it keeps running after you quit.
 
 ## Install
 
-Current `main` requires Node.js `^22.23.4 || ^24.22.1 || ^26.12.1`; `adf`
-refuses earlier releases and 23.x/25.x because of CVE-2026-111497, and 27+
-until tested. Published npm v0.8.3 declares `>=22` and predates this check.
+`adf` requires Node.js `^22.23.4 || ^24.22.1 || ^26.12.1`. It refuses earlier
+releases and 23.x/25.x because of CVE-2026-111497, and 27+ until tested.
 See [Node.js versions](https://github.com/christianbalevski/adf/blob/main/docs/cli/index.md#nodejs-versions).
 Native modules (SQLite, OS keychain) come
 prebuilt for Windows, macOS (arm64, x64) and Linux (x64, arm64, glibc).
@@ -35,8 +33,6 @@ Upgrade: `npm i -g @agentdocumentformat/cli@latest`, then
 `adf daemon restart`.
 
 ## Browser Studio
-
-With a browser-enabled CLI and daemon build:
 
 ```bash
 adf web                   # start the local daemon if needed and open the browser
@@ -61,8 +57,7 @@ Paired browsers are remembered for up to 30 days; browser sessions last eight
 hours. Signing out clears the remembered credential. Revoke access with
 `adf daemon devices revoke <id-or-label>`.
 
-These instructions describe the browser-enabled build, not published npm
-v0.8.3. From its source checkout, use `npm run build:web` followed by
+From a source checkout, use `npm run build:web` followed by
 `npm run adf -- web`; `npm run build:npm` packages the browser assets with the
 CLI. See the [Browser Studio guide](https://github.com/christianbalevski/adf/blob/main/docs/guides/studio-web.md)
 for source setup, network access and browser limitations.
@@ -107,7 +102,7 @@ Studio to Local mode or quit it first.
 
 - [ADF CLI](https://github.com/christianbalevski/adf/blob/main/docs/cli/index.md)
 - [Getting started](https://github.com/christianbalevski/adf/blob/main/docs/cli/getting-started.md)
-- [Browser Studio](https://github.com/christianbalevski/adf/blob/main/docs/guides/studio-web.md) (browser-enabled build)
+- [Browser Studio](https://github.com/christianbalevski/adf/blob/main/docs/guides/studio-web.md)
 - [Terminal app](https://github.com/christianbalevski/adf/blob/main/docs/cli/terminal-app.md)
 - [Reference](https://github.com/christianbalevski/adf/blob/main/docs/cli/reference.md): every command, flag, slash command and key
 - [Remote daemon](https://github.com/christianbalevski/adf/blob/main/docs/cli/remote-daemon.md)

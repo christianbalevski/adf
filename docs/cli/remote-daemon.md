@@ -2,10 +2,9 @@
 
 Run the daemon on a server and use `adf` from your laptop. `adf pair` obtains
 and saves a device credential after the host approves it; there is no token to
-copy for normal pairing. In a browser-enabled build, you can also use
+copy for normal pairing. You can also use
 [Browser Studio](#browser-studio-on-another-device) with a six-digit code and
-terminal approval. Neither workflow requires desktop Studio. Published npm
-v0.8.3 does not include Browser Studio or `adf web`.
+terminal approval. Neither workflow requires desktop Studio.
 
 Advanced CLI and REST clients can still supply a URL and bearer token:
 
@@ -95,8 +94,7 @@ Design and every rule: [remote-access.md](../design/remote-access.md).
 
 ## Browser Studio on another device
 
-These steps require a browser-enabled CLI and daemon build, not published npm
-v0.8.3. On the host computer:
+On the host computer:
 
 ```bash
 adf daemon remote on

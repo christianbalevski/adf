@@ -1,8 +1,8 @@
 // CVE-2026-111497: the runtime floor (brotli-runtime-guard.ts), the engines
-// ranges that state it, the entrypoints that enforce it first, and the fixed
-// decoder's behaviour on the upstream regression input.
+// ranges and user docs that state it, the entrypoints that enforce it first,
+// and the fixed decoder's behaviour on the upstream regression input.
 import { spawnSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { brotliCompressSync, brotliDecompressSync, constants as zlibConstants } from 'node:zlib'
 import semver from 'semver'
@@ -181,5 +181,36 @@ describe('where the floor is stated and enforced', () => {
     'src/main/daemon/index.ts',
   ])('%s still imports the check first when run from source', (file) => {
     expect(staticImports(file)[0]).toMatch(CHECK)
+  })
+})
+
+describe('where the floor is written in user docs', () => {
+  /** Lowest admitted version of each line of the range. */
+  const FLOORS = new semver.Range(SAFE_NODE_RANGE).set.map((c) => semver.minVersion(c.map(String).join(' '))!.version)
+  // Design notes, knowledge pages and release records describe other versions on purpose.
+  const HISTORICAL = /^docs\/(design|knowledge|release-notes|release-evidence)\//
+  const DOCS = [
+    'README.md',
+    'CONTRIBUTING.md',
+    'packages/cli/README.md',
+    ...readdirSync(join(ROOT, 'docs'), { recursive: true, encoding: 'utf-8' })
+      .map((f) => `docs/${f.split('\\').join('/')}`)
+      .filter((f) => f.endsWith('.md') && !HISTORICAL.test(f)),
+  ]
+  const read = (file: string) => readFileSync(join(ROOT, file), 'utf-8')
+  /** Paragraphs (blank-line separated) that talk about Node.js. */
+  const nodeParagraphs = (md: string) => md.split(/\r?\n\s*\r?\n/).filter((p) => /\bNode(\.js)?\b/.test(p))
+
+  it.each(DOCS)('%s states only the engines range and its floors', (file) => {
+    for (const p of nodeParagraphs(read(file))) {
+      // A written-out range, e.g. `^22.23.4 || ^24.22.1 || ^26.12.1`.
+      for (const [, range] of p.matchAll(/`([^`]*\|\|[^`]*)`/g)) expect(range, `${file}: ${p}`).toBe(SAFE_NODE_RANGE)
+      // Any Node.js-era version number, e.g. "22.23.4+".
+      for (const [v] of p.matchAll(/\b(?:1[89]|2\d|30)\.\d+\.\d+\b/g)) expect(FLOORS, `${file}: ${v} in: ${p}`).toContain(v)
+    }
+  })
+
+  it.each(['README.md', 'docs/cli/index.md'])('%s states the range', (file) => {
+    expect(read(file)).toContain(`\`${SAFE_NODE_RANGE}\``)
   })
 })

@@ -6,20 +6,17 @@ executable, `adf`, provides these entry points:
 | You type | You get |
 |---|---|
 | `adf` | The **terminal app**: your whole fleet in one screen. Chat with any agent or any of its loops, approve tool calls, edit files, schedule work, watch live events. |
-| `adf web` | In a browser-enabled build, opens **Browser Studio** already signed in to this computer’s daemon. No desktop app required. |
+| `adf web` | Opens **Browser Studio** already signed in to this computer’s daemon. No desktop app required. |
 | `adf <command>` | One-shot commands for scripts and quick checks: `adf agents`, `adf chat agent-1 "hi"`, `adf identity`, `adf new`. `adf help` lists them. |
 | `adf daemon …` | The **daemon**, the background process that actually runs the agents. `adf` starts it for you; `adf daemon status \| stop \| restart \| logs \| token` manage it. |
 
 The terminal app, Browser Studio and one-shot commands are clients of the
-daemon. Quitting a client leaves the agents running. Browser Studio and
-`adf web` require a build containing browser support; they are not included
-in published npm v0.8.3.
+daemon. Quitting a client leaves the agents running.
 
 ## Install
 
-Current `main` requires Node.js `^22.23.4 || ^24.22.1 || ^26.12.1`.
-The published npm v0.8.3 package declares `>=22`; see
-[Node.js versions](#nodejs-versions) for the version-specific requirements.
+`adf` requires Node.js `^22.23.4 || ^24.22.1 || ^26.12.1`; see
+[Node.js versions](#nodejs-versions).
 Native modules (SQLite, the OS keychain) come as prebuilt binaries for
 Windows, macOS (arm64, x64) and Linux (x64, arm64, glibc), so no compiler is
 needed.
@@ -62,8 +59,8 @@ until you restart it. `adf --version` prints the installed version,
 
 ## Node.js versions
 
-`adf` and the daemon run on the Node.js on your system. On current `main`,
-both package engine declarations and the runtime check require
+`adf` and the daemon run on the Node.js on your system. The package's
+engine declaration and the runtime check both require
 `^22.23.4 || ^24.22.1 || ^26.12.1`: Node.js 22.x from 22.23.4,
 24.x from 24.22.1, or 26.x from 26.12.1.
 Earlier releases, and every 23.x and 25.x, ship a Brotli decoder with an
@@ -74,12 +71,10 @@ On such a release every `adf` command stops at once with
 `ADF refuses to run on Node.js …` and changes nothing. There is no override.
 Node.js 27 and later are refused the same way until ADF is tested on them.
 
-Published npm v0.8.3 declares `engines.node: ">=22"`. That published package
-predates the stricter range above; the current-main runtime check and refusal
-behavior do not describe v0.8.3. Use the requirements for the version you
-install, rather than treating `main` as the published package.
+npm v0.8.3 and earlier declared `engines.node: ">=22"` and had no runtime
+check; v0.8.4 and later declare the range above and refuse other releases.
 
-On current `main`, the check is the version number plus the fixed decoder's
+The check is the version number plus the fixed decoder's
 new error code, so a distribution package that backports the fix under an
 older version number is refused too; use a build from [nodejs.org](https://nodejs.org) or your
 vendor's current release. After upgrading Node.js, restart a daemon that was
@@ -91,8 +86,6 @@ Brotli decoder is Chromium's and has the fix, and starts its daemon on that
 same runtime.
 
 ## Open Browser Studio
-
-In a browser-enabled build:
 
 ```bash
 adf web
@@ -109,12 +102,11 @@ instead. A saved default CLI remote does not select the browser launch target.
 local daemon.
 
 See the [Browser Studio guide](../guides/studio-web.md) for shared UI behavior,
-browser limitations and authentication. A browser-enabled CLI and daemon are
-both needed; installing published npm v0.8.3 does not add this command.
+browser limitations and authentication.
 
 ## Studio and the CLI
 
-On current `main`, ADF Studio in **Local** mode and the CLI are clients of
+ADF Studio in **Local** mode and the CLI are clients of
 the same daemon. They share settings, owner identity and agents on this
 computer and can run side by side.
 

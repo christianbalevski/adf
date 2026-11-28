@@ -219,7 +219,7 @@ async function build(): Promise<string> {
   h(table(['Command', 'Description'], sectionRows(help, 'Commands').map(r => [code(`adf ${r.name}`), cell(r.desc)])))
 
   h('### Browser Studio')
-  h('This section describes a browser-enabled build; published npm v0.8.3 does not include `adf web`. See [Browser Studio](../guides/studio-web.md) for setup and browser limitations.')
+  h('See [Browser Studio](../guides/studio-web.md) for setup and browser limitations.')
   h('`adf web --help`:\n\n```text\n' + WEB_USAGE.trimEnd() + '\n```')
 
   h('### Daemon')

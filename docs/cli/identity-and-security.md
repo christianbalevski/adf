@@ -102,7 +102,7 @@ longer authorized: see
 
 ## Browser access
 
-In a browser-enabled build (not published npm v0.8.3), `adf web` starts this
+`adf web` starts this
 computer's daemon if needed and opens a one-use sign-in link. It requires
 local proof as well as the host token; neither is entered into the browser or
 printed by the launcher. The link expires after 60 seconds. Desktop Studio
