@@ -19,7 +19,7 @@ import { LOCAL_LABEL } from '../../../shared/runtime-name'
 import { loopColor } from '../../utils/loop-color'
 import { ContextBreakdownModal, formatTokens, resolveLoopThreshold } from './ContextBreakdownModal'
 import { SubscriptionPill } from './SubscriptionPill'
-import type { AppUpdateState } from '../../../shared/types/ipc.types'
+import type { AppUpdateState, GenerationTiming } from '../../../shared/types/ipc.types'
 import { CONNECTION_STATE_LABELS, type ConnectionCurrent, type RuntimeView } from '../../../shared/types/connection.types'
 import { runtimeIndicator, useCurrentConnection } from '../../stores/connection.store'
 import { runtimeHeader, useRuntimes } from '../../stores/runtimes.store'
@@ -174,6 +174,7 @@ export function StatusBar() {
   const viewedLoop = useAgentStore((s) => s.viewedLoop)
   const tokenUsage = useAgentStore((s) => selectLoopSlice(s, s.viewedLoop).tokenUsage)
   const tokenEstimate = useAgentStore((s) => selectLoopSlice(s, s.viewedLoop).tokenEstimate)
+  const generationTiming = useAgentStore((s) => selectLoopSlice(s, s.viewedLoop).generationTiming)
   const filePath = useDocumentStore((s) => s.filePath)
   // The open agent's runtime: its subscriptions are the ones its calls draw on.
   const openRuntimeId = useDocumentStore((s) => (isAgentWindow ? windowRuntime : s.runtimeId || LOCAL_RUNTIME))
@@ -283,8 +284,13 @@ export function StatusBar() {
         loop={viewedLoop}
         onOpenBreakdown={() => setBreakdownOpen(true)}
       />
-      {/* The subscription the model draws on, when it is one: its tightest quota window. */}
-      {!compact && <SubscriptionPill providerId={viewedModel?.provider} runtimeId={openRuntimeId} api={isAgentWindow ? window.adfApi : apiFor(openRuntimeId)} />}
+      {/* The last call's speed, then the subscription the model draws on,
+          when it is one: its tightest quota window. One slot, so the
+          elements after keep their tree position (and useId values). */}
+      {!compact && <>
+        {generationTiming && <GenerationStats timing={generationTiming} />}
+        <SubscriptionPill providerId={viewedModel?.provider} runtimeId={openRuntimeId} api={isAgentWindow ? window.adfApi : apiFor(openRuntimeId)} />
+      </>}
       <ContextBreakdownModal
         open={breakdownOpen}
         onClose={() => setBreakdownOpen(false)}
@@ -817,6 +823,28 @@ function UpdateBadge() {
         </ReleaseNotesDialog>
       )}
     </>
+  )
+}
+
+function formatSeconds(ms: number): string {
+  return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`
+}
+
+/** The viewed loop's last completed call: throughput, with the timings in the tooltip. */
+function GenerationStats({ timing }: { timing: GenerationTiming }) {
+  const tps = timing.output_tps !== undefined ? `${Math.round(timing.output_tps)} tok/s` : null
+  const tip = [
+    'Last response',
+    `Time to first token: ${timing.ttft_ms !== undefined ? formatSeconds(timing.ttft_ms) : 'not streamed'}`,
+    `Total time: ${formatSeconds(timing.total_ms)}`,
+    `Output speed: ${tps ?? 'unavailable'}`,
+  ].join('\n')
+  return (
+    <Tooltip tip={tip} className={`flex ${TIGHT_HIDE}`}>
+      <span className="shrink-0 whitespace-nowrap tabular-nums" aria-label={tip.replace(/\n/g, '. ')}>
+        {tps ?? formatSeconds(timing.total_ms)}
+      </span>
+    </Tooltip>
   )
 }
 

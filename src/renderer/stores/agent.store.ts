@@ -11,7 +11,7 @@ export interface ConfigConflictState {
   /** The agent file the edit belongs to. */
   owner: string | null
 }
-import type { ApprovalEndedBy, ApprovalMeta } from '../../shared/types/ipc.types'
+import type { ApprovalEndedBy, ApprovalMeta, GenerationTiming } from '../../shared/types/ipc.types'
 import type { AskQuestion } from '../../shared/utils/ask-form'
 import type { AskDraft } from '../components/agent/AskForm'
 import { toDisplayState } from '../../shared/utils/display-state'
@@ -168,6 +168,9 @@ export interface LoopSlice {
    *  real call is current). Already includes overhead + messages, so it stands
    *  alone — never add it on top of `tokenUsage`. */
   tokenEstimate: number | null
+  /** Timing of THIS loop's last completed call (null until one completes).
+   *  Display only: comes off `response_metadata`, never stored in the file. */
+  generationTiming: GenerationTiming | null
 }
 
 function emptySlice(): LoopSlice {
@@ -185,7 +188,8 @@ function emptySlice(): LoopSlice {
     pendingAsks: new Map(),
     pendingSuspend: null,
     tokenUsage: { input: 0, output: 0 },
-    tokenEstimate: null
+    tokenEstimate: null,
+    generationTiming: null
   }
 }
 
@@ -276,6 +280,7 @@ interface AgentStoreState extends LoopSlice {
   setStatusText: (text: string) => void
   setTokenUsage: (usage: TokenUsage, loop?: string) => void
   setTokenEstimate: (estimate: number | null, loop?: string) => void
+  setGenerationTiming: (timing: GenerationTiming | null, loop?: string) => void
   /** Record which loop tab the user switched to. No-op guard elsewhere: a name
    *  that later stops existing falls back to main via `dropLoop`. */
   setViewedLoop: (loop: string) => void
@@ -361,6 +366,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
     viewedLoop: MAIN_LOOP,
     tokenUsage: { input: 0, output: 0 },
     tokenEstimate: null,
+    generationTiming: null,
     pendingApprovals: new Map(),
     pendingAsks: new Map(),
     pendingSuspend: null,
@@ -474,6 +480,7 @@ export const useAgentStore = create<AgentStoreState>((set, get) => {
     setStatusText: (text) => set({ statusText: text }),
     setTokenUsage: (usage, loop) => patchSlice(loop, () => ({ tokenUsage: usage })),
     setTokenEstimate: (estimate, loop) => patchSlice(loop, () => ({ tokenEstimate: estimate })),
+    setGenerationTiming: (timing, loop) => patchSlice(loop, () => ({ generationTiming: timing })),
     setViewedLoop: (loop) => set({ viewedLoop: loop || MAIN_LOOP }),
     addPendingApproval: (logEntryId, requestId, meta, loop) => patchSlice(loop, (s) => {
       const next = new Map(s.pendingApprovals)

@@ -581,6 +581,18 @@ export interface ResponseMetadataPayload {
   model: string
   usage: LoopTokenUsage
   estimated?: boolean
+  /** Wall-clock timing of the completed call. Display only, never stored. */
+  timing?: GenerationTiming
+}
+
+/** Timing of one LLM call, measured in the executor around the provider call. */
+export interface GenerationTiming {
+  /** Request start to the first streamed text or thinking delta; absent when nothing streamed. */
+  ttft_ms?: number
+  /** Request start to the call's return. */
+  total_ms: number
+  /** Output tokens per second over the streaming span (first delta to end); absent without both. */
+  output_tps?: number
 }
 
 /**

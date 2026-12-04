@@ -61,6 +61,7 @@ import { formatAskAnswers, normalizeAskAnswers, summarizeAsk, type AskAnswer, ty
 import {
   callLlmWithMetadata,
   getAttachedLlmCallMetadata,
+  generationTiming,
   loopTokensFromLlmMetadata,
   toLlmCallEventData,
 } from './llm-call-metadata'
@@ -2818,6 +2819,8 @@ export class AgentExecutor extends EventEmitter {
         const callSignal = this.abortController?.signal
         const inFlight = { text: '', thinking: '' }
         this.inFlightOutput = inFlight
+        const callStart = performance.now()
+        let firstDeltaAt: number | undefined
         // Every loop row in this request (after the pre-LLM hook) has now
         // been put to the model (modelSeenSeq): a queued kick for one of
         // them owes nothing.
@@ -2839,17 +2842,20 @@ export class AgentExecutor extends EventEmitter {
           onTextDelta: (delta: string) => {
             // After the abort nothing more is the model's output for this call.
             if (callSignal?.aborted) return
+            firstDeltaAt ??= performance.now()
             inFlight.text += delta
             this.deltaQueue.push({ type: 'text', text: delta })
             this.scheduleDeltaFlush()
           },
           onThinkingDelta: (delta: string) => {
             if (callSignal?.aborted) return
+            firstDeltaAt ??= performance.now()
             inFlight.thinking += delta
             this.deltaQueue.push({ type: 'thinking', text: delta })
             this.scheduleDeltaFlush()
           }
         }, turnId ? { turn_id: turnId } : undefined)
+        const callEnd = performance.now()
         this.inFlightOutput = null
 
         // A successful provider call ends the current outage: the recovery
@@ -2944,7 +2950,8 @@ export class AgentExecutor extends EventEmitter {
           type: 'response_metadata',
           payload: {
             model: llmMetadata.model,
-            usage: loopTokensFromLlmMetadata(llmMetadata)
+            usage: loopTokensFromLlmMetadata(llmMetadata),
+            timing: generationTiming(callStart, firstDeltaAt, callEnd, llmMetadata)
           },
           timestamp: Date.now()
         })

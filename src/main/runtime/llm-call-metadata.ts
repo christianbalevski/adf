@@ -2,6 +2,7 @@ import type { LLMProvider, CreateMessageOptions } from '../providers/provider.in
 import type { LLMResponse } from '../../shared/types/provider.types'
 import type { LlmCallEventData, LlmCallMetadata } from '../../shared/types/adf-event.types'
 import type { LoopTokenUsage } from '../../shared/types/adf-v02.types'
+import type { GenerationTiming } from '../../shared/types/ipc.types'
 import type { ProviderType } from '../../shared/constants/adf-defaults'
 import { estimateLlmCallCostUsd } from './llm-pricing'
 
@@ -67,6 +68,28 @@ export function loopTokensFromLlmMetadata(metadata: LlmCallMetadata): LoopTokenU
     ...(metadata.cost_usd !== undefined ? { cost_usd: metadata.cost_usd } : {}),
     ...(metadata.usage_estimated ? { estimated: true } : {}),
   }
+}
+
+/**
+ * Timing of one call from executor-side clock readings (ms, any monotonic
+ * origin). Throughput uses the provider's output count over the span from the
+ * first streamed delta to the end, so it is left out when nothing streamed or
+ * the count is a char estimate rather than the provider's figure.
+ */
+export function generationTiming(
+  startMs: number,
+  firstDeltaMs: number | undefined,
+  endMs: number,
+  metadata: Pick<LlmCallMetadata, 'output_tokens' | 'usage_estimated'>,
+): GenerationTiming {
+  const timing: GenerationTiming = { total_ms: Math.round(endMs - startMs) }
+  if (firstDeltaMs === undefined) return timing
+  timing.ttft_ms = Math.round(firstDeltaMs - startMs)
+  const spanMs = endMs - firstDeltaMs
+  if (!metadata.usage_estimated && metadata.output_tokens > 0 && spanMs > 0) {
+    timing.output_tps = metadata.output_tokens / (spanMs / 1000)
+  }
+  return timing
 }
 
 export function buildLlmCallMetadata(

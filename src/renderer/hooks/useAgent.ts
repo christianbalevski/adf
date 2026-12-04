@@ -345,6 +345,7 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
         // last call's figures and retires the pre-flight estimate.
         agentStore.setTokenUsage({ ...rmPayload.usage, input: rmPayload.usage.input ?? 0, output: rmPayload.usage.output ?? 0 }, loop)
         agentStore.setTokenEstimate(null, loop)
+        if (rmPayload.timing) agentStore.setGenerationTiming(rmPayload.timing, loop)
         // Patch the entries produced by this response. `usage` is the
         // whole call's figures, so it lands on ONE entry — the last block
         // of the response (a pure tool-call turn has no text entry) — the
