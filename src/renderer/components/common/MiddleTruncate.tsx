@@ -16,11 +16,11 @@ export function middleSplit(text: string, maxTail = 12): [head: string, tail: st
   return n > 0 ? [text.slice(0, text.length - n), text.slice(text.length - n)] : [text, '']
 }
 
-/** One line of text that, when squeezed, loses its middle rather than its end. The full text is the tooltip. */
-export function MiddleTruncate({ text, className = '' }: { text: string; className?: string }) {
+/** One line of text that, when squeezed, loses its middle rather than its end. The full text is the tooltip unless `title` replaces it. */
+export function MiddleTruncate({ text, className = '', title = text }: { text: string; className?: string; title?: string }) {
   const [head, tail] = middleSplit(text)
   return (
-    <span className={`flex min-w-0 whitespace-nowrap ${className}`} title={text}>
+    <span className={`flex min-w-0 whitespace-nowrap ${className}`} title={title}>
       <span className="truncate">{head}</span>
       {tail && <span className="shrink-0">{tail}</span>}
     </span>

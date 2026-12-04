@@ -274,7 +274,9 @@ export function StatusBar() {
       {/* The model sits beside the gauge: the percentage is of its window. */}
       {compact
         ? <span className="min-w-0 flex-1 truncate" title={viewedModel?.model_id}>{viewedModel?.model_id ?? 'No model'}</span>
-        : <MiddleTruncate text={viewedModel?.model_id ?? 'No model'} className={`max-w-[240px] ${TIGHT_HIDE}`} />}
+        : generationTiming
+          ? <ModelWithSpeed model={viewedModel?.model_id ?? 'No model'} timing={generationTiming} />
+          : <MiddleTruncate text={viewedModel?.model_id ?? 'No model'} className={`max-w-[240px] ${TIGHT_HIDE}`} />}
       <ContextGauge
         compact={compact}
         model={viewedModel?.model_id}
@@ -284,13 +286,8 @@ export function StatusBar() {
         loop={viewedLoop}
         onOpenBreakdown={() => setBreakdownOpen(true)}
       />
-      {/* The last call's speed, then the subscription the model draws on,
-          when it is one: its tightest quota window. One slot, so the
-          elements after keep their tree position (and useId values). */}
-      {!compact && <>
-        {generationTiming && <GenerationStats timing={generationTiming} />}
-        <SubscriptionPill providerId={viewedModel?.provider} runtimeId={openRuntimeId} api={isAgentWindow ? window.adfApi : apiFor(openRuntimeId)} />
-      </>}
+      {/* The subscription the model draws on, when it is one: its tightest quota window. */}
+      {!compact && <SubscriptionPill providerId={viewedModel?.provider} runtimeId={openRuntimeId} api={isAgentWindow ? window.adfApi : apiFor(openRuntimeId)} />}
       <ContextBreakdownModal
         open={breakdownOpen}
         onClose={() => setBreakdownOpen(false)}
@@ -830,21 +827,20 @@ function formatSeconds(ms: number): string {
   return `${(ms / 1000).toFixed(ms < 10_000 ? 1 : 0)} s`
 }
 
-/** The viewed loop's last completed call: throughput, with the timings in the tooltip. */
-function GenerationStats({ timing }: { timing: GenerationTiming }) {
+/** The model name followed by its last call's output speed; the timings are in the tooltip. */
+function ModelWithSpeed({ model, timing }: { model: string; timing: GenerationTiming }) {
   const tps = timing.output_tps !== undefined ? `${Math.round(timing.output_tps)} tok/s` : null
   const tip = [
-    'Last response',
+    model,
     `Time to first token: ${timing.ttft_ms !== undefined ? formatSeconds(timing.ttft_ms) : 'not streamed'}`,
     `Total time: ${formatSeconds(timing.total_ms)}`,
     `Output speed: ${tps ?? 'unavailable'}`,
   ].join('\n')
   return (
-    <Tooltip tip={tip} className={`flex ${TIGHT_HIDE}`}>
-      <span className="shrink-0 whitespace-nowrap tabular-nums" aria-label={tip.replace(/\n/g, '. ')}>
-        {tps ?? formatSeconds(timing.total_ms)}
-      </span>
-    </Tooltip>
+    <span className={`flex min-w-0 max-w-[320px] items-center gap-1.5 whitespace-nowrap ${TIGHT_HIDE}`} title={tip}>
+      <MiddleTruncate text={model} title={tip} />
+      <span className="shrink-0 tabular-nums">· {tps ?? formatSeconds(timing.total_ms)}</span>
+    </span>
   )
 }
 
