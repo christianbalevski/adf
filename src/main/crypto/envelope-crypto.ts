@@ -28,7 +28,9 @@ import {
   createCipheriv,
   createDecipheriv
 } from 'crypto'
-import { encrypt, decrypt, base58btcDecode, base58btcEncode } from './identity-crypto'
+import { encrypt, decrypt } from './identity-crypto'
+import { decodeB64uExact, isDidAdf } from './canonical-encoding'
+import { hasLoneSurrogate, jcs } from './jcs'
 import {
   XWING_CIPHERTEXT_LENGTH,
   XWING_PUBLIC_KEY_LENGTH,
@@ -278,13 +280,7 @@ const GCM_TAG_LENGTH = 16
 const WRAPPED_DEK_LENGTH = DEK_LENGTH + GCM_TAG_LENGTH
 const MIN_SEALED_ROW_LENGTH = IV_LENGTH + GCM_TAG_LENGTH
 const MAX_SLOTS_V2 = 64
-const DID_ADF_PREFIX = 'did:adf:z'
-const DID_ADF_MULTIHASH_PREFIX = Buffer.from([0x20, 0x30])
-const DID_ADF_DECODED_LENGTH = 2 + 48
-const BASE58_RE = /^[1-9A-HJ-NP-Za-km-z]{1,80}$/
 const DAEMON_LABEL_RE = /^daemon:[0-9a-f]{16}$/
-const BASE64URL_RE = /^[A-Za-z0-9_-]*$/
-const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/
 
 /** DEK wrapped to an X-Wing public key. Binary fields are unpadded base64url. */
 export interface KeySlotV2 {
@@ -328,7 +324,7 @@ function isEnvelopeName(name: unknown): name is EnvelopeName {
 }
 
 function isWellFormedString(value: unknown): value is string {
-  return typeof value === 'string' && !LONE_SURROGATE_RE.test(value)
+  return typeof value === 'string' && !hasLoneSurrogate(value)
 }
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
@@ -338,45 +334,6 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
   const actual = Object.keys(value)
   return actual.length === keys.length && keys.every((k) => Object.prototype.hasOwnProperty.call(value, k))
-}
-
-/**
- * RFC 8785 (JCS) bytes for a flat object of strings and safe integers, which
- * is every AAD object in A9. Names sort by UTF-16 code units (the default
- * Array sort); for well-formed strings and integers JSON.stringify emits the
- * JCS form.
- */
-function jcsFlat(obj: Record<string, string | number>): Buffer {
-  const members = Object.keys(obj)
-    .sort()
-    .map((key) => {
-      const value = obj[key]
-      if (typeof value === 'number' ? !Number.isSafeInteger(value) : !isWellFormedString(value)) {
-        throw new Error(`JCS: unsupported value for "${key}"`)
-      }
-      return `${JSON.stringify(key)}:${JSON.stringify(value)}`
-    })
-  return Buffer.from(`{${members.join(',')}}`, 'utf-8')
-}
-
-/** Canonical unpadded base64url of exactly `length` bytes (annex A1.6), else null. */
-function decodeB64uExact(value: unknown, length: number): Buffer | null {
-  if (typeof value !== 'string' || value.length !== Math.ceil((length * 4) / 3) || !BASE64URL_RE.test(value)) return null
-  const raw = Buffer.from(value, 'base64url')
-  if (raw.length !== length || raw.toString('base64url') !== value) return null
-  return raw
-}
-
-function isDidAdf(value: string): boolean {
-  if (!value.startsWith(DID_ADF_PREFIX)) return false
-  const encoded = value.slice(DID_ADF_PREFIX.length)
-  if (!BASE58_RE.test(encoded)) return false
-  const raw = base58btcDecode(encoded)
-  return (
-    raw.length === DID_ADF_DECODED_LENGTH &&
-    raw.subarray(0, 2).equals(DID_ADF_MULTIHASH_PREFIX) &&
-    base58btcEncode(raw) === encoded
-  )
 }
 
 /** Owner slots name a did:adf; runtime slots a did:adf or a daemon label (annex A9). */
@@ -432,11 +389,11 @@ function keySlotWrapKey(sharedSecret: Buffer, ct: Buffer, name: EnvelopeName, ke
 }
 
 function keySlotAad(name: EnvelopeName, slot: Pick<KeySlotV2, 'type' | 'alg' | 'recipient' | 'kem_key_id'>): Buffer {
-  return jcsFlat({ v: ENVELOPE_DESCRIPTOR_V2, name, type: slot.type, alg: slot.alg, recipient: slot.recipient, kem_key_id: slot.kem_key_id })
+  return jcs({ v: ENVELOPE_DESCRIPTOR_V2, name, type: slot.type, alg: slot.alg, recipient: slot.recipient, kem_key_id: slot.kem_key_id })
 }
 
 function passwordSlotAad(name: EnvelopeName): Buffer {
-  return jcsFlat({ v: ENVELOPE_DESCRIPTOR_V2, name, type: 'password', alg: PASSWORD_SLOT_ALG_V2 })
+  return jcs({ v: ENVELOPE_DESCRIPTOR_V2, name, type: 'password', alg: PASSWORD_SLOT_ALG_V2 })
 }
 
 function passwordWrapKey(password: string, salt: Buffer): Buffer {
@@ -610,7 +567,7 @@ export function parseEnvelopeDescriptorV2(value: unknown, name: EnvelopeName): E
 }
 
 function rowAadV2(name: EnvelopeName, purpose: string): Buffer {
-  return jcsFlat({ v: ENVELOPE_DESCRIPTOR_V2, envelope: name, purpose })
+  return jcs({ v: ENVELOPE_DESCRIPTOR_V2, envelope: name, purpose })
 }
 
 /**
