@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { brotliCompressSync, brotliDecompressSync, constants as zlibConstants } from 'node:zlib'
 import semver from 'semver'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { brotliRuntimeVerdict, evaluateBrotliRuntime, SAFE_NODE_RANGE } from '../../src/main/utils/brotli-runtime-guard'
 
 const ROOT = join(__dirname, '..', '..')
@@ -252,5 +252,40 @@ describe('where the floor is written in user docs', () => {
 
   it.each(['README.md', 'docs/cli/index.md'])('%s states the range', (file) => {
     expect(read(file)).toContain(`\`${SAFE_NODE_RANGE}\``)
+  })
+})
+
+describe('post-quantum capability probe', () => {
+  // Drives the real probe (currentFacts) with a node:crypto that cannot
+  // generate one of the two key types, on a runtime that passes the version checks.
+  async function verdictWithout(missing: string) {
+    vi.resetModules()
+    vi.doMock('node:crypto', async (importOriginal) => {
+      const real = await importOriginal<typeof import('node:crypto')>()
+      const generateKeyPairSync = ((type: string, ...rest: unknown[]) => {
+        if (type === missing) throw new Error('unsupported')
+        return (real.generateKeyPairSync as (...a: unknown[]) => unknown)(type, ...rest)
+      }) as typeof real.generateKeyPairSync
+      return { ...real, default: { ...real, generateKeyPairSync }, generateKeyPairSync }
+    })
+    try {
+      const fresh = await import('../../src/main/utils/brotli-runtime-guard')
+      return fresh.brotliRuntimeVerdict()
+    } finally {
+      vi.doUnmock('node:crypto')
+      vi.resetModules()
+    }
+  }
+
+  it('refuses a runtime that cannot generate ML-DSA-65 keys', async () => {
+    const verdict = await verdictWithout('ml-dsa-65')
+    expect(verdict.safe).toBe(false)
+    expect(verdict.safe === false && verdict.reason).toMatch(/lacks ML-DSA-65,/)
+  })
+
+  it('refuses a runtime that cannot generate ML-KEM-768 keys', async () => {
+    const verdict = await verdictWithout('ml-kem-768')
+    expect(verdict.safe).toBe(false)
+    expect(verdict.safe === false && verdict.reason).toMatch(/lacks ML-KEM-768,/)
   })
 })

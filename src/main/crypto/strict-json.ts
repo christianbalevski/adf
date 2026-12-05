@@ -129,7 +129,14 @@ class Parser {
       }
       if (c < 0x20) fail('control character in a string', this.pos)
       if (c !== 0x5c) {
-        out += this.src[this.pos++]
+        let end = this.pos + 1
+        while (end < this.src.length) {
+          const d = this.src.charCodeAt(end)
+          if (d === 0x22 || d === 0x5c || d < 0x20) break
+          end++
+        }
+        out += this.src.slice(this.pos, end)
+        this.pos = end
         continue
       }
       const e = this.src[this.pos + 1]

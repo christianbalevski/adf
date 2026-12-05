@@ -53,7 +53,7 @@ function requireBytes(value: Uint8Array, length: number, what: string): Buffer {
 
 function requireCtx(ctx: Uint8Array): Buffer {
   if (!(ctx instanceof Uint8Array) || ctx.length > COMPOSITE_MAX_CTX_LENGTH) {
-    throw new Error(`Composite signature ctx must be at most ${COMPOSITE_MAX_CTX_LENGTH} bytes`)
+    throw new Error(`Composite signature ctx must be a Uint8Array of at most ${COMPOSITE_MAX_CTX_LENGTH} bytes`)
   }
   return Buffer.from(ctx.buffer, ctx.byteOffset, ctx.byteLength)
 }
