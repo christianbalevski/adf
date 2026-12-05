@@ -20,6 +20,7 @@ import type { McpClientManager } from '../../../services/mcp-client-manager'
 import { shellReadFile } from '../commands/fs-read-helper'
 import { evaluateCommand, enforceToolGate, evaluateToolNames, notifyToolCallObservers } from './preflight'
 import type { ShellGate } from '../commands/types'
+import { authorizedCodeGatedRegistry } from '../commands/code'
 
 /** Normalize a path for VFS: strip leading ./ and / */
 function vfsPath(p: string): string {
@@ -635,7 +636,9 @@ function buildCommandContext(
     flags,
     rawArgs: resolvedArgs,
     workspace: ctx.workspace,
-    toolRegistry: ctx.toolRegistry,
+    // An unauthorized pipeline asks the owner before it runs or schedules
+    // authorized code; an authorized script already holds that authority.
+    toolRegistry: ctx.gate?.authorized ? ctx.toolRegistry : authorizedCodeGatedRegistry(ctx.toolRegistry, ctx.gate),
     config: ctx.config,
     env: ctx.env,
     gate: ctx.gate,

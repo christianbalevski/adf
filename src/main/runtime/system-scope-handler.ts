@@ -261,6 +261,15 @@ if (typeof ${fnName} === 'function') {
       const toolRegistry = this.adfCallHandler.getToolRegistry()
 
       const ast = parse(command)
+      // A trigger target or timer is a binding the owner made or approved (an
+      // agent's timer on authorized code needs approval when it is set). So
+      // when the whole command is one authorized file, `./path` with nothing
+      // else, it runs with that file's authority, as a .ts lambda does. Any
+      // other command runs unauthorized: no one here can approve more.
+      const only = ast.kind === 'pipeline' && ast.stages.length === 1 ? ast.stages[0] : null
+      const authorized = !!only && only.name.startsWith('./') && only.args.length === 0 &&
+        only.redirects.length === 0 && !only.heredoc && !only.assignments?.length &&
+        this.workspace.isFileAuthorized(only.name.slice(2))
       const startTime = performance.now()
       const result = await executeNode(ast, '', {
         workspace: this.workspace,
@@ -269,9 +278,8 @@ if (typeof ${fnName} === 'function') {
         env,
         // System-scope triggers have no interactive authorizer, so restricted
         // tools fail closed (no onApprovalRequired). A trigger that must use a
-        // restricted tool authorizes its .sh script instead — executeShellScript
-        // then grants the bypass. This closes the trigger/timer gating bypass.
-        gate: { command },
+        // restricted tool points at an authorized script (above).
+        gate: { command, authorized },
       })
       const durationMs = +(performance.now() - startTime).toFixed(2)
 

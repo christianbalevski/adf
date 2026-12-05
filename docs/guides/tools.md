@@ -547,7 +547,7 @@ Additional fields for system scope timers:
 - `lambda` — Script entry point (e.g., `"lib/poller.ts:check"`) or a shell script path (e.g., `"jobs/task.sh"`, run headlessly through the shell runner with event context as env vars). The lambda is executed in a sandboxed environment when the timer fires.
 - `warm` — Keep the sandbox worker alive between invocations (default: `false`). Use for frequently-firing timers to avoid startup overhead.
 
-Timers own their execution config — `lambda` and `warm` are stored on the timer, not inherited from trigger targets. See [Timers](timers.md) for full details.
+Timers own their execution config — `lambda` and `warm` are stored on the timer, not inherited from trigger targets. A `lambda` that is an [authorized file](authorized-code.md) needs the owner's approval when the timer is set. See [Timers](timers.md) for full details.
 
 ### sys_list_timers
 

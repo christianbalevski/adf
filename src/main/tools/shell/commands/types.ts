@@ -28,8 +28,10 @@ export interface ShellGate {
    *  scripts and xargs rebuild the executor context from CommandContext but
    *  forward the gate — freshness must survive re-entry. */
   getConfig?: () => AgentConfig
-  /** HIL approval callback; absent → restricted tools fail closed (exit 130). */
-  onApprovalRequired?: (toolName: string, command: string) => Promise<boolean>
+  /** HIL approval callback; absent → restricted tools fail closed (exit 130).
+   *  `input` is the tool input when the gate knows it (a call that runs
+   *  authorized code), so the owner sees what is being run. */
+  onApprovalRequired?: (toolName: string, command: string, input?: Record<string, unknown>) => Promise<boolean>
   /** HIL override request when a tool call inside the pipeline is denied by a
    *  data protection (file/meta/config lock); absent → denial surfaces as-is. */
   onProtectionBlocked?: (
