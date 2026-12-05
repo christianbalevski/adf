@@ -44,14 +44,20 @@ Authorization is **not** simply "is the file authorized?" — it depends on **wh
 
 | Invocation | Authorization | Rationale |
 |-----------|--------------|-----------|
-| **Trigger/timer lambda** | Based on file's `authorized` flag | System-initiated — the owner configured the trigger |
+| **Trigger/timer lambda** | Based on file's `authorized` flag | System-initiated — the owner configured the trigger or timer, or approved the agent's timer when it was set |
 | **Owner slash command** | File's `authorized` flag, or the owner's standalone `!authorize` token for this invocation | Runs in a temporary sandbox; the grant does not authorize the file or nested lambda targets. See [commands.md](commands.md). |
 | **Middleware lambda** | Based on file's `authorized` flag | System-initiated — runs in the ingress/egress pipeline |
 | **`sys_lambda` from the loop** | **HIL** if target is authorized; `false` otherwise | Agent-initiated — authorized targets require human approval before running with privileges |
+| **`sys_set_timer` / `ws_connect` from the loop** | **HIL** if the `lambda` is authorized | Agent-initiated — the agent would choose when authorized code runs |
+| **`adf_shell`** | **HIL** to run (`./job.ts`, `./job.sh`) or schedule (`at`, `adf sys_set_timer`) an authorized file | Agent-initiated — the same rule as the loop |
 | **`sys_code` (inline)** | Always `false` | Agent-initiated — inline code has no provenance |
 | **Code calling `adf.sys_lambda()`** | Based on target file's `authorized` flag | Unauthorized callers blocked from calling authorized targets (`REQUIRES_AUTHORIZED_CALLER`) |
 
-The key rule: **authorized code always requires human awareness.** System channels (triggers, timers, middleware) run authorized code because the owner configured them. When the LLM calls `sys_lambda` targeting an authorized file, the runtime triggers a HIL approval prompt — the user must explicitly approve execution with elevated privileges. In code-to-code chains, unauthorized callers cannot escalate into authorized targets.
+The key rule: **authorized code always requires human awareness.** System channels (triggers, timers, middleware) run authorized code because the owner configured them. Whoever decides *when* authorized code runs wields its authority, so the agent never decides alone: a call from the loop that runs or schedules an authorized file — `sys_lambda`, a `sys_set_timer` lambda, a `ws_connect` handler, or the same through `adf_shell` — triggers a HIL approval prompt, whether or not the tool itself is restricted. In code-to-code chains, unauthorized callers cannot escalate into authorized targets, and cannot schedule them either.
+
+"Always approve" is not offered on these prompts: it unrestricts the tool, and the next call naming authorized code would ask again. To let something run authorized code on a schedule without asking each time, set the timer yourself in Studio, or have authorized code set it.
+
+The check happens when the timer is set. A timer row does not record who set it, so a timer the agent pointed at an unauthorized file runs that file with authority if you authorize the file later. Before you authorize a file, check the Timers panel for timers that already point at it.
 
 ### Call Chain Rules
 
@@ -59,7 +65,7 @@ The key rule: **authorized code always requires human awareness.** System channe
 |--------|--------|--------|
 | Authorized code | Authorized file | Allowed — target runs authorized |
 | Authorized code | Unauthorized file | Allowed — target runs unauthorized |
-| Unauthorized code | Authorized file | **Blocked** — `REQUIRES_AUTHORIZED_CALLER` |
+| Unauthorized code | Authorized file | **Blocked** — `REQUIRES_AUTHORIZED_CALLER` (calling it, or naming it as a timer or WebSocket lambda) |
 | Unauthorized code | Unauthorized file | Allowed — target runs unauthorized |
 | Loop `sys_lambda` | Authorized file | **HIL prompt** — approved → runs authorized; denied → blocked |
 | Loop `sys_lambda` | Unauthorized file | Allowed — target runs unauthorized |
@@ -210,7 +216,7 @@ When authorization checks fail, the sandbox receives these error codes:
 | Error Code | Condition | Message |
 |-----------|-----------|---------|
 | `REQUIRES_AUTHORIZED_CODE` | Restricted method/tool called from unauthorized code, or `task_resolve` called on a task with `requires_authorization: true` from unauthorized code | `"<method>" can only be called from authorized code. Ask the owner to authorize the source file.` |
-| `REQUIRES_AUTHORIZED_CALLER` | Unauthorized code calls `adf.sys_lambda()` targeting an authorized file | `Cannot call authorized code from unauthorized context` |
+| `REQUIRES_AUTHORIZED_CALLER` | Unauthorized code calls `adf.sys_lambda()` targeting an authorized file, or names one as a `sys_set_timer` or `ws_connect` lambda | `Cannot call authorized code from unauthorized context: "<file>" is authorized, ...` |
 
 ## Governance Patterns
 
@@ -271,6 +277,8 @@ This means the agent can write experimental middleware, but it won't execute unt
 | Agent calls `task_resolve` from `sys_code` to self-approve restricted tool's HIL task | Blocked — HIL tasks have `requires_authorization: true`, `sys_code` always runs unauthorized |
 | Agent writes code that calls `task_resolve` via `sys_lambda` on restricted tool's HIL task | Blocked — loop `sys_lambda` calls run unauthorized, HIL task has `requires_authorization: true` |
 | Agent writes `adf.sys_lambda()` in `sys_code` targeting authorized file | Blocked — `REQUIRES_AUTHORIZED_CALLER` (unauthorized caller) |
+| Agent sets a timer (or a `ws_connect` handler) whose lambda is authorized code, so it runs later without a prompt | **HIL** from the loop and the shell; blocked from unauthorized code (`REQUIRES_AUTHORIZED_CALLER`) |
+| Agent runs an authorized script from `adf_shell` (`./job.sh`, `./job.ts`) | **HIL** — the same prompt as `sys_lambda` |
 | Agent modifies an authorized file to inject malicious code | Blocked — `fs_write` auto-deauthorizes |
 | Agent calls `authorize_file` from unauthorized code | Blocked — requires authorized caller |
 | Unauthorized middleware modifies messages | Blocked (default) — `require_middleware_authorization: true` skips it |
@@ -311,8 +319,9 @@ Authorized code MUST NOT evaluate a file's contents unless `fs_read` returns `au
 
 | Scenario | Why It's Acceptable |
 |----------|-------------------|
-| Agent creates trigger/timer pointing at authorized code | The agent controls **when** authorized code runs, not **what** it does. Authorized code validates its own inputs from system tables. |
-| Agent passes arbitrary timer payload to authorized lambda | The lambda receives a structured `event` object — different shape from the inputs it was designed for. A well-written lambda ignores irrelevant event types. |
+| Agent changes its triggers to point at authorized code | `sys_update_config` is restricted by default, so the owner approves each change. An owner who unrestricts it lets the agent bind any trigger without asking. |
+| Agent causes an event that an owner-configured trigger handles with authorized code (writing a watched file, sending itself a message) | The owner bound that code to that event. Authorized code validates its own inputs from system tables. |
+| Agent passes arbitrary payload to an approved timer's lambda | The lambda receives a structured `event` object — different shape from the inputs it was designed for. A well-written lambda ignores irrelevant event types. |
 | Agent calls authorized `sys_lambda` from the loop | **HIL prompt** — the user must approve before the lambda runs with authorization. Denial blocks execution. |
 | Agent re-enables a disabled tool via `sys_update_config` | The agent can toggle `enabled` on unlocked tools — disable is a suggestion, not a boundary. Lock the tool or disable `sys_update_config` to enforce. Agent **cannot** modify `restricted`, `restricted_methods`, or `locked`. |
 | Owner marks a badly-written lambda as authorized | Code quality issue — authorization means "owner trusts this code." If the code blindly acts on parameters, that's the owner's responsibility. |

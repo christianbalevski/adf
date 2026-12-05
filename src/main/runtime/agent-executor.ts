@@ -56,6 +56,7 @@ import { isTextMime, isVisionMime, isAudioInputMime, isVideoInputMime, formatSiz
 import { McpTool } from '../tools/mcp-tool'
 import { AskInputSchema } from '../tools/built-in/ask.tool'
 import { LOOP_RESET_TOOLS, loopResetRefusal, offersAsync } from '../tools/built-in/loop-reset-tools'
+import { authorizedCodeIn } from './authorized-code-binding'
 import { runTask, type TaskCompletedFn } from './task-run'
 import { formatAskAnswers, normalizeAskAnswers, summarizeAsk, type AskAnswer, type AskQuestion } from '../../shared/utils/ask-form'
 import {
@@ -3094,24 +3095,15 @@ export class AgentExecutor extends EventEmitter {
             // Determine restriction status
             const toolDecl = toolSnapshot.declarations.get(toolBlock.name)
             const mcpRestricted = !toolDecl && this.mcpServerIsRestricted(toolBlock.name)
-            let isRestricted = (toolDecl?.enabled && toolDecl?.restricted) || mcpRestricted
-
-            // sys_lambda targeting an authorized file requires HIL approval —
-            // authorized code has elevated privilege, so the user must approve it
-            if (toolBlock.name === 'sys_lambda' && !isRestricted) {
-              const lambdaInput = toolBlock.input as { source?: string } | undefined
-              if (lambdaInput?.source) {
-                const colonIdx = lambdaInput.source.lastIndexOf(':')
-                const afterColon = colonIdx > 0 && colonIdx < lambdaInput.source.length - 1
-                  ? lambdaInput.source.substring(colonIdx + 1) : null
-                const filePath = afterColon && /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(afterColon)
-                  ? lambdaInput.source.substring(0, colonIdx) : lambdaInput.source
-                const workspace = this.session.getWorkspace()
-                if (workspace.isFileAuthorized(filePath)) {
-                  isRestricted = true
-                }
-              }
-            }
+            // Running or scheduling authorized code (sys_lambda, a timer's or a
+            // WebSocket's lambda) is the owner's call, like a restricted tool.
+            // "Always approve" cannot cover it: it unrestricts the tool, and the
+            // next call would ask again.
+            const runsAuthorizedCode = authorizedCodeIn(toolBlock.name, toolBlock.input, this.session.getWorkspace()) !== null
+            const isRestricted = (toolDecl?.enabled && toolDecl?.restricted) || mcpRestricted || runsAuthorizedCode
+            const approvalMeta: ApprovalMeta | undefined = runsAuthorizedCode
+              ? { reason: 'restricted', canAlwaysApprove: false, alwaysApproveBlockedReason: 'Runs authorized code' }
+              : undefined
 
             // _async check BEFORE HIL — async restricted tools create a pending_approval task
             // and return immediately instead of blocking the loop
@@ -3155,7 +3147,7 @@ export class AgentExecutor extends EventEmitter {
               if (asyncTask) this.onTaskCreated?.(asyncTask)
 
               // When approved, execute the tool asynchronously
-              const asyncMeta = this.buildApprovalMeta(toolBlock.name!)
+              const asyncMeta = approvalMeta ?? this.buildApprovalMeta(toolBlock.name!)
               const asyncToolUseId = toolBlock.id
               // It waits on the owner without holding the agent, like an
               // approval raised beside the turn: a chat that ends another
@@ -3225,7 +3217,7 @@ export class AgentExecutor extends EventEmitter {
             // HIL: restricted + enabled tools require approval from the loop (blocking)
             let hilTaskId: string | undefined
             if (isRestricted) {
-              const hilResult = await this.requestHilApproval(toolBlock.name, toolBlock.input)
+              const hilResult = await this.requestHilApproval(toolBlock.name, toolBlock.input, approvalMeta)
               hilTaskId = hilResult.taskId
               if (!hilResult.approved && (this._interruptRestart || this._ownerStateTransitionRequested)) {
                 // Nobody rejected it: the owner ended the turn. The call gets

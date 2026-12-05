@@ -62,7 +62,12 @@ export class SystemScopeHandler {
     // as env vars ($EVENT_TYPE, $TIMER_ID, ...) instead of a function arg.
     if (lambda && lambda.endsWith('.sh')) {
       const scriptPath = lambda.replace(/^\.\//, '')
-      await this.executeShellCommand(`./${scriptPath}`, dispatch)
+      // A lambda target is a binding the owner made or approved (an agent's
+      // timer on authorized code needs approval when it is set), so an
+      // authorized script runs with its authority here, as a .ts lambda does.
+      // Granted only for a plain path, so the gate covers that one command.
+      const authorized = /^[\p{L}\p{N}_./@+-]+$/u.test(scriptPath) && this.workspace.isFileAuthorized(scriptPath)
+      await this.executeShellCommand(`./${scriptPath}`, dispatch, authorized)
       return undefined
     }
 
@@ -240,7 +245,7 @@ if (typeof ${fnName} === 'function') {
    * Execute a shell command string as a system-scope trigger action.
    * The shell tool must be registered in the tool registry.
    */
-  private async executeShellCommand(command: string, dispatch: AdfEventDispatch): Promise<void> {
+  private async executeShellCommand(command: string, dispatch: AdfEventDispatch, authorized = false): Promise<void> {
     const { event } = dispatch
     const triggerName = Object.entries(TRIGGER_TO_EVENT_TYPE).find(([, v]) => v === event.type)?.[0] ?? event.type
     console.log(`[Shell] Executing trigger command: "${command}" (trigger: ${event.type})`)
@@ -269,9 +274,10 @@ if (typeof ${fnName} === 'function') {
         env,
         // System-scope triggers have no interactive authorizer, so restricted
         // tools fail closed (no onApprovalRequired). A trigger that must use a
-        // restricted tool authorizes its .sh script instead — executeShellScript
-        // then grants the bypass. This closes the trigger/timer gating bypass.
-        gate: { command },
+        // restricted tool points its lambda at an authorized .sh script, which
+        // then runs with the bypass. A `command` that names an authorized
+        // script is refused: no one here can approve it.
+        gate: { command, authorized },
       })
       const durationMs = +(performance.now() - startTime).toFixed(2)
 

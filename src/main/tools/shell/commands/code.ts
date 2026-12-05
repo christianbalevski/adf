@@ -3,9 +3,11 @@
  */
 
 import type { CommandHandler, CommandContext, CommandResult, ShellGate } from './types'
-import { ok, err } from './types'
+import { ok, err, EXIT } from './types'
 import { shellReadFile } from './fs-read-helper'
 import type { ToolRegistry } from '../../tool-registry'
+import type { AdfWorkspace } from '../../../adf/adf-workspace'
+import { authorizedCodeIn } from '../../../runtime/authorized-code-binding'
 
 /** Tools that run OTHER agent-editable code files, each of which governs its
  *  own authorization. An authorized .sh must NOT inject _authorized into these
@@ -41,6 +43,42 @@ function authorizedRegistry(registry: ToolRegistry): ToolRegistry {
             ? (input as Record<string, unknown>)
             : { ...((input as Record<string, unknown>) ?? {}), _authorized: true }
           return (target.executeTool as (...a: unknown[]) => unknown)(name, injected, ws, ...rest)
+        }
+      }
+      return Reflect.get(target, prop, receiver)
+    },
+  })
+}
+
+/** Ask the owner before an unauthorized shell runs or schedules authorized
+ *  code (runtime/authorized-code-binding.ts). Returns why it may not, or null
+ *  to go ahead. A shell with no approver (a trigger's `command`) cannot ask,
+ *  so it is refused. */
+async function approveAuthorizedCode(gate: ShellGate | undefined, tool: string, file: string): Promise<string | null> {
+  if (!gate?.onApprovalRequired) {
+    return `"${file}" is authorized code, and running it from here needs the owner's approval, which this shell cannot ask for. ` +
+      "To run an authorized script from a trigger or timer, put its path in the target's lambda field instead of a command."
+  }
+  const approved = await gate.onApprovalRequired(tool, gate.command ?? tool)
+  return approved ? null : `Tool "${tool}" was rejected by the user.`
+}
+
+/** Wrap a registry so a tool call from an UNAUTHORIZED pipeline that names
+ *  authorized code (`./job.ts`, `at ... job.ts`, `adf sys_set_timer ...`) asks
+ *  the owner first. Applied per command with that command's gate, so an
+ *  authorized script (gate.authorized) is never wrapped. Wraps the unwrapped
+ *  base, so re-entry (xargs, nested scripts) never stacks prompts. */
+export function authorizedCodeGatedRegistry(registry: ToolRegistry, gate: ShellGate | undefined): ToolRegistry {
+  const base = baseRegistry(registry)
+  return new Proxy(base, {
+    get(target, prop, receiver) {
+      if (prop === UNWRAP) return target
+      if (prop === 'executeTool') {
+        return async (name: string, input: unknown, ws: AdfWorkspace, ...rest: unknown[]) => {
+          const file = authorizedCodeIn(name, input, ws)
+          const refused = file ? await approveAuthorizedCode(gate, name, file) : null
+          if (refused) return { content: refused, isError: true }
+          return (target.executeTool as (...a: unknown[]) => unknown)(name, input, ws, ...rest)
         }
       }
       return Reflect.get(target, prop, receiver)
@@ -231,6 +269,12 @@ async function executeShellScript(path: string, ctx: CommandContext): Promise<Co
   // its privilege. (Writing a file deauthorizes it, so this is fail-safe.)
   let authorized = false
   try { authorized = ctx.workspace.isFileAuthorized(path) } catch { /* default false */ }
+  // Running an authorized script from an unauthorized pipeline borrows the
+  // owner's authority, so the owner is asked, as for `./job.ts`.
+  if (authorized && !ctx.gate?.authorized) {
+    const refused = await approveAuthorizedCode(ctx.gate, 'sys_lambda', path)
+    if (refused) return err(`./${path}: ${refused}`, EXIT.INTERCEPTED)
+  }
   const gate: ShellGate = { ...(ctx.gate ?? {}), authorized }
   // Wrap the UNWRAPPED base registry keyed on THIS script's own authorization —
   // never inherit the parent's wrapped registry, or an unauthorized child would

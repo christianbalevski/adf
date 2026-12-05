@@ -1595,7 +1595,7 @@ Grouped by area, then category.
 
 - **File-level `authorized` flag** — boolean on `adf_files`, settable only by owner (Studio UI) or already-authorized code (gateway pattern).
 - **Write-deauthorizes invariant** — any `fs_write` to an authorized file unconditionally sets `authorized=0` at the DB layer.
-- **Execution-context authorization rules** — trigger/timer/middleware lambdas inherit file flag; loop-invoked `sys_lambda` on an authorized target requires HIL; inline `sys_code` is always unauthorized; unauthorized callers cannot invoke authorized `sys_lambda` targets (`REQUIRES_AUTHORIZED_CALLER`).
+- **Execution-context authorization rules** — trigger/timer/middleware lambdas inherit file flag; an agent call that runs or schedules an authorized file (`sys_lambda`, a `sys_set_timer` or `ws_connect` lambda, `adf_shell` scripts) requires HIL; inline `sys_code` is always unauthorized; unauthorized callers cannot invoke or schedule authorized targets (`REQUIRES_AUTHORIZED_CALLER`).
 - **`AsyncLocalStorage`-scoped authorization context** — `withAuthorization()`/`currentAuthorization()` in `authorization-context.ts` scopes the flag per async call chain, preventing parallel/nested sandbox clobbering.
 - **`_authorized` internal flag propagation** — `adf-call-handler` injects a cross-cutting `_authorized:true` param only it can set; LLM tool calls always strip it.
 - **Authorized-code protection bypass** — can overwrite/delete `read_only`/`no_delete` files and protected meta keys, and change protection levels — equivalent to owner-via-UI.

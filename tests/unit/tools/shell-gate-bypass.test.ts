@@ -116,20 +116,23 @@ describe('#11 gate closes bypass paths', () => {
   })
 
   it('AUTHORIZED .sh script bypasses HIL for restricted tools', async () => {
-    let asked = false
+    const asked: string[] = []
     const { shell, fakeWorkspace, executed } = makeShell({
       restrictedTools: ['fs_delete'],
-      approvalHandler: async () => { asked = true; return false },
+      // Entering the authorized script is the owner's call; what it then
+      // runs is not asked again.
+      approvalHandler: async (t) => { asked.push(t); return t === 'sys_lambda' },
       vfs: { 'job.sh': { content: 'rm target.txt\n', authorized: true }, 'target.txt': { content: 'x' } },
     })
     const r = await run(shell, fakeWorkspace, './job.sh')
-    expect(asked).toBe(false)          // never prompted
+    expect(asked).toEqual(['sys_lambda'])
     expect(r.exit_code).toBe(0)
     expect(executed).toContain('fs_delete')
   })
 
   it('authorized .sh injects _authorized so protected deletes go through', async () => {
     const { shell, fakeWorkspace } = makeShell({
+      approvalHandler: async (t) => t === 'sys_lambda',
       vfs: { 'job.sh': { content: 'rm locked.txt\n', authorized: true }, 'locked.txt': { content: 'x', protection: 'no_delete' } },
     })
     const r = await run(shell, fakeWorkspace, './job.sh')

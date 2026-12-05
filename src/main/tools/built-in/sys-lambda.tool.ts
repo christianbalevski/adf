@@ -118,11 +118,11 @@ if (typeof ${functionName} === 'function') {
 
     // Authorization context: based on file authorization status.
     //
-    // Code-to-code privilege escalation (unauthorized → authorized) is already
-    // blocked by handleSysLambda's guard (REQUIRES_AUTHORIZED_CALLER) before
-    // reaching this method, so we don't need to AND with callerAuthorized here.
-    // Using fileAuthorized alone lets LLM loop calls correctly run authorized
-    // lambdas with their intended privilege level.
+    // Every agent-side path to an authorized target is gated before this
+    // method (authorized-code-binding.ts): the loop's call needs the owner's
+    // approval, unauthorized code is refused (REQUIRES_AUTHORIZED_CALLER) and
+    // the shell asks the owner. So fileAuthorized alone is the privilege the
+    // lambda runs with.
     const fileAuthorized = workspace.isFileAuthorized(filePath)
     this.adfCallHandler.setAuthorizationContext(fileAuthorized)
 

@@ -19,6 +19,7 @@ import type { AgentSession } from './agent-session'
 import { currentSourceOrUnknown } from './execution-context'
 import { LOOP_RESET_TOOLS, TURN_ONLY_TOOLS, loopResetRefusal } from '../tools/built-in/loop-reset-tools'
 import { dedupeToolDeclarations } from '../../shared/utils/tool-declarations'
+import { authorizedCodeIn } from './authorized-code-binding'
 
 /** Raw message from sandbox input — supports system role unlike LLMMessage. */
 interface ModelInvokeMessage {
@@ -220,6 +221,18 @@ export class AdfCallHandler {
     if (!authorized && args && typeof args === 'object') {
       delete (args as Record<string, unknown>)._authorized
       delete (args as Record<string, unknown>)._protection_override
+    }
+    // Unauthorized code may not run or schedule authorized code (sys_lambda,
+    // a timer's or a WebSocket's lambda): it would borrow the owner's
+    // authority at a time it chose. Code has no one to ask, so it is refused;
+    // the loop's own call goes to the owner for approval.
+    const authorizedFile = authorized ? null : authorizedCodeIn(method, args, this.workspace)
+    if (authorizedFile) {
+      this.logCall('warn', 'call_rejected', method, `Unauthorized code cannot run authorized code "${authorizedFile}"`)
+      return {
+        error: `Cannot call authorized code from unauthorized context: "${authorizedFile}" is authorized, so ${method} may name it only from authorized code. Make the call from your turn instead, where the owner is asked to approve it.`,
+        errorCode: 'REQUIRES_AUTHORIZED_CALLER'
+      }
     }
     try {
       // Restricted code execution methods — check before CE dispatch. An
@@ -755,15 +768,8 @@ export class AdfCallHandler {
         }
       }
 
-      // Call-chain enforcement: unauthorized code cannot call authorized code
-      const targetAuthorized = this.workspace.isFileAuthorized(filePath)
-      if (targetAuthorized && !this.effectiveAuthorization()) {
-        this.logCall('warn', 'call_rejected', callKey, `Unauthorized code cannot call authorized code`)
-        return {
-          error: `Cannot call authorized code from unauthorized context`,
-          errorCode: 'REQUIRES_AUTHORIZED_CALLER'
-        }
-      }
+      // Unauthorized callers never get here with an authorized target:
+      // handleCall refuses them first (authorizedCodeIn).
 
       // The sys_lambda tool will handle execution — delegate to it
       const sysLambdaTool = this.toolRegistry.get('sys_lambda')
