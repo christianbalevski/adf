@@ -4,91 +4,88 @@
 
 ## 1. Problem
 
-An external evaluation tested whether a `.adf` file is a complete export of its agent: another runtime that opens the file should reproduce the agent's behaviour. It found that the prompts an owner edits in Settings → Prompts are stored outside the file, and the file keeps only their hash.
+An external evaluation tested whether a `.adf` file is a complete export of its agent, so that another runtime opening the file reproduces the agent's behaviour. It found that the prompts an owner edits in Settings → Prompts are stored outside the file, and the file keeps only their hash.
 
 The three prompt settings are runtime-scoped keys in the runtime's `adf-settings.json` ([settings-scopes.md](settings-scopes.md) §3.2):
 
 | Setting | Used for | Read at |
 |---|---|---|
 | `globalSystemPrompt` | the base prompt, first part of the system prompt | every prompt assembly (`AgentExecutor.setBasePromptSource`) |
-| `toolPrompts` | conditional sections (`tool_best_practices`, `code_execution`, `_messaging`, `database`, `_serving`, `_serving_stub`, `_skills`, `_websocket`, `state_management`, `_browser`), the autonomous suffix (`_autonomous`, `_idle_reminder`) and the dynamic instruction templates (`dyn_*`) | agent start (`assembleAgent` options) |
-| `compactionPrompt` | the system prompt of the compaction call | agent start |
+| `toolPrompts` | conditional sections (`tool_best_practices`, `code_execution`, `_messaging`, `database`, `_serving`, `_serving_stub`, `_skills`, `_websocket`, `state_management`, `_browser`), the autonomous suffix (`_autonomous`, `_idle_reminder`) and the dynamic instruction templates (`dyn_*`) | agent start in Studio foreground and the daemon; Studio launch for Studio background agents (`BackgroundAgentManager` constructor) |
+| `compactionPrompt` | the system prompt of the compaction call | same as `toolPrompts` |
 
 What the file holds about them today:
 
-| Place | Contents | Survives a move to another runtime |
+| Place | Contents | After a move to another runtime |
 |---|---|---|
-| `adf_meta.adf_effective_runtime` | `prompts.base_prompt.{applied,is_default,sha256}`, `prompts.tool_prompts.{overridden,sha256}`, `prompts.compaction_prompt.{is_default,sha256}` (`src/main/runtime/effective-runtime.ts`) | No. The next runtime rewrites the key with its own values when it starts the agent (`assemble-agent.ts`, `refreshEffectiveRuntime`). |
-| `adf_loop` `[Context: system_prompt]` rows | the assembled system prompt text, base prompt and sections included | As history only. Compaction and `loop_clear` delete them (§13.2); `adf_audit` keeps a compressed copy when loop audit is on. No runtime reads them back as input. |
-| `adf_loop` `[Context: dynamic_instructions]` rows | rendered `dyn_*` templates | Same as above. |
-| nothing | the compaction prompt text | No. It is sent as `system` of the compaction request (`agent-executor.ts`, `createMessageWithLlmCall('compaction', …)`) and stored nowhere in the file. |
+| `adf_meta.adf_effective_runtime` | `prompts.base_prompt.{applied,is_default,sha256}`, `prompts.tool_prompts.{overridden,sha256}`, `prompts.compaction_prompt.{is_default,sha256}` (`src/main/runtime/effective-runtime.ts`) | Replaced. The next runtime rewrites the key with its own values when it starts the agent (`refreshEffectiveRuntime` in `assemble-agent.ts`). |
+| `adf_loop` `[Context: system_prompt]` rows | the assembled system prompt, base prompt and sections included | Kept as history. Compaction and `loop_clear` delete them (§13.2, §13.3); `adf_audit` keeps a compressed copy when loop audit is on. No runtime reads them as input. |
+| `adf_loop` `[Context: dynamic_instructions]` rows | rendered `dyn_*` templates | As above. |
+| nothing | the compaction prompt text | Absent. The executor sends it as `system` of the compaction request (`createMessageWithLlmCall('compaction', …)` in `agent-executor.ts`) and writes it nowhere in the file. |
 
-When a runtime with default Settings opens the file, the agent runs with the default base prompt, default sections and default compaction prompt. The owner's edits are gone, and the only trace is a hash that the new runtime then overwrites.
-
-The spec states this today. ADF_SPEC_v0.2.md §16 lists "Runtime settings" as not guaranteed to transfer, and §5.1 calls the base prompt and conditional sections "runtime-authored text" that `include_base_prompt` and `bare_prompt` include or omit. The file controls how much runtime text surrounds `instructions`; it does not control what that text says.
+A runtime with default Settings that opens the file runs the agent with the default base prompt, default sections and default compaction prompt.
 
 ## 2. Whose prompts apply today
 
-The loading runtime's. Three places in the code and spec agree:
-
-- [settings-scopes.md](settings-scopes.md) §2 puts `globalSystemPrompt`, `toolPrompts` and `compactionPrompt` in the Runtime scope.
-- `effective-runtime.ts` describes them as settings an agent "inherits from whichever runtime loaded it".
-- ADF_SPEC_v0.2.md §16 excludes runtime settings from portability.
+The loading runtime's. ADF_SPEC_v0.2.md §16 lists runtime settings as not guaranteed to transfer, and §15 leaves "prompt assembly, beyond what §1.5 and §5.1 require" to the runtime. §5.1 calls the base prompt and conditional sections runtime-authored text; the file's `include_base_prompt` and `bare_prompt` choose how much of that text surrounds `instructions`. `effective-runtime.ts` describes the prompt settings as inherited "from whichever runtime loaded it".
 
 ## 3. Options inside the current format
 
-Each option was checked against the evaluator's test (a different runtime reproduces the behaviour) and against AGENTS.md (no new fields, keys, tables or reserved paths).
+Each option is checked against the evaluator's test (another runtime reproduces the prompts) and against AGENTS.md (no new fields, keys, tables or reserved paths).
 
-| Option | Carries the text | Another runtime applies it | Why it does not work |
-|---|---|---|---|
-| A. Bake into `instructions` with `include_base_prompt: false` | base and sections, as of one moment | Yes | The sections are conditional on enabled tools and config (`prompt-builder.ts`). A baked copy is wrong after the next tool or serving change. The `dyn_*` templates, the autonomous suffix and the compaction prompt have no place in `instructions`. |
-| B. Bake into `instructions` with `bare_prompt: true` | same as A | Yes | As A, and it also drops the identity, loops and multimodal blocks. |
-| C. Ordinary files plus `{{path}}` placeholders | yes | No | A placeholder resolves inside prompt text the runtime already uses. The runtime's base prompt comes from its Settings, so nothing in the file tells it to use the file's text instead. A runtime that reads a fixed path such as `prompts/base.md` as an override is a new reserved path: a format addition that the format contract test does not see. |
-| D. A new `adf_meta` key | yes | Only if every runtime learns the key | `adf_meta` keys are a registry in ADF_SPEC_v0.2.md §3.3. A key that changes prompt assembly is a format field. |
-| E. Full text in `adf_effective_runtime` instead of hashes | yes | No | The key is a record the loading runtime rewrites at start. It records; it does not configure. The first start on the new runtime replaces it. |
-| F. Read the last `[Context: system_prompt]` row back | rendered text only | No | It is output, not source: sections already resolved for one tool set, `{{mind.md}}` already expanded, deleted by compaction. Reading transcript rows as configuration is a new rule. |
+| Option | Another runtime applies the text | Result |
+|---|---|---|
+| A. Bake base and sections into `instructions`, with `include_base_prompt: false` (or `bare_prompt: true`, which also drops the identity, loops and multimodal blocks) | Yes | Rejected. Sections are conditional on enabled tools and config (`prompt-builder.ts`), so the baked copy is wrong after the next tool or serving change. The `dyn_*` templates and the compaction prompt have no place in `instructions`. |
+| B. Ordinary files plus `{{path}}` placeholders | No | Rejected. A placeholder resolves inside prompt text the runtime already uses, and the runtime's base prompt comes from its Settings. A fixed path such as `prompts/base.md` that replaces it is a new reserved path, a format addition the contract test does not see. |
+| C. A new `adf_meta` key | Only a runtime that learns the key | Rejected. `adf_meta` keys are a registry (§3.3). A key that changes prompt assembly is a format field. |
+| D. Full text in `adf_effective_runtime` | No | Rejected. The loading runtime rewrites the key at start. |
+| E. Read the last `[Context: system_prompt]` row back | No | Rejected. The row holds rendered text for one tool set with `{{mind.md}}` expanded, and compaction deletes it. Reading transcript rows as configuration is a new rule. |
+| F. `pre_llm_hook` (§5.21) plus ordinary files: `include_base_prompt: false`, owner text in files, a lambda that prepends the base prompt and the sections derived from `request.tools` on every request | Yes, for the base prompt, sections and dynamic instructions | Works as an owner-authored setup, and is the existing route for an owner who needs it now. Rejected as the fix: the runtime records the system prompt before the hook runs (`recordRequestContext` precedes `transformPreLlmRequest` in `agent-executor.ts`), so `adf_loop` would show text the model did not receive, against §1.5. It takes the agent's one hook slot, needs code execution, and does not reach the compaction call. |
 
-None of A to F lets another runtime reproduce the prompts without either losing behaviour (A, B) or adding a behavioural contract to the format (C, D, F). E and F do not reproduce anything.
+F narrows the gap. The compaction prompt has no carrier in the current format. The base prompt has one only through a hook whose output §1.5 recording does not cover.
 
 ## 4. Proposed format change
 
-Add one optional top-level config field, following the shape of `providers` (§5.16):
+Add two optional strings, each beside the field it belongs with:
 
 ```jsonc
 {
-  "prompts": {
-    "base": "…",                       // replaces globalSystemPrompt
-    "tools": { "_messaging": "…" },    // replaces the named toolPrompts keys only
-    "compaction": "…"                  // replaces compactionPrompt
+  "include_base_prompt": true,
+  "base_prompt": "…",              // new: replaces the runtime's base prompt
+  "context": {
+    "compaction_model": null,
+    "compaction_prompt": "…"       // new: replaces the runtime's compaction prompt
   }
 }
 ```
 
 Rules:
 
-1. A runtime MUST use each value present in `prompts` in place of its own setting of the same name. A key that is absent inherits the loading runtime's setting.
-2. `tools` is partial: it replaces only the keys it names. An empty string removes that section, as a blank section in Settings does today (`assemblePrompt` skips blank text).
-3. `include_base_prompt` and `bare_prompt` keep their meaning. `prompts.base` changes what the base prompt says, not whether it is included.
-4. The runtime records the applied text through the existing rules: the system prompt and dynamic instructions in `adf_loop` (§1.5). The compaction prompt is recorded the same way (see §6).
-5. `prompts` is covered by `locked_fields` like any other path.
-6. `adf_effective_runtime.prompts` gains `source: 'agent' | 'app'` per prompt, as `provider.source` does today.
+1. When `base_prompt` is present, a runtime MUST use it as the base prompt of §5.1. When `context.compaction_prompt` is present, a runtime MUST use it as the compaction prompt of §13.2 step 1. An absent field means the loading runtime's own prompt.
+2. A runtime MUST NOT rewrite either value. Settings migrations that repair `globalSystemPrompt` (the `{{soul.md}}` and `{{mind.md}}` backfills in `settings-migrations.ts`) do not apply to file values.
+3. Rule 1 for `context.compaction_prompt` depends on the compaction prompt being recorded (section 6).
 
-Precedence: the file's copy wins for every key it carries; the runtime fills the rest. This is the rule `providers` already follows: in `resolveEffectiveProviderConfig` (`provider-factory.ts`) the agent's own provider copy wins for every field it carries, and only a missing key comes from the runtime. It differs from MCP server registrations, where the runtime's registration pins the executable for security. Prompt text gives no comparable reason for the runtime to win: the file can already put any text in `instructions`.
+Tool sections and `dyn_*` templates are left out. Owner text that belongs to one agent goes in `instructions`, as it does now.
 
-Rationale: a single field keyed like the Settings page keeps one name per concept and needs no new table. Only owner overrides are stored. Defaults keep tracking the runtime that runs the agent, so tool guidance stays matched to that runtime's tools, as `autoApplyPromptUpdates` intends.
+`base_prompt` and `context.compaction_prompt` are agent-writable through `sys_update_config` unless the owner locks them in `locked_fields`, as `instructions`, `include_base_prompt` and `bare_prompt` are. `providers` is on that tool's denied list. `sys_create_adf` does not take the new fields, as it does not take `include_base_prompt` or `bare_prompt` today, so its input schema is unchanged.
 
-Cost: one config field (contract snapshot `adf-config.contract.json` changes), a spec section, `adf-v02.types.ts` and `adf-schema.ts`, the executor's prompt sources, the effective-runtime snapshot, a control in the agent's config panel, and tests. Difficulty 6/10, about 40 minutes of coding.
+Rationale: two strings named after the spec's own terms ("base prompt" in §5.1, "compaction prompt" in §13.2) and after the existing snapshot keys (`base_prompt`, `compaction_prompt`) add no key registry. The tool section keys are Studio's catalog, which the spec does not define and which Studio renames and repairs through settings migrations (`MOVED_TOOL_PROMPT_KEYS`, `OUTDATED_TOOL_PROMPT_DEFAULTS`, the `_skills` placeholder backfill); carrying them would make that catalog part of the format. Only owner text is stored, so an agent without the fields keeps tracking its runtime's defaults and `autoApplyPromptUpdates`. Studio copies the whole default provider entry into each new agent; prompts differ on purpose. `providers` is denied to the agent because it routes requests and keys to endpoints. Prompt text gives the agent no power that `instructions`, `bare_prompt` and the `instructions` input of `loop_compact` do not already give, so the new fields follow `instructions`. Without rule 3, a received file could supply summarizer text that nothing records.
 
-## 5. Open question for the owner
+Cost: two config fields (the `adf-config.contract.json` snapshot changes); spec §5.1 and §13.2; `adf-v02.types.ts` and `adf-schema.ts`; `CreateAgentOptions`, the field list in `AdfDatabase.create` and `mergeTemplateWithOverrides` in `adf-template.ts` (it builds options from a fixed list and would drop a top-level `base_prompt`, as it drops `include_base_prompt` and `bare_prompt` today); the executor's prompt sources; the effective-runtime snapshot; a control in the agent's config panel (`AgentConfig.tsx`) and the `INSTRUCTIONS_LOCK_KEYS` lock groups in `AgentConfig.tsx` and `tui/views/inspect/settings-model.ts`; the Settings list in section 5; tests. Difficulty 7/10, about an hour of coding.
 
-When does an owner's Settings edit reach a file? The code gives no answer, and each choice changes Settings behaviour:
+## 5. How values reach a file
 
-- **At creation**, as Studio copies the default provider into each new agent. Later Settings edits stop reaching existing agents, which contradicts "running agents use it next turn" (SET-06 in [daemon-backend-user-testing.md](daemon-backend-user-testing.md)).
-- **At every start.** The receiving runtime would overwrite the sender's prompts with its own on first start, which defeats the purpose.
-- **By an explicit action** per agent ("Copy Settings prompts into this agent") and in Share / Save a copy. Settings keeps its current meaning; the owner decides which agents carry their own prompts.
+Existing patterns cover both moments:
 
-The third keeps both behaviours intact and is the one this note recommends, pending that decision.
+- At creation: Agent templates. A template is an `.adf` file, and `instantiateTemplateFile` (`src/main/adf/agent-templates.ts`) copies its config, `locked_fields` included, into each new agent.
+- Later: an "Agent overrides" list on Settings → Prompts, built like the one on Settings → Providers (`ProviderAgentOverrides.tsx`). Adding an agent writes the current Settings value into that agent's file, only where it differs from the shipped default (`currentPromptDefaults()` in `settings-migrations.ts`).
 
-## 6. Separate gap found during this investigation
+Share and Save a copy copy the file as it is and add nothing from Settings.
 
-The compaction prompt is sent to a model and recorded nowhere in the file. ADF_SPEC_v0.2.md §1.5 says a runtime MUST record every piece of prompt text it adds to a model request. The comment in `effective-runtime.ts` ("prompts by hash (their text reaches the loop as persisted entries)") is not true for the compaction prompt. This can be fixed without a format change, by recording the compaction prompt text where §1.5 already puts prompt text, and is independent of the proposal above.
+The decision left to the owner is whether to accept the format change at all.
+
+## 6. Compaction prompt recording
+
+The compaction prompt is sent to a model and recorded nowhere in the file. §1.5 requires a runtime to record every piece of prompt text it adds to a model request. The comment in `effective-runtime.ts` that prompts are recorded "by hash (their text reaches the loop as persisted entries)" does not hold for the compaction prompt.
+
+This is a conformance fix independent of the proposal, and it is not a format change: the runtime writes a `[Context: compaction_prompt]` row, as it already writes `[Context: status]` and `[Context: provider_context …]` rows that §13.1 does not list, and §13.1 adds the marker to its examples. It belongs in a separate change.
