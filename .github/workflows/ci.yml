@@ -162,6 +162,13 @@ jobs:
           echo "ELECTRON=$ELECTRON" >> "$GITHUB_ENV"
           ELECTRON_RUN_AS_NODE=1 "$ELECTRON" -e "require('better-sqlite3')(':memory:').close(); console.log('electron', process.versions.electron, 'node', process.version, 'better-sqlite3 ok')"
 
+      # X-Wing and the v2 envelope on Electron's BoringSSL, the crypto backend
+      # Studio ships; the Node.js test run above covers OpenSSL.
+      - name: X-Wing on Electron-as-Node
+        if: ${{ !cancelled() && steps.electron-node.outcome == 'success' }}
+        shell: bash
+        run: ELECTRON_RUN_AS_NODE=1 "$ELECTRON" node_modules/vitest/vitest.mjs run tests/unit/crypto/xwing.test.ts tests/unit/crypto/envelope-crypto-v2.test.ts --reporter=verbose
+
       - name: Build
         id: build
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
