@@ -102,6 +102,21 @@ jobs:
           node node_modules/electron/install.js
           xvfb-run -a npm run bench:studio -- --no-sandbox
 
+      # The engines range admits Node.js 26 too, whose OpenSSL is a different
+      # ML-KEM / ML-DSA backend. Last in this job: it switches the Node.js on PATH.
+      - name: Use Node.js 26 for the crypto tests
+        id: node26
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        uses: actions/setup-node@v5
+        with:
+          node-version: '^26.12.1'
+
+      - name: Crypto tests on Node.js 26
+        if: ${{ !cancelled() && steps.node26.outcome == 'success' }}
+        run: |
+          node --version
+          npx vitest run tests/unit/crypto --reporter=verbose
+
   # Build on each target OS and compare the embedded runtime with the bundled
   # daemon running under Electron-as-Node, as it does in packaged Studio.
   # Both sides load better-sqlite3 under Electron's Node runtime. The harness
