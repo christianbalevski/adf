@@ -624,6 +624,19 @@ export interface EmergencyStopResult {
   stillRunning?: string[]
 }
 
+/** The tool calls the last Kill stopped that have still not returned. */
+export interface EmergencyStopStatus {
+  stillRunning: string[]
+}
+
+/**
+ * Every agent and every part stopped; only tool calls the stop aborted had
+ * not returned yet. The stop is complete once they have.
+ */
+export function onlyToolCallsLeft(result: EmergencyStopResult): boolean {
+  return !!result.stillRunning?.length && !result.skipped?.length && !result.failed?.length
+}
+
 /** Result of messaging a set of fleet agents from the command bar. */
 export interface FleetMessageResult {
   delivered: string[]

@@ -14,6 +14,7 @@
 //   GET  /network/peers/health?url=         MESH_PEER_AGENT_HEALTH
 //   GET  /network/peers/shared-file?baseUrl=&path=   MESH_PEER_SHARED_FILE
 //   POST /runtime/emergency-stop            EMERGENCY_STOP
+//   GET  /runtime/emergency-stop            EMERGENCY_STOP_STATUS
 //
 // Bodies are the ones Studio's handlers return (shared modules under
 // src/main/services). Agents are addressed by file path, as the fleet map
@@ -22,7 +23,7 @@
 import { existsSync } from 'fs'
 import type { FastifyInstance } from 'fastify'
 import { appendOwnerMessageUnderLease } from '../../runtime/owner-message-append'
-import { KILL_TOOL_CALL_GRACE_MS, RuntimeGate, stopIncompleteError } from '../../runtime/runtime-gate'
+import { RuntimeGate } from '../../runtime/runtime-gate'
 import type { RuntimeService } from '../../runtime/runtime-service'
 import { mergeAdapterStates } from '../../services/adapter-status'
 import { getFleetBurnService } from '../../services/fleet-burn.service'
@@ -32,7 +33,7 @@ import { fetchPeerSharedFile, probePeerHealth } from '../../services/peer-fetch'
 import { readRecentToolsFromWorkspace } from '../../services/recent-tools'
 import { killAllTracked } from '../../utils/child-registry'
 import { canonicalizePath } from '../../utils/tracked-paths'
-import { stopToolCalls, stoppedToolCallsRunning } from '../../tools/tool-registry'
+import { stopIncompleteError, stopToolCalls, stoppedToolCallsRunning } from '../../tools/tool-registry'
 import { createDispatch, createEvent } from '../../../shared/types/adf-event.types'
 import type { ContentBlock } from '../../../shared/types/provider.types'
 import type { FleetMessageResult } from '../../../shared/types/ipc.types'
@@ -324,7 +325,7 @@ export function registerFleetRoutes(server: FastifyInstance, ctx: DaemonRouteCon
     })
     // Tool calls still in flight (one that ignores its agent's stop, or made
     // by a trigger lambda) are aborted and get a moment to return.
-    const stillRunning = await stopToolCalls(KILL_TOOL_CALL_GRACE_MS)
+    const stillRunning = await stopToolCalls()
     if (skipped.length === 0 && failed.length === 0) {
       if (stillRunning.length === 0) {
         console.log('[EmergencyStop] All agents stopped, mesh disabled.')

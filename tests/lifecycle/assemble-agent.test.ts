@@ -19,6 +19,7 @@ import {
 } from '../../src/main/runtime/agent-capability-profiles'
 import { TriggerEvaluator } from '../../src/main/runtime/trigger-evaluator'
 import { ToolRegistry } from '../../src/main/tools/tool-registry'
+import { runTask } from '../../src/main/runtime/task-run'
 import { withSource } from '../../src/main/runtime/execution-context'
 import { createDispatch, createEvent } from '../../src/shared/types/adf-event.types'
 import type { CreateAgentOptions } from '../../src/shared/types/adf-v02.types'
@@ -191,6 +192,22 @@ describe('assembled-agent load-time recovery and reconciliation', () => {
     // Not executor-managed: a lambda or the UI can still resolve it after restart.
     expect(workspace.getTask('task-lambda-hil')?.status).toBe('pending_approval')
     expect(workspace.getLogs(50).filter(log => log.event === 'task_orphaned')).toHaveLength(2)
+  })
+
+  it('leaves a stopped task run that has not returned to write its own row (restart on the open file)', async () => {
+    const { workspace } = makeLoadFixture(ws => ws.insertTask('task-late', 'sys_fetch', '{}', 'agent'))
+    let finish!: () => void
+    // A run that ignores its abort, as a tool that does not stop when asked.
+    const outcome = runTask(workspace, 'task-late', 'sys_fetch', () => {},
+      () => new Promise(resolve => { finish = () => resolve({ content: 'late', isError: false }) }))
+    workspace.abortTaskRuns() // the agent stopped
+    assembleFrom(workspace) // started again before the run returned
+
+    expect(workspace.getTask('task-late')?.status).toBe('running')
+    expect(workspace.getLogs(50).filter(log => log.event === 'task_orphaned')).toHaveLength(0)
+    finish()
+    await outcome
+    expect(workspace.getTask('task-late')).toMatchObject({ status: 'cancelled', error: 'Agent stopped before the task finished' })
   })
 
   it('warns but never rejects when the config does not match AgentConfigSchema', () => {

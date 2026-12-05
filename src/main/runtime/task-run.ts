@@ -32,20 +32,19 @@ export async function runTask(
   const signal = workspace.startTaskRun(taskId)
   if (!signal) return
   let result: ToolResult | null
+  let tracked = false
   try {
     result = await run(signal)
   } catch (err) {
     result = { content: err instanceof Error ? err.message : String(err), isError: true }
   } finally {
-    workspace.endTaskRun(taskId, signal)
+    tracked = workspace.endTaskRun(taskId, signal)
   }
-  // The file may have closed while the run was going on (its row then says so).
-  const write = (...args: Parameters<AdfWorkspace['updateTaskStatus']>): boolean => {
-    try { return workspace.updateTaskStatus(...args) } catch { return false }
-  }
+  // No longer tracked: the file closed while the run was going on, and its row says so.
+  if (!tracked) return
   if (signal.aborted) {
     const agentStopped = signal.reason === TASK_RUN_AGENT_STOPPED
-    if (write(taskId, 'cancelled', undefined, agentStopped ? TASK_RUN_AGENT_STOPPED.message : undefined) && !agentStopped) {
+    if (workspace.updateTaskStatus(taskId, 'cancelled', undefined, agentStopped ? TASK_RUN_AGENT_STOPPED.message : undefined) && !agentStopped) {
       report(taskId, tool, 'cancelled')
     }
     return
@@ -54,7 +53,7 @@ export async function runTask(
   const [status, value, error] = result.isError
     ? ['failed', undefined, result.content] as const
     : ['completed', result.content, undefined] as const
-  if (write(taskId, status, value, error)) {
+  if (workspace.updateTaskStatus(taskId, status, value, error)) {
     report(taskId, tool, status, value, error, result.endTurn ? { endTurn: true } : undefined)
   }
 }

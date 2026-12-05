@@ -6,7 +6,8 @@ import type { QueueHandoverEntry, AppUpdateState, AppUpdateCheckResult, Spellche
   AgentTemplateContents,
   ShippedTemplateId,
   WorkspaceDataScope,
-  EmergencyStopResult
+  EmergencyStopResult,
+  EmergencyStopStatus
 } from '../shared/types/ipc.types'
 import type { SubscriptionUsageHistoryRequest, SubscriptionUsageSample, SubscriptionUsageState } from '../shared/types/subscription-usage.types'
 import type { AgentConfig, AdfLogEntry, McpToolInfo, McpServerState, McpInstalledPackage, McpInstallProgress, McpServerLogEntry, LoopTokenUsage, ContextBaseline } from '../shared/types/adf-v02.types'
@@ -787,7 +788,7 @@ export interface AdfApi {
   // Emergency stop
   emergencyStop: () => Promise<EmergencyStopResult>
   /** The tool calls the last Kill stopped that have still not returned. */
-  emergencyStopStatus: () => Promise<{ stillRunning: string[] }>
+  emergencyStopStatus: () => Promise<EmergencyStopStatus>
 
   // Settings → Connections (studio-backend.json; applies at next launch)
   /** The view never contains the remote token, only whether one is saved. */

@@ -19,7 +19,7 @@ import { LOCAL_LABEL } from '../../../shared/runtime-name'
 import { loopColor } from '../../utils/loop-color'
 import { ContextBreakdownModal, formatTokens, resolveLoopThreshold } from './ContextBreakdownModal'
 import { SubscriptionPill } from './SubscriptionPill'
-import type { AppUpdateState, EmergencyStopResult, GenerationTiming } from '../../../shared/types/ipc.types'
+import { onlyToolCallsLeft, type AppUpdateState, type EmergencyStopResult, type GenerationTiming } from '../../../shared/types/ipc.types'
 import { CONNECTION_STATE_LABELS, type ConnectionCurrent, type RuntimeView } from '../../../shared/types/connection.types'
 import { runtimeIndicator, useCurrentConnection } from '../../stores/connection.store'
 import { runtimeHeader, useRuntimes } from '../../stores/runtimes.store'
@@ -38,7 +38,7 @@ function contextGaugeTooltip(u: TokenUsage, estimate: number | null, threshold: 
 
 /** What Kill reports once it has stopped everything, so the action is never silent. */
 export function killResultLabel(result: EmergencyStopResult | null | undefined): string {
-  if (result && toolCallsLeft(result)) return stopIncompleteLabel(result.stillRunning!.length)
+  if (result && onlyToolCallsLeft(result)) return stopIncompleteLabel(result.stillRunning!.length)
   if (result && result.success === false) return 'Partial stop'
   const n = result?.stoppedAgents
   const agents = n === undefined ? 'Stopped all agents' : `Stopped ${n} agent${n === 1 ? '' : 's'}`
@@ -49,39 +49,39 @@ function stopIncompleteLabel(toolCalls: number): string {
   return `Stop incomplete · ${toolCalls} tool call${toolCalls === 1 ? '' : 's'} still running`
 }
 
-/**
- * Every agent stopped and every part with them; only tool calls the stop
- * aborted had not returned yet. The stop is complete once they have.
- */
-function toolCallsLeft(result: EmergencyStopResult): boolean {
-  return !!result.stillRunning?.length && !result.skipped?.length && !result.failed?.length
-}
-
 /** The agents stopped: the whole stop held, or only tool calls are still running. */
 function agentsStopped(result: EmergencyStopResult | null | undefined): boolean {
-  return !result || result.success !== false || toolCallsLeft(result)
+  return !result || result.success !== false || onlyToolCallsLeft(result)
+}
+
+type StatusApi = Pick<ReturnType<typeof stopApi>, 'emergencyStopStatus'>
+
+/** What an incomplete stop's line waits for: the runtimes with tool calls still running, and the line once they have returned. */
+interface KillPending { apis: StatusApi[]; done: string }
+
+/** The pending part of one runtime's Kill result, when only tool calls are left. */
+function pendingOf(api: StatusApi, result: EmergencyStopResult | null | undefined): KillPending | undefined {
+  return result && onlyToolCallsLeft(result)
+    ? { apis: [api], done: killResultLabel({ success: true, stoppedAgents: result.stoppedAgents }) }
+    : undefined
 }
 
 /**
- * Resolves once the tool calls the runtime's last Kill left running have
- * returned: true then, false when the runtime stops answering. Asks once a second.
+ * Asks each runtime once a second until the tool calls its last Kill left
+ * running have returned: then `done`; "Runtime not reachable" when one stops
+ * answering; null as soon as `current()` says a newer Kill took the line.
  */
-async function toolCallsReturned(api: Pick<ReturnType<typeof stopApi>, 'emergencyStopStatus'>): Promise<boolean> {
-  for (;;) {
+async function whenToolCallsReturn({ apis, done }: KillPending, current: () => boolean): Promise<string | null> {
+  let waiting = apis
+  while (waiting.length > 0) {
     await new Promise((resolve) => setTimeout(resolve, 1000))
-    try {
-      if ((await api.emergencyStopStatus()).stillRunning.length === 0) return true
-    } catch {
-      return false
-    }
+    if (!current()) return null
+    const returned = await Promise.all(waiting.map((api) =>
+      api.emergencyStopStatus().then((status) => status.stillRunning.length === 0, () => null)))
+    if (returned.includes(null)) return 'Stop incomplete · Runtime not reachable'
+    waiting = waiting.filter((_, i) => !returned[i])
   }
-}
-
-/** The label that replaces "Stop incomplete" once the runtime's tool calls have returned (or it stopped answering). */
-async function completedKillLabel(api: Pick<ReturnType<typeof stopApi>, 'emergencyStopStatus'>, stoppedAgents: number | undefined): Promise<string> {
-  return (await toolCallsReturned(api))
-    ? killResultLabel({ success: true, stoppedAgents })
-    : 'Stop incomplete · Runtime not reachable'
+  return done
 }
 
 /** Kill's tooltip; it names the runtime it acts on only while runtime names show (more than one runtime). */
@@ -100,14 +100,15 @@ export const KILL_ALL_TIP = 'Stops all agents and the mesh on every server'
 interface KillResultsState { results: Record<string, string> }
 export const useKillResultsStore = create<KillResultsState>(() => ({ results: {} }))
 const killTimers = new Map<string, ReturnType<typeof setTimeout>>()
-/** Each key's latest Kill: a "Stop incomplete" line is replaced only by its own Kill's completion. */
+/** Each key's latest Kill: only it may change the key's line. */
 const killRuns = new Map<string, number>()
-export function showKillResult(key: string, text: string, opts?: { hold?: boolean }): void {
+
+/** Set `key`'s line; `expires`: it goes after a few seconds. */
+function setKillLine(key: string, text: string, expires: boolean): void {
   useKillResultsStore.setState((s) => ({ results: { ...s.results, [key]: text } }))
-  const previous = killTimers.get(key)
-  if (previous) clearTimeout(previous)
+  clearTimeout(killTimers.get(key))
   killTimers.delete(key)
-  if (opts?.hold) return
+  if (!expires) return
   killTimers.set(key, setTimeout(() => {
     killTimers.delete(key)
     useKillResultsStore.setState((s) => { const { [key]: _gone, ...rest } = s.results; return { results: rest } })
@@ -115,14 +116,16 @@ export function showKillResult(key: string, text: string, opts?: { hold?: boolea
 }
 
 /**
- * Show a Kill's line under `key`. "Stop incomplete" stays until `completed`
- * (the same Kill's completion) settles, unless a newer Kill on `key` came first.
+ * Show a Kill's line under `key` for a few seconds. With `pending` (tool calls
+ * still running) "Stop incomplete" stays until they have returned, then shows
+ * the completed stop, unless a newer Kill on `key` took the line first.
  */
-function showKill(key: string, text: string, completed?: Promise<string>): void {
+function showKill(key: string, text: string, pending?: KillPending): void {
   const run = (killRuns.get(key) ?? 0) + 1
   killRuns.set(key, run)
-  showKillResult(key, text, { hold: !!completed })
-  void completed?.then((done) => { if (killRuns.get(key) === run) showKillResult(key, done) })
+  const current = () => killRuns.get(key) === run
+  setKillLine(key, text, !pending)
+  if (pending) void whenToolCallsReturn(pending, current).then((line) => { if (line !== null && current()) setKillLine(key, line, true) })
 }
 const useKillResult = (key: string): string | null => useKillResultsStore((s) => s.results[key] ?? null)
 /** The key of the window's own Kill (the status bar's button). */
@@ -152,14 +155,9 @@ function clearStopped(runtime: Pick<RuntimeView, 'id'>): void {
  * result says what happened: what was stopped; "Partial stop" when a
  * runtime stopped only part; the runtimes not reached (down, or the call
  * failed) by name; "Stop incomplete" while tool calls a runtime stopped are
- * still running (killAllRuntimes' `completed` then resolves to the label once
- * they have all returned).
+ * still running (`pending`: shown until they have all returned).
  */
-export async function killAll(runtimes: readonly RuntimeView[]): Promise<string> {
-  return (await killAllRuntimes(runtimes)).text
-}
-
-async function killAllRuntimes(runtimes: readonly RuntimeView[]): Promise<{ text: string; completed?: Promise<string> }> {
+export async function killAll(runtimes: readonly RuntimeView[]): Promise<{ text: string; pending?: KillPending }> {
   const reachable = runtimes.filter((r) => r.state === 'connected')
   const missed = runtimes.filter((r) => r.state !== 'connected').map((r) => r.name)
   const settled = await Promise.allSettled(reachable.map((r) => stopApi(r).emergencyStop()))
@@ -169,7 +167,7 @@ async function killAllRuntimes(runtimes: readonly RuntimeView[]): Promise<{ text
   let reached = 0
   let firstError: string | null = null
   let toolCalls = 0
-  const waiting: Array<ReturnType<typeof stopApi>> = []
+  const waiting: StatusApi[] = []
   settled.forEach((outcome, i) => {
     const runtime = reachable[i]
     if (outcome.status === 'rejected') {
@@ -181,7 +179,7 @@ async function killAllRuntimes(runtimes: readonly RuntimeView[]): Promise<{ text
     reached++
     const result = outcome.value
     if (!agentsStopped(result)) { partial = true; return }
-    if (result && toolCallsLeft(result)) {
+    if (result && onlyToolCallsLeft(result)) {
       toolCalls += result.stillRunning!.length
       waiting.push(stopApi(runtime))
     }
@@ -193,11 +191,7 @@ async function killAllRuntimes(runtimes: readonly RuntimeView[]): Promise<{ text
   if (missed.length > 0) return { text: `Partial stop · Not reached: ${missed.join(', ')}` }
   if (partial) return { text: killResultLabel({ success: false }) }
   const done = killResultLabel({ success: true, stoppedAgents: counted ? stopped : undefined })
-  if (toolCalls === 0) return { text: done }
-  return {
-    text: stopIncompleteLabel(toolCalls),
-    completed: Promise.all(waiting.map(toolCallsReturned)).then((all) => all.every(Boolean) ? done : 'Stop incomplete · Runtime not reachable'),
-  }
+  return toolCalls === 0 ? { text: done } : { text: stopIncompleteLabel(toolCalls), pending: { apis: waiting, done } }
 }
 
 /*
@@ -300,8 +294,7 @@ export function StatusBar() {
   const handleEmergencyStop = async () => {
     try {
       const result = await window.adfApi.emergencyStop()
-      showKill(WINDOW_KILL, killResultLabel(result),
-        result && toolCallsLeft(result) ? completedKillLabel(window.adfApi, result.stoppedAgents) : undefined)
+      showKill(WINDOW_KILL, killResultLabel(result), pendingOf(window.adfApi, result))
       // A partial stop (daemon mode) may leave agents running: their own state events say which.
       if (!agentsStopped(result)) return
     } catch (err) {
@@ -609,7 +602,7 @@ function KillAllRow({ runtimes }: { runtimes: RuntimeView[] }) {
         armed={armed}
         tip={armed ? KILL_ALL_TIP : 'Nothing running'}
         label={armed ? KILL_ALL_TIP : 'Kill all: nothing running'}
-        onClick={() => { void killAllRuntimes(runtimes).then(({ text, completed }) => showKill('all', text, completed)) }}
+        onClick={() => { void killAll(runtimes).then(({ text, pending }) => showKill('all', text, pending)) }}
       >
         Kill all
       </PopoverKill>
@@ -666,14 +659,13 @@ function useRuntimeKill(runtime: RuntimeView) {
     try {
       const api = stopApi(runtime)
       const outcome = await api.emergencyStop()
-      showKill(runtime.id, killResultLabel(outcome),
-        outcome && toolCallsLeft(outcome) ? completedKillLabel(api, outcome.stoppedAgents) : undefined)
+      showKill(runtime.id, killResultLabel(outcome), pendingOf(api, outcome))
       // A partial stop may leave agents running: their own state events say which.
       if (!agentsStopped(outcome)) return
     } catch (err) {
       // The stop did not happen (the runtime was not reached); keep what the window shows.
       console.error(`[StatusBar] Emergency stop on ${runtime.name} failed:`, err)
-      showKillResult(runtime.id, `Not stopped: ${err instanceof Error ? err.message : String(err)}`)
+      showKill(runtime.id, `Not stopped: ${err instanceof Error ? err.message : String(err)}`)
       return
     }
     clearStopped(runtime)

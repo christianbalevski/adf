@@ -105,7 +105,7 @@ import { isValidAgentFileName } from '../../shared/utils/agent-file-name'
 import { STUDIO_WRITER, baseRevisionArg, conflictAnswer } from '../backend/edit-conflicts'
 import { assembleAgent, type AgentHostBindings, type AssembledAgent, type HostAttachment } from '../runtime/assemble-agent'
 import type { AgentProfileName } from '../runtime/agent-capability-profiles'
-import { KILL_IN_PROGRESS_ERROR, KILL_TOOL_CALL_GRACE_MS, RuntimeGate, stopIncompleteError } from '../runtime/runtime-gate'
+import { KILL_IN_PROGRESS_ERROR, RuntimeGate } from '../runtime/runtime-gate'
 import { MeshManager, type MeshInboxUpdate } from '../runtime/mesh-manager'
 import { BackgroundAgentManager, toDisplayState } from '../runtime/background-agent-manager'
 import { LeasedStartTracker, openHereOrLeasedElsewhere, processAgentLeases } from '../runtime/agent-lease'
@@ -123,7 +123,7 @@ import { agentProviderKeySource, createProvider, resolveAgentProviderConfig } fr
 import { providerSelectionChanged } from '../providers/provider-selection'
 import { ensureCoreToolDeclarations } from '../runtime/core-tool-declarations'
 import { seedMandatoryReasoningModels, setMandatoryReasoningPersister } from '../providers/ai-sdk-provider'
-import { ToolRegistry, stopToolCalls, stoppedToolCallsRunning } from '../tools/tool-registry'
+import { ToolRegistry, stopIncompleteError, stopToolCalls, stoppedToolCallsRunning } from '../tools/tool-registry'
 import { SysCodeTool, SysLambdaTool, SysGetConfigTool, SysFetchTool, CreateAdfTool, NpmInstallTool, NpmUninstallTool, FsTransferTool, ComputeExecTool, McpInstallTool, McpUninstallTool, McpRestartTool, StreamBindTool, StreamUnbindTool, StreamBindingsTool, buildToolDiscovery, type McpConnectOutcome } from '../tools/built-in'
 import { registerBuiltInTools } from '../tools/built-in/register-built-in-tools'
 import { StreamBindingManager } from '../runtime/stream-binding-manager'
@@ -8238,7 +8238,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       if (stillStarting > 0) console.warn(`[EmergencyStop] ${stillStarting} foreground start(s) still building; each disposes its agent when it finishes`)
       // Tool calls still in flight (one that ignores its agent's stop, or made
       // by a trigger lambda) are aborted and get a moment to return.
-      stillRunning = await stopToolCalls(KILL_TOOL_CALL_GRACE_MS)
+      stillRunning = await stopToolCalls()
     } finally {
       releaseKill()
     }

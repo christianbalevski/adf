@@ -2,7 +2,7 @@ import { describe, it, expect, afterAll, beforeEach } from 'vitest'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { unlinkSync, existsSync } from 'fs'
-import { AdfWorkspace, TASK_RUN_AGENT_STOPPED, TASK_RUN_CANCELLED, TASK_RUN_LEFT_RUNNING, type WorkspaceDataScope } from '../../../src/main/adf/adf-workspace'
+import { AdfWorkspace, TASK_RUN_AGENT_STOPPED, TASK_RUN_LEFT_RUNNING, type WorkspaceDataScope } from '../../../src/main/adf/adf-workspace'
 import { runTask } from '../../../src/main/runtime/task-run'
 
 /**
@@ -64,7 +64,6 @@ describe('cancelling a task', () => {
     scopes.length = 0
     expect(ws.cancelTask('task_e')).toBe(true)
     expect(signal.aborted).toBe(true)
-    expect(signal.reason).toBe(TASK_RUN_CANCELLED)
     // Nothing is written until the run has returned (runTask writes it).
     expect(ws.getTask('task_e')?.status).toBe('running')
     expect(taskSignals()).toBe(0)

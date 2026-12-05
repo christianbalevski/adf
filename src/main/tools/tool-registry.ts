@@ -28,10 +28,20 @@ export function currentToolSignal(): AbortSignal | undefined {
   return callContext.getStore()?.signal
 }
 
+/**
+ * Run `fn` outside any tool call. A turn is never part of the call that set
+ * it off (a msg_send to a local agent, an fs_write that fires a trigger), so
+ * the turn's own calls must not inherit that call's signal or task.
+ */
+export function outsideToolCall<T>(fn: () => T): T {
+  return callContext.exit(fn)
+}
+
 /** A tool call that has started and not yet returned. */
 interface ToolCallInFlight {
   name: string
   filePath?: string
+  /** Aborted by Kill (stopToolCalls) only. */
   controller: AbortController
   /** Resolves when the tool has returned. */
   done: Promise<void>
@@ -45,15 +55,18 @@ interface ToolCallInFlight {
  */
 const callsInFlight = new Set<ToolCallInFlight>()
 
-/** The calls the last stopToolCalls left running; trimmed as they return. */
-let leftRunning: ToolCallInFlight[] = []
+/**
+ * How long Kill waits, gate closed, for the tool calls it aborted to return.
+ * A call still running after it makes the stop incomplete.
+ */
+export const KILL_TOOL_CALL_GRACE_MS = 5_000
 
 /**
  * Kill's last step: abort every tool call in flight, whoever made it, and wait
  * up to `graceMs` for them to return. Returns the ones still running then
- * (see stoppedToolCallsRunning), each as `tool (agent.adf)`.
+ * (see stoppedToolCallsRunning).
  */
-export async function stopToolCalls(graceMs: number): Promise<string[]> {
+export async function stopToolCalls(graceMs = KILL_TOOL_CALL_GRACE_MS): Promise<string[]> {
   const stopping = [...callsInFlight]
   for (const call of stopping) call.controller.abort()
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -62,14 +75,17 @@ export async function stopToolCalls(graceMs: number): Promise<string[]> {
     new Promise<void>((resolve) => { timer = setTimeout(resolve, graceMs) }),
   ])
   clearTimeout(timer)
-  leftRunning = stopping.filter((call) => callsInFlight.has(call))
-  return leftRunning.map(describeCall)
+  return stoppedToolCallsRunning()
 }
 
-/** The tool calls the last Kill stopped that have still not returned. */
+/** The tool calls a Kill stopped that have still not returned, each as `tool (agent.adf)`. */
 export function stoppedToolCallsRunning(): string[] {
-  leftRunning = leftRunning.filter((call) => callsInFlight.has(call))
-  return leftRunning.map(describeCall)
+  return [...callsInFlight].filter((call) => call.controller.signal.aborted).map(describeCall)
+}
+
+/** Kill's error while tool calls it stopped are still running. */
+export function stopIncompleteError(stillRunning: readonly string[]): string {
+  return `Stop incomplete: tool calls still running: ${stillRunning.join(', ')}.`
 }
 
 /** `tool (agent.adf)`, or the tool alone for a call with no agent file. */
@@ -228,8 +244,9 @@ export class ToolRegistry {
     markActivity('tool', name)
     const agentId = context?.agentId
     const loop = ToolRegistry.safeLoopName(workspace)
+    const filePath = ToolRegistry.safeFilePath(workspace)
     const base: Record<string, unknown> = {
-      ...(ToolRegistry.safeFilePath(workspace) ? { filePath: ToolRegistry.safeFilePath(workspace) } : {}),
+      ...(filePath ? { filePath } : {}),
       name,
       ...(context?.toolUseId ? { id: context.toolUseId } : {}),
       input: stripInternalToolFlags(input),
@@ -247,7 +264,7 @@ export class ToolRegistry {
     let returned!: () => void
     const inFlight: ToolCallInFlight = {
       name,
-      filePath: ToolRegistry.safeFilePath(workspace),
+      filePath,
       controller: new AbortController(),
       done: new Promise<void>((resolve) => { returned = resolve }),
     }

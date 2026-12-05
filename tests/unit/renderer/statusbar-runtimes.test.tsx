@@ -244,9 +244,9 @@ describe('the Servers popover', () => {
       remote: { emergencyStop: async () => { throw new Error('host-1 is not connected') } },
     })
     const down = { ...REMOTE_2, state: 'not-connected' as const }
-    expect(await bar.killAll([LOCAL, REMOTE, down])).toBe('Partial stop · Not reached: host-2, host-1')
+    expect((await bar.killAll([LOCAL, REMOTE, down])).text).toBe('Partial stop · Not reached: host-2, host-1')
     expect(remote.names()).toEqual(['emergencyStop'])
-    expect(await bar.killAll([REMOTE])).toBe('Not stopped: host-1 is not connected')
+    expect((await bar.killAll([REMOTE])).text).toBe('Not stopped: host-1 is not connected')
   })
 
   it('Kill all with nothing running is disabled and says so', async () => {

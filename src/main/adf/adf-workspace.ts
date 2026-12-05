@@ -187,8 +187,6 @@ export { MAIN_LOOP }
 /** adf_meta key of the main loop's context baseline; side loops append `:<loop>`. */
 export const CONTEXT_BASELINE_META_KEY = 'context_baseline_tokens'
 
-/** The abort reason of a task run cancelTask stopped. */
-export const TASK_RUN_CANCELLED = new DOMException('The task was cancelled', 'AbortError')
 /** The abort reason of a task run stopped with its agent (abortTaskRuns). */
 export const TASK_RUN_AGENT_STOPPED = new DOMException('Agent stopped before the task finished', 'AbortError')
 /** The error of a task whose run was still running when its file closed. */
@@ -2603,10 +2601,21 @@ export class AdfWorkspace {
     return controller.signal
   }
 
-  /** The run that startTaskRun returned `signal` for has returned. A newer run of the same task is kept. */
-  endTaskRun(id: string, signal: AbortSignal): void {
+  /**
+   * The run that startTaskRun returned `signal` for has returned. A newer run
+   * of the same task is kept. False when the run was no longer tracked: the
+   * file closed meanwhile (closeTaskRuns wrote its row), or a newer run owns it.
+   */
+  endTaskRun(id: string, signal: AbortSignal): boolean {
     const runs = this.getRoot().taskRuns
-    if (runs.get(id)?.signal === signal) runs.delete(id)
+    if (runs.get(id)?.signal !== signal) return false
+    runs.delete(id)
+    return true
+  }
+
+  /** A run of this task started here has not returned yet (it may be aborted and still going). */
+  hasTaskRun(id: string): boolean {
+    return this.getRoot().taskRuns.has(id)
   }
 
   /**
@@ -2616,9 +2625,7 @@ export class AdfWorkspace {
    * is left to wake.
    */
   abortTaskRuns(): void {
-    for (const run of this.getRoot().taskRuns.values()) {
-      if (!run.signal.aborted) run.abort(TASK_RUN_AGENT_STOPPED)
-    }
+    for (const run of this.getRoot().taskRuns.values()) run.abort(TASK_RUN_AGENT_STOPPED)
   }
 
   /**
@@ -2637,7 +2644,7 @@ export class AdfWorkspace {
       return true
     }
     if (status !== 'running' || !run) return false
-    if (!run.signal.aborted) run.abort(TASK_RUN_CANCELLED)
+    run.abort()
     return true
   }
 

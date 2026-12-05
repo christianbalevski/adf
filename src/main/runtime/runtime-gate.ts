@@ -21,17 +21,6 @@
  */
 export const KILL_IN_PROGRESS_ERROR = 'Kill is still stopping agents. Start it again once it finishes.'
 
-/**
- * How long Kill waits, gate closed, for the tool calls it aborted to return
- * (stopToolCalls). A call still running after it makes the stop incomplete.
- */
-export const KILL_TOOL_CALL_GRACE_MS = 5_000
-
-/** Kill's error while tool calls it stopped are still running. */
-export function stopIncompleteError(stillRunning: readonly string[]): string {
-  return `Stop incomplete: tool calls still running: ${stillRunning.join(', ')}.`
-}
-
 class RuntimeGateImpl {
   private _stopped = false
   private _teardown = false
