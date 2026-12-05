@@ -66,7 +66,8 @@ export function encrypt(plaintext: Buffer, derivedKey: Buffer): { ciphertext: Bu
 export function decrypt(ciphertext: Buffer, derivedKey: Buffer, iv: Buffer): Buffer {
   const encrypted = ciphertext.subarray(0, ciphertext.length - AUTH_TAG_LENGTH)
   const authTag = ciphertext.subarray(ciphertext.length - AUTH_TAG_LENGTH)
-  const decipher = createDecipheriv('aes-256-gcm', derivedKey, iv)
+  // Pinned, or a ciphertext shorter than the tag opens against a tag prefix.
+  const decipher = createDecipheriv('aes-256-gcm', derivedKey, iv, { authTagLength: AUTH_TAG_LENGTH })
   decipher.setAuthTag(authTag)
   return Buffer.concat([decipher.update(encrypted), decipher.final()])
 }
