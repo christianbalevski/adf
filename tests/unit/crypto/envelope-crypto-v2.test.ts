@@ -122,6 +122,9 @@ describe('v2 key slots (spec §9.1, annex A9)', () => {
       expect(openKeySlotV2({ ...slot, ct: flipField(slot.ct) }, 'credentials', kp.secretKey)).toBeNull()
       expect(openKeySlotV2({ ...slot, iv: flipField(slot.iv) }, 'credentials', kp.secretKey)).toBeNull()
       expect(openKeySlotV2({ ...slot, wrapped_dek: flipField(slot.wrapped_dek) }, 'credentials', kp.secretKey)).toBeNull()
+      const lowOrderCt = fromB64u(slot.ct)
+      lowOrderCt.fill(0, 1088)
+      expect(openKeySlotV2({ ...slot, ct: b64u(lowOrderCt) }, 'credentials', kp.secretKey)).toBeNull()
     })
     it('runtime slot type -> owner (daemon label is not a valid owner recipient)', () => {
       const runtime = createKeySlotV2(dek, 'credentials', 'runtime', daemonLabel(kp.publicKey), kp.publicKey)

@@ -5,9 +5,10 @@ Thanks for your interest in contributing.
 ## Development setup
 
 Requires Node.js 24.22.1+ or 26.12.1+ (`^24.22.1 || ^26.12.1`).
-Earlier releases, and all of 23.x and 25.x, have a Brotli decoder memory
-corruption bug (CVE-2026-111497); the CLI, the daemon and the tests refuse to
-run on them. `npm run dev` runs the Studio on the Electron in `node_modules`
+Node.js 22 and earlier lack the native ML-KEM that ADF's post-quantum keys
+need. Earlier 24.x and 26.x releases, and all of 25.x, have a Brotli decoder
+memory corruption bug (CVE-2026-111497). The CLI, the daemon and the tests
+refuse to run on any of them. `npm run dev` runs the Studio on the Electron in `node_modules`
 (43 or newer), whatever Node.js you have.
 
 ```bash

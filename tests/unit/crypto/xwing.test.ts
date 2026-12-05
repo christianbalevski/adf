@@ -131,3 +131,18 @@ describe('X-Wing draft-connolly-cfrg-xwing-kem-11', () => {
     })
   })
 })
+
+describe('low-order X25519 point (departs from draft-11: throws, fails closed)', () => {
+  it('encapsulation to a public key whose X25519 half is all zero throws', () => {
+    const pk = Buffer.from(xwingGenerateKeyPair().publicKey)
+    pk.fill(0, 1184)
+    expect(() => xwingEncapsulate(pk)).toThrow()
+  })
+
+  it('decapsulation of a ciphertext whose X25519 half is all zero throws', () => {
+    const kp = xwingGenerateKeyPair()
+    const ct = Buffer.from(xwingEncapsulate(kp.publicKey).ciphertext)
+    ct.fill(0, 1088)
+    expect(() => xwingDecapsulate(ct, kp.secretKey)).toThrow()
+  })
+})

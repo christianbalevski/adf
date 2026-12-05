@@ -583,7 +583,8 @@ export function openPasswordSlotV2(slot: unknown, name: EnvelopeName, password: 
  * Validate a parsed `{v: 2, slots}` descriptor for envelope `name`. Returns
  * null for any other version (never a fallback), extra fields, 0 or > 64
  * slots, a malformed slot, a password slot outside credentials, or a
- * repeated type/recipient pair.
+ * repeated type/recipient pair. `value` must come from a parser that rejects
+ * duplicate JSON names (annex A1.1); JSON.parse silently keeps the last one.
  */
 export function parseEnvelopeDescriptorV2(value: unknown, name: EnvelopeName): EnvelopeDescriptorV2 | null {
   if (!isEnvelopeName(name) || !isPlainObject(value) || !hasExactKeys(value, ['v', 'slots'])) return null
@@ -664,10 +665,7 @@ export function resealEnvelopeRows(input: {
   }
 
   const opened: IdentityRowBytes[] = sealedRows.map(({ purpose, value }) => {
-    const plain =
-      Buffer.isBuffer(value) && value.length >= MIN_SEALED_ROW_LENGTH
-        ? gcmOpen(oldDek as Buffer, value.subarray(0, IV_LENGTH), value.subarray(IV_LENGTH), Buffer.alloc(0))
-        : null
+    const plain = Buffer.isBuffer(value) ? openWithDek(value, oldDek as Buffer) : null
     if (!plain) throw new Error(`resealEnvelopeRows: row "${purpose}" does not open under the old DEK`)
     return { purpose, value: plain }
   })

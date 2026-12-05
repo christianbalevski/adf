@@ -72,7 +72,8 @@ On such a release every `adf` command stops at once with
 Node.js 27 and later are refused the same way until ADF is tested on them.
 
 npm v0.8.3 and earlier declared `engines.node: ">=22"` and had no runtime
-check; v0.8.4 and later declare the range above and refuse other releases.
+check. v0.8.4 to v0.8.11 also admitted fixed Node.js 22 releases. Later
+versions declare the range above and refuse other releases.
 
 The check is the version number plus the fixed decoder's
 new error code, so a distribution package that backports the fix under an

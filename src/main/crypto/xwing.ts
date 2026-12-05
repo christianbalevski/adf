@@ -113,6 +113,8 @@ export function xwingGenerateKeyPair(): XWingKeyPair {
 /**
  * Encapsulate(pk) (draft-11 §5.4). Throws on a wrong-length key or an ML-KEM
  * key that fails the FIPS 203 §7.2 check (node:crypto refuses to import it).
+ * Also throws when the X25519 half is a low-order point: both native backends
+ * refuse an all-zero X25519 result, where the draft would return a value.
  */
 export function xwingEncapsulate(publicKey: Uint8Array): { sharedSecret: Buffer; ciphertext: Buffer } {
   const pk = requireLength(publicKey, XWING_PUBLIC_KEY_LENGTH, 'public key')
