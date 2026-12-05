@@ -553,12 +553,14 @@ Attestations are public and stored unencrypted, so the runtime can build the age
 | `id` | INTEGER PK | Autoincrement row id (insertion order). |
 | `issuer` | TEXT | DID of the signer. |
 | `subject` | TEXT | DID the attestation is about. The signature covers it, so an attestation cannot be moved to another identity. |
-| `role` | TEXT | `owner` \| `operator` \| `runtime` \| `clone` \| `rotation` \| other. |
+| `role` | TEXT | `owner` \| `operator` \| `runtime` \| `clone` \| `rotation` \| other. For `rotation`, the issuer is the previous agent DID (§8.1). |
 | `issued_at` | TEXT | ISO-8601. |
 | `expires_at` | TEXT | Optional ISO-8601 expiry. |
 | `scope` | TEXT | What the attestation covers (for `clone`: the prior agent DID). |
 | `signature` | TEXT | `ed25519:<base64>` over the canonical JSON of every field except `signature`. |
 | `raw_json` | TEXT | The signed canonical fields. Verification uses this column, not the other columns. |
+
+`raw_json` holds the whole attestation, including two fields that have no column. `v` is the format version: `2` signs the canonical JSON of every field except `signature`; an attestation without `v` is version 1 and signs only `issuer`, `subject`, `role`, `issued_at`, `expires_at` and `scope`. A verifier MUST fail any other `v`. `claims` is an optional JSON object that a version 2 issuer signs: at most 4096 bytes as canonical JSON, nested at most 8 levels, finite numbers and plain objects only, with no `__proto__` key; a whole version 2 attestation over 8192 bytes of canonical JSON fails verification. The runtime does not interpret `claims`, except keys beginning with `adf.`, which this specification defines (§8.1).
 
 #### `adf_tasks` — asynchronous tool calls and approvals
 
@@ -1330,7 +1332,7 @@ The hook cannot change tool authorization, cancellation or runtime callbacks.
 
 ### 5.22 Agent Card Overrides
 
-`card` overrides the agent card (§11.5): `endpoints` (`inbox`, `card`, `health`, `ws` URLs), `resolution`, and `publish_attestations` (default `false`). When `publish_attestations` is false, the card omits `owner` and `operator` attestations, so the card does not link the agent to its owner.
+`card` overrides the agent card (§11.5): `endpoints` (`inbox`, `card`, `health`, `ws` URLs), `resolution`, and `publish_attestations` (default `false`). When `publish_attestations` is false, the card omits `owner` and `operator` attestations, so the card does not link the agent to its owner. When it is true, the card also carries the `rotation` attestation about the current DID, if one exists, which names the previous DID (§8.1).
 
 ### 5.23 Stream Bindings
 
@@ -1626,7 +1628,11 @@ A runtime MUST give every new file a cryptographic identity when it creates the 
 | DID history | `adf_meta.adf_did_history` | Prior DIDs, oldest first, appended whenever `adf_did` is replaced or cleared. |
 | Parent reference | `adf_meta.adf_parent_did` | DID of the agent that created this file (or its `config.id` for files created before schema version 24). A reader resolves it in order: current DID, DID history, legacy `config.id`. |
 
-A `did:key` DID encodes the public key, so a key rotation produces a new DID. The runtime records continuity in `adf_did_history`; the local runtime trusts that record because it wrote it. A remote peer cannot verify continuity from the file.
+A `did:key` DID encodes the public key, so a key rotation produces a new DID. The runtime records continuity in `adf_did_history`; the local runtime trusts that record because it wrote it. A remote peer cannot verify continuity from that record.
+
+When a runtime replaces the DID while it can open and parse the old signing key, it MUST append a `rotation` attestation to `adf_attestations`. The attestation has `v` 2, is issued by the old DID about the new DID, and is signed by the old key. Its `claims` hold `adf.successor_signature`: `ed25519:<base64>`, the new key's signature over the canonical JSON of `{"context": "adf/did-rotation", "predecessor": <old DID>, "successor": <new DID>, "issued_at": <the attestation's issued_at>}`. A link is valid only when both signatures verify. A verifier walks back from a DID one valid link at a time and stops at the first DID that has no valid link, that has valid links from two different predecessors, or whose predecessor is already in the chain. An identity reset or a claim deletes the old key first, so it records no link, and the chain ends there.
+
+Rationale: `adf_did_history` is unsigned, so continuity needs a record that a peer holding the rotation attestations can check without trusting the runtime. The new key signs as well, so the holder of an old key cannot name another identity as its successor.
 
 A runtime MUST NOT delete a provisioned DID without recording it: an identity reset appends `adf_did` to `adf_did_history` and then sets `adf_did` to the empty string.
 
@@ -2490,3 +2496,12 @@ Revision 2026-11 of format version 0.2 changes no table, column, config field or
 3. *Management.* `loop_manage` may be granted to an inner loop, which may not update or delete itself, nor create, update or delete a loop with tools it does not hold itself.
 
 A runtime implementing revision 2026-10 rejects a file whose `loops[].tools` names one of the three tools above.
+
+### 17.4 Revision 2026-12
+
+Revision 2026-12 of format version 0.2 changes no table, column, config field or tool input schema. It adds one runtime requirement and defines two attestation fields:
+
+1. *Rotation links.* A runtime that replaces the DID while it can open and parse the old signing key appends a `rotation` attestation signed by the old and the new key (§8.1).
+2. *`v` and `claims`.* §3.3 now states the attestation format versions and the `claims` object that runtimes had already written to `raw_json`.
+
+A runtime implementing revision 2026-11 records rotations in `adf_did_history` only; its rotations end a chain.

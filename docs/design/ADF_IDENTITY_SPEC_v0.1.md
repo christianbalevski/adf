@@ -226,6 +226,8 @@ be re-signed by their issuer; a runtime re-signs as v2, on open, the v1 certs
 its own owner or runtime key issued (same fields and `issued_at`; only certs
 that verify), and the settings' runtime delegation at boot. An unknown `v`
 fails verification; a v1 verifier fails a v2 cert (it rebuilds the six fields).
+*Amendment (2026-12):* keys beginning with `adf.` are the runtime's; the
+one defined is `adf.successor_signature` on a `rotation` cert (§11).
 
 ## 4. Meta & settings key additions
 
@@ -368,6 +370,10 @@ copy before build.
 - **Content privacy of shared files** — a deliberate "export for sharing" that
   strips identity + loop/audit tables is a separate feature; envelopes are leak
   damage-control, not sharing privacy.
-- **Signed rotation chains** (old key attests new DID) for remote-peer
-  continuity — design slot exists (`role: 'rotation'` attestation), not built.
+- ~~**Signed rotation chains**~~ — built: `generateIdentityKeys` appends a
+  `rotation` cert (old key signs the cert, new key signs the link in
+  `claims`) whenever it can open the old key; `verifyRotationChain` walks it.
+  ADF_SPEC §8.1. Wipe and claim still break the chain (the old key is gone
+  first). Publishing the chain and consuming it are open: see
+  `docs/design/signed-actions.md`.
 - **Hardware-backed owner keys**, multi-owner files, threshold recovery.

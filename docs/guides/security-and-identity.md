@@ -41,6 +41,8 @@ The agent's `config.id` (a 12-character nanoid) still exists but is a **local ru
 
 **Rotation and history.** Claiming or re-keying an agent mints a new DID. The old one is never lost: it is appended to `adf_did_history`, so anything that referenced the agent by its old DID — most importantly child agents' parent references — still resolves. Lineage resolution is read-time (current DID → DID history → legacy `config.id`); child files are never rewritten when a parent rotates.
 
+`adf_did_history` is the runtime's own record, which a remote peer has no reason to trust. When the old key is still available at re-key (for example the daemon's `POST /agents/:id/identity/generate-keys` on an agent that has keys), the runtime also stores a `rotation` attestation, signed by both the old and the new key ([format](../../ADF_SPEC_v0.2.md#81-identity-model)). A peer that receives it can check that the new DID continues the old one. With **Publish owner attestation** on, the card carries the latest link, so it names the previous DID. Wiping the identity or claiming a file deletes the old key first, so the chain breaks there.
+
 ## Browser access and identity
 
 Browser sign-in authorizes access to a daemon; it does not create another owner
@@ -172,6 +174,7 @@ An attestation is a signed certificate: an issuer identity signs a statement abo
 | `owner` | Owner DID | "This agent is mine" | Replaced on re-key |
 | `operator` | Runtime DID | "This runtime operates this agent" | Replaced on re-key |
 | `clone` | Owner DID | "This identity was claimed over a prior one" (`scope` = old DID) | Append-only, permanent |
+| `rotation` | Previous agent DID | "The subject DID continues mine"; the new key countersigns in `claims` | Append-only, permanent |
 
 Reserved roles (`owner`, `operator`, `runtime`, `clone`, `rotation`) can only be written by the runtime — agents can never forge ownership certs. The signature covers every field including the subject, so a certificate cannot be replayed onto a different agent.
 
@@ -185,7 +188,7 @@ Agents can negotiate their own certificates: group membership, roles, capabiliti
 - `attestation_add` — store a cert someone issued about you. Validated at the boundary: verifying signature, subject must be your own DID, reserved roles rejected, duplicates idempotent.
 - `attestation_issue` — sign a cert about **another** DID with your agent key. Returned, not stored — attestations live with their subject. In the default `restricted_methods` list, so it requires [authorized code](authorized-code.md): signing certificates is a deliberate trust act.
 
-A cert can carry `claims`: any JSON object the issuer signs (up to 4 KB, 8 levels deep), such as a grant, a membership tier or the issuer's name. The runtime only checks the signature and the limits; it does not interpret claims, and a claim proves only that the issuer's key signed it.
+A cert can carry `claims`: any JSON object the issuer signs (up to 4 KB, 8 levels deep), such as a grant, a membership tier or the issuer's name. The runtime only checks the signature and the limits; it does not interpret claims, except keys beginning with `adf.`, which the [spec](../../ADF_SPEC_v0.2.md#81-identity-model) defines. A claim proves only that the issuer's key signed it.
 
 Certs are version 2: the signature covers every field but `signature`, so a field added or changed after signing breaks it. Version 1 certs (which signed only issuer, subject, role, issued_at, expires_at and scope) still verify. When a runtime opens an agent file, it re-signs as v2 every v1 cert that its own owner or runtime key issued; certs from other issuers stay as they are.
 
