@@ -55,6 +55,15 @@ describe.runIf(runXWing)('X-Wing draft-connolly-cfrg-xwing-kem-11', () => {
   describe('cross-check against @noble/post-quantum ml_kem768_x25519', () => {
     const ROUNDS = 8
 
+    // node:crypto has no derandomized ML-KEM encapsulation, so the vectors'
+    // ct cannot be reproduced by our module. Check that the reference used
+    // below reproduces them from eseed, so it is a valid draft-11 oracle.
+    it.each(fixture.vectors.map((v, i) => [i, v] as const))('the reference reproduces vector %i from eseed', (_i, v) => {
+      const { cipherText, sharedSecret } = ml_kem768_x25519.encapsulate(hex(v.pk), hex(v.eseed))
+      expect(Buffer.from(cipherText).toString('hex')).toBe(v.ct)
+      expect(Buffer.from(sharedSecret).toString('hex')).toBe(v.ss)
+    })
+
     it('derives identical public keys from random seeds', () => {
       for (let i = 0; i < ROUNDS; i++) {
         const seed = randomBytes(32)
