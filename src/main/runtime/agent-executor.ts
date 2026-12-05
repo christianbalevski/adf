@@ -3013,8 +3013,7 @@ export class AgentExecutor extends EventEmitter {
               timestamp: Date.now()
             })
 
-            // Guard: reject tool calls not in the enabled set. Runs before the
-            // `ask` intercept so a disabled ask is refused like any other tool.
+            // Guard: reject tool calls not in the enabled set.
             if (!toolSnapshot.enabledNames.has(toolBlock.name)) {
               toolResults.push({
                 type: 'tool_result',
@@ -3030,54 +3029,6 @@ export class AgentExecutor extends EventEmitter {
               this.emitSyntheticToolEvents(toolBlock.name!, toolBlock.id, toolBlock.input, {
                 content: `Tool "${toolBlock.name}" is not enabled.`, isError: true
               })
-              continue
-            }
-
-            // Ask tool: intercept and block until human responds
-            if (toolBlock.name === 'ask') {
-              const parsed = AskInputSchema.safeParse(toolBlock.input)
-              if (!parsed.success) {
-                const content = `Invalid ask input: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')}`
-                toolResults.push({ type: 'tool_result', tool_use_id: toolBlock.id, content, is_error: true })
-                this.emitEvent({
-                  type: 'tool_call_result',
-                  payload: { name: 'ask', id: toolBlock.id, result: { content, isError: true } },
-                  timestamp: Date.now()
-                })
-                this.emitSyntheticToolEvents('ask', toolBlock.id, toolBlock.input, { content, isError: true })
-                continue
-              }
-              const { questions } = parsed.data
-              const ask = this.requestAsk(questions)
-              const answers = await ask.answers
-              // The owner ended the turn while it asked: no answer came.
-              if (this._interruptRestart || this._ownerStateTransitionRequested) break
-              // Restore state after human responds
-              this.setState('tool_use')
-              // Answers are owner input awaiting a reply, like a chat; a form
-              // skipped entirely is not. Applied after this response is folded
-              // into the guard (below), since the answers came after it.
-              if (answers.some(a => a !== null)) ownerAnswered = true
-
-              const content = formatAskAnswers(questions, answers)
-              toolResults.push({
-                type: 'tool_result',
-                tool_use_id: toolBlock.id,
-                content,
-                is_error: false
-              })
-              this.emitEvent({
-                type: 'ask_response',
-                payload: { requestId: ask.requestId, result: content },
-                timestamp: Date.now()
-              })
-              this.emitEvent({
-                type: 'tool_call_result',
-                payload: { name: 'ask', id: toolBlock.id, result: { content, isError: false } },
-                timestamp: Date.now()
-              })
-              // `ask` is intercepted before the registry, so emit its tool.* pair here.
-              this.emitSyntheticToolEvents('ask', toolBlock.id, toolBlock.input, { content, isError: false })
               continue
             }
 
@@ -3312,12 +3263,25 @@ export class AgentExecutor extends EventEmitter {
 
             let rawResult: ToolResult
             try {
-              const ran = await this.runTurnTool(toolBlock.name!, toolBlock.input, this.session.getWorkspace(), toolBlock.id)
-              if (!ran) {
-                abandonedToolIds.add(toolBlock.id)
-                break
+              if (toolBlock.name === 'ask') {
+                // `ask` passes every gate above like any tool; only its run
+                // differs: it blocks on the owner instead of the registry.
+                const asked = await this.runAsk(toolBlock.id, toolBlock.input)
+                // The owner ended the turn while it asked: no answer came.
+                if (!asked) break
+                // Answers are owner input awaiting a reply, like a chat; a form
+                // skipped entirely is not. Applied after this response is folded
+                // into the guard (below), since the answers came after it.
+                if (asked.answered) ownerAnswered = true
+                rawResult = asked.result
+              } else {
+                const ran = await this.runTurnTool(toolBlock.name!, toolBlock.input, this.session.getWorkspace(), toolBlock.id)
+                if (!ran) {
+                  abandonedToolIds.add(toolBlock.id)
+                  break
+                }
+                rawResult = ran
               }
-              rawResult = ran
             } catch (toolError) {
               // Abort/quit mid-batch: persist the results already computed
               // before propagating. Discarding them leaves the assistant
@@ -3392,7 +3356,10 @@ export class AgentExecutor extends EventEmitter {
               }
             }
 
-            const { result, mediaBlocks, eventImageUrl } = this.shapeToolResult(toolBlock.name, rawResult)
+            // Ask answers are the owner's words, uncapped like a chat message.
+            const { result, mediaBlocks, eventImageUrl } = toolBlock.name === 'ask'
+              ? { result: rawResult, mediaBlocks: [], eventImageUrl: undefined }
+              : this.shapeToolResult(toolBlock.name, rawResult)
 
             toolResults.push({
               type: 'tool_result',
@@ -5731,6 +5698,33 @@ export class AgentExecutor extends EventEmitter {
       // A closing workspace (stop) must not turn the save into a turn error.
       return undefined
     }
+  }
+
+  /**
+   * Run an `ask` call: show the form and wait for the owner. Null when the
+   * owner ended the turn instead of answering. The registry never sees an
+   * ask, so its tool.* pair is emitted here.
+   */
+  private async runAsk(toolUseId: string, input: unknown): Promise<{ result: ToolResult; answered: boolean } | null> {
+    const parsed = AskInputSchema.safeParse(input)
+    if (!parsed.success) {
+      const content = `Invalid ask input: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')}`
+      this.emitSyntheticToolEvents('ask', toolUseId, input, { content, isError: true })
+      return { result: { content, isError: true }, answered: false }
+    }
+    const { questions } = parsed.data
+    const ask = this.requestAsk(questions)
+    const answers = await ask.answers
+    if (this._interruptRestart || this._ownerStateTransitionRequested) return null
+    this.setState('tool_use')
+    const content = formatAskAnswers(questions, answers)
+    this.emitEvent({
+      type: 'ask_response',
+      payload: { requestId: ask.requestId, result: content },
+      timestamp: Date.now()
+    })
+    this.emitSyntheticToolEvents('ask', toolUseId, input, { content, isError: false })
+    return { result: { content, isError: false }, answered: answers.some(a => a !== null) }
   }
 
   /**
