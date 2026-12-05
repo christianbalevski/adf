@@ -15,7 +15,7 @@ daemon. Quitting a client leaves the agents running.
 
 ## Install
 
-`adf` requires Node.js `^22.23.4 || ^24.22.1 || ^26.12.1`; see
+`adf` requires Node.js `^24.22.1 || ^26.12.1`; see
 [Node.js versions](#nodejs-versions).
 Native modules (SQLite, the OS keychain) come as prebuilt binaries for
 Windows, macOS (arm64, x64) and Linux (x64, arm64, glibc), so no compiler is
@@ -61,9 +61,9 @@ until you restart it. `adf --version` prints the installed version,
 
 `adf` and the daemon run on the Node.js on your system. The package's
 engine declaration and the runtime check both require
-`^22.23.4 || ^24.22.1 || ^26.12.1`: Node.js 22.x from 22.23.4,
-24.x from 24.22.1, or 26.x from 26.12.1.
-Earlier releases, and every 23.x and 25.x, ship a Brotli decoder with an
+`^24.22.1 || ^26.12.1`: Node.js 24.x from 24.22.1, or 26.x from 26.12.1.
+Node.js 22 and earlier lack the native ML-KEM that ADF's post-quantum keys
+need. Earlier 24.x and 26.x releases, and every 25.x, ship a Brotli decoder with an
 out-of-bounds write ([CVE-2026-111497](https://nodejs.org/en/blog/vulnerability/october-2026-security-releases)),
 and the daemon decodes Brotli it did not produce: web responses agents fetch
 (`Content-Encoding: br`) and audit history inside `.adf` files you import.

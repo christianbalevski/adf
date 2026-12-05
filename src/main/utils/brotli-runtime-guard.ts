@@ -15,6 +15,7 @@
  * Which decoder a process links decides, not `process.versions.brotli` (it
  * stays "1.2.0" / "1.1.0" on fixed Node builds):
  *  - Node.js: its vendored deps/brotli. Fixed in 22.23.4, 24.22.1 and 26.12.1;
+ *    ADF needs 24.x or later anyway (native ML-KEM for post-quantum keys);
  *    the same releases export zlib.constants.BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH,
  *    which is required as well. 23.x and 25.x are end-of-life and never got
  *    the fix. Later majors have it but are refused until they are tested
@@ -40,14 +41,15 @@ import { constants as zlibConstants } from 'node:zlib'
 import { compareVersions } from './version-compare'
 
 /** The engines range in package.json / packages/cli/package.json. */
-export const SAFE_NODE_RANGE = '^22.23.4 || ^24.22.1 || ^26.12.1'
+export const SAFE_NODE_RANGE = '^24.22.1 || ^26.12.1'
 
 /** First fixed release per Node.js line; lines not listed are refused. */
 const NODE_FLOORS: Readonly<Record<number, string>> = {
-  22: '22.23.4',
   24: '24.22.1',
   26: '26.12.1',
 }
+/** The oldest line ADF runs on: earlier ones lack native ML-KEM (node:crypto 'ml-kem-768'). */
+const FIRST_SUPPORTED_NODE_MAJOR = 24
 /** The newest line tested; later majors are refused until they are. */
 const LAST_TESTED_NODE_MAJOR = 26
 
@@ -69,7 +71,7 @@ export type BrotliRuntimeVerdict =
   | { safe: true; runtime: string }
   | { safe: false; runtime: string; reason: string; remedy: string }
 
-const NODE_REMEDY = `Install Node.js 22.23.4+, 24.22.1+ or 26.12.1+ (${SAFE_NODE_RANGE}) from https://nodejs.org and run adf again.`
+const NODE_REMEDY = `Install Node.js 24.22.1+ or 26.12.1+ (${SAFE_NODE_RANGE}) from https://nodejs.org and run adf again.`
 const ELECTRON_REMEDY = 'Update ADF Studio to the latest release; from source, run `npm ci` so node_modules has the locked Electron.'
 
 /** "22.23.4" of "v22.23.4-rc.1+build", and whether it is a prerelease. */
@@ -109,6 +111,9 @@ export function evaluateBrotliRuntime(facts: BrotliRuntimeFacts): BrotliRuntimeV
   if (!node) return { safe: false, runtime, reason: 'its version could not be read', remedy: NODE_REMEDY }
   if (node.pre) return { safe: false, runtime, reason: 'it is a prerelease build, which is not verified against CVE-2026-111497', remedy: NODE_REMEDY }
   const { major } = node
+  if (major < FIRST_SUPPORTED_NODE_MAJOR) {
+    return { safe: false, runtime, reason: `ADF needs Node.js ${FIRST_SUPPORTED_NODE_MAJOR} or later (native ML-KEM for post-quantum keys)`, remedy: NODE_REMEDY }
+  }
   if (major > LAST_TESTED_NODE_MAJOR) {
     return { safe: false, runtime, reason: `ADF is not tested on Node.js ${major}.x yet`, remedy: NODE_REMEDY }
   }
