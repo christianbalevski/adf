@@ -18,14 +18,8 @@ import {
   type KeySlotV2,
   type PasswordSlotV2
 } from '../../../src/main/crypto/envelope-crypto'
-import { xwingGenerateKeyPair, xwingSupported } from '../../../src/main/crypto/xwing'
+import { xwingGenerateKeyPair } from '../../../src/main/crypto/xwing'
 import { base58btcEncode } from '../../../src/main/crypto/identity-crypto'
-
-// Key slots need native ML-KEM (Node >= 24). See xwing.test.ts for the policy:
-// skipped on Node 22, required on Node >= 24. Password slots, descriptors and
-// rows need no ML-KEM and run everywhere.
-const nodeMajor = Number(process.versions.node.split('.')[0])
-const runKem = nodeMajor >= 24 || xwingSupported()
 
 const b64u = (b: Buffer): string => b.toString('base64url')
 const fromB64u = (s: string): Buffer => Buffer.from(s, 'base64url')
@@ -50,7 +44,7 @@ function flipField(value: string): string {
 const KEY_SLOT_FIELDS = ['alg', 'ct', 'iv', 'kem_key_id', 'recipient', 'type', 'wrapped_dek']
 const PASSWORD_SLOT_FIELDS = ['alg', 'iv', 'salt', 'type', 'wrapped_dek']
 
-describe.runIf(runKem)('v2 key slots (spec §9.1, annex A9)', () => {
+describe('v2 key slots (spec §9.1, annex A9)', () => {
   const cases: Array<[string, 'owner' | 'runtime', EnvelopeName, (pub: Buffer) => string]> = [
     ['owner slot, identity envelope', 'owner', 'identity', () => randomDid()],
     ['owner slot, credentials envelope', 'owner', 'credentials', () => randomDid()],
@@ -296,7 +290,7 @@ describe('v2 envelope descriptor', () => {
     expect(parseEnvelopeDescriptorV2({ v: 2, slots: Array(65).fill(pw) }, 'credentials')).toBeNull()
   })
 
-  it.runIf(runKem)('accepts up to 64 slots and rejects a duplicate type/recipient pair', () => {
+  it('accepts up to 64 slots and rejects a duplicate type/recipient pair', () => {
     const kp = xwingGenerateKeyPair()
     const did = randomDid()
     const owner = createKeySlotV2(generateDek(), 'identity', 'owner', did, kp.publicKey)

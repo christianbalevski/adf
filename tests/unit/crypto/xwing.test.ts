@@ -9,26 +9,13 @@ import {
   xwingDecapsulate,
   xwingEncapsulate,
   xwingGenerateKeyPair,
-  xwingKeyPairFromSeed,
-  xwingSupported
+  xwingKeyPairFromSeed
 } from '../../../src/main/crypto/xwing'
 import fixture from './fixtures/xwing-draft11-vectors.json'
 
-// Node 22 has no native ML-KEM; ADF 0.3 drops Node 22 (spec §13). The suite
-// skips there so the Node 22 CI job stays meaningful for everything else, and
-// FAILS on Node >= 24, where ML-KEM must be present (see the guard test).
-const nodeMajor = Number(process.versions.node.split('.')[0])
-const runXWing = nodeMajor >= 24 || xwingSupported()
-
 const hex = (s: string): Buffer => Buffer.from(s, 'hex')
 
-describe('X-Wing availability', () => {
-  it.runIf(nodeMajor >= 24)('node:crypto provides ML-KEM-768 on Node >= 24', () => {
-    expect(xwingSupported()).toBe(true)
-  })
-})
-
-describe.runIf(runXWing)('X-Wing draft-connolly-cfrg-xwing-kem-11', () => {
+describe('X-Wing draft-connolly-cfrg-xwing-kem-11', () => {
   it('fixture holds the three Appendix C vectors', () => {
     expect(fixture.source).toBe('https://www.ietf.org/archive/id/draft-connolly-cfrg-xwing-kem-11.txt')
     expect(fixture.vectors).toHaveLength(3)

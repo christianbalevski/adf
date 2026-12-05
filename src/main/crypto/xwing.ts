@@ -15,7 +15,16 @@
  * implementation in the tests.
  */
 
-import * as nodeCrypto from 'crypto'
+import {
+  createPrivateKey,
+  createPublicKey,
+  decapsulate,
+  diffieHellman,
+  encapsulate,
+  generateKeyPairSync,
+  randomBytes,
+  type KeyObject
+} from 'crypto'
 import { sha3_256, shake256 } from '@noble/hashes/sha3.js'
 
 export const XWING_SECRET_KEY_LENGTH = 32
@@ -45,20 +54,9 @@ export interface XWingKeyPair {
 }
 
 interface ExpandedKey {
-  kemPrivate: nodeCrypto.KeyObject
-  x25519Private: nodeCrypto.KeyObject
+  kemPrivate: KeyObject
+  x25519Private: KeyObject
   publicKey: Buffer
-}
-
-/** True when node:crypto offers ML-KEM-768 (Node >= 24.7; not Node 22). */
-export function xwingSupported(): boolean {
-  if (typeof nodeCrypto.encapsulate !== 'function' || typeof nodeCrypto.decapsulate !== 'function') return false
-  try {
-    nodeCrypto.generateKeyPairSync('ml-kem-768')
-    return true
-  } catch {
-    return false
-  }
 }
 
 function requireLength(value: Uint8Array, length: number, what: string): Buffer {
@@ -68,32 +66,25 @@ function requireLength(value: Uint8Array, length: number, what: string): Buffer 
   return Buffer.from(value.buffer, value.byteOffset, value.byteLength)
 }
 
-function requireNativeKem(): void {
-  if (typeof nodeCrypto.encapsulate !== 'function' || typeof nodeCrypto.decapsulate !== 'function') {
-    throw new Error(`X-Wing: this runtime has no native ML-KEM (Node ${process.versions.node}); Node >= 24.7 is required`)
-  }
-}
-
-function spkiRaw(key: nodeCrypto.KeyObject, length: number): Buffer {
-  const pub = key.type === 'public' ? key : nodeCrypto.createPublicKey(key)
+function spkiRaw(key: KeyObject, length: number): Buffer {
+  const pub = key.type === 'public' ? key : createPublicKey(key)
   const der = pub.export({ format: 'der', type: 'spki' })
   return Buffer.from(der.subarray(der.length - length))
 }
 
-function x25519Public(raw: Buffer): nodeCrypto.KeyObject {
-  return nodeCrypto.createPublicKey({ key: Buffer.concat([X25519_SPKI_HEADER, raw]), format: 'der', type: 'spki' })
+function x25519Public(raw: Buffer): KeyObject {
+  return createPublicKey({ key: Buffer.concat([X25519_SPKI_HEADER, raw]), format: 'der', type: 'spki' })
 }
 
 /** draft-11 §5.2 expandDecapsulationKey. */
 function expandDecapsulationKey(sk: Buffer): ExpandedKey {
-  requireNativeKem()
   const expanded = Buffer.from(shake256(sk, { dkLen: 96 }))
-  const kemPrivate = nodeCrypto.createPrivateKey({
+  const kemPrivate = createPrivateKey({
     key: Buffer.concat([MLKEM768_PKCS8_SEED_HEADER, expanded.subarray(0, 64)]),
     format: 'der',
     type: 'pkcs8'
   })
-  const x25519Private = nodeCrypto.createPrivateKey({
+  const x25519Private = createPrivateKey({
     key: Buffer.concat([X25519_PKCS8_HEADER, expanded.subarray(64, 96)]),
     format: 'der',
     type: 'pkcs8'
@@ -116,7 +107,7 @@ export function xwingKeyPairFromSeed(seed: Uint8Array): XWingKeyPair {
 
 /** GenerateKeyPair(): GenerateKeyPairDerand(random(32)). */
 export function xwingGenerateKeyPair(): XWingKeyPair {
-  return xwingKeyPairFromSeed(nodeCrypto.randomBytes(XWING_SECRET_KEY_LENGTH))
+  return xwingKeyPairFromSeed(randomBytes(XWING_SECRET_KEY_LENGTH))
 }
 
 /**
@@ -125,14 +116,13 @@ export function xwingGenerateKeyPair(): XWingKeyPair {
  */
 export function xwingEncapsulate(publicKey: Uint8Array): { sharedSecret: Buffer; ciphertext: Buffer } {
   const pk = requireLength(publicKey, XWING_PUBLIC_KEY_LENGTH, 'public key')
-  requireNativeKem()
   const pkM = pk.subarray(0, MLKEM_PUBLIC_KEY_LENGTH)
   const pkX = pk.subarray(MLKEM_PUBLIC_KEY_LENGTH)
-  const kemPublic = nodeCrypto.createPublicKey({ key: Buffer.concat([MLKEM768_SPKI_HEADER, pkM]), format: 'der', type: 'spki' })
-  const ephemeral = nodeCrypto.generateKeyPairSync('x25519')
+  const kemPublic = createPublicKey({ key: Buffer.concat([MLKEM768_SPKI_HEADER, pkM]), format: 'der', type: 'spki' })
+  const ephemeral = generateKeyPairSync('x25519')
   const ctX = spkiRaw(ephemeral.publicKey, X25519_LENGTH)
-  const ssX = nodeCrypto.diffieHellman({ privateKey: ephemeral.privateKey, publicKey: x25519Public(Buffer.from(pkX)) })
-  const { sharedKey: ssM, ciphertext: ctM } = nodeCrypto.encapsulate(kemPublic)
+  const ssX = diffieHellman({ privateKey: ephemeral.privateKey, publicKey: x25519Public(Buffer.from(pkX)) })
+  const { sharedKey: ssM, ciphertext: ctM } = encapsulate(kemPublic)
   if (ctM.length !== MLKEM_CIPHERTEXT_LENGTH || ssM.length !== XWING_SHARED_SECRET_LENGTH) {
     throw new Error('X-Wing: unexpected ML-KEM-768 output size')
   }
@@ -150,7 +140,7 @@ export function xwingDecapsulate(ciphertext: Uint8Array, secretKey: Uint8Array):
   const { kemPrivate, x25519Private, publicKey } = expandDecapsulationKey(sk)
   const ctM = ct.subarray(0, MLKEM_CIPHERTEXT_LENGTH)
   const ctX = Buffer.from(ct.subarray(MLKEM_CIPHERTEXT_LENGTH))
-  const ssM = nodeCrypto.decapsulate(kemPrivate, ctM)
-  const ssX = nodeCrypto.diffieHellman({ privateKey: x25519Private, publicKey: x25519Public(ctX) })
+  const ssM = decapsulate(kemPrivate, ctM)
+  const ssX = diffieHellman({ privateKey: x25519Private, publicKey: x25519Public(ctX) })
   return combiner(ssM, ssX, ctX, publicKey.subarray(MLKEM_PUBLIC_KEY_LENGTH))
 }
