@@ -59,6 +59,23 @@ describe('v2 envelope bytes match the annex', () => {
     expect(gcmOpen(key, fromB64u(slot.iv), fromB64u(slot.wrapped_dek), aad)).toEqual(dek)
   })
 
+  it.each(['identity', 'credentials'] as const)('runtime key slot to a trusted daemon label, %s envelope (A9)', (name) => {
+    const dek = generateDek()
+    const kp = xwingGenerateKeyPair()
+    // DaemonLabel: "daemon:" + 16 lowercase hex of the first 8 bytes of SHA-256(raw daemon pub).
+    const label = 'daemon:' + createHash('sha256').update(kp.publicKey).digest().subarray(0, 8).toString('hex')
+    const slot = createKeySlotV2(dek, name, 'runtime', label, kp.publicKey)
+
+    const kid = createHash('sha256').update(kp.publicKey).digest().subarray(0, 16)
+    expect(slot).toMatchObject({ type: 'runtime', alg: 'xwing-d11', recipient: label, kem_key_id: kid.toString('base64url') })
+    const ct = fromB64u(slot.ct)
+    const ss = Buffer.from(ml_kem768_x25519.decapsulate(ct, kp.secretKey))
+    const key = hkdf(ss, ct, Buffer.concat([Buffer.from(`adf/0.3/envelope/${name}/`, 'ascii'), kid]), 32)
+    const aad = `{"alg":"xwing-d11","kem_key_id":"${slot.kem_key_id}","name":"${name}","recipient":"${label}","type":"runtime","v":2}`
+
+    expect(gcmOpen(key, fromB64u(slot.iv), fromB64u(slot.wrapped_dek), aad)).toEqual(dek)
+  })
+
   it('password slot (A9: scrypt N=131072, r=8, p=1, L=32 and its AAD)', () => {
     const dek = generateDek()
     const password = 'pässword '
@@ -80,5 +97,16 @@ describe('v2 envelope bytes match the annex', () => {
     const aad = '{"envelope":"credentials","purpose":"mcp:a\\"b\\\\c\\u0001é","v":2}'
 
     expect(gcmOpen(dek, row.subarray(0, 12), row.subarray(12), aad)).toEqual(plaintext)
+  })
+
+  it('identity row: the raw 32-byte S_agent under crypto:signing:private_key (A9)', () => {
+    const dek = generateDek()
+    const seed = randomBytes(32)
+    const row = sealRowV2(seed, dek, 'identity', 'crypto:signing:private_key')
+
+    expect(row).toHaveLength(12 + 32 + 16)
+    const aad = '{"envelope":"identity","purpose":"crypto:signing:private_key","v":2}'
+
+    expect(gcmOpen(dek, row.subarray(0, 12), row.subarray(12), aad)).toEqual(seed)
   })
 })
