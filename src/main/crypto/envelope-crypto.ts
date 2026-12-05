@@ -540,8 +540,9 @@ export function openPasswordSlotV2(slot: unknown, name: EnvelopeName, password: 
  * Validate a parsed `{v: 2, slots}` descriptor for envelope `name`. Returns
  * null for any other version (never a fallback), extra fields, 0 or > 64
  * slots, a malformed slot, a password slot outside credentials, or a
- * repeated type/recipient pair. `value` must come from a parser that rejects
- * duplicate JSON names (annex A1.1); JSON.parse silently keeps the last one.
+ * repeated type/recipient pair. Parse the stored text with parseStrictJson
+ * (./strict-json), which rejects duplicate names at any depth (annex A1.1);
+ * JSON.parse silently keeps the last one.
  */
 export function parseEnvelopeDescriptorV2(value: unknown, name: EnvelopeName): EnvelopeDescriptorV2 | null {
   if (!isEnvelopeName(name) || !isPlainObject(value) || !hasExactKeys(value, ['v', 'slots'])) return null
