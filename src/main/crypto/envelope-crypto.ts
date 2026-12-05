@@ -623,7 +623,9 @@ export function resealEnvelopeRows(input: {
   }
 
   const opened: IdentityRowBytes[] = sealedRows.map(({ purpose, value }) => {
-    const plain = Buffer.isBuffer(value) ? openWithDek(value, oldDek as Buffer) : null
+    // openWithDek takes the last 16 bytes as the tag whatever the length, and
+    // a shorter row would leave a truncated tag that can still verify.
+    const plain = Buffer.isBuffer(value) && value.length >= MIN_SEALED_ROW_LENGTH ? openWithDek(value, oldDek as Buffer) : null
     if (!plain) throw new Error(`resealEnvelopeRows: row "${purpose}" does not open under the old DEK`)
     return { purpose, value: plain }
   })

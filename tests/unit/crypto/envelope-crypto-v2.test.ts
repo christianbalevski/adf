@@ -428,6 +428,27 @@ describe('resealEnvelopeRows (spec §9.1: fresh DEK, every row re-sealed)', () =
     ).toThrow(/does not open/)
   })
 
+  it('throws on a v1 row shorter than iv (12) + tag (16), even when its truncated tag verifies', () => {
+    // v1 decrypt() takes the last 16 bytes as the tag. For a 24-byte row
+    // that is ciphertext[0:8] and a 4-byte tag, and a decipher without a
+    // fixed tag length accepts a 4-byte prefix of the real tag. So an 8-byte
+    // secret sealed as iv || ct(8) || tag(16), cut to iv || ct(8) || tag[0:4],
+    // still "opens" unless the 28-byte minimum is checked first.
+    const secret = Buffer.from('8 bytes!')
+    const full = sealWithDek(secret, oldDek)
+    expect(full).toHaveLength(36)
+    const truncated = Buffer.concat([full.subarray(0, 20), full.subarray(20, 24)])
+    expect(truncated).toHaveLength(24)
+    expect(() =>
+      resealEnvelopeRows({ name: 'credentials', oldDek, sealedRows: [{ purpose: 'mcp:a:token', value: truncated }], plainRows: [] })
+    ).toThrow(/mcp:a:token/)
+    // An empty plaintext seals to exactly 28 bytes and still re-seals.
+    const empty = sealWithDek(Buffer.alloc(0), oldDek)
+    expect(empty).toHaveLength(28)
+    const ok = resealEnvelopeRows({ name: 'credentials', oldDek, sealedRows: [{ purpose: 'mcp:a:token', value: empty }], plainRows: [] })
+    expect(openRowV2(ok.rows[0].value, ok.dek, 'credentials', 'mcp:a:token')).toEqual(Buffer.alloc(0))
+  })
+
   it('refuses purposes outside the envelope, duplicates and bad DEKs', () => {
     expect(envelopeForPurpose('crypto:signing:public_key')).toBeNull()
     expect(() =>
