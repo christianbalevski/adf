@@ -35,8 +35,15 @@
  *
  * No override: there is deliberately no env var or flag that admits a
  * vulnerable runtime.
+ *
+ * The same check refuses a runtime whose node:crypto lacks ML-KEM-768 or
+ * ML-DSA-65 (ADF 0.3 keys need both), found by trying to generate a key pair
+ * of each, not inferred from the version: a Node.js linked against an older
+ * OpenSSL, or an Electron whose BoringSSL lacks one, reports a supported
+ * version without having them.
  */
 
+import { generateKeyPairSync } from 'node:crypto'
 import { constants as zlibConstants } from 'node:zlib'
 import { compareVersions } from './version-compare'
 
@@ -65,6 +72,8 @@ export interface BrotliRuntimeFacts {
   versions: Readonly<Record<string, string | undefined>>
   /** zlib.constants.BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH */
   blockSwitchErrno: number | undefined
+  /** Whether node:crypto generated a key pair of each algorithm. */
+  postQuantum: Readonly<{ mlKem768: boolean; mlDsa65: boolean }>
 }
 
 export type BrotliRuntimeVerdict =
@@ -91,6 +100,15 @@ function chromiumAtLeastFloor(text: string | undefined): boolean {
   return /^\d+\.\d+\.\d+\.\d+$/.test(text ?? '') && compareVersions(text!, CHROMIUM_FLOOR) >= 0
 }
 
+/** Why the runtime lacks a post-quantum primitive ADF needs, or null. */
+function missingPostQuantum(facts: BrotliRuntimeFacts): string | null {
+  const missing = [
+    ...(facts.postQuantum.mlKem768 ? [] : ['ML-KEM-768']),
+    ...(facts.postQuantum.mlDsa65 ? [] : ['ML-DSA-65']),
+  ]
+  return missing.length === 0 ? null : `its node:crypto lacks ${missing.join(' and ')}, which ADF needs for post-quantum keys`
+}
+
 /** Pure decision, for tests and for the error text. */
 export function evaluateBrotliRuntime(facts: BrotliRuntimeFacts): BrotliRuntimeVerdict {
   const { versions } = facts
@@ -100,6 +118,8 @@ export function evaluateBrotliRuntime(facts: BrotliRuntimeFacts): BrotliRuntimeV
     if (!electron || electron.pre || !atLeast(electron, ELECTRON_FLOOR) || !chromiumAtLeastFloor(versions.chrome)) {
       return { safe: false, runtime, reason: `its Chromium Brotli decoder is not one verified to have the CVE-2026-111497 fix (needs a stable Electron ${ELECTRON_FLOOR}+ on Chromium ${CHROMIUM_FLOOR}+)`, remedy: ELECTRON_REMEDY }
     }
+    const pq = missingPostQuantum(facts)
+    if (pq) return { safe: false, runtime, reason: pq, remedy: ELECTRON_REMEDY }
     return { safe: true, runtime }
   }
   if (versions.bun !== undefined || versions.deno !== undefined) {
@@ -127,12 +147,31 @@ export function evaluateBrotliRuntime(facts: BrotliRuntimeFacts): BrotliRuntimeV
   if (facts.blockSwitchErrno !== BLOCK_SWITCH_ERRNO) {
     return { safe: false, runtime, reason: 'its zlib lacks the fixed Brotli decoder (no BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH), so it is not an official fixed build', remedy: NODE_REMEDY }
   }
+  const pq = missingPostQuantum(facts)
+  if (pq) return { safe: false, runtime, reason: pq, remedy: NODE_REMEDY }
   return { safe: true, runtime }
+}
+
+/** True if `generate` (a node:crypto key generation) does not throw. */
+function canGenerate(generate: () => unknown): boolean {
+  try {
+    generate()
+    return true
+  } catch {
+    return false
+  }
 }
 
 function currentFacts(): BrotliRuntimeFacts {
   const constants = zlibConstants as unknown as Record<string, number | undefined>
-  return { versions: process.versions, blockSwitchErrno: constants.BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH }
+  return {
+    versions: process.versions,
+    blockSwitchErrno: constants.BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH,
+    postQuantum: {
+      mlKem768: canGenerate(() => generateKeyPairSync('ml-kem-768')),
+      mlDsa65: canGenerate(() => generateKeyPairSync('ml-dsa-65')),
+    },
+  }
 }
 
 export function refusalMessage(verdict: Extract<BrotliRuntimeVerdict, { safe: false }>): string {
