@@ -45,7 +45,7 @@ export function authorizedCodeIn(
  * every reading is checked: a reference cannot pass here under one reading
  * and run authorized under another.
  */
-export function authorizedFileOf(ref: string, workspace: Pick<AdfWorkspace, 'isFileAuthorized'>): string | null {
+function authorizedFileOf(ref: string, workspace: Pick<AdfWorkspace, 'isFileAuthorized'>): string | null {
   const paths = new Set<string>()
   for (const r of [ref, ref.replace(/^\.\//, '')]) {
     paths.add(r)

@@ -62,12 +62,7 @@ export class SystemScopeHandler {
     // as env vars ($EVENT_TYPE, $TIMER_ID, ...) instead of a function arg.
     if (lambda && lambda.endsWith('.sh')) {
       const scriptPath = lambda.replace(/^\.\//, '')
-      // A lambda target is a binding the owner made or approved (an agent's
-      // timer on authorized code needs approval when it is set), so an
-      // authorized script runs with its authority here, as a .ts lambda does.
-      // Granted only for a plain path, so the gate covers that one command.
-      const authorized = /^[\p{L}\p{N}_./@+-]+$/u.test(scriptPath) && this.workspace.isFileAuthorized(scriptPath)
-      await this.executeShellCommand(`./${scriptPath}`, dispatch, authorized)
+      await this.executeShellCommand(`./${scriptPath}`, dispatch)
       return undefined
     }
 
@@ -245,7 +240,7 @@ if (typeof ${fnName} === 'function') {
    * Execute a shell command string as a system-scope trigger action.
    * The shell tool must be registered in the tool registry.
    */
-  private async executeShellCommand(command: string, dispatch: AdfEventDispatch, authorized = false): Promise<void> {
+  private async executeShellCommand(command: string, dispatch: AdfEventDispatch): Promise<void> {
     const { event } = dispatch
     const triggerName = Object.entries(TRIGGER_TO_EVENT_TYPE).find(([, v]) => v === event.type)?.[0] ?? event.type
     console.log(`[Shell] Executing trigger command: "${command}" (trigger: ${event.type})`)
@@ -266,6 +261,15 @@ if (typeof ${fnName} === 'function') {
       const toolRegistry = this.adfCallHandler.getToolRegistry()
 
       const ast = parse(command)
+      // A trigger target or timer is a binding the owner made or approved (an
+      // agent's timer on authorized code needs approval when it is set). So
+      // when the whole command is one authorized file, `./path` with nothing
+      // else, it runs with that file's authority, as a .ts lambda does. Any
+      // other command runs unauthorized: no one here can approve more.
+      const only = ast.kind === 'pipeline' && ast.stages.length === 1 ? ast.stages[0] : null
+      const authorized = !!only && only.name.startsWith('./') && only.args.length === 0 &&
+        only.redirects.length === 0 && !only.heredoc && !only.assignments?.length &&
+        this.workspace.isFileAuthorized(only.name.slice(2))
       const startTime = performance.now()
       const result = await executeNode(ast, '', {
         workspace: this.workspace,
@@ -274,9 +278,7 @@ if (typeof ${fnName} === 'function') {
         env,
         // System-scope triggers have no interactive authorizer, so restricted
         // tools fail closed (no onApprovalRequired). A trigger that must use a
-        // restricted tool points its lambda at an authorized .sh script, which
-        // then runs with the bypass. A `command` that names an authorized
-        // script is refused: no one here can approve it.
+        // restricted tool points at an authorized script (above).
         gate: { command, authorized },
       })
       const durationMs = +(performance.now() - startTime).toFixed(2)

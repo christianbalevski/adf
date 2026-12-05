@@ -51,15 +51,15 @@ function authorizedRegistry(registry: ToolRegistry): ToolRegistry {
 }
 
 /** Ask the owner before an unauthorized shell runs or schedules authorized
- *  code (runtime/authorized-code-binding.ts). Returns why it may not, or null
- *  to go ahead. A shell with no approver (a trigger's `command`) cannot ask,
- *  so it is refused. */
-async function approveAuthorizedCode(gate: ShellGate | undefined, tool: string, file: string): Promise<string | null> {
+ *  code (runtime/authorized-code-binding.ts), showing the tool input that
+ *  names it. Returns why it may not, or null to go ahead. A shell with no
+ *  approver (a trigger's command) cannot ask, so it is refused. */
+async function approveAuthorizedCode(gate: ShellGate | undefined, tool: string, input: Record<string, unknown>, file: string): Promise<string | null> {
   if (!gate?.onApprovalRequired) {
     return `"${file}" is authorized code, and running it from here needs the owner's approval, which this shell cannot ask for. ` +
-      "To run an authorized script from a trigger or timer, put its path in the target's lambda field instead of a command."
+      "A trigger or timer runs an authorized script with its authority when its lambda, or its whole command, is just the script's path."
   }
-  const approved = await gate.onApprovalRequired(tool, gate.command ?? tool)
+  const approved = await gate.onApprovalRequired(tool, gate.command ?? tool, input)
   return approved ? null : `Tool "${tool}" was rejected by the user.`
 }
 
@@ -76,7 +76,7 @@ export function authorizedCodeGatedRegistry(registry: ToolRegistry, gate: ShellG
       if (prop === 'executeTool') {
         return async (name: string, input: unknown, ws: AdfWorkspace, ...rest: unknown[]) => {
           const file = authorizedCodeIn(name, input, ws)
-          const refused = file ? await approveAuthorizedCode(gate, name, file) : null
+          const refused = file ? await approveAuthorizedCode(gate, name, input as Record<string, unknown>, file) : null
           if (refused) return { content: refused, isError: true }
           return (target.executeTool as (...a: unknown[]) => unknown)(name, input, ws, ...rest)
         }
@@ -272,7 +272,7 @@ async function executeShellScript(path: string, ctx: CommandContext): Promise<Co
   // Running an authorized script from an unauthorized pipeline borrows the
   // owner's authority, so the owner is asked, as for `./job.ts`.
   if (authorized && !ctx.gate?.authorized) {
-    const refused = await approveAuthorizedCode(ctx.gate, 'sys_lambda', path)
+    const refused = await approveAuthorizedCode(ctx.gate, 'sys_lambda', { source: path }, path)
     if (refused) return err(`./${path}: ${refused}`, EXIT.INTERCEPTED)
   }
   const gate: ShellGate = { ...(ctx.gate ?? {}), authorized }

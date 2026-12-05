@@ -3463,11 +3463,14 @@ export class AdfDatabase {
     this.stmts.getFileMeta = this.db.prepare(
       'SELECT path, mime_type, size, protection, authorized, created_at, updated_at FROM adf_files WHERE path = ?'
     )
+    // A move deauthorizes, as a write does: triggers and timers bind code by
+    // path, so moving an authorized file onto a path a binding already names
+    // would decide when it runs without the owner. The owner re-authorizes.
     this.stmts.renameFile = this.db.prepare(
-      'UPDATE adf_files SET path = ?, updated_at = ? WHERE path = ?'
+      'UPDATE adf_files SET path = ?, authorized = 0, updated_at = ? WHERE path = ?'
     )
     this.stmts.renameFolder = this.db.prepare(
-      'UPDATE adf_files SET path = ? || substr(path, ?), updated_at = ? WHERE path LIKE ?'
+      'UPDATE adf_files SET path = ? || substr(path, ?), authorized = 0, updated_at = ? WHERE path LIKE ?'
     )
     this.stmts.setFileProtection = this.db.prepare(
       'UPDATE adf_files SET protection = ?, updated_at = ? WHERE path = ?'

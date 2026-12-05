@@ -224,13 +224,13 @@ export class AdfCallHandler {
     }
     // Unauthorized code may not run or schedule authorized code (sys_lambda,
     // a timer's or a WebSocket's lambda): it would borrow the owner's
-    // authority at a time it chose. Code has no one to ask, so it is refused;
-    // the loop's own call goes to the owner for approval.
+    // authority at a time it chose. Here it is refused; the loop's own call,
+    // and the shell's, go to the owner for approval.
     const authorizedFile = authorized ? null : authorizedCodeIn(method, args, this.workspace)
     if (authorizedFile) {
       this.logCall('warn', 'call_rejected', method, `Unauthorized code cannot run authorized code "${authorizedFile}"`)
       return {
-        error: `Cannot call authorized code from unauthorized context: "${authorizedFile}" is authorized, so ${method} may name it only from authorized code. Make the call from your turn instead, where the owner is asked to approve it.`,
+        error: `Cannot call authorized code from unauthorized context: "${authorizedFile}" is authorized, so ${method} may name it only from authorized code. Make the call from the agent's turn, where the owner is asked to approve it, or from an authorized file.`,
         errorCode: 'REQUIRES_AUTHORIZED_CALLER'
       }
     }

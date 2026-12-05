@@ -33,7 +33,7 @@ A single boolean flag — `authorized` — on each file in `adf_files`. The runt
 |---------|-------------|
 | **Authorized file** | A file in `adf_files` with `authorized = true`. Only settable by the owner (via Studio UI) or by already-authorized code (gateway pattern). |
 | **Restricted method** | A code execution method listed in `code_execution.restricted_methods`. Can only be called from authorized code. |
-| **Write deauthorizes** | Any write to an authorized file via `fs_write` automatically sets `authorized = false`. The content changed — the authorization is no longer valid. |
+| **Write deauthorizes** | Any write to an authorized file via `fs_write` automatically sets `authorized = false`. The content changed — the authorization is no longer valid. Moving or renaming a file (or its folder) deauthorizes it too: triggers and timers name code by path. |
 | **Authorization is orthogonal to protection** | A file can be authorized but unprotected (`authorized: true, protection: "none"`), or protected but unauthorized. They control different things. |
 
 ## How Authorization Flows
@@ -57,7 +57,11 @@ The key rule: **authorized code always requires human awareness.** System channe
 
 "Always approve" is not offered on these prompts: it unrestricts the tool, and the next call naming authorized code would ask again. To let something run authorized code on a schedule without asking each time, set the timer yourself in Studio, or have authorized code set it.
 
-The check happens when the timer is set. A timer row does not record who set it, so a timer the agent pointed at an unauthorized file runs that file with authority if you authorize the file later. Before you authorize a file, check the Timers panel for timers that already point at it.
+The check happens when the timer is set. A timer row does not record who set it, so a timer the agent pointed at an unauthorized file runs that file with authority if you authorize the file later; the same holds for timers the agent set on authorized code before this check existed. Before you authorize a file, and after upgrading, check the Timers panel for timers that point at authorized files.
+
+A system-scope trigger or timer runs an authorized script with its authority when its `lambda` is the script. A trigger's `command` does the same when it is just `./path/to/script` with nothing else. A `command` that does more cannot ask anyone, so a step in it that would run authorized code is refused.
+
+Unauthorized code that calls `adf.adf_shell` gets the shell's behavior, not a refusal: a command in it that runs or schedules authorized code asks the owner, as a restricted tool does. The same is true for authorized code calling `adf.adf_shell`: the shell does not take on its caller's authorization.
 
 ### Call Chain Rules
 
@@ -188,7 +192,7 @@ These paths **cannot** set the `authorized` flag:
 
 ## Write Deauthorization
 
-Any write to an authorized file via `fs_write` automatically sets `authorized = false`. This is enforced at the database layer — the `UPDATE` statement unconditionally sets `authorized = 0`:
+Any write to an authorized file via `fs_write` automatically sets `authorized = false`, and so does moving or renaming it. This is enforced at the database layer — the `UPDATE` statement unconditionally sets `authorized = 0`:
 
 ```sql
 UPDATE adf_files SET content = ?, mime_type = ?, size = ?, authorized = 0, updated_at = ? WHERE path = ?

@@ -166,6 +166,34 @@ describe('the loop sets a system timer on authorized code', () => {
     }
   })
 
+  it('the shell\'s approval for authorized code withholds "Always approve" too', async () => {
+    const { agent } = await agentWith(new ScriptedProvider('say', { text: 'hi' }))
+    try {
+      // What assemble-agent sends for `at ... lib/admin.ts:run` in adf_shell.
+      const approval = agent.executor.requestApproval('sys_set_timer', { ...adminTimer, command: 'at --delay 1m --scope system lib/admin.ts:run' })
+      const pending = await pendingApproval(agent)
+      expect(pending.canAlwaysApprove).toBe(false)
+      agent.executor.resolveHilTask(pending.requestId, false)
+      expect(await approval).toBe(false)
+    } finally {
+      await agent.disposeAsync()
+    }
+  })
+
+  it('moving an authorized file onto a path a timer names deauthorizes it', async () => {
+    // Set a timer on a path that holds nothing (no prompt), then move the
+    // owner's file there: the timer must not run it with authority.
+    const { workspace, agent } = await agentWith(new ScriptedProvider('sys_set_timer', { ...adminTimer, lambda: 'lib/x.ts:run' }))
+    try {
+      await agent.executor.executeTurn(chat())
+      expect(workspace.getTimers().map(t => t.lambda)).toEqual(['lib/x.ts:run'])
+      expect(workspace.renameInternalFile(ADMIN, 'lib/x.ts')).toBe(true)
+      expect(workspace.isFileAuthorized('lib/x.ts')).toBe(false)
+    } finally {
+      await agent.disposeAsync()
+    }
+  })
+
   it('a timer on the agent\'s own code needs no approval', async () => {
     const { workspace, agent } = await agentWith(new ScriptedProvider('sys_set_timer', { ...adminTimer, lambda: 'lib/mine.ts:run' }))
     try {
@@ -229,6 +257,7 @@ describe('the shell runs or schedules authorized code', () => {
     }
     const executed: string[] = []
     const asked: string[] = []
+    const inputs: Array<Record<string, unknown> | undefined> = []
     const registry: any = {
       executeTool: vi.fn(async (name: string, input: any) => {
         executed.push(name)
@@ -254,27 +283,29 @@ describe('the shell runs or schedules authorized code', () => {
       limits: { execution_timeout_ms: 5000 },
     }
     const tool = new ShellTool(registry, workspace, config, null)
-    tool.onApprovalRequired = async (t) => { asked.push(t); return approve(t) }
+    tool.onApprovalRequired = async (t, _command, input) => { asked.push(t); inputs.push(input); return approve(t) }
     const run = async (command: string) => JSON.parse((await tool.execute({ command }, workspace)).content as string)
-    return { run, executed, asked }
+    return { run, executed, asked, inputs }
   }
 
   it.each([
     ['at', `at --delay 1m --scope system ${ADMIN}:run`],
     ['adf', `adf sys_set_timer '${JSON.stringify(adminTimer)}'`],
-  ])('a timer through %s asks; a rejection sets none', async (_label, command) => {
-    const { run, executed, asked } = shell(() => false)
+  ])('a timer through %s asks, showing the lambda; a rejection sets none', async (_label, command) => {
+    const { run, executed, asked, inputs } = shell(() => false)
     const r = await run(command)
     expect(asked).toEqual(['sys_set_timer'])
+    expect(inputs[0]).toMatchObject({ lambda: `${ADMIN}:run` })
     expect(r.exit_code).not.toBe(0)
     expect(executed).not.toContain('sys_set_timer')
   })
 
   it('running an authorized script asks once; what it runs is not asked again', async () => {
-    const { run, executed, asked } = shell(() => true)
+    const { run, executed, asked, inputs } = shell(() => true)
     const r = await run('./jobs/admin.sh')
     expect(r.exit_code).toBe(0)
     expect(asked).toEqual(['sys_lambda'])
+    expect(inputs[0]).toEqual({ source: 'jobs/admin.sh' })
     expect(executed).toContain('sys_lambda')
   })
 
@@ -336,10 +367,16 @@ describe('system-scope dispatch of an authorized script', () => {
     expect(calls.find(c => c.name === 'fs_delete')?.input._authorized).toBe(true)
   })
 
-  it('a command naming it is refused, pointing at the lambda field', async () => {
-    const { handler, event, calls, logs } = system()
+  it('a command that is just the script runs it with its authority', async () => {
+    const { handler, event, calls } = system()
     await handler.execute(createDispatch(event, { scope: 'system' as any, command: './jobs/admin.sh' }))
+    expect(calls.find(c => c.name === 'fs_delete')?.input._authorized).toBe(true)
+  })
+
+  it('a command that does more cannot ask, so the authorized script is refused', async () => {
+    const { handler, event, calls, logs } = system()
+    await handler.execute(createDispatch(event, { scope: 'system' as any, command: 'echo hi; ./jobs/admin.sh' }))
     expect(calls.some(c => c.name === 'fs_delete')).toBe(false)
-    expect(logs.some(m => m.includes("lambda field"))).toBe(true)
+    expect(logs.some(m => m.includes('just the script'))).toBe(true)
   })
 })
