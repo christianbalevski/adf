@@ -368,6 +368,10 @@ copy before build.
 - **Content privacy of shared files** — a deliberate "export for sharing" that
   strips identity + loop/audit tables is a separate feature; envelopes are leak
   damage-control, not sharing privacy.
-- **Signed rotation chains** (old key attests new DID) for remote-peer
-  continuity — design slot exists (`role: 'rotation'` attestation), not built.
+- ~~**Signed rotation chains**~~ — built: `generateIdentityKeys` appends a
+  `rotation` cert (old key signs the cert, new key signs the link in
+  `claims`) whenever it can open the old key; `verifyRotationChain` walks it.
+  ADF_SPEC §8.1. Wipe and claim still break the chain (the old key is gone
+  first). Publishing the chain and consuming it are open: see
+  `docs/design/signed-actions.md`.
 - **Hardware-backed owner keys**, multi-owner files, threshold recovery.

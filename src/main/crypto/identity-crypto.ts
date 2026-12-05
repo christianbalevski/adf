@@ -135,6 +135,13 @@ export function publicKeyToDid(rawPublicKey: Buffer): string {
   return `did:key:z${base58btcEncode(prefixed)}`
 }
 
+/** The did:key of an Ed25519 private key (PKCS8 DER), derived from the key itself. */
+export function signingKeyDid(privateKeyPkcs8: Buffer): string {
+  const spki = createPublicKey(createPrivateKey({ key: privateKeyPkcs8, format: 'der', type: 'pkcs8' }))
+    .export({ type: 'spki', format: 'der' })
+  return publicKeyToDid(extractRawPublicKey(Buffer.from(spki)))
+}
+
 export function getDefaultKdfParams(): KdfParams {
   return { ...DEFAULT_KDF_PARAMS }
 }

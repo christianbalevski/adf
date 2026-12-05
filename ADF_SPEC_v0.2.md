@@ -556,7 +556,7 @@ Attestations are public and stored unencrypted, so the runtime can build the age
 | `role` | TEXT | `owner` \| `operator` \| `runtime` \| `clone` \| `rotation` \| other. |
 | `issued_at` | TEXT | ISO-8601. |
 | `expires_at` | TEXT | Optional ISO-8601 expiry. |
-| `scope` | TEXT | What the attestation covers (for `clone`: the prior agent DID). |
+| `scope` | TEXT | What the attestation covers (for `clone`: the prior agent DID). For `rotation` the issuer is the prior DID and `claims` carries the successor's signature (§8.1). |
 | `signature` | TEXT | `ed25519:<base64>` over the canonical JSON of every field except `signature`. |
 | `raw_json` | TEXT | The signed canonical fields. Verification uses this column, not the other columns. |
 
@@ -1626,7 +1626,9 @@ A runtime MUST give every new file a cryptographic identity when it creates the 
 | DID history | `adf_meta.adf_did_history` | Prior DIDs, oldest first, appended whenever `adf_did` is replaced or cleared. |
 | Parent reference | `adf_meta.adf_parent_did` | DID of the agent that created this file (or its `config.id` for files created before schema version 24). A reader resolves it in order: current DID, DID history, legacy `config.id`. |
 
-A `did:key` DID encodes the public key, so a key rotation produces a new DID. The runtime records continuity in `adf_did_history`; the local runtime trusts that record because it wrote it. A remote peer cannot verify continuity from the file.
+A `did:key` DID encodes the public key, so a key rotation produces a new DID. The runtime records continuity in `adf_did_history`; the local runtime trusts that record because it wrote it. A remote peer cannot verify continuity from that record.
+
+When a runtime replaces the DID while it can open the old signing key, it MUST also append a `rotation` attestation, which a remote peer can verify. The cert is v2, issued by the old DID about the new one and signed by the old key. Its `claims` hold `adf.successor_signature`: `ed25519:<base64>`, made by the new key over the canonical JSON of `{"context": "adf/did-rotation", "predecessor": <old DID>, "successor": <new DID>, "issued_at": <the cert's issued_at>}`. A link verifies only when both signatures do, so neither key can name the other alone. A verifier walks back from the current DID one verified link at a time and stops at the first DID with no verifying link, or with links from two different predecessors. An identity reset or a claim deletes the old key first, so it records no link and a verifier sees a break there.
 
 A runtime MUST NOT delete a provisioned DID without recording it: an identity reset appends `adf_did` to `adf_did_history` and then sets `adf_did` to the empty string.
 

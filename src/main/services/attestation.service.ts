@@ -23,7 +23,7 @@
 
 import type { AlfAttestation } from '../../shared/types/adf-v02.types'
 import type { AdfWorkspace } from '../adf/adf-workspace'
-import { signEd25519, verifyEd25519, didToPublicKey, rawPublicKeyToSpki } from '../crypto/identity-crypto'
+import { signEd25519, verifyEd25519, didToPublicKey, rawPublicKeyToSpki, signingKeyDid } from '../crypto/identity-crypto'
 import { canonicalJsonStringify } from './alf-pipeline'
 
 /** Legacy adf_meta key (pre-v24); retained for the schema migration only. */
@@ -160,6 +160,93 @@ export function verifyAttestation(
     att.signature.slice('ed25519:'.length),
     rawPublicKeyToSpki(rawPubKey)
   )
+}
+
+/**
+ * The `claims` key of a `rotation` cert that holds the successor key's
+ * signature over the link (rotationLinkBytes).
+ */
+export const ROTATION_SUCCESSOR_CLAIM = 'adf.successor_signature'
+
+/**
+ * What a rotation's successor key signs: its consent to continue
+ * `predecessor`. The `context` field keeps these bytes from verifying as a
+ * cert, card or message.
+ */
+function rotationLinkBytes(predecessor: string, successor: string, issued_at: string): Buffer {
+  return Buffer.from(canonicalJsonStringify({ context: 'adf/did-rotation', predecessor, successor, issued_at }))
+}
+
+/**
+ * Sign the link from a rotated-away identity to its successor (Ed25519
+ * PKCS8 keys; DIDs are derived from the keys). The cert is a v2 `rotation`
+ * cert issued by the predecessor about the successor, and carries the
+ * successor key's signature over the same link in its claims. Both keys
+ * sign, so neither holder can name the other alone. Throws when both keys
+ * are one identity.
+ */
+export function createRotationAttestation(
+  predecessorKeyPkcs8: Buffer,
+  successorKeyPkcs8: Buffer,
+  issued_at: string = new Date().toISOString()
+): AlfAttestation {
+  const issuer = signingKeyDid(predecessorKeyPkcs8)
+  const subject = signingKeyDid(successorKeyPkcs8)
+  if (issuer === subject) throw new Error('Rotation not signed: the old and new keys are the same identity')
+  const successorSignature = `ed25519:${signEd25519(rotationLinkBytes(issuer, subject, issued_at), successorKeyPkcs8)}`
+  return createAttestation(
+    { issuer, subject, role: 'rotation', issued_at, claims: { [ROTATION_SUCCESSOR_CLAIM]: successorSignature } },
+    predecessorKeyPkcs8
+  )
+}
+
+/**
+ * True when a `rotation` cert verifies both ways: the predecessor (issuer)
+ * signed the whole cert, and the successor (subject) signed the link.
+ */
+export function verifyRotationAttestation(att: AlfAttestation): boolean {
+  if (!att || att.role !== 'rotation' || att.v !== 2 || att.issuer === att.subject) return false
+  if (!verifyAttestation(att)) return false
+  const successorSignature = att.claims?.[ROTATION_SUCCESSOR_CLAIM]
+  if (typeof successorSignature !== 'string' || !successorSignature.startsWith('ed25519:')) return false
+  const rawPubKey = didToPublicKey(att.subject)
+  if (!rawPubKey) return false
+  return verifyEd25519(
+    rotationLinkBytes(att.issuer, att.subject, att.issued_at),
+    successorSignature.slice('ed25519:'.length),
+    rawPublicKeyToSpki(rawPubKey)
+  )
+}
+
+/**
+ * The identities `did` provably continues, oldest first and ending in `did`.
+ * The walk goes back from `did` one verified rotation link at a time
+ * (verifyRotationAttestation) and stops at the first DID with no verifying
+ * link, or with links from two different predecessors (an identity is
+ * created once, so two is a forged or forked history and is not guessed
+ * at). A bad link therefore cuts off everything before it. `[did]` alone
+ * proves nothing about its past: no link, a wipe or a claim (which cannot
+ * sign one), or a break.
+ *
+ * Only the backward question is answered. A predecessor key can sign links
+ * to more than one successor (stolen, or misused), and nothing here says
+ * which successor is the rightful one.
+ */
+export function verifyRotationChain(did: string, attestations: readonly AlfAttestation[]): string[] {
+  const chain = [did]
+  let current = did
+  for (;;) {
+    const predecessors = new Set(
+      attestations
+        .filter((a) => a?.role === 'rotation' && a.subject === current && verifyRotationAttestation(a))
+        .map((a) => a.issuer)
+    )
+    if (predecessors.size !== 1) return chain
+    const [predecessor] = predecessors
+    if (chain.includes(predecessor)) return chain
+    chain.unshift(predecessor)
+    current = predecessor
+  }
 }
 
 /** Read all attestations from the adf_attestations table, oldest first. */

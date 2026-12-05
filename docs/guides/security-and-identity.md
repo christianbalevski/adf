@@ -41,6 +41,8 @@ The agent's `config.id` (a 12-character nanoid) still exists but is a **local ru
 
 **Rotation and history.** Claiming or re-keying an agent mints a new DID. The old one is never lost: it is appended to `adf_did_history`, so anything that referenced the agent by its old DID — most importantly child agents' parent references — still resolves. Lineage resolution is read-time (current DID → DID history → legacy `config.id`); child files are never rewritten when a parent rotates.
 
+`adf_did_history` is the runtime's own record, which a remote peer has no reason to trust. When the old key is still available at re-key (for example the daemon's `POST /agents/:id/identity/generate-keys` on an agent that has keys), the runtime also stores a `rotation` attestation, signed by both the old and the new key, that anyone can verify. Wiping the identity or claiming a file deletes the old key first, so the chain breaks there.
+
 ## Browser access and identity
 
 Browser sign-in authorizes access to a daemon; it does not create another owner
