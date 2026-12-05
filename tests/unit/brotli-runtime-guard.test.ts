@@ -21,7 +21,8 @@ const electron = (version: string, chrome: string, nodeVersion = '24.22.0') =>
 describe('Node.js floor', () => {
   it.each([
     // The release line boundaries.
-    ['22.23.3', false], ['22.23.4', true], ['22.24.0', true],
+    // Fixed but below the oldest supported line (no native ML-KEM).
+    ['22.23.3', false], ['22.23.4', false], ['22.24.0', false],
     ['24.22.0', false], ['24.22.1', true], ['24.23.0', true],
     ['26.12.0', false], ['26.12.1', true], ['26.13.0', true],
     // Old minors of fixed lines; the previous engines floor (>=22.13) admitted these.
@@ -43,6 +44,10 @@ describe('Node.js floor', () => {
     expect(node('26.12.1', -9)).toMatchObject({ safe: false })
   })
 
+  it('refuses a fixed Node.js 22 for lacking native ML-KEM, not for the CVE', () => {
+    expect(node('22.23.4')).toMatchObject({ safe: false, reason: expect.stringMatching(/Node\.js 24 or later.*ML-KEM/) })
+  })
+
   it('agrees with the engines range on every boundary', () => {
     for (const v of ['24.22.2-pre', '27.0.0-nightly20261020abcdef', '20.20.2', '22.13.0', '22.23.3', '22.23.4', '23.11.1', '24.0.0', '24.22.0', '24.22.1', '25.9.0', '26.12.0', '26.12.1', '27.0.0']) {
       expect(semver.satisfies(v, SAFE_NODE_RANGE), v).toBe(node(v).safe)
@@ -55,7 +60,7 @@ describe('Node.js floor', () => {
     if (verdict.safe) return
     expect(verdict.runtime).toBe('Node.js 24.18.0')
     expect(verdict.reason).toMatch(/CVE-2026-111497.*24\.22\.1/)
-    expect(verdict.remedy).toMatch(/22\.23\.4\+, 24\.22\.1\+ or 26\.12\.1\+/)
+    expect(verdict.remedy).toMatch(/24\.22\.1\+ or 26\.12\.1\+/)
   })
 
   it('refuses a major newer than the last tested one as untested, not vulnerable', () => {
