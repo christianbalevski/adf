@@ -6,10 +6,11 @@ import { join } from 'node:path'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
 import { createHeadlessAgent } from '../../../src/main/runtime/headless'
+import { INTERRUPTED_TOOL_RESULT } from '../../../src/main/runtime/agent-executor'
 import { createDispatch, createEvent } from '../../../src/shared/types/adf-event.types'
 import type { ToolDeclaration } from '../../../src/shared/types/adf-v02.types'
 import type { CreateMessageOptions, LLMProvider } from '../../../src/main/providers/provider.interface'
-import type { LLMResponse } from '../../../src/shared/types/provider.types'
+import type { ContentBlock, LLMResponse } from '../../../src/shared/types/provider.types'
 
 /**
  * `ask` runs in the executor, not the registry, but it passes the same gates
@@ -31,16 +32,16 @@ class ScriptedProvider implements LLMProvider {
 
 const ASK_INPUT = { questions: [{ question: 'Proceed?' }] }
 
-function respond(call: number): LLMResponse {
-  return call === 1
-    ? { id: 'r1', content: [{ type: 'tool_use', id: 'tu-ask', name: 'ask', input: ASK_INPUT }], stop_reason: 'tool_use', usage: { input_tokens: 1, output_tokens: 1 } }
-    : { id: 'r2', content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }
-}
+/** First response: `leading` tool calls, then the ask. Second: a plain reply. */
+const responder = (leading: ContentBlock[]) => (call: number): LLMResponse => call === 1
+  ? { id: 'r1', content: [...leading, { type: 'tool_use', id: 'tu-ask', name: 'ask', input: ASK_INPUT }], stop_reason: 'tool_use', usage: { input_tokens: 1, output_tokens: 1 } }
+  : { id: 'r2', content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }
 
 const cleanup: Array<() => Promise<void>> = []
 afterEach(async () => { while (cleanup.length) await cleanup.pop()!() })
 
-async function start(tools: ToolDeclaration[]) {
+async function start(tools: ToolDeclaration[], leading: ContentBlock[] = []) {
+  const respond = responder(leading)
   const dir = mkdtempSync(join(tmpdir(), 'adf-ask-guard-'))
   const filePath = join(dir, 'agent-1.adf')
   createHeadlessAgent({ filePath, name: 'agent-1', provider: new ScriptedProvider(respond), createOptions: { tools } }).dispose()
@@ -55,14 +56,22 @@ async function start(tools: ToolDeclaration[]) {
     try { await agent.disposeAsync() } catch { /* cleanup */ }
     try { rmSync(dir, { recursive: true, force: true }) } catch { /* cleanup */ }
   })
-  // Event order as the UI sees it; the owner decides on the next tick, as a UI would.
+  // Event order as the UI sees it; the owner acts on the next tick, as a UI would.
   const seen: string[] = []
-  const owner = { approve: true, answer: 'yes' }
-  agent.executor!.on('event', (event: { type: string; payload?: { requestId?: string } }) => {
+  const owner: { approve: boolean | 'stop'; onForm: 'answer' | 'interrupt' | 'stop'; approvalTask?: string } = { approve: true, onForm: 'answer' }
+  const executor = agent.executor!
+  executor.on('event', (event: { type: string; payload?: { requestId?: string } }) => {
     seen.push(event.type)
     const requestId = event.payload?.requestId ?? ''
-    if (event.type === 'tool_approval_request') setTimeout(() => agent.executor!.resolveHilTask(requestId, owner.approve), 0)
-    if (event.type === 'ask_request') setTimeout(() => agent.executor!.resolveAsk(requestId, [owner.answer]), 0)
+    if (event.type === 'tool_approval_request') {
+      owner.approvalTask = requestId
+      setTimeout(() => owner.approve === 'stop' ? executor.abort() : executor.resolveHilTask(requestId, owner.approve), 0)
+    }
+    if (event.type === 'ask_request') setTimeout(() => {
+      if (owner.onForm === 'answer') executor.resolveAsk(requestId, ['yes'])
+      else if (owner.onForm === 'interrupt') executor.endTurnAndSetState('idle', { reason: 'interrupt' })
+      else executor.abort()
+    }, 0)
   })
   const chat = () => agent.dispatch(createDispatch(createEvent({
     type: 'chat',
@@ -77,7 +86,7 @@ async function start(tools: ToolDeclaration[]) {
     }
     return undefined
   }
-  return { agent, provider, seen, owner, chat, askResult }
+  return { agent, provider, seen, owner, chat, askResult, executor, workspace }
 }
 
 describe('ask passes the tool gates', () => {
@@ -112,5 +121,39 @@ describe('ask passes the tool gates', () => {
     expect(seen.indexOf('ask_request')).toBeGreaterThan(seen.indexOf('tool_approval_request'))
     expect(askResult()?.isError).toBe(false)
     expect(askResult()?.content).toContain('yes')
+  }, 10_000)
+
+  it('an approved ask cut off by an interrupt ends its approval task', async () => {
+    const { owner, chat, askResult, workspace } = await start([{ name: 'ask', enabled: true, visible: true, restricted: true }])
+    owner.onForm = 'interrupt'
+    await chat()
+
+    expect(askResult()).toEqual({ content: INTERRUPTED_TOOL_RESULT, isError: true })
+    expect(workspace.getTask(owner.approvalTask!)).toMatchObject({ status: 'failed', error: 'Turn interrupted' })
+  }, 10_000)
+
+  it('a Stop while the form is open leaves the agent stopped, with the ask interrupted', async () => {
+    const { provider, owner, chat, askResult, executor } = await start([{ name: 'ask', enabled: true, visible: true }])
+    owner.onForm = 'stop'
+    await chat()
+
+    expect(executor.getState()).toBe('stopped')
+    expect(provider.calls).toHaveLength(1)
+    expect(askResult()).toEqual({ content: INTERRUPTED_TOOL_RESULT, isError: true })
+  }, 10_000)
+
+  it('a Stop during an earlier approval in the batch never opens the ask form', async () => {
+    const { provider, seen, owner, chat, askResult, executor, workspace } = await start(
+      [{ name: 'fs_list', enabled: true, visible: true, restricted: true }, { name: 'ask', enabled: true, visible: true }],
+      [{ type: 'tool_use', id: 'tu-list', name: 'fs_list', input: {} }],
+    )
+    owner.approve = 'stop'
+    await chat()
+
+    expect(executor.getState()).toBe('stopped')
+    expect(provider.calls).toHaveLength(1)
+    expect(seen).not.toContain('ask_request')
+    expect(askResult()).toEqual({ content: INTERRUPTED_TOOL_RESULT, isError: true })
+    expect(workspace.getTask(owner.approvalTask!)).toMatchObject({ status: 'denied', error: 'Turn interrupted' })
   }, 10_000)
 })
