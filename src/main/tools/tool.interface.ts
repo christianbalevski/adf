@@ -15,7 +15,12 @@ export type ToolCategory =
 
 /** Per-call context the registry hands a tool. */
 export interface ToolCallContext {
-  /** Aborted when the owner interrupts the turn that made the call, or cancels its task. A long-running tool stops on it. */
+  /**
+   * Set on every call through ToolRegistry.executeTool. Aborted when the owner
+   * interrupts the turn that made the call, cancels its task, the agent stops,
+   * or Kill. A tool that runs for long stops on it; until the tool returns,
+   * Kill reports the call as still running.
+   */
   signal?: AbortSignal
   /** Set when the call runs as an `adf_tasks` row (`_async`); inherited by nested calls. */
   taskId?: string

@@ -2,7 +2,7 @@
 
 # ADF Daemon API reference
 
-Version 0.2.0 · OpenAPI 3.1.0 · 353 operations · base URL `http://127.0.0.1:7385`
+Version 0.2.0 · OpenAPI 3.1.0 · 354 operations · base URL `http://127.0.0.1:7385`
 
 Generated from [openapi.json](openapi.json) (also served by the daemon at `GET /openapi.json`). The interactive version is [api-reference.html](api-reference.html).
 
@@ -43,7 +43,7 @@ The daemon is a headless ADF runtime: it loads agents from .adf files, runs them
 - [Timers](#tag-timers) (4)
 - [Templates](#tag-templates) (14)
 - [Tracked folders](#tag-tracked-folders) (6)
-- [Runtime](#tag-runtime) (17)
+- [Runtime](#tag-runtime) (18)
 - [Network](#tag-network) (15)
 - [Compute](#tag-compute) (16)
 - [Admin](#tag-admin) (16)
@@ -10978,6 +10978,7 @@ Runtime diagnostics, token usage and token counting, daemon-wide and per agent.
 | GET | [`/agents/{id}/triggers`](#op-getagenttriggers) | One agent's trigger configuration (same as …/runtime/triggers) |
 | GET | [`/agents/{id}/runtime/ws`](#op-getagentruntimews) | One agent's WebSocket connections |
 | GET | [`/agents/{id}/ws`](#op-getagentws) | One agent's WebSocket connections (same as …/runtime/ws) |
+| GET | [`/runtime/emergency-stop`](#op-getemergencystopstatus) | Emergency stop status |
 | POST | [`/runtime/emergency-stop`](#op-emergencystop) | Emergency stop |
 | GET | [`/runtime/tools/descriptions`](#op-gettooldescriptions) | Tool schema catalog |
 | GET | [`/runtime/subscription-usage`](#op-getsubscriptionusage) | Quota left on signed-in subscriptions |
@@ -11865,13 +11866,41 @@ Example 200 (`application/json`):
 }
 ```
 
+<a id="op-getemergencystopstatus"></a>
+
+### GET `/runtime/emergency-stop`
+
+**Emergency stop status**
+
+The tool calls the last emergency stop aborted that have still not returned, each as `tool (agent.adf)`. An emergency stop that answered `stillRunning` is complete once this list is empty.
+
+Operation `getEmergencyStopStatus` · bearer token
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [EmergencyStopStatus](#schema-emergencystopstatus) | OK |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "stillRunning": [
+    "sys_fetch (research.adf)"
+  ]
+}
+```
+
 <a id="op-emergencystop"></a>
 
 ### POST `/runtime/emergency-stop`
 
 **Emergency stop**
 
-Closes the runtime gate (resumable: the next deliberate start reopens it), disables the mesh without persisting it, unloads every agent at once, stops WS connections, the mesh server, tracked child processes, host execs and sandbox workers, then the compute containers. Files stay reopenable. Any part left running or failed makes the answer `success: false` naming it.
+Closes the runtime gate (resumable: the next deliberate start reopens it), disables the mesh without persisting it, unloads every agent at once, stops WS connections, the mesh server, tracked child processes, host execs and sandbox workers, then the compute containers. Files stay reopenable. Last, every tool call still in flight is aborted and given 5 s to return. Any part left running or failed makes the answer `success: false` naming it, and so does a tool call still running (`stillRunning`); GET /runtime/emergency-stop says when those have returned.
 
 Operation `emergencyStop` · bearer token
 
@@ -23264,10 +23293,20 @@ ExternalExecutionService.probe result
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `success` | boolean | yes | False when any part was not wired on this daemon or failed to stop |
+| `success` | boolean | yes | False when any part was not wired on this daemon or failed to stop, or a tool call is still running |
+| `stoppedAgents` | integer |  | How many agents the stop ended |
 | `error` | string |  |  |
 | `skipped` | string[] |  | Parts this daemon cannot stop (left running) |
 | `failed` | string[] |  | Parts whose stop threw |
+| `stillRunning` | string[] |  | Tool calls the stop aborted that had not returned when it answered, each as `tool (agent.adf)` |
+
+<a id="schema-emergencystopstatus"></a>
+
+### EmergencyStopStatus
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `stillRunning` | string[] | yes | Tool calls the last emergency stop aborted that have not returned |
 
 <a id="schema-job"></a>
 

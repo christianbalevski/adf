@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
-import type { Tool } from '../tool.interface'
+import type { Tool, ToolCallContext } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import type { SecurityConfig } from '../../../shared/types/adf-v02.types'
@@ -122,7 +122,7 @@ export class SysFetchTool implements Tool {
     this.getFetchGuardContext = opts.getFetchGuardContext
   }
 
-  async execute(input: unknown, _workspace: AdfWorkspace): Promise<ToolResult> {
+  async execute(input: unknown, _workspace: AdfWorkspace, context?: ToolCallContext): Promise<ToolResult> {
     const params = input as z.infer<typeof InputSchema>
 
     // Run fetch middleware if configured
@@ -184,8 +184,11 @@ export class SysFetchTool implements Tool {
       }
     }
 
+    // The request ends at its timeout, or when the call is stopped (interrupt,
+    // task cancel, agent stop, Kill), whichever comes first.
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), params.timeout_ms)
+    const signal = context?.signal ? AbortSignal.any([context.signal, controller.signal]) : controller.signal
 
     try {
       // Redirects are ALWAYS followed manually so every hop is re-checked — a
@@ -206,7 +209,7 @@ export class SysFetchTool implements Tool {
           method: reqMethod,
           headers: reqHeaders,
           body: reqBody as BodyInit | undefined,
-          signal: controller.signal,
+          signal,
           redirect: 'manual'
         })
         if (response.status < 300 || response.status > 399) break
@@ -281,9 +284,11 @@ export class SysFetchTool implements Tool {
     } catch (err: unknown) {
       const message =
         err instanceof Error ? err.message : String(err)
-      const isTimeout =
-        err instanceof DOMException && err.name === 'AbortError'
-      const errorMsg = isTimeout ? `Request timed out after ${params.timeout_ms}ms` : message
+      const errorMsg = context?.signal?.aborted
+        ? 'Request stopped: the call was stopped before the response arrived'
+        : controller.signal.aborted
+          ? `Request timed out after ${params.timeout_ms}ms`
+          : message
       try { _workspace.insertLog('error', 'sys_fetch', 'error', params.url, errorMsg.slice(0, 200)) } catch { /* non-fatal */ }
 
       return {

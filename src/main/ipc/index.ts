@@ -123,7 +123,7 @@ import { agentProviderKeySource, createProvider, resolveAgentProviderConfig } fr
 import { providerSelectionChanged } from '../providers/provider-selection'
 import { ensureCoreToolDeclarations } from '../runtime/core-tool-declarations'
 import { seedMandatoryReasoningModels, setMandatoryReasoningPersister } from '../providers/ai-sdk-provider'
-import { ToolRegistry } from '../tools/tool-registry'
+import { ToolRegistry, stopIncompleteError, stopToolCalls, stoppedToolCallsRunning } from '../tools/tool-registry'
 import { SysCodeTool, SysLambdaTool, SysGetConfigTool, SysFetchTool, CreateAdfTool, NpmInstallTool, NpmUninstallTool, FsTransferTool, ComputeExecTool, McpInstallTool, McpUninstallTool, McpRestartTool, StreamBindTool, StreamUnbindTool, StreamBindingsTool, buildToolDiscovery, type McpConnectOutcome } from '../tools/built-in'
 import { registerBuiltInTools } from '../tools/built-in/register-built-in-tools'
 import { StreamBindingManager } from '../runtime/stream-binding-manager'
@@ -8229,18 +8229,31 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     const stoppedAgents = (currentAssembledAgent ? 1 : 0) + (backgroundAgentManager?.getAgentCount() ?? 0)
     // Held until the teardown is done: no start, load or re-attach in between.
     const releaseKill = RuntimeGate.beginKill()
+    let stillRunning: string[]
     try {
       await teardownRuntime({ disposeMode: 'emergency' })
       // A foreground start that was building when the Kill began disposes
       // its agent when the build ends (AGENT_START's kill check): wait for it.
       const stillStarting = await foregroundStarts.settle(10_000)
       if (stillStarting > 0) console.warn(`[EmergencyStop] ${stillStarting} foreground start(s) still building; each disposes its agent when it finishes`)
+      // Tool calls still in flight (one that ignores its agent's stop, or made
+      // by a trigger lambda) are aborted and get a moment to return.
+      stillRunning = await stopToolCalls()
     } finally {
       releaseKill()
+    }
+    if (stillRunning.length > 0) {
+      const error = stopIncompleteError(stillRunning)
+      console.warn(`[EmergencyStop] All agents stopped, mesh disabled. ${error}`)
+      return { success: false, error, stoppedAgents, stillRunning }
     }
     console.log('[EmergencyStop] All agents stopped, mesh disabled.')
     return { success: true, stoppedAgents }
   })
+
+  // The tool calls the last Kill stopped that have not returned yet: an
+  // incomplete stop is complete once this is empty.
+  ipcMain.handle(IPC.EMERGENCY_STOP_STATUS, () => ({ stillRunning: stoppedToolCallsRunning() }))
 
   // =========================================================================
   // Compute environment

@@ -199,6 +199,23 @@ describe('the Servers popover', () => {
     expect(renderToStaticMarkup(<bar.StatusBar />)).toContain('Stopped 2 agents · Mesh off')
   })
 
+  it('a stop with tool calls still running reads incomplete until the runtime says they returned', async () => {
+    const stop = vi.fn(async () => ({ success: false, stoppedAgents: 1, stillRunning: ['sys_fetch (a.adf)'], error: 'Stop incomplete: tool calls still running: sys_fetch (a.adf).' }))
+    const answers = [['sys_fetch (a.adf)'], []]
+    const status = vi.fn(async () => ({ stillRunning: answers.shift() ?? [] }))
+    const { bar, useMeshStore, selectMeshSlice } = await page([LOCAL, REMOTE], { remote: { emergencyStop: stop, emergencyStopStatus: status } })
+    useMeshStore.getState().setEnabled(true, HOST_1)
+    const { elements } = capture(() => renderToStaticMarkup(<bar.RuntimesPopover runtimes={[LOCAL, REMOTE]} position={open} onClose={() => {}} />))
+    await (byLabel(elements, 'Stops all agents and mesh on host-1')!.props.onClick as () => Promise<void>)()
+    await flush()
+    // The agents stopped: the window shows them off; the stop is not complete yet.
+    expect(selectMeshSlice(useMeshStore.getState(), HOST_1).enabled).toBe(false)
+    expect(bar.useKillResultsStore.getState().results[HOST_1]).toBe('Stop incomplete · 1 tool call still running')
+    await new Promise((resolve) => setTimeout(resolve, 2_300))
+    expect(status).toHaveBeenCalledTimes(2)
+    expect(bar.useKillResultsStore.getState().results[HOST_1]).toBe('Stopped 1 agent · Mesh off')
+  }, 10_000)
+
   it('Kill all stops every runtime and says what it stopped', async () => {
     const { bar, local, remote, useMeshStore, selectMeshSlice } = await page([LOCAL, REMOTE], {
       local: { emergencyStop: vi.fn(async () => ({ success: true, stoppedAgents: 1 })) },
@@ -227,9 +244,9 @@ describe('the Servers popover', () => {
       remote: { emergencyStop: async () => { throw new Error('host-1 is not connected') } },
     })
     const down = { ...REMOTE_2, state: 'not-connected' as const }
-    expect(await bar.killAll([LOCAL, REMOTE, down])).toBe('Partial stop · Not reached: host-2, host-1')
+    expect((await bar.killAll([LOCAL, REMOTE, down])).text).toBe('Partial stop · Not reached: host-2, host-1')
     expect(remote.names()).toEqual(['emergencyStop'])
-    expect(await bar.killAll([REMOTE])).toBe('Not stopped: host-1 is not connected')
+    expect((await bar.killAll([REMOTE])).text).toBe('Not stopped: host-1 is not connected')
   })
 
   it('Kill all with nothing running is disabled and says so', async () => {

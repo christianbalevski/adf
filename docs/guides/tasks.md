@@ -55,7 +55,9 @@ A tool call that waits on something external can be made asynchronous by includi
 
 The LLM can continue its turn without waiting. The task updates to `completed` or `failed` when execution finishes.
 
-To stop it, run `kill task_def456` in `adf_shell`. The row becomes `cancelled`, the run is aborted, and `on_task_complete` fires once with status `cancelled`. `cancelled` is final: a result that arrives later is discarded. A `sys_code` or `sys_lambda` task runs in a sandbox of its own, so `kill` terminates it; for the same reason it does not see state that `sys_code` keeps with `clear_state: false`. Other tools stop if they honour the abort (`compute_exec` host shells, MCP calls); the rest finish in the background with their result discarded.
+To stop it, run `kill task_def456` in `adf_shell`. The run is aborted; once it has returned, the row becomes `cancelled` and `on_task_complete` fires once with status `cancelled`. Until then the row stays `running`, since the work may still be going on. `cancelled` is final, and the run's own result is discarded. A `sys_code` or `sys_lambda` task runs in a sandbox of its own, so `kill` terminates it; for the same reason it does not see state that `sys_code` keeps with `clear_state: false`. Other tools stop if they honour the abort (`sys_fetch` requests, `compute_exec` host shells, MCP calls, `model_invoke` and `msg_send` HTTP requests); the rest finish first, and the row reads `running` until they do.
+
+Turning the agent off aborts its task runs the same way: each row becomes `cancelled` ("Agent stopped before the task finished") when its run returns, and nothing is reported. A run still going when the agent file closes is written `failed` ("The agent file closed while the task was still running, so its result is not recorded."), not `cancelled`.
 
 ## Task Statuses
 
@@ -67,7 +69,7 @@ To stop it, run `kill task_def456` in `adf_shell`. The row becomes `cancelled`, 
 | `completed` | Finished successfully |
 | `failed` | Finished with an error |
 | `denied` | Approval rejected |
-| `cancelled` | Cancelled before completion (`kill`, or swept on load); final |
+| `cancelled` | Cancelled before completion (`kill`, the agent turned off, or swept on load), written once the run has returned; final |
 
 Terminal statuses (`completed`, `failed`, `denied`, `cancelled`) record a `completed_at` timestamp.
 

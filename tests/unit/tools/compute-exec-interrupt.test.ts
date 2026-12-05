@@ -10,7 +10,7 @@ import { join } from 'node:path'
 import { z } from 'zod'
 import { ComputeExecTool } from '../../../src/main/tools/built-in/compute-exec.tool'
 import { McpTool } from '../../../src/main/tools/mcp-tool'
-import { ToolRegistry, currentToolSignal } from '../../../src/main/tools/tool-registry'
+import { ToolRegistry, currentToolSignal, outsideToolCall } from '../../../src/main/tools/tool-registry'
 import { killAllHostExecs, killHostExecsFor, hostExec, liveHostExecCount } from '../../../src/main/services/host-exec.service'
 import type { McpClientManager } from '../../../src/main/services/mcp-client-manager'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
@@ -85,7 +85,7 @@ describe('MCP calls', () => {
 })
 
 describe('the registry', () => {
-  it('hands the signal to the tool, and a nested call inherits it', async () => {
+  it("hands the tool a signal that follows its caller's, and a nested call inherits it", async () => {
     const registry = new ToolRegistry()
     const seen: Array<AbortSignal | undefined> = []
     registry.register({
@@ -96,15 +96,28 @@ describe('the registry', () => {
     registry.register({
       name: 'outer', description: 'outer', inputSchema: z.object({}).passthrough(), category: 'system',
       // Like adf_shell's `adf <tool>`: no signal passed explicitly.
-      execute: async (_i, ws) => { seen.push(currentToolSignal()); return registry.executeTool('inner', {}, ws) },
+      execute: async (_i, ws) => {
+        seen.push(currentToolSignal())
+        // A turn it sets off runs outside it (AgentExecutor.runClaimedTurn).
+        expect(outsideToolCall(() => currentToolSignal())).toBeUndefined()
+        return registry.executeTool('inner', {}, ws)
+      },
       toProviderFormat: () => ({ name: 'outer', description: 'outer', input_schema: {} }),
     })
     const controller = new AbortController()
     await registry.executeTool('outer', {}, {} as AdfWorkspace, { signal: controller.signal })
-    expect(seen).toEqual([controller.signal, controller.signal])
-    // Outside any call there is no signal.
+    // The outer call's own signal (Kill aborts it) joined with the caller's;
+    // the nested call's follows the outer one's.
+    const [outer, inner] = seen
+    expect(outer).toBeInstanceOf(AbortSignal)
+    expect(inner).toBeInstanceOf(AbortSignal)
+    controller.abort()
+    expect(outer!.aborted).toBe(true)
+    expect(inner!.aborted).toBe(true)
+    // Outside any call there is no signal; a call made there still gets its own.
     expect(currentToolSignal()).toBeUndefined()
     await registry.executeTool('inner', {}, {} as AdfWorkspace)
-    expect(seen.at(-1)).toBeUndefined()
+    expect(seen.at(-1)).toBeInstanceOf(AbortSignal)
+    expect(seen.at(-1)!.aborted).toBe(false)
   })
 })

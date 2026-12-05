@@ -608,6 +608,35 @@ export interface ChatUpdatedPayload {
   contextBaseline?: number
 }
 
+/**
+ * What Kill answers. `success: false` when the stop is not complete: a part a
+ * daemon could not stop (`skipped`) or failed to stop (`failed`), or tool
+ * calls the stop aborted that had not returned yet (`stillRunning`, each as
+ * `tool (agent.adf)`); those are done once emergencyStopStatus lists none.
+ */
+export interface EmergencyStopResult {
+  success: boolean
+  error?: string
+  /** How many agents the stop ended (the Kill button reports it). */
+  stoppedAgents?: number
+  skipped?: string[]
+  failed?: string[]
+  stillRunning?: string[]
+}
+
+/** The tool calls the last Kill stopped that have still not returned. */
+export interface EmergencyStopStatus {
+  stillRunning: string[]
+}
+
+/**
+ * Every agent and every part stopped; only tool calls the stop aborted had
+ * not returned yet. The stop is complete once they have.
+ */
+export function onlyToolCallsLeft(result: EmergencyStopResult): boolean {
+  return !!result.stillRunning?.length && !result.skipped?.length && !result.failed?.length
+}
+
 /** Result of messaging a set of fleet agents from the command bar. */
 export interface FleetMessageResult {
   delivered: string[]
