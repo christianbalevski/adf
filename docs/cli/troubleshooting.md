@@ -27,7 +27,7 @@ npm i -g @agentdocumentformat/cli
 
 | Message | Fix |
 |---|---|
-| `ADF refuses to run on Node.js …` | Install Node.js 22.23.4+, 24.22.1+ or 26.12.1+ (`node --version`); see [Node.js versions](index.md#nodejs-versions) |
+| `ADF refuses to run on Node.js …` | Install Node.js 24.22.1+ or 26.12.1+ (`node --version`); see [Node.js versions](index.md#nodejs-versions). If the message says its node:crypto lacks ML-KEM-768 or ML-DSA-65, the version is fine but the build is linked to an older OpenSSL: install the official build from https://nodejs.org |
 | `ADF refuses to run on Electron … (Chromium …)` | A source checkout whose `node_modules` has an older Electron: run `npm ci` |
 | `ADF Studio (pid N) is running agents from the same settings file (…).` / `ADF Studio is running.` / `Another ADF runtime on the same settings is already running` | See [Studio at the same time](#studio-at-the-same-time) |
 | `The daemon exited during startup (code N).` | Read the log lines shown (or `adf daemon logs`). Run `adf daemon` in the foreground to watch it start |

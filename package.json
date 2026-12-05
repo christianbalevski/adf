@@ -8,7 +8,7 @@
   },
   "main": "./out/main/index.js",
   "engines": {
-    "node": "^22.23.4 || ^24.22.1 || ^26.12.1"
+    "node": "^24.22.1 || ^26.12.1"
   },
   "scripts": {
     "dev": "electron-vite dev",
@@ -92,6 +92,7 @@
     "@modelcontextprotocol/sdk": "^1.27.1",
     "@napi-rs/keyring": "^2.1.0",
     "@noble/curves": "^2.2.0",
+    "@noble/hashes": "2.2.0",
     "@novnc/novnc": "1.7.0",
     "@openrouter/ai-sdk-provider": "^2.9.1",
     "@scure/bip39": "^2.2.0",
@@ -151,6 +152,7 @@
     "@fontsource-variable/jetbrains-mono": "^5.3.0",
     "@fontsource-variable/stix-two-text": "^5.3.0",
     "@gongrzhe/server-gmail-autoauth-mcp": "1.1.11",
+    "@noble/post-quantum": "0.6.1",
     "@redocly/cli": "2.55.0",
     "@tailwindcss/postcss": "^4.1.18",
     "@tailwindcss/vite": "^4.1.18",
