@@ -110,7 +110,8 @@ export function compositeSign(secretKey: Uint8Array, message: Uint8Array, ctx: U
 /**
  * True only if both the ML-DSA-65 and the Ed25519 parts verify. False for a
  * public key or signature of the wrong length or a key node:crypto refuses.
- * Throws only for a ctx over 255 bytes (a caller error).
+ * Throws for caller errors: a ctx that is not a Uint8Array or is over 255
+ * bytes, or a message node:crypto cannot hash.
  */
 export function compositeVerify(publicKey: Uint8Array, message: Uint8Array, signature: Uint8Array, ctx: Uint8Array = Buffer.alloc(0)): boolean {
   const mPrime = compositeMessageRepresentative(message, ctx)

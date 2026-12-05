@@ -92,6 +92,7 @@ describe('input checks', () => {
   })
 
   it('refuses a non-ASCII info prefix and a bad length', () => {
+    expect(() => hkdfBranch(Buffer.alloc(0), 'adf/0.3/agent', Buffer.alloc(0), 32)).toThrow(/non-empty/)
     expect(() => hkdfBranch(ROOTS.agent, 'adf/0.3/agént', Buffer.alloc(0), 32)).toThrow(/ASCII/)
     expect(() => hkdfBranch(ROOTS.agent, 'adf/0.3/agent', Buffer.alloc(0), 0)).toThrow(/length/)
     expect(() => hkdfBranch(ROOTS.agent, 'adf/0.3/agent', Buffer.alloc(0), 255 * 32 + 1)).toThrow(/length/)

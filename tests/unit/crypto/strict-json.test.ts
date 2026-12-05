@@ -11,6 +11,7 @@ describe('parseStrictJson (annex A1.1, A1.9)', () => {
     for (const doc of [
       '{"a":[1,-2.5e3,0,-0,true,false,null,"x"],"b":{"c":{}},"d":[]}',
       ' \t\r\n[ "\\u20ac\\ud83d\\ude00\\/\\b\\f\\n\\r\\t\\"\\\\" ] \n',
+      '["a\\n", "x\\"y", "p\\\\q", "\\u0041b\\u0042"]',
       '"top-level string"', '42', 'null',
       rfc.sorting_input,
     ]) {
@@ -29,6 +30,7 @@ describe('parseStrictJson (annex A1.1, A1.9)', () => {
     ['depth 3 inside an array', '[{"y":[{"a":1,"a":2}]}]'],
     ['the same name escaped differently', '{"a":1,"\\u0061":2}'],
     ['a duplicate after a nested object', '{"s":{"t":1},"u":0,"s":2}'],
+    ['the same name, escaped after a plain character', '{"ab":1,"a\\u0062":2}'],
   ])('rejects duplicate names: %s', (_name, doc) => {
     expect(() => parseStrictJson(doc)).toThrow(/duplicate name/)
   })
@@ -62,6 +64,7 @@ describe('parseStrictJson (annex A1.1, A1.9)', () => {
     ['an escaped low surrogate alone', '"\\udc00"'],
     ['a reversed escaped pair', '"\\ude00\\ud83d"'],
     ['a lone surrogate in a name', '{"\\ud800":1}'],
+    ['an escaped lone surrogate after a plain character', '"x\\ud800"'],
     ['a raw lone surrogate in text input', '"\ud800"'],
   ])('rejects unpaired surrogates: %s', (_name, doc) => {
     expect(() => parseStrictJson(doc)).toThrow(/surrogate/)
@@ -88,6 +91,9 @@ describe('parseStrictJson (annex A1.1, A1.9)', () => {
     ['a raw newline in a string', '"a\nb"'],
     ['an unknown escape', '"\\x41"'],
     ['a short unicode escape', '"\\u12"'],
+    ['a short unicode escape before more text', '"\\u12zz"'],
+    ['a non-hex unicode escape', '"\\uzzzz"'],
+    ['a signed unicode escape', '"\\u+041"'],
     ['undefined', 'undefined'],
     ['empty input', ''],
     ['whitespace only', ' \n'],
