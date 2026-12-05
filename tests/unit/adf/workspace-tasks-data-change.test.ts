@@ -2,7 +2,7 @@ import { describe, it, expect, afterAll, beforeEach } from 'vitest'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import { unlinkSync, existsSync } from 'fs'
-import { AdfWorkspace, type WorkspaceDataScope } from '../../../src/main/adf/adf-workspace'
+import { AdfWorkspace, TASK_RUN_AGENT_STOPPED, TASK_RUN_CANCELLED, TASK_RUN_LEFT_RUNNING, type WorkspaceDataScope } from '../../../src/main/adf/adf-workspace'
 import { runTask } from '../../../src/main/runtime/task-run'
 
 /**
@@ -58,20 +58,27 @@ describe('tasks data-change scope', () => {
 })
 
 describe('cancelling a task', () => {
-  it('aborts the tracked run, raises the signal, and cancelled is final', () => {
+  it('aborts the tracked run; the row stays running until the run returns', () => {
     ws.insertTask('task_e', 'sys_code', '{}', 'agent')
     const signal = ws.startTaskRun('task_e')!
     scopes.length = 0
     expect(ws.cancelTask('task_e')).toBe(true)
     expect(signal.aborted).toBe(true)
-    expect(taskSignals()).toBe(1)
-    // A late write from the run is refused and raises nothing.
-    expect(ws.updateTaskStatus('task_e', 'completed', 'late')).toBe(false)
-    expect(ws.getTask('task_e')).toMatchObject({ status: 'cancelled', result: null })
-    expect(taskSignals()).toBe(1)
-    // A cancelled task does not start again.
-    expect(ws.startTaskRun('task_e')).toBeNull()
+    expect(signal.reason).toBe(TASK_RUN_CANCELLED)
+    // Nothing is written until the run has returned (runTask writes it).
+    expect(ws.getTask('task_e')?.status).toBe('running')
+    expect(taskSignals()).toBe(0)
     ws.endTaskRun('task_e', signal)
+  })
+
+  it('cancelled is final: a late write is refused and the task does not start again', () => {
+    ws.insertTask('task_m', 'sys_code', '{}', 'agent')
+    expect(ws.cancelTask('task_m')).toBe(true)
+    scopes.length = 0
+    expect(ws.updateTaskStatus('task_m', 'completed', 'late')).toBe(false)
+    expect(ws.getTask('task_m')).toMatchObject({ status: 'cancelled', result: null })
+    expect(taskSignals()).toBe(0)
+    expect(ws.startTaskRun('task_m')).toBeNull()
   })
 
   it('cancels only pending or running tasks', () => {
@@ -105,7 +112,7 @@ describe('cancelling a task', () => {
     expect(signal.aborted).toBe(true)
   })
 
-  it('runTask reports a cancelled run once, whatever it returns late', async () => {
+  it('runTask: a cancelled run that ignores its signal reads running until it returns, then cancelled, reported once', async () => {
     ws.insertTask('task_i', 'sys_fetch', '{}', 'agent')
     const reports: string[] = []
     let finish!: () => void
@@ -114,20 +121,42 @@ describe('cancelling a task', () => {
       () => new Promise(resolve => { finish = () => resolve({ content: 'late result', isError: false }) }))
     expect(ws.getTask('task_i')?.status).toBe('running')
     ws.cancelTask('task_i')
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(ws.getTask('task_i')?.status).toBe('running')
+    expect(reports).toEqual([])
     finish()
     await outcome
     expect(reports).toEqual(['cancelled'])
     expect(ws.getTask('task_i')).toMatchObject({ status: 'cancelled', result: null })
   })
 
-  it('runTask reports nothing for a run stopped with its agent; the row is cancelled', async () => {
+  it('runTask reports nothing for a run stopped with its agent; the row is cancelled once it returns', async () => {
     ws.insertTask('task_l', 'sys_fetch', '{}', 'agent')
     const reports: string[] = []
+    let finish!: () => void
     const outcome = runTask(ws, 'task_l', 'sys_fetch', (_id, _tool, status) => { reports.push(status) },
-      (signal) => new Promise(resolve => signal.addEventListener('abort', () => resolve({ content: 'stopped', isError: true }))))
+      (signal) => new Promise(resolve => signal.addEventListener('abort', () => { finish = () => resolve({ content: 'stopped', isError: true }) })))
     ws.abortTaskRuns()
+    expect(ws.getTask('task_l')?.status).toBe('running')
+    finish()
     await outcome
     expect(reports).toEqual([])
-    expect(ws.getTask('task_l')?.status).toBe('cancelled')
+    expect(ws.getTask('task_l')).toMatchObject({ status: 'cancelled', error: TASK_RUN_AGENT_STOPPED.message })
+  })
+
+  it('a run still going when the file closes is written failed, not cancelled', async () => {
+    const path = join(tmpdir(), `adf-tasks-closing-${Date.now()}.adf`)
+    const closing = AdfWorkspace.create(path, { name: 'closing' })
+    closing.insertTask('task_n', 'sys_fetch', '{}', 'agent')
+    let finish!: () => void
+    const outcome = runTask(closing, 'task_n', 'sys_fetch', () => {},
+      () => new Promise(resolve => { finish = () => resolve({ content: 'late', isError: false }) }))
+    closing.close()
+    finish()
+    await outcome // the late write finds the file closed and is dropped
+    const reopened = AdfWorkspace.open(path)
+    expect(reopened.getTask('task_n')).toMatchObject({ status: 'failed', error: TASK_RUN_LEFT_RUNNING })
+    reopened.close()
+    for (const suffix of ['', '-shm', '-wal']) if (existsSync(path + suffix)) unlinkSync(path + suffix)
   })
 })

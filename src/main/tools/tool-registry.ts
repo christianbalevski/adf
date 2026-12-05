@@ -28,6 +28,56 @@ export function currentToolSignal(): AbortSignal | undefined {
   return callContext.getStore()?.signal
 }
 
+/** A tool call that has started and not yet returned. */
+interface ToolCallInFlight {
+  name: string
+  filePath?: string
+  controller: AbortController
+  /** Resolves when the tool has returned. */
+  done: Promise<void>
+}
+
+/**
+ * Every tool call in this process that has started and not returned, whoever
+ * made it: a turn, a task, sandbox code, a trigger lambda, the shell. A call
+ * leaves when its tool returns, so a tool that ignores its signal stays here
+ * until it is actually done.
+ */
+const callsInFlight = new Set<ToolCallInFlight>()
+
+/** The calls the last stopToolCalls left running; trimmed as they return. */
+let leftRunning: ToolCallInFlight[] = []
+
+/**
+ * Kill's last step: abort every tool call in flight, whoever made it, and wait
+ * up to `graceMs` for them to return. Returns the ones still running then
+ * (see stoppedToolCallsRunning), each as `tool (agent.adf)`.
+ */
+export async function stopToolCalls(graceMs: number): Promise<string[]> {
+  const stopping = [...callsInFlight]
+  for (const call of stopping) call.controller.abort()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  await Promise.race([
+    Promise.all(stopping.map((call) => call.done)),
+    new Promise<void>((resolve) => { timer = setTimeout(resolve, graceMs) }),
+  ])
+  clearTimeout(timer)
+  leftRunning = stopping.filter((call) => callsInFlight.has(call))
+  return leftRunning.map(describeCall)
+}
+
+/** The tool calls the last Kill stopped that have still not returned. */
+export function stoppedToolCallsRunning(): string[] {
+  leftRunning = leftRunning.filter((call) => callsInFlight.has(call))
+  return leftRunning.map(describeCall)
+}
+
+/** `tool (agent.adf)`, or the tool alone for a call with no agent file. */
+function describeCall(call: ToolCallInFlight): string {
+  const file = call.filePath?.split(/[\\/]/).pop()
+  return file ? `${call.name} (${file})` : call.name
+}
+
 /** Optional call metadata. `toolUseId` is the LLM `tool_use.id`; code-driven calls omit it. */
 export interface ToolExecutionContext {
   toolUseId?: string
@@ -47,8 +97,9 @@ export interface ToolExecutionContext {
    */
   suppressStarted?: boolean
   /**
-   * Aborted when the owner interrupts the turn, or cancels the task. Unset: the
-   * enclosing call's signal and task id, if any.
+   * Aborted when the owner interrupts the turn, cancels the task, or the agent
+   * stops. Unset: the enclosing call's signal and task id, if any. Either way
+   * the tool's own signal is also aborted by Kill (stopToolCalls).
    */
   signal?: AbortSignal
   /** The `adf_tasks` row this call runs as (an `_async` call). Set together with `signal`. */
@@ -188,15 +239,25 @@ export class ToolRegistry {
     }
 
     let result: ToolResult
-    const inherited: ToolCallContext | undefined = context?.signal
+    const enclosing: ToolCallContext | undefined = context?.signal
       ? { signal: context.signal, ...(context.taskId ? { taskId: context.taskId } : {}) }
       : callContext.getStore()
+    // Every call gets a signal: its caller's (turn, task, enclosing call)
+    // joined with its own, which Kill aborts whoever made the call.
+    let returned!: () => void
+    const inFlight: ToolCallInFlight = {
+      name,
+      filePath: ToolRegistry.safeFilePath(workspace),
+      controller: new AbortController(),
+      done: new Promise<void>((resolve) => { returned = resolve }),
+    }
+    const signal = enclosing?.signal ? AbortSignal.any([enclosing.signal, inFlight.controller.signal]) : inFlight.controller.signal
+    const inherited: ToolCallContext = { signal, ...(enclosing?.taskId ? { taskId: enclosing.taskId } : {}) }
     // `isolated` reaches this tool only; nested calls see the inherited context.
     const call = context?.isolated ? { ...inherited, isolated: true } : inherited
+    callsInFlight.add(inFlight)
     try {
-      result = call
-        ? await callContext.run(inherited ?? {}, () => this.executeToolInner(name, input, workspace, call))
-        : await this.executeToolInner(name, input, workspace)
+      result = await callContext.run(inherited, () => this.executeToolInner(name, input, workspace, call))
     } catch (error) {
       // Thrown here means the failure escaped the per-tool catch (e.g. an abort
       // propagating mid-batch). Record it, then re-throw — callers depend on it.
@@ -206,6 +267,9 @@ export class ToolRegistry {
         isError: true,
       }, agentId, loop)
       throw error
+    } finally {
+      callsInFlight.delete(inFlight)
+      returned()
     }
 
     const isError = result.isError === true
@@ -252,7 +316,7 @@ export class ToolRegistry {
     name: string,
     input: unknown,
     workspace: AdfWorkspace,
-    call?: ToolCallContext
+    call: ToolCallContext
   ): Promise<ToolResult> {
     const tool = this.tools.get(name)
     if (!tool) {
@@ -301,7 +365,7 @@ export class ToolRegistry {
     }
 
     try {
-      return await (call ? tool.execute(toolInput, workspace, call) : tool.execute(toolInput, workspace))
+      return await tool.execute(toolInput, workspace, call)
     } catch (error) {
       return {
         content: `Tool "${name}" execution failed: ${String(error)}`,

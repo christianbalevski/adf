@@ -618,6 +618,7 @@ export const CHANNEL_MAP = {
   [IPC.AGENT_VITALS]: proxied('invoke', ['GET /fleet/vitals']),
   [IPC.AGENT_ACTIVITY]: proxied('invoke', ['GET /fleet/activity']),
   [IPC.EMERGENCY_STOP]: proxied('invoke', ['POST /runtime/emergency-stop'], { note: 'A partial stop answers success: false with the skipped and failed parts; the handler shows them.' }),
+  [IPC.EMERGENCY_STOP_STATUS]: proxied('invoke', ['GET /runtime/emergency-stop']),
   [IPC.IDENTITY_DRAFT_MINT]: proxied('invoke', ['POST /identity/drafts']),
   [IPC.IDENTITY_DRAFT_DISCARD]: proxied('invoke', ['DELETE /identity/drafts/:draftId'], { note: 'Unwraps { discarded }.' }),
 

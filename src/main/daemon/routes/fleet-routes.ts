@@ -22,7 +22,7 @@
 import { existsSync } from 'fs'
 import type { FastifyInstance } from 'fastify'
 import { appendOwnerMessageUnderLease } from '../../runtime/owner-message-append'
-import { RuntimeGate } from '../../runtime/runtime-gate'
+import { KILL_TOOL_CALL_GRACE_MS, RuntimeGate, stopIncompleteError } from '../../runtime/runtime-gate'
 import type { RuntimeService } from '../../runtime/runtime-service'
 import { mergeAdapterStates } from '../../services/adapter-status'
 import { getFleetBurnService } from '../../services/fleet-burn.service'
@@ -32,6 +32,7 @@ import { fetchPeerSharedFile, probePeerHealth } from '../../services/peer-fetch'
 import { readRecentToolsFromWorkspace } from '../../services/recent-tools'
 import { killAllTracked } from '../../utils/child-registry'
 import { canonicalizePath } from '../../utils/tracked-paths'
+import { stopToolCalls, stoppedToolCallsRunning } from '../../tools/tool-registry'
 import { createDispatch, createEvent } from '../../../shared/types/adf-event.types'
 import type { ContentBlock } from '../../../shared/types/provider.types'
 import type { FleetMessageResult } from '../../../shared/types/ipc.types'
@@ -255,7 +256,8 @@ export function registerFleetRoutes(server: FastifyInstance, ctx: DaemonRouteCon
   // compute containers. Files stay reopenable.
   // A part this daemon could not stop (not wired) or failed to stop makes
   // the answer `success: false` naming it: a partial stop never reads as a
-  // full one.
+  // full one. So does a tool call still running after its grace
+  // (`stillRunning`); GET /runtime/emergency-stop says when those return.
   server.post('/runtime/emergency-stop', async () => {
     const releaseKill = RuntimeGate.beginKill()
     try {
@@ -320,13 +322,22 @@ export function registerFleetRoutes(server: FastifyInstance, ctx: DaemonRouteCon
       if (compute.stopAll) await compute.stopAll()
       else skipped.push('compute containers')
     })
+    // Tool calls still in flight (one that ignores its agent's stop, or made
+    // by a trigger lambda) are aborted and get a moment to return.
+    const stillRunning = await stopToolCalls(KILL_TOOL_CALL_GRACE_MS)
     if (skipped.length === 0 && failed.length === 0) {
-      console.log('[EmergencyStop] All agents stopped, mesh disabled.')
-      return { success: true, stoppedAgents }
+      if (stillRunning.length === 0) {
+        console.log('[EmergencyStop] All agents stopped, mesh disabled.')
+        return { success: true, stoppedAgents }
+      }
+      const error = stopIncompleteError(stillRunning)
+      console.warn(`[EmergencyStop] All agents stopped, mesh disabled. ${error}`)
+      return { success: false, error, stoppedAgents, stillRunning }
     }
     const parts = [
       skipped.length ? `not wired on this daemon, left running: ${skipped.join(', ')}` : '',
       failed.length ? `failed: ${failed.join(', ')}` : '',
+      stillRunning.length ? `tool calls still running: ${stillRunning.join(', ')}` : '',
     ].filter(Boolean).join('; ')
     console.error(`[EmergencyStop] Partial stop — ${parts}`)
     return {
@@ -335,6 +346,11 @@ export function registerFleetRoutes(server: FastifyInstance, ctx: DaemonRouteCon
       stoppedAgents,
       ...(skipped.length ? { skipped } : {}),
       ...(failed.length ? { failed } : {}),
+      ...(stillRunning.length ? { stillRunning } : {}),
     }
   }
+
+  // The tool calls the last Kill stopped that have not returned yet: an
+  // incomplete stop is complete once this is empty.
+  server.get('/runtime/emergency-stop', async () => ({ stillRunning: stoppedToolCallsRunning() }))
 }

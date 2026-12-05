@@ -4,7 +4,7 @@ import { IPC } from '../../../../shared/constants/ipc-channels'
 import { DaemonError } from '../../../../shared/daemon-client'
 import type { AgentActivity, AgentVitals } from '../../../../shared/types/agent-vitals.types'
 import type { FleetMessageResult, FleetPendingInteraction, FleetStateResult, FleetStatusResult } from '../../../../shared/types/ipc.types'
-import type { AgentState } from '../../../../shared/types/ipc.types'
+import type { AgentState, EmergencyStopResult } from '../../../../shared/types/ipc.types'
 import { countActiveLoops } from '../../../runtime/background-event-mapping'
 import type { DaemonHandlerTable, DaemonModeContext } from '../context'
 import { noteKill } from '../kill-epoch'
@@ -139,8 +139,6 @@ function fleetStatusView(answer: FleetStatusResult, overlay: ClientOverlay): Fle
   overlayRows(view.agents, overlay)
   return view
 }
-
-interface EmergencyStopResult { success: boolean; error?: string; skipped?: string[]; failed?: string[]; stoppedAgents?: number }
 
 /**
  * After a partial stop the open agent was detached, so the window saw none
@@ -384,6 +382,12 @@ export const MESH_HANDLERS: DaemonHandlerTable = {
   },
 
   // --- emergency stop -------------------------------------------------------------------
+  /** The tool calls the daemon's last Kill stopped that have not returned yet. */
+  [IPC.EMERGENCY_STOP_STATUS]: async (ctx) => {
+    const client = await ctx.ready()
+    return client.request<{ stillRunning: string[] }>('GET', '/runtime/emergency-stop')
+  },
+
   /**
    * The daemon's teardown (W1-D route): runtime gate closed, mesh off, every
    * agent unloaded, WS connections, mesh server, child processes, host
@@ -422,6 +426,12 @@ export const MESH_HANDLERS: DaemonHandlerTable = {
     }
     if (result.success) {
       ctx.log.log('[EmergencyStop] The daemon stopped all agents; mesh disabled.')
+      return result
+    }
+    // Every agent stopped; only tool calls are still running. The status bar
+    // shows the stop as incomplete until GET /runtime/emergency-stop finds none.
+    if (!result.skipped?.length && !result.failed?.length) {
+      ctx.log.warn(`[EmergencyStop] The daemon stopped all agents; mesh disabled. ${result.error ?? ''}`)
       return result
     }
     const parts = [

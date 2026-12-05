@@ -23,6 +23,8 @@ import { CodeSandboxService } from '../src/main/runtime/code-sandbox'
 import { MeshServer } from '../src/main/services/mesh-server'
 import { UvManager } from '../src/main/services/uv-manager'
 import { daemonGapRouteDeps } from '../src/main/daemon/routes/gap-deps'
+import { ToolRegistry } from '../src/main/tools/tool-registry'
+import { z } from 'zod'
 import type { FleetMessageResult, MeshAgentStatus } from '../src/shared/types/ipc.types'
 
 const cleanups: Array<() => Promise<unknown> | unknown> = []
@@ -314,6 +316,38 @@ describe('POST /runtime/emergency-stop: partial stops and the daemon wiring', ()
     const source = readFileSync(join(__dirname, '../src/main/daemon/index.ts'), 'utf-8')
     expect(source).toMatch(/routes: \{ startedBy, gaps: daemonGapRouteDeps\(\{ codeSandboxService, meshServer, uvManager, mcpAppOAuthStore: ownerIdentity\.mcpOAuth \}\)(, [\w, ]+)? \}/)
   })
+})
+
+describe('POST /runtime/emergency-stop: tool calls still running', () => {
+  it('reports the stop incomplete while a tool call that ignores the abort runs, and GET says when it returns', async () => {
+    let finish!: () => void
+    let signal: AbortSignal | undefined
+    const registry = new ToolRegistry()
+    registry.register({
+      name: 'ignores_abort',
+      description: 'test tool',
+      inputSchema: z.object({}),
+      category: 'general',
+      execute: (_input, _ws, context) => {
+        signal = context?.signal
+        return new Promise((resolve) => { finish = () => resolve({ content: 'done', isError: false }) })
+      },
+      toProviderFormat: () => ({ name: 'ignores_abort', description: 'test tool', input_schema: {} }),
+    })
+    const gaps = { codeSandboxService: { destroyAll: () => {} } as never, meshServer: { stop: async () => {} } }
+    const { server } = setup({ mesh: fakeMesh([]), routes: { gaps } })
+    const call = registry.executeTool('ignores_abort', {}, { getFilePath: () => '/agents/worker.adf' } as never)
+
+    const res = await server.inject({ method: 'POST', url: '/runtime/emergency-stop' })
+    expect(signal?.aborted).toBe(true)
+    expect(res.json()).toMatchObject({ success: false, stoppedAgents: 0, stillRunning: ['ignores_abort (worker.adf)'] })
+    expect(res.json().error).toBe('Stop incomplete: tool calls still running: ignores_abort (worker.adf).')
+    expect((await server.inject({ method: 'GET', url: '/runtime/emergency-stop' })).json()).toEqual({ stillRunning: ['ignores_abort (worker.adf)'] })
+
+    finish()
+    await call
+    expect((await server.inject({ method: 'GET', url: '/runtime/emergency-stop' })).json()).toEqual({ stillRunning: [] })
+  }, 15_000)
 })
 
 describe('POST /runtime/emergency-stop: nothing starts while it runs', () => {

@@ -429,6 +429,7 @@ export const IPC = {
 
   // Emergency stop
   EMERGENCY_STOP: 'adf:emergency-stop',
+  EMERGENCY_STOP_STATUS: 'adf:emergency-stop:status',
 
   // Identity drafts: a keypair minted before the agent exists, so the home
   // composer can show its DID. Only { draftId, did } crosses IPC.

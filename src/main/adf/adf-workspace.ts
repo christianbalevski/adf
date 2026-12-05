@@ -187,6 +187,13 @@ export { MAIN_LOOP }
 /** adf_meta key of the main loop's context baseline; side loops append `:<loop>`. */
 export const CONTEXT_BASELINE_META_KEY = 'context_baseline_tokens'
 
+/** The abort reason of a task run cancelTask stopped. */
+export const TASK_RUN_CANCELLED = new DOMException('The task was cancelled', 'AbortError')
+/** The abort reason of a task run stopped with its agent (abortTaskRuns). */
+export const TASK_RUN_AGENT_STOPPED = new DOMException('Agent stopped before the task finished', 'AbortError')
+/** The error of a task whose run was still running when its file closed. */
+export const TASK_RUN_LEFT_RUNNING = 'The agent file closed while the task was still running, so its result is not recorded.'
+
 /**
  * Envelope lifecycle state (ADF_IDENTITY_SPEC D10):
  *  - absent:   no descriptor row — pre-envelope file
@@ -2585,8 +2592,9 @@ export class AdfWorkspace {
   }
 
   /**
-   * Mark a task running and return the signal that cancelTask aborts. Null when
-   * the task cannot run (missing or cancelled). Pair with endTaskRun.
+   * Mark a task running and return the signal that cancelTask and
+   * abortTaskRuns abort. Null when the task cannot run (missing or cancelled).
+   * Pair with endTaskRun, called once the run has actually returned.
    */
   startTaskRun(id: string): AbortSignal | null {
     if (!this.updateTaskStatus(id, 'running')) return null
@@ -2595,46 +2603,56 @@ export class AdfWorkspace {
     return controller.signal
   }
 
-  /**
-   * Forget the run that startTaskRun returned `signal` for. A newer run of the
-   * same task is kept. False when the run was no longer tracked (abortTaskRuns
-   * dropped it).
-   */
-  endTaskRun(id: string, signal: AbortSignal): boolean {
+  /** The run that startTaskRun returned `signal` for has returned. A newer run of the same task is kept. */
+  endTaskRun(id: string, signal: AbortSignal): void {
     const runs = this.getRoot().taskRuns
-    if (runs.get(id)?.signal !== signal) return false
-    runs.delete(id)
-    return true
+    if (runs.get(id)?.signal === signal) runs.delete(id)
   }
 
   /**
-   * Stop every task run in flight: the agent is stopping. Each row becomes
-   * `cancelled` (final, so the run's late write is refused); runTask reports
-   * nothing for them, since nothing is left to wake.
+   * Abort every task run in flight: the agent is stopping. A row stays
+   * `running` until its run returns; runTask then writes it `cancelled`
+   * (signal reason TASK_RUN_AGENT_STOPPED) and reports nothing, since nothing
+   * is left to wake.
    */
   abortTaskRuns(): void {
-    const runs = this.getRoot().taskRuns
-    const inFlight = [...runs]
-    runs.clear()
-    for (const [id, run] of inFlight) {
-      this.updateTaskStatus(id, 'cancelled', undefined, 'Agent stopped before the task finished')
-      run.abort()
+    for (const run of this.getRoot().taskRuns.values()) {
+      if (!run.signal.aborted) run.abort(TASK_RUN_AGENT_STOPPED)
     }
   }
 
   /**
-   * Cancel a pending task, or a running one this workspace can stop: the row
-   * becomes `cancelled` (final) and its run is aborted. False when there was
-   * nothing it can cancel: unknown id, finished, awaiting approval, or running
-   * with no tracked run (an approved call running inside a turn).
+   * Cancel a pending task, or a running one this workspace can stop. A pending
+   * row becomes `cancelled` (final) at once. A running one has its run aborted
+   * and stays `running` until the run returns; runTask then writes it
+   * `cancelled`. False when there was nothing it can cancel: unknown id,
+   * finished, awaiting approval, or running with no tracked run (an approved
+   * call running inside a turn).
    */
   cancelTask(id: string): boolean {
     const status = this.getTask(id)?.status
     const run = this.getRoot().taskRuns.get(id)
-    if (status !== 'pending' && !(status === 'running' && run)) return false
-    this.updateTaskStatus(id, 'cancelled')
-    run?.abort()
+    if (status === 'pending') {
+      this.updateTaskStatus(id, 'cancelled')
+      return true
+    }
+    if (status !== 'running' || !run) return false
+    if (!run.signal.aborted) run.abort(TASK_RUN_CANCELLED)
     return true
+  }
+
+  /**
+   * The file is closing: abort the task runs still in flight. A run that has
+   * not returned by now cannot write its row once the file is closed, so the
+   * row is written `failed` saying so; it is not `cancelled`, since the work
+   * may still be going on.
+   */
+  private closeTaskRuns(): void {
+    this.abortTaskRuns()
+    for (const id of this.taskRuns.keys()) {
+      this.updateTaskStatus(id, 'failed', undefined, TASK_RUN_LEFT_RUNNING)
+    }
+    this.taskRuns.clear()
   }
 
   setTaskRequiresAuthorization(id: string, value: true): void {
@@ -2836,7 +2854,7 @@ export class AdfWorkspace {
     // skill indexer; it must never close the file (or dispose the indexer) out
     // from under the agent or the other loops. The root owns the lifecycle.
     if (this.loopHost) return
-    this.abortTaskRuns()
+    this.closeTaskRuns()
     this.skillIndexer.dispose()
     if (this.autoCheckpointStartTimer) {
       clearTimeout(this.autoCheckpointStartTimer)

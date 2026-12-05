@@ -5,7 +5,8 @@ import type { QueueHandoverEntry, AppUpdateState, AppUpdateCheckResult, Spellche
   AgentTemplateListResult,
   AgentTemplateContents,
   ShippedTemplateId,
-  WorkspaceDataScope
+  WorkspaceDataScope,
+  EmergencyStopResult
 } from '../shared/types/ipc.types'
 import type { SubscriptionUsageHistoryRequest, SubscriptionUsageSample, SubscriptionUsageState } from '../shared/types/subscription-usage.types'
 import type { AgentConfig, AdfLogEntry, McpToolInfo, McpServerState, McpInstalledPackage, McpInstallProgress, McpServerLogEntry, LoopTokenUsage, ContextBaseline } from '../shared/types/adf-v02.types'
@@ -784,8 +785,9 @@ export interface AdfApi {
   orbitalCachePut: (req: OrbitalCacheRequest, bytes: Uint8Array) => Promise<boolean>
 
   // Emergency stop
-  /** `stoppedAgents`: how many agents the stop ended (the Kill button reports it). */
-  emergencyStop: () => Promise<{ success: boolean; error?: string; stoppedAgents?: number }>
+  emergencyStop: () => Promise<EmergencyStopResult>
+  /** The tool calls the last Kill stopped that have still not returned. */
+  emergencyStopStatus: () => Promise<{ stillRunning: string[] }>
 
   // Settings → Connections (studio-backend.json; applies at next launch)
   /** The view never contains the remote token, only whether one is saved. */

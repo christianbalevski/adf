@@ -34,6 +34,9 @@ describe('Kill', () => {
     expect(killResultLabel({ success: true })).toBe('Stopped all agents · Mesh off')
     // A partial stop: main also shows a warning dialog with what is left running.
     expect(killResultLabel({ success: false, stoppedAgents: 1 })).toBe('Partial stop')
+    // Every agent stopped, but tool calls it aborted have not returned yet.
+    expect(killResultLabel({ success: false, stoppedAgents: 1, stillRunning: ['sys_fetch (a.adf)'] })).toBe('Stop incomplete · 1 tool call still running')
+    expect(killResultLabel({ success: false, stillRunning: ['a', 'b'], failed: ['mesh server'] })).toBe('Partial stop')
   })
 })
 

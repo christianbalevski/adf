@@ -363,7 +363,7 @@ describe('cancelling a task', () => {
 
       const killed = await shell(`kill ${task!.id}`)
       expect(killed.isError).toBeFalsy()
-      expect(killed.content).toContain(`Task ${task!.id} cancelled.`)
+      expect(killed.content).toContain(`Task ${task!.id} is stopping; it reads cancelled once its run has returned.`)
 
       await sleep(2_000)
       expect(workspace.getTask(task!.id)?.status).toBe('cancelled')

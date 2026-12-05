@@ -62,7 +62,12 @@ const killHandler: CommandHandler = {
   async execute(ctx: CommandContext): Promise<CommandResult> {
     if (ctx.args.length === 0) return err('kill: missing task ID')
     const taskId = ctx.args[0]
-    if (ctx.workspace.cancelTask(taskId)) return ok(`Task ${taskId} cancelled.`)
+    if (ctx.workspace.cancelTask(taskId)) {
+      // A running task reads cancelled only once its run has returned.
+      return ok(ctx.workspace.getTask(taskId)?.status === 'cancelled'
+        ? `Task ${taskId} cancelled.`
+        : `Task ${taskId} is stopping; it reads cancelled once its run has returned.`)
+    }
     const status = ctx.workspace.getTask(taskId)?.status
     if (!status) return err(`kill: no task ${taskId} (list tasks with ps)`)
     if (status === 'running') return err(`kill: task ${taskId} runs inside a turn; interrupt the turn to stop it`)
