@@ -44,7 +44,6 @@ import {
   generateEd25519KeyPair,
   extractRawPublicKey,
   publicKeyToDid,
-  signingKeyDid,
   type KdfParams
 } from '../crypto/identity-crypto'
 import { createRotationAttestation } from '../services/attestation.service'
@@ -1041,10 +1040,18 @@ export class AdfWorkspace {
     const keyPair = adopt ?? generateEd25519KeyPair()
     const rawPubKey = extractRawPublicKey(keyPair.publicKey)
     const did = publicKeyToDid(rawPubKey)
-    // Read before the rows are overwritten: a key being rotated away signs
-    // the link to its successor. A key that cannot be opened here (locked,
-    // foreign, already wiped) signs nothing, and the chain breaks.
-    const previousKey = this.getSigningKeys(derivedKey)?.privateKey ?? null
+    // Signed before the rows are overwritten: a key being rotated away signs
+    // the link to its successor. A key that cannot be opened or parsed here
+    // (locked, foreign, wiped, corrupt) signs nothing, and the chain breaks.
+    const previousKey = this.getSigningKeys(derivedKey)?.privateKey
+    let rotation: ReturnType<typeof createRotationAttestation> | null = null
+    if (previousKey) {
+      try {
+        rotation = createRotationAttestation(previousKey, keyPair.privateKey)
+      } catch (err) {
+        console.warn('[AdfWorkspace] The old signing key could not sign the rotation link; the DID chain breaks here:', err)
+      }
+    }
 
     const identityDek = this.envelopeDeks.get('identity')
     if (identityDek) {
@@ -1074,9 +1081,7 @@ export class AdfWorkspace {
     // The signed form of the history entry above: old key → new DID, both
     // keys signing (verifyRotationChain). Append-only, like every role
     // but owner/operator.
-    if (previousKey && signingKeyDid(previousKey) !== did) {
-      this.db.insertAttestation(createRotationAttestation(previousKey, keyPair.privateKey))
-    }
+    if (rotation) this.db.insertAttestation(rotation)
     return { did }
   }
 

@@ -1337,6 +1337,8 @@ export interface AlfAttestation {
    * v2: any JSON the issuer signs (ATTESTATION_CLAIMS_MAX_BYTES at most).
    * The runtime verifies it and passes it on; what it means is up to whoever
    * reads it. Namespace the keys (`acme.grant`, `org.example/membership`).
+   * Keys beginning with `adf.` are the runtime's (`adf.successor_signature`
+   * on a `rotation` cert, ADF_SPEC §8.1).
    */
   claims?: Record<string, unknown>
   signature: string       // ed25519:<base64>; v2: canonical JSON of every field but signature; v1: of the six fields above

@@ -158,6 +158,20 @@ describe('generateIdentityKeys records the signed link', () => {
     }
   })
 
+  it('rotates without a link when the old key row is corrupt', () => {
+    const ws = AdfWorkspace.create(join(rootDir, 'corrupt.adf'), { name: 'corrupt' })
+    try {
+      const first = ws.generateIdentityKeys(null).did
+      ws.getDatabase().setIdentityRaw('crypto:signing:private_key', Buffer.from('not a key'), 'plain', null, null)
+      const fresh = ws.generateIdentityKeys(null).did
+      expect(ws.getDid()).toBe(fresh)
+      expect(ws.getDidHistory()).toEqual([first])
+      expect(readAdfAttestations(ws).filter((a) => a.role === 'rotation')).toEqual([])
+    } finally {
+      ws.close()
+    }
+  })
+
   it('links nothing across a wipe: the old key is gone', () => {
     const ws = AdfWorkspace.create(join(rootDir, 'wipe.adf'), { name: 'wipe' })
     try {

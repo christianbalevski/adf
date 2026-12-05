@@ -226,6 +226,8 @@ be re-signed by their issuer; a runtime re-signs as v2, on open, the v1 certs
 its own owner or runtime key issued (same fields and `issued_at`; only certs
 that verify), and the settings' runtime delegation at boot. An unknown `v`
 fails verification; a v1 verifier fails a v2 cert (it rebuilds the six fields).
+*Amendment (2026-12):* keys beginning with `adf.` are the runtime's; the
+one defined is `adf.successor_signature` on a `rotation` cert (§11).
 
 ## 4. Meta & settings key additions
 

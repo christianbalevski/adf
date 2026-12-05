@@ -10,10 +10,11 @@ An external evaluation found that signed attribution exists only on the ALF mesh
 
 ## What a signature here proves
 
-Every signature in this note is made by the agent's Ed25519 key. That key lives in the identity envelope, which the runtime opens with its runtime slot and the owner can open with the owner slot. Agent code never receives it (D13). So a valid signature proves one of these produced the bytes:
+Every signature in this note is made by the agent's Ed25519 key. On an owner-provisioned file that key is sealed in the identity envelope, which the runtime opens with its runtime slot and the owner can open with the owner slot. Some keys are stored unsealed: headless agents (`runtime/headless/create-agent.ts` calls `generateIdentityKeys(null)`) and keys minted where no owner key was available, until the next owner open seals them; legacy password-protected keys sit outside any envelope. Agent code never receives the key (D13). So a valid signature proves one of these produced the bytes:
 
 - the runtime hosting the agent, acting on the agent's behalf;
 - the owner, who can open the identity envelope from the 12-word seed;
+- anyone holding a copy of a file whose key is unsealed;
 - anyone who stole the key.
 
 It does not prove the owner approved the content. The model chooses what the agent sends; HIL approval is a separate record. Every recipient-facing design below claims attribution to the agent DID, and through a published `owner` attestation, to the owner's identity. None of them claims authorization.
@@ -46,14 +47,14 @@ The new key signs the canonical JSON of `{"context": "adf/did-rotation", "predec
 
 `verifyRotationChain(did, attestations)` is a pure function. It walks back from `did` one verified link at a time and returns the chain oldest first. It stops at the first DID with no verifying link, at a DID with links from two different predecessors (an identity is created once, so two is a forged or forked history), and on a cycle. A bad link cuts off everything before it.
 
-ADF_SPEC §8.1 now requires the cert when the runtime can open the old key and defines the claim. No table, column, config field or tool changed; `tests/unit/adf-format-contract.test.ts` passes unchanged.
+ADF_SPEC §8.1 now requires the attestation when the runtime can open and parse the old key and defines the claim; §3.3 defines `v` and `claims`, and §17.4 records the revision. No table, column, config field or tool input schema changed (the `attestation_list` description now mentions rotation links); `tests/unit/adf-format-contract.test.ts` passes unchanged. If a rotation cannot sign the link (a corrupt old key row), the rotation still completes and the chain ends there.
 
 ### Where the chain still breaks
 
 - **Wipe, then Generate.** This is the only rotation Studio's Identity panel offers today: `Generate Keys` appears only when there is no DID. Wipe deletes the key first, so there is nothing to sign with. The daemon's `POST /agents/:id/identity/generate-keys` on an agent that has keys rotates in place and does sign.
 - **Claim and clone.** Both delete or never had the old key, by design. A claimed or cloned agent is a new identity with `clone` provenance.
 - **Locked keys.** A legacy password-protected key that is not unlocked cannot sign; the rotation proceeds and the chain breaks there.
-- **Key theft.** A thief holding the old key can sign a link to a key of their own. Both forks verify backwards. Choosing between them needs a policy, for example requiring an `owner` cert on the new DID from the same owner as the old one, or a future `revocation` role.
+- **Key theft.** A thief holding the old key, including anyone with a copy of a file whose key is unsealed, can sign a link to a key of their own. Both forks verify backwards. Choosing between them needs a policy, for example requiring an `owner` cert on the new DID from the same owner as the old one, or a future `revocation` role.
 
 ### Open decisions for Part 1
 
@@ -69,15 +70,15 @@ ADF_SPEC §8.1 now requires the cert when the runtime can open the old key and d
 
 **What can be signed.** The request the runtime sends, after `fetch_middleware` has run and after the SSRF guard: method, target URI, authority, and a body digest.
 
-**Standard.** RFC 9421 (HTTP Message Signatures) defines `Signature-Input` and `Signature` headers and registers the `ed25519` algorithm. RFC 9530 defines `Content-Digest` for the body. The IETF Web Bot Auth drafts (an architecture draft and an HTTP Message Signatures directory draft) profile RFC 9421 for automated clients: a `Signature-Agent` header names a key directory (a JWKS at `/.well-known/http-message-signatures-directory`), and `keyid` is the key's JWK thumbprint (RFC 7638). CDNs have started verifying it. Check the current draft text before building; the drafts were still moving when this note was written.
+**Standard.** RFC 9421 (HTTP Message Signatures) defines `Signature-Input` and `Signature` headers and registers the `ed25519` algorithm. RFC 9530 defines `Content-Digest` for the body. The IETF webbotauth working group's HTTP Message Signatures profile for automated clients (draft-ietf-webbotauth-httpsig-protocol, which replaced the earlier individual architecture and directory drafts) requires `tag="web-bot-auth"`, `created`, `expires` and a `keyid` that is the RFC 7638 JWK thumbprint of the key in its RFC 8037 OKP form. A signed request carries a `Signature-Agent` dictionary header whose value is an `https` URI of a key directory (a JWKS), and the `signature-agent` member is a covered component. CDNs have started verifying it. Check the current draft before building; it is still an Internet-Draft.
 
 **Options.**
 
-1. `keyid="did:key:z6Mk..."`, no directory. Self-certifying: any RFC 9421 verifier that resolves `did:key` checks it offline. No deployed bot-verification service does that today.
+1. `keyid="did:key:z6Mk..."`, no directory. Self-certifying: any RFC 9421 verifier that resolves `did:key` checks it offline. This is plain RFC 9421, outside the Web Bot Auth profile, and no deployed bot-verification service does that today.
 2. Web Bot Auth profile: `keyid` is the JWK thumbprint, and `Signature-Agent` points at a directory the agent serves. Only agents with `serving.public` have a URL to serve a directory from; the mesh card route is the natural host.
-3. Both: sign once with the thumbprint `keyid`, and add the DID as a second signature label or a `Signature-Agent` value that resolves to the card.
+3. Both: a Web Bot Auth signature (thumbprint `keyid`, `Signature-Agent` covered) for publicly served agents, and a second RFC 9421 signature label with the DID as `keyid` for every agent.
 
-Covered components: `@method`, `@target-uri`, `@authority`, `content-digest` when there is a body, and parameters `created`, `expires` (60 s), `nonce`, `alg="ed25519"`, `tag`. Each redirect hop is signed again, because `@authority` changes. The runtime drops agent-supplied `Signature`, `Signature-Input` and `Signature-Agent` headers, so the agent cannot attach a misleading one.
+Covered components: `@method`, `@target-uri`, `@authority`, `content-digest` when there is a body, and `signature-agent` when that header is sent; parameters `created`, `expires` (60 s), `nonce`, `alg="ed25519"`, and `tag` (`"web-bot-auth"` for the profile label). Each redirect hop is signed again, because `@authority` changes. The runtime drops agent-supplied `Signature`, `Signature-Input` and `Signature-Agent` headers, so the agent cannot attach a misleading one.
 
 **What a server learns.** The agent's DID, on every signed request: a stable identifier that links requests across sites. That is the purpose for a server that wants to know who calls it, and a privacy cost everywhere else. This is why signing every fetch by default needs a decision (see "Switching it on").
 
@@ -164,11 +165,11 @@ The part that does help the owner: when a recipient-facing signature exists (`sy
 
 ## Switching it on
 
-Every recipient-facing option discloses the agent DID to the recipient. Mesh signing is on by default (`security.level` defaults to 1, `adf-v02.types.ts` `AGENT_DEFAULTS`), and mesh peers already see the DID. Web servers and email recipients do not today.
+Every recipient-facing option discloses the agent DID to the recipient. Mesh signing is on for new agents (`AGENT_DEFAULTS.security.level` is 1 in `adf-v02.types.ts`; an absent `level` reads as 0, `alf-pipeline.ts`), and mesh peers already see the DID. Web servers and email recipients do not today.
 
 | Option | Format change | Effect |
 |--------|---------------|--------|
-| A. Reuse `security.level >= 1` to mean "sign everything I send" | None in the schema; changes what an existing field means in the spec | Turns signing on for every existing agent, because 1 is the default. Every fetch starts carrying the DID. Not opt-in. |
+| A. Reuse `security.level >= 1` to mean "sign everything I send" | None in the schema; changes what an existing field means in the spec | Turns signing on for every agent with `level >= 1`, which includes every agent created since the default became 1. Their fetches start carrying the DID without anyone choosing it. Not opt-in. |
 | B. Sign by default, no switch | None | Same as A without the pretense of a switch. Matches how a `User-Agent` identifies a client. |
 | C. One new field, `security.sign_egress: ('fetch' \| 'mcp' \| 'email')[]`, default empty | One config field: `adf-schema.ts`, `AGENT_DEFAULTS`, ADF_SPEC, contract snapshot | Owner chooses per surface. Lockable like every config attribute, so a template can fix it. |
 | D. Agent requests a signature per call (a runtime-reserved request header in `sys_fetch.headers` that the runtime replaces with real signatures) | None in the input schema; a tool-description and spec change | The agent decides when to identify itself. A hidden control channel in a free-form field, and no owner control except a lock on the tool. |
