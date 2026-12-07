@@ -374,6 +374,5 @@ copy before build.
   `rotation` cert (old key signs the cert, new key signs the link in
   `claims`) whenever it can open the old key; `verifyRotationChain` walks it.
   ADF_SPEC §8.1. Wipe and claim still break the chain (the old key is gone
-  first). Publishing the chain and consuming it are open: see
-  `docs/design/signed-actions.md`.
+  first). Publishing the chain and consuming it are open.
 - **Hardware-backed owner keys**, multi-owner files, threshold recovery.
