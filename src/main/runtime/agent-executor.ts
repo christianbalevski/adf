@@ -5891,6 +5891,15 @@ export class AgentExecutor extends EventEmitter {
       const transcript = fitted.transcript
       compactionTranscriptChars = transcript.length
       compactionInputTokens = fitted.inputTokens
+      // The log row is the file's record of the compaction prompt text sent
+      // (spec §1.5) and of the loop range it summarized.
+      let seqFirst: number | undefined
+      let seqLast: number | undefined
+      for (const m of sourceMessages) {
+        if (m.seq == null) continue
+        seqFirst = Math.min(seqFirst ?? m.seq, m.seq)
+        seqLast = Math.max(seqLast ?? m.seq, m.seq)
+      }
       try {
         workspace.insertLog('info', 'runtime', 'compaction_input', summarizer.modelId,
           `Prepared ${compactionInputTokens} input tokens; omitted ${fitted.omittedCharacters} transcript characters`, {
@@ -5900,6 +5909,9 @@ export class AgentExecutor extends EventEmitter {
             transcript_chars: compactionTranscriptChars,
             omitted_characters: fitted.omittedCharacters,
             max_output_tokens: compactionMaxTokens,
+            system_prompt: this.compactionPrompt,
+            ...(opts?.instructions ? { instructions: opts.instructions } : {}),
+            ...(seqFirst != null ? { seq_first: seqFirst, seq_last: seqLast } : {}),
           })
       } catch { /* observability is never fatal */ }
 
