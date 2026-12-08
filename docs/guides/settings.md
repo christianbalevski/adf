@@ -479,6 +479,8 @@ Every agent gets the base prompt and the tool instructions before its own instru
 
 Each prompt editor holds a draft: typing changes nothing until **Save**, and **Revert** puts the saved text back. Agents read the saved prompts when they start. **Reset** shows while the saved prompt differs from the default; it saves the default at once and offers **Undo**. **Reset all** does the same for every prompt on the page. **Auto-update** replaces every prompt with the new defaults whenever an update ships them; off, customized prompts are not overwritten when the default evolves.
 
+**Portability.** These prompts are runtime settings, not part of an agent's file. On another computer or runtime, the agent gets that runtime's prompts. To keep the prompt it has now, the agent runs the [`save-system-prompt`](../../skills/save-system-prompt/SKILL.md) skill: it copies the base prompt and tool guidance into `prompts/runtime.md`, and can put that copy into `instructions`.
+
 **Per-agent composition.** Each agent's Instructions section has a *System Prompt* select with three settings. Each option shows its approximate token count (measured with `{{path}}` placeholders resolved, the same figures as the status-bar context breakdown), and the label shows the size of the system prompt as currently sent:
 
 | Setting | Config | System prompt |

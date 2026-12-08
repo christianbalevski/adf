@@ -3004,7 +3004,7 @@ export class AgentExecutor extends EventEmitter {
           let needsCompaction = false
           let compactionInstructions: string | undefined
           for (const toolBlock of toolUseBlocks) {
-            if (this._interruptRestart || this._ownerStateTransitionRequested) break
+            if (this._interruptRestart || this._ownerStateTransitionRequested || this.getState() === 'stopped') break
 
             startedToolIds.add(toolBlock.id)
             this.emitEvent({
@@ -3018,8 +3018,7 @@ export class AgentExecutor extends EventEmitter {
               timestamp: Date.now()
             })
 
-            // Guard: reject tool calls not in the enabled set. Runs before the
-            // `ask` intercept so a disabled ask is refused like any other tool.
+            // Guard: reject tool calls not in the enabled set.
             if (!toolSnapshot.enabledNames.has(toolBlock.name)) {
               toolResults.push({
                 type: 'tool_result',
@@ -3035,54 +3034,6 @@ export class AgentExecutor extends EventEmitter {
               this.emitSyntheticToolEvents(toolBlock.name!, toolBlock.id, toolBlock.input, {
                 content: `Tool "${toolBlock.name}" is not enabled.`, isError: true
               })
-              continue
-            }
-
-            // Ask tool: intercept and block until human responds
-            if (toolBlock.name === 'ask') {
-              const parsed = AskInputSchema.safeParse(toolBlock.input)
-              if (!parsed.success) {
-                const content = `Invalid ask input: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')}`
-                toolResults.push({ type: 'tool_result', tool_use_id: toolBlock.id, content, is_error: true })
-                this.emitEvent({
-                  type: 'tool_call_result',
-                  payload: { name: 'ask', id: toolBlock.id, result: { content, isError: true } },
-                  timestamp: Date.now()
-                })
-                this.emitSyntheticToolEvents('ask', toolBlock.id, toolBlock.input, { content, isError: true })
-                continue
-              }
-              const { questions } = parsed.data
-              const ask = this.requestAsk(questions)
-              const answers = await ask.answers
-              // The owner ended the turn while it asked: no answer came.
-              if (this._interruptRestart || this._ownerStateTransitionRequested) break
-              // Restore state after human responds
-              this.setState('tool_use')
-              // Answers are owner input awaiting a reply, like a chat; a form
-              // skipped entirely is not. Applied after this response is folded
-              // into the guard (below), since the answers came after it.
-              if (answers.some(a => a !== null)) ownerAnswered = true
-
-              const content = formatAskAnswers(questions, answers)
-              toolResults.push({
-                type: 'tool_result',
-                tool_use_id: toolBlock.id,
-                content,
-                is_error: false
-              })
-              this.emitEvent({
-                type: 'ask_response',
-                payload: { requestId: ask.requestId, result: content },
-                timestamp: Date.now()
-              })
-              this.emitEvent({
-                type: 'tool_call_result',
-                payload: { name: 'ask', id: toolBlock.id, result: { content, isError: false } },
-                timestamp: Date.now()
-              })
-              // `ask` is intercepted before the registry, so emit its tool.* pair here.
-              this.emitSyntheticToolEvents('ask', toolBlock.id, toolBlock.input, { content, isError: false })
               continue
             }
 
@@ -3218,7 +3169,7 @@ export class AgentExecutor extends EventEmitter {
             if (isRestricted) {
               const hilResult = await this.requestHilApproval(toolBlock.name, toolBlock.input)
               hilTaskId = hilResult.taskId
-              if (!hilResult.approved && (this._interruptRestart || this._ownerStateTransitionRequested)) {
+              if (!hilResult.approved && (this._interruptRestart || this._ownerStateTransitionRequested || this.getState() === 'stopped')) {
                 // Nobody rejected it: the owner ended the turn. The call gets
                 // the interrupted result below, and its task says why.
                 this.session.getWorkspace().updateTaskStatus(hilTaskId, 'denied', undefined, 'Turn interrupted')
@@ -3301,14 +3252,22 @@ export class AgentExecutor extends EventEmitter {
             // Snapshot file content before tool execution for diff computation
             const preWriteContent = this.snapshotBeforeWrite(toolBlock.name, toolBlock.input)
 
-            let rawResult: ToolResult
+            let rawResult: ToolResult | null
             try {
-              const ran = await this.runTurnTool(toolBlock.name!, toolBlock.input, this.session.getWorkspace(), toolBlock.id)
-              if (!ran) {
-                abandonedToolIds.add(toolBlock.id)
-                break
+              if (toolBlock.name === 'ask') {
+                // `ask` passes every gate above like any tool; only its run
+                // differs: it blocks on the owner instead of the registry.
+                const asked = await this.runAsk(toolBlock.id, toolBlock.input)
+                // Answers are owner input awaiting a reply, like a chat; a form
+                // skipped entirely is not. Applied after this response is folded
+                // into the guard (below), since the answers came after it.
+                if (asked?.answered) ownerAnswered = true
+                rawResult = asked?.result ?? null
+              } else {
+                rawResult = await this.runTurnTool(toolBlock.name!, toolBlock.input, this.session.getWorkspace(), toolBlock.id)
+                // Still running in the registry, which reports its own end.
+                if (!rawResult) abandonedToolIds.add(toolBlock.id)
               }
-              rawResult = ran
             } catch (toolError) {
               // Abort/quit mid-batch: persist the results already computed
               // before propagating. Discarding them leaves the assistant
@@ -3317,6 +3276,12 @@ export class AgentExecutor extends EventEmitter {
               // effects) as having an unknown outcome.
               this.commitPartialToolResults(toolUseBlocks, toolResults)
               throw toolError
+            }
+            // The turn ended (interrupt, stop, owner state change) before the
+            // call did. An approved call's task ends with it.
+            if (!rawResult) {
+              if (hilTaskId) this.session.getWorkspace().updateTaskStatus(hilTaskId, 'failed', undefined, 'Turn interrupted')
+              break
             }
 
             // Protection denial → HIL override approval. On approve the exact
@@ -3467,7 +3432,7 @@ export class AgentExecutor extends EventEmitter {
 
           // On interrupt restart, an owner state transition or a stop that cut a call off: add placeholder results for unexecuted
           // tool_use blocks (API requires every tool_use to have a corresponding tool_result)
-          if (this._interruptRestart || this._ownerStateTransitionRequested || abandonedToolIds.size > 0) {
+          if (this._interruptRestart || this._ownerStateTransitionRequested || this.getState() === 'stopped' || abandonedToolIds.size > 0) {
             const executedIds = new Set(
               toolResults
                 .filter((r): r is ContentBlock & { type: 'tool_result' } => r.type === 'tool_result')
@@ -5148,6 +5113,8 @@ export class AgentExecutor extends EventEmitter {
    * (`_async`) — a task keeps the shaped text; it has no place for mediaBlocks.
    */
   private shapeToolResult(toolName: string, rawResult: ToolResult): { result: ToolResult; mediaBlocks: ContentBlock[]; eventImageUrl?: string } {
+    // Ask answers are the owner's words, uncapped like a chat message.
+    if (toolName === 'ask') return { result: rawResult, mediaBlocks: [] }
     // Extract multimodal blocks — from fs_read binary content or MCP media responses.
     // Every extractor and filter below reads the same JSON body, so it is
     // parsed once here and handed over (a 5 MB base64 payload used to be
@@ -5725,6 +5692,35 @@ export class AgentExecutor extends EventEmitter {
   }
 
   /**
+   * Run an `ask` call: show the form and wait for the owner. Null when the
+   * turn ended (interrupt, stop) instead of an answer arriving. The registry never sees an
+   * ask, so its tool.* pair is emitted here.
+   */
+  private async runAsk(toolUseId: string, input: unknown): Promise<{ result: ToolResult; answered: boolean } | null> {
+    const parsed = AskInputSchema.safeParse(input)
+    if (!parsed.success) {
+      const content = `Invalid ask input: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')}`
+      this.emitSyntheticToolEvents('ask', toolUseId, input, { content, isError: true })
+      return { result: { content, isError: true }, answered: false }
+    }
+    const { questions } = parsed.data
+    const ask = this.requestAsk(questions)
+    const answers = await ask.answers
+    // A Stop drains the form with no answers: it ends the call, as an
+    // interrupt does, and must not be overwritten by the state below.
+    if (this._interruptRestart || this._ownerStateTransitionRequested || this.getState() === 'stopped') return null
+    this.setState('tool_use')
+    const content = formatAskAnswers(questions, answers)
+    this.emitEvent({
+      type: 'ask_response',
+      payload: { requestId: ask.requestId, result: content },
+      timestamp: Date.now()
+    })
+    this.emitSyntheticToolEvents('ask', toolUseId, input, { content, isError: false })
+    return { result: { content, isError: false }, answered: answers.some(a => a !== null) }
+  }
+
+  /**
    * Run one tool call of the turn. The turn's abort signal (owner interrupt,
    * a chat that restarts the turn, stop) goes to the tool, which stops on it
    * where it can (host shells are killed, MCP requests cancelled), and it
@@ -5882,6 +5878,15 @@ export class AgentExecutor extends EventEmitter {
       const transcript = fitted.transcript
       compactionTranscriptChars = transcript.length
       compactionInputTokens = fitted.inputTokens
+      // The log row is the file's record of the compaction prompt text sent
+      // (spec §1.5) and of the loop range it summarized.
+      let seqFirst: number | undefined
+      let seqLast: number | undefined
+      for (const m of sourceMessages) {
+        if (m.seq == null) continue
+        seqFirst = Math.min(seqFirst ?? m.seq, m.seq)
+        seqLast = Math.max(seqLast ?? m.seq, m.seq)
+      }
       try {
         workspace.insertLog('info', 'runtime', 'compaction_input', summarizer.modelId,
           `Prepared ${compactionInputTokens} input tokens; omitted ${fitted.omittedCharacters} transcript characters`, {
@@ -5891,6 +5896,9 @@ export class AgentExecutor extends EventEmitter {
             transcript_chars: compactionTranscriptChars,
             omitted_characters: fitted.omittedCharacters,
             max_output_tokens: compactionMaxTokens,
+            system_prompt: this.compactionPrompt,
+            ...(opts?.instructions ? { instructions: opts.instructions } : {}),
+            ...(seqFirst != null ? { seq_first: seqFirst, seq_last: seqLast } : {}),
           })
       } catch { /* observability is never fatal */ }
 

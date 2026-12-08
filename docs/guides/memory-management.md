@@ -166,9 +166,10 @@ a tool request) leave history intact.
 The whole transcript is retained when it fits. Otherwise a bounded search keeps
 approximately 20% beginning and 80% recent text, with an explicit omitted-middle
 marker. `compaction_input` log rows record estimated input tokens, the budget,
-original/retained character counts and omitted characters. Larger inputs consume
-more summarizer tokens; the limit now follows the working allowance rather than
-silently discarding most of a long conversation.
+original/retained character counts, omitted characters, the exact compaction
+system prompt, any `loop_compact` instructions, and the summarized seq range.
+Larger inputs consume more summarizer tokens; the limit now follows the working
+allowance rather than silently discarding most of a long conversation.
 
 For unresolved research questions that must remain available independently of a
 summary, see [Persistent investigations](../knowledge/persistent-investigations.md)
