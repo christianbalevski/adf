@@ -93,4 +93,34 @@ describe('compaction input received by the provider', () => {
       await agent.disposeAsync()
     }
   })
+
+  it('records the compaction prompt text, instructions and summarized seq range in the input log', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'adf-compact-record-'))
+    const filePath = join(dir, 'agent.adf')
+    createHeadlessAgent({ filePath, name: 'agent', provider: new MockLLMProvider() }).dispose()
+    const workspace = AdfWorkspace.open(filePath)
+    const firstSeq = workspace.appendToLoop('user', [{ type: 'text', text: 'Track the anomaly across batches.' }])
+    workspace.appendToLoop('assistant', [{ type: 'text', text: 'Batch 1 reproduced it.' }])
+    const lastSummarizedSeq = workspace.appendToLoop('user', [{ type: 'text', text: 'Run the control.' }])
+    const preservedSeq = workspace.appendToLoop('assistant', [{ type: 'text', text: 'Control queued.' }])
+    const provider = new RecordingCompactor()
+    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config: workspace.getAgentConfig(), provider })
+    const executor = agent.executor as unknown as {
+      restoreSessionFromLoop: () => boolean
+      forceCompact: (reason: string, opts?: { instructions?: string; preserveCount?: number }) => Promise<number>
+    }
+    try {
+      expect(executor.restoreSessionFromLoop()).toBe(true)
+      await executor.forceCompact('test: record', { instructions: 'Keep the control result.', preserveCount: 1 })
+      expect(provider.requests).toHaveLength(1)
+      const inputLog = workspace.getLogs().find(log => log.event === 'compaction_input')
+      const data = JSON.parse(inputLog!.data!) as Record<string, unknown>
+      expect(data.system_prompt).toBe(provider.requests[0].system)
+      expect(data.system_prompt).toEqual(expect.any(String))
+      expect(data).toMatchObject({ instructions: 'Keep the control result.', seq_first: firstSeq, seq_last: lastSummarizedSeq })
+      expect(lastSummarizedSeq).toBeLessThan(preservedSeq)
+    } finally {
+      await agent.disposeAsync()
+    }
+  })
 })
