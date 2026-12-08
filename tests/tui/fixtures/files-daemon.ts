@@ -145,13 +145,14 @@ export function createFilesFetch(mock: MockDaemon, next: typeof fetch = globalTh
         const f = findFile(data, String(body?.oldPath))
         if (!f || findFile(data, String(body?.newPath))) return json(200, { agentId, success: false })
         f.path = String(body?.newPath)
+        f.authorized = false // a move deauthorizes, as in AdfDatabase.renameFile
         return json(200, { agentId, success: true })
       }
       case 'POST files/rename-folder': {
         const from = `${String(body?.oldPrefix)}/`
         let count = 0
         for (const f of data.files) {
-          if (f.path.startsWith(from)) { f.path = `${String(body?.newPrefix)}/${f.path.slice(from.length)}`; count++ }
+          if (f.path.startsWith(from)) { f.path = `${String(body?.newPrefix)}/${f.path.slice(from.length)}`; f.authorized = false; count++ }
         }
         return json(200, { agentId, success: true, count })
       }

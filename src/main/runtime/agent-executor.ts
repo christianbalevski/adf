@@ -56,6 +56,7 @@ import { isTextMime, isVisionMime, isAudioInputMime, isVideoInputMime, formatSiz
 import { McpTool } from '../tools/mcp-tool'
 import { AskInputSchema } from '../tools/built-in/ask.tool'
 import { LOOP_RESET_TOOLS, loopResetRefusal, offersAsync } from '../tools/built-in/loop-reset-tools'
+import { authorizedCodeIn } from './authorized-code-binding'
 import { runTask, type TaskCompletedFn } from './task-run'
 import { formatAskAnswers, normalizeAskAnswers, summarizeAsk, type AskAnswer, type AskQuestion } from '../../shared/utils/ask-form'
 import {
@@ -1349,9 +1350,10 @@ export class AgentExecutor extends EventEmitter {
    * Why an approval prompt is shown and whether "Always approve" is allowed.
    * Always-approve persists {enabled, restricted:false} on the declaration, so
    * it is refused when the declaration is locked or when the approval is a
-   * protection override (the lock lives on the target, not the tool).
+   * protection override (the lock lives on the target, not the tool), or
+   * when the call runs authorized code (the next such call asks regardless).
    */
-  private buildApprovalMeta(name: string, protection?: ProtectionDenial): ApprovalMeta {
+  private buildApprovalMeta(name: string, protection?: ProtectionDenial, input?: unknown): ApprovalMeta {
     if (protection) {
       return {
         reason: 'protection',
@@ -1359,6 +1361,9 @@ export class AgentExecutor extends EventEmitter {
         canAlwaysApprove: false,
         alwaysApproveBlockedReason: `Target is locked (${protection.level})`
       }
+    }
+    if (authorizedCodeIn(name, input, this.session.getWorkspace()) !== null) {
+      return { reason: 'restricted', canAlwaysApprove: false, alwaysApproveBlockedReason: 'Runs authorized code' }
     }
     if (this.config.tools.find(t => t.name === name)?.locked === true) {
       return { reason: 'restricted', canAlwaysApprove: false, alwaysApproveBlockedReason: 'Tool declaration is locked' }
@@ -1650,7 +1655,7 @@ export class AgentExecutor extends EventEmitter {
     const originLabel = this.config.id
       ? `hil:${this.config.name}:${this.config.id}`
       : `hil:${this.config.name}`
-    const approvalMeta = meta ?? this.buildApprovalMeta(name)
+    const approvalMeta = meta ?? this.buildApprovalMeta(name, undefined, input)
 
     // Create task: requires_authorization + executor_managed + pending_approval.
     // Persist the durable approval metadata (reason + protection, which carries
@@ -3045,24 +3050,10 @@ export class AgentExecutor extends EventEmitter {
             // Determine restriction status
             const toolDecl = toolSnapshot.declarations.get(toolBlock.name)
             const mcpRestricted = !toolDecl && this.mcpServerIsRestricted(toolBlock.name)
-            let isRestricted = (toolDecl?.enabled && toolDecl?.restricted) || mcpRestricted
-
-            // sys_lambda targeting an authorized file requires HIL approval —
-            // authorized code has elevated privilege, so the user must approve it
-            if (toolBlock.name === 'sys_lambda' && !isRestricted) {
-              const lambdaInput = toolBlock.input as { source?: string } | undefined
-              if (lambdaInput?.source) {
-                const colonIdx = lambdaInput.source.lastIndexOf(':')
-                const afterColon = colonIdx > 0 && colonIdx < lambdaInput.source.length - 1
-                  ? lambdaInput.source.substring(colonIdx + 1) : null
-                const filePath = afterColon && /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(afterColon)
-                  ? lambdaInput.source.substring(0, colonIdx) : lambdaInput.source
-                const workspace = this.session.getWorkspace()
-                if (workspace.isFileAuthorized(filePath)) {
-                  isRestricted = true
-                }
-              }
-            }
+            // Running or scheduling authorized code (sys_lambda, a timer's or a
+            // WebSocket's lambda) is the owner's call, like a restricted tool.
+            const runsAuthorizedCode = authorizedCodeIn(toolBlock.name, toolBlock.input, this.session.getWorkspace()) !== null
+            const isRestricted = (toolDecl?.enabled && toolDecl?.restricted) || mcpRestricted || runsAuthorizedCode
 
             // _async check BEFORE HIL — async restricted tools create a pending_approval task
             // and return immediately instead of blocking the loop
@@ -3106,7 +3097,7 @@ export class AgentExecutor extends EventEmitter {
               if (asyncTask) this.onTaskCreated?.(asyncTask)
 
               // When approved, execute the tool asynchronously
-              const asyncMeta = this.buildApprovalMeta(toolBlock.name!)
+              const asyncMeta = this.buildApprovalMeta(toolBlock.name!, undefined, cleanInput)
               const asyncToolUseId = toolBlock.id
               // It waits on the owner without holding the agent, like an
               // approval raised beside the turn: a chat that ends another
@@ -4304,7 +4295,7 @@ export class AgentExecutor extends EventEmitter {
     const protection = task.approval_meta?.reason === 'protection'
     const meta = protection
       ? this.buildApprovalMeta(task.tool, task.approval_meta?.protection as ProtectionDenial | undefined)
-      : this.buildApprovalMeta(task.tool)
+      : this.buildApprovalMeta(task.tool, undefined, input)
     this.besideTurnHilTasks.add(task.id)
     this.trackPendingHilTask(task.id, {
       resolve: (r) => {

@@ -80,7 +80,7 @@ Full guide: ${DOCS_GUIDES_URL}/tools.md`
   /** Callback fired when shell command is intercepted by on_tool_call trigger */
   onToolCallIntercepted?: (tool: string, args: string, taskId: string, origin: string, systemScopeHandled?: boolean) => void
   /** Callback for HIL approval — returns true if user approves the tool call */
-  onApprovalRequired?: (toolName: string, command: string) => Promise<boolean>
+  onApprovalRequired?: ShellGate['onApprovalRequired']
   /** Callback for HIL override approval when a pipeline tool call hits a data protection */
   onProtectionBlocked?: ShellGate['onProtectionBlocked']
 

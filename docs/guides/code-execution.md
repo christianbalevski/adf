@@ -17,7 +17,7 @@ All code in ADF — whether run by `sys_code`, `sys_lambda`, trigger lambdas, ti
 | `sys_code` | LLM calls the tool | With `clear_state: false` — top-level declarations and imports carry over to the next call ([details](#state-persistence)). Not with `_async`: a task runs in a sandbox of its own, so `clear_state: false` is refused | Always unauthorized | Raw code string |
 | `sys_lambda` | LLM calls the tool | Per file — the file's sandbox is reused, and the file is re-run on every call | HIL if target is authorized; otherwise unauthorized | `args` object via destructuring |
 | Trigger lambda | System scope trigger fires | No — fresh VM context per call (unless `warm: true`) | Based on file's `authorized` flag | `event` object ([details](triggers.md#lambda-event-object)) |
-| Timer lambda | `on_timer` system scope fires | No — fresh VM context per call (unless `warm: true`) | Based on file's `authorized` flag | `event` object ([details](timers.md#timer-lambda-execution)) |
+| Timer lambda | `on_timer` system scope fires | No — fresh VM context per call (unless `warm: true`) | Based on file's `authorized` flag (an agent's timer on an authorized file needs HIL approval when it is set) | `event` object ([details](timers.md#timer-lambda-execution)) |
 | API route handler | HTTP request matches a route | No — fresh VM context per call (unless `warm: true`) | Based on file's `authorized` flag | `request` object ([details](serving.md#lambda-functions)) |
 | Middleware lambda | Pipeline integration point fires | No — fresh VM context per call | Based on file's `authorized` flag | `input` object ([details](middleware.md#input)) |
 
