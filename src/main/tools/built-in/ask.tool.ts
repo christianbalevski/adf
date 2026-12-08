@@ -35,7 +35,7 @@ export const AskInputSchema = z.object({
  * system prompt instructs the agent to use this sparingly.
  *
  * The executor runs an ask itself (AgentExecutor.runAsk), after the same
- * gates as any tool. Code, adf_shell and tasks refuse it (TURN_ONLY_TOOLS),
+ * gates every other tool passes. Code, adf_shell and tasks refuse it (TURN_ONLY_TOOLS),
  * so execute() is never the way an ask runs.
  */
 export class AskTool implements Tool {
