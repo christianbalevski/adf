@@ -101,12 +101,14 @@ describe('_authorized cannot be forged', () => {
   })
 })
 
+// The agent's shell running an authorized script asks the owner first (as
+// sys_lambda); these tests approve that entry and look at what runs inside.
 describe('authorized .sh does not leak authorization to children', () => {
   it('an authorized parent running ./child.sh does NOT authorize the child', async () => {
     const denials: string[] = []
     const { shell, fakeWorkspace, executed } = makeShell({
       restrictedTools: ['fs_delete'],
-      approvalHandler: async (t) => { denials.push(t); return false },
+      approvalHandler: async (t) => { if (t === 'sys_lambda') return true; denials.push(t); return false },
       vfs: {
         'parent.sh': { content: './child.sh\n', authorized: true },
         'child.sh': { content: 'rm target.txt\n', authorized: false },
@@ -122,6 +124,7 @@ describe('authorized .sh does not leak authorization to children', () => {
 
   it('authorized .sh does not inject _authorized into sys_lambda (nested code)', async () => {
     const { shell, fakeWorkspace, executed } = makeShell({
+      approvalHandler: async (t) => t === 'sys_lambda',
       vfs: { 'run.sh': { content: './task.ts\n', authorized: true }, 'task.ts': { content: 'x', authorized: false } },
     })
     await run(shell, fakeWorkspace, './run.sh')
@@ -134,7 +137,7 @@ describe('authorized .sh does not leak authorization to children', () => {
     let asked = false
     const { shell, fakeWorkspace, executed } = makeShell({
       restrictedTools: ['fs_delete'],
-      approvalHandler: async () => { asked = true; return false },
+      approvalHandler: async (t) => { if (t === 'sys_lambda') return true; asked = true; return false },
       vfs: { 'own.sh': { content: 'rm target.txt\n', authorized: true }, 'target.txt': { content: 'x' } },
     })
     const r = await run(shell, fakeWorkspace, './own.sh')

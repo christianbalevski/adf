@@ -14,7 +14,8 @@ import { adfHandlers } from '../../../src/main/tools/shell/commands/adf'
  *   runtime-injected privilege params (tool-registry.ts) that would let an
  *   agent self-authorize past protection checks
  * - adf_shell recursion refused; loop_compact/loop_clear refused (inert through
- *   this door — the executor keys off the top-level tool name); malformed JSON
+ *   this door — the executor keys off the top-level tool name); say/ask refused
+ *   (they belong to the model's own turn); malformed JSON
  *   fails plainly with the parse message; tool isError maps to stderr + exit 1
  */
 
@@ -139,6 +140,17 @@ describe('adf: refusals (handler-level)', () => {
     expect(r.exit_code).not.toBe(0)
     expect(r.stderr).toContain('adf_shell')
     expect(r.stderr.toLowerCase()).toContain('recursi')
+    expect(calls).toEqual([])
+  })
+
+  it.each([
+    ['ask', '{"questions":[{"question":"Which DB?"}]}'],
+    ['say', '{"message":"hi"}'],
+  ])('refuses the turn tool %s: nothing would reach the owner', async (tool, json) => {
+    const { ctx, calls } = makeCtx({ args: [tool, json] })
+    const r = await adfHandler.execute(ctx)
+    expect(r.exit_code).not.toBe(0)
+    expect(r.stderr).toContain(`Call the ${tool} tool directly instead.`)
     expect(calls).toEqual([])
   })
 

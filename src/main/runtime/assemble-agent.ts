@@ -920,7 +920,7 @@ export function assembleAgent<P extends AgentProfileName>(
       triggerEvaluator.onToolCall(tool, args, taskId, origin, systemScopeHandled)
     }
   const shellOnApprovalRequired: ShellTool['onApprovalRequired'] =
-    (toolName, command) => executor.requestApproval(toolName, { command })
+    (toolName, command, input) => executor.requestApproval(toolName, { ...input, command })
   // Interactive shell approvals have no auto-deny — abort/teardown resolves
   // parked approvals as denied.
   const shellOnProtectionBlocked: ShellTool['onProtectionBlocked'] =

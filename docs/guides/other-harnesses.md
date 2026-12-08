@@ -403,7 +403,7 @@ These values are different:
 - An `adf_loop.seq` or a `tool_use` id is not an SDK run id, response id or checkpoint id.
 - SDK `reasoning` items, approval events, handoffs and graph state are not transcript rows.
 - An SDK session store is not a second source of truth. It is a cache of `adf_loop`.
-- ADF's runtime settings and base prompt are not in the file. The file can hold a sealed provider credential; this harness does not unlock it ([§16](../../ADF_SPEC_v0.2.md#16-portability)).
+- ADF's runtime settings and base prompt are not in the file. The agent can save a copy of the base prompt into its files with the [`save-system-prompt`](../../skills/save-system-prompt/SKILL.md) skill. The file can hold a sealed provider credential; this harness does not unlock it ([§16](../../ADF_SPEC_v0.2.md#16-portability)).
 
 ## Read access
 
@@ -638,7 +638,7 @@ ADF can change the config of the file in these steps. Do not keep a copy of the 
 
 After a failed or stopped harness run, examine the transcript and the changed files in ADF before you send a new message. A failed command can already have changed files.
 
-The system prompt is different in each runtime. ADF adds its own base prompt and tool guidance from its runtime settings. These settings are not in the file: `adf_effective_runtime` holds only their hashes. A config with `bare_prompt: true` sends `instructions` only. A config with `include_base_prompt: false` removes the base prompt but keeps other sections ([§5.1](../../ADF_SPEC_v0.2.md#51-top-level-shape)). The agent can act differently in each runtime.
+The system prompt is different in each runtime. ADF adds its own base prompt and tool guidance from its runtime settings. These settings are not in the file: `adf_effective_runtime` holds only their hashes. A config with `bare_prompt: true` sends `instructions` only. A config with `include_base_prompt: false` removes the base prompt but keeps other sections ([§5.1](../../ADF_SPEC_v0.2.md#51-top-level-shape)). The agent can act differently in each runtime. To keep one version, the agent runs the [`save-system-prompt`](../../skills/save-system-prompt/SKILL.md) skill on the runtime whose prompt it should keep, before the file moves. The skill copies the base prompt and tool guidance into `prompts/runtime.md` and can put that copy into `instructions`.
 
 Identity: if this ADF install did not review the agent before, Studio can offer a claim, and a claim gives the agent a new DID. See [claim a foreign agent](security-and-identity.md#claiming-a-foreign-agent), and [Agent DID](security-and-identity.md#agent-did--one-per-file) for rotation and history.
 

@@ -40,7 +40,8 @@ function makeShell(opts: {
     limits: { execution_timeout_ms: 5000 },
   }
   const shell = new ShellTool(fakeRegistry, fakeWorkspace, config, null)
-  shell.onApprovalRequired = async () => false
+  // Approves only entering an authorized script (asked as sys_lambda).
+  shell.onApprovalRequired = async (t) => t === 'sys_lambda'
   return { shell, fakeWorkspace, executed }
 }
 

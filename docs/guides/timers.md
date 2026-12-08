@@ -136,6 +136,8 @@ Timers **own their execution config** — the `lambda` and `warm` fields are sto
 
 When a timer fires in system scope with a `lambda` field, the runtime executes that lambda function in the [sandbox environment](code-execution.md).
 
+If the lambda is an [authorized file](authorized-code.md), it runs with authorization. Setting such a timer is therefore the owner's call: `sys_set_timer` from the loop (or `at` / `adf sys_set_timer` in the shell) asks the owner for approval first, and `adf.sys_set_timer` from the agent's unauthorized code is refused with `REQUIRES_AUTHORIZED_CALLER`. Timers on the agent's own, unauthorized code need no approval.
+
 ```
 sys_set_timer({
   schedule: { type: "interval", every_ms: 60000 },
