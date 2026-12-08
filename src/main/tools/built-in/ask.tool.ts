@@ -34,8 +34,9 @@ export const AskInputSchema = z.object({
  * agents will only be interrupted for critical questions. The autonomous
  * system prompt instructs the agent to use this sparingly.
  *
- * The actual blocking/resume mechanism is handled by the executor, not
- * this tool. The tool returns a special marker that the executor detects.
+ * The executor runs an ask itself (AgentExecutor.runAsk), after the same
+ * gates every other tool passes. Code, adf_shell and tasks refuse it (TURN_ONLY_TOOLS),
+ * so execute() is never the way an ask runs.
  */
 export class AskTool implements Tool {
   readonly name = 'ask'
@@ -48,15 +49,8 @@ export class AskTool implements Tool {
   readonly inputSchema = AskInputSchema
   readonly category = 'general' as const
 
-  async execute(input: unknown, _workspace: AdfWorkspace): Promise<ToolResult> {
-    // The executor intercepts 'ask' tool calls before they reach here.
-    // If we somehow get here, return the questions as a marker.
-    const { questions } = input as z.infer<typeof AskInputSchema>
-    return {
-      content: JSON.stringify({ ask_questions: questions }),
-      isError: false,
-      endTurn: false
-    }
+  async execute(_input: unknown, _workspace: AdfWorkspace): Promise<ToolResult> {
+    return { content: 'ask only works as a direct tool call in your turn. Call the ask tool directly instead.', isError: true }
   }
 
   toProviderFormat(): ToolProviderFormat {
