@@ -2,7 +2,7 @@ import { EventEmitter } from 'events'
 import { createHash } from 'node:crypto'
 import type { CreateMessageOptions, LLMProvider } from '../providers/provider.interface'
 import type { ToolRegistry } from '../tools/tool-registry'
-import { currentToolSignal, stripInternalToolFlags } from '../tools/tool-registry'
+import { currentToolSignal, outsideToolCall, stripInternalToolFlags } from '../tools/tool-registry'
 import { RECOVERY_DEFAULTS, type AgentConfig, type LoopTokenUsage, type ModelConfig } from '../../shared/types/adf-v02.types'
 import type { AgentSession } from './agent-session'
 import { projectMessageMedia, type MediaOmissions } from './message-media-projection'
@@ -2096,7 +2096,9 @@ export class AgentExecutor extends EventEmitter {
       // `turn_id` on this turn's events: the API request's id when the
       // dispatch carries one (it survives an interrupt replay), else ours.
       const correlated = () => withTurn(dispatch.turnId ?? turnId, () => loop ? withLoop(loop, run) : run())
-      return await withSource(`agent:${turnId}`, this.config.id, correlated)
+      // Outside the tool call that set the turn off, if any: interrupting
+      // the agent that made it must not stop this turn's calls.
+      return await outsideToolCall(() => withSource(`agent:${turnId}`, this.config.id, correlated))
     } finally {
       this.activeTurnCount--
       if (dispatch.scope !== 'system') {
@@ -4217,6 +4219,9 @@ export class AgentExecutor extends EventEmitter {
     const counts = { running: 0, awaitingApproval: 0, reopened: 0 }
     try {
       for (const task of workspace.getTasksByStatus('running')) {
+        // Still tracked: a run from before a restart in this process, aborted
+        // and not returned yet. It writes its own row when it returns.
+        if (workspace.hasTaskRun(task.id)) continue
         workspace.updateTaskStatus(
           task.id, 'failed', undefined,
           'Orphaned: the runtime restarted before this task reported. Outcome unknown.',

@@ -748,6 +748,7 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
 
   // Emergency stop
   emergencyStop: () => ipcRenderer.invoke(IPC.EMERGENCY_STOP),
+  emergencyStopStatus: () => ipcRenderer.invoke(IPC.EMERGENCY_STOP_STATUS),
 
   // Settings → Connections
   getBackendSettings: () => ipcRenderer.invoke(IPC.BACKEND_SETTINGS_GET),

@@ -178,7 +178,11 @@ name, the state, **Mesh** and **Kill**. **Kill all** at the top ("Stops all
 agents and the mesh on every server") stops every connected server at once;
 its result names what it stopped ("Stopped 3 agents · Mesh off"), or "Partial
 stop · Not reached: box-1" for a server that is not connected or did not
-answer. The arrow is red while a runtime not shown is not connected. `↑`/`↓`
+answer. Kill also aborts every tool call still running and waits up to 5
+seconds for them to return. One that has not returned by then (a tool that
+does not stop when asked) makes the result "Stop incomplete · 1 tool call
+still running"; the line stays until the call returns, then shows what was
+stopped. The agents are already off meanwhile. The arrow is red while a runtime not shown is not connected. `↑`/`↓`
 move between the buttons; `Esc` closes the list and returns to the arrow. An
 agent window shows the group of its own runtime and no arrow.
 

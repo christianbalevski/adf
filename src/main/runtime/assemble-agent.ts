@@ -350,7 +350,9 @@ export function assembleAgent<P extends AgentProfileName>(
   executor.setModelProviderFactory(adfCallHandler ? (model) => adfCallHandler.providerForModel(model) : null)
   executor.recoverStaleTurnCheckpoint()
   // Both sweeps run before any turn of this session: every row/field they see
-  // predates this load, so nothing legitimately in flight can be affected.
+  // predates this load. The one thing in flight they can meet is a task run of
+  // an earlier session on this open file that has not returned yet (stopped,
+  // still going); the task sweep leaves its row to it.
   executor.reconcileOrphanedTasks()
   validateConfigOnLoad(workspace, config)
   // Effective runtime snapshot: written now, and rewritten whenever the main

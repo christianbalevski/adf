@@ -3,7 +3,7 @@ import { basename, dirname, join, sep } from 'path'
 import { nanoid as _nanoid } from 'nanoid'
 const nanoid = () => _nanoid(10)
 import { MessageBus, type MessageBusLogEntry } from './message-bus'
-import { ToolRegistry } from '../tools/tool-registry'
+import { ToolRegistry, currentToolSignal } from '../tools/tool-registry'
 import { SendMessageTool } from '../tools/built-in/msg-send.tool'
 import { AgentDiscoverTool, type DirectoryEntry as AgentDiscoverEntry } from '../tools/built-in/agent-discover.tool'
 import { InboxCheckTool, InboxReadTool, InboxUpdateTool, WsConnectTool, WsDisconnectTool, WsConnectionsTool, WsSendTool, ChatInfoTool } from '../tools/built-in'
@@ -1283,7 +1283,9 @@ export class MeshManager extends EventEmitter {
       const response = await fetch(address, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(message)
+        body: JSON.stringify(message),
+        // The msg_send call that sends it stops the request.
+        signal: currentToolSignal(),
       })
 
       const statusCode = response.status

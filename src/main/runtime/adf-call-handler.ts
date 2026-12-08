@@ -1,6 +1,6 @@
 import { nanoid } from 'nanoid'
 import { runTask, type TaskCompletedFn } from './task-run'
-import type { ToolRegistry } from '../tools/tool-registry'
+import { currentToolSignal, type ToolRegistry } from '../tools/tool-registry'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { isReservedMcpRuntimePurpose, mcpRuntimeIdentityAccess, isCodeForbiddenIdentityWrite } from '../adf/adf-workspace'
 import type { AgentConfig, ModelConfig, CodeExecutionConfig, MetaProtectionLevel, FileProtectionLevel, AlfAttestation, TaskEntry } from '../../shared/types/adf-v02.types'
@@ -625,7 +625,9 @@ export class AdfCallHandler {
         topP,
         providerParams: input.provider_params ?? this.config.model.provider_params,
         // One-shot: a cache write would cost more than plain input and is not read.
-        oneShot: true
+        oneShot: true,
+        // The call that ran this code (sys_code, sys_lambda) stops the request.
+        signal: currentToolSignal(),
       })
       const eventData = toLlmCallEventData(metadata, 'model_invoke')
       this.onLlmCall?.(eventData)
