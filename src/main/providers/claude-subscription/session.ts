@@ -9,6 +9,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { ToolProviderFormat } from '../../../shared/types/tool.types'
 import type { ContentBlock } from '../../../shared/types/provider.types'
+import { parseToolInput } from '../tool-input'
 import { logger } from '../../utils/logger'
 import { requireClaudeCode, claudeCodeEnv } from './claude-code'
 import { recordSubscriptionUsage } from '../subscription-usage'
@@ -142,7 +143,7 @@ class MessageBuilder {
       else if (b.type === 'text' && b.text) out.push({ type: 'text', text: b.text })
       else if (b.type === 'tool_use' && b.id && b.name) {
         const name = fromClaudeToolName(b.name, aliases)
-        out.push({ type: 'tool_use', id: b.id, name, input: b.input ?? parseToolInput(name, b.json) })
+        out.push({ type: 'tool_use', id: b.id, name, input: b.input ?? parseToolInput(b.json || '{}') })
       }
     }
     return out
@@ -194,21 +195,6 @@ function syntheticAssistant(message: unknown): SyntheticAssistant | null {
     ...(typeof m.id === 'string' && m.id ? { id: m.id } : {}),
     text: blocks.map((b) => (b.type === 'text' ? b.text ?? '' : '')).join('\n').trim(),
     ...(typeof m.stop_reason === 'string' ? { stopReason: m.stop_reason } : {}),
-  }
-}
-
-/** Parse streamed tool input; a broken payload is reported, not run as `{}`. */
-function parseToolInput(name: string, json: string): unknown {
-  if (!json) return {}
-  try {
-    return JSON.parse(json)
-  } catch (err) {
-    const msg = String(err)
-    const error = msg.includes('Unterminated') || msg.includes('Unexpected end')
-      ? `Tool "${name}" hit token limit. Increase max_tokens or use shorter content.`
-      : `Tool "${name}" invalid JSON: ${msg}`
-    logger.warn(`[ClaudeSubscription] ${error}`, { category: 'Provider' })
-    return { _error: error, _raw_arguments: json.slice(0, 200) + '...' }
   }
 }
 

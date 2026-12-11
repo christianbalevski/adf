@@ -1,6 +1,7 @@
 import { streamText, generateText, jsonSchema, type LanguageModel, type ToolSet } from 'ai'
 import { randomUUID } from 'node:crypto'
 import type { LLMProvider, CreateMessageOptions } from './provider.interface'
+import { parseToolInput } from './tool-input'
 import type { LLMResponse, ContentBlock, LLMMessage, ReasoningStyle, ReasoningEffort } from '../../shared/types/provider.types'
 import type { ToolProviderFormat } from '../../shared/types/tool.types'
 import type { ProviderType } from '../../shared/constants/adf-defaults'
@@ -1060,27 +1061,10 @@ function buildResponse(
 
   // Tool calls
   for (const tc of toolCalls) {
-    let parsedInput: unknown = tc.input ?? {}
-    // tc.input is already parsed by AI SDK, but may be a string if parsing failed
-    if (typeof tc.input === 'string') {
-      try {
-        parsedInput = JSON.parse(tc.input)
-      } catch (err) {
-        const errMsg = String(err)
-        let parseErrorMsg: string
-        if (errMsg.includes('Unterminated') || errMsg.includes('Unexpected end')) {
-          parseErrorMsg = `Tool "${tc.toolName}" hit token limit. Increase max_tokens or use shorter content.`
-          logger.warn(parseErrorMsg, { category: 'Provider' })
-        } else {
-          parseErrorMsg = `Tool "${tc.toolName}" invalid JSON: ${errMsg}`
-          logger.error(parseErrorMsg, { category: 'Provider' })
-        }
-        parsedInput = {
-          _error: parseErrorMsg,
-          _raw_arguments: String(tc.input).slice(0, 200) + '...'
-        }
-      }
-    }
+    // tc.input is already parsed by AI SDK, but stays a string if parsing failed.
+    const parsedInput = typeof tc.input === 'string'
+      ? parseToolInput(tc.input)
+      : tc.input ?? {}
 
     content.push({
       type: 'tool_use',

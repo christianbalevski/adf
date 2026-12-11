@@ -1,6 +1,7 @@
 import { EventEmitter } from 'events'
 import { createHash } from 'node:crypto'
 import type { CreateMessageOptions, LLMProvider } from '../providers/provider.interface'
+import { toolInputRefusal } from '../providers/tool-input'
 import type { ToolRegistry } from '../tools/tool-registry'
 import { currentToolSignal, outsideToolCall, stripInternalToolFlags } from '../tools/tool-registry'
 import { RECOVERY_DEFAULTS, type AgentConfig, type LoopTokenUsage, type ModelConfig } from '../../shared/types/adf-v02.types'
@@ -2885,7 +2886,7 @@ export class AgentExecutor extends EventEmitter {
         if (response.stop_reason === 'max_tokens' && !response.content.some(b => (b.type === 'text' && b.text?.trim()) || b.type === 'tool_use')) {
           const limit = request.options.maxTokens
           const notice = `[System] The model reached the output limit${limit ? ` (${limit} tokens)` : ''} before replying — ` +
-            `its reasoning used it up. Raise Max tokens in the agent's model settings, or lower the reasoning effort.`
+            `its reasoning or an unfinished tool call used it up. Raise Max tokens in the agent's model settings, or lower the reasoning effort.`
           try {
             this.session.getWorkspace().insertLog('warn', 'executor', 'output_limit_reached', null, notice.slice(0, 300))
           } catch { /* observability is never fatal */ }
@@ -3005,6 +3006,13 @@ export class AgentExecutor extends EventEmitter {
           let ownerAnswered = false
           let needsCompaction = false
           let compactionInstructions: string | undefined
+          // Answer a call that never reaches the registry, so its tool.* pair is written here.
+          const refuse = (tb: typeof toolUseBlocks[number], content: string) => {
+            const result = { content, isError: true }
+            toolResults.push({ type: 'tool_result', tool_use_id: tb.id, content, is_error: true })
+            this.emitEvent({ type: 'tool_call_result', payload: { name: tb.name, id: tb.id, result }, timestamp: Date.now() })
+            this.emitSyntheticToolEvents(tb.name, tb.id, tb.input, result)
+          }
           for (const toolBlock of toolUseBlocks) {
             if (this._interruptRestart || this._ownerStateTransitionRequested || this.getState() === 'stopped') break
 
@@ -3022,20 +3030,16 @@ export class AgentExecutor extends EventEmitter {
 
             // Guard: reject tool calls not in the enabled set.
             if (!toolSnapshot.enabledNames.has(toolBlock.name)) {
-              toolResults.push({
-                type: 'tool_result',
-                tool_use_id: toolBlock.id,
-                content: `Tool "${toolBlock.name}" is not enabled. Check your agent configuration to enable it.`,
-                is_error: true
-              })
-              this.emitEvent({
-                type: 'tool_call_result',
-                payload: { name: toolBlock.name, id: toolBlock.id, result: { content: `Tool "${toolBlock.name}" is not enabled.`, isError: true } },
-                timestamp: Date.now()
-              })
-              this.emitSyntheticToolEvents(toolBlock.name!, toolBlock.id, toolBlock.input, {
-                content: `Tool "${toolBlock.name}" is not enabled.`, isError: true
-              })
+              refuse(toolBlock, `Tool "${toolBlock.name}" is not enabled. Check your agent configuration to enable it.`)
+              continue
+            }
+
+            // Arguments that never fully arrived: say so before anything asks the
+            // owner to approve the call. The output limit only cuts off the last block.
+            const inputRefusal = toolInputRefusal(toolBlock.name, toolBlock.input,
+              response.stop_reason === 'max_tokens' && toolBlock === response.content.at(-1))
+            if (inputRefusal) {
+              refuse(toolBlock, inputRefusal)
               continue
             }
 
@@ -3066,13 +3070,7 @@ export class AgentExecutor extends EventEmitter {
             // reset that never happens.
             if (wantsAsync && LOOP_RESET_TOOLS.has(toolBlock.name)) {
               const refusal = loopResetRefusal(toolBlock.name, '_async')
-              toolResults.push({ type: 'tool_result', tool_use_id: toolBlock.id, content: refusal, is_error: true })
-              this.emitEvent({
-                type: 'tool_call_result',
-                payload: { name: toolBlock.name, id: toolBlock.id, result: { content: refusal, isError: true } },
-                timestamp: Date.now()
-              })
-              this.emitSyntheticToolEvents(toolBlock.name!, toolBlock.id, toolBlock.input, { content: refusal, isError: true })
+              refuse(toolBlock, refusal)
               continue
             }
             // Honored only where it is offered (offersAsync). Elsewhere the call
@@ -3190,21 +3188,7 @@ export class AgentExecutor extends EventEmitter {
                   // on_task_complete triggers are only needed for async tools where the agent doesn't have inline context.
                 }
                 // User/lambda rejected — push an error result and skip execution
-                toolResults.push({
-                  type: 'tool_result',
-                  tool_use_id: toolBlock.id,
-                  content: rejectionMsg,
-                  is_error: true
-                })
-                this.emitEvent({
-                  type: 'tool_call_result',
-                  payload: { name: toolBlock.name, id: toolBlock.id, result: { content: rejectionMsg, isError: true } },
-                  timestamp: Date.now()
-                })
-                // Denied before execution — the registry never saw this call.
-                this.emitSyntheticToolEvents(toolBlock.name!, toolBlock.id, toolBlock.input, {
-                  content: rejectionMsg, isError: true
-                })
+                refuse(toolBlock, rejectionMsg)
                 // on_tool_call: notify observers of the denial
                 if (this.matchesToolCallTrigger(toolBlock.name)) {
                   const argsStr = JSON.stringify(toolBlock.input ?? {})

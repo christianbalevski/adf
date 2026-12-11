@@ -55,15 +55,10 @@ export class FsWriteTool implements Tool {
   readonly category = 'filesystem' as const
 
   async execute(input: unknown, workspace: AdfWorkspace): Promise<ToolResult> {
-    const inputObj = input as Record<string, unknown>
-    if (inputObj._error) {
-      return { content: `PROVIDER ERROR: ${inputObj._error}`, isError: true }
-    }
-
-    const parsed = input as z.infer<typeof InputSchema>
+    const parsed = input as z.infer<typeof InputSchema> & { _authorized?: boolean; _protection_override?: boolean }
     const { mode, path } = parsed
-    const isAuthorized = inputObj?._authorized === true
-    const isOverride = inputObj?._protection_override === true
+    const isAuthorized = parsed._authorized === true
+    const isOverride = parsed._protection_override === true
 
     // Runtime-owned: refused plainly, with no override to approve.
     const refusal = skillsRegistryRefusal(path, 'write')
