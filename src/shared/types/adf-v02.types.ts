@@ -8,6 +8,7 @@
 
 import type { ContentBlock, ReasoningConfig } from './provider.types'
 import type { AdaptersConfig } from './channel-adapter.types'
+import type { ProviderType } from '../constants/adf-defaults'
 
 // =============================================================================
 // Agent Configuration
@@ -733,7 +734,7 @@ export interface CreateAgentOptions {
 
 export interface AdfProviderConfig {
   id: string                    // 'anthropic' or 'custom:xxxxx'
-  type: 'anthropic' | 'openai' | 'openai-compatible' | 'openrouter'
+  type: ProviderType
   name: string
   baseUrl: string
   preset?: string               // provider catalog key (logo + label in the UI)

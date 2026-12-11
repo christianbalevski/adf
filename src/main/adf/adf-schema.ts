@@ -1,6 +1,7 @@
 import { COMMAND_NAME_PATTERN, RESERVED_COMMAND_NAMES, validateAgentCommands } from '../../shared/utils/agent-commands'
 import { z } from 'zod'
 import { AGENT_STATES, MESSAGING_MODES, START_IN_STATES, RESERVED_AGENT_PATH_SEGMENTS, MAX_SIDE_LOOPS, hasLoopGoal } from '../../shared/types/adf-v02.types'
+import { PROVIDER_TYPE_IDS } from '../../shared/constants/adf-defaults'
 import { isKnownUmbilicalEventType, isUmbilicalEventWildcard } from '../../shared/types/umbilical-events'
 
 /**
@@ -687,7 +688,7 @@ export const AgentConfigSchema = z.object({
   }).optional(),
   providers: z.array(z.object({
     id: z.string().min(1),
-    type: z.enum(['anthropic', 'openai', 'openai-compatible', 'openrouter']),
+    type: z.enum(PROVIDER_TYPE_IDS),
     name: z.string(),
     baseUrl: z.string(),
     preset: z.string().optional(),

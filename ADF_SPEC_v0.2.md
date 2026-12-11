@@ -1251,7 +1251,7 @@ Route fields: `method` (`GET` \| `POST` \| `PUT` \| `PATCH` \| `DELETE` \| `WS`)
 }
 ```
 
-`type` is `anthropic` \| `openai` \| `openai-compatible` \| `openrouter`. `preset` is a runtime catalog key used for display. Provider entries travel with the file; provider credentials travel only when stored in `adf_identity` (§8.2).
+`type` is `anthropic` \| `openai` \| `openai-compatible` \| `openrouter` \| `chatgpt-subscription` \| `grok-subscription` \| `claude-subscription`. `preset` is a runtime catalog key used for display. Provider entries travel with the file; provider credentials travel only when stored in `adf_identity` (§8.2). A subscription entry holds settings only: it authenticates through the host runtime's own sign-in, so it has no credential in `adf_identity`.
 
 ### 5.17 Locked Fields and Owner-Only Paths
 

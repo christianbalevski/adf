@@ -6531,7 +6531,6 @@ export class AgentExecutor extends EventEmitter {
       const identityLines = [`Your name is "${this.config.name}".`]
       if (this.config.model?.provider) identityLines.push(`Provider: ${this.config.model.provider}.`)
       if (this.config.model?.model_id) identityLines.push(`Model: ${this.config.model.model_id}.`)
-      if (this.config.id) identityLines.push(`DID: ${this.config.id}.`)
       runtimeBlocks.push(`## Your Identity\n\n${identityLines.join(' ')}`)
 
       // Inner loops — main only. A side loop gets its own preamble through

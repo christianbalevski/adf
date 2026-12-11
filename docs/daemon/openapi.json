@@ -20229,11 +20229,15 @@
           },
           "type": {
             "type": "string",
+            "description": "A subscription type holds settings only: it signs in through the runtime's own sign-in and has no credential.",
             "enum": [
               "anthropic",
               "openai",
               "openai-compatible",
-              "openrouter"
+              "openrouter",
+              "chatgpt-subscription",
+              "grok-subscription",
+              "claude-subscription"
             ]
           },
           "name": {
@@ -25282,6 +25286,7 @@
       },
       "ProviderAttachBody": {
         "type": "object",
+        "description": "Attach adds a provider copy that takes a per-agent API key. Subscription types sign in through the runtime and need no per-agent copy.",
         "required": [
           "provider"
         ],

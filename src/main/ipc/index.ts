@@ -77,6 +77,7 @@ import { isKeyMaterialPurpose, REVEAL_REFUSED_REASON } from '../../shared/consta
 import { lockedCredentialCancelled, lockedCredentialWrite, replaceLockedCredential } from '../services/locked-credential'
 import { askReplaceLockedCredential } from '../services/locked-credential-dialog'
 import { IPC } from '../../shared/constants/ipc-channels'
+import { PROVIDER_TYPE_IDS } from '../../shared/constants/adf-defaults'
 import { AdfWorkspace, isReservedMcpRuntimePurpose } from '../adf/adf-workspace'
 import { teardownRemovedLoopsOffline } from '../adf/loop-teardown'
 import { MAIN_LOOP } from '../adf/derive-loop-config'
@@ -7841,7 +7842,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   ipcMain.handle(IPC.PROVIDER_AGENT_KEY_SOURCES, async (_event, rawArgs: unknown) => {
     const args = z.object({
       filePath: z.string(),
-      providers: z.array(z.object({ id: z.string(), type: z.enum(['anthropic', 'openrouter', 'openai', 'openai-compatible', 'chatgpt-subscription', 'grok-subscription', 'claude-subscription']), baseUrl: z.string() }))
+      providers: z.array(z.object({ id: z.string(), type: z.enum(PROVIDER_TYPE_IDS), baseUrl: z.string() }))
     }).parse(rawArgs)
     try {
       const workspace = args.filePath === currentFilePath ? currentWorkspace : AdfWorkspace.open(args.filePath)

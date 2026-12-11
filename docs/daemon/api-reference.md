@@ -19605,7 +19605,7 @@ A provider carried in the agent's own config. Its API key is a credential (PUT â
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `id` | string | yes | `anthropic`, `openai`, â€¦ or `custom:<id>` |
-| `type` | `"anthropic"` \| `"openai"` \| `"openai-compatible"` \| `"openrouter"` | yes |  |
+| `type` | `"anthropic"` \| `"openai"` \| `"openai-compatible"` \| `"openrouter"` \| `"chatgpt-subscription"` \| `"grok-subscription"` \| `"claude-subscription"` | yes | A subscription type holds settings only: it signs in through the runtime's own sign-in and has no credential. |
 | `name` | string | yes |  |
 | `baseUrl` | string | yes |  |
 | `preset` | string |  |  |
@@ -21355,6 +21355,8 @@ Type: object
 <a id="schema-providerattachbody"></a>
 
 ### ProviderAttachBody
+
+Attach adds a provider copy that takes a per-agent API key. Subscription types sign in through the runtime and need no per-agent copy.
 
 | Field | Type | Required | Description |
 |---|---|---|---|

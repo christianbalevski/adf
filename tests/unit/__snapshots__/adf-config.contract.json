@@ -3268,7 +3268,10 @@
               "anthropic",
               "openai",
               "openai-compatible",
-              "openrouter"
+              "openrouter",
+              "chatgpt-subscription",
+              "grok-subscription",
+              "claude-subscription"
             ]
           },
           "name": {

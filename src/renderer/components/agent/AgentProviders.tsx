@@ -110,9 +110,9 @@ export function ModelIdField({ providerId, filePath, value, onChange, className 
   )
 }
 
-// Only these types can be stored on an agent (PROVIDER_ATTACH); subscription
-// providers sign in through the app and stay app-only.
-const STORABLE_TYPES = new Set(['anthropic', 'openai', 'openai-compatible', 'openrouter'])
+// Types the owner can add as an agent copy here. Subscription providers sign
+// in through the app; a new agent's copy of its default one holds settings only.
+const ADDABLE_TYPES = new Set(['anthropic', 'openai', 'openai-compatible', 'openrouter'])
 
 const SOURCE_TEXT: Record<AgentProviderKeySource, string> = {
   agent: 'Own key',
@@ -173,7 +173,7 @@ export function AgentProvidersList({ filePath, config, appProviders, save }: {
   }, [filePath, entriesKey])
   useEffect(() => { refreshSources() }, [refreshSources])
 
-  const addable = appProviders.filter((p) => STORABLE_TYPES.has(p.type) && !carried.some((c) => c.id === p.id))
+  const addable = appProviders.filter((p) => ADDABLE_TYPES.has(p.type) && !carried.some((c) => c.id === p.id))
 
   const add = () => {
     const app = appProviders.find((p) => p.id === adding)
@@ -181,7 +181,7 @@ export function AgentProvidersList({ filePath, config, appProviders, save }: {
     // Settings only, never the key (the same "sans secrets" copy new agents get).
     const copy: AdfProviderConfig = {
       id: app.id,
-      type: app.type as AdfProviderConfig['type'],
+      type: app.type,
       name: app.name,
       baseUrl: app.baseUrl,
       ...(app.preset ? { preset: app.preset } : {}),
