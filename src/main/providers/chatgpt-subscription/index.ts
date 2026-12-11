@@ -275,15 +275,8 @@ export function createChatGPTSubscriptionProvider(authManager: {
     if (auth.accountId) {
       headers.set('ChatGPT-Account-ID', auth.accountId)
     }
-    // Subscription models require the Codex client identity and a compatible
-    // `version` header. Too old a version fails with a misleading 400: on
-    // 2026-09-28 gpt-6-sol/luna at 0.153.0 returned "not supported when using
-    // Codex with a ChatGPT account"; 0.155.0 completes successfully. On 2026-09-29
-    // gpt-6.1-sol failed the same way through 0.158.0 (despite /models listing
-    // minimal_client_version 0.153.0) and succeeded at 0.159.1. On 2026-11-18 the current
-    // Codex CLI (0.169.0) lists gpt-6.2-sol, gpt-6.2-astra and gpt-6.1-terra.
     headers.set('originator', 'codex_cli_rs')
-    headers.set('version', '0.169.0')
+    headers.set('version', CODEX_CLIENT_VERSION)
 
     // Patch the request body (see patchCodexRequestBody for the rules,
     // including system-prompt dedupe between `instructions` and `input`).
@@ -443,8 +436,14 @@ export function createChatGPTSubscriptionProvider(authManager: {
 /** What this connector carries: the Responses API has image input, no audio or video parts. */
 export const CHATGPT_SUBSCRIPTION_MEDIA = IMAGE_ONLY_MEDIA
 
-/** Known subscription models — returned by the hardcoded model list. */
+// The backend filters the model catalog by client version, even for manually
+// entered IDs. Verify a Responses call when adding models: gpt-6.3-astra gave
+// 400 model_not_in_accessible_catalog at 0.169.0 and succeeded at 0.177.1.
+const CODEX_CLIENT_VERSION = '0.177.1'
+
+/** Known subscription models shared by Studio and the daemon. */
 export const CHATGPT_SUBSCRIPTION_MODELS = [
+  'gpt-6.3-astra',
   'gpt-6.2-sol',
   'gpt-6.2-astra',
   'gpt-6.1-terra',
