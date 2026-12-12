@@ -8,7 +8,7 @@ and watches it work, first with the ADF CLI, then over HTTP.
 
 The [`@agentdocumentformat/cli`](https://www.npmjs.com/package/@agentdocumentformat/cli)
 package ships the daemon and the ADF CLI, terminal app included, as one `adf`
-command. It requires Node.js `^22.23.4 || ^24.22.1 || ^26.12.1`
+command. It requires Node.js `^24.22.1 || ^26.12.1`
 ([Node.js versions](../cli/index.md#nodejs-versions)).
 The package needs no Electron or compiler: native
 modules (SQLite, the OS keychain) install from prebuilt binaries for Windows
