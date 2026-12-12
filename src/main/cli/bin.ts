@@ -10,8 +10,8 @@
 // (scripts/build-npm.mjs) defines __ADF_VERSION__.
 
 // The only static import, and it runs first: on a runtime with the
-// CVE-2026-111497 Brotli decoder (Node.js below 22.23.4 / 24.22.1 / 26.12.1,
-// 23.x, 25.x) adf exits here, before any command, daemon or TUI code loads.
+// CVE-2026-111497 Brotli decoder (Node.js below 24.22.1 / 26.12.1, 25.x), or
+// before Node.js 24, adf exits here, before any command, daemon or TUI code loads.
 import '../utils/brotli-runtime-check'
 
 declare const __ADF_VERSION__: string | undefined
