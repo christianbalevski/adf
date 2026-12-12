@@ -793,7 +793,9 @@ export class AdfCallHandler {
 
       return { result: result.content }
     } finally {
-      this.callStack.pop()
+      // Remove this call's own entry (a key is in the stack at most once). With
+      // overlapping calls, pop() would remove another call's entry.
+      this.callStack.splice(this.callStack.indexOf(callKey), 1)
     }
   }
 
