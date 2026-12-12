@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, readFileSync, rmSync } from 'fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import {
@@ -36,6 +36,19 @@ describe('FileSecretBackend', () => {
     expect(b.get('runtime')).toBe('rk')
     b.delete('runtime')
     expect(new FileSecretBackend(path).exists()).toBe(true)
+  })
+
+  it('refuses a file whose auth tags were cut short, even with the right passphrase', () => {
+    const path = join(dir, 'owner-secrets.json')
+    const a = new FileSecretBackend(path)
+    a.unlock('correct horse battery')
+    a.set('runtime', 'rk')
+    const file = JSON.parse(readFileSync(path, 'utf-8'))
+    for (const sealed of [file.check, file.data]) sealed.tag = Buffer.from(sealed.tag, 'base64').subarray(0, 4).toString('base64')
+    writeFileSync(path, JSON.stringify(file))
+    const b = new FileSecretBackend(path)
+    expect(() => b.unlock('correct horse battery')).toThrow(WrongPassphraseError)
+    expect(b.isUnlocked()).toBe(false)
   })
 
   it('rejects a wrong passphrase and stays locked', () => {
