@@ -75,7 +75,8 @@ export class AdfCallHandler {
   private toolRegistry: ToolRegistry
   private workspace: AdfWorkspace
   private config: AgentConfig
-  private provider: LLMProvider
+  /** The provider of the executor this handler serves (model_invoke's default). */
+  private providerSource: () => LLMProvider
   private createProviderForModel?: (model: ModelConfig) => LLMProvider
   private resolveIdentity?: (purpose: string) => string | null
   private getSigningKey?: () => Buffer | null
@@ -131,7 +132,7 @@ export class AdfCallHandler {
     this.toolRegistry = options.toolRegistry
     this.workspace = options.workspace
     this.config = options.config
-    this.provider = options.provider
+    this.providerSource = () => options.provider
     this.createProviderForModel = options.createProviderForModel
     this.resolveIdentity = options.resolveIdentity
     this.getSigningKey = options.getSigningKey
@@ -139,6 +140,12 @@ export class AdfCallHandler {
 
   updateConfig(config: AgentConfig): void {
     this.config = config
+  }
+
+  /** Read the provider live from the executor this handler serves, so a
+   *  model change on that executor reaches model_invoke too. */
+  followProvider(source: () => LLMProvider): void {
+    this.providerSource = source
   }
 
   /**
@@ -157,7 +164,7 @@ export class AdfCallHandler {
       toolRegistry: toolRegistry ?? this.toolRegistry,
       workspace,
       config,
-      provider: this.provider,
+      provider: this.providerSource(),
       createProviderForModel: this.createProviderForModel,
       resolveIdentity: this.resolveIdentity,
       getSigningKey: this.getSigningKey,
@@ -593,7 +600,7 @@ export class AdfCallHandler {
     })
 
     // Resolve provider — use override model if specified and different from config
-    let provider = this.provider
+    let provider = this.providerSource()
     if (input.model && input.model !== this.config.model.model_id) {
       if (!this.createProviderForModel) {
         return {

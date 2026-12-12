@@ -338,6 +338,10 @@ export function assembleAgent<P extends AgentProfileName>(
   if (options.basePromptSource) executor.setBasePromptSource(options.basePromptSource)
   // context.compaction_model reuses the model_invoke factory (any configured provider).
   executor.setModelProviderFactory(adfCallHandler ? (model) => adfCallHandler.providerForModel(model) : null)
+  /** Main's live provider. The bootstrap provider only matters after dispose
+   *  nulls the executor's. */
+  const mainProvider = (): LLMProvider => executor.getProvider() ?? provider
+  adfCallHandler?.followProvider(mainProvider)
   executor.recoverStaleTurnCheckpoint()
   // Both sweeps run before any turn of this session: every row/field they see
   // predates this load. The one thing in flight they can meet is a task run of
@@ -355,7 +359,7 @@ export function assembleAgent<P extends AgentProfileName>(
     recordEffectiveRuntime(workspace, () => buildEffectiveRuntime({
       host: profile,
       config: snapshotConfig,
-      provider: executor.getProvider() ?? provider,
+      provider: mainProvider(),
       basePrompt: executor.getBasePrompt(),
       toolPrompts: options.toolPrompts ?? {},
       compactionPrompt: options.compactionPrompt,
@@ -364,7 +368,6 @@ export function assembleAgent<P extends AgentProfileName>(
     }))
   }
   refreshEffectiveRuntime()
-  if (options.effectiveRuntime) executor.setProviderChangeListener(() => refreshEffectiveRuntime())
   if (options.systemScopeHandler) executor.setSystemScopeHandler(options.systemScopeHandler)
 
   const triggerEvaluator = new TriggerEvaluator(config)
@@ -725,10 +728,8 @@ export function assembleAgent<P extends AgentProfileName>(
   const loopPool = new LoopPool({
     workspace,
     registry,
-    // Live, not captured: a host model change (Studio save, runtime service)
-    // swaps main's provider on the executor, and every loop without its own
-    // model override must follow it.
-    getProvider: () => executor.getProvider() ?? provider,
+    // Live, not captured; see LoopPool.hostProviderChanged.
+    getProvider: mainProvider,
     basePrompt: options.basePrompt ?? '',
     basePromptSource: options.basePromptSource,
     toolPrompts: options.toolPrompts ?? {},
@@ -769,6 +770,15 @@ export function assembleAgent<P extends AgentProfileName>(
   // equivalent inside `createRuntime`; main's executor lives out here, so it is
   // wired here. Nothing else sets main's `onTurnSettled`.
   executor.onTurnSettled = () => loopPool.consumeMainWake()
+
+  // Main's provider swap (a host model change, a key unlock) reaches every
+  // loop running on main's provider. The host save paths that swap it reconcile
+  // the pool first, so a loop re-derived in that reconcile captured the
+  // provider being replaced.
+  executor.setProviderChangeListener((_next, previous) => {
+    refreshEffectiveRuntime()
+    if (previous) loopPool.hostProviderChanged(previous)
+  })
 
   // A due timer's agent part: received once its payload is written into the
   // target loop's stream. The conditional claim and that write are one

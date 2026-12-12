@@ -1451,11 +1451,12 @@ export class AgentExecutor extends EventEmitter {
   }
 
   updateProvider(provider: LLMProvider): void {
+    const previous = this.provider
     this.provider = provider
     this.dynamicTokenMemo = null
     // New provider instance — must re-validate on the next turn.
     this.providerValidated = false
-    this.providerChangeListener?.(provider)
+    this.providerChangeListener?.(provider, previous)
   }
 
   /** Reuse a successful startup preflight for the exact provider it checked. */
@@ -1463,10 +1464,11 @@ export class AgentExecutor extends EventEmitter {
     if (this.provider === provider) this.providerValidated = true
   }
 
-  private providerChangeListener: ((provider: LLMProvider) => void) | null = null
+  private providerChangeListener: ((provider: LLMProvider, previous: LLMProvider | null) => void) | null = null
 
-  /** Called after every updateProvider (one listener; the assembler owns it). */
-  setProviderChangeListener(listener: ((provider: LLMProvider) => void) | null): void {
+  /** Called after every updateProvider with the new and the replaced provider
+   *  (one listener; the assembler owns it). */
+  setProviderChangeListener(listener: ((provider: LLMProvider, previous: LLMProvider | null) => void) | null): void {
     this.providerChangeListener = listener
   }
 
