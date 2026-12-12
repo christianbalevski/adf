@@ -1477,7 +1477,7 @@ export class AdfCallHandler {
       },
       attestation_list: {
         name: 'attestation_list',
-        description: 'List this agent\'s attestations (signed certificates about its DID): runtime-issued owner/operator/clone proofs plus any stored peer attestations. No arguments.',
+        description: 'List this agent\'s attestations (signed certificates about its DID): runtime-issued owner/operator/clone proofs, rotation links from each previous DID to its successor, plus any stored peer attestations. No arguments.',
         input_schema: {
           type: 'object',
           properties: {}
