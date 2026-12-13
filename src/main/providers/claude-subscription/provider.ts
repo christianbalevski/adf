@@ -1,7 +1,7 @@
 import { IMAGE_ONLY_MEDIA } from '../media-capabilities'
 import { createHash } from 'node:crypto'
 import type { LLMProvider, CreateMessageOptions } from '../provider.interface'
-import type { ContentBlock, LLMMessage, LLMResponse, ReasoningEffort } from '../../../shared/types/provider.types'
+import type { ContentBlock, LLMMessage, LLMResponse } from '../../../shared/types/provider.types'
 import type { ProviderType } from '../../../shared/constants/adf-defaults'
 import { toProviderError } from '../ai-sdk-provider'
 import { logger } from '../../utils/logger'
@@ -63,10 +63,6 @@ function admit(session: ClaudeCodeSession): void {
   if (victim) { victim.close(); pool.delete(victim) }
 }
 
-const EFFORT: Record<ReasoningEffort, NonNullable<SessionConfig['effort']>> = {
-  minimal: 'low', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh',
-}
-
 /**
  * The agent's max tokens is deliberately not applied: Claude Code sizes each
  * request's output to the model's own maximum, and that cap also covers
@@ -85,7 +81,8 @@ export function sessionConfig(modelId: string, options: CreateMessageOptions): S
     thinking: !enabled ? { type: 'disabled' }
       : budget ? { type: 'enabled', budgetTokens: budget, display }
         : { type: 'adaptive', display },
-    ...(enabled && r?.effort ? { effort: EFFORT[r.effort] } : {}),
+    // The stored level goes out as is: no mapping onto another scale.
+    ...(enabled && r?.effort ? { effort: r.effort as NonNullable<SessionConfig['effort']> } : {}),
   }
 }
 

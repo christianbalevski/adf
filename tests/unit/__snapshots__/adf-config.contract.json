@@ -183,13 +183,7 @@
             },
             "effort": {
               "type": "string",
-              "enum": [
-                "minimal",
-                "low",
-                "medium",
-                "high",
-                "xhigh"
-              ]
+              "minLength": 1
             },
             "max_tokens": {
               "type": "integer",
@@ -386,13 +380,7 @@
                     },
                     "effort": {
                       "type": "string",
-                      "enum": [
-                        "minimal",
-                        "low",
-                        "medium",
-                        "high",
-                        "xhigh"
-                      ]
+                      "minLength": 1
                     },
                     "max_tokens": {
                       "type": "integer",
@@ -3409,13 +3397,7 @@
                   },
                   "effort": {
                     "type": "string",
-                    "enum": [
-                      "minimal",
-                      "low",
-                      "medium",
-                      "high",
-                      "xhigh"
-                    ]
+                    "minLength": 1
                   },
                   "max_tokens": {
                     "type": "integer",

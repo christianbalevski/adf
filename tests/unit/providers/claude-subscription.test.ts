@@ -93,6 +93,11 @@ describe('claude-subscription session config', () => {
     expect(sessionConfig('m', { ...base }).thinking).toEqual({ type: 'disabled' })
     expect(sessionConfig('m', { ...base, thinkingBudget: 0 }).thinking).toEqual({ type: 'disabled' })
   })
+
+  it('sends the stored level as is (max, and minimal no longer becomes low)', () => {
+    expect(sessionConfig('m', { ...base, reasoning: { effort: 'max' } }).effort).toBe('max')
+    expect(sessionConfig('m', { ...base, reasoning: { effort: 'minimal' } }).effort).toBe('minimal')
+  })
 })
 
 describe('claude-subscription cold start', () => {

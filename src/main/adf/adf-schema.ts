@@ -347,7 +347,8 @@ export const ModelConfigSchema = z.object({
   thinking_budget: z.number().int().positive().nullable().optional(),
   reasoning: z.object({
     enabled: z.boolean().optional(),
-    effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh']).optional(),
+    /** The model's own level name ("low", "max", …), sent to the provider as stored. */
+    effort: z.string().min(1).optional(),
     max_tokens: z.number().int().positive().optional(),
     exclude: z.boolean().optional(),
     preserve: z.boolean().optional(),

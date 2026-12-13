@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Each query() answers supportedModels() with the next queued result.
-const answers: Array<() => Promise<Array<{ value: string; resolvedModel?: string }>>> = []
+const answers: Array<() => Promise<Array<{ value: string; resolvedModel?: string; supportedEffortLevels?: string[] }>>> = []
 let probes = 0
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
@@ -58,6 +58,17 @@ describe('Claude Code model list', () => {
     expect(refreshed.error).toBe('Claude Code could not list models: Claude Code did not list models in time. Showing the last list.')
     // The failed probe did not replace the cache.
     expect(await listClaudeSubscriptionModels()).toEqual({ models: ['claude-a', 'claude-b'] })
+  })
+
+  it('carries the reasoning levels Claude Code reports per model', async () => {
+    answers.push(() => Promise.resolve([
+      { value: 'opus', resolvedModel: 'claude-opus-5-5', supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
+      { value: 'claude-haiku-4-5' },
+    ]))
+    expect(await listClaudeSubscriptionModels()).toEqual({
+      models: ['claude-opus-5-5', 'claude-haiku-4-5'],
+      reasoning: { 'claude-opus-5-5': { levels: ['low', 'medium', 'high', 'xhigh', 'max'] } },
+    })
   })
 
   it('falls back to the built-in list with an error when Claude Code never answered', async () => {

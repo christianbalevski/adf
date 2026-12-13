@@ -12,7 +12,8 @@ import { useTrackedDirsStore } from '../../stores/tracked-dirs.store'
 import { useRowKeys, useRowKeysGroup } from '../../hooks/useRowKeys'
 import { START_IN_STATES, MESSAGING_MODES, VISIBILITY_VALUES, LOG_LEVELS, CODE_EXECUTION_DEFAULTS, META_PROTECTION_LEVELS, TABLE_PROTECTION_LEVELS, RECOVERY_DEFAULTS, BUILT_IN_TOOLS, hasLoopGoal } from '../../../shared/types/adf-v02.types'
 import type { AgentConfig as AgentConfigType, AdfProviderConfig, StartInState, ToolDeclaration, McpServerStatus, McpServerLogEntry, TriggerTypeV3, TriggerConfig, TriggerTarget, TriggerFilter, TriggersConfigV3, TriggerScopeV3, ServingApiRoute, WsConnectionConfig, UmbilicalTapConfig, CodeExecutionConfig, CodeExecutionPackage, MetaProtectionLevel, TableProtectionLevel, StreamBindingDeclaration, StreamBindTcpAllowRule, LoopConfig, ModelConfig } from '../../../shared/types/adf-v02.types'
-import type { ReasoningEffort } from '../../../shared/types/provider.types'
+import { ReasoningLevelSelect, takesReasoningBudget } from './ReasoningLevelSelect'
+import { useProviderModels } from '../../hooks/useProviderModels'
 import { buildMcpServerConfigFromRegistration } from '../../../shared/utils/mcp-config'
 import { agentServerPlacement, allowHostPatch, allowHostTip, serverSourceIdentity, type McpLocation, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
 import { HOST_ACCESS_CONFIRM, useConfirm } from '../common/ConfirmDialog'
@@ -1610,72 +1611,13 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
           </Field>
           <Field
             label="Reasoning"
-            hint={'Thinking effort, mapped per provider (Anthropic token budget; OpenRouter/OpenAI effort). Displayed traces are provider-side summaries, not full reasoning.\n\nSome models always produce reasoning tokens and can’t have it disabled — when set to Off, their reasoning is still captured and shown (never hidden).'}
+            hint={'Levels are the selected model’s own, as its provider lists them, and are sent as stored. A level the model does not list stays selected and is marked. When the model’s levels are unknown, type any level. Displayed traces are provider-side summaries, not full reasoning.\n\nSome models always produce reasoning tokens and can’t have it disabled — when set to Off, their reasoning is still captured and shown (never hidden).'}
           >
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center gap-2">
-                <select
-                  value={local.model.reasoning?.effort ?? (local.model.reasoning ? 'medium' : '')}
-                  onChange={(e) => {
-                    const v = e.target.value
-                    const next = v
-                      ? { ...local.model.reasoning, enabled: true, effort: v as ReasoningEffort }
-                      : undefined
-                    save({ ...local, model: { ...local.model, thinking_budget: undefined, reasoning: next } })
-                  }}
-                  className="field-input"
-                >
-                  <option value="">Off</option>
-                  <option value="minimal">Minimal</option>
-                  <option value="low">Low</option>
-                  <option value="medium">Medium</option>
-                  <option value="high">High</option>
-                  <option value="xhigh">X-High</option>
-                </select>
-                <span className="text-[10px] text-[var(--adf-ui-text-subtle)]">effort</span>
-              </div>
-              {local.model.reasoning && (
-                <>
-                  <div className="flex items-center gap-2">
-                    <NumberInput
-                      min={0}
-                      step={1024}
-                      value={local.model.reasoning.max_tokens ?? 0}
-                      onChange={(v) =>
-                        save({
-                          ...local,
-                          model: { ...local.model, reasoning: { ...local.model.reasoning, enabled: true, max_tokens: v > 0 ? v : undefined } }
-                        })
-                      }
-                      className="field-input w-24"
-                    />
-                    <span className="text-[10px] text-[var(--adf-ui-text-subtle)]">max tokens (0 = derive from effort)</span>
-                  </div>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={local.model.reasoning.exclude ?? false}
-                      onChange={(e) =>
-                        save({ ...local, model: { ...local.model, reasoning: { ...local.model.reasoning, exclude: e.target.checked } } })
-                      }
-                      className="accent-blue-500"
-                    />
-                    <span className="text-[10px] text-neutral-500 dark:text-neutral-400">Exclude reasoning from response</span>
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={local.model.reasoning.preserve ?? false}
-                      onChange={(e) =>
-                        save({ ...local, model: { ...local.model, reasoning: { ...local.model.reasoning, preserve: e.target.checked } } })
-                      }
-                      className="accent-blue-500"
-                    />
-                    <span className="text-[10px] text-neutral-500 dark:text-neutral-400">Preserve reasoning across tool calls (OpenRouter)</span>
-                  </label>
-                </>
-              )}
-            </div>
+            <ReasoningField
+              model={local.model}
+              filePath={carriedFilePath(local.model.provider)}
+              onChange={(model) => save({ ...local, model })}
+            />
           </Field>
           <Field
             label="Multimodal"
@@ -6055,6 +5997,73 @@ function Section({
 }
 
 /** Number input that allows empty field while typing; commits on blur. */
+/**
+ * The Reasoning field: the selected model's own levels (ReasoningLevelSelect),
+ * the token budget when the model takes one or its levels are unknown, and
+ * the exclude/preserve switches.
+ */
+function ReasoningField({ model, filePath, onChange }: {
+  model: ModelConfig
+  /** The agent file, when the provider is stored on it. */
+  filePath?: string
+  onChange: (model: ModelConfig) => void
+}) {
+  const { reasoning: levelsByModel } = useProviderModels(model.provider || undefined, filePath)
+  const levels = levelsByModel?.[model.model_id]
+  const reasoning = model.reasoning
+  const setReasoning = (next: ModelConfig['reasoning']) => onChange({ ...model, thinking_budget: undefined, reasoning: next })
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-2">
+        <ReasoningLevelSelect
+          levels={levels}
+          value={reasoning?.effort}
+          enabled={!!reasoning}
+          onChange={(level) => {
+            // '' = on with no level: the provider's default, or a token budget alone.
+            setReasoning(level === null ? undefined : { ...reasoning, enabled: true, effort: level || undefined })
+          }}
+        />
+        <span className="text-[10px] text-[var(--adf-ui-text-subtle)]">level</span>
+      </div>
+      {reasoning && (
+        <>
+          {takesReasoningBudget(levels) && (
+            <div className="flex items-center gap-2">
+              <NumberInput
+                min={0}
+                step={1024}
+                value={reasoning.max_tokens ?? 0}
+                onChange={(v) => setReasoning({ ...reasoning, enabled: true, max_tokens: v > 0 ? v : undefined })}
+                className="field-input w-24"
+              />
+              <span className="text-[10px] text-[var(--adf-ui-text-subtle)]">max tokens (0 = not set)</span>
+            </div>
+          )}
+          <label className="flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={reasoning.exclude ?? false}
+              onChange={(e) => setReasoning({ ...reasoning, exclude: e.target.checked })}
+              className="accent-blue-500"
+            />
+            <span className="text-[10px] text-neutral-500 dark:text-neutral-400">Exclude reasoning from response</span>
+          </label>
+          <label className="flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={reasoning.preserve ?? false}
+              onChange={(e) => setReasoning({ ...reasoning, preserve: e.target.checked })}
+              className="accent-blue-500"
+            />
+            <span className="text-[10px] text-neutral-500 dark:text-neutral-400">Preserve reasoning across tool calls (OpenRouter)</span>
+          </label>
+        </>
+      )}
+    </div>
+  )
+}
+
 function NumberInput({
   value,
   onChange,

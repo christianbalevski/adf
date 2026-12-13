@@ -3,9 +3,13 @@ import { createOpenAI } from '@ai-sdk/openai'
 import { repairStringsDeep } from '../../../shared/utils/well-formed'
 import { recordSubscriptionUsage } from '../subscription-usage'
 import { fromCodexHeaders } from '../subscription-usage/adapters'
-
-// ChatGPT subscription users hit this backend, NOT api.openai.com
-const BASE_URL = 'https://chatgpt.com/backend-api/codex'
+import type { ProviderModelCatalog } from '../../../shared/types/provider.types'
+import { takeReasoningLevel, writeReasoningLevel } from '../openai-reasoning-level'
+import { CODEX_BASE_URL, codexHeaders, getCodexCatalog, type CatalogAuth } from './catalog'
+import {
+  PERSISTENT_LEVEL, PERSISTENT_WIRE_EFFORT, PersistentBudgetClock,
+  addPersistentContext, buildPersistentContext, persistentTexts,
+} from './persistent'
 
 /**
  * Cheap pre-scan for anything `repairStringsDeep` could possibly fix, run over
@@ -63,6 +67,8 @@ export type ChatGPTResponseMeta = {
   creditsBalance?: number
   creditsHasCredits?: boolean
   activeLimit?: string
+  /** Persistent-mode text this call added to the model's input, for the loop (No Secrets). */
+  adf?: { contextInjections: string[]; contextSource: string }
 }
 
 function extractCodexHeaders(headers: Headers): ChatGPTResponseMeta {
@@ -109,8 +115,12 @@ export function patchCodexRequestBody(
   body: Record<string, unknown>,
   pendingInstructions: string | undefined,
   extraParams?: Record<string, unknown>,
-  options?: { repairStrings?: boolean }
-): { repairedStrings: number } {
+  options?: {
+    repairStrings?: boolean
+    /** The agent's stored level. Written as is: the AI SDK drops levels it doesn't know for a model. */
+    reasoningEffort?: string
+  }
+): { repairedStrings: number; persistent: boolean } {
   // ChatGPT subscription backend requires both of these
   body.store = false
   body.stream = true
@@ -162,6 +172,8 @@ export function patchCodexRequestBody(
     }
   }
 
+  if (options?.reasoningEffort) writeReasoningLevel(body, options.reasoningEffort)
+
   // Inject user-defined extra params (e.g. reasoning, max_completion_tokens)
   if (extraParams) {
     for (const [k, v] of Object.entries(extraParams)) {
@@ -178,6 +190,11 @@ export function patchCodexRequestBody(
     body.instructions = 'You are a helpful assistant.'
   }
 
+  // Codex keeps `persistent` in settings; the backend calls it `disabled`.
+  const reasoning = body.reasoning && typeof body.reasoning === 'object' ? body.reasoning as Record<string, unknown> : undefined
+  const persistent = reasoning?.effort === PERSISTENT_LEVEL
+  if (reasoning && persistent) reasoning.effort = PERSISTENT_WIRE_EFFORT
+
   // The backend's JSON parser rejects lone UTF-16 surrogates (an emoji cut in
   // half by a fixed-offset truncation, serialized as a bare `\ud83d` escape)
   // with an opaque 400 {"detail":"Bad Request"}. Repair every string in the
@@ -185,9 +202,9 @@ export function patchCodexRequestBody(
   //
   // `repairStrings: false` is only ever passed by a caller that already
   // pre-scanned every string entering this body and found none repairable.
-  if (options?.repairStrings === false) return { repairedStrings: 0 }
+  if (options?.repairStrings === false) return { repairedStrings: 0, persistent }
   const repairedStrings = repairStringsDeep(body)
-  return { repairedStrings }
+  return { repairedStrings, persistent }
 }
 
 /**
@@ -224,11 +241,13 @@ interface RequestEntry {
   instructions: string | undefined
   /** x-codex-* metadata of this call's LAST response attempt. */
   meta?: ChatGPTResponseMeta
+  /** Persistent-mode text this call sent that the conversation's loop has not recorded yet. */
+  context?: { conversation: string; texts: string[]; unrecorded: string[] }
 }
 
-export function createChatGPTSubscriptionProvider(authManager: {
-  getRequestAuth: () => Promise<{ accessToken: string; accountId?: string }>
-}, extraParams?: Record<string, unknown>) {
+const CONTEXT_SOURCE = 'ChatGPT'
+
+export function createChatGPTSubscriptionProvider(authManager: CatalogAuth, extraParams?: Record<string, unknown>) {
   // Per-request state (instructions in, response metadata out), keyed by the id
   // on INSTRUCTIONS_ID_HEADER. Provider instances are SHARED (main turn, side
   // loops, model_invoke, lambda handlers all hold the same object), so single
@@ -250,6 +269,44 @@ export function createChatGPTSubscriptionProvider(authManager: {
   // scoped path never reads it — see beginRequest().getResponseMeta.
   let lastResponseMeta: ChatGPTResponseMeta | undefined
 
+  // Persistent mode: the budget clock, and the text each conversation's loop
+  // last recorded, so a loop row is written when the text changes, not per request.
+  const budgetClock = new PersistentBudgetClock()
+  const recordedContext = new Map<string, Set<string>>()
+
+  /** Add the model's persistent-mode text to a conversation request. Never throws. */
+  async function addPersistentMode(body: Record<string, unknown>, entry: RequestEntry | undefined): Promise<void> {
+    // One-shot calls (compaction, model_invoke) carry no conversation key.
+    const conversation = typeof body.prompt_cache_key === 'string' ? body.prompt_cache_key : undefined
+    if (!conversation || typeof body.model !== 'string') return
+    const catalog = await getCodexCatalog(authManager).catch(() => undefined)
+    const messages = catalog?.persistent[body.model]
+    if (!messages) return
+    const toolNames = new Set((Array.isArray(body.tools) ? body.tools : [])
+      .map(tool => (tool as { name?: unknown })?.name)
+      .filter((name): name is string => typeof name === 'string'))
+    const deadline = messages.turnBudget ? budgetClock.deadline(conversation, messages.turnBudget, Date.now()) : undefined
+    const context = buildPersistentContext(messages, toolNames, deadline)
+    addPersistentContext(body, context)
+    if (entry) {
+      const texts = persistentTexts(context)
+      const recorded = recordedContext.get(conversation)
+      entry.context = { conversation, texts, unrecorded: texts.filter(text => !recorded?.has(text)) }
+    }
+  }
+
+  /** This call's response metadata, with the persistent-mode text its loop has yet to record. */
+  function responseMetaOf(entry: RequestEntry | undefined): ChatGPTResponseMeta | undefined {
+    if (!entry?.context?.unrecorded.length) return entry?.meta
+    const { conversation, texts, unrecorded } = entry.context
+    // The executor records what this returns; a failed call returns nothing and is retried next request.
+    recordedContext.delete(conversation)
+    if (recordedContext.size >= MAX_TRACKED_REQUESTS) recordedContext.delete(recordedContext.keys().next().value as string)
+    recordedContext.set(conversation, new Set(texts))
+    entry.context = { ...entry.context, unrecorded: [] }
+    return { ...entry.meta, adf: { contextInjections: unrecorded, contextSource: CONTEXT_SOURCE } }
+  }
+
   // extraParams is fixed for the life of the provider — scan it once, not per turn.
   const extraParamsMayNeedRepair = extraParams !== undefined && mayNeedSurrogateRepair(JSON.stringify(extraParams))
 
@@ -267,16 +324,13 @@ export function createChatGPTSubscriptionProvider(authManager: {
     // strip the header — it is internal routing, never wire bytes.
     const requestId = headers.get(INSTRUCTIONS_ID_HEADER)
     if (requestId !== null) headers.delete(INSTRUCTIONS_ID_HEADER)
+    const reasoningLevel = takeReasoningLevel(headers)
+    const requestEntry = requestId !== null ? requestsById.get(requestId) : undefined
     const pendingInstructions = requestId !== null
-      ? requestsById.get(requestId)?.instructions
+      ? requestEntry?.instructions
       : legacyInstructions
 
-    headers.set('Authorization', `Bearer ${auth.accessToken}`)
-    if (auth.accountId) {
-      headers.set('ChatGPT-Account-ID', auth.accountId)
-    }
-    headers.set('originator', 'codex_cli_rs')
-    headers.set('version', CODEX_CLIENT_VERSION)
+    for (const [name, value] of Object.entries(codexHeaders(auth))) headers.set(name, value)
 
     // Patch the request body (see patchCodexRequestBody for the rules,
     // including system-prompt dedupe between `instructions` and `input`).
@@ -296,7 +350,11 @@ export function createChatGPTSubscriptionProvider(authManager: {
           mayNeedSurrogateRepair(source) ||
           mayNeedSurrogateRepair(pendingInstructions)
         const body = JSON.parse(source)
-        const { repairedStrings } = patchCodexRequestBody(body, pendingInstructions, extraParams, { repairStrings })
+        const { repairedStrings, persistent } = patchCodexRequestBody(body, pendingInstructions, extraParams, {
+          repairStrings,
+          reasoningEffort: reasoningLevel,
+        })
+        if (persistent) await addPersistentMode(body, requestEntry)
         if (repairedStrings > 0) {
           console.warn(`[ChatGPT Subscription] Repaired ${repairedStrings} string(s) with lone UTF-16 surrogates before send (would have been a 400 Bad Request)`)
         }
@@ -379,7 +437,7 @@ export function createChatGPTSubscriptionProvider(authManager: {
   }
 
   const provider = createOpenAI({
-    baseURL: BASE_URL,
+    baseURL: CODEX_BASE_URL,
     apiKey: 'chatgpt-subscription', // placeholder, overridden by customFetch
     fetch: customFetch
   })
@@ -410,7 +468,7 @@ export function createChatGPTSubscriptionProvider(authManager: {
       requestsById.set(id, { instructions: system })
       return {
         headers: { [INSTRUCTIONS_ID_HEADER]: id },
-        getResponseMeta: () => requestsById.get(id)?.meta,
+        getResponseMeta: () => responseMetaOf(requestsById.get(id)),
         release: () => { requestsById.delete(id) }
       }
     },
@@ -436,12 +494,7 @@ export function createChatGPTSubscriptionProvider(authManager: {
 /** What this connector carries: the Responses API has image input, no audio or video parts. */
 export const CHATGPT_SUBSCRIPTION_MEDIA = IMAGE_ONLY_MEDIA
 
-// The backend filters the model catalog by client version, even for manually
-// entered IDs. Verify a Responses call when adding models: gpt-6.3-astra gave
-// 400 model_not_in_accessible_catalog at 0.169.0 and succeeded at 0.177.1.
-const CODEX_CLIENT_VERSION = '0.177.1'
-
-/** Known subscription models shared by Studio and the daemon. */
+/** Models offered when the live catalog can't be read. */
 export const CHATGPT_SUBSCRIPTION_MODELS = [
   'gpt-6.3-astra',
   'gpt-6.2-sol',
@@ -455,3 +508,18 @@ export const CHATGPT_SUBSCRIPTION_MODELS = [
   'gpt-5.6-terra',
   'gpt-5.6-luna'
 ]
+
+/**
+ * The subscription's models with their reasoning levels, from the backend
+ * catalog Codex reads (cached 10 min; `refresh` reads it again). When it can't
+ * be read, the known list without levels: a normal outcome, logged, no error.
+ */
+export async function listChatgptSubscriptionModels(authManager?: CatalogAuth, opts?: { refresh?: boolean }): Promise<ProviderModelCatalog> {
+  try {
+    const auth = authManager ?? (await import('./auth-manager')).getChatGptAuthManager()
+    const catalog = await getCodexCatalog(auth, opts)
+    if (catalog.models.length > 0) return { models: catalog.models, reasoning: catalog.reasoning }
+    console.warn('[ChatGPT Subscription] Model catalog listed no models; using the known list')
+  } catch { /* getCodexCatalog logged it */ }
+  return { models: [...CHATGPT_SUBSCRIPTION_MODELS] }
+}

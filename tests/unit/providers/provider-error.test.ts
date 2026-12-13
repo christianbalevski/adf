@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { toProviderError } from '../../../src/main/providers/ai-sdk-provider'
+import { noteReasoningLevel, toProviderError } from '../../../src/main/providers/ai-sdk-provider'
 
 /** Shape mirrors the AI SDK's APICallError after a provider 4xx/5xx. */
 function apiCallError(overrides: Record<string, unknown> = {}): Error {
@@ -58,5 +58,39 @@ describe('toProviderError', () => {
 
   it('handles non-object errors', () => {
     expect(toProviderError('boom').message).toBe('boom')
+  })
+})
+
+describe('noteReasoningLevel', () => {
+  const note = 'reasoning level "xhigh2" sent as stored; pick one of the model\'s own levels'
+
+  it('names the sent level in a 4xx about reasoning effort', () => {
+    const err = toProviderError(apiCallError({
+      statusCode: 400,
+      message: 'Bad Request',
+      responseBody: '{"error":{"message":"Unsupported value: \'reasoning.effort\' does not support \'xhigh2\'"}}',
+    }))
+    expect(noteReasoningLevel(err, 'xhigh2').message).toContain(note)
+  })
+
+  it('names the level when the AI SDK rejects the provider option before sending', () => {
+    const cause = new Error('Type validation failed: Value: {"effort":"xhigh2"}. Error message: invalid option')
+    const err = Object.assign(new Error('invalid anthropic provider options'), { name: 'AI_InvalidArgumentError', cause })
+    expect(noteReasoningLevel(toProviderError(err), 'xhigh2').message).toContain(note)
+  })
+
+  it('leaves unrelated errors, 5xx, and requests without a level alone', () => {
+    const other = toProviderError(apiCallError({ statusCode: 400, responseBody: '{"error":"max_tokens too large"}' }))
+    expect(noteReasoningLevel(other, 'high').message).not.toContain('reasoning level')
+    const server = toProviderError(apiCallError({ statusCode: 500, responseBody: '{"error":"reasoning failed"}' }))
+    expect(noteReasoningLevel(server, 'high').message).not.toContain('reasoning level')
+    const noLevel = toProviderError(apiCallError({ statusCode: 400, responseBody: '{"error":"bad effort"}' }))
+    expect(noteReasoningLevel(noLevel, undefined).message).not.toContain('reasoning level')
+  })
+
+  it('adds the note once', () => {
+    const err = toProviderError(apiCallError({ statusCode: 400, responseBody: '{"error":"bad effort"}' }))
+    noteReasoningLevel(err, 'max')
+    expect(noteReasoningLevel(err, 'max').message.split('reasoning level').length).toBe(2)
   })
 })

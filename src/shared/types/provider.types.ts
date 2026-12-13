@@ -1,5 +1,29 @@
-/** Reasoning/thinking effort levels, normalized across providers (OpenAI-style). */
-export type ReasoningEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
+/**
+ * A reasoning level in the model's own words ("low", "max", "persistent", …).
+ * Sent to the provider as stored; there is no cross-vendor scale.
+ */
+export type ReasoningEffort = string
+
+/**
+ * The reasoning levels one model accepts, as its provider lists them. Runtime
+ * metadata for pickers and error messages, never stored in the agent file.
+ */
+export interface ReasoningLevels {
+  /** Level names exactly as the provider takes them, lowest to highest. */
+  levels: string[]
+  /** The level the model uses when none is sent, when the provider says. */
+  default?: string
+  /** True when the model also takes a reasoning token budget (`reasoning.max_tokens`). */
+  budget?: boolean
+}
+
+/** A provider's model list, with reasoning levels for the models whose levels are known. */
+export interface ProviderModelCatalog {
+  models: string[]
+  /** Keyed by model id. A model missing here has unknown levels: any level may be typed. */
+  reasoning?: Record<string, ReasoningLevels>
+  error?: string
+}
 
 /**
  * Provider-agnostic reasoning ("thinking") configuration. Normalized by the
@@ -9,7 +33,7 @@ export type ReasoningEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh'
 export interface ReasoningConfig {
   /** Enable reasoning. Inferred true when effort/max_tokens is set. */
   enabled?: boolean
-  /** Effort level. Used directly by OpenAI/OpenRouter; mapped to a budget for Anthropic. */
+  /** The model's own reasoning level name, sent to the provider as stored. */
   effort?: ReasoningEffort
   /** Explicit reasoning token budget (Anthropic/Gemini-style). Takes precedence over effort. */
   max_tokens?: number

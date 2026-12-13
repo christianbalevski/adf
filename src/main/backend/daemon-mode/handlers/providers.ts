@@ -6,6 +6,7 @@ import { startCallbackServer } from '../../../providers/chatgpt-subscription/cal
 import { lockedCredentialCancelled } from '../../../services/locked-credential'
 import { askReplaceLockedCredentialWithDialog } from '../../../services/locked-credential-prompt'
 import { enc, type DaemonHandlerTable, type DaemonModeContext } from '../context'
+import type { ProviderModelCatalog } from '../../../../shared/types/provider.types'
 
 /**
  * The daemon-mode handlers of providers, models and subscription sign-in
@@ -172,8 +173,8 @@ export const PROVIDER_HANDLERS: DaemonHandlerTable = {
     const client = await ctx.ready()
     const refresh = args.refresh ? 'true' : undefined
     // Claude Code's probe can take its full 30s on a cold start; the default 15s would cut it off.
-    const list = (filePath?: string) => client.request<{ models: string[]; error?: string }>('GET', '/runtime/models', { query: { provider: args.provider, filePath, refresh }, timeoutMs: 45_000 })
-    let answer: { models: string[]; error?: string }
+    const list = (filePath?: string) => client.request<ProviderModelCatalog>('GET', '/runtime/models', { query: { provider: args.provider, filePath, refresh }, timeoutMs: 45_000 })
+    let answer: ProviderModelCatalog
     try {
       answer = await list(args.filePath)
     } catch (err) {
@@ -184,7 +185,11 @@ export const PROVIDER_HANDLERS: DaemonHandlerTable = {
     if (answer.error === `Provider "${args.provider}" not found.`) {
       return { models: [], error: `Provider "${args.provider}" not found in settings.` }
     }
-    return answer.error !== undefined ? { models: answer.models, error: answer.error } : { models: answer.models }
+    return {
+      models: answer.models,
+      ...(answer.reasoning ? { reasoning: answer.reasoning } : {}),
+      ...(answer.error !== undefined ? { error: answer.error } : {}),
+    }
   },
 
   [IPC.PROVIDER_TEST]: async (ctx, _event, args: { providerId: string; force?: boolean }) => {

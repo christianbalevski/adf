@@ -2,11 +2,7 @@ import { useEffect, useState } from 'react'
 import { openApi, useOpenRuntime } from '../utils/runtime-api'
 import { useDocumentStore } from '../stores/document.store'
 import { LOCAL_RUNTIME, type RuntimeId } from '../../shared/runtime-tag'
-
-export interface ProviderModelList {
-  models: string[]
-  error?: string
-}
+import type { ProviderModelCatalog } from '../../shared/types/provider.types'
 
 // Keyed by provider id, plus the agent file when the list is fetched with the
 // agent's own key — a provider copy on an agent can see a different catalog
@@ -15,8 +11,8 @@ export interface ProviderModelList {
 // Lists go stale after MODELS_TTL_MS (main keeps Claude Code's list as long),
 // so a model the provider adds shows without a restart.
 const MODELS_TTL_MS = 10 * 60_000
-let cache = new Map<string, { at: number; list: ProviderModelList }>()
-const inflight = new Map<string, Promise<ProviderModelList>>()
+let cache = new Map<string, { at: number; list: ProviderModelCatalog }>()
+const inflight = new Map<string, Promise<ProviderModelCatalog>>()
 
 const cacheKey = (providerId: string, filePath?: string, runtimeId: RuntimeId = LOCAL_RUNTIME) => {
   const key = filePath ? `${filePath}\0${providerId}` : providerId
@@ -47,7 +43,7 @@ export function dropProviderModels(runtimeId: RuntimeId): void {
  * runtime. Pass `filePath` when the provider is stored on that agent so the
  * backend lists with the agent's key.
  */
-function cachedList(key: string): ProviderModelList | undefined {
+function cachedList(key: string): ProviderModelCatalog | undefined {
   const entry = cache.get(key)
   if (!entry) return undefined
   if (Date.now() - entry.at > MODELS_TTL_MS) {
@@ -57,7 +53,7 @@ function cachedList(key: string): ProviderModelList | undefined {
   return entry.list
 }
 
-export function loadProviderModels(providerId: string, filePath?: string): Promise<ProviderModelList> {
+export function loadProviderModels(providerId: string, filePath?: string): Promise<ProviderModelCatalog> {
   const key = cacheKey(providerId, filePath, useDocumentStore.getState().runtimeId)
   const cached = cachedList(key)
   if (cached) return Promise.resolve(cached)
@@ -76,10 +72,10 @@ export function loadProviderModels(providerId: string, filePath?: string): Promi
   return pending
 }
 
-export function useProviderModels(providerId: string | undefined, filePath?: string): ProviderModelList & { loading: boolean } {
+export function useProviderModels(providerId: string | undefined, filePath?: string): ProviderModelCatalog & { loading: boolean } {
   const runtimeId = useOpenRuntime()
   const key = providerId ? cacheKey(providerId, filePath, runtimeId) : ''
-  const [state, setState] = useState<{ key: string; list: ProviderModelList } | null>(null)
+  const [state, setState] = useState<{ key: string; list: ProviderModelCatalog } | null>(null)
   const [generation, setGeneration] = useState(0)
 
   useEffect(() => {

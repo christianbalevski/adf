@@ -578,7 +578,12 @@ describe('daemon HTTP API', () => {
       })
       servers.push(server)
       const models = await server.inject({ method: 'GET', url: '/runtime/models?provider=claude-sub' })
-      expect(models.json()).toEqual({ provider: 'claude-sub', models: ['claude-opus-5-5', 'claude-sonnet-5-5'] })
+      const levels = { levels: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      expect(models.json()).toEqual({
+        provider: 'claude-sub',
+        models: ['claude-opus-5-5', 'claude-sonnet-5-5'],
+        reasoning: { 'claude-opus-5-5': levels, 'claude-sonnet-5-5': levels },
+      })
       const add = await server.inject({ method: 'POST', url: '/runtime/providers', payload: { type: 'claude-subscription', name: 'Claude', apiKey: 'x' } })
       expect(add.statusCode).toBe(400)
       expect(add.json().code).toBe('subscription_type')

@@ -13,7 +13,7 @@ import type { SubscriptionUsageHistoryRequest, SubscriptionUsageSample, Subscrip
 import type { AgentConfig, AdfLogEntry, McpToolInfo, McpServerState, McpInstalledPackage, McpInstallProgress, McpServerLogEntry, LoopTokenUsage, ContextBaseline } from '../shared/types/adf-v02.types'
 import type { AdapterState, AdapterAgentStatus, AdapterLogEntry, AdapterInstallProgress, AdapterStatus } from '../shared/types/channel-adapter.types'
 import type { ChatHistory, ChatHistoryEntry, Inbox, RendererOutboxMessage } from '../shared/types/adf.types'
-import type { ContentBlock } from '../shared/types/provider.types'
+import type { ContentBlock, ProviderModelCatalog } from '../shared/types/provider.types'
 import type { ResourceConflict, ResourceWriter } from '../shared/types/resource-revision.types'
 import type { BrowserSessionEvent, BrowserSessionInfo, ComputeSetupResult, ContainerPhaseEvent, ContainerSummary, ExecutionTargetProbeResult, LocalContainerExecutionTarget } from '../shared/types/compute.types'
 import type { DiscoveredSkillSource, SkillCatalogEntry } from '../shared/schemas/skills-catalog.schema'
@@ -190,7 +190,7 @@ export interface AdfApi {
   getPendingApprovalReveal: () => Promise<{ filePath?: string; notificationId?: string } | null>
 
   // Models
-  listModels: (provider: string, filePath?: string, opts?: { refresh?: boolean }) => Promise<{ models: string[]; error?: string }>
+  listModels: (provider: string, filePath?: string, opts?: { refresh?: boolean }) => Promise<ProviderModelCatalog>
 
   // Events
   onAgentEvent: (callback: (event: AgentExecutionEvent) => void) => () => void

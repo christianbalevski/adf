@@ -16,6 +16,7 @@ import { getGrokAuthManager } from './grok-subscription/auth-manager'
 import { GROK_SUBSCRIPTION_MEDIA, createGrokSubscriptionProvider } from './grok-subscription'
 import { createClaudeSubscriptionProvider } from './claude-subscription'
 import { applyProviderBodyParams } from './provider-body-params'
+import { createOpenAIRequestFetch } from './openai-reasoning-level'
 
 /**
  * Pool AI SDK provider instances by key to reuse HTTP connections.
@@ -45,7 +46,7 @@ function getAnthropicProvider(apiKey: string) {
 function getOpenAIProvider(apiKey: string) {
   let provider = openaiPool.get(apiKey)
   if (!provider) {
-    provider = createOpenAI({ apiKey })
+    provider = createOpenAI({ apiKey, fetch: createOpenAIRequestFetch() })
     openaiPool.set(apiKey, provider)
   }
   return provider
@@ -321,8 +322,9 @@ function buildProvider(config: AgentConfig, providerKey: string, cfg: ProviderCo
   }
 
   if (cfg.type === 'openai') {
+    // Both fetches write the call's stored reasoning level; raw params go last.
     const openai = hasExtraParams
-      ? createOpenAI({ apiKey: cfg.apiKey, fetch: createParamInjector(extraParams) })
+      ? createOpenAI({ apiKey: cfg.apiKey, fetch: createOpenAIRequestFetch(extraParams) })
       : getOpenAIProvider(cfg.apiKey)
     const model = openai(modelId) as LanguageModel
     return new AiSdkProvider(model, displayName, modelId, delayMs, { providerId: providerKey, providerType: cfg.type, reasoningStyle: 'openai', promptCacheKeyOption: 'openai',

@@ -248,26 +248,26 @@ Use them for provider-specific features (sampling knobs, routing preferences) or
 
 Reasoning is configured once, provider-agnostically, in **Agent > Config > Model > Reasoning**:
 
-- **Effort** — `minimal` → `x-high` (or *Off*)
+- **Effort** — one of the model's own reasoning levels (e.g. `low`, `high`, `max`), or *Off*. The level is sent as stored: a level the model doesn't take fails with an error that names it.
 - **Max tokens** — optional explicit reasoning budget (takes precedence over effort)
 - **Exclude** — reason internally but don't return the trace
 - **Preserve** — carry reasoning across tool-call turns
 
-The app translates this to each provider's native format:
+The app sends this in each provider's native format:
 
 | Provider | Sent as | Notes |
 |----------|---------|-------|
-| **Anthropic** | `thinking: { type: 'enabled', budget_tokens }` | Budget = max tokens, or derived from effort (clamped 1024–128000). Temperature/top-p are omitted (Anthropic requirement). |
+| **Anthropic** | `thinking` + `output_config.effort` | An effort level goes out as `effort` with adaptive thinking (summarized trace). Max tokens instead sends `thinking: { type: 'enabled', budget_tokens }` (clamped 1024–128000). Temperature/top-p are omitted (Anthropic requirement). |
 | **OpenAI** | `reasoning: { effort, summary }` | `summary` defaults to `auto`. |
 | **ChatGPT Subscription** | `reasoning: { effort, summary }` | Same as OpenAI (Responses API backend). |
-| **Grok Subscription** | `reasoning_effort` | Effort is clamped to xAI's none/low/medium/high scale (`minimal`→`low`, `xhigh`→`high`). Only some Grok models accept an effort level (e.g. `grok-4.3`: none/low/medium/high; `grok-4.5`: low/medium/high) — others reject it; turn Reasoning off for those. Models that return `reasoning_content` traces have them displayed; the Grok 4 family keeps its chain-of-thought server-side. |
-| **Claude Subscription** | Agent SDK `thinking` / `effort` | Max tokens → fixed thinking budget; otherwise adaptive thinking at the chosen effort (`minimal`→`low`). Exclude hides the trace. Off disables thinking. Summarized traces are displayed. |
+| **Grok Subscription** | `reasoning_effort` | Effort is sent as stored. Only some Grok models accept an effort level (e.g. `grok-4.3`: none/low/medium/high; `grok-4.5`: low/medium/high) — others reject it; turn Reasoning off for those. Models that return `reasoning_content` traces have them displayed; the Grok 4 family keeps its chain-of-thought server-side. |
+| **Claude Subscription** | Agent SDK `thinking` / `effort` | Max tokens → fixed thinking budget; otherwise adaptive thinking at the chosen effort. Exclude hides the trace. Off disables thinking. Summarized traces are displayed. |
 | **OpenRouter** | `reasoning: { effort \| max_tokens, exclude }` | Returns full `reasoning_details`; **Preserve** round-trips them (including encrypted blocks) across tool calls. |
 | **OpenAI-compatible** | *(not auto-mapped)* | Reasoning support varies by server — set it via Custom Parameters. |
 
 Field support:
 
-- **effort** — all providers (converted to a token budget for Anthropic).
+- **effort** — all providers, sent as stored.
 - **max_tokens** — direct budget for Anthropic/OpenRouter; converted to an effort level for OpenAI. Wins over effort.
 - **summary** (`auto`/`concise`/`detailed`) — **OpenAI / ChatGPT-subscription only**. This is what makes OpenAI reasoning *visible*; without it the model is billed for reasoning tokens but returns no trace.
 - **exclude** — **OpenRouter only**.
