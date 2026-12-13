@@ -98,8 +98,8 @@ export function parseCodexCatalog(json: unknown): CodexCatalog {
   return { models: [...new Set(listed.map(m => m.slug))], reasoning, persistent }
 }
 
-export async function fetchCodexCatalog(auth: CatalogAuth, fetchImpl: typeof fetch = fetch): Promise<CodexCatalog> {
-  const response = await fetchImpl(CODEX_MODELS_URL, {
+async function fetchCodexCatalog(auth: CatalogAuth): Promise<CodexCatalog> {
+  const response = await fetch(CODEX_MODELS_URL, {
     headers: { ...codexHeaders(await auth.getRequestAuth()), Accept: 'application/json' },
     signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
   })
@@ -110,9 +110,9 @@ export async function fetchCodexCatalog(auth: CatalogAuth, fetchImpl: typeof fet
 let cached: { at: number; ttl: number; value: Promise<CodexCatalog> } | null = null
 
 /** The live catalog, shared by the model picker and persistent mode. Rejects when it can't be read. */
-export function getCodexCatalog(auth: CatalogAuth, opts?: { refresh?: boolean; fetchImpl?: typeof fetch }): Promise<CodexCatalog> {
+export function getCodexCatalog(auth: CatalogAuth, opts?: { refresh?: boolean }): Promise<CodexCatalog> {
   if (!opts?.refresh && cached && Date.now() - cached.at < cached.ttl) return cached.value
-  const entry = { at: Date.now(), ttl: TTL_MS, value: fetchCodexCatalog(auth, opts?.fetchImpl) }
+  const entry = { at: Date.now(), ttl: TTL_MS, value: fetchCodexCatalog(auth) }
   cached = entry
   entry.value.catch((err: unknown) => {
     entry.ttl = FAILURE_TTL_MS

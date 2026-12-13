@@ -1615,6 +1615,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
           >
             <ReasoningField
               model={local.model}
+              providerType={((local.providers ?? []).find((p) => p.id === local.model.provider) ?? providers.find((p) => p.id === local.model.provider))?.type}
               filePath={carriedFilePath(local.model.provider)}
               onChange={(model) => save({ ...local, model })}
             />
@@ -5996,14 +5997,15 @@ function Section({
   )
 }
 
-/** Number input that allows empty field while typing; commits on blur. */
 /**
  * The Reasoning field: the selected model's own levels (ReasoningLevelSelect),
- * the token budget when the model takes one or its levels are unknown, and
- * the exclude/preserve switches.
+ * the token budget when the model may take one (or one is stored, so it can be
+ * cleared), and the exclude/preserve switches.
  */
-function ReasoningField({ model, filePath, onChange }: {
+function ReasoningField({ model, providerType, filePath, onChange }: {
   model: ModelConfig
+  /** The provider's type, when known: level-only types get no budget input. */
+  providerType?: string
   /** The agent file, when the provider is stored on it. */
   filePath?: string
   onChange: (model: ModelConfig) => void
@@ -6028,7 +6030,8 @@ function ReasoningField({ model, filePath, onChange }: {
       </div>
       {reasoning && (
         <>
-          {takesReasoningBudget(levels) && (
+          {/* A stored budget stays visible so it can be cleared after a model switch. */}
+          {(takesReasoningBudget(levels, providerType) || reasoning.max_tokens != null) && (
             <div className="flex items-center gap-2">
               <NumberInput
                 min={0}
@@ -6064,6 +6067,7 @@ function ReasoningField({ model, filePath, onChange }: {
   )
 }
 
+/** Number input that allows empty field while typing; commits on blur. */
 function NumberInput({
   value,
   onChange,

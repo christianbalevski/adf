@@ -10,6 +10,7 @@ import { logger } from '../utils/logger'
 import { withPromptCacheBreakpoints, type PromptCacheProvider } from './prompt-cache'
 import { connectorMedia, type MediaSupport } from './media-capabilities'
 import { reasoningLevelHeaders } from './openai-reasoning-level'
+import { takesAdaptiveThinking } from './reasoning-levels'
 
 /** Extract a human-readable message from any thrown error shape. */
 function extractErrorMessage(error: unknown): string {
@@ -125,6 +126,8 @@ interface ReasoningPlan {
   omitTempParams: boolean
   /** The stored reasoning level, when it went out as is (named in rejections). */
   level?: string
+  /** Call headers the mapping needs (the OpenAI level carrier). */
+  headers?: Record<string, string>
 }
 
 /**
@@ -135,6 +138,7 @@ export function planReasoning(
   style: ReasoningStyle | undefined,
   options: CreateMessageOptions,
   requestMaxTokens?: number,
+  modelId = '',
 ): ReasoningPlan | null {
   const r = options.reasoning
   const legacyBudget = options.thinkingBudget && options.thinkingBudget > 0 ? options.thinkingBudget : undefined
@@ -159,21 +163,24 @@ export function planReasoning(
   const maxTokens = r?.max_tokens ?? legacyBudget
   const effort = r?.effort
   const exclude = r?.exclude
+  if (maxTokens != null && (style === 'openai' || style === 'xai')) {
+    throw new Error('This provider takes a reasoning level, not a token budget. Clear Max tokens in the agent\'s Reasoning setting and pick a level.')
+  }
 
   switch (style) {
     case 'anthropic': {
-      // A level goes out as Anthropic's own effort, with adaptive thinking. A
-      // budget, or reasoning on with neither set, keeps budget thinking.
-      if (effort && maxTokens == null) {
+      // A level goes out as Anthropic's own effort. Adaptive thinking exists
+      // from Claude 4.6; older models think on a budget. A stored budget keeps
+      // budget thinking on any model.
+      const adaptive = takesAdaptiveThinking(modelId)
+      if (effort && maxTokens == null && adaptive) {
         // Summarized: Opus 4.7+ otherwise return empty thinking text (No Secrets).
         const thinking = { type: 'adaptive', display: exclude ? 'omitted' : 'summarized' }
         return { providerOptions: { anthropic: { thinking, effort } }, omitTempParams: true, level: effort }
       }
-      const budget = anthropicBudget(maxTokens, requestMaxTokens)
-      return {
-        providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: budget } } },
-        omitTempParams: true,
-      }
+      const thinking = { type: 'enabled', budgetTokens: anthropicBudget(maxTokens, requestMaxTokens) }
+      if (!effort) return { providerOptions: { anthropic: { thinking } }, omitTempParams: true }
+      return { providerOptions: { anthropic: { thinking, effort } }, omitTempParams: true, level: effort }
     }
     case 'openrouter': {
       const reasoning: Record<string, unknown> = {}
@@ -187,20 +194,23 @@ export function planReasoning(
     case 'xai': {
       // xAI chat completions take reasoning_effort only — no summary control.
       // The provider is an openai-compatible instance named 'xai', so options
-      // must land under providerOptions.xai. Levels only, no budget: without a
-      // level the model uses its own default.
+      // must land under providerOptions.xai. Without a level the model uses
+      // its own default.
       if (!effort) return null
       return { providerOptions: { xai: { reasoningEffort: effort } }, omitTempParams: false, level: effort }
     }
     case 'openai': {
-      // OpenAI takes levels only, no budget: without a level the model uses its
-      // own default. The Responses API only returns a visible reasoning trace
+      // Without a level the model uses its own default. The Responses API only returns a visible reasoning trace
       // when a summary is requested; default to 'auto' so reasoning isn't
       // billed-but-invisible. The AI SDK maps reasoningEffort/reasoningSummary →
       // request `reasoning: {effort, summary}`.
+      // The AI SDK drops levels missing from its own model table, so the
+      // stored level also rides on a private header the provider's fetch
+      // writes into the body (see openai-reasoning-level.ts).
       const openai: Record<string, unknown> = { reasoningSummary: r?.summary ?? 'auto' }
-      if (effort) openai.reasoningEffort = effort
-      return { providerOptions: { openai }, omitTempParams: false, ...(effort ? { level: effort } : {}) }
+      if (!effort) return { providerOptions: { openai }, omitTempParams: false }
+      openai.reasoningEffort = effort
+      return { providerOptions: { openai }, omitTempParams: false, level: effort, headers: reasoningLevelHeaders(effort) }
     }
     default:
       // 'none' / unknown: leave reasoning to the existing provider_params path.
@@ -508,7 +518,7 @@ export class AiSdkProvider implements LLMProvider {
     const tools = options.tools?.length ? convertTools(options.tools) : undefined
 
     // Normalize reasoning config to this provider's native shape.
-    const reasoningPlan = planReasoning(this.options?.reasoningStyle, options, options.maxTokens)
+    const reasoningPlan = planReasoning(this.options?.reasoningStyle, options, options.maxTokens, this.modelId)
 
     // Project video without mutating cached history or the shared model.
     const videoRequest = prepareVideoMessages(messages, this.model, connectorMedia(this))
@@ -586,11 +596,8 @@ export class AiSdkProvider implements LLMProvider {
       this.options.onBeforeRequest(options.system)
     }
 
-    // OpenAI-style: the stored level rides on a private call header that the
-    // provider's fetch turns into body.reasoning.effort, since the AI SDK drops
-    // levels missing from its own model table (see openai-reasoning-level.ts).
-    if (this.options?.reasoningStyle === 'openai' && reasoningPlan?.level) {
-      callSettings.headers = { ...(callSettings.headers as Record<string, string> | undefined), ...reasoningLevelHeaders(reasoningPlan.level) }
+    if (reasoningPlan?.headers) {
+      callSettings.headers = { ...(callSettings.headers as Record<string, string> | undefined), ...reasoningPlan.headers }
     }
 
     // Stream-only providers (e.g. chatgpt-subscription) force `stream: true` in

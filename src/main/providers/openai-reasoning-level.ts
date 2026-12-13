@@ -10,6 +10,8 @@ import { applyProviderBodyParams } from './provider-body-params'
  * the level is bound to its own request with no shared state. The fetch wrapper
  * deletes the header and writes the level into `body.reasoning.effort`. Every
  * provider built with reasoningStyle 'openai' must strip it in its fetch.
+ * createRequestFetch is also the raw-params fetch for the other providers;
+ * with no header present it only applies the user's params.
  */
 
 /** Private per-call header. Deleted in the fetch wrapper; never sent. */
@@ -39,10 +41,10 @@ export function writeReasoningLevel(body: Record<string, unknown>, level: string
 }
 
 /**
- * Fetch for the OpenAI provider: writes the call's stored level, then the
- * user's raw params (which win). Stateless, so a pooled provider can share it.
+ * Request fetch: writes the call's stored level (if any), then the user's raw
+ * params (which win; null removes a key). Stateless, so a pooled provider can share it.
  */
-export function createOpenAIRequestFetch(extraParams?: Record<string, unknown>): typeof globalThis.fetch {
+export function createRequestFetch(extraParams?: Record<string, unknown>): typeof globalThis.fetch {
   return async (input, init) => {
     const headers = new Headers(init?.headers)
     const level = takeReasoningLevel(headers)

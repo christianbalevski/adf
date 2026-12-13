@@ -1,4 +1,5 @@
 import type { ReasoningLevels } from '../../shared/types/provider.types'
+import { KNOWN_REASONING_LEVELS } from '../../shared/constants/reasoning-levels'
 
 /*
  * Per-model reasoning levels for the Reasoning picker. Read from what the
@@ -7,9 +8,6 @@ import type { ReasoningLevels } from '../../shared/types/provider.types'
  * feeds pickers: the runtime never checks a stored level against it, and a
  * model missing here means "unknown, any level may be typed".
  */
-
-/** OpenRouter's gateway effort scale, lowest to highest. */
-export const OPENROUTER_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
 /** One entry of OpenRouter's GET /models (only the fields read here). */
 export interface OpenRouterModelEntry {
@@ -31,7 +29,7 @@ export interface OpenRouterModelEntry {
 export function openRouterLevels(entry: OpenRouterModelEntry): ReasoningLevels | undefined {
   const r = entry.reasoning
   if (!r || r.supported_efforts === undefined) return undefined
-  let levels = r.supported_efforts === null ? [...OPENROUTER_EFFORTS] : [...r.supported_efforts].reverse()
+  let levels = r.supported_efforts === null ? [...KNOWN_REASONING_LEVELS] : [...r.supported_efforts].reverse()
   // A mandatory-reasoning model rejects effort "none".
   if (r.mandatory) levels = levels.filter((l) => l !== 'none')
   return {
@@ -41,7 +39,8 @@ export function openRouterLevels(entry: OpenRouterModelEntry): ReasoningLevels |
   }
 }
 
-const ANTHROPIC_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+/** Every effort level Anthropic and Claude Code take. */
+export const ANTHROPIC_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 
 type Supported = { supported?: boolean }
 
@@ -56,11 +55,24 @@ export function anthropicCapabilityLevels(capabilities: unknown): ReasoningLevel
   if (!caps.effort && !caps.thinking) return undefined
   const effort = caps.effort ?? {}
   const supported = (key: string) => (effort[key] as Supported | undefined)?.supported === true
-  const extra = Object.keys(effort).filter((k) => k !== 'supported' && !ANTHROPIC_EFFORTS.includes(k) && supported(k))
-  const levels = effort.supported === false ? [] : [...ANTHROPIC_EFFORTS.filter(supported), ...extra]
+  // Only the levels the AI SDK's Anthropic connector can send (it checks a closed set).
+  const levels = effort.supported === false ? [] : ANTHROPIC_EFFORTS.filter(supported)
   const budget = caps.thinking?.types?.enabled?.supported === true
   if (levels.length === 0 && !budget) return undefined
   return { levels, ...(budget ? { budget: true } : {}) }
+}
+
+/** Family and version (e.g. 4.6) of a current-style Claude model id; undefined otherwise. */
+function claudeVersion(modelId: string): { family: string; version: number } | undefined {
+  const m = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?=-|\[|$)/.exec(modelId)
+  if (!m) return undefined
+  return { family: m[1], version: Number(m[2]) + Number(m[3] ?? 0) / 10 }
+}
+
+/** Adaptive thinking exists from Claude 4.6; ids this can't place are assumed current. */
+export function takesAdaptiveThinking(modelId: string): boolean {
+  const parsed = claudeVersion(modelId)
+  return !parsed || parsed.version >= 4.6
 }
 
 /**
@@ -71,10 +83,9 @@ export function anthropicCapabilityLevels(capabilities: unknown): ReasoningLevel
  * (claude-3-…) are undefined: unknown, any level may be typed.
  */
 export function claudeLevels(modelId: string): ReasoningLevels | undefined {
-  const m = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?=-|\[|$)/.exec(modelId)
-  if (!m) return undefined
-  const [, family, majorText, minorText] = m
-  const version = Number(majorText) + Number(minorText ?? 0) / 10
+  const parsed = claudeVersion(modelId)
+  if (!parsed) return undefined
+  const { family, version } = parsed
   if (version >= 4.7) return { levels: [...ANTHROPIC_EFFORTS] }
   if (version >= 4.6) return { levels: ['low', 'medium', 'high', 'max'], budget: true }
   if (version >= 4.5 && family === 'opus') return { levels: ['low', 'medium', 'high'], budget: true }
@@ -83,20 +94,25 @@ export function claudeLevels(modelId: string): ReasoningLevels | undefined {
 }
 
 /**
- * Grok models over the subscription take reasoning_effort none/low/medium/high
- * (the range the xai reasoning style clamps to). Non-reasoning variants: undefined.
+ * Grok levels, per model: only some Grok models take reasoning_effort, and
+ * their ranges differ. Models not listed here: undefined (unknown).
  */
-export function grokLevels(modelId: string): ReasoningLevels | undefined {
-  if (!modelId.startsWith('grok-') || modelId.includes('non-reasoning')) return undefined
-  return { levels: ['none', 'low', 'medium', 'high'] }
+const GROK_LEVELS: Record<string, string[]> = {
+  'grok-4.3': ['none', 'low', 'medium', 'high'],
+  'grok-4.5': ['low', 'medium', 'high'],
 }
 
-/** Levels for each model the function knows, keyed by id; undefined when none are known. */
-export function levelsFor(models: string[], lookup: (id: string) => ReasoningLevels | undefined): Record<string, ReasoningLevels> | undefined {
+export function grokLevels(modelId: string): ReasoningLevels | undefined {
+  const levels = GROK_LEVELS[modelId]
+  return levels ? { levels } : undefined
+}
+
+/** Levels for each model the function knows, keyed by id. */
+export function levelsFor(models: string[], lookup: (id: string) => ReasoningLevels | undefined): Record<string, ReasoningLevels> {
   const out: Record<string, ReasoningLevels> = {}
   for (const id of models) {
     const levels = lookup(id)
     if (levels) out[id] = levels
   }
-  return Object.keys(out).length > 0 ? out : undefined
+  return out
 }

@@ -147,17 +147,25 @@ describe('persistent mode through the fetch wrapper', () => {
     // The system prompt still travels as instructions.
     expect(body.instructions).toBe('You are an ADF agent.')
 
-    expect(meta?.adf).toEqual({ contextInjections: [persistentMode, budget, deadline], contextSource: 'ChatGPT' })
-
-    // The same text again is sent but not recorded again.
+    // Every request reports what it sent; the executor records each text once per loop.
+    expect(meta?.adf).toEqual({ standingContext: [persistentMode, budget, deadline], contextSource: 'ChatGPT' })
     const again = await send(provider, 'adf-conversation')
     expect((sent[1].input as unknown[]).length).toBe(input.length)
-    expect(again?.adf).toBeUndefined()
+    expect(again?.adf?.standingContext).toEqual([persistentMode, budget, deadline])
 
-    // A renewed deadline is recorded on its own.
+    // A renewed deadline replaces the old one.
     vi.spyOn(Date, 'now').mockReturnValue(NOW + 1800_000)
     const renewed = await send(provider, 'adf-conversation')
-    expect(renewed?.adf?.contextInjections).toEqual(['Finish by 2026-12-12 11:00:00 UTC.'])
+    expect(renewed?.adf?.standingContext).toEqual([persistentMode, budget, 'Finish by 2026-12-12 11:00:00 UTC.'])
+  })
+
+  it('fails plainly instead of sending "disabled" without the instructions', async () => {
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>().mockImplementation(async (url) => {
+      if (url === CODEX_MODELS_URL) return new Response('', { status: 503 })
+      throw new Error('no request should be sent')
+    }))
+    const provider = createChatGPTSubscriptionProvider(AUTH)
+    await expect(send(provider, 'adf-conversation')).rejects.toThrow(/Reasoning level "persistent" needs the model's persistent-mode instructions, but the ChatGPT model list could not be read/)
   })
 
   it('adds no persistent text to a one-shot call, but still sends "disabled"', async () => {

@@ -1,15 +1,17 @@
 import { useEffect, useState } from 'react'
 import type { ReasoningLevels } from '../../../shared/types/provider.types'
-
-/** Suggested when the model's levels are unknown; any other name can be typed. */
-export const COMMON_REASONING_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
+import { KNOWN_REASONING_LEVELS } from '../../../shared/constants/reasoning-levels'
 
 const ON_NO_LEVEL = '__on__'
 
 const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
-/** True when the model takes a reasoning token budget, or its levels are unknown. */
-export function takesReasoningBudget(levels: ReasoningLevels | undefined): boolean {
+/** Provider types that take levels only; the runtime rejects a token budget for them. */
+const LEVEL_ONLY_PROVIDER_TYPES = ['openai', 'chatgpt-subscription', 'grok-subscription']
+
+/** True when the model takes a reasoning token budget, or its levels are unknown on a provider that may. */
+export function takesReasoningBudget(levels: ReasoningLevels | undefined, providerType?: string): boolean {
+  if (providerType && LEVEL_ONLY_PROVIDER_TYPES.includes(providerType)) return false
   return !levels || levels.budget === true
 }
 
@@ -77,7 +79,7 @@ function LevelTextInput({ value, enabled, onChange, className }: { value: string
         className={`${className} w-28 font-mono`}
       />
       <datalist id="adf-reasoning-levels">
-        {COMMON_REASONING_LEVELS.map((level) => <option key={level} value={level} />)}
+        {KNOWN_REASONING_LEVELS.map((level) => <option key={level} value={level} />)}
       </datalist>
     </>
   )

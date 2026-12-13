@@ -185,11 +185,8 @@ export const PROVIDER_HANDLERS: DaemonHandlerTable = {
     if (answer.error === `Provider "${args.provider}" not found.`) {
       return { models: [], error: `Provider "${args.provider}" not found in settings.` }
     }
-    return {
-      models: answer.models,
-      ...(answer.reasoning ? { reasoning: answer.reasoning } : {}),
-      ...(answer.error !== undefined ? { error: answer.error } : {}),
-    }
+    const { provider: _provider, ...catalog }: { provider?: string } & ProviderModelCatalog = answer
+    return catalog
   },
 
   [IPC.PROVIDER_TEST]: async (ctx, _event, args: { providerId: string; force?: boolean }) => {

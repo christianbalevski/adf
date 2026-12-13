@@ -7974,7 +7974,7 @@ Operation `listRuntimeProviderModels` · bearer token
 | `provider` | query | string | yes | Provider id |
 | `agentId` | query | string |  | Resolve the provider in this agent's config |
 | `filePath` | query | string |  | An agent file (absolute .adf) whose own provider entry to use when the provider is not in settings: through the open document or running agent, else read from the closed file |
-| `refresh` | query | `"true"` |  | `true` skips the runtime's cached list (Claude Code's, kept 10 minutes) and asks the provider again |
+| `refresh` | query | `"true"` |  | `true` skips the runtime's cached list (Claude Code's and the ChatGPT subscription's, each kept 10 minutes) and asks the provider again |
 
 **Responses**
 
@@ -21246,7 +21246,20 @@ Type: `"none"` \| `"readonly"` \| `"increment"`
 |---|---|---|---|
 | `provider` | string | yes |  |
 | `models` | string[] | yes |  |
+| `reasoning` | map<string, [ReasoningLevels](#schema-reasoninglevels)> |  | Reasoning levels keyed by model id; a model missing here has unknown levels (any level may be typed) |
 | `error` | string |  | Listing failed (the call itself still answers 200) |
+
+<a id="schema-reasoninglevels"></a>
+
+### ReasoningLevels
+
+The reasoning levels one model accepts, as its provider lists them
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `levels` | string[] | yes | Level names exactly as the provider takes them, lowest to highest |
+| `default` | string |  | The level the model uses when none is sent, when the provider says |
+| `budget` | boolean |  | True when the model also takes a reasoning token budget |
 
 <a id="schema-networkdiagnostics"></a>
 

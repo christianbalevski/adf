@@ -41,7 +41,7 @@ A machine-unique identifier. By default, a 12-character nanoid generated at crea
 
 ## Model Configuration
 
-![The Agent → Config panel's Identity and Model sections: name, description, icon, start-in-state selector, autostart and autonomous checkboxes, then provider, model ID, temperature, max tokens, and the reasoning effort selector (Off through X-High).](../assets/screenshots/agent-config-model.png)
+![The Agent → Config panel's Identity and Model sections: name, description, icon, start-in-state selector, autostart and autonomous checkboxes, then provider, model ID, temperature, max tokens, and the reasoning level selector.](../assets/screenshots/agent-config-model.png)
 
 ### Provider
 

@@ -1,10 +1,4 @@
 /**
- * A reasoning level in the model's own words ("low", "max", "persistent", …).
- * Sent to the provider as stored; there is no cross-vendor scale.
- */
-export type ReasoningEffort = string
-
-/**
  * The reasoning levels one model accepts, as its provider lists them. Runtime
  * metadata for pickers and error messages, never stored in the agent file.
  */
@@ -33,9 +27,12 @@ export interface ProviderModelCatalog {
 export interface ReasoningConfig {
   /** Enable reasoning. Inferred true when effort/max_tokens is set. */
   enabled?: boolean
-  /** The model's own reasoning level name, sent to the provider as stored. */
-  effort?: ReasoningEffort
-  /** Explicit reasoning token budget (Anthropic/Gemini-style). Takes precedence over effort. */
+  /**
+   * A reasoning level in the model's own words ("low", "max", "persistent", …).
+   * Sent to the provider as stored; there is no cross-vendor scale.
+   */
+  effort?: string
+  /** Reasoning token budget, for models that take one (Anthropic, OpenRouter). Level-only providers reject it. */
   max_tokens?: number
   /** Use reasoning internally but exclude the trace from the response. */
   exclude?: boolean

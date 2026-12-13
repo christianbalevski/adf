@@ -1279,7 +1279,7 @@ Locks constrain the agent. The owner changes any field through the runtime's own
 | `temperature` | `0.7` | Sampling temperature. |
 | `max_tokens` | absent | Maximum output tokens per request. Absent, `null` or `0`: no cap; the model's own output limit applies. |
 | `top_p` | absent | Nucleus sampling. |
-| `reasoning` | absent | `{ enabled?, effort?, max_tokens?, exclude?, preserve?, summary? }`; `effort` is `minimal` \| `low` \| `medium` \| `high` \| `xhigh`, `summary` is `auto` \| `concise` \| `detailed`. The runtime maps it to each provider's reasoning parameters. |
+| `reasoning` | absent | `{ enabled?, effort?, max_tokens?, exclude?, preserve?, summary? }`; `effort` is a non-empty string: the model's own reasoning level name (e.g. `low`, `max`), sent to the provider as stored; `summary` is `auto` \| `concise` \| `detailed`. |
 | `multimodal` | absent | `{ image?, audio?, video? }`: which media types the runtime sends to the model. |
 | `params` | absent | `{ key, value }[]` extra request parameters. |
 | `provider_params` | absent | Provider-specific request options. |

@@ -1,3 +1,4 @@
+import { reasoningLevelHeaders } from '../../../src/main/providers/openai-reasoning-level'
 import { describe, expect, it } from 'vitest'
 
 import { planReasoning } from '../../../src/main/providers/ai-sdk-provider'
@@ -73,11 +74,26 @@ describe('planReasoning — anthropic', () => {
     })
   })
 
-  it('uses explicit max_tokens as the budget (wins over effort)', () => {
-    const plan = planReasoning('anthropic', opts({ effort: 'max', max_tokens: 5000 }), 10_000)
-    expect((plan!.providerOptions!.anthropic.thinking as any).budgetTokens).toBe(5000)
-    expect(plan!.providerOptions!.anthropic.effort).toBeUndefined()
-    expect(plan!.level).toBeUndefined()
+  it('a stored budget keeps budget thinking, and the level still goes out as effort', () => {
+    const plan = planReasoning('anthropic', opts({ effort: 'max', max_tokens: 5000 }), 10_000, 'claude-opus-4-6')
+    expect(plan).toEqual({
+      providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: 5000 }, effort: 'max' } },
+      omitTempParams: true,
+      level: 'max',
+    })
+  })
+
+  it('models before 4.6 think on a budget, with the level as effort', () => {
+    const plan = planReasoning('anthropic', opts({ effort: 'high' }), 10_000, 'claude-opus-4-5-20251101')
+    expect(plan).toEqual({
+      providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: 5000 }, effort: 'high' } },
+      omitTempParams: true,
+      level: 'high',
+    })
+    // 4.6 and later, and ids it can't place, use adaptive thinking.
+    for (const id of ['claude-sonnet-4-6', 'claude-opus-5-5', 'some-proxy-alias']) {
+      expect(planReasoning('anthropic', opts({ effort: 'high' }), 10_000, id)!.providerOptions!.anthropic.thinking).toEqual({ type: 'adaptive', display: 'summarized' })
+    }
   })
 
   it('clamps the budget to [1024, 128000]', () => {
@@ -127,12 +143,13 @@ describe('planReasoning — openrouter', () => {
 })
 
 describe('planReasoning — openai / chatgpt-subscription', () => {
-  it('emits reasoningEffort + reasoningSummary (default auto)', () => {
+  it('emits reasoningEffort + reasoningSummary (default auto), and the level header', () => {
     const plan = planReasoning('openai', opts({ effort: 'high' }))
     expect(plan).toEqual({
       providerOptions: { openai: { reasoningEffort: 'high', reasoningSummary: 'auto' } },
       omitTempParams: false,
       level: 'high',
+      headers: reasoningLevelHeaders('high'),
     })
   })
 
@@ -148,12 +165,16 @@ describe('planReasoning — openai / chatgpt-subscription', () => {
   })
 
   it('sends no level when none is stored, so the model uses its own default', () => {
-    // OpenAI takes no budget: a budget alone is not turned into a guessed level.
-    for (const r of [{ max_tokens: 8000 }, { enabled: true }]) {
-      const plan = planReasoning('openai', opts(r), 10_000)
-      expect(plan!.providerOptions!.openai).toEqual({ reasoningSummary: 'auto' })
-      expect(plan!.level).toBeUndefined()
+    const plan = planReasoning('openai', opts({ enabled: true }))
+    expect(plan!.providerOptions!.openai).toEqual({ reasoningSummary: 'auto' })
+    expect(plan!.level).toBeUndefined()
+  })
+
+  it('fails plainly on a token budget, with or without a level', () => {
+    for (const r of [{ max_tokens: 8000 }, { max_tokens: 8000, effort: 'high' }]) {
+      expect(() => planReasoning('openai', opts(r))).toThrow(/takes a reasoning level, not a token budget/)
     }
+    expect(() => planReasoning('openai', opts(undefined, 4000))).toThrow(/not a token budget/)
   })
 })
 
@@ -175,7 +196,7 @@ describe('planReasoning — xai / grok-subscription', () => {
 
   it('sends nothing without a stored level, so the model uses its own default', () => {
     expect(planReasoning('xai', opts({ enabled: true }))).toBeNull()
-    expect(planReasoning('xai', opts({ max_tokens: 8000 }))).toBeNull()
+    expect(() => planReasoning('xai', opts({ max_tokens: 8000 }))).toThrow(/not a token budget/)
     expect(planReasoning('xai', opts())).toBeNull()
     expect(planReasoning('xai', opts({ enabled: false, effort: 'high' }))).toBeNull()
   })

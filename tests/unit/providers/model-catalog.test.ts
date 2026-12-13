@@ -16,7 +16,8 @@ vi.mock('../../../src/main/providers/claude-subscription', () => ({
 }))
 
 const { listProviderModelCatalog } = await import('../../../src/main/providers/model-catalog')
-const { anthropicCapabilityLevels, claudeLevels, grokLevels, openRouterLevels, OPENROUTER_EFFORTS } = await import('../../../src/main/providers/reasoning-levels')
+const { anthropicCapabilityLevels, claudeLevels, grokLevels, openRouterLevels } = await import('../../../src/main/providers/reasoning-levels')
+const { KNOWN_REASONING_LEVELS } = await import('../../../src/shared/constants/reasoning-levels')
 
 const ALL_CLAUDE = ['low', 'medium', 'high', 'xhigh', 'max']
 
@@ -37,7 +38,7 @@ describe('OpenRouter reasoning levels', () => {
   })
 
   it('null supported_efforts is the whole gateway scale; mandatory drops "none"', () => {
-    expect(openRouterLevels({ id: 'a', reasoning: { supported_efforts: null } })).toEqual({ levels: OPENROUTER_EFFORTS })
+    expect(openRouterLevels({ id: 'a', reasoning: { supported_efforts: null } })).toEqual({ levels: KNOWN_REASONING_LEVELS })
     expect(openRouterLevels({ id: 'b', reasoning: { supported_efforts: ['high', 'none'], mandatory: true } })).toEqual({ levels: ['high'] })
   })
 
@@ -83,7 +84,10 @@ describe('Claude and Grok tables', () => {
   })
 
   it('Grok reasoning models; non-reasoning variants are unknown', () => {
-    expect(grokLevels('grok-4.5')).toEqual({ levels: ['none', 'low', 'medium', 'high'] })
+    expect(grokLevels('grok-4.3')).toEqual({ levels: ['none', 'low', 'medium', 'high'] })
+    expect(grokLevels('grok-4.5')).toEqual({ levels: ['low', 'medium', 'high'] })
+    // Not confirmed to take a level: unknown.
+    expect(grokLevels('grok-4.20-0309-reasoning')).toBeUndefined()
     expect(grokLevels('grok-4.20-0309-non-reasoning')).toBeUndefined()
   })
 })
@@ -151,7 +155,7 @@ describe('listProviderModelCatalog', () => {
   it('grok-subscription: the built-in list when signed out, with levels', async () => {
     const catalog = await listProviderModelCatalog({ type: 'grok-subscription' })
     expect(catalog.models).toContain('grok-4.5')
-    expect(catalog.reasoning?.['grok-4.5']).toEqual({ levels: ['none', 'low', 'medium', 'high'] })
+    expect(catalog.reasoning?.['grok-4.5']).toEqual({ levels: ['low', 'medium', 'high'] })
     expect(catalog.reasoning?.['grok-4.20-0309-non-reasoning']).toBeUndefined()
   })
 })

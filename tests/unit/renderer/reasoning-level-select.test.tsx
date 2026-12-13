@@ -72,6 +72,9 @@ describe('ReasoningLevelSelect', () => {
   it('the budget input shows for a budget model or unknown levels only', () => {
     expect(takesReasoningBudget(undefined)).toBe(true)
     expect(takesReasoningBudget({ levels: ['low'], budget: true })).toBe(true)
+    // Level-only providers take no budget, even when the model's levels are unknown.
+    expect(takesReasoningBudget(undefined, 'openai')).toBe(false)
+    expect(takesReasoningBudget(undefined, 'anthropic')).toBe(true)
     expect(takesReasoningBudget({ levels: ['low', 'max'] })).toBe(false)
   })
 })
