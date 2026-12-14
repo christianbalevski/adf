@@ -62,6 +62,15 @@ The specific model to use (e.g., `claude-sonnet-4-5-20250929`, `gpt-4o`). You ca
 
 Not set by default: ADF sends no temperature, and the model or provider decides (reasoning models ignore or reject it; local servers such as LM Studio set their own). To send one, add a `temperature` parameter under **Advanced → Parameters**. A file that already stores `model.temperature` keeps sending it; the Advanced section shows it so it can be changed or removed.
 
+A `temperature` parameter is a raw request-body value, so it behaves differently from a stored `model.temperature`:
+
+| | `temperature` parameter | stored `model.temperature` |
+|---|---|---|
+| `sys_model_invoke` `temperature` input or a `pre_llm_hook` value | the parameter wins | the call's value wins |
+| Model takes no sampling parameters (Anthropic with thinking on, OpenAI reasoning models, ChatGPT Subscription) | sent anyway; the provider may reject the request | left out |
+| Switching the agent's provider | removed: Parameters are replaced with the new provider's defaults | kept |
+| A template lock on `model.temperature` | does not pin it; lock `model.params` | pins it |
+
 ### Output limit
 
 Maximum number of tokens the model can generate per response. Default: no cap (**0**): the model's own output limit applies. A cap also limits reasoning on providers that count thinking toward output, so a small one can leave a reasoning model with no room to reply; the loop then shows an output-limit notice. Claude Subscription ignores this setting.

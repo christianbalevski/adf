@@ -21,7 +21,7 @@ describe('planReasoning — gating', () => {
   })
 
   it('disables OpenRouter reasoning when off (mandatory endpoints handled by runtime retry)', () => {
-    const off = { providerOptions: { openrouter: { reasoning: { enabled: false } } }, omitTempParams: false }
+    const off = { providerOptions: { openrouter: { reasoning: { enabled: false } } } }
     // unset reasoning → send an explicit disable (it reasons by default otherwise)
     expect(planReasoning('openrouter', opts())).toEqual(off)
     // explicit enabled:false → same, even if an effort is also present
@@ -51,7 +51,6 @@ describe('planReasoning — anthropic', () => {
     const plan = planReasoning('anthropic', opts({ effort: 'high' }), 10_000)
     expect(plan).toEqual({
       providerOptions: { anthropic: { thinking: { type: 'adaptive', display: 'summarized' }, effort: 'high' } },
-      omitTempParams: true,
       level: 'high',
     })
   })
@@ -70,7 +69,6 @@ describe('planReasoning — anthropic', () => {
     const plan = planReasoning('anthropic', opts({ enabled: true }), 10_000)
     expect(plan).toEqual({
       providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: 5000 } } },
-      omitTempParams: true,
     })
   })
 
@@ -78,7 +76,6 @@ describe('planReasoning — anthropic', () => {
     const plan = planReasoning('anthropic', opts({ effort: 'max', max_tokens: 5000 }), 10_000, 'claude-opus-4-6')
     expect(plan).toEqual({
       providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: 5000 }, effort: 'max' } },
-      omitTempParams: true,
       level: 'max',
     })
   })
@@ -87,7 +84,6 @@ describe('planReasoning — anthropic', () => {
     const plan = planReasoning('anthropic', opts({ effort: 'high' }), 10_000, 'claude-opus-4-5-20251101')
     expect(plan).toEqual({
       providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: 5000 }, effort: 'high' } },
-      omitTempParams: true,
       level: 'high',
     })
     // 4.6 and later, and ids it can't place, use adaptive thinking.
@@ -111,7 +107,6 @@ describe('planReasoning — anthropic', () => {
   it('maps legacy thinkingBudget to the budget', () => {
     const plan = planReasoning('anthropic', opts(undefined, 3000))
     expect((plan!.providerOptions!.anthropic.thinking as any).budgetTokens).toBe(3000)
-    expect(plan!.omitTempParams).toBe(true)
   })
 })
 
@@ -120,7 +115,6 @@ describe('planReasoning — openrouter', () => {
     const plan = planReasoning('openrouter', opts({ effort: 'high' }))
     expect(plan).toEqual({
       providerOptions: { openrouter: { reasoning: { effort: 'high' } } },
-      omitTempParams: false,
       level: 'high',
     })
   })
@@ -147,7 +141,6 @@ describe('planReasoning — openai / chatgpt-subscription', () => {
     const plan = planReasoning('openai', opts({ effort: 'high' }))
     expect(plan).toEqual({
       providerOptions: { openai: { reasoningEffort: 'high', reasoningSummary: 'auto' } },
-      omitTempParams: false,
       level: 'high',
       headers: reasoningLevelHeaders('high'),
     })
@@ -183,7 +176,6 @@ describe('planReasoning — xai / grok-subscription', () => {
     const plan = planReasoning('xai', opts({ effort: 'high' }))
     expect(plan).toEqual({
       providerOptions: { xai: { reasoningEffort: 'high' } },
-      omitTempParams: false,
       level: 'high',
     })
   })

@@ -991,7 +991,7 @@ Grouped by area, then category.
 - **OpenRouter first-class provider** — native `reasoning_details` round-tripping across tool calls including encrypted blocks; usage accounting via `usage.include`.
 - **Custom parameters injection** — per-provider or per-agent key/value pairs merged last into the request body, JSON-parsed when possible, empty value deletes a key; overrides the unified reasoning mapping.
 - **Provider connection pooling** — Anthropic/OpenAI/custom/OpenRouter SDK instances pooled by API key/base URL to reuse HTTP connections at 100+ concurrent agents.
-- **Reasoning/thinking unification** — one Effort/Max-tokens/Exclude/Preserve config translated per-provider (Anthropic thinking, OpenAI/ChatGPT reasoning.summary, Grok reasoning_effort, OpenRouter reasoning+exclude+preserve); the effort is the model's own level name, sent as stored.
+- **Reasoning/thinking unification** — one Effort/Reasoning-budget/Exclude/Preserve config translated per-provider (Anthropic thinking, OpenAI/ChatGPT reasoning.summary, Grok reasoning_effort, OpenRouter reasoning+exclude+preserve); the effort is the model's own level name, sent as stored.
 
 ### ChatGPT Subscription Provider
 - **OAuth login, no API key** — flat monthly billing via ChatGPT Plus/Pro, Responses API backend.
@@ -1160,8 +1160,8 @@ Grouped by area, then category.
 ### Agent Configuration Panel
 
 - **Identity section** — name, description, emoji icon picker, agent ID/DID display.
-- **Model section** — provider select, model ID, temperature, max tokens, thinking/reasoning budget + effort selector, provider parameters editor.
-- **Reasoning controls** — effort (the model's own levels, sent as stored, or off), max-token override, exclude/preserve toggles, per-provider mapping notes.
+- **Model section** — provider select, model ID, reasoning effort + budget, output limit, temperature (shown only when the file stores one), provider parameters editor.
+- **Reasoning controls** — effort (the model's own levels, sent as stored, or off), reasoning budget, exclude/preserve toggles, per-provider mapping notes.
 - **Instructions editor** — system-prompt textarea with System Prompt mode select (Full / No base prompt / Bare) and token-count preview.
 - **Context modes** — Document mode vs Mind mode toggle, compaction settings, audit toggle.
 - **Start-in-state selector** — idle/active/hibernate/off/suspended on launch.

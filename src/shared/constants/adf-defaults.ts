@@ -49,11 +49,7 @@ export const DEFAULT_AGENT_CONFIG: NewAgentBaseline = {
   state: AGENT_DEFAULTS.state,
   autonomous: false,
   autostart: false,
-  model: {
-    provider: '',
-    model_id: '',
-    vision: false
-  },
+  model: AGENT_DEFAULTS.model,
   instructions: '',
   context: AGENT_DEFAULTS.context,
   tools: DEFAULT_TOOLS,

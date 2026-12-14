@@ -1275,7 +1275,7 @@ Locks constrain the agent. The owner changes any field through the runtime's own
 |-------|---------|-------------|
 | `provider` | `""` | Provider id: a built-in provider or an entry in `providers` (§5.16). |
 | `model_id` | `""` | Model id at that provider. |
-| `temperature` | absent | Sampling temperature, sent as stored. Absent or `null`: not sent; the model or provider decides. |
+| `temperature` | absent | Sampling temperature, sent as stored, except to a model that takes no sampling parameters (e.g. Anthropic with thinking on, OpenAI reasoning models), where the runtime leaves it out. Absent or `null`: not sent; the model or provider decides. |
 | `max_tokens` | absent | Maximum output tokens per request. Absent, `null` or `0`: no cap; the model's own output limit applies. |
 | `top_p` | absent | Nucleus sampling. |
 | `reasoning` | absent | `{ enabled?, effort?, max_tokens?, exclude?, preserve?, summary? }`; `effort` is a non-empty string: the model's own reasoning level name (e.g. `low`, `max`), sent to the provider as stored; `summary` is `auto` \| `concise` \| `detailed`. |

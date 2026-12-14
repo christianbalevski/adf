@@ -361,7 +361,7 @@ This part is for anyone building on ADF, operating it at scale, or evaluating it
 *Full reference: [Settings](guides/settings.md)*
 
 - **Unified provider interface** — one `createMessage` contract; connection pooling by key and base URL for 100+ concurrent agents.
-- **Reasoning translation** — one effort/max-tokens/exclude/preserve setting mapped to Anthropic thinking and effort, OpenAI reasoning, xAI reasoning effort, and OpenRouter reasoning details round-tripped across tool calls.
+- **Reasoning translation** — one effort/reasoning-budget/exclude/preserve setting mapped to Anthropic thinking and effort, OpenAI reasoning, xAI reasoning effort, and OpenRouter reasoning details round-tripped across tool calls.
 - **Error enrichment** — retry errors unwrapped to the underlying status, body, and `Retry-After` for the executor's classifier; structural faults enter `error`, transient ones return to `idle`.
 - **Subscription sessions** — Studio and daemon keep separate encrypted token files with concurrent-writer safety and refusal to downgrade encryption. The Claude session stays in Claude Code's own store; ADF keeps no Claude tokens.
 - **Cost precedence** — provider-reported cost wins, then a local pricing table with cache-aware input math, never for subscriptions; `cost_source` is recorded.

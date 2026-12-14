@@ -129,6 +129,10 @@ export function patchCodexRequestBody(
   // The codex backend rejects `max_output_tokens` (400 Unsupported parameter).
   // The AI SDK always emits it from maxOutputTokens; strip it for this provider.
   delete body.max_output_tokens
+  // Codex sends no sampling parameters; the AI SDK drops them for reasoning
+  // models but not for every id or level. Raw params (applied below) still win.
+  delete body.temperature
+  delete body.top_p
 
   // Inject instructions from the system prompt passed via onBeforeRequest
   if (pendingInstructions) {

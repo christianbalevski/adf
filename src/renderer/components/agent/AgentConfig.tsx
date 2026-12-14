@@ -1663,7 +1663,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
             const open = advancedOpen?.file === filePath ? advancedOpen.open : nonDefault
             const summary = [
               ...(temperature != null ? [`temp ${temperature}`] : []),
-              `output ${maxTokens === 0 ? 'model default' : maxTokens.toLocaleString()}`,
+              `output limit ${maxTokens === 0 ? 'none' : maxTokens.toLocaleString()}`,
               `${paramCount} param${paramCount === 1 ? '' : 's'}`,
             ].join(' · ')
             return (

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated_at": "2026-10-21",
+  "updated_at": "2026-12-14",
   "agents": [
     {
       "id": "ash",
@@ -9,9 +9,9 @@
       "icon": "🗒️",
       "blurb": "A personal assistant that lives in this file: writes, organizes, reads files, tracks open threads, and automates what you repeat.",
       "tags": [],
-      "sha256": "399914f16e3b029e087af56a39a4859cf9d502dfd041ba5e5afa73f849de9145",
+      "sha256": "620de5405304206c0449aa77c755b27ba10aea817df20a5ef85c4b21301937e8",
       "size": 167936,
-      "version": 2,
+      "version": 3,
       "capabilities": {
         "tools": 32,
         "code": true,
@@ -28,9 +28,9 @@
       "icon": "🎯",
       "blurb": "A personal-development agent: goals into milestones and a next action, a scoreboard, and check-ins on your schedule.",
       "tags": [],
-      "sha256": "d64e1e8cfa4dbf0510a11818691179c681e2acbad8b91de432b37a59655b4b1c",
+      "sha256": "a755fc076a4d84bf4c7f5a4185ea801b388a066ffc8b8d27f17d4a964ec40e71",
       "size": 176128,
-      "version": 2,
+      "version": 3,
       "capabilities": {
         "tools": 32,
         "code": true,
@@ -47,9 +47,9 @@
       "icon": "📊",
       "blurb": "A business-operations agent that triages work, keeps a verified ledger, and staffs itself with specialist agents you approve.",
       "tags": [],
-      "sha256": "12569350a79b452bde38eb01f2117d1bcd9a0c99c966d62a555d90a21e210a42",
+      "sha256": "34fca0e465418b0141ab9ecbabdcb22142d9d624f21ab0a52cbe47331dd0c6f9",
       "size": 184320,
-      "version": 2,
+      "version": 3,
       "capabilities": {
         "tools": 33,
         "code": true,
@@ -66,9 +66,9 @@
       "icon": "🔭",
       "blurb": "A research agent that watches your sources and delivers briefings where every claim carries its source.",
       "tags": [],
-      "sha256": "8a8b59f62ff610f1a47ba180d2f6e4c772a6394e7d0dfd7e1c93ed63155993d1",
+      "sha256": "7263c652617b16bf9b8463fbc4b2b675f2c5ac0cb54242693bb90f93f00839a0",
       "size": 176128,
-      "version": 2,
+      "version": 3,
       "capabilities": {
         "tools": 32,
         "code": true,
@@ -85,9 +85,9 @@
       "icon": "🏋️",
       "blurb": "A training coach that runs an intake, writes your program, logs your sessions, and adjusts from the log.",
       "tags": [],
-      "sha256": "cd7beffd806884fb7141ae79737ed889ecb570419ca43ea6217543aca942bc3c",
+      "sha256": "e6eee9a26673fc3e4fb293bb4dcad77a3f031e03808e3292ac9c919d2ccb8500",
       "size": 180224,
-      "version": 2,
+      "version": 3,
       "capabilities": {
         "tools": 32,
         "code": true,
@@ -104,9 +104,9 @@
       "icon": "🧙",
       "blurb": "A guide to ADF and ADF Studio. Ask how anything works and it answers from the cached public docs, with the path it read.",
       "tags": [],
-      "sha256": "bdb788082bd18b6d18cf4c8c9785e558e5e0e8cc5146ad4c2bd2cd4c428c7f42",
-      "size": 1044480,
-      "version": 2,
+      "sha256": "bfae5ee94c4d3a687c0732b59ef5be1e4ecd13ac756375b17e4643085a645b44",
+      "size": 1048576,
+      "version": 3,
       "capabilities": {
         "tools": 31,
         "code": true,

@@ -122,8 +122,6 @@ const ANTHROPIC_MAX_BUDGET = 128_000
 interface ReasoningPlan {
   /** providerOptions fragment to merge into the request (namespaced by provider). */
   providerOptions?: Record<string, Record<string, unknown>>
-  /** Omit temperature/topP (Anthropic rejects them while extended thinking is on). */
-  omitTempParams: boolean
   /** The stored reasoning level, when it went out as is (named in rejections). */
   level?: string
   /** Call headers the mapping needs (the OpenAI level carrier). */
@@ -155,7 +153,7 @@ export function planReasoning(
     // (No Secrets). Anthropic doesn't think unless enabled; OpenAI's effort:'none'
     // is only valid on select models — so we only send this for OpenRouter.
     if (style === 'openrouter') {
-      return { providerOptions: { openrouter: { reasoning: { enabled: false } } }, omitTempParams: false }
+      return { providerOptions: { openrouter: { reasoning: { enabled: false } } } }
     }
     return null
   }
@@ -176,11 +174,11 @@ export function planReasoning(
       if (effort && maxTokens == null && adaptive) {
         // Summarized: Opus 4.7+ otherwise return empty thinking text (No Secrets).
         const thinking = { type: 'adaptive', display: exclude ? 'omitted' : 'summarized' }
-        return { providerOptions: { anthropic: { thinking, effort } }, omitTempParams: true, level: effort }
+        return { providerOptions: { anthropic: { thinking, effort } }, level: effort }
       }
       const thinking = { type: 'enabled', budgetTokens: anthropicBudget(maxTokens, requestMaxTokens) }
-      if (!effort) return { providerOptions: { anthropic: { thinking } }, omitTempParams: true }
-      return { providerOptions: { anthropic: { thinking, effort } }, omitTempParams: true, level: effort }
+      if (!effort) return { providerOptions: { anthropic: { thinking } } }
+      return { providerOptions: { anthropic: { thinking, effort } }, level: effort }
     }
     case 'openrouter': {
       const reasoning: Record<string, unknown> = {}
@@ -189,7 +187,7 @@ export function planReasoning(
       else reasoning.enabled = true
       if (exclude) reasoning.exclude = true
       const level = maxTokens == null ? effort : undefined
-      return { providerOptions: { openrouter: { reasoning } }, omitTempParams: false, ...(level ? { level } : {}) }
+      return { providerOptions: { openrouter: { reasoning } }, ...(level ? { level } : {}) }
     }
     case 'xai': {
       // xAI chat completions take reasoning_effort only — no summary control.
@@ -197,7 +195,7 @@ export function planReasoning(
       // must land under providerOptions.xai. Without a level the model uses
       // its own default.
       if (!effort) return null
-      return { providerOptions: { xai: { reasoningEffort: effort } }, omitTempParams: false, level: effort }
+      return { providerOptions: { xai: { reasoningEffort: effort } }, level: effort }
     }
     case 'openai': {
       // Without a level the model uses its own default. The Responses API only returns a visible reasoning trace
@@ -208,9 +206,9 @@ export function planReasoning(
       // stored level also rides on a private header the provider's fetch
       // writes into the body (see openai-reasoning-level.ts).
       const openai: Record<string, unknown> = { reasoningSummary: r?.summary ?? 'auto' }
-      if (!effort) return { providerOptions: { openai }, omitTempParams: false }
+      if (!effort) return { providerOptions: { openai } }
       openai.reasoningEffort = effort
-      return { providerOptions: { openai }, omitTempParams: false, level: effort, headers: reasoningLevelHeaders(effort) }
+      return { providerOptions: { openai }, level: effort, headers: reasoningLevelHeaders(effort) }
     }
     default:
       // 'none' / unknown: leave reasoning to the existing provider_params path.
@@ -542,12 +540,10 @@ export class AiSdkProvider implements LLMProvider {
     if (tools) callSettings.tools = tools
     if (options.signal) callSettings.abortSignal = options.signal
 
-    // Temperature / topP — omitted when extended thinking is enabled (Anthropic
-    // requirement) and when the provider is stream-only (reasoning models like gpt-5.4-mini)
-    if (!reasoningPlan?.omitTempParams && !this.options?.streamOnly) {
-      if (options.temperature !== undefined) callSettings.temperature = options.temperature
-      if (options.topP !== undefined) callSettings.topP = options.topP
-    }
+    // Sent as stored. Models that take no sampling parameters (thinking on,
+    // reasoning models) have them dropped by the AI SDK with a warning.
+    if (options.temperature !== undefined) callSettings.temperature = options.temperature
+    if (options.topP !== undefined) callSettings.topP = options.topP
 
     // Reasoning provider options (Anthropic thinking / OpenRouter reasoning / OpenAI effort)
     if (reasoningPlan?.providerOptions) {

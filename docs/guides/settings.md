@@ -128,7 +128,7 @@ Notes:
 - Tokens are encrypted at rest via the system keychain (macOS Keychain, Windows DPAPI, etc.)
 - Token refresh is automatic; if your session expires, click **Sign In** again
 - The API key and Base URL fields are not used — authentication is handled entirely via OAuth
-- These models are reasoning models — temperature and topP settings are not supported and are automatically omitted
+- These models are reasoning models — a stored temperature or topP is left out (a `temperature` custom parameter is still sent)
 
 The model picker lists `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, and `gpt-5.6-luna`.
 
@@ -257,7 +257,7 @@ The app sends this in each provider's native format:
 
 | Provider | Sent as | Notes |
 |----------|---------|-------|
-| **Anthropic** | `thinking` + `output_config.effort` | An effort level goes out as `effort` with adaptive thinking (summarized trace) on Claude 4.6 and later; earlier models think on a budget, with the level as `effort`. Max tokens sends `thinking: { type: 'enabled', budget_tokens }` (clamped 1024–128000), with the level as `effort` when one is set. Temperature/top-p are omitted (Anthropic requirement). |
+| **Anthropic** | `thinking` + `output_config.effort` | An effort level goes out as `effort` with adaptive thinking (summarized trace) on Claude 4.6 and later; earlier models think on a budget, with the level as `effort`. A reasoning budget sends `thinking: { type: 'enabled', budget_tokens }` (clamped 1024–128000), with the level as `effort` when one is set. Temperature/top-p are omitted (Anthropic requirement). |
 | **OpenAI** | `reasoning: { effort, summary }` | `summary` defaults to `auto`. |
 | **ChatGPT Subscription** | `reasoning: { effort, summary }` | Same as OpenAI (Responses API backend). Levels come from the backend's model list. `persistent` (gpt-6.3-astra) is sent as `disabled` with the model's persistent-mode instructions and deadline as developer messages, as Codex does; the loop shows them as provider context. When the model list can't be read, the request fails instead of running without them. |
 | **Grok Subscription** | `reasoning_effort` | Effort is sent as stored. Only some Grok models accept an effort level (e.g. `grok-4.3`: none/low/medium/high; `grok-4.5`: low/medium/high) — others reject it; turn Reasoning off for those. Models that return `reasoning_content` traces have them displayed; the Grok 4 family keeps its chain-of-thought server-side. |
