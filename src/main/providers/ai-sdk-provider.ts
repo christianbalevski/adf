@@ -2,13 +2,15 @@ import { streamText, generateText, jsonSchema, type LanguageModel, type ToolSet 
 import { randomUUID } from 'node:crypto'
 import type { LLMProvider, CreateMessageOptions } from './provider.interface'
 import { parseToolInput } from './tool-input'
-import type { LLMResponse, ContentBlock, LLMMessage, ReasoningStyle, ReasoningEffort } from '../../shared/types/provider.types'
+import type { LLMResponse, ContentBlock, LLMMessage, ReasoningStyle } from '../../shared/types/provider.types'
 import type { ToolProviderFormat } from '../../shared/types/tool.types'
 import type { ProviderType } from '../../shared/constants/adf-defaults'
 import { getTokenCounterService } from '../services/token-counter.service'
 import { logger } from '../utils/logger'
 import { withPromptCacheBreakpoints, type PromptCacheProvider } from './prompt-cache'
 import { connectorMedia, type MediaSupport } from './media-capabilities'
+import { reasoningLevelHeaders } from './openai-reasoning-level'
+import { takesAdaptiveThinking } from './reasoning-levels'
 
 /** Extract a human-readable message from any thrown error shape. */
 function extractErrorMessage(error: unknown): string {
@@ -91,23 +93,39 @@ export function toProviderError(error: unknown): Error {
   return enriched
 }
 
+/**
+ * Levels are sent unchecked, so a rejection about one should say which level
+ * went out and where to change it. Applies to provider 4xx responses and to
+ * the AI SDK's own provider-option check, when either mentions reasoning/effort.
+ */
+export function noteReasoningLevel(error: Error, level: string | undefined): Error {
+  if (!level || error.message.includes('reasoning level "')) return error
+  const e = error as Error & { statusCode?: unknown; status?: unknown; cause?: unknown }
+  const status = typeof e.statusCode === 'number' ? e.statusCode : typeof e.status === 'number' ? e.status : 0
+  const rejected = (status >= 400 && status < 500) || e.name === 'AI_InvalidArgumentError'
+  const cause = e.cause instanceof Error ? e.cause.message : ''
+  if (!rejected || !/reasoning|effort/i.test(`${e.message} ${cause}`)) return error
+  e.message += ` (reasoning level "${level}" sent as stored; pick one of the model's own levels in the agent's Reasoning setting)`
+  return error
+}
+
 // ---------------------------------------------------------------------------
 // Reasoning normalization: map the provider-agnostic ReasoningConfig onto each
 // provider's native shape based on the configured reasoningStyle.
 // ---------------------------------------------------------------------------
 
-/** Fraction of max_tokens allocated to reasoning per effort level (OpenRouter convention). */
-const EFFORT_RATIO: Record<ReasoningEffort, number> = {
-  xhigh: 0.95, high: 0.8, medium: 0.5, low: 0.2, minimal: 0.1,
-}
+/** Fraction of the request's max tokens given to a budget nobody set. */
+const DEFAULT_BUDGET_RATIO = 0.5
 const ANTHROPIC_MIN_BUDGET = 1024
 const ANTHROPIC_MAX_BUDGET = 128_000
 
 interface ReasoningPlan {
   /** providerOptions fragment to merge into the request (namespaced by provider). */
   providerOptions?: Record<string, Record<string, unknown>>
-  /** Omit temperature/topP (Anthropic rejects them while extended thinking is on). */
-  omitTempParams: boolean
+  /** The stored reasoning level, when it went out as is (named in rejections). */
+  level?: string
+  /** Call headers the mapping needs (the OpenAI level carrier). */
+  headers?: Record<string, string>
 }
 
 /**
@@ -118,6 +136,7 @@ export function planReasoning(
   style: ReasoningStyle | undefined,
   options: CreateMessageOptions,
   requestMaxTokens?: number,
+  modelId = '',
 ): ReasoningPlan | null {
   const r = options.reasoning
   const legacyBudget = options.thinkingBudget && options.thinkingBudget > 0 ? options.thinkingBudget : undefined
@@ -134,7 +153,7 @@ export function planReasoning(
     // (No Secrets). Anthropic doesn't think unless enabled; OpenAI's effort:'none'
     // is only valid on select models — so we only send this for OpenRouter.
     if (style === 'openrouter') {
-      return { providerOptions: { openrouter: { reasoning: { enabled: false } } }, omitTempParams: false }
+      return { providerOptions: { openrouter: { reasoning: { enabled: false } } } }
     }
     return null
   }
@@ -142,14 +161,24 @@ export function planReasoning(
   const maxTokens = r?.max_tokens ?? legacyBudget
   const effort = r?.effort
   const exclude = r?.exclude
+  if (maxTokens != null && (style === 'openai' || style === 'xai')) {
+    throw new Error('This provider takes a reasoning level, not a token budget. Clear the reasoning budget in the agent\'s Reasoning setting and pick a level.')
+  }
 
   switch (style) {
     case 'anthropic': {
-      const budget = anthropicBudget(maxTokens, effort, requestMaxTokens)
-      return {
-        providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: budget } } },
-        omitTempParams: true,
+      // A level goes out as Anthropic's own effort. Adaptive thinking exists
+      // from Claude 4.6; older models think on a budget. A stored budget keeps
+      // budget thinking on any model.
+      const adaptive = takesAdaptiveThinking(modelId)
+      if (effort && maxTokens == null && adaptive) {
+        // Summarized: Opus 4.7+ otherwise return empty thinking text (No Secrets).
+        const thinking = { type: 'adaptive', display: exclude ? 'omitted' : 'summarized' }
+        return { providerOptions: { anthropic: { thinking, effort } }, level: effort }
       }
+      const thinking = { type: 'enabled', budgetTokens: anthropicBudget(maxTokens, requestMaxTokens) }
+      if (!effort) return { providerOptions: { anthropic: { thinking } } }
+      return { providerOptions: { anthropic: { thinking, effort } }, level: effort }
     }
     case 'openrouter': {
       const reasoning: Record<string, unknown> = {}
@@ -157,26 +186,29 @@ export function planReasoning(
       else if (effort) reasoning.effort = effort
       else reasoning.enabled = true
       if (exclude) reasoning.exclude = true
-      return { providerOptions: { openrouter: { reasoning } }, omitTempParams: false }
+      const level = maxTokens == null ? effort : undefined
+      return { providerOptions: { openrouter: { reasoning } }, ...(level ? { level } : {}) }
     }
     case 'xai': {
       // xAI chat completions take reasoning_effort only — no summary control.
       // The provider is an openai-compatible instance named 'xai', so options
-      // must land under providerOptions.xai. Clamp the app-wide effort scale to
-      // xAI's none/low/medium/high range: a budget-derived 'minimal'/'xhigh'
-      // would 400 on every Grok model.
-      const eff = effort ?? (maxTokens != null ? effortFromBudget(maxTokens, requestMaxTokens) : 'medium')
-      const clamped = eff === 'minimal' ? 'low' : eff === 'xhigh' ? 'high' : eff
-      return { providerOptions: { xai: { reasoningEffort: clamped } }, omitTempParams: false }
+      // must land under providerOptions.xai. Without a level the model uses
+      // its own default.
+      if (!effort) return null
+      return { providerOptions: { xai: { reasoningEffort: effort } }, level: effort }
     }
     case 'openai': {
-      // OpenAI takes an effort level; derive one from max_tokens if only a budget is given.
-      const eff = effort ?? (maxTokens != null ? effortFromBudget(maxTokens, requestMaxTokens) : 'medium')
-      // The Responses API only returns a visible reasoning trace when a summary is
-      // requested; default to 'auto' so reasoning isn't billed-but-invisible. The
-      // AI SDK maps reasoningEffort/reasoningSummary → request `reasoning: {effort, summary}`.
-      const openai: Record<string, unknown> = { reasoningEffort: eff, reasoningSummary: r?.summary ?? 'auto' }
-      return { providerOptions: { openai }, omitTempParams: false }
+      // Without a level the model uses its own default. The Responses API only returns a visible reasoning trace
+      // when a summary is requested; default to 'auto' so reasoning isn't
+      // billed-but-invisible. The AI SDK maps reasoningEffort/reasoningSummary →
+      // request `reasoning: {effort, summary}`.
+      // The AI SDK drops levels missing from its own model table, so the
+      // stored level also rides on a private header the provider's fetch
+      // writes into the body (see openai-reasoning-level.ts).
+      const openai: Record<string, unknown> = { reasoningSummary: r?.summary ?? 'auto' }
+      if (!effort) return { providerOptions: { openai } }
+      openai.reasoningEffort = effort
+      return { providerOptions: { openai }, level: effort, headers: reasoningLevelHeaders(effort) }
     }
     default:
       // 'none' / unknown: leave reasoning to the existing provider_params path.
@@ -184,26 +216,15 @@ export function planReasoning(
   }
 }
 
-function anthropicBudget(maxTokens?: number, effort?: ReasoningEffort, requestMaxTokens?: number): number {
+function anthropicBudget(maxTokens?: number, requestMaxTokens?: number): number {
   let budget: number
   if (maxTokens != null) {
     budget = maxTokens
   } else {
     const base = requestMaxTokens && requestMaxTokens > 0 ? requestMaxTokens : 16_000
-    budget = Math.floor(base * (effort ? EFFORT_RATIO[effort] : EFFORT_RATIO.medium))
+    budget = Math.floor(base * DEFAULT_BUDGET_RATIO)
   }
   return Math.max(Math.min(budget, ANTHROPIC_MAX_BUDGET), ANTHROPIC_MIN_BUDGET)
-}
-
-/** Pick the nearest effort level for a reasoning budget relative to the request max_tokens. */
-function effortFromBudget(maxTokens: number, requestMaxTokens?: number): ReasoningEffort {
-  const base = requestMaxTokens && requestMaxTokens > 0 ? requestMaxTokens : maxTokens / 0.5
-  const ratio = base > 0 ? maxTokens / base : 0.5
-  if (ratio >= 0.875) return 'xhigh'
-  if (ratio >= 0.65) return 'high'
-  if (ratio >= 0.35) return 'medium'
-  if (ratio >= 0.15) return 'low'
-  return 'minimal'
 }
 
 /**
@@ -495,7 +516,7 @@ export class AiSdkProvider implements LLMProvider {
     const tools = options.tools?.length ? convertTools(options.tools) : undefined
 
     // Normalize reasoning config to this provider's native shape.
-    const reasoningPlan = planReasoning(this.options?.reasoningStyle, options, options.maxTokens)
+    const reasoningPlan = planReasoning(this.options?.reasoningStyle, options, options.maxTokens, this.modelId)
 
     // Project video without mutating cached history or the shared model.
     const videoRequest = prepareVideoMessages(messages, this.model, connectorMedia(this))
@@ -519,12 +540,10 @@ export class AiSdkProvider implements LLMProvider {
     if (tools) callSettings.tools = tools
     if (options.signal) callSettings.abortSignal = options.signal
 
-    // Temperature / topP — omitted when extended thinking is enabled (Anthropic
-    // requirement) and when the provider is stream-only (reasoning models like gpt-5.4-mini)
-    if (!reasoningPlan?.omitTempParams && !this.options?.streamOnly) {
-      if (options.temperature !== undefined) callSettings.temperature = options.temperature
-      if (options.topP !== undefined) callSettings.topP = options.topP
-    }
+    // Sent as stored. Models that take no sampling parameters (thinking on,
+    // reasoning models) have them dropped by the AI SDK with a warning.
+    if (options.temperature !== undefined) callSettings.temperature = options.temperature
+    if (options.topP !== undefined) callSettings.topP = options.topP
 
     // Reasoning provider options (Anthropic thinking / OpenRouter reasoning / OpenAI effort)
     if (reasoningPlan?.providerOptions) {
@@ -573,6 +592,10 @@ export class AiSdkProvider implements LLMProvider {
       this.options.onBeforeRequest(options.system)
     }
 
+    if (reasoningPlan?.headers) {
+      callSettings.headers = { ...(callSettings.headers as Record<string, string> | undefined), ...reasoningPlan.headers }
+    }
+
     // Stream-only providers (e.g. chatgpt-subscription) force `stream: true` in
     // the request body, so the backend always returns SSE.  We must use streamText
     // even when the caller didn't provide an onTextDelta callback (e.g. compaction).
@@ -586,7 +609,7 @@ export class AiSdkProvider implements LLMProvider {
       ? this.streamingRequest(callSettings, options, requestScope)
       : this.nonStreamingRequest(callSettings, options, requestScope)
     return run
-      .catch((err) => { throw toProviderError(err) })
+      .catch((err) => { throw noteReasoningLevel(toProviderError(err), reasoningPlan?.level) })
       // Release the request-scoped instructions only once the call is fully
       // done — the SDK's internal retries must still resolve them.
       .finally(() => requestScope?.release())

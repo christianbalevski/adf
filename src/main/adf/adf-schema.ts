@@ -339,7 +339,8 @@ export const AdapterInstanceConfigSchema = z.object({
 export const ModelConfigSchema = z.object({
   provider: z.string().min(1),
   model_id: z.string().default(''),
-  temperature: z.number().min(0).max(2).nullable().default(0.7),
+  /** Sampling temperature. Unset or null: not sent; the model or provider decides. */
+  temperature: z.number().min(0).max(2).nullable().optional(),
   /** Output cap per response. Unset, null or 0: the model's own limit. */
   max_tokens: z.number().int().nonnegative().nullable().optional(),
   top_p: z.number().min(0).max(1).nullable().optional(),
@@ -347,7 +348,8 @@ export const ModelConfigSchema = z.object({
   thinking_budget: z.number().int().positive().nullable().optional(),
   reasoning: z.object({
     enabled: z.boolean().optional(),
-    effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh']).optional(),
+    /** The model's own level name ("low", "max", …), sent to the provider as stored. */
+    effort: z.string().min(1).optional(),
     max_tokens: z.number().int().positive().optional(),
     exclude: z.boolean().optional(),
     preserve: z.boolean().optional(),

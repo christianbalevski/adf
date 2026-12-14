@@ -504,6 +504,7 @@ adf-settings.json:
   runtimePrivateKey: "safe:cGFyaXR5LXNhZmU6TUM0Q0FRQXdCUVlESzJWd0JDSUVJSThxUlFtZGg5T1ZHSTJSY0hRbmxzRzIzWFp5TVo0VFg2VGRFajM5M3VVSQ=="
   sandboxMaxWorkers: 0
   sandboxPackages: []
+  shippedTemplatesTemperatureCleared: true
   spellcheckDownloadsEnabled: false
   templatesMigratedAt: "<t>"
   templatesMigrationSeen: true

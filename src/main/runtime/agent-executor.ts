@@ -851,6 +851,8 @@ export class AgentExecutor extends EventEmitter {
   // Instance-scoped so the hash survives across executeTurn() calls.
   private lastSystemPromptHash: string | undefined
   private lastDynamicInstructions: string | undefined
+  /** Provider input re-sent with every request (`adf.standingContext`) that this loop already shows. */
+  private recordedStandingContext = new Set<string>()
   /** What the CURRENT turn actually sends as dynamic instructions (set
    *  unconditionally each turn, unlike the dedup field above). */
   private currentDynamicInstructions: string | undefined
@@ -1372,6 +1374,32 @@ export class AgentExecutor extends EventEmitter {
     return { reason: 'restricted', canAlwaysApprove: true }
   }
 
+  /**
+   * Model input a provider added on its own, recorded so the loop shows
+   * everything the model received. `contextInjections` are events (Claude
+   * Code's reminders: environment, date, account), each recorded.
+   * `standingContext` is re-sent with every request (ChatGPT persistent mode):
+   * recorded once per loop, again after resetContextState().
+   */
+  private recordProviderContext(meta: unknown): void {
+    const adfMeta = meta as { contextInjections?: unknown; standingContext?: unknown; contextSource?: unknown } | undefined
+    const addedBy = typeof adfMeta?.contextSource === 'string' && adfMeta.contextSource ? adfMeta.contextSource : (this.provider?.name ?? 'provider')
+    const standing = Array.isArray(adfMeta?.standingContext)
+      ? adfMeta.standingContext.filter((content): content is string => typeof content === 'string' && !this.recordedStandingContext.has(content))
+      : []
+    for (const content of standing) this.recordedStandingContext.add(content)
+    const events = Array.isArray(adfMeta?.contextInjections) ? adfMeta.contextInjections : []
+    for (const content of [...events, ...standing]) {
+      if (typeof content !== 'string' || !content) continue
+      const pcSeq = this.session.appendContextEntry(providerContextCategory(addedBy), content)
+      this.emitEvent({
+        type: 'context_injected',
+        payload: { category: 'provider_context', addedBy, content, ...(pcSeq !== undefined ? { seq: pcSeq } : {}) },
+        timestamp: Date.now()
+      })
+    }
+  }
+
   /** Reset context-injection state after a loop clear. Re-snapshots injected
    *  files ({{mind.md}} etc.) and re-injects system prompt / dynamic
    *  instructions into the loop on the next turn. Called internally by
@@ -1384,6 +1412,7 @@ export class AgentExecutor extends EventEmitter {
     this.toolObservationEpoch++
     this.lastSystemPromptHash = undefined
     this.lastDynamicInstructions = undefined
+    this.recordedStandingContext.clear()
     this.currentDynamicInstructions = undefined
     this.dynamicTokenMemo = null
     // A rebuilt context must receive the current topology again, including
@@ -2886,7 +2915,7 @@ export class AgentExecutor extends EventEmitter {
         if (response.stop_reason === 'max_tokens' && !response.content.some(b => (b.type === 'text' && b.text?.trim()) || b.type === 'tool_use')) {
           const limit = request.options.maxTokens
           const notice = `[System] The model reached the output limit${limit ? ` (${limit} tokens)` : ''} before replying — ` +
-            `its reasoning or an unfinished tool call used it up. Raise Max tokens in the agent's model settings, or lower the reasoning effort.`
+            `its reasoning or an unfinished tool call used it up. Raise the output limit in the agent's model settings, or lower the reasoning effort.`
           try {
             this.session.getWorkspace().insertLog('warn', 'executor', 'output_limit_reached', null, notice.slice(0, 300))
           } catch { /* observability is never fatal */ }
@@ -2898,23 +2927,7 @@ export class AgentExecutor extends EventEmitter {
           })
         }
 
-        // Model input a provider added on its own (Claude Code's reminders:
-        // environment, date, account) — recorded so the loop shows everything
-        // the model received.
-        const adfMeta = response.providerMetadata?.adf as { contextInjections?: unknown; contextSource?: unknown } | undefined
-        const providerContext = adfMeta?.contextInjections
-        if (Array.isArray(providerContext)) {
-          const addedBy = typeof adfMeta?.contextSource === 'string' && adfMeta.contextSource ? adfMeta.contextSource : (this.provider?.name ?? 'provider')
-          for (const content of providerContext) {
-            if (typeof content !== 'string' || !content) continue
-            const pcSeq = this.session.appendContextEntry(providerContextCategory(addedBy), content)
-            this.emitEvent({
-              type: 'context_injected',
-              payload: { category: 'provider_context', addedBy, content, ...(pcSeq !== undefined ? { seq: pcSeq } : {}) },
-              timestamp: Date.now()
-            })
-          }
-        }
+        this.recordProviderContext(response.providerMetadata?.adf)
 
         // Record token usage
         const tokenUsageService = getTokenUsageService()
@@ -5898,7 +5911,6 @@ export class AgentExecutor extends EventEmitter {
           content: buildCompactionUserMessage(transcript, entryCount, opts?.instructions)
         }],
         maxTokens: compactionMaxTokens,
-        temperature: 0.3,
         signal: this.abortController?.signal,
         oneShot: true
       }, undefined, summarizer)

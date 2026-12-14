@@ -93,6 +93,16 @@ describe('claude-subscription session config', () => {
     expect(sessionConfig('m', { ...base }).thinking).toEqual({ type: 'disabled' })
     expect(sessionConfig('m', { ...base, thinkingBudget: 0 }).thinking).toEqual({ type: 'disabled' })
   })
+
+  it('sends the stored level as is, and fails plainly on one Claude Code would ignore', () => {
+    expect(sessionConfig('m', { ...base, reasoning: { effort: 'max' } }).effort).toBe('max')
+    // Claude Code drops unknown levels silently; minimal no longer becomes low either.
+    expect(() => sessionConfig('m', { ...base, reasoning: { effort: 'minimal' } }))
+      .toThrow('m has no reasoning level "minimal" on the Claude subscription. Pick one of low, medium, high, xhigh, max')
+    // Per model, from the Claude table: 4.6 has no xhigh; 4.5 Sonnet takes no level.
+    expect(() => sessionConfig('claude-sonnet-4-6', { ...base, reasoning: { effort: 'xhigh' } })).toThrow('Pick one of low, medium, high, max')
+    expect(() => sessionConfig('claude-sonnet-4-5', { ...base, reasoning: { effort: 'high' } })).toThrow('Set a reasoning budget or turn Reasoning off')
+  })
 })
 
 describe('claude-subscription cold start', () => {

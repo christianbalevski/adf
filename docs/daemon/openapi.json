@@ -5828,7 +5828,7 @@
             "name": "refresh",
             "in": "query",
             "required": false,
-            "description": "`true` skips the runtime's cached list (Claude Code's, kept 10 minutes) and asks the provider again",
+            "description": "`true` skips the runtime's cached list (Claude Code's and the ChatGPT subscription's, each kept 10 minutes) and asks the provider again",
             "schema": {
               "type": "string",
               "enum": [
@@ -24976,6 +24976,13 @@
               "type": "string"
             }
           },
+          "reasoning": {
+            "type": "object",
+            "description": "Reasoning levels keyed by model id; a model missing here has unknown levels (any level may be typed)",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ReasoningLevels"
+            }
+          },
           "error": {
             "type": "string",
             "description": "Listing failed (the call itself still answers 200)"
@@ -24987,6 +24994,30 @@
             "claude-sonnet-4-5",
             "claude-opus-4-1"
           ]
+        }
+      },
+      "ReasoningLevels": {
+        "type": "object",
+        "description": "The reasoning levels one model accepts, as its provider lists them",
+        "required": [
+          "levels"
+        ],
+        "properties": {
+          "levels": {
+            "type": "array",
+            "description": "Level names exactly as the provider takes them, lowest to highest",
+            "items": {
+              "type": "string"
+            }
+          },
+          "default": {
+            "type": "string",
+            "description": "The level the model uses when none is sent, when the provider says"
+          },
+          "budget": {
+            "type": "boolean",
+            "description": "True when the model also takes a reasoning token budget"
+          }
         }
       },
       "NetworkDiagnostics": {

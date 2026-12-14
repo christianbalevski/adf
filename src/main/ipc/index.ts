@@ -122,6 +122,7 @@ import type { MenuBarAction, MenuBarAgent, MenuBarSnapshot } from '../tray/menu-
 import type { AgentExecutionEvent, AgentState, ChatAppendedPayload, FleetPendingInteraction, FleetStatusResult, FleetMessageResult, FleetStateResult, FleetSettableState, NotificationsSnapshot } from '../../shared/types/ipc.types'
 import { agentProviderKeySource, createProvider, resolveAgentProviderConfig } from '../providers/provider-factory'
 import { providerSelectionChanged } from '../providers/provider-selection'
+import { listProviderModelCatalog } from '../providers/model-catalog'
 import { ensureCoreToolDeclarations } from '../runtime/core-tool-declarations'
 import { seedMandatoryReasoningModels, setMandatoryReasoningPersister } from '../providers/ai-sdk-provider'
 import { ToolRegistry, stopIncompleteError, stopToolCalls, stoppedToolCallsRunning } from '../tools/tool-registry'
@@ -5369,69 +5370,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       return { models: [], error: `Provider "${args.provider}" not found in settings.` }
     }
 
-    if (cfg.type === 'chatgpt-subscription') {
-      const { CHATGPT_SUBSCRIPTION_MODELS } = await import('../providers/chatgpt-subscription')
-      return { models: CHATGPT_SUBSCRIPTION_MODELS }
-    }
-
-    if (cfg.type === 'grok-subscription') {
-      const { listGrokSubscriptionModels } = await import('../providers/grok-subscription')
-      const { getGrokAuthManager } = await import('../providers/grok-subscription/auth-manager')
-      return { models: await listGrokSubscriptionModels(getGrokAuthManager()) }
-    }
-
-    if (cfg.type === 'claude-subscription') {
-      const { listClaudeSubscriptionModels } = await import('../providers/claude-subscription')
-      return await listClaudeSubscriptionModels({ refresh: args.refresh })
-    }
-
-    if (cfg.type === 'anthropic') {
-      try {
-        if (!cfg.apiKey) {
-          return { models: [], error: 'Anthropic API key not configured.' }
-        }
-        const response = await fetch('https://api.anthropic.com/v1/models', {
-          headers: {
-            'x-api-key': cfg.apiKey,
-            'anthropic-version': '2023-06-01'
-          },
-          signal: AbortSignal.timeout(5000)
-        })
-        if (!response.ok) {
-          return { models: [], error: `Anthropic API returned ${response.status}` }
-        }
-        const json = await response.json() as { data?: { id: string; type: string }[] }
-        const models = (json.data ?? [])
-          .filter((m) => m.type === 'model')
-          .map((m) => m.id)
-        return { models }
-      } catch (error) {
-        return { models: [], error: String(error) }
-      }
-    }
-
-    // openai + openai-compatible + openrouter — all use Bearer auth and /models
-    try {
-      const baseUrl = cfg.type === 'openai'
-        ? 'https://api.openai.com/v1'
-        : cfg.type === 'openrouter'
-          ? (cfg.baseUrl || 'https://openrouter.ai/api/v1')
-          : cfg.baseUrl
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-      if (cfg.apiKey) {
-        headers['Authorization'] = `Bearer ${cfg.apiKey}`
-      }
-      const url = baseUrl.replace(/\/+$/, '') + '/models'
-      const response = await fetch(url, { headers, signal: AbortSignal.timeout(5000) })
-      if (!response.ok) {
-        return { models: [], error: `Server returned ${response.status}` }
-      }
-      const json = await response.json() as { data?: { id: string }[] }
-      const models = (json.data ?? []).map((m) => m.id)
-      return { models }
-    } catch (error) {
-      return { models: [], error: String(error) }
-    }
+    return listProviderModelCatalog(cfg, { refresh: args.refresh })
   })
 
   // --- Settings ---

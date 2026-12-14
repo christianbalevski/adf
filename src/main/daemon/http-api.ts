@@ -27,6 +27,7 @@ import { getGrokAuthManager } from '../providers/grok-subscription/auth-manager'
 import { getClaudeAuthManager } from '../providers/claude-subscription/auth-manager'
 import type { ClaudeAuthStatus } from '../providers/claude-subscription/types'
 import { MIN_CLAUDE_CODE_VERSION } from '../providers/claude-subscription/claude-code'
+import { listProviderModelCatalog } from '../providers/model-catalog'
 import { getTokenCounterService } from '../services/token-counter.service'
 import { getTokenUsageService } from '../services/token-usage.service'
 import type { ComputeEnvInfo } from '../services/podman.service'
@@ -34,7 +35,7 @@ import type { DaemonEventBus } from './event-bus'
 import { streamDaemonEvents } from './event-stream'
 import type { AgentConfig, AdfProviderConfig, CodeExecutionPackage, FileProtectionLevel, McpInstalledPackage, McpServerConfig, MetaProtectionLevel, TaskStatus, WsConnectionInfo } from '../../shared/types/adf-v02.types'
 import type { McpServerRegistration, ProviderConfig } from '../../shared/types/ipc.types'
-import type { ContentBlock } from '../../shared/types/provider.types'
+import type { ContentBlock, ProviderModelCatalog } from '../../shared/types/provider.types'
 import type { AdapterInstanceConfig, AdapterRegistration } from '../../shared/types/channel-adapter.types'
 import { withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
 import { getLanAddresses } from '../utils/network'
@@ -3053,65 +3054,10 @@ async function listProviderModels(
   agentId?: string,
   filePath?: string,
   refresh = false,
-): Promise<{ provider: string; models: string[]; error?: string }> {
+): Promise<{ provider: string } & ProviderModelCatalog> {
   const cfg = resolveModelListProviderConfig(runtime, settingsStore, providerId, agentId, filePath)
   if (!cfg) return { provider: providerId, models: [], error: `Provider "${providerId}" not found.` }
-
-  if (cfg.type === 'chatgpt-subscription') {
-    const { CHATGPT_SUBSCRIPTION_MODELS } = await import('../providers/chatgpt-subscription')
-    return { provider: providerId, models: [...CHATGPT_SUBSCRIPTION_MODELS] }
-  }
-
-  if (cfg.type === 'grok-subscription') {
-    const { listGrokSubscriptionModels } = await import('../providers/grok-subscription')
-    return { provider: providerId, models: await listGrokSubscriptionModels(getGrokAuthManager()) }
-  }
-
-  if (cfg.type === 'claude-subscription') {
-    const { listClaudeSubscriptionModels } = await import('../providers/claude-subscription')
-    return { provider: providerId, ...await listClaudeSubscriptionModels({ refresh }) }
-  }
-
-  if (cfg.type === 'anthropic') {
-    if (!cfg.apiKey) return { provider: providerId, models: [], error: 'Anthropic API key not configured.' }
-    try {
-      const response = await fetch('https://api.anthropic.com/v1/models', {
-        headers: {
-          'x-api-key': cfg.apiKey,
-          'anthropic-version': '2023-06-01',
-        },
-        signal: AbortSignal.timeout(5000),
-      })
-      if (!response.ok) return { provider: providerId, models: [], error: `Anthropic API returned ${response.status}` }
-      const json = await response.json() as { data?: { id: string; type?: string }[] }
-      return {
-        provider: providerId,
-        models: (json.data ?? []).filter(model => !model.type || model.type === 'model').map(model => model.id),
-      }
-    } catch (err) {
-      return { provider: providerId, models: [], error: err instanceof Error ? err.message : String(err) }
-    }
-  }
-
-  try {
-    const baseUrl = cfg.type === 'openai'
-      ? 'https://api.openai.com/v1'
-      : cfg.type === 'openrouter'
-        ? (cfg.baseUrl || 'https://openrouter.ai/api/v1')
-        : cfg.baseUrl
-    if (!baseUrl) return { provider: providerId, models: [], error: 'Provider baseUrl is not configured.' }
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-    if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`
-    const response = await fetch(`${baseUrl.replace(/\/+$/, '')}/models`, {
-      headers,
-      signal: AbortSignal.timeout(5000),
-    })
-    if (!response.ok) return { provider: providerId, models: [], error: `Server returned ${response.status}` }
-    const json = await response.json() as { data?: { id: string }[] }
-    return { provider: providerId, models: (json.data ?? []).map(model => model.id) }
-  } catch (err) {
-    return { provider: providerId, models: [], error: err instanceof Error ? err.message : String(err) }
-  }
+  return { provider: providerId, ...await listProviderModelCatalog(cfg, { refresh }) }
 }
 
 function resolveModelListProviderConfig(

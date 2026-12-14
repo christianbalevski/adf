@@ -991,7 +991,7 @@ Grouped by area, then category.
 - **OpenRouter first-class provider** — native `reasoning_details` round-tripping across tool calls including encrypted blocks; usage accounting via `usage.include`.
 - **Custom parameters injection** — per-provider or per-agent key/value pairs merged last into the request body, JSON-parsed when possible, empty value deletes a key; overrides the unified reasoning mapping.
 - **Provider connection pooling** — Anthropic/OpenAI/custom/OpenRouter SDK instances pooled by API key/base URL to reuse HTTP connections at 100+ concurrent agents.
-- **Reasoning/thinking unification** — one Effort/Max-tokens/Exclude/Preserve config translated per-provider (Anthropic thinking, OpenAI/ChatGPT reasoning.summary, Grok reasoning_effort clamp, OpenRouter reasoning+exclude+preserve).
+- **Reasoning/thinking unification** — one Effort/Reasoning-budget/Exclude/Preserve config translated per-provider (Anthropic thinking, OpenAI/ChatGPT reasoning.summary, Grok reasoning_effort, OpenRouter reasoning+exclude+preserve); the effort is the model's own level name, sent as stored.
 
 ### ChatGPT Subscription Provider
 - **OAuth login, no API key** — flat monthly billing via ChatGPT Plus/Pro, Responses API backend.
@@ -1005,7 +1005,7 @@ Grouped by area, then category.
 - **OAuth device-code flow** against `auth.x.ai`, requests hit standard `api.x.ai/v1` with the bearer token — no API key, no console billing.
 - **Works over SSH/daemon** — device flow needs no localhost callback (`POST /auth/grok/start`).
 - **Live model catalog fetch** with fallback list (grok-4.5, grok-4.3, grok-build-0.1, etc.).
-- **Per-model reasoning-effort clamp** — mapped to xAI's none/low/medium/high scale; some models reject effort entirely.
+- **Per-model reasoning levels** — the picker offers each Grok model's own levels; the stored level is sent as is, and some models reject effort entirely.
 
 ### Claude Subscription Provider
 - **Sign-in through Claude Code** — `claude auth login|status|logout` on the user's installed, unmodified Claude Code (≥ 2.1.248); ADF never handles Claude credentials. Session lives in Claude Code's store, shared with the user's own Claude Code use; signing out from ADF signs Claude Code out too.
@@ -1160,8 +1160,8 @@ Grouped by area, then category.
 ### Agent Configuration Panel
 
 - **Identity section** — name, description, emoji icon picker, agent ID/DID display.
-- **Model section** — provider select, model ID, temperature, max tokens, thinking/reasoning budget + effort selector, provider parameters editor.
-- **Reasoning controls** — effort (minimal→x-high or off), max-token override, exclude/preserve toggles, per-provider mapping notes.
+- **Model section** — provider select, model ID, reasoning effort + budget, output limit, temperature (shown only when the file stores one), provider parameters editor.
+- **Reasoning controls** — effort (the model's own levels, sent as stored, or off), reasoning budget, exclude/preserve toggles, per-provider mapping notes.
 - **Instructions editor** — system-prompt textarea with System Prompt mode select (Full / No base prompt / Bare) and token-count preview.
 - **Context modes** — Document mode vs Mind mode toggle, compaction settings, audit toggle.
 - **Start-in-state selector** — idle/active/hibernate/off/suspended on launch.

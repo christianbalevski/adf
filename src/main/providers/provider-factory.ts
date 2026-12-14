@@ -16,6 +16,7 @@ import { getGrokAuthManager } from './grok-subscription/auth-manager'
 import { GROK_SUBSCRIPTION_MEDIA, createGrokSubscriptionProvider } from './grok-subscription'
 import { createClaudeSubscriptionProvider } from './claude-subscription'
 import { applyProviderBodyParams } from './provider-body-params'
+import { createRequestFetch } from './openai-reasoning-level'
 
 /**
  * Pool AI SDK provider instances by key to reuse HTTP connections.
@@ -45,7 +46,7 @@ function getAnthropicProvider(apiKey: string) {
 function getOpenAIProvider(apiKey: string) {
   let provider = openaiPool.get(apiKey)
   if (!provider) {
-    provider = createOpenAI({ apiKey })
+    provider = createOpenAI({ apiKey, fetch: createRequestFetch() })
     openaiPool.set(apiKey, provider)
   }
   return provider
@@ -82,25 +83,6 @@ function getOpenRouterProvider(apiKey?: string, baseUrl?: string) {
     openrouterPool.set(poolKey, provider)
   }
   return provider
-}
-
-/**
- * Create a custom fetch wrapper that injects extra params into the request body.
- * Preserves the current behavior where users can set `{key: "frequency_penalty", value: "0.5"}`
- * and null values remove keys.
- */
-function createParamInjector(extraParams: Record<string, unknown>): typeof globalThis.fetch {
-  return async (input, init) => {
-    if (init?.body && typeof init.body === 'string') {
-      try {
-        const body = applyProviderBodyParams(JSON.parse(init.body), extraParams)
-        init = { ...init, body: JSON.stringify(body) }
-      } catch {
-        // Not JSON — pass through unchanged
-      }
-    }
-    return globalThis.fetch(input, init)
-  }
 }
 
 /** The slice of AdfWorkspace provider resolution reads. */
@@ -309,7 +291,7 @@ function buildProvider(config: AgentConfig, providerKey: string, cfg: ProviderCo
   if (cfg.type === 'anthropic') {
     // Pooled instance unless custom params require a request-scoped fetch injector.
     const anthropic = hasExtraParams
-      ? createAnthropic({ apiKey: cfg.apiKey, fetch: createParamInjector(extraParams) })
+      ? createAnthropic({ apiKey: cfg.apiKey, fetch: createRequestFetch(extraParams) })
       : getAnthropicProvider(cfg.apiKey)
     const model = anthropic(modelId) as LanguageModel
     return new AiSdkProvider(model, displayName, modelId, delayMs, {
@@ -321,8 +303,9 @@ function buildProvider(config: AgentConfig, providerKey: string, cfg: ProviderCo
   }
 
   if (cfg.type === 'openai') {
+    // Both fetches write the call's stored reasoning level; raw params go last.
     const openai = hasExtraParams
-      ? createOpenAI({ apiKey: cfg.apiKey, fetch: createParamInjector(extraParams) })
+      ? createOpenAI({ apiKey: cfg.apiKey, fetch: createRequestFetch(extraParams) })
       : getOpenAIProvider(cfg.apiKey)
     const model = openai(modelId) as LanguageModel
     return new AiSdkProvider(model, displayName, modelId, delayMs, { providerId: providerKey, providerType: cfg.type, reasoningStyle: 'openai', promptCacheKeyOption: 'openai',
@@ -396,7 +379,7 @@ function buildProvider(config: AgentConfig, providerKey: string, cfg: ProviderCo
         apiKey: cfg.apiKey || undefined,
         baseURL: cfg.baseUrl || undefined,
         headers: OPENROUTER_HEADERS,
-        fetch: createParamInjector(extraParams)
+        fetch: createRequestFetch(extraParams)
       })
       const model = provider(modelId, openrouterSettings) as LanguageModel
       return new AiSdkProvider(model, displayName, modelId, delayMs, { providerId: providerKey, providerType: cfg.type, reasoningStyle: 'openrouter', promptCaching, media: OPENROUTER_MEDIA })

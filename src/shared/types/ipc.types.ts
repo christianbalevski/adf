@@ -248,6 +248,8 @@ export interface AppSettings {
   defaultTemplateId?: string
   /** Epoch ms when the legacy `agentTemplate` snapshot was written out as a template file. */
   templatesMigratedAt?: number
+  /** The shipped templates' stored 0.7 (the old default temperature) was removed, once. */
+  shippedTemplatesTemperatureCleared?: boolean
   /** The settings tab showed the one-time migration notice. */
   templatesMigrationSeen?: boolean
   theme?: 'light' | 'dark' | 'system'

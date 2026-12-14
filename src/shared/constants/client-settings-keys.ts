@@ -88,6 +88,7 @@ export const BACKEND_SETTINGS_KEYS = [
   'childTemplateId',
   'defaultTemplateId',
   'templatesMigratedAt',
+  'shippedTemplatesTemperatureCleared',
   'openrouterMandatoryReasoningModels',
   // Prompts. The daemon reads these three once at boot (daemon/index.ts:176-178);
   // §4.2 makes reading them at use a W1-A deliverable.

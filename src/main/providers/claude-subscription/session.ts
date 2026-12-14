@@ -8,7 +8,7 @@ import type {
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { ToolProviderFormat } from '../../../shared/types/tool.types'
-import type { ContentBlock } from '../../../shared/types/provider.types'
+import type { ContentBlock, ReasoningLevels } from '../../../shared/types/provider.types'
 import { parseToolInput } from '../tool-input'
 import { logger } from '../../utils/logger'
 import { requireClaudeCode, claudeCodeEnv } from './claude-code'
@@ -812,31 +812,38 @@ interface RawUsage {
 
 const MODELS_TTL_MS = 10 * 60_000
 /** The last list Claude Code gave; a failed probe leaves it in place. */
-let modelsCache: { at: number; models: string[] } | null = null
-let modelsProbe: Promise<string[]> | null = null
+let modelsCache: { at: number; list: SupportedModels } | null = null
+let modelsProbe: Promise<SupportedModels> | null = null
+
+/** Plan model ids, with the reasoning levels Claude Code reports for each. */
+export interface SupportedModels {
+  models: string[]
+  /** Only models Claude Code gave levels for. */
+  reasoning: Record<string, ReasoningLevels>
+}
 
 /**
  * Models the signed-in plan offers, per Claude Code. Cached for
  * MODELS_TTL_MS unless `refresh`; a probe in flight is shared, refresh or not.
  */
-export function listSupportedModels(opts: { refresh?: boolean } = {}): Promise<string[]> {
+export function listSupportedModels(opts: { refresh?: boolean } = {}): Promise<SupportedModels> {
   if (modelsProbe) return modelsProbe
-  if (!opts.refresh && modelsCache && Date.now() - modelsCache.at < MODELS_TTL_MS) return Promise.resolve(modelsCache.models)
+  if (!opts.refresh && modelsCache && Date.now() - modelsCache.at < MODELS_TTL_MS) return Promise.resolve(modelsCache.list)
   const probe = fetchSupportedModels()
   modelsProbe = probe
   probe.then(
-    (models) => { if (modelsProbe === probe) modelsCache = { at: Date.now(), models } },
+    (list) => { if (modelsProbe === probe) modelsCache = { at: Date.now(), list } },
     () => {},
   ).finally(() => { if (modelsProbe === probe) modelsProbe = null })
   return probe
 }
 
 /** The last list Claude Code gave this process, however old. */
-export function lastSupportedModels(): string[] | undefined {
-  return modelsCache?.models
+export function lastSupportedModels(): SupportedModels | undefined {
+  return modelsCache?.list
 }
 
-async function fetchSupportedModels(): Promise<string[]> {
+async function fetchSupportedModels(): Promise<SupportedModels> {
   const [{ query }, install] = await Promise.all([loadSdk(), requireClaudeCode()])
   const input = new InputQueue()
   const cwd = join(SESSION_ROOT, randomUUID())
@@ -862,7 +869,14 @@ async function fetchSupportedModels(): Promise<string[]> {
       q.supportedModels(),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Claude Code did not list models in time.')), 30_000)),
     ])
-    return [...new Set(models.map((m) => m.resolvedModel ?? m.value).filter((id) => id.startsWith('claude-')))]
+    const list: SupportedModels = { models: [], reasoning: {} }
+    for (const m of models) {
+      const id = m.resolvedModel ?? m.value
+      if (!id.startsWith('claude-') || list.models.includes(id)) continue
+      list.models.push(id)
+      if (m.supportedEffortLevels) list.reasoning[id] = { levels: [...m.supportedEffortLevels] }
+    }
+    return list
   } finally {
     input.end()
     q.close()

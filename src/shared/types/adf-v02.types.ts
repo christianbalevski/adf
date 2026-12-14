@@ -118,6 +118,7 @@ export type UpdatableState = (typeof UPDATABLE_STATES)[number]
 export interface ModelConfig {
   provider: string
   model_id: string
+  /** Sampling temperature. Unset or null: not sent; the model or provider decides. */
   temperature?: number | null
   /** Output cap per response. Unset, null or 0: no cap — the model's own limit applies. */
   max_tokens?: number | null
@@ -1721,7 +1722,6 @@ export const AGENT_DEFAULTS = {
   model: {
     provider: '',
     model_id: '',
-    temperature: 0.7,
     vision: false
   },
   context: {

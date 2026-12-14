@@ -611,8 +611,8 @@ export class AdfCallHandler {
       }
     }
 
-    // Resolve parameters — input overrides config, with fallback defaults
-    const temperature = input.temperature ?? this.config.model.temperature ?? 0.7
+    // Resolve parameters — input overrides config; unset ones are not sent
+    const temperature = input.temperature ?? this.config.model.temperature ?? undefined
     const maxTokens = (input.max_tokens ?? this.config.model.max_tokens) || undefined
     const topP = input.top_p ?? this.config.model.top_p ?? undefined
 
@@ -1387,7 +1387,7 @@ export class AdfCallHandler {
             prompt: { type: 'string', description: 'Shorthand for a single user message — used only when "messages" is omitted' },
             system: { type: 'string', description: 'Shorthand system message, prepended when "prompt" is used' },
             model: { type: 'string', description: 'Override model ID (uses agent\'s configured model if omitted)' },
-            temperature: { type: 'number', description: 'Sampling temperature (default: config value or 0.7)' },
+            temperature: { type: 'number', description: 'Sampling temperature (default: the agent\'s model.temperature; unset: not sent)' },
             max_tokens: { type: 'number', description: 'Max output tokens (default: the agent\'s configured cap, else the model\'s own limit)' },
             top_p: { type: 'number', description: 'Nucleus sampling top-p' },
             provider_params: { type: 'object', description: 'Provider-specific parameters' }
