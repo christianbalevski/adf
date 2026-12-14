@@ -712,7 +712,6 @@ Example (non-normative values):
   "model": {
     "provider": "anthropic",
     "model_id": "claude-sonnet-4-5-20250929",
-    "temperature": 0.7,
     "max_tokens": 4096,
     "top_p": null,
     "reasoning": { "enabled": true, "max_tokens": 8000 },
@@ -1276,7 +1275,7 @@ Locks constrain the agent. The owner changes any field through the runtime's own
 |-------|---------|-------------|
 | `provider` | `""` | Provider id: a built-in provider or an entry in `providers` (§5.16). |
 | `model_id` | `""` | Model id at that provider. |
-| `temperature` | `0.7` | Sampling temperature. |
+| `temperature` | absent | Sampling temperature, sent as stored. Absent or `null`: not sent; the model or provider decides. |
 | `max_tokens` | absent | Maximum output tokens per request. Absent, `null` or `0`: no cap; the model's own output limit applies. |
 | `top_p` | absent | Nucleus sampling. |
 | `reasoning` | absent | `{ enabled?, effort?, max_tokens?, exclude?, preserve?, summary? }`; `effort` is a non-empty string: the model's own reasoning level name (e.g. `low`, `max`), sent to the provider as stored; `summary` is `auto` \| `concise` \| `detailed`. |
@@ -2244,7 +2243,7 @@ This section lists what the reference runtime writes when it creates a file. A v
 | `autonomous` | `false` |
 | `autostart` | `false` |
 | `model.provider`, `model.model_id` | `""` (set by the runtime or template) |
-| `model.temperature` | `0.7` |
+| `model.temperature` | absent (not sent) |
 | `model.max_tokens` | absent (no cap) |
 | `context.compact_threshold` | absent (`100000`) |
 | `context.audit` | `{ "loop": true, "inbox": false, "outbox": false, "files": false }` |

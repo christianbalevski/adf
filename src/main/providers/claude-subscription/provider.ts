@@ -71,7 +71,7 @@ function admit(session: ClaudeCodeSession): void {
 function checkLevel(modelId: string, level: string): void {
   const levels = claudeLevels(modelId)?.levels ?? ANTHROPIC_EFFORTS
   if (levels.includes(level)) return
-  const choice = levels.length > 0 ? `Pick one of ${levels.join(', ')}` : 'Set Max tokens or turn Reasoning off'
+  const choice = levels.length > 0 ? `Pick one of ${levels.join(', ')}` : 'Set a reasoning budget or turn Reasoning off'
   throw new Error(`${modelId} has no reasoning level "${level}" on the Claude subscription. ${choice} in the agent's Reasoning setting.`)
 }
 

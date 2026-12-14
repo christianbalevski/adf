@@ -101,7 +101,7 @@ describe('claude-subscription session config', () => {
       .toThrow('m has no reasoning level "minimal" on the Claude subscription. Pick one of low, medium, high, xhigh, max')
     // Per model, from the Claude table: 4.6 has no xhigh; 4.5 Sonnet takes no level.
     expect(() => sessionConfig('claude-sonnet-4-6', { ...base, reasoning: { effort: 'xhigh' } })).toThrow('Pick one of low, medium, high, max')
-    expect(() => sessionConfig('claude-sonnet-4-5', { ...base, reasoning: { effort: 'high' } })).toThrow('Set Max tokens or turn Reasoning off')
+    expect(() => sessionConfig('claude-sonnet-4-5', { ...base, reasoning: { effort: 'high' } })).toThrow('Set a reasoning budget or turn Reasoning off')
   })
 })
 

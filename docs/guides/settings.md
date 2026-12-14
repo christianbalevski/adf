@@ -168,7 +168,7 @@ Notes:
 - Claude Code MUST be signed in with a Claude plan. A Claude Code session signed in with an Anthropic Console account is reported as signed out
 - `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_BASE_URL` are removed from Claude Code's environment, so usage is never billed to an API key by accident
 - adf stays the agent: tools, permissions and history are adf's. Claude Code's built-in tools are disabled; it relays the model's tool calls back to adf through an in-process MCP bridge
-- Differences from the **Anthropic** (API key) provider: temperature, top-p, Max tokens and Custom Parameters are ignored (Claude Code sizes each response to the model's own output limit, which also covers thinking); images in tool results are passed, audio and video are replaced by a one-line note
+- Differences from the **Anthropic** (API key) provider: temperature, top-p, output limit and custom parameters are ignored (Claude Code sizes each response to the model's own output limit, which also covers thinking); images in tool results are passed, audio and video are replaced by a one-line note
 - Claude Code adds model input of its own that adf cannot turn off: the system prompt prefix "You are a Claude agent, built on Anthropic's Claude Agent SDK.", and reminders with the environment (working directory, platform, shell), the model name and knowledge cutoff, **the signed-in Claude account's email address**, and the date. adf records each of these verbatim in the agent's loop, shown as an **Added by Claude Code** context entry. The entries are saved in the `.adf` file itself, so anyone with a copy of the file can read them: before sharing a file whose agent ran on this provider, assume it holds the signed-in account's email address and the working directory path, which can include your OS username. Agents that talk to third parties SHOULD NOT use this provider if the owner's email must stay private
 - adf turns off the rest: Claude Code's token-countdown reminder, CLAUDE.md and auto-memory loading, skills, plugins, hooks and user settings from `~/.claude`
 - Dynamic instructions are delivered when they change and stay in the conversation (other providers resend them on every request). During a tool loop Claude Code wraps them as `PostToolBatch hook additional context: …` in a system reminder
@@ -249,7 +249,7 @@ Use them for provider-specific features (sampling knobs, routing preferences) or
 Reasoning is configured once, provider-agnostically, in **Agent > Config > Model > Reasoning**:
 
 - **Effort** — one of the model's own reasoning levels (e.g. `low`, `high`, `max`), or *Off*. The level is sent as stored: a level the model doesn't take fails with an error that names it.
-- **Max tokens** — optional explicit reasoning budget, for models that take one (Anthropic, Claude Subscription, OpenRouter). OpenAI, ChatGPT and Grok take levels only and fail plainly when a budget is set.
+- **Reasoning budget** — optional explicit reasoning token budget, for models that take one (Anthropic, Claude Subscription, OpenRouter). OpenAI, ChatGPT and Grok take levels only and fail plainly when a budget is set.
 - **Exclude** — reason internally but don't return the trace
 - **Preserve** — carry reasoning across tool-call turns
 
@@ -261,7 +261,7 @@ The app sends this in each provider's native format:
 | **OpenAI** | `reasoning: { effort, summary }` | `summary` defaults to `auto`. |
 | **ChatGPT Subscription** | `reasoning: { effort, summary }` | Same as OpenAI (Responses API backend). Levels come from the backend's model list. `persistent` (gpt-6.3-astra) is sent as `disabled` with the model's persistent-mode instructions and deadline as developer messages, as Codex does; the loop shows them as provider context. When the model list can't be read, the request fails instead of running without them. |
 | **Grok Subscription** | `reasoning_effort` | Effort is sent as stored. Only some Grok models accept an effort level (e.g. `grok-4.3`: none/low/medium/high; `grok-4.5`: low/medium/high) — others reject it; turn Reasoning off for those. Models that return `reasoning_content` traces have them displayed; the Grok 4 family keeps its chain-of-thought server-side. |
-| **Claude Subscription** | Agent SDK `thinking` / `effort` | Max tokens → fixed thinking budget; otherwise adaptive thinking at the chosen effort. A level Claude Code doesn't list for the model fails with an error naming the ones it does (Claude Code would otherwise ignore it). Exclude hides the trace. Off disables thinking. Summarized traces are displayed. |
+| **Claude Subscription** | Agent SDK `thinking` / `effort` | A reasoning budget → fixed thinking budget; otherwise adaptive thinking at the chosen effort. A level Claude Code doesn't list for the model fails with an error naming the ones it does (Claude Code would otherwise ignore it). Exclude hides the trace. Off disables thinking. Summarized traces are displayed. |
 | **OpenRouter** | `reasoning: { effort \| max_tokens, exclude }` | Returns full `reasoning_details`; **Preserve** round-trips them (including encrypted blocks) across tool calls. |
 | **OpenAI-compatible** | *(not auto-mapped)* | Reasoning support varies by server — set it via Custom Parameters. |
 

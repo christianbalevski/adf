@@ -164,7 +164,7 @@ export function planReasoning(
   const effort = r?.effort
   const exclude = r?.exclude
   if (maxTokens != null && (style === 'openai' || style === 'xai')) {
-    throw new Error('This provider takes a reasoning level, not a token budget. Clear Max tokens in the agent\'s Reasoning setting and pick a level.')
+    throw new Error('This provider takes a reasoning level, not a token budget. Clear the reasoning budget in the agent\'s Reasoning setting and pick a level.')
   }
 
   switch (style) {

@@ -60,19 +60,15 @@ The specific model to use (e.g., `claude-sonnet-4-5-20250929`, `gpt-4o`). You ca
 
 ### Temperature
 
-Controls randomness in the model's output. Range: 0 to 2.
+Not set by default: ADF sends no temperature, and the model or provider decides (reasoning models ignore or reject it; local servers such as LM Studio set their own). To send one, add a `temperature` parameter under **Advanced → Parameters**. A file that already stores `model.temperature` keeps sending it; the Advanced section shows it so it can be changed or removed.
 
-- **0** — Deterministic, focused responses
-- **0.7** (default) — Balanced creativity and coherence
-- **2** — Maximum randomness
-
-### Max Tokens
+### Output limit
 
 Maximum number of tokens the model can generate per response. Default: no cap (**0**): the model's own output limit applies. A cap also limits reasoning on providers that count thinking toward output, so a small one can leave a reasoning model with no room to reply; the loop then shows an output-limit notice. Claude Subscription ignores this setting.
 
-### Thinking Budget
+### Reasoning budget
 
-For models that support extended thinking (like Claude with thinking mode), this sets the token budget for internal reasoning. Set to `null` to disable.
+For models that take a thinking token budget (Anthropic before Claude 4.7, some OpenRouter models), the token budget for internal reasoning (`reasoning.max_tokens`). Shown under **Reasoning** only for those models.
 
 ### Provider Parameters
 

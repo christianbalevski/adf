@@ -1652,14 +1652,20 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
             </div>
           </Field>
           {(() => {
-            const temperature = local.model.temperature ?? 0.7
+            // Temperature is not an app default: the input shows only when the
+            // file stores one (sent as stored), so it can be changed or removed.
+            const temperature = local.model.temperature ?? null
             const maxTokens = local.model.max_tokens ?? 0
             const paramCount = (local.model.params ?? []).length
-            // Opens by itself when anything differs from the defaults, so a
-            // changed value is never hidden behind the fold.
-            const nonDefault = temperature !== 0.7 || maxTokens !== 0 || paramCount > 0
+            // Opens by itself when anything is set, so a stored value is never
+            // hidden behind the fold.
+            const nonDefault = temperature != null || maxTokens !== 0 || paramCount > 0
             const open = advancedOpen?.file === filePath ? advancedOpen.open : nonDefault
-            const summary = [`temp ${temperature}`, `max ${maxTokens === 0 ? 'model default' : maxTokens.toLocaleString()}`, `${paramCount} param${paramCount === 1 ? '' : 's'}`].join(' · ')
+            const summary = [
+              ...(temperature != null ? [`temp ${temperature}`] : []),
+              `output ${maxTokens === 0 ? 'model default' : maxTokens.toLocaleString()}`,
+              `${paramCount} param${paramCount === 1 ? '' : 's'}`,
+            ].join(' · ')
             return (
           <div>
             <button
@@ -1675,20 +1681,30 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
             {open && (
             <div className="mt-1.5 space-y-2 pl-4">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+                {temperature != null && (
+                  <label className="flex items-center gap-1.5 whitespace-nowrap">
+                    Temperature
+                    <NumberInput
+                      float
+                      min={0}
+                      max={2}
+                      step={0.1}
+                      value={temperature}
+                      onChange={(v) => save({ ...local, model: { ...local.model, temperature: v } })}
+                      className="field-input !h-6 !px-1.5 !text-[11px] !w-14"
+                    />
+                    <button
+                      type="button"
+                      aria-label="Remove temperature"
+                      onClick={() => save({ ...local, model: { ...local.model, temperature: undefined } })}
+                      className="text-xs text-red-400 hover:text-red-600 px-0.5"
+                    >
+                      &times;
+                    </button>
+                  </label>
+                )}
                 <label className="flex items-center gap-1.5 whitespace-nowrap">
-                  Temperature
-                  <NumberInput
-                    float
-                    min={0}
-                    max={2}
-                    step={0.1}
-                    value={temperature}
-                    onChange={(v) => save({ ...local, model: { ...local.model, temperature: v } })}
-                    className="field-input !h-6 !px-1.5 !text-[11px] !w-14"
-                  />
-                </label>
-                <label className="flex items-center gap-1.5 whitespace-nowrap">
-                  Max tokens
+                  Output limit
                   <NumberInput
                     min={0}
                     step={256}
@@ -6040,7 +6056,7 @@ function ReasoningField({ model, providerType, filePath, onChange }: {
                 onChange={(v) => setReasoning({ ...reasoning, enabled: true, max_tokens: v > 0 ? v : undefined })}
                 className="field-input w-24"
               />
-              <span className="text-[10px] text-[var(--adf-ui-text-subtle)]">max tokens (0 = not set)</span>
+              <span className="text-[10px] text-[var(--adf-ui-text-subtle)]">reasoning budget, tokens (0 = not set)</span>
             </div>
           )}
           <label className="flex items-center gap-1.5 cursor-pointer">

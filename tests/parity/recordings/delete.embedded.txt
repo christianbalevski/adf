@@ -85,7 +85,6 @@
       model:
         model_id: "parity-model"
         provider: "parity-llm"
-        temperature: 0.7
         vision: false
       name: "agent-1"
       providers: []

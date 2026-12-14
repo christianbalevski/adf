@@ -52,7 +52,6 @@ export const DEFAULT_AGENT_CONFIG: NewAgentBaseline = {
   model: {
     provider: '',
     model_id: '',
-    temperature: 0.7,
     vision: false
   },
   instructions: '',

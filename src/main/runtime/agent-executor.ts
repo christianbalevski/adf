@@ -2915,7 +2915,7 @@ export class AgentExecutor extends EventEmitter {
         if (response.stop_reason === 'max_tokens' && !response.content.some(b => (b.type === 'text' && b.text?.trim()) || b.type === 'tool_use')) {
           const limit = request.options.maxTokens
           const notice = `[System] The model reached the output limit${limit ? ` (${limit} tokens)` : ''} before replying — ` +
-            `its reasoning or an unfinished tool call used it up. Raise Max tokens in the agent's model settings, or lower the reasoning effort.`
+            `its reasoning or an unfinished tool call used it up. Raise the output limit in the agent's model settings, or lower the reasoning effort.`
           try {
             this.session.getWorkspace().insertLog('warn', 'executor', 'output_limit_reached', null, notice.slice(0, 300))
           } catch { /* observability is never fatal */ }
@@ -5911,7 +5911,6 @@ export class AgentExecutor extends EventEmitter {
           content: buildCompactionUserMessage(transcript, entryCount, opts?.instructions)
         }],
         maxTokens: compactionMaxTokens,
-        temperature: 0.3,
         signal: this.abortController?.signal,
         oneShot: true
       }, undefined, summarizer)
