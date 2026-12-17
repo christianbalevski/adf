@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import type { ReasoningLevels } from '../../../shared/types/provider.types'
 import { KNOWN_REASONING_LEVELS } from '../../../shared/constants/reasoning-levels'
 
@@ -58,7 +58,12 @@ export function ReasoningLevelSelect({ levels, value, enabled, onChange, classNa
 /** Free-text level, committed on Enter or blur so a half-typed name is never saved. Empty = off. */
 function LevelTextInput({ value, enabled, onChange, className }: { value: string; enabled: boolean; onChange: (level: string | null) => void; className: string }) {
   const [draft, setDraft] = useState(value)
-  useEffect(() => { setDraft(value) }, [value])
+  // A new stored value replaces the draft (set during render, not in an effect).
+  const [shown, setShown] = useState(value)
+  if (value !== shown) {
+    setShown(value)
+    setDraft(value)
+  }
   const commit = () => {
     const level = draft.trim()
     if (level !== value) onChange(level || null)

@@ -94,19 +94,19 @@ describe('planReasoning — anthropic', () => {
 
   it('clamps the budget to [1024, 128000]', () => {
     const low = planReasoning('anthropic', opts({ max_tokens: 500 }))
-    expect((low!.providerOptions!.anthropic.thinking as any).budgetTokens).toBe(1024)
+    expect(low!.providerOptions!.anthropic.thinking).toMatchObject({ budgetTokens: 1024 })
     const high = planReasoning('anthropic', opts({ max_tokens: 200_000 }))
-    expect((high!.providerOptions!.anthropic.thinking as any).budgetTokens).toBe(128_000)
+    expect(high!.providerOptions!.anthropic.thinking).toMatchObject({ budgetTokens: 128_000 })
   })
 
   it('falls back to a 16k base when no request max tokens is given', () => {
     const plan = planReasoning('anthropic', opts({ enabled: true }))
-    expect((plan!.providerOptions!.anthropic.thinking as any).budgetTokens).toBe(8000)
+    expect(plan!.providerOptions!.anthropic.thinking).toMatchObject({ budgetTokens: 8000 })
   })
 
   it('maps legacy thinkingBudget to the budget', () => {
     const plan = planReasoning('anthropic', opts(undefined, 3000))
-    expect((plan!.providerOptions!.anthropic.thinking as any).budgetTokens).toBe(3000)
+    expect(plan!.providerOptions!.anthropic.thinking).toMatchObject({ budgetTokens: 3000 })
   })
 })
 

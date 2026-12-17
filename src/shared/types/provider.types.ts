@@ -14,7 +14,7 @@ export interface ReasoningLevels {
 /** A provider's model list, with reasoning levels for the models whose levels are known. */
 export interface ProviderModelCatalog {
   models: string[]
-  /** Keyed by model id. A model missing here has unknown levels: any level may be typed. */
+  /** Keyed by model id. A model missing here has unknown levels, so the level is typed by name. */
   reasoning?: Record<string, ReasoningLevels>
   error?: string
 }
