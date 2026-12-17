@@ -2,26 +2,29 @@
 // ranges and user docs that state it, the entrypoints that enforce it first,
 // and the fixed decoder's behaviour on the upstream regression input.
 import { spawnSync } from 'node:child_process'
+import { generateKeyPairSync } from 'node:crypto'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { brotliCompressSync, brotliDecompressSync, constants as zlibConstants } from 'node:zlib'
 import semver from 'semver'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { brotliRuntimeVerdict, evaluateBrotliRuntime, SAFE_NODE_RANGE } from '../../src/main/utils/brotli-runtime-guard'
 
 const ROOT = join(__dirname, '..', '..')
 const FIXED = -17 // BROTLI_DECODER_ERROR_FORMAT_BLOCK_SWITCH
 
+const PQ = { mlKem768: true, mlDsa65: true }
 /** `null`: the constant is absent from zlib.constants. */
-const node = (version: string, blockSwitchErrno: number | null = FIXED) =>
-  evaluateBrotliRuntime({ versions: { node: version }, blockSwitchErrno: blockSwitchErrno ?? undefined })
-const electron = (version: string, chrome: string, nodeVersion = '24.22.0') =>
-  evaluateBrotliRuntime({ versions: { node: nodeVersion, electron: version, chrome }, blockSwitchErrno: undefined })
+const node = (version: string, blockSwitchErrno: number | null = FIXED, postQuantum = PQ) =>
+  evaluateBrotliRuntime({ versions: { node: version }, blockSwitchErrno: blockSwitchErrno ?? undefined, postQuantum })
+const electron = (version: string, chrome: string, nodeVersion = '24.22.0', postQuantum = PQ) =>
+  evaluateBrotliRuntime({ versions: { node: nodeVersion, electron: version, chrome }, blockSwitchErrno: undefined, postQuantum })
 
 describe('Node.js floor', () => {
   it.each([
     // The release line boundaries.
-    ['22.23.3', false], ['22.23.4', true], ['22.24.0', true],
+    // Fixed but below the oldest supported line (no native ML-KEM).
+    ['22.23.3', false], ['22.23.4', false], ['22.24.0', false],
     ['24.22.0', false], ['24.22.1', true], ['24.23.0', true],
     ['26.12.0', false], ['26.12.1', true], ['26.13.0', true],
     // Old minors of fixed lines; the previous engines floor (>=22.13) admitted these.
@@ -43,6 +46,10 @@ describe('Node.js floor', () => {
     expect(node('26.12.1', -9)).toMatchObject({ safe: false })
   })
 
+  it('refuses a fixed Node.js 22 for lacking native ML-KEM, not for the CVE', () => {
+    expect(node('22.23.4')).toMatchObject({ safe: false, reason: expect.stringMatching(/Node\.js 24 or later.*ML-KEM/) })
+  })
+
   it('agrees with the engines range on every boundary', () => {
     for (const v of ['24.22.2-pre', '27.0.0-nightly20261020abcdef', '20.20.2', '22.13.0', '22.23.3', '22.23.4', '23.11.1', '24.0.0', '24.22.0', '24.22.1', '25.9.0', '26.12.0', '26.12.1', '27.0.0']) {
       expect(semver.satisfies(v, SAFE_NODE_RANGE), v).toBe(node(v).safe)
@@ -55,7 +62,7 @@ describe('Node.js floor', () => {
     if (verdict.safe) return
     expect(verdict.runtime).toBe('Node.js 24.18.0')
     expect(verdict.reason).toMatch(/CVE-2026-111497.*24\.22\.1/)
-    expect(verdict.remedy).toMatch(/22\.23\.4\+, 24\.22\.1\+ or 26\.12\.1\+/)
+    expect(verdict.remedy).toMatch(/24\.22\.1\+ or 26\.12\.1\+/)
   })
 
   it('refuses a major newer than the last tested one as untested, not vulnerable', () => {
@@ -63,8 +70,41 @@ describe('Node.js floor', () => {
   })
 
   it('refuses Bun and Deno (unverified decoders) whatever node version they report', () => {
-    expect(evaluateBrotliRuntime({ versions: { node: '24.22.1', bun: '1.3.0' }, blockSwitchErrno: FIXED }).safe).toBe(false)
-    expect(evaluateBrotliRuntime({ versions: { node: '24.22.1', deno: '2.5.0' }, blockSwitchErrno: FIXED }).safe).toBe(false)
+    expect(evaluateBrotliRuntime({ versions: { node: '24.22.1', bun: '1.3.0' }, blockSwitchErrno: FIXED, postQuantum: PQ }).safe).toBe(false)
+    expect(evaluateBrotliRuntime({ versions: { node: '24.22.1', deno: '2.5.0' }, blockSwitchErrno: FIXED, postQuantum: PQ }).safe).toBe(false)
+  })
+})
+
+describe('post-quantum capability (tried, not inferred from the version)', () => {
+  it.each([
+    ['ML-KEM-768', { mlKem768: false, mlDsa65: true }],
+    ['ML-DSA-65', { mlKem768: true, mlDsa65: false }],
+    ['ML-KEM-768 and ML-DSA-65', { mlKem768: false, mlDsa65: false }],
+  ])('refuses a fixed, supported Node.js that lacks %s', (missing, pq) => {
+    expect(node('24.22.1', FIXED, pq)).toEqual({
+      safe: false,
+      runtime: 'Node.js 24.22.1',
+      reason: `its node:crypto lacks ${missing}, which ADF needs for post-quantum keys`,
+      remedy: expect.stringMatching(/^Install Node\.js 24\.22\.1\+/),
+    })
+    expect(node('26.12.1', FIXED, pq)).toMatchObject({ safe: false, reason: expect.stringContaining(missing) })
+  })
+
+  it('refuses a fixed Electron whose crypto lacks ML-DSA-65, with the Studio remedy', () => {
+    expect(electron('43.8.3', '150.0.7871.250', '24.22.0', { mlKem768: true, mlDsa65: false })).toMatchObject({
+      safe: false,
+      reason: 'its node:crypto lacks ML-DSA-65, which ADF needs for post-quantum keys',
+      remedy: expect.stringMatching(/^Update ADF Studio/),
+    })
+  })
+
+  it('keeps the earlier reason when the version alone already refuses', () => {
+    expect(node('22.23.4', FIXED, { mlKem768: false, mlDsa65: false })).toMatchObject({ reason: expect.stringMatching(/Node\.js 24 or later/) })
+  })
+
+  it('this runtime generates both key types', () => {
+    expect(() => generateKeyPairSync('ml-kem-768')).not.toThrow()
+    expect(() => generateKeyPairSync('ml-dsa-65')).not.toThrow()
   })
 })
 
@@ -212,5 +252,40 @@ describe('where the floor is written in user docs', () => {
 
   it.each(['README.md', 'docs/cli/index.md'])('%s states the range', (file) => {
     expect(read(file)).toContain(`\`${SAFE_NODE_RANGE}\``)
+  })
+})
+
+describe('post-quantum capability probe', () => {
+  // Drives the real probe (currentFacts) with a node:crypto that cannot
+  // generate one of the two key types, on a runtime that passes the version checks.
+  async function verdictWithout(missing: string) {
+    vi.resetModules()
+    vi.doMock('node:crypto', async (importOriginal) => {
+      const real = await importOriginal<typeof import('node:crypto')>()
+      const generateKeyPairSync = ((type: string, ...rest: unknown[]) => {
+        if (type === missing) throw new Error('unsupported')
+        return (real.generateKeyPairSync as (...a: unknown[]) => unknown)(type, ...rest)
+      }) as typeof real.generateKeyPairSync
+      return { ...real, default: { ...real, generateKeyPairSync }, generateKeyPairSync }
+    })
+    try {
+      const fresh = await import('../../src/main/utils/brotli-runtime-guard')
+      return fresh.brotliRuntimeVerdict()
+    } finally {
+      vi.doUnmock('node:crypto')
+      vi.resetModules()
+    }
+  }
+
+  it('refuses a runtime that cannot generate ML-DSA-65 keys', async () => {
+    const verdict = await verdictWithout('ml-dsa-65')
+    expect(verdict.safe).toBe(false)
+    expect(verdict.safe === false && verdict.reason).toMatch(/lacks ML-DSA-65,/)
+  })
+
+  it('refuses a runtime that cannot generate ML-KEM-768 keys', async () => {
+    const verdict = await verdictWithout('ml-kem-768')
+    expect(verdict.safe).toBe(false)
+    expect(verdict.safe === false && verdict.reason).toMatch(/lacks ML-KEM-768,/)
   })
 })
