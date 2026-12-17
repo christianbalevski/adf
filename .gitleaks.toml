@@ -22,6 +22,11 @@ description = "Key variable names in code, not key values"
 regexTarget = "line"
 regexes = ['''\bprivateKeyPkcs8\b''']
 
+[[allowlists]]
+description = "Envelope v2 algorithm identifier, not a credential"
+regexTarget = "line"
+regexes = ['''\bPASSWORD_SLOT_ALG_V2 = 'scrypt\+aes256gcm'$''']
+
 # Personal details. The repository is public: real tailnet addresses and real
 # agent DIDs never belong in code, docs or placeholders. Use documentation
 # values instead (100.101.102.103, did:key:z6Mk...). tests/ is not scanned

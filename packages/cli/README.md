@@ -15,8 +15,9 @@ the [releases](https://github.com/christianbalevski/adf/releases).
 
 ## Install
 
-`adf` requires Node.js `^22.23.4 || ^24.22.1 || ^26.12.1`. It refuses earlier
-releases and 23.x/25.x because of CVE-2026-111497, and 27+ until tested.
+`adf` requires Node.js `^24.22.1 || ^26.12.1`. It refuses earlier
+releases (before 24, ADF lacks native ML-KEM; earlier 24.x/26.x and 25.x
+because of CVE-2026-111497), and 27+ until tested.
 See [Node.js versions](https://github.com/christianbalevski/adf/blob/main/docs/cli/index.md#nodejs-versions).
 Native modules (SQLite, OS keychain) come
 prebuilt for Windows, macOS (arm64, x64) and Linux (x64, arm64, glibc).

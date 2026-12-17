@@ -1,7 +1,7 @@
 // CVE-2026-111497: the entrypoints refuse a vulnerable runtime before any
 // work. Needs real vulnerable binaries, which CI does not install, so it runs
 // only when they are given:
-//   ADF_TEST_VULNERABLE_NODE=/path/to/node-v22.23.3/bin/node
+//   ADF_TEST_VULNERABLE_NODE=/path/to/node-v24.22.0/bin/node
 //   ADF_TEST_VULNERABLE_ELECTRON=/path/to/electron-v41.10.7/electron
 // Each child gets a throwaway HOME and data dir, which must stay untouched.
 // The fixed side (this runtime) is covered by brotli-runtime-guard.test.ts.

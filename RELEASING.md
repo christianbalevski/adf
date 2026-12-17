@@ -83,8 +83,9 @@ that candidate:
   Keep the website and [CLI guide](docs/cli/index.md#studio-and-the-cli)
   consistent with the [backend guide](docs/guides/studio-backend.md).
 - Copy the exact Node engine range for the version being described and
-  check it against that version's startup guard. v0.8.4 and later declare
-  `^22.23.4 || ^24.22.1 || ^26.12.1`; v0.8.3 and earlier declared `>=22`.
+  check it against that version's startup guard. v0.8.12 and later declare
+  `^24.22.1 || ^26.12.1`; v0.8.4 to v0.8.11 declared `^22.23.4 || ^24.22.1 || ^26.12.1`;
+  v0.8.3 and earlier declared `>=22`.
   `tests/unit/brotli-runtime-guard.test.ts` checks the user docs against
   the engine range; recheck the range for each candidate.
 - Begin the release notes with a short paragraph describing what users can
@@ -239,7 +240,7 @@ The same tag also releases the terminal-only package (daemon + CLI + TUI,
 `npm i -g @agentdocumentformat/cli` → `adf`). The `npm-build` → `npm-smoke` →
 `npm-publish` jobs in `release.yml` bundle it (`npm run build:npm`, output in
 `dist/npm`, version = root `package.json`), install the tarball on Linux,
-macOS and Windows (Node ^22.23.4 and ^24.22.1, the floors
+macOS and Windows (Node ^24.22.1 and ^26.12.1, the floors
 `adf` enforces), boot a daemon, and publish with
 `npm publish --access public` through npm **trusted publishing**: the job
 authenticates with GitHub's OIDC token, so there is no npm token secret, and
