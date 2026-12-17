@@ -46,6 +46,7 @@ import {
   publicKeyToDid,
   type KdfParams
 } from '../crypto/identity-crypto'
+import { createRotationAttestation } from '../services/attestation.service'
 import {
   generateDek,
   createKeySlot,
@@ -1044,6 +1045,18 @@ export class AdfWorkspace {
     const keyPair = adopt ?? generateEd25519KeyPair()
     const rawPubKey = extractRawPublicKey(keyPair.publicKey)
     const did = publicKeyToDid(rawPubKey)
+    // Signed before the rows are overwritten: a key being rotated away signs
+    // the link to its successor. A key that cannot be opened or parsed here
+    // (locked, foreign, wiped, corrupt) signs nothing, and the chain breaks.
+    const previousKey = this.getSigningKeys(derivedKey)?.privateKey
+    let rotation: ReturnType<typeof createRotationAttestation> | null = null
+    if (previousKey) {
+      try {
+        rotation = createRotationAttestation(previousKey, keyPair.privateKey)
+      } catch (err) {
+        console.warn('[AdfWorkspace] The old signing key could not sign the rotation link; the DID chain breaks here:', err)
+      }
+    }
 
     const identityDek = this.envelopeDeks.get('identity')
     if (identityDek) {
@@ -1070,6 +1083,10 @@ export class AdfWorkspace {
     // readonly: identity keys must not be agent-writable via sys_set_meta.
     // Runtime writes bypass tool-layer protection, so reset/re-provision still work.
     this.db.setMeta('adf_did', did, 'readonly')
+    // The signed form of the history entry above: old key → new DID, both
+    // keys signing (verifyRotationChain). Append-only, like every role
+    // but owner/operator.
+    if (rotation) this.db.insertAttestation(rotation)
     return { did }
   }
 

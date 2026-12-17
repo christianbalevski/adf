@@ -82,13 +82,14 @@ const ROLE_TIPS: Record<string, string> = {
   owner: 'Signed by your owner key (derived from your seed phrase): “I own this agent.” Replaced when the agent is re-keyed or claimed.',
   operator: 'Signed by this install’s runtime key: “this installation operates the agent.” Replaced when the agent is re-keyed or claimed.',
   clone: 'Owner-signed provenance from a claim: this identity replaced a prior one. The previous DID is recorded below. Permanent.',
-  rotation: 'Owner-signed record of a key rotation — the DID changed but it’s the same agent. Permanent.',
+  rotation: 'Signed by the previous agent key (the issuer) and by its successor’s key: the subject DID continues the issuer DID. Permanent.',
   runtime: 'Owner-signed delegation certifying a runtime key acts for this owner.',
 }
 const ROLE_SUBTITLES: Record<string, string> = {
   owner: 'Signed by owner key',
   operator: 'Signed by runtime key',
   clone: 'Replaced a previous identity on claim',
+  rotation: 'Signed by the previous and the new agent key',
 }
 const PEER_ROLE_TIP =
   'Peer attestation: another agent signed this statement about this agent. The role’s meaning is defined by the issuing peer, not the runtime.'
@@ -466,8 +467,9 @@ export function IdentityPanel() {
           <div className="space-y-1">
             {attestations.map((att, i) => {
               const expired = !!att.expires_at && Date.parse(att.expires_at) <= Date.now()
-              const stale = did !== null && att.subject !== did
               const isLineage = att.role === 'clone' || att.role === 'rotation'
+              // Lineage records are permanent: an older link names an older DID.
+              const stale = !isLineage && did !== null && att.subject !== did
               return (
                 <div key={i} className="px-2 py-1.5 rounded bg-neutral-50 dark:bg-neutral-800">
                   <div className="flex items-center gap-2">
