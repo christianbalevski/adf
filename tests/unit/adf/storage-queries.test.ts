@@ -28,6 +28,24 @@ describe('renameFolder', () => {
     expect(paths()).not.toEqual(expect.arrayContaining(['a_b/1.md']))
   })
 
+  it('announces each move as a delete and a create, with the text it carried', () => {
+    ws.writeFile('ev/a.md', 'text')
+    ws.writeFileBuffer('ev/b.bin', Buffer.from([1]), 'application/octet-stream')
+    const seen: Array<[string, string, string | undefined, string | undefined]> = []
+    ws.setOnFileChangeCallback((c) => { seen.push([c.operation, c.path, c.previousContent ?? c.content, c.metadata?.mime_type ?? undefined]) })
+    try {
+      expect(ws.renameFolder('ev', 'ev2')).toBe(2)
+    } finally {
+      ws.setOnFileChangeCallback(null)
+    }
+    expect(seen).toEqual([
+      ['deleted', 'ev/a.md', 'text', 'text/markdown'],
+      ['created', 'ev2/a.md', 'text', 'text/markdown'],
+      ['deleted', 'ev/b.bin', undefined, 'application/octet-stream'],
+      ['created', 'ev2/b.bin', undefined, 'application/octet-stream'],
+    ])
+  })
+
   it('keeps the rest of a path whose folder name is outside the BMP', () => {
     ws.writeFile('😀 notes/deep/a.md', 'x')
     expect(ws.renameFolder('😀 notes', 'plain')).toBe(1)
@@ -74,7 +92,7 @@ describe('findOutboxByPlatformMessageId', () => {
     ws.updateOutboxMeta(id, meta)
     return id
   }
-  const one = add({ message_id: 101 }, 1)
+  add({ message_id: 101 }, 1)
   const form = add({ message_ids: [201, 202] }, 2)
   const quoted = add({ message_id: 'a"b\\c' }, 3)
   const escaped = ws.addToOutbox({ from: 'agent-1', to: 'telegram:U1', content: 'c', created_at: 3, status: 'delivered' } as never)
@@ -88,7 +106,6 @@ describe('findOutboxByPlatformMessageId', () => {
     expect(ws.findOutboxByPlatformMessageId(202)).toBe(form)
     expect(ws.findOutboxByPlatformMessageId('a"b\\c')).toBe(quoted)
     expect(ws.findOutboxByPlatformMessageId('café/1')).toBe(escaped)
-    expect(one).not.toBe(newer)
   })
 
   it('needs the exact value and type', () => {

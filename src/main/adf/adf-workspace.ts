@@ -2020,10 +2020,6 @@ export class AdfWorkspace {
     this.emitDataChange('outbox')
   }
 
-  findOutboxByMetaValue(jsonKey: string, value: unknown): string | null {
-    return this.db.findOutboxByMetaValue(jsonKey, value)
-  }
-
   findOutboxByPlatformMessageId(messageId: string | number): string | null {
     return this.db.findOutboxByPlatformMessageId(messageId)
   }

@@ -294,7 +294,7 @@ CREATE INDEX IF NOT EXISTS idx_adf_outbox_status ON adf_outbox(status);
 CREATE INDEX IF NOT EXISTS idx_adf_outbox_thread ON adf_outbox(thread_id);
 CREATE INDEX IF NOT EXISTS idx_adf_outbox_message_id ON adf_outbox(message_id);
 -- created_at is the sort key of every outbox read (getOutboxMessages,
--- getOutboxByStatus, findOutboxByMetaValue); without it each one builds a TEMP
+-- getOutboxByStatus, findOutboxByPlatformMessageId); without it each one builds a TEMP
 -- B-TREE over the whole table.
 CREATE INDEX IF NOT EXISTS idx_adf_outbox_created ON adf_outbox(created_at);
 
@@ -650,7 +650,6 @@ export class AdfDatabase {
     updateOutboxDelivery?: Database.Statement
     updateOutboxDeliveryFull?: Database.Statement
     updateOutboxMeta?: Database.Statement
-    findOutboxByMetaValue?: Database.Statement
     findOutboxByPlatformMessageId?: Database.Statement
     // Audit
     insertAudit?: Database.Statement
@@ -3423,9 +3422,6 @@ export class AdfDatabase {
     this.stmts.updateOutboxMeta = this.db.prepare(
       'UPDATE adf_outbox SET meta = ? WHERE id = ?'
     )
-    this.stmts.findOutboxByMetaValue = this.db.prepare(
-      "SELECT id FROM adf_outbox WHERE json_extract(meta, ?) = ? ORDER BY created_at DESC LIMIT 1"
-    )
     this.stmts.findOutboxByPlatformMessageId = this.db.prepare(`
       SELECT id FROM adf_outbox
       WHERE instr(meta, ?) > 0
@@ -4668,15 +4664,6 @@ export class AdfDatabase {
 
   updateOutboxMeta(id: string, meta: Record<string, unknown>): void {
     this.stmts.updateOutboxMeta!.run(JSON.stringify(meta), id)
-  }
-
-  /**
-   * Find an outbox entry by a specific key/value in its meta JSON.
-   * Returns the outbox ID if found, null otherwise.
-   */
-  findOutboxByMetaValue(jsonKey: string, value: unknown): string | null {
-    const row = this.stmts.findOutboxByMetaValue!.get(`$.${jsonKey}`, value) as { id: string } | undefined
-    return row?.id ?? null
   }
 
   /**

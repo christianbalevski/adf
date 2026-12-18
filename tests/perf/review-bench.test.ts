@@ -98,7 +98,7 @@ describe.skipIf(!RUN)('perf review storage bench', () => {
         content: `reply ${i} `.repeat(20),
         created_at: Date.now() - (OUTBOX_ROWS - i) * 1000,
         status: 'sent',
-        meta: { platform_message_id: `pm-${i}` }
+        meta: { message_id: `pm-${i}` }
       })
     }
     ws.writeFileBuffer('data/big.bin', Buffer.alloc(BIG_FILE_BYTES, 0x61))
@@ -121,11 +121,15 @@ describe.skipIf(!RUN)('perf review storage bench', () => {
   }, 120_000)
 
   it('outbox receipt correlation + listing', () => {
-    time('outbox_find_by_meta', 50, () => ws.findOutboxByMetaValue('platform_message_id', 'pm-17'))
+    // findOutboxByMetaValue is the same lookup on revisions that predate findOutboxByPlatformMessageId.
+    const legacy = ws as unknown as { findOutboxByMetaValue?: (key: string, value: unknown) => string | null }
+    const find = (id: string) => legacy.findOutboxByMetaValue
+      ? legacy.findOutboxByMetaValue('message_id', id)
+      : ws.findOutboxByPlatformMessageId(id)
+    time('outbox_find_by_meta', 50, () => find('pm-17'))
     // Receipts correlate against a just-sent message, so the newest row is the
     // realistic case; pm-17 (oldest) is the worst case for a created_at walk.
-    time('outbox_find_by_meta_recent', 50, () =>
-      ws.findOutboxByMetaValue('platform_message_id', `pm-${OUTBOX_ROWS - 3}`))
+    time('outbox_find_by_meta_recent', 50, () => find(`pm-${OUTBOX_ROWS - 3}`))
     time('outbox_list_all', 5, () => ws.getOutbox().length)
   }, 120_000)
 
