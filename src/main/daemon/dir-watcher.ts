@@ -162,6 +162,7 @@ export class TrackedDirWatcher extends EventEmitter {
     this.roots = roots
     this.rootsKey = key
     this.watchedDepth = depth
+    if (listChanged) invalidateAdfFileScans()
     if (!firstSync && listChanged && opts.announce !== false) {
       this.opts.onTrackedDirectoriesChanged?.(dirs)
       for (const root of roots) if (!before.has(root.canonical)) this.emitRoot(root.stored)

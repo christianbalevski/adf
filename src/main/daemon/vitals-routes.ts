@@ -15,7 +15,7 @@ import { overlayLiveStates } from '../services/agent-vitals'
 import { toDisplayState } from '../../shared/utils/display-state'
 import type { RuntimeAgentRef, RuntimeLiveAgent } from '../runtime/runtime-service'
 import { canonicalizePath } from '../utils/tracked-paths'
-import { listAdfFilesCached } from '../utils/adf-file-scan'
+import { listAdfFilesCached, scanAdfFiles } from '../utils/adf-file-scan'
 import type { MeshAgentStatus } from '../../shared/types/ipc.types'
 import { maxDepthOf, storedDirs, type TrackedDirsSettings } from './tracked-dirs'
 
@@ -101,13 +101,11 @@ async function resolveVitalsFile(
   if (loaded) return { filePath: loaded.filePath }
   if (!settings) return undefined
   let byHandle: string | undefined
-  for (const dir of storedDirs(settings)) {
-    for (const filePath of await listAdfFilesCached(dir, maxDepthOf(settings))) {
-      const meta = await vitals.peekFleetMetaCached(filePath)
-      if (!meta) continue
-      if (meta.agentId === id) return { filePath }
-      if (!byHandle && meta.handle === id) byHandle = filePath
-    }
+  for (const filePath of await scanAdfFiles(storedDirs(settings), maxDepthOf(settings))) {
+    const meta = await vitals.peekFleetMetaCached(filePath)
+    if (!meta) continue
+    if (meta.agentId === id) return { filePath }
+    if (!byHandle && meta.handle === id) byHandle = filePath
   }
   return byHandle ? { filePath: byHandle } : undefined
 }

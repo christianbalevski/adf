@@ -370,7 +370,7 @@ describe('event bridge', () => {
     await expect(idleWait).resolves.toBe('gap')
   })
 
-  it('one oversized frame of the open agent reloads only its chat and config', async () => {
+  it('one oversized frame of the open agent reloads only its chat and config (and its state when a turn waits)', async () => {
     const { pushes, daemon, session, bridge } = setup()
     daemon.routes.set(`GET /agents/${AGENT_1}/loops`, () => ({ agentId: AGENT_1, loops: [{ name: 'main' }] }))
     daemon.routes.set(`GET /agents/${AGENT_1}/chat`, () => ({ agentId: AGENT_1, loop: 'main', chatHistory: { version: 1, uiLog: [{ type: 'assistant', content: 'big' }], llmMessages: [], total: 1, earlierCount: 0 } }))
@@ -381,6 +381,13 @@ describe('event bridge', () => {
     await bridge.handleGap({ reason: 'oversized', dropped: 1, agentId: AGENT_1 })
     expect(daemon.requests.map((r) => r.path)).toEqual([`/agents/${AGENT_1}/loops`, `/agents/${AGENT_1}/chat`, `/agents/${AGENT_1}/config`])
     expect(pushes.map((p) => p.channel)).toEqual([IPC.AGENT_EVENT, IPC.DOC_AGENT_CONFIG_CHANGED])
+    // The lost frame may have ended a waited turn: an agent no longer busy settles it.
+    daemon.routes.set(`GET /agents/${AGENT_1}/status`, () => ({ id: AGENT_1, filePath: FILE_1, name: 'agent-1', handle: 'agent-1', autostart: false, runtimeState: 'idle', targetState: null, loopCount: 1 }))
+    const wait = bridge.waitForTurn(AGENT_1, 'turn_lost')
+    daemon.requests.length = 0
+    await bridge.handleGap({ reason: 'oversized', dropped: 1, agentId: AGENT_1 })
+    expect(daemon.requests.map((r) => r.path).at(-1)).toBe(`/agents/${AGENT_1}/status`)
+    await expect(wait).resolves.toBe('gap')
   })
 
   it('the resync reads every status in one request from a daemon that answers include=status', async () => {

@@ -19,7 +19,8 @@ import { createFakeClientSession, createFakeDaemon } from '../backend/daemon-mod
  *
  * - fleet_map_poll: the daemon's GET /fleet/map body (AgentVitalsService.getFleetStatus
  *   over createDaemonVitalsDeps) on a tracked tree of ~900 folders and 40 agents.
- *   Wall time and event-loop busy time (ELU active) per warm poll.
+ *   The first poll walks the tree; the next ones (within the listing cache's
+ *   15 s) measure wall time and event-loop busy time (ELU active) per poll.
  * - oversized_gap / evicted_gap: HTTP requests and TRACKED_DIRS_CHANGED pushes one
  *   stream gap costs Studio (EventBridge.handleGap) with 20 running agents.
  *   Older code ignores the gap's agentId and `?include=status`, and does the full resync.
@@ -63,7 +64,9 @@ describe.skipIf(!RUN)('fleet bench', () => {
       scanAdfFilesAsync: (dirs: string[], depth?: number) => RuntimeService.prototype.scanAdfFilesAsync.call(null, dirs, depth),
     } as unknown as VitalsRuntime
     const vitals = new AgentVitalsService(createDaemonVitalsDeps({ runtime, settings }))
+    const first = performance.now()
     expect((await vitals.getFleetStatus()).agents).toHaveLength(agents)
+    record('fleet_map_first_poll_wall_ms', performance.now() - first, 'ms (first poll: full walk)')
 
     const walls: number[] = []
     const busy: number[] = []

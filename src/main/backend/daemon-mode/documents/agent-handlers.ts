@@ -267,8 +267,7 @@ export const AGENT_HANDLERS: DaemonHandlerTable = {
   [IPC.BACKGROUND_AGENT_STATUS]: async (ctx) => {
     const client = await ctx.ready()
     const statuses = (await readAgentStatuses(client, (_agent, err) => {
-      if (isNotFound(err)) return null
-      throw err
+      if (!isNotFound(err)) throw err
     })).filter((s) => !!s.filePath)
     ctx.bridge.seed(statuses)
     const loaded = new Set(statuses.map((s) => s.id))

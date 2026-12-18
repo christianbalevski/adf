@@ -4695,7 +4695,7 @@ export class RuntimeService extends EventEmitter {
     return this.collectAdfFiles(dirs, maxDepth)
   }
 
-  /** scanAdfFiles, asynchronous: for HTTP routes and the boot autostart scan. */
+  /** The same scan without blocking (utils/adf-file-scan): for HTTP routes and the boot autostart scan. */
   scanAdfFilesAsync(dirs: string[], maxDepth = 5): Promise<string[]> {
     return scanAdfFiles(dirs, maxDepth)
   }

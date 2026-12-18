@@ -643,7 +643,7 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
     // Learn what already runs and what is pending, without pushing: the
     // renderer pulls its initial state itself.
     try {
-      const statuses = await readAgentStatuses(client, () => null)
+      const statuses = await readAgentStatuses(client)
       bail()
       bridge.seed(statuses)
     } catch (err) {
@@ -940,7 +940,7 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
       w.client = cs
       s.attach(cs)
       try {
-        br.seed(await readAgentStatuses(client, () => null))
+        br.seed(await readAgentStatuses(client))
       } catch (err) {
         log.warn(`[Backend] Agent window ${target.id}: could not list the daemon's agents: ${err instanceof Error ? err.message : String(err)}`)
       }

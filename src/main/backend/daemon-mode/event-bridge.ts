@@ -456,11 +456,7 @@ export class EventBridge {
     if (this.disposed) return Promise.resolve()
     const client = this.deps.client()
     if (gap.reason === 'oversized' && gap.agentId && gap.agentId === this.deps.session.agentId && client) {
-      // One frame of the open agent was too large to stream: only that agent's views are stale.
-      this.log.warn(`[Backend] A frame of the open agent was too large to stream; reloading its chat and config`)
-      for (const w of [...this.commandWaiters]) if (w.agentId === gap.agentId) w.resolve()
-      for (const w of this.waiters) if (w.agentId === gap.agentId) w.lenient = true
-      return this.resyncFocused(client)
+      return this.reloadOpenAgent(client, gap.agentId)
     }
     for (const w of [...this.commandWaiters]) w.resolve()
     this.log.warn(`[Backend] The client event stream lost frames (${gap.reason}${gap.dropped !== undefined ? `, ${gap.dropped} dropped` : ''}); resyncing`)
@@ -890,6 +886,26 @@ export class EventBridge {
     }
   }
 
+  /**
+   * One frame of the open agent was too large to stream: only that agent's
+   * views are stale. Other agents' frames (stubs) are never that large; a
+   * gap that names no agent, or another one, resyncs everything.
+   */
+  private async reloadOpenAgent(client: DaemonClient, agentId: string): Promise<void> {
+    this.log.warn('[Backend] A frame of the open agent was too large to stream; reloading its chat and config')
+    for (const w of [...this.commandWaiters]) if (w.agentId === agentId) w.resolve()
+    const waits = [...this.waiters].filter((w) => w.agentId === agentId)
+    for (const w of waits) w.lenient = true
+    await this.resyncFocused(client)
+    if (waits.length === 0) return
+    // The lost frame may have ended a turn: its waits settle now when the agent is not busy.
+    await this.resyncStep('open agent state', async () => {
+      const status = await client.request<AgentStatus>('GET', `/agents/${encodeURIComponent(agentId)}/status`)
+      if (toDisplayState(String(status.runtimeState)) === 'active') return
+      for (const w of waits) if (w.loop === 'main') w.resolve('gap')
+    })
+  }
+
   /** The open agent's chat (every loop not mid-turn) and config, as the daemon has them now. */
   private async resyncFocused(client: DaemonClient): Promise<void> {
     const focusedId = this.deps.session.agentId
@@ -933,7 +949,6 @@ export class EventBridge {
           unknown.add(s.id)
           this.log.warn(`[Backend] Could not read the state of ${s.filePath ?? s.id} during the resync; it is kept as it was: ${err instanceof Error ? err.message : String(err)}`)
         }
-        return null
       })).filter((s) => !!s.filePath)
       const live = new Set([...statuses.map((s) => s.id), ...unknown])
       const ts = this.now()
