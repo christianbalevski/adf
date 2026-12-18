@@ -30,6 +30,7 @@
     "test:watch": "vitest",
     "bench": "RUN_BENCH=1 NODE_ENV=production vitest run tests/perf/stress-harness.test.ts --reporter=verbose",
     "bench:review": "RUN_BENCH=1 vitest run tests/perf/review-bench.test.ts tests/perf/markdown-stream.test.ts --reporter=verbose",
+    "bench:areas": "RUN_BENCH=1 NODE_ENV=production vitest run tests/perf/boot-bench.test.ts tests/perf/fleet-bench.test.ts tests/perf/inbox-bench.test.ts tests/perf/providers-bench.test.ts tests/perf/renderer-bench.test.ts tests/perf/runtime-bench.test.ts tests/perf/startup-bench.test.ts tests/perf/storage-bench.test.ts tests/perf/tui-bench.test.tsx --maxWorkers=1 --reporter=verbose",
     "bench:daemon-context": "RUN_BENCH=1 NODE_ENV=production vitest run tests/perf/daemon-context-bench.test.ts --maxWorkers=1 --reporter=verbose",
     "bench:studio": "node scripts/bench-studio.mjs",
     "bench:tui": "ADF_BENCH=1 NODE_ENV=production vitest run tests/tui/perf-markdown-window.test.tsx --maxWorkers=1 --reporter=verbose",
