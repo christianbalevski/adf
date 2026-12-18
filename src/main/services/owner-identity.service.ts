@@ -980,8 +980,8 @@ export class OwnerIdentityService {
   /**
    * Boot sweep (§8): provision/seal every tracked .adf, mirroring
    * restampLocalAdfs. Idempotent — files already fully migrated are detected
-   * cheaply and skipped before any key material is touched. Failures are
-   * reported and retried next launch / lazy open.
+   * read-only and never opened. Failures are reported and retried next
+   * launch / lazy open.
    *
    * Unreviewed files are left untouched: a file someone dropped into a
    * tracked directory must go through review + claim before we stamp
@@ -1045,6 +1045,7 @@ export class OwnerIdentityService {
           result.needUpgradeOrReview.push(filePath)
           continue
         }
+        if (status.identitySettled) continue
         // Another connection is writing it: opening would block in the open's
         // own writes for up to 5 s. A named failure, retried at the next boot
         // or open.
@@ -1054,14 +1055,6 @@ export class OwnerIdentityService {
         }
         const workspace = AdfWorkspace.open(filePath)
         try {
-          if (workspace.isPasswordProtected()) continue
-          // Fast path: envelopes present, keys present, nothing plain to seal
-          if (
-            workspace.hasEnvelopes() &&
-            workspace.getIdentityRow('crypto:signing:private_key') !== null &&
-            !workspace.hasUnsealedSecrets()
-          ) continue
-          if (!reviewedIds.has(workspace.getAgentConfig().id)) continue
           const busy = { busyTimeoutMs: SWEEP_BUSY_TIMEOUT_MS }
           const { keysGenerated, sealed } = opts.provision ? opts.provision(workspace, busy) : this.ensureWorkspaceIdentity(workspace, busy)
           if (keysGenerated) result.provisioned++
