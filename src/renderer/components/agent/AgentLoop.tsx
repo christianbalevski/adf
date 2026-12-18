@@ -925,7 +925,13 @@ function LoopStream({ loop }: { loop: string }) {
   const messageQueue = useMessageQueueStore((s) => selectQueue(s, agentKeyOpen, loop))
   const removeQueued = useMessageQueueStore((s) => s.remove)
   const setLog = useAgentStore((s) => s.setLog)
-  const config = useAgentStore((s) => s.config)
+  // Parts of the config, not the config: AgentConfig replaces it on every
+  // keystroke, and selecting it re-rendered this whole stream on each.
+  const hasConfig = useAgentStore((s) => s.config !== null)
+  const model = useAgentStore((s) => s.config?.model)
+  const commands = useAgentStore((s) => s.config?.commands)
+  const hostAutonomous = useAgentStore((s) => s.config?.autonomous === true)
+  const sideLoopConfig = useAgentStore((s) => (isMainLoop ? undefined : s.config?.loops?.find((l) => l.name === loop)))
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -1092,12 +1098,10 @@ function LoopStream({ loop }: { loop: string }) {
   // A turn that can be stopped: working, or waiting on the owner (approval, question, suspend).
   const turnRunning = state === 'active' || state === 'suspended'
   // Side loops never inherit the host's autonomy (derive-loop-config).
-  const autonomous = isMainLoop
-    ? config?.autonomous === true
-    : config?.loops?.find((l) => l.name === loop)?.autonomous === true
+  const autonomous = isMainLoop ? hostAutonomous : sideLoopConfig?.autonomous === true
   // The main process refuses a send to a disabled loop ("loop is disabled"),
   // so its composer says so up front instead of letting the send fail.
-  const loopDisabled = !isMainLoop && config?.loops?.find((l) => l.name === loop)?.enabled === false
+  const loopDisabled = sideLoopConfig?.enabled === false
 
   // Every step stays in the transcript, including calls whose results have
   // not arrived. Agent activity outlives a tool's execution and result.
@@ -1504,7 +1508,7 @@ function LoopStream({ loop }: { loop: string }) {
   const setState = useAgentStore((s) => s.setState)
 
   // The connector's media narrowed by the toggles, asked of the runtime (no
-  // copy of the connector table here). Re-asked when the config, the loop or
+  // copy of the connector table here). Re-asked when the model, the loop or
   // its state changes: a model switch rebuilds the connector.
   useEffect(() => {
     let cancelled = false
@@ -1512,13 +1516,13 @@ function LoopStream({ loop }: { loop: string }) {
       .then((status) => { if (!cancelled) setLoopMedia(status?.media ?? null) })
       .catch(() => { if (!cancelled) setLoopMedia(null) })
     return () => { cancelled = true }
-  }, [config, loop, state, filePath])
+  }, [model, sideLoopConfig, loop, state, filePath])
 
   const media = useMemo(() => composerMedia(loopMedia, {
-    image: config?.model.multimodal?.image ?? config?.model.vision ?? false,
-    audio: config?.model.multimodal?.audio ?? false,
-    video: config?.model.multimodal?.video ?? false,
-  }), [config, loopMedia])
+    image: model?.multimodal?.image ?? model?.vision ?? false,
+    audio: model?.multimodal?.audio ?? false,
+    video: model?.multimodal?.video ?? false,
+  }), [model, loopMedia])
 
 
   // Side loops are addressed as `agent:loop` (e.g. "aom:reflection") so the
@@ -1533,7 +1537,7 @@ function LoopStream({ loop }: { loop: string }) {
   // compose a message and hand it to the ordinary send path. Nothing here
   // executes skill text — the catalog is read as data and painted as labels.
   const [skillEntries, setSkillEntries] = useState<RegistryEntry[]>([])
-  const slashCommands = useMemo(() => buildSlashCommands(skillEntries, config?.commands ?? [], { agentRunning: agentState !== 'off' }), [skillEntries, config?.commands, agentState])
+  const slashCommands = useMemo(() => buildSlashCommands(skillEntries, commands ?? [], { agentRunning: agentState !== 'off' }), [skillEntries, commands, agentState])
   const [slashActive, setSlashActive] = useState(0)
   const [slashDismissed, setSlashDismissed] = useState(false)
 
@@ -1717,7 +1721,7 @@ function LoopStream({ loop }: { loop: string }) {
   // sheet, the lot. Main loop only, taken exactly once per file.
   const pendingFirstMessage = useAppStore((s) => s.pendingFirstMessage)
   useEffect(() => {
-    if (!isMainLoop || !filePath || !config || starting) return
+    if (!isMainLoop || !filePath || !hasConfig || starting) return
     if (!pendingFirstMessage || pendingFirstMessage.filePath !== filePath) return
     const pending = useAppStore.getState().takePendingFirstMessage(filePath)
     if (!pending) return
@@ -1740,7 +1744,7 @@ function LoopStream({ loop }: { loop: string }) {
       await sendWithRecovery(filePath, loop, () => sendUserMessage(text, buildContentBlocks(text, items), []), () => restoreFailedSend(text, items))
     })()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isMainLoop, filePath, config, starting, pendingFirstMessage])
+  }, [isMainLoop, filePath, hasConfig, starting, pendingFirstMessage])
 
   /**
    * Run one palette row.

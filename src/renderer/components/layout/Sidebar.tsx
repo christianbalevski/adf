@@ -2,7 +2,9 @@ import { useState, useEffect, useMemo, useCallback, useRef, memo } from 'react'
 import { useAppStore } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
 import { useMessageQueueStore } from '../../stores/message-queue.store'
+import { useShallow } from 'zustand/react/shallow'
 import { useAgentStore } from '../../stores/agent.store'
+import type { AgentConfig } from '../../../shared/types/adf-v02.types'
 import { useAdfFile } from '../../hooks/useAdfFile'
 import { useTrackedDirs, useAutoRefresh } from '../../hooks/useTrackedDirs'
 import { useTrackedDirsStore } from '../../stores/tracked-dirs.store'
@@ -50,6 +52,19 @@ type RowRuntime = RuntimeId | undefined
 const rowKey = (runtimeId: RowRuntime, filePath: string): string => agentKey({ runtimeId, filePath })
 
 /** Why another runtime's row does not drag out (multi-runtime.md §8.3): a drag-out is a file of this computer. */
+/**
+ * The open agent's config fields a row shows, as primitives: AgentConfig
+ * replaces the config object on every keystroke, and a row selecting it
+ * re-rendered on each.
+ */
+const selectRowConfig = (s: { config: AgentConfig | null }) => ({
+  autonomous: s.config?.autonomous,
+  icon: s.config?.icon,
+  id: s.config?.id,
+  receive: s.config?.messaging?.receive,
+  sendMode: s.config?.messaging?.mode,
+})
+
 export const REMOTE_DRAG_TIP = 'Drag out: Local only'
 
 /**
@@ -1590,7 +1605,7 @@ const AgentFileRow = memo(function AgentFileRow({
   )
   const isStarting = useAppStore((s) => s.startingFilePaths.has(key))
   const isStopping = useAppStore((s) => s.stoppingFilePaths.has(key))
-  const agentConfig = useAgentStore((s) => isActive ? s.config : null)
+  const agentConfig = useAgentStore(useShallow((s) => (isActive ? selectRowConfig(s) : null)))
   // Same as the rail: the request the agent is blocked on, oldest first (on this row's runtime).
   const waiting = useApprovalsStore((s) => blockingKind(s.approvals.find((n) => n.filePath === file.filePath && n.runtimeId === runtimeId)?.kind))
   const inWindow = useInAgentWindow(file.filePath, file.agentId, runtimeId)
@@ -1620,10 +1635,10 @@ const AgentFileRow = memo(function AgentFileRow({
   const iconSeed = isActive ? (agentConfig?.id || file.filePath) : (file.agentId || file.filePath)
 
   const canReceive = isActive
-    ? (agentConfig?.messaging?.receive ?? false)
+    ? (agentConfig?.receive ?? false)
     : (status?.canReceive ?? file.canReceive ?? false)
   const sendMode = isActive
-    ? agentConfig?.messaging?.mode
+    ? agentConfig?.sendMode
     : (status?.sendMode ?? file.sendMode)
 
   // Drag the row out of the app: a consistent snapshot of the .adf lands
@@ -1836,7 +1851,7 @@ const RailAvatar = memo(function RailAvatar({
   const foregroundActiveLoops = useAgentStore((s) =>
     isActive ? Object.values(s.sideLoops).filter((l) => l.state === 'active').length : 0
   )
-  const agentConfig = useAgentStore((s) => isActive ? s.config : null)
+  const agentConfig = useAgentStore(useShallow((s) => (isActive ? selectRowConfig(s) : null)))
   const isStarting = useAppStore((s) => s.startingFilePaths.has(rowKey(runtimeId, file.filePath)))
   const isStopping = useAppStore((s) => s.stoppingFilePaths.has(rowKey(runtimeId, file.filePath)))
   // Oldest first, like the snapshot: the request the agent is blocked on.

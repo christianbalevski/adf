@@ -29,6 +29,7 @@ import { requestSettingsRuntime } from '../../stores/settings-runtime.store'
 import { apiFor, openApi } from '../../utils/runtime-api'
 import { isAgentWindow, windowRuntime } from '../../utils/window-kind'
 import { LOCAL_RUNTIME, type RuntimeId } from '../../../shared/runtime-tag'
+import type { AgentConfig } from '../../../shared/types/adf-v02.types'
 
 function contextGaugeTooltip(u: TokenUsage, estimate: number | null, threshold: number): string {
   // The full breakdown lives in the click-through modal — keep the hover terse.
@@ -231,12 +232,19 @@ function MeshIcon() {
   )
 }
 
+/**
+ * The model of the loop on screen: an inner loop may think with its own, and
+ * inherits the host's when it declares none.
+ */
+function viewedModelOf(s: { config: AgentConfig | null; viewedLoop: string }): AgentConfig['model'] | undefined {
+  return (s.viewedLoop !== MAIN_LOOP && s.config?.loops?.find((l) => l.name === s.viewedLoop)?.model) || s.config?.model
+}
+
 export function StatusBar() {
   const compact = useCompactWebLayout()
   const moreRef = useRef<HTMLButtonElement>(null)
   const [moreAt, setMoreAt] = useState<{ x: number; y: number } | null>(null)
   useEffect(() => { if (!compact) setMoreAt(null) }, [compact])
-  const config = useAgentStore((s) => s.config)
   // The gauge is about ONE context window, and each loop has its own — so it
   // follows the loop tab the user is looking at. `viewedLoop` is `main` until
   // the loops panel says otherwise, which is exactly the old behaviour.
@@ -276,12 +284,12 @@ export function StatusBar() {
   // Same resolution order as the executor's pre-flight guard. The host figure
   // is passed to the modal as its baseline; the gauge itself scales against
   // whichever loop is on screen (an inner loop may compact at its own point).
-  const compactThreshold = resolveLoopThreshold(config, MAIN_LOOP)
-  const viewedThreshold = resolveLoopThreshold(config, viewedLoop)
-  // Same follow-the-tab rule for the model: an inner loop may think with its
-  // own, and inherits the host's when it declares none.
-  const viewedModel =
-    (viewedLoop !== MAIN_LOOP && config?.loops?.find((l) => l.name === viewedLoop)?.model) || config?.model
+  // Each is a primitive selected from the config, not the config itself:
+  // AgentConfig replaces that on every keystroke.
+  const compactThreshold = useAgentStore((s) => resolveLoopThreshold(s.config, MAIN_LOOP))
+  const viewedThreshold = useAgentStore((s) => resolveLoopThreshold(s.config, s.viewedLoop))
+  const viewedModelId = useAgentStore((s) => viewedModelOf(s)?.model_id)
+  const viewedProvider = useAgentStore((s) => viewedModelOf(s)?.provider)
 
   const handleSave = async () => {
     // The open agent's runtime: in the main window, the agent it has open.
@@ -337,13 +345,13 @@ export function StatusBar() {
       {!compact && <div className={`w-px h-3.5 shrink-0 bg-[var(--adf-ui-border)] ${TIGHT_HIDE}`} />}
       {/* The model sits beside the gauge: the percentage is of its window. */}
       {compact
-        ? <span className="min-w-0 flex-1 truncate" title={viewedModel?.model_id}>{viewedModel?.model_id ?? 'No model'}</span>
+        ? <span className="min-w-0 flex-1 truncate" title={viewedModelId}>{viewedModelId ?? 'No model'}</span>
         : generationTiming
-          ? <ModelWithSpeed model={viewedModel?.model_id ?? 'No model'} timing={generationTiming} />
-          : <MiddleTruncate text={viewedModel?.model_id ?? 'No model'} className={`max-w-[240px] ${TIGHT_HIDE}`} />}
+          ? <ModelWithSpeed model={viewedModelId ?? 'No model'} timing={generationTiming} />
+          : <MiddleTruncate text={viewedModelId ?? 'No model'} className={`max-w-[240px] ${TIGHT_HIDE}`} />}
       <ContextGauge
         compact={compact}
-        model={viewedModel?.model_id}
+        model={viewedModelId}
         tokenUsage={tokenUsage}
         tokenEstimate={tokenEstimate}
         threshold={viewedThreshold}
@@ -351,7 +359,7 @@ export function StatusBar() {
         onOpenBreakdown={() => setBreakdownOpen(true)}
       />
       {/* The subscription the model draws on, when it is one: its tightest quota window. */}
-      {!compact && <SubscriptionPill providerId={viewedModel?.provider} runtimeId={openRuntimeId} api={isAgentWindow ? window.adfApi : apiFor(openRuntimeId)} />}
+      {!compact && <SubscriptionPill providerId={viewedProvider} runtimeId={openRuntimeId} api={isAgentWindow ? window.adfApi : apiFor(openRuntimeId)} />}
       <ContextBreakdownModal
         open={breakdownOpen}
         onClose={() => setBreakdownOpen(false)}
