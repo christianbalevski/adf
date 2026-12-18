@@ -9,7 +9,7 @@
  * file or in memory.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -309,16 +309,18 @@ describe('K12: trust-daemon and untrust-daemon (owner actions)', () => {
     for (const file of [free, leased, held]) expect(hasWorkingSlot(file, old.label, old.privateKey)).toBe(true)
 
     d.identity.untrustDaemon()
+    // The sweep lists canonical paths (temp dirs can be 8.3 short names on Windows).
+    const canon = (p: string) => realpathSync.native(p)
     const leasedChecks: string[] = []
     const result = await d.identity.sweepRevokedSlots([held], {
       leasedElsewhere: async (filePath) => {
-        leasedChecks.push(filePath)
-        return filePath === leased ? 'agent-2 is running in ADF Studio (pid 4242)' : null
+        leasedChecks.push(canon(filePath))
+        return canon(filePath) === canon(leased) ? 'agent-2 is running in ADF Studio (pid 4242)' : null
       },
     })
     expect(result.cleaned).toBe(1)
-    expect(result.skipped.sort()).toEqual([held, leased].sort())
-    expect(leasedChecks).not.toContain(held)
+    expect(result.skipped.map(canon).sort()).toEqual([held, leased].map(canon).sort())
+    expect(leasedChecks).not.toContain(canon(held))
     expect(hasWorkingSlot(free, old.label, old.privateKey)).toBe(false)
     expect(hasWorkingSlot(leased, old.label, old.privateKey)).toBe(true)
     expect(hasWorkingSlot(held, old.label, old.privateKey)).toBe(true)

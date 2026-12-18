@@ -48,7 +48,7 @@ async function providerFactoryLoadMs(): Promise<number> {
       `console.log(Number(process.hrtime.bigint() - t) / 1e6)`,
     ].join('\n'))
     const runs: number[] = []
-    for (let i = 0; i < 7; i++) runs.push(Number(execFileSync(process.execPath, [runner], { encoding: 'utf8' }).trim()))
+    for (let i = 0; i < 7; i++) runs.push(Number(execFileSync(process.execPath, [runner], { encoding: 'utf8', windowsHide: true }).trim()))
     return runs.sort((a, b) => a - b)[3]
   } finally {
     rmSync(dir, { recursive: true, force: true })
