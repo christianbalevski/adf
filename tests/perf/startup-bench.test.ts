@@ -44,6 +44,7 @@ function coldLoad(file: string): { ms: number; requested: string[] } {
     cwd: ROOT,
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
     encoding: 'utf8',
+    windowsHide: true,
   })
   return JSON.parse(out) as { ms: number; requested: string[] }
 }
