@@ -1825,7 +1825,7 @@ describe('daemon HTTP API', () => {
     const identityOf = (ownerDid: string) => ({
       getOwnerDid: () => ownerDid,
       getRuntimeDid: () => 'did:key:z6MkRuntime',
-      getOwnerEncPrivateKey: () => null,
+      hasOwnerKey: () => false,
     })
     const reviewVia = async (opts: { identity?: ReturnType<typeof identityOf>; settings?: ConstructorParameters<typeof RuntimeService>[0]['settings'] }) => {
       const server = createDaemonHttpApi(

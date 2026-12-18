@@ -2639,7 +2639,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       credentialsEnvelope: workspace.getEnvelopeState('credentials'),
       sharePasswordSet: credentialSlots.some((s) => s.type === 'password'),
       filePasswordProtected: workspace.isPasswordProtected(),
-      ownerKeyAvailable: svc.getOwnerEncPrivateKey() !== null
+      ownerKeyAvailable: svc.hasOwnerKey()
     })
     // Provider usability: can this install actually run the agent's model?
     // Resolve the configured provider id against local settings, falling

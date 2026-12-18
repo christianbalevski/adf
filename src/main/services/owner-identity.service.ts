@@ -484,8 +484,8 @@ export class OwnerIdentityService {
     try {
       // A file another connection is writing is not waited on: the next open retries.
       const upgraded = upgradeOwnAttestations(workspace, [
-        { did: this.getOwnerDid(), privateKey: this.getOwnerSigningKey() },
-        { did: this.getRuntimeDid(), privateKey: this.getRuntimeSigningKey() },
+        { did: this.getOwnerDid(), privateKey: () => this.getOwnerSigningKey() },
+        { did: this.getRuntimeDid(), privateKey: () => this.getRuntimeSigningKey() },
       ], PROVISION_BUSY_TIMEOUT_MS)
       if (upgraded > 0) console.log(`[OwnerIdentity] Re-signed ${upgraded} attestation(s) as v2 in ${workspace.getFilePath()}`)
     } catch (err) {
@@ -555,6 +555,11 @@ export class OwnerIdentityService {
   getOwnerEncPublicKey(): Buffer | null {
     const b64 = this.settings.get('ownerEncPublicKey') as string | undefined
     return b64 ? Buffer.from(b64, 'base64') : null
+  }
+
+  /** Whether the owner keys can be derived here (the seed phrase is stored and readable), without deriving them. */
+  hasOwnerKey(): boolean {
+    return this.settings.secretStatus('ownerMnemonic') === 'ok'
   }
 
   /** Derive the owner X25519 private key from the mnemonic. Recovery path only; never cached. */

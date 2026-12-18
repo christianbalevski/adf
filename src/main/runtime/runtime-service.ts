@@ -153,7 +153,7 @@ export interface RuntimeSettingsStore {
   getOwnerIdentity?(): {
     getOwnerDid(): string
     getRuntimeDid(): string
-    getOwnerEncPrivateKey?(): Buffer | null
+    hasOwnerKey?(): boolean
     getOwnerSigningKey(): Buffer | null
     getRuntimeSigningKey(): Buffer | null
   }
@@ -1866,7 +1866,7 @@ export class RuntimeService extends EventEmitter {
       credentialsEnvelope: workspace.getEnvelopeState('credentials'),
       sharePasswordSet: (workspace.readEnvelopeSlots('credentials') ?? []).some((slot) => slot.type === 'password'),
       filePasswordProtected: workspace.isPasswordProtected(),
-      ownerKeyAvailable: owner?.getOwnerEncPrivateKey?.() != null,
+      ownerKeyAvailable: owner?.hasOwnerKey?.() ?? false,
     }))
   }
 
