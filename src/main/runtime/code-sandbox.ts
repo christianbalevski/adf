@@ -132,7 +132,7 @@ export interface ExecuteOptions {
    * sandbox, and a function left over from another file must not answer.
    */
   persist?: boolean
-  /** Run the code as a lambda file and make this call into it (lambdaCallCode). */
+  /** Run the code as a lambda file and make this call into it (lambdaCallCode); `persist` does not apply. */
   call?: LambdaCall
 }
 

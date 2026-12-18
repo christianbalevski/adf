@@ -29,6 +29,13 @@ describe('ExecuteOptions.call', () => {
     expect(result.error).toBe('Function "other" not found in "lib/a.ts".')
   })
 
+  it('never writes a function name that is not an identifier into the code', async () => {
+    const result = await service.execute('lambda-call-3', source, 10_000, undefined, undefined, {
+      call: { fn: 'main);globalThis.pwned=1;(main', arg: {}, missing: 'not a function name' },
+    })
+    expect(result.error).toBe('not a function name')
+  })
+
   it('appends the call after the transformed file', () => {
     const code = lambdaCallCode(source, { fn: 'main', arg: { n: 1 }, missing: 'm' })
     expect(code).not.toContain('import {')

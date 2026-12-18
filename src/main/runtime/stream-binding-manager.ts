@@ -314,16 +314,15 @@ export class StreamBindingManager {
 
     source.onData((data) => {
       if (binding.terminating || binding.status !== 'active') return
-      const bytes = Buffer.from(data)
-
-      if (pump.queuedBytes + bytes.byteLength > highWater && !canPause) {
+      if (pump.queuedBytes + data.byteLength > highWater && !canPause) {
         // Unpausable source over budget — shed load rather than grow forever.
         binding.drops.count += 1
         return
       }
 
-      pump.queue.push(bytes)
-      pump.queuedBytes += bytes.byteLength
+      // Endpoints hand over fresh chunks they never reuse: queued as is, uncopied.
+      pump.queue.push(data)
+      pump.queuedBytes += data.byteLength
       if (canPause && !pump.paused && pump.queuedBytes >= highWater) {
         pump.paused = true
         try { source.pause?.() } catch { /* pausing is best effort */ }

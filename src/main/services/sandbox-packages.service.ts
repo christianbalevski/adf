@@ -281,7 +281,10 @@ export class SandboxPackagesService {
         size_mb: Math.round(sizeMb * 10) / 10
       }
       manifest.packages[name] = entry
-      this.saveManifest(manifest)
+      // Saved from a fresh read: an install may have written it during the walk.
+      const current = this.loadManifest()
+      current.packages[name] = entry
+      this.saveManifest(current)
       console.log(`${LOG_TAG} Reconciled ${name}@${version} from installed package directory`)
       return entry
     } catch {
@@ -464,17 +467,21 @@ export class SandboxPackagesService {
     return await this.getDirSizeBytes(join(this.getBaseDir(), 'node_modules')) / (1024 * 1024)
   }
 
-  /** Total size of the files under `dir`; 0 when it can't be read. */
+  /** Total size of the files under `dir`; a directory that can't be read counts as empty. */
   private async getDirSizeBytes(dir: string): Promise<number> {
     let entries: Dirent[]
     try {
-      entries = await readdir(dir, { recursive: true, withFileTypes: true })
+      entries = await readdir(dir, { withFileTypes: true })
     } catch {
       return 0
     }
-    const sizes = await Promise.all(entries.filter(e => e.isFile()).map(e =>
-      stat(join(e.parentPath, e.name)).then(s => s.size, () => 0)))
-    return sizes.reduce((sum, size) => sum + size, 0)
+    const files = await Promise.all(entries.filter(e => e.isFile()).map(e =>
+      stat(join(dir, e.name)).then(s => s.size, () => 0)))
+    let total = files.reduce((sum, size) => sum + size, 0)
+    for (const e of entries) {
+      if (e.isDirectory()) total += await this.getDirSizeBytes(join(dir, e.name))
+    }
+    return total
   }
 
   // ---------------------------------------------------------------------------

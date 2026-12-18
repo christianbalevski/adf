@@ -29,8 +29,8 @@ import type { LLMProvider } from '../../src/main/providers/provider.interface'
 
 /**
  * Runtime hot-path benchmarks (opt-in: RUN_BENCH=1). Every op goes through a
- * public API that exists before and after the perf/r12-runtime fixes, so the
- * same file compares origin/main with the branch. "main ms" is main-thread busy
+ * public API that exists on both sides of the lambda-call and diff changes,
+ * so the same file compares any two revisions. "main ms" is main-thread busy
  * time (event-loop utilization) — sandbox workers run off it. Medians of RUNS.
  * Results go to BENCH_OUT as JSON when set.
  */
