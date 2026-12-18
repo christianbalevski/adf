@@ -41,7 +41,8 @@ export function mountMarkdown(initial: MarkdownFrame, windowed: boolean) {
   let root: DOMElement | null = null
   const themes = [createTheme({ mono: true }), createTheme({ mono: false })]
   const view = ({ text, width = 118, height = 28, clip = 0, selected = false, mono = true, thinking = false }: MarkdownFrame) => {
-    const item: AssistantItem | ThinkingItem = { id: 'live', at: 1, kind: thinking ? 'thinking' : 'assistant', text, streaming: true }
+    // A finished thinking block: no spinner frame to differ between mounts.
+    const item: AssistantItem | ThinkingItem = thinking ? { id: 'live', at: 1, kind: 'thinking', text, streaming: false } : { id: 'live', at: 1, kind: 'assistant', text, streaming: true }
     return <ThemeContext.Provider value={themes[mono ? 0 : 1]}><Box ref={node => { root = node }} width={width} height={height} overflow="hidden" justifyContent="flex-end" flexDirection="column"><Box flexDirection="column" flexShrink={0} marginBottom={-clip}><TranscriptItemView item={item} width={width} selected={selected} expanded={false} showThinking={thinking} queued={false} viewportHeight={windowed ? height : undefined} clipBottom={clip} /></Box></Box></ThemeContext.Provider>
   }
   const instance = render(view(initial), { stdout: output as unknown as NodeJS.WriteStream, stdin: new Input() as unknown as NodeJS.ReadStream, stderr: output as unknown as NodeJS.WriteStream, debug: true, interactive: true, exitOnCtrlC: false, patchConsole: false })

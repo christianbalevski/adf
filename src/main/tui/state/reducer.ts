@@ -383,11 +383,12 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         return { ...t, items }
       })
     case 'event':
-      return applyEvent(state, action.frame.event, !isSynthetic(action.frame))
-    case 'events':
-      return action.frames.reduce((next, frame) => applyEvent(next, frame.event, !isSynthetic(frame)), state)
+    case 'events': {
+      const frames = action.type === 'event' ? [action.frame] : action.frames
+      return frames.reduce((next, frame) => applyEvent(next, frame.event), logEvents(state, frames))
+    }
     case 'activity/note':
-      return { ...state, activity: pushBounded(state.activity, { id: localId('a'), at: Date.now(), agentId: null, loop: MAIN_LOOP, type: action.kind, summary: action.text }, MAX_ACTIVITY) }
+      return { ...state, activity: appendBounded(state.activity, [{ id: localId('a'), at: Date.now(), agentId: null, loop: MAIN_LOOP, type: action.kind, summary: action.text }], MAX_ACTIVITY) }
     case 'viewState/set':
       return { ...state, viewState: { ...state.viewState, [action.view]: action.value } }
     default:
@@ -420,22 +421,29 @@ function isSynthetic(frame: DaemonEventFrame): boolean {
   return (frame as LiveFrame).synthetic === true
 }
 
-function applyEvent(state: TuiState, event: UmbilicalEvent, log = true): TuiState {
-  const agentId = event.agent_id ?? null
-  const loop = eventLoop(event)
-  let next: TuiState = log ? {
+/** The daemon's frames (not the app's own) onto the activity log and the event tail, once per batch. */
+function logEvents(state: TuiState, frames: DaemonEventFrame[]): TuiState {
+  const events = frames.filter(frame => !isSynthetic(frame)).map(frame => frame.event)
+  if (events.length === 0) return state
+  return {
     ...state,
-    activity: pushBounded(state.activity, {
+    activity: appendBounded(state.activity, events.map(event => ({
       id: localId('a'),
       at: event.timestamp || Date.now(),
-      agentId,
-      loop,
+      agentId: event.agent_id ?? null,
+      loop: eventLoop(event),
       type: event.event_type,
       summary: summarizeEvent(event),
-    }, MAX_ACTIVITY),
-    lastEvents: pushBounded(state.lastEvents, event, MAX_LAST_EVENTS),
-  } : state
-  if (!agentId || !next.agents[agentId]) return next
+    })), MAX_ACTIVITY),
+    lastEvents: appendBounded(state.lastEvents, events, MAX_LAST_EVENTS),
+  }
+}
+
+function applyEvent(state: TuiState, event: UmbilicalEvent): TuiState {
+  const agentId = event.agent_id ?? null
+  const loop = eventLoop(event)
+  if (!agentId || !state.agents[agentId]) return state
+  let next = state
   const p = event.payload ?? {}
 
   switch (event.event_type) {
@@ -564,10 +572,8 @@ function patchLoop(
   })
 }
 
-function pushBounded<T>(list: T[], item: T, max: number): T[] {
-  const next = list.length >= max ? list.slice(list.length - max + 1) : list.slice()
-  next.push(item)
-  return next
+function appendBounded<T>(list: T[], items: T[], max: number): T[] {
+  return list.slice(Math.max(0, list.length + items.length - max)).concat(items.slice(-max))
 }
 
 function num(value: unknown): number {

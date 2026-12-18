@@ -2,7 +2,7 @@
 // raw state tree — so the contract stays stable while the tree evolves.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { MAIN_LOOP } from '../api/types'
+import { MAIN_LOOP, type UmbilicalEvent } from '../api/types'
 import { emptyTranscript } from './transcript'
 import { shallowEqual, useStore, useTuiSelector } from './store'
 import { transcriptKey, type AgentEntry, type FocusZone, type LoopState, type Transcript, type TuiState } from './types'
@@ -107,10 +107,6 @@ export function useTopOverlay() {
   return useTuiSelector(s => s.overlays[s.overlays.length - 1])
 }
 
-export function useActivity() {
-  return useTuiSelector(s => s.activity)
-}
-
 /** Total pending approvals + asks across the fleet. */
 export function usePendingHilCount(): number {
   return useTuiSelector(s => {
@@ -162,4 +158,39 @@ export function useThrottledSelector<T>(selector: (state: TuiState) => T, ms = 1
     return () => { unsubscribe(); if (timer) clearTimeout(timer) }
   }, [store, ms])
   return value
+}
+
+/** The events after `seen` in the event tail (all of it once `seen` has left the tail). */
+export function eventsAfter(events: UmbilicalEvent[], seen: UmbilicalEvent | undefined): UmbilicalEvent[] {
+  return events.at(-1) === seen ? [] : events.slice((seen ? events.lastIndexOf(seen) : -1) + 1)
+}
+
+/**
+ * Calls `onEvents` with each batch of daemon events as it arrives. Reads only
+ * the new events and does not re-render the caller.
+ */
+export function useDaemonEvents(onEvents: (events: UmbilicalEvent[]) => void): void {
+  const store = useStore()
+  const handler = useRef(onEvents)
+  handler.current = onEvents
+  useEffect(() => {
+    let seen = store.getState().lastEvents.at(-1)
+    return store.subscribe(() => {
+      const events = store.getState().lastEvents
+      const fresh = eventsAfter(events, seen)
+      seen = events.at(-1)
+      if (fresh.length) handler.current(fresh)
+    })
+  }, [store])
+}
+
+/** A function that runs `fn` once, `ms` after the first call of a burst. */
+export function useCoalesced(fn: () => void, ms: number): () => void {
+  const latest = useRef(fn)
+  latest.current = fn
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
+  return useCallback(() => {
+    timer.current ??= setTimeout(() => { timer.current = null; latest.current() }, ms)
+  }, [ms])
 }

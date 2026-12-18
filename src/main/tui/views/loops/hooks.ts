@@ -3,9 +3,9 @@
 // refetched on the relevant umbilical events and after every mutation the
 // view (or a /timer command) makes. Read failures render inline.
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useClient, useTuiSelector } from '../../state/store'
-import { useViewState } from '../../state/hooks'
+import { useDaemonEvents, useViewState } from '../../state/hooks'
 import type { TuiActions } from '../../state/store'
 import type { TuiState } from '../../state/types'
 import type { AgentTriggersDiagnostics, LoopPage, Timer } from '../../api/types'
@@ -26,16 +26,14 @@ export function useLoopsRev(): number {
 }
 
 /** Changes whenever an event of one of `types` arrives for `agentId` (null = any agent). */
-export function useEventTick(agentId: string | null | undefined, types: string[]): string {
+export function useEventTick(agentId: string | null | undefined, types: string[]): number {
+  const [tick, setTick] = useState(0)
   const key = types.join('|')
-  return useTuiSelector(s => {
-    for (let i = s.lastEvents.length - 1; i >= 0; i--) {
-      const e = s.lastEvents[i]
-      if (agentId !== undefined && agentId !== null && e.agent_id !== agentId) continue
-      if (key.split('|').includes(e.event_type)) return `${e.agent_id ?? ''}:${e.seq}:${e.timestamp}`
-    }
-    return ''
+  const wanted = useMemo(() => new Set(types), [key])
+  useDaemonEvents(events => {
+    if (events.some(e => wanted.has(e.event_type) && (!agentId || e.agent_id === agentId))) setTick(n => n + 1)
   })
+  return tick
 }
 
 /** Re-render every `ms` so relative times ("in 12m") stay honest. */

@@ -9,8 +9,8 @@ import { useEffect, useMemo, useState } from 'react'
 import { Box, Text } from 'ink'
 import { useTheme } from '../../app/theme'
 import { useKeys } from '../../app/keys'
-import { useActions, useStore } from '../../state/store'
-import { useAgent } from '../../state/hooks'
+import { useActions } from '../../state/store'
+import { useAgent, useCoalesced, useDaemonEvents } from '../../state/hooks'
 import { List } from '../../ui/List'
 import { TextInput } from '../../ui/TextInput'
 import { formatAgo, formatClock, truncate } from '../../ui/text'
@@ -35,25 +35,10 @@ const FILTER_LABEL: Record<TaskFilter, string> = {
   all: 'all',
 }
 
-/** Reload `reload` when this agent's task-related events arrive (O(new events) per store change). */
+/** Reload `reload` when this agent's task-related events arrive. */
 function useTaskEventReload(agentId: string, reload: () => void): void {
-  const store = useStore()
-  useEffect(() => {
-    let seen = store.getState().lastEvents.at(-1)
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const unsubscribe = store.subscribe(() => {
-      const events = store.getState().lastEvents
-      const last = events.at(-1)
-      if (last === seen) return
-      let hit = false
-      for (let i = events.length - 1; i >= 0 && events[i] !== seen; i--) {
-        if (isTaskEvent(events[i], agentId)) { hit = true; break }
-      }
-      seen = last
-      if (hit && !timer) timer = setTimeout(() => { timer = null; reload() }, TASKS_RELOAD_MS)
-    })
-    return () => { unsubscribe(); if (timer) clearTimeout(timer) }
-  }, [store, agentId, reload])
+  const reloadSoon = useCoalesced(reload, TASKS_RELOAD_MS)
+  useDaemonEvents(events => { if (events.some(e => isTaskEvent(e, agentId))) reloadSoon() })
 }
 
 export function TasksTab({ agentId, width, height, focused }: TabProps) {

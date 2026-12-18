@@ -198,10 +198,11 @@ Hooks (`state/hooks.ts`): `useConnection() · useAgents() · useAgent(id) ·
 useSelectedAgentId() · useSelectedAgent() · useSelectedLoop(agentId?) ·
 useSelectedLoops() · useLoops(agentId) · useLoop(agentId, loop) ·
 useTranscript(agentId, loop) · useActiveView() · useFocus() · useToasts() ·
-useOverlays() · useTopOverlay() · useActivity() · usePendingHilCount() ·
+useOverlays() · useTopOverlay() · usePendingHilCount() ·
 useIdentity() ·
 useViewState(viewId, initial) · useThrottledSelector(selector, ms)` (re-renders
-at most every `ms`: firehose views like the event tail); plus `useTuiSelector(selector, isEqual?)`,
+at most every `ms`: firehose views like the event tail) · `useDaemonEvents(onEvents)`
+(each batch of new events, without re-rendering: views that refetch on events); plus `useTuiSelector(selector, isEqual?)`,
 `shallowEqual`, `useStore()`, `useActions()`, `useClient()` from
 `state/store.tsx`.
 
