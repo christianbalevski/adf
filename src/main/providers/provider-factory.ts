@@ -1,7 +1,7 @@
-import { createAnthropic } from '@ai-sdk/anthropic'
-import { createOpenAI } from '@ai-sdk/openai'
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
-import { createOpenRouter } from '@openrouter/ai-sdk-provider'
+import type { createAnthropic } from '@ai-sdk/anthropic'
+import type { createOpenAI } from '@ai-sdk/openai'
+import type { createOpenAICompatible } from '@ai-sdk/openai-compatible'
+import type { createOpenRouter } from '@openrouter/ai-sdk-provider'
 import type { LanguageModel } from 'ai'
 import type { LLMProvider } from './provider.interface'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
@@ -17,6 +17,7 @@ import { GROK_SUBSCRIPTION_MEDIA, createGrokSubscriptionProvider } from './grok-
 import { createClaudeSubscriptionProvider } from './claude-subscription'
 import { applyProviderBodyParams } from './provider-body-params'
 import { createRequestFetch } from './openai-reasoning-level'
+import { anthropicSdk, openaiCompatibleSdk, openaiSdk, openrouterSdk } from './sdk'
 
 /**
  * Pool AI SDK provider instances by key to reuse HTTP connections.
@@ -37,7 +38,7 @@ export interface ProviderSettingsStore {
 function getAnthropicProvider(apiKey: string) {
   let provider = anthropicPool.get(apiKey)
   if (!provider) {
-    provider = createAnthropic({ apiKey })
+    provider = anthropicSdk().createAnthropic({ apiKey })
     anthropicPool.set(apiKey, provider)
   }
   return provider
@@ -46,7 +47,7 @@ function getAnthropicProvider(apiKey: string) {
 function getOpenAIProvider(apiKey: string) {
   let provider = openaiPool.get(apiKey)
   if (!provider) {
-    provider = createOpenAI({ apiKey, fetch: createRequestFetch() })
+    provider = openaiSdk().createOpenAI({ apiKey, fetch: createRequestFetch() })
     openaiPool.set(apiKey, provider)
   }
   return provider
@@ -56,7 +57,7 @@ function getOpenAICompatibleProvider(baseUrl: string, apiKey?: string) {
   const poolKey = `${baseUrl}::${apiKey ?? ''}`
   let provider = customPool.get(poolKey)
   if (!provider) {
-    provider = createOpenAICompatible({
+    provider = openaiCompatibleSdk().createOpenAICompatible({
       name: 'custom',
       baseURL: baseUrl,
       apiKey: apiKey || undefined,
@@ -75,7 +76,7 @@ function getOpenRouterProvider(apiKey?: string, baseUrl?: string) {
   const poolKey = `${baseUrl ?? ''}::${apiKey ?? ''}`
   let provider = openrouterPool.get(poolKey)
   if (!provider) {
-    provider = createOpenRouter({
+    provider = openrouterSdk().createOpenRouter({
       apiKey: apiKey || undefined,
       baseURL: baseUrl || undefined,
       headers: OPENROUTER_HEADERS
@@ -291,7 +292,7 @@ function buildProvider(config: AgentConfig, providerKey: string, cfg: ProviderCo
   if (cfg.type === 'anthropic') {
     // Pooled instance unless custom params require a request-scoped fetch injector.
     const anthropic = hasExtraParams
-      ? createAnthropic({ apiKey: cfg.apiKey, fetch: createRequestFetch(extraParams) })
+      ? anthropicSdk().createAnthropic({ apiKey: cfg.apiKey, fetch: createRequestFetch(extraParams) })
       : getAnthropicProvider(cfg.apiKey)
     const model = anthropic(modelId) as LanguageModel
     return new AiSdkProvider(model, displayName, modelId, delayMs, {
@@ -305,7 +306,7 @@ function buildProvider(config: AgentConfig, providerKey: string, cfg: ProviderCo
   if (cfg.type === 'openai') {
     // Both fetches write the call's stored reasoning level; raw params go last.
     const openai = hasExtraParams
-      ? createOpenAI({ apiKey: cfg.apiKey, fetch: createRequestFetch(extraParams) })
+      ? openaiSdk().createOpenAI({ apiKey: cfg.apiKey, fetch: createRequestFetch(extraParams) })
       : getOpenAIProvider(cfg.apiKey)
     const model = openai(modelId) as LanguageModel
     return new AiSdkProvider(model, displayName, modelId, delayMs, { providerId: providerKey, providerType: cfg.type, reasoningStyle: 'openai', promptCacheKeyOption: 'openai',
@@ -326,6 +327,10 @@ function buildProvider(config: AgentConfig, providerKey: string, cfg: ProviderCo
       reasoningStyle: 'openai',
       forwardProviderParams: 'openai',
       promptCacheKeyOption: 'openai',
+      // The backend stores nothing (the fetch forces store:false on the wire).
+      // Telling the SDK makes it request reasoning encrypted and send it back
+      // inline, so a tool loop keeps its reasoning across steps.
+      defaultProviderOptions: { openai: { store: false } },
       media: CHATGPT_SUBSCRIPTION_MEDIA,
       beginRequest,
       streamOnly: true,
@@ -346,6 +351,7 @@ function buildProvider(config: AgentConfig, providerKey: string, cfg: ProviderCo
       providerId: providerKey,
       providerType: cfg.type,
       reasoningStyle: 'xai',
+      promptCacheKeyOption: 'xai',
       media: GROK_SUBSCRIPTION_MEDIA
     })
   }
@@ -375,7 +381,7 @@ function buildProvider(config: AgentConfig, providerKey: string, cfg: ProviderCo
     // final chunk without needing stream_options.include_usage).
     const openrouterSettings = { usage: { include: true } }
     if (hasExtraParams) {
-      const provider = createOpenRouter({
+      const provider = openrouterSdk().createOpenRouter({
         apiKey: cfg.apiKey || undefined,
         baseURL: cfg.baseUrl || undefined,
         headers: OPENROUTER_HEADERS,
@@ -391,7 +397,7 @@ function buildProvider(config: AgentConfig, providerKey: string, cfg: ProviderCo
 
   // Scope the SDK's pre-serialization hook to this provider instance.
   if (hasExtraParams) {
-    const provider = createOpenAICompatible({
+    const provider = openaiCompatibleSdk().createOpenAICompatible({
       name: providerKey,
       baseURL: cfg.baseUrl,
       apiKey: cfg.apiKey || undefined,

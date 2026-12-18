@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { buildTranscript, claudeToolAlias, fingerprint, fromClaudeToolName, toApiMessage, toClaudeToolName, toolAliasMap } from '../../../src/main/providers/claude-subscription/transcript'
-import { sessionConfig, splitForColdStart } from '../../../src/main/providers/claude-subscription/provider'
+import { evictionVictim, sessionConfig, splitForColdStart } from '../../../src/main/providers/claude-subscription/provider'
 import { claudePlanName, extractLoginUrl, stripAnsi } from '../../../src/main/providers/claude-subscription/auth-manager'
 import { compareVersions } from '../../../src/main/utils/version-compare'
 import type { LLMMessage } from '../../../src/shared/types/provider.types'
@@ -153,5 +153,25 @@ describe('claudePlanName', () => {
     expect(claudePlanName({ subscriptionType: 'pro' })).toBe('pro')
     expect(claudePlanName({ subscriptionType: 'ultra', planTier: 'ultra' })).toBe('ultra')
     expect(claudePlanName({})).toBeUndefined()
+  })
+})
+
+describe('claude-subscription session pool', () => {
+  const session = (name: string, continuations: number, idleForMs: number, isAwaitingTools = false) =>
+    ({ name, continuations, idleForMs, isAwaitingTools })
+
+  it('evicts a session never continued before a conversation, however recent', () => {
+    const victim = evictionVictim([session('conversation', 3, 60_000), session('compaction', 0, 1_000)])
+    expect(victim?.name).toBe('compaction')
+  })
+
+  it('evicts the least recently used conversation, and one waiting on tools last', () => {
+    const victim = evictionVictim([
+      session('waiting', 2, 600_000, true),
+      session('recent', 2, 1_000),
+      session('stale', 2, 120_000),
+    ])
+    expect(victim?.name).toBe('stale')
+    expect(evictionVictim([session('waiting', 0, 600_000, true)])?.name).toBe('waiting')
   })
 })
