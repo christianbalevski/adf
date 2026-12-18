@@ -233,6 +233,61 @@ export function replaceFileStrict(path: string, text: string, opts: { unchanged?
   cleanStaleTmpFiles(path)
 }
 
+/**
+ * Async twin of `replaceFileStrict`, with the same guarantees: a synced,
+ * read-back temp file, `unchanged()` asked right before each rename, and
+ * `path` untouched whenever it throws (StrictReplaceError). Rename retries
+ * wait on a timer instead of blocking the thread.
+ */
+export async function replaceFileStrictAsync(path: string, text: string, opts: { unchanged?: () => boolean } = {}): Promise<void> {
+  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  const drop = (): Promise<void> => fsp.unlink(tmp).catch(() => {})
+  try {
+    const fh = await fsp.open(tmp, 'wx', (await existingFileModeAsync(path)) ?? 0o600)
+    try {
+      await fh.writeFile(text, 'utf-8')
+      await fh.sync()
+    } finally {
+      await fh.close()
+    }
+  } catch (err) {
+    await drop()
+    throw new StrictReplaceError('write', `The new file could not be written (${(err as NodeJS.ErrnoException).code ?? 'write error'}).`)
+  }
+  if (await fsp.readFile(tmp, 'utf-8').catch(() => '') !== text) {
+    await drop()
+    throw new StrictReplaceError('temp-mismatch', 'The new file did not read back as written.')
+  }
+  for (let attempt = 1; ; attempt++) {
+    let unchanged: boolean
+    try {
+      unchanged = !opts.unchanged || opts.unchanged()
+    } catch {
+      unchanged = false
+    }
+    if (!unchanged) {
+      await drop()
+      throw new StrictReplaceError('changed', 'The file was changed by another writer meanwhile.')
+    }
+    try {
+      await fsp.rename(tmp, path)
+      break
+    } catch (err) {
+      if (!isDestinationLocked(err) || attempt >= RENAME_ATTEMPTS) {
+        await drop()
+        const code = (err as NodeJS.ErrnoException).code ?? 'rename error'
+        throw new StrictReplaceError(isDestinationLocked(err) ? 'locked' : 'write', `The file could not be replaced (${code}); it was left as it was.`)
+      }
+      await delay(RENAME_RETRY_DELAY_MS)
+    }
+  }
+  // Makes the rename durable on POSIX; directories cannot be opened this way on Windows.
+  await fsp.open(dirname(path), 'r')
+    .then(async (dir) => { try { await dir.sync() } finally { await dir.close() } })
+    .catch(() => {})
+  await cleanStaleTmpFilesAsync(path)
+}
+
 /** Remove abandoned `${path}.*.tmp` files (crashed writers) older than ~1h. */
 function cleanStaleTmpFiles(path: string): void {
   try {

@@ -155,31 +155,27 @@ describe('persistent notification history', () => {
     expect(reopen(path).historySnapshot()[0]).toMatchObject({ id: 'last', outcome: 'answered' })
   })
 
-  it('a write in flight cannot resurrect history after a manual clear or outlast a shutdown flush', async () => {
+  it('a write in flight never replaces a manual clear or a shutdown flush', async () => {
     vi.useFakeTimers()
     const path = storagePath()
     const hub = reopen(path)
     const save = vi.spyOn(NotificationStore.prototype, 'saveAsync')
+    const settled = (i: number) => (save.mock.results[i].value as Promise<void>).catch(() => {})
     hub.register(entry('done'))
     hub.unregister('done', 'approved')
     vi.advanceTimersByTime(50)
     expect(hub.clearHistory().success).toBe(true)
-    await save.mock.results[0].value
-    // The older write landed after the clear; the hub writes the cleared state again.
-    expect(save).toHaveBeenCalledTimes(2)
-    await save.mock.results[1].value
+    await settled(0)
     expect(reopen(path).historySnapshot()).toEqual([])
 
     hub.register(entry('late'))
     hub.unregister('late', 'approved')
     vi.advanceTimersByTime(50)
-    hub.register(entry('last'))
-    hub.unregister('last', 'answered')
-    hub.flushPersistence()
-    await save.mock.results[2].value
-    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(4))
-    await save.mock.results[3].value
-    expect(reopen(path).historySnapshot().map((n) => n.id)).toEqual(['last', 'late'])
+    hub.flushPersistence() // shutdown: on disk now, whatever the write in flight does
+    expect(reopen(path).historySnapshot().map((n) => n.id)).toEqual(['late'])
+    await settled(1)
+    expect(reopen(path).historySnapshot().map((n) => n.id)).toEqual(['late'])
+    expect(save).toHaveBeenCalledTimes(2)
   })
 
   it('a delayed save cannot resurrect history after a manual clear', () => {

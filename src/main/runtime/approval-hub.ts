@@ -38,6 +38,7 @@
  */
 
 import { NotificationStore, notificationReceipt } from './notification-store'
+import { StrictReplaceError } from '../utils/atomic-json'
 import type {
   NotificationOutcome,
   NotificationHistoryPage,
@@ -172,6 +173,8 @@ export class ApprovalHub {
   private persistenceDirty = false
   /** A coalesced write is in flight (persistSoon). */
   private persisting = false
+  /** Bumped by every synchronous write: a coalesced write that started before one is dropped. */
+  private syncWrites = 0
 
   /** Called once by the runtime host, before any executors start. */
   initializePersistence(path: string): void {
@@ -196,15 +199,21 @@ export class ApprovalHub {
 
   /** Shutdown/OS session-end durability hook: on disk when it returns. */
   flushPersistence(): void {
-    if (!this.store || !this.persistenceDirty) return
+    // A coalesced write in flight is not on disk yet: write its state here.
+    if (!this.store || (!this.persistenceDirty && !this.persisting)) return
     try {
-      this.store.save({ pending: this.snapshot(), history: this.history })
+      this.saveNow({ pending: this.snapshot(), history: this.history })
       this.persistenceDirty = false
-      this.supersedeWriteInFlight()
     } catch (err) {
       // Keep the dirty state and retry on the next mutation or shutdown.
       console.error('[ApprovalHub] Could not save notification history:', err)
     }
+  }
+
+  /** A synchronous write, which a coalesced write in flight never replaces. */
+  private saveNow(snapshot: NotificationsSnapshot): void {
+    this.syncWrites++
+    this.store!.save(snapshot)
   }
 
   /** The coalesced flush, written off the main thread, one write at a time. */
@@ -212,24 +221,21 @@ export class ApprovalHub {
     if (!this.store || !this.persistenceDirty || this.persisting) return
     this.persistenceDirty = false
     this.persisting = true
-    this.store.saveAsync({ pending: this.snapshot(), history: this.history }).then(
+    const syncWrites = this.syncWrites
+    this.store.saveAsync({ pending: this.snapshot(), history: this.history }, () => this.syncWrites === syncWrites).then(
       () => {
         this.persisting = false
-        // Changed while writing, or a synchronous write landed first: write the current state.
-        this.persistSoon()
+        this.persistSoon() // changed while writing
       },
       (err) => {
         this.persisting = false
+        // Superseded by a synchronous write: nothing was lost.
+        if (err instanceof StrictReplaceError && err.reason === 'changed') return this.persistSoon()
         // Keep the dirty state and retry on the next mutation or shutdown.
         this.persistenceDirty = true
         console.error('[ApprovalHub] Could not save notification history:', err)
       },
     )
-  }
-
-  /** A synchronous write just landed: an older write still in flight must not have the last word. */
-  private supersedeWriteInFlight(): void {
-    if (this.persisting) this.persistenceDirty = true
   }
 
   /** Clearing receipts never answers or hides a live request. */
@@ -238,14 +244,13 @@ export class ApprovalHub {
     try {
       // Persist first: a failed clear must not appear successful then return
       // on restart. Normal notification writes must not interrupt executors.
-      this.store?.save({ pending: this.snapshot(), history: [] })
+      if (this.store) this.saveNow({ pending: this.snapshot(), history: [] })
     } catch (err) {
       console.error('[ApprovalHub] Could not clear notification history:', err)
       return { success: false, error: 'Could not save the cleared notification history. Please try again.' }
     }
     this.history = []
     this.persistenceDirty = false
-    this.supersedeWriteInFlight()
     this.notify(false)
     return { success: true }
   }
