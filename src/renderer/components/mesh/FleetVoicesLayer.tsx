@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { shallow } from 'zustand/shallow'
 import { useStoreApi } from '@xyflow/react'
 import { useMeshStore } from '../../stores/mesh.store'
 import { useMeshGraphStore } from '../../stores/mesh-graph.store'
@@ -92,20 +93,27 @@ const alphaFor = (c: { level: 'root' | 'district'; hasDistricts: boolean }, zoom
   return fadeIn(zoom, CROSS_A, CROSS_B) * fadeOut(zoom, 1.05, 1.35)
 }
 
+/** Same chips, field for field: a re-pick that changes no voice keeps the layout. */
+const sameChips = (a: ChipSpec[], b: ChipSpec[]): boolean =>
+  a.length === b.length && a.every((c, i) => shallow(c, b[i]))
+
 export const FleetVoicesLayer = memo(function FleetVoicesLayer({
   terrains
 }: {
   terrains: VoiceTerrain[]
 }) {
+  const voicesOn = useFleetStore((s) => s.voicesOverride ?? s.lens === 'terrain')
+  // Off, nothing below is subscribed or computed.
+  return voicesOn ? <VoiceChips terrains={terrains} /> : null
+})
+
+function VoiceChips({ terrains }: { terrains: VoiceTerrain[] }) {
   const storeApi = useStoreApi()
   const agents = useMeshStore((s) => selectMapAgents(s))
   const lastActivityAt = useMeshGraphStore((s) => s.lastActivityAt)
   const pendingInteractions = useMeshGraphStore((s) => s.pendingInteractions)
   const stewards = useFleetStore((s) => s.stewards)
-  const lens = useFleetStore((s) => s.lens)
-  const voicesOverride = useFleetStore((s) => s.voicesOverride)
   const dark = isDarkMode()
-  const voicesOn = voicesOverride ?? lens === 'terrain'
 
   // Bumped (debounced) when a zoom gesture settles on a new level — the only
   // viewport-driven re-render this layer ever does
@@ -117,8 +125,10 @@ export const FleetVoicesLayer = memo(function FleetVoicesLayer({
   const syncedZoomRef = useRef(NaN)
   const layoutZoomRef = useRef(NaN)
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const chipsRef = useRef<ChipSpec[]>([])
 
-  // World-space chip anchors + voice selection — independent of the viewport
+  // World-space chip anchors + voice selection — independent of the viewport.
+  // Every agent's activity re-picks, and nearly always picks the same voices.
   const chips = useMemo<ChipSpec[]>(() => {
     const byPath = new Map(agents.map((a) => [a.filePath, a]))
     const byDid = new Map(agents.filter((a) => a.did).map((a) => [a.did!, a]))
@@ -201,7 +211,8 @@ export const FleetVoicesLayer = memo(function FleetVoicesLayer({
         })
       }
     }
-    return out
+    if (!sameChips(chipsRef.current, out)) chipsRef.current = out
+    return chipsRef.current
   }, [terrains, agents, lastActivityAt, stewards])
 
   // Box estimation + declutter (push lower chip down). Runs on chip-set
@@ -281,7 +292,7 @@ export const FleetVoicesLayer = memo(function FleetVoicesLayer({
   useLayoutEffect(() => {
     laidOutRef.current = laidOut
     applyViewport(true)
-  }, [laidOut, voicesOn, applyViewport])
+  }, [laidOut, applyViewport])
 
   useEffect(() => {
     const unsub = storeApi.subscribe((s, prev) => {
@@ -292,8 +303,6 @@ export const FleetVoicesLayer = memo(function FleetVoicesLayer({
       if (settleTimerRef.current) clearTimeout(settleTimerRef.current)
     }
   }, [storeApi, applyViewport])
-
-  if (!voicesOn) return null
 
   // Chips live above the React Flow pane but OUTSIDE its DOM tree, so wheel
   // gestures over a chip (two-finger pan, pinch = ctrl+wheel) never reach
@@ -380,4 +389,4 @@ export const FleetVoicesLayer = memo(function FleetVoicesLayer({
       </div>
     </div>
   )
-})
+}
