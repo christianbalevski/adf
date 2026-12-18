@@ -1,51 +1,78 @@
-import { useState, memo } from 'react'
+import { useCallback, useEffect, useMemo, useState, memo } from 'react'
 import { Dialog } from '../common/Dialog'
 import { useAgentStore } from '../../stores/agent.store'
+import { useDocumentStore } from '../../stores/document.store'
 import { useInboxStore } from '../../stores/inbox.store'
 import { useDockPanelState } from '../../stores/dock-panel-state'
+import { openApi, useOpenRuntime } from '../../utils/runtime-api'
 import { absoluteTime, relativeTime } from '../../utils/relative-time'
 import { matchesInboxSearch, matchesOutboxSearch } from './inbox-search'
 import type { InboxMessage, RendererOutboxMessage } from '../../../shared/types/adf.types'
 
 type StatusFilter = 'all' | 'unread' | 'read' | 'archived' | 'outbox'
 
+/** Messages read per page; "Show older" adds a page. */
+const PAGE = 100
+
 export function InboxPanel() {
-  // Read inbox data from shared store (populated by AppShell polling)
-  const inboxData = useInboxStore((s) => s.inboxData)
+  const counts = useInboxStore((s) => s.counts)
   const outboxMessages = useInboxStore((s) => s.outboxMessages)
+  const filePath = useDocumentStore((s) => s.filePath)
+  const openRuntime = useOpenRuntime()
   // Per agent, kept across tab switches (the dock unmounts this panel).
   const [filter, setFilter] = useDockPanelState<StatusFilter>('inbox', 'filter', 'all')
   const [search, setSearch] = useDockPanelState('inbox', 'search', '')
   const [selectedMessage, setSelectedMessage] = useState<InboxMessage | null>(null)
   const [selectedOutboxMessage, setSelectedOutboxMessage] = useState<RendererOutboxMessage | null>(null)
-  const config = useAgentStore((s) => s.config)
+  const inboxMode = useAgentStore((s) => s.config?.messaging?.inbox_mode === true)
 
-  const inboxMode = config?.messaging?.inbox_mode === true
+  // The newest `limit` messages of the filter's status, newest first; a new
+  // agent or filter starts again at one page.
+  const query = `${filePath}:${filter}`
+  const [paging, setPaging] = useState({ query, limit: PAGE })
+  const limit = paging.query === query ? paging.limit : PAGE
+  const [messages, setMessages] = useState<InboxMessage[]>([])
+  useEffect(() => {
+    if (!filePath || filter === 'outbox') return
+    let current = true
+    const status = filter === 'all' ? undefined : filter
+    const load = () => openApi()?.getInbox({ status, limit }).then((result) => {
+      if (current) setMessages(result?.inbox?.messages ?? [])
+    })
+    load()
+    const unsubscribe = openApi()?.onWorkspaceDataChanged?.(({ scope }) => { if (scope === 'inbox') load() })
+    return () => {
+      current = false
+      unsubscribe?.()
+    }
+  }, [filePath, openRuntime, filter, limit])
+
+  // The list leaves out `original_message`; the dialog reads the whole message.
+  const openMessage = useCallback((message: InboxMessage) => {
+    setSelectedMessage(message)
+    openApi()?.getInboxMessage(message.id).then((result) => {
+      const full = result?.message
+      if (full) setSelectedMessage((shown) => (shown?.id === full.id ? full : shown))
+    })
+  }, [])
 
   // Inbox mode off: messages go straight to the loop, but what the inbox and
   // Sent already hold (from before, or delivered while it was on) stays listed.
-  const messages = inboxData?.messages ?? []
-  const filtered = filter === 'all'
-    ? messages
-    : filter === 'outbox'
-      ? []
-      : messages.filter((m) => m.status === filter)
   const searching = search.trim().length > 0
-  const searched = searching ? filtered.filter((m) => matchesInboxSearch(m, search)) : filtered
-
-  // Sort newest-first for the panel view
-  const sorted = [...searched].sort((a, b) => b.received_at - a.received_at)
+  const shown = useMemo(
+    () => (searching ? messages.filter((m) => matchesInboxSearch(m, search)) : messages),
+    [messages, search, searching]
+  )
   const sortedOutbox = filter === 'outbox'
     ? outboxMessages.filter((m) => matchesOutboxSearch(m, search)).sort((a, b) => b.created_at - a.created_at)
     : []
 
-  const counts = {
-    all: messages.length,
-    unread: messages.filter((m) => m.status === 'unread').length,
-    read: messages.filter((m) => m.status === 'read').length,
-    archived: messages.filter((m) => m.status === 'archived').length,
+  const tabCounts = {
+    all: counts.unread + counts.read + counts.archived,
+    ...counts,
     outbox: outboxMessages.length
   }
+  const hasOlder = filter !== 'outbox' && messages.length >= limit && messages.length < tabCounts[filter]
 
   return (
     <div className="h-full flex flex-col">
@@ -76,7 +103,7 @@ export function InboxPanel() {
                     : 'bg-white dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 hover:bg-neutral-50 dark:hover:bg-neutral-700'
                 } ${f !== 'all' ? 'border-l border-neutral-200 dark:border-neutral-700' : ''}`}
               >
-                {f === 'outbox' ? 'Sent' : f.charAt(0).toUpperCase() + f.slice(1)} ({counts[f]})
+                {f === 'outbox' ? 'Sent' : f.charAt(0).toUpperCase() + f.slice(1)} ({tabCounts[f]})
               </button>
             ))}
           </div>
@@ -95,25 +122,29 @@ export function InboxPanel() {
           ) : (
             <div className="p-2 space-y-1.5">
               {sortedOutbox.map((msg) => (
-                <OutboxRow key={msg.id} message={msg} onClick={() => setSelectedOutboxMessage(msg)} />
+                <OutboxRow key={msg.id} message={msg} onSelect={setSelectedOutboxMessage} />
               ))}
             </div>
           )
-        ) : sorted.length === 0 ? (
+        ) : shown.length === 0 && !hasOlder ? (
           <div className="flex items-center justify-center h-full">
             <p className="text-xs text-[var(--adf-ui-text-subtle)]">
-              {messages.length === 0 ? 'No messages yet.' : searching ? 'No messages match.' : 'No messages match this filter.'}
+              {tabCounts.all === 0 ? 'No messages yet.' : searching ? 'No messages match.' : 'No messages match this filter.'}
             </p>
           </div>
         ) : (
           <div className="p-2 space-y-1.5">
-            {sorted.map((msg) => (
-              <MessageRow
-                key={msg.id}
-                message={msg}
-                onClick={() => setSelectedMessage(msg)}
-              />
+            {shown.map((msg) => (
+              <MessageRow key={msg.id} message={msg} onSelect={openMessage} />
             ))}
+            {hasOlder && (
+              <button
+                onClick={() => setPaging({ query, limit: limit + PAGE })}
+                className="w-full py-1.5 text-[10px] text-[var(--adf-ui-text-subtle)] hover:text-neutral-600 dark:hover:text-neutral-300"
+              >
+                Show older
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -157,13 +188,13 @@ export function InboxPanel() {
   )
 }
 
-const MessageRow = memo(function MessageRow({ message, onClick }: { message: InboxMessage; onClick: () => void }) {
+const MessageRow = memo(function MessageRow({ message, onSelect }: { message: InboxMessage; onSelect: (message: InboxMessage) => void }) {
   const isUnread = message.status === 'unread'
   const displayName = message.sender_alias || message.from
 
   return (
     <button
-      onClick={onClick}
+      onClick={() => onSelect(message)}
       className="w-full text-left rounded-lg p-2.5 transition-colors cursor-pointer bg-purple-50 dark:bg-purple-900/20 border border-purple-200 dark:border-purple-700 hover:bg-purple-100 dark:hover:bg-purple-900/30"
     >
       <div className="flex items-center gap-1.5 mb-1 min-w-0">
@@ -202,11 +233,11 @@ const MessageRow = memo(function MessageRow({ message, onClick }: { message: Inb
   )
 })
 
-const OutboxRow = memo(function OutboxRow({ message, onClick }: { message: RendererOutboxMessage; onClick: () => void }) {
+const OutboxRow = memo(function OutboxRow({ message, onSelect }: { message: RendererOutboxMessage; onSelect: (message: RendererOutboxMessage) => void }) {
   const displayName = message.recipient_alias || message.to
   return (
     <button
-      onClick={onClick}
+      onClick={() => onSelect(message)}
       className="w-full text-left rounded-lg p-2.5 transition-colors cursor-pointer bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-200 dark:border-indigo-700 hover:bg-indigo-100 dark:hover:bg-indigo-900/30"
     >
       <div className="flex items-center gap-1.5 mb-1 min-w-0">

@@ -91,7 +91,7 @@ describe('inbox count APIs', () => {
     try {
       const page = ws.readInbox(undefined, 3, false)
       expect(page.map(m => m.id)).toEqual([withOriginal, ids[4], ids[3]])
-      expect(page[0]).not.toHaveProperty('original_message')
+      expect(page[0].original_message).toBeUndefined()
       expect(ws.readInbox(undefined, 1, true)[0].original_message).toBe('{"raw":1}')
     } finally {
       ws.deleteInboxMessage(withOriginal)

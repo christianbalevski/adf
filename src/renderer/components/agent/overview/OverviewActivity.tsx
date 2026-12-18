@@ -97,7 +97,7 @@ function ComingUp({ activity, now }: { activity: AgentActivity; now: number }) {
   const approvals = useAgentStore((s) => s.pendingApprovals)
   const asks = useAgentStore((s) => s.pendingAsks)
   const sideLoops = useAgentStore((s) => s.sideLoops)
-  const unread = useInboxStore((s) => s.unreadCount)
+  const unread = useInboxStore((s) => s.counts.unread)
 
   const waiting = useMemo(
     () => waitingItems([

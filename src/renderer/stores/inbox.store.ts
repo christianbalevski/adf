@@ -1,55 +1,25 @@
 import { create } from 'zustand'
-import type { Inbox, RendererOutboxMessage } from '../../shared/types/adf.types'
+import type { InboxCounts } from '../../shared/types/adf-v02.types'
+import type { RendererOutboxMessage } from '../../shared/types/adf.types'
+
+const NO_MESSAGES: InboxCounts = { unread: 0, read: 0, archived: 0 }
 
 interface InboxStore {
-  inboxData: Inbox | null
-  unreadCount: number
+  /** The open agent's inbox by status. The inbox panel reads its own page of messages. */
+  counts: InboxCounts
   outboxMessages: RendererOutboxMessage[]
 
-  setInboxData: (data: Inbox | null) => void
-  updateUnreadCount: (count: number) => void
-  markAsRead: (messageId: string) => void
-  markAllAsRead: () => void
-  clearMessages: () => void
+  /** Null: no agent open. */
+  setCounts: (counts: InboxCounts | null) => void
+  clear: () => void
   setOutboxMessages: (messages: RendererOutboxMessage[]) => void
 }
 
 export const useInboxStore = create<InboxStore>((set) => ({
-  inboxData: null,
-  unreadCount: 0,
+  counts: NO_MESSAGES,
   outboxMessages: [],
 
-  setInboxData: (data) => {
-    const unread = data?.messages?.filter((m) => m.status === 'unread').length || 0
-    set({ inboxData: data, unreadCount: unread })
-  },
-
-  updateUnreadCount: (count) => set({ unreadCount: count }),
-
-  markAsRead: (messageId) =>
-    set((state) => {
-      if (!state.inboxData) return state
-      const messages = state.inboxData.messages.map((m) =>
-        m.id === messageId ? { ...m, status: 'read' as const } : m
-      )
-      const unread = messages.filter((m) => m.status === 'unread').length
-      return {
-        inboxData: { ...state.inboxData, messages },
-        unreadCount: unread
-      }
-    }),
-
-  markAllAsRead: () =>
-    set((state) => {
-      if (!state.inboxData) return state
-      const messages = state.inboxData.messages.map((m) => ({ ...m, status: 'read' as const }))
-      return {
-        inboxData: { ...state.inboxData, messages },
-        unreadCount: 0
-      }
-    }),
-
-  clearMessages: () => set({ inboxData: null, unreadCount: 0, outboxMessages: [] }),
-
+  setCounts: (counts) => set({ counts: counts ?? NO_MESSAGES }),
+  clear: () => set({ counts: NO_MESSAGES, outboxMessages: [] }),
   setOutboxMessages: (messages) => set({ outboxMessages: messages })
 }))

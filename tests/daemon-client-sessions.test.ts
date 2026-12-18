@@ -429,9 +429,8 @@ describe('client sessions: origin dedup', () => {
 describe('client sessions: producers', () => {
   function fakeAgent() {
     const workspace = {
-      inbox: { unread: [{ id: 'm1' }], read: [{ id: 'm0' }], archived: [] } as Record<string, unknown[]>,
       callback: null as ((scope: string) => void) | null,
-      getInbox(status: string) { return this.inbox[status] ?? [] },
+      getInboxCounts: () => ({ unread: 1, read: 1, archived: 0, total: 2 }),
       setOnDataChangeCallback(cb: ((scope: string) => void) | null) { this.callback = cb },
     }
     const mcpManager = Object.assign(new EventEmitter(), { getServerState: (name: string) => (name === 'fs' ? { toolCount: 4 } : null) })
@@ -465,7 +464,7 @@ describe('client sessions: producers', () => {
     expect(frames[1]).toMatchObject({ kind: 'host', type: 'agent_started' })
     expect(push('mcp_status')).toEqual([{ agentId: AGENT_1, filePath: FILE_1, payload: { name: 'fs', status: 'connected', toolCount: 4 } }])
     expect(push('adapter_status')).toEqual([{ agentId: AGENT_1, filePath: FILE_1, payload: { type: 'telegram', status: 'error', error: 'bad token' } }])
-    expect(push('inbox')).toEqual([{ agentId: AGENT_1, filePath: FILE_1, payload: { inbox: { version: 1, messages: [{ id: 'm1' }, { id: 'm0' }] } } }])
+    expect(push('inbox')).toEqual([{ agentId: AGENT_1, filePath: FILE_1, payload: { counts: { unread: 1, read: 1, archived: 0 } } }])
     expect(push('mesh')).toEqual([{ agentId: AGENT_1, filePath: FILE_1, payload: { type: 'message_routed', payload: { filePath: 'station:telegram', toFilePaths: [FILE_1] }, timestamp: expect.any(Number) } }])
     expect(push('workspace_data')).toEqual([{ agentId: AGENT_1, filePath: FILE_1, payload: { scope: 'inbox' } }]) // coalesced
     expect(push('config_changed')).toEqual([{ agentId: AGENT_1, filePath: FILE_1, payload: { filePath: FILE_1, config: { name: 'agent-1' } } }])
@@ -527,14 +526,14 @@ describe('client sessions: producers', () => {
     unwire()
   })
 
-  it('uses counts and the workspace hint when only Browser Studio is focused', async () => {
+  it('sends every session, focused or not, the inbox counts (read once) and the workspace hint', async () => {
     const sessions = registry()
     const runtime = fakeRuntime()
     wireRuntimeToClientSessions(sessions, runtime as never)
     const browser = open(sessions, { client: BROWSER_STUDIO_CLIENT, focus: AGENT_1 })
-    open(sessions)
+    const desktop = open(sessions, { focus: AGENT_1 })
+    const other = open(sessions)
     const agent = fakeAgent()
-    const getInbox = vi.spyOn(agent.workspace, 'getInbox')
     const getInboxCounts = vi.fn(() => ({ unread: 2000, read: 12, archived: 2, total: 2014 }))
     Object.assign(agent.workspace, { getInboxCounts })
     runtime.emit('agent-loaded', { agentId: AGENT_1, filePath: FILE_1, ref: {}, agent })
@@ -542,9 +541,8 @@ describe('client sessions: producers', () => {
     agent.workspace.callback!('inbox')
     await new Promise(resolve => setTimeout(resolve, 300))
 
-    expect(getInbox).not.toHaveBeenCalled()
     expect(getInboxCounts).toHaveBeenCalledTimes(1)
-    expect(browser.sink.frames()).toEqual(expect.arrayContaining([
+    for (const session of [browser, desktop, other]) expect(session.sink.frames()).toEqual(expect.arrayContaining([
       expect.objectContaining({ kind: 'push', topic: 'inbox', stripped: 'stub', payload: { counts: { unread: 2000, read: 12, archived: 2 } } }),
       expect.objectContaining({ kind: 'push', topic: 'workspace_data', payload: { scope: 'inbox' } }),
     ]))
@@ -566,7 +564,6 @@ describe('client sessions: producers', () => {
 
     mesh.emit('mesh_event', { type: 'agent_joined', payload: { filePath: FILE_2 }, timestamp: 1 })
     mesh.emit('inbox_updated', { filePath: FILE_2, workspace: {
-      getInbox: (status: string) => status === 'unread' ? [{ id: 'm' }] : [],
       getInboxCounts: () => ({ unread: 1, read: 0, archived: 3, total: 4 }),
     } })
     mesh.emit('agent_incoming', { filePath: FILE_2, fromAgent: 'agent-1', toAgent: 'agent-2', content: 'hi' })
@@ -583,10 +580,11 @@ describe('client sessions: producers', () => {
       ['compute_phase', AGENT_2], ['browser_session', AGENT_2], ['approvals', null], ['tracked_dirs', null],
       ['autostart', null], ['autostart_overflow', null],
     ])
-    expect(sink.frames()[1]).toMatchObject({ payload: { inbox: { version: 1, messages: [{ id: 'm' }] } } })
+    // Counts for every session; a mesh delivery counts the archived messages too (it reported 0).
+    expect(sink.frames()[1]).toEqual(expect.objectContaining({ stripped: 'stub', payload: { counts: { unread: 1, read: 0, archived: 3 } } }))
     expect(sink.frames()[2]).toMatchObject({ payload: { fromAgent: 'agent-1', toAgent: 'agent-2', content: 'hi', direction: 'incoming' } })
-    // A session not focused on agent-2: inbox counts and the message without its content.
-    expect(other.sink.frames()[1]).toEqual(expect.objectContaining({ stripped: 'stub', payload: { counts: { unread: 1, read: 0, archived: 0 } } }))
+    // A session not focused on agent-2: the message without its content.
+    expect(other.sink.frames()[1]).toEqual(expect.objectContaining({ stripped: 'stub', payload: { counts: { unread: 1, read: 0, archived: 3 } } }))
     expect(other.sink.frames()[2]).toEqual(expect.objectContaining({ stripped: 'stub', payload: { fromAgent: 'agent-1', toAgent: 'agent-2', direction: 'incoming', size: 2 } }))
   })
 

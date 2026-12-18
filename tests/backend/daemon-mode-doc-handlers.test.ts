@@ -112,14 +112,27 @@ describe('DOC_* on the open file', () => {
     await expect(call(IPC.DOC_GET_DOCUMENT)).rejects.toThrow('is not open in the ADF daemon any more. Open it again.')
   })
 
-  it('DOC_GET_INBOX lists unread, read, archived in that order', async () => {
-    daemon.routes.set(`GET /agents/${AGENT}/inbox`, ({ query }) => ({ agentId: AGENT, messages: [{ id: query.status, status: query.status }] }))
-    expect(await call(IPC.DOC_GET_INBOX)).toEqual({ inbox: { version: 1, messages: [
-      { id: 'unread', status: 'unread' }, { id: 'read', status: 'read' }, { id: 'archived', status: 'archived' },
+  it('DOC_GET_INBOX reads the counts, and a page without original_message only when asked for one', async () => {
+    const counts = { unread: 3, read: 1, archived: 7 }
+    daemon.routes.set(`GET /agents/${AGENT}/inbox`, ({ query }) => query.countOnly
+      ? { agentId: AGENT, count: 11, counts }
+      : { agentId: AGENT, messages: [{ id: 'm1', status: query.status, query }] })
+    const before = daemon.requests.length
+    expect(await call(IPC.DOC_GET_INBOX)).toEqual({ inbox: { version: 1, messages: [], counts } })
+    expect(daemon.requests.slice(before).map((r) => r.path)).toEqual([`/agents/${AGENT}/inbox`])
+    expect(await call(IPC.DOC_GET_INBOX, { status: 'archived', limit: 100 })).toEqual({ inbox: { version: 1, counts, messages: [
+      { id: 'm1', status: 'archived', query: { status: 'archived', limit: '100', includeOriginal: '0' } },
     ] } })
   })
 
-  it('DOC_CLEAR_INBOX deletes and leaves the INBOX_UPDATED push to the stream', async () => {
+  it('DOC_GET_INBOX_MESSAGE reads one message; a message that is gone is null', async () => {
+    daemon.routes.set(`GET /agents/${AGENT}/inbox/m1`, () => ({ agentId: AGENT, message: { id: 'm1', original_message: '{}' } }))
+    daemon.routes.set(`GET /agents/${AGENT}/inbox/m2`, () => ({ status: 404, body: { error: 'Unknown inbox message "m2"', code: 'not_found' } }))
+    expect(await call(IPC.DOC_GET_INBOX_MESSAGE, { id: 'm1' })).toEqual({ message: { id: 'm1', original_message: '{}' } })
+    expect(await call(IPC.DOC_GET_INBOX_MESSAGE, { id: 'm2' })).toEqual({ message: null })
+  })
+
+  it('DOC_CLEAR_INBOX deletes and pushes nothing (the renderer rereads on workspace_data)', async () => {
     daemon.routes.set(`DELETE /agents/${AGENT}/inbox`, () => ({ agentId: AGENT, success: true, deleted: 2 }))
     electronStub.pushes.length = 0
     expect(await call(IPC.DOC_CLEAR_INBOX)).toEqual({ success: true })

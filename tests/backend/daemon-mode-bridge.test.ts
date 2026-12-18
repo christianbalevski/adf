@@ -121,13 +121,15 @@ describe('event bridge', () => {
   it('push topics: open-file-only topics are filtered, approvals go to every window', async () => {
     const { pushes, approvals, session, bridge } = setup()
     await focus(session, FILE_1, AGENT_1)
-    bridge.handleFrame({ kind: 'push', topic: 'inbox', agentId: AGENT_2, filePath: FILE_2, payload: { inbox: [] } })
-    bridge.handleFrame({ kind: 'push', topic: 'inbox', agentId: AGENT_1, filePath: FILE_1, payload: { inbox: { version: 1, messages: [] } } })
+    bridge.handleFrame({ kind: 'push', topic: 'workspace_data', agentId: AGENT_2, filePath: FILE_2, payload: { scope: 'inbox' } })
+    bridge.handleFrame({ kind: 'push', topic: 'workspace_data', agentId: AGENT_1, filePath: FILE_1, payload: { scope: 'inbox' } })
+    // The inbox counts feed no channel: Studio rereads on workspace_data.
+    bridge.handleFrame({ kind: 'push', topic: 'inbox', agentId: AGENT_1, filePath: FILE_1, payload: { counts: { unread: 1, read: 0, archived: 0 } }, stripped: 'stub' })
     const snapshot = { pending: [], history: [] }
     bridge.handleFrame({ kind: 'push', topic: 'approvals', payload: snapshot })
     bridge.handleFrame({ kind: 'push', topic: 'templates', payload: undefined })
     expect(pushes).toEqual([
-      { channel: IPC.INBOX_UPDATED, args: [{ inbox: { version: 1, messages: [] } }] },
+      { channel: IPC.WORKSPACE_DATA_CHANGED, args: [{ scope: 'inbox' }] },
       { channel: IPC.APPROVALS_CHANGED, args: [snapshot], all: true },
       { channel: IPC.TEMPLATES_CHANGED, args: [] },
     ])

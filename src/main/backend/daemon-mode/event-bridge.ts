@@ -54,7 +54,7 @@ export interface PushTopicRoute {
 
 /** Every push topic and the channel it feeds. The payload is the channel's own (client-stream.ts). */
 export const PUSH_TOPICS: Readonly<Record<PushTopic, PushTopicRoute>> = {
-  inbox: { channel: IPC.INBOX_UPDATED, openFileOnly: true },
+  inbox: { channel: null, none: 'counts only; Studio rereads the inbox on workspace_data' },
   adapter_status: { channel: IPC.ADAPTER_STATUS_CHANGED, openFileOnly: true },
   mcp_status: { channel: IPC.MCP_SERVER_STATUS_CHANGED, openFileOnly: true },
   mcp_install: { channel: IPC.MCP_INSTALL_PROGRESS },
