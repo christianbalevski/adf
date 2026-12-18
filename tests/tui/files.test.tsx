@@ -243,7 +243,7 @@ describe('files view', () => {
     expect(frame).toMatch(/Updated by agent-1 \(↻ consolidator\)/)
   })
 
-  it('reloads the listing once for a burst of writes', async () => {
+  it('reloads the listing at the first write of a burst and once after it', async () => {
     const tui = await mountFiles()
     await waitFor(tui, 'mind.md')
     const lists = () => fixture.requests.filter(r => /^GET \/agents\/[^/]+\/files$/.test(r)).length
@@ -253,7 +253,7 @@ describe('files view', () => {
       await new Promise(r => setTimeout(r, 15))
     }
     await new Promise(r => setTimeout(r, LIVE_RELOAD_MS + 150))
-    expect(lists() - before).toBe(1)
+    expect(lists() - before).toBe(2)
   })
 
   it('shows inbox, outbox and meta as read-only tabs', async () => {

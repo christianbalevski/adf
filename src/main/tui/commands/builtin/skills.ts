@@ -4,14 +4,13 @@
 import * as panelNs from '../../../../shared/utils/skills-panel'
 import type { CommandContext, CommandScope, PaletteAction, SlashCommand } from '../types'
 import { cjs } from '../../interop'
+import { cachedSkillNames, openSkills } from '../../skills/open'
 
 const { addCatalogSource } = cjs(panelNs)
 
-// The skills modules load with the first /skills: the catalog brings a YAML
-// parser and the guarded fetch stack, which startup does not need.
-type SkillsOps = typeof import('../../skills/ops')
-let ops: SkillsOps | undefined
-const loadOps = async (): Promise<SkillsOps> => (ops ??= await import('../../skills/ops'))
+// The rest of skills/ loads on first use: the catalog brings a YAML parser
+// and the guarded fetch stack, which startup does not need.
+const loadOps = () => import('../../skills/ops')
 
 const hasAgent = (scope: CommandScope) => !!scope.agentId
 const VERBS = ['add', 'mute', 'unmute', 'remove', 'sources']
@@ -84,15 +83,13 @@ export const skillsCommand: SlashCommand = {
     const parts = partial.split(/\s+/)
     if (parts.length <= 1) return VERBS.filter(v => v.startsWith(partial.trim()))
     if (['mute', 'unmute', 'remove', 'rm'].includes(parts[0])) {
-      // Names are cached only once the dialog has listed them, which loads ops.
-      return (ops?.cachedSkillNames(scope.agentId) ?? []).filter(n => n.startsWith(parts[1] ?? '')).map(n => `${parts[0]} ${n}`)
+      return cachedSkillNames(scope.agentId).filter(n => n.startsWith(parts[1] ?? '')).map(n => `${parts[0]} ${n}`)
     }
     if (parts[0] === 'sources' && parts.length === 2) return ['add', 'remove'].filter(v => v.startsWith(parts[1])).map(v => `sources ${v}`)
     return []
   },
   run: async ctx => {
     const verb = ctx.args[0]?.toLowerCase()
-    const { cachedSkillNames, openSkills } = await loadOps()
     if (!verb || verb === 'list') { openSkills(ctx.store, {}); return }
     if (verb === 'add' || verb === 'install') {
       const arg = ctx.rest.trim().replace(/^\S+\s*/, '')
@@ -112,6 +109,6 @@ export const skillsCommand: SlashCommand = {
 }
 
 export const skillsActions: PaletteAction[] = [
-  { id: 'skills.open', title: 'Skills of this agent', hint: 'preview, mute, edit, remove', group: 'Actions', keywords: ['skills', 'skill', 'instructions', 'SKILL.md', 'mute'], available: hasAgent, run: async ctx => (await loadOps()).openSkills(ctx.store, {}) },
-  { id: 'skills.add', title: 'Add a skill', hint: 'catalog, URL or local folder', group: 'Actions', keywords: ['skills', 'skill', 'install', 'catalog', 'marketplace'], available: hasAgent, run: async ctx => (await loadOps()).openSkills(ctx.store, { add: '' }) },
+  { id: 'skills.open', title: 'Skills of this agent', hint: 'preview, mute, edit, remove', group: 'Actions', keywords: ['skills', 'skill', 'instructions', 'SKILL.md', 'mute'], available: hasAgent, run: ctx => openSkills(ctx.store, {}) },
+  { id: 'skills.add', title: 'Add a skill', hint: 'catalog, URL or local folder', group: 'Actions', keywords: ['skills', 'skill', 'install', 'catalog', 'marketplace'], available: hasAgent, run: ctx => openSkills(ctx.store, { add: '' }) },
 ]

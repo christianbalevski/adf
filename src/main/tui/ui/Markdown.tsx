@@ -170,7 +170,8 @@ const PLAIN_CHUNK_CHARS = 2000
 /**
  * Raw text in runs of whole lines, at least PLAIN_CHUNK_CHARS long. Appending
  * changes only the last run, so a growing text re-wraps (and adds to Ink's
- * never-evicted text caches) only its tail.
+ * never-evicted text caches) only its tail. Runs end at line breaks, since a
+ * cut elsewhere would change the wrapping: one very long line is one run.
  */
 function plainBlocks(text: string): Block[] {
   const blocks: Block[] = []

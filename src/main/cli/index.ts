@@ -319,7 +319,7 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
       case 'new':
         return await newAgent(io, options, args)
       case 'pair': {
-        // Loaded here: pairing brings in mDNS discovery, which no other command needs.
+        // Loaded here and for remotes: it brings in mDNS discovery, which no other command needs.
         const { runPair } = await import('./pair')
         const prompt = io.prompt ? null : stdinPrompt()
         try {

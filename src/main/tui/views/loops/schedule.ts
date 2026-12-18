@@ -8,7 +8,7 @@ import { describeCron, formatDuration, formatWhen, pad2, parseClock, parseDurati
 
 const { CronExpressionParser } = cjs(cronParserNs)
 
-export function nextCron(cron: string, now = Date.now()): number | null {
+function nextCron(cron: string, now = Date.now()): number | null {
   try {
     return CronExpressionParser.parse(cron, { currentDate: new Date(now) }).next().getTime()
   } catch {

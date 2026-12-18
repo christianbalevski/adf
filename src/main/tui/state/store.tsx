@@ -262,6 +262,8 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
   const debounced = new Map<string, ReturnType<typeof setTimeout>>()
   /** Destructive loop events invalidate reads started before their boundary. */
   const historyGenerations = new Map<TranscriptKey, number>()
+  /** Transcripts whose history changed while off screen: reread when next viewed. */
+  const staleTranscripts = new Set<TranscriptKey>()
   let stream: EventStream<DaemonEventFrame> | EventStream<ClientFrame> | null = null
   /** The open client session (design D5), or null on the /events path. */
   let sessionId: string | null = null
@@ -353,7 +355,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     const key = transcriptKey(agentId, loop)
     if (!state.transcripts[key]) return
     if (agentId === state.selectedAgentId && loop === selectedLoopOf(agentId)) void actions.loadTranscript(agentId, loop)
-    else dispatch({ type: 'transcript/stale', key })
+    else staleTranscripts.add(key)
   }
   /** Requests name session `id` from now on (null: none). */
   const adoptSession = (id: string | null) => {
@@ -382,6 +384,8 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       endSession(client)
       for (const timer of debounced.values()) clearTimeout(timer)
       debounced.clear()
+      pendingFrames = []
+      staleTranscripts.clear()
       client = next
       plain = next
       current = new WeakSet([next])
@@ -663,8 +667,9 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
 
     async ensureTranscript(agentId, loop) {
       if (isTrackedKey(agentId)) return
-      const t = state.transcripts[transcriptKey(agentId, loop)]
-      if (t?.loaded || t?.loading) return
+      const key = transcriptKey(agentId, loop)
+      const t = state.transcripts[key]
+      if ((t?.loaded || t?.loading) && !staleTranscripts.has(key)) return
       await actions.loadTranscript(agentId, loop)
     },
 
@@ -672,10 +677,13 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       const key = transcriptKey(agentId, loop)
       const c = client
       const generation = historyGenerations.get(key) ?? 0
+      staleTranscripts.delete(key)
       dispatch({ type: 'transcript/loading', key })
       try {
         const page = await c.loopHistory(agentId, { loop, limit: pageSize })
         if (stale(c) || generation !== (historyGenerations.get(key) ?? 0)) return
+        // Events read before this page apply first, so none lands after it.
+        flushFrames()
         dispatch({ type: 'transcript/history', key, entries: page.entries, total: page.total, offset: page.offset, mode: 'replace' })
         settleBackgroundTasks(c, agentId, key)
       } catch (err) {
@@ -695,6 +703,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       try {
         const page = await c.loopHistory(agentId, { loop, limit, offset })
         if (stale(c) || generation !== (historyGenerations.get(key) ?? 0)) return
+        flushFrames()
         dispatch({ type: 'transcript/history', key, entries: page.entries, total: page.total, offset: page.offset, mode: 'prepend' })
         settleBackgroundTasks(c, agentId, key)
       } catch (err) {
@@ -1024,8 +1033,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     lastFlushAt = Date.now()
     const frames = pendingFrames
     pendingFrames = []
-    if (frames.length === 1) dispatch({ type: 'event', frame: frames[0] })
-    else if (frames.length > 1) dispatch({ type: 'events', frames })
+    if (frames.length) dispatch({ type: 'events', frames })
   }
 
   function onFrame(frame: DaemonEventFrame) {

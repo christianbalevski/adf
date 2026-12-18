@@ -77,8 +77,6 @@ export type TuiAction =
   | { type: 'transcript/remove'; key: TranscriptKey; id: string }
   | { type: 'transcript/update'; key: TranscriptKey; id: string; patch: Partial<TranscriptItem> }
   | { type: 'transcript/reset'; key: TranscriptKey }
-  /** History changed at the daemon: reread it when the transcript is next viewed (ensureTranscript). */
-  | { type: 'transcript/stale'; key: TranscriptKey }
   /** The loop's turn is over (interrupted, stopped): close streaming items, clear `live`. */
   | { type: 'transcript/idle'; key: TranscriptKey }
   /** The full result of a tool call (client-session executor frame); tool.completed carries a truncated copy. */
@@ -352,10 +350,6 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
       })
     case 'transcript/reset':
       return patchTranscript(state, action.key, () => ({ ...emptyTranscript(), loaded: true }))
-    case 'transcript/stale':
-      // A read still in flight may land first; one discarded by a history
-      // boundary never will, so it no longer counts as loading.
-      return state.transcripts[action.key] ? patchTranscript(state, action.key, t => ({ ...t, loaded: false, loading: false })) : state
     case 'transcript/idle':
       return patchTranscript(state, action.key, endLive)
     case 'tool/result':

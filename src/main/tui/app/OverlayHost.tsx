@@ -19,7 +19,7 @@ import { ProviderDialog } from '../setup/ProviderDialog'
 import { WELCOME_OVERLAY } from '../setup/welcome'
 import { CHANNELS_OVERLAY } from '../setup/channels'
 import { PROVIDER_OVERLAY } from '../setup/provider'
-import { MCP_OVERLAY } from '../setup/mcp'
+import { MCP_OVERLAY } from '../setup/open'
 import { ContextDialog } from '../context/ContextDialog'
 
 export { SHELL_KEYS } from './shell-keys'

@@ -91,11 +91,10 @@ describe('transcript history boundaries', () => {
       const reads = vi.spyOn(client, 'loopHistory')
       const agent1Reads = () => reads.mock.calls.filter(([id]) => id === AGENT_1_ID).length
       for (let i = 0; i < 3; i++) mock.emit({ event_type: 'turn.completed', agent_id: AGENT_1_ID, payload: { content: `reply ${i}` } })
-      await until(() => store.getState().transcripts[key].loaded === false)
-      await new Promise(r => setTimeout(r, 300))
+      // Shown as it is meanwhile.
+      await until(() => store.getState().transcripts[key].items.some(i => 'text' in i && i.text === 'reply 0'))
+      await new Promise(r => setTimeout(r, 400))
       expect(agent1Reads()).toBe(0)
-      // Still shown as it is until then.
-      expect(store.getState().transcripts[key].items).toContainEqual(expect.objectContaining({ text: 'reply 0' }))
       store.actions.selectAgent(AGENT_1_ID)
       await until(() => agent1Reads() === 1 && store.getState().transcripts[key].loaded)
     } finally {

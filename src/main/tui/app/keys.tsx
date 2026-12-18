@@ -10,7 +10,7 @@
 // Components register with `useKeys(handler, { layer, active })`. A handler
 // returns true when it consumed the key.
 
-import { createContext, useContext, useEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import type { DOMElement, Key } from 'ink'
 import type { FocusZone } from '../state/types'
 import type { MouseEvent } from './terminal'
@@ -181,7 +181,9 @@ export function useKeys(handler: KeyHandler, options: UseKeysOptions): void {
   const activeRef = useRef(options.active !== false)
   handlerRef.current = handler
   activeRef.current = options.active !== false
-  useEffect(() => router.register(options.layer, handlerRef, activeRef), [router, options.layer])
+  // At commit, with the frame that shows the handler's component: passive
+  // effects can run later (a lazy dialog's do), and keys typed meanwhile would be lost.
+  useLayoutEffect(() => router.register(options.layer, handlerRef, activeRef), [router, options.layer])
 }
 
 export interface UseWheelOptions {

@@ -173,24 +173,32 @@ export function useDaemonEvents(onEvents: (events: UmbilicalEvent[]) => void): v
   const store = useStore()
   const handler = useRef(onEvents)
   handler.current = onEvents
-  useEffect(() => {
-    let seen = store.getState().lastEvents.at(-1)
-    return store.subscribe(() => {
-      const events = store.getState().lastEvents
-      const fresh = eventsAfter(events, seen)
-      seen = events.at(-1)
-      if (fresh.length) handler.current(fresh)
-    })
-  }, [store])
+  const seen = useRef(store.getState().lastEvents.at(-1))
+  useEffect(() => store.subscribe(() => {
+    const events = store.getState().lastEvents
+    const fresh = eventsAfter(events, seen.current)
+    seen.current = events.at(-1)
+    if (fresh.length) handler.current(fresh)
+  }), [store])
 }
 
-/** A function that runs `fn` once, `ms` after the first call of a burst. */
+/**
+ * A function that runs `fn` at once, then at most once per `ms` while calls
+ * keep coming: a burst runs it twice, at its start and once after it.
+ */
 export function useCoalesced(fn: () => void, ms: number): () => void {
   const latest = useRef(fn)
   latest.current = fn
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(() => () => { if (timer.current) clearTimeout(timer.current) }, [])
+  const again = useRef(false)
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); timer.current = null }, [])
   return useCallback(() => {
-    timer.current ??= setTimeout(() => { timer.current = null; latest.current() }, ms)
+    if (timer.current) { again.current = true; return }
+    latest.current()
+    const settle = () => {
+      timer.current = again.current ? setTimeout(settle, ms) : null
+      if (again.current) { again.current = false; latest.current() }
+    }
+    timer.current = setTimeout(settle, ms)
   }, [ms])
 }

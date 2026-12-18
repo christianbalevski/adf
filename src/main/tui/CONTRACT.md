@@ -125,7 +125,7 @@ interface OverlayProps { overlay: Overlay; close(): void; width: number; height:
   templates, `src/main/tui/templates/`; props `{ id? }` opens one's details;
   `openTemplates(store, props)` routes through the identity dialog when it is
   not ready); `skills` (`openSkills(store, {agentId?, add?, skill?})` from
-  `src/main/tui/skills/ops.ts`: installed skills; `add: ''` browses the
+  `src/main/tui/skills/open.ts`: installed skills; `add: ''` browses the
   catalog, a name searches it, an https SKILL.md URL or a local path previews
   that package; file-backed like Studio: install = resources then
   `skills/<name>/SKILL.md`, remove = SKILL.md first, mute = merge
@@ -202,7 +202,8 @@ useOverlays() · useTopOverlay() · usePendingHilCount() ·
 useIdentity() ·
 useViewState(viewId, initial) · useThrottledSelector(selector, ms)` (re-renders
 at most every `ms`: firehose views like the event tail) · `useDaemonEvents(onEvents)`
-(each batch of new events, without re-rendering: views that refetch on events); plus `useTuiSelector(selector, isEqual?)`,
+(each batch of new events, without re-rendering: views that refetch on events) ·
+`useCoalesced(fn, ms)` (runs `fn` at once, then at most once per `ms`: a refetch per burst); plus `useTuiSelector(selector, isEqual?)`,
 `shallowEqual`, `useStore()`, `useActions()`, `useClient()` from
 `state/store.tsx`.
 
