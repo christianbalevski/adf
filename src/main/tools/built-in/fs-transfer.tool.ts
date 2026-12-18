@@ -18,7 +18,7 @@ import {
 import { join, dirname, relative, resolve, isAbsolute, posix, sep } from 'path'
 import { tmpdir } from 'os'
 import type { Tool } from '../tool.interface'
-import type { AdfWorkspace } from '../../adf/adf-workspace'
+import type { AdfWorkspace, FileWrite } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import type { PodmanService } from '../../services/podman.service'
 import type { ComputeCapabilities } from './compute-target'
@@ -190,8 +190,7 @@ export class FsTransferTool implements Tool {
 
     // Treat as directory prefix — collect all files under path/
     const prefix = path.endsWith('/') ? path : path + '/'
-    const allFiles = workspace.listFiles()
-    const matched = allFiles.filter(f => f.path.startsWith(prefix))
+    const matched = workspace.listFilePage(prefix, undefined).files
     if (matched.length === 0) {
       throw new Error(`No file or directory found in VFS at "${path}"`)
     }
@@ -217,14 +216,14 @@ export class FsTransferTool implements Tool {
       return
     }
 
-    // Directory — walk and write each file
+    // Directory: read the tree, then write it in one transaction.
     const prefix = destPath.endsWith('/') ? destPath : destPath + '/'
+    const files: FileWrite[] = []
     await this.walkDir(staging, async (filePath) => {
-      const relPath = relative(staging, filePath)
-      const vfsPath = prefix + relPath
-      const data = await readFile(filePath)
-      workspace.writeFileBuffer(vfsPath, data, workspace.getMimeType(vfsPath))
+      const path = prefix + relative(staging, filePath)
+      files.push({ path, content: await readFile(filePath), mimeType: workspace.getMimeType(path) })
     })
+    workspace.writeFiles(files)
   }
 
   /** Sequential on purpose: preserves readdir order (and the resulting VFS

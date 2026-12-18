@@ -121,6 +121,15 @@ export function defaultProtection(path: string): FileProtectionLevel {
   return path === 'mind.md' || path === 'README.md' || path === 'document.md' ? 'no_delete' : 'none'
 }
 
+/** One file of a `writeFiles` batch. */
+export interface FileWrite {
+  path: string
+  content: Buffer
+  mimeType?: string
+  /** The protection of a new file (default: defaultProtection). An existing file keeps its own. */
+  protection?: FileProtectionLevel
+}
+
 /** One file of a `writeFilesAtomic` batch. Every file states its precondition. */
 export interface AtomicFileWrite {
   path: string
@@ -2024,8 +2033,8 @@ export class AdfWorkspace {
     return this.db.findOutboxByMetaValue(jsonKey, value)
   }
 
-  findOutboxByMetaArrayValue(jsonKey: string, value: unknown): string | null {
-    return this.db.findOutboxByMetaArrayValue(jsonKey, value)
+  findOutboxByPlatformMessageId(messageId: string | number): string | null {
+    return this.db.findOutboxByPlatformMessageId(messageId)
   }
 
   getPendingOutbox(): OutboxMessage[] {
@@ -2133,28 +2142,26 @@ export class AdfWorkspace {
   }
 
   writeFile(relativePath: string, content: string, protection?: FileProtectionLevel): void {
-    // created-vs-modified is a SELECT 1; the previous BLOB is only read when a
-    // sink is actually registered to receive it as a diff base.
-    const existed = this.db.fileExists(relativePath)
-    const previous = this.onFileChangeCallback ? this.db.readFile(relativePath)?.content : undefined
-    const level: FileProtectionLevel = protection ?? defaultProtection(relativePath)
-    const buffer = Buffer.from(content, 'utf-8')
-    this.db.writeFile(
-      relativePath,
-      buffer,
-      this.getMimeType(relativePath),
-      level
-    )
-    this.emitUmbilical('file.written', { path: relativePath, bytes: buffer.length })
-    this.emitFileChange(relativePath, existed ? 'modified' : 'created', buffer, previous, this.fileChangeMeta(relativePath))
+    this.writeFiles([{ path: relativePath, content: Buffer.from(content, 'utf-8'), mimeType: this.getMimeType(relativePath), protection }])
   }
 
   writeFileBuffer(relativePath: string, content: Buffer, mimeType?: string): void {
-    const existed = this.db.fileExists(relativePath)
-    const previous = this.onFileChangeCallback ? this.db.readFile(relativePath)?.content : undefined
-    this.db.writeFile(relativePath, content, mimeType, defaultProtection(relativePath))
-    this.emitUmbilical('file.written', { path: relativePath, bytes: content.length })
-    this.emitFileChange(relativePath, existed ? 'modified' : 'created', content, previous, this.fileChangeMeta(relativePath))
+    this.writeFiles([{ path: relativePath, content, mimeType }])
+  }
+
+  /**
+   * Write files in one transaction. A new file gets `protection`, or
+   * defaultProtection; an existing file keeps its own. The notifications
+   * follow the commit (announceWrites).
+   */
+  writeFiles(files: ReadonlyArray<FileWrite>): void {
+    const written = this.db.transaction(() => files.map((file) => {
+      const meta = this.db.getFileMeta(file.path)
+      const previous = this.diffBase(file.path, meta)
+      this.db.writeFile(file.path, file.content, file.mimeType, file.protection ?? defaultProtection(file.path))
+      return { file, existed: !!meta, previous }
+    }))
+    this.announceWrites(written)
   }
 
   /**
@@ -2197,7 +2204,6 @@ export class AdfWorkspace {
    */
   writeFilesAtomic(files: ReadonlyArray<AtomicFileWrite>): void {
     validateAtomicBatch(files)
-    const notify = !!this.onFileChangeCallback
     const applied = this.db.immediateTransaction(() => {
       const plan: Array<{ file: AtomicFileWrite; existed: boolean; previous: Buffer | undefined }> = []
       for (const file of files) {
@@ -2215,23 +2221,29 @@ export class AdfWorkspace {
             : staleRevision(file.path, current, file.expect.baseRevision, meta?.size ?? null)
           if (stale) throw new AtomicBatchError(staleRevisionMessage(stale), 'stale_revision', file.path, { ...stale })
         }
-        plan.push({ file, existed: !!meta, previous: notify && meta ? this.db.readFile(file.path)?.content : undefined })
+        plan.push({ file, existed: !!meta, previous: this.diffBase(file.path, meta) })
       }
       for (const { file } of plan) {
         this.db.writeFile(file.path, file.content, file.mimeType ?? this.getMimeType(file.path), defaultProtection(file.path))
       }
       return plan
     })
-    // After the commit: the ordinary notifications, per file. The index hears
-    // of each path before any listener runs (emitFileChange); a listener that
-    // throws is logged, cannot undo the commit, and cannot keep the next file
-    // from being announced.
-    for (const { file, existed, previous } of applied) {
+    this.announceWrites(applied)
+  }
+
+  /**
+   * After a commit, per file in order: `file.written` and the change
+   * notification. The index hears of each path before any listener runs
+   * (emitFileChange); a listener that throws is logged, cannot undo the
+   * commit, and cannot keep the next file from being announced.
+   */
+  private announceWrites(writes: ReadonlyArray<{ file: { path: string; content: Buffer }; existed: boolean; previous: Buffer | undefined }>): void {
+    for (const { file, existed, previous } of writes) {
       this.emitUmbilical('file.written', { path: file.path, bytes: file.content.length })
       try {
         this.emitFileChange(file.path, existed ? 'modified' : 'created', file.content, previous, this.fileChangeMeta(file.path))
       } catch (err) {
-        console.error('[AdfWorkspace] writeFilesAtomic: a change listener failed after the commit', file.path, err)
+        console.error('[AdfWorkspace] a file change listener failed after the commit', file.path, err)
       }
     }
   }
@@ -2239,6 +2251,16 @@ export class AdfWorkspace {
   /** File metadata for a change event — skipped entirely when no sink is registered. */
   private fileChangeMeta(path: string): WorkspaceFileChange['metadata'] {
     return this.onFileChangeCallback ? this.getFileMeta(path) : null
+  }
+
+  /**
+   * A file's stored bytes as the base of a change event's diff, read only
+   * when a sink is registered and toDiffText would keep them (small text).
+   */
+  private diffBase(path: string, meta: { size: number; mime_type?: string | null } | null): Buffer | undefined {
+    if (!this.onFileChangeCallback || !meta || meta.size > AdfWorkspace.MAX_DIFF_BYTES) return undefined
+    if (!this.isTextLikeMimeType(meta.mime_type ?? this.getMimeType(path))) return undefined
+    return this.db.readFile(path)?.content
   }
 
   /**
@@ -2283,8 +2305,7 @@ export class AdfWorkspace {
       }
       return deleted
     }
-    // Unaudited path: only a sink registered for the diff needs the old bytes.
-    const previous = this.onFileChangeCallback ? this.db.readFile(relativePath)?.content : undefined
+    const previous = this.diffBase(relativePath, metadata)
     if (opts?.force && this.db.fileExists(relativePath)) this.db.setFileProtection(relativePath, 'none')
     const deleted = this.db.deleteFile(relativePath)
     if (deleted) {
@@ -2328,8 +2349,8 @@ export class AdfWorkspace {
   }
 
   renameInternalFile(oldPath: string, newPath: string): boolean {
-    const previous = this.onFileChangeCallback ? this.db.readFile(oldPath)?.content : undefined
     const metadata = this.fileChangeMeta(oldPath)
+    const previous = this.diffBase(oldPath, metadata)
     // The rename and the references that follow it commit together.
     const renamed = this.db.transaction(() => {
       const done = this.db.renameFile(oldPath, newPath)
@@ -2346,32 +2367,25 @@ export class AdfWorkspace {
   }
 
   renameFolder(oldPrefix: string, newPrefix: string): number {
-    const prefix = oldPrefix.endsWith('/') ? oldPrefix : `${oldPrefix}/`
-    // Only small text snapshots can be included in file-change events.
-    const notify = !!this.onFileChangeCallback
-    const moved = this.listFiles()
-      .filter(file => file.path.startsWith(prefix))
-      .map(file => ({
-        path: file.path,
-        content: notify && file.size <= AdfWorkspace.MAX_DIFF_BYTES &&
-          this.isTextLikeMimeType(file.mime_type ?? this.getMimeType(file.path))
-          ? this.db.readFile(file.path)?.content
-          : undefined,
-        metadata: notify ? this.getFileMeta(file.path) : null
-      }))
-    const replacementPrefix = newPrefix.endsWith('/') ? newPrefix : `${newPrefix}/`
+    const from = oldPrefix.replace(/\/$/, '')
+    const to = newPrefix.replace(/\/$/, '')
+    const moved = this.listFilePage(`${from}/`, undefined).files.map(file => ({
+      path: file.path,
+      newPath: to + file.path.slice(from.length),
+      content: this.diffBase(file.path, file),
+      metadata: this.fileChangeMeta(file.path)
+    }))
     const count = this.db.transaction(() => {
-      const changed = this.db.renameFolder(oldPrefix, newPrefix)
+      const changed = this.db.renameFolder(from, to)
       if (changed > 0) {
-        this.rewriteFileRefs(moved.map(file => ({ op: 'rename' as const, from: file.path, to: replacementPrefix + file.path.slice(prefix.length) })))
+        this.rewriteFileRefs(moved.map(file => ({ op: 'rename' as const, from: file.path, to: file.newPath })))
       }
       return changed
     })
     if (count > 0) {
       for (const file of moved) {
-        const newPath = replacementPrefix + file.path.slice(prefix.length)
         this.emitFileChange(file.path, 'deleted', undefined, file.content, file.metadata)
-        this.emitFileChange(newPath, 'created', file.content, undefined, this.fileChangeMeta(newPath))
+        this.emitFileChange(file.newPath, 'created', file.content, undefined, this.fileChangeMeta(file.newPath))
       }
     }
     return count

@@ -31,28 +31,30 @@ function podmanCpTree(tree: Record<string, string>) {
 }
 
 describe('fs_transfer async copy', () => {
-  it('walks a container directory into the VFS in readdir order', async () => {
+  it('walks a container directory into the VFS in readdir order, in one write', async () => {
     const copyFromContainer = podmanCpTree({
       'a.txt': 'A',
       'sub/b.txt': 'B',
       'sub/deep/c.txt': 'C',
     })
     const service = { copyFromContainer } as unknown as PodmanService
-    const writeFileBuffer = vi.fn()
+    const writeFiles = vi.fn()
     const tool = new FsTransferTool(service, caps)
 
     const result = await tool.execute(
       { from: 'isolated', to: 'vfs', path: 'out' },
-      { writeFileBuffer, getMimeType: () => 'text/plain' } as any,
+      { writeFiles, getMimeType: () => 'text/plain' } as any,
     )
 
     expect(result.isError).toBe(false)
     // Depth-first in readdir order. (The native separator inside the relative
     // part is pre-existing behaviour of the sync walk, preserved here.)
-    expect(writeFileBuffer.mock.calls.map(c => String(c[0]).replace(/\\/g, '/'))).toEqual([
+    expect(writeFiles).toHaveBeenCalledTimes(1)
+    const files = writeFiles.mock.calls[0][0] as Array<{ path: string; content: Buffer }>
+    expect(files.map(f => f.path.replace(/\\/g, '/'))).toEqual([
       'out/a.txt', 'out/sub/b.txt', 'out/sub/deep/c.txt',
     ])
-    expect(writeFileBuffer.mock.calls.map(c => c[1].toString())).toEqual(['A', 'B', 'C'])
+    expect(files.map(f => f.content.toString())).toEqual(['A', 'B', 'C'])
   })
 
   it('reports a missing VFS source without leaving the temp dir behind', async () => {
@@ -61,7 +63,7 @@ describe('fs_transfer async copy', () => {
 
     const result = await tool.execute(
       { from: 'vfs', to: 'isolated', path: 'nothing/here' },
-      { readFileBuffer: () => null, listFiles: () => [] } as any,
+      { readFileBuffer: () => null, listFilePage: () => ({ files: [], total: 0 }) } as any,
     )
 
     expect(result.isError).toBe(true)

@@ -622,19 +622,12 @@ export class ChannelAdapterManager extends EventEmitter {
    */
   private resolveParentFromReply(
     type: string,
-    replyToMessageId: unknown,
+    replyToMessageId: string | number,
     workspace: AdfWorkspace
   ): string | null {
-    // Fast path: in-memory map
-    const key = `${type}:${replyToMessageId}`
-    const cached = this.deliveryMap.get(key)
-    if (cached) return cached
-
-    // Slow path: SQL fallback (covers cold-start / restart scenarios).
-    // message_ids covers multi-message deliveries (e.g. forms) where any of
-    // the platform messages may be the reply target.
-    return workspace.findOutboxByMetaValue('message_id', replyToMessageId)
-      ?? workspace.findOutboxByMetaArrayValue('message_ids', replyToMessageId)
+    // The SQL lookup covers deliveries from before a restart.
+    return this.deliveryMap.get(`${type}:${replyToMessageId}`)
+      ?? workspace.findOutboxByPlatformMessageId(replyToMessageId)
   }
 
   // --- Private helpers ---
@@ -665,7 +658,7 @@ export class ChannelAdapterManager extends EventEmitter {
         let parentId = msg.parentId
         if (!parentId && msg.sourceMeta) {
           const replyToMsgId = msg.sourceMeta.reply_to_message_id
-          if (replyToMsgId != null) {
+          if (typeof replyToMsgId === 'string' || typeof replyToMsgId === 'number') {
             const outboxId = this.resolveParentFromReply(type, replyToMsgId, workspace)
             if (outboxId) {
               parentId = outboxId
