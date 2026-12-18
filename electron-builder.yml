@@ -18,6 +18,8 @@ files:
   # Electron fuses config MUST keep RunAsNode enabled: daemon mode and the
   # sandbox host (src/main/runtime/sandbox-host.ts) both depend on it.
   - out/**/*
+  # Source maps are for debugging a build, not for running it: nothing loads them.
+  - "!out/**/*.map"
   - resources/**/*
   # Bundled MCP servers ship OUTSIDE the asar (extraResources below), once.
   - "!resources/mcp-servers/**"
@@ -28,6 +30,11 @@ files:
   # The Agent SDK's per-platform optional deps each carry a ~250 MB Claude
   # Code binary. ADF runs the user's installed Claude Code instead.
   - "!node_modules/@anthropic-ai/claude-agent-sdk-*/**"
+  # Main requires gpt-tokenizer's CommonJS build only (token-counter.service.ts).
+  - "!node_modules/gpt-tokenizer/{esm,dist,src,data}/**"
+  # @anthropic-ai/tokenizer loads tiktoken/lite; the full encoders and WASM go unused.
+  - "!node_modules/tiktoken/encoders/**"
+  - "!node_modules/tiktoken/tiktoken_bg.wasm"
 asarUnpack:
   - "node_modules/sqlite-vec*/**"
 # The agent registry: bundled .adf files + index.json, copied next to the
@@ -64,10 +71,8 @@ mac:
   # runtime via process.arch (CI installs the missing Intel variants — see
   # scripts/install-mac-x64-deps.mjs). They're *intentionally* single-arch,
   # so exempt them from @electron/universal's "same Mach-O in both per-arch
-  # builds must be universal" check during the merge. esbuild/bin/esbuild is
-  # the host-arch binary its postinstall swaps in; the API resolves binaries
-  # through @esbuild/* packages, so it's inert on the other arch.
-  x64ArchFiles: "**/node_modules/{@esbuild/darwin-*,@napi-rs/keyring-darwin-*,esbuild/bin,better-sqlite3/prebuilds,node-pty/prebuilds/darwin-*,sqlite-vec-darwin-*,tree-sitter-bash/prebuilds/darwin-*}/**"
+  # builds must be universal" check during the merge.
+  x64ArchFiles: "**/node_modules/{@napi-rs/keyring-darwin-*,better-sqlite3/prebuilds,node-pty/prebuilds/darwin-*,sqlite-vec-darwin-*,tree-sitter-bash/prebuilds/darwin-*}/**"
   category: public.app-category.productivity
   icon: resources/icons/mac/icon.icns
   # macOS 26 light/dark app icon. Assets.car is compiled from AppIcon.icon by

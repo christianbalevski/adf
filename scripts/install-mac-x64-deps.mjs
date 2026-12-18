@@ -13,7 +13,6 @@ import { execFileSync } from "node:child_process";
 
 const PAIRS = [
   ["sqlite-vec", "sqlite-vec-darwin-x64"],
-  ["esbuild", "@esbuild/darwin-x64"],
   ["@napi-rs/keyring", "@napi-rs/keyring-darwin-x64"],
 ];
 
