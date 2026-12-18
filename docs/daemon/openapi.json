@@ -419,16 +419,43 @@
         ],
         "summary": "List loaded agents",
         "operationId": "listAgents",
+        "parameters": [
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "description": "`status`: each agent as GET /agents/{id}/status answers it, in one request. Other values answer 400.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "status"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Loaded agents",
+            "description": "Loaded agents; with `include=status`, their statuses",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AgentList"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentList"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AgentStatus"
+                      }
+                    }
+                  ]
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -31787,6 +31814,10 @@
           "size": {
             "type": "integer",
             "description": "Serialized size of the oversized frame"
+          },
+          "agentId": {
+            "type": "string",
+            "description": "The agent the oversized frame was about, when it was about one: reload that agent's views only"
           }
         }
       },

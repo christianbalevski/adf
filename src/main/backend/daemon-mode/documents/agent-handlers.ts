@@ -1,9 +1,9 @@
 import { nanoid } from 'nanoid'
 import { basename, join } from 'node:path'
 import { IPC } from '../../../../shared/constants/ipc-channels'
-import type { AgentStatus, AgentSummary, DaemonClient } from '../../../../shared/daemon-client'
+import type { DaemonClient } from '../../../../shared/daemon-client'
 import type { BackgroundAgentStatus } from '../../../../shared/types/ipc.types'
-import { enc, isNotFound, type DaemonHandlerTable, type DaemonModeContext } from '../context'
+import { enc, isNotFound, readAgentStatuses, type DaemonHandlerTable, type DaemonModeContext } from '../context'
 import { samePath } from '../session'
 import { killCount } from '../kill-epoch'
 import { KILL_IN_PROGRESS_ERROR } from '../../../runtime/runtime-gate'
@@ -266,13 +266,10 @@ export const AGENT_HANDLERS: DaemonHandlerTable = {
    */
   [IPC.BACKGROUND_AGENT_STATUS]: async (ctx) => {
     const client = await ctx.ready()
-    const summaries = await client.request<AgentSummary[]>('GET', '/agents')
-    const statuses = (await Promise.all(summaries.map((s) =>
-      client.request<AgentStatus>('GET', `/agents/${enc(s.id)}/status`).catch((err) => {
-        if (isNotFound(err)) return null
-        throw err
-      }))))
-      .filter((s): s is AgentStatus => !!s && !!s.filePath)
+    const statuses = (await readAgentStatuses(client, (_agent, err) => {
+      if (isNotFound(err)) return null
+      throw err
+    })).filter((s) => !!s.filePath)
     ctx.bridge.seed(statuses)
     const loaded = new Set(statuses.map((s) => s.id))
     const agents: BackgroundAgentStatus[] = []

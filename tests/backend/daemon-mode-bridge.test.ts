@@ -369,6 +369,30 @@ describe('event bridge', () => {
     await bridge.handleGap({ reason: 'evicted' })
     await expect(idleWait).resolves.toBe('gap')
   })
+
+  it('one oversized frame of the open agent reloads only its chat and config', async () => {
+    const { pushes, daemon, session, bridge } = setup()
+    daemon.routes.set(`GET /agents/${AGENT_1}/loops`, () => ({ agentId: AGENT_1, loops: [{ name: 'main' }] }))
+    daemon.routes.set(`GET /agents/${AGENT_1}/chat`, () => ({ agentId: AGENT_1, loop: 'main', chatHistory: { version: 1, uiLog: [{ type: 'assistant', content: 'big' }], llmMessages: [], total: 1, earlierCount: 0 } }))
+    daemon.routes.set(`GET /agents/${AGENT_1}/config`, () => ({ agentId: AGENT_1, config: { id: AGENT_1 } }))
+    await focus(session, FILE_1, AGENT_1)
+    bridge.seed([{ id: AGENT_1, filePath: FILE_1, handle: 'agent-1', runtimeState: 'idle' }])
+    daemon.requests.length = 0
+    await bridge.handleGap({ reason: 'oversized', dropped: 1, agentId: AGENT_1 })
+    expect(daemon.requests.map((r) => r.path)).toEqual([`/agents/${AGENT_1}/loops`, `/agents/${AGENT_1}/chat`, `/agents/${AGENT_1}/config`])
+    expect(pushes.map((p) => p.channel)).toEqual([IPC.AGENT_EVENT, IPC.DOC_AGENT_CONFIG_CHANGED])
+  })
+
+  it('the resync reads every status in one request from a daemon that answers include=status', async () => {
+    const { daemon, bridge } = setup()
+    const status = { id: AGENT_2, filePath: FILE_2, name: 'agent-2', handle: 'agent-2', autostart: false, runtimeState: 'idle', targetState: null, loopCount: 1 }
+    daemon.routes.set('GET /agents', ({ query }) => (query.include === 'status' ? [status] : [{ ...status, runtimeState: undefined }]))
+    daemon.routes.set('GET /tracked-dirs', () => ({ maxDepth: 5, directories: [] }))
+    daemon.routes.set('GET /approvals', () => ({ pending: [], history: [] }))
+    await bridge.handleGap({ reason: 'evicted' })
+    expect(daemon.requests.filter((r) => r.path.startsWith('/agents'))).toEqual([expect.objectContaining({ path: '/agents', query: { include: 'status' } })])
+    expect(bridge.runningAgents().map((a) => a.agentId)).toEqual([AGENT_2])
+  })
 })
 
 describe('client-session frames (W2-B)', () => {

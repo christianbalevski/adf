@@ -810,7 +810,7 @@ describe('client sessions: review fixes', () => {
     sessions.publishExecutor(exec(AGENT_1, 'file_updated', { path: 'huge.md', content: 'h'.repeat(20_000) }))
     sessions.publishExecutor(exec(AGENT_1, 'state_changed', { state: 'idle' }))
     await tick()
-    expect(focused.sink.controls('stream.gap')).toEqual([expect.objectContaining({ reason: 'oversized', dropped: 1, size: expect.any(Number) })])
+    expect(focused.sink.controls('stream.gap')).toEqual([expect.objectContaining({ reason: 'oversized', dropped: 1, size: expect.any(Number), agentId: AGENT_1 })])
     expect(focused.sink.frames().map(f => f.kind === 'executor' && f.event.type)).toEqual(['state_changed'])
     for (const s of [other, plain]) {
       expect(s.sink.controls('stream.gap')).toEqual([])

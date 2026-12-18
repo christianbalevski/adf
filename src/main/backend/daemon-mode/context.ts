@@ -1,6 +1,6 @@
 import type { IpcMainInvokeEvent } from 'electron'
 import type { StudioBackendMode } from '../../../shared/types/backend.types'
-import type { DaemonClient } from '../../../shared/daemon-client'
+import type { AgentStatus, AgentSummary, DaemonClient } from '../../../shared/daemon-client'
 import { DaemonError } from '../../../shared/daemon-client'
 import type { MappedChannel } from '../channel-map'
 import type { ApprovalsUi } from './approvals-ui'
@@ -90,3 +90,16 @@ export async function findRunningAgent(client: DaemonClient, filePath: string): 
 }
 
 export const enc = encodeURIComponent
+
+/**
+ * Every loaded agent's status, in one GET /agents?include=status. A daemon
+ * from before that query answers summaries: each status is then read on its
+ * own, and `onError` settles a failed read (null leaves the agent out).
+ */
+export async function readAgentStatuses(client: DaemonClient, onError: (agent: AgentSummary, err: unknown) => null): Promise<AgentStatus[]> {
+  const agents = await client.request<Array<AgentSummary | AgentStatus>>('GET', '/agents', { query: { include: 'status' } })
+  if (agents.every((agent) => 'runtimeState' in agent)) return agents as AgentStatus[]
+  const statuses = await Promise.all(agents.map((agent) =>
+    client.request<AgentStatus>('GET', `/agents/${enc(agent.id)}/status`).catch((err: unknown) => onError(agent, err))))
+  return statuses.filter((status): status is AgentStatus => status !== null)
+}

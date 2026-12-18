@@ -1537,7 +1537,13 @@ export function createDaemonHttpApi(
     }
   })
 
-  server.get('/agents', async () => runtime.listAgents())
+  // `include=status`: every agent as GET /agents/:id/status answers it, in one request.
+  server.get<{ Querystring: { include?: string } }>('/agents', async (request, reply) => {
+    const { include } = request.query
+    if (include === undefined) return runtime.listAgents()
+    if (include !== 'status') return badRequest(reply, 'include must be "status"')
+    return runtime.listAgents().flatMap((agent) => runtime.getAgentOrDocumentStatus(agent.id) ?? [])
+  })
 
   // The /agents/:id resource routes reach running agents and open documents
   // (design D4): an .adf a client session holds open without running it.
