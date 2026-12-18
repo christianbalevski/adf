@@ -9,7 +9,9 @@ const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   listeners: new Map<string, (...args: unknown[]) => void>(),
   checkForUpdates: vi.fn<() => Promise<unknown>>(),
-  downloadUpdate: vi.fn<() => Promise<unknown>>()
+  downloadUpdate: vi.fn<() => Promise<unknown>>(),
+  /** Times electron-updater was required. */
+  loads: 0
 }))
 
 vi.mock('electron', () => ({
@@ -22,13 +24,20 @@ vi.mock('electron', () => ({
   }
 }))
 
-vi.mock('electron-updater', () => ({
-  autoUpdater: {
-    checkForUpdates: mocks.checkForUpdates,
-    downloadUpdate: mocks.downloadUpdate,
-    quitAndInstall: vi.fn(),
-    setFeedURL: vi.fn(),
-    on: (event: string, fn: (...args: unknown[]) => void) => { mocks.listeners.set(event, fn) }
+// The service requires electron-updater on first use, through lazyRequire.
+vi.mock('../../../src/main/utils/lazy-require', () => ({
+  lazyRequire: (id: string) => () => {
+    if (id !== 'electron-updater') throw new Error(`unexpected require of ${id}`)
+    mocks.loads++
+    return {
+      autoUpdater: {
+        checkForUpdates: mocks.checkForUpdates,
+        downloadUpdate: mocks.downloadUpdate,
+        quitAndInstall: vi.fn(),
+        setFeedURL: vi.fn(),
+        on: (event: string, fn: (...args: unknown[]) => void) => { mocks.listeners.set(event, fn) }
+      }
+    }
   }
 }))
 
@@ -52,6 +61,7 @@ beforeEach(() => {
   vi.spyOn(console, 'warn').mockImplementation(() => {})
   mocks.isPackaged = true
   mocks.checkEnabled = true
+  mocks.loads = 0
   mocks.handlers.clear()
   mocks.listeners.clear()
   mocks.checkForUpdates.mockReset().mockImplementation(feedHasNothing)
@@ -113,9 +123,12 @@ describe('app updater: background schedule', () => {
   it('checks shortly after launch, then once an hour', async () => {
     await startUpdater()
     expect(mocks.checkForUpdates).not.toHaveBeenCalled()
+    // Not even loaded until the first check.
+    expect(mocks.loads).toBe(0)
 
     await vi.advanceTimersByTimeAsync(15_000)
     expect(mocks.checkForUpdates).toHaveBeenCalledTimes(1)
+    expect(mocks.loads).toBe(1)
 
     await vi.advanceTimersByTimeAsync(59 * 60 * 1000)
     expect(mocks.checkForUpdates).toHaveBeenCalledTimes(1)
@@ -141,5 +154,6 @@ describe('app updater: background schedule', () => {
     await startUpdater()
     await vi.advanceTimersByTimeAsync(3 * 60 * 60 * 1000)
     expect(mocks.checkForUpdates).not.toHaveBeenCalled()
+    expect(mocks.loads).toBe(0)
   })
 })

@@ -22,7 +22,6 @@
  */
 
 import { hkdfSync, diffieHellman, createPrivateKey, createPublicKey } from 'crypto'
-import { ed25519 } from '@noble/curves/ed25519.js'
 import type { AlfPayload } from '../../shared/types/adf-v02.types'
 import { didToPublicKey } from './identity-crypto'
 import {
@@ -33,6 +32,10 @@ import {
   sealWithDek,
   openWithDek
 } from './envelope-crypto'
+import { lazyRequire } from '../utils/lazy-require'
+
+// Loaded when a key is first converted, not at startup.
+const curves = lazyRequire<typeof import('@noble/curves/ed25519.js')>('@noble/curves/ed25519.js')
 
 const MESSAGE_HKDF_INFO = 'adf-msg-v1'
 export const ENCRYPTED_CONTENT_TYPE = 'application/x-adf-encrypted'
@@ -45,7 +48,7 @@ interface EncMeta {
 
 /** Convert an Ed25519 raw public key (32 bytes) to its X25519 form. */
 export function ed25519PublicToX25519(rawEd25519Pub: Buffer): Buffer {
-  return Buffer.from(ed25519.utils.toMontgomery(rawEd25519Pub))
+  return Buffer.from(curves().ed25519.utils.toMontgomery(rawEd25519Pub))
 }
 
 /** Convert an Ed25519 PKCS8 private key to an X25519 PKCS8 private key. */
@@ -53,7 +56,7 @@ export function ed25519PrivateToX25519Pkcs8(ed25519Pkcs8: Buffer): Buffer {
   // Ed25519 PKCS8 is a fixed 16-byte header + 32-byte seed (mirrors the
   // header constants in identity-crypto/envelope-crypto).
   const seed = ed25519Pkcs8.subarray(ed25519Pkcs8.length - 32)
-  return rawX25519PrivateToPkcs8(Buffer.from(ed25519.utils.toMontgomerySecret(seed)))
+  return rawX25519PrivateToPkcs8(Buffer.from(curves().ed25519.utils.toMontgomerySecret(seed)))
 }
 
 function deriveMessageKey(sharedSecret: Buffer, ephemeralPubRaw: Buffer): Buffer {

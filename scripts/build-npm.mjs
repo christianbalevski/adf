@@ -30,6 +30,8 @@ const RUNTIME_DEPS = [
   '@anthropic-ai/tokenizer', // lazy createRequire
   'jq-wasm', // worker requires its CJS entry + .wasm by path
   '@bjorn3/browser_wasi_shim', // worker requires it by path
+  '@scure/bip39', // lazy createRequire
+  '@noble/curves', // lazy createRequire
 ]
 // Never shipped: Studio-only (required inside try/catch) or dev-only.
 const NEVER = ['electron', 'react-devtools-core']

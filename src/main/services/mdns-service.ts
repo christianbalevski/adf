@@ -2,7 +2,7 @@ import { randomBytes } from 'crypto'
 import { EventEmitter } from 'events'
 import { isIP } from 'net'
 import { hostname, networkInterfaces, type NetworkInterfaceInfo } from 'os'
-import { Bonjour, type Service } from 'bonjour-service'
+import type { Bonjour, Service } from 'bonjour-service'
 import type { NetworkPeer } from '../../shared/types/remote-access.types'
 import { peerName, txtWithinBounds } from './peer-text'
 
@@ -151,6 +151,8 @@ export class MdnsService extends EventEmitter {
   async start(opts: MdnsStartOptions): Promise<void> {
     const iface = opts.iface ?? pickMdnsInterface()
     try {
+      // Loaded on first start, not with this module, which Studio loads at boot.
+      const { Bonjour } = await import('bonjour-service')
       // bonjour-service's type decl doesn't include `interface`/`bind`, but it
       // forwards unknown opts straight to multicast-dns which accepts them.
       //
