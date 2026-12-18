@@ -283,7 +283,7 @@ export function AgentFiles() {
       setNewFilePath('')
       return
     }
-    await openApi()?.uploadFile(trimmed, [], undefined)
+    await openApi()?.uploadFile(trimmed, new Uint8Array(), undefined)
     setCreatingFile(false)
     setNewFilePath('')
     fetchFiles()
@@ -326,17 +326,13 @@ export function AgentFiles() {
       }
       for (const entry of entries) await readEntry(entry, '')
       for (const { path, file } of allFiles) {
-        const buffer = await file.arrayBuffer()
-        const data = Array.from(new Uint8Array(buffer))
         // Choose collision-free names in the backend, including across concurrent drops.
-        await openApi()?.uploadFile(path, data, file.type || undefined, { unique: true })
+        await openApi()?.uploadFile(path, new Uint8Array(await file.arrayBuffer()), file.type || undefined, { unique: true })
       }
     } else {
       // Fallback for browsers without webkitGetAsEntry
       for (const file of Array.from(e.dataTransfer.files)) {
-        const buffer = await file.arrayBuffer()
-        const data = Array.from(new Uint8Array(buffer))
-        await openApi()?.uploadFile(file.name, data, file.type || undefined, { unique: true })
+        await openApi()?.uploadFile(file.name, new Uint8Array(await file.arrayBuffer()), file.type || undefined, { unique: true })
       }
     }
     fetchFiles()

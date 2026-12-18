@@ -1609,7 +1609,7 @@ function LoopStream({ loop }: { loop: string }) {
     const kind = uploadKind(mimeType)
     const bytes = new Uint8Array(await file.arrayBuffer())
     const result = await openApi()?.uploadFile(
-      `loop-upload/${sanitizeUploadName(file.name)}`, Array.from(bytes), mimeType, { unique: true })
+      `loop-upload/${sanitizeUploadName(file.name)}`, bytes, mimeType, { unique: true })
     if (!result?.success || !result.path) return null
     const uploadPath = result.path
     // The message refers to the uploaded file; the runtime loads its bytes for

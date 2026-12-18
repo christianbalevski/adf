@@ -330,7 +330,7 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
 
   // Internal files
   getInternalFiles: () => ipcRenderer.invoke(IPC.DOC_GET_FILES),
-  uploadFile: (path: string, data: number[], mimeType?: string, options?: { unique?: boolean }) =>
+  uploadFile: (path: string, data: Uint8Array, mimeType?: string, options?: { unique?: boolean }) =>
     ipcRenderer.invoke(IPC.DOC_UPLOAD_FILE, { path, data, mimeType, unique: options?.unique }),
   importPaths: (hostPaths: string[]) =>
     ipcRenderer.invoke(IPC.DOC_IMPORT_PATHS, { paths: hostPaths }),

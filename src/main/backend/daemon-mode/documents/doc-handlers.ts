@@ -409,8 +409,9 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
   }),
 
   // `unique` numbers the new file instead of replacing one; the daemon picks the free name.
-  [IPC.DOC_UPLOAD_FILE]: (ctx, _event, args: { path: string; data: number[]; mimeType?: string; unique?: boolean }) => onOpenFile(ctx, 'Uploading a file to the open agent', { success: false } as { success: boolean; path?: string }, async (client, id) => {
-    const saved = await putRaw(client, id, { path: args.path, mimeType: args.mimeType ?? 'application/octet-stream', unique: args.unique }, Buffer.from(new Uint8Array(args.data)))
+  // Studio sends bytes; Browser Studio's JSON transport sends them as numbers.
+  [IPC.DOC_UPLOAD_FILE]: (ctx, _event, args: { path: string; data: Uint8Array | number[]; mimeType?: string; unique?: boolean }) => onOpenFile(ctx, 'Uploading a file to the open agent', { success: false } as { success: boolean; path?: string }, async (client, id) => {
+    const saved = await putRaw(client, id, { path: args.path, mimeType: args.mimeType ?? 'application/octet-stream', unique: args.unique }, Buffer.from(args.data))
     return { success: true, path: saved.path }
   }),
 
