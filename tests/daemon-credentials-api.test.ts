@@ -72,15 +72,15 @@ describe('credential list-files routes', () => {
 
     const mcp = await server.inject({ method: 'GET', url: '/credentials/mcp/files?serverName=acme' })
     expect(mcp.statusCode).toBe(200)
-    expect(mcp.json()).toEqual(JSON.parse(JSON.stringify(listMcpCredentialFiles({ serverName: 'acme' }, sources))))
+    expect(mcp.json()).toEqual(JSON.parse(JSON.stringify(await listMcpCredentialFiles({ serverName: 'acme' }, sources))))
     expect(mcp.json().files).toHaveLength(2)
 
     const adapters = await server.inject({ method: 'GET', url: '/credentials/adapters/files?adapterType=telegram' })
-    expect(adapters.json()).toEqual(JSON.parse(JSON.stringify(listAdapterCredentialFiles('telegram', sources))))
+    expect(adapters.json()).toEqual(JSON.parse(JSON.stringify(await listAdapterCredentialFiles('telegram', sources))))
     expect(adapters.json().files).toHaveLength(2)
 
     const providers = await server.inject({ method: 'GET', url: '/credentials/providers/files?providerId=anthropic' })
-    expect(providers.json()).toEqual(JSON.parse(JSON.stringify(listProviderCredentialFiles('anthropic', sources))))
+    expect(providers.json()).toEqual(JSON.parse(JSON.stringify(await listProviderCredentialFiles('anthropic', sources))))
     expect(providers.json().files[0]).toMatchObject({ fileName: 'agent-2.adf', hasCredentials: true, populatedKeys: ['apiKey'], providerConfig: { defaultModel: 'm-1' } })
 
     for (const res of [mcp, adapters, providers]) expect(res.body).not.toContain(SECRET)

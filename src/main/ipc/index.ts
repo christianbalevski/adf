@@ -2631,7 +2631,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       credentialsEnvelope: workspace.getEnvelopeState('credentials'),
       sharePasswordSet: credentialSlots.some((s) => s.type === 'password'),
       filePasswordProtected: workspace.isPasswordProtected(),
-      ownerKeyAvailable: svc.getOwnerEncPrivateKey() !== null
+      ownerKeyAvailable: svc.hasOwnerKey()
     })
     // Provider usability: can this install actually run the agent's model?
     // Resolve the configured provider id against local settings, falling
@@ -6609,8 +6609,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     const actualProvider = provider || config?.model?.provider || 'anthropic'
     const actualModel = model || config?.model?.model_id || ''
 
-    // Process in chunks and yield to the event loop between them
-    // to avoid blocking the main process for seconds with tiktoken WASM
+    // Chunked: a batch of large texts can still take a while to tokenize.
     const CHUNK_SIZE = 10
     const counts: number[] = []
     for (let i = 0; i < texts.length; i += CHUNK_SIZE) {

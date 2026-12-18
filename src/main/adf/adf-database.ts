@@ -1200,10 +1200,16 @@ export class AdfDatabase {
     //     live, or close() couldn't unlink) ⇒ cheap `quick_check` safety net.
     //   - marker absent (crash, kill, or file predates this marker) ⇒ full
     //     `integrity_check` with the existing auto-repair path.
+    //   - already open in this process ⇒ run nothing: that open vetted the
+    //     file, and deleted the marker.
     //   `forceIntegrityCheck: true` (future repair command) always runs the
     //   full check regardless of the marker.
     let integrityMode: 'full' | 'quick' | 'none' = 'full'
-    if (!options?.forceIntegrityCheck) {
+    if (options?.forceIntegrityCheck) {
+      // full
+    } else if (AdfDatabase.openCounts.has(AdfDatabase.canonicalKey(filePath))) {
+      integrityMode = 'none'
+    } else {
       let closedCleanly = false
       try {
         closedCleanly = !!db.prepare('SELECT value FROM adf_meta WHERE key = ?')
@@ -2977,14 +2983,19 @@ export class AdfDatabase {
   /**
    * What the boot envelope sweep decides on before opening a file, read
    * read-only: its schema version (null without an adf_meta table, 0 with no
-   * version) and its agent id (null without a config). Errors propagate;
-   * `busyTimeoutMs` bounds the wait for a lock (the sweep's 25 ms).
+   * version), its agent id (null without a config), and its identity rows'
+   * purpose and encryption (no values). Errors propagate; `busyTimeoutMs`
+   * bounds the wait for a lock (the sweep's 25 ms).
    */
-  static peekSweepStatus(filePath: string, busyTimeoutMs?: number): { schemaVersion: number | null; agentId: string | null } {
+  static peekSweepStatus(filePath: string, busyTimeoutMs?: number): {
+    schemaVersion: number | null
+    agentId: string | null
+    identity: Array<{ purpose: string; encryption_algo: string }>
+  } {
     return AdfDatabase.peekReadonly(filePath, (db) => {
       const schemaVersion = AdfDatabase.readSchemaVersion(db)
-      const hasConfig = !!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='adf_config'").get()
-      const row = hasConfig
+      const hasTable = (name: string) => !!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(name)
+      const row = hasTable('adf_config')
         ? db.prepare('SELECT config_json FROM adf_config WHERE id = 1').get() as { config_json: string } | undefined
         : undefined
       let agentId: string | null = null
@@ -2992,7 +3003,10 @@ export class AdfDatabase {
         const id = row ? (JSON.parse(row.config_json) as { id?: unknown }).id : undefined
         if (typeof id === 'string' && id) agentId = id
       } catch { /* unparsable config: no id */ }
-      return { schemaVersion, agentId }
+      const identity = hasTable('adf_identity')
+        ? db.prepare('SELECT purpose, encryption_algo FROM adf_identity').all() as Array<{ purpose: string; encryption_algo: string }>
+        : []
+      return { schemaVersion, agentId, identity }
     }, busyTimeoutMs)
   }
 
