@@ -47,6 +47,7 @@ import { initialState, tuiReducer, eventLoop, type TuiAction } from './reducer'
 import { localId, unresolvedTasks } from './transcript'
 import { clientFrameEffects, TUI_CLIENT_NAME } from './client-stream'
 import {
+  parseTranscriptKey,
   transcriptKey,
   type FocusZone,
   type ContextItem,
@@ -342,6 +343,17 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
         err => { if (!stale(c) && err instanceof DaemonError && err.status === 404) dispatch({ type: 'tool/task', key, toolUseId, task: null }) },
       )
     }
+  }
+  /**
+   * A loop's history changed at the daemon: reread the transcript on screen
+   * (the selected agent's selected loop); mark any other stale, to be reread
+   * when next viewed.
+   */
+  const refreshTranscript = (agentId: string, loop: string) => {
+    const key = transcriptKey(agentId, loop)
+    if (!state.transcripts[key]) return
+    if (agentId === state.selectedAgentId && loop === selectedLoopOf(agentId)) void actions.loadTranscript(agentId, loop)
+    else dispatch({ type: 'transcript/stale', key })
   }
   /** Requests name session `id` from now on (null: none). */
   const adoptSession = (id: string | null) => {
@@ -1042,17 +1054,17 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       case 'context.injected':
         // Legacy /events and unfocused sessions carry provenance only. Read
         // the durable record; no model turn is needed for this notification.
-        if (event.payload?.category === 'owner_command') debounce(`t:${key}`, () => { void actions.loadTranscript(agentId, loop) })
+        if (event.payload?.category === 'owner_command') debounce(`t:${key}`, () => refreshTranscript(agentId, loop))
         break
       case 'loop.cleared':
       case 'loop.compacted':
         historyGenerations.set(key, (historyGenerations.get(key) ?? 0) + 1)
         // Even an initial history request can be in flight when it is wiped.
         // Its response is discarded, so arrange a replacement read as well.
-        if (state.transcripts[key]) debounce(`t:${key}`, () => { void actions.loadTranscript(agentId, loop) })
+        debounce(`t:${key}`, () => refreshTranscript(agentId, loop))
         // fall through: refresh loop/status snapshots as after a turn.
       case 'turn.completed':
-        if (event.event_type === 'turn.completed' && state.transcripts[key]?.loaded) debounce(`t:${key}`, () => { void actions.loadTranscript(agentId, loop) })
+        if (event.event_type === 'turn.completed' && state.transcripts[key]?.loaded) debounce(`t:${key}`, () => refreshTranscript(agentId, loop))
         debounce(`loops:${agentId}`, () => { void actions.refreshLoops(agentId) })
         debounce(`status:${agentId}`, () => {
           const c = client
@@ -1244,7 +1256,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     if (effects.reload) {
       const { agentId, loop } = effects.reload
       const key = transcriptKey(agentId, loop)
-      if (state.transcripts[key]?.loaded) debounce(`t:${key}`, () => { void actions.loadTranscript(agentId, loop) })
+      if (state.transcripts[key]?.loaded) debounce(`t:${key}`, () => refreshTranscript(agentId, loop))
     }
   }
 
@@ -1369,10 +1381,9 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     await Promise.all([actions.refreshIdentity(), actions.refreshAuth(), actions.refreshAgents(), actions.refreshWeb()])
     if (stale(c) || stopped) return
     void actions.refreshTracked()
-    for (const key of Object.keys(state.transcripts)) {
-      const at = key.indexOf('\u0000')
-      const agentId = key.slice(0, at)
-      if (state.agents[agentId] && state.transcripts[key].loaded) void actions.loadTranscript(agentId, key.slice(at + 1))
+    for (const [key, t] of Object.entries(state.transcripts)) {
+      const { agentId, loop } = parseTranscriptKey(key)
+      if (state.agents[agentId] && t.loaded) refreshTranscript(agentId, loop)
     }
   }
 
