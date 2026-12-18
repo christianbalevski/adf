@@ -314,11 +314,49 @@ export function createReasoningDeltaSanitizer(): { push: (delta: string) => stri
   }
 }
 
-/** Read OpenRouter's reasoning_details array off the merged provider metadata. */
-function extractOpenRouterReasoningDetails(providerMetadata?: Record<string, unknown>): unknown[] | undefined {
-  const or = providerMetadata?.openrouter as Record<string, unknown> | undefined
-  const details = or?.reasoning_details
-  return Array.isArray(details) && details.length > 0 ? details : undefined
+/**
+ * An encrypted OpenAI Responses reasoning item, in OpenRouter's
+ * reasoning_details shape plus `source`: the provider and model that made it.
+ * No other one can decrypt it (the request fails with a 400).
+ */
+interface EncryptedReasoningDetail {
+  type: 'reasoning.encrypted'
+  id: string
+  data: string
+  format: 'openai-responses-v1'
+  source: string
+}
+
+function isEncryptedReasoningDetail(detail: unknown): detail is EncryptedReasoningDetail {
+  return typeof (detail as EncryptedReasoningDetail | null)?.source === 'string'
+}
+
+/**
+ * Reasoning to keep on the thinking block for the next request: OpenRouter's
+ * reasoning_details when the agent preserves reasoning, and always the
+ * encrypted items of a stateless (store:false) Responses reply. Without those
+ * the model reasons from scratch at every step of a tool loop.
+ */
+function responseReasoningDetails(
+  reasoning: ReasoningPart[] | undefined,
+  providerMetadata: Record<string, unknown> | undefined,
+  options: CreateMessageOptions,
+  source: string,
+): unknown[] {
+  const openrouter = (providerMetadata?.openrouter as Record<string, unknown> | undefined)?.reasoning_details
+  const details: unknown[] = options.reasoning?.preserve && Array.isArray(openrouter) ? [...openrouter] : []
+  // One item can stream as several summary parts; its last part carries the content.
+  const encrypted = new Map<string, string>()
+  for (const part of reasoning ?? []) {
+    const meta = part.providerMetadata?.openai as { itemId?: unknown; reasoningEncryptedContent?: unknown } | undefined
+    if (typeof meta?.itemId === 'string' && typeof meta.reasoningEncryptedContent === 'string') {
+      encrypted.set(meta.itemId, meta.reasoningEncryptedContent)
+    }
+  }
+  for (const [id, data] of encrypted) {
+    details.push({ type: 'reasoning.encrypted', id, data, format: 'openai-responses-v1', source } satisfies EncryptedReasoningDetail)
+  }
+  return details
 }
 
 // ---------------------------------------------------------------------------
@@ -489,6 +527,8 @@ export class AiSdkProvider implements LLMProvider {
   private model: LanguageModel
   private requestDelayMs: number
   private options?: AiSdkProviderOptions
+  /** Tags the encrypted reasoning this provider returns; only it can send that back. */
+  private readonly reasoningSource: string
 
   constructor(model: LanguageModel, name: string, modelId: string, requestDelayMs = 0, options?: AiSdkProviderOptions) {
     this.model = model
@@ -499,12 +539,13 @@ export class AiSdkProvider implements LLMProvider {
     this.media = options?.media
     this.requestDelayMs = requestDelayMs
     this.options = options
+    this.reasoningSource = `${this.providerId}/${modelId}`
   }
 
   async createMessage(options: CreateMessageOptions): Promise<LLMResponse> {
     const cachedPrompt = withPromptCacheBreakpoints(
       options.system || undefined,
-      convertMessages(options.messages),
+      convertMessages(options.messages, this.reasoningSource),
       options.oneShot ? undefined : this.options?.promptCaching,
     )
     let messages = cachedPrompt.messages
@@ -747,17 +788,7 @@ export class AiSdkProvider implements LLMProvider {
       result.providerMetadata,
     ])
 
-    const reasoningDetails = extractOpenRouterReasoningDetails(providerMetadata as Record<string, unknown> | undefined)
-    const resp = buildResponse(
-      text, reasoning, toolCalls, finishReason, usage, options, this.name, reasoningDetails,
-      providerMetadata as Record<string, unknown> | undefined
-    )
-    resp.providerMetadata = mergeProviderMetadata(
-      resp.providerMetadata,
-      providerMetadata as Record<string, unknown> | undefined,
-      this.readResponseMeta(scope),
-    )
-    return resp
+    return this.toResponse({ text, reasoning, toolCalls, finishReason, usage, providerMetadata }, options, scope)
   }
 
   // --- Non-streaming ---
@@ -771,26 +802,29 @@ export class AiSdkProvider implements LLMProvider {
       await new Promise((r) => setTimeout(r, this.requestDelayMs))
     }
     const result = await generateText(callSettings as Parameters<typeof generateText>[0])
+    return this.toResponse(result, options, scope)
+  }
 
-    const reasoningDetails = extractOpenRouterReasoningDetails(result.providerMetadata as Record<string, unknown> | undefined)
+  private toResponse(result: SdkResult, options: CreateMessageOptions, scope?: RequestScope): LLMResponse {
+    const providerMetadata = result.providerMetadata as Record<string, unknown> | undefined
+    const reasoningDetails = responseReasoningDetails(result.reasoning, providerMetadata, options, this.reasoningSource)
     const resp = buildResponse(
-      result.text,
-      result.reasoning,
-      result.toolCalls,
-      result.finishReason,
-      result.usage,
-      options,
-      this.name,
-      reasoningDetails,
-      result.providerMetadata as Record<string, unknown> | undefined
+      result.text, result.reasoning, result.toolCalls, result.finishReason, result.usage,
+      options, this.name, reasoningDetails, providerMetadata
     )
-    resp.providerMetadata = mergeProviderMetadata(
-      resp.providerMetadata,
-      result.providerMetadata as Record<string, unknown> | undefined,
-      this.readResponseMeta(scope),
-    )
+    resp.providerMetadata = mergeProviderMetadata(resp.providerMetadata, providerMetadata, this.readResponseMeta(scope))
     return resp
   }
+}
+
+/** The fields of a streamText / generateText result a response is built from. */
+interface SdkResult {
+  text: string
+  reasoning: ReasoningPart[]
+  toolCalls: ToolCall[]
+  finishReason: string
+  usage: FlexibleUsage | undefined
+  providerMetadata: unknown
 }
 
 // ---------------------------------------------------------------------------
@@ -811,8 +845,14 @@ function formatUtcTimestamp(ms: number): string {
 }
 
 // Cache for converted messages — keyed by the messages array reference.
-// Auto-invalidates when the session's array is replaced (e.g. restoreMessages, pruneHistory).
-const convertedCacheMap = new WeakMap<LLMMessage[], { length: number; result: CoreMessage[]; toolNameMap: Map<string, string> }>()
+// Auto-invalidates when the session's array is replaced (e.g. restoreMessages, pruneHistory)
+// or a provider with another reasoning source converts it.
+const convertedCacheMap = new WeakMap<LLMMessage[], {
+  length: number
+  reasoningSource: string | undefined
+  result: CoreMessage[]
+  toolNameMap: Map<string, string>
+}>()
 
 /**
  * The AI SDK's OpenAI-compatible provider only allows audio/wav and audio/mpeg
@@ -855,7 +895,7 @@ export function messageTextPrefix(msg: LLMMessage): string {
   return ts && marker ? `${ts} ${marker}` : ts || marker
 }
 
-function convertSingleMessage(msg: LLMMessage, toolNameMap: Map<string, string>): CoreMessage | CoreMessage[] | null {
+function convertSingleMessage(msg: LLMMessage, toolNameMap: Map<string, string>, reasoningSource: string | undefined): CoreMessage | CoreMessage[] | null {
   // Provenance marker: injected ONLY at conversion time (never stored in
   // content_json) so the agent can cite loop rows / adf_audit blobs by seq.
   // Seqs are immutable → prompt-cache prefixes stay stable.
@@ -879,6 +919,7 @@ function convertSingleMessage(msg: LLMMessage, toolNameMap: Map<string, string>)
   if (msg.role === 'assistant') {
     const parts: unknown[] = []
     const reasoningDetails: unknown[] = []
+    let hasContent = false
     // Marker goes on the first text part only — the agent can cite its own
     // statements. Never inside tool_use/tool_result parts (schema-typed).
     let assistantMarkerPending = marker !== ''
@@ -887,6 +928,7 @@ function convertSingleMessage(msg: LLMMessage, toolNameMap: Map<string, string>)
         const text = assistantMarkerPending ? `${marker} ${block.text}` : block.text
         assistantMarkerPending = false
         parts.push({ type: 'text', text })
+        hasContent = true
       } else if (block.type === 'tool_use') {
         if (block.id && block.name) toolNameMap.set(block.id, block.name)
         parts.push({
@@ -895,16 +937,23 @@ function convertSingleMessage(msg: LLMMessage, toolNameMap: Map<string, string>)
           toolName: block.name,
           input: block.input ?? {}
         })
-      } else if (block.type === 'thinking' && Array.isArray(block.reasoning_details) && block.reasoning_details.length > 0) {
-        // Round-trip reasoning across tool-call turns. The OpenRouter provider reads
-        // assistant message-level providerOptions.openrouter.reasoning_details first,
-        // then signature-filters + dedups itself. Thinking blocks without details
-        // (e.g. legacy Anthropic) are dropped, preserving prior behavior.
-        // See [[project_openrouter_first_class]].
-        reasoningDetails.push(...block.reasoning_details)
+        hasContent = true
+      } else if (block.type === 'thinking' && Array.isArray(block.reasoning_details)) {
+        // Round-trip reasoning across tool-call turns. Encrypted Responses items
+        // go back, in place, only to the provider and model that made them,
+        // without an item id (the backend stores nothing to refer to). The
+        // OpenRouter provider reads assistant message-level
+        // providerOptions.openrouter.reasoning_details, then signature-filters
+        // and dedups itself. Thinking blocks without details are not sent.
+        for (const detail of block.reasoning_details) {
+          if (!isEncryptedReasoningDetail(detail)) reasoningDetails.push(detail)
+          else if (detail.source === reasoningSource) {
+            parts.push({ type: 'reasoning', text: '', providerOptions: { openai: { reasoningEncryptedContent: detail.data } } })
+          }
+        }
       }
     }
-    if (parts.length > 0) {
+    if (hasContent) {
       const assistantMsg: Record<string, unknown> = { role: 'assistant', content: parts }
       if (reasoningDetails.length > 0) {
         assistantMsg.providerOptions = { openrouter: { reasoning_details: reasoningDetails } }
@@ -974,44 +1023,18 @@ function convertSingleMessage(msg: LLMMessage, toolNameMap: Map<string, string>)
 
 // Exported for tests (marker injection / cache behavior); production entry is
 // AiSdkProvider.createMessage.
-export function convertMessages(messages: LLMMessage[]): CoreMessage[] {
-  // Check if we can reuse the cache (only new messages appended)
+export function convertMessages(messages: LLMMessage[], reasoningSource?: string): CoreMessage[] {
+  // Reuse the cache when only new messages were appended.
   const cached = convertedCacheMap.get(messages)
-  if (cached && cached.length <= messages.length) {
-    const result = [...cached.result]
-    const toolNameMap = new Map(cached.toolNameMap)
-
-    for (let i = cached.length; i < messages.length; i++) {
-      const converted = convertSingleMessage(messages[i], toolNameMap)
-      if (converted) {
-        if (Array.isArray(converted)) {
-          result.push(...converted)
-        } else {
-          result.push(converted)
-        }
-      }
-    }
-
-    convertedCacheMap.set(messages, { length: messages.length, result, toolNameMap })
-    return result
+  const reuse = cached && cached.length <= messages.length && cached.reasoningSource === reasoningSource
+  const result = reuse ? [...cached.result] : []
+  const toolNameMap = reuse ? new Map(cached.toolNameMap) : new Map<string, string>()
+  for (let i = reuse ? cached.length : 0; i < messages.length; i++) {
+    const converted = convertSingleMessage(messages[i], toolNameMap, reasoningSource)
+    if (Array.isArray(converted)) result.push(...converted)
+    else if (converted) result.push(converted)
   }
-
-  // Full conversion (first call or after session reset)
-  const result: CoreMessage[] = []
-  const toolNameMap = new Map<string, string>()
-
-  for (const msg of messages) {
-    const converted = convertSingleMessage(msg, toolNameMap)
-    if (converted) {
-      if (Array.isArray(converted)) {
-        result.push(...converted)
-      } else {
-        result.push(converted)
-      }
-    }
-  }
-
-  convertedCacheMap.set(messages, { length: messages.length, result, toolNameMap })
+  convertedCacheMap.set(messages, { length: messages.length, reasoningSource, result, toolNameMap })
   return result
 }
 
@@ -1044,6 +1067,7 @@ interface ToolCall {
 
 interface ReasoningPart {
   text: string
+  providerMetadata?: Record<string, unknown>
 }
 
 function buildResponse(
@@ -1054,26 +1078,24 @@ function buildResponse(
   usage: FlexibleUsage | undefined,
   options: CreateMessageOptions,
   providerName: string,
-  reasoningDetails?: unknown[],
+  reasoningDetails: unknown[],
   rawProviderMetadata?: Record<string, unknown>
 ): LLMResponse {
   const content: ContentBlock[] = []
 
-  // Thinking block. Carries the visible reasoning text and, when preservation is
-  // enabled, the structured reasoning_details for round-tripping on the next
-  // tool-call turn. Encrypted-only turns have empty text but still need the block
-  // to carry the details — see [[project_openrouter_first_class]].
+  // Thinking block: the visible reasoning text plus the reasoning_details the
+  // next tool-call turn sends back. Encrypted-only turns have empty text but
+  // still need the block to carry the details.
   // Parts are distinct reasoning segments (e.g. codex summary sections) — join
   // with a blank line so headlines don't run together, and strip placeholders.
   const thinkingText = reasoning?.length
     ? reasoning.map((r) => sanitizeReasoningText(r.text)).filter(Boolean).join('\n\n')
     : ''
-  const preservedDetails = options.reasoning?.preserve ? reasoningDetails : undefined
-  if (thinkingText || (preservedDetails && preservedDetails.length > 0)) {
+  if (thinkingText || reasoningDetails.length > 0) {
     content.push({
       type: 'thinking',
       thinking: thinkingText,
-      ...(preservedDetails && preservedDetails.length > 0 ? { reasoning_details: preservedDetails } : {}),
+      ...(reasoningDetails.length > 0 ? { reasoning_details: reasoningDetails } : {}),
     })
   }
 

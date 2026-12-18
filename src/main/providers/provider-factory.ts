@@ -326,6 +326,10 @@ function buildProvider(config: AgentConfig, providerKey: string, cfg: ProviderCo
       reasoningStyle: 'openai',
       forwardProviderParams: 'openai',
       promptCacheKeyOption: 'openai',
+      // The backend stores nothing (the fetch forces store:false on the wire).
+      // Telling the SDK makes it request reasoning encrypted and send it back
+      // inline, so a tool loop keeps its reasoning across steps.
+      defaultProviderOptions: { openai: { store: false } },
       media: CHATGPT_SUBSCRIPTION_MEDIA,
       beginRequest,
       streamOnly: true,
