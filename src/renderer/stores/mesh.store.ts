@@ -86,10 +86,10 @@ export const useMeshStore = create<MeshStoreState>((set) => ({
         const defined = Object.fromEntries(
           Object.entries(a).filter(([, v]) => v !== undefined)
         ) as typeof a
-        const known = byPath.get(a.filePath)
-        const merged = { ...known, ...defined, online: true }
-        if (known && JSON.stringify(known) === JSON.stringify(merged)) continue
-        byPath.set(a.filePath, merged)
+        const known = byPath.get(a.filePath) as Record<string, unknown> | undefined
+        if (known?.online === true && Object.entries(defined).every(([k, v]) =>
+          Object.is(known[k], v) || JSON.stringify(known[k]) === JSON.stringify(v))) continue
+        byPath.set(a.filePath, { ...known, ...defined, online: true })
         changed = true
       }
       return changed ? { agents: [...byPath.values()] } : m
