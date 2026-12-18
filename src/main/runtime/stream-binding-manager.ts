@@ -636,7 +636,8 @@ export class StreamBindingManager {
     let dataListener: ((data: Buffer) => void | Promise<void>) | null = null
     let closeListener: ((reason: string) => void | Promise<void>) | null = null
     let errorListener: ((error: Error) => void | Promise<void>) | null = null
-    socket.on('data', data => void dataListener?.(Buffer.from(data)))
+    // No encoding is set, so chunks arrive as Buffers.
+    socket.on('data', data => void dataListener?.(data as Buffer))
     socket.on('close', () => void closeListener?.('tcp_closed'))
     socket.on('error', err => void errorListener?.(err))
 
@@ -704,7 +705,7 @@ export class StreamBindingManager {
     if (!child.stdout || !child.stdin) throw new Error('Process endpoint did not expose stdio pipes')
     const stdout = child.stdout
     const stdin = child.stdin
-    stdout.on('data', data => void dataListener?.(Buffer.from(data)))
+    stdout.on('data', data => void dataListener?.(data))
     // stdio:'pipe' opens a stderr pipe whether or not anyone reads it. Leaving
     // it unread lets the OS pipe buffer fill (~64 KiB) and blocks the child on
     // its next stderr write — a chatty process would deadlock mid-stream.
