@@ -125,6 +125,12 @@ describe('DOC_* on the open file', () => {
     ] } })
   })
 
+  it('DOC_GET_INBOX counts per status on a daemon that answers one count', async () => {
+    const counts: Record<string, number> = { unread: 3, read: 1, archived: 7 }
+    daemon.routes.set(`GET /agents/${AGENT}/inbox`, ({ query }) => ({ agentId: AGENT, count: query.status ? counts[query.status] : 11 }))
+    expect(await call(IPC.DOC_GET_INBOX)).toEqual({ inbox: { version: 1, messages: [], counts } })
+  })
+
   it('DOC_GET_INBOX_MESSAGE reads one message; a message that is gone is null', async () => {
     daemon.routes.set(`GET /agents/${AGENT}/inbox/m1`, () => ({ agentId: AGENT, message: { id: 'm1', original_message: '{}' } }))
     daemon.routes.set(`GET /agents/${AGENT}/inbox/m2`, () => ({ status: 404, body: { error: 'Unknown inbox message "m2"', code: 'not_found' } }))

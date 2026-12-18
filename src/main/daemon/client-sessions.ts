@@ -987,7 +987,11 @@ export class ClientSessionRegistry {
     }, echoFrom, LOCAL_ONLY_PUSH_TOPICS.has(topic))
   }
 
-  /** The `inbox` push: the agent's counts, never its messages. */
+  /**
+   * The `inbox` push: the agent's counts, never its messages. It stays marked
+   * `stripped: 'stub'`: an older Studio forwards an unstripped `inbox` frame as
+   * its whole inbox and would empty it.
+   */
   publishInbox(workspace: MeshInboxUpdate['workspace'], target: { agentId?: string; filePath: string | null }): void {
     if (this.sessions.size === 0) return
     const { filePath } = target

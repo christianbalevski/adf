@@ -1907,8 +1907,9 @@ export class AdfWorkspace {
   // Inbox
   // ===========================================================================
 
+  /** Every message of one status (all statuses when omitted), newest first. */
   getInbox(status?: InboxStatus): InboxMessage[] {
-    return this.db.getInboxMessages(status)
+    return this.db.readInboxMessages(status, undefined, true)
   }
 
   readInbox(status: InboxStatus | undefined, limit: number | undefined, includeOriginal: boolean): InboxMessage[] {

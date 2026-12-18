@@ -305,10 +305,15 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
 
   [IPC.DOC_GET_INBOX]: (ctx, _event, { status, limit }: InboxQuery = {}) => onOpenFile(ctx, 'Reading the open agent\'s inbox', { inbox: null } as { inbox: Inbox | null }, async (client, id): Promise<{ inbox: Inbox }> => {
     const path = `/agents/${enc(id)}/inbox`
-    const [{ counts }, page] = await Promise.all([
-      client.request<{ counts: InboxCounts }>('GET', path, { query: { countOnly: 1 } }),
+    const count = (status?: InboxMessage['status']) => client.request<{ count: number; counts?: InboxCounts }>('GET', path, { query: { countOnly: 1, status } })
+    const [total, page] = await Promise.all([
+      count(),
       limit ? client.request<{ messages: InboxMessage[] }>('GET', path, { query: { status, limit, includeOriginal: 0 } }) : null,
     ])
+    // A daemon older than per-status counts answers one count per status.
+    const counts = total.counts ?? Object.fromEntries(await Promise.all(
+      (['unread', 'read', 'archived'] as const).map(async (s) => [s, (await count(s)).count])
+    )) as InboxCounts
     return { inbox: { version: 1, messages: page?.messages ?? [], counts } }
   }),
 

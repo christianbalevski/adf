@@ -105,9 +105,7 @@ describe.skipIf(!RUN)('inbox bench', () => {
     const sink = new NullSink()
     sessions.attach(sessionId, sink, {})
     const target = { agentId: 'agent-1-id', filePath: ws.getFilePath() }
-    // The third argument (include archived) is ignored where it no longer exists.
-    const publish = sessions.publishInbox.bind(sessions) as (...args: unknown[]) => void
-    time('daemon_publish_inbox', () => publish(ws, target, true))
+    time('daemon_publish_inbox', () => sessions.publishInbox(ws, target))
     sessions.dispose()
   }, 120_000)
 

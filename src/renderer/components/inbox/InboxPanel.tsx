@@ -26,26 +26,31 @@ export function InboxPanel() {
   const [selectedOutboxMessage, setSelectedOutboxMessage] = useState<RendererOutboxMessage | null>(null)
   const inboxMode = useAgentStore((s) => s.config?.messaging?.inbox_mode === true)
 
-  // The newest `limit` messages of the filter's status, newest first; a new
-  // agent or filter starts again at one page.
+  // The newest `limit` messages of the filter's status, newest first. Both are
+  // kept with the agent and filter they belong to, so a switch starts again
+  // at one page and never shows the previous list.
   const query = `${filePath}:${filter}`
   const [paging, setPaging] = useState({ query, limit: PAGE })
   const limit = paging.query === query ? paging.limit : PAGE
-  const [messages, setMessages] = useState<InboxMessage[]>([])
+  const [page, setPage] = useState<{ query: string; messages: InboxMessage[] }>({ query, messages: [] })
+  const messages = page.query === query ? page.messages : []
   useEffect(() => {
     if (!filePath || filter === 'outbox') return
-    let current = true
+    let latest = 0
     const status = filter === 'all' ? undefined : filter
-    const load = () => openApi()?.getInbox({ status, limit }).then((result) => {
-      if (current) setMessages(result?.inbox?.messages ?? [])
-    })
+    const load = () => {
+      const call = ++latest
+      openApi()?.getInbox({ status, limit }).then((result) => {
+        if (call === latest) setPage({ query, messages: result?.inbox?.messages ?? [] })
+      }, () => {})
+    }
     load()
     const unsubscribe = openApi()?.onWorkspaceDataChanged?.(({ scope }) => { if (scope === 'inbox') load() })
     return () => {
-      current = false
+      latest = -1
       unsubscribe?.()
     }
-  }, [filePath, openRuntime, filter, limit])
+  }, [filePath, openRuntime, filter, limit, query])
 
   // The list leaves out `original_message`; the dialog reads the whole message.
   const openMessage = useCallback((message: InboxMessage) => {
@@ -53,11 +58,9 @@ export function InboxPanel() {
     openApi()?.getInboxMessage(message.id).then((result) => {
       const full = result?.message
       if (full) setSelectedMessage((shown) => (shown?.id === full.id ? full : shown))
-    })
+    }, () => {})
   }, [])
 
-  // Inbox mode off: messages go straight to the loop, but what the inbox and
-  // Sent already hold (from before, or delivered while it was on) stays listed.
   const searching = search.trim().length > 0
   const shown = useMemo(
     () => (searching ? messages.filter((m) => matchesInboxSearch(m, search)) : messages),
@@ -76,6 +79,8 @@ export function InboxPanel() {
 
   return (
     <div className="h-full flex flex-col">
+      {/* Inbox mode off: messages go straight to the loop, but what the inbox
+          and Sent already hold stays listed. */}
       {!inboxMode && (
         <div className="shrink-0 px-3 py-1.5 border-b border-neutral-200 dark:border-neutral-700 text-[11px] text-neutral-500 dark:text-neutral-400">
           Inbox mode off. New messages go to the loop.
@@ -134,6 +139,9 @@ export function InboxPanel() {
           </div>
         ) : (
           <div className="p-2 space-y-1.5">
+            {shown.length === 0 && (
+              <p className="py-1.5 text-center text-xs text-[var(--adf-ui-text-subtle)]">No loaded messages match.</p>
+            )}
             {shown.map((msg) => (
               <MessageRow key={msg.id} message={msg} onSelect={openMessage} />
             ))}

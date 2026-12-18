@@ -4381,11 +4381,6 @@ export class AdfDatabase {
   // Inbox
   // ===========================================================================
 
-  /** Every message of one status (all statuses when omitted), newest first. */
-  getInboxMessages(status?: InboxStatus): InboxMessage[] {
-    return this.readInboxMessages(status, undefined, true)
-  }
-
   /**
    * The newest `limit` messages of one status (all statuses when omitted),
    * newest first, equal timestamps in insertion order. `original_message`,
@@ -4422,7 +4417,7 @@ export class AdfDatabase {
 
   /**
    * Per-status row counts, resolved in SQL. The alternative — counting the
-   * arrays getInboxMessages() returns — drags every body and every base64
+   * arrays readInboxMessages() returns — drags every body and every base64
    * attachment through JSON.parse just to read `.length`.
    */
   getInboxCounts(): { unread: number; read: number; archived: number; total: number } {

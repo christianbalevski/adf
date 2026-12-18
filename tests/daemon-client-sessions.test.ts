@@ -580,11 +580,11 @@ describe('client sessions: producers', () => {
       ['compute_phase', AGENT_2], ['browser_session', AGENT_2], ['approvals', null], ['tracked_dirs', null],
       ['autostart', null], ['autostart_overflow', null],
     ])
-    // Counts for every session; a mesh delivery counts the archived messages too (it reported 0).
+    // Counts for every session, archived included.
     expect(sink.frames()[1]).toEqual(expect.objectContaining({ stripped: 'stub', payload: { counts: { unread: 1, read: 0, archived: 3 } } }))
     expect(sink.frames()[2]).toMatchObject({ payload: { fromAgent: 'agent-1', toAgent: 'agent-2', content: 'hi', direction: 'incoming' } })
-    // A session not focused on agent-2: the message without its content.
     expect(other.sink.frames()[1]).toEqual(expect.objectContaining({ stripped: 'stub', payload: { counts: { unread: 1, read: 0, archived: 3 } } }))
+    // A session not focused on agent-2: the message without its content.
     expect(other.sink.frames()[2]).toEqual(expect.objectContaining({ stripped: 'stub', payload: { fromAgent: 'agent-1', toAgent: 'agent-2', direction: 'incoming', size: 2 } }))
   })
 
