@@ -1193,10 +1193,16 @@ export class AdfDatabase {
     //     live, or close() couldn't unlink) ⇒ cheap `quick_check` safety net.
     //   - marker absent (crash, kill, or file predates this marker) ⇒ full
     //     `integrity_check` with the existing auto-repair path.
+    //   - already open in this process ⇒ run nothing: that open checked it,
+    //     and deleted the marker.
     //   `forceIntegrityCheck: true` (future repair command) always runs the
     //   full check regardless of the marker.
     let integrityMode: 'full' | 'quick' | 'none' = 'full'
-    if (!options?.forceIntegrityCheck) {
+    if (options?.forceIntegrityCheck) {
+      // full
+    } else if (AdfDatabase.openCounts.has(AdfDatabase.canonicalKey(filePath))) {
+      integrityMode = 'none'
+    } else {
       let closedCleanly = false
       try {
         closedCleanly = !!db.prepare('SELECT value FROM adf_meta WHERE key = ?')

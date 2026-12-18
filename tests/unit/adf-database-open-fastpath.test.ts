@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync, existsSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
@@ -97,6 +97,31 @@ describe('AdfDatabase open fast path + clean-close marker', () => {
       expect(db.getMeta('adf_schema_version')).toBe(String(ADF_LATEST_SCHEMA_VERSION))
     } finally {
       db.close()
+    }
+  })
+
+  it('skips the integrity check for a file this process already holds open, not for one it does not', () => {
+    const adfPath = newAdf('second-open')
+    const first = AdfDatabase.create(adfPath, { name: 'agent-1' })
+    const pragma = vi.spyOn(Database.prototype, 'pragma')
+    const checks = () => pragma.mock.calls.filter(([p]) => /integrity_check|quick_check/.test(String(p))).length
+    try {
+      // The first open deleted the clean-close marker; this open must not
+      // read its absence as a crash.
+      AdfDatabase.open(adfPath).close()
+      expect(checks()).toBe(0)
+      first.close()
+
+      // Not open here and no marker (another process's live session, or a
+      // crash): the full check runs.
+      const raw = new Database(adfPath)
+      raw.prepare('DELETE FROM adf_meta WHERE key = ?').run(CLEAN_CLOSE_KEY)
+      raw.close()
+      pragma.mockClear()
+      AdfDatabase.open(adfPath).close()
+      expect(checks()).toBe(1)
+    } finally {
+      pragma.mockRestore()
     }
   })
 
