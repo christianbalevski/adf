@@ -170,6 +170,8 @@ export class ApprovalHub {
   private store: NotificationStore | null = null
   private persistenceUnavailable = false
   private persistenceDirty = false
+  /** A coalesced write is in flight (persistSoon). */
+  private persisting = false
 
   /** Called once by the runtime host, before any executors start. */
   initializePersistence(path: string): void {
@@ -192,16 +194,42 @@ export class ApprovalHub {
     if (history.length > 0) this.notify(false)
   }
 
-  /** Shutdown/OS session-end durability hook, also used by the coalesced flush. */
+  /** Shutdown/OS session-end durability hook: on disk when it returns. */
   flushPersistence(): void {
     if (!this.store || !this.persistenceDirty) return
     try {
       this.store.save({ pending: this.snapshot(), history: this.history })
       this.persistenceDirty = false
+      this.supersedeWriteInFlight()
     } catch (err) {
       // Keep the dirty state and retry on the next mutation or shutdown.
       console.error('[ApprovalHub] Could not save notification history:', err)
     }
+  }
+
+  /** The coalesced flush, written off the main thread, one write at a time. */
+  private persistSoon(): void {
+    if (!this.store || !this.persistenceDirty || this.persisting) return
+    this.persistenceDirty = false
+    this.persisting = true
+    this.store.saveAsync({ pending: this.snapshot(), history: this.history }).then(
+      () => {
+        this.persisting = false
+        // Changed while writing, or a synchronous write landed first: write the current state.
+        this.persistSoon()
+      },
+      (err) => {
+        this.persisting = false
+        // Keep the dirty state and retry on the next mutation or shutdown.
+        this.persistenceDirty = true
+        console.error('[ApprovalHub] Could not save notification history:', err)
+      },
+    )
+  }
+
+  /** A synchronous write just landed: an older write still in flight must not have the last word. */
+  private supersedeWriteInFlight(): void {
+    if (this.persisting) this.persistenceDirty = true
   }
 
   /** Clearing receipts never answers or hides a live request. */
@@ -217,6 +245,7 @@ export class ApprovalHub {
     }
     this.history = []
     this.persistenceDirty = false
+    this.supersedeWriteInFlight()
     this.notify(false)
     return { success: true }
   }
@@ -431,8 +460,8 @@ export class ApprovalHub {
    * burst collapses into one push carrying the final state. Correctness is
    * unaffected — the snapshot is always the live state at flush time, and
    * COALESCE_MS is well under human reaction time. Disk saves share this batch
-   * even without subscribers. Shutdown flushes synchronously; an abrupt kill
-   * can lose the last 50ms of notifications.
+   * even without subscribers, written asynchronously. Shutdown flushes
+   * synchronously; an abrupt kill can lose the last batch of notifications.
    */
   private notifyTimer: ReturnType<typeof setTimeout> | null = null
   private static readonly NOTIFY_COALESCE_MS = 50
@@ -443,7 +472,7 @@ export class ApprovalHub {
     if (this.notifyTimer) return // a flush is already scheduled for this burst
     this.notifyTimer = setTimeout(() => {
       this.notifyTimer = null
-      this.flushPersistence()
+      this.persistSoon()
       this.emitSnapshot()
     }, ApprovalHub.NOTIFY_COALESCE_MS)
   }

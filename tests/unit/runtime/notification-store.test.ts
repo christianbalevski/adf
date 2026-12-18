@@ -135,11 +135,11 @@ describe('persistent notification history', () => {
     expect(readFileSync(path, 'utf8')).toBe(original)
   })
 
-  it('coalesces disk writes without subscribers and flushes the last change at shutdown', () => {
+  it('coalesces disk writes without subscribers and flushes the last change at shutdown', async () => {
     vi.useFakeTimers()
     const path = storagePath()
     const hub = reopen(path)
-    const save = vi.spyOn(NotificationStore.prototype, 'save')
+    const save = vi.spyOn(NotificationStore.prototype, 'saveAsync')
     for (let i = 0; i < 60; i++) {
       hub.register(entry(`n${i}`))
       hub.unregister(`n${i}`, 'approved')
@@ -147,11 +147,39 @@ describe('persistent notification history', () => {
     expect(save).not.toHaveBeenCalled()
     vi.advanceTimersByTime(50)
     expect(save).toHaveBeenCalledTimes(1)
+    await save.mock.results[0].value
     expect(reopen(path).historySnapshot()).toHaveLength(60)
     hub.register(entry('last'))
     hub.unregister('last', 'answered')
     hub.flushPersistence()
     expect(reopen(path).historySnapshot()[0]).toMatchObject({ id: 'last', outcome: 'answered' })
+  })
+
+  it('a write in flight cannot resurrect history after a manual clear or outlast a shutdown flush', async () => {
+    vi.useFakeTimers()
+    const path = storagePath()
+    const hub = reopen(path)
+    const save = vi.spyOn(NotificationStore.prototype, 'saveAsync')
+    hub.register(entry('done'))
+    hub.unregister('done', 'approved')
+    vi.advanceTimersByTime(50)
+    expect(hub.clearHistory().success).toBe(true)
+    await save.mock.results[0].value
+    // The older write landed after the clear; the hub writes the cleared state again.
+    expect(save).toHaveBeenCalledTimes(2)
+    await save.mock.results[1].value
+    expect(reopen(path).historySnapshot()).toEqual([])
+
+    hub.register(entry('late'))
+    hub.unregister('late', 'approved')
+    vi.advanceTimersByTime(50)
+    hub.register(entry('last'))
+    hub.unregister('last', 'answered')
+    hub.flushPersistence()
+    await save.mock.results[2].value
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(4))
+    await save.mock.results[3].value
+    expect(reopen(path).historySnapshot().map((n) => n.id)).toEqual(['last', 'late'])
   })
 
   it('a delayed save cannot resurrect history after a manual clear', () => {

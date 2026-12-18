@@ -1,8 +1,9 @@
 import { mkdirSync, readFileSync } from 'node:fs'
+import { mkdir } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { z } from 'zod'
 import type { NotificationsSnapshot, ResolvedNotification } from '../../shared/types/ipc.types'
-import { readJsonOrQuarantine, replaceFileStrict } from '../utils/atomic-json'
+import { readJsonOrQuarantine, replaceFileStrict, writeJsonAtomicAsync } from '../utils/atomic-json'
 
 // An ordinary runtime-local file, outside the ADF format. Persist only the
 // fields needed to display history, never tool inputs or executor callbacks.
@@ -58,8 +59,16 @@ export class NotificationStore {
     ].sort((a, b) => b.resolvedAt - a.resolvedAt)
   }
 
+  /** Written before it returns, never a damaged file: shutdown and a manual clear. */
   save(snapshot: NotificationsSnapshot): void {
     mkdirSync(dirname(this.path), { recursive: true })
     replaceFileStrict(this.path, JSON.stringify(storedSnapshot.parse(snapshot)))
+  }
+
+  /** The same file, written off the main thread (temp file + rename). */
+  async saveAsync(snapshot: NotificationsSnapshot): Promise<void> {
+    const data = storedSnapshot.parse(snapshot)
+    await mkdir(dirname(this.path), { recursive: true })
+    await writeJsonAtomicAsync(this.path, data)
   }
 }
