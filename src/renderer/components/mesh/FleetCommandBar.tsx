@@ -7,7 +7,7 @@ import { groupMembers, isUnder, pathBasename, pathDirname, pathSegments } from '
 import { MOD_KEY } from '../../utils/platform'
 import { sendFleetOrders } from '../../utils/queued-delivery'
 import { reportFailure, agentNameOf } from '../../stores/failure-notices.store'
-import { byRuntime, mapTarget, messageByRuntime, saveFleetKeys, selectMapAgents, stopMapAgent, type MapAgent } from './runtime-fleet'
+import { byRuntime, mapTarget, messageByRuntime, saveFleetKeys, selectMapAgents, selectMapAgentsByPath, stopMapAgent, type MapAgent } from './runtime-fleet'
 import { runtimeName, useRuntimesStore } from '../../stores/runtimes.store'
 import { apiFor } from '../../utils/runtime-api'
 import { agentKey, isRemoteAgentKey, parseAgentKey } from '../../../shared/types/agent-ref'
@@ -123,7 +123,7 @@ export const FleetCommandBar = memo(function FleetCommandBar({
   // selected agent's record changes, not on every roster identity churn
   const selected = useMeshStore(
     useShallow((s) => {
-      const byPath = new Map(selectMapAgents(s).map((a) => [a.filePath, a]))
+      const byPath = selectMapAgentsByPath(s)
       return selection.map((p) => byPath.get(p)).filter((a): a is FleetAgentStatus => !!a)
     })
   )

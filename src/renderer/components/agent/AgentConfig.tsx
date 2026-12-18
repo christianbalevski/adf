@@ -3,6 +3,7 @@ import { requestSettingsRuntime } from '../../stores/settings-runtime.store'
 import { AgentCommandsSection } from './AgentCommandsSection'
 import { AGENT_COMMANDS_SECTION_LOCK, agentCommandsSaveError } from './agent-commands-config'
 import { useState, useEffect, useCallback, useRef, createContext, useContext } from 'react'
+import { shallow } from 'zustand/shallow'
 import { useAgentStore } from '../../stores/agent.store'
 import { useComputeSetupStore } from '../../stores/compute-setup.store'
 import { useAppStore } from '../../stores/app.store'
@@ -22,6 +23,7 @@ import { Dialog } from '../common/Dialog'
 import { ContextMenu, type ContextMenuItem } from '../common/ContextMenu'
 import { IconPicker } from '../common/IconPicker'
 import { Tooltip } from '../common/Tooltip'
+import { createBatchedRefresh } from '../../utils/agent-files'
 import { pickAgentIcon } from '../../../shared/constants/agent-icons'
 import { loopColor } from '../../utils/loop-color'
 import { grantableLoopTools, newLoop, newLoopBlocker } from '../../utils/new-loop'
@@ -731,7 +733,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
   const [newMetaKey, setNewMetaKey] = useState('')
   const [newMetaValue, setNewMetaValue] = useState('')
   const [newMetaProtection, setNewMetaProtection] = useState<MetaProtectionLevel>('none')
-  const [localTables, setLocalTables] = useState<Array<{ name: string; row_count: number }>>([])
+  const [localTableNames, setLocalTableNames] = useState<string[]>([])
   const [newProtectedTable, setNewProtectedTable] = useState('')
   const [newTableProtection, setNewTableProtection] = useState<TableProtectionLevel>('append_only')
   const [missingPackages, setMissingPackages] = useState<CodeExecutionPackage[]>([])
@@ -869,15 +871,21 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
     if (template) return
     const fetchLocalTables = () => {
       openApi()?.listLocalTables().then((res) => {
-        setLocalTables((res?.tables ?? []).filter((table) => table.name.startsWith('local_')))
+        const names = (res?.tables ?? []).map((table) => table.name).filter((name) => name.startsWith('local_'))
+        // Every db_execute signals 'tables'; only a created or dropped table changes the picker.
+        setLocalTableNames((prev) => (shallow(prev, names) ? prev : names))
       })
     }
     fetchLocalTables()
     // Live refresh when the agent creates/drops tables while this panel is open
+    const refresh = createBatchedRefresh(fetchLocalTables, 300)
     const unsubscribe = openApi()?.onWorkspaceDataChanged?.(({ scope }) => {
-      if (scope === 'tables') fetchLocalTables()
+      if (scope === 'tables') refresh.trigger()
     })
-    return () => unsubscribe?.()
+    return () => {
+      refresh.cancel()
+      unsubscribe?.()
+    }
   }, [filePath, openRuntime])
 
   // Fetch known agents from the mesh for the allow/block list DID picker
@@ -1337,7 +1345,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
     .filter(([, protection]) => protection && protection !== 'none')
     .sort(([a], [b]) => a.localeCompare(b)) as Array<[string, Exclude<TableProtectionLevel, 'none'>]>
   const protectedTableNames = new Set(tableProtectionEntries.map(([table]) => table))
-  const availableTablesForProtection = localTables.filter((table) => !protectedTableNames.has(table.name))
+  const availableTablesForProtection = localTableNames.filter((name) => !protectedTableNames.has(name))
 
   return (
     <TemplateModeContext.Provider value={!!template}>
@@ -3599,10 +3607,8 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                   className="min-w-0 w-full px-2 py-1 text-xs border border-neutral-300 dark:border-neutral-600 dark:bg-neutral-700 dark:text-neutral-100 rounded-md focus:outline-none focus:border-blue-400"
                 >
                   <option value="">Select local table</option>
-                  {availableTablesForProtection.map((table) => (
-                    <option key={table.name} value={table.name}>
-                      {table.name} ({table.row_count})
-                    </option>
+                  {availableTablesForProtection.map((name) => (
+                    <option key={name} value={name}>{name}</option>
                   ))}
                 </select>
                 <select

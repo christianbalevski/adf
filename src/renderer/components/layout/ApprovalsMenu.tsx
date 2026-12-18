@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { nanoid } from 'nanoid'
 import { approvalsBridge, unreadFinished, useApprovalsStore } from '../../stores/approvals.store'
@@ -12,7 +12,6 @@ import { apiFor } from '../../utils/runtime-api'
 import { noticeKey } from '../../../shared/runtime-tag'
 import { loopColor } from '../../utils/loop-color'
 import { ApprovalControls, OverrideBadge } from '../agent/ApprovalControls'
-import { ToolCallModal } from '../agent/ToolCallModal'
 import type { NotificationOutcome, PendingNotification, ResolvedNotification } from '../../../shared/types/ipc.types'
 
 /**
@@ -37,6 +36,9 @@ import type { NotificationOutcome, PendingNotification, ResolvedNotification } f
  * what you just did — or to notice that an agent was torn down before you got
  * to it ('expired') rather than actually answered.
  */
+
+// Opened from a row's click, so it (and its diff library) loads on first use.
+const ToolCallModal = lazy(() => import('../agent/ToolCallModal').then((m) => ({ default: m.ToolCallModal })))
 
 /** Compact "how long has this been blocking" label. */
 function relativeAge(requestedAt: number, now: number): string {
@@ -467,7 +469,9 @@ export function ApprovalsMenu({ align = 'right' }: { align?: 'left' | 'right' } 
       {inspecting && createPortal(
         // Above the title bar and the toasts.
         <div className="relative z-[70]">
-          <ApprovalDetailModal approval={inspecting} onJump={handleJump} onClose={() => setInspectingId(null)} />
+          <Suspense fallback={null}>
+            <ApprovalDetailModal approval={inspecting} onJump={handleJump} onClose={() => setInspectingId(null)} />
+          </Suspense>
         </div>,
         document.body
       )}

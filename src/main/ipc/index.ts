@@ -3353,9 +3353,9 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   // `unique` keeps an existing file with the same name and numbers the new
   // one instead. The name is picked here, not in the renderer, because
   // parallel uploads would otherwise race each other to the same free name.
-  ipcMain.handle(IPC.DOC_UPLOAD_FILE, async (_event, { path, data, mimeType, unique }: { path: string; data: number[]; mimeType?: string; unique?: boolean }) => {
+  ipcMain.handle(IPC.DOC_UPLOAD_FILE, async (_event, { path, data, mimeType, unique }: { path: string; data: Uint8Array; mimeType?: string; unique?: boolean }) => {
     if (!currentWorkspace) return { success: false }
-    const buffer = Buffer.from(new Uint8Array(data))
+    const buffer = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
     const savedPath = withSource('system:studio', currentWorkspace.getAgentConfig().id, () => {
       const mime = mimeType ?? 'application/octet-stream'
       if (unique) return currentWorkspace!.writeFileBufferUnique(path, buffer, mime)

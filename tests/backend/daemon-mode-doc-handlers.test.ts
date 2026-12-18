@@ -242,6 +242,11 @@ describe('DOC_* on the open file', () => {
     expect(rawPuts).toEqual([{ query: { path: 'up.bin', mimeType: 'application/octet-stream', unique: 'true' }, bytes: Buffer.from([1, 2, 3]), contentType: 'application/octet-stream' }])
   })
 
+  it('DOC_UPLOAD_FILE takes Studio\'s bytes as a typed array as well as Browser Studio\'s numbers', async () => {
+    await call(IPC.DOC_UPLOAD_FILE, { path: 'typed.bin', data: new Uint8Array([4, 5, 6]) })
+    expect(rawPuts.at(-1)).toMatchObject({ query: { path: 'typed.bin' }, bytes: Buffer.from([4, 5, 6]) })
+  })
+
   it('DOC_IMPORT_PATHS walks folders under their own name and lets the daemon type each file', async () => {
     const src = join(dir, 'drop')
     mkdirSync(join(src, 'sub'), { recursive: true })
