@@ -47,7 +47,7 @@ afterEach(() => {
 })
 
 describe('listMcpCredentialFiles', () => {
-  it('lists files with stored credentials or the server in config, known files first', () => {
+  it('lists files with stored credentials or the server in config, known files first', async () => {
     const known = makeAgent(join(outside, 'agent-1.adf'), 'agent-1', (ws) => {
       ws.setIdentity('mcp:acme:API_KEY', SECRET)
       ws.setIdentity('mcp:acme:REGION', 'eu')
@@ -67,7 +67,7 @@ describe('listMcpCredentialFiles', () => {
     makeAgent(join(tracked, 'a', 'b', 'c', 'd', 'agent-7.adf'), 'agent-7', (ws) => ws.setIdentity('mcp:acme:API_KEY', SECRET))
     writeFileSync(join(tracked, 'broken.adf'), 'not a database')
 
-    const result = listMcpCredentialFiles(
+    const result = await listMcpCredentialFiles(
       { serverName: 'acme' },
       { knownFiles: [known, known], trackedDirs: [tracked, join(root, 'missing')] },
     )
@@ -84,7 +84,7 @@ describe('listMcpCredentialFiles', () => {
 })
 
 describe('listAdapterCredentialFiles', () => {
-  it('lists files with adapter credentials or the adapter type in config', () => {
+  it('lists files with adapter credentials or the adapter type in config', async () => {
     const withCreds = makeAgent(join(tracked, 'agent-1.adf'), 'agent-1', (ws) => ws.setIdentity('adapter:telegram:BOT_TOKEN', SECRET))
     const configured = makeAgent(join(tracked, 'agent-2.adf'), 'agent-2', (ws) => {
       const config = ws.getAgentConfig()
@@ -93,7 +93,7 @@ describe('listAdapterCredentialFiles', () => {
     })
     makeAgent(join(tracked, 'agent-3.adf'), 'agent-3', (ws) => ws.setIdentity('adapter:email:PASSWORD', SECRET))
 
-    const result = listAdapterCredentialFiles('telegram', { knownFiles: [], trackedDirs: [tracked] })
+    const result = await listAdapterCredentialFiles('telegram', { knownFiles: [], trackedDirs: [tracked] })
     expect(result.files.sort((a, b) => a.fileName.localeCompare(b.fileName))).toEqual([
       { filePath: withCreds, fileName: 'agent-1.adf', hasCredentials: true, populatedKeys: ['BOT_TOKEN'] },
       { filePath: configured, fileName: 'agent-2.adf', hasCredentials: false, populatedKeys: [] },
@@ -103,7 +103,7 @@ describe('listAdapterCredentialFiles', () => {
 })
 
 describe('listProviderCredentialFiles', () => {
-  it('lists files with provider credentials or the provider copy, with the secret-free copy', () => {
+  it('lists files with provider credentials or the provider copy, with the secret-free copy', async () => {
     const provider = { id: 'custom:ab12cd', type: 'openai-compatible' as const, name: 'Local', baseUrl: 'http://127.0.0.1:1/v1', defaultModel: 'm-1', requestDelayMs: 5 }
     const both = makeAgent(join(tracked, 'agent-1.adf'), 'agent-1', (ws) => {
       ws.setIdentity('provider:custom:ab12cd:apiKey', SECRET)
@@ -119,7 +119,7 @@ describe('listProviderCredentialFiles', () => {
     })
     makeAgent(join(tracked, 'agent-4.adf'), 'agent-4', () => {})
 
-    const result = listProviderCredentialFiles('custom:ab12cd', { knownFiles: [], trackedDirs: [tracked] })
+    const result = await listProviderCredentialFiles('custom:ab12cd', { knownFiles: [], trackedDirs: [tracked] })
     const copy = { defaultModel: 'm-1', params: undefined, requestDelayMs: 5 }
     expect(result.files.sort((a, b) => a.fileName.localeCompare(b.fileName))).toEqual([
       { filePath: both, fileName: 'agent-1.adf', hasCredentials: true, populatedKeys: ['apiKey'], providerConfig: copy },
@@ -131,9 +131,8 @@ describe('listProviderCredentialFiles', () => {
 })
 
 describe('unreadable files', () => {
-  it('a file whose peek throws is skipped and the scan goes on (sync and async walks)', async () => {
+  it('a file whose peek throws is skipped and the scan goes on', async () => {
     const { AdfDatabase } = await import('../../../src/main/adf/adf-database')
-    const { listMcpCredentialFilesAsync } = await import('../../../src/main/services/credential-list-files')
     const bad = makeAgent(join(tracked, 'agent-1.adf'), 'agent-1', (ws) => ws.setIdentity('mcp:acme:API_KEY', SECRET))
     const good = makeAgent(join(tracked, 'agent-2.adf'), 'agent-2', (ws) => ws.setIdentity('mcp:acme:API_KEY', SECRET))
     const real = AdfDatabase.peekIdentityPurposes.bind(AdfDatabase)
@@ -144,20 +143,9 @@ describe('unreadable files', () => {
     try {
       const args = { serverName: 'acme' }
       const sources = { knownFiles: [bad], trackedDirs: [tracked] }
-      expect(listMcpCredentialFiles(args, sources).files.map((f) => f.filePath)).toEqual([good])
-      expect((await listMcpCredentialFilesAsync(args, sources)).files.map((f) => f.filePath)).toEqual([good])
+      expect((await listMcpCredentialFiles(args, sources)).files.map((f) => f.filePath)).toEqual([good])
     } finally {
       spy.mockRestore()
     }
-  })
-
-  it('the async walk returns what the sync walk returns', async () => {
-    const { listAdapterCredentialFilesAsync, listProviderCredentialFilesAsync } = await import('../../../src/main/services/credential-list-files')
-    makeAgent(join(tracked, 'a', 'agent-1.adf'), 'agent-1', (ws) => ws.setIdentity('adapter:telegram:BOT_TOKEN', SECRET))
-    makeAgent(join(tracked, 'a', 'b', 'agent-2.adf'), 'agent-2', (ws) => ws.setIdentity('provider:p1:apiKey', SECRET))
-    makeAgent(join(outside, 'agent-3.adf'), 'agent-3', (ws) => ws.setIdentity('adapter:telegram:BOT_TOKEN', SECRET))
-    const sources = { knownFiles: [join(outside, 'agent-3.adf')], trackedDirs: [tracked] }
-    expect(await listAdapterCredentialFilesAsync('telegram', sources)).toEqual(listAdapterCredentialFiles('telegram', sources))
-    expect(await listProviderCredentialFilesAsync('p1', sources)).toEqual(listProviderCredentialFiles('p1', sources))
   })
 })
