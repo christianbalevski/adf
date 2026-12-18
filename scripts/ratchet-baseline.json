@@ -1,9 +1,9 @@
 {
-  "eslint-disable": 41,
+  "eslint-disable": 40,
   "ts-suppress": 0,
   "any": 72,
   "justification-comment": 13,
   "todo": 5,
   "renderer-timer": 97,
-  "renderer-useEffect": 375
+  "renderer-useEffect": 373
 }
