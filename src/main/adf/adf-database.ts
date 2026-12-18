@@ -5179,33 +5179,42 @@ export class AdfDatabase {
   }
 
   /**
-   * The first `limit` rows of a read-only query and its full row count. Past
-   * `limit`, `count(*)` over the query counts the rest without reading each
-   * row; a query that cannot be wrapped (EXPLAIN) is read to the end. One
-   * read transaction, so the rows and the count see the same data.
+   * The first `limit` rows of a read-only query and its full row count, in
+   * one read transaction so both see the same data.
    */
   querySQLPreview(sql: string, params: unknown[] | undefined, limit: number): { rows: unknown[]; total: number } {
     const stmt = this.db.prepare(sql)
     if (!stmt.readonly) throw new Error('Query preview requires a read-only statement')
     const args = params ?? []
     return this.transaction(() => {
+      const count = this.streamingCount(sql, args)
       const rows: unknown[] = []
+      let total = 0
       for (const row of stmt.iterate(...args)) {
-        if (rows.length === limit) break
-        rows.push(row)
+        if (total === limit && count) break
+        if (total < limit) rows.push(row)
+        total++
       }
-      if (rows.length < limit) return { rows, total: rows.length }
+      return { rows, total: count && total === limit ? count.get(...args) as number : total }
+    })
+  }
+
+  /**
+   * `count(*)` over a read query whose rows stream, which counts them without
+   * reading each one. null when the query cannot be wrapped (EXPLAIN), or
+   * sorts or materializes its rows (a sorter or ephemeral table in its plan):
+   * that work is done before its first row, and reading on costs less.
+   */
+  private streamingCount(sql: string, args: unknown[]): Database.Statement | null {
+    try {
+      const plan = this.db.prepare(`EXPLAIN ${sql}`).all(...args) as Array<{ opcode: string }>
+      if (plan.some((op) => op.opcode === 'SorterOpen' || op.opcode === 'OpenEphemeral')) return null
       let end = sql.length
       while (end > 0 && (sql[end - 1] === ';' || sql[end - 1].trim() === '')) end--
-      try {
-        const count = this.db.prepare(`SELECT count(*) FROM (${sql.slice(0, end)}\n)`).pluck()
-        return { rows, total: count.get(...args) as number }
-      } catch {
-        let total = 0
-        for (const _row of stmt.iterate(...args)) total++
-        return { rows, total }
-      }
-    })
+      return this.db.prepare(`SELECT count(*) FROM (${sql.slice(0, end)}\n)`).pluck()
+    } catch {
+      return null
+    }
   }
 
   /**
