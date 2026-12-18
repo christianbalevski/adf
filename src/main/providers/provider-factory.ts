@@ -350,6 +350,7 @@ function buildProvider(config: AgentConfig, providerKey: string, cfg: ProviderCo
       providerId: providerKey,
       providerType: cfg.type,
       reasoningStyle: 'xai',
+      promptCacheKeyOption: 'xai',
       media: GROK_SUBSCRIPTION_MEDIA
     })
   }

@@ -485,9 +485,10 @@ export interface AiSdkProviderOptions {
   promptCaching?: PromptCacheProvider
   /** The media this connector can carry (LLMProvider.media). Absent: all three. */
   media?: MediaSupport
-  /** providerOptions namespace that takes CreateMessageOptions.promptCacheKey
-   *  as `promptCacheKey` (OpenAI and ChatGPT Responses: `prompt_cache_key`). */
-  promptCacheKeyOption?: 'openai'
+  /** Where CreateMessageOptions.promptCacheKey goes: the `promptCacheKey`
+   *  option (OpenAI and ChatGPT Responses: `prompt_cache_key`), or xAI's
+   *  `x-grok-conv-id` header, which routes a conversation to one cache. */
+  promptCacheKeyOption?: 'openai' | 'xai'
   /** If set, merges CreateMessageOptions.providerParams into providerOptions[key] */
   forwardProviderParams?: string
   /** Called before each request with the system prompt — used by providers
@@ -615,11 +616,14 @@ export class AiSdkProvider implements LLMProvider {
 
     // Route the requests of one conversation to one prompt cache. Options set
     // above (provider_params) win over the default key.
+    const cacheKey = options.oneShot ? undefined : options.promptCacheKey
     const cacheKeyOption = this.options?.promptCacheKeyOption
-    if (cacheKeyOption && options.promptCacheKey && !options.oneShot) {
+    if (cacheKey && cacheKeyOption === 'openai') {
       const existing = (callSettings.providerOptions ?? {}) as Record<string, Record<string, unknown>>
-      existing[cacheKeyOption] = { promptCacheKey: options.promptCacheKey, ...(existing[cacheKeyOption] ?? {}) }
+      existing.openai = { promptCacheKey: cacheKey, ...(existing.openai ?? {}) }
       callSettings.providerOptions = existing
+    } else if (cacheKey && cacheKeyOption === 'xai') {
+      callSettings.headers = { 'x-grok-conv-id': cacheKey }
     }
 
     // Tell the fetch wrapper (e.g. chatgpt-subscription) this request's system
