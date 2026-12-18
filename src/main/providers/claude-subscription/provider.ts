@@ -23,10 +23,7 @@ import type { ClaudeSubscriptionProviderOptions } from './index'
  * rebuild providers freely.
  */
 
-/**
- * Live Claude Code processes (~150-300 MB each): one per 2 GiB of RAM, at
- * least 8. Past the cap every turn of an extra agent starts a new process.
- */
+/** Each Claude Code process takes ~150-300 MB; past the cap, every turn of an extra agent spawns one. */
 const MAX_SESSIONS = Math.max(8, Math.floor(totalmem() / 2 ** 31))
 const IDLE_TTL_MS = 10 * 60_000
 /** Waiting on ADF (tools, approvals) is not idleness. */

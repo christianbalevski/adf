@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { createAnthropic } from '@ai-sdk/anthropic'
 import type { createOpenAI } from '@ai-sdk/openai'
 import type { createOpenAICompatible } from '@ai-sdk/openai-compatible'
@@ -331,6 +332,9 @@ function buildProvider(config: AgentConfig, providerKey: string, cfg: ProviderCo
       // Telling the SDK makes it request reasoning encrypted and send it back
       // inline, so a tool loop keeps its reasoning across steps.
       defaultProviderOptions: { openai: { store: false } },
+      // Reasoning one account encrypted can't be read with another's (a
+      // shared file, another sign-in). Hashed: the tag is stored in the file.
+      reasoningScope: createHash('sha256').update(authManager.getAccountId() ?? '').digest('hex').slice(0, 12),
       media: CHATGPT_SUBSCRIPTION_MEDIA,
       beginRequest,
       streamOnly: true,

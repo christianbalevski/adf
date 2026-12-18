@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const AUTH = { getRequestAuth: async () => ({ accessToken: 'test-token', accountId: 'test-account' }) }
+const AUTH = { getRequestAuth: async () => ({ accessToken: 'test-token', accountId: 'test-account' }), getAccountId: () => 'test-account' }
 vi.mock('../../../src/main/providers/chatgpt-subscription/auth-manager', () => ({ getChatGptAuthManager: () => AUTH }))
 
 import { createProvider } from '../../../src/main/providers/provider-factory'

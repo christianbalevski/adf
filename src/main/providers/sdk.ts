@@ -4,6 +4,7 @@
  * providers. A sync require, because building a provider is sync. Main and the
  * daemon are CJS bundles with deps external; the npm bundle wraps a required
  * module so that it also runs on first use. Node caches the module.
+ * vi.mock does not reach a require(): tests stub fetch and read the wire.
  */
 
 export const aiSdk = () => require('ai') as typeof import('ai')

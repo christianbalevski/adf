@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const AUTH = { getRequestAuth: async () => ({ accessToken: 'test-token', accountId: 'test-account' }) }
+const AUTH = {
+  accountId: 'account-1',
+  async getRequestAuth() { return { accessToken: 'test-token', accountId: this.accountId } },
+  getAccountId() { return this.accountId },
+}
 vi.mock('../../../src/main/providers/chatgpt-subscription/auth-manager', () => ({ getChatGptAuthManager: () => AUTH }))
 
 import { createProvider } from '../../../src/main/providers/provider-factory'
@@ -46,6 +50,7 @@ let bodies: Array<Record<string, unknown>>
 
 beforeEach(() => {
   bodies = []
+  AUTH.accountId = 'account-1'
   vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
     bodies.push(JSON.parse(String(init?.body)))
     return toolCallStream()
@@ -78,7 +83,7 @@ describe('ChatGPT subscription reasoning round-trip', () => {
     expect(history[1].content).toContainEqual({
       type: 'thinking',
       thinking: 'Read the file first.',
-      reasoning_details: [{ type: 'reasoning.encrypted', id: 'rs_1', data: 'ENC-1', format: 'openai-responses-v1', source: 'gpt/gpt-6.3-astra' }],
+      reasoning_details: [{ type: 'reasoning.encrypted', id: 'rs_1', data: 'ENC-1', format: 'adf-openai-responses-v1', source: expect.stringMatching(/^gpt\/gpt-6\.3-astra\/[0-9a-f]{12}$/) }],
     })
   })
 
@@ -96,5 +101,20 @@ describe('ChatGPT subscription reasoning round-trip', () => {
     const history = await firstStep()
     await createProvider(agent('gpt-6.2-sol'), settings).createMessage({ system: 'You are agent-1.', messages: history, tools: TOOLS })
     expect(reasoningItems(bodies[1])).toEqual([])
+  })
+
+  it('drops reasoning another account made, e.g. in a shared file', async () => {
+    const history = await firstStep()
+    AUTH.accountId = 'account-2'
+    await createProvider(agent('gpt-6.3-astra'), settings).createMessage({ system: 'You are agent-1.', messages: history, tools: TOOLS })
+    expect(reasoningItems(bodies[1])).toEqual([])
+  })
+
+  it('never hands it to OpenRouter', async () => {
+    const history = await firstStep()
+    const { convertMessages } = await import('../../../src/main/providers/ai-sdk-provider')
+    const assistant = convertMessages(history, 'openrouter/openai/gpt-6.3-astra')[1]
+    expect(assistant.providerOptions).toBeUndefined()
+    expect(JSON.stringify(assistant)).not.toContain('ENC-1')
   })
 })

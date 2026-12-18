@@ -316,20 +316,24 @@ export function createReasoningDeltaSanitizer(): { push: (delta: string) => stri
 }
 
 /**
- * An encrypted OpenAI Responses reasoning item, in OpenRouter's
- * reasoning_details shape plus `source`: the provider and model that made it.
- * No other one can decrypt it (the request fails with a 400).
+ * An encrypted reasoning item of a stateless (store:false) Responses reply,
+ * in OpenRouter's reasoning_details shape. Its own `format` keeps OpenRouter
+ * and other readers from taking it for theirs. `source` names the provider,
+ * model and account that made it: no other can decrypt it (a 400). `id` is
+ * kept for reference only; the backend stored nothing it could refer to.
  */
 interface EncryptedReasoningDetail {
   type: 'reasoning.encrypted'
   id: string
   data: string
-  format: 'openai-responses-v1'
+  format: typeof STATELESS_REASONING_FORMAT
   source: string
 }
 
+const STATELESS_REASONING_FORMAT = 'adf-openai-responses-v1'
+
 function isEncryptedReasoningDetail(detail: unknown): detail is EncryptedReasoningDetail {
-  return typeof (detail as EncryptedReasoningDetail | null)?.source === 'string'
+  return (detail as EncryptedReasoningDetail | null)?.format === STATELESS_REASONING_FORMAT
 }
 
 /**
@@ -355,7 +359,7 @@ function responseReasoningDetails(
     }
   }
   for (const [id, data] of encrypted) {
-    details.push({ type: 'reasoning.encrypted', id, data, format: 'openai-responses-v1', source } satisfies EncryptedReasoningDetail)
+    details.push({ type: 'reasoning.encrypted', id, data, format: STATELESS_REASONING_FORMAT, source } satisfies EncryptedReasoningDetail)
   }
   return details
 }
@@ -503,6 +507,9 @@ export interface AiSdkProviderOptions {
    *  onBeforeRequest — a provider instance is shared across the main turn,
    *  side loops, model_invoke and lambda handlers, which can overlap. */
   beginRequest?: (system: string | undefined) => RequestScope
+  /** Who else must match to decrypt this provider's encrypted reasoning,
+   *  beyond provider and model (a hash of the ChatGPT account). */
+  reasoningScope?: string
   /** Skip validateConfig preflight (provider only supports streaming). */
   streamOnly?: boolean
   /** Which native reasoning mapping to use when normalizing CreateMessageOptions.reasoning. */
@@ -529,7 +536,7 @@ export class AiSdkProvider implements LLMProvider {
   private model: LanguageModel
   private requestDelayMs: number
   private options?: AiSdkProviderOptions
-  /** Tags the encrypted reasoning this provider returns; only it can send that back. */
+  /** Tags the encrypted reasoning this provider returns; only a provider with the same tag sends it back. */
   private readonly reasoningSource: string
 
   constructor(model: LanguageModel, name: string, modelId: string, requestDelayMs = 0, options?: AiSdkProviderOptions) {
@@ -541,7 +548,7 @@ export class AiSdkProvider implements LLMProvider {
     this.media = options?.media
     this.requestDelayMs = requestDelayMs
     this.options = options
-    this.reasoningSource = `${this.providerId}/${modelId}`
+    this.reasoningSource = [this.providerId, modelId, options?.reasoningScope].filter(Boolean).join('/')
   }
 
   async createMessage(options: CreateMessageOptions): Promise<LLMResponse> {
@@ -624,7 +631,7 @@ export class AiSdkProvider implements LLMProvider {
       existing.openai = { promptCacheKey: cacheKey, ...(existing.openai ?? {}) }
       callSettings.providerOptions = existing
     } else if (cacheKey && cacheKeyOption === 'xai') {
-      callSettings.headers = { 'x-grok-conv-id': cacheKey }
+      callSettings.headers = { ...(callSettings.headers as Record<string, string> | undefined), 'x-grok-conv-id': cacheKey }
     }
 
     // Tell the fetch wrapper (e.g. chatgpt-subscription) this request's system
