@@ -5,12 +5,13 @@ import { randomUUID } from 'node:crypto'
 import type {
   Options, Query, SDKMessage, SDKUserMessage, SDKRateLimitInfo, SessionStore, HookCallbackMatcher,
 } from '@anthropic-ai/claude-agent-sdk'
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { ToolProviderFormat } from '../../../shared/types/tool.types'
 import type { ContentBlock, ReasoningLevels } from '../../../shared/types/provider.types'
 import { parseToolInput } from '../tool-input'
 import { logger } from '../../utils/logger'
+import { lazyRequire } from '../../utils/lazy-require'
 import { requireClaudeCode, claudeCodeEnv } from './claude-code'
 import { recordSubscriptionUsage } from '../subscription-usage'
 import { fromClaudeRateLimit } from '../subscription-usage/adapters'
@@ -35,6 +36,8 @@ type Sdk = typeof import('@anthropic-ai/claude-agent-sdk')
 let sdkPromise: Promise<Sdk> | null = null
 // ESM-only package; loaded lazily so ADF starts without it being touched.
 const loadSdk = (): Promise<Sdk> => (sdkPromise ??= import('@anthropic-ai/claude-agent-sdk'))
+// The MCP server half of the SDK (~60 ms to load) is needed only once a session starts.
+const mcpServerModule = lazyRequire<typeof import('@modelcontextprotocol/sdk/server/mcp.js')>('@modelcontextprotocol/sdk/server/mcp.js')
 
 export interface SessionConfig {
   model: string
@@ -234,6 +237,7 @@ function contextHook(get: () => string | undefined): Partial<Record<'PostToolBat
 }
 
 function toolsServer(tools: ToolProviderFormat[], onCall: (toolUseId: string) => Promise<CallToolResult>): McpServer {
+  const { McpServer } = mcpServerModule()
   const server = new McpServer({ name: MCP_SERVER_NAME, version: '1.0.0' }, { capabilities: { tools: {} } })
   server.server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: tools.map((t) => ({
