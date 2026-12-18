@@ -71,7 +71,7 @@ describe('fs_transfer containment', () => {
     const tool = new FsTransferTool(service, caps)
     const workspace = {
       readFileBuffer: (p: string) => (p === 'shots/a.png' || p === 'shots/sub/b.png' ? Buffer.from('x') : null),
-      listFiles: () => [{ path: 'shots/a.png' }, { path: 'shots/sub/b.png' }, { path: 'other.txt' }],
+      listFilePage: (prefix: string) => ({ files: [{ path: 'shots/a.png' }, { path: 'shots/sub/b.png' }].filter(f => f.path.startsWith(prefix)) }),
     }
 
     const result = await tool.execute({ from: 'vfs', to: 'isolated', path: 'shots' }, workspace as any)
@@ -89,7 +89,7 @@ describe('fs_transfer containment', () => {
     const tool = new FsTransferTool(service, caps)
     const workspace = {
       readFileBuffer: (p: string) => (p === 'a.txt' ? Buffer.from('x') : null),
-      listFiles: () => [{ path: 'a.txt' }],
+      listFilePage: () => ({ files: [{ path: 'a.txt' }] }),
     }
 
     const result = await tool.execute({ from: 'vfs', to: 'shared', path: 'a.txt', save_as: 'out/a.txt' }, workspace as any)
