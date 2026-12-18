@@ -54,7 +54,6 @@ import { mergeAgentTemplate, validateTemplateFilePath } from '../../shared/utils
 import {
   decrypt
 } from '../crypto/identity-crypto'
-import { envelopeForPurpose } from '../crypto/envelope-crypto'
 
 /**
  * `adf_meta` key marking that this file's loops have been grandfathered onto
@@ -1194,16 +1193,14 @@ export class AdfDatabase {
     //     live, or close() couldn't unlink) ⇒ cheap `quick_check` safety net.
     //   - marker absent (crash, kill, or file predates this marker) ⇒ full
     //     `integrity_check` with the existing auto-repair path.
-    //   - already open in this process ⇒ run nothing: that open checked it,
-    //     and deleted the marker.
+    //   - already open in this process ⇒ run nothing: that open vetted the
+    //     file, and deleted the marker.
     //   `forceIntegrityCheck: true` (future repair command) always runs the
     //   full check regardless of the marker.
     let integrityMode: 'full' | 'quick' | 'none' = 'full'
-    if (options?.forceIntegrityCheck) {
-      // full
-    } else if (AdfDatabase.openCounts.has(AdfDatabase.canonicalKey(filePath))) {
+    if (!options?.forceIntegrityCheck && AdfDatabase.openCounts.has(AdfDatabase.canonicalKey(filePath))) {
       integrityMode = 'none'
-    } else {
+    } else if (!options?.forceIntegrityCheck) {
       let closedCleanly = false
       try {
         closedCleanly = !!db.prepare('SELECT value FROM adf_meta WHERE key = ?')
@@ -2977,13 +2974,15 @@ export class AdfDatabase {
   /**
    * What the boot envelope sweep decides on before opening a file, read
    * read-only: its schema version (null without an adf_meta table, 0 with no
-   * version), its agent id (null without a config), and whether its identity
-   * is already settled: password-protected (left to the user), or envelopes
-   * and a signing key present with no plain row left for an envelope to seal.
-   * Errors propagate; `busyTimeoutMs` bounds the wait for a lock (the sweep's
-   * 25 ms).
+   * version), its agent id (null without a config), and its identity rows'
+   * purpose and encryption (no values). Errors propagate; `busyTimeoutMs`
+   * bounds the wait for a lock (the sweep's 25 ms).
    */
-  static peekSweepStatus(filePath: string, busyTimeoutMs?: number): { schemaVersion: number | null; agentId: string | null; identitySettled: boolean } {
+  static peekSweepStatus(filePath: string, busyTimeoutMs?: number): {
+    schemaVersion: number | null
+    agentId: string | null
+    identity: Array<{ purpose: string; encryption_algo: string }>
+  } {
     return AdfDatabase.peekReadonly(filePath, (db) => {
       const schemaVersion = AdfDatabase.readSchemaVersion(db)
       const hasTable = (name: string) => !!db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name=?").get(name)
@@ -2998,12 +2997,7 @@ export class AdfDatabase {
       const identity = hasTable('adf_identity')
         ? db.prepare('SELECT purpose, encryption_algo FROM adf_identity').all() as Array<{ purpose: string; encryption_algo: string }>
         : []
-      const has = (purpose: string) => identity.some((r) => r.purpose === purpose)
-      const identitySettled =
-        identity.some((r) => r.encryption_algo !== 'plain' && !r.encryption_algo.startsWith('env:')) ||
-        (has('crypto:envelope:identity') && has('crypto:signing:private_key') &&
-          !identity.some((r) => r.encryption_algo === 'plain' && envelopeForPurpose(r.purpose) !== null))
-      return { schemaVersion, agentId, identitySettled }
+      return { schemaVersion, agentId, identity }
     }, busyTimeoutMs)
   }
 

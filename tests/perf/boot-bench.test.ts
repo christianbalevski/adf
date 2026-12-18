@@ -1,4 +1,4 @@
-import { describe, it, expect, afterAll, vi } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest'
 import { performance } from 'perf_hooks'
 import { join } from 'path'
 import { tmpdir } from 'os'
@@ -32,15 +32,10 @@ import { getTokenCounterService } from '../../src/main/services/token-counter.se
 
 const RUN = process.env.RUN_BENCH === '1'
 const results: Record<string, number> = {}
-const root = mkdtempSync(join(tmpdir(), 'adf-boot-bench-'))
-h.userDataDir = join(root, 'userData')
+let root = ''
 
-/** Order-of-magnitude regression guard only; the others are disk-bound and noisy. */
-const CEILINGS_MS: Record<string, number> = {
-  anthropic_count_100_short: 100,
-}
-
-async function time(name: string, runs: number, fn: () => unknown): Promise<void> {
+/** Median ms per op; `ceiling` guards against an order-of-magnitude regression only. */
+async function time(name: string, runs: number, fn: () => unknown, ceiling?: number): Promise<void> {
   await fn() // warm up
   const samples: number[] = []
   for (let i = 0; i < runs; i++) {
@@ -50,12 +45,17 @@ async function time(name: string, runs: number, fn: () => unknown): Promise<void
   }
   const median = samples.sort((a, b) => a - b)[Math.floor(runs / 2)]
   results[name] = Number(median.toFixed(3))
-  const ceiling = CEILINGS_MS[name]
   console.log(`[bench] ${name}: median ${median.toFixed(3)} ms (${runs} runs)${ceiling === undefined ? '' : ` [ceiling ${ceiling} ms]`}`)
   if (ceiling !== undefined) expect(median, `${name} regressed`).toBeLessThan(ceiling)
 }
 
 describe.skipIf(!RUN)('boot bench', () => {
+  beforeAll(() => {
+    root = mkdtempSync(join(tmpdir(), 'adf-boot-bench-'))
+    h.userDataDir = join(root, 'userData')
+    mkdirSync(h.userDataDir)
+  })
+
   afterAll(() => {
     if (process.env.BENCH_OUT) writeFileSync(process.env.BENCH_OUT, JSON.stringify(results, null, 2))
     rmSync(root, { recursive: true, force: true })
@@ -64,7 +64,7 @@ describe.skipIf(!RUN)('boot bench', () => {
   it('counts 100 short texts with the Anthropic tokenizer', async () => {
     const counter = getTokenCounterService()
     const texts = Array.from({ length: 100 }, (_, i) => `tool_${i}: ${'Reads a file from the workspace and returns its text. '.repeat(4)}`)
-    await time('anthropic_count_100_short', 5, () => { for (const text of texts) counter.countTokens(text, 'anthropic') })
+    await time('anthropic_count_100_short', 5, () => { for (const text of texts) counter.countTokens(text, 'anthropic') }, 100)
   }, 120_000)
 
   it('opens a 20 MB file this process already holds open', async () => {
@@ -81,7 +81,6 @@ describe.skipIf(!RUN)('boot bench', () => {
   }, 120_000)
 
   it('sweeps 20 already provisioned agents', async () => {
-    mkdirSync(h.userDataDir, { recursive: true })
     const tracked = join(root, 'tracked')
     mkdirSync(tracked)
     const settings = new SettingsService()
@@ -101,8 +100,4 @@ describe.skipIf(!RUN)('boot bench', () => {
       expect(sweep.failures).toEqual([])
     })
   }, 300_000)
-
-  it('every declared ceiling was actually measured', () => {
-    expect(Object.keys(CEILINGS_MS).filter(name => !(name in results))).toEqual([])
-  })
 })

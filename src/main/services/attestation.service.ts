@@ -303,16 +303,16 @@ export function upgradeOwnAttestations(
   signers: Array<{ did: string; privateKey: () => Buffer | null }>,
   busyTimeoutMs?: number
 ): number {
-  const keys = new Map<string, Buffer | null>()
-  const keyOf = (did: string): Buffer | null => {
-    if (!keys.has(did)) keys.set(did, signers.find((s) => s.did && s.did === did)?.privateKey() ?? null)
-    return keys.get(did)!
-  }
+  const own = new Set(signers.map((s) => s.did).filter(Boolean))
+  // Only a cert that verifies is carried over: re-signing must never make a broken one valid.
+  const legacy = readAdfAttestations(workspace)
+    .filter((att) => att.v === undefined && own.has(att.issuer) && verifyAttestation(att, { now: new Date(0) }))
+  if (legacy.length === 0) return 0
+  const keys = new Map(signers.filter((s) => legacy.some((att) => att.issuer === s.did)).map((s) => [s.did, s.privateKey()]))
   const updates: Array<{ from: string; to: AlfAttestation }> = []
-  for (const att of readAdfAttestations(workspace)) {
-    const key = att.v === undefined ? keyOf(att.issuer) : null
-    // Only a cert that verifies is carried over: re-signing must never make a broken one valid.
-    if (!key || !verifyAttestation(att, { now: new Date(0) })) continue
+  for (const att of legacy) {
+    const key = keys.get(att.issuer)
+    if (!key) continue
     const { issuer, subject, role, issued_at, expires_at, scope } = att
     updates.push({
       from: att.signature,

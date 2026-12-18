@@ -233,7 +233,7 @@ export interface EnvelopeRecipients {
 }
 
 const ENVELOPE_NAMES: EnvelopeName[] = ['identity', 'credentials']
-const ENVELOPE_PURPOSE_PREFIX = 'crypto:envelope:'
+export const ENVELOPE_PURPOSE_PREFIX = 'crypto:envelope:'
 
 /**
  * The nth name for a file path: n = 1 is the path itself, later ones put

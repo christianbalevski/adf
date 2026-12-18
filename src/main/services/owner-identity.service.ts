@@ -17,11 +17,11 @@ import { readdirSync } from 'fs'
 import { readdir } from 'fs/promises'
 import { basename, join } from 'path'
 import type { AlfAttestation } from '../../shared/types/adf-v02.types'
-import { AdfWorkspace, type EnvelopeRecipients } from '../adf/adf-workspace'
+import { AdfWorkspace, ENVELOPE_PURPOSE_PREFIX, type EnvelopeRecipients } from '../adf/adf-workspace'
 import { AdfDatabase, ADF_LATEST_SCHEMA_VERSION } from '../adf/adf-database'
 import { generateEd25519KeyPair, extractRawPublicKey, publicKeyToDid } from '../crypto/identity-crypto'
 import { generateMnemonic, validateMnemonic, deriveOwnerIdentity, deriveOwnerEncryptionKey } from '../crypto/mnemonic-identity'
-import { generateX25519KeyPair, extractRawX25519PublicKey, openKeySlot, type KeySlotRecord } from '../crypto/envelope-crypto'
+import { envelopeForPurpose, generateX25519KeyPair, extractRawX25519PublicKey, openKeySlot, type KeySlotRecord } from '../crypto/envelope-crypto'
 import { daemonEncKeyLabel } from '../daemon/daemon-enc-key'
 import { appendAdfAttestation, createAttestation, issueOwnerAttestation, readAdfAttestations, upgradeOwnAttestations, verifyAttestation } from './attestation.service'
 import { getReviewedIds } from './agent-review'
@@ -557,7 +557,7 @@ export class OwnerIdentityService {
     return b64 ? Buffer.from(b64, 'base64') : null
   }
 
-  /** Whether the owner keys can be derived here (the seed phrase is stored and readable), without deriving them. */
+  /** Whether the owner's seed phrase, which the owner keys derive from, is stored and readable here. Derives nothing. */
   hasOwnerKey(): boolean {
     return this.settings.secretStatus('ownerMnemonic') === 'ok'
   }
@@ -1045,7 +1045,7 @@ export class OwnerIdentityService {
           result.needUpgradeOrReview.push(filePath)
           continue
         }
-        if (status.identitySettled) continue
+        if (identityProvisioned(status.identity)) continue
         // Another connection is writing it: opening would block in the open's
         // own writes for up to 5 s. A named failure, retried at the next boot
         // or open.
@@ -1159,6 +1159,18 @@ export class OwnerIdentityService {
     }
     return { restamped, attested }
   }
+}
+
+/**
+ * Nothing for the sweep to do, judged from a file's identity rows: password-
+ * protected (converted on unlock), or envelopes and a signing key present
+ * with no plain row left for an envelope to seal.
+ */
+function identityProvisioned(rows: Array<{ purpose: string; encryption_algo: string }>): boolean {
+  const has = (purpose: string) => rows.some((row) => row.purpose === purpose)
+  return rows.some((row) => row.encryption_algo !== 'plain' && !row.encryption_algo.startsWith('env:')) ||
+    (has(ENVELOPE_PURPOSE_PREFIX + 'identity') && has('crypto:signing:private_key') &&
+      !rows.some((row) => row.encryption_algo === 'plain' && envelopeForPurpose(row.purpose) !== null))
 }
 
 /** True when `mnemonic` derives `ownerDid`. False for an unreadable phrase or an empty DID. */
