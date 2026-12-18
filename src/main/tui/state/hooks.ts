@@ -2,7 +2,7 @@
 // raw state tree — so the contract stays stable while the tree evolves.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { MAIN_LOOP } from '../api/types'
+import { MAIN_LOOP, type UmbilicalEvent } from '../api/types'
 import { emptyTranscript } from './transcript'
 import { shallowEqual, useStore, useTuiSelector } from './store'
 import { transcriptKey, type AgentEntry, type FocusZone, type LoopState, type Transcript, type TuiState } from './types'
@@ -107,10 +107,6 @@ export function useTopOverlay() {
   return useTuiSelector(s => s.overlays[s.overlays.length - 1])
 }
 
-export function useActivity() {
-  return useTuiSelector(s => s.activity)
-}
-
 /** Total pending approvals + asks across the fleet. */
 export function usePendingHilCount(): number {
   return useTuiSelector(s => {
@@ -162,4 +158,47 @@ export function useThrottledSelector<T>(selector: (state: TuiState) => T, ms = 1
     return () => { unsubscribe(); if (timer) clearTimeout(timer) }
   }, [store, ms])
   return value
+}
+
+/** The events after `seen` in the event tail (all of it once `seen` has left the tail). */
+export function eventsAfter(events: UmbilicalEvent[], seen: UmbilicalEvent | undefined): UmbilicalEvent[] {
+  return events.at(-1) === seen ? [] : events.slice((seen ? events.lastIndexOf(seen) : -1) + 1)
+}
+
+/**
+ * Calls `onEvents` with each batch of daemon events as it arrives. Reads only
+ * the new events and does not re-render the caller.
+ */
+export function useDaemonEvents(onEvents: (events: UmbilicalEvent[]) => void): void {
+  const store = useStore()
+  const handler = useRef(onEvents)
+  handler.current = onEvents
+  const seen = useRef(store.getState().lastEvents.at(-1))
+  useEffect(() => store.subscribe(() => {
+    const events = store.getState().lastEvents
+    const fresh = eventsAfter(events, seen.current)
+    seen.current = events.at(-1)
+    if (fresh.length) handler.current(fresh)
+  }), [store])
+}
+
+/**
+ * A function that runs `fn` at once, then at most once per `ms` while calls
+ * keep coming: a burst runs it twice, at its start and once after it.
+ */
+export function useCoalesced(fn: () => void, ms: number): () => void {
+  const latest = useRef(fn)
+  latest.current = fn
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const again = useRef(false)
+  useEffect(() => () => { if (timer.current) clearTimeout(timer.current); timer.current = null }, [])
+  return useCallback(() => {
+    if (timer.current) { again.current = true; return }
+    latest.current()
+    const settle = () => {
+      timer.current = again.current ? setTimeout(settle, ms) : null
+      if (again.current) { again.current = false; latest.current() }
+    }
+    timer.current = setTimeout(settle, ms)
+  }, [ms])
 }

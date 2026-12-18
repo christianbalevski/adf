@@ -291,24 +291,28 @@ export function issuePeerAttestation(
  * Re-sign as v2 every v1 cert in the file that one of `signers` issued (the
  * owner and runtime keys this runtime holds): the same fields, the same
  * issued_at, a v2 signature. Certs of other issuers (peers) stay v1, which
- * still verifies. Only reads when nothing needs it. Otherwise each row is
- * updated in place (by its old signature) in one immediate transaction that
- * waits at most `busyTimeoutMs` for another connection: rows added or
- * changed meanwhile by another runtime are never touched. Returns the
- * number re-signed.
+ * still verifies. A signer's key is read only when one of its certs needs
+ * it (deriving the owner key is costly). Only reads when nothing needs it.
+ * Otherwise each row is updated in place (by its old signature) in one
+ * immediate transaction that waits at most `busyTimeoutMs` for another
+ * connection: rows added or changed meanwhile by another runtime are never
+ * touched. Returns the number re-signed.
  */
 export function upgradeOwnAttestations(
   workspace: AdfWorkspace,
-  signers: Array<{ did: string; privateKey: Buffer | null }>,
+  signers: Array<{ did: string; privateKey: () => Buffer | null }>,
   busyTimeoutMs?: number
 ): number {
-  const keys = new Map(signers.filter((s) => s.did && s.privateKey).map((s) => [s.did, s.privateKey as Buffer]))
-  if (keys.size === 0) return 0
+  const own = new Set(signers.map((s) => s.did).filter(Boolean))
+  // Only a cert that verifies is carried over: re-signing must never make a broken one valid.
+  const legacy = readAdfAttestations(workspace)
+    .filter((att) => att.v === undefined && own.has(att.issuer) && verifyAttestation(att, { now: new Date(0) }))
+  if (legacy.length === 0) return 0
+  const keys = new Map([...new Set(legacy.map((att) => att.issuer))].map((did) => [did, signers.find((s) => s.did === did)!.privateKey()]))
   const updates: Array<{ from: string; to: AlfAttestation }> = []
-  for (const att of readAdfAttestations(workspace)) {
-    const key = att.v === undefined ? keys.get(att.issuer) : undefined
-    // Only a cert that verifies is carried over: re-signing must never make a broken one valid.
-    if (!key || !verifyAttestation(att, { now: new Date(0) })) continue
+  for (const att of legacy) {
+    const key = keys.get(att.issuer)
+    if (!key) continue
     const { issuer, subject, role, issued_at, expires_at, scope } = att
     updates.push({
       from: att.signature,

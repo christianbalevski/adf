@@ -65,4 +65,23 @@ describe('GroupMetaCache', () => {
     cache.set('new', meta('new')) // new key, but nothing has expired yet
     expect(size(cache)).toBe(71)
   })
+
+  it('makes one fetch for a burst of messages from an uncached chat', async () => {
+    const cache = new GroupMetaCache()
+    let fetches = 0
+    const fetch = async () => {
+      fetches++
+      await new Promise((r) => setTimeout(r, 5))
+      return meta('a')
+    }
+    const results = await Promise.all(Array.from({ length: 20 }, () => cache.getOrFetch('a', fetch)))
+    expect(fetches).toBe(1)
+    expect(results.every((r) => r?.chat_id === 'a')).toBe(true)
+    // A failed shared fetch is negative-cached once, like a single one.
+    const failing = async () => { fetches++; throw new Error('missing scope') }
+    expect(await Promise.all([cache.getOrFetch('b', failing), cache.getOrFetch('b', failing)])).toEqual([null, null])
+    expect(fetches).toBe(2)
+    expect(await cache.getOrFetch('b', failing)).toBeNull()
+    expect(fetches).toBe(2)
+  })
 })

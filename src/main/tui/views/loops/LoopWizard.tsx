@@ -24,7 +24,6 @@ import {
   describeTimer,
   hostLoopTools,
   loopPatch,
-  scheduleToTimer,
   timerTriggerWarning,
   timersForLoop,
   toolOptions,
@@ -34,6 +33,7 @@ import {
   type ScheduleDraft,
   type ScheduleKind,
 } from './model'
+import { scheduleToTimer } from './schedule'
 import { LOOP_TEMPLATES, findTemplate, freeName, type LoopTemplate } from './templates'
 import type { OverlayProps } from '../types'
 

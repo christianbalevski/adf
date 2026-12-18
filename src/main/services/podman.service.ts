@@ -13,7 +13,7 @@ import { gradientWallpaperPng } from './desktop-wallpaper'
 import { execFile, spawn, type ChildProcess } from 'child_process'
 import { cpus as hostCpus, tmpdir, totalmem } from 'os'
 import { join } from 'path'
-import { mkdtempSync, writeFileSync, readFileSync, unlinkSync, rmSync, promises as fsp } from 'fs'
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, promises as fsp } from 'fs'
 import { EventEmitter } from 'events'
 import { createServer } from 'net'
 import { checkPodmanAvailability } from './podman-bootstrap'
@@ -1863,41 +1863,6 @@ export class PodmanService extends EventEmitter {
   async copyFromContainer(containerPath: string, hostPath: string, containerName = SHARED_CONTAINER): Promise<void> {
     const bin = await this.requirePodman()
     await this.exec0(bin, ['cp', `${containerName}:${containerPath}`, hostPath])
-  }
-
-  /**
-   * Copy raw bytes into a container by writing to a temp file first.
-   * Returns the container-internal path.
-   */
-  async stageBytes(agentId: string, relativePath: string, data: Buffer, containerName = SHARED_CONTAINER): Promise<string> {
-    const tmpDir = mkdtempSync(join(tmpdir(), 'adf-stage-'))
-    const tmpPath = join(tmpDir, 'data')
-    const containerDest = `/workspace/${agentId}/${relativePath}`
-
-    try {
-      writeFileSync(tmpPath, data)
-      await this.copyToContainer(tmpPath, containerDest, containerName)
-    } finally {
-      try { unlinkSync(tmpPath) } catch { /* ignore */ }
-      try { unlinkSync(tmpDir) } catch { /* dirs cleaned up by OS */ }
-    }
-    return containerDest
-  }
-
-  /**
-   * Read bytes from a container via a temp file.
-   */
-  async ingestBytes(agentId: string, relativePath: string, containerName = SHARED_CONTAINER): Promise<Buffer> {
-    const tmpDir = mkdtempSync(join(tmpdir(), 'adf-ingest-'))
-    const tmpPath = join(tmpDir, 'data')
-    const containerSrc = `/workspace/${agentId}/${relativePath}`
-
-    try {
-      await this.copyFromContainer(containerSrc, tmpPath, containerName)
-      return readFileSync(tmpPath)
-    } finally {
-      try { unlinkSync(tmpPath) } catch { /* ignore */ }
-    }
   }
 
   // ---------------------------------------------------------------------------

@@ -43,11 +43,7 @@ export class InboxReadTool implements Tool {
     }
 
     // Auto-mark unread messages as read so inbox notifications stop re-firing
-    if (status === 'unread') {
-      for (const msg of messages) {
-        workspace.updateInboxStatus(msg.id, 'read')
-      }
-    }
+    if (status === 'unread') workspace.updateInboxStatus(messages.map((msg) => msg.id), 'read')
 
     return {
       content: JSON.stringify(messages, null, 2),

@@ -15,6 +15,7 @@ import * as githubNs from '../../services/skills-github'
 import type { CatalogSourceResult, MergedCatalogEntry, ParsedRegistry, SkillProblem } from '../../../shared/utils/skills-panel'
 import type { FileListEntry } from '../api/types'
 import { cjs } from '../interop'
+import type { SkillsOverlayProps } from './open'
 
 const {
   SKILLS_REGISTRY_PATH, estimateTokens, installedSkillNames, isCatalogUrl,
@@ -23,16 +24,6 @@ const {
 const { splitSkillDocument } = cjs(previewNs)
 const { SKILL_NAME } = cjs(schemaNs)
 const { classifyGithubSource } = cjs(githubNs)
-
-export const SKILLS_OVERLAY = 'skills'
-
-export interface SkillsOverlayProps {
-  agentId?: string
-  /** Open "add": '' = browse the catalog; a name searches it; an https URL or a local path previews that package. */
-  add?: string
-  /** Open the preview of an installed skill. */
-  skill?: string
-}
 
 // --- add targets --------------------------------------------------------------
 

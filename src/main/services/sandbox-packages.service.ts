@@ -1,13 +1,6 @@
 import { join, dirname } from 'path'
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  writeFileSync,
-  readdirSync,
-  statSync,
-  type Dirent
-} from 'fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync, type Dirent } from 'fs'
+import { access, readFile, readdir, stat } from 'fs/promises'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import type { CodeExecutionPackage } from '../../shared/types/adf-v02.types'
@@ -21,6 +14,8 @@ const NPM_BIN = IS_WIN ? 'npm.cmd' : 'npm'
 const MAX_PACKAGE_SIZE_MB = 50
 const MAX_TOTAL_SIZE_MB = 200
 const LOG_TAG = '[SandboxPackages]'
+
+const exists = (path: string): Promise<boolean> => access(path).then(() => true, () => false)
 
 interface PackageManifestEntry {
   name: string
@@ -144,7 +139,7 @@ export class SandboxPackagesService {
       } catch { /* use requested version */ }
 
       // Check for native addons
-      const nativeCheck = this.checkNativeAddons(join(baseDir, 'node_modules'), name)
+      const nativeCheck = await this.checkNativeAddons(join(baseDir, 'node_modules'), name)
       if (nativeCheck) {
         // Rollback: uninstall the package
         await this.npmUninstall(name)
@@ -158,7 +153,7 @@ export class SandboxPackagesService {
       // silently broken, so reject it with the reason. postinstall scripts are
       // overwhelmingly banners, telemetry and optional downloads; those are
       // reported but the package is kept.
-      const scripts = this.findInstallScripts(join(baseDir, 'node_modules'), name)
+      const scripts = await this.findInstallScripts(join(baseDir, 'node_modules'), name)
       const required = scripts.filter((s) => s.hook !== 'postinstall')
       if (required.length > 0) {
         await this.npmUninstall(name)
@@ -176,7 +171,7 @@ export class SandboxPackagesService {
       }
 
       // Check size limits
-      const sizeMb = this.getPackageSizeMb(join(baseDir, 'node_modules', name))
+      const sizeMb = await this.getPackageSizeMb(join(baseDir, 'node_modules', name))
       if (sizeMb > MAX_PACKAGE_SIZE_MB) {
         await this.npmUninstall(name)
         throw new SizeLimitError(
@@ -184,7 +179,7 @@ export class SandboxPackagesService {
         )
       }
 
-      const totalSizeMb = this.getTotalSizeMb()
+      const totalSizeMb = await this.getTotalSizeMb()
       if (totalSizeMb > MAX_TOTAL_SIZE_MB) {
         await this.npmUninstall(name)
         throw new SizeLimitError(
@@ -231,22 +226,23 @@ export class SandboxPackagesService {
   }
 
   /** Check if a package is installed (optionally at a specific version). */
-  isInstalled(name: string, version?: string): boolean {
+  async isInstalled(name: string, version?: string): Promise<boolean> {
     const manifest = this.loadManifest()
-    const entry = manifest.packages[name] ?? this.reconcilePackageFromDisk(manifest, name)
+    const entry = manifest.packages[name] ?? await this.reconcilePackageFromDisk(manifest, name)
     if (!entry) return false
     if (version && entry.version !== version) return false
     return true
   }
 
   /** Return packages from the list that are not installed. */
-  checkMissing(packages: CodeExecutionPackage[]): CodeExecutionPackage[] {
+  async checkMissing(packages: CodeExecutionPackage[]): Promise<CodeExecutionPackage[]> {
     const manifest = this.loadManifest()
-    return packages.filter((pkg) => {
-      const entry = manifest.packages[pkg.name] ?? this.reconcilePackageFromDisk(manifest, pkg.name)
-      if (!entry) return true
-      return entry.version !== pkg.version
-    })
+    const missing: CodeExecutionPackage[] = []
+    for (const pkg of packages) {
+      const entry = manifest.packages[pkg.name] ?? await this.reconcilePackageFromDisk(manifest, pkg.name)
+      if (!entry || entry.version !== pkg.version) missing.push(pkg)
+    }
+    return missing
   }
 
   /** Base path for sandbox package installations. */
@@ -270,17 +266,14 @@ export class SandboxPackagesService {
    * Recover manifest metadata from an installed package directory. This handles
    * older installs or manifest drift without forcing users to reinstall packages.
    */
-  private reconcilePackageFromDisk(manifest: PackagesManifest, name: string): PackageManifestEntry | null {
-    const pkgJsonPath = join(this.getBaseDir(), 'node_modules', name, 'package.json')
-    if (!existsSync(pkgJsonPath)) return null
-
+  private async reconcilePackageFromDisk(manifest: PackagesManifest, name: string): Promise<PackageManifestEntry | null> {
+    const pkgDir = join(this.getBaseDir(), 'node_modules', name)
     try {
-      const pkgJson = JSON.parse(readFileSync(pkgJsonPath, 'utf-8')) as { version?: string }
+      const pkgJson = JSON.parse(await readFile(join(pkgDir, 'package.json'), 'utf-8')) as { version?: string }
       const version = pkgJson.version
       if (!version) return null
 
-      const pkgDir = join(this.getBaseDir(), 'node_modules', name)
-      const sizeMb = this.getPackageSizeMb(pkgDir)
+      const sizeMb = await this.getPackageSizeMb(pkgDir)
       const entry: PackageManifestEntry = {
         name,
         version,
@@ -288,7 +281,10 @@ export class SandboxPackagesService {
         size_mb: Math.round(sizeMb * 10) / 10
       }
       manifest.packages[name] = entry
-      this.saveManifest(manifest)
+      // Saved from a fresh read: an install may have written it during the walk.
+      const current = this.loadManifest()
+      current.packages[name] = entry
+      this.saveManifest(current)
       console.log(`${LOG_TAG} Reconciled ${name}@${version} from installed package directory`)
       return entry
     } catch {
@@ -304,27 +300,27 @@ export class SandboxPackagesService {
    * Scan the installed package and its dependencies for native addon indicators.
    * Returns a description of what was found, or null if clean.
    */
-  private checkNativeAddons(nodeModulesDir: string, packageName: string): string | null {
+  private async checkNativeAddons(nodeModulesDir: string, packageName: string): Promise<string | null> {
     const pkgDir = join(nodeModulesDir, packageName)
-    if (!existsSync(pkgDir)) return null
+    if (!await exists(pkgDir)) return null
 
     // Check the target package and all its nested node_modules
-    return this.scanDirForNativeAddons(pkgDir)
-      ?? this.scanDepsForNativeAddons(nodeModulesDir, packageName)
+    return await this.scanDirForNativeAddons(pkgDir)
+      ?? await this.scanDepsForNativeAddons(nodeModulesDir, packageName)
   }
 
   /** Scan a directory tree for native addon files. */
-  private scanDirForNativeAddons(dir: string): string | null {
+  private async scanDirForNativeAddons(dir: string): Promise<string | null> {
     // Check for binding.gyp in the package root
-    if (existsSync(join(dir, 'binding.gyp'))) {
+    if (await exists(join(dir, 'binding.gyp'))) {
       return `binding.gyp found in ${dir}`
     }
 
     // Check package.json for native-related scripts and deps
     const pkgJsonPath = join(dir, 'package.json')
-    if (existsSync(pkgJsonPath)) {
+    if (await exists(pkgJsonPath)) {
       try {
-        const pkgJson = JSON.parse(readFileSync(pkgJsonPath, 'utf-8'))
+        const pkgJson = JSON.parse(await readFile(pkgJsonPath, 'utf-8'))
 
         // Check install/postinstall scripts for gyp-related commands
         const scripts = pkgJson.scripts ?? {}
@@ -347,18 +343,18 @@ export class SandboxPackagesService {
     // Prebuilt binaries (sharp, @resvg/resvg-js, onnxruntime-node ship .node
     // files, no build step). The sandbox host runs under --permission, which
     // refuses to load addons, so these would install and then fail on import.
-    const binary = this.findNodeBinary(dir, 0)
+    const binary = await this.findNodeBinary(dir, 0)
     if (binary) return `prebuilt native addon ${binary}`
 
     return null
   }
 
   /** First *.node file under `dir` (its own files only, not nested node_modules). */
-  private findNodeBinary(dir: string, depth: number): string | null {
+  private async findNodeBinary(dir: string, depth: number): Promise<string | null> {
     if (depth > 6) return null
     let entries: Dirent[]
     try {
-      entries = readdirSync(dir, { withFileTypes: true })
+      entries = await readdir(dir, { withFileTypes: true })
     } catch {
       return null
     }
@@ -367,7 +363,7 @@ export class SandboxPackagesService {
     }
     for (const e of entries) {
       if (e.isDirectory() && e.name !== 'node_modules') {
-        const found = this.findNodeBinary(join(dir, e.name), depth + 1)
+        const found = await this.findNodeBinary(join(dir, e.name), depth + 1)
         if (found) return found
       }
     }
@@ -376,10 +372,10 @@ export class SandboxPackagesService {
 
   /** Walk the whole (transitive) dependency tree and check each dependency for
    *  native addons. Direct dependencies alone missed natives one level down. */
-  private scanDepsForNativeAddons(nodeModulesDir: string, packageName: string): string | null {
-    for (const dep of this.walkDependencyTree(nodeModulesDir, packageName)) {
+  private async scanDepsForNativeAddons(nodeModulesDir: string, packageName: string): Promise<string | null> {
+    for (const dep of await this.walkDependencyTree(nodeModulesDir, packageName)) {
       if (dep.name === packageName) continue
-      const result = this.scanDirForNativeAddons(dep.dir)
+      const result = await this.scanDirForNativeAddons(dep.dir)
       if (result) return `Dependency "${dep.name}": ${result}`
     }
     return null
@@ -394,11 +390,11 @@ export class SandboxPackagesService {
    * @napi-rs/canvas -> a platform .node binary), and the sandbox host can't
    * load a native addon anyway.
    */
-  private walkDependencyTree(nodeModulesDir: string, packageName: string): Array<{ name: string; dir: string }> {
+  private async walkDependencyTree(nodeModulesDir: string, packageName: string): Promise<Array<{ name: string; dir: string }>> {
     const out: Array<{ name: string; dir: string }> = []
     const seen = new Set<string>()
     const rootDir = join(nodeModulesDir, packageName)
-    if (!existsSync(rootDir)) return out
+    if (!await exists(rootDir)) return out
     const queue: Array<{ name: string; dir: string; depth: number }> = [{ name: packageName, dir: rootDir, depth: 0 }]
     while (queue.length > 0 && out.length < 5000) {
       const cur = queue.shift()!
@@ -407,7 +403,7 @@ export class SandboxPackagesService {
       out.push({ name: cur.name, dir: cur.dir })
       let pkgJson: { dependencies?: Record<string, string>; optionalDependencies?: Record<string, string> }
       try {
-        pkgJson = JSON.parse(readFileSync(join(cur.dir, 'package.json'), 'utf-8'))
+        pkgJson = JSON.parse(await readFile(join(cur.dir, 'package.json'), 'utf-8'))
       } catch {
         continue
       }
@@ -415,7 +411,7 @@ export class SandboxPackagesService {
         cur.depth === 0 ? { ...pkgJson.dependencies, ...pkgJson.optionalDependencies } : { ...pkgJson.dependencies }
       )
       for (const depName of deps) {
-        const depDir = this.resolveDepDir(cur.dir, nodeModulesDir, depName)
+        const depDir = await this.resolveDepDir(cur.dir, nodeModulesDir, depName)
         if (depDir && !seen.has(depDir)) queue.push({ name: depName, dir: depDir, depth: cur.depth + 1 })
       }
     }
@@ -423,30 +419,30 @@ export class SandboxPackagesService {
   }
 
   /** Nearest node_modules/<dep> from `fromDir` up to the install root. */
-  private resolveDepDir(fromDir: string, nodeModulesDir: string, depName: string): string | null {
+  private async resolveDepDir(fromDir: string, nodeModulesDir: string, depName: string): Promise<string | null> {
     let dir = fromDir
     for (let i = 0; i < 64; i++) {
       const candidate = join(dir, 'node_modules', depName)
-      if (existsSync(join(candidate, 'package.json'))) return candidate
+      if (await exists(join(candidate, 'package.json'))) return candidate
       if (dir === nodeModulesDir || !dir.startsWith(nodeModulesDir)) break
       const parent = dirname(dir)
       if (parent === dir) break
       dir = parent
     }
     const top = join(nodeModulesDir, depName)
-    return existsSync(join(top, 'package.json')) ? top : null
+    return await exists(join(top, 'package.json')) ? top : null
   }
 
   /** Install-time lifecycle scripts declared anywhere in the package's tree.
    *  npm ran none of them (--ignore-scripts); the caller decides what that means. */
-  private findInstallScripts(
+  private async findInstallScripts(
     nodeModulesDir: string,
     packageName: string
-  ): Array<{ pkg: string; hook: 'preinstall' | 'install' | 'postinstall'; script: string }> {
+  ): Promise<Array<{ pkg: string; hook: 'preinstall' | 'install' | 'postinstall'; script: string }>> {
     const found: Array<{ pkg: string; hook: 'preinstall' | 'install' | 'postinstall'; script: string }> = []
-    for (const dep of this.walkDependencyTree(nodeModulesDir, packageName)) {
+    for (const dep of await this.walkDependencyTree(nodeModulesDir, packageName)) {
       try {
-        const pkgJson = JSON.parse(readFileSync(join(dep.dir, 'package.json'), 'utf-8'))
+        const pkgJson = JSON.parse(await readFile(join(dep.dir, 'package.json'), 'utf-8'))
         const scripts = pkgJson.scripts ?? {}
         for (const hook of ['preinstall', 'install', 'postinstall'] as const) {
           if (typeof scripts[hook] === 'string' && scripts[hook].trim()) {
@@ -462,29 +458,29 @@ export class SandboxPackagesService {
   // Size calculation
   // ---------------------------------------------------------------------------
 
-  private getPackageSizeMb(dir: string): number {
-    return this.getDirSizeBytes(dir) / (1024 * 1024)
+  private async getPackageSizeMb(dir: string): Promise<number> {
+    return await this.getDirSizeBytes(dir) / (1024 * 1024)
   }
 
-  private getTotalSizeMb(): number {
-    const nodeModulesDir = join(this.getBaseDir(), 'node_modules')
-    if (!existsSync(nodeModulesDir)) return 0
-    return this.getDirSizeBytes(nodeModulesDir) / (1024 * 1024)
+  /** All of node_modules, dependencies included: the manifest's sizes cover each package's own directory only. */
+  private async getTotalSizeMb(): Promise<number> {
+    return await this.getDirSizeBytes(join(this.getBaseDir(), 'node_modules')) / (1024 * 1024)
   }
 
-  private getDirSizeBytes(dir: string): number {
-    let total = 0
+  /** Total size of the files under `dir`; a directory that can't be read counts as empty. */
+  private async getDirSizeBytes(dir: string): Promise<number> {
+    let entries: Dirent[]
     try {
-      const entries = readdirSync(dir, { withFileTypes: true })
-      for (const entry of entries) {
-        const fullPath = join(dir, entry.name)
-        if (entry.isDirectory()) {
-          total += this.getDirSizeBytes(fullPath)
-        } else if (entry.isFile()) {
-          total += statSync(fullPath).size
-        }
-      }
-    } catch { /* ignore access errors */ }
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return 0
+    }
+    const files = await Promise.all(entries.filter(e => e.isFile()).map(e =>
+      stat(join(dir, e.name)).then(s => s.size, () => 0)))
+    let total = files.reduce((sum, size) => sum + size, 0)
+    for (const e of entries) {
+      if (e.isDirectory()) total += await this.getDirSizeBytes(join(dir, e.name))
+    }
     return total
   }
 

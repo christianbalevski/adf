@@ -84,7 +84,7 @@ describe('sandbox npm install: scripts and spec validation', () => {
     await expect(service.install('needs-build', '1.0.0')).rejects.toBeInstanceOf(InstallScriptError)
     await expect(service.install('needs-build', '1.0.0')).rejects.toThrow(/install script/)
     expect(npmCalls.some((a) => a[0] === 'uninstall' && a.includes('--ignore-scripts'))).toBe(true)
-    expect(service.isInstalled('needs-build')).toBe(false)
+    expect(await service.isInstalled('needs-build')).toBe(false)
   })
 
   it('names the dependency when a transitive dependency needs a preinstall script', async () => {
@@ -103,7 +103,7 @@ describe('sandbox npm install: scripts and spec validation', () => {
     }
     const result = await service.install('banner', '1.0.0')
     expect(result.scripts_skipped).toEqual([`core-js-like: postinstall "node -e \"console.log('thanks')\""`])
-    expect(service.isInstalled('banner')).toBe(true)
+    expect(await service.isInstalled('banner')).toBe(true)
   })
 
   it('rejects a native addon in a direct optional dependency', async () => {

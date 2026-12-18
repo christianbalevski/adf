@@ -1,7 +1,7 @@
-import { createRequire } from 'node:module'
 import { PROVIDER_TYPES, type ProviderType } from '../../shared/constants/adf-defaults'
 import { mediaKindOfMime } from '../../shared/utils/file-ref'
 import type { LLMMessage } from '../../shared/types/provider.types'
+import { lazyRequire } from '../utils/lazy-require'
 
 export type TokenizerFamily = 'anthropic' | 'gpt'
 
@@ -9,26 +9,20 @@ const PROVIDER_TYPE_SET: ReadonlySet<string> = new Set(PROVIDER_TYPES.map((p) =>
 
 // Both tokenizers load a multi-MB BPE table (and WASM) at import time — ~100ms
 // on the main thread before the first window paints, for a service most
-// sessions only reach after the first model call. Loaded on first use instead.
-// countTokens is sync and called from hot paths, so this is a sync require
-// rather than a dynamic import (main is bundled CJS with deps externalized).
-const _require = createRequire(import.meta.url)
+// sessions only reach after the first model call. Loaded on first use instead,
+// synchronously: countTokens is sync and called from hot paths.
+const gptTokenizer = lazyRequire<typeof import('gpt-tokenizer')>('gpt-tokenizer')
+const anthropicPackage = lazyRequire<typeof import('@anthropic-ai/tokenizer')>('@anthropic-ai/tokenizer')
 
-let gptEncodeFn: ((text: string) => unknown[]) | null = null
-let anthropicCountFn: ((text: string) => number) | null = null
+let anthropicTokenizer: ReturnType<typeof import('@anthropic-ai/tokenizer').getTokenizer> | null = null
 
-function gptEncode(text: string): unknown[] {
-  if (!gptEncodeFn) {
-    gptEncodeFn = (_require('gpt-tokenizer') as typeof import('gpt-tokenizer')).encode
-  }
-  return gptEncodeFn(text)
-}
-
+/**
+ * The package's countTokens, on one long-lived tokenizer: countTokens itself
+ * builds a tokenizer from the BPE table and frees it on every call (~25 ms).
+ */
 function anthropicCountTokens(text: string): number {
-  if (!anthropicCountFn) {
-    anthropicCountFn = (_require('@anthropic-ai/tokenizer') as typeof import('@anthropic-ai/tokenizer')).countTokens
-  }
-  return anthropicCountFn(text)
+  anthropicTokenizer ??= anthropicPackage().getTokenizer()
+  return anthropicTokenizer.encode(text.normalize('NFKC'), 'all').length
 }
 
 // BPE is quadratic in the length of one pre-tokenized chunk: 100k characters
@@ -127,7 +121,7 @@ export class TokenCounterService {
       if (tokenizer === 'anthropic') {
         return countWithLongRunsEstimated(text, anthropicCountTokens)
       }
-      return countWithLongRunsEstimated(text, (t) => gptEncode(t).length)
+      return countWithLongRunsEstimated(text, (t) => gptTokenizer().encode(t).length)
     } catch (err) {
       console.warn(`[TokenCounter] Error counting tokens for provider ${provider}:`, err)
       // Fallback to rough estimate: ~4 characters per token

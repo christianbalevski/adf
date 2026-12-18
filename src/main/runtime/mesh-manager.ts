@@ -164,7 +164,7 @@ function importDirName(message: AlfMessage): string {
  */
 export interface MeshInboxUpdate {
   filePath: string
-  workspace: Pick<AdfWorkspace, 'getInbox' | 'getInboxCounts'>
+  workspace: Pick<AdfWorkspace, 'getInboxCounts'>
 }
 
 export class MeshManager extends EventEmitter {
@@ -2414,7 +2414,7 @@ export class MeshManager extends EventEmitter {
     // is not re-marked (and does not re-emit).
     const msg = workspace.getInboxMessageById(replyToId)
     if (!msg || msg.status !== 'unread') return
-    workspace.updateInboxStatus(msg.id, 'read')
+    workspace.updateInboxStatus([msg.id], 'read')
     if (filePath) {
       this.emit('inbox_updated', { filePath, workspace: workspace } satisfies MeshInboxUpdate)
     }

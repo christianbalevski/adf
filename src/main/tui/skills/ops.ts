@@ -9,7 +9,6 @@ import * as panelNs from '../../../shared/utils/skills-panel'
 import * as schemaNs from '../../../shared/schemas/skills-catalog.schema'
 import type { DaemonClient } from '../api/client'
 import type { FileListEntry } from '../api/types'
-import type { TuiStore } from '../state/store'
 import { cjs } from '../interop'
 import { fetchBytes, fetchText } from './catalog'
 import * as planNs from '../../../shared/utils/skill-install-plan'
@@ -18,13 +17,8 @@ import * as indexerNs from '../../adf/skill-indexer'
 import * as batchNs from '../../../shared/utils/file-batch'
 import type { ManifestImport } from '../../../shared/utils/skill-import'
 import type { PackageWritePlan } from '../../../shared/utils/skill-install-plan'
-import {
-  SKILLS_OVERLAY,
-  hostLabel,
-  type PackageSource,
-  type SkillPackage,
-  type SkillsOverlayProps,
-} from './model'
+import { hostLabel, type PackageSource, type SkillPackage } from './model'
+import { rememberSkillNames } from './open'
 
 const { SKILLS_REGISTRY_PATH, SKILLS_STATE_PATH, mergeDisabledList, parseSkillsRegistry } = cjs(panelNs)
 const { MAX_PACKAGE_FILES, MAX_SKILL_FILE_BYTES, resolvePackageFilePath } = cjs(schemaNs)
@@ -40,20 +34,6 @@ const isNotFound = (err: unknown) => (err as { status?: number | null })?.status
 async function must(result: Promise<{ success: boolean }>, what: string): Promise<void> {
   const outcome = await result
   if (outcome && outcome.success === false) throw new Error(`${what} was refused (protected file?)`)
-}
-
-// --- open -------------------------------------------------------------------------
-
-type Store = Pick<TuiStore, 'actions' | 'getState'>
-
-export function openSkills(store: Store, props: SkillsOverlayProps = {}): void {
-  const state = store.getState()
-  const agentId = props.agentId ?? state.selectedAgentId
-  if (!agentId || !state.agents[agentId]) {
-    store.actions.toast('Select an agent first (sidebar or /agent), or create one with /new', 'warn')
-    return
-  }
-  store.actions.pushOverlay({ kind: SKILLS_OVERLAY, props: { ...props, agentId } })
 }
 
 // --- read -------------------------------------------------------------------------
@@ -74,14 +54,10 @@ async function readText(client: DaemonClient, agentId: string, path: string): Pr
   }
 }
 
-/** Names seen per agent, for slash completion (synchronous). */
-const namesCache = new Map<string, string[]>()
-export const cachedSkillNames = (agentId: string | null): string[] => (agentId ? namesCache.get(agentId) ?? [] : [])
-
 export async function loadInstalled(client: DaemonClient, agentId: string): Promise<InstalledData> {
   const { files } = await client.files(agentId)
   const registryText = files.some(f => f.path === SKILLS_REGISTRY_PATH) ? await readText(client, agentId, SKILLS_REGISTRY_PATH) : null
-  namesCache.set(agentId, (parseSkillsRegistry(registryText)?.entries ?? []).map(e => e.name))
+  rememberSkillNames(agentId, (parseSkillsRegistry(registryText)?.entries ?? []).map(e => e.name))
   return { files, registryText }
 }
 

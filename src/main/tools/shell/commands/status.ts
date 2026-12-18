@@ -505,7 +505,7 @@ export const statusHandlers: CommandHandler[] = [
 function tokenUsageLine(ctx: CommandContext): string {
   let usage: ReturnType<typeof summarizeLoopUsage>
   try {
-    usage = summarizeLoopUsage(ctx.workspace.getLoop())
+    usage = summarizeLoopUsage(ctx.workspace.getLoopUsageRows())
   } catch {
     return 'unavailable'
   }

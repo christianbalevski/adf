@@ -5,6 +5,7 @@ import { convertToOggOpus } from '../shared/audio-convert'
 import { withSetupGuide } from '../shared/error-hints'
 import { markdownToWhatsApp } from '../whatsapp/wa-markdown'
 import { resolveOutboundText } from '../form-render'
+import { backoffDelay } from '../../utils/backoff'
 import { resolveCatchUpConfig } from '../../../shared/types/channel-adapter.types'
 import type {
   Attachment,
@@ -353,7 +354,7 @@ export class WhatsAppAgentAdapter implements ChannelAdapter {
   }
 
   private async transientFailure(ctx: AdapterContext, signal: AbortSignal, reason: string): Promise<'retry'> {
-    const delay = Math.min(this.backoffBaseMs * 2 ** this.failures, BACKOFF_MAX_MS)
+    const delay = backoffDelay(this.failures, this.backoffBaseMs, BACKOFF_MAX_MS)
     this.failures++
     if (this.currentStatus === 'connected') this.currentStatus = 'connecting'
     ctx.log('warn', `WhatsApp agent poll failed (${reason}) — retrying in ${Math.round(delay / 1000)}s`)
@@ -595,7 +596,7 @@ export class WhatsAppAgentAdapter implements ChannelAdapter {
         const retryable = err instanceof ApiRequestError &&
           (err.api.status === 429 || (err.api.status === 503 && err.api.code === 131016))
         if (!retryable || attempt >= MAX_SEND_ATTEMPTS) throw err
-        await sleep(this.backoffBaseMs * 2 ** (attempt - 1))
+        await sleep(backoffDelay(attempt - 1, this.backoffBaseMs, BACKOFF_MAX_MS))
       }
     }
   }

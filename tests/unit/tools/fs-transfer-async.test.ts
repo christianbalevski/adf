@@ -61,7 +61,7 @@ describe('fs_transfer async copy', () => {
 
     const result = await tool.execute(
       { from: 'vfs', to: 'isolated', path: 'nothing/here' },
-      { readFileBuffer: () => null, listFiles: () => [] } as any,
+      { readFileBuffer: () => null, listFilePage: () => ({ files: [], total: 0 }) } as any,
     )
 
     expect(result.isError).toBe(true)

@@ -193,7 +193,8 @@ describe('loops manager', () => {
     expect(frame).toMatch(/#1\s+consolidator\s+every 1h/)
 
     await tui.press('e')
-    await tui.waitFor('Edit timer #1')
+    // The form shows once the dialog has read the timer.
+    await tui.waitFor(f => f.includes('Edit timer #1') && /Every\s+1h/.test(f))
     for (let i = 0; i < 3; i++) await tui.press('\u007f')
     await typeText(tui, '30m')
     frame = await tui.waitFor('Preview: every 30m')

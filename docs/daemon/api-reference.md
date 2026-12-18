@@ -2,7 +2,7 @@
 
 # ADF Daemon API reference
 
-Version 0.2.0 · OpenAPI 3.1.0 · 354 operations · base URL `http://127.0.0.1:7385`
+Version 0.2.0 · OpenAPI 3.1.0 · 355 operations · base URL `http://127.0.0.1:7385`
 
 Generated from [openapi.json](openapi.json) (also served by the daemon at `GET /openapi.json`). The interactive version is [api-reference.html](api-reference.html).
 
@@ -31,7 +31,7 @@ The daemon is a headless ADF runtime: it loads agents from .adf files, runs them
 - [Events](#tag-events) (2)
 - [Agents](#tag-agents) (33)
 - [Loops](#tag-loops) (9)
-- [Chat](#tag-chat) (8)
+- [Chat](#tag-chat) (9)
 - [Files](#tag-files) (16)
 - [Identity (agent)](#tag-identity-agent) (23)
 - [Owner identity](#tag-owner-identity) (11)
@@ -353,11 +353,18 @@ Load, start, stop and inspect agents: status, config, tools, metadata, local tab
 
 Operation `listAgents` · bearer token
 
+**Parameters**
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `include` | query | `"status"` |  | `status`: each agent as GET /agents/{id}/status answers it, in one request. Other values answer 400. |
+
 **Responses**
 
 | Status | Body | Description |
 |---|---|---|
-| 200 | [AgentList](#schema-agentlist) | Loaded agents |
+| 200 | [AgentList](#schema-agentlist) \| [AgentStatus](#schema-agentstatus)[] | Loaded agents; with `include=status`, their statuses |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 
@@ -3293,6 +3300,7 @@ Chat turns, event triggers and the agent's message inbox / outbox.
 | POST | [`/agents/{id}/trigger`](#op-triggeragent) | Queue an ADF event dispatch |
 | GET | [`/agents/{id}/inbox`](#op-getagentinbox) | List inbox messages or count them |
 | DELETE | [`/agents/{id}/inbox`](#op-clearagentinbox) | Delete all inbox messages |
+| GET | [`/agents/{id}/inbox/{messageId}`](#op-getagentinboxmessage) | Read one inbox message |
 | GET | [`/agents/{id}/outbox`](#op-getagentoutbox) | List outbox messages |
 
 <a id="op-getagentchat"></a>
@@ -3564,6 +3572,8 @@ Operation `getAgentInbox` · bearer token
 | `id` | path | string | yes | Loaded agent: its id, handle or name. |
 | `status` | query | `"unread"` \| `"read"` \| `"archived"` |  | Only this status |
 | `countOnly` | query | `"1"` \| `"0"` \| `"true"` \| `"false"` |  | Return the count of matching inbox messages without their contents. Use 1 or true to enable it. An omitted status counts the whole inbox. |
+| `limit` | query | integer |  | Only the newest this many messages. Omitted: every message. |
+| `includeOriginal` | query | `"1"` \| `"0"` \| `"true"` \| `"false"` |  | Include each message's `original_message` (the raw platform payload, often large). Default 1; 0 or false leaves it out, and `GET /agents/{id}/inbox/{messageId}` reads it for one message. |
 
 **Responses**
 
@@ -3646,6 +3656,68 @@ Example 200 (`application/json`):
   "agentId": "Xk3v9QpLm2",
   "success": true,
   "deleted": 0
+}
+```
+
+<a id="op-getagentinboxmessage"></a>
+
+### GET `/agents/{id}/inbox/{messageId}`
+
+**Read one inbox message**
+
+With its `original_message`.
+
+Operation `getAgentInboxMessage` · bearer token
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | string | yes | Loaded agent: its id, handle or name. |
+| `messageId` | path | string | yes | The message's `id` |
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [InboxMessageResponse](#schema-inboxmessageresponse) | The message |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+| 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "agentId": "Xk3v9QpLm2",
+  "message": {
+    "id": "string",
+    "from": "string",
+    "to": "string",
+    "reply_to": "string",
+    "network": "string",
+    "thread_id": "string",
+    "parent_id": "string",
+    "subject": "string",
+    "content": "string",
+    "content_type": "string",
+    "attachments": [
+      {}
+    ],
+    "meta": {},
+    "sender_alias": "string",
+    "recipient_alias": "string",
+    "message_id": "string",
+    "owner": "string",
+    "card": "string",
+    "return_path": "string",
+    "source": "string",
+    "source_context": {},
+    "sent_at": 0,
+    "received_at": 0,
+    "status": "unread",
+    "original_message": "string"
+  }
 }
 ```
 
@@ -20705,6 +20777,19 @@ Whose runtime identity the daemon uses. `adopted`: ADF Studio's, from a verified
 |---|---|---|---|
 | `agentId` | string | yes | Agent id |
 | `count` | integer | yes |  |
+| `counts` | object | yes | The whole inbox by status, whatever `status` asked for |
+| `counts.unread` | integer | yes |  |
+| `counts.read` | integer | yes |  |
+| `counts.archived` | integer | yes |  |
+
+<a id="schema-inboxmessageresponse"></a>
+
+### InboxMessageResponse
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `agentId` | string | yes | Agent id |
+| `message` | [InboxMessage](#schema-inboxmessage) | yes |  |
 
 <a id="schema-inboxresponse"></a>
 
@@ -23783,6 +23868,7 @@ Data of the `stream.gap` control frame on a client session stream: frames were l
 | `latestCursor` | integer | yes |  |
 | `dropped` | integer |  | Frames lost (`evicted`, `oversized`) |
 | `size` | integer |  | Serialized size of the oversized frame |
+| `agentId` | string |  | The agent the oversized frame was about, when it was about one: reload that agent's views only |
 
 <a id="schema-clientframe"></a>
 

@@ -1,5 +1,6 @@
 import { IMAGE_ONLY_MEDIA } from '../media-capabilities'
 import { createHash } from 'node:crypto'
+import { totalmem } from 'node:os'
 import type { LLMProvider, CreateMessageOptions } from '../provider.interface'
 import type { ContentBlock, LLMMessage, LLMResponse } from '../../../shared/types/provider.types'
 import type { ProviderType } from '../../../shared/constants/adf-defaults'
@@ -22,7 +23,8 @@ import type { ClaudeSubscriptionProviderOptions } from './index'
  * rebuild providers freely.
  */
 
-const MAX_SESSIONS = 8
+/** Each Claude Code process takes ~150-300 MB; past the cap, every turn of an extra agent spawns one. */
+const MAX_SESSIONS = Math.max(8, Math.floor(totalmem() / 2 ** 31))
 const IDLE_TTL_MS = 10 * 60_000
 /** Waiting on ADF (tools, approvals) is not idleness. */
 const AWAITING_TTL_MS = 60 * 60_000
@@ -57,11 +59,20 @@ process.once('exit', closeAllClaudeSessions)
 function admit(session: ClaudeCodeSession): void {
   pool.add(session)
   if (pool.size <= MAX_SESSIONS) return
-  // Evict an idle session before one an agent is mid-way through.
-  const victim = [...pool]
-    .filter((s) => !inUse.has(s) && s !== session)
-    .sort((a, b) => Number(a.isAwaitingTools) - Number(b.isAwaitingTools) || b.idleForMs - a.idleForMs)[0]
+  const victim = evictionVictim([...pool].filter((s) => !inUse.has(s) && s !== session))
   if (victim) { victim.close(); pool.delete(victim) }
+}
+
+type EvictionCandidate = Pick<ClaudeCodeSession, 'continuations' | 'isAwaitingTools' | 'idleForMs'>
+
+/**
+ * The session to close when the pool is full: one never continued
+ * (compaction, model_invoke, superseded) first, one an agent is mid-way
+ * through (waiting on its tools) last, the least recently used within each.
+ */
+export function evictionVictim<T extends EvictionCandidate>(candidates: T[]): T | undefined {
+  const rank = (s: T) => (s.isAwaitingTools ? 2 : s.continuations === 0 ? 0 : 1)
+  return candidates.sort((a, b) => rank(a) - rank(b) || b.idleForMs - a.idleForMs)[0]
 }
 
 /**

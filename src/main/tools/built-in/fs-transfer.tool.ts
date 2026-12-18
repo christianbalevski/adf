@@ -190,8 +190,7 @@ export class FsTransferTool implements Tool {
 
     // Treat as directory prefix — collect all files under path/
     const prefix = path.endsWith('/') ? path : path + '/'
-    const allFiles = workspace.listFiles()
-    const matched = allFiles.filter(f => f.path.startsWith(prefix))
+    const matched = workspace.listFilePage(prefix, undefined).files
     if (matched.length === 0) {
       throw new Error(`No file or directory found in VFS at "${path}"`)
     }

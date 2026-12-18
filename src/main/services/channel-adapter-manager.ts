@@ -17,6 +17,7 @@ import type {
   AdaptersConfig
 } from '../../shared/types/channel-adapter.types'
 import type { AdfWorkspace } from '../adf/adf-workspace'
+import { backoffDelay } from '../utils/backoff'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations } from '../../shared/constants/adapter-registry'
 
 const MAX_LOG_ENTRIES = 500
@@ -622,19 +623,12 @@ export class ChannelAdapterManager extends EventEmitter {
    */
   private resolveParentFromReply(
     type: string,
-    replyToMessageId: unknown,
+    replyToMessageId: string | number,
     workspace: AdfWorkspace
   ): string | null {
-    // Fast path: in-memory map
-    const key = `${type}:${replyToMessageId}`
-    const cached = this.deliveryMap.get(key)
-    if (cached) return cached
-
-    // Slow path: SQL fallback (covers cold-start / restart scenarios).
-    // message_ids covers multi-message deliveries (e.g. forms) where any of
-    // the platform messages may be the reply target.
-    return workspace.findOutboxByMetaValue('message_id', replyToMessageId)
-      ?? workspace.findOutboxByMetaArrayValue('message_ids', replyToMessageId)
+    // The SQL lookup covers deliveries from before a restart.
+    return this.deliveryMap.get(`${type}:${replyToMessageId}`)
+      ?? workspace.findOutboxByPlatformMessageId(replyToMessageId)
   }
 
   // --- Private helpers ---
@@ -665,7 +659,7 @@ export class ChannelAdapterManager extends EventEmitter {
         let parentId = msg.parentId
         if (!parentId && msg.sourceMeta) {
           const replyToMsgId = msg.sourceMeta.reply_to_message_id
-          if (replyToMsgId != null) {
+          if (typeof replyToMsgId === 'string' || typeof replyToMsgId === 'number') {
             const outboxId = this.resolveParentFromReply(type, replyToMsgId, workspace)
             if (outboxId) {
               parentId = outboxId
@@ -822,11 +816,8 @@ export class ChannelAdapterManager extends EventEmitter {
 
     managed.restarting = true
     managed.restartCount++
-    const backoff = Math.min(
-      INITIAL_BACKOFF_MS * Math.pow(2, managed.restartCount - 1),
-      MAX_BACKOFF_MS
-    )
-    this.addLog(managed, 'system', `Auto-restart ${managed.restartCount}/${MAX_RETRIES} in ${backoff / 1000}s...`)
+    const backoff = backoffDelay(managed.restartCount - 1, INITIAL_BACKOFF_MS, MAX_BACKOFF_MS)
+    this.addLog(managed, 'system', `Auto-restart ${managed.restartCount}/${MAX_RETRIES} in ${Math.round(backoff / 1000)}s...`)
 
     await new Promise<void>(r => {
       const timer = setTimeout(r, backoff)

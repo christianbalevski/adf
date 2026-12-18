@@ -23,7 +23,6 @@ import { useAppStore } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
 import { useInboxStore } from '../../stores/inbox.store'
 import { openApi, useOpenRuntime } from '../../utils/runtime-api'
-import type { Inbox } from '../../../shared/types/adf.types'
 import { useMeshStore } from '../../stores/mesh.store'
 import { useDragResize } from '../../hooks/useDragResize'
 import { RIGHT_PANEL_WIDTH_KEY, loadStoredSize, saveStoredSize } from '../../utils/stored-size'
@@ -120,31 +119,18 @@ export function AppShell() {
     saveStoredSize(RIGHT_PANEL_WIDTH_KEY, RIGHT_PANEL_DEFAULT)
   }, [])
 
-  // Inbox + outbox updates: event-driven push + fallback poll
-  const setInboxData = useInboxStore((s) => s.setInboxData)
-  const clearInboxMessages = useInboxStore((s) => s.clearMessages)
+  // The inbox counts (the unread badge) and the outbox, read on file open and
+  // on every data-change push.
+  const setInboxCounts = useInboxStore((s) => s.setCounts)
+  const clearInbox = useInboxStore((s) => s.clear)
   const setOutboxMessages = useInboxStore((s) => s.setOutboxMessages)
-
-  // Helper to apply inbox data to stores (store derives the unread count)
-  const applyInboxData = useCallback((inboxData: Inbox | null | undefined) => {
-    if (inboxData) {
-      setInboxData(inboxData)
-    } else {
-      clearInboxMessages()
-    }
-  }, [setInboxData, clearInboxMessages])
 
   // The open agent's runtime: its inbox and data pushes come from there (multi-runtime.md §4.1).
   const openRuntime = useOpenRuntime()
 
-  // Subscribe to push-based inbox updates from main process
-  useEffect(() => {
-    if (!filePath) return
-    const unsubscribe = openApi()?.onInboxUpdated?.((data) => {
-      applyInboxData(data.inbox)
-    })
-    return () => unsubscribe?.()
-  }, [filePath, openRuntime, applyInboxData])
+  const fetchInboxCounts = useCallback(() => {
+    openApi()?.getInbox().then((result) => setInboxCounts(result?.inbox?.counts ?? null))
+  }, [setInboxCounts])
 
   const fetchOutbox = useCallback(() => {
     openApi()?.getOutbox?.().then((result) => {
@@ -154,45 +140,41 @@ export function AppShell() {
     })
   }, [setOutboxMessages])
 
-  // Initial fetch on file open (push events handle subsequent updates)
   useEffect(() => {
     if (!filePath) {
-      clearInboxMessages()
+      clearInbox()
       return
     }
-    openApi()?.getInbox().then((result) => {
-      applyInboxData(result?.inbox)
-    })
+    fetchInboxCounts()
     fetchOutbox()
-  }, [filePath, openRuntime, clearInboxMessages, applyInboxData, fetchOutbox])
+  }, [filePath, openRuntime, clearInbox, fetchInboxCounts, fetchOutbox])
 
   // Workspace data-change push: any inbox/outbox mutation of the open file
-  // (agent tools, mesh delivery, adapters, lambdas) triggers a refetch, so the
-  // panels stay live without switching agents.
+  // (agent tools, mesh delivery, adapters, lambdas).
   useEffect(() => {
     if (!filePath) return
     const unsubscribe = openApi()?.onWorkspaceDataChanged?.(({ scope }) => {
-      if (scope === 'inbox') {
-        openApi()?.getInbox().then((result) => {
-          applyInboxData(result?.inbox)
-        })
-      } else if (scope === 'outbox') {
-        fetchOutbox()
-      }
+      if (scope === 'inbox') fetchInboxCounts()
+      else if (scope === 'outbox') fetchOutbox()
     })
     return () => unsubscribe?.()
-  }, [filePath, openRuntime, applyInboxData, fetchOutbox])
+  }, [filePath, openRuntime, fetchInboxCounts, fetchOutbox])
 
   const meshEnabled = useMeshStore((s) => s.enabled)
   const showLogsPanel = useAppStore((s) => s.showLogsPanel)
 
   // Warm the split chunks once the first paint is done, so opening a file,
-  // Settings or the fleet map looks exactly as instant as it did before.
+  // Settings, the fleet map or a dock panel looks as instant as it did before.
   useEffect(() => {
     const warm = () => {
       void import('../editor/EditorPanel')
       void import('../mesh/MeshGraphView')
       void import('../settings/SettingsPage')
+      void import('../agent/AgentConfig')
+      void import('../agent/AgentFiles')
+      void import('../agent/AgentTimers')
+      void import('../agent/IdentityPanel')
+      void import('../agent/SkillsPanel')
     }
     const ric = (window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number

@@ -33,7 +33,7 @@
  * material appears in logs, statuses or errors.
  */
 
-import { existsSync, mkdirSync, promises as fsp, readFileSync, renameSync, writeFileSync } from 'fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import type { AlfAttestation } from '../../shared/types/adf-v02.types'
 import { AdfWorkspace } from '../adf/adf-workspace'
@@ -44,6 +44,7 @@ import { settingsScope } from '../services/provider-key-store'
 import type { WorkspaceIdentityHooks } from '../runtime/identity-provisioner'
 import { testSeamsAllowed } from '../utils/test-seams'
 import { canonicalizePath } from '../utils/tracked-paths'
+import { scanAdfFiles } from '../utils/adf-file-scan'
 import {
   FileSecretBackend,
   MIN_PASSPHRASE_LENGTH,
@@ -840,8 +841,7 @@ export class DaemonIdentity {
     const tracked = this.store.get('trackedDirectories')
     const dirs = Array.isArray(tracked) ? tracked.filter((d): d is string => typeof d === 'string') : []
     const depth = this.store.get('maxDirectoryScanDepth')
-    const files: string[] = []
-    for (const dir of dirs) await collectAdfFilesAsync(dir, typeof depth === 'number' ? depth : 5, 0, files)
+    const files = await scanAdfFiles(dirs, typeof depth === 'number' ? depth : 5)
     for (const file of files) {
       if (skipKeys.has(pathKey(file))) {
         result.skipped.push(file)
@@ -1153,8 +1153,7 @@ export class DaemonIdentity {
     const tracked = this.store.get('trackedDirectories')
     const dirs = Array.isArray(tracked) ? tracked.filter((d): d is string => typeof d === 'string') : []
     const depth = this.store.get('maxDirectoryScanDepth')
-    const files: string[] = []
-    for (const dir of dirs) await collectAdfFilesAsync(dir, typeof depth === 'number' ? depth : 5, 0, files)
+    const files = await scanAdfFiles(dirs, typeof depth === 'number' ? depth : 5)
     return files
   }
 
@@ -1380,19 +1379,4 @@ function stringOrNull(value: unknown): string | null {
 /** One spelling per file (canonical path), for the sweep's skip list. */
 function pathKey(filePath: string): string {
   try { return canonicalizePath(filePath) } catch { return filePath }
-}
-
-/** .adf files under a tracked folder, as the tracked-directory scan finds them (async: the revocation sweep runs in the background). */
-async function collectAdfFilesAsync(dir: string, maxDepth: number, depth: number, out: string[]): Promise<void> {
-  if (depth > maxDepth) return
-  let entries: import('fs').Dirent[]
-  try {
-    entries = await fsp.readdir(dir, { withFileTypes: true })
-  } catch {
-    return
-  }
-  for (const e of entries) {
-    if (e.isFile() && e.name.endsWith('.adf')) out.push(join(dir, e.name))
-    else if (e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules') await collectAdfFilesAsync(join(dir, e.name), maxDepth, depth + 1, out)
-  }
 }

@@ -1,4 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+
+vi.mock('../../../src/main/providers/grok-subscription/auth-manager', () => ({
+  getGrokAuthManager: () => ({ getValidAccessToken: async () => 'test-token' }),
+}))
+
 import { createProvider } from '../../../src/main/providers/provider-factory'
 import { convertMessages } from '../../../src/main/providers/ai-sdk-provider'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
@@ -203,5 +208,26 @@ describe('OpenAI prompt cache key', () => {
     const { provider, bodies } = harness('custom', 'local-model')
     await provider.createMessage({ system: 'Instructions', messages: [{ role: 'user', content: 'Hi' }], promptCacheKey: 'adf-key-1' })
     expect(bodies[0].prompt_cache_key).toBeUndefined()
+  })
+})
+
+describe('Grok conversation id', () => {
+  it('sends the conversation key as x-grok-conv-id, and none on one-shot requests', async () => {
+    const headers: Headers[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_input, init) => {
+      headers.push(new Headers(init?.headers))
+      return new Response(JSON.stringify({
+        id: 'chat_test', object: 'chat.completion', created: 1, model: 'grok-4.5',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 10, completion_tokens: 1, total_tokens: 11 },
+      }), { headers: { 'content-type': 'application/json' } })
+    }))
+    const cfg: ProviderConfig = { id: 'grok', type: 'grok-subscription', name: 'Grok', apiKey: '', baseUrl: '' }
+    const agent = { model: { provider: cfg.id, model_id: 'grok-4.5' } } as AgentConfig
+    const provider = createProvider(agent, { getProvider: () => cfg })
+    await provider.createMessage({ system: 'Instructions', messages: [{ role: 'user', content: 'Hi' }], promptCacheKey: 'adf-key-1' })
+    expect(headers[0].get('x-grok-conv-id')).toBe('adf-key-1')
+    await provider.createMessage({ system: 'Instructions', messages: [{ role: 'user', content: 'Hi' }], promptCacheKey: 'adf-key-1', oneShot: true })
+    expect(headers[1].get('x-grok-conv-id')).toBeNull()
   })
 })

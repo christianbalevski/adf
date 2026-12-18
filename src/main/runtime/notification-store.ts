@@ -2,7 +2,8 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { z } from 'zod'
 import type { NotificationsSnapshot, ResolvedNotification } from '../../shared/types/ipc.types'
-import { readJsonOrQuarantine, replaceFileStrict } from '../utils/atomic-json'
+import { mkdir } from 'node:fs/promises'
+import { readJsonOrQuarantine, replaceFileStrict, replaceFileStrictAsync } from '../utils/atomic-json'
 
 // An ordinary runtime-local file, outside the ADF format. Persist only the
 // fields needed to display history, never tool inputs or executor callbacks.
@@ -61,5 +62,11 @@ export class NotificationStore {
   save(snapshot: NotificationsSnapshot): void {
     mkdirSync(dirname(this.path), { recursive: true })
     replaceFileStrict(this.path, JSON.stringify(storedSnapshot.parse(snapshot)))
+  }
+
+  /** save, with its I/O off the main thread. `unchanged` is asked right before the rename (replaceFileStrictAsync). */
+  async saveAsync(snapshot: NotificationsSnapshot, unchanged: () => boolean): Promise<void> {
+    await mkdir(dirname(this.path), { recursive: true })
+    await replaceFileStrictAsync(this.path, JSON.stringify(storedSnapshot.parse(snapshot)), { unchanged })
   }
 }

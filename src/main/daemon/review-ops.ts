@@ -99,7 +99,7 @@ function summaryParts(workspace: AdfWorkspace, filePath: string, deps: ReviewDep
     credentialsEnvelope: workspace.getEnvelopeState('credentials'),
     sharePasswordSet: credentialSlots.some((s) => s.type === 'password'),
     filePasswordProtected: workspace.isPasswordProtected(),
-    ownerKeyAvailable: svc ? safe(() => svc.getOwnerEncPrivateKey() !== null, false) : false,
+    ownerKeyAvailable: svc ? safe(() => svc.hasOwnerKey(), false) : false,
   })
   // Can this install run the agent's model? The configured provider id, else
   // a local provider of the embedded entry's type.
