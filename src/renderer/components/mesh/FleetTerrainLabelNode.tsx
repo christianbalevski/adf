@@ -10,7 +10,7 @@ import { HEX_SIZE, HEX_COL_W, HEX_ROW_H, joinDir, pathDirname, type TerrainNodeD
 import { hueFromPath, isDarkMode, truncate, formatTokens, PIP_COLOR, MUTED_REGION } from './FleetTerrainNode'
 import { OrbitalSvgImage } from '../orbital/OrbitalSvgImage'
 import type { FleetAgentStatus } from '../../../shared/types/ipc.types'
-import { selectMapAgents } from './runtime-fleet'
+import { selectMapAgentsByPath } from './runtime-fleet'
 import { RemoteIcon } from '../common/RemoteMark'
 import { REMOTE_TIP } from '../../../shared/runtime-name'
 
@@ -110,7 +110,7 @@ function FleetTerrainLabelNodeFull({ data }: NodeProps) {
   // events re-render this (heavy) text stack.
   const memberAgents = useMeshStore(
     useShallow((s) => {
-      const byPath = new Map(selectMapAgents(s).map((a) => [a.filePath, a]))
+      const byPath = selectMapAgentsByPath(s)
       return members.map((m) => byPath.get(m.filePath))
     })
   )
