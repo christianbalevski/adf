@@ -5,6 +5,7 @@ import { join, dirname, basename, resolve, sep } from 'path'
 import { networkInterfaces, tmpdir } from 'os'
 import { randomUUID, createHash } from 'crypto'
 import { canonicalizePath, containsPath, isSameOrSubPath, dedupeTrackedDirectories } from '../utils/tracked-paths'
+import { invalidateAdfFileScans, listAdfFilesCached } from '../utils/adf-file-scan'
 import { prepareFoundAgent } from '../utils/found-agent'
 import { defaultAgentsFolderName } from '../utils/agents-folder-name'
 import {
@@ -942,47 +943,6 @@ function findTrackedRootFor(filePath: string): string | null {
 }
 
 /**
- * Cached `.adf` listings for the tracked directories. The fleet poll, the
- * sidebar tree and the dashboard all walk the same trees every few seconds; a
- * synchronous depth-5 `readdirSync` recursion per poll blocks the main process
- * for as long as the filesystem takes.
- *
- * Invalidated by the directory watcher (an agent file appearing or vanishing
- * bumps the epoch) with a short TTL as the backstop for anything the watcher
- * cannot see.
- */
-let adfScanEpoch = 0
-const ADF_SCAN_TTL_MS = 15_000
-const adfScanCache = new Map<string, { epoch: number; at: number; files: string[] }>()
-
-async function listAdfFiles(root: string, maxDepth: number): Promise<string[]> {
-  const key = `${canonicalizePath(root)}\0${maxDepth}`
-  const hit = adfScanCache.get(key)
-  if (hit && hit.epoch === adfScanEpoch && Date.now() - hit.at < ADF_SCAN_TTL_MS) return hit.files
-
-  const files: string[] = []
-  const walk = async (dir: string, depth: number): Promise<void> => {
-    if (depth > maxDepth) return
-    let entries: Dirent[]
-    try {
-      entries = await readdirAsync(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    const subdirs: string[] = []
-    for (const e of entries) {
-      if (e.isFile() && e.name.endsWith('.adf')) files.push(join(dir, e.name))
-      else if (e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules') subdirs.push(join(dir, e.name))
-    }
-    for (const sub of subdirs) await walk(sub, depth + 1)
-  }
-  await walk(root, 0)
-
-  adfScanCache.set(key, { epoch: adfScanEpoch, at: Date.now(), files })
-  return files
-}
-
-/**
  * mtime-keyed memo around the readonly `AdfDatabase.peek*` helpers. Each peek
  * is a fresh better-sqlite3 open (plus a checkpoint), so a poll that touches
  * every tracked file pays for all of them; an unchanged file is never reopened.
@@ -1060,12 +1020,12 @@ function startDirWatcher(directories: string[]): void {
   // An agent file appearing or vanishing is exactly what the cached `.adf`
   // listings must not miss.
   dirWatcher.on('add', (filePath: string) => {
-    if (filePath.endsWith('.adf')) adfScanEpoch++
+    if (filePath.endsWith('.adf')) invalidateAdfFileScans()
     emit(filePath)
     maybeAutostartTrackedFile(filePath)
   })
   dirWatcher.on('unlink', (filePath: string) => {
-    if (filePath.endsWith('.adf')) adfScanEpoch++
+    if (filePath.endsWith('.adf')) invalidateAdfFileScans()
     emit(filePath)
   })
 }
@@ -5790,7 +5750,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     getLiveMeshAgents: () => getLiveMeshAgents(),
     getTrackedDirectories: () => (settings.get('trackedDirectories') as string[]) ?? [],
     getMaxScanDepth: () => (settings.get('maxDirectoryScanDepth') as number) ?? 5,
-    listAdfFiles: (dir, maxDepth) => listAdfFiles(dir, maxDepth),
+    listAdfFiles: listAdfFilesCached,
     getContextGauge: (filePath) => {
       if (filePath === currentFilePath && agentExecutor) return agentExecutor.getContextGauge()
       return backgroundAgentManager?.getExecutor(filePath)?.getContextGauge()
@@ -6634,7 +6594,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   // Slice 4: readonly peek across tracked .adf files.
   ipcMain.handle(IPC.DASHBOARD_AGENT_STATS, async () =>
     buildAgentStats((settings.get('trackedDirectories') as string[]) ?? [], {
-      listAdfFiles: (dir, maxDepth) => listAdfFiles(dir, maxDepth),
+      listAdfFiles: listAdfFilesCached,
       peekMeta: (filePath) => peekAgentMetaCached(filePath),
     }))
 

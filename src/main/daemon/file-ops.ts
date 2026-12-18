@@ -20,7 +20,7 @@
  * W2-A/W2-B land, holds the file as a document.
  */
 
-import { constants as fsConstants, createReadStream, createWriteStream, existsSync, type Dirent, type ReadStream } from 'node:fs'
+import { constants as fsConstants, createReadStream, createWriteStream, existsSync, type ReadStream } from 'node:fs'
 import { copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { agentFileNameProblem } from '../../shared/utils/agent-file-name'
@@ -37,6 +37,7 @@ import { cloneAdfFile } from '../adf/clone-fixup'
 import { isConfigReviewed, markConfigReviewed } from '../services/agent-review'
 import { ensureWorkspaceIdentity } from '../runtime/identity-provisioner'
 import { canonicalizePath, containsPath, isSameOrSubPath } from '../utils/tracked-paths'
+import { scanAdfFiles } from '../utils/adf-file-scan'
 import type { RuntimeAgentSummary, RuntimeLiveAgent, RuntimeService } from '../runtime/runtime-service'
 import {
   AGENT_LEASED_CODE,
@@ -741,22 +742,6 @@ async function moveNoClobber(src: string, dest: string, what: string): Promise<v
 
 const SQLITE_MAGIC = Buffer.from('SQLite format 3\0', 'latin1')
 
-/** The .adf files under `dirs` (autostart scan rules), read asynchronously. */
-async function scanAdfFilesAsync(dirs: string[], maxDepth: number): Promise<string[]> {
-  const out: string[] = []
-  const walk = async (dir: string, depth: number): Promise<void> => {
-    if (depth > maxDepth) return
-    let entries: Dirent[]
-    try { entries = await readdir(dir, { withFileTypes: true }) } catch { return }
-    for (const e of entries) {
-      if (e.isFile() && e.name.endsWith('.adf')) out.push(join(dir, e.name))
-      else if (e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules') await walk(join(dir, e.name), depth + 1)
-    }
-  }
-  for (const dir of dirs) await walk(dir, 0)
-  return out
-}
-
 const yieldToLoop = () => new Promise<void>(r => setImmediate(r))
 
 // --- Leases ------------------------------------------------------------------------
@@ -1164,7 +1149,7 @@ export class AgentFileOps {
     }
     const settings = this.deps.settings
     if (settings) {
-      for (const file of await scanAdfFilesAsync(storedDirs(settings), maxDepthOf(settings))) {
+      for (const file of await scanAdfFiles(storedDirs(settings), maxDepthOf(settings))) {
         if (peekBootStatusCached(file).status?.agentId === agentId) return file
         await yieldToLoop()
       }
@@ -1239,7 +1224,7 @@ export class AgentFileOps {
     if (did && this.runtime.listLiveAgents().some(a => { try { return a.workspace.getDid() === did } catch { return false } })) return 'loaded'
     const settings = this.deps.settings
     if (!settings) return null
-    for (const file of await scanAdfFilesAsync(storedDirs(settings), maxDepthOf(settings))) {
+    for (const file of await scanAdfFiles(storedDirs(settings), maxDepthOf(settings))) {
       const peek = AdfDatabase.peekMessagingConfig(file)
       if (peek && (peek.id === agentId || (did && peek.did === did))) return 'tracked'
       await yieldToLoop()

@@ -3,10 +3,10 @@ import { createHash } from 'node:crypto'
 import type { LoopMedia } from '../../shared/types/media.types'
 import { mcpConnectorFor } from './mcp-connectors'
 import { existsSync, readdirSync, realpathSync, renameSync, statSync } from 'node:fs'
-import { readdir, realpath } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { AdfDatabase } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
+import { scanAdfFiles } from '../utils/adf-file-scan'
 import { atomicBatchFailure, commitFileBatch, type AgentFileBatchResult } from './file-batch'
 import { readArchivedChatPage, type ArchivedChatPage } from '../adf/archived-loop-page'
 import { mcpEnvCredentialsOnly } from '../../shared/utils/mcp-config'
@@ -4695,36 +4695,9 @@ export class RuntimeService extends EventEmitter {
     return this.collectAdfFiles(dirs, maxDepth)
   }
 
-  /** HTTP and autostart scans yield during filesystem work; realpath batches stay bounded. */
-  async scanAdfFilesAsync(dirs: string[], maxDepth = 5): Promise<string[]> {
-    const seen = new Set<string>()
-    const results: string[] = []
-    const collect = async (dir: string, depth: number): Promise<void> => {
-      if (depth > maxDepth) return
-      let entries: import('node:fs').Dirent[]
-      try { entries = await readdir(dir, { withFileTypes: true }) } catch { return }
-      for (let offset = 0; offset < entries.length; offset += 32) {
-        // Even a flat directory of irrelevant entries must yield to timers and requests.
-        await new Promise<void>(resolve => setImmediate(resolve))
-        const batch = entries.slice(offset, offset + 32)
-        const paths = await Promise.all(batch.map(async entry => {
-          if (!entry.isFile() || !entry.name.endsWith('.adf')) return null
-          const full = join(dir, entry.name)
-          try { return await realpath(full) } catch { return full }
-        }))
-        for (let index = 0; index < batch.length; index++) {
-          const path = paths[index]
-          const entry = batch[index]
-          if (path !== null) {
-            if (!seen.has(path)) { seen.add(path); results.push(path) }
-          } else if (entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules') {
-            await collect(join(dir, entry.name), depth + 1)
-          }
-        }
-      }
-    }
-    for (const dir of dirs) await collect(dir, 0)
-    return results
+  /** scanAdfFiles, asynchronous: for HTTP routes and the boot autostart scan. */
+  scanAdfFilesAsync(dirs: string[], maxDepth = 5): Promise<string[]> {
+    return scanAdfFiles(dirs, maxDepth)
   }
 
   private collectAdfFiles(trackedDirs: string[], maxDepth: number): string[] {

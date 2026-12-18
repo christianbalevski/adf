@@ -4,10 +4,10 @@
  * stat inputs), for both a closed file (readonly peek) and an open workspace.
  */
 
-import { existsSync, mkdtempSync, rmSync } from 'fs'
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { afterAll, describe, expect, it } from 'vitest'
+import { afterAll, describe, expect, it, vi } from 'vitest'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AdfDatabase } from '../../../src/main/adf/adf-database'
 import { AgentVitalsService, FORCE_MIN_INTERVAL_MS, HEAVY_MIN_AGE_MS, readContextsWorked, readSummaryScan, type AgentVitalsDeps, type VitalsWorkspace } from '../../../src/main/services/agent-vitals'
@@ -16,7 +16,8 @@ import { appendAdfAttestation, createAttestation } from '../../../src/main/servi
 import { extractRawPublicKey, generateEd25519KeyPair, publicKeyToDid } from '../../../src/main/crypto/identity-crypto'
 import type { AgentState, MeshAgentStatus } from '../../../src/shared/types/ipc.types'
 
-const dir = mkdtempSync(join(tmpdir(), 'adf-agent-vitals-'))
+// Canonical, as listAdfFiles answers (tmpdir() may be an 8.3 short name on Windows).
+const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'adf-agent-vitals-')))
 const fileA = join(dir, 'agent-1.adf')
 const fileB = join(dir, 'agent-2.adf')
 const opened: AdfWorkspace[] = []
@@ -39,8 +40,8 @@ interface Fake {
   now: number
 }
 
-function service(fake: Fake): AgentVitalsService {
-  const deps: AgentVitalsDeps = {
+function deps(fake: Fake): AgentVitalsDeps {
+  return {
     isMeshRunning: () => fake.mesh.length > 0,
     getLiveMeshAgents: () => fake.mesh,
     getTrackedDirectories: () => [dir],
@@ -52,7 +53,10 @@ function service(fake: Fake): AgentVitalsService {
     getOpenWorkspaces: () => fake.workspaces,
     now: () => fake.now
   }
-  return new AgentVitalsService(deps)
+}
+
+function service(fake: Fake): AgentVitalsService {
+  return new AgentVitalsService(deps(fake))
 }
 
 describe('fleet status (moved out of the IPC module)', () => {
@@ -101,6 +105,25 @@ describe('fleet status (moved out of the IPC module)', () => {
     expect(result.running).toBe(true)
     expect(result.agents).toHaveLength(1)
     expect(result.agents[0]).toMatchObject({ handle: 'agent-1', online: true, wsConnections: 2, participating: true })
+  })
+
+  it('forgets a file that left the tracked folders: its status age restarts and its metadata is peeked again', async () => {
+    const fake: Fake = { mesh: [], states: [], workspaces: [], now: 1_000 }
+    let listed = true
+    const svc = new AgentVitalsService({ ...deps(fake), listAdfFiles: async () => (listed ? [fileA] : []) })
+    const peek = vi.spyOn(AdfDatabase, 'peekFleetMeta')
+    try {
+      expect((await svc.getFleetStatus()).agents[0]).toMatchObject({ status: 'reading the inbox', statusSince: 1_000 })
+      listed = false
+      fake.now = 2_000
+      expect((await svc.getFleetStatus()).agents).toEqual([])
+      listed = true
+      fake.now = 3_000
+      expect((await svc.getFleetStatus()).agents[0].statusSince).toBe(3_000)
+      expect(peek).toHaveBeenCalledTimes(2)
+    } finally {
+      peek.mockRestore()
+    }
   })
 })
 
