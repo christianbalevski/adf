@@ -1,5 +1,4 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { shallow } from 'zustand/shallow'
 import { useStoreApi } from '@xyflow/react'
 import { useMeshStore } from '../../stores/mesh.store'
 import { useMeshGraphStore } from '../../stores/mesh-graph.store'
@@ -93,10 +92,6 @@ const alphaFor = (c: { level: 'root' | 'district'; hasDistricts: boolean }, zoom
   return fadeIn(zoom, CROSS_A, CROSS_B) * fadeOut(zoom, 1.05, 1.35)
 }
 
-/** Same chips, field for field: a re-pick that changes no voice keeps the layout. */
-const sameChips = (a: ChipSpec[], b: ChipSpec[]): boolean =>
-  a.length === b.length && a.every((c, i) => shallow(c, b[i]))
-
 export const FleetVoicesLayer = memo(function FleetVoicesLayer({
   terrains
 }: {
@@ -125,10 +120,8 @@ function VoiceChips({ terrains }: { terrains: VoiceTerrain[] }) {
   const syncedZoomRef = useRef(NaN)
   const layoutZoomRef = useRef(NaN)
   const settleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const chipsRef = useRef<ChipSpec[]>([])
 
-  // World-space chip anchors + voice selection — independent of the viewport.
-  // Every agent's activity re-picks, and nearly always picks the same voices.
+  // World-space chip anchors + voice selection — independent of the viewport
   const chips = useMemo<ChipSpec[]>(() => {
     const byPath = new Map(agents.map((a) => [a.filePath, a]))
     const byDid = new Map(agents.filter((a) => a.did).map((a) => [a.did!, a]))
@@ -211,8 +204,7 @@ function VoiceChips({ terrains }: { terrains: VoiceTerrain[] }) {
         })
       }
     }
-    if (!sameChips(chipsRef.current, out)) chipsRef.current = out
-    return chipsRef.current
+    return out
   }, [terrains, agents, lastActivityAt, stewards])
 
   // Box estimation + declutter (push lower chip down). Runs on chip-set
