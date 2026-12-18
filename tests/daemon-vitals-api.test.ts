@@ -197,7 +197,6 @@ describe('createDaemonVitalsDeps', () => {
     const deps = createDaemonVitalsDeps({
       runtime: {
         getAgent: () => undefined,
-        scanAdfFilesAsync: async () => [],
         listLiveAgents,
       },
       mesh: { isEnabled: () => enabled, getAgentStatuses: () => [row] },

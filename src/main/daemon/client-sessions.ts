@@ -352,6 +352,8 @@ export interface ClientStreamGap {
   dropped?: number
   /** Serialized size of the oversized frame. */
   size?: number
+  /** The agent the oversized frame was about, when it was about one. */
+  agentId?: string
 }
 
 // --- Documents (W2-A) -----------------------------------------------------------
@@ -430,8 +432,9 @@ interface RingEntry {
   name: string
   /** Null: the frame was larger than MAX_FRAME_CHARS and was not kept (the writer sends a gap). */
   body: string | null
-  /** Serialized size of an oversized frame. */
+  /** An oversized frame's serialized size and agent, for its gap. */
   size?: number
+  agentId?: string | null
 }
 
 /** Fixed-capacity FIFO of frames with contiguous cursors. */
@@ -519,8 +522,8 @@ class ClientSession {
     return this.nextCursor - 1
   }
 
-  append(name: string, body: string | null, size?: number): void {
-    this.ring.push({ cursor: this.nextCursor++, name, body, ...(size !== undefined ? { size } : {}) })
+  append(name: string, body: string | null, oversized?: { size: number; agentId: string | null }): void {
+    this.ring.push({ cursor: this.nextCursor++, name, body, ...oversized })
   }
 }
 
@@ -929,7 +932,7 @@ export class ClientSessionRegistry {
       if (!session.umbilical) continue
       if (delta && session.focus !== null && session.focus === event.agent_id) continue
       body ??= frameJson({ kind: 'umbilical', agentId: event.agent_id ?? null, event }, 'event')
-      this.append(session, 'umbilical', body)
+      this.append(session, 'umbilical', body, event.agent_id ?? null)
     }
     if (event.event_type === 'chat.discarded') this.publishTurnsDiscarded(event)
   }
@@ -1044,7 +1047,7 @@ export class ClientSessionRegistry {
         if (unfocused === undefined) unfocused = bodies.unfocused()
         body = unfocused
       }
-      if (body !== null) this.append(session, bodies.name, body)
+      if (body !== null) this.append(session, bodies.name, body, agentId)
     }
   }
 
@@ -1054,11 +1057,11 @@ export class ClientSessionRegistry {
     return session
   }
 
-  private append(session: ClientSession, name: string, body: string): void {
+  private append(session: ClientSession, name: string, body: string, agentId: string | null): void {
     if (body.length > this.maxFrameChars) {
       // Kept as a hole: this session's reader gets a visible gap, no other session is touched.
       this.log(`Client session ${session.id} (${session.client}): a ${name} frame of ${body.length} characters is over the ${this.maxFrameChars} limit; sending stream.gap`)
-      session.append(name, null, body.length)
+      session.append(name, null, { size: body.length, agentId })
     } else {
       session.append(name, body)
     }
@@ -1098,7 +1101,7 @@ export class ClientSessionRegistry {
       if (entry.body === null) {
         session.dropped += 1
         chunk += sseControl('stream.gap', {
-          reason: 'oversized', epoch: session.epoch, requestedCursor: connection.delivered, oldestCursor: session.ring.oldest, latestCursor: session.latest, dropped: 1, ...(entry.size !== undefined ? { size: entry.size } : {}),
+          reason: 'oversized', epoch: session.epoch, requestedCursor: connection.delivered, oldestCursor: session.ring.oldest, latestCursor: session.latest, dropped: 1, ...(entry.size !== undefined ? { size: entry.size } : {}), ...(entry.agentId ? { agentId: entry.agentId } : {}),
         } satisfies ClientStreamGap)
         connection.delivered = next
         continue

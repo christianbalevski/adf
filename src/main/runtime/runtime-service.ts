@@ -4,9 +4,9 @@ import type { LoopMedia } from '../../shared/types/media.types'
 import { mcpConnectorFor } from './mcp-connectors'
 import { existsSync, realpathSync, renameSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { scanAdfFiles } from '../utils/scan-adf-files'
 import { AdfDatabase } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
+import { scanAdfFiles } from '../utils/adf-file-scan'
 import { atomicBatchFailure, commitFileBatch, type AgentFileBatchResult } from './file-batch'
 import { readArchivedChatPage, type ArchivedChatPage } from '../adf/archived-loop-page'
 import { mcpEnvCredentialsOnly } from '../../shared/utils/mcp-config'
@@ -4704,8 +4704,8 @@ export class RuntimeService extends EventEmitter {
     }
   }
 
-  /** The .adf files under `dirs` (see scanAdfFiles). */
-  async scanAdfFilesAsync(dirs: string[], maxDepth = 5): Promise<string[]> {
+  /** The .adf files under `dirs` (see utils/adf-file-scan). */
+  scanAdfFilesAsync(dirs: string[], maxDepth = 5): Promise<string[]> {
     return scanAdfFiles(dirs, maxDepth)
   }
 

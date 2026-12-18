@@ -353,11 +353,18 @@ Load, start, stop and inspect agents: status, config, tools, metadata, local tab
 
 Operation `listAgents` · bearer token
 
+**Parameters**
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `include` | query | `"status"` |  | `status`: each agent as GET /agents/{id}/status answers it, in one request. Other values answer 400. |
+
 **Responses**
 
 | Status | Body | Description |
 |---|---|---|
-| 200 | [AgentList](#schema-agentlist) | Loaded agents |
+| 200 | [AgentList](#schema-agentlist) \| [AgentStatus](#schema-agentstatus)[] | Loaded agents; with `include=status`, their statuses |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 
@@ -23861,6 +23868,7 @@ Data of the `stream.gap` control frame on a client session stream: frames were l
 | `latestCursor` | integer | yes |  |
 | `dropped` | integer |  | Frames lost (`evicted`, `oversized`) |
 | `size` | integer |  | Serialized size of the oversized frame |
+| `agentId` | string |  | The agent the oversized frame was about, when it was about one: reload that agent's views only |
 
 <a id="schema-clientframe"></a>
 

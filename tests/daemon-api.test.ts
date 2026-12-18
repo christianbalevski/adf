@@ -648,6 +648,9 @@ describe('daemon HTTP API', () => {
       runtimeState: 'idle',
       loopCount: expect.any(Number),
     }))
+    // Every status in one request, each as /agents/:id/status answers it.
+    expect((await server.inject({ method: 'GET', url: '/agents?include=status' })).json()).toEqual([status.json()])
+    expect((await server.inject({ method: 'GET', url: '/agents?include=config' })).statusCode).toBe(400)
 
     const loop = await server.inject({ method: 'GET', url: `/agents/${ref.id}/loop?limit=10` })
     expect(loop.statusCode).toBe(200)

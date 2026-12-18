@@ -1,7 +1,7 @@
 import { app, BrowserWindow, dialog, Notification, shell } from 'electron'
 import { basename, join } from 'node:path'
 import type { BackendDaemonStatus } from '../../../shared/types/backend.types'
-import { DaemonError, type AgentStatus, type AgentSummary, type DaemonClient } from '../../../shared/daemon-client'
+import { DaemonError, type AgentSummary, type DaemonClient } from '../../../shared/daemon-client'
 import type { NotificationsSnapshot } from '../../../shared/types/ipc.types'
 import { IPC } from '../../../shared/constants/ipc-channels'
 import { runtimeTag, type RuntimeId } from '../../../shared/runtime-tag'
@@ -17,7 +17,7 @@ import { createDaemonClientSession, type ClientQuitAnswer, type ClientSession } 
 import { DaemonConnection, type DaemonConnector, type DaemonEndpoint } from './connection'
 import { followConnectionTurns } from './connection-turns'
 export { TURN_DISCONNECT_GRACE_MS } from './connection-turns'
-import { findRunningAgent, type DaemonModeContext } from './context'
+import { findRunningAgent, readAgentStatuses, type DaemonModeContext } from './context'
 import { EventBridge } from './event-bridge'
 import { DAEMON_MODE_HANDLERS } from './handlers'
 import { DaemonModeSession, samePath } from './session'
@@ -643,11 +643,9 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
     // Learn what already runs and what is pending, without pushing: the
     // renderer pulls its initial state itself.
     try {
-      const summaries = await client.request<AgentSummary[]>('GET', '/agents')
-      const statuses = await Promise.all(summaries.map((s) =>
-        client.request<AgentStatus>('GET', `/agents/${encodeURIComponent(s.id)}/status`).catch(() => null)))
+      const statuses = await readAgentStatuses(client)
       bail()
-      bridge.seed(statuses.filter((s): s is AgentStatus => !!s))
+      bridge.seed(statuses)
     } catch (err) {
       bail()
       log.warn(`[Backend] Could not list the daemon's agents at connect: ${err instanceof Error ? err.message : String(err)}`)
@@ -942,10 +940,7 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
       w.client = cs
       s.attach(cs)
       try {
-        const summaries = await client.request<AgentSummary[]>('GET', '/agents')
-        const statuses = await Promise.all(summaries.map((a) =>
-          client.request<AgentStatus>('GET', `/agents/${encodeURIComponent(a.id)}/status`).catch(() => null)))
-        br.seed(statuses.filter((a): a is AgentStatus => !!a))
+        br.seed(await readAgentStatuses(client))
       } catch (err) {
         log.warn(`[Backend] Agent window ${target.id}: could not list the daemon's agents: ${err instanceof Error ? err.message : String(err)}`)
       }
