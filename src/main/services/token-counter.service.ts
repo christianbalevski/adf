@@ -14,8 +14,10 @@ const PROVIDER_TYPE_SET: ReadonlySet<string> = new Set(PROVIDER_TYPES.map((p) =>
 // rather than a dynamic import (main is bundled CJS with deps externalized).
 const _require = createRequire(import.meta.url)
 
+type AnthropicTokenizer = ReturnType<typeof import('@anthropic-ai/tokenizer').getTokenizer>
+
 let gptEncodeFn: ((text: string) => unknown[]) | null = null
-let anthropicCountFn: ((text: string) => number) | null = null
+let anthropicTokenizer: AnthropicTokenizer | null = null
 
 function gptEncode(text: string): unknown[] {
   if (!gptEncodeFn) {
@@ -24,11 +26,13 @@ function gptEncode(text: string): unknown[] {
   return gptEncodeFn(text)
 }
 
+/**
+ * The package's countTokens, on one long-lived tokenizer: countTokens itself
+ * builds a tokenizer from the BPE table and frees it on every call (~25 ms).
+ */
 function anthropicCountTokens(text: string): number {
-  if (!anthropicCountFn) {
-    anthropicCountFn = (_require('@anthropic-ai/tokenizer') as typeof import('@anthropic-ai/tokenizer')).countTokens
-  }
-  return anthropicCountFn(text)
+  anthropicTokenizer ??= (_require('@anthropic-ai/tokenizer') as typeof import('@anthropic-ai/tokenizer')).getTokenizer()
+  return anthropicTokenizer.encode(text.normalize('NFKC'), 'all').length
 }
 
 // BPE is quadratic in the length of one pre-tokenized chunk: 100k characters

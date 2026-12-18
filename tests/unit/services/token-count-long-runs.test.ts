@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { countTokens } from '@anthropic-ai/tokenizer'
 import { TokenCounterService } from '../../../src/main/services/token-counter.service'
 
 const tc = new TokenCounterService()
@@ -28,4 +29,17 @@ describe('countTokens on long runs without whitespace', () => {
       expect(tc.countTokens(text, provider, model)).toBeLessThan(text.length / 2)
     })
   }
+})
+
+describe('anthropic countTokens on a reused tokenizer', () => {
+  it('counts exactly as the package countTokens', () => {
+    const texts = [
+      'The quick brown fox jumps over the lazy dog.',
+      'ﬁne ｗｉｄｅ ①②③ Å', // changed by NFKC normalization
+      'special tokens count as text: <EOT> <META> <|endoftext|>',
+      '日本語のテキストと emoji 🦊🐕 mixed in',
+      '{"path":"src/main/index.ts","content":"export const x = 1\\n"}',
+    ]
+    for (const text of texts) expect(tc.countTokens(text, 'anthropic'), text).toBe(countTokens(text))
+  })
 })
