@@ -218,6 +218,8 @@ export interface CreateStoreOptions {
 }
 
 const REFRESH_DEBOUNCE_MS = 120
+/** Live events apply at most this often (~30 renders a second however fast they arrive). */
+const EVENT_FLUSH_MS = 33
 /** After agent load / config events: the daemon starts its web server ~500ms after agents register. */
 const WEB_EVENT_DEBOUNCE_MS = 900
 /** How long a resumed stream waits for stream.hello before resyncing anyway (older daemon). */
@@ -999,13 +1001,15 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     return agent?.summary.handle ?? agent?.summary.name ?? agentId
   }
 
-  // Frames that arrive in one burst (a busy stream delivers many per read)
-  // are applied as one state change: one render instead of one per event,
-  // so keys stay responsive while events pour in.
+  // Frames are applied in batches, at most every EVENT_FLUSH_MS: a busy
+  // stream renders once per batch, not once per socket read, so keys stay
+  // responsive while events pour in. A frame after a quiet spell applies at once.
   let pendingFrames: DaemonEventFrame[] = []
   let flushScheduled = false
+  let lastFlushAt = 0
   const flushFrames = () => {
     flushScheduled = false
+    lastFlushAt = Date.now()
     const frames = pendingFrames
     pendingFrames = []
     if (frames.length === 1) dispatch({ type: 'event', frame: frames[0] })
@@ -1014,7 +1018,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
 
   function onFrame(frame: DaemonEventFrame) {
     pendingFrames.push(frame)
-    if (!flushScheduled) { flushScheduled = true; setImmediate(flushFrames) }
+    if (!flushScheduled) { flushScheduled = true; setTimeout(flushFrames, Math.max(0, lastFlushAt + EVENT_FLUSH_MS - Date.now())) }
     const { event } = frame
     const agentId = event.agent_id
     switch (event.event_type) {
