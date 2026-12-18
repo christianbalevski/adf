@@ -123,6 +123,11 @@ describe('per-runtime stores', () => {
     const before = m()
     m().updateAgentState(AGENT_1, 'idle', HOST_1)
     expect(m()).toBe(before)
+    // An unchanged live snapshot (every window focus) keeps the store as it is.
+    m().upsertAgents([{ filePath: AGENT_1, handle: 'agent-1', state: 'idle', status: undefined } as never], HOST_1)
+    expect(m()).toBe(before)
+    m().upsertAgents([{ filePath: AGENT_1, handle: 'agent-1', state: 'active' } as never], HOST_1)
+    expect(mesh.selectMeshSlice(m(), HOST_1).agents).toMatchObject([{ filePath: AGENT_1, state: 'active' }])
     m().reset(HOST_1)
     expect(mesh.selectMeshSlice(m(), HOST_1)).toMatchObject({ enabled: false, agents: [] })
     m().dropRuntime(HOST_1)
