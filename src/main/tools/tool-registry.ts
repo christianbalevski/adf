@@ -6,6 +6,7 @@ import type { ToolDeclaration } from '../../shared/types/adf-v02.types'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { emitUmbilicalEvent } from '../runtime/emit-umbilical'
 import { markActivity } from '../utils/stall-monitor'
+import { jsonResultValue } from './json-result'
 
 /** Cross-cutting flags injected by the runtime — never surfaced in tool.* payloads. */
 const INTERNAL_INPUT_FLAGS = ['_authorized', '_protection_override', '_full', '_async'] as const
@@ -292,7 +293,7 @@ export class ToolRegistry {
     const isError = result.isError === true
     ToolRegistry.emitToolEvent(isError ? 'tool.failed' : 'tool.completed', {
       ...base,
-      result: { content: ToolRegistry.truncateForEvent(result.content), isError },
+      result: { content: ToolRegistry.eventContent(result), isError },
       isError,
     }, agentId, loop)
     return result
@@ -316,7 +317,18 @@ export class ToolRegistry {
     }
   }
 
-  private static truncateForEvent(content: string): string {
+  /**
+   * The result content a tool.* event carries, cut to MAX_EVENT_RESULT_BYTES.
+   * A jsonResult() is serialized with each long string cut first: that yields
+   * the same first MAX_EVENT_RESULT_BYTES characters as its full JSON without
+   * serializing a large file's content.
+   */
+  private static eventContent(result: ToolResult): string {
+    const value = jsonResultValue(result)
+    const content = value === undefined
+      ? result.content
+      : JSON.stringify(value, (_key, v: unknown) =>
+        typeof v === 'string' && v.length > MAX_EVENT_RESULT_BYTES ? v.slice(0, MAX_EVENT_RESULT_BYTES) : v)
     if (typeof content !== 'string') return content
     if (Buffer.byteLength(content, 'utf-8') <= MAX_EVENT_RESULT_BYTES) return content
     return `${content.slice(0, MAX_EVENT_RESULT_BYTES)}\n[truncated]`

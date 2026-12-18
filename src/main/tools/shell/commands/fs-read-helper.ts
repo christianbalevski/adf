@@ -1,6 +1,7 @@
 import type { ToolRegistry } from '../../tool-registry'
 import type { AdfWorkspace } from '../../../adf/adf-workspace'
 import { isTextMime, isVisionMime, isAudioInputMime, isVideoInputMime } from '../../built-in/mime-utils'
+import { jsonResultValue } from '../../json-result'
 
 export { isTextMime }
 
@@ -26,9 +27,9 @@ export function isTextRow(row: ShellFileRow): boolean {
 }
 
 /**
- * Shell helper: calls fs_read, parses the JSON row, returns the full row
- * (content + mime_type/size/path metadata).
- * Returns [row, null] on success, [null, errorMessage] on error.
+ * Call fs_read through the registry (its wrappers, umbilical and tool.* events
+ * included) and return the file row. The row comes straight from fs_read's
+ * jsonResult(); a result without one is parsed from its JSON content.
  */
 export async function shellReadFileRow(
   toolRegistry: ToolRegistry,
@@ -46,7 +47,7 @@ export async function shellReadFileRow(
   }
 
   try {
-    const row = JSON.parse(result.content)
+    const row = (jsonResultValue(result) ?? JSON.parse(result.content)) as Partial<ShellFileRow>
     return [{
       content: row.content ?? '',
       mime_type: row.mime_type,
@@ -58,29 +59,13 @@ export async function shellReadFileRow(
   }
 }
 
-/**
- * Shell helper: calls fs_read, parses JSON row, returns raw text content.
- * Returns [content, null] on success, [null, errorMessage] on error.
- */
+/** shellReadFileRow's content alone. */
 export async function shellReadFile(
   toolRegistry: ToolRegistry,
   workspace: AdfWorkspace,
   path: string,
   options?: { start_line?: number; end_line?: number }
 ): Promise<[string, null] | [null, string]> {
-  const input: Record<string, unknown> = { path }
-  if (options?.start_line !== undefined) input.start_line = options.start_line
-  if (options?.end_line !== undefined) input.end_line = options.end_line
-
-  const result = await toolRegistry.executeTool('fs_read', input, workspace)
-  if (result.isError) {
-    return [null, result.content]
-  }
-
-  try {
-    const row = JSON.parse(result.content)
-    return [row.content ?? '', null]
-  } catch {
-    return [null, `Failed to parse fs_read result`]
-  }
+  const [row, error] = await shellReadFileRow(toolRegistry, workspace, path, options)
+  return row ? [row.content, null] : [null, error]
 }
