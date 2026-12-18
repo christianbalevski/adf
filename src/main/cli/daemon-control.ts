@@ -16,6 +16,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { DEFAULT_DAEMON_PORT, DEFAULT_DAEMON_URL, isLocalDaemonUrl, localDaemonToken, localProofHeaders } from './daemon-url'
 import { defaultUserDataPath } from '../utils/user-data-path'
+import { rotateLogFile } from '../utils/log-rotation'
 import { leaseDir, listRuntimeHosts, listStudioClients } from '../runtime/agent-lease'
 
 export { DEFAULT_DAEMON_PORT }
@@ -237,6 +238,7 @@ export async function startDaemon(target: DaemonTarget, options: StartOptions = 
   const tty = process.stderr.isTTY
   const started = Date.now()
   log(`Starting the ADF daemon on ${target.host}:${target.port}…${tty ? '' : '\n'}`)
+  rotateLogFile(paths.logFile)
   const out = openSync(paths.logFile, 'a')
   const childEnv: NodeJS.ProcessEnv = { ...env }
   // NODE_ENV=production set only for the TUI's React (bin.ts) is not the daemon's.

@@ -11,10 +11,13 @@
  */
 
 import { createHmac, createPrivateKey, createPublicKey } from 'crypto'
-import { generateMnemonic as bip39Generate, validateMnemonic as bip39Validate, mnemonicToSeedSync } from '@scure/bip39'
-import { wordlist } from '@scure/bip39/wordlists/english.js'
 import { extractRawPublicKey, publicKeyToDid } from './identity-crypto'
 import { rawX25519PrivateToPkcs8, extractRawX25519PublicKey } from './envelope-crypto'
+import { lazyRequire } from '../utils/lazy-require'
+
+// Loaded when a phrase is first made, checked or derived, not at startup.
+const bip39 = lazyRequire<typeof import('@scure/bip39')>('@scure/bip39')
+const english = lazyRequire<typeof import('@scure/bip39/wordlists/english.js')>('@scure/bip39/wordlists/english.js')
 
 /** Fixed derivation path for the owner root key. All segments hardened. */
 export const OWNER_KEY_PATH = "m/44'/0'/0'"
@@ -31,17 +34,17 @@ const HARDENED_OFFSET = 0x80000000
 
 /** Generate a fresh 12-word BIP-39 mnemonic (128 bits of entropy). */
 export function generateMnemonic(): string {
-  return bip39Generate(wordlist, 128)
+  return bip39().generateMnemonic(english().wordlist, 128)
 }
 
 /** True iff the phrase is a valid BIP-39 mnemonic (english wordlist). */
 export function validateMnemonic(mnemonic: string): boolean {
-  return bip39Validate(mnemonic.trim().toLowerCase(), wordlist)
+  return bip39().validateMnemonic(mnemonic.trim().toLowerCase(), english().wordlist)
 }
 
 /** BIP-39 mnemonic → 64-byte seed (empty passphrase). */
 export function mnemonicToSeed(mnemonic: string): Buffer {
-  return Buffer.from(mnemonicToSeedSync(mnemonic.trim().toLowerCase()))
+  return Buffer.from(bip39().mnemonicToSeedSync(mnemonic.trim().toLowerCase()))
 }
 
 /**

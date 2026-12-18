@@ -23,10 +23,10 @@
 import { app } from 'electron'
 // Studio-scope channels refuse a runtime tag (docs/design/multi-runtime.md §4.2).
 import { ipcMain } from '../backend/studio-ipc'
-import { autoUpdater } from 'electron-updater'
-import type { ProgressInfo, UpdateInfo } from 'electron-updater'
+import type { AppUpdater, ProgressInfo, UpdateInfo } from 'electron-updater'
 import { IPC } from '../../shared/constants/ipc-channels'
 import type { AppUpdateCheckResult, AppUpdateState } from '../../shared/types/ipc.types'
+import { lazyRequire } from '../utils/lazy-require'
 
 /**
  * electron-updater sends `x-user-staging-id` on every check: by default a
@@ -56,6 +56,10 @@ export interface AppUpdaterHooks {
   prepareQuitForUpdate: () => Promise<void>
 }
 
+// electron-updater is slow to load; nothing needs it before the first check, 15 s after launch.
+const electronUpdater = lazyRequire<typeof import('electron-updater')>('electron-updater')
+let updater: AppUpdater | null = null
+
 let state: AppUpdateState = { status: 'idle' }
 let hooks: AppUpdaterHooks | null = null
 let installTimer: NodeJS.Timeout | null = null
@@ -81,7 +85,7 @@ async function checkQuietly(): Promise<void> {
   if (state.status !== 'idle' && state.status !== 'error') return
   if (hooks && !hooks.isCheckEnabled()) return
   try {
-    await autoUpdater.checkForUpdates()
+    await autoUpdater().checkForUpdates()
   } catch (err) {
     console.warn('[Updater] Check failed:', err instanceof Error ? err.message : err)
   }
@@ -102,7 +106,7 @@ function checkNow(): Promise<AppUpdateCheckResult> {
   }
   manualCheck ??= (async (): Promise<AppUpdateCheckResult> => {
     try {
-      await autoUpdater.checkForUpdates()
+      await autoUpdater().checkForUpdates()
       // The update-available / update-not-available handlers have already
       // moved `state` by the time the check resolves.
       return state.status === 'available'
@@ -126,7 +130,7 @@ async function download(): Promise<void> {
   userInitiated = true
   setState({ status: 'downloading', version, percent: 0 })
   try {
-    await autoUpdater.downloadUpdate()
+    await autoUpdater().downloadUpdate()
   } catch (err) {
     // The 'error' event already moved us to the error state; this catch
     // just keeps the rejected promise from reaching the IPC caller as noise.
@@ -141,7 +145,7 @@ async function install(): Promise<void> {
   await hooks.prepareQuitForUpdate()
   // (isSilent, isForceRunAfter): silent NSIS install, relaunch afterwards.
   // Ignored on macOS where Squirrel always relaunches.
-  autoUpdater.quitAndInstall(true, true)
+  autoUpdater().quitAndInstall(true, true)
 }
 
 function scheduleInstall(): void {
@@ -150,6 +154,62 @@ function scheduleInstall(): void {
     installTimer = null
     void install()
   }, INSTALL_GRACE_MS)
+}
+
+/** electron-updater, loaded and set up on first use (packaged builds only). */
+function autoUpdater(): AppUpdater {
+  if (updater) return updater
+  updater = electronUpdater().autoUpdater
+
+  // Test hook: an isolated instance (ADF_INSTANCE=N, see index.ts) may be
+  // pointed at a local generic feed so the download → restart path can be
+  // exercised against a throwaway build instead of a published release.
+  // Ignored for the real single-instance app. Recipe in RELEASING.md.
+  const feedOverride = process.env.ADF_INSTANCE ? process.env.ADF_UPDATE_FEED_URL : undefined
+  if (feedOverride) {
+    console.log(`[Updater] Using test feed ${feedOverride}`)
+    updater.setFeedURL({ provider: 'generic', url: feedOverride })
+  }
+
+  ;(updater as unknown as { stagingUserIdPromise: { value: Promise<string> } }).stagingUserIdPromise =
+    { value: Promise.resolve(SHARED_STAGING_ID) }
+  updater.autoDownload = false
+  updater.autoInstallOnAppQuit = false
+  updater.allowPrerelease = false
+  updater.logger = {
+    info: (m: unknown) => console.log('[Updater]', m),
+    warn: (m: unknown) => console.warn('[Updater]', m),
+    error: (m: unknown) => console.error('[Updater]', m),
+    debug: () => {}
+  }
+
+  updater.on('update-available', (info: UpdateInfo) => {
+    if (state.status === 'idle' || state.status === 'error') {
+      const notes = releaseNotesText(info.releaseNotes)
+      setState({ status: 'available', version: info.version, ...(notes ? { notes } : {}) })
+    }
+  })
+  updater.on('update-not-available', () => {
+    if (state.status === 'available') setState({ status: 'idle' })
+  })
+  updater.on('download-progress', (p: ProgressInfo) => {
+    const version = versionOf()
+    if (state.status === 'downloading' && version) {
+      setState({ status: 'downloading', version, percent: Math.floor(p.percent) })
+    }
+  })
+  updater.on('update-downloaded', (info: UpdateInfo) => {
+    setState({ status: 'ready', version: info.version })
+    if (userInitiated) scheduleInstall()
+  })
+  updater.on('error', (err: Error) => {
+    // Errors during a background check are logged by checkQuietly; only a
+    // user-visible phase (download/install) turns the badge red.
+    if (state.status === 'downloading' || state.status === 'installing') {
+      setState({ status: 'error', message: err.message, version: versionOf() })
+    }
+  })
+  return updater
 }
 
 export function initAppUpdater(h: AppUpdaterHooks): void {
@@ -164,55 +224,6 @@ export function initAppUpdater(h: AppUpdaterHooks): void {
     console.log('[Updater] Unpackaged build — update checks disabled')
     return
   }
-
-  // Test hook: an isolated instance (ADF_INSTANCE=N, see index.ts) may be
-  // pointed at a local generic feed so the download → restart path can be
-  // exercised against a throwaway build instead of a published release.
-  // Ignored for the real single-instance app. Recipe in RELEASING.md.
-  const feedOverride = process.env.ADF_INSTANCE ? process.env.ADF_UPDATE_FEED_URL : undefined
-  if (feedOverride) {
-    console.log(`[Updater] Using test feed ${feedOverride}`)
-    autoUpdater.setFeedURL({ provider: 'generic', url: feedOverride })
-  }
-
-  ;(autoUpdater as unknown as { stagingUserIdPromise: { value: Promise<string> } }).stagingUserIdPromise =
-    { value: Promise.resolve(SHARED_STAGING_ID) }
-  autoUpdater.autoDownload = false
-  autoUpdater.autoInstallOnAppQuit = false
-  autoUpdater.allowPrerelease = false
-  autoUpdater.logger = {
-    info: (m: unknown) => console.log('[Updater]', m),
-    warn: (m: unknown) => console.warn('[Updater]', m),
-    error: (m: unknown) => console.error('[Updater]', m),
-    debug: () => {}
-  }
-
-  autoUpdater.on('update-available', (info: UpdateInfo) => {
-    if (state.status === 'idle' || state.status === 'error') {
-      const notes = releaseNotesText(info.releaseNotes)
-      setState({ status: 'available', version: info.version, ...(notes ? { notes } : {}) })
-    }
-  })
-  autoUpdater.on('update-not-available', () => {
-    if (state.status === 'available') setState({ status: 'idle' })
-  })
-  autoUpdater.on('download-progress', (p: ProgressInfo) => {
-    const version = versionOf()
-    if (state.status === 'downloading' && version) {
-      setState({ status: 'downloading', version, percent: Math.floor(p.percent) })
-    }
-  })
-  autoUpdater.on('update-downloaded', (info: UpdateInfo) => {
-    setState({ status: 'ready', version: info.version })
-    if (userInitiated) scheduleInstall()
-  })
-  autoUpdater.on('error', (err: Error) => {
-    // Errors during a background check are logged by checkQuietly; only a
-    // user-visible phase (download/install) turns the badge red.
-    if (state.status === 'downloading' || state.status === 'installing') {
-      setState({ status: 'error', message: err.message, version: versionOf() })
-    }
-  })
 
   setTimeout(() => void checkQuietly(), FIRST_CHECK_DELAY_MS).unref()
   setInterval(() => void checkQuietly(), CHECK_INTERVAL_MS).unref()
