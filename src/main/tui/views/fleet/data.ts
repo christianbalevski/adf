@@ -6,6 +6,7 @@
 
 import { useEffect } from 'react'
 import { useStore, useTuiSelector } from '../../state/store'
+import { eventsAfter } from '../../state/hooks'
 import type { TuiStore } from '../../state/store'
 import type { RuntimeOverview, Timer } from '../../api/types'
 
@@ -112,13 +113,8 @@ function createPoller(store: TuiStore): Poller {
       lastOrder = state.agentOrder
       for (const id of state.agentOrder) if (!known.has(id)) later(`agent:${id}`, () => { void refresh(id) })
     }
-    const events = state.lastEvents
-    const newest = events.at(-1)
-    if (newest === lastEvent) return
-    let i = events.length - 1
-    while (i >= 0 && events[i] !== lastEvent) i--
-    const fresh = events.slice(i + 1)
-    lastEvent = newest
+    const fresh = eventsAfter(state.lastEvents, lastEvent)
+    lastEvent = state.lastEvents.at(-1)
     for (const event of fresh) {
       if (event.agent_id && AGENT_EVENTS.test(event.event_type)) {
         const id = event.agent_id

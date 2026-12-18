@@ -9,11 +9,12 @@
 // bounded teardown as Ctrl+C, which also stops shared compute containers):
 // never a hard kill by default.
 
-import { spawn, execFileSync } from 'node:child_process'
+import { spawn, execFile } from 'node:child_process'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, statSync, readSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { promisify } from 'node:util'
 import { DEFAULT_DAEMON_PORT, DEFAULT_DAEMON_URL, isLocalDaemonUrl, localDaemonToken, localProofHeaders } from './daemon-url'
 import { defaultUserDataPath } from '../utils/user-data-path'
 import { rotateLogFile } from '../utils/log-rotation'
@@ -136,6 +137,8 @@ function sameFile(a: string, b: string): boolean {
 export async function studioConflict(paths: DaemonPaths, env: NodeJS.ProcessEnv = process.env, fetchImpl: typeof fetch = fetch): Promise<string | null> {
   // The registry is per OS user, not per settings file: `env` only overrides it.
   const registry = leaseDir({ ...process.env, ...env })
+  // Asked last, but slow (tasklist takes ~100ms on Windows): started now, alongside the rest.
+  const studioProcess = paths.custom ? Promise.resolve(false) : studioProcessRunning()
   const embedded = (await listRuntimeHosts(registry)).filter(h => h.alive && h.kind === 'studio-embedded')
   const same = embedded.find(h => sameFile(h.settingsPath, paths.settingsFile))
   if (same) return `ADF Studio (pid ${same.pid}) is running agents from the same settings file (${paths.settingsFile}).`
@@ -153,21 +156,18 @@ export async function studioConflict(paths: DaemonPaths, env: NodeJS.ProcessEnv 
       }
     } catch { /* nothing on the mesh port */ }
   }
-  if (!paths.custom && !studioRegistered && studioProcessRunning()) return 'ADF Studio is running.'
+  if (!studioRegistered && await studioProcess) return 'ADF Studio is running.'
   return null
 }
 
-function studioProcessRunning(): boolean {
+const execFileAsync = promisify(execFile)
+
+async function studioProcessRunning(): Promise<boolean> {
+  const run = (file: string, args: string[]) => execFileAsync(file, args, { encoding: 'utf-8', windowsHide: true, timeout: 4000 })
   try {
-    if (process.platform === 'win32') {
-      const out = execFileSync('tasklist', ['/FI', 'IMAGENAME eq ADF Studio.exe', '/NH', '/FO', 'CSV'], { encoding: 'utf-8', windowsHide: true, timeout: 4000, stdio: ['ignore', 'pipe', 'ignore'] })
-      return /"ADF Studio\.exe"/i.test(out)
-    }
-    if (process.platform === 'darwin') {
-      execFileSync('pgrep', ['-x', 'ADF Studio'], { stdio: 'ignore', timeout: 4000 })
-      return true
-    }
-    execFileSync('pgrep', ['-f', 'adf-studio'], { stdio: 'ignore', timeout: 4000 })
+    if (process.platform === 'win32') return /"ADF Studio\.exe"/i.test((await run('tasklist', ['/FI', 'IMAGENAME eq ADF Studio.exe', '/NH', '/FO', 'CSV'])).stdout)
+    // pgrep exits non-zero (a rejection) when nothing matches.
+    await run('pgrep', process.platform === 'darwin' ? ['-x', 'ADF Studio'] : ['-f', 'adf-studio'])
     return true
   } catch {
     return false
@@ -281,11 +281,12 @@ export async function startDaemon(target: DaemonTarget, options: StartOptions = 
 }
 
 async function waitHealthy(url: string, fetchImpl: typeof fetch, timeoutMs: number, alive: () => boolean): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
+  const start = Date.now()
+  while (Date.now() < start + timeoutMs) {
     if (await isHealthy(url, fetchImpl, 1000)) return true
     if (!alive()) return false
-    await new Promise(r => setTimeout(r, 250))
+    // A daemon is often up within the first second: look often until then.
+    await new Promise(r => setTimeout(r, Date.now() < start + 1000 ? 50 : 250))
   }
   return false
 }

@@ -9,7 +9,6 @@ import {
   loopPatch,
   parseDuration,
   parseWhen,
-  scheduleToTimer,
   timerToDraft,
   timerTriggerWarning,
   timersForLoop,
@@ -17,6 +16,7 @@ import {
   triggersForLoop,
   validateLoopName,
 } from '../../src/main/tui/views/loops/model'
+import { scheduleToTimer } from '../../src/main/tui/views/loops/schedule'
 import { findTemplate, freeName, LOOP_TEMPLATES } from '../../src/main/tui/views/loops/templates'
 import { valuesToTarget } from '../../src/main/tui/views/loops/TriggerDialog'
 import type { AgentConfig, LoopEntry, Timer } from '../../src/main/tui/api/types'
