@@ -96,7 +96,6 @@ describe('daemon tracked folders API', () => {
     mkdirSync(join(root, 'folder-0', 'deep'))
     writeFileSync(join(root, 'folder-0', 'deep', 'too-deep.adf'), '')
     const { runtime, server } = setup({ trackedDirectories: [root], maxDirectoryScanDepth: 1 })
-    const synchronous = vi.spyOn(runtime, 'scanAdfFiles').mockImplementation(() => { throw new Error('HTTP must scan asynchronously') })
     let yielded = false
     const started = performance.now()
     let timerDelay = 0
@@ -111,9 +110,9 @@ describe('daemon tracked folders API', () => {
     expect(response.json().directories[0].agentCount).toBe(10000)
     expect(yielded).toBe(true)
     process.stdout.write(`[tracked scan] 10000 files: scan=${(performance.now() - started).toFixed(2)}ms timer=${timerDelay.toFixed(2)}ms\n`)
-    expect(synchronous).not.toHaveBeenCalled()
-    synchronous.mockRestore()
-    expect(await runtime.scanAdfFilesAsync([root, root], 1)).toEqual(runtime.scanAdfFiles([root], 1))
+    const scanned = await runtime.scanAdfFilesAsync([root, root], 1)
+    expect(scanned).toHaveLength(10000)
+    expect(scanned.some(path => /ignored|too-deep/.test(path))).toBe(false)
   })
 
   it('autostart: false (Studio, as embedded Studio tracks a folder) tracks without starting its agents (W5-D2)', async () => {

@@ -67,7 +67,7 @@ export interface FileOpsSettings extends TrackedDirsSettings {
 }
 
 export type FileOpsRuntime = Pick<RuntimeService,
-  | 'listAgents' | 'listLiveAgents' | 'getAgent' | 'getAgentConfig' | 'setAgentConfig' | 'unloadAgent' | 'scanAdfFiles'
+  | 'listAgents' | 'listLiveAgents' | 'getAgent' | 'getAgentConfig' | 'setAgentConfig' | 'unloadAgent'
   | 'rekeyAgentPath' | 'syncAgentFileToName' | 'getPendingRename' | 'cancelPendingRename'>
   // Open documents (D4, W2-A): a file open for editing without a runtime.
   & Partial<Pick<RuntimeService, 'getOpenDocument' | 'getAgentWorkspaceByPath' | 'closeDocument' | 'withDocumentMoved'>>
