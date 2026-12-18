@@ -3,7 +3,7 @@ import { cpus } from 'os'
 import { randomUUID } from 'crypto'
 import { AsyncResource } from 'node:async_hooks'
 import { clampTimerDelay } from '../utils/timer-delay'
-import { transformCode } from './code-transform'
+import { lambdaCallCode, transformCode, type LambdaCall } from './code-transform'
 
 export interface CodeResult {
   result?: string
@@ -132,6 +132,8 @@ export interface ExecuteOptions {
    * sandbox, and a function left over from another file must not answer.
    */
   persist?: boolean
+  /** Run the code as a lambda file and make this call into it (lambdaCallCode). */
+  call?: LambdaCall
 }
 
 /**
@@ -402,7 +404,7 @@ export class CodeSandboxService {
       return { stdout: '', error: 'Execution cancelled', errorCode: 'ABORTED' }
     }
 
-    const transformedCode = transformCode(code, options?.persist)
+    const transformedCode = options?.call ? lambdaCallCode(code, options.call) : transformCode(code, options?.persist)
 
     if (options?.agent) this.registerSandbox(options.agent, agentId)
 

@@ -103,19 +103,6 @@ export class SysLambdaTool implements Tool {
       }
     }
 
-    // Wrap code to define functions and call the target
-    // The function is exposed via __exports, then called with args
-    const wrappedCode = `
-${fileContent}
-
-// Expose the target function and call it
-if (typeof ${functionName} === 'function') {
-  return await ${functionName}(${JSON.stringify(args ?? {})});
-} else {
-  throw new Error('Function "${functionName}" not found in "${filePath}". Available functions should be declared at the top level.');
-}
-`
-
     // Authorization context: based on file authorization status.
     //
     // Every agent-side path to an authorized target is gated before this
@@ -150,13 +137,21 @@ if (typeof ${functionName} === 'function') {
     })
     // onAdfCall is bound to the file's authorization; toolConfig's copy
     // comes from the ambient context and can disagree.
-    const options = { handlerAuthorized: fileAuthorized, agent: this.agentId }
+    const options = {
+      handlerAuthorized: fileAuthorized,
+      agent: this.agentId,
+      call: {
+        fn: functionName,
+        arg: args ?? {},
+        missing: `Function "${functionName}" not found in "${filePath}". Available functions should be declared at the top level.`,
+      },
+    }
     // Run as a task, the lambda gets a sandbox of its own so cancelling the
     // task can terminate it without killing the warm per-file worker.
     const taskId = context?.taskId
     const result = await withSource(`lambda:${filePath}:${functionName}`, this.agentId, () => taskId
-      ? this.codeSandboxService.executeIsolated(`${this.agentId}:task:${taskId}`, wrappedCode, timeout ?? this.maxTimeout, onAdfCall, toolConfig, { ...options, signal: context.signal })
-      : this.codeSandboxService.execute(`${this.agentId}:fn:${filePath}`, wrappedCode, timeout ?? this.maxTimeout, onAdfCall, toolConfig, options)
+      ? this.codeSandboxService.executeIsolated(`${this.agentId}:task:${taskId}`, fileContent, timeout ?? this.maxTimeout, onAdfCall, toolConfig, { ...options, signal: context.signal })
+      : this.codeSandboxService.execute(`${this.agentId}:fn:${filePath}`, fileContent, timeout ?? this.maxTimeout, onAdfCall, toolConfig, options)
     )
     const durationMs = +(performance.now() - t0).toFixed(2)
     emitUmbilicalEvent({

@@ -34,6 +34,7 @@ import { withSource } from '../runtime/execution-context'
 import { emitUmbilicalEvent } from '../runtime/emit-umbilical'
 import { withAuthorization } from '../runtime/authorization-context'
 import { loadLambdaSource } from '../runtime/ts-transpiler'
+import { liveExecutionTimeout } from '../runtime/live-execution-timeout'
 import { addressCheck, daemonGuardPort, guardedLookup } from '../utils/guarded-fetch'
 import { checkLiteralConnectTarget, type FetchGuardOptions } from '../utils/ssrf-guard'
 
@@ -1237,14 +1238,6 @@ export class WsConnectionManager {
       return
     }
 
-    // Same wrapping pattern as mesh-server handleApiRoute.
-    // Sandbox internally strips export/import keywords and wraps in async IIFE.
-    const wrappedCode = code + '\n\n' +
-      'if (typeof ' + fnName + ' === "function") {\n' +
-      '  return await ' + fnName + '(' + JSON.stringify(event) + ');\n' +
-      '} else {\n' +
-      '  throw new Error("WS lambda function ' + fnName + ' not found in ' + filePath + '");\n' +
-      '}'
     const sandboxId = `${conn.agentFilePath}:ws`
     // Bind authorization to the WS lambda's own source file — otherwise
     // handleCall falls back to the sticky isAuthorized field and the lambda
@@ -1255,9 +1248,6 @@ export class WsConnectionManager {
       withAuthorization(fileAuthorized, () => callHandler.handleCall(method, args))
 
     try {
-      const wsConfig = workspace.getAgentConfig()
-      const timeout = wsConfig.limits?.execution_timeout_ms
-
       const t0 = performance.now()
       emitUmbilicalEvent({
         event_type: 'lambda.started',
@@ -1266,8 +1256,11 @@ export class WsConnectionManager {
         payload: { lambda_path: filePath, function_name: fnName, kind: 'ws', connection_id: conn.id }
       })
       const result = await withSource(`lambda:${filePath}:${fnName}`, agentId, () =>
-        codeSandbox.execute(sandboxId, wrappedCode, timeout, onAdfCall, { ...toolConfig, isAuthorized: fileAuthorized },
-          { handlerAuthorized: fileAuthorized, agent: conn.agentFilePath })
+        codeSandbox.execute(sandboxId, code, liveExecutionTimeout(workspace)(), onAdfCall, { ...toolConfig, isAuthorized: fileAuthorized }, {
+          handlerAuthorized: fileAuthorized,
+          agent: conn.agentFilePath,
+          call: { fn: fnName, arg: event, missing: `WS lambda function ${fnName} not found in ${filePath}` },
+        })
       )
       const durationMs = +(performance.now() - t0).toFixed(2)
       if (result.error) {
