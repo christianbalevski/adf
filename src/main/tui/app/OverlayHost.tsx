@@ -1,4 +1,4 @@
-import type { ComponentType } from 'react'
+import { Suspense, type ComponentType } from 'react'
 import { Box, Text } from 'ink'
 import { useTheme } from './theme'
 import { useShell } from './shell-context'
@@ -6,7 +6,7 @@ import { HelpOverlay, Palette } from './palette'
 import { useStore } from '../state/store'
 import { useTopOverlay } from '../state/hooks'
 import { Confirm, Modal } from '../ui/Modal'
-import type { OverlayProps } from '../views/types'
+import { lazyOverlay, type OverlayProps } from '../views/types'
 import { IdentityDialog } from '../identity/IdentityDialog'
 import { NewAgentDialog } from '../identity/NewAgentDialog'
 import { IDENTITY_OVERLAY, NEW_AGENT_OVERLAY } from '../identity/model'
@@ -19,10 +19,7 @@ import { ProviderDialog } from '../setup/ProviderDialog'
 import { WELCOME_OVERLAY } from '../setup/welcome'
 import { CHANNELS_OVERLAY } from '../setup/channels'
 import { PROVIDER_OVERLAY } from '../setup/provider'
-import { McpDialog } from '../setup/McpDialog'
 import { MCP_OVERLAY } from '../setup/mcp'
-import { TemplatesDialog } from '../templates/TemplatesDialog'
-import { SkillsDialog } from '../skills/SkillsDialog'
 import { ContextDialog } from '../context/ContextDialog'
 
 export { SHELL_KEYS } from './shell-keys'
@@ -62,9 +59,9 @@ const BUILTIN_OVERLAYS: Record<string, ComponentType<OverlayProps>> = {
   [WELCOME_OVERLAY]: WelcomeDialog,
   [CHANNELS_OVERLAY]: ChannelsDialog,
   [PROVIDER_OVERLAY]: ProviderDialog,
-  [MCP_OVERLAY]: McpDialog,
-  templates: TemplatesDialog,
-  skills: SkillsDialog,
+  [MCP_OVERLAY]: lazyOverlay(async () => (await import('../setup/McpDialog')).McpDialog),
+  templates: lazyOverlay(async () => (await import('../templates/TemplatesDialog')).TemplatesDialog),
+  skills: lazyOverlay(async () => (await import('../skills/SkillsDialog')).SkillsDialog),
   context: ContextDialog,
 }
 
@@ -85,7 +82,9 @@ export function OverlayHost({ width, height }: { width: number; height: number }
   const Render = Component ?? Unknown
   return (
     <Box position="absolute" top={0} left={0} width={width} height={height} alignItems="center" justifyContent="center">
-      <Render key={overlay.id} overlay={overlay} close={close} width={width} height={height} />
+      <Suspense fallback={null}>
+        <Render key={overlay.id} overlay={overlay} close={close} width={width} height={height} />
+      </Suspense>
     </Box>
   )
 }

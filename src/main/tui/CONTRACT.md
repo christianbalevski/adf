@@ -80,7 +80,7 @@ interface ViewDefinition {
   prompt?: PromptConfig | false                     // shell prompt config; false hides it
   keyHints?: KeyHintSpec[] | ((scope: CommandScope) => KeyHintSpec[])  // status bar
   commands?: SlashCommand[]; actions?: PaletteAction[]
-  overlays?: Record<string, ComponentType<OverlayProps>>  // kind '<id>.<name>'
+  overlays?: Record<string, ComponentType<OverlayProps>>  // kind '<id>.<name>'; lazyOverlay(() => import(...)) keeps a heavy dialog off startup
 }
 interface ViewProps { width: number; height: number; focused: boolean }   // focused = main zone (false while the tab bar has focus)
 interface SidebarProps { width: number; height: number; focused: boolean }
