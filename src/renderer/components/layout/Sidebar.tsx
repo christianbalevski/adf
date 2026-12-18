@@ -51,11 +51,10 @@ type RowRuntime = RuntimeId | undefined
 /** The key of an agent of `runtimeId` in the spinner sets, queues and maps: its path on This computer. */
 const rowKey = (runtimeId: RowRuntime, filePath: string): string => agentKey({ runtimeId, filePath })
 
-/** Why another runtime's row does not drag out (multi-runtime.md §8.3): a drag-out is a file of this computer. */
 /**
- * The open agent's config fields a row shows, as primitives: AgentConfig
- * replaces the config object on every keystroke, and a row selecting it
- * re-rendered on each.
+ * The open agent's config fields a row shows, compared one by one
+ * (useShallow): AgentConfig replaces the config object on every keystroke,
+ * and a row selecting it re-rendered on each.
  */
 const selectRowConfig = (s: { config: AgentConfig | null }) => ({
   autonomous: s.config?.autonomous,
@@ -65,6 +64,7 @@ const selectRowConfig = (s: { config: AgentConfig | null }) => ({
   sendMode: s.config?.messaging?.mode,
 })
 
+/** Why another runtime's row does not drag out (multi-runtime.md §8.3): a drag-out is a file of this computer. */
 export const REMOTE_DRAG_TIP = 'Drag out: Local only'
 
 /**

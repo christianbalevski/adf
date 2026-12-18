@@ -281,11 +281,14 @@ export function AgentFiles() {
   // db_execute, lambdas, drops), so counts and expanded rows stay current.
   // Every db_execute signals, so an agent inserting in a loop costs one
   // refetch per batch, not one per row.
+  const expandedTableRef = useRef(expandedTable)
+  expandedTableRef.current = expandedTable
   useEffect(() => {
     const refresh = createBatchedRefresh(() => {
       fetchTables()
-      if (expandedTable) {
-        openApi()?.queryLocalTable(expandedTable, 50).then((result) => {
+      const table = expandedTableRef.current
+      if (table) {
+        openApi()?.queryLocalTable(table, 50).then((result) => {
           if (result) setTableData({ columns: result.columns, rows: result.rows })
         })
       }
@@ -297,7 +300,7 @@ export function AgentFiles() {
       refresh.cancel()
       unsubscribe?.()
     }
-  }, [fetchTables, expandedTable, runtime])
+  }, [fetchTables, runtime])
 
   useEffect(() => {
     if (editingPath && inputRef.current) {
@@ -540,14 +543,12 @@ export function AgentFiles() {
   [sort, visibleFiles, tree, filtering, expandedDirs])
 
   const scrollRef = useRef<HTMLDivElement>(null)
-  const listRef = useRef<HTMLDivElement>(null)
   const virtualizer = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => ROW_HEIGHT,
-    getItemKey: (index) => rows[index].node.path,
-    // The list starts below the new-file input, inside the scroller.
-    scrollMargin: listRef.current?.offsetTop ?? 0,
+    // A file `a` and a folder `a` (holding `a/b`) can share a path.
+    getItemKey: (index) => `${rows[index].node.isDir ? 'd' : 'f'}:${rows[index].node.path}`,
     overscan: 12,
   })
 
@@ -677,29 +678,30 @@ export function AgentFiles() {
         </div>
       </div>
 
+      {creatingFile && (
+        <div className="flex items-center gap-1 px-3 pb-1">
+          <input
+            ref={newFileInputRef}
+            value={newFilePath}
+            onChange={(e) => setNewFilePath(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') handleCreateFile()
+              else if (e.key === 'Escape') {
+                setCreatingFile(false)
+                setNewFilePath('')
+              }
+            }}
+            onBlur={handleCreateFile}
+            placeholder="path/to/file.txt"
+            className="flex-1 text-xs px-2 py-1 border border-blue-400 rounded bg-white dark:bg-neutral-900 text-neutral-800 dark:text-neutral-200 outline-none min-w-0"
+          />
+        </div>
+      )}
+
       {/* Scrollable file list */}
       <div ref={scrollRef} className="relative flex-1 overflow-y-auto min-h-0">
       <div className="px-3 pb-3 space-y-0.5">
-        {creatingFile && (
-          <div className="flex items-center gap-1 mb-1">
-            <input
-              ref={newFileInputRef}
-              value={newFilePath}
-              onChange={(e) => setNewFilePath(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') handleCreateFile()
-                else if (e.key === 'Escape') {
-                  setCreatingFile(false)
-                  setNewFilePath('')
-                }
-              }}
-              onBlur={handleCreateFile}
-              placeholder="path/to/file.txt"
-              className="flex-1 text-xs px-2 py-1 border border-blue-400 rounded bg-white dark:bg-neutral-900 text-neutral-800 dark:text-neutral-200 outline-none min-w-0"
-            />
-          </div>
-        )}
-        <div ref={listRef} className="relative" style={{ height: virtualizer.getTotalSize() }}>
+        <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
           {virtualizer.getVirtualItems().map((item) => {
             const { node, depth } = rows[item.index]
             const collapsed = !filtering && !expandedDirs.has(node.path)
@@ -709,7 +711,7 @@ export function AgentFiles() {
                 data-index={item.index}
                 ref={virtualizer.measureElement}
                 className="absolute left-0 top-0 w-full pb-0.5"
-                style={{ transform: `translateY(${item.start - virtualizer.options.scrollMargin}px)` }}
+                style={{ transform: `translateY(${item.start}px)` }}
               >
                 {!node.isDir ? (
                   <FileRow file={node.file!} name={node.name} depth={depth} onClick={handleFileClick} onDoubleClick={handleFileDoubleClick} />

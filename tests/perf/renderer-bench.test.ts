@@ -9,8 +9,9 @@ import type { FleetAgentStatus } from '../../src/shared/types/ipc.types'
 
 /**
  * Studio-side micro-benchmarks for the renderer perf review (opt-in:
- * RUN_BENCH=1). Results go to BENCH_OUT as JSON when set. Every op also runs
- * against the code before the review, for a before/after pair.
+ * RUN_BENCH=1). Results go to BENCH_OUT as JSON when set. The upload op
+ * times both encodings; mesh_upsert_keeps_identity is false on code that
+ * copies the fleet for an unchanged snapshot.
  */
 
 const RUN = process.env.RUN_BENCH === '1'

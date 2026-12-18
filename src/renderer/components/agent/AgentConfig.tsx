@@ -23,6 +23,7 @@ import { Dialog } from '../common/Dialog'
 import { ContextMenu, type ContextMenuItem } from '../common/ContextMenu'
 import { IconPicker } from '../common/IconPicker'
 import { Tooltip } from '../common/Tooltip'
+import { createBatchedRefresh } from '../../utils/agent-files'
 import { pickAgentIcon } from '../../../shared/constants/agent-icons'
 import { loopColor } from '../../utils/loop-color'
 import { grantableLoopTools, newLoop, newLoopBlocker } from '../../utils/new-loop'
@@ -877,10 +878,14 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
     }
     fetchLocalTables()
     // Live refresh when the agent creates/drops tables while this panel is open
+    const refresh = createBatchedRefresh(fetchLocalTables, 300)
     const unsubscribe = openApi()?.onWorkspaceDataChanged?.(({ scope }) => {
-      if (scope === 'tables') fetchLocalTables()
+      if (scope === 'tables') refresh.trigger()
     })
-    return () => unsubscribe?.()
+    return () => {
+      refresh.cancel()
+      unsubscribe?.()
+    }
   }, [filePath, openRuntime])
 
   // Fetch known agents from the mesh for the allow/block list DID picker
