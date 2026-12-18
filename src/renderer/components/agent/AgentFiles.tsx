@@ -1,4 +1,5 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef, memo } from 'react'
+import { useVirtualizer } from '@tanstack/react-virtual'
 import { useDocumentStore } from '../../stores/document.store'
 import { useEditorTabsStore } from '../../stores/editor-tabs.store'
 import { Dialog } from '../common/Dialog'
@@ -10,7 +11,8 @@ import { useWorkspaceImage } from '../editor/ImageViewer'
 import type { AgentExecutionEvent } from '../../../shared/types/ipc.types'
 import { useDockPanelState } from '../../stores/dock-panel-state'
 import { absoluteTime, relativeTime, toEpochMs } from '../../utils/relative-time'
-import { createDebouncedRefresh, isFileUpdatedEvent, loadFilesSort, saveFilesSort, sortByRecent, type FilesSort } from '../../utils/agent-files'
+import { buildFileTree, createBatchedRefresh, flattenFileTree, isFileUpdatedEvent, loadFilesSort, saveFilesSort, sortByRecent, type FileTreeNode, type FilesSort } from '../../utils/agent-files'
+import { useNow } from '../../hooks/useNow'
 import { openApi, useOpenRuntime } from '../../utils/runtime-api'
 
 type FileProtectionLevel = 'read_only' | 'no_delete' | 'none'
@@ -34,69 +36,16 @@ interface LocalTable {
  *  shows a getting-started hint with the docs link. */
 const SEEDED_FILES = new Set(['README.md', 'mind.md', 'soul.md'])
 
-interface FileTreeNode {
-  name: string
-  path: string
-  isDir: boolean
-  children: FileTreeNode[]
-  file?: FileEntry
-}
+type FileNode = FileTreeNode<FileEntry>
 
-function buildFileTree(files: FileEntry[]): FileTreeNode[] {
-  const rootFiles: FileTreeNode[] = []
-  const dirMap = new Map<string, FileEntry[]>()
+/** Refetches after change signals run at most this often. */
+const REFRESH_MS = 300
+/** A list row's height before it is measured (py-1 text-xs plus the gap). */
+const ROW_HEIGHT = 26
 
-  for (const file of files) {
-    const slashIdx = file.path.indexOf('/')
-    if (slashIdx === -1) {
-      rootFiles.push({ name: file.path, path: file.path, isDir: false, children: [], file })
-    } else {
-      const topDir = file.path.slice(0, slashIdx)
-      if (!dirMap.has(topDir)) dirMap.set(topDir, [])
-      dirMap.get(topDir)!.push(file)
-    }
-  }
-
-  function buildSubtree(entries: FileEntry[], prefix: string): FileTreeNode[] {
-    const localFiles: FileTreeNode[] = []
-    const subDirMap = new Map<string, FileEntry[]>()
-
-    for (const file of entries) {
-      const rest = file.path.slice(prefix.length + 1)
-      const slashIdx = rest.indexOf('/')
-      if (slashIdx === -1) {
-        localFiles.push({ name: rest, path: file.path, isDir: false, children: [], file })
-      } else {
-        const subDir = rest.slice(0, slashIdx)
-        if (!subDirMap.has(subDir)) subDirMap.set(subDir, [])
-        subDirMap.get(subDir)!.push(file)
-      }
-    }
-
-    const dirNodes: FileTreeNode[] = Array.from(subDirMap.entries())
-      .sort(([a], [b]) => a.localeCompare(b))
-      .map(([name, children]) => ({
-        name,
-        path: `${prefix}/${name}`,
-        isDir: true,
-        children: buildSubtree(children, `${prefix}/${name}`),
-      }))
-
-    localFiles.sort((a, b) => a.name.localeCompare(b.name))
-    return [...dirNodes, ...localFiles]
-  }
-
-  const topDirNodes: FileTreeNode[] = Array.from(dirMap.entries())
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([name, children]) => ({
-      name,
-      path: name,
-      isDir: true,
-      children: buildSubtree(children, name),
-    }))
-
-  rootFiles.sort((a, b) => a.name.localeCompare(b.name))
-  return [...topDirNodes, ...rootFiles]
+/** The previous value while the refetched one has the same content, so an unchanged list re-renders nothing. */
+function keepIfSame<T>(prev: T, next: T): T {
+  return JSON.stringify(prev) === JSON.stringify(next) ? prev : next
 }
 
 function formatSize(bytes: number): string {
@@ -148,6 +97,104 @@ function formatDate(iso: string): string {
   })
 }
 
+/** Reads the clock itself: a minute passing re-renders the visible time cells, not the list. */
+function FileTime({ updatedAt }: { updatedAt: string }) {
+  const now = useNow(60_000)
+  const at = toEpochMs(updatedAt)
+  return (
+    <span className="text-[10px] text-[var(--adf-ui-text-subtle)] shrink-0 tabular-nums" title={`Modified ${absoluteTime(at)}`}>
+      {relativeTime(at, now)}
+    </span>
+  )
+}
+
+const FileRow = memo(function FileRow({ file, name, depth, onClick, onDoubleClick }: {
+  file: FileEntry
+  name: string
+  depth: number
+  onClick: (file: FileEntry) => void
+  onDoubleClick: (path: string) => void
+}) {
+  return (
+    <div
+      className="flex items-center gap-2 px-2 py-1 rounded hover:bg-neutral-50 dark:hover:bg-neutral-800 cursor-pointer"
+      style={{ paddingLeft: `${8 + depth * 16}px` }}
+      onClick={() => onClick(file)}
+      onDoubleClick={(e) => {
+        e.stopPropagation()
+        onDoubleClick(file.path)
+      }}
+      title={`Click to preview, double-click to open in editor: ${file.path}`}
+    >
+      <span className="text-xs truncate flex-1 min-w-0 text-neutral-700 dark:text-neutral-300">
+        {name}
+      </span>
+      <span className="text-[10px] text-[var(--adf-ui-text-subtle)] shrink-0">
+        {formatSize(file.size)}
+      </span>
+      <FileTime updatedAt={file.updated_at} />
+      {file.authorized && (
+        <span className="shrink-0 px-1.5 py-0.5 text-[10px] rounded bg-green-100 dark:bg-green-900/30 text-green-600 dark:text-green-400">
+          authorized
+        </span>
+      )}
+      {file.protection !== 'none' && (
+        <span
+          className={`shrink-0 px-1.5 py-0.5 text-[10px] rounded ${
+            file.protection === 'read_only'
+              ? 'bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400'
+              : 'bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400'
+          }`}
+        >
+          {file.protection === 'read_only' ? 'read-only' : 'no-delete'}
+        </span>
+      )}
+    </div>
+  )
+})
+
+const FolderRow = memo(function FolderRow({ node, depth, collapsed, onToggle, onNameClick, onNameDoubleClick }: {
+  node: FileNode
+  depth: number
+  collapsed: boolean
+  onToggle: (path: string) => void
+  onNameClick: (path: string, clicks: number) => void
+  onNameDoubleClick: (path: string) => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={() => onToggle(node.path)}
+      aria-expanded={!collapsed}
+      className="flex items-center gap-1.5 w-full px-2 py-1 rounded text-left hover:bg-neutral-50 dark:hover:bg-neutral-800 cursor-pointer"
+      style={{ paddingLeft: `${8 + depth * 16}px` }}
+    >
+      <span className="text-[10px] text-[var(--adf-ui-text-subtle)] w-3 text-center shrink-0">
+        {collapsed ? '\u25B6' : '\u25BC'}
+      </span>
+      <span
+        className="flex items-center gap-1.5 flex-1 min-w-0"
+        onClick={(e) => {
+          e.stopPropagation()
+          onNameClick(node.path, e.detail)
+        }}
+        onDoubleClick={() => onNameDoubleClick(node.path)}
+        title="Double-click to rename folder"
+      >
+        <span className="text-[10px] text-[var(--adf-ui-text-subtle)] shrink-0">
+          {collapsed ? '\uD83D\uDCC1' : '\uD83D\uDCC2'}
+        </span>
+        <span className="text-xs font-medium text-neutral-600 dark:text-neutral-400 truncate">
+          {node.name}
+        </span>
+      </span>
+      <span className="text-[10px] text-[var(--adf-ui-text-subtle)] shrink-0 ml-auto">
+        {node.fileCount}
+      </span>
+    </button>
+  )
+})
+
 export function AgentFiles() {
   const filePath = useDocumentStore((s) => s.filePath)
   const [files, setFiles] = useState<FileEntry[]>([])
@@ -169,12 +216,6 @@ export function AgentFiles() {
   const [fileFilter, setFileFilter] = useDockPanelState('files', 'filter', '')
   const [sort, setSortState] = useState<FilesSort>(loadFilesSort)
   const setSort = useCallback((next: FilesSort) => { setSortState(next); saveFilesSort(next) }, [])
-  // Relative times re-render once a minute; nothing is fetched for it.
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const timer = setInterval(() => setNow(Date.now()), 60_000)
-    return () => clearInterval(timer)
-  }, [])
   const inputRef = useRef<HTMLInputElement>(null)
   const newFileInputRef = useRef<HTMLInputElement>(null)
   const folderRenameRef = useRef<HTMLInputElement>(null)
@@ -198,20 +239,15 @@ export function AgentFiles() {
     })
   }, [setExpandedDirs])
 
-  const countFiles = useCallback((node: FileTreeNode): number => {
-    if (!node.isDir) return 1
-    return node.children.reduce((sum, child) => sum + countFiles(child), 0)
-  }, [])
-
   const fetchFiles = useCallback(() => {
     openApi()?.getInternalFiles().then((result) => {
-      setFiles(result?.files ?? [])
+      setFiles((prev) => keepIfSame(prev, result?.files ?? []))
     })
   }, [])
 
   const fetchTables = useCallback(() => {
     openApi()?.listLocalTables().then((result) => {
-      setTables(result?.tables ?? [])
+      setTables((prev) => keepIfSame(prev, result?.tables ?? []))
     })
   }, [])
 
@@ -224,10 +260,10 @@ export function AgentFiles() {
   // Live file list: the agent, a lambda, the shell, another client or the
   // daemon API writing, deleting or renaming a file. `file_updated` is the
   // runtime's text-write event; the workspace `files` scope covers every
-  // writer, binary files, deletes and renames. One debounced refetch per burst.
+  // writer, binary files, deletes and renames. One refetch per burst.
   const runtime = useOpenRuntime()
   useEffect(() => {
-    const refresh = createDebouncedRefresh(fetchFiles, 300)
+    const refresh = createBatchedRefresh(fetchFiles, REFRESH_MS)
     const offEvent = openApi()?.onAgentEvent?.((event: AgentExecutionEvent) => {
       if (isFileUpdatedEvent(event)) refresh.trigger()
     })
@@ -243,17 +279,24 @@ export function AgentFiles() {
 
   // Live refresh: workspace pushes a signal whenever tables mutate (agent
   // db_execute, lambdas, drops), so counts and expanded rows stay current.
+  // Every db_execute signals, so an agent inserting in a loop costs one
+  // refetch per batch, not one per row.
   useEffect(() => {
-    const unsubscribe = openApi()?.onWorkspaceDataChanged?.(({ scope }) => {
-      if (scope !== 'tables') return
+    const refresh = createBatchedRefresh(() => {
       fetchTables()
       if (expandedTable) {
         openApi()?.queryLocalTable(expandedTable, 50).then((result) => {
           if (result) setTableData({ columns: result.columns, rows: result.rows })
         })
       }
+    }, REFRESH_MS)
+    const unsubscribe = openApi()?.onWorkspaceDataChanged?.(({ scope }) => {
+      if (scope === 'tables') refresh.trigger()
     })
-    return () => unsubscribe?.()
+    return () => {
+      refresh.cancel()
+      unsubscribe?.()
+    }
   }, [fetchTables, expandedTable, runtime])
 
   useEffect(() => {
@@ -363,6 +406,27 @@ export function AgentFiles() {
     }
   }, [])
 
+  const handleViewFile = useCallback(async (meta: FileEntry) => {
+    const result = await openApi()?.readInternalFile(meta.path)
+    if (result?.content != null) {
+      setViewingFile({ path: meta.path, content: result.content, binary: result.binary, meta })
+    }
+  }, [])
+
+  // A click previews after a pause, so a double-click opens the editor instead.
+  const handleFileClick = useCallback((file: FileEntry) => {
+    if (clickTimerRef.current) clearTimeout(clickTimerRef.current)
+    clickTimerRef.current = setTimeout(() => { void handleViewFile(file) }, 250)
+  }, [handleViewFile])
+
+  const handleFileDoubleClick = useCallback((path: string) => {
+    if (clickTimerRef.current) {
+      clearTimeout(clickTimerRef.current)
+      clickTimerRef.current = null
+    }
+    void handleOpenInEditor(path)
+  }, [handleOpenInEditor])
+
   const handleDelete = async (path: string) => {
     if (!window.confirm(`Delete ${path}? This cannot be undone.`)) return
     await deleteAgentFile(path)
@@ -388,13 +452,13 @@ export function AgentFiles() {
     setRenamingFolder(null)
   }
 
-  const startFolderRename = (folderPath: string) => {
+  const startFolderRename = useCallback((folderPath: string) => {
     setRenamingFolder(folderPath)
     // Only edit the last segment (folder name), not the full path
     const lastSlash = folderPath.lastIndexOf('/')
     setFolderRenameValue(lastSlash === -1 ? folderPath : folderPath.slice(lastSlash + 1))
     setEditingPath(null)
-  }
+  }, [])
 
   const commitRename = async () => {
     if (!editingPath || editValue === editingPath) {
@@ -440,14 +504,6 @@ export function AgentFiles() {
     }
   }
 
-  const handleViewFile = async (path: string) => {
-    const result = await openApi()?.readInternalFile(path)
-    const meta = files.find((f) => f.path === path)
-    if (result?.content != null && meta) {
-      setViewingFile({ path, content: result.content, binary: result.binary, meta })
-    }
-  }
-
   const toggleTable = async (name: string) => {
     if (expandedTable === name) {
       setExpandedTable(null)
@@ -476,10 +532,46 @@ export function AgentFiles() {
     [files, filtering, filterQuery]
   )
   const onlySeededFiles = files.length > 0 && files.every((f) => SEEDED_FILES.has(f.path))
-  // Rebuilding the tree in the render body ran the whole walk on every
-  // keystroke in the filter box (and on every unrelated state change).
   const tree = useMemo(() => buildFileTree(visibleFiles), [visibleFiles])
-  const recent = useMemo(() => (sort === 'recent' ? sortByRecent(visibleFiles) : []), [sort, visibleFiles])
+  // The rows on screen. Recent: one flat list, newest change first, full paths.
+  const rows = useMemo(() => sort === 'recent'
+    ? sortByRecent(visibleFiles).map((file) => ({ node: { name: file.path, path: file.path, isDir: false, children: [], fileCount: 1, file } as FileNode, depth: 0 }))
+    : flattenFileTree(tree, (dir) => filtering || expandedDirs.has(dir)),
+  [sort, visibleFiles, tree, filtering, expandedDirs])
+
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const listRef = useRef<HTMLDivElement>(null)
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => ROW_HEIGHT,
+    getItemKey: (index) => rows[index].node.path,
+    // The list starts below the new-file input, inside the scroller.
+    scrollMargin: listRef.current?.offsetTop ?? 0,
+    overscan: 12,
+  })
+
+  const handleFolderToggle = useCallback((dirPath: string) => {
+    if (!filtering) toggleDir(dirPath)
+  }, [filtering, toggleDir])
+
+  const handleFolderNameClick = useCallback((dirPath: string, clicks: number) => {
+    if (filtering) return
+    const pending = folderClickTimersRef.current.get(dirPath)
+    clearTimeout(pending)
+    if (pending && clicks === 1) toggleDir(dirPath)
+    // Keep the row in place until a possible rename double-click.
+    folderClickTimersRef.current.set(dirPath, setTimeout(() => {
+      folderClickTimersRef.current.delete(dirPath)
+      toggleDir(dirPath)
+    }, 250))
+  }, [filtering, toggleDir])
+
+  const handleFolderNameDoubleClick = useCallback((dirPath: string) => {
+    clearTimeout(folderClickTimersRef.current.get(dirPath))
+    folderClickTimersRef.current.delete(dirPath)
+    startFolderRename(dirPath)
+  }, [startFolderRename])
 
   return (
     <div
@@ -586,7 +678,7 @@ export function AgentFiles() {
       </div>
 
       {/* Scrollable file list */}
-      <div className="flex-1 overflow-y-auto min-h-0">
+      <div ref={scrollRef} className="relative flex-1 overflow-y-auto min-h-0">
       <div className="px-3 pb-3 space-y-0.5">
         {creatingFile && (
           <div className="flex items-center gap-1 mb-1">
@@ -607,81 +699,27 @@ export function AgentFiles() {
             />
           </div>
         )}
-        {(() => {
-          const renderFileRow = (file: FileEntry, displayName: string, depth: number) => {
+        <div ref={listRef} className="relative" style={{ height: virtualizer.getTotalSize() }}>
+          {virtualizer.getVirtualItems().map((item) => {
+            const { node, depth } = rows[item.index]
+            const collapsed = !filtering && !expandedDirs.has(node.path)
             return (
               <div
-                key={file.path}
-                className="flex items-center gap-2 px-2 py-1 rounded hover:bg-neutral-50 dark:hover:bg-neutral-800 cursor-pointer"
-                style={{ paddingLeft: `${8 + depth * 16}px` }}
-                onClick={() => {
-                  if (clickTimerRef.current) clearTimeout(clickTimerRef.current)
-                  clickTimerRef.current = setTimeout(() => {
-                    handleViewFile(file.path)
-                  }, 250)
-                }}
-                onDoubleClick={(e) => {
-                  e.stopPropagation()
-                  if (clickTimerRef.current) {
-                    clearTimeout(clickTimerRef.current)
-                    clickTimerRef.current = null
-                  }
-                  handleOpenInEditor(file.path)
-                }}
-                title={`Click to preview, double-click to open in editor: ${file.path}`}
+                key={item.key}
+                data-index={item.index}
+                ref={virtualizer.measureElement}
+                className="absolute left-0 top-0 w-full pb-0.5"
+                style={{ transform: `translateY(${item.start - virtualizer.options.scrollMargin}px)` }}
               >
-                <span className="text-xs truncate flex-1 min-w-0 text-neutral-700 dark:text-neutral-300">
-                  {displayName}
-                </span>
-                <span className="text-[10px] text-[var(--adf-ui-text-subtle)] shrink-0">
-                  {formatSize(file.size)}
-                </span>
-                <span
-                  className="text-[10px] text-[var(--adf-ui-text-subtle)] shrink-0 tabular-nums"
-                  title={`Modified ${absoluteTime(toEpochMs(file.updated_at))}`}
-                >
-                  {relativeTime(toEpochMs(file.updated_at), now)}
-                </span>
-                {file.authorized && (
-                  <span className="shrink-0 px-1.5 py-0.5 text-[10px] rounded bg-green-100 dark:bg-green-900/30 text-green-600 dark:text-green-400">
-                    authorized
-                  </span>
-                )}
-                {file.protection !== 'none' && (
-                  <span
-                    className={`shrink-0 px-1.5 py-0.5 text-[10px] rounded ${
-                      file.protection === 'read_only'
-                        ? 'bg-red-100 dark:bg-red-900/30 text-red-600 dark:text-red-400'
-                        : 'bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400'
-                    }`}
-                  >
-                    {file.protection === 'read_only' ? 'read-only' : 'no-delete'}
-                  </span>
-                )}
-              </div>
-            )
-          }
-
-          const renderNode = (node: FileTreeNode, depth: number): React.ReactNode => {
-            if (!node.isDir) {
-              return renderFileRow(node.file!, node.name, depth)
-            }
-
-            const isCollapsed = !filtering && !expandedDirs.has(node.path)
-            const fileCount = countFiles(node)
-
-            return (
-              <div key={node.path}>
-                {renamingFolder === node.path ? (
-                  <div
-                    className="flex items-center gap-1.5 px-2 py-1"
-                    style={{ paddingLeft: `${8 + depth * 16}px` }}
-                  >
+                {!node.isDir ? (
+                  <FileRow file={node.file!} name={node.name} depth={depth} onClick={handleFileClick} onDoubleClick={handleFileDoubleClick} />
+                ) : renamingFolder === node.path ? (
+                  <div className="flex items-center gap-1.5 px-2 py-1" style={{ paddingLeft: `${8 + depth * 16}px` }}>
                     <span className="text-[10px] text-[var(--adf-ui-text-subtle)] w-3 text-center shrink-0">
-                      {isCollapsed ? '\u25B6' : '\u25BC'}
+                      {collapsed ? '\u25B6' : '\u25BC'}
                     </span>
                     <span className="text-[10px] text-[var(--adf-ui-text-subtle)] shrink-0">
-                      {isCollapsed ? '\uD83D\uDCC1' : '\uD83D\uDCC2'}
+                      {collapsed ? '\uD83D\uDCC1' : '\uD83D\uDCC2'}
                     </span>
                     <input
                       ref={folderRenameRef}
@@ -693,60 +731,19 @@ export function AgentFiles() {
                     />
                   </div>
                 ) : (
-                  <button
-                    type="button"
-                    onClick={() => { if (!filtering) toggleDir(node.path) }}
-                    aria-expanded={!isCollapsed}
-                    className="flex items-center gap-1.5 w-full px-2 py-1 rounded text-left hover:bg-neutral-50 dark:hover:bg-neutral-800 cursor-pointer"
-                    style={{ paddingLeft: `${8 + depth * 16}px` }}
-                  >
-                    <span
-                      className="text-[10px] text-[var(--adf-ui-text-subtle)] w-3 text-center shrink-0"
-                    >
-                      {isCollapsed ? '\u25B6' : '\u25BC'}
-                    </span>
-                    <span
-                      className="flex items-center gap-1.5 flex-1 min-w-0"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        if (filtering) return
-                        const pending = folderClickTimersRef.current.get(node.path)
-                        clearTimeout(pending)
-                        if (pending && e.detail === 1) toggleDir(node.path)
-                        // Keep the row in place until a possible rename double-click.
-                        folderClickTimersRef.current.set(node.path, setTimeout(() => {
-                          folderClickTimersRef.current.delete(node.path)
-                          toggleDir(node.path)
-                        }, 250))
-                      }}
-                      onDoubleClick={() => {
-                        clearTimeout(folderClickTimersRef.current.get(node.path))
-                        folderClickTimersRef.current.delete(node.path)
-                        startFolderRename(node.path)
-                      }}
-                      title="Double-click to rename folder"
-                    >
-                      <span className="text-[10px] text-[var(--adf-ui-text-subtle)] shrink-0">
-                        {isCollapsed ? '\uD83D\uDCC1' : '\uD83D\uDCC2'}
-                      </span>
-                      <span className="text-xs font-medium text-neutral-600 dark:text-neutral-400 truncate">
-                        {node.name}
-                      </span>
-                    </span>
-                    <span className="text-[10px] text-[var(--adf-ui-text-subtle)] shrink-0 ml-auto">
-                      {fileCount}
-                    </span>
-                  </button>
+                  <FolderRow
+                    node={node}
+                    depth={depth}
+                    collapsed={collapsed}
+                    onToggle={handleFolderToggle}
+                    onNameClick={handleFolderNameClick}
+                    onNameDoubleClick={handleFolderNameDoubleClick}
+                  />
                 )}
-                {!isCollapsed && node.children.map((child) => renderNode(child, depth + 1))}
               </div>
             )
-          }
-
-          // Recent: one flat list, newest change first, full paths.
-          if (sort === 'recent') return recent.map((file) => renderFileRow(file, file.path, 0))
-          return tree.map((node) => renderNode(node, 0))
-        })()}
+          })}
+        </div>
         {files.length === 0 && (
           <div className="text-center py-2">
             <p className="text-xs text-[var(--adf-ui-text-subtle)]">
