@@ -14,6 +14,7 @@ import { afterAll, describe, it } from 'vitest'
 import { ThemeContext, createTheme } from '../../src/main/tui/app/theme'
 import { TranscriptItemView } from '../../src/main/tui/views/chat/Transcript'
 import { itemHeight } from '../../src/main/tui/views/chat/model'
+import { parseBlocks } from '../../src/main/tui/ui/Markdown'
 import { initialState, tuiReducer } from '../../src/main/tui/state/reducer'
 import { createTuiStore } from '../../src/main/tui/state/store'
 import { DaemonClient } from '../../src/main/tui/api/client'
@@ -84,13 +85,18 @@ describe.skipIf(!RUN)('tui bench', () => {
     let text = ''
     for (let i = 0; text.length < 52_000; i++) text += (i % 10 === 0 ? '\n## Heading\n' : '') + (i % 7 === 0 ? '- item ' : '') + 'Some **bold** text with `code` and a [link](http://x.y) that goes on to fill the line. ' + (i % 3 === 0 ? '\n\n' : '\n')
     const ms: number[] = []
+    const both: number[] = []
     for (let i = 0; i < 200; i++) {
       const item: AssistantItem = { id: 'live', at: 1, kind: 'assistant', text: text + i, streaming: true }
       const start = performance.now()
       itemHeight(item, 120, { expanded: false, showThinking: false })
       ms.push(performance.now() - start)
+      // The frame's render parses the same text again.
+      parseBlocks(item.text)
+      both.push(performance.now() - start)
     }
     report('answer_52k_item_height_ms_median', median(ms.slice(20)))
+    report('answer_52k_measure_and_parse_ms_median', median(both.slice(20)))
   })
 
   it('applies a batch of 20 events onto a full event log', () => {

@@ -9,6 +9,7 @@ import { DaemonClient } from '../../src/main/tui/api/client'
 import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
 import { startMockDaemon, AGENT_1_ID, type MockDaemon } from './fixtures/mock-daemon'
 import { createFilesFetch, type FilesFixture } from './fixtures/files-daemon'
+import { LIVE_RELOAD_MS } from '../../src/main/tui/views/files/state'
 import { renderTui, type RenderedTui } from './fixtures/render'
 
 const KEY = { tab: '\t', enter: '\r', esc: '\u001b', down: '\u001b[B', up: '\u001b[A', right: '\u001b[C', left: '\u001b[D', backspace: '\u007f', del: '\u001b[3~' }
@@ -240,6 +241,19 @@ describe('files view', () => {
     mock.emit({ event_type: 'file.written', agent_id: AGENT_1_ID, loop: 'consolidator', payload: { path: 'mind.md', bytes: 30 } })
     const frame = await waitFor(tui, 'consolidated fact')
     expect(frame).toMatch(/Updated by agent-1 \(↻ consolidator\)/)
+  })
+
+  it('reloads the listing once for a burst of writes', async () => {
+    const tui = await mountFiles()
+    await waitFor(tui, 'mind.md')
+    const lists = () => fixture.requests.filter(r => /^GET \/agents\/[^/]+\/files$/.test(r)).length
+    const before = lists()
+    for (let i = 0; i < 10; i++) {
+      mock.emit({ event_type: 'file.written', agent_id: AGENT_1_ID, payload: { path: `notes/n${i}.md`, bytes: 1 } })
+      await new Promise(r => setTimeout(r, 15))
+    }
+    await new Promise(r => setTimeout(r, LIVE_RELOAD_MS + 150))
+    expect(lists() - before).toBe(1)
   })
 
   it('shows inbox, outbox and meta as read-only tabs', async () => {
