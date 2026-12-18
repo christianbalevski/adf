@@ -190,7 +190,8 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
       const previous = Object.fromEntries(Object.entries(state.agents).map(([id, a]) => [id, a.summary]))
       const tracked = state.tracked ? pruneLoaded(state.tracked, action.agents) : null
       // An unloaded agent's conversations go with it; its history reloads if it comes back.
-      const transcripts = Object.fromEntries(Object.entries(state.transcripts).filter(([key]) => agents[parseTranscriptKey(key).agentId]))
+      const kept = Object.entries(state.transcripts).filter(([key]) => agents[parseTranscriptKey(key).agentId])
+      const transcripts = kept.length === Object.keys(state.transcripts).length ? state.transcripts : Object.fromEntries(kept)
       const next = { ...state, agents, agentOrder, tracked, transcripts }
       if (action.initialSelection) {
         const { agentId, loop } = action.initialSelection
@@ -297,6 +298,8 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
     case 'transcript/loading':
       return patchTranscript(state, action.key, t => ({ ...t, loading: true, error: undefined }))
     case 'transcript/history':
+      // A read that outlived its agent (unloaded meanwhile) would bring its transcript back.
+      if (!state.agents[parseTranscriptKey(action.key).agentId]) return state
       return patchTranscript(state, action.key, t => {
         const page = historyToItems(action.entries)
         if (action.mode === 'prepend') {

@@ -131,6 +131,6 @@ export function useHistoryPage(agentId: string | null | undefined, loop: string,
   const rev = useLoopsRev()
   const tick = useEventTick(agentId ?? null, HISTORY_EVENTS)
   // Only follow live events on the newest page; an older page stays put while you read it.
-  const liveTick = offset === null ? tick : ''
+  const liveTick = offset === null ? tick : -1
   return useAsyncData(agentId ? c => c.loopHistory(agentId, { loop, limit, ...(offset !== null ? { offset } : {}) }) : null, [agentId, loop, offset, limit, rev, liveTick])
 }

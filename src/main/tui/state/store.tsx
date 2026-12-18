@@ -384,7 +384,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       endSession(client)
       for (const timer of debounced.values()) clearTimeout(timer)
       debounced.clear()
-      pendingFrames = []
+      dropFrames()
       staleTranscripts.clear()
       client = next
       plain = next
@@ -1026,19 +1026,24 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
   // stream renders once per batch, not once per socket read, so keys stay
   // responsive while events pour in. A frame after a quiet spell applies at once.
   let pendingFrames: DaemonEventFrame[] = []
-  let flushScheduled = false
+  let flushTimer: ReturnType<typeof setTimeout> | null = null
   let lastFlushAt = 0
-  const flushFrames = () => {
-    flushScheduled = false
-    lastFlushAt = Date.now()
+  const dropFrames = () => {
+    if (flushTimer) clearTimeout(flushTimer)
+    flushTimer = null
     const frames = pendingFrames
     pendingFrames = []
+    return frames
+  }
+  const flushFrames = () => {
+    lastFlushAt = Date.now()
+    const frames = dropFrames()
     if (frames.length) dispatch({ type: 'events', frames })
   }
 
   function onFrame(frame: DaemonEventFrame) {
     pendingFrames.push(frame)
-    if (!flushScheduled) { flushScheduled = true; setTimeout(flushFrames, Math.max(0, lastFlushAt + EVENT_FLUSH_MS - Date.now())) }
+    flushTimer ??= setTimeout(flushFrames, Math.max(0, lastFlushAt + EVENT_FLUSH_MS - Date.now()))
     const { event } = frame
     const agentId = event.agent_id
     switch (event.event_type) {
@@ -1391,7 +1396,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     void actions.refreshTracked()
     for (const [key, t] of Object.entries(state.transcripts)) {
       const { agentId, loop } = parseTranscriptKey(key)
-      if (state.agents[agentId] && t.loaded) refreshTranscript(agentId, loop)
+      if (t.loaded) refreshTranscript(agentId, loop)
     }
   }
 
@@ -1403,7 +1408,7 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     if (resumeFallback) { clearTimeout(resumeFallback); resumeFallback = null }
     if (webTick) { clearInterval(webTick); webTick = null }
     resetTracked()
-    pendingFrames = []
+    dropFrames()
     for (const timer of toastTimers.values()) clearTimeout(timer)
     for (const timer of debounced.values()) clearTimeout(timer)
     toastTimers.clear()

@@ -23,7 +23,6 @@ export interface McpOverlayProps {
   view?: 'detail' | 'logs'
 }
 
-
 /** Whether channel credentials can be sealed now (identity ready, or a daemon without identity routes). */
 export function channelsIdentityReady(store: Store): boolean {
   const identity = store.getState().identity

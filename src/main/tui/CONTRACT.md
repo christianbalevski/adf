@@ -203,7 +203,7 @@ useIdentity() ·
 useViewState(viewId, initial) · useThrottledSelector(selector, ms)` (re-renders
 at most every `ms`: firehose views like the event tail) · `useDaemonEvents(onEvents)`
 (each batch of new events, without re-rendering: views that refetch on events) ·
-`useCoalesced(fn, ms)` (runs `fn` at once, then at most once per `ms`: a refetch per burst); plus `useTuiSelector(selector, isEqual?)`,
+`useCoalesced(fn, ms)` (runs `fn` at once, then at most once per `ms`: a burst refetches at its start and once after); plus `useTuiSelector(selector, isEqual?)`,
 `shallowEqual`, `useStore()`, `useActions()`, `useClient()` from
 `state/store.tsx`.
 

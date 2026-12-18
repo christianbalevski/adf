@@ -26,7 +26,7 @@ import {
 
 interface TabProps { agentId: string; width: number; height: number; focused: boolean }
 
-/** Debounce for live reloads (a burst of hil/tool events reloads once). */
+/** Live reloads run at once, then at most once per this window while hil/tool events keep coming. */
 export const TASKS_RELOAD_MS = 250
 
 const FILTER_LABEL: Record<TaskFilter, string> = {

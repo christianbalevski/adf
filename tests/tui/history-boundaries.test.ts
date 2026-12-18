@@ -107,5 +107,8 @@ describe('transcript history boundaries', () => {
     let s = history(base(), [row(1)])
     s = tuiReducer(s, { type: 'agents/loaded', agents: [] })
     expect(s.transcripts[key]).toBeUndefined()
+    // A read that was in flight when it went does not bring it back.
+    s = history(s, [row(1)])
+    expect(s.transcripts[key]).toBeUndefined()
   })
 })

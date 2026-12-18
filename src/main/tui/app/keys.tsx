@@ -10,7 +10,7 @@
 // Components register with `useKeys(handler, { layer, active })`. A handler
 // returns true when it consumed the key.
 
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
+import { createContext, useContext, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import type { DOMElement, Key } from 'ink'
 import type { FocusZone } from '../state/types'
 import type { MouseEvent } from './terminal'
@@ -181,8 +181,8 @@ export function useKeys(handler: KeyHandler, options: UseKeysOptions): void {
   const activeRef = useRef(options.active !== false)
   handlerRef.current = handler
   activeRef.current = options.active !== false
-  // At commit, with the frame that shows the handler's component: passive
-  // effects can run later (a lazy dialog's do), and keys typed meanwhile would be lost.
+  // Register at commit: passive effects can run frames later (always on Ink's
+  // legacy root), and keys typed meanwhile would be dropped.
   useLayoutEffect(() => router.register(options.layer, handlerRef, activeRef), [router, options.layer])
 }
 
@@ -206,7 +206,7 @@ export function useWheel(ref: RefObject<DOMElement | null>, onWheel: WheelHandle
   handler.current = onWheel
   active.current = options.active !== false
   const layer = options.layer ?? 'main'
-  useEffect(() => router.registerWheel({ layer, ref, handler, active }), [router, layer, ref])
+  useLayoutEffect(() => router.registerWheel({ layer, ref, handler, active }), [router, layer, ref])
 }
 
 /**
@@ -220,7 +220,7 @@ export function useClick(ref: RefObject<DOMElement | null>, onClick: ClickHandle
   const active = useRef(options.active !== false)
   handler.current = onClick
   active.current = options.active !== false
-  useEffect(() => router.registerClick({ ref, handler, active }), [router, ref])
+  useLayoutEffect(() => router.registerClick({ ref, handler, active }), [router, ref])
 }
 
 // --- key helpers ---------------------------------------------------------------
