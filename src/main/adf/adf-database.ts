@@ -3501,8 +3501,7 @@ export class AdfDatabase {
     )
     // Every path under `from/`: the range ('0' follows '/') reads the path
     // index; the substr test keeps it exact in a UTF-16 file, whose BINARY
-    // order is not code point order. LIKE matched case-insensitively and read
-    // `_` and `%` in folder names as wildcards.
+    // order is not code point order.
     this.stmts.renameFolder = this.db.prepare(`
       UPDATE adf_files SET path = @to || substr(path, length(@from) + 1), authorized = 0, updated_at = @now
       WHERE path >= @from || '/' AND path < @from || '0' AND substr(path, 1, length(@from) + 1) = @from || '/'
@@ -4685,8 +4684,11 @@ export class AdfDatabase {
    * as `message_id`, or in `message_ids` (a delivery of several messages).
    */
   findOutboxByPlatformMessageId(messageId: string | number): string | null {
-    // The id as JSON writes it: instr() on it skips parsing the meta of rows that cannot match.
-    const needle = typeof messageId === 'string' ? JSON.stringify(messageId).slice(1, -1) : String(messageId)
+    // instr() on the id skips parsing the meta of rows that cannot match. Only
+    // for ids every JSON writer spells as is; others match on '' (every row).
+    const needle = typeof messageId === 'number' || (/^[\x20-\x7e]*$/.test(messageId) && !/["\\/]/.test(messageId))
+      ? String(messageId)
+      : ''
     const row = this.stmts.findOutboxByPlatformMessageId!.get(needle, messageId, messageId) as { id: string } | undefined
     return row?.id ?? null
   }
@@ -5191,31 +5193,31 @@ export class AdfDatabase {
 
   /**
    * The first `limit` rows of a read-only query and its full row count. Past
-   * `limit`, SQLite counts the rest with `count(*)` over the query, in the
-   * same read transaction, so a wide table is not read row by row. A query
-   * that cannot be wrapped (EXPLAIN) is counted by iterating it.
+   * `limit`, `count(*)` over the query counts the rest without reading each
+   * row; a query that cannot be wrapped (EXPLAIN) is read to the end. One
+   * read transaction, so the rows and the count see the same data.
    */
   querySQLPreview(sql: string, params: unknown[] | undefined, limit: number): { rows: unknown[]; total: number } {
     const stmt = this.db.prepare(sql)
     if (!stmt.readonly) throw new Error('Query preview requires a read-only statement')
     const args = params ?? []
-    let count: Database.Statement | null = null
-    try {
-      count = this.db.prepare(`SELECT count(*) FROM (${sql.replace(/[\s;]+$/, '')}\n)`).pluck()
-    } catch { /* counted below */ }
     return this.transaction(() => {
       const rows: unknown[] = []
-      let total = 0
-      let more = false
       for (const row of stmt.iterate(...args)) {
-        if (total < limit) rows.push(row)
-        else if (count) {
-          more = true
-          break
-        }
-        total++
+        if (rows.length === limit) break
+        rows.push(row)
       }
-      return { rows, total: count && more ? count.get(...args) as number : total }
+      if (rows.length < limit) return { rows, total: rows.length }
+      let end = sql.length
+      while (end > 0 && (sql[end - 1] === ';' || sql[end - 1].trim() === '')) end--
+      try {
+        const count = this.db.prepare(`SELECT count(*) FROM (${sql.slice(0, end)}\n)`).pluck()
+        return { rows, total: count.get(...args) as number }
+      } catch {
+        let total = 0
+        for (const _row of stmt.iterate(...args)) total++
+        return { rows, total }
+      }
     })
   }
 

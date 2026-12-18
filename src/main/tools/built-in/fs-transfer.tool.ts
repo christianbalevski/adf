@@ -18,7 +18,7 @@ import {
 import { join, dirname, relative, resolve, isAbsolute, posix, sep } from 'path'
 import { tmpdir } from 'os'
 import type { Tool } from '../tool.interface'
-import type { AdfWorkspace, FileWrite } from '../../adf/adf-workspace'
+import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import type { PodmanService } from '../../services/podman.service'
 import type { ComputeCapabilities } from './compute-target'
@@ -216,14 +216,14 @@ export class FsTransferTool implements Tool {
       return
     }
 
-    // Directory: read the tree, then write it in one transaction.
+    // Directory — walk and write each file
     const prefix = destPath.endsWith('/') ? destPath : destPath + '/'
-    const files: FileWrite[] = []
     await this.walkDir(staging, async (filePath) => {
-      const path = prefix + relative(staging, filePath)
-      files.push({ path, content: await readFile(filePath), mimeType: workspace.getMimeType(path) })
+      const relPath = relative(staging, filePath)
+      const vfsPath = prefix + relPath
+      const data = await readFile(filePath)
+      workspace.writeFileBuffer(vfsPath, data, workspace.getMimeType(vfsPath))
     })
-    workspace.writeFiles(files)
   }
 
   /** Sequential on purpose: preserves readdir order (and the resulting VFS

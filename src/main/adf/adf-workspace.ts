@@ -121,15 +121,6 @@ export function defaultProtection(path: string): FileProtectionLevel {
   return path === 'mind.md' || path === 'README.md' || path === 'document.md' ? 'no_delete' : 'none'
 }
 
-/** One file of a `writeFiles` batch. */
-export interface FileWrite {
-  path: string
-  content: Buffer
-  mimeType?: string
-  /** The protection of a new file (default: defaultProtection). An existing file keeps its own. */
-  protection?: FileProtectionLevel
-}
-
 /** One file of a `writeFilesAtomic` batch. Every file states its precondition. */
 export interface AtomicFileWrite {
   path: string
@@ -2142,26 +2133,22 @@ export class AdfWorkspace {
   }
 
   writeFile(relativePath: string, content: string, protection?: FileProtectionLevel): void {
-    this.writeFiles([{ path: relativePath, content: Buffer.from(content, 'utf-8'), mimeType: this.getMimeType(relativePath), protection }])
+    this.writeStoredFile(relativePath, Buffer.from(content, 'utf-8'), this.getMimeType(relativePath), protection)
   }
 
   writeFileBuffer(relativePath: string, content: Buffer, mimeType?: string): void {
-    this.writeFiles([{ path: relativePath, content, mimeType }])
+    this.writeStoredFile(relativePath, content, mimeType)
   }
 
-  /**
-   * Write files in one transaction. A new file gets `protection`, or
-   * defaultProtection; an existing file keeps its own. The notifications
-   * follow the commit (announceWrites).
-   */
-  writeFiles(files: ReadonlyArray<FileWrite>): void {
-    const written = this.db.transaction(() => files.map((file) => {
-      const meta = this.db.getFileMeta(file.path)
-      const previous = this.diffBase(file.path, meta)
-      this.db.writeFile(file.path, file.content, file.mimeType, file.protection ?? defaultProtection(file.path))
-      return { file, existed: !!meta, previous }
-    }))
-    this.announceWrites(written)
+  /** A new file gets `protection` (default: defaultProtection); an existing one keeps its own. */
+  private writeStoredFile(path: string, content: Buffer, mimeType: string | undefined, protection?: FileProtectionLevel): void {
+    // getFileMeta reads past the BLOB; created-vs-modified alone is a SELECT 1.
+    const meta = this.fileChangeMeta(path)
+    const existed = this.onFileChangeCallback ? meta !== null : this.db.fileExists(path)
+    const previous = this.diffBase(path, meta, mimeType ?? null)
+    this.db.writeFile(path, content, mimeType, protection ?? defaultProtection(path))
+    this.emitUmbilical('file.written', { path, bytes: content.length })
+    this.emitFileChange(path, existed ? 'modified' : 'created', content, previous, this.fileChangeMeta(path))
   }
 
   /**
@@ -2221,29 +2208,23 @@ export class AdfWorkspace {
             : staleRevision(file.path, current, file.expect.baseRevision, meta?.size ?? null)
           if (stale) throw new AtomicBatchError(staleRevisionMessage(stale), 'stale_revision', file.path, { ...stale })
         }
-        plan.push({ file, existed: !!meta, previous: this.diffBase(file.path, meta) })
+        plan.push({ file, existed: !!meta, previous: this.diffBase(file.path, meta, file.mimeType ?? null) })
       }
       for (const { file } of plan) {
         this.db.writeFile(file.path, file.content, file.mimeType ?? this.getMimeType(file.path), defaultProtection(file.path))
       }
       return plan
     })
-    this.announceWrites(applied)
-  }
-
-  /**
-   * After a commit, per file in order: `file.written` and the change
-   * notification. The index hears of each path before any listener runs
-   * (emitFileChange); a listener that throws is logged, cannot undo the
-   * commit, and cannot keep the next file from being announced.
-   */
-  private announceWrites(writes: ReadonlyArray<{ file: { path: string; content: Buffer }; existed: boolean; previous: Buffer | undefined }>): void {
-    for (const { file, existed, previous } of writes) {
+    // After the commit: the ordinary notifications, per file. The index hears
+    // of each path before any listener runs (emitFileChange); a listener that
+    // throws is logged, cannot undo the commit, and cannot keep the next file
+    // from being announced.
+    for (const { file, existed, previous } of applied) {
       this.emitUmbilical('file.written', { path: file.path, bytes: file.content.length })
       try {
         this.emitFileChange(file.path, existed ? 'modified' : 'created', file.content, previous, this.fileChangeMeta(file.path))
       } catch (err) {
-        console.error('[AdfWorkspace] a file change listener failed after the commit', file.path, err)
+        console.error('[AdfWorkspace] writeFilesAtomic: a change listener failed after the commit', file.path, err)
       }
     }
   }
@@ -2255,11 +2236,16 @@ export class AdfWorkspace {
 
   /**
    * A file's stored bytes as the base of a change event's diff, read only
-   * when a sink is registered and toDiffText would keep them (small text).
+   * when a sink is registered and toDiffText would keep them: small, and
+   * text by `mimeType`, the type the event will carry.
    */
-  private diffBase(path: string, meta: { size: number; mime_type?: string | null } | null): Buffer | undefined {
+  private diffBase(
+    path: string,
+    meta: { size: number; mime_type?: string | null } | null,
+    mimeType = meta?.mime_type,
+  ): Buffer | undefined {
     if (!this.onFileChangeCallback || !meta || meta.size > AdfWorkspace.MAX_DIFF_BYTES) return undefined
-    if (!this.isTextLikeMimeType(meta.mime_type ?? this.getMimeType(path))) return undefined
+    if (!this.isTextLikeMimeType(mimeType ?? this.getMimeType(path))) return undefined
     return this.db.readFile(path)?.content
   }
 
@@ -2373,7 +2359,7 @@ export class AdfWorkspace {
       path: file.path,
       newPath: to + file.path.slice(from.length),
       content: this.diffBase(file.path, file),
-      metadata: this.fileChangeMeta(file.path)
+      metadata: this.onFileChangeCallback ? { ...file, mime_type: file.mime_type ?? null } : null
     }))
     const count = this.db.transaction(() => {
       const changed = this.db.renameFolder(from, to)

@@ -19,7 +19,7 @@ afterAll(() => {
 const paths = () => ws.listFiles().map((f) => f.path).sort()
 
 describe('renameFolder', () => {
-  it('moves only that folder: LIKE wildcards and case no longer match others', () => {
+  it('moves only that folder: `_` and `%` are literal, case counts', () => {
     for (const p of ['a_b/1.md', 'aXb/2.md', 'Docs/3.md', 'docs/4.md', 'p%/5.md', 'pq/6.md', 'a_b.md']) ws.writeFile(p, 'x')
     expect(ws.renameFolder('a_b', 'moved')).toBe(1)
     expect(ws.renameFolder('Docs', 'Docs2/')).toBe(1)
@@ -77,6 +77,9 @@ describe('findOutboxByPlatformMessageId', () => {
   const one = add({ message_id: 101 }, 1)
   const form = add({ message_ids: [201, 202] }, 2)
   const quoted = add({ message_id: 'a"b\\c' }, 3)
+  const escaped = ws.addToOutbox({ from: 'agent-1', to: 'telegram:U1', content: 'c', created_at: 3, status: 'delivered' } as never)
+  // Written by a client that escapes non-ASCII and '/'.
+  db.executeSQL('UPDATE adf_outbox SET meta = ? WHERE id = ?', ['{"message_id":"caf\\u00e9\\/1"}', escaped])
   add({ message_id: 9101 }, 4)
   const newer = add({ message_id: 101 }, 5)
 
@@ -84,6 +87,7 @@ describe('findOutboxByPlatformMessageId', () => {
     expect(ws.findOutboxByPlatformMessageId(101)).toBe(newer)
     expect(ws.findOutboxByPlatformMessageId(202)).toBe(form)
     expect(ws.findOutboxByPlatformMessageId('a"b\\c')).toBe(quoted)
+    expect(ws.findOutboxByPlatformMessageId('café/1')).toBe(escaped)
     expect(one).not.toBe(newer)
   })
 
@@ -121,35 +125,27 @@ describe('listFiles reuse', () => {
   })
 })
 
-describe('writeFiles', () => {
-  it('writes every file in one transaction and announces each after the commit', () => {
+describe('change event diff base', () => {
+  it('is read for small text and skipped for binary files', () => {
     const seen: Array<{ path: string; operation: string; previous?: string }> = []
-    ws.writeFile('batch/old.md', 'before')
-    ws.setOnFileChangeCallback((c) => {
-      expect(db.transaction(() => ws.fileExists('batch/new.bin'))).toBe(true)
-      seen.push({ path: c.path, operation: c.operation, previous: c.previousContent })
-    })
+    ws.writeFile('diff/a.md', 'before')
+    ws.writeFileBuffer('diff/b.bin', Buffer.from([1]), 'application/octet-stream')
+    ws.setOnFileChangeCallback((c) => { seen.push({ path: c.path, operation: c.operation, previous: c.previousContent }) })
     try {
-      ws.writeFiles([
-        { path: 'batch/old.md', content: Buffer.from('after') },
-        { path: 'batch/new.bin', content: Buffer.from([1, 2]), mimeType: 'application/octet-stream' },
-      ])
+      ws.writeFile('diff/a.md', 'after')
+      ws.writeFileBuffer('diff/b.bin', Buffer.from([2]), 'application/octet-stream')
+      ws.writeFile('diff/new.md', 'x')
+      ws.renameInternalFile('diff/a.md', 'diff/c.md')
     } finally {
       ws.setOnFileChangeCallback(null)
     }
     expect(seen).toEqual([
-      { path: 'batch/old.md', operation: 'modified', previous: 'before' },
-      { path: 'batch/new.bin', operation: 'created', previous: undefined },
+      { path: 'diff/a.md', operation: 'modified', previous: 'before' },
+      { path: 'diff/b.bin', operation: 'modified', previous: undefined },
+      { path: 'diff/new.md', operation: 'created', previous: undefined },
+      { path: 'diff/a.md', operation: 'deleted', previous: 'after' },
+      { path: 'diff/c.md', operation: 'created', previous: undefined },
     ])
-    expect(ws.readFile('batch/old.md')).toBe('after')
-  })
-
-  it('writes nothing when one file fails', () => {
-    expect(() => ws.writeFiles([
-      { path: 'batch/x.md', content: Buffer.from('x') },
-      { path: 'batch/y.md', content: null as unknown as Buffer },
-    ])).toThrow()
-    expect(ws.fileExists('batch/x.md')).toBe(false)
   })
 })
 
