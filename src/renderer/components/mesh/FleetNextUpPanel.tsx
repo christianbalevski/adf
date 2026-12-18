@@ -51,13 +51,6 @@ export const FleetNextUpPanel = memo(function FleetNextUpPanel({
   const [collapsed, setCollapsed] = useState(false)
   const agents = useMeshStore((s) => selectMapAgents(s))
 
-  // Countdowns tick every second — the whole point of the panel is "how long"
-  const [, setTick] = useState(0)
-  useEffect(() => {
-    const t = setInterval(() => setTick((n) => n + 1), 1000)
-    return () => clearInterval(t)
-  }, [])
-
   const now = Date.now()
   const rows = useMemo(() => {
     return agents
@@ -66,6 +59,15 @@ export const FleetNextUpPanel = memo(function FleetNextUpPanel({
       .slice(0, MAX_ROWS)
     // now dependency keeps overdue rows dropping out between polls
   }, [agents, now])
+
+  // Countdowns tick every second while they are shown — the whole point of the panel is "how long"
+  const [, setTick] = useState(0)
+  const ticking = rows.length > 0 && !collapsed
+  useEffect(() => {
+    if (!ticking) return
+    const t = setInterval(() => setTick((n) => n + 1), 1000)
+    return () => clearInterval(t)
+  }, [ticking])
 
   if (rows.length === 0) return null
 
