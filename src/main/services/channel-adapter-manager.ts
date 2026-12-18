@@ -17,6 +17,7 @@ import type {
   AdaptersConfig
 } from '../../shared/types/channel-adapter.types'
 import type { AdfWorkspace } from '../adf/adf-workspace'
+import { backoffDelay } from '../utils/backoff'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations } from '../../shared/constants/adapter-registry'
 
 const MAX_LOG_ENTRIES = 500
@@ -822,11 +823,8 @@ export class ChannelAdapterManager extends EventEmitter {
 
     managed.restarting = true
     managed.restartCount++
-    const backoff = Math.min(
-      INITIAL_BACKOFF_MS * Math.pow(2, managed.restartCount - 1),
-      MAX_BACKOFF_MS
-    )
-    this.addLog(managed, 'system', `Auto-restart ${managed.restartCount}/${MAX_RETRIES} in ${backoff / 1000}s...`)
+    const backoff = backoffDelay(managed.restartCount - 1, INITIAL_BACKOFF_MS, MAX_BACKOFF_MS)
+    this.addLog(managed, 'system', `Auto-restart ${managed.restartCount}/${MAX_RETRIES} in ${Math.round(backoff / 1000)}s...`)
 
     await new Promise<void>(r => {
       const timer = setTimeout(r, backoff)
