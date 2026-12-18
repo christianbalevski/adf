@@ -7028,7 +7028,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
 
   ipcMain.handle(IPC.SANDBOX_CHECK_MISSING, async (_event, packages: Array<{ name: string; version: string }>) => {
     try {
-      const missing = sandboxPackagesService.checkMissing(packages)
+      const missing = await sandboxPackagesService.checkMissing(packages)
       return { success: true, missing }
     } catch (error) {
       return { success: false, error: String(error), missing: packages }
