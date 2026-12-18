@@ -4,14 +4,14 @@
  * In-process type-strip only — no bundling, no module resolution, no type
  * checking. Cached by SHA-256 content hash.
  *
- * Primary: Node's built-in `module.stripTypeScriptTypes` (Node ≥ 22.6).
+ * Primary: Node's built-in `module.stripTypeScriptTypes` (Node ≥ 22.13).
  *   - Sub-millisecond, native, zero dependencies.
  *   - `mode: 'transform'` so TS-specific runtime features (enums, namespaces,
  *     parameter properties) are compiled, not rejected.
  *
  * Fallback: sucrase `transform` with `transforms: ['typescript']`.
  *   - Used if the built-in throws on syntax it can't handle. Pure JS,
- *     in-process, no native binary; loaded on first use (~30 ms).
+ *     in-process, no native binary; loaded on first use.
  *
  * Both run on the current thread; per-call work is microseconds-to-low-ms,
  * far cheaper than the IPC hop of esbuild's subprocess transform (which is

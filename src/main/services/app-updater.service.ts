@@ -56,7 +56,7 @@ export interface AppUpdaterHooks {
   prepareQuitForUpdate: () => Promise<void>
 }
 
-// electron-updater takes ~80 ms to load; nothing needs it before the first check, 15 s after launch.
+// electron-updater is slow to load; nothing needs it before the first check, 15 s after launch.
 const electronUpdater = lazyRequire<typeof import('electron-updater')>('electron-updater')
 let updater: AppUpdater | null = null
 

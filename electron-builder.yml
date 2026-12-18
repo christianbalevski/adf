@@ -18,8 +18,9 @@ files:
   # Electron fuses config MUST keep RunAsNode enabled: daemon mode and the
   # sandbox host (src/main/runtime/sandbox-host.ts) both depend on it.
   - out/**/*
-  # Source maps are for debugging a build, not for running it: nothing loads them.
-  - "!out/**/*.map"
+  # Source maps (ours and dependencies') are for debugging, not running: nothing loads them.
+  - "!**/*.map"
+  - "!out/*.tsbuildinfo"
   - resources/**/*
   # Bundled MCP servers ship OUTSIDE the asar (extraResources below), once.
   - "!resources/mcp-servers/**"

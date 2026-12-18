@@ -36,7 +36,7 @@ type Sdk = typeof import('@anthropic-ai/claude-agent-sdk')
 let sdkPromise: Promise<Sdk> | null = null
 // ESM-only package; loaded lazily so ADF starts without it being touched.
 const loadSdk = (): Promise<Sdk> => (sdkPromise ??= import('@anthropic-ai/claude-agent-sdk'))
-// The MCP server half of the SDK (~60 ms to load) is needed only once a session starts.
+// The MCP server half of the SDK is slow to load and needed only once a session starts.
 const mcpServerModule = lazyRequire<typeof import('@modelcontextprotocol/sdk/server/mcp.js')>('@modelcontextprotocol/sdk/server/mcp.js')
 
 export interface SessionConfig {

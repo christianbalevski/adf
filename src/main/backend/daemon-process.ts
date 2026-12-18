@@ -397,7 +397,6 @@ export class DaemonProcessController {
     this.log(`[DaemonProcess] Starting the ADF daemon: ${this.config.execPath} ${this.config.daemonEntry} on ${this.url} (settings ${this.config.settingsPath}, log ${paths.logFile})`)
     onProgress?.('Starting the ADF daemon…')
     const started = Date.now()
-    // The daemon writes to the log through the fd opened here, so it is rotated at each start.
     rotateLogFile(paths.logFile)
     // Where this run's lines start in the shared log: its own startup error is read from here on.
     const logStart = await stat(paths.logFile).then((s) => s.size, () => 0)

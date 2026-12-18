@@ -238,7 +238,6 @@ export async function startDaemon(target: DaemonTarget, options: StartOptions = 
   const tty = process.stderr.isTTY
   const started = Date.now()
   log(`Starting the ADF daemon on ${target.host}:${target.port}…${tty ? '' : '\n'}`)
-  // The daemon writes to the log through the fd opened here, so it is rotated at each start.
   rotateLogFile(paths.logFile)
   const out = openSync(paths.logFile, 'a')
   const childEnv: NodeJS.ProcessEnv = { ...env }

@@ -5,7 +5,9 @@ const KEEP_ROTATED = 2
 
 /**
  * Once `path` reaches 5 MB it becomes `path.1` (the older `.1` becomes `.2`,
- * the oldest goes), so a log never takes more than ~15 MB. Best-effort.
+ * the oldest goes). Best-effort. main.log calls it as it writes. The daemon
+ * writes its log through the fd its starter opened, so the starter calls it
+ * before opening: one daemon run that never restarts still grows its log.
  */
 export function rotateLogFile(path: string): void {
   try {

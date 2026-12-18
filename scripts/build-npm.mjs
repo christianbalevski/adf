@@ -145,6 +145,11 @@ for (const file of Object.keys(result.metafile.outputs)) {
   if (/from\s*["']electron["']|import\(["']electron["']\)/.test(code)) {
     throw new Error(`build-npm: ${file} imports electron statically — a Studio-only module leaked into the daemon/CLI graph`)
   }
+  // esbuild cannot follow lazyRequire(id): the package must ship as a dependency.
+  for (const [, id] of code.matchAll(/lazyRequire\(["']([^"']+)["']\)/g)) {
+    const pkg = id.match(/^(?:@[^/]+\/)?[^/]+/)[0]
+    if (!RUNTIME_DEPS.includes(pkg)) throw new Error(`build-npm: ${file} lazy-requires ${id}; add ${pkg} to RUNTIME_DEPS`)
+  }
 }
 console.log(`[build-npm] @agentdocumentformat/cli@${rootPkg.version} -> ${out}`)
 console.log(`[build-npm] ${(bytes / 1024 / 1024).toFixed(1)} MB JS, ${Object.keys(result.metafile.outputs).length} files, ${bundledPkgs.size} packages bundled, ${Date.now() - started} ms`)

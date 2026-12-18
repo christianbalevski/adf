@@ -11,7 +11,7 @@ import { join } from 'path'
  * Same file on origin/main and on a branch gives comparable numbers.
  *
  * electron-updater is not here: it needs Electron's app module. Measure it
- * in a Studio launch (see the startup perf notes).
+ * in a Studio launch.
  */
 
 const RUN = process.env.RUN_BENCH === '1'
@@ -50,7 +50,7 @@ function coldLoad(file: string): { ms: number; requested: string[] } {
 }
 
 describe.skipIf(!RUN)('startup: cold module load', () => {
-  it('loads each boot-time module without its heavy dependency', () => {
+  it('reports the cold load of each boot-time module', () => {
     for (const [file, heavy] of Object.entries(MODULES)) {
       coldLoad(file) // warm tsx's transform cache
       const runs = Array.from({ length: RUNS }, () => coldLoad(file))

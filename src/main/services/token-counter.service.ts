@@ -13,7 +13,6 @@ const PROVIDER_TYPE_SET: ReadonlySet<string> = new Set(PROVIDER_TYPES.map((p) =>
 // synchronously: countTokens is sync and called from hot paths.
 const gptTokenizer = lazyRequire<typeof import('gpt-tokenizer')>('gpt-tokenizer')
 const anthropicTokenizer = lazyRequire<typeof import('@anthropic-ai/tokenizer')>('@anthropic-ai/tokenizer')
-const anthropicCountTokens = (text: string): number => anthropicTokenizer().countTokens(text)
 
 // BPE is quadratic in the length of one pre-tokenized chunk: 100k characters
 // without whitespace take ~5 s, 400k ~60 s, all on the calling thread (a
@@ -109,7 +108,7 @@ export class TokenCounterService {
   private countWithTokenizer(text: string, tokenizer: TokenizerFamily, provider: string): number {
     try {
       if (tokenizer === 'anthropic') {
-        return countWithLongRunsEstimated(text, anthropicCountTokens)
+        return countWithLongRunsEstimated(text, (t) => anthropicTokenizer().countTokens(t))
       }
       return countWithLongRunsEstimated(text, (t) => gptTokenizer().encode(t).length)
     } catch (err) {
