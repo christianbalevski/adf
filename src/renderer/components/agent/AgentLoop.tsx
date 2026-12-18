@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, memo } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, memo, lazy, Suspense } from 'react'
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual'
 import { useAgentStore, selectLoopSlice, liveHeadOf, MAIN_LOOP, type AgentLogEntry, type PendingApprovalInfo, type PendingAsk } from '../../stores/agent.store'
 import { useDocumentStore } from '../../stores/document.store'
@@ -55,7 +55,6 @@ import { submitOwnerCommand } from '../../utils/owner-command-submit'
 import { parseAuthorizeToken } from '../../../shared/utils/agent-commands'
 import { OwnerCommandRow } from './OwnerCommandRow'
 import { SlashCommandPalette } from './SlashCommandPalette'
-import { ToolCallModal } from './ToolCallModal'
 import { AttachedImage, AttachmentList } from './ChatAttachments'
 import { type DisplayAttachment } from '../../../shared/utils/file-ref'
 import {
@@ -77,6 +76,9 @@ import type { ApprovalEndedBy } from '../../../shared/types/ipc.types'
 import { openApi, providerSheetReaches, useOpenAgentKey, useOpenRuntime } from '../../utils/runtime-api'
 
 const MAX_INPUT_ROWS = 10
+
+// Opened from a click on a row, so it (and its diff library) loads on first use.
+const ToolCallModal = lazy(() => import('./ToolCallModal').then((m) => ({ default: m.ToolCallModal })))
 /** One empty list, so the composer's comments selector is stable when there are none. */
 const NO_COMMENTS: SelectionComment[] = []
 /** What an error row's Retry now sends: a message of the owner's, shown like any other. */
@@ -2682,6 +2684,7 @@ function LoopStream({ loop }: { loop: string }) {
         )
       })()}
 
+      <Suspense fallback={null}>
       {/* Error Inspector Modal — full provider/turn error, copyable */}
       {inspectedToolCall?.type === 'error' && (() => {
         const details = inspectedToolCall.metadata?.details as string | undefined
@@ -2755,6 +2758,7 @@ function LoopStream({ loop }: { loop: string }) {
           />
         )
       })()}
+      </Suspense>
     </div>
   )
 }

@@ -1,22 +1,25 @@
 import { AgentLoop } from '../agent/AgentLoop'
-import { AgentConfig } from '../agent/AgentConfig'
 import { InboxPanel } from '../inbox/InboxPanel'
-import { AgentTimers } from '../agent/AgentTimers'
-import { AgentFiles } from '../agent/AgentFiles'
-import { IdentityPanel } from '../agent/IdentityPanel'
-import { SkillsPanel } from '../agent/SkillsPanel'
 import { AgentOverview } from '../agent/overview/AgentOverview'
 import { useAppStore, selectChatInCenter, selectActiveDockPanel } from '../../stores/app.store'
 import type { RightPanel } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
 import { useInboxStore } from '../../stores/inbox.store'
-import { useLayoutEffect, useRef } from 'react'
+import { lazy, Suspense, useLayoutEffect, useRef } from 'react'
 import { useCompactNavigationStore } from '../../stores/compact-navigation.store'
 import { dockStateKey, elementAtPath, elementPath, readDockState, writeDockState, type DockScroll } from '../../stores/dock-panel-state'
 import { Tooltip } from '../common/Tooltip'
 import { IS_MAC } from '../../utils/platform'
 import { useOpenAgentKey } from '../../utils/runtime-api'
 import { ACCELERATORS, formatKey } from '../../../shared/constants/keyboard-shortcuts'
+
+// Files and the Agent sub-tabs are split out of the startup chunk: the dock
+// opens on Overview or Loops, so these load the first time their tab does.
+const AgentFiles = lazy(() => import('../agent/AgentFiles').then((m) => ({ default: m.AgentFiles })))
+const AgentConfig = lazy(() => import('../agent/AgentConfig').then((m) => ({ default: m.AgentConfig })))
+const AgentTimers = lazy(() => import('../agent/AgentTimers').then((m) => ({ default: m.AgentTimers })))
+const IdentityPanel = lazy(() => import('../agent/IdentityPanel').then((m) => ({ default: m.IdentityPanel })))
+const SkillsPanel = lazy(() => import('../agent/SkillsPanel').then((m) => ({ default: m.SkillsPanel })))
 
 const DOCK_TABS: readonly RightPanel[] = ['overview', 'loop', 'inbox', 'files', 'agent']
 /** Center placement takes Loops off the dock; every other tab stays put. */
@@ -154,11 +157,13 @@ export function RightDock({ reserveWindowControls = false, compact = false }: { 
         {rightPanel === 'overview' && <AgentOverview key={agentKey} />}
         {rightPanel === 'loop' && <AgentLoop key={`side:${filePath ?? ''}`} />}
         {rightPanel === 'inbox' && <InboxPanel />}
-        {rightPanel === 'files' && <AgentFiles />}
-        {rightPanel === 'agent' && agentSubTab === 'config' && <AgentConfig />}
-        {rightPanel === 'agent' && agentSubTab === 'timers' && <AgentTimers />}
-        {rightPanel === 'agent' && agentSubTab === 'identity' && <IdentityPanel />}
-        {rightPanel === 'agent' && agentSubTab === 'skills' && <SkillsPanel />}
+        <Suspense fallback={null}>
+          {rightPanel === 'files' && <AgentFiles />}
+          {rightPanel === 'agent' && agentSubTab === 'config' && <AgentConfig />}
+          {rightPanel === 'agent' && agentSubTab === 'timers' && <AgentTimers />}
+          {rightPanel === 'agent' && agentSubTab === 'identity' && <IdentityPanel />}
+          {rightPanel === 'agent' && agentSubTab === 'skills' && <SkillsPanel />}
+        </Suspense>
       </div>
     </>
   )
