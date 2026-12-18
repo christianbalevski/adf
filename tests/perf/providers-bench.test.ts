@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { join, resolve } from 'path'
 import { build } from 'esbuild'
 
-const AUTH = { getRequestAuth: async () => ({ accessToken: 'test-token', accountId: 'test-account' }), getAccountId: () => 'test-account' }
+const AUTH = { getRequestAuth: async () => ({ accessToken: 'test-token', accountId: 'test-account' }) }
 vi.mock('../../src/main/providers/chatgpt-subscription/auth-manager', () => ({ getChatGptAuthManager: () => AUTH }))
 
 import { GroupMetaCache } from '../../src/main/adapters/group-meta'

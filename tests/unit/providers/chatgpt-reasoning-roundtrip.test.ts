@@ -1,10 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-const AUTH = {
-  accountId: 'account-1',
-  async getRequestAuth() { return { accessToken: 'test-token', accountId: this.accountId } },
-  getAccountId() { return this.accountId },
-}
+const AUTH = { getRequestAuth: async () => ({ accessToken: 'test-token', accountId: 'account-1' }) }
 vi.mock('../../../src/main/providers/chatgpt-subscription/auth-manager', () => ({ getChatGptAuthManager: () => AUTH }))
 
 import { createProvider } from '../../../src/main/providers/provider-factory'
@@ -50,7 +46,6 @@ let bodies: Array<Record<string, unknown>>
 
 beforeEach(() => {
   bodies = []
-  AUTH.accountId = 'account-1'
   vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init?: RequestInit) => {
     bodies.push(JSON.parse(String(init?.body)))
     return toolCallStream()
@@ -83,7 +78,7 @@ describe('ChatGPT subscription reasoning round-trip', () => {
     expect(history[1].content).toContainEqual({
       type: 'thinking',
       thinking: 'Read the file first.',
-      reasoning_details: [{ type: 'reasoning.encrypted', id: 'rs_1', data: 'ENC-1', format: 'adf-openai-responses-v1', source: expect.stringMatching(/^gpt\/gpt-6\.3-astra\/[0-9a-f]{12}$/) }],
+      reasoning_details: [{ type: 'reasoning.encrypted', data: 'ENC-1', format: 'adf-openai-responses-v1', source: 'gpt/gpt-6.3-astra' }],
     })
   })
 
@@ -103,11 +98,19 @@ describe('ChatGPT subscription reasoning round-trip', () => {
     expect(reasoningItems(bodies[1])).toEqual([])
   })
 
-  it('drops reasoning another account made, e.g. in a shared file', async () => {
+  it('sends again without reasoning another account made (a shared file, another sign-in)', async () => {
     const history = await firstStep()
-    AUTH.accountId = 'account-2'
-    await createProvider(agent('gpt-6.3-astra'), settings).createMessage({ system: 'You are agent-1.', messages: history, tools: TOOLS })
-    expect(reasoningItems(bodies[1])).toEqual([])
+    vi.mocked(globalThis.fetch).mockImplementationOnce(async (_url, init) => {
+      bodies.push(JSON.parse(String(init?.body)))
+      return new Response(JSON.stringify({ error: { code: 'invalid_encrypted_content', message: 'The encrypted content could not be verified.' } }), {
+        status: 400, headers: { 'content-type': 'application/json' },
+      })
+    })
+    const response = await createProvider(agent('gpt-6.3-astra'), settings)
+      .createMessage({ system: 'You are agent-1.', messages: history, tools: TOOLS })
+    expect(reasoningItems(bodies[1])).toHaveLength(1)
+    expect(reasoningItems(bodies[2])).toEqual([])
+    expect(response.stop_reason).toBe('tool_use')
   })
 
   it('never hands it to OpenRouter', async () => {

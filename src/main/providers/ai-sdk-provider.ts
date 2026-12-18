@@ -318,13 +318,11 @@ export function createReasoningDeltaSanitizer(): { push: (delta: string) => stri
 /**
  * An encrypted reasoning item of a stateless (store:false) Responses reply,
  * in OpenRouter's reasoning_details shape. Its own `format` keeps OpenRouter
- * and other readers from taking it for theirs. `source` names the provider,
- * model and account that made it: no other can decrypt it (a 400). `id` is
- * kept for reference only; the backend stored nothing it could refer to.
+ * and other readers from taking it for theirs. `source` names the provider
+ * and model that made it: no other can decrypt it.
  */
 interface EncryptedReasoningDetail {
   type: 'reasoning.encrypted'
-  id: string
   data: string
   format: typeof STATELESS_REASONING_FORMAT
   source: string
@@ -358,8 +356,8 @@ function responseReasoningDetails(
       encrypted.set(meta.itemId, meta.reasoningEncryptedContent)
     }
   }
-  for (const [id, data] of encrypted) {
-    details.push({ type: 'reasoning.encrypted', id, data, format: STATELESS_REASONING_FORMAT, source } satisfies EncryptedReasoningDetail)
+  for (const data of encrypted.values()) {
+    details.push({ type: 'reasoning.encrypted', data, format: STATELESS_REASONING_FORMAT, source } satisfies EncryptedReasoningDetail)
   }
   return details
 }
@@ -507,9 +505,6 @@ export interface AiSdkProviderOptions {
    *  onBeforeRequest — a provider instance is shared across the main turn,
    *  side loops, model_invoke and lambda handlers, which can overlap. */
   beginRequest?: (system: string | undefined) => RequestScope
-  /** Who else must match to decrypt this provider's encrypted reasoning,
-   *  beyond provider and model (a hash of the ChatGPT account). */
-  reasoningScope?: string
   /** Skip validateConfig preflight (provider only supports streaming). */
   streamOnly?: boolean
   /** Which native reasoning mapping to use when normalizing CreateMessageOptions.reasoning. */
@@ -548,7 +543,7 @@ export class AiSdkProvider implements LLMProvider {
     this.media = options?.media
     this.requestDelayMs = requestDelayMs
     this.options = options
-    this.reasoningSource = [this.providerId, modelId, options?.reasoningScope].filter(Boolean).join('/')
+    this.reasoningSource = `${this.providerId}/${modelId}`
   }
 
   async createMessage(options: CreateMessageOptions): Promise<LLMResponse> {
