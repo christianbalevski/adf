@@ -1,6 +1,6 @@
 import React from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { Box, renderToString } from 'ink'
+import { Box, Text, renderToString } from 'ink'
 import { ThemeContext, createTheme } from '../../src/main/tui/app/theme'
 import * as markdownModule from '../../src/main/tui/ui/Markdown'
 import { Markdown } from '../../src/main/tui/ui/Markdown'
@@ -128,6 +128,28 @@ describe('measured Markdown windows', () => {
       if (status === 'error' && clip === 0) expect(frame(true)).toContain('say failed: delivery failed')
       expect(itemText(item)).toBe(paragraphs)
     }
+  })
+
+  it('windows a streaming expanded thinking block, rendering it exactly as one wrapped text', async () => {
+    const lines = Array.from({ length: 300 }, (_, i) => i % 9 === 4 ? '' : `Thought ${i}: 中文🙂 consider *this* literally, and \`that\`, then wrap over the terminal width.`)
+    const whole = (text: string, width: number) => renderToString(<ThemeContext.Provider value={theme}><Box width={width} flexDirection="column"><Text wrap="wrap" italic>{text}</Text></Box></ThemeContext.Provider>, { columns: width })
+    const full = mountMarkdown({ text: '', thinking: true }, false)
+    const windowed = mountMarkdown({ text: '', thinking: true }, true)
+    try {
+      await full.ready()
+      await windowed.ready()
+      for (const [count, width, clip] of [[10, 60, 0], [150, 60, 0], [150, 60, 40], [299, 40, 0], [300, 90, 25]] as const) {
+        const text = lines.slice(0, count).join('\n') + (count === 300 ? '\n' : '')
+        const frame: MarkdownFrame = { text, width, clip, thinking: true }
+        const expected = await full.update(frame)
+        expect(await windowed.update(frame)).toBe(expected)
+        expect(expected).toContain('Thought')
+      }
+      expect(windowed.chars()).toBeLessThan(full.chars() / 4)
+      // Chunked or not, the rows are those of one wrapped text.
+      const text = lines.join('\n')
+      expect(renderToString(<ThemeContext.Provider value={theme}><Box width={64} flexDirection="column"><Markdown raw italic text={text} /></Box></ThemeContext.Provider>, { columns: 64 })).toBe(whole(text, 64))
+    } finally { full.unmount(); windowed.unmount() }
   })
 
   it('preserves the selection gutter, interruption footer, and full copy text', () => {

@@ -13,6 +13,8 @@ export interface MarkdownProps {
   color?: string
   /** Render syntax as plain text (no parsing). */
   raw?: boolean
+  /** Italic raw text. */
+  italic?: boolean
   /** Rows of this Markdown body that can intersect the transcript viewport. */
   viewport?: MarkdownViewport
 }
@@ -25,8 +27,17 @@ type Block =
   | { kind: 'quote'; text: string }
   | { kind: 'rule' }
   | { kind: 'blank' }
+  | { kind: 'plain'; text: string }
 
-export function parseBlocks(text: string): Block[] {
+// The chat measures and then renders the same streaming text on every frame.
+let lastParse: { text: string; blocks: readonly Block[] } | null = null
+
+export function parseBlocks(text: string): readonly Block[] {
+  if (lastParse?.text !== text) lastParse = { text, blocks: parse(text) }
+  return lastParse.blocks
+}
+
+function parse(text: string): Block[] {
   const lines = text.replace(/\r\n?/g, '\n').split('\n')
   const blocks: Block[] = []
   let i = 0
@@ -110,8 +121,10 @@ export function Inline({ text, color }: { text: string; color?: string }) {
   return <Text wrap="wrap">{parts}</Text>
 }
 
-function renderBlock(block: Block, index: number, theme: Theme, color?: string) {
+function renderBlock(block: Block, index: number, theme: Theme, color?: string, italic?: boolean) {
   switch (block.kind) {
+    case 'plain':
+      return <Text key={index} wrap="wrap" color={color} italic={italic}>{block.text}</Text>
     case 'blank':
       return <Text key={index}> </Text>
     case 'heading':
@@ -152,6 +165,22 @@ function renderBlock(block: Block, index: number, theme: Theme, color?: string) 
 }
 
 const CODE_CHUNK_LINES = 40
+const PLAIN_CHUNK_CHARS = 2000
+
+/**
+ * Raw text in runs of whole lines, at least PLAIN_CHUNK_CHARS long. Appending
+ * changes only the last run, so a growing text re-wraps (and adds to Ink's
+ * never-evicted text caches) only its tail.
+ */
+function plainBlocks(text: string): Block[] {
+  const blocks: Block[] = []
+  for (let start = 0; ;) {
+    const cut = text.indexOf('\n', start + PLAIN_CHUNK_CHARS)
+    blocks.push({ kind: 'plain', text: text.slice(start, cut < 0 ? undefined : cut) || ' ' })
+    if (cut < 0) return blocks
+    start = cut + 1
+  }
+}
 
 /** Keep measured prefixes of a growing fence independently windowable. */
 function splitCodeBlocks(block: Block): Block[] {
@@ -163,12 +192,12 @@ function splitCodeBlocks(block: Block): Block[] {
   return chunks
 }
 
-export function Markdown({ text, color, raw = false, viewport }: MarkdownProps) {
+export function Markdown({ text, color, raw = false, italic, viewport }: MarkdownProps) {
   const theme = useTheme()
   const [, measured] = useReducer((n: number) => n + 1, 0)
   const cache = useRef<{ text: string; width: number; theme: Theme; heights: Map<number, BlockMeasurement> } | null>(null)
   const nodes = useRef(new Map<number, DOMElement>())
-  const parsed = raw ? [] : parseBlocks(text)
+  const parsed = raw ? plainBlocks(text) : parseBlocks(text)
   const blocks = viewport ? parsed.flatMap(splitCodeBlocks) : parsed
   const signatures = viewport ? blocks.map(block => JSON.stringify(block)) : []
   if (viewport && (!cache.current || cache.current.width !== viewport.width || cache.current.theme !== theme || !text.startsWith(cache.current.text))) {
@@ -192,8 +221,7 @@ export function Markdown({ text, color, raw = false, viewport }: MarkdownProps) 
     if (next.some((value, i) => value !== hidden[i])) measured()
   })
 
-  if (raw) return <Text wrap="wrap" color={color}>{text}</Text>
-  if (!viewport || !heights) return <Box flexDirection="column">{blocks.map((block, i) => renderBlock(block, i, theme, color))}</Box>
+  if (!viewport || !heights) return <Box flexDirection="column">{blocks.map((block, i) => renderBlock(block, i, theme, color, italic))}</Box>
   const children: ReactNode[] = []
   let spacer = 0
   const flush = (i: number) => {
@@ -206,7 +234,7 @@ export function Markdown({ text, color, raw = false, viewport }: MarkdownProps) 
     children.push(<Box key={i} flexDirection="column" flexShrink={0} ref={node => {
       if (node) nodes.current.set(i, node)
       else nodes.current.delete(i)
-    }}>{renderBlock(blocks[i], i, theme, color)}</Box>)
+    }}>{renderBlock(blocks[i], i, theme, color, italic)}</Box>)
   }
   flush(blocks.length)
   return <Box flexDirection="column">{children}</Box>
