@@ -52,7 +52,7 @@ export function RightDock({ reserveWindowControls = false, compact = false }: { 
   const toggleRightPanel = useAppStore((s) => s.toggleRightPanel)
   const filePath = useDocumentStore((s) => s.filePath)
   const agentKey = useOpenAgentKey()
-  const unreadInboxCount = useInboxStore((s) => s.unreadCount)
+  const unreadInboxCount = useInboxStore((s) => s.counts.unread)
   const contentRef = useRef<HTMLDivElement>(null)
   // Loops keeps its own scroll (it follows the tail); every other panel gets
   // its scroll position back when its tab comes back (per agent, this session).
@@ -242,7 +242,7 @@ export function RightDockIconBar({ reserveWindowControls = false }: { reserveWin
   const rightPanel = useAppStore(selectActiveDockPanel)
   const agentSubTab = useAppStore((s) => s.agentSubTab)
   const expandRightPanelToTab = useAppStore((s) => s.expandRightPanelToTab)
-  const unreadInboxCount = useInboxStore((s) => s.unreadCount)
+  const unreadInboxCount = useInboxStore((s) => s.counts.unread)
 
   const isActive = (panel: string, subTab?: string) => {
     if (panel === 'agent' && subTab) return rightPanel === 'agent' && agentSubTab === subTab

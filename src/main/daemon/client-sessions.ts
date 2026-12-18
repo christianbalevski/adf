@@ -43,13 +43,13 @@
 // background whitelist in full (UNFOCUSED_FULL_TYPES), `tool_call_result`
 // without its content (`resultSize`, `stripped: 'tool_result'`), and any
 // other event as a stub (short scalars plus `size`, `stripped: 'stub'`);
-// `inbox` and `inter_agent_message` pushes as counts and without content.
-// Clients fetch details on demand, so one agent's large write never fills
-// another session's ring.
+// `inter_agent_message` without its content. `inbox` pushes are counts, for
+// every session. Clients fetch details on demand, so one agent's large write
+// never fills another session's ring.
 
 import { randomUUID } from 'node:crypto'
 import { resolve } from 'node:path'
-import type { AgentConfig, InboxMessage, McpServerStatus } from '../../shared/types/adf-v02.types'
+import type { AgentConfig, InboxCounts, InboxMessage, McpServerStatus } from '../../shared/types/adf-v02.types'
 import type { AdapterStatus } from '../../shared/types/channel-adapter.types'
 import type { BrowserSessionEvent, ContainerPhaseEvent } from '../../shared/types/compute.types'
 import type { AgentExecutionEvent, MeshEvent, NotificationsSnapshot } from '../../shared/types/ipc.types'
@@ -57,7 +57,6 @@ import type { UmbilicalEvent } from '../runtime/umbilical-bus'
 import type { RemoteAccessEvent } from '../../shared/types/remote-access.types'
 import type { SubscriptionUsageState } from '../../shared/types/subscription-usage.types'
 import type { WorkspaceDataScope } from '../adf/adf-workspace'
-import { BROWSER_STUDIO_CLIENT } from '../../shared/daemon-client/types'
 import type { MeshInboxUpdate } from '../runtime/mesh-manager'
 import { subscribeAgentRuntimeSignals } from '../runtime/agent-runtime-signals'
 import { configRevision, type ResourceWriter, type RevisionedWorkspace } from '../runtime/resource-revisions'
@@ -233,11 +232,12 @@ export interface ClientPushPayloads {
    */
   config_changed: { filePath: string | null; config: AgentConfig; revision?: number; writer?: ResourceWriter | null }
   /**
-   * INBOX_UPDATED: mesh delivery, adapter inbound, DELETE /agents/:id/inbox
-   * (empty). Sessions not focused on the agent get only the counts (frame
-   * `stripped: 'stub'`).
+   * Mesh delivery, adapter inbound, DELETE /agents/:id/inbox (empty). Every
+   * session gets the counts (frame `stripped: 'stub'`) and reads messages
+   * from GET /agents/:id/inbox; Studio rereads on `workspace_data`. The
+   * `inbox` variant is the empty inbox of DELETE.
    */
-  inbox: { inbox: { version: 1; messages: InboxMessage[] } } | { counts: { unread: number; read: number; archived: number } }
+  inbox: { inbox: { version: 1; messages: InboxMessage[] } } | { counts: InboxCounts }
   /** WORKSPACE_DATA_CHANGED, coalesced per agent and scope (250 ms, as Studio). */
   workspace_data: { scope: WorkspaceDataScope }
   /** APPROVALS_CHANGED: the hub's full snapshot (not a delta; the hub coalesces). */
@@ -558,8 +558,6 @@ interface FrameBodies {
   full: () => string
   /** Absent: unfocused sessions get `full` too. Null from the function: they get nothing. */
   unfocused?: () => string | null
-  /** Use the reduced frame even when this client is focused. */
-  preferStub?: (client: string) => boolean
 }
 
 /**
@@ -989,32 +987,21 @@ export class ClientSessionRegistry {
     }, echoFrom, LOCAL_ONLY_PUSH_TOPICS.has(topic))
   }
 
-  /** Read a mailbox only for clients that use snapshots. Browser Studio
-   * refetches from the coalesced workspace_data event, outside its SSE budget. */
-  publishInbox(
-    workspace: MeshInboxUpdate['workspace'],
-    target: { agentId?: string; filePath: string | null },
-    includeArchived: boolean
-  ): void {
+  /**
+   * The `inbox` push: the agent's counts, never its messages. It stays marked
+   * `stripped: 'stub'`: an older Studio forwards an unstripped `inbox` frame as
+   * its whole inbox and would empty it.
+   */
+  publishInbox(workspace: MeshInboxUpdate['workspace'], target: { agentId?: string; filePath: string | null }): void {
     if (this.sessions.size === 0) return
     const { filePath } = target
     const agentId = target.agentId ?? (filePath ? this.agentIdForPath(filePath) : null)
     this.fanOut(agentId, {
       name: 'push',
       full: () => {
-        const messages = [
-          ...workspace.getInbox('unread'),
-          ...workspace.getInbox('read'),
-          ...(includeArchived ? workspace.getInbox('archived') : []),
-        ]
-        return frameJson({ kind: 'push', topic: 'inbox', agentId, filePath, payload: { inbox: { version: 1, messages } } }, 'payload')
-      },
-      unfocused: () => {
         const { unread, read, archived } = workspace.getInboxCounts()
-        const counts = { unread, read, archived: includeArchived ? archived : 0 }
-        return frameJson({ kind: 'push', topic: 'inbox', agentId, filePath, payload: { counts }, stripped: 'stub' }, 'payload')
+        return frameJson({ kind: 'push', topic: 'inbox', agentId, filePath, payload: { counts: { unread, read, archived } }, stripped: 'stub' }, 'payload')
       },
-      preferStub: (client) => client === BROWSER_STUDIO_CLIENT,
     })
   }
 
@@ -1052,7 +1039,7 @@ export class ClientSessionRegistry {
       if (localOnly && session.deviceId !== null) continue
       const focused = agentId !== null && session.focus === agentId
       let body: string | null
-      if (!bodies.unfocused || (focused && !bodies.preferStub?.(session.client))) body = full ??= bodies.full()
+      if (!bodies.unfocused || focused) body = full ??= bodies.full()
       else {
         if (unfocused === undefined) unfocused = bodies.unfocused()
         body = unfocused
@@ -1563,7 +1550,7 @@ function attachLoadedAgent(sessions: ClientSessionRegistry, event: RuntimeAgentL
       if (sessions.size === 0) return
       const path = filePath()
       try {
-        sessions.publishInbox(agent.workspace, target(), true)
+        sessions.publishInbox(agent.workspace, target())
       } catch (err) {
         console.error(`[ADF Daemon] Inbox read for the client stream failed (${path ?? agentId}):`, err)
       }
@@ -1644,7 +1631,7 @@ export function wireMeshToClientSessions(
   }
   const onInbox = ({ filePath, workspace }: MeshInboxUpdate) => {
     try {
-      sessions.publishInbox(workspace, { filePath }, false)
+      sessions.publishInbox(workspace, { filePath })
     } catch (err) {
       console.error(`[ADF Daemon] Inbox read for the client stream failed (${filePath}):`, err)
     }

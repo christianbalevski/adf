@@ -564,6 +564,9 @@ export class AdfDatabase {
     return [...AdfDatabase.openCounts.keys()]
   }
 
+  /** readInboxMessages' statements, by SQL. */
+  private readonly inboxListStmts = new Map<string, Database.Statement>()
+
   // Prepared statements (cached for performance)
   private stmts: {
     getMeta?: Database.Statement
@@ -585,11 +588,6 @@ export class AdfDatabase {
     getLoopUsageRows?: Database.Statement
     getLastAssistantTokens?: Database.Statement
     getAssistantTokenRows?: Database.Statement
-    getInboxMessages?: Database.Statement
-    getInboxByStatus?: Database.Statement
-    readInboxByStatus?: Database.Statement
-    readInboxLimited?: Database.Statement
-    readInboxLimitedWithOriginal?: Database.Statement
     getInboxMessageById?: Database.Statement
     getInboxCounts?: Database.Statement
     getInboxCountByStatus?: Database.Statement
@@ -3335,24 +3333,6 @@ export class AdfDatabase {
     )
 
     // Inbox
-    this.stmts.getInboxMessages = this.db.prepare(
-      'SELECT * FROM adf_inbox ORDER BY received_at DESC'
-    )
-    this.stmts.getInboxByStatus = this.db.prepare(
-      'SELECT * FROM adf_inbox WHERE status = ? ORDER BY received_at DESC'
-    )
-    this.stmts.readInboxByStatus = this.db.prepare(
-      `SELECT ${INBOX_READ_COLUMNS} FROM adf_inbox WHERE status = ? ORDER BY received_at DESC, rowid`
-    )
-    // Sort only row IDs and timestamps before reading the selected payloads.
-    // The existing status index returns equal timestamps in rowid order.
-    const readInboxLimited = (columns: string) => this.db.prepare(
-      `SELECT ${columns} FROM adf_inbox
-       WHERE rowid IN (SELECT rowid FROM adf_inbox WHERE status = ? ORDER BY received_at DESC, rowid LIMIT ?)
-       ORDER BY received_at DESC, rowid`
-    )
-    this.stmts.readInboxLimited = readInboxLimited(INBOX_READ_COLUMNS)
-    this.stmts.readInboxLimitedWithOriginal = readInboxLimited('*')
     this.stmts.getInboxMessageById = this.db.prepare('SELECT * FROM adf_inbox WHERE id = ?')
     // Counting/grouping statements: callers that only need tallies must never
     // pull `content`/`attachments` (base64 blobs) back through JS.
@@ -4401,32 +4381,32 @@ export class AdfDatabase {
   // Inbox
   // ===========================================================================
 
-  getInboxMessages(status?: InboxStatus): InboxMessage[] {
-    let rows: Array<Record<string, unknown>>
-
-    if (status) {
-      rows = this.stmts.getInboxByStatus!.all(status) as typeof rows
-    } else {
-      rows = this.stmts.getInboxMessages!.all() as typeof rows
-    }
-
-    return rows.map((row) => this.rowToInboxMessage(row))
-  }
-
-  readInboxMessages(status: InboxStatus, limit: number | undefined, includeOriginal: boolean): InboxMessage[] {
-    // Preserve the tool's previous truthy check and Array.slice coercion.
-    // Zero is unlimited, a positive fraction rounds down, and a negative
-    // limit drops that many rows from the end.
+  /**
+   * The newest `limit` messages of one status (all statuses when omitted),
+   * newest first, equal timestamps in insertion order. `original_message`,
+   * the raw platform payload, only when asked for.
+   */
+  readInboxMessages(status: InboxStatus | undefined, limit: number | undefined, includeOriginal: boolean): InboxMessage[] {
+    // msg_read's limit semantics, as Array.slice coerces them: zero is
+    // unlimited, a positive fraction rounds down, and a negative limit drops
+    // that many rows from the end.
     const end = limit ? Math.trunc(limit) : Infinity
-    let rows: Array<Record<string, unknown>>
-    if (end >= 0 && Number.isSafeInteger(end)) {
-      const stmt = includeOriginal ? this.stmts.readInboxLimitedWithOriginal! : this.stmts.readInboxLimited!
-      rows = stmt.all(status, end) as typeof rows
-    } else {
-      const stmt = includeOriginal ? this.stmts.getInboxByStatus! : this.stmts.readInboxByStatus!
-      rows = stmt.all(status) as typeof rows
-      if (end < 0) rows = rows.slice(0, end)
+    const limited = end >= 0 && Number.isSafeInteger(end)
+    const where = status ? 'WHERE status = ?' : ''
+    // Limited: sort only row IDs and timestamps before reading the payloads.
+    const rowFilter = limited
+      ? `WHERE rowid IN (SELECT rowid FROM adf_inbox ${where} ORDER BY received_at DESC, rowid LIMIT ?)`
+      : where
+    const sql = `SELECT ${includeOriginal ? '*' : INBOX_READ_COLUMNS} FROM adf_inbox ${rowFilter} ORDER BY received_at DESC, rowid`
+    let stmt = this.inboxListStmts.get(sql)
+    if (!stmt) {
+      stmt = this.db.prepare(sql)
+      this.inboxListStmts.set(sql, stmt)
     }
+    const params: unknown[] = status ? [status] : []
+    if (limited) params.push(end)
+    let rows = stmt.all(...params) as Array<Record<string, unknown>>
+    if (end < 0) rows = rows.slice(0, end)
     return rows.map((row) => this.rowToInboxMessage(row))
   }
 
@@ -4437,7 +4417,7 @@ export class AdfDatabase {
 
   /**
    * Per-status row counts, resolved in SQL. The alternative — counting the
-   * arrays getInboxMessages() returns — drags every body and every base64
+   * arrays readInboxMessages() returns — drags every body and every base64
    * attachment through JSON.parse just to read `.length`.
    */
   getInboxCounts(): { unread: number; read: number; archived: number; total: number } {
@@ -4514,8 +4494,12 @@ export class AdfDatabase {
     return id
   }
 
-  updateInboxStatus(id: string, status: InboxStatus): void {
-    this.stmts.updateInboxStatus!.run(status, id)
+  /** One transaction for the whole batch. */
+  updateInboxStatus(ids: readonly string[], status: InboxStatus): void {
+    const stmt = this.stmts.updateInboxStatus!
+    this.db.transaction(() => {
+      for (const id of ids) stmt.run(status, id)
+    })()
   }
 
   archiveAllInbox(): number {

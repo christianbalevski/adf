@@ -35,6 +35,7 @@ import type {
   AdfProviderConfig,
   AdfLogEntry,
   FileProtectionLevel,
+  InboxCounts,
   InboxMessage,
   InboxStatus,
   LoopConfig,
@@ -3000,14 +3001,27 @@ export class RuntimeService extends EventEmitter {
     return { agentId: target.id, success: target.workspace.setFileAuthorized(path, authorized) }
   }
 
-  getAgentInbox(agentId: string, status?: InboxStatus): { agentId: string; messages: InboxMessage[] } {
+  /** The newest `limit` messages (all when omitted) of `status` (every status when omitted). */
+  getAgentInbox(
+    agentId: string,
+    status?: InboxStatus,
+    { limit, includeOriginal = true }: { limit?: number; includeOriginal?: boolean } = {},
+  ): { agentId: string; messages: InboxMessage[] } {
     const target = this.requireTarget(agentId)
-    return { agentId: target.id, messages: target.workspace.getInbox(status) }
+    return { agentId: target.id, messages: target.workspace.readInbox(status, limit, includeOriginal) }
   }
 
-  getAgentInboxCount(agentId: string, status?: InboxStatus): { agentId: string; count: number } {
+  /** `count`: the messages of `status` (every status when omitted); `counts`: by status. */
+  getAgentInboxCount(agentId: string, status?: InboxStatus): { agentId: string; count: number; counts: InboxCounts } {
     const target = this.requireTarget(agentId)
-    return { agentId: target.id, count: target.workspace.getInboxCount(status) }
+    const { total, ...counts } = target.workspace.getInboxCounts()
+    return { agentId: target.id, count: status ? counts[status] : total, counts }
+  }
+
+  getAgentInboxMessage(agentId: string, messageId: string): { agentId: string; message: InboxMessage } | null {
+    const target = this.requireTarget(agentId)
+    const message = target.workspace.getInboxMessageById(messageId)
+    return message ? { agentId: target.id, message } : null
   }
 
   clearAgentInbox(agentId: string): { agentId: string; success: true; deleted: number } {

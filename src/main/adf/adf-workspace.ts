@@ -1907,11 +1907,12 @@ export class AdfWorkspace {
   // Inbox
   // ===========================================================================
 
+  /** Every message of one status (all statuses when omitted), newest first. */
   getInbox(status?: InboxStatus): InboxMessage[] {
-    return this.db.getInboxMessages(status)
+    return this.db.readInboxMessages(status, undefined, true)
   }
 
-  readInbox(status: InboxStatus, limit: number | undefined, includeOriginal: boolean): InboxMessage[] {
+  readInbox(status: InboxStatus | undefined, limit: number | undefined, includeOriginal: boolean): InboxMessage[] {
     return this.db.readInboxMessages(status, limit, includeOriginal)
   }
 
@@ -1926,10 +1927,6 @@ export class AdfWorkspace {
    */
   getInboxCounts(): { unread: number; read: number; archived: number; total: number } {
     return this.db.getInboxCounts()
-  }
-
-  getInboxCount(status?: InboxStatus): number {
-    return status ? this.db.getInboxCount(status) : this.db.getInboxCounts().total
   }
 
   /** Unread tallies by sender and by source, plus the oldest arrival time. */
@@ -1957,8 +1954,9 @@ export class AdfWorkspace {
     return id
   }
 
-  updateInboxStatus(id: string, status: InboxStatus): void {
-    this.db.updateInboxStatus(id, status)
+  updateInboxStatus(ids: readonly string[], status: InboxStatus): void {
+    if (ids.length === 0) return
+    this.db.updateInboxStatus(ids, status)
     this.emitDataChange('inbox')
   }
 

@@ -107,7 +107,7 @@ import { STUDIO_WRITER, baseRevisionArg, conflictAnswer } from '../backend/edit-
 import { assembleAgent, type AgentHostBindings, type AssembledAgent, type HostAttachment } from '../runtime/assemble-agent'
 import type { AgentProfileName } from '../runtime/agent-capability-profiles'
 import { KILL_IN_PROGRESS_ERROR, RuntimeGate } from '../runtime/runtime-gate'
-import { MeshManager, type MeshInboxUpdate } from '../runtime/mesh-manager'
+import { MeshManager } from '../runtime/mesh-manager'
 import { BackgroundAgentManager, toDisplayState } from '../runtime/background-agent-manager'
 import { LeasedStartTracker, openHereOrLeasedElsewhere, processAgentLeases } from '../runtime/agent-lease'
 import { appendOwnerMessageUnderLease } from '../runtime/owner-message-append'
@@ -186,7 +186,6 @@ import { getFleetBurnService } from '../services/fleet-burn.service'
 import { listAdapterCredentialFiles, listMcpCredentialFiles, listProviderCredentialFiles, type CredentialFileSources } from '../services/credential-list-files'
 import { getTokenCounterService } from '../services/token-counter.service'
 import { buildConfigSummary, deriveReviewIdentity, autoLockFields, getReviewedIds, isConfigReviewed, markConfigReviewed } from '../services/agent-review'
-import { inboxSnapshot } from '../runtime/inbox-snapshot'
 import { liveExecutionTimeout } from '../runtime/live-execution-timeout'
 import { parseLoopToDisplay } from '../../shared/utils/loop-parser'
 import { readArchivedChatPage } from '../adf/archived-loop-page'
@@ -196,6 +195,7 @@ import { createEvent, createDispatch } from '../../shared/types/adf-event.types'
 import type { MeshEvent, BackgroundAgentEvent, McpServerRegistration, AdapterRegistration, ProviderConfig, AgentConfigSummary } from '../../shared/types/ipc.types'
 import type { AgentConfig, LoopEntry, McpServerLogEntry, MetaProtectionLevel } from '../../shared/types/adf-v02.types'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
+import type { Inbox, InboxQuery } from '../../shared/types/adf.types'
 import type { ContentBlock } from '../../shared/types/provider.types'
 import type { CreateAdapterFn } from '../../shared/types/channel-adapter.types'
 import { loadBuiltInAdapter } from '../adapters/built-in-loaders'
@@ -2021,14 +2021,6 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     notifyStationInbound(data.type, data.filePath)
   })
 
-  // Forward background adapter inbox updates to renderer
-  backgroundAgentManager.on('inbox_updated', (data: { filePath: string; inbox: unknown }) => {
-    const win = getMainWindow()
-    if (win && data.filePath === currentFilePath) {
-      win.webContents.send(IPC.INBOX_UPDATED, { inbox: data.inbox })
-    }
-  })
-
   // Forward background adapter status changes to renderer
   backgroundAgentManager.on('adapter_status_changed', (data: { filePath: string; type: string; status: string; error?: string }) => {
     const win = getMainWindow()
@@ -3116,35 +3108,20 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
 
   // --- Inbox ---
 
-  ipcMain.handle(IPC.DOC_GET_INBOX, async () => {
-    const t0 = performance.now()
+  ipcMain.handle(IPC.DOC_GET_INBOX, async (_event, { status, limit }: InboxQuery = {}): Promise<{ inbox: Inbox | null }> => {
     if (!currentWorkspace) return { inbox: null }
-    // Include archived: the agent's tools can read archived messages, so the
-    // operator must be able to see them too (the Archived tab was always empty).
-    const unread = currentWorkspace.getInbox('unread')
-    const read = currentWorkspace.getInbox('read')
-    const archived = currentWorkspace.getInbox('archived')
-    const messages = [...unread, ...read, ...archived]
-    perfLog(`[PERF] DOC_GET_INBOX: ${(performance.now() - t0).toFixed(1)}ms (messages=${messages.length})`)
+    const { unread, read, archived } = currentWorkspace.getInboxCounts()
+    const messages = limit ? currentWorkspace.readInbox(status, limit, false) : []
+    return { inbox: { version: 1, messages, counts: { unread, read, archived } } }
+  })
 
-    const result = {
-      inbox: {
-        version: 1,
-        messages
-      }
-    }
-
-    return result
+  ipcMain.handle(IPC.DOC_GET_INBOX_MESSAGE, async (_event, { id }: { id: string }) => {
+    return { message: currentWorkspace?.getInboxMessageById(id) ?? null }
   })
 
   ipcMain.handle(IPC.DOC_CLEAR_INBOX, async () => {
     if (!currentWorkspace) return { success: false }
-    // Actually delete all inbox messages (audit-before-delete if audit enabled)
     currentWorkspace.deleteInboxByFilter({})
-    const win = getMainWindow()
-    if (win) {
-      win.webContents.send(IPC.INBOX_UPDATED, { inbox: { version: 1, messages: [] } })
-    }
     return { success: true }
   })
 
@@ -4744,16 +4721,6 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
         }
       }
 
-      // Render inbound state here; the canonical assembler is the sole owner
-      // of adapter-inbound trigger delivery.
-      adapterMgr.on('inbound', () => {
-        const win = getMainWindow()
-        if (win) {
-          win.webContents.send(IPC.INBOX_UPDATED, { inbox: inboxSnapshot(capturedWorkspace) })
-        }
-
-      })
-
       // Wire status changes to renderer
       adapterMgr.on('status-changed', (type, status, error) => {
         const win = getMainWindow()
@@ -5608,16 +5575,6 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
               },
               timestamp: Date.now()
             })
-          }
-        }
-      })
-
-      meshManager.on('inbox_updated', ({ filePath, workspace }: MeshInboxUpdate) => {
-        if (filePath === currentFilePath) {
-          const win = getMainWindow()
-          if (win) {
-            const messages = [...workspace.getInbox('unread'), ...workspace.getInbox('read')]
-            win.webContents.send(IPC.INBOX_UPDATED, { inbox: { version: 1, messages } })
           }
         }
       })

@@ -1919,7 +1919,7 @@ export function createDaemonHttpApi(
     }
   })
 
-  server.get<{ Params: AgentIdParams; Querystring: ResourceStatusQuery & { countOnly?: string } }>('/agents/:id/inbox', async (request, reply) => {
+  server.get<{ Params: AgentIdParams; Querystring: ResourceStatusQuery & { countOnly?: string; limit?: string; includeOriginal?: string } }>('/agents/:id/inbox', async (request, reply) => {
     if (!runtime.getAgentOrDocument(request.params.id)) return notFound(reply, `Unknown agent "${request.params.id}"`)
     const status = request.query.status
     if (status !== undefined && !isInboxStatus(status)) {
@@ -1930,7 +1930,19 @@ export function createDaemonHttpApi(
       return badRequest(reply, 'countOnly must be 1, 0, true or false')
     }
     if (countOnly === '1' || countOnly === 'true') return runtime.getAgentInboxCount(request.params.id, status)
-    return runtime.getAgentInbox(request.params.id, status)
+    const limit = parseOptionalInteger(request.query.limit)
+    if (request.query.limit !== undefined && !(limit! > 0)) return badRequest(reply, 'limit must be a positive integer')
+    const includeOriginal = request.query.includeOriginal
+    if (includeOriginal !== undefined && !['1', '0', 'true', 'false'].includes(includeOriginal)) {
+      return badRequest(reply, 'includeOriginal must be 1, 0, true or false')
+    }
+    return runtime.getAgentInbox(request.params.id, status, { limit, includeOriginal: includeOriginal !== '0' && includeOriginal !== 'false' })
+  })
+
+  server.get<{ Params: AgentIdParams & { messageId: string } }>('/agents/:id/inbox/:messageId', async (request, reply) => {
+    if (!runtime.getAgentOrDocument(request.params.id)) return notFound(reply, `Unknown agent "${request.params.id}"`)
+    return runtime.getAgentInboxMessage(request.params.id, request.params.messageId)
+      ?? notFound(reply, `Unknown inbox message "${request.params.messageId}"`)
   })
 
   server.delete<{ Params: AgentIdParams }>('/agents/:id/inbox', async (request, reply) => {

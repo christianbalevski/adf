@@ -611,6 +611,10 @@
   args: []
   result:
     inbox:
+      counts:
+        archived: 0
+        read: 0
+        unread: 0
       messages: []
       version: 1
 23. invoke adf:doc:get-outbox  [pushes 0→0]

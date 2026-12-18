@@ -62,7 +62,6 @@ import { mapWithConcurrency, withDeadline } from '../utils/concurrency'
 import { toDisplayState } from '../../shared/utils/display-state'
 import { AGENT_LEASED_CODE, processAgentLeases } from './agent-lease'
 import { applyBackgroundEvent, countActiveLoops, type BackgroundMappedEvent } from './background-event-mapping'
-import { inboxSnapshot } from './inbox-snapshot'
 import { liveExecutionTimeout } from './live-execution-timeout'
 
 /** Max agents starting concurrently during the boot autostart scan. */
@@ -1894,10 +1893,7 @@ export class BackgroundAgentManager extends EventEmitter {
         this.reconcileAgentAdapters(adapterManager, updatedConfig, workspace, derivedKey)
       },
       onAutostartChild: async (childPath) => this.startAgent(childPath),
-      onAdapterInbound: (adapterType) => {
-        this.emit('adapter_inbound', { filePath, type: adapterType })
-        this.emit('inbox_updated', { filePath, inbox: inboxSnapshot(workspace) })
-      },
+      onAdapterInbound: (adapterType) => this.emit('adapter_inbound', { filePath, type: adapterType }),
       onEvent: (event) => {
         if (!this.agents.has(filePath)) return
         // Same mapping as the adopt path above.
