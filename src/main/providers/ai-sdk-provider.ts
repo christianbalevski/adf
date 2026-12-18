@@ -1,4 +1,4 @@
-import { streamText, generateText, jsonSchema, type LanguageModel, type ToolSet } from 'ai'
+import type { generateText, LanguageModel, ToolSet } from 'ai'
 import { randomUUID } from 'node:crypto'
 import type { LLMProvider, CreateMessageOptions } from './provider.interface'
 import { parseToolInput } from './tool-input'
@@ -11,6 +11,7 @@ import { withPromptCacheBreakpoints, type PromptCacheProvider } from './prompt-c
 import { connectorMedia, type MediaSupport } from './media-capabilities'
 import { reasoningLevelHeaders } from './openai-reasoning-level'
 import { takesAdaptiveThinking } from './reasoning-levels'
+import { aiSdk } from './sdk'
 
 /** Extract a human-readable message from any thrown error shape. */
 function extractErrorMessage(error: unknown): string {
@@ -669,7 +670,7 @@ export class AiSdkProvider implements LLMProvider {
     logger.info(`[AiSdkProvider] validateConfig preflight START: provider=${this.name} model=${this.modelId} style=${this.options?.reasoningStyle ?? 'none'}`, { category: 'Provider' })
     const t0 = Date.now()
     try {
-      await generateText({
+      await aiSdk().generateText({
         model: this.model,
         prompt: 'hi',
         // OpenAI enforces max_output_tokens >= 16 on newer models; anything
@@ -742,6 +743,7 @@ export class AiSdkProvider implements LLMProvider {
       await new Promise((r) => setTimeout(r, this.requestDelayMs))
     }
     logger.info(`[AiSdkProvider] Starting streamText for ${this.modelId}`, { category: 'Provider' })
+    const { streamText } = aiSdk()
     const result = streamText(callSettings as Parameters<typeof streamText>[0])
 
     // Forward deltas as they arrive
@@ -805,7 +807,7 @@ export class AiSdkProvider implements LLMProvider {
     if (this.requestDelayMs > 0) {
       await new Promise((r) => setTimeout(r, this.requestDelayMs))
     }
-    const result = await generateText(callSettings as Parameters<typeof generateText>[0])
+    const result = await aiSdk().generateText(callSettings as Parameters<typeof generateText>[0])
     return this.toResponse(result, options, scope)
   }
 
@@ -1047,6 +1049,7 @@ export function convertMessages(messages: LLMMessage[], reasoningSource?: string
 // ---------------------------------------------------------------------------
 
 function convertTools(tools: ToolProviderFormat[]): ToolSet {
+  const { jsonSchema } = aiSdk()
   const toolSet: ToolSet = {}
   for (const tool of tools) {
     // Use inputSchema (not parameters) — the AI SDK's prepareToolsAndToolChoice

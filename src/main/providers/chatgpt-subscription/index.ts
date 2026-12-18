@@ -1,5 +1,5 @@
 import { IMAGE_ONLY_MEDIA } from '../media-capabilities'
-import { createOpenAI } from '@ai-sdk/openai'
+import { openaiSdk } from '../sdk'
 import { repairStringsDeep } from '../../../shared/utils/well-formed'
 import { recordSubscriptionUsage } from '../subscription-usage'
 import { fromCodexHeaders } from '../subscription-usage/adapters'
@@ -437,7 +437,7 @@ export function createChatGPTSubscriptionProvider(authManager: CatalogAuth, extr
     return response
   }
 
-  const provider = createOpenAI({
+  const provider = openaiSdk().createOpenAI({
     baseURL: CODEX_BASE_URL,
     apiKey: 'chatgpt-subscription', // placeholder, overridden by customFetch
     fetch: customFetch
