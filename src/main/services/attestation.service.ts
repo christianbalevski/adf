@@ -308,7 +308,7 @@ export function upgradeOwnAttestations(
   const legacy = readAdfAttestations(workspace)
     .filter((att) => att.v === undefined && own.has(att.issuer) && verifyAttestation(att, { now: new Date(0) }))
   if (legacy.length === 0) return 0
-  const keys = new Map(signers.filter((s) => legacy.some((att) => att.issuer === s.did)).map((s) => [s.did, s.privateKey()]))
+  const keys = new Map([...new Set(legacy.map((att) => att.issuer))].map((did) => [did, signers.find((s) => s.did === did)!.privateKey()]))
   const updates: Array<{ from: string; to: AlfAttestation }> = []
   for (const att of legacy) {
     const key = keys.get(att.issuer)

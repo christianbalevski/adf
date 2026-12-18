@@ -178,6 +178,21 @@ describe('persistent notification history', () => {
     expect(save).toHaveBeenCalledTimes(2)
   })
 
+  it('a failed shutdown flush does not cancel the write in flight', async () => {
+    vi.useFakeTimers()
+    const path = storagePath()
+    const hub = reopen(path)
+    const saveAsync = vi.spyOn(NotificationStore.prototype, 'saveAsync')
+    hub.register(entry('kept'))
+    hub.unregister('kept', 'approved')
+    vi.advanceTimersByTime(50)
+    vi.spyOn(NotificationStore.prototype, 'save').mockImplementationOnce(() => { throw new Error('locked') })
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    hub.flushPersistence()
+    await saveAsync.mock.results[0].value
+    expect(reopen(path).historySnapshot().map((n) => n.id)).toEqual(['kept'])
+  })
+
   it('a delayed save cannot resurrect history after a manual clear', () => {
     vi.useFakeTimers()
     const path = storagePath()

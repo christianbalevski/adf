@@ -1198,9 +1198,11 @@ export class AdfDatabase {
     //   `forceIntegrityCheck: true` (future repair command) always runs the
     //   full check regardless of the marker.
     let integrityMode: 'full' | 'quick' | 'none' = 'full'
-    if (!options?.forceIntegrityCheck && AdfDatabase.openCounts.has(AdfDatabase.canonicalKey(filePath))) {
+    if (options?.forceIntegrityCheck) {
+      // full
+    } else if (AdfDatabase.openCounts.has(AdfDatabase.canonicalKey(filePath))) {
       integrityMode = 'none'
-    } else if (!options?.forceIntegrityCheck) {
+    } else {
       let closedCleanly = false
       try {
         closedCleanly = !!db.prepare('SELECT value FROM adf_meta WHERE key = ?')

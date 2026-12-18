@@ -210,13 +210,13 @@ export class ApprovalHub {
     }
   }
 
-  /** A synchronous write, which a coalesced write in flight never replaces. */
+  /** A synchronous write. A coalesced write in flight is then dropped or written again. */
   private saveNow(snapshot: NotificationsSnapshot): void {
-    this.syncWrites++
     this.store!.save(snapshot)
+    this.syncWrites++
   }
 
-  /** The coalesced flush, written off the main thread, one write at a time. */
+  /** The coalesced flush, with its I/O off the main thread, one write at a time. */
   private persistSoon(): void {
     if (!this.store || !this.persistenceDirty || this.persisting) return
     this.persistenceDirty = false
@@ -225,12 +225,17 @@ export class ApprovalHub {
     this.store.saveAsync({ pending: this.snapshot(), history: this.history }, () => this.syncWrites === syncWrites).then(
       () => {
         this.persisting = false
-        this.persistSoon() // changed while writing
+        // A synchronous write may have landed after the rename was queued: write again.
+        if (this.syncWrites !== syncWrites) this.persistenceDirty = true
+        this.persistSoon() // also when changed while writing
       },
       (err) => {
         this.persisting = false
         // Superseded by a synchronous write: nothing was lost.
-        if (err instanceof StrictReplaceError && err.reason === 'changed') return this.persistSoon()
+        if (err instanceof StrictReplaceError && err.reason === 'changed') {
+          this.persistSoon()
+          return
+        }
         // Keep the dirty state and retry on the next mutation or shutdown.
         this.persistenceDirty = true
         console.error('[ApprovalHub] Could not save notification history:', err)

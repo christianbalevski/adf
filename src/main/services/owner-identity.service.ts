@@ -17,7 +17,7 @@ import { readdirSync } from 'fs'
 import { readdir } from 'fs/promises'
 import { basename, join } from 'path'
 import type { AlfAttestation } from '../../shared/types/adf-v02.types'
-import { AdfWorkspace, ENVELOPE_PURPOSE_PREFIX, type EnvelopeRecipients } from '../adf/adf-workspace'
+import { AdfWorkspace, type EnvelopeRecipients } from '../adf/adf-workspace'
 import { AdfDatabase, ADF_LATEST_SCHEMA_VERSION } from '../adf/adf-database'
 import { generateEd25519KeyPair, extractRawPublicKey, publicKeyToDid } from '../crypto/identity-crypto'
 import { generateMnemonic, validateMnemonic, deriveOwnerIdentity, deriveOwnerEncryptionKey } from '../crypto/mnemonic-identity'
@@ -1169,7 +1169,7 @@ export class OwnerIdentityService {
 function identityProvisioned(rows: Array<{ purpose: string; encryption_algo: string }>): boolean {
   const has = (purpose: string) => rows.some((row) => row.purpose === purpose)
   return rows.some((row) => row.encryption_algo !== 'plain' && !row.encryption_algo.startsWith('env:')) ||
-    (has(ENVELOPE_PURPOSE_PREFIX + 'identity') && has('crypto:signing:private_key') &&
+    (has('crypto:envelope:identity') && has('crypto:signing:private_key') &&
       !rows.some((row) => row.encryption_algo === 'plain' && envelopeForPurpose(row.purpose) !== null))
 }
 
