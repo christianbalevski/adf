@@ -164,12 +164,17 @@ export function AppShell() {
   const showLogsPanel = useAppStore((s) => s.showLogsPanel)
 
   // Warm the split chunks once the first paint is done, so opening a file,
-  // Settings or the fleet map looks exactly as instant as it did before.
+  // Settings, the fleet map or a dock panel looks as instant as it did before.
   useEffect(() => {
     const warm = () => {
       void import('../editor/EditorPanel')
       void import('../mesh/MeshGraphView')
       void import('../settings/SettingsPage')
+      void import('../agent/AgentConfig')
+      void import('../agent/AgentFiles')
+      void import('../agent/AgentTimers')
+      void import('../agent/IdentityPanel')
+      void import('../agent/SkillsPanel')
     }
     const ric = (window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
