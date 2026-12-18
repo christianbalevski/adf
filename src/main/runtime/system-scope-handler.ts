@@ -108,18 +108,6 @@ export class SystemScopeHandler {
     const isAuthorized = this.workspace.isFileAuthorized(filePath)
     this.adfCallHandler.setAuthorizationContext(isAuthorized)
 
-    // Pass the AdfEvent directly to the lambda — no transformation needed.
-    // The event has typed data accessible via event.data.*
-    const wrappedCode = `
-${fileContent}
-
-if (typeof ${fnName} === 'function') {
-  return await ${fnName}(${JSON.stringify(event)});
-} else {
-  throw new Error('Lambda function "${fnName}" not found in "${filePath}"');
-}
-`
-
     // Bind the file's authorization to every call this lambda makes, so nested
     // sys_lambda / sys_code invocations can't clobber the outer scope's auth.
     const onAdfCall = (method: string, args: unknown) =>
@@ -161,10 +149,15 @@ if (typeof ${fnName} === 'function') {
       // handlerAuthorized is the file's authorization, which is what
       // onAdfCall is bound to — toolConfig.isAuthorized comes from the
       // ambient call context and can read `true` for an unauthorized file.
-      const opts = { handlerAuthorized: isAuthorized, agent: this.agentId }
+      // The AdfEvent goes to the lambda as is; its typed data is event.data.*.
+      const opts = {
+        handlerAuthorized: isAuthorized,
+        agent: this.agentId,
+        call: { fn: fnName, arg: event, missing: `Lambda function "${fnName}" not found in "${filePath}"` },
+      }
       const result = await withSource(`lambda:${filePath}:${fnName}`, this.agentId, () => warm
-        ? this.codeSandboxService.execute(lambdaId, wrappedCode, timeout, onAdfCall, toolConfig, opts)
-        : this.codeSandboxService.executeIsolated(lambdaId, wrappedCode, timeout, onAdfCall, toolConfig, { ...opts, ephemeral: true })
+        ? this.codeSandboxService.execute(lambdaId, fileContent, timeout, onAdfCall, toolConfig, opts)
+        : this.codeSandboxService.executeIsolated(lambdaId, fileContent, timeout, onAdfCall, toolConfig, { ...opts, ephemeral: true })
       )
 
       const durationMs = +(performance.now() - startTime).toFixed(2)

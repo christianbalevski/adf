@@ -841,16 +841,6 @@ export class MeshServer {
       }
     }
 
-    const wrappedCode = `
-${fileContent}
-
-if (typeof ${fnName} === 'function') {
-  return await ${fnName}(${JSON.stringify(httpReq)});
-} else {
-  throw new Error('API function "${fnName}" not found in "${filePath}"');
-}
-`
-
     // Authorization is bound to THIS route's source file for every call the
     // lambda makes. Without it, handleCall falls back to the sticky
     // isAuthorized field, so a serving route would inherit whatever auth flag
@@ -881,14 +871,11 @@ if (typeof ${fnName} === 'function') {
         payload: { lambda_path: filePath, function_name: fnName, kind: 'api_route' }
       })
       const result = await withSource(`lambda:${filePath}:${fnName}`, agent.config.id, () =>
-        codeSandbox.execute(
-          sandboxId,
-          wrappedCode,
-          timeout,
-          onAdfCall,
-          toolConfig,
-          { handlerAuthorized: fileAuthorized, agent: agent.config.id }
-        )
+        codeSandbox.execute(sandboxId, fileContent, timeout, onAdfCall, toolConfig, {
+          handlerAuthorized: fileAuthorized,
+          agent: agent.config.id,
+          call: { fn: fnName, arg: httpReq, missing: `API function "${fnName}" not found in "${filePath}"` },
+        })
       )
       emitUmbilicalEvent({
         event_type: result.error ? 'lambda.failed' : 'lambda.completed',

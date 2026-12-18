@@ -196,7 +196,7 @@ export interface DaemonSandboxPackageEntry {
 export interface DaemonSandboxPackageService {
   install(name: string, version?: string, onProgress?: (message: string) => void, agentName?: string): Promise<{ name: string; version: string; size_mb: number; already_installed: boolean }>
   uninstall(name: string): boolean
-  checkMissing(packages: CodeExecutionPackage[]): CodeExecutionPackage[]
+  checkMissing(packages: CodeExecutionPackage[]): Promise<CodeExecutionPackage[]>
   getInstalledModules(): string[]
   getInstalledPackages(): DaemonSandboxPackageEntry[]
   getBasePath(): string
@@ -1155,7 +1155,7 @@ export function createDaemonHttpApi(
     if (!packages.every(packageEntry => isRecord(packageEntry) && typeof packageEntry.name === 'string' && typeof packageEntry.version === 'string')) {
       return badRequest(reply, 'packages entries must include name and version strings')
     }
-    return { success: true, missing: opts.sandboxPackageService.checkMissing(packages) }
+    return { success: true, missing: await opts.sandboxPackageService.checkMissing(packages) }
   })
 
   server.get('/diagnostics', async () => {

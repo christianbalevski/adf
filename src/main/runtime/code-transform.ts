@@ -217,3 +217,37 @@ export function transformCode(input: string, persist = false): string {
   for (const e of edits) out = out.slice(0, e.start) + e.text + out.slice(e.end)
   return out.slice(WRAP_START.length, out.length - WRAP_END.length)
 }
+
+/** A call of a lambda file's top-level function `fn` with `arg`; `missing` is the error when the file has no such function. */
+export interface LambdaCall {
+  fn: string
+  arg: unknown
+  missing: string
+}
+
+const MAX_CACHED_LAMBDAS = 64
+const transformedLambdas = new Map<string, string>()
+const IDENTIFIER = /^[A-Za-z_$][\w$]*$/
+
+/**
+ * Lambda file `source` followed by `call`. Only the file is transformed, once
+ * per distinct source: the argument (an event, a whole LLM request) goes in as
+ * JSON after the transform and is never parsed here. A `fn` that is not an
+ * identifier is never written into the code; the call throws `missing`.
+ */
+export function lambdaCallCode(source: string, call: LambdaCall): string {
+  let body = transformedLambdas.get(source)
+  if (body === undefined) {
+    body = transformCode(source)
+    if (transformedLambdas.size >= MAX_CACHED_LAMBDAS) transformedLambdas.delete(transformedLambdas.keys().next().value!)
+    transformedLambdas.set(source, body)
+  }
+  const missing = `throw new Error(${JSON.stringify(call.missing)});`
+  if (!IDENTIFIER.test(call.fn)) return `${body}\n\n${missing}`
+  return `${body}
+
+if (typeof ${call.fn} === 'function') {
+  return await ${call.fn}(${JSON.stringify(call.arg)});
+}
+${missing}`
+}
