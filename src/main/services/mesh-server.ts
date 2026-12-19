@@ -26,8 +26,7 @@
  * User/agent-defined middleware (from adf_files) will also be preHandlers.
  */
 
-import Fastify, { type FastifyInstance, type FastifyRequest, type FastifyReply } from 'fastify'
-import fastifyWebsocket from '@fastify/websocket'
+import type { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import type { WebSocket } from 'ws'
 import picomatch from 'picomatch'
 import { createServer } from 'net'
@@ -189,6 +188,8 @@ export class MeshServer {
   private host = '127.0.0.1'
   private bindMode: MeshBindMode = 'loopback'
   private running = false
+  private starting: Promise<void> | null = null
+  private stopping: Promise<void> | null = null
   private agentCaches = new Map<string, ApiResponseCache>()
   private lanReach: LanReach | null = null
   private lanListeners: LanListeners | null = null
@@ -226,9 +227,15 @@ export class MeshServer {
     this.wsConnectionManager = manager
   }
 
-  async start(): Promise<void> {
-    if (this.running) return
+  start(): Promise<void> {
+    if (this.stopping) return this.stopping.then(() => this.start())
+    if (this.starting) return this.starting
+    if (this.running) return Promise.resolve()
+    this.starting = this.startServer().finally(() => { this.starting = null })
+    return this.starting
+  }
 
+  private async startServer(): Promise<void> {
     // Resolve port: env > settings > default
     const envPort = process.env.MESH_PORT
     if (envPort) {
@@ -263,10 +270,15 @@ export class MeshServer {
     }
     const listenHost = this.bindMode === 'lan' ? '127.0.0.1' : this.host
 
+    // Keep the bind decision synchronous, before Studio attaches the manager.
+    // Loading Fastify can overlap the first window's navigation.
+    const { default: Fastify } = await import('fastify')
+    if (this.stopping) return
     this.server = Fastify({ logger: false, forceCloseConnections: true })
 
     // Register WebSocket plugin (non-fatal — server works without WS support)
     try {
+      const { default: fastifyWebsocket } = await import('@fastify/websocket')
       await this.server.register(fastifyWebsocket)
     } catch (err) {
       console.error('[MeshServer] Failed to register WebSocket plugin:', err)
@@ -284,12 +296,14 @@ export class MeshServer {
     // so reply_to and card URLs stay correct.
     const requestedPort = this.port
     this.port = await findAvailablePort(requestedPort, listenHost)
+    if (this.stopping) return
     if (this.port !== requestedPort) {
       console.log(`[MeshServer] Port ${requestedPort} unavailable; using ${this.port}`)
     }
 
     try {
       await this.server.listen({ port: this.port, host: listenHost })
+      if (this.stopping) return
       this.running = true
       if (this.meshManager) {
         this.meshManager.setMeshServerAddress(this.host, this.port)
@@ -356,7 +370,15 @@ export class MeshServer {
     return this.lanSyncing
   }
 
-  async stop(): Promise<void> {
+  stop(): Promise<void> {
+    this.stopping ??= this.stopServer().finally(() => { this.stopping = null })
+    return this.stopping
+  }
+
+  private async stopServer(): Promise<void> {
+    // A stop during the imports must not leave a listener behind. The start
+    // caller handles its error, and we still close any partially built server.
+    if (this.starting) await this.starting.catch(() => {})
     if (this.lanTimer) clearInterval(this.lanTimer)
     this.lanTimer = null
     const lan = this.lanListeners
@@ -386,7 +408,8 @@ export class MeshServer {
     return cache
   }
 
-  isRunning(): boolean { return this.running }
+  // The boot callback must not start peer discovery while stop awaits startup.
+  isRunning(): boolean { return this.running && !this.stopping }
   getPort(): number { return this.port }
   getHost(): string { return this.host }
   getBindMode(): MeshBindMode { return this.bindMode }
