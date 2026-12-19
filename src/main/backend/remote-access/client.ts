@@ -64,7 +64,8 @@ export class RemoteAccessManagement {
   }
 
   status(opts: { refresh?: boolean; timeoutMs?: number } = {}): Promise<RemoteAccessStatus> {
-    return this.call('GET', '/remote-access', undefined, opts.refresh ? { refresh: '1' } : undefined, opts.timeoutMs)
+    const query = opts.refresh === undefined ? undefined : { refresh: opts.refresh ? '1' : '0' }
+    return this.call('GET', '/remote-access', undefined, query, opts.timeoutMs)
   }
 
   set(body: RemoteAccessPatch): Promise<RemoteAccessStatus> {

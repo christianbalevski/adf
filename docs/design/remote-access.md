@@ -578,7 +578,7 @@ Master token, local caller (`requireLocalCaller`), local proof in every mode (`r
 
 | Method, path | Body | 2xx answer |
 |---|---|---|
-| `GET /remote-access[?refresh=1]` | — | 200 `RemoteAccessStatus` (`refresh` re-runs the firewall and Tailscale probes) |
+| `GET /remote-access[?refresh=1]` | — | 200 `RemoteAccessStatus` (`refresh=1` re-runs the firewall and Tailscale probes. `refresh=0` uses the last network list and live device connections for the quit prompt.) |
 | `PUT /remote-access` | `{enabled?: boolean, name?: string}` (at least one) | 200 `RemoteAccessStatus` |
 | `POST /remote-access/networks` | `{id: string}` (a current `networks[].id`) | 200 `RemoteAccessStatus` |
 | `DELETE /remote-access/networks/:id` | — | 200 `RemoteAccessStatus` |

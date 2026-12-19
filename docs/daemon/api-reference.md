@@ -17936,7 +17936,7 @@ Other computers reach this daemon (docs/design/remote-access.md): the toggle, de
 
 **Remote access status**
 
-The toggle, addresses (with the network category), URLs, Tailscale, mDNS, firewall, devices and the open pairing window (with its code). `refresh=1` re-reads the network, Tailscale and the firewall first.
+The toggle, addresses (with the network category), URLs, Tailscale, mDNS, firewall, devices and the open pairing window (with its code). `refresh=1` re-reads the network, Tailscale and the firewall first. `refresh=0` uses the last network list (possibly empty) and still reports live device connections.
 
 Operation `getRemoteAccess` · bearer token
 
@@ -17944,7 +17944,7 @@ Operation `getRemoteAccess` · bearer token
 
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
-| `refresh` | query | `"1"` \| `"true"` |  |  |
+| `refresh` | query | `"0"` \| `"1"` \| `"true"` |  |  |
 
 **Responses**
 
