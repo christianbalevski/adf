@@ -45,7 +45,10 @@ const h = vi.hoisted(() => {
   return { MockClient }
 })
 
-vi.mock('@modelcontextprotocol/sdk/client', () => ({ Client: h.MockClient }))
+vi.mock('../../../src/main/services/mcp-sdk', async (original) => ({
+  ...await original<typeof import('../../../src/main/services/mcp-sdk')>(),
+  mcpClient: () => ({ Client: h.MockClient }),
+}))
 
 // Imported after the mock so the manager sees the mocked Client
 import { McpClientManager } from '../../../src/main/services/mcp-client-manager'

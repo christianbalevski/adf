@@ -3929,11 +3929,8 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     // context to post-adoption messages while the loop retains full history.
     if (!capturedSession || session.getMessages().length === 0) {
       const tLoop = performance.now()
-      const loopEntries = capturedWorkspace.getLoop()
-      perfLog(`[PERF] AGENT_START.getLoop: ${(performance.now() - tLoop).toFixed(1)}ms (entries=${loopEntries.length})`)
-      if (loopEntries.length > 0) {
-        session.restoreMessages(loopEntries.map(e => ({ role: e.role, content: e.content_json, created_at: e.created_at, seq: e.seq })))
-      }
+      const entries = session.restoreFromLoop()
+      perfLog(`[PERF] AGENT_START.restoreFromLoop: ${(performance.now() - tLoop).toFixed(1)}ms (entries=${entries})`)
     }
 
     // Ensure inbox tools are in config — and in the file, with the open editor told.
@@ -4046,12 +4043,10 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
           })
           const { isolatedContainerName } = await import('../services/podman.service')
           const containerName = isolated ? isolatedContainerName(freshConfig.name, freshConfig.id) : 'adf-mcp'
-          try { await podmanService.ensureWorkspace(containerName, containerWorkspacePath(isolated, freshConfig.id)) } catch { /* ignore */ }
-          try { await podmanService.ensureWorkspace(containerName, containerAgentHome(isolated, freshConfig.id)) } catch { /* ignore */ }
           // Materialize stored credential files into the server's home before spawn.
           const agentHome = containerAgentHome(isolated, freshConfig.id)
           const serverHome = mcpServerContainerHome(connCfg, agentHome)
-          if (serverHome !== agentHome) { try { await podmanService.ensureWorkspace(containerName, serverHome) } catch { /* ignore */ } }
+          try { await podmanService.ensureWorkspace(containerName, serverHome) } catch { /* best effort */ }
           await materializeCredentialFiles(
             credFiles,
             connCfg,
@@ -4488,11 +4483,9 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
               })
               const { isolatedContainerName } = await import('../services/podman.service')
               const containerName = isolated ? isolatedContainerName(config.name, config.id) : 'adf-mcp'
-              try { await podmanService.ensureWorkspace(containerName, containerWorkspacePath(isolated, config.id)) } catch { /* ignore */ }
-              try { await podmanService.ensureWorkspace(containerName, containerAgentHome(isolated, config.id)) } catch { /* ignore */ }
               const agentHome = containerAgentHome(isolated, config.id)
               const serverHome = mcpServerContainerHome(connCfg, agentHome)
-              if (serverHome !== agentHome) { try { await podmanService.ensureWorkspace(containerName, serverHome) } catch { /* ignore */ } }
+              try { await podmanService.ensureWorkspace(containerName, serverHome) } catch { /* best effort */ }
               await materializeCredentialFiles(
                 credFiles,
                 connCfg,

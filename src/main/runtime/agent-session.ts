@@ -274,6 +274,14 @@ export class AgentSession implements FileRefHolder {
     return this.sessionId
   }
 
+  /** Rehydrate a fresh or idle-swept session. Return the row count before
+   *  context filtering and tool-pair repair, as used by manual compaction. */
+  restoreFromLoop(): number {
+    const messages = this.workspace.getLoopMessages()
+    if (messages.length) this.restoreMessages(messages)
+    return messages.length
+  }
+
   /** Bulk-replace message history (for restoring from persisted chat).
    *  Drops [Context: …] loop entries that are UI/SQL-only. Versioned
    *  keyed loop_inject entries are queued again so mutable code-authored state
@@ -312,9 +320,11 @@ export class AgentSession implements FileRefHolder {
         this.messages.push(message)
       }
     }
-    const restored = new Set(this.messages.flatMap(m => typeof m.seq === 'number' ? [m.seq] : []))
-    for (const injection of undelivered) {
-      if (injection.seq === undefined || !restored.has(injection.seq)) this.queueContextInjection(injection)
+    if (undelivered.length) {
+      const restored = new Set(this.messages.map(m => m.seq))
+      for (const injection of undelivered) {
+        if (injection.seq === undefined || !restored.has(injection.seq)) this.queueContextInjection(injection)
+      }
     }
     this.moveRowsOutOfToolPairs()
     this.repairOrphanedToolResult()

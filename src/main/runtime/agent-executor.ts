@@ -2204,15 +2204,7 @@ export class AgentExecutor extends EventEmitter {
    *  session still holds messages, or when the loop itself is empty. */
   private restoreSessionFromLoop(): boolean {
     if (this.session.getMessages().length > 0) return true
-    const loop = this.session.getWorkspace().getLoop()
-    if (loop.length === 0) return false
-    this.session.restoreMessages(loop.map(entry => ({
-      role: entry.role,
-      content: entry.content_json,
-      created_at: entry.created_at,
-      seq: entry.seq,
-    })))
-    return true
+    return this.session.restoreFromLoop() > 0
   }
 
   /**

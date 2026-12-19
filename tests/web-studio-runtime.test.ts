@@ -30,7 +30,7 @@ it('opens, reads and edits an agent through the shared Studio handlers without E
   const backgroundOrigins: unknown[] = []
   server.addHook('onRequest', async (request) => {
     if (request.method === 'PUT' && request.url.endsWith('/document')) writeOrigins.push(request.headers['x-adf-client-session'])
-    if (request.method === 'GET' && request.url === '/agents') backgroundOrigins.push(request.headers['x-adf-client-session'])
+    if (request.method === 'GET' && request.url === '/agents?include=status') backgroundOrigins.push(request.headers['x-adf-client-session'])
   })
   try {
     await server.listen({ host: '127.0.0.1', port: 0 })

@@ -286,17 +286,7 @@ export class LoopRuntime {
     if (this.condemned) return Promise.reject(new Error(`Loop "${this.name}" is ${this.condemned}`))
     this.lastActivityAt = Date.now()
     const operation = (async () => {
-      if (value.scope !== 'system' && this.session.getMessages().length === 0) {
-        const existing = this.workspace.getLoop()
-        if (existing.length > 0) {
-          this.session.restoreMessages(existing.map(entry => ({
-            role: entry.role,
-            content: entry.content_json,
-            created_at: entry.created_at,
-            seq: entry.seq,
-          })))
-        }
-      }
+      if (value.scope !== 'system' && this.session.getMessages().length === 0) this.session.restoreFromLoop()
       await this.executor.executeTurn(value)
     })()
     this.inFlight.add(operation)

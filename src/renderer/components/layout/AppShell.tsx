@@ -16,7 +16,6 @@ import { RecoveredEditsNotice } from '../common/RecoveredEditsNotice'
 import { IdentityRestoreBanner } from '../common/IdentityRestoreBanner'
 import { NetworkNoticeBanner } from '../common/NetworkNoticeBanner'
 import { ShutdownOverlay } from '../common/ShutdownOverlay'
-import { BottomPanel } from './BottomPanel'
 import { ApprovalToasts } from './ApprovalsMenu'
 import { FailureNotices } from '../common/FailureNotices'
 import { useAppStore } from '../../stores/app.store'
@@ -54,6 +53,8 @@ const MeshGraphView = lazy(() =>
 const EditorPanel = lazy(() =>
   import('../editor/EditorPanel').then((m) => ({ default: m.EditorPanel }))
 )
+
+const BottomPanel = lazy(() => import('./BottomPanel').then((m) => ({ default: m.BottomPanel })))
 
 /** The app's spinner, centred in whatever area the pending view will fill. */
 function ViewFallback() {
@@ -168,6 +169,7 @@ export function AppShell() {
   useEffect(() => {
     const warm = () => {
       void import('../editor/EditorPanel')
+      void import('../agent/overview/AgentOverview')
       void import('../mesh/MeshGraphView')
       void import('../settings/SettingsPage')
       void import('../agent/AgentConfig')
@@ -241,7 +243,7 @@ export function AppShell() {
                 </div>
                 {/* Same Logs/Tasks drawer the editor gets — the status-bar
                     toggles otherwise point at a panel the map paints over */}
-                {showLogsPanel && filePath && <BottomPanel />}
+                {showLogsPanel && filePath && <Suspense fallback={null}><BottomPanel /></Suspense>}
               </div>
             ) : (
               <div className="flex-1 flex flex-col overflow-hidden bg-surface-1">
@@ -258,7 +260,7 @@ export function AppShell() {
                     )}
                   </Suspense>
                 </div>
-                {showLogsPanel && agentOnStage && !showSettings && <BottomPanel />}
+                {showLogsPanel && agentOnStage && !showSettings && <Suspense fallback={null}><BottomPanel /></Suspense>}
               </div>
             )}
 

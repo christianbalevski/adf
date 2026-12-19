@@ -13,21 +13,15 @@
 
 import { execFile, spawn, type ChildProcess } from 'child_process'
 import { PassThrough, type Stream } from 'stream'
-import { createRequire } from 'module'
+import { mcpFraming } from './mcp-sdk'
+import type { ReadBuffer } from '@modelcontextprotocol/sdk/shared/stdio.js'
 import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
-import { dirname, join } from 'path'
+import { join } from 'path'
 import type { Transport, TransportSendOptions } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import { NPM_CACHE_MOUNT } from './podman.service'
 import { ensureManagedBrowserForSpawn } from './managed-browser-hook'
-
-// The SDK's subpath exports break CJS require().  Resolve from the working
-// /client entry and navigate to ../shared/ — same workaround as mcp-client-manager.ts.
-const _require = createRequire(import.meta.url)
-const clientDir = dirname(_require.resolve('@modelcontextprotocol/sdk/client'))
-const sharedDir = join(clientDir, '..', 'shared')
-const { ReadBuffer, serializeMessage } = _require(join(sharedDir, 'stdio.js')) as typeof import('@modelcontextprotocol/sdk/shared/stdio.js')
 
 /** Sentinel printed to stderr by the in-container `sh` wrapper before it execs
  *  the MCP server. `exec` keeps the PID, so parsing this once gives us the
@@ -85,7 +79,7 @@ function attachesToManagedBrowser(args: string[] | undefined): boolean {
 
 export class PodmanStdioTransport implements Transport {
   private _process?: ChildProcess
-  private _readBuffer: InstanceType<typeof ReadBuffer>
+  private _readBuffer: ReadBuffer
   private _stderrStream: PassThrough
   private _opts: PodmanStdioTransportOptions
   /** PID of the MCP server inside the container (captured from the sentinel). */
@@ -121,6 +115,7 @@ export class PodmanStdioTransport implements Transport {
 
   constructor(opts: PodmanStdioTransportOptions) {
     this._opts = opts
+    const { ReadBuffer } = mcpFraming()
     this._readBuffer = new ReadBuffer()
     // Create stderr PassThrough immediately so callers can attach listeners
     // before start() — prevents loss of early error output.
@@ -251,7 +246,7 @@ export class PodmanStdioTransport implements Transport {
       throw new Error('Not connected')
     }
 
-    const json = serializeMessage(message)
+    const json = mcpFraming().serializeMessage(message)
 
     // Retain early messages so a shell-missing fallback respawn can replay
     // them; released once the server sends anything back.

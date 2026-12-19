@@ -1,10 +1,9 @@
-import { dirname, join } from 'path'
+import { join } from 'path'
 import { homedir } from 'os'
 import { filterBlockedEnv, inheritableEnv } from '../utils/child-env'
 import { bundledMcpSpawnEnv } from './bundled-mcp-servers'
-import { createRequire } from 'module'
 import { EventEmitter } from 'events'
-import { Client } from '@modelcontextprotocol/sdk/client'
+import type { Client } from '@modelcontextprotocol/sdk/client'
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type {
   McpServerConfig,
@@ -19,9 +18,8 @@ import { execFile } from 'child_process'
 import { killTree } from '../utils/child-registry'
 import { withDeadline } from '../utils/concurrency'
 import { egressFetch, MCP_HTTP_EGRESS } from '../utils/guarded-fetch'
-// UnauthorizedError is a runtime value (re-exported from the SDK via the same
-// CJS shim this file uses); AdfOAuthClientProvider is type-only here.
-import { UnauthorizedError } from './mcp-http-oauth'
+import { mcpAuth, mcpClient, mcpHttp, mcpStdio } from './mcp-sdk'
+import type { StreamableHTTPClientTransport, StreamableHTTPClientTransportOptions } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import type { AdfOAuthClientProvider } from './mcp-http-oauth'
 
 /**
@@ -32,39 +30,6 @@ import type { AdfOAuthClientProvider } from './mcp-http-oauth'
  * Returns undefined when the server isn't oauth or no token store applies.
  */
 export type McpOAuthProviderFactory = (cfg: McpServerConfig) => AdfOAuthClientProvider | undefined
-
-// The SDK's package.json wildcard export (./*) doesn't append .js, breaking
-// CJS require() for subpath imports like /client/stdio.  Resolve the path
-// from the working /client entry instead.
-const _require = createRequire(import.meta.url)
-const clientDir = dirname(_require.resolve('@modelcontextprotocol/sdk/client'))
-const { StdioClientTransport } = loadStdioTransportHidden(join(clientDir, 'stdio.js'))
-
-/**
- * The SDK's StdioClientTransport sets `windowsHide` only when it detects
- * Electron's main process (`'type' in process`). The daemon and the CLI run
- * as Node (ELECTRON_RUN_AS_NODE), detached with no console, so on Windows
- * every host stdio MCP server (npx/uvx shims, node) got its own visible
- * console window. stdio.js is loaded against a cross-spawn that always sets
- * `windowsHide`; every other cross-spawn user keeps the real module.
- */
-function loadStdioTransportHidden(stdioPath: string): typeof import('@modelcontextprotocol/sdk/client/stdio.js') {
-  const crossSpawnPath = createRequire(stdioPath).resolve('cross-spawn')
-  type CrossSpawn = (command: string, args?: readonly string[], options?: object) => unknown
-  const real = _require(crossSpawnPath) as CrossSpawn
-  const hidden = Object.assign(
-    (command: string, args?: readonly string[], options?: object) => real(command, args, { ...options, windowsHide: true }),
-    real,
-  )
-  const cached = _require.cache[crossSpawnPath]!
-  cached.exports = hidden
-  try {
-    return _require(stdioPath)
-  } finally {
-    cached.exports = real
-  }
-}
-const { StreamableHTTPClientTransport } = _require(join(clientDir, 'streamableHttp.js')) as typeof import('@modelcontextprotocol/sdk/client/streamableHttp.js')
 
 /** The egress policy of an MCP HTTP server's requests (utils/guarded-fetch.ts). */
 export { MCP_HTTP_EGRESS }
@@ -117,7 +82,7 @@ export interface McpConnectOptions {
 interface McpManagedServer {
   config: McpServerConfig
   client: Client | null
-  transport: InstanceType<typeof StdioClientTransport> | InstanceType<typeof StreamableHTTPClientTransport> | Transport | null
+  transport: Transport | null
   status: McpServerStatus
   error?: string
   tools: McpToolInfo[]
@@ -178,8 +143,9 @@ export class McpClientManager extends EventEmitter {
    */
   protected createHttpTransport(
     url: URL,
-    opts: ConstructorParameters<typeof StreamableHTTPClientTransport>[1],
-  ): InstanceType<typeof StreamableHTTPClientTransport> {
+    opts: StreamableHTTPClientTransportOptions | undefined,
+  ): StreamableHTTPClientTransport {
+    const { StreamableHTTPClientTransport } = mcpHttp()
     return new StreamableHTTPClientTransport(url, opts)
   }
 
@@ -282,7 +248,7 @@ export class McpClientManager extends EventEmitter {
     const scheduleRetryOnFailure = opts?.scheduleRetryOnFailure ?? true
     const timeoutMs = connectTimeoutForAttempt(retryIndex)
     let client: Client | null = null
-    let transport: InstanceType<typeof StdioClientTransport> | InstanceType<typeof StreamableHTTPClientTransport> | Transport | null = null
+    let transport: Transport | null = null
     const signal = managed.connectOptions?.signal
     let wasCancelled = false
     const noLongerOwned = () => wasCancelled || !!signal?.aborted || this.servers.get(managed.config.name) !== managed
@@ -352,6 +318,7 @@ export class McpClientManager extends EventEmitter {
         const command = expandHome(managed.config.command!)
         const args = managed.config.args?.map(expandHome)
 
+        const { StdioClientTransport } = mcpStdio()
         transport = new StdioClientTransport({
           command,
           args,
@@ -378,6 +345,7 @@ export class McpClientManager extends EventEmitter {
         })
       }
 
+      const { Client } = mcpClient()
       client = new Client({
         name: 'adf-app',
         version: '0.1.0'
@@ -452,9 +420,8 @@ export class McpClientManager extends EventEmitter {
       // the background backoff, and the onclose auto-restart; a manual
       // mcp_restart re-arms after the user signs in.
       const isOAuthHttp = managed.config.transport === 'http' && managed.config.oauth === true
-      const isAuthError = error instanceof UnauthorizedError ||
-        (error instanceof Error && /\bunauthorized\b|\b401\b/i.test(error.message))
-      if (isOAuthHttp && isAuthError) {
+      if (isOAuthHttp && (error instanceof mcpAuth().UnauthorizedError ||
+        (error instanceof Error && /\bunauthorized\b|\b401\b/i.test(error.message)))) {
         managed.autoRestart = false
         this.clearRetryTimer(managed)
         // Self-heal: the stored token was rejected by the server. auth() cannot
@@ -988,7 +955,7 @@ export class McpClientManager extends EventEmitter {
 
   /** Pid of the child spawned by our own StdioClientTransport, else null. */
   private stdioTransportPid(transport: McpManagedServer['transport']): number | null {
-    if (!transport || !(transport instanceof StdioClientTransport)) return null
+    if (!transport || !(transport instanceof mcpStdio().StdioClientTransport)) return null
     const pid = (transport as { pid?: number | null }).pid
     return typeof pid === 'number' && pid > 0 ? pid : null
   }
@@ -1001,7 +968,7 @@ export class McpClientManager extends EventEmitter {
    * shim-orphan case) — the window where its pid may already be recycled.
    */
   private stdioTransportChild(transport: McpManagedServer['transport']): import('child_process').ChildProcess | null {
-    if (!transport || !(transport instanceof StdioClientTransport)) return null
+    if (!transport || !(transport instanceof mcpStdio().StdioClientTransport)) return null
     return (transport as unknown as { _process?: import('child_process').ChildProcess })._process ?? null
   }
 

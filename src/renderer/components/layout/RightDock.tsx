@@ -1,6 +1,3 @@
-import { AgentLoop } from '../agent/AgentLoop'
-import { InboxPanel } from '../inbox/InboxPanel'
-import { AgentOverview } from '../agent/overview/AgentOverview'
 import { useAppStore, selectChatInCenter, selectActiveDockPanel } from '../../stores/app.store'
 import type { RightPanel } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
@@ -13,8 +10,11 @@ import { IS_MAC } from '../../utils/platform'
 import { useOpenAgentKey } from '../../utils/runtime-api'
 import { ACCELERATORS, formatKey } from '../../../shared/constants/keyboard-shortcuts'
 
-// Files and the Agent sub-tabs are split out of the startup chunk: the dock
-// opens on Overview or Loops, so these load the first time their tab does.
+// The home screen needs the dock controls, but no panel content. The editor
+// also imports AgentLoop, so warming it on idle covers both chat placements.
+const AgentLoop = lazy(() => import('../agent/AgentLoop').then((m) => ({ default: m.AgentLoop })))
+const AgentOverview = lazy(() => import('../agent/overview/AgentOverview').then((m) => ({ default: m.AgentOverview })))
+const InboxPanel = lazy(() => import('../inbox/InboxPanel').then((m) => ({ default: m.InboxPanel })))
 const AgentFiles = lazy(() => import('../agent/AgentFiles').then((m) => ({ default: m.AgentFiles })))
 const AgentConfig = lazy(() => import('../agent/AgentConfig').then((m) => ({ default: m.AgentConfig })))
 const AgentTimers = lazy(() => import('../agent/AgentTimers').then((m) => ({ default: m.AgentTimers })))
@@ -152,12 +152,12 @@ export function RightDock({ reserveWindowControls = false, compact = false }: { 
           if (path) writeDockState(scrollKey, { path, top: e.target.scrollTop } satisfies DockScroll)
         }}
       >
-        {/* Keyed by placement as well as agent: moving the chat remounts it so
-            the virtualised stream re-measures at the new panel width. */}
-        {rightPanel === 'overview' && <AgentOverview key={agentKey} />}
-        {rightPanel === 'loop' && <AgentLoop key={`side:${filePath ?? ''}`} />}
-        {rightPanel === 'inbox' && <InboxPanel />}
-        <Suspense fallback={null}>
+        <Suspense key={rightPanel} fallback={null}>
+          {/* Keyed by placement as well as agent: moving the chat remounts it so
+              the virtualised stream re-measures at the new panel width. */}
+          {rightPanel === 'overview' && <AgentOverview key={agentKey} />}
+          {rightPanel === 'loop' && <AgentLoop key={`side:${filePath ?? ''}`} />}
+          {rightPanel === 'inbox' && <InboxPanel />}
           {rightPanel === 'files' && <AgentFiles />}
           {rightPanel === 'agent' && agentSubTab === 'config' && <AgentConfig />}
           {rightPanel === 'agent' && agentSubTab === 'timers' && <AgentTimers />}

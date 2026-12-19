@@ -27,6 +27,7 @@ import {
   DEFAULT_DAEMON_PORT,
   daemonPaths,
   isHealthy,
+  waitHealthy,
   processAlive as defaultProcessAlive,
   type DaemonPaths,
 } from '../cli/daemon-control'
@@ -597,14 +598,8 @@ export class DaemonProcessController {
     return { stopped, message }
   }
 
-  private async waitHealthy(alive: () => boolean, budgetMs = this.startTimeoutMs): Promise<boolean> {
-    const deadline = Date.now() + budgetMs
-    while (Date.now() < deadline) {
-      if (await isHealthy(this.url, this.fetchImpl, 1000)) return true
-      if (!alive()) return false
-      await this.sleep(POLL_MS)
-    }
-    return false
+  private waitHealthy(alive: () => boolean, budgetMs = this.startTimeoutMs): Promise<boolean> {
+    return waitHealthy(this.url, this.fetchImpl, budgetMs, alive, this.sleep)
   }
 }
 
