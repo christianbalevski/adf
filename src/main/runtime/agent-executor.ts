@@ -1447,8 +1447,6 @@ export class AgentExecutor extends EventEmitter {
     // Invalidate system prompt cache when config changes
     this.systemPromptCache = null
     this.toolSnapshotCache = null
-    // Invalidate tool cache so tool availability is recalculated
-    this.toolRegistry.clearCache()
     // Turning recovery off applies to an already-armed retry, not just the
     // next failure — the toggle means "stop retrying", now.
     if (config.recovery?.auto_retry === false) this.cancelScheduledRecovery('disabled')
@@ -1593,12 +1591,13 @@ export class AgentExecutor extends EventEmitter {
     // absorption token-savings (e.g. small-context/local models), toggle the
     // shell-absorbable tools' `visible` flag off — see isAbsorbedByShell for the
     // canonical set. Shell can still call them by name regardless of visibility.
+    const declarations = new Map(activeDeclarations.map(d => [d.name, d]))
     const tools = this.toolRegistry.getToolsForAgent(activeDeclarations)
     const schemas = tools.map(t => {
       const schema = t.toProviderFormat()
       const props = (schema.input_schema.properties ?? {}) as Record<string, unknown>
       props._reason = { type: 'string', description: 'Why you are calling this tool in ~10 words or less.' }
-      const decl = activeDeclarations.find(d => d.name === t.name)
+      const decl = declarations.get(t.name)
       const restricted = decl ? !!(decl.enabled && decl.restricted) : this.mcpServerIsRestricted(t.name)
       if (offersAsync(t.name, { mcp: t instanceof McpTool, restricted })) {
         props._async = { type: 'boolean', default: false, description: 'Run in background as a task. Returns a task_id immediately.' }
@@ -1615,7 +1614,7 @@ export class AgentExecutor extends EventEmitter {
       // guard set from the full enabled declaration list instead.
       schemas,
       enabledNames: new Set(activeDeclarations.filter(d => d.enabled).map(d => d.name)),
-      declarations: new Map(activeDeclarations.map(d => [d.name, d])),
+      declarations,
     }
     // Measure the schemas exactly as returned (post _reason/_async mutation) —
     // that serialized JSON is what ships with every request. Rebuild-only cost.

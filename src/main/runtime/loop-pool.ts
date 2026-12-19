@@ -1494,7 +1494,6 @@ export class LoopPool implements LoopPoolApi {
       if (!runtime.registry.get(tool.name)) runtime.registry.register(tool)
     }
     this.rebindBoundTools(runtime)
-    runtime.registry.clearCache()
   }
 
   private disposeRuntime(name: string): void {

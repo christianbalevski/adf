@@ -23,6 +23,14 @@ describe('countTokens on long runs without whitespace', () => {
         .toBe(alone + Math.ceil(run.length / 3) + tc.countTokens(' ' + prose, provider, model))
     })
 
+    it(`${name}: preserves whitespace and the exact 512-code-unit boundary`, () => {
+      const run = 'x'.repeat(512)
+      const middle = '\t' + 'y'.repeat(511) + '\u00a0'
+      const suffix = '\n\nDone.'
+      const expected = 2 * Math.ceil(512 / 3) + tc.countTokens(middle, provider, model) + tc.countTokens(suffix, provider, model)
+      expect(tc.countTokens(run + middle + run + suffix, provider, model)).toBe(expected)
+    })
+
     it(`${name}: text without long runs counts exactly as before`, () => {
       const text = 'The quick brown fox jumps over the lazy dog. '.repeat(200)
       expect(tc.countTokens(text, provider, model)).toBeGreaterThan(1_000)

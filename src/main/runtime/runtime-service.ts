@@ -464,6 +464,8 @@ export interface RuntimeLiveAgent {
   /** The executor's raw state (`thinking`, `idle`, ...). */
   executorState: string
   workspace: AdfWorkspace
+  /** Read only. Reuses the daemon's version-checked config for fleet polls. */
+  getConfig?(): AgentConfig
   getContextGauge(): { tokens: number; threshold: number } | undefined
 }
 
@@ -3826,6 +3828,7 @@ export class RuntimeService extends EventEmitter {
         filePath: managed.filePath,
         executorState: executor.getState(),
         workspace: managed.agent.workspace,
+        getConfig: () => this.syncManagedConfig(managed),
         getContextGauge: () => executor.getContextGauge(),
       })
     }

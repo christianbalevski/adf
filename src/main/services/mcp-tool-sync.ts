@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { AgentConfig, McpServerConfig, McpToolInfo, ToolDeclaration } from '../../shared/types/adf-v02.types'
 import { McpTool } from '../tools/mcp-tool'
 import type { ToolRegistry } from '../tools/tool-registry'
@@ -150,7 +151,6 @@ export function syncDiscoveredMcpTools(
   registry: ToolRegistry,
   manager: McpClientManager
 ): boolean {
-  let configChanged = false
   const restrictNew = config.mcp?.new_tools_restricted !== false
   const toolPrefix = `mcp_${serverCfg.name}_`
   const discoveredNames = new Set<string>()
@@ -158,11 +158,10 @@ export function syncDiscoveredMcpTools(
   // the approval decision. Also index new entries in this discovery batch.
   const indices = new Map<string, number>()
   for (let i = config.tools.length - 1; i >= 0; i--) indices.set(config.tools[i].name, i)
-  const previousToolsHash = stableStringify(serverCfg.available_tools ?? [])
-  const nextToolsHash = stableStringify(tools)
-
+  // Compare the JSON catalog without materializing two sorted strings.
+  // Approval hashes below still use the canonical encoding for each tool.
+  let configChanged = !isDeepStrictEqual(serverCfg.available_tools ?? [], tools)
   serverCfg.available_tools = tools
-  if (previousToolsHash !== nextToolsHash) configChanged = true
 
   for (const toolInfo of tools) {
     const mcpTool = new McpTool(serverCfg.name, toolInfo, manager)
