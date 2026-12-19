@@ -54,7 +54,7 @@ export function createDaemonVitalsDeps(src: DaemonVitalsSources): AgentVitalsDep
     agents.map((a) => ({ filePath: a.filePath, state: toDisplayState(a.executorState) }))
   const meshAgents = (states: ReturnType<typeof liveStates>) =>
     src.mesh?.isEnabled() ? overlayLiveStates(src.mesh.getAgentStatuses(), states) : []
-  const workspaces = (agents = live()) => agents.map((a) => ({ filePath: a.filePath, workspace: a.workspace }))
+  const workspaces = (agents = live()) => agents.map((a) => ({ filePath: a.filePath, workspace: a.workspace, getConfig: a.getConfig }))
   return {
     isMeshRunning: () => !!src.mesh?.isEnabled(),
     getLiveMeshAgents: () => src.mesh?.isEnabled() ? meshAgents(liveStates()) : [],

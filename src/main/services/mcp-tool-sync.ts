@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util'
 import type { AgentConfig, McpServerConfig, McpToolInfo, ToolDeclaration } from '../../shared/types/adf-v02.types'
 import { McpTool } from '../tools/mcp-tool'
 import type { ToolRegistry } from '../tools/tool-registry'
@@ -137,8 +138,10 @@ export function resyncServerTools(opts: {
   }
   if (syncDiscoveredMcpTools(config, serverCfg, opts.tools, opts.registry, opts.manager)) {
     opts.persist(config)
-    opts.fanOut(config)
   }
+  // A first turn during an outage may have cached a tool list without
+  // this server. Refresh live registries even if the file already matches.
+  opts.fanOut(config)
 }
 
 export function syncDiscoveredMcpTools(
@@ -148,15 +151,17 @@ export function syncDiscoveredMcpTools(
   registry: ToolRegistry,
   manager: McpClientManager
 ): boolean {
-  let configChanged = false
   const restrictNew = config.mcp?.new_tools_restricted !== false
   const toolPrefix = `mcp_${serverCfg.name}_`
   const discoveredNames = new Set<string>()
-  const previousToolsHash = stableStringify(serverCfg.available_tools ?? [])
-  const nextToolsHash = stableStringify(tools)
-
+  // Match findIndex semantics for duplicates: the first declaration owns
+  // the approval decision. Also index new entries in this discovery batch.
+  const indices = new Map<string, number>()
+  for (let i = config.tools.length - 1; i >= 0; i--) indices.set(config.tools[i].name, i)
+  // Compare the JSON catalog without materializing two sorted strings.
+  // Approval hashes below still use the canonical encoding for each tool.
+  let configChanged = !isDeepStrictEqual(serverCfg.available_tools ?? [], tools)
   serverCfg.available_tools = tools
-  if (previousToolsHash !== nextToolsHash) configChanged = true
 
   for (const toolInfo of tools) {
     const mcpTool = new McpTool(serverCfg.name, toolInfo, manager)
@@ -164,7 +169,7 @@ export function syncDiscoveredMcpTools(
     discoveredNames.add(mcpTool.name)
 
     const hash = hashMcpToolInfo(toolInfo)
-    const existingIndex = config.tools.findIndex((t) => t.name === mcpTool.name)
+    const existingIndex = indices.get(mcpTool.name) ?? -1
     const existing = existingIndex >= 0 ? config.tools[existingIndex] : undefined
     const result = markToolDeclarationForDiscoveredTool(existing, hash, restrictNew)
     result.declaration.name = mcpTool.name
@@ -175,6 +180,7 @@ export function syncDiscoveredMcpTools(
         configChanged = true
       }
     } else {
+      indices.set(mcpTool.name, config.tools.length)
       config.tools.push(result.declaration)
       configChanged = true
     }

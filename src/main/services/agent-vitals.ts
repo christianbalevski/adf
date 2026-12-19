@@ -72,7 +72,7 @@ export interface AgentVitalsDeps {
   /** Running executors' display states. Later entries win (foreground last). */
   getLiveExecStates(): Array<{ filePath: string; state: AgentState }>
   /** Workspaces already open in this process. Later entries win (foreground last). */
-  getOpenWorkspaces(): Array<{ filePath: string; workspace: VitalsWorkspace }>
+  getOpenWorkspaces(): Array<{ filePath: string; workspace: VitalsWorkspace; getConfig?: VitalsWorkspace['getAgentConfig'] }>
   getFleetLiveSnapshot?(): FleetLiveSnapshot
   now?(): number
 }
@@ -126,9 +126,13 @@ function parseDidHistory(raw: string | null): string[] {
  * one and every poll paid for a fresh readonly open (two opens plus a
  * TRUNCATE checkpoint) of a database already held in memory.
  */
-export function liveFleetMeta(workspace: Pick<VitalsWorkspace, 'getAgentConfig' | 'getMeta'>): FleetMeta | null {
+export function liveFleetMeta(
+  workspace: Pick<VitalsWorkspace, 'getAgentConfig' | 'getMeta'>,
+  getConfig?: VitalsWorkspace['getAgentConfig'],
+): FleetMeta | null {
   try {
-    const config = workspace.getAgentConfig()
+    // Config changes rarely, but status and identity metadata change independently.
+    const config = getConfig ? getConfig() : workspace.getAgentConfig()
     return {
       handle: workspace.getMeta('adf_handle') || config?.handle || null,
       name: workspace.getMeta('adf_name') || config?.name || null,
@@ -851,8 +855,8 @@ export class AgentVitalsService {
     // file whose mtime is changing under it anyway.
     const liveExecStates = new Map<string, AgentState>()
     for (const s of liveSnapshot?.liveExecStates ?? deps.getLiveExecStates()) liveExecStates.set(canonical(s.filePath), s.state)
-    const liveWorkspaces = new Map<string, VitalsWorkspace>()
-    for (const w of liveSnapshot?.openWorkspaces ?? deps.getOpenWorkspaces()) liveWorkspaces.set(canonical(w.filePath), w.workspace)
+    const liveWorkspaces = new Map<string, FleetLiveSnapshot['openWorkspaces'][number]>()
+    for (const w of liveSnapshot?.openWorkspaces ?? deps.getOpenWorkspaces()) liveWorkspaces.set(canonical(w.filePath), w)
 
     for (const { dir } of trackedDirs) {
       // Listed paths are canonical already.
@@ -860,8 +864,8 @@ export class AgentVitalsService {
         paths.set(filePath, filePath)
         if (seen.has(filePath)) continue
         seen.add(filePath)
-        const openWorkspace = liveWorkspaces.get(filePath)
-        const meta = (openWorkspace ? liveFleetMeta(openWorkspace) : null) ?? await this.peekFleetMetaCached(filePath)
+        const liveAgent = liveWorkspaces.get(filePath)
+        const meta = (liveAgent ? liveFleetMeta(liveAgent.workspace, liveAgent.getConfig) : null) ?? await this.peekFleetMetaCached(filePath)
         if (!meta) continue
         const live = liveExecStates.get(filePath)
         const isLive = live !== undefined && live !== 'off'

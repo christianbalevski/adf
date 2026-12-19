@@ -25,6 +25,19 @@ function isAlive(pid: number): boolean {
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+async function waitForPid(file: string): Promise<number> {
+  // The file exists briefly before writeFileSync writes the PID. Number('')
+  // is zero, which would make process.kill probe the whole process group.
+  for (let i = 0; i < 200; i++) {
+    if (existsSync(file)) {
+      const pid = Number(readFileSync(file, 'utf-8'))
+      if (Number.isSafeInteger(pid) && pid > 0) return pid
+    }
+    await sleep(50)
+  }
+  throw new Error('Silent MCP server did not write its PID')
+}
+
 describe('McpClientManager connect with a signal', () => {
   it('abort while the server starts: connect answers null at once and the server process is gone', async () => {
     const manager = new McpClientManager()
@@ -32,8 +45,7 @@ describe('McpClientManager connect with a signal', () => {
     const server = silentServer()
     const started = Date.now()
     const connecting = manager.connect({ name: 'silent', transport: 'stdio', command: 'node', args: server.args }, { signal: controller.signal })
-    for (let i = 0; i < 200 && !existsSync(server.pidFile); i++) await sleep(50)
-    const pid = Number(readFileSync(server.pidFile, 'utf-8'))
+    const pid = await waitForPid(server.pidFile)
     expect(isAlive(pid)).toBe(true)
     controller.abort()
     expect(await connecting).toBeNull()
@@ -59,8 +71,7 @@ describe('McpClientManager connect with a signal', () => {
     writeFileSync(script, "require('fs').writeFileSync(process.argv[2], String(process.pid)); setInterval(() => {}, 1000)")
     const shimmed = ['/d', '/c', 'node', script, server.pidFile]
     const connecting = manager.connect({ name: 'shim', transport: 'stdio', command: 'cmd.exe', args: shimmed }, { signal: controller.signal })
-    for (let i = 0; i < 200 && !existsSync(server.pidFile); i++) await sleep(50)
-    const pid = Number(readFileSync(server.pidFile, 'utf-8'))
+    const pid = await waitForPid(server.pidFile)
     expect(isAlive(pid)).toBe(true)
     controller.abort()
     expect(await connecting).toBeNull()

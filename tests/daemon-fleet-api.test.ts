@@ -104,6 +104,30 @@ describe('mesh status and fleet routes', () => {
     expect((await server.inject({ method: 'POST', url: '/fleet/burn/hydrate', payload: { burnTotals: [1] } })).statusCode).toBe(400)
   })
 
+  it('reuses unchanged fleet configs and observes status, local saves and external edits on the next poll', async () => {
+    const { dir, runtime, server, data } = setup()
+    data.trackedDirectories = [dir]
+    const { filePath } = seedAgent(dir, 1)
+    await runtime.loadAgent(filePath)
+    const ws = runtime.listLiveAgents()[0].workspace
+    const poll = async () => (await server.inject({ method: 'GET', url: '/fleet/status' })).json().agents[0]
+    await poll()
+    const reads = vi.spyOn(ws, 'getAgentConfig')
+    ws.setMeta('status', 'working')
+    expect(await poll()).toMatchObject({ status: 'working' })
+    expect(reads).not.toHaveBeenCalled()
+
+    ws.setAgentConfig({ ...ws.getAgentConfig(), icon: 'local' })
+    expect(await poll()).toMatchObject({ icon: 'local' })
+    const external = AdfWorkspace.open(filePath)
+    try {
+      external.setAgentConfig({ ...external.getAgentConfig(), icon: 'external' })
+      expect(await poll()).toMatchObject({ icon: 'external' })
+    } finally {
+      external.close()
+    }
+  })
+
   it('GET /fleet/map aggregates the slices in one call', async () => {
     const mesh = fakeMesh([])
     const getDiscoveredRuntimes = vi.fn(async () => [])

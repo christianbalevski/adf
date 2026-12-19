@@ -132,24 +132,17 @@ export function stripInternalToolFlags(input: unknown): unknown {
 }
 
 export class ToolRegistry {
-  private tools: Map<string, Tool> = new Map()
+  /** Daemon autostart only. Shared by all loops until discovery or its deadline. */
+  initialDiscovery?: Promise<void>
 
-  // Performance: cache filtered tools to avoid repeated filtering
-  private toolCache: Map<string, Tool[]> = new Map()
+  private tools: Map<string, Tool> = new Map()
 
   register(tool: Tool): void {
     this.tools.set(tool.name, tool)
-    // Invalidate cache when tools are registered
-    this.toolCache.clear()
   }
 
   unregister(name: string): boolean {
-    const result = this.tools.delete(name)
-    if (result) {
-      // Invalidate cache when tools are removed
-      this.toolCache.clear()
-    }
-    return result
+    return this.tools.delete(name)
   }
 
   /** Host-built tools that exist while their declaration does (provideDeclared). */
@@ -189,39 +182,14 @@ export class ToolRegistry {
     return Array.from(this.tools.values())
   }
 
-  /**
-   * Clear the tool filter cache.
-   * Should be called when agent config changes to ensure tool availability is recalculated.
-   */
-  clearCache(): void {
-    this.toolCache.clear()
-  }
-
-  /**
-   * Returns only the tools that are declared, enabled, and visible in the agent config.
-   * Results are cached for performance.
-   */
+  /** Keep declaration order. The executor caches the complete provider snapshot. */
   getToolsForAgent(declarations: ToolDeclaration[]): Tool[] {
-    // Create cache key from sorted declarations
-    const cacheKey = JSON.stringify(
-      declarations
-        .map(d => ({ name: d.name, enabled: d.enabled, visible: d.visible }))
-        .sort((a, b) => a.name.localeCompare(b.name))
-    )
-
-    // Check cache
-    if (this.toolCache.has(cacheKey)) {
-      return this.toolCache.get(cacheKey)!
+    const result: Tool[] = []
+    for (const declaration of declarations) {
+      if (!declaration.enabled || !declaration.visible) continue
+      const tool = this.tools.get(declaration.name)
+      if (tool) result.push(tool)
     }
-
-    // Cache miss - filter and map
-    const result = declarations
-      .filter((d) => d.enabled && d.visible)
-      .map((d) => this.tools.get(d.name))
-      .filter((t): t is Tool => t !== undefined)
-
-    // Cache the result
-    this.toolCache.set(cacheKey, result)
     return result
   }
 

@@ -26,6 +26,8 @@ vi.mock('electron', () => {
 })
 
 import { RuntimeReviewRequiredError, RuntimeService } from '../src/main/runtime/runtime-service'
+import { AgentRuntimeBuilder } from '../src/main/runtime/agent-runtime-builder'
+import { AdfWorkspace } from '../src/main/adf/adf-workspace'
 import { RuntimeGate } from '../src/main/runtime/runtime-gate'
 import { createHeadlessAgent, MockLLMProvider } from '../src/main/runtime/headless'
 import type { CreateAgentOptions } from '../src/shared/types/adf-v02.types'
@@ -294,6 +296,42 @@ describe('RuntimeService', () => {
     expect(providers.get(hibernateStarted!.filePath)?.getCallCount()).toBe(0)
 
     await Promise.all(runtime.listAgents().map(agent => runtime.unloadAgent(agent.id)))
+  })
+
+  it.each(['clean', 'interrupted', 'corrupt'])('restores idle daemon history once on restart (checkpoint %s)', async (shutdown) => {
+    const dir = mkdtempSync(join(tmpdir(), 'adf-cold-agent-'))
+    const { agentId, filePath } = createTempAgent(dir, 'cold', { autostart: true, start_in_state: 'idle' })
+    const workspace = AdfWorkspace.open(filePath)
+    workspace.appendToLoop('user', [{ type: 'text', text: 'before restart' }])
+    if (shutdown !== 'clean') {
+      const now = Date.now()
+      workspace.setMeta('adf_runtime_turn_checkpoint', shutdown === 'corrupt' ? '{' : JSON.stringify({
+        id: 'test-turn', status: 'in_progress', started_at: now, updated_at: now, event_type: 'chat', scope: 'agent',
+      }), 'readonly')
+    }
+    workspace.close()
+    const provider = new MockLLMProvider()
+    const calls = vi.spyOn(provider, 'createMessage')
+    const runtime = new RuntimeService({
+      settings: { get: key => key === 'reviewedAgents' ? [agentId] : undefined },
+      providerFactory: () => provider,
+      agentRuntimeBuilder: new AgentRuntimeBuilder(),
+    })
+    const read = vi.spyOn(AdfWorkspace.prototype, 'getLoopMessages')
+    try {
+      const report = await runtime.autostartFromDirectories([dir], { maxDepth: 0 })
+      expect(report.started).toHaveLength(1)
+      if (shutdown === 'clean') expect(read).not.toHaveBeenCalled()
+      await runtime.sendChat(agentId, 'after restart')
+      await vi.waitFor(() => expect(calls).toHaveBeenCalled())
+      const messages = JSON.stringify(calls.mock.calls[0][0].messages)
+      expect(messages.match(/before restart/g)).toHaveLength(1)
+      expect(messages.match(/after restart/g)).toHaveLength(1)
+      if (shutdown !== 'clean') expect(messages).toContain('System notice:')
+    } finally {
+      read.mockRestore()
+      await runtime.unloadAgent(agentId)
+    }
   })
 
   it('can start an unloaded tracked agent by handle', async () => {

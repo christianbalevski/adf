@@ -1012,6 +1012,8 @@ export class AgentExecutor extends EventEmitter {
           if (row.tokens.reasoning) reasoningBySeq.set(row.seq, row.tokens.reasoning)
         }
       }
+      // A cold agent can be inspected before it receives its first message.
+      if (!this.isTurnActive()) this.restoreSessionFromLoop()
       const messages = this.session.getMessages()
       const fingerprint = this.fixedPartsFingerprint()
       const lastCall = findLastCall(
@@ -1445,8 +1447,6 @@ export class AgentExecutor extends EventEmitter {
     // Invalidate system prompt cache when config changes
     this.systemPromptCache = null
     this.toolSnapshotCache = null
-    // Invalidate tool cache so tool availability is recalculated
-    this.toolRegistry.clearCache()
     // Turning recovery off applies to an already-armed retry, not just the
     // next failure — the toggle means "stop retrying", now.
     if (config.recovery?.auto_retry === false) this.cancelScheduledRecovery('disabled')
@@ -1591,12 +1591,13 @@ export class AgentExecutor extends EventEmitter {
     // absorption token-savings (e.g. small-context/local models), toggle the
     // shell-absorbable tools' `visible` flag off — see isAbsorbedByShell for the
     // canonical set. Shell can still call them by name regardless of visibility.
+    const declarations = new Map(activeDeclarations.map(d => [d.name, d]))
     const tools = this.toolRegistry.getToolsForAgent(activeDeclarations)
     const schemas = tools.map(t => {
       const schema = t.toProviderFormat()
       const props = (schema.input_schema.properties ?? {}) as Record<string, unknown>
       props._reason = { type: 'string', description: 'Why you are calling this tool in ~10 words or less.' }
-      const decl = activeDeclarations.find(d => d.name === t.name)
+      const decl = declarations.get(t.name)
       const restricted = decl ? !!(decl.enabled && decl.restricted) : this.mcpServerIsRestricted(t.name)
       if (offersAsync(t.name, { mcp: t instanceof McpTool, restricted })) {
         props._async = { type: 'boolean', default: false, description: 'Run in background as a task. Returns a task_id immediately.' }
@@ -1613,7 +1614,7 @@ export class AgentExecutor extends EventEmitter {
       // guard set from the full enabled declaration list instead.
       schemas,
       enabledNames: new Set(activeDeclarations.filter(d => d.enabled).map(d => d.name)),
-      declarations: new Map(activeDeclarations.map(d => [d.name, d])),
+      declarations,
     }
     // Measure the schemas exactly as returned (post _reason/_async mutation) —
     // that serialized JSON is what ships with every request. Rebuild-only cost.
@@ -2574,6 +2575,20 @@ export class AgentExecutor extends EventEmitter {
         this.ownerChat = eventType === 'chat' ? 'unanswered' : 'none'
         this.turnDidWork = false
         this.deliverQueuedChatsAtTurnStart()
+      }
+
+      // Claim the turn and persist its input before waiting for boot-time
+      // discovery. A Stop must still release this turn immediately.
+      const discovery = this.toolRegistry.initialDiscovery
+      if (discovery) {
+        const signal = this.abortController.signal
+        if (!signal.aborted) {
+          let release!: () => void
+          const stopped = new Promise<void>(resolve => { release = resolve })
+          signal.addEventListener('abort', release, { once: true })
+          try { await Promise.race([discovery, stopped]) }
+          finally { signal.removeEventListener('abort', release) }
+        }
       }
 
       // Seed from the persisted context baseline (API-reported input+output of
@@ -4118,6 +4133,8 @@ export class AgentExecutor extends EventEmitter {
     try {
       checkpoint = JSON.parse(raw) as TurnCheckpointRecord
     } catch {
+      // A notice would make an otherwise cold session look hydrated.
+      this.restoreSessionFromLoop()
       workspace.setMeta(this.turnCheckpointKey(), JSON.stringify({
         id: nanoid(10),
         status: 'interrupted',
@@ -4149,6 +4166,8 @@ export class AgentExecutor extends EventEmitter {
 
     if (checkpoint.status !== 'in_progress') return null
 
+    // Restore before appending the recovery notice, as for a corrupt record.
+    this.restoreSessionFromLoop()
     const recovered: TurnCheckpointRecord = {
       ...checkpoint,
       status: 'interrupted',

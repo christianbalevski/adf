@@ -203,7 +203,15 @@ export class ChannelAdapterManager extends EventEmitter {
     // unreachable host must not hang agent startup forever.
     const startPromise = this.beginStart(managed)
 
-    if (!(await this.startTimedOut(startPromise))) {
+    const timedOut = await this.startTimedOut(startPromise)
+    // Boot can now publish the agent during start(). A stop or reconcile
+    // may have retired this instance in the meantime. Never arm a health
+    // check or retry for it, and close a login that finishes after stop().
+    if (!managed.autoRestart || this.adapters.get(type) !== managed) {
+      void startPromise.then(() => adapter.stop()).catch(() => {})
+      return false
+    }
+    if (!timedOut) {
       try {
         await startPromise
         managed.status = adapter.status()

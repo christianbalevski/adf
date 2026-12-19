@@ -136,6 +136,19 @@ describe('syncDiscoveredMcpTools', () => {
     })
   })
 
+  it('ignores object key order in cached schemas but detects changed argument order', () => {
+    const config = configWithTools([])
+    const registry = new ToolRegistry()
+    const server: McpServerConfig = { name: 'docs', transport: 'stdio' }
+    const discover = (input_schema: Record<string, unknown>) => syncDiscoveredMcpTools(
+      config, server, [{ name: 'search', input_schema }], registry, {} as McpClientManager,
+    )
+    expect(discover({ type: 'object', required: ['a', 'b'] })).toBe(true)
+    expect(discover({ required: ['a', 'b'], type: 'object' })).toBe(false)
+    expect(discover({ required: ['b', 'a'], type: 'object' })).toBe(true)
+    expect(config.tools[0]).toMatchObject({ enabled: false, restricted: true, mcp_tool_status: 'changed' })
+  })
+
   it('marks missing MCP tools as removed', () => {
     const config = configWithTools([{
       name: 'mcp_docs_search',

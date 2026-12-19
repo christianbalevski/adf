@@ -835,7 +835,6 @@ export function assembleAgent<P extends AgentProfileName>(
     sync('loop_send', () => new LoopSendTool(() => loopPool))
     sync('loop_list', () => new LoopListTool(() => loopPool))
     sync('loop_manage', () => new LoopManageTool(() => loopPool))
-    registry.clearCache()
   }
   syncLoopToolRegistration(config)
 

@@ -77,6 +77,8 @@ export interface McpConnectOptions {
    * registration-test cancellation or the owning runtime's lifetime.
    */
   signal?: AbortSignal
+  /** Return on the first failure, keeping the normal retries in the background. */
+  backgroundRetry?: boolean
 }
 
 interface McpManagedServer {
@@ -213,6 +215,10 @@ export class McpClientManager extends EventEmitter {
 
     let tools = await this.attemptConnection(managed, 0, { scheduleRetryOnFailure: false })
     if (!tools && this.servers.get(serverConfig.name) === managed && managed.autoRestart && !options?.signal?.aborted) {
+      if (options?.backgroundRetry) {
+        this.scheduleBackgroundRetry(managed, 0)
+        return null
+      }
       // One fast inline retry (2s backoff) before returning — a server that
       // needs a second attempt (transient bind/warm-up failure) still starts
       // with its tools instead of flapping error→connected in the background.
@@ -358,7 +364,10 @@ export class McpClientManager extends EventEmitter {
         return null
       }
 
-      const result = await Promise.race([client.listTools(), cancelled])
+      // Bound discovery too. A server can finish initialize and never
+      // answer tools/list, occupying a fleet slot for the SDK default (60s).
+      const listOptions = managed.connectOptions?.backgroundRetry ? { timeout: timeoutMs } : undefined
+      const result = await Promise.race([client.listTools(undefined, listOptions), cancelled])
 
       if (!result || isStale()) {
         await closeAttempt()
@@ -517,7 +526,8 @@ export class McpClientManager extends EventEmitter {
    */
   private scheduleBackgroundRetry(managed: McpManagedServer, retryIndex: number): void {
     this.clearRetryTimer(managed)
-    const backoff = INITIAL_BACKOFF_MS * Math.pow(2, retryIndex - 1)
+    // Index zero replaces the inline retry with its original delay.
+    const backoff = INITIAL_BACKOFF_MS * Math.pow(2, Math.max(0, retryIndex - 1))
     this.addLog(managed, 'system', `Retrying in ${backoff / 1000}s (background attempt ${retryIndex + 1}/${MAX_RETRIES}, ${connectTimeoutForAttempt(retryIndex) / 1000}s timeout)...`)
     const timer = setTimeout(() => {
       managed.retryTimer = undefined

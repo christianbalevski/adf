@@ -31,9 +31,12 @@ function anthropicCountTokens(text: string): number {
 // minified code or padding, never prose; they are estimated at ~3 characters
 // per token, a little above what such runs actually cost, and the rest of the
 // text is tokenized as usual.
-const LONG_RUN = /\S{512,}/g
+// Only try the length check at the beginning of each run. Retrying from
+// every character of a sub-512 run is costly on JSON tool schemas.
+const LONG_RUN = /(?<!\S)\S{512,}/g
 
 function countWithLongRunsEstimated(text: string, count: (text: string) => number): number {
+  if (text.length < 512) return count(text)
   let total = 0
   let last = 0
   for (const match of text.matchAll(LONG_RUN)) {
