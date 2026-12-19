@@ -8,7 +8,7 @@
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterAll, expect, it, vi } from 'vitest'
+import { afterAll, beforeAll, expect, it, vi } from 'vitest'
 
 vi.mock('electron', async () => (await import('./main-boot-harness')).h.electron)
 vi.mock('../../src/main/ipc/index', async () => {
@@ -55,10 +55,10 @@ delete process.env.ADF_STUDIO_BACKEND
 delete process.env.ADF_INSTANCE
 writeFileSync(join(h.state.userData, 'studio-backend.json'), JSON.stringify({ v: 1, mode: 'embedded' }))
 let restore = () => {}
+beforeAll(async () => { restore = await bootMain() })
 afterAll(() => restore())
 
 it('embedded: the same boot, in the same order (characterization)', async () => {
-  restore = await bootMain()
   expect(h.calls.filter((c) => c !== 'load ipc/index')).toEqual([
     'protocol.registerSchemesAsPrivileged',
     'app.setAppUserModelId(com.adf.app)',
@@ -120,4 +120,34 @@ it('embedded: the same boot, in the same order (characterization)', async () => 
     success: false,
     error: expect.stringContaining('local server'),
   })
+})
+
+it('hands each OS file open to the main page once, including before the listener and after a reload', async () => {
+  const win = h.state.windows[0] as InstanceType<typeof h.electron.BrowserWindow>
+  const sender = win.webContents
+  const pull = () => h.state.handlers.get(IPC.OPEN_FILE_GET_PENDING)!({ sender })
+  const open = (path: string) => {
+    for (const fn of h.state.appHandlers.get('open-file')!) fn({ preventDefault() {} }, path)
+  }
+  const pushes = () => h.state.sent.filter(e => e.channel === IPC.OPEN_FILE_REQUEST).map(e => e.payload)
+
+  open('cold.adf')
+  sender.emit('did-finish-load')
+  expect(pushes()).toEqual([])
+  expect(await invokeMain(IPC.OPEN_FILE_GET_PENDING)).toEqual({ filePath: null }) // another window
+  expect(await pull()).toEqual({ filePath: 'cold.adf' })
+  expect(await pull()).toEqual({ filePath: null })
+
+  open('live.adf')
+  expect(pushes()).toEqual([{ filePath: 'live.adf' }])
+  const loading = vi.spyOn(sender, 'isLoading').mockReturnValue(true)
+  open('reload.adf')
+  sender.emit('did-navigate')
+  expect(await pull()).toEqual({ filePath: 'reload.adf' })
+  open('after-pull.adf')
+  expect(pushes()).toEqual([{ filePath: 'live.adf' }])
+  loading.mockRestore()
+  sender.emit('did-stop-loading')
+  expect(pushes()).toEqual([{ filePath: 'live.adf' }, { filePath: 'after-pull.adf' }])
+  expect(await pull()).toEqual({ filePath: null })
 })
