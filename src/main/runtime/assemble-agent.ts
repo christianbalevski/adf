@@ -303,17 +303,7 @@ export function assembleAgent<P extends AgentProfileName>(
   // loop's stream and turn on the side-loop guards for the host. Strip at load.
   stripLoopNameMarker(config)
   const session = options.session ?? new AgentSession(workspace)
-  if (options.restoreLoop && session.getMessages().length === 0) {
-    const existingLoop = workspace.getLoop()
-    if (existingLoop.length > 0) {
-      session.restoreMessages(existingLoop.map((entry) => ({
-        role: entry.role,
-        content: entry.content_json,
-        created_at: entry.created_at,
-        seq: entry.seq,
-      })))
-    }
-  }
+  if (options.restoreLoop && session.getMessages().length === 0) session.restoreFromLoop()
 
   // Code-execution context must join the same live session as the executor.
   // `loop_inject` queues its messages here and the executor drains them only
@@ -444,17 +434,7 @@ export function assembleAgent<P extends AgentProfileName>(
       // including hosts whose beforeDispatch does not rehydrate. System-scope
       // dispatches (lambda/timer handlers) never read the session; skipping
       // them avoids release/rehydrate churn on lambda-heavy swept agents.
-      if (dispatchValue.scope !== 'system' && session.getMessages().length === 0) {
-        const existingLoop = workspace.getLoop()
-        if (existingLoop.length > 0) {
-          session.restoreMessages(existingLoop.map((entry) => ({
-            role: entry.role,
-            content: entry.content_json,
-            created_at: entry.created_at,
-            seq: entry.seq,
-          })))
-        }
-      }
+      if (dispatchValue.scope !== 'system' && session.getMessages().length === 0) session.restoreFromLoop()
       await executor.executeTurn(dispatchValue, dispatchOptions)
     })()
     inFlight.add(operation)

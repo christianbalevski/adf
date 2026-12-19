@@ -280,13 +280,16 @@ export async function startDaemon(target: DaemonTarget, options: StartOptions = 
   return { pid, paths, ms }
 }
 
-async function waitHealthy(url: string, fetchImpl: typeof fetch, timeoutMs: number, alive: () => boolean): Promise<boolean> {
+export async function waitHealthy(
+  url: string, fetchImpl: typeof fetch, timeoutMs: number, alive: () => boolean,
+  sleep: (ms: number) => Promise<void> = ms => new Promise(resolve => setTimeout(resolve, ms)),
+): Promise<boolean> {
   const start = Date.now()
   while (Date.now() < start + timeoutMs) {
     if (await isHealthy(url, fetchImpl, 1000)) return true
     if (!alive()) return false
     // A daemon is often up within the first second: look often until then.
-    await new Promise(r => setTimeout(r, Date.now() < start + 1000 ? 50 : 250))
+    await sleep(Date.now() < start + 1000 ? 50 : 250)
   }
   return false
 }

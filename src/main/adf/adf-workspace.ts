@@ -9,7 +9,7 @@ import { brotliCompress, brotliCompressSync, brotliDecompressSync, constants as 
 import { assertSafeBrotliRuntime } from '../utils/brotli-runtime-guard'
 import { promisify } from 'util'
 import { createPrivateKey, createPublicKey } from 'crypto'
-import type { ContentBlock } from '@shared/types/provider.types'
+import type { ContentBlock, LLMMessage } from '@shared/types/provider.types'
 import type { WorkspaceDataScope } from '@shared/types/ipc.types'
 import type {
   AgentConfig,
@@ -1242,6 +1242,10 @@ export class AdfWorkspace {
 
   getLoop(): LoopEntryRow[] {
     return this.db.getLoopEntries(this.boundLoop)
+  }
+
+  getLoopMessages(): LLMMessage[] {
+    return this.db.getLoopMessages(this.boundLoop)
   }
 
   getLoopPaginated(limit: number, offset?: number): LoopEntryRow[] {

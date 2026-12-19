@@ -16,7 +16,7 @@ import { createHash } from 'crypto'
 import { brotliDecompressSync } from 'zlib'
 import { assertSafeBrotliRuntime } from '../utils/brotli-runtime-guard'
 import { basename, dirname, join, resolve, sep } from 'path'
-import type { ContentBlock } from '../../shared/types/provider.types'
+import type { ContentBlock, LLMMessage } from '../../shared/types/provider.types'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
 import type {
   AdfProviderConfig,
@@ -578,6 +578,7 @@ export class AdfDatabase {
     setMetaProtection?: Database.Statement
     getConfig?: Database.Statement
     setConfig?: Database.Statement
+    getLoopMessages?: Database.Statement
     getLoopEntries?: Database.Statement
     getLoopEntriesLimited?: Database.Statement
     getLoopEntriesTail?: Database.Statement
@@ -4061,6 +4062,16 @@ export class AdfDatabase {
     }
 
     return rows.map((row) => this.rowToLoopEntry(row))
+  }
+
+  /** Session restore needs the entire stream, but no model or usage metadata. */
+  getLoopMessages(loop: string): LLMMessage[] {
+    const stmt = this.stmts.getLoopMessages ??= this.db.prepare(
+      'SELECT role, content_json AS content, created_at, seq FROM adf_loop WHERE loop = ? ORDER BY COALESCE(ord, seq), seq'
+    )
+    const messages = stmt.all(loop) as LLMMessage[]
+    for (const message of messages) message.content = JSON.parse(message.content as string)
+    return messages
   }
 
   /** Read the newest rows by display order using the loop index in reverse. */

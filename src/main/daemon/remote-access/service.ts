@@ -577,7 +577,9 @@ export class RemoteAccessService {
       await this.apply({ force: true })
       await this.refreshFirewall()
     }
-    const networks = this.enabled ? this.networks : await this.currentNetworks().catch(() => [])
+    // Studio's quit check only needs live devices. A normal Settings read
+    // still identifies the current networks for consent while sharing is off.
+    const networks = this.enabled || opts.refresh === false ? this.networks : await this.currentNetworks().catch(() => [])
     const listening = new Set(this.listeners?.addresses() ?? [])
     const addresses: RemoteAddress[] = this.enabled
       ? this.candidates.map(c => ({

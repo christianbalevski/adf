@@ -1,4 +1,4 @@
-import { describe, it } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import { execFileSync } from 'child_process'
 import { join } from 'path'
 
@@ -21,6 +21,7 @@ const RUNS = 5
 /** Module → the package it used to require at load time. */
 const MODULES: Record<string, string> = {
   'src/main/providers/claude-subscription/session.ts': '@modelcontextprotocol/sdk/server/mcp.js',
+  'src/main/services/mcp-client-manager.ts': '@modelcontextprotocol/sdk/client',
   'src/main/runtime/ts-transpiler.ts': 'sucrase',
   'src/main/crypto/mnemonic-identity.ts': '@scure/bip39',
   'src/main/crypto/message-crypto.ts': '@noble/curves/ed25519.js',
@@ -56,6 +57,9 @@ describe.skipIf(!RUN)('startup: cold module load', () => {
       const runs = Array.from({ length: RUNS }, () => coldLoad(file))
       const ms = runs.map((r) => r.ms).sort((a, b) => a - b)[RUNS >> 1]
       const loadsHeavy = runs[0].requested.includes(heavy)
+      if (heavy.startsWith('@modelcontextprotocol/sdk/')) {
+        expect(runs[0].requested.filter(id => id.includes('@modelcontextprotocol/sdk/')), file).toEqual([])
+      }
       console.log(`[bench] ${file}: ${ms.toFixed(1)} ms (median of ${RUNS}); requires ${heavy} at load: ${loadsHeavy}`)
     }
   }, 300_000)

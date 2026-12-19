@@ -35,6 +35,25 @@ const callVisible = (msgs: LLMMessage[], id: string) =>
   msgs.some(m => blocks(m).some(b => b.type === 'tool_use' && b.id === id)) &&
   msgs.some(m => blocks(m).some(b => b.type === 'tool_result' && b.tool_use_id === id && b.is_error))
 
+describe('restoring a partial conversation', () => {
+  it('removes leading assistant rows even when there are no tools to repair', () => {
+    const first = { role: 'user' as const, content: text('new turn'), seq: 3 }
+    expect(restore([
+      { role: 'assistant', content: text('old reply') },
+      { role: 'assistant', content: text('old continuation') },
+      first,
+    ])).toEqual([first])
+  })
+
+  it('keeps the first surviving text when the previous call and its answer were split', () => {
+    expect(restore([
+      { role: 'user', content: [res('old')] },
+      { role: 'assistant', content: [use('a')] },
+      { role: 'user', content: [res('a'), ...text('new turn')], seq: 3 },
+    ])).toEqual([{ role: 'user', content: text('new turn'), seq: 3 }])
+  })
+})
+
 describe('a tool call with no recorded result', () => {
   it('at the tail: stays visible and the request is valid', () => {
     const out = restore([{ role: 'user', content: text('hi') }, { role: 'assistant', content: [use('a')] }])

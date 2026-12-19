@@ -16,7 +16,6 @@ import { RecoveredEditsNotice } from '../common/RecoveredEditsNotice'
 import { IdentityRestoreBanner } from '../common/IdentityRestoreBanner'
 import { NetworkNoticeBanner } from '../common/NetworkNoticeBanner'
 import { ShutdownOverlay } from '../common/ShutdownOverlay'
-import { BottomPanel } from './BottomPanel'
 import { ApprovalToasts } from './ApprovalsMenu'
 import { FailureNotices } from '../common/FailureNotices'
 import { useAppStore } from '../../stores/app.store'
@@ -41,10 +40,7 @@ const RIGHT_PANEL_STORED_MAX = 2400
 const RIGHT_PANEL_DEFAULT = 320
 const rightPanelMax = (): number => Math.max(RIGHT_PANEL_MIN, Math.round(window.innerWidth * RIGHT_PANEL_MAX_VW / 100))
 
-// The three heavy main-content views are split out of the startup chunk. None
-// of them is on the first-paint path — a cold start has no file open, so the
-// Home screen renders first — and all three are warmed on idle below, so the
-// fallback only ever shows if a view is opened before its chunk lands.
+// Home renders first on a cold start. Load the other views on demand.
 const SettingsPage = lazy(() =>
   import('../settings/SettingsPage').then((m) => ({ default: m.SettingsPage }))
 )
@@ -54,6 +50,8 @@ const MeshGraphView = lazy(() =>
 const EditorPanel = lazy(() =>
   import('../editor/EditorPanel').then((m) => ({ default: m.EditorPanel }))
 )
+
+const BottomPanel = lazy(() => import('./BottomPanel').then((m) => ({ default: m.BottomPanel })))
 
 /** The app's spinner, centred in whatever area the pending view will fill. */
 function ViewFallback() {
@@ -163,18 +161,12 @@ export function AppShell() {
   const meshEnabled = useMeshStore((s) => s.enabled)
   const showLogsPanel = useAppStore((s) => s.showLogsPanel)
 
-  // Warm the split chunks once the first paint is done, so opening a file,
-  // Settings, the fleet map or a dock panel looks as instant as it did before.
+  // Reserve idle time for the first agent. Fetching every settings and dock
+  // panel here competes with the editor and chat in each new window.
   useEffect(() => {
     const warm = () => {
       void import('../editor/EditorPanel')
-      void import('../mesh/MeshGraphView')
-      void import('../settings/SettingsPage')
-      void import('../agent/AgentConfig')
-      void import('../agent/AgentFiles')
-      void import('../agent/AgentTimers')
-      void import('../agent/IdentityPanel')
-      void import('../agent/SkillsPanel')
+      void import('../agent/overview/AgentOverview')
     }
     const ric = (window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
@@ -241,7 +233,7 @@ export function AppShell() {
                 </div>
                 {/* Same Logs/Tasks drawer the editor gets — the status-bar
                     toggles otherwise point at a panel the map paints over */}
-                {showLogsPanel && filePath && <BottomPanel />}
+                {showLogsPanel && filePath && <Suspense fallback={null}><BottomPanel /></Suspense>}
               </div>
             ) : (
               <div className="flex-1 flex flex-col overflow-hidden bg-surface-1">
@@ -258,7 +250,7 @@ export function AppShell() {
                     )}
                   </Suspense>
                 </div>
-                {showLogsPanel && agentOnStage && !showSettings && <BottomPanel />}
+                {showLogsPanel && agentOnStage && !showSettings && <Suspense fallback={null}><BottomPanel /></Suspense>}
               </div>
             )}
 

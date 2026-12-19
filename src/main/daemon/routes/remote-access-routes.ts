@@ -4,7 +4,7 @@
 // without proxy headers, and the local proof in every mode; a device token
 // is refused by the request guard before it gets here):
 //
-//   GET    /remote-access[?refresh=1]              status
+//   GET    /remote-access[?refresh=0|1]            status
 //   PUT    /remote-access                          {enabled?, name?}
 //   POST   /remote-access/networks                 {id}: allow a network this computer is on now
 //   DELETE /remote-access/networks/:id             remove an allowed network; its listeners close
@@ -77,7 +77,12 @@ export function registerRemoteAccessRoutes(server: FastifyInstance, ctx: DaemonR
     const s = manage(request, reply)
     if (!s) return reply
     void reply.header('Cache-Control', 'no-store')
-    try { return await s.status({ refresh: request.query.refresh === '1' || request.query.refresh === 'true' }) } catch (err) { return sendError(reply, err) }
+    const { refresh } = request.query
+    try {
+      if (refresh === '0') return await s.status({ refresh: false })
+      if (refresh === '1' || refresh === 'true') return await s.status({ refresh: true })
+      return await s.status()
+    } catch (err) { return sendError(reply, err) }
   })
 
   server.put<{ Body: unknown }>('/remote-access', async (request, reply) => {

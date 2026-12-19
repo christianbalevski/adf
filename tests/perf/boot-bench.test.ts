@@ -16,6 +16,8 @@ vi.mock('electron', () => ({
 }))
 
 import { AdfWorkspace } from '../../src/main/adf/adf-workspace'
+import { AgentRuntimeBuilder } from '../../src/main/runtime/agent-runtime-builder'
+import { MockLLMProvider } from '../../src/main/runtime/headless/mock-provider'
 import { SettingsService } from '../../src/main/services/settings.service'
 import { getTokenCounterService } from '../../src/main/services/token-counter.service'
 
@@ -78,6 +80,32 @@ describe.skipIf(!RUN)('boot bench', () => {
     } finally {
       holder.close()
     }
+  }, 120_000)
+
+  it('opens and builds an agent with a long conversation', async () => {
+    const filePath = join(root, 'history.adf')
+    const ws = AdfWorkspace.create(filePath, { name: 'history' })
+    const rows = 10_000
+    ws.getDatabase().transaction(() => {
+      for (let i = 0; i < rows; i++) {
+        const reply = i % 2 === 1
+        ws.appendToLoop(reply ? 'assistant' : 'user', [{ type: 'text', text: `message ${i}` }],
+          reply ? 'mock' : undefined, reply ? { input: i, output: 12 } : undefined)
+      }
+    })
+    ws.close()
+    const builder = new AgentRuntimeBuilder()
+    await time('load_agent_10k_messages', 9, async () => {
+      const workspace = AdfWorkspace.open(filePath)
+      const agent = await builder.build({
+        filePath, workspace, config: workspace.getAgentConfig(), provider: new MockLLMProvider(), restoreLoop: true,
+      })
+      try {
+        expect(agent.session.getMessages()).toHaveLength(rows)
+      } finally {
+        await agent.disposeAsync({ mode: 'immediate' })
+      }
+    })
   }, 120_000)
 
   it('sweeps 20 already provisioned agents', async () => {

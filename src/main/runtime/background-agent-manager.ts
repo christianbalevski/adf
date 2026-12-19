@@ -596,10 +596,7 @@ export class BackgroundAgentManager extends EventEmitter {
       }
 
       const session = new AgentSession(workspace)
-      const existingLoop = workspace.getLoop()
-      if (existingLoop.length > 0) {
-        session.restoreMessages(existingLoop.map(e => ({ role: e.role, content: e.content_json, created_at: e.created_at, seq: e.seq })))
-      }
+      session.restoreFromLoop()
 
       await this.setupManagedAgent(filePath, config as AgentConfig, workspace, session, derivedKey, lockedEnvelopes.length > 0)
 
@@ -1364,12 +1361,10 @@ export class BackgroundAgentManager extends EventEmitter {
         })
         const { isolatedContainerName } = await import('../services/podman.service')
         const containerName = isolated ? isolatedContainerName(freshConfig.name, freshConfig.id) : 'adf-mcp'
-        try { await this.podmanService.ensureWorkspace(containerName, containerWorkspacePath(isolated, freshConfig.id)) } catch { /* ignore */ }
-        try { await this.podmanService.ensureWorkspace(containerName, containerAgentHome(isolated, freshConfig.id)) } catch { /* ignore */ }
         // Materialize stored credential files into the server's home before spawn.
         const agentHome = containerAgentHome(isolated, freshConfig.id)
         const serverHome = mcpServerContainerHome(connCfg, agentHome)
-        if (serverHome !== agentHome) { try { await this.podmanService.ensureWorkspace(containerName, serverHome) } catch { /* ignore */ } }
+        try { await this.podmanService.ensureWorkspace(containerName, serverHome) } catch { /* best effort */ }
         await materializeCredentialFiles(
           credFiles,
           connCfg,
@@ -2008,9 +2003,7 @@ export class BackgroundAgentManager extends EventEmitter {
    *  reset. No-op unless the session is empty while the loop has history. */
   private rehydrateSessionIfEmpty(managed: BackgroundManagedAgent): void {
     if (managed.session.getMessages().length > 0) return
-    const loop = managed.workspace.getLoop()
-    if (loop.length === 0) return
-    managed.session.restoreMessages(loop.map(e => ({ role: e.role, content: e.content_json, created_at: e.created_at, seq: e.seq })))
+    managed.session.restoreFromLoop()
   }
 
   /** Emit a mapped executor/host event, `adf_file_created` included (ipc/index.ts refreshes tracked directories from it). */

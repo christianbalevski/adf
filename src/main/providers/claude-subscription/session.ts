@@ -6,7 +6,7 @@ import type {
   Options, Query, SDKMessage, SDKUserMessage, SDKRateLimitInfo, SessionStore, HookCallbackMatcher,
 } from '@anthropic-ai/claude-agent-sdk'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { ToolProviderFormat } from '../../../shared/types/tool.types'
 import type { ContentBlock, ReasoningLevels } from '../../../shared/types/provider.types'
 import { parseToolInput } from '../tool-input'
@@ -37,6 +37,7 @@ let sdkPromise: Promise<Sdk> | null = null
 // ESM-only package; loaded lazily so ADF starts without it being touched.
 const loadSdk = (): Promise<Sdk> => (sdkPromise ??= import('@anthropic-ai/claude-agent-sdk'))
 // The MCP server half of the SDK is slow to load and needed only once a session starts.
+const mcpTypes = lazyRequire<typeof import('@modelcontextprotocol/sdk/types.js')>('@modelcontextprotocol/sdk/types.js')
 const mcpServerModule = lazyRequire<typeof import('@modelcontextprotocol/sdk/server/mcp.js')>('@modelcontextprotocol/sdk/server/mcp.js')
 
 export interface SessionConfig {
@@ -238,6 +239,7 @@ function contextHook(get: () => string | undefined): Partial<Record<'PostToolBat
 
 function toolsServer(tools: ToolProviderFormat[], onCall: (toolUseId: string) => Promise<CallToolResult>): McpServer {
   const { McpServer } = mcpServerModule()
+  const { CallToolRequestSchema, ListToolsRequestSchema } = mcpTypes()
   const server = new McpServer({ name: MCP_SERVER_NAME, version: '1.0.0' }, { capabilities: { tools: {} } })
   server.server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: tools.map((t) => ({

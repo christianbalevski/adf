@@ -96,7 +96,7 @@ describe('AgentRuntimeBuilder parity: MCP', () => {
     const podmanService = {
       ensureRunning,
       findPodman: async () => '/local/podman',
-      ensureWorkspace: async () => {},
+      ensureWorkspace: vi.fn(async () => {}),
       getBrowserRuntimeEnv: async () => ({}),
     } as unknown as PodmanService
     const { filePath, workspace } = makeAgentFile('agent-1', {
@@ -108,6 +108,7 @@ describe('AgentRuntimeBuilder parity: MCP', () => {
     try {
       expect(ensureRunning).toHaveBeenCalledOnce()
       expect(ensureUv).not.toHaveBeenCalled()
+      expect(podmanService.ensureWorkspace).toHaveBeenCalledExactlyOnceWith('adf-mcp', `/workspace/${workspace.getAgentConfig().id}/home`)
       expect(connect.mock.calls[0][1]?.externalTransport).toBeDefined()
     } finally {
       await agent.disposeAsync()

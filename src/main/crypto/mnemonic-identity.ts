@@ -10,12 +10,12 @@
  * attestations (attestation.service.ts), not derivation math.
  */
 
-import { createHmac, createPrivateKey, createPublicKey } from 'crypto'
+import { createHmac, createPrivateKey, createPublicKey, pbkdf2Sync } from 'crypto'
 import { extractRawPublicKey, publicKeyToDid } from './identity-crypto'
 import { rawX25519PrivateToPkcs8, extractRawX25519PublicKey } from './envelope-crypto'
 import { lazyRequire } from '../utils/lazy-require'
 
-// Loaded when a phrase is first made, checked or derived, not at startup.
+// Loaded when a phrase is first made or checked, not at startup.
 const bip39 = lazyRequire<typeof import('@scure/bip39')>('@scure/bip39')
 const english = lazyRequire<typeof import('@scure/bip39/wordlists/english.js')>('@scure/bip39/wordlists/english.js')
 
@@ -44,7 +44,11 @@ export function validateMnemonic(mnemonic: string): boolean {
 
 /** BIP-39 mnemonic → 64-byte seed (empty passphrase). */
 export function mnemonicToSeed(mnemonic: string): Buffer {
-  return Buffer.from(bip39().mnemonicToSeedSync(mnemonic.trim().toLowerCase()))
+  // Match @scure/bip39's normalization and word-count check. Use Node's
+  // native PBKDF2 for the synchronous derivations on the startup path.
+  const phrase = mnemonic.trim().toLowerCase().normalize('NFKD')
+  if (![12, 15, 18, 21, 24].includes(phrase.split(' ').length)) throw new Error('Invalid mnemonic')
+  return pbkdf2Sync(phrase, 'mnemonic', 2048, 64, 'sha512')
 }
 
 /**

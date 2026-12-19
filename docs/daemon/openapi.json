@@ -16420,7 +16420,7 @@
           "Remote access"
         ],
         "summary": "Remote access status",
-        "description": "The toggle, addresses (with the network category), URLs, Tailscale, mDNS, firewall, devices and the open pairing window (with its code). `refresh=1` re-reads the network, Tailscale and the firewall first.",
+        "description": "The toggle, addresses (with the network category), URLs, Tailscale, mDNS, firewall, devices and the open pairing window (with its code). `refresh=1` re-reads the network, Tailscale and the firewall first. `refresh=0` uses the last network list (possibly empty) and still reports live device connections.",
         "operationId": "getRemoteAccess",
         "x-adf-stability": "experimental",
         "responses": {
@@ -16474,6 +16474,7 @@
             "schema": {
               "type": "string",
               "enum": [
+                "0",
                 "1",
                 "true"
               ]

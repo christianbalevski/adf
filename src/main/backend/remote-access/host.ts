@@ -145,7 +145,7 @@ export class RemoteAccessHost {
     const mgmt = this.management()
     if (typeof mgmt === 'string') return this.view(null, null)
     try {
-      return this.adopt(await mgmt.status({ refresh: opts.refresh === true }))
+      return this.adopt(await mgmt.status(opts.refresh ? { refresh: true } : {}))
     } catch (err) {
       return this.view(this.last, errorText(err))
     }
@@ -416,21 +416,21 @@ export class RemoteAccessHost {
   }
 
   /**
-   * Computers connected now, for the quit prompt: a fresh read within
-   * `timeoutMs`, else the last status. Null when unknown.
+   * Read live devices for the quit prompt, without probing gateways or Wi-Fi.
+   * Keep this response out of Settings: its network list may be stale.
    */
   async connectedCount(timeoutMs = 1_500): Promise<number | null> {
     const mgmt = this.management()
     if (typeof mgmt === 'string') return null
     try {
-      this.last = await mgmt.status({ timeoutMs })
+      const status = await mgmt.status({ refresh: false, timeoutMs })
+      return status.enabled ? status.devices.filter((d) => d.connected).length : 0
     } catch (err) {
       // An older daemon has no remote access: nobody can be connected.
       if (err instanceof RemoteAccessApiError && err.status === 404 && (err.code === 'not_found' || err.code === 'http_404')) return 0
       this.log.warn(`[Remote access] Could not read the connected devices at quit: ${errorText(err)}`)
       return null
     }
-    return this.last.enabled ? this.last.devices.filter((d) => d.connected).length : 0
   }
 
   dispose(): void {

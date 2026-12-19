@@ -1,8 +1,7 @@
 import { createServer } from 'http'
 import type { Server } from 'http'
 import { randomBytes } from 'crypto'
-import { createRequire } from 'module'
-import { dirname, join } from 'path'
+import { mcpAuth } from './mcp-sdk'
 import type { AddressInfo } from 'net'
 import type {
   OAuthClientProvider,
@@ -36,15 +35,6 @@ import { egressFetch, MCP_HTTP_EGRESS } from '../utils/guarded-fetch'
  * supplies an `OAuthClientProvider` (store-backed persistence + browser
  * redirect) and a loopback callback server to receive the authorization code.
  */
-
-// Import the SDK's runtime auth symbols through the same CJS shim
-// mcp-client-manager.ts uses: the package's wildcard export ("./*") does not
-// append .js, so resolve the concrete file from the /client entry's directory.
-// (ESM/CJS interop — `auth`/`UnauthorizedError` are runtime values, not types.)
-const _require = createRequire(import.meta.url)
-const _clientDir = dirname(_require.resolve('@modelcontextprotocol/sdk/client'))
-const { auth, UnauthorizedError } = _require(join(_clientDir, 'auth.js')) as typeof import('@modelcontextprotocol/sdk/client/auth.js')
-export { UnauthorizedError }
 
 /** ~5 min — matches the interactive-auth timeout used elsewhere (preflight). */
 const DEFAULT_FLOW_TIMEOUT_MS = 300_000
@@ -408,6 +398,7 @@ export async function runMcpHttpOAuthFlow(
 
   try {
     log(`[MCP][oauth] Starting authorization for ${urlWithoutQuery(serverUrl)}`)
+    const { auth } = mcpAuth()
     const r1: AuthResult = await auth(provider, { serverUrl, fetchFn })
     if (r1 === 'AUTHORIZED') {
       // Valid token/refresh already in the store — nothing interactive to do.

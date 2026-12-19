@@ -787,14 +787,10 @@ export class AgentRuntimeBuilder {
         })
         if (signal.aborted) return stopped
         const containerName = isolated ? isolatedContainerName(freshConfig.name, freshConfig.id) : 'adf-mcp'
-        try { await this.podmanService.ensureWorkspace(containerName, containerWorkspacePath(isolated, freshConfig.id)) } catch { /* ignore */ }
-        if (signal.aborted) return stopped
-        try { await this.podmanService.ensureWorkspace(containerName, containerAgentHome(isolated, freshConfig.id)) } catch { /* ignore */ }
-        if (signal.aborted) return stopped
         // Materialize stored credential files into the server's home before spawn.
         const agentHome = containerAgentHome(isolated, freshConfig.id)
         const serverHome = mcpServerContainerHome(connCfg, agentHome)
-        if (serverHome !== agentHome) { try { await this.podmanService.ensureWorkspace(containerName, serverHome) } catch { /* ignore */ } }
+        try { await this.podmanService.ensureWorkspace(containerName, serverHome) } catch { /* best effort */ }
         if (signal.aborted) return stopped
         await materializeCredentialFiles(
           credFiles,
