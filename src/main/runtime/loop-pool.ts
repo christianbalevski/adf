@@ -1255,6 +1255,7 @@ export class LoopPool implements LoopPoolApi {
       // CONSTRUCTION are rebound below; sharing those would hand the loop
       // main's stream and main's authority.
       const registry = new ToolRegistry()
+      registry.initialDiscovery = this.deps.registry.initialDiscovery
       for (const tool of this.deps.registry.getAll()) registry.register(tool)
 
       const callHandler = this.deps.adfCallHandler?.forLoop(workspace, derived, registry) ?? null

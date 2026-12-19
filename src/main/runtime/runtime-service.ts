@@ -197,6 +197,8 @@ export interface RuntimeServiceOptions {
 }
 
 export interface RuntimeLoadAgentOptions {
+  /** A reviewed file selected by the daemon boot scan. */
+  autostart?: boolean
   provider?: LLMProvider
   enforceReviewGate?: boolean
   providerPreflight?: StartProviderPreflight
@@ -1092,7 +1094,7 @@ export class RuntimeService extends EventEmitter {
       }
       const provider = checkedProvider ?? await this.resolveProvider(config, canonicalPath, opts.provider, workspace, keyCell.current)
       this.assertNotTearingDown()
-      built = await this.buildLoadedAgent(workspace, canonicalPath, config, provider, keyCell)
+      built = await this.buildLoadedAgent(workspace, canonicalPath, config, provider, keyCell, opts.autostart)
       // The document keeps the workspace when the runtime stops.
       if (this.documents.get(canonicalPath) === doc && doc) built.setWorkspaceOwnership(false)
       assertSameProvider?.()
@@ -1801,7 +1803,7 @@ export class RuntimeService extends EventEmitter {
         }
         // Review verified above — disable loadAgent's own gate so the file is
         // opened exactly once more (the real open): 2 opens per candidate.
-        const ref = await this.loadAgent(filePath, { enforceReviewGate: false })
+        const ref = await this.loadAgent(filePath, { enforceReviewGate: false, autostart: true })
         if (RuntimeGate.killedSince(killEpoch)) {
           await this.unloadAgent(ref.id, { mode: 'immediate' })
           throw new RuntimeLoopError(KILL_STOPPED_AUTOSTART, 409, 'kill_in_progress')
@@ -4635,6 +4637,7 @@ export class RuntimeService extends EventEmitter {
     config: AgentConfig,
     provider: LLMProvider,
     keyCell: DerivedKeyCell,
+    autostart = false,
   ): Promise<RuntimeAgent> {
     const prompts = this.currentPrompts()
     if (this.agentRuntimeBuilder) {
@@ -4643,7 +4646,10 @@ export class RuntimeService extends EventEmitter {
         filePath,
         config,
         provider,
-        restoreLoop: true,
+        autostart,
+        // Idle/hibernating agents use the same cold session as an idle sweep.
+        // Dispatch rehydrates it before the first model turn.
+        restoreLoop: !autostart || resolveStartInState(config) === 'active',
         derivedKey: keyCell.current,
         prompts,
         createProviderForModel: (model) => {

@@ -132,6 +132,9 @@ export function stripInternalToolFlags(input: unknown): unknown {
 }
 
 export class ToolRegistry {
+  /** Daemon autostart only. Shared by all loops until discovery or its deadline. */
+  initialDiscovery?: Promise<void>
+
   private tools: Map<string, Tool> = new Map()
 
   // Performance: cache filtered tools to avoid repeated filtering

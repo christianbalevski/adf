@@ -1012,6 +1012,8 @@ export class AgentExecutor extends EventEmitter {
           if (row.tokens.reasoning) reasoningBySeq.set(row.seq, row.tokens.reasoning)
         }
       }
+      // A cold agent can be inspected before it receives its first message.
+      if (!this.isTurnActive()) this.restoreSessionFromLoop()
       const messages = this.session.getMessages()
       const fingerprint = this.fixedPartsFingerprint()
       const lastCall = findLastCall(
@@ -2576,6 +2578,20 @@ export class AgentExecutor extends EventEmitter {
         this.deliverQueuedChatsAtTurnStart()
       }
 
+      // Claim the turn and persist its input before waiting for boot-time
+      // discovery. A Stop must still release this turn immediately.
+      const discovery = this.toolRegistry.initialDiscovery
+      if (discovery) {
+        const signal = this.abortController.signal
+        if (!signal.aborted) {
+          let release!: () => void
+          const stopped = new Promise<void>(resolve => { release = resolve })
+          signal.addEventListener('abort', release, { once: true })
+          try { await Promise.race([discovery, stopped]) }
+          finally { signal.removeEventListener('abort', release) }
+        }
+      }
+
       // Seed from the persisted context baseline (API-reported input+output of
       // the last call, or the post-compaction/clear estimate — see
       // ContextBaseline); fall back to a cheap char-based estimate when no
@@ -4118,6 +4134,8 @@ export class AgentExecutor extends EventEmitter {
     try {
       checkpoint = JSON.parse(raw) as TurnCheckpointRecord
     } catch {
+      // A notice would make an otherwise cold session look hydrated.
+      this.restoreSessionFromLoop()
       workspace.setMeta(this.turnCheckpointKey(), JSON.stringify({
         id: nanoid(10),
         status: 'interrupted',
@@ -4149,6 +4167,8 @@ export class AgentExecutor extends EventEmitter {
 
     if (checkpoint.status !== 'in_progress') return null
 
+    // Restore before appending the recovery notice, as for a corrupt record.
+    this.restoreSessionFromLoop()
     const recovered: TurnCheckpointRecord = {
       ...checkpoint,
       status: 'interrupted',
