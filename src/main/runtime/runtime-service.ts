@@ -2,11 +2,11 @@ import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
 import type { LoopMedia } from '../../shared/types/media.types'
 import { mcpConnectorFor } from './mcp-connectors'
-import { existsSync, readdirSync, realpathSync, renameSync, statSync } from 'node:fs'
-import { readdir, realpath } from 'node:fs/promises'
+import { existsSync, realpathSync, renameSync, statSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { AdfDatabase } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
+import { scanAdfFiles } from '../utils/adf-file-scan'
 import { atomicBatchFailure, commitFileBatch, type AgentFileBatchResult } from './file-batch'
 import { readArchivedChatPage, type ArchivedChatPage } from '../adf/archived-loop-page'
 import { mcpEnvCredentialsOnly } from '../../shared/utils/mcp-config'
@@ -35,6 +35,7 @@ import type {
   AdfProviderConfig,
   AdfLogEntry,
   FileProtectionLevel,
+  InboxCounts,
   InboxMessage,
   InboxStatus,
   LoopConfig,
@@ -153,7 +154,7 @@ export interface RuntimeSettingsStore {
   getOwnerIdentity?(): {
     getOwnerDid(): string
     getRuntimeDid(): string
-    getOwnerEncPrivateKey?(): Buffer | null
+    hasOwnerKey?(): boolean
     getOwnerSigningKey(): Buffer | null
     getRuntimeSigningKey(): Buffer | null
   }
@@ -1640,7 +1641,7 @@ export class RuntimeService extends EventEmitter {
 
     if (!managed) {
       // An open document starts on its own workspace (D4).
-      const filePath = this.documents.resolve(identifier)?.filePath ?? this.findAgentFile(identifier)
+      const filePath = this.documents.resolve(identifier)?.filePath ?? await this.findAgentFile(identifier)
       if (!filePath) throw new Error(`RuntimeService: unknown agent "${identifier}"`)
       let providerPreflight: StartProviderPreflight | undefined
       if (opts.preflight) {
@@ -1866,7 +1867,7 @@ export class RuntimeService extends EventEmitter {
       credentialsEnvelope: workspace.getEnvelopeState('credentials'),
       sharePasswordSet: (workspace.readEnvelopeSlots('credentials') ?? []).some((slot) => slot.type === 'password'),
       filePasswordProtected: workspace.isPasswordProtected(),
-      ownerKeyAvailable: owner?.getOwnerEncPrivateKey?.() != null,
+      ownerKeyAvailable: owner?.hasOwnerKey?.() ?? false,
     }))
   }
 
@@ -3000,14 +3001,27 @@ export class RuntimeService extends EventEmitter {
     return { agentId: target.id, success: target.workspace.setFileAuthorized(path, authorized) }
   }
 
-  getAgentInbox(agentId: string, status?: InboxStatus): { agentId: string; messages: InboxMessage[] } {
+  /** The newest `limit` messages (all when omitted) of `status` (every status when omitted). */
+  getAgentInbox(
+    agentId: string,
+    status?: InboxStatus,
+    { limit, includeOriginal = true }: { limit?: number; includeOriginal?: boolean } = {},
+  ): { agentId: string; messages: InboxMessage[] } {
     const target = this.requireTarget(agentId)
-    return { agentId: target.id, messages: target.workspace.getInbox(status) }
+    return { agentId: target.id, messages: target.workspace.readInbox(status, limit, includeOriginal) }
   }
 
-  getAgentInboxCount(agentId: string, status?: InboxStatus): { agentId: string; count: number } {
+  /** `count`: the messages of `status` (every status when omitted); `counts`: by status. */
+  getAgentInboxCount(agentId: string, status?: InboxStatus): { agentId: string; count: number; counts: InboxCounts } {
     const target = this.requireTarget(agentId)
-    return { agentId: target.id, count: target.workspace.getInboxCount(status) }
+    const { total, ...counts } = target.workspace.getInboxCounts()
+    return { agentId: target.id, count: status ? counts[status] : total, counts }
+  }
+
+  getAgentInboxMessage(agentId: string, messageId: string): { agentId: string; message: InboxMessage } | null {
+    const target = this.requireTarget(agentId)
+    const message = target.workspace.getInboxMessageById(messageId)
+    return message ? { agentId: target.id, message } : null
   }
 
   clearAgentInbox(agentId: string): { agentId: string; success: true; deleted: number } {
@@ -3861,7 +3875,7 @@ export class RuntimeService extends EventEmitter {
       filePath = doc.filePath
       derivedKey = doc.keyCell.current
     } else {
-      filePath = this.findAgentFile(identifier)
+      filePath = await this.findAgentFile(identifier)
       if (!filePath) throw new Error(`RuntimeService: unknown agent "${identifier}"`)
       // The load's review gate first (403): an unreviewed file's provider
       // entry must not make this daemon call the endpoint it names.
@@ -4690,76 +4704,12 @@ export class RuntimeService extends EventEmitter {
     }
   }
 
-  /** The .adf files an autostart scan of `dirs` would consider (same walk, same depth rule). */
-  scanAdfFiles(dirs: string[], maxDepth = 5): string[] {
-    return this.collectAdfFiles(dirs, maxDepth)
+  /** The .adf files under `dirs` (see utils/adf-file-scan). */
+  scanAdfFilesAsync(dirs: string[], maxDepth = 5): Promise<string[]> {
+    return scanAdfFiles(dirs, maxDepth)
   }
 
-  /** HTTP and autostart scans yield during filesystem work; realpath batches stay bounded. */
-  async scanAdfFilesAsync(dirs: string[], maxDepth = 5): Promise<string[]> {
-    const seen = new Set<string>()
-    const results: string[] = []
-    const collect = async (dir: string, depth: number): Promise<void> => {
-      if (depth > maxDepth) return
-      let entries: import('node:fs').Dirent[]
-      try { entries = await readdir(dir, { withFileTypes: true }) } catch { return }
-      for (let offset = 0; offset < entries.length; offset += 32) {
-        // Even a flat directory of irrelevant entries must yield to timers and requests.
-        await new Promise<void>(resolve => setImmediate(resolve))
-        const batch = entries.slice(offset, offset + 32)
-        const paths = await Promise.all(batch.map(async entry => {
-          if (!entry.isFile() || !entry.name.endsWith('.adf')) return null
-          const full = join(dir, entry.name)
-          try { return await realpath(full) } catch { return full }
-        }))
-        for (let index = 0; index < batch.length; index++) {
-          const path = paths[index]
-          const entry = batch[index]
-          if (path !== null) {
-            if (!seen.has(path)) { seen.add(path); results.push(path) }
-          } else if (entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules') {
-            await collect(join(dir, entry.name), depth + 1)
-          }
-        }
-      }
-    }
-    for (const dir of dirs) await collect(dir, 0)
-    return results
-  }
-
-  private collectAdfFiles(trackedDirs: string[], maxDepth: number): string[] {
-    const seen = new Set<string>()
-    const results: string[] = []
-
-    const collect = (dir: string, depth: number): void => {
-      if (depth > maxDepth) return
-      let entries: Array<{ name: string; isFile(): boolean; isDirectory(): boolean }>
-      try {
-        entries = readdirSync(dir, { withFileTypes: true }) as Array<{ name: string; isFile(): boolean; isDirectory(): boolean }>
-      } catch {
-        return
-      }
-
-      for (const entry of entries) {
-        const full = join(dir, entry.name)
-        if (entry.isFile() && entry.name.endsWith('.adf')) {
-          let resolved: string
-          try { resolved = realpathSync.native(full) } catch { resolved = full }
-          if (!seen.has(resolved)) {
-            seen.add(resolved)
-            results.push(resolved)
-          }
-        } else if (entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules') {
-          collect(full, depth + 1)
-        }
-      }
-    }
-
-    for (const dir of trackedDirs) collect(dir, 0)
-    return results
-  }
-
-  private findAgentFile(identifier: string): string | null {
+  private async findAgentFile(identifier: string): Promise<string | null> {
     if (identifier.endsWith('.adf') && existsSync(identifier)) {
       return this.canonicalFilePath(identifier)
     }
@@ -4770,7 +4720,9 @@ export class RuntimeService extends EventEmitter {
     const maxDepth = typeof maxDepthSetting === 'number' ? maxDepthSetting : 5
     const matches: Array<{ filePath: string; config: AgentConfig }> = []
 
-    for (const filePath of this.collectAdfFiles(trackedDirs, maxDepth)) {
+    for (const filePath of await this.scanAdfFilesAsync(trackedDirs, maxDepth)) {
+      // Each peek is a synchronous open: yield between files.
+      await new Promise<void>(resolve => setImmediate(resolve))
       const config = this.peekAgentConfig(filePath)
       if (config && matchesAgentIdentifier(config, identifier)) {
         matches.push({ filePath, config })

@@ -23,7 +23,7 @@ function run(loop: () => unknown[], limits: Record<string, unknown> = {}) {
       autonomous: false,
       limits,
     },
-    workspace: { getLoop: loop },
+    workspace: { getLoopUsageRows: loop },
   } as unknown as CommandContext
   return status.execute(ctx)
 }

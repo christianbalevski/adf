@@ -212,7 +212,6 @@ export class RemoteAccessService {
       readGateways: (ifaces, interfaces) => this.readGateways(ifaces, interfaces),
       readWifiNames: opts.wifiNames ?? ((ifaces) => readWifiNames(ifaces, { platform: this.platform })),
       readOsCategories: opts.osCategories ?? ((ifaces) => readOsCategories(ifaces, { platform: this.platform })),
-      slowCheckMs: opts.slowCheckMs ?? SLOW_CHECK_MS,
       now: () => this.now(),
       log: (line) => this.log(`[remote-access] ${line}`),
     })

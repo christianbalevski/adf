@@ -1,5 +1,5 @@
 import { IMAGE_ONLY_MEDIA } from '../media-capabilities'
-import { createOpenAI } from '@ai-sdk/openai'
+import { openaiSdk } from '../sdk'
 import { repairStringsDeep } from '../../../shared/utils/well-formed'
 import { recordSubscriptionUsage } from '../subscription-usage'
 import { fromCodexHeaders } from '../subscription-usage/adapters'
@@ -244,6 +244,24 @@ interface RequestEntry {
 
 const CONTEXT_SOURCE = 'ChatGPT'
 
+/**
+ * Reasoning sent back is encrypted for the account that made it, so history
+ * from another account (a shared file, another sign-in) fails with a 400.
+ * On that failure, the request body without its reasoning items; otherwise
+ * undefined.
+ */
+async function withoutUndecryptableReasoning(response: Response, body: BodyInit | null | undefined): Promise<string | undefined> {
+  if (response.status !== 400 || typeof body !== 'string') return undefined
+  try {
+    if (!/encrypted/i.test(await response.clone().text())) return undefined
+    const parsed = JSON.parse(body) as { input?: Array<{ type?: string }> }
+    const input = parsed.input?.filter((item) => item?.type !== 'reasoning')
+    return input && input.length < parsed.input!.length ? JSON.stringify({ ...parsed, input }) : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export function createChatGPTSubscriptionProvider(authManager: CatalogAuth, extraParams?: Record<string, unknown>) {
   // Per-request state (instructions in, response metadata out), keyed by the id
   // on INSTRUCTIONS_ID_HEADER. Provider instances are SHARED (main turn, side
@@ -368,7 +386,12 @@ export function createChatGPTSubscriptionProvider(authManager: CatalogAuth, extr
       throw new Error(`Reasoning level "persistent" needs the model's persistent-mode instructions, but ${persistentUnavailable}. Pick another level in the agent's Reasoning setting, or try again.`)
     }
 
-    const response = await globalThis.fetch(input, { ...patchedInit, headers })
+    let response = await globalThis.fetch(input, { ...patchedInit, headers })
+    const retryBody = await withoutUndecryptableReasoning(response, patchedInit?.body)
+    if (retryBody) {
+      console.warn('[ChatGPT Subscription] Earlier reasoning could not be decrypted (made by another account); sent the request again without it')
+      response = await globalThis.fetch(input, { ...patchedInit, body: retryBody, headers })
+    }
 
     // Capture x-codex-* headers from every response (success or error) and file
     // them under THIS request's id, so a concurrent call can't read them as its
@@ -437,7 +460,7 @@ export function createChatGPTSubscriptionProvider(authManager: CatalogAuth, extr
     return response
   }
 
-  const provider = createOpenAI({
+  const provider = openaiSdk().createOpenAI({
     baseURL: CODEX_BASE_URL,
     apiKey: 'chatgpt-subscription', // placeholder, overridden by customFetch
     fetch: customFetch

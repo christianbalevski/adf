@@ -17,18 +17,7 @@ import { cjs } from '../interop'
 const { MCP_REGISTRY, registrationFromRegistryEntry, hasUnresolvedPlaceholderArgs, REGISTRY_ARG_PLACEHOLDER_RE } = cjs(registryNs)
 const { buildMcpServerConfigFromRegistration } = cjs(mcpConfigNs)
 
-export const MCP_OVERLAY = 'mcp'
-
 export type McpSourceKind = 'catalog' | 'npm' | 'python' | 'http'
-
-export interface McpOverlayProps {
-  agentId?: string
-  /** Open the add wizard: `npm:<pkg>`, `python:<pkg>`, a URL, a catalog name, or '' for the source list. */
-  add?: string
-  /** Open this server's details (`view`) or its logs. */
-  server?: string
-  view?: 'detail' | 'logs'
-}
 
 export interface McpSourceRow {
   kind: McpSourceKind

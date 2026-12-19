@@ -12,6 +12,7 @@ import { findApprovalHolder } from './approval-holder'
 import { MAIN_LOOP } from '../adf/derive-loop-config'
 import { unlockWorkspaceEnvelopes } from './identity-provisioner'
 import { AdfDatabase } from '../adf/adf-database'
+import { scanAdfFiles } from '../utils/adf-file-scan'
 import { isConfigReviewed } from '../services/agent-review'
 import { ToolRegistry } from '../tools/tool-registry'
 import { SysCodeTool, SysLambdaTool, NpmInstallTool, NpmUninstallTool, SysGetConfigTool, SysFetchTool, FsTransferTool, ComputeExecTool, StreamBindTool, StreamUnbindTool, StreamBindingsTool, McpInstallTool, McpRestartTool, McpUninstallTool, buildToolDiscovery, type McpConnectOutcome } from '../tools/built-in'
@@ -62,7 +63,6 @@ import { mapWithConcurrency, withDeadline } from '../utils/concurrency'
 import { toDisplayState } from '../../shared/utils/display-state'
 import { AGENT_LEASED_CODE, processAgentLeases } from './agent-lease'
 import { applyBackgroundEvent, countActiveLoops, type BackgroundMappedEvent } from './background-event-mapping'
-import { inboxSnapshot } from './inbox-snapshot'
 import { liveExecutionTimeout } from './live-execution-timeout'
 
 /** Max agents starting concurrently during the boot autostart scan. */
@@ -886,52 +886,17 @@ export class BackgroundAgentManager extends EventEmitter {
    */
   async autostartFromDirectories(trackedDirs: string[], maxDepth = 5): Promise<void> {
     RuntimeGate.resume()
-    const { readdirSync, realpathSync } = await import('fs')
-
-    const collectAdfFiles = (dir: string, depth: number): string[] => {
-      if (depth > maxDepth) return []
-      const results: string[] = []
-      try {
-        const entries = readdirSync(dir, { withFileTypes: true })
-        for (const entry of entries) {
-          const full = join(dir, entry.name)
-          if (entry.isFile() && entry.name.endsWith('.adf')) {
-            results.push(full)
-          } else if (entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules') {
-            results.push(...collectAdfFiles(full, depth + 1))
-          }
-        }
-      } catch { /* skip unreadable dirs */ }
-      return results
-    }
-
-    // Deduplicate by resolved path — tracked directories may overlap
-    const seen = new Set<string>()
-    const uniqueFiles: string[] = []
-    for (const dir of trackedDirs) {
-      for (const file of collectAdfFiles(dir, 0)) {
-        let resolved: string
-        try { resolved = realpathSync.native(file) } catch { resolved = file }
-        if (!seen.has(resolved)) {
-          seen.add(resolved)
-          uniqueFiles.push(file)
-        }
-      }
-    }
+    // Real paths, so these events pair with the started/failed events the
+    // start path emits (which uses canonical paths throughout).
+    const files = await scanAdfFiles(trackedDirs, maxDepth)
 
     // Announce every autostart candidate up front: even with bounded-parallel
     // starts each agent can take a while, and the sidebar should show which
-    // agents are queued to start from the moment the app boots. Candidate keys
-    // are canonicalized so these events pair with the started/failed events
-    // the start path emits (which uses canonical paths throughout).
-    const candidates = new Set(
-      uniqueFiles
-        .map((filePath) => this.canonicalPath(filePath))
-        .filter((filePath) => {
-          const peek = AdfDatabase.peekBootStatus(filePath)
-          return !!peek && peek.autostart && !peek.hasEncryptedIdentity
-        })
-    )
+    // agents are queued to start from the moment the app boots.
+    const candidates = new Set(files.filter((filePath) => {
+      const peek = AdfDatabase.peekBootStatus(filePath)
+      return !!peek && peek.autostart && !peek.hasEncryptedIdentity
+    }))
     for (const filePath of candidates) {
       this.emitEvent({ type: 'agent_starting', payload: { filePath }, timestamp: Date.now() })
     }
@@ -939,13 +904,12 @@ export class BackgroundAgentManager extends EventEmitter {
     // Bounded parallel start — the strictly serial loop multiplied per-agent
     // I/O into ~30s boots. tryAutostart never throws and dedups via the
     // agents map, so settled results need no extra handling here.
-    await mapWithConcurrency(uniqueFiles, AUTOSTART_CONCURRENCY, async (filePath) => {
-      const canonical = this.canonicalPath(filePath)
-      const started = await this.tryAutostart(canonical)
+    await mapWithConcurrency(files, AUTOSTART_CONCURRENCY, async (filePath) => {
+      const started = await this.tryAutostart(filePath)
       // Clear the queued spinner for candidates that were skipped (review
       // gate, already running) — startAgent's own failure path covers errors.
-      if (!started && candidates.has(canonical)) {
-        this.emitEvent({ type: 'agent_start_failed', payload: { filePath: canonical }, timestamp: Date.now() })
+      if (!started && candidates.has(filePath)) {
+        this.emitEvent({ type: 'agent_start_failed', payload: { filePath }, timestamp: Date.now() })
       }
     })
   }
@@ -1894,10 +1858,7 @@ export class BackgroundAgentManager extends EventEmitter {
         this.reconcileAgentAdapters(adapterManager, updatedConfig, workspace, derivedKey)
       },
       onAutostartChild: async (childPath) => this.startAgent(childPath),
-      onAdapterInbound: (adapterType) => {
-        this.emit('adapter_inbound', { filePath, type: adapterType })
-        this.emit('inbox_updated', { filePath, inbox: inboxSnapshot(workspace) })
-      },
+      onAdapterInbound: (adapterType) => this.emit('adapter_inbound', { filePath, type: adapterType }),
       onEvent: (event) => {
         if (!this.agents.has(filePath)) return
         // Same mapping as the adopt path above.

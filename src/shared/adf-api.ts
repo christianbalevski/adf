@@ -2,6 +2,7 @@ import { IPC } from './constants/ipc-channels'
 import type { RuntimeIpc } from './runtime-ipc'
 import type { AppSettings, AppUpdateState, FleetSettableState, NotificationsSnapshot, QueueHandoverEntry } from './types/ipc.types'
 import type { AgentConfig } from './types/adf-v02.types'
+import type { InboxQuery } from './types/adf.types'
 import type { SubscriptionUsageHistoryRequest, SubscriptionUsageState } from './types/subscription-usage.types'
 import type { ResourceWriter } from './types/resource-revision.types'
 import type { InternalFileBatchInput } from './types/file-batch.types'
@@ -95,7 +96,8 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
   setChat: (chatHistory: unknown) =>
     ipcRenderer.invoke(IPC.DOC_SET_CHAT, { chatHistory }),
   clearChat: (loop?: string) => ipcRenderer.invoke(IPC.DOC_CLEAR_CHAT, { loop }),
-  getInbox: () => ipcRenderer.invoke(IPC.DOC_GET_INBOX),
+  getInbox: (query?: InboxQuery) => ipcRenderer.invoke(IPC.DOC_GET_INBOX, query),
+  getInboxMessage: (id: string) => ipcRenderer.invoke(IPC.DOC_GET_INBOX_MESSAGE, { id }),
   clearInbox: () => ipcRenderer.invoke(IPC.DOC_CLEAR_INBOX),
   getOutbox: () => ipcRenderer.invoke(IPC.DOC_GET_OUTBOX),
   getBatch: () => ipcRenderer.invoke(IPC.DOC_GET_BATCH),
@@ -330,7 +332,7 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
 
   // Internal files
   getInternalFiles: () => ipcRenderer.invoke(IPC.DOC_GET_FILES),
-  uploadFile: (path: string, data: number[], mimeType?: string, options?: { unique?: boolean }) =>
+  uploadFile: (path: string, data: Uint8Array, mimeType?: string, options?: { unique?: boolean }) =>
     ipcRenderer.invoke(IPC.DOC_UPLOAD_FILE, { path, data, mimeType, unique: options?.unique }),
   importPaths: (hostPaths: string[]) =>
     ipcRenderer.invoke(IPC.DOC_IMPORT_PATHS, { paths: hostPaths }),
@@ -383,12 +385,6 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
   dropLocalTable: (table: string) =>
     ipcRenderer.invoke(IPC.DOC_DROP_LOCAL_TABLE, { table }),
 
-  // Inbox push updates (main -> renderer)
-  onInboxUpdated: (callback) => {
-    const handler = (_event: unknown, data: SubscriptionPayload<AdfApi['onInboxUpdated']>) => callback(data)
-    ipcRenderer.on(IPC.INBOX_UPDATED, handler)
-    return () => { ipcRenderer.removeListener(IPC.INBOX_UPDATED, handler) }
-  },
 
   // Workspace data-change push (main -> renderer): see WorkspaceDataScope
   onWorkspaceDataChanged: (callback) => {

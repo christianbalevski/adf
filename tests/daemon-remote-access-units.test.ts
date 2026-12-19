@@ -14,7 +14,7 @@ import {
   parseDarwinArp, parseDarwinDefaultRoutes, parseLinuxArp, parseLinuxRoutes,
   parseWindowsArp, parseWindowsProfiles, parseWindowsRoutes, readGatewayIdentities, readOsCategories, readWifiNames,
 } from '../src/main/daemon/remote-access/network-category'
-import { lanNetworkId, NetworkWatcher, subnetOf, tailnetNetworkId } from '../src/main/daemon/remote-access/network-key'
+import { lanNetworkId, NetworkWatcher, OS_CATEGORY_REFRESH_MS, subnetOf, tailnetNetworkId } from '../src/main/daemon/remote-access/network-key'
 import { DeviceStore, DEVICES_FILENAME, parseDeviceToken } from '../src/main/daemon/remote-access/device-store'
 import { cleanDisplayName, fingerprintOf, loadRemoteAccessConfig, newDaemonId, saveRemoteAccessConfig, defaultRemoteAccessConfig } from '../src/main/daemon/remote-access/config'
 import { PairingError, PairingManager, PAIRING_MAX_WRONG, PAIRING_MAX_WRONG_TOTAL } from '../src/main/daemon/remote-access/pairing'
@@ -142,7 +142,6 @@ describe('network identity and consent (owner decision 2026-10-18 b)', () => {
     readGateways: async (ifaces) => new Map(ifaces.map(i => [i, gateways()])),
     readWifiNames: async (ifaces) => new Map(extra.ssid ? ifaces.map(i => [i, extra.ssid!]) : []),
     readOsCategories: async (ifaces) => new Map(extra.os ? ifaces.map(i => [i, extra.os!]) : []),
-    slowCheckMs: 60_000,
   })
   const HOME = lanNetworkId('a4:2b:b0:01:02:03', '192.168.1.0/24', null)
   const allowedHome = [{ id: HOME, kind: 'lan' as const, label: 'Wi-Fi (192.168.1.0/24)', addedAt: '2026-10-18T00:00:00Z' }]
@@ -210,6 +209,29 @@ describe('network identity and consent (owner decision 2026-10-18 b)', () => {
     const unknown = await watcher(() => '192.168.1.1|').read({ interfaces: wifi('192.168.1.20'), tailscaleIps: new Set(), tailnet: null, allowed: allowedHome })
     expect(unknown.candidates[0]).toMatchObject({ networkId: null, refusal: NOT_ALLOWED_SENTENCE })
     expect(unknown.networks[0]).toMatchObject({ id: null, allowed: false })
+  })
+
+  it("Windows' category is read when an interface appears or its network changes, else every 5 minutes", async () => {
+    let now = 0
+    let gateway = '192.168.1.1|a4:2b:b0:01:02:03'
+    const reads: string[][] = []
+    const w = new NetworkWatcher({
+      readGateways: async (ifaces) => new Map(ifaces.map(i => [i, gateway])),
+      readOsCategories: async (ifaces) => { reads.push([...ifaces]); return new Map() },
+      now: () => now,
+    })
+    const read = (interfaces: Record<string, NetworkInterfaceInfo[]>) => w.read({ interfaces, tailscaleIps: new Set(), tailnet: null, allowed: [] })
+    const wired = { Ethernet: [nic('192.168.1.30', { netmask: '255.255.255.0', cidr: '192.168.1.30/24' })] }
+    await read(wifi('192.168.1.20'))
+    now = OS_CATEGORY_REFRESH_MS - 1
+    await read(wifi('192.168.1.20'))
+    expect(reads).toEqual([['Wi-Fi']])
+    await read({ ...wifi('192.168.1.20'), ...wired })
+    gateway = '192.168.1.1|de:ad:be:ef:00:01'
+    await read({ ...wifi('192.168.1.20'), ...wired })
+    now += OS_CATEGORY_REFRESH_MS
+    await read({ ...wifi('192.168.1.20'), ...wired })
+    expect(reads).toHaveLength(4)
   })
 
   it('a changed network on an interface is reported before anything else is read', async () => {

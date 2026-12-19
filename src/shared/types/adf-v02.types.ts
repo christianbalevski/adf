@@ -1369,6 +1369,9 @@ export interface EgressContext {
 
 export type InboxStatus = 'unread' | 'read' | 'archived'
 
+/** How many messages the inbox holds, by status. */
+export type InboxCounts = Record<InboxStatus, number>
+
 export interface InboxMessage {
   id: string
   from: string

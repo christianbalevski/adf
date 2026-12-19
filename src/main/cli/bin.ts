@@ -227,7 +227,7 @@ async function main(argv: string[]): Promise<number> {
     await import('../daemon/index')
     return -1
   }
-  const [{ runCli, tuiInvocation }, control] = await Promise.all([import('./index'), import('./daemon-control')])
+  const { runCli, tuiInvocation } = await import('./index')
   // The TUI renders with React's production build (the development build is
   // several times slower). It must be chosen before React first loads, which
   // in the bundle can be as soon as the TUI chunk does. Marked, so a daemon
@@ -240,7 +240,8 @@ async function main(argv: string[]): Promise<number> {
     fetch: globalThis.fetch.bind(globalThis),
     stdout: text => process.stdout.write(text),
     stderr: text => process.stderr.write(text),
-    ensureDaemon: (url, env) => control.ensureDaemon(url, { disabled: noDaemon, env }),
+    // Loaded only by commands that need a local daemon running.
+    ensureDaemon: async (url, env) => (await import('./daemon-control')).ensureDaemon(url, { disabled: noDaemon, env }),
   })
 }
 

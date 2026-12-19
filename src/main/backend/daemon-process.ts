@@ -31,6 +31,7 @@ import {
   type DaemonPaths,
 } from '../cli/daemon-control'
 import { daemonTokenPath } from '../daemon/daemon-token'
+import { rotateLogFile } from '../utils/log-rotation'
 import { isLocalOnlyRoute, LOCAL_PROOF_HEADER, readLocalProof } from '../daemon/local-access'
 import {
   CLIENT_API_VERSION,
@@ -396,6 +397,7 @@ export class DaemonProcessController {
     this.log(`[DaemonProcess] Starting the ADF daemon: ${this.config.execPath} ${this.config.daemonEntry} on ${this.url} (settings ${this.config.settingsPath}, log ${paths.logFile})`)
     onProgress?.('Starting the ADF daemon…')
     const started = Date.now()
+    rotateLogFile(paths.logFile)
     // Where this run's lines start in the shared log: its own startup error is read from here on.
     const logStart = await stat(paths.logFile).then((s) => s.size, () => 0)
     const log = await open(paths.logFile, 'a')

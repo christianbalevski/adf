@@ -314,16 +314,15 @@ export class StreamBindingManager {
 
     source.onData((data) => {
       if (binding.terminating || binding.status !== 'active') return
-      const bytes = Buffer.from(data)
-
-      if (pump.queuedBytes + bytes.byteLength > highWater && !canPause) {
+      if (pump.queuedBytes + data.byteLength > highWater && !canPause) {
         // Unpausable source over budget — shed load rather than grow forever.
         binding.drops.count += 1
         return
       }
 
-      pump.queue.push(bytes)
-      pump.queuedBytes += bytes.byteLength
+      // Endpoints hand over fresh chunks they never reuse: queued as is, uncopied.
+      pump.queue.push(data)
+      pump.queuedBytes += data.byteLength
       if (canPause && !pump.paused && pump.queuedBytes >= highWater) {
         pump.paused = true
         try { source.pause?.() } catch { /* pausing is best effort */ }
@@ -636,7 +635,8 @@ export class StreamBindingManager {
     let dataListener: ((data: Buffer) => void | Promise<void>) | null = null
     let closeListener: ((reason: string) => void | Promise<void>) | null = null
     let errorListener: ((error: Error) => void | Promise<void>) | null = null
-    socket.on('data', data => void dataListener?.(Buffer.from(data)))
+    // No encoding is set, so chunks arrive as Buffers.
+    socket.on('data', data => void dataListener?.(data as Buffer))
     socket.on('close', () => void closeListener?.('tcp_closed'))
     socket.on('error', err => void errorListener?.(err))
 
@@ -704,7 +704,7 @@ export class StreamBindingManager {
     if (!child.stdout || !child.stdin) throw new Error('Process endpoint did not expose stdio pipes')
     const stdout = child.stdout
     const stdin = child.stdin
-    stdout.on('data', data => void dataListener?.(Buffer.from(data)))
+    stdout.on('data', data => void dataListener?.(data))
     // stdio:'pipe' opens a stderr pipe whether or not anyone reads it. Leaving
     // it unread lets the OS pipe buffer fill (~64 KiB) and blocks the child on
     // its next stderr write — a chatty process would deadlock mid-stream.

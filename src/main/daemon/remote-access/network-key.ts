@@ -66,14 +66,20 @@ export function toGatewayReading(value: string | GatewayReading | undefined): Ga
   return { gateway, mac, problem: null }
 }
 
+/**
+ * Windows' category (a PowerShell run of about half a second, display only) is
+ * read when an interface appears or its network changes, else this often: it
+ * only catches the user switching Public/Private in Windows' settings.
+ */
+export const OS_CATEGORY_REFRESH_MS = 5 * 60_000
+
 export interface NetworkWatcherDeps {
   /** Per LAN interface, the gateway read after an ARP probe. Read every check; never merged with an earlier read. */
   readGateways: (ifaces: readonly string[], interfaces: NodeJS.Dict<NetworkInterfaceInfo[]>) => Promise<GatewayMap>
   /** Per LAN interface, the Wi-Fi name where readable without a prompt. */
   readWifiNames?: (ifaces: readonly string[]) => Promise<Map<string, string>>
-  /** Windows' category per interface (shown only). Slow: read at most every `slowCheckMs`. */
+  /** Windows' category per interface (shown only). Slow: see OS_CATEGORY_REFRESH_MS. */
   readOsCategories?: (ifaces: readonly string[]) => Promise<Map<string, 'private' | 'public'>>
-  slowCheckMs: number
   now?: () => number
   /** One line when an interface's network becomes unidentified (with the failed step) or identified again. */
   log?: (line: string) => void
@@ -133,9 +139,10 @@ export class NetworkWatcher {
     }
     this.logProblems(lanIfaces, problems)
     const changed = lanIfaces.filter(iface => this.keys.has(iface) && this.keys.get(iface) !== keys.get(iface))
+    const added = lanIfaces.some(iface => !this.keys.has(iface))
     if (changed.length > 0) await input.beforeChange?.(changed)
     this.keys = keys
-    if (this.deps.readOsCategories && (changed.length > 0 || now - this.osAt >= this.deps.slowCheckMs)) {
+    if (this.deps.readOsCategories && (changed.length > 0 || added || now - this.osAt >= OS_CATEGORY_REFRESH_MS)) {
       this.osCategories = await this.deps.readOsCategories(lanIfaces).catch(() => new Map())
       this.osAt = now
     }

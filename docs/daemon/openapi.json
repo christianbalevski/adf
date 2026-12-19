@@ -419,16 +419,43 @@
         ],
         "summary": "List loaded agents",
         "operationId": "listAgents",
+        "parameters": [
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "description": "`status`: each agent as GET /agents/{id}/status answers it, in one request. Other values answer 400.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "status"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Loaded agents",
+            "description": "Loaded agents; with `include=status`, their statuses",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AgentList"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentList"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AgentStatus"
+                      }
+                    }
+                  ]
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -2629,6 +2656,31 @@
                 "false"
               ]
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Only the newest this many messages. Omitted: every message.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "includeOriginal",
+            "in": "query",
+            "required": false,
+            "description": "Include each message's `original_message` (the raw platform payload, often large). Default 1; 0 or false leaves it out, and `GET /agents/{id}/inbox/{messageId}` reads it for one message.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1",
+                "0",
+                "true",
+                "false"
+              ]
+            }
           }
         ],
         "responses": {
@@ -2697,6 +2749,51 @@
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/agents/{id}/inbox/{messageId}": {
+      "get": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Read one inbox message",
+        "description": "With its `original_message`.",
+        "operationId": "getAgentInboxMessage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentIdPath"
+          },
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "description": "The message's `id`",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The message",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxMessageResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -23449,7 +23546,8 @@
         "type": "object",
         "required": [
           "agentId",
-          "count"
+          "count",
+          "counts"
         ],
         "properties": {
           "agentId": {
@@ -23460,6 +23558,46 @@
           "count": {
             "type": "integer",
             "minimum": 0
+          },
+          "counts": {
+            "type": "object",
+            "description": "The whole inbox by status, whatever `status` asked for",
+            "required": [
+              "unread",
+              "read",
+              "archived"
+            ],
+            "properties": {
+              "unread": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "read": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "archived": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      },
+      "InboxMessageResponse": {
+        "type": "object",
+        "required": [
+          "agentId",
+          "message"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "description": "Agent id",
+            "example": "Xk3v9QpLm2"
+          },
+          "message": {
+            "$ref": "#/components/schemas/InboxMessage"
           }
         }
       },
@@ -31787,6 +31925,10 @@
           "size": {
             "type": "integer",
             "description": "Serialized size of the oversized frame"
+          },
+          "agentId": {
+            "type": "string",
+            "description": "The agent the oversized frame was about, when it was about one: reload that agent's views only"
           }
         }
       },

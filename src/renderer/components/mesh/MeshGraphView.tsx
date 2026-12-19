@@ -59,6 +59,7 @@ import { useMeshGraphStore } from '../../stores/mesh-graph.store'
 import { useMeshStore } from '../../stores/mesh.store'
 import { useFleetStore } from '../../stores/fleet.store'
 import { useMesh } from '../../hooks/useMesh'
+import { usePollWhenVisible } from '../../hooks/usePollWhenVisible'
 import { useAppStore, type AppState } from '../../stores/app.store'
 import { useAdfFile } from '../../hooks/useAdfFile'
 import type { FleetAgentStatus, MeshDebugInfo, RemotePeerAgent } from '../../../shared/types/ipc.types'
@@ -676,6 +677,20 @@ function FleetTopBar({
 }
 
 /**
+ * The map poll answered what the map already has: the message log by its
+ * newest entry's sequence (the poll's cursor), the rest by content.
+ */
+export function sameDebugInfo(a: MeshDebugInfo, b: MeshDebugInfo): boolean {
+  const { messageLog: logA, ...restA } = a
+  const { messageLog: logB, ...restB } = b
+  const seq = logA[logA.length - 1]?.seq
+  const sameLog = logA.length === logB.length && (seq !== undefined
+    ? seq === logB[logB.length - 1]?.seq
+    : JSON.stringify(logA) === JSON.stringify(logB))
+  return sameLog && JSON.stringify(restA) === JSON.stringify(restB)
+}
+
+/**
  * Sorted-filePath membership key, cached on the agents array identity so the
  * sort runs once per roster change instead of once per store mutation. The
  * fleet map is a singleton view, so a module-level cache of one is enough.
@@ -1049,7 +1064,6 @@ function MeshGraphCanvas({ onHome, onSettings, onOpenAgent }: { onHome: () => vo
   const [debugInfo, setDebugInfo] = useState<MeshDebugInfo | null>(null)
   const [adapters, setAdapters] = useState<{ type: string; status: string }[]>([])
   const [lanPeers, setLanPeers] = useState<{ runtime_id: string; host: string; agent_count?: number; first_seen?: number; source?: string; url?: string; runtime_alias?: string; owner_alias?: string; owner_verified?: boolean; is_self_owned?: boolean; agents?: RemotePeerAgent[] }[]>([])
-  const refreshTimerRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   // Hover preview — screen-space card, delayed so pans don't flicker it
   const [hovered, setHovered] = useState<{ filePath: string; x: number; y: number; pinned?: boolean } | null>(null)
@@ -1226,15 +1240,15 @@ function MeshGraphCanvas({ onHome, onSettings, onOpenAgent }: { onHome: () => vo
       const nextSeq = typeof info?.logSeq === 'number' ? info.logSeq : 0
       logSeqRef.current = nextSeq < requestedSeq ? 0 : nextSeq
 
-      // Content-compare before setting (the dedupe setAgents does in
-      // mesh.store): the 5s poll usually returns byte-identical data, and a
-      // fresh identity here rebuilds edges/stations and rediffs the graph.
+      // Compare before setting (the dedupe setAgents does in mesh.store):
+      // the 5s poll usually returns the same data, and a fresh identity here
+      // rebuilds edges/stations and rediffs the graph.
       setDebugInfo((prev) => {
         if (!info) return prev
         const merged = info.logIncremental && requestedSeq > 0 && prev
           ? { ...info, messageLog: [...prev.messageLog, ...info.messageLog].slice(-MESH_LOG_LIMIT) }
           : info
-        return JSON.stringify(prev) === JSON.stringify(merged) ? prev : merged
+        return prev && sameDebugInfo(prev, merged) ? prev : merged
       })
       const nextAdapters = (adapterStatus as { adapters: { type: string; status: string }[] }).adapters ?? []
       setAdapters((prev) => (JSON.stringify(prev) === JSON.stringify(nextAdapters) ? prev : nextAdapters))
@@ -1277,16 +1291,16 @@ function MeshGraphCanvas({ onHome, onSettings, onOpenAgent }: { onHome: () => vo
     } catch { /* ignore */ }
   }, [setAgents, setBurn])
 
-  useEffect(() => {
-    // Veil stays up through the first poll + one layout frame, so the world
-    // appears whole instead of assembling piecemeal
-    refreshDebug().finally(() => setTimeout(() => setBooting(false), 350))
-    refreshTimerRef.current = setInterval(refreshDebug, 5000)
-    return () => {
-      if (refreshTimerRef.current) clearInterval(refreshTimerRef.current)
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  // Polls only while the window is shown. The veil stays up through the
+  // first poll + one layout frame, so the world appears whole instead of
+  // assembling piecemeal.
+  const firstPollRef = useRef(true)
+  usePollWhenVisible(() => {
+    const poll = refreshDebug()
+    if (!firstPollRef.current) return
+    firstPollRef.current = false
+    void poll.finally(() => setTimeout(() => setBooting(false), 350))
+  }, 5000)
 
   // Named groups + stewards persist in app settings — load once per mount,
   // along with the map's accumulated telemetry (heat topology). Saves run

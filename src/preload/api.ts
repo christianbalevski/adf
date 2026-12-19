@@ -12,7 +12,7 @@ import type { QueueHandoverEntry, AppUpdateState, AppUpdateCheckResult, Spellche
 import type { SubscriptionUsageHistoryRequest, SubscriptionUsageSample, SubscriptionUsageState } from '../shared/types/subscription-usage.types'
 import type { AgentConfig, AdfLogEntry, McpToolInfo, McpServerState, McpInstalledPackage, McpInstallProgress, McpServerLogEntry, LoopTokenUsage, ContextBaseline } from '../shared/types/adf-v02.types'
 import type { AdapterState, AdapterAgentStatus, AdapterLogEntry, AdapterInstallProgress, AdapterStatus } from '../shared/types/channel-adapter.types'
-import type { ChatHistory, ChatHistoryEntry, Inbox, RendererOutboxMessage } from '../shared/types/adf.types'
+import type { ChatHistory, ChatHistoryEntry, Inbox, InboxMessage, InboxQuery, RendererOutboxMessage } from '../shared/types/adf.types'
 import type { ContentBlock, ProviderModelCatalog } from '../shared/types/provider.types'
 import type { ResourceConflict, ResourceWriter } from '../shared/types/resource-revision.types'
 import type { BrowserSessionEvent, BrowserSessionInfo, ComputeSetupResult, ContainerPhaseEvent, ContainerSummary, ExecutionTargetProbeResult, LocalContainerExecutionTarget } from '../shared/types/compute.types'
@@ -108,7 +108,9 @@ export interface AdfApi {
   getChatArchived: (cursor: string | null, loop?: string, peek?: boolean) => Promise<{ uiLog: ChatHistoryEntry[]; cursor: string | null; hasMore: boolean; unreadable: number; error?: string }>
   setChat: (chatHistory: ChatHistory) => Promise<{ success: boolean }>
   clearChat: (loop?: string) => Promise<{ success: boolean }>
-  getInbox: () => Promise<{ inbox: Inbox | null }>
+  getInbox: (query?: InboxQuery) => Promise<{ inbox: Inbox | null }>
+  /** One message with its `original_message`; null when it is gone. */
+  getInboxMessage: (id: string) => Promise<{ message: InboxMessage | null }>
   clearInbox: () => Promise<{ success: boolean }>
   getOutbox: () => Promise<{ outbox: { messages: RendererOutboxMessage[] } | null }>
   getBatch: () => Promise<{
@@ -432,7 +434,7 @@ export interface AdfApi {
 
   // Internal files
   getInternalFiles: () => Promise<{ files: Array<{ path: string; size: number; mime_type?: string; protection: 'read_only' | 'no_delete' | 'none'; authorized: boolean; created_at: string; updated_at: string }> }>
-  uploadFile: (path: string, data: number[], mimeType?: string, options?: { unique?: boolean }) => Promise<{ success: boolean; path?: string }>
+  uploadFile: (path: string, data: Uint8Array, mimeType?: string, options?: { unique?: boolean }) => Promise<{ success: boolean; path?: string }>
   importPaths: (hostPaths: string[]) => Promise<{ success: boolean; count: number }>
   pickAndImport: () => Promise<{ success: boolean; count: number }>
   deleteInternalFile: (path: string) => Promise<{ success: boolean }>
@@ -486,9 +488,6 @@ export interface AdfApi {
 
   // Tasks
   getTasks: (limit?: number) => Promise<{ tasks: import('../shared/types/adf-v02.types').TaskEntry[] }>
-
-  // Inbox push updates (main -> renderer)
-  onInboxUpdated: (callback: (data: { inbox: import('../shared/types/adf.types').Inbox }) => void) => () => void
 
   // Workspace data-change push (main -> renderer): see WorkspaceDataScope
   onWorkspaceDataChanged: (callback: (data: { scope: WorkspaceDataScope }) => void) => () => void

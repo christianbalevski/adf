@@ -242,7 +242,8 @@ export class AgentSession implements FileRefHolder {
    * a model boundary after the preceding tool batch has its complete results.
    *
    * Entries skip loop persistence because `loop_inject` writes them atomically
-   * at enqueue time.  A copied array invalidates provider conversion caches.
+   * at enqueue time. Appended in place, so the conversion caches keyed by the
+   * array extend rather than rebuild.
    */
   drainContextInjections(): QueuedContextInjection[] {
     if (this.pendingContextInjections.length === 0) return []
@@ -254,7 +255,6 @@ export class AgentSession implements FileRefHolder {
         { skipLoop: true, seq: injection.seq }
       )
     }
-    this.messages = this.messages.slice()
     return pending
   }
 

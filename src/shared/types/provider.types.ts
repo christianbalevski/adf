@@ -36,7 +36,7 @@ export interface ReasoningConfig {
   max_tokens?: number
   /** Use reasoning internally but exclude the trace from the response. */
   exclude?: boolean
-  /** Round-trip reasoning_details (incl. encrypted/signature blocks) across tool-call turns. */
+  /** Round-trip OpenRouter reasoning_details (incl. encrypted/signature blocks) across tool-call turns. ChatGPT Subscription always round-trips its own. */
   preserve?: boolean
   /**
    * OpenAI Responses reasoning-summary verbosity. The Responses API (incl. the

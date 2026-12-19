@@ -437,3 +437,18 @@ describe('the management cue', () => {
     expect(station(false)).not.toContain('var(--ink-faint)')
   })
 })
+
+describe('fleet map poll', () => {
+  it('keeps the debug info it has when the log cursor and the rest are unchanged', async () => {
+    const { sameDebugInfo } = await import('../../../src/renderer/components/mesh/MeshGraphView')
+    const entry = (seq: number) => ({ seq, timestamp: seq, messageId: `m${seq}`, from: 'agent-1', to: ['agent-2'], channel: 'main', type: 'message', content: 'hi', delivered: true, deliveredTo: ['agent-2'] })
+    const info = (log: number[], running = true): MeshDebugInfo => ({ running, busRegistrations: [], backgroundAgents: [], foregroundAgents: [], messageLog: log.map(entry), logSeq: log[log.length - 1] ?? 0 })
+    expect(sameDebugInfo(info([1, 2]), info([1, 2]))).toBe(true)
+    expect(sameDebugInfo(info([1, 2]), info([2, 3]))).toBe(false)
+    expect(sameDebugInfo(info([1, 2]), info([1, 2], false))).toBe(false)
+    // Entries without a sequence are compared by content.
+    const unstamped = (content: string): MeshDebugInfo => ({ ...info([]), messageLog: [{ ...entry(1), seq: undefined, content }] })
+    expect(sameDebugInfo(unstamped('a'), unstamped('a'))).toBe(true)
+    expect(sameDebugInfo(unstamped('a'), unstamped('b'))).toBe(false)
+  })
+})

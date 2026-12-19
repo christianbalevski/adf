@@ -12,14 +12,12 @@ import { StoppedAgentPanel } from '../fleet/stopped'
 import type { Key } from '../../app/keys'
 import type { CommandScope } from '../../commands/types'
 import type { KeyHintSpec } from '../../ui/KeyHint'
-import type { ViewDefinition, ViewProps } from '../types'
+import { lazyOverlay, type ViewDefinition, type ViewProps } from '../types'
 import { INITIAL_VIEW_STATE, TabBar, VIEW_ID, cycleTab, readViewState, type LoopsViewState } from './common'
 import { LoopsTab, LOOPS_TAB_HINTS } from './LoopsTab'
 import { TimersTab, TIMERS_TAB_HINTS } from './TimersTab'
 import { TriggersTab, TRIGGERS_TAB_HINTS } from './TriggersTab'
 import { HistoryTab, HISTORY_TAB_HINTS } from './HistoryTab'
-import { LoopWizard } from './LoopWizard'
-import { TimerDialog } from './TimerDialog'
 import { TriggerDialog } from './TriggerDialog'
 import { EntryDialog } from './EntryDialog'
 import { SendDialog } from './SendDialog'
@@ -135,8 +133,8 @@ const loops: ViewDefinition = {
     },
   ],
   overlays: {
-    [OVERLAY.loop]: LoopWizard,
-    [OVERLAY.timer]: TimerDialog,
+    [OVERLAY.loop]: lazyOverlay(async () => (await import('./LoopWizard')).LoopWizard),
+    [OVERLAY.timer]: lazyOverlay(async () => (await import('./TimerDialog')).TimerDialog),
     [OVERLAY.trigger]: TriggerDialog,
     [OVERLAY.entry]: EntryDialog,
     [OVERLAY.send]: SendDialog,

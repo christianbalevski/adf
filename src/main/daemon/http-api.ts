@@ -196,7 +196,7 @@ export interface DaemonSandboxPackageEntry {
 export interface DaemonSandboxPackageService {
   install(name: string, version?: string, onProgress?: (message: string) => void, agentName?: string): Promise<{ name: string; version: string; size_mb: number; already_installed: boolean }>
   uninstall(name: string): boolean
-  checkMissing(packages: CodeExecutionPackage[]): CodeExecutionPackage[]
+  checkMissing(packages: CodeExecutionPackage[]): Promise<CodeExecutionPackage[]>
   getInstalledModules(): string[]
   getInstalledPackages(): DaemonSandboxPackageEntry[]
   getBasePath(): string
@@ -1155,7 +1155,7 @@ export function createDaemonHttpApi(
     if (!packages.every(packageEntry => isRecord(packageEntry) && typeof packageEntry.name === 'string' && typeof packageEntry.version === 'string')) {
       return badRequest(reply, 'packages entries must include name and version strings')
     }
-    return { success: true, missing: opts.sandboxPackageService.checkMissing(packages) }
+    return { success: true, missing: await opts.sandboxPackageService.checkMissing(packages) }
   })
 
   server.get('/diagnostics', async () => {
@@ -1537,7 +1537,13 @@ export function createDaemonHttpApi(
     }
   })
 
-  server.get('/agents', async () => runtime.listAgents())
+  // `include=status`: every agent as GET /agents/:id/status answers it, in one request.
+  server.get<{ Querystring: { include?: string } }>('/agents', async (request, reply) => {
+    const { include } = request.query
+    if (include === undefined) return runtime.listAgents()
+    if (include !== 'status') return badRequest(reply, 'include must be "status"')
+    return runtime.listAgents().flatMap((agent) => runtime.getAgentOrDocumentStatus(agent.id) ?? [])
+  })
 
   // The /agents/:id resource routes reach running agents and open documents
   // (design D4): an .adf a client session holds open without running it.
@@ -1919,7 +1925,7 @@ export function createDaemonHttpApi(
     }
   })
 
-  server.get<{ Params: AgentIdParams; Querystring: ResourceStatusQuery & { countOnly?: string } }>('/agents/:id/inbox', async (request, reply) => {
+  server.get<{ Params: AgentIdParams; Querystring: ResourceStatusQuery & { countOnly?: string; limit?: string; includeOriginal?: string } }>('/agents/:id/inbox', async (request, reply) => {
     if (!runtime.getAgentOrDocument(request.params.id)) return notFound(reply, `Unknown agent "${request.params.id}"`)
     const status = request.query.status
     if (status !== undefined && !isInboxStatus(status)) {
@@ -1930,7 +1936,19 @@ export function createDaemonHttpApi(
       return badRequest(reply, 'countOnly must be 1, 0, true or false')
     }
     if (countOnly === '1' || countOnly === 'true') return runtime.getAgentInboxCount(request.params.id, status)
-    return runtime.getAgentInbox(request.params.id, status)
+    const limit = parseOptionalInteger(request.query.limit)
+    if (request.query.limit !== undefined && !(limit! > 0)) return badRequest(reply, 'limit must be a positive integer')
+    const includeOriginal = request.query.includeOriginal
+    if (includeOriginal !== undefined && !['1', '0', 'true', 'false'].includes(includeOriginal)) {
+      return badRequest(reply, 'includeOriginal must be 1, 0, true or false')
+    }
+    return runtime.getAgentInbox(request.params.id, status, { limit, includeOriginal: includeOriginal !== '0' && includeOriginal !== 'false' })
+  })
+
+  server.get<{ Params: AgentIdParams & { messageId: string } }>('/agents/:id/inbox/:messageId', async (request, reply) => {
+    if (!runtime.getAgentOrDocument(request.params.id)) return notFound(reply, `Unknown agent "${request.params.id}"`)
+    return runtime.getAgentInboxMessage(request.params.id, request.params.messageId)
+      ?? notFound(reply, `Unknown inbox message "${request.params.messageId}"`)
   })
 
   server.delete<{ Params: AgentIdParams }>('/agents/:id/inbox', async (request, reply) => {

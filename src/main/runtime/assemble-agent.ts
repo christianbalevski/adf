@@ -510,7 +510,7 @@ export function assembleAgent<P extends AgentProfileName>(
       // Multiple fires coalesce via the executor's pendingTriggers dedup and
       // its unread==0 guard; shouldFire already suppresses off/suspended/
       // hibernate, and an 'active' start's own turn makes the fires no-ops.
-      const unread = workspace.getInbox('unread')
+      const unread = workspace.readInbox('unread', undefined, false)
       if (unread.length > 0) {
         const newestByOrigin = new Map<string, (typeof unread)[number]>()
         for (const row of unread) {

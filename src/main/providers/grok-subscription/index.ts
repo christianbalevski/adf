@@ -1,5 +1,5 @@
 import { IMAGE_ONLY_MEDIA } from '../media-capabilities'
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
+import { openaiCompatibleSdk } from '../sdk'
 import { applyProviderBodyParams } from '../provider-body-params'
 
 // OAuth access tokens are accepted by the normal xAI API (api:access scope) —
@@ -41,7 +41,7 @@ export function createGrokSubscriptionProvider(authManager: {
   // completions, so traces are displayed instead of silently dropped (No
   // Secrets). Its providerOptions key is the name — reasoningStyle 'xai' emits
   // reasoningEffort under providerOptions.xai, which becomes reasoning_effort.
-  const provider = createOpenAICompatible({
+  const provider = openaiCompatibleSdk().createOpenAICompatible({
     name: 'xai',
     baseURL: BASE_URL,
     apiKey: 'grok-subscription', // placeholder, overridden by customFetch

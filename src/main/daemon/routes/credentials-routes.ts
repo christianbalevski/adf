@@ -8,9 +8,7 @@
 //
 // Metadata only: key names and where a key comes from, never a value. The
 // list scans are the ones Studio runs (services/credential-list-files.ts),
-// over the daemon's loaded agents and tracked directories, in their async
-// form: directories are read asynchronously and the scan yields after every
-// file, so a large tracked tree never stalls other requests or the agents.
+// over the daemon's loaded agents and tracked directories.
 
 import { existsSync } from 'fs'
 import { access } from 'fs/promises'
@@ -19,9 +17,9 @@ import type { FastifyInstance } from 'fastify'
 import { AdfDatabase } from '../../adf/adf-database'
 import { agentProviderKeySource, type ProviderIdentitySource, type ProviderSettingsStore } from '../../providers/provider-factory'
 import {
-  listAdapterCredentialFilesAsync,
-  listMcpCredentialFilesAsync,
-  listProviderCredentialFilesAsync,
+  listAdapterCredentialFiles,
+  listMcpCredentialFiles,
+  listProviderCredentialFiles,
   type CredentialFileSources,
 } from '../../services/credential-list-files'
 import type { ProviderConfig } from '../../../shared/types/ipc.types'
@@ -78,19 +76,19 @@ export function registerCredentialsRoutes(server: FastifyInstance, ctx: DaemonRo
   server.get<{ Querystring: { serverName?: string } }>('/credentials/mcp/files', async (request, reply) => {
     const serverName = stringParam(request.query.serverName)
     if (!serverName) return badRequest(reply, 'serverName is required')
-    return listMcpCredentialFilesAsync({ serverName }, sources())
+    return listMcpCredentialFiles({ serverName }, sources())
   })
 
   server.get<{ Querystring: { adapterType?: string } }>('/credentials/adapters/files', async (request, reply) => {
     const adapterType = stringParam(request.query.adapterType)
     if (!adapterType) return badRequest(reply, 'adapterType is required')
-    return listAdapterCredentialFilesAsync(adapterType, sources())
+    return listAdapterCredentialFiles(adapterType, sources())
   })
 
   server.get<{ Querystring: { providerId?: string } }>('/credentials/providers/files', async (request, reply) => {
     const providerId = stringParam(request.query.providerId)
     if (!providerId) return badRequest(reply, 'providerId is required')
-    return listProviderCredentialFilesAsync(providerId, sources())
+    return listProviderCredentialFiles(providerId, sources())
   })
 
   // Where each of an agent's provider copies gets its key. The entries come

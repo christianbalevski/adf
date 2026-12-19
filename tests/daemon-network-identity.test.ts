@@ -116,7 +116,7 @@ describe('macOS gateway: the tools by absolute path (the cause)', () => {
     }
     expect((await readWifiNames(['en0'], { platform: 'darwin', exec })).size).toBe(0)
     expect(calls).toEqual(['/usr/sbin/ipconfig getsummary en0'])
-    const w = new NetworkWatcher({ readGateways: async () => new Map([['en0', `192.168.1.1|${MAC}`]]), readWifiNames: async () => new Map(), slowCheckMs: 60_000 })
+    const w = new NetworkWatcher({ readGateways: async () => new Map([['en0', `192.168.1.1|${MAC}`]]), readWifiNames: async () => new Map() })
     const r = await w.read({ interfaces: MAC_INTERFACES, tailscaleIps: new Set(['100.101.102.103']), tailnet: null, allowed: [] })
     expect(r.networks.find((n) => n.kind === 'lan')).toMatchObject({ id: lanNetworkId(MAC, '192.168.1.0/24', null), label: 'en0 (192.168.1.0/24)', allowed: false })
   })
@@ -148,7 +148,7 @@ describe('an unidentified network says which step failed', () => {
     let gateway: string | ReturnType<typeof toGatewayReading> = { gateway: null, mac: null, problem: { step: 'route_read', detail: 'netstat -rn -f inet: spawn netstat ENOENT' } }
     const lines: string[] = []
     const home = lanNetworkId(MAC, '192.168.1.0/24', null)
-    const w = new NetworkWatcher({ readGateways: async () => new Map([['en0', gateway]]), slowCheckMs: 60_000, log: (l) => lines.push(l) })
+    const w = new NetworkWatcher({ readGateways: async () => new Map([['en0', gateway]]), log: (l) => lines.push(l) })
     const check = () => w.read({ interfaces: MAC_INTERFACES, tailscaleIps: new Set(), tailnet: null, allowed: [{ id: home, kind: 'lan', label: 'en0 (192.168.1.0/24)', addedAt: '2026-10-18T00:00:00Z' }] })
     const r = await check()
     expect(r.candidates[0]).toMatchObject({ iface: 'en0', networkId: null, refusal: 'Not allowed on this network.' })

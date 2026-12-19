@@ -30,6 +30,7 @@ import { EventEmitter } from 'node:events'
 import { basename, resolve } from 'node:path'
 import { watch as chokidarWatch, type ChokidarOptions } from 'chokidar'
 import { canonicalizePath, containsPath } from '../utils/tracked-paths'
+import { invalidateAdfFileScans } from '../utils/adf-file-scan'
 import { RuntimeGate } from '../runtime/runtime-gate'
 import type { RuntimeService } from '../runtime/runtime-service'
 import { autostartTrackedFile, maxDepthOf, storedDirs, type TrackedDirsSettings, type TrackedFileAutostart } from './tracked-dirs'
@@ -161,6 +162,7 @@ export class TrackedDirWatcher extends EventEmitter {
     this.roots = roots
     this.rootsKey = key
     this.watchedDepth = depth
+    if (listChanged) invalidateAdfFileScans()
     if (!firstSync && listChanged && opts.announce !== false) {
       this.opts.onTrackedDirectoriesChanged?.(dirs)
       for (const root of roots) if (!before.has(root.canonical)) this.emitRoot(root.stored)
@@ -175,6 +177,7 @@ export class TrackedDirWatcher extends EventEmitter {
    * tracked root are ignored, as in Studio.
    */
   notifyPathChanged(path: string): void {
+    invalidateAdfFileScans()
     const root = this.rootFor(path)
     if (root) this.scheduleRoot(root)
   }

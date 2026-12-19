@@ -175,6 +175,7 @@ export const CHANNEL_MAP = {
   [IPC.DOC_SET_CHAT]: local('invoke', 'No-op stub that returns success; chat is written by the runtime only. No daemon call.'),
   [IPC.DOC_CLEAR_CHAT]: proxied('invoke', ['DELETE /agents/:id/chat']),
   [IPC.DOC_GET_INBOX]: proxied('invoke', ['GET /agents/:id/inbox']),
+  [IPC.DOC_GET_INBOX_MESSAGE]: proxied('invoke', ['GET /agents/:id/inbox/:messageId']),
   [IPC.DOC_CLEAR_INBOX]: proxied('invoke', ['DELETE /agents/:id/inbox']),
   [IPC.DOC_GET_OUTBOX]: proxied('invoke', ['GET /agents/:id/outbox']),
   [IPC.DOC_GET_BATCH]: proxied('invoke', ['GET /agents/:id/batch']),
@@ -355,7 +356,6 @@ export const CHANNEL_MAP = {
   [IPC.DOC_DROP_LOCAL_TABLE]: proxied('invoke', ['DELETE /agents/:id/tables/:table']),
 
   // --- Workspace pushes ------------------------------------------------------
-  [IPC.INBOX_UPDATED]: proxied('push', [], { frame: 'push:inbox', note: 'Open file only.' }),
   [IPC.WORKSPACE_DATA_CHANGED]: proxied('push', [], { frame: 'push:workspace_data', note: 'Open file only; coalesced per scope (250 ms).' }),
 
   // --- MCP -------------------------------------------------------------------
