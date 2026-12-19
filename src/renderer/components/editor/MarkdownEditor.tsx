@@ -2,7 +2,7 @@ import { useEditor, EditorContent, type Editor } from '@tiptap/react'
 import { useEffect, useRef, useCallback, useState, type MutableRefObject } from 'react'
 import { getEditorExtensions } from './EditorExtensions'
 import { EditorToolbar } from './EditorToolbar'
-import { CodeMirrorEditor } from './CodeMirrorEditor'
+import { SourceEditor } from './SourceEditor'
 import { useRuntimeWebsiteLink } from '../../hooks/useRuntimeWebsiteLink'
 import type { SelectionGetter } from './SelectionCommentLayer'
 import { locateInSource } from '../../utils/selection-source'
@@ -449,7 +449,7 @@ export function MarkdownEditor({ filePath, content: externalContent, onChange, f
       )}
       <div className={rawMode ? 'flex-1 overflow-hidden' : 'flex-1 overflow-y-auto'}>
         {rawMode && (
-          <CodeMirrorEditor
+          <SourceEditor
             filePath={filePath}
             content={text}
             onChange={handleContentChange}

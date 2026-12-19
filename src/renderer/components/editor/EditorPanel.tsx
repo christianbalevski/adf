@@ -9,7 +9,7 @@ import { saveTabState } from '../../utils/editor-tab-persistence'
 import { openTabsKey } from '../../hooks/useAdfFile'
 import { TabBar } from './TabBar'
 import { MarkdownEditor } from './MarkdownEditor'
-import { CodeMirrorEditor } from './CodeMirrorEditor'
+import { SourceEditor } from './SourceEditor'
 import { BinaryFilePlaceholder } from './BinaryFilePlaceholder'
 import { BrowserViewer } from './BrowserViewer'
 import { SelectionCommentArea, type SelectionGetter } from './SelectionCommentLayer'
@@ -488,7 +488,7 @@ export function EditorPanel() {
           />
         ) : (
           <div className="relative h-full">
-            <CodeMirrorEditor
+            <SourceEditor
               key={activeTab.path}
               filePath={activeTab.path}
               content={activeTab.content}

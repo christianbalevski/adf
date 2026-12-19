@@ -1,5 +1,4 @@
 // Imported, not read from disk: bundles (the npm package) carry it inline.
-import openApiSpec from '../../../docs/daemon/openapi.json'
 import { CHAT_BODY_LIMIT_BYTES } from '../../shared/constants/chat-limits'
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify'
 import { nanoid } from 'nanoid'
@@ -616,10 +615,6 @@ interface ReviewAcceptBody {
   model?: { provider?: unknown; model_id?: unknown }
 }
 
-function getOpenApiSpec(): unknown {
-  return openApiSpec
-}
-
 // Key material must never leave the process over HTTP — same deny-list as
 // SettingsService.getAll() (settings.service.ts): SETTINGS_SECRET_KEYS and
 // every `ownerMnemonicSuperseded:<did>` (isSecretSettingsKey).
@@ -798,7 +793,8 @@ export function createDaemonHttpApi(
 
   registerOpenDocumentGuards(server, runtime, opts)
 
-  server.get('/openapi.json', async () => getOpenApiSpec())
+  // Keep the API reference out of the startup bundle until someone requests it.
+  server.get('/openapi.json', async () => (await import('../../../docs/daemon/openapi.json')).default)
 
   // `pid` lets a local client check, before it sends the token, that the
   // process answering is the one its pid file names (daemon-process.ts).

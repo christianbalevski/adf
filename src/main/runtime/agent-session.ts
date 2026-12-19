@@ -312,12 +312,14 @@ export class AgentSession implements FileRefHolder {
     const undelivered = this.pendingContextInjections
     this.messages = []
     this.pendingContextInjections = []
+    let hasToolBlocks = false
     for (const message of messages) {
       const injection = parseContextInjection(message)
       if (injection) {
         this.queueContextInjection(injection)
       } else if (!isContextEntry(message)) {
         this.messages.push(message)
+        hasToolBlocks ||= Array.isArray(message.content) && message.content.some(b => b.type === 'tool_use' || b.type === 'tool_result')
       }
     }
     if (undelivered.length) {
@@ -326,9 +328,10 @@ export class AgentSession implements FileRefHolder {
         if (injection.seq === undefined || !restored.has(injection.seq)) this.queueContextInjection(injection)
       }
     }
-    this.moveRowsOutOfToolPairs()
+    if (hasToolBlocks) this.moveRowsOutOfToolPairs()
+    // A plain conversation can still start with an orphaned assistant row.
     this.repairOrphanedToolResult()
-    this.repairOrphanedToolUse()
+    if (hasToolBlocks) this.repairOrphanedToolUse()
   }
 
   /** Move user rows without tool results that sit inside an open tool pair
@@ -337,30 +340,37 @@ export class AgentSession implements FileRefHolder {
    *  repair below answers the call with an unknown outcome). */
   private moveRowsOutOfToolPairs(): void {
     const out: LLMMessage[] = []
-    let open = new Set<string>()
-    let held: LLMMessage[] = []
+    const open = new Set<string>()
+    const held: LLMMessage[] = []
+    const flushHeld = () => {
+      for (const row of held) out.push(row)
+      held.length = 0
+    }
     for (const message of this.messages) {
       const blocks = Array.isArray(message.content) ? message.content : []
-      const results = blocks.flatMap(b => b.type === 'tool_result' && b.tool_use_id ? [b.tool_use_id] : [])
-      if (open.size > 0 && message.role === 'user' && results.length === 0) {
-        held.push(message)
-        continue
-      }
       if (message.role === 'assistant') {
-        out.push(...held)
-        held = []
-        open = new Set(blocks.flatMap(b => b.type === 'tool_use' && b.id ? [b.id] : []))
-        out.push(message)
-        continue
+        if (held.length) flushHeld()
+        open.clear()
+        for (const block of blocks) {
+          if (block.type === 'tool_use' && block.id) open.add(block.id)
+        }
+      } else if (open.size) {
+        let hasResult = false
+        for (const block of blocks) {
+          if (block.type === 'tool_result' && block.tool_use_id) {
+            open.delete(block.tool_use_id)
+            hasResult = true
+          }
+        }
+        if (!hasResult && message.role === 'user') {
+          held.push(message)
+          continue
+        }
       }
       out.push(message)
-      for (const id of results) open.delete(id)
-      if (open.size === 0) {
-        out.push(...held)
-        held = []
-      }
+      if (!open.size && held.length) flushHeld()
     }
-    out.push(...held)
+    flushHeld()
     this.messages = out
   }
 
@@ -451,12 +461,13 @@ export class AgentSession implements FileRefHolder {
    *  tool_result blocks whose corresponding assistant tool_use was deleted
    *  (e.g. by compaction or partial loop clearing). */
   private repairOrphanedToolResult(): void {
-    while (this.messages.length > 0) {
-      const first = this.messages[0]
+    let start = 0
+    while (start < this.messages.length) {
+      const first = this.messages[start]
 
       // If first message is assistant, remove it (API requires starting with user)
       if (first.role === 'assistant') {
-        this.messages.shift()
+        start++
         continue
       }
 
@@ -466,7 +477,7 @@ export class AgentSession implements FileRefHolder {
         if (hasToolResult) {
           const cleaned = first.content.filter(b => b.type !== 'tool_result')
           if (cleaned.length === 0) {
-            this.messages.shift()
+            start++
             continue
           }
           first.content = cleaned
@@ -475,6 +486,7 @@ export class AgentSession implements FileRefHolder {
 
       break
     }
+    if (start) this.messages.splice(0, start)
   }
 
   /** Repair orphaned tool blocks on the live session mid-run (pre-send guard).
