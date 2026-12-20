@@ -69,6 +69,7 @@ beforeEach(() => {
     recordRecentFile: () => {},
     bridge: {
       holdForeground: () => () => {},
+      waitForStart: async () => {},
       waitForOwnerCommand: () => ({ wait: () => Promise.resolve(), cancel: () => {} }),
       seed: (statuses: Array<{ id: string; filePath: string; handle?: string; runtimeState: string }>) => {
         for (const s of statuses) if (!bridgeAgents.some((a) => a.agentId === s.id)) bridgeAgents.push({ agentId: s.id, filePath: s.filePath, handle: s.handle, mapping: { state: s.runtimeState, activeLoops: 0 }, shownInBackground: false })

@@ -205,7 +205,7 @@ interface ForegroundHold {
 
 export class EventBridge {
   private readonly agents = new Map<string, BridgeAgent>()
-  private readonly stopWaiters = new Set<(id?: string) => void>()
+  private readonly lifecycleWaiters = new Set<(frame?: HostFrame) => void>()
   private readonly commandWaiters = new Set<{ agentId: string; id: string; loop: string; resolve: () => void }>()
   private readonly waiters = new Set<TurnWaiter>()
   /** Insertion-ordered ring of ended turns, oldest first, keyed by turnKey(agentId, turnId). */
@@ -246,18 +246,32 @@ export class EventBridge {
     for (const agent of before) {
       if (this.agents.get(agent.agentId) === agent) pending.add(agent.agentId)
     }
-    if (!pending.size) return
-    await new Promise<void>(resolve => {
-      const finish = (id?: string) => {
-        if (id !== undefined && (!pending.delete(id) || pending.size)) return
+    if (pending.size) await this.waitForLifecycle(frame => {
+      if (frame.type === 'agent_started' || !frame.agentId) return false
+      pending.delete(frame.agentId)
+      return pending.size === 0
+    }, 250)
+  }
+
+  /** Keep our foreground start held until its own host frame has arrived.
+   * Otherwise a delayed start looks like another client's start after release. */
+  async waitForStart(agentId: string): Promise<void> {
+    if (this.disposed || this.agents.has(agentId)) return
+    await this.waitForLifecycle(frame => frame.agentId === agentId, 100)
+  }
+
+  private waitForLifecycle(matches: (frame: HostFrame) => boolean, graceMs: number): Promise<void> {
+    return new Promise<void>(resolve => {
+      const finish = (frame?: HostFrame) => {
+        if (frame && !matches(frame)) return
         clearTimeout(timer)
-        this.stopWaiters.delete(finish)
+        this.lifecycleWaiters.delete(finish)
         resolve()
       }
       // Delivery is best effort. A lost stream cannot hold up the HTTP result.
-      const timer = setTimeout(finish, 250)
+      const timer = setTimeout(finish, graceMs)
       timer.unref?.()
-      this.stopWaiters.add(finish)
+      this.lifecycleWaiters.add(finish)
     })
   }
 
@@ -460,7 +474,7 @@ export class EventBridge {
 
   /** End every open wait (the connector failed, the daemon stayed away past the grace period, or its process exited). */
   failTurns(outcome: Extract<TurnOutcome, 'disconnected' | 'exited' | 'stopped'>): void {
-    for (const finish of this.stopWaiters) finish()
+    for (const finish of this.lifecycleWaiters) finish()
     for (const w of [...this.commandWaiters]) w.resolve()
     for (const w of [...this.waiters]) w.resolve(outcome)
   }
@@ -486,7 +500,7 @@ export class EventBridge {
     if (gap.reason === 'oversized' && gap.agentId && gap.agentId === this.deps.session.agentId && client) {
       return this.reloadOpenAgent(client, gap.agentId)
     }
-    for (const finish of this.stopWaiters) finish()
+    for (const finish of this.lifecycleWaiters) finish()
     for (const w of [...this.commandWaiters]) w.resolve()
     this.log.warn(`[Backend] The client event stream lost frames (${gap.reason}${gap.dropped !== undefined ? `, ${gap.dropped} dropped` : ''}); resyncing`)
     // A wait whose end was among the lost frames settles when its loop is not busy (resync reads it, or the next state change says so).
@@ -503,7 +517,7 @@ export class EventBridge {
   dispose(): void {
     // Quitting is not a file switch: the session's release must not move agents to the background list.
     this.disposed = true
-    for (const finish of this.stopWaiters) finish()
+    for (const finish of this.lifecycleWaiters) finish()
     for (const w of [...this.commandWaiters]) w.resolve()
     for (const w of [...this.waiters]) w.resolve('stopped')
     this.deps.batcher.flush()
@@ -785,10 +799,12 @@ export class EventBridge {
       }
     }
     const stopped = frame.type === 'agent_stopped' || frame.type === 'agent_start_failed'
+    if (stopped || frame.type === 'agent_started') {
+      for (const finish of this.lifecycleWaiters) finish(frame)
+    }
     if (stopped && frame.agentId) {
       const wasDetached = this.detached.delete(frame.agentId)
       this.agents.delete(frame.agentId)
-      for (const finish of this.stopWaiters) finish(frame.agentId)
       for (const w of [...this.commandWaiters]) if (w.agentId === frame.agentId) w.resolve()
       for (const w of [...this.waiters]) if (w.agentId === frame.agentId) w.resolve('stopped')
       if (focused && agent && !wasDetached) this.foregroundStopped(agent, frame.timestamp)

@@ -581,6 +581,18 @@ describe('event bridge: focus and lifecycle', () => {
     expect(pushes).toEqual([])
   })
 
+  it('keeps a late start frame from looking like another client started the agent', async () => {
+    const { session, bridge, pushes } = setup()
+    await focus(session, FILE_1, null)
+    const release = bridge.holdForeground(FILE_1)
+    session.noteAgent(FILE_1, AGENT_1)
+    const ready = bridge.waitForStart(AGENT_1).then(release)
+    await new Promise<void>(resolve => setImmediate(resolve))
+    started(bridge, AGENT_1, FILE_1, 'idle')
+    await ready
+    expect(pushes).toEqual([])
+  })
+
   it('a fresh start of the open file adds nothing to the background list', async () => {
     const { session, bridge, batched } = setup()
     await focus(session, FILE_1, null)
