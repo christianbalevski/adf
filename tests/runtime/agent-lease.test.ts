@@ -646,6 +646,24 @@ describe('agent lease semantics', () => {
     expect(result.ok).toBe(false)
   })
 
+  it('a single stop respects other hosts and leaves unrelated leases for their own stop', async () => {
+    const reg = registry(tempDir('adf-lease-stop-'))
+    const work = tempDir('adf-lease-stop-work-')
+    const a = seedAgent(work, 'agent-1', false).filePath
+    const b = seedAgent(work, 'agent-2', false).filePath
+    expect((await reg.acquire(a)).ok).toBe(true)
+    expect((await reg.acquire(b)).ok).toBe(true)
+    const remove = reg.addHostedPathsProbe(() => [realpathSync.native(a)])
+    await reg.reconcile(a)
+    expect(await reg.isHeld(a)).toBe(true)
+    remove()
+    await reg.reconcile(a)
+    expect(await reg.isHeld(a)).toBe(false)
+    expect(await reg.isHeld(b)).toBe(true)
+    await reg.reconcile()
+    expect(await reg.isHeld(b)).toBe(false)
+  })
+
   it('a reconcile racing a host-to-host hand-off keeps the lease (probes are read in one snapshot)', async () => {
     const leases = tempDir('adf-lease-snapshot-')
     const work = tempDir('adf-lease-snapshot-work-')

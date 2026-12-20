@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useCallback, useRef, memo } from 'react'
+import { renderAgentRows } from './sidebar-rows'
 import { useAppStore } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
 import { useMessageQueueStore } from '../../stores/message-queue.store'
@@ -105,7 +106,11 @@ async function startAgentsSequentially(
   const toStart = files.filter((f) =>
     f.filePath === currentFilePath ? !foregroundRunning : !backgroundAgentMap.has(f.filePath)
   )
-  for (const file of toStart) app.addStartingFilePath(rowKey(runtimeId, file.filePath))
+  if (toStart.length > 0) {
+    const startingFilePaths = new Set(app.startingFilePaths)
+    for (const file of toStart) startingFilePaths.add(rowKey(runtimeId, file.filePath))
+    useAppStore.setState({ startingFilePaths })
+  }
   try {
     // One failure is shown and the rest still start.
     for (const file of toStart) {
@@ -150,7 +155,11 @@ async function stopAgentsSequentially(
   const toStop = files.filter((f) =>
     f.filePath === currentFilePath || backgroundAgentMap.has(f.filePath)
   )
-  for (const file of toStop) app.addStoppingFilePath(rowKey(runtimeId, file.filePath))
+  if (toStop.length > 0) {
+    const stoppingFilePaths = new Set(app.stoppingFilePaths)
+    for (const file of toStop) stoppingFilePaths.add(rowKey(runtimeId, file.filePath))
+    useAppStore.setState({ stoppingFilePaths })
+  }
   try {
     for (const file of toStop) {
       try {
@@ -1212,7 +1221,7 @@ const RunningSection = memo(function RunningSection({
       </div>
       {!collapsed && (
         <div ref={listRef} style={{ maxHeight: cap }} className="scrollbar-autohide min-h-0 overflow-y-auto">
-          {rows.map(({ file, dirPath, folderHint, runtimeId }) => (
+          {renderAgentRows(rows, ({ file, dirPath, folderHint, runtimeId }) => (
             // Keys, the open agent and the maps are by agent key: the path on This computer.
             <AgentFileRow
               key={rowKey(runtimeId, file.filePath)}
@@ -1377,7 +1386,7 @@ const DirectorySection = memo(function DirectorySection({
               No agents
             </div>
           )}
-          {files.map((entry) => (
+          {renderAgentRows(files, (entry) => (
             <TreeNode
               key={entry.filePath}
               entry={entry}
@@ -1392,7 +1401,7 @@ const DirectorySection = memo(function DirectorySection({
               forceExpanded={forceExpanded}
               runtimeId={runtimeId}
             />
-          ))}
+          ), (entry) => !!entry.isDirectory)}
         </div>
       )}
     </div>
@@ -1519,7 +1528,7 @@ const TreeNode = memo(function TreeNode({
           // Guide on the container, at the centre of this folder's chevron box.
           <div className="tree-children">
             <span className="tree-guide" aria-hidden="true" style={{ left: `${18 + depth * 16}px` }} />
-            {entry.children.map((child) => (
+            {renderAgentRows(entry.children, (child) => (
               <TreeNode
                 key={child.filePath}
                 entry={child}
@@ -1534,7 +1543,7 @@ const TreeNode = memo(function TreeNode({
                 forceExpanded={forceExpanded}
                 runtimeId={runtimeId}
               />
-            ))}
+            ), (entry) => !!entry.isDirectory)}
           </div>
         )}
       </div>

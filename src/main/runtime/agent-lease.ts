@@ -789,26 +789,38 @@ export class AgentLeaseRegistry {
     return conflict
   }
 
-  /** Release every held lease no probe lists. Never throws. */
-  async reconcile(): Promise<void> {
+  /** Release unhosted leases, optionally just the file that stopped. Never throws. */
+  async reconcile(stoppedPath?: string | null): Promise<void> {
     if (this.held.size === 0) return
     try {
       // Every probe and every lease generation in one synchronous snapshot:
       // awaiting between probes could miss an agent handed from one host to
       // another in between.
-      const paths: string[] = []
+      const unused = new Map<string, number>()
+      // A normal stop knows exactly which lease may have become idle.
+      // A missing target (e.g. an unresolved path) still gets a full sweep.
+      const stopped = stoppedPath && this.targetCache.get(stoppedPath)
+      if (stopped) {
+        const lease = this.held.get(stopped.key)
+        if (!lease) return
+        unused.set(stopped.key, lease.generation)
+      } else {
+        for (const [key, lease] of this.held) unused.set(key, lease.generation)
+      }
+      const unresolved: string[] = []
       for (const probe of [...this.probes]) {
-        try { for (const p of probe()) paths.push(p) } catch (err) {
+        try {
+          for (const path of probe()) {
+            const target = this.targetCache.get(path)
+            if (target) unused.delete(target.key)
+            else unresolved.push(path)
+          }
+        } catch (err) {
           console.error('[AgentLease] Hosted-paths probe failed; nothing released:', err)
           return
         }
       }
-      const unused = new Map<string, number>()
-      for (const [key, lease] of this.held) unused.set(key, lease.generation)
-      for (const p of paths) {
-        const target = this.targetCache.get(resolve(p)) ?? await this.target(p)
-        unused.delete(target.key)
-      }
+      for (const path of unresolved) unused.delete((await this.target(path)).key)
       for (const [key, generation] of unused) {
         await this.withKey(key, async () => {
           // Acquired again since the snapshot (a new start): still in use.
@@ -1064,8 +1076,7 @@ export class AgentLeaseRegistry {
       this.pendingScan = undefined
       const names = await fsp.readdir(this.dir)
       return names.filter(name => {
-        const match = /^([0-9a-f]{64})\.json$/.exec(name)
-        return match && !this.held.has(match[1])
+        return !this.held.has(name.slice(0, 64)) && /^[0-9a-f]{64}\.json$/.test(name)
       })
     })
   }
