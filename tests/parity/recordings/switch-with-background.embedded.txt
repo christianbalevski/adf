@@ -1980,7 +1980,7 @@
       filePath: "<ROOT>/agents/agent-2.adf"
       model: "parity-model"
       usage:
-        input: 11138
+        input: 11978
         output: 0
     timestamp: "<t>"
     type: "response_metadata"

@@ -1037,7 +1037,7 @@
     estimated: true
     model: "parity-model"
     usage:
-      input: 11134
+      input: 11974
       output: 0
   timestamp: "<t>"
   type: "response_metadata"
@@ -1069,7 +1069,7 @@
     estimated: true
     model: "parity-model"
     usage:
-      input: 11157
+      input: 11997
       output: 0
   timestamp: "<t>"
   type: "response_metadata"
