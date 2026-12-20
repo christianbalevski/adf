@@ -223,6 +223,22 @@ describe('emergency stop', () => {
     expect(electronStub.calls.filter((c) => c.api === 'dialog.showMessageBox')).toHaveLength(0)
   })
 
+  it('delivers the last background stop before answering a successful Kill when HTTP wins the race', async () => {
+    const filePath = join(dir, 'late-stop.adf')
+    handle.bridge.handleFrame({ kind: 'host', type: 'agent_started', agentId: AGENT, filePath, payload: { state: 'idle' }, timestamp: 1 })
+    const running = handle.bridge.runningAgents()
+    daemon.routes.set('POST /runtime/emergency-stop', () => {
+      setImmediate(() => {
+        for (const agent of running) handle.bridge.handleFrame({
+          kind: 'host', type: 'agent_stopped', agentId: agent.agentId, filePath: agent.filePath, payload: {}, timestamp: 2,
+        })
+      })
+      return { success: true, stoppedAgents: running.length }
+    })
+    expect(await invoke(IPC.EMERGENCY_STOP)).toEqual({ success: true, stoppedAgents: running.length })
+    expect(handle.bridge.runningAgents()).toEqual([])
+  })
+
   it('a partial stop answers { success: false, skipped } and is shown once', async () => {
     const partial = { success: false, error: 'Emergency stop was partial — not wired on this daemon, left running: mesh server.', skipped: ['mesh server'] }
     daemon.routes.set('POST /runtime/emergency-stop', () => partial)

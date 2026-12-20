@@ -205,6 +205,7 @@ interface ForegroundHold {
 
 export class EventBridge {
   private readonly agents = new Map<string, BridgeAgent>()
+  private readonly stopWaiters = new Set<(id?: string) => void>()
   private readonly commandWaiters = new Set<{ agentId: string; id: string; loop: string; resolve: () => void }>()
   private readonly waiters = new Set<TurnWaiter>()
   /** Insertion-ordered ring of ended turns, oldest first, keyed by turnKey(agentId, turnId). */
@@ -232,6 +233,32 @@ export class EventBridge {
   /** Agents the bridge knows are running, with their display state (menu bar). */
   runningAgents(): readonly BridgeAgent[] {
     return [...this.agents.values()]
+  }
+
+  /**
+   * A successful Kill can beat its final stream frames over HTTP. Deliver
+   * those before the renderer resets its stores. Only wait for agents still
+   * present from before the request, never a subsequent restart.
+   */
+  async waitForStops(before: readonly BridgeAgent[]): Promise<void> {
+    if (this.disposed || !this.agents.size) return
+    const pending = new Set<string>()
+    for (const agent of before) {
+      if (this.agents.get(agent.agentId) === agent) pending.add(agent.agentId)
+    }
+    if (!pending.size) return
+    await new Promise<void>(resolve => {
+      const finish = (id?: string) => {
+        if (id !== undefined && (!pending.delete(id) || pending.size)) return
+        clearTimeout(timer)
+        this.stopWaiters.delete(finish)
+        resolve()
+      }
+      // Delivery is best effort. A lost stream cannot hold up the HTTP result.
+      const timer = setTimeout(finish, 250)
+      timer.unref?.()
+      this.stopWaiters.add(finish)
+    })
   }
 
   /** The file of a running agent, when the bridge has seen it. */
@@ -433,6 +460,7 @@ export class EventBridge {
 
   /** End every open wait (the connector failed, the daemon stayed away past the grace period, or its process exited). */
   failTurns(outcome: Extract<TurnOutcome, 'disconnected' | 'exited' | 'stopped'>): void {
+    for (const finish of this.stopWaiters) finish()
     for (const w of [...this.commandWaiters]) w.resolve()
     for (const w of [...this.waiters]) w.resolve(outcome)
   }
@@ -458,6 +486,7 @@ export class EventBridge {
     if (gap.reason === 'oversized' && gap.agentId && gap.agentId === this.deps.session.agentId && client) {
       return this.reloadOpenAgent(client, gap.agentId)
     }
+    for (const finish of this.stopWaiters) finish()
     for (const w of [...this.commandWaiters]) w.resolve()
     this.log.warn(`[Backend] The client event stream lost frames (${gap.reason}${gap.dropped !== undefined ? `, ${gap.dropped} dropped` : ''}); resyncing`)
     // A wait whose end was among the lost frames settles when its loop is not busy (resync reads it, or the next state change says so).
@@ -474,6 +503,7 @@ export class EventBridge {
   dispose(): void {
     // Quitting is not a file switch: the session's release must not move agents to the background list.
     this.disposed = true
+    for (const finish of this.stopWaiters) finish()
     for (const w of [...this.commandWaiters]) w.resolve()
     for (const w of [...this.waiters]) w.resolve('stopped')
     this.deps.batcher.flush()
@@ -758,6 +788,7 @@ export class EventBridge {
     if (stopped && frame.agentId) {
       const wasDetached = this.detached.delete(frame.agentId)
       this.agents.delete(frame.agentId)
+      for (const finish of this.stopWaiters) finish(frame.agentId)
       for (const w of [...this.commandWaiters]) if (w.agentId === frame.agentId) w.resolve()
       for (const w of [...this.waiters]) if (w.agentId === frame.agentId) w.resolve('stopped')
       if (focused && agent && !wasDetached) this.foregroundStopped(agent, frame.timestamp)

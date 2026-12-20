@@ -2968,7 +2968,9 @@ export class AgentExecutor extends EventEmitter {
         chatTokens = llmMetadata.input_tokens + llmMetadata.output_tokens
         this.writeContextBaseline(chatTokens, false)
 
-        // Emit response metadata so the renderer can patch streaming entries immediately.
+        // The renderer patches the entries just streamed. A fast final chunk
+        // can still be waiting for the batch timer when the provider finishes.
+        this.flushDeltaBuffer()
         // Full breakdown (cache read/write, reasoning) feeds the status-bar tooltip.
         this.emitEvent({
           type: 'response_metadata',
@@ -3008,9 +3010,6 @@ export class AgentExecutor extends EventEmitter {
           )
           this.noteCallFingerprint(assistantMsg.seq, callFingerprint)
           const assistantSeq = assistantMsg.seq
-          // Everything this response streamed reaches the renderer before its
-          // first tool call does; otherwise the last batch lands after the call.
-          this.flushDeltaBuffer()
 
           const toolResults: ContentBlock[] = []
           // Calls the renderer saw start, and calls still running in the
