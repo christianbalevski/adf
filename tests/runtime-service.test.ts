@@ -222,8 +222,15 @@ describe('RuntimeService', () => {
       name: 'review-gated',
       provider: new MockLLMProvider(),
     })
-    const agentId = created.workspace.getAgentConfig().id
+    const config = created.workspace.getAgentConfig()
+    const agentId = config.id
     created.dispose()
+
+    const reviewed = { [agentId]: 'accepted' }
+    expect(isConfigReviewed(reviewed, config)).toBe(true)
+    expect(isConfigReviewed(Object.create(reviewed), config)).toBe(false)
+    expect(isConfigReviewed(Object.defineProperty({}, agentId, { value: 'accepted' }), config)).toBe(false)
+    expect(isConfigReviewed({}, { ...config, id: 'constructor' })).toBe(false)
 
     const settings = {
       reviewedAgents: [] as string[],

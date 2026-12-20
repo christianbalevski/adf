@@ -135,7 +135,9 @@ function meshStatusView(answer: Row | null, overlay: ClientOverlay): Row | null 
 }
 
 function fleetStatusView(answer: FleetStatusResult, overlay: ClientOverlay): FleetStatusResult {
-  const view = structuredClone(answer)
+  // Only top-level row fields are overlaid. The in-flight answer may be
+  // shared across windows, and IPC already copies the result to each client.
+  const view = { ...answer, agents: answer.agents.map(agent => ({ ...agent })) }
   overlayRows(view.agents, overlay)
   return view
 }
@@ -405,6 +407,7 @@ export const MESH_HANDLERS: DaemonHandlerTable = {
     // bridge drops the detach when the agent's stop arrives.
     const focused = ctx.session.agentId
     if (focused) ctx.bridge.detach(focused)
+    const before = ctx.bridge.runningAgents()
     let result: EmergencyStopResult
     try {
       result = await client.request<EmergencyStopResult>('POST', '/runtime/emergency-stop', { timeoutMs: 120_000 })
@@ -425,6 +428,7 @@ export const MESH_HANDLERS: DaemonHandlerTable = {
       invalidate(ctx)
     }
     if (result.success) {
+      if (result.stoppedAgents) await ctx.bridge.waitForStops(before)
       ctx.log.log('[EmergencyStop] The daemon stopped all agents; mesh disabled.')
       return result
     }

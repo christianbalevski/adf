@@ -945,8 +945,9 @@ export class RuntimeService extends EventEmitter {
         if (RuntimeGate.tearingDown) doc.holders.clear()
         this.closeOpenDocument(doc, RuntimeGate.tearingDown ? 'shutdown' : 'released')
       }
-      // Releases the lease when the load failed (the agent is not registered).
-      await this.agentLeases?.reconcile()
+      // A registered agent still owns its lease. Only an unregistered
+      // path can have fallen out of the hosted-paths probe during this load.
+      if (!this.filePathToAgentId.has(canonicalPath)) await this.agentLeases?.reconcile()
     }
   }
 
@@ -1315,7 +1316,7 @@ export class RuntimeService extends EventEmitter {
     // the map removal above and the rename can release the lease). Skipped
     // when the dispose failed: the file may still be open.
     const renamed = managed.filePath && !disposeError ? this.applyPendingRename(managed.id, managed.filePath) : null
-    await this.agentLeases?.reconcile()
+    await this.agentLeases?.reconcile(managed.filePath)
     // Emit only after dispose settles: consumers (e.g. the daemon's sweep
     // skip-set) treat this event as "the workspace is closed" — emitting
     // before dispose let them touch a workspace that was still open.

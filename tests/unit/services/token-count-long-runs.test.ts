@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { encode } from 'gpt-tokenizer'
 import { countTokens } from '@anthropic-ai/tokenizer'
 import { TokenCounterService } from '../../../src/main/services/token-counter.service'
 
@@ -50,4 +51,16 @@ describe('anthropic countTokens on a reused tokenizer', () => {
     ]
     for (const text of texts) expect(tc.countTokens(text, 'anthropic'), text).toBe(countTokens(text))
   })
+})
+
+it('prices the exact tool JSON separately for each tokenizer, including provider changes', () => {
+  const counter = new TokenCounterService()
+  const first = JSON.stringify({ name: 'list', description: 'Find cafés in 東京 ☕' })
+  const changed = JSON.stringify({ name: 'list', description: 'List all files in the directory and its descendants' })
+  for (const text of [first, changed, first]) {
+    counter.registerProviderType('custom', 'openai')
+    expect(counter.countToolSchemaTokens(text, 'custom')).toBe(encode(text).length)
+    counter.registerProviderType('custom', 'anthropic')
+    expect(counter.countToolSchemaTokens(text, 'custom')).toBe(countTokens(text))
+  }
 })

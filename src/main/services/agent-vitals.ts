@@ -72,12 +72,19 @@ export interface AgentVitalsDeps {
   /** Running executors' display states. Later entries win (foreground last). */
   getLiveExecStates(): Array<{ filePath: string; state: AgentState }>
   /** Workspaces already open in this process. Later entries win (foreground last). */
-  getOpenWorkspaces(): Array<{ filePath: string; workspace: VitalsWorkspace; getConfig?: VitalsWorkspace['getAgentConfig'] }>
+  getOpenWorkspaces(): Array<{
+    filePath: string
+    workspace: VitalsWorkspace
+    getConfig?: VitalsWorkspace['getAgentConfig']
+    changeStamp?(): string | null
+  }>
   getFleetLiveSnapshot?(): FleetLiveSnapshot
   now?(): number
 }
 
 export interface FleetLiveSnapshot {
+  /** Reuse the realpaths already resolved for this poll's context gauges. */
+  canonicalPaths?: Map<string, string>
   meshAgents: MeshAgentStatus[]
   liveExecStates: ReturnType<AgentVitalsDeps['getLiveExecStates']>
   openWorkspaces: ReturnType<AgentVitalsDeps['getOpenWorkspaces']>
@@ -741,6 +748,26 @@ const DAY_SCAN_CHUNK = 2_000
 export const FORCE_MIN_INTERVAL_MS = 2_000
 
 export class AgentVitalsService {
+  // Open files can change through either this connection or another writer.
+  // A missing stamp (including during a transaction) always forces a read.
+  private readonly liveMeta = new WeakMap<VitalsWorkspace, { stamp: string; meta: FleetMeta }>()
+
+  private readLiveMeta(agent: FleetLiveSnapshot['openWorkspaces'][number]): FleetMeta | null {
+    const { workspace, getConfig } = agent
+    try {
+      const stamp = agent.changeStamp?.()
+      if (stamp == null) return liveFleetMeta(workspace, getConfig)
+      const cached = this.liveMeta.get(workspace)
+      if (cached?.stamp === stamp) return cached.meta
+      const meta = liveFleetMeta(workspace, getConfig)
+      if (meta) this.liveMeta.set(workspace, { stamp, meta })
+      return meta
+    } catch {
+      // A workspace can close during an asynchronous directory scan.
+      return liveFleetMeta(workspace, getConfig)
+    }
+  }
+
   // Ghost metadata cache, keyed by file path. Two jobs:
   // 1. Perf — the 5s fleet poll would otherwise open every offline agent's
   //    SQLite each cycle; unchanged mtime serves from memory.
@@ -800,7 +827,7 @@ export class AgentVitalsService {
   async getFleetStatus(liveSnapshot = this.deps.getFleetLiveSnapshot?.()): Promise<FleetStatusResult> {
     const deps = this.deps
     const running = deps.isMeshRunning()
-    const paths = new Map<string, string>()
+    const paths = liveSnapshot?.canonicalPaths ?? new Map<string, string>()
     const canonical = (filePath: string): string => {
       const cached = paths.get(filePath)
       if (cached !== undefined) return cached
@@ -865,7 +892,7 @@ export class AgentVitalsService {
         if (seen.has(filePath)) continue
         seen.add(filePath)
         const liveAgent = liveWorkspaces.get(filePath)
-        const meta = (liveAgent ? liveFleetMeta(liveAgent.workspace, liveAgent.getConfig) : null) ?? await this.peekFleetMetaCached(filePath)
+        const meta = (liveAgent ? this.readLiveMeta(liveAgent) : null) ?? await this.peekFleetMetaCached(filePath)
         if (!meta) continue
         const live = liveExecStates.get(filePath)
         const isLive = live !== undefined && live !== 'off'

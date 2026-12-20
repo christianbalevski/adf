@@ -112,6 +112,9 @@ describe('mesh status and fleet routes', () => {
     const ws = runtime.listLiveAgents()[0].workspace
     const poll = async () => (await server.inject({ method: 'GET', url: '/fleet/status' })).json().agents[0]
     await poll()
+    const meta = vi.spyOn(ws, 'getMeta')
+    await poll()
+    expect(meta).not.toHaveBeenCalled()
     const reads = vi.spyOn(ws, 'getAgentConfig')
     ws.setMeta('status', 'working')
     expect(await poll()).toMatchObject({ status: 'working' })
@@ -121,6 +124,8 @@ describe('mesh status and fleet routes', () => {
     expect(await poll()).toMatchObject({ icon: 'local' })
     const external = AdfWorkspace.open(filePath)
     try {
+      external.setMeta('status', 'new status')
+      expect(await poll()).toMatchObject({ status: 'new status' })
       external.setAgentConfig({ ...external.getAgentConfig(), icon: 'external' })
       expect(await poll()).toMatchObject({ icon: 'external' })
     } finally {

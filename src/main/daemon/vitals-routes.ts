@@ -54,7 +54,12 @@ export function createDaemonVitalsDeps(src: DaemonVitalsSources): AgentVitalsDep
     agents.map((a) => ({ filePath: a.filePath, state: toDisplayState(a.executorState) }))
   const meshAgents = (states: ReturnType<typeof liveStates>) =>
     src.mesh?.isEnabled() ? overlayLiveStates(src.mesh.getAgentStatuses(), states) : []
-  const workspaces = (agents = live()) => agents.map((a) => ({ filePath: a.filePath, workspace: a.workspace, getConfig: a.getConfig }))
+  const workspaces = (agents = live()) => agents.map((a) => ({
+      filePath: a.filePath,
+      workspace: a.workspace,
+      getConfig: a.getConfig,
+      changeStamp: () => a.workspace.getDatabase().changeStamp(),
+    }))
   return {
     isMeshRunning: () => !!src.mesh?.isEnabled(),
     getLiveMeshAgents: () => src.mesh?.isEnabled() ? meshAgents(liveStates()) : [],
@@ -72,11 +77,14 @@ export function createDaemonVitalsDeps(src: DaemonVitalsSources): AgentVitalsDep
       const agents = live()
       const states = liveStates(agents)
       const byPath = new Map<string, RuntimeLiveAgent>()
+      const canonicalPaths = new Map<string, string>()
       for (const agent of agents) {
         const path = canon(agent.filePath)
+        canonicalPaths.set(agent.filePath, path)
         if (!byPath.has(path)) byPath.set(path, agent)
       }
       return {
+        canonicalPaths,
         meshAgents: meshAgents(states),
         liveExecStates: states,
         openWorkspaces: workspaces(agents),

@@ -646,6 +646,24 @@ describe('agent lease semantics', () => {
     expect(result.ok).toBe(false)
   })
 
+  it('a single stop respects other hosts and leaves unrelated leases for their own stop', async () => {
+    const reg = registry(tempDir('adf-lease-stop-'))
+    const work = tempDir('adf-lease-stop-work-')
+    const a = seedAgent(work, 'agent-1', false).filePath
+    const b = seedAgent(work, 'agent-2', false).filePath
+    expect((await reg.acquire(a)).ok).toBe(true)
+    expect((await reg.acquire(b)).ok).toBe(true)
+    const remove = reg.addHostedPathsProbe(() => [realpathSync.native(a)])
+    await reg.reconcile(a)
+    expect(await reg.isHeld(a)).toBe(true)
+    remove()
+    await reg.reconcile(a)
+    expect(await reg.isHeld(a)).toBe(false)
+    expect(await reg.isHeld(b)).toBe(true)
+    await reg.reconcile()
+    expect(await reg.isHeld(b)).toBe(false)
+  })
+
   it('a reconcile racing a host-to-host hand-off keeps the lease (probes are read in one snapshot)', async () => {
     const leases = tempDir('adf-lease-snapshot-')
     const work = tempDir('adf-lease-snapshot-work-')
@@ -1086,6 +1104,20 @@ describe('a copy of a running agent (same agent id, another path) is refused', (
 
     await daemon.reconcile()
     expect((await studio.acquire(copy, { agentId: config.id })).ok).toBe(true)
+  })
+
+  it('concurrent starts of two copies in separate runtimes cannot both win', async () => {
+    const leases = tempDir('adf-lease-simultaneous-')
+    const { original, copy, config } = original_and_copy()
+    const left = registry(leases)
+    const right = registry(leases)
+    expect((await left.acquire(original)).ok).toBe(true)
+    expect((await right.acquire(copy)).ok).toBe(true)
+    const checks = await Promise.all([
+      left.noteAgentId(original, config.id),
+      right.noteAgentId(copy, config.id),
+    ])
+    expect(checks.some(result => result?.ok === false)).toBe(true)
   })
 
   it('a lease taken before the file was read is checked when the id is noted; a dead holder of the id does not block', async () => {
