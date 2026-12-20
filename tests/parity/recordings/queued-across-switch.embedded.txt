@@ -2587,7 +2587,7 @@
     estimated: true
     model: "parity-model"
     usage:
-      input: 11268
+      input: 12122
       output: 0
   timestamp: "<t>"
   type: "response_metadata"
@@ -2815,7 +2815,7 @@
     estimated: true
     model: "parity-model"
     usage:
-      input: 3491
+      input: 3752
       output: 0
   timestamp: "<t>"
   type: "response_metadata"
@@ -2913,7 +2913,7 @@
       filePath: "<ROOT>/agents/agent-2.adf"
       model: "parity-model"
       usage:
-        input: 11286
+        input: 12140
         output: 0
     timestamp: "<t>"
     type: "response_metadata"

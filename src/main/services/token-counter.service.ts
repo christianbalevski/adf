@@ -118,8 +118,7 @@ export class TokenCounterService {
   // by tokenizer and the exact provider JSON. Never hold the schema itself.
   private readonly schemaTokens = new Map<string, number>()
 
-  countToolSchemaTokens(json: string, provider: string): number {
-    const tokenizer = this.resolveTokenizer(provider)
+  countToolSchemaTokens(json: string, provider: string, tokenizer = this.resolveTokenizer(provider)): number {
     const key = tokenizer + createHash('sha256').update(json).digest('base64')
     const hit = this.schemaTokens.get(key)
     if (hit !== undefined) return hit

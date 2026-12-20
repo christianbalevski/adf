@@ -13,7 +13,7 @@ import { DEFAULT_MEDIA_SIZE_LIMITS, ingestMessageMedia, makeFileRef, mediaPayloa
 import { attachmentsOf, fileRefKind, fileRefText, isFileRefBlock, mediaKindOfMime } from '../../shared/utils/file-ref'
 import type { FileRefRegistry } from '../adf/file-ref-registry'
 import type { ContentBlock, LLMMessage } from '../../shared/types/provider.types'
-import type { AgentExecutionEvent, ApprovalEndedBy, ApprovalMeta, ContextBreakdown, ContextBreakdownFileEntry, ContextBreakdownToolGroup, SystemPromptParts, ToolCallResultTargets } from '../../shared/types/ipc.types'
+import type { AgentExecutionEvent, ApprovalEndedBy, ApprovalMeta, ContextBreakdown, ContextBreakdownFileEntry, SystemPromptParts, ToolCallResultTargets } from '../../shared/types/ipc.types'
 import { deriveToolTargetPaths } from '../../shared/utils/document-target'
 import type { ToolProviderFormat, ToolResult, ProtectionDenial } from '../../shared/types/tool.types'
 import type { SystemScopeHandler } from './system-scope-handler'
@@ -260,11 +260,9 @@ function formatTimestamp(value: unknown): string {
 interface CachedToolSnapshot {
   updatedAt: string | undefined
   snapshot: ToolSnapshot
-  /** Schema token cost grouped built-in vs per MCP server, measured over the
-   *  FINAL schemas (after the _reason/_async augmentation) at rebuild time —
-   *  real tokenizers over an MCP-heavy payload are too expensive per turn. */
-  toolGroups: ContextBreakdownToolGroup[]
-  toolsTotalTokens: number
+  schemaHash: string
+  gptBytes: number | undefined
+  measurement: ReturnType<typeof measureToolSchemas> | (() => ReturnType<typeof measureToolSchemas>)
 }
 
 /**
@@ -810,7 +808,9 @@ export class AgentExecutor extends EventEmitter {
     /** Tokenized size of the full prompt as sent. Tokenizer choice
      *  follows the provider at rebuild — a provider swap without a config
      *  change keeps the old figure, which is an acceptable approximation. */
-    promptTokens: number
+    readonly promptTokens: number
+    promptHash: string
+    gptBytes: number | undefined
     /** Measured on the first diagnostic read of this prompt snapshot. */
     diagnostics: SystemPromptDiagnostics | (() => SystemPromptDiagnostics)
   } | null = null
@@ -950,7 +950,7 @@ export class AgentExecutor extends EventEmitter {
    * tool-heavy agent and make the post-compaction gauge lie small.
    */
   private estimateSessionRequestTokens(): number {
-    return this.estimateRequestMessageTokens() + this.getFixedOverheadTokens()
+    return this.estimateRequestMessageTokens() + this.getRequestOverheadTokens()
   }
 
   private estimateRequestMessageTokens(): number {
@@ -961,21 +961,16 @@ export class AgentExecutor extends EventEmitter {
   }
 
   /**
-   * What the breakdown's fixed parts measure: provider, model, system prompt
-   * (cache keys + size) and tool schemas (per-tool size). Null while either
-   * cache is cold. Cheap: no re-serialization.
+   * Match the actual fixed parts even before their first token measurement.
    */
   private fixedPartsFingerprint(): string | null {
     const prompt = this.systemPromptCache
     const tools = this.toolSnapshotCache
     if (!prompt || !tools) return null
-    const toolSig = tools.toolGroups
-      .map((g) => `${g.source}:${g.tools.map((t) => `${t.name}=${t.tokens}`).join(',')}`)
-      .join(';')
     return createHash('sha1')
       .update([
         this.provider?.providerId ?? '', this.provider?.providerType ?? '', this.provider?.modelId ?? '',
-        prompt.configHash, prompt.injectedFilesHash, String(prompt.promptTokens), toolSig,
+        prompt.configHash, prompt.injectedFilesHash, prompt.promptHash, tools.schemaHash,
       ].join('\n'))
       .digest('hex')
   }
@@ -999,7 +994,8 @@ export class AgentExecutor extends EventEmitter {
       this.buildSystemPrompt()
       this.buildToolSnapshot()
       const prompt = this.systemPromptCache
-      if (!prompt || !this.toolSnapshotCache) return null
+      const tools = this.measureTools()
+      if (!prompt || !tools) return null
       if (typeof prompt.diagnostics === 'function') prompt.diagnostics = prompt.diagnostics()
       const tc = getTokenCounterService()
       const workspace = this.session.getWorkspace()
@@ -1034,8 +1030,8 @@ export class AgentExecutor extends EventEmitter {
         systemPromptTokens: prompt.promptTokens,
         systemPromptParts: prompt.diagnostics.promptParts,
         injectedFiles: prompt.diagnostics.injectedFiles,
-        toolGroups: this.toolSnapshotCache.toolGroups,
-        toolsTotalTokens: this.toolSnapshotCache.toolsTotalTokens,
+        toolGroups: tools.groups,
+        toolsTotalTokens: tools.totalTokens,
         dynamicInstructionsTokens: this.countDynamicInstructionTokens(this.currentDynamicInstructions),
         messagesTokens: prior.estimated + prior.reported + since.estimated + since.reported,
       })
@@ -1616,13 +1612,21 @@ export class AgentExecutor extends EventEmitter {
       enabledNames: new Set(activeDeclarations.filter(d => d.enabled).map(d => d.name)),
       declarations,
     }
-    // Measure the schemas exactly as returned (post _reason/_async mutation) —
-    // that serialized JSON is what ships with every request. Rebuild-only cost.
-    const { groups: toolGroups, totalTokens: toolsTotalTokens } = measureToolSchemas(
-      schemas.map((schema, i) => ({ schema, tool: tools[i] })),
-      (text) => getTokenCounterService().countToolSchemaTokens(text, this.tokenizerProviderId())
-    )
-    this.toolSnapshotCache = { updatedAt, snapshot, toolGroups, toolsTotalTokens }
+    // Include the final _reason/_async fields. The enclosing array only
+    // increases the byte bound. Never cache a second copy of the payload.
+    const counter = getTokenCounterService()
+    const provider = this.tokenizerProviderId()
+    const tokenizer = counter.resolveTokenizer(provider)
+    const json = JSON.stringify(schemas)
+    this.toolSnapshotCache = {
+      updatedAt, snapshot,
+      schemaHash: createHash('sha256').update(json).digest('hex'),
+      gptBytes: tokenizer === 'gpt' ? Buffer.byteLength(json) : undefined,
+      measurement: () => measureToolSchemas(
+        schemas.map((schema, i) => ({ schema, tool: tools[i] })),
+        text => counter.countToolSchemaTokens(text, provider, tokenizer)
+      ),
+    }
     return snapshot
   }
 
@@ -2752,7 +2756,7 @@ export class AgentExecutor extends EventEmitter {
         // in one step. Estimate the size of what is ABOUT to be sent and compact
         // *before* the call, instead of letting the provider 400 on it.
         {
-          const preflightTokens = this.estimatePreflightTokens(chatTokens, dynamicInstructions)
+          const preflightTokens = this.estimatePreflightTokens(chatTokens, dynamicInstructions, compactThreshold)
           // Surface the pre-flight estimate so the status bar reflects the
           // request that is about to go out — visible even if that request then
           // fails with a context_length error (the post-call response_metadata
@@ -5643,7 +5647,7 @@ export class AgentExecutor extends EventEmitter {
    * (huge) input count, which would falsely re-trigger compaction and destroy
    * the turn it just preserved.
    */
-  private estimatePreflightTokens(baselineTokens: number, dynamicInstructions?: string): number {
+  private estimatePreflightTokens(baselineTokens: number, dynamicInstructions?: string, threshold = 0): number {
     const estimated = this.estimateRequestMessageTokens()
     // Fixed overhead (system prompt + tool schemas + this turn's dynamic
     // instructions) goes on the char-estimate side ONLY: baselineTokens is the
@@ -5651,24 +5655,35 @@ export class AgentExecutor extends EventEmitter {
     // adding it there would double-count. This makes big-toolset agents compact
     // earlier than the old message-only estimate did, which is correct: the
     // real request was always that big (~40k larger for MCP-heavy agents).
-    const overhead = this.getFixedOverheadTokens() +
-      this.countDynamicInstructionTokens(dynamicInstructions)
-    return Math.max(baselineTokens, estimated + overhead)
+    const headroom = baselineTokens < threshold ? threshold - estimated : 0
+    return Math.max(baselineTokens, estimated + this.getRequestOverheadTokens(dynamicInstructions, headroom))
   }
 
-  /**
-   * Cached fixed per-request overhead: system prompt + tool schema tokens.
-   * Warms both caches when cold (the first preflight of a session runs before
-   * buildToolSnapshot); on warm caches this is two field reads. Measurement
-   * must never break the turn, so builder failures degrade to 0.
-   */
-  private getFixedOverheadTokens(): number {
+  private measureTools() {
+    const cache = this.toolSnapshotCache
+    if (!cache) return undefined
+    if (typeof cache.measurement === 'function') cache.measurement = cache.measurement()
+    return cache.measurement
+  }
+
+  private getRequestOverheadTokens(dynamicInstructions?: string, headroom = 0): number {
     try {
       this.buildSystemPrompt()
       this.buildToolSnapshot()
     } catch { /* overhead measurement must never break the loop */ }
-    return (this.systemPromptCache?.promptTokens ?? 0) +
-      (this.toolSnapshotCache?.toolsTotalTokens ?? 0)
+    const prompt = this.systemPromptCache
+    const tools = this.toolSnapshotCache
+    // GPT BPE starts with at most one token per UTF-8 byte. Skip loading the
+    // vocabulary only when even that upper bound cannot trigger compaction.
+    // The smaller estimate is for the provisional status event alone.
+    if (prompt?.gptBytes !== undefined && tools?.gptBytes !== undefined &&
+        typeof tools.measurement === 'function' && headroom > 0 &&
+        getTokenCounterService().resolveTokenizer(this.tokenizerProviderId()) === 'gpt') {
+      const bytes = prompt.gptBytes + tools.gptBytes + Buffer.byteLength(dynamicInstructions ?? '')
+      if (bytes < headroom) return Math.ceil(bytes / 4)
+    }
+    return (prompt?.promptTokens ?? 0) + (this.measureTools()?.totalTokens ?? 0) +
+      this.countDynamicInstructionTokens(dynamicInstructions)
   }
 
   /** adf_loop seq of the interrupted output the current turn saved, until its turn_complete names it. */
@@ -6601,17 +6616,19 @@ export class AgentExecutor extends EventEmitter {
       const autonomousSuffix = this.autonomousSuffix()
       cachedPrompt = this.resolveFilePlaceholders(parts.join(SEP)) + (bare ? '' : autonomousSuffix)
 
-      // Token measurement rides the rebuild — real tokenizers are too costly
-      // per turn.
-      const countTokens = getTokenCounterService().bindTokenizer(this.tokenizerProviderId())
-      const promptTokens = countTokens(cachedPrompt)
+      const counter = getTokenCounterService()
+      const provider = this.tokenizerProviderId()
+      const countTokens = counter.bindTokenizer(provider)
+      let promptTokens: number | undefined
       const snapshot = this.injectedFileSnapshots ?? new Map<string, string>()
 
       this.systemPromptCache = {
         injectedFilesHash,
         configHash,
         cachedPrompt,
-        promptTokens,
+        gptBytes: counter.resolveTokenizer(provider) === 'gpt' ? Buffer.byteLength(cachedPrompt) : undefined,
+        promptHash: createHash('sha256').update(cachedPrompt).digest('hex'),
+        get promptTokens() { return promptTokens ??= countTokens(cachedPrompt) },
         diagnostics: () => {
           const workspace = this.session.getWorkspace()
           // Price every layer in its rendered form. Off-mode placeholder
@@ -6686,18 +6703,18 @@ export class AgentExecutor extends EventEmitter {
     // 'none' → 'soft' (15k before threshold) → 'imminent' (5k before threshold).
     if (di?.context_warning !== false && this.toolRegistry.get('loop_compact')) {
       const tokensUntilThreshold = compactThreshold - chatTokens
-      const warningVars = {
+      const warningVars = () => ({
         chat_tokens: chatTokens.toLocaleString(),
         threshold: compactThreshold.toLocaleString(),
         tokens_until: tokensUntilThreshold.toLocaleString(),
-      }
+      })
       if (tokensUntilThreshold <= 5000 && tokensUntilThreshold > 0 && this.compactionWarningTier !== 'imminent') {
         this.compactionWarningTier = 'imminent'
-        const warning = this.dynamicPrompt('dyn_context_warning_imminent', warningVars)
+        const warning = this.dynamicPrompt('dyn_context_warning_imminent', warningVars())
         if (warning) parts.push(warning)
       } else if (tokensUntilThreshold <= 15000 && tokensUntilThreshold > 5000 && this.compactionWarningTier === 'none') {
         this.compactionWarningTier = 'soft'
-        const warning = this.dynamicPrompt('dyn_context_warning_soft', warningVars)
+        const warning = this.dynamicPrompt('dyn_context_warning_soft', warningVars())
         if (warning) parts.push(warning)
       }
     }
