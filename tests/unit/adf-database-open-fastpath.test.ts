@@ -66,6 +66,28 @@ describe('AdfDatabase open fast path + clean-close marker', () => {
     expect(readMarker(adfPath)).not.toBeNull()
   })
 
+  it('prepares queries on demand for matching files and rejects a changed schema before use', () => {
+    const file = newAdf('lazy')
+    AdfDatabase.create(file, { name: 'agent-1' }).close()
+    const prepares = vi.spyOn(Database.prototype, 'prepare')
+    const db = AdfDatabase.open(file)
+    const logReads = () => prepares.mock.calls.filter(([sql]) => String(sql).includes('FROM adf_logs ORDER BY id DESC'))
+    try {
+      expect(logReads()).toHaveLength(0)
+      db.getLogs()
+      db.getLogs()
+      expect(logReads()).toHaveLength(1)
+    } finally {
+      prepares.mockRestore()
+      db.close()
+    }
+
+    const raw = new Database(file)
+    raw.exec('DROP TABLE adf_logs')
+    raw.close()
+    expect(() => AdfDatabase.open(file)).toThrow(/adf_logs/)
+  })
+
   it('reopens a current-version file (fast path) with working statements', () => {
     const adfPath = newAdf('fastpath')
     const created = AdfDatabase.create(adfPath, { name: 'agent-1' })

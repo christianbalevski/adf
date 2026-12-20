@@ -803,11 +803,13 @@ export class AgentLeaseRegistry {
           return
         }
       }
-      const generations = new Map([...this.held].map(([key, h]) => [key, h.generation]))
-      const hosted = new Set<string>()
-      for (const p of paths) hosted.add((await this.target(p)).key)
-      for (const [key, generation] of generations) {
-        if (hosted.has(key)) continue
+      const unused = new Map<string, number>()
+      for (const [key, lease] of this.held) unused.set(key, lease.generation)
+      for (const p of paths) {
+        const target = this.targetCache.get(resolve(p)) ?? await this.target(p)
+        unused.delete(target.key)
+      }
+      for (const [key, generation] of unused) {
         await this.withKey(key, async () => {
           // Acquired again since the snapshot (a new start): still in use.
           if (this.held.get(key)?.generation !== generation) return
@@ -1052,6 +1054,22 @@ export class AgentLeaseRegistry {
     }
   }
 
+  private pendingScan?: Promise<string[]>
+
+  // Concurrent starts may share a directory listing only if every participant
+  // has already published its agent id *before* readdir starts. A caller
+  // arriving during the read must get a fresh scan to see competing copies.
+  private foreignLeaseFiles(): Promise<string[]> {
+    return this.pendingScan ??= new Promise<void>(resolve => setImmediate(resolve)).then(async () => {
+      this.pendingScan = undefined
+      const names = await fsp.readdir(this.dir)
+      return names.filter(name => {
+        const match = /^([0-9a-f]{64})\.json$/.exec(name)
+        return match && !this.held.has(match[1])
+      })
+    })
+  }
+
   /**
    * The lease is keyed by path, so a copied or restored `.adf` (same agent
    * id, another file) got its own lease, and two runtimes, or one runtime
@@ -1068,10 +1086,8 @@ export class AgentLeaseRegistry {
       }
     }
     let names: string[]
-    try { names = await fsp.readdir(this.dir) } catch { return null }
+    try { names = await this.foreignLeaseFiles() } catch { return null }
     for (const name of names) {
-      const m = /^([0-9a-f]{64})\.json$/.exec(name)
-      if (!m || m[1] === target.key || this.held.has(m[1])) continue
       const file = join(this.dir, name)
       let record: AgentLeaseRecord | null = null
       try { record = (await readLease(file))?.record ?? null } catch { continue }

@@ -568,115 +568,7 @@ export class AdfDatabase {
   /** readInboxMessages' statements, by SQL. */
   private readonly inboxListStmts = new Map<string, Database.Statement>()
 
-  // Prepared statements (cached for performance)
-  private stmts: {
-    getMeta?: Database.Statement
-    setMeta?: Database.Statement
-    deleteMeta?: Database.Statement
-    getAllMeta?: Database.Statement
-    getMetaProtection?: Database.Statement
-    setMetaProtection?: Database.Statement
-    getConfig?: Database.Statement
-    setConfig?: Database.Statement
-    getLoopMessages?: Database.Statement
-    getLoopEntries?: Database.Statement
-    getLoopEntriesLimited?: Database.Statement
-    getLoopEntriesTail?: Database.Statement
-    getLoopEntriesBefore?: Database.Statement
-    getLoopCountBefore?: Database.Statement
-    appendLoopEntry?: Database.Statement
-    clearLoop?: Database.Statement
-    updateLoopContent?: Database.Statement
-    deleteLoopBySeqs?: Database.Statement
-    getOldestLoopOrderKey?: Database.Statement
-    listLoopSeqs?: Database.Statement
-    getLoopCount?: Database.Statement
-    getLoopUsageRows?: Database.Statement
-    getLastAssistantTokens?: Database.Statement
-    getAssistantTokenRows?: Database.Statement
-    getInboxMessageById?: Database.Statement
-    getInboxCounts?: Database.Statement
-    getInboxCountByStatus?: Database.Statement
-    getInboxUnreadBySender?: Database.Statement
-    getInboxUnreadBySource?: Database.Statement
-    getOldestUnreadInbox?: Database.Statement
-    hasInboxMessage?: Database.Statement
-    addInboxMessage?: Database.Statement
-    updateInboxStatus?: Database.Statement
-    archiveAllInbox?: Database.Statement
-    deleteInboxMessage?: Database.Statement
-    getOutboxMessages?: Database.Statement
-    getOutboxByStatus?: Database.Statement
-    addOutboxMessage?: Database.Statement
-    updateOutboxStatus?: Database.Statement
-    getTimers?: Database.Statement
-    addTimer?: Database.Statement
-    advanceTimer?: Database.Statement
-    updateTimer?: Database.Statement
-    deleteTimer?: Database.Statement
-    deleteTimers?: Database.Statement
-    expireTimer?: Database.Statement
-    advanceClaimedTimer?: Database.Statement
-    getDueTimers?: Database.Statement
-    getNextTimerWake?: Database.Statement
-    getTotalChanges?: Database.Statement
-    readFile?: Database.Statement
-    fileContentEquals?: Database.Statement
-    writeFile?: Database.Statement
-    updateFile?: Database.Statement
-    deleteFile?: Database.Statement
-    listFiles?: Database.Statement
-    fileExists?: Database.Statement
-    getDocumentFile?: Database.Statement
-    getFileMeta?: Database.Statement
-    renameFile?: Database.Statement
-    renameFolder?: Database.Statement
-    setFileProtection?: Database.Statement
-    getFileProtection?: Database.Statement
-    getFileAuthorized?: Database.Statement
-    setFileAuthorized?: Database.Statement
-    getIdentity?: Database.Statement
-    setIdentity?: Database.Statement
-    deleteIdentity?: Database.Statement
-    listIdentityByPrefix?: Database.Statement
-    getIdentityFull?: Database.Statement
-    getAllIdentityFull?: Database.Statement
-    hasEncryptedIdentity?: Database.Statement
-    setIdentityRaw?: Database.Statement
-    listAllIdentityPurposes?: Database.Statement
-    getIdentityRow?: Database.Statement
-    setIdentityCodeAccess?: Database.Statement
-    updateOutboxDelivery?: Database.Statement
-    updateOutboxDeliveryFull?: Database.Statement
-    updateOutboxMeta?: Database.Statement
-    findOutboxByPlatformMessageId?: Database.Statement
-    // Audit
-    insertAudit?: Database.Statement
-    getAuditById?: Database.Statement
-    listAudits?: Database.Statement
-    // Loop slice operations
-    getLoopSeqs?: Database.Statement
-    hasLoopSeq?: Database.Statement
-    getLoopEntriesBySeqRange?: Database.Statement
-    deleteLoopBySeqRange?: Database.Statement
-    // Tasks
-    insertTask?: Database.Statement
-    getTask?: Database.Statement
-    updateTaskStatus?: Database.Statement
-    setTaskRequiresAuthorization?: Database.Statement
-    setTaskExecutorManaged?: Database.Statement
-    setTaskApprovalMeta?: Database.Statement
-    updateTaskArgs?: Database.Statement
-    getTasksByStatus?: Database.Statement
-    getAllTasks?: Database.Statement
-    // Logs
-    insertLog?: Database.Statement
-    getLogs?: Database.Statement
-    getLogsAfterId?: Database.Statement
-    clearLogs?: Database.Statement
-    trimLogs?: Database.Statement
-    countLogs?: Database.Statement
-  } = {}
+  private readonly stmts: Partial<Record<keyof typeof AdfDatabase.queries, Database.Statement>> = {}
 
   /** Cached db.transaction wrapper for incrementMeta (built once, not per call). */
   private incrementMetaTxn?: Database.Transaction
@@ -3289,36 +3181,63 @@ export class AdfDatabase {
     this.db.loadExtension(loadablePath)
   }
 
+  private statement(name: keyof typeof AdfDatabase.queries): Database.Statement {
+    return this.stmts[name] ??= AdfDatabase.queries[name](this.db)
+  }
+
+  // Prepare all statements once per distinct schema to catch missing tables
+  // and columns at open time, including before discarding migration backups.
+  // Subsequent connections with identical DDL only compile what they use.
+  private static validatedSchema?: string
+
   private prepareStatements(): void {
+    const rows = this.db.prepare(
+      'SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY rowid LIMIT 257'
+    ).raw().all()
+    // Keep only a digest, never the contents of user-created tables or views.
+    const schema = rows.length <= 256
+      ? createHash('sha256').update(JSON.stringify(rows)).digest('hex')
+      : undefined
+    if (schema && schema === AdfDatabase.validatedSchema) return
+    for (const name of Object.keys(AdfDatabase.queries) as Array<keyof typeof AdfDatabase.queries>) {
+      this.statement(name)
+    }
+    AdfDatabase.validatedSchema = schema
+  }
+
+  private static readonly queries = {
     // Meta
-    this.stmts.getMeta = this.db.prepare('SELECT value FROM adf_meta WHERE key = ?')
-    this.stmts.setMeta = this.db.prepare(
+    getMeta: db => db.prepare('SELECT value FROM adf_meta WHERE key = ?'),
+    setMeta: db => db.prepare(
       'INSERT INTO adf_meta (key, value, protection) VALUES (?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
-    )
-    this.stmts.deleteMeta = this.db.prepare('DELETE FROM adf_meta WHERE key = ?')
-    this.stmts.getAllMeta = this.db.prepare('SELECT key, value, protection FROM adf_meta ORDER BY key')
-    this.stmts.getMetaProtection = this.db.prepare('SELECT protection FROM adf_meta WHERE key = ?')
-    this.stmts.setMetaProtection = this.db.prepare('UPDATE adf_meta SET protection = ? WHERE key = ?')
+    ),
+    deleteMeta: db => db.prepare('DELETE FROM adf_meta WHERE key = ?'),
+    getAllMeta: db => db.prepare('SELECT key, value, protection FROM adf_meta ORDER BY key'),
+    getMetaProtection: db => db.prepare('SELECT protection FROM adf_meta WHERE key = ?'),
+    setMetaProtection: db => db.prepare('UPDATE adf_meta SET protection = ? WHERE key = ?'),
 
     // Config
-    this.stmts.getConfig = this.db.prepare(
+    getConfig: db => db.prepare(
       'SELECT config_json FROM adf_config WHERE id = 1'
-    )
-    this.stmts.setConfig = this.db.prepare(
+    ),
+    setConfig: db => db.prepare(
       'INSERT OR REPLACE INTO adf_config (id, config_json, updated_at) VALUES (1, ?, ?)'
-    )
+    ),
 
     // Loop. seq is stable identity; ord (nullable) is a position override used
     // by compaction summaries — the ordering key is COALESCE(ord, seq), seq.
-    this.stmts.getLoopEntries = this.db.prepare(
+    getLoopMessages: db => db.prepare(
+      'SELECT role, content_json AS content, created_at, seq FROM adf_loop WHERE loop = ? ORDER BY COALESCE(ord, seq), seq'
+    ),
+    getLoopEntries: db => db.prepare(
       'SELECT seq, role, content_json, model, tokens, created_at, ord FROM adf_loop WHERE loop = ? ORDER BY COALESCE(ord, seq) ASC, seq ASC'
-    )
-    this.stmts.getLoopEntriesLimited = this.db.prepare(
+    ),
+    getLoopEntriesLimited: db => db.prepare(
       'SELECT seq, role, content_json, model, tokens, created_at, ord FROM adf_loop WHERE loop = ? ORDER BY COALESCE(ord, seq) ASC, seq ASC LIMIT ? OFFSET ?'
-    )
-    this.stmts.getLoopEntriesTail = this.db.prepare(
+    ),
+    getLoopEntriesTail: db => db.prepare(
       'SELECT seq, role, content_json, model, tokens, created_at, ord FROM adf_loop WHERE loop = ? ORDER BY COALESCE(ord, seq) DESC, seq DESC LIMIT ?'
-    )
+    ),
     // Keyset paging: callers pass a raw seq cursor, but rows are ordered by
     // COALESCE(ord, seq) — an ord'd summary has key << seq, so comparing the
     // raw seq against keys would re-serve already-displayed rows and inflate
@@ -3326,317 +3245,317 @@ export class AdfDatabase {
     // The cursor row is constrained to the same stream, so a seq belonging to
     // another loop resolves to an empty page instead of paging across streams.
     // Give the stream index a bound on the position before testing ties by seq.
-    this.stmts.getLoopEntriesBefore = this.db.prepare(`
+    getLoopEntriesBefore: db => db.prepare(`
       SELECT l.seq, l.role, l.content_json, l.model, l.tokens, l.created_at, l.ord FROM adf_loop l, adf_loop c
       WHERE c.seq = ? AND l.loop = ? AND c.loop = l.loop
         AND COALESCE(l.ord, l.seq) <= COALESCE(c.ord, c.seq)
         AND (COALESCE(l.ord, l.seq) < COALESCE(c.ord, c.seq) OR l.seq < c.seq)
       ORDER BY COALESCE(l.ord, l.seq) DESC, l.seq DESC LIMIT ?`
-    )
-    this.stmts.getLoopCountBefore = this.db.prepare(`
+    ),
+    getLoopCountBefore: db => db.prepare(`
       SELECT COUNT(*) as count FROM adf_loop l, adf_loop c
       WHERE c.seq = ? AND l.loop = ? AND c.loop = l.loop
         AND COALESCE(l.ord, l.seq) <= COALESCE(c.ord, c.seq)
         AND (COALESCE(l.ord, l.seq) < COALESCE(c.ord, c.seq) OR l.seq < c.seq)`
-    )
+    ),
     // Nullable explicit seq: NULL lets AUTOINCREMENT assign; an explicit seq
     // above sqlite_sequence raises it (no future collisions), below leaves it.
-    this.stmts.appendLoopEntry = this.db.prepare(
+    appendLoopEntry: db => db.prepare(
       'INSERT INTO adf_loop (seq, role, content_json, model, tokens, created_at, ord, loop) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    )
-    this.stmts.clearLoop = this.db.prepare('DELETE FROM adf_loop WHERE loop = ?')
-    this.stmts.updateLoopContent = this.db.prepare('UPDATE adf_loop SET content_json = ? WHERE seq = ? AND loop = ?')
-    this.stmts.deleteLoopBySeqs = this.db.prepare('DELETE FROM adf_loop WHERE loop = ? AND seq IN (SELECT value FROM json_each(?))')
-    this.stmts.getOldestLoopOrderKey = this.db.prepare(
+    ),
+    clearLoop: db => db.prepare('DELETE FROM adf_loop WHERE loop = ?'),
+    updateLoopContent: db => db.prepare('UPDATE adf_loop SET content_json = ? WHERE seq = ? AND loop = ?'),
+    deleteLoopBySeqs: db => db.prepare('DELETE FROM adf_loop WHERE loop = ? AND seq IN (SELECT value FROM json_each(?))'),
+    getOldestLoopOrderKey: db => db.prepare(
       'SELECT seq, COALESCE(ord, seq) AS key FROM adf_loop WHERE loop = ? ORDER BY COALESCE(ord, seq), seq LIMIT 1'
-    )
-    this.stmts.listLoopSeqs = this.db.prepare('SELECT seq FROM adf_loop WHERE loop = ?').pluck()
-    this.stmts.getLoopCount = this.db.prepare('SELECT COUNT(*) as count FROM adf_loop WHERE loop = ?')
-    this.stmts.getLoopUsageRows = this.db.prepare(
+    ),
+    listLoopSeqs: db => db.prepare('SELECT seq FROM adf_loop WHERE loop = ?').pluck(),
+    getLoopCount: db => db.prepare('SELECT COUNT(*) as count FROM adf_loop WHERE loop = ?'),
+    getLoopUsageRows: db => db.prepare(
       'SELECT model, tokens FROM adf_loop WHERE loop = ? ORDER BY COALESCE(ord, seq), seq'
-    )
-    this.stmts.getLastAssistantTokens = this.db.prepare(
+    ),
+    getLastAssistantTokens: db => db.prepare(
       'SELECT tokens FROM adf_loop WHERE loop = ? AND role = \'assistant\' AND tokens IS NOT NULL ORDER BY COALESCE(ord, seq) DESC, seq DESC LIMIT 1'
-    )
-    this.stmts.getAssistantTokenRows = this.db.prepare(
+    ),
+    getAssistantTokenRows: db => db.prepare(
       'SELECT seq, tokens FROM adf_loop WHERE loop = ? AND role = \'assistant\' AND tokens IS NOT NULL ORDER BY COALESCE(ord, seq), seq'
-    )
+    ),
 
     // Inbox
-    this.stmts.getInboxMessageById = this.db.prepare('SELECT * FROM adf_inbox WHERE id = ?')
+    getInboxMessageById: db => db.prepare('SELECT * FROM adf_inbox WHERE id = ?'),
     // Counting/grouping statements: callers that only need tallies must never
     // pull `content`/`attachments` (base64 blobs) back through JS.
-    this.stmts.getInboxCounts = this.db.prepare(
+    getInboxCounts: db => db.prepare(
       'SELECT status, COUNT(*) as count FROM adf_inbox GROUP BY status'
-    )
-    this.stmts.getInboxCountByStatus = this.db.prepare(
+    ),
+    getInboxCountByStatus: db => db.prepare(
       'SELECT COUNT(*) as count FROM adf_inbox WHERE status = ?'
-    )
-    this.stmts.getInboxUnreadBySender = this.db.prepare(
+    ),
+    getInboxUnreadBySender: db => db.prepare(
       'SELECT "from" as sender, COUNT(*) as count FROM adf_inbox WHERE status = \'unread\' GROUP BY "from"'
-    )
-    this.stmts.getInboxUnreadBySource = this.db.prepare(
+    ),
+    getInboxUnreadBySource: db => db.prepare(
       "SELECT COALESCE(source, 'mesh') as source, COUNT(*) as count FROM adf_inbox WHERE status = 'unread' GROUP BY COALESCE(source, 'mesh')"
-    )
-    this.stmts.getOldestUnreadInbox = this.db.prepare(
+    ),
+    getOldestUnreadInbox: db => db.prepare(
       "SELECT MIN(received_at) as oldest FROM adf_inbox WHERE status = 'unread'"
-    )
-    this.stmts.hasInboxMessage = this.db.prepare('SELECT 1 FROM adf_inbox WHERE source = ? AND message_id = ? LIMIT 1')
-    this.stmts.archiveAllInbox = this.db.prepare(
+    ),
+    hasInboxMessage: db => db.prepare('SELECT 1 FROM adf_inbox WHERE source = ? AND message_id = ? LIMIT 1'),
+    archiveAllInbox: db => db.prepare(
       "UPDATE adf_inbox SET status = 'archived' WHERE status != 'archived'"
-    )
-    this.stmts.deleteInboxMessage = this.db.prepare('DELETE FROM adf_inbox WHERE id = ?')
-    this.stmts.addInboxMessage = this.db.prepare(`
+    ),
+    deleteInboxMessage: db => db.prepare('DELETE FROM adf_inbox WHERE id = ?'),
+    addInboxMessage: db => db.prepare(`
       INSERT INTO adf_inbox (id, message_id, "from", "to", reply_to, network, thread_id, parent_id, subject, content, content_type, attachments, meta, sender_alias, recipient_alias, owner, card, return_path, source, source_context, sent_at, received_at, status, original_message)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `)
-    this.stmts.updateInboxStatus = this.db.prepare(
+    `),
+    updateInboxStatus: db => db.prepare(
       'UPDATE adf_inbox SET status = ? WHERE id = ?'
-    )
+    ),
 
     // Outbox
-    this.stmts.getOutboxMessages = this.db.prepare(
+    getOutboxMessages: db => db.prepare(
       'SELECT * FROM adf_outbox ORDER BY created_at DESC'
-    )
-    this.stmts.getOutboxByStatus = this.db.prepare(
+    ),
+    getOutboxByStatus: db => db.prepare(
       'SELECT * FROM adf_outbox WHERE status = ? ORDER BY created_at DESC'
-    )
-    this.stmts.addOutboxMessage = this.db.prepare(`
+    ),
+    addOutboxMessage: db => db.prepare(`
       INSERT INTO adf_outbox (id, message_id, "from", "to", address, reply_to, network, thread_id, parent_id, subject, content, content_type, attachments, meta, sender_alias, recipient_alias, owner, card, return_path, status_code, created_at, delivered_at, status, original_message)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `)
-    this.stmts.updateOutboxStatus = this.db.prepare(
+    `),
+    updateOutboxStatus: db => db.prepare(
       'UPDATE adf_outbox SET status = ? WHERE id = ?'
-    )
-    this.stmts.updateOutboxDelivery = this.db.prepare(
+    ),
+    updateOutboxDelivery: db => db.prepare(
       'UPDATE adf_outbox SET status = ?, delivered_at = ? WHERE id = ?'
-    )
-    this.stmts.updateOutboxDeliveryFull = this.db.prepare(
+    ),
+    updateOutboxDeliveryFull: db => db.prepare(
       'UPDATE adf_outbox SET status = ?, status_code = ?, delivered_at = ? WHERE id = ?'
-    )
-    this.stmts.updateOutboxMeta = this.db.prepare(
+    ),
+    updateOutboxMeta: db => db.prepare(
       'UPDATE adf_outbox SET meta = ? WHERE id = ?'
-    )
-    this.stmts.findOutboxByPlatformMessageId = this.db.prepare(`
+    ),
+    findOutboxByPlatformMessageId: db => db.prepare(`
       SELECT id FROM adf_outbox
       WHERE instr(meta, ?) > 0
         AND (json_extract(meta, '$.message_id') = ? OR EXISTS (SELECT 1 FROM json_each(meta, '$.message_ids') WHERE value = ?))
       ORDER BY created_at DESC LIMIT 1
-    `)
+    `),
 
     // Timers
-    this.stmts.getTimers = this.db.prepare(
+    getTimers: db => db.prepare(
       'SELECT id, schedule_json, next_wake_at, payload, scope, lambda, warm, run_count, created_at, last_fired_at, locked, loop, expired FROM adf_timers ORDER BY expired ASC, next_wake_at ASC'
-    )
-    this.stmts.addTimer = this.db.prepare(
+    ),
+    addTimer: db => db.prepare(
       'INSERT INTO adf_timers (schedule_json, next_wake_at, payload, scope, lambda, warm, run_count, created_at, last_fired_at, locked, loop) VALUES (?, ?, ?, ?, ?, ?, 0, ?, NULL, ?, ?)'
-    )
-    this.stmts.advanceTimer = this.db.prepare(
+    ),
+    advanceTimer: db => db.prepare(
       'UPDATE adf_timers SET next_wake_at=?, run_count=?, last_fired_at=? WHERE id=?'
-    )
-    this.stmts.updateTimer = this.db.prepare(
+    ),
+    updateTimer: db => db.prepare(
       'UPDATE adf_timers SET schedule_json=?, next_wake_at=?, payload=?, scope=?, lambda=?, warm=?, locked=?, expired=0 WHERE id=?'
-    )
-    this.stmts.deleteTimer = this.db.prepare('DELETE FROM adf_timers WHERE id = ?')
-    this.stmts.deleteTimers = this.db.prepare('DELETE FROM adf_timers WHERE id IN (SELECT value FROM json_each(?))')
-    this.stmts.expireTimer = this.db.prepare(
+    ),
+    deleteTimer: db => db.prepare('DELETE FROM adf_timers WHERE id = ?'),
+    deleteTimers: db => db.prepare('DELETE FROM adf_timers WHERE id IN (SELECT value FROM json_each(?))'),
+    expireTimer: db => db.prepare(
       'UPDATE adf_timers SET expired = 1, run_count = ?, last_fired_at = ? WHERE id = ? AND next_wake_at = ? AND run_count = ? AND expired = 0'
-    )
-    this.stmts.advanceClaimedTimer = this.db.prepare(
+    ),
+    advanceClaimedTimer: db => db.prepare(
       'UPDATE adf_timers SET next_wake_at = ?, run_count = ?, last_fired_at = ? WHERE id = ? AND next_wake_at = ? AND run_count = ? AND expired = 0'
-    )
+    ),
     // "Due" = active timers whose wake time has passed (the fire query).
     // Rows flagged expired are history and must never refire.
-    this.stmts.getDueTimers = this.db.prepare(
+    getDueTimers: db => db.prepare(
       'SELECT id, schedule_json, next_wake_at, payload, scope, lambda, warm, run_count, created_at, last_fired_at, locked, loop, expired FROM adf_timers WHERE next_wake_at >= ? AND next_wake_at <= ? AND expired = 0 ORDER BY next_wake_at ASC'
-    )
-    this.stmts.getNextTimerWake = this.db.prepare(
+    ),
+    getNextTimerWake: db => db.prepare(
       'SELECT next_wake_at FROM adf_timers WHERE expired = 0 ORDER BY next_wake_at ASC LIMIT 1'
-    ).pluck()
-    this.stmts.getTotalChanges = this.db.prepare(
+    ).pluck(),
+    getTotalChanges: db => db.prepare(
       'SELECT total_changes()'
-    ).pluck()
+    ).pluck(),
 
     // Files
-    this.stmts.readFile = this.db.prepare(
+    readFile: db => db.prepare(
       'SELECT content, mime_type, size, protection, authorized, created_at, updated_at FROM adf_files WHERE path = ?'
-    )
-    this.stmts.fileContentEquals = this.db.prepare(
+    ),
+    fileContentEquals: db => db.prepare(
       'SELECT CASE WHEN length(content) = ? THEN content = ? ELSE 0 END AS same FROM adf_files WHERE path = ?'
-    )
-    this.stmts.writeFile = this.db.prepare(`
+    ),
+    writeFile: db => db.prepare(`
       INSERT INTO adf_files (path, content, mime_type, size, protection, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)
-    `)
-    this.stmts.updateFile = this.db.prepare(`
+    `),
+    updateFile: db => db.prepare(`
       UPDATE adf_files SET content = ?, mime_type = ?, size = ?, authorized = 0, updated_at = ? WHERE path = ?
-    `)
-    this.stmts.deleteFile = this.db.prepare("DELETE FROM adf_files WHERE path = ? AND protection = 'none'")
-    this.stmts.listFiles = this.db.prepare(
+    `),
+    deleteFile: db => db.prepare("DELETE FROM adf_files WHERE path = ? AND protection = 'none'"),
+    listFiles: db => db.prepare(
       `SELECT ${FILE_LIST_COLUMNS} FROM adf_files`
-    )
-    this.stmts.fileExists = this.db.prepare('SELECT 1 FROM adf_files WHERE path = ?')
+    ),
+    fileExists: db => db.prepare('SELECT 1 FROM adf_files WHERE path = ?'),
     // Canonical primary doc is README.md; fall back to legacy document.md for
     // un-migrated files (README wins if both somehow exist).
-    this.stmts.getDocumentFile = this.db.prepare(
+    getDocumentFile: db => db.prepare(
       "SELECT path, content FROM adf_files WHERE path = 'README.md' OR path = 'document.md' ORDER BY CASE WHEN path = 'README.md' THEN 0 ELSE 1 END LIMIT 1"
-    )
-    this.stmts.getFileMeta = this.db.prepare(
+    ),
+    getFileMeta: db => db.prepare(
       'SELECT path, mime_type, size, protection, authorized, created_at, updated_at FROM adf_files WHERE path = ?'
-    )
+    ),
     // A move deauthorizes, as a write does: triggers and timers bind code by
     // path, so moving an authorized file onto a path a binding already names
     // would decide when it runs without the owner. The owner re-authorizes.
-    this.stmts.renameFile = this.db.prepare(
+    renameFile: db => db.prepare(
       'UPDATE adf_files SET path = ?, authorized = 0, updated_at = ? WHERE path = ?'
-    )
+    ),
     // Every path under `from/`: the range ('0' follows '/') reads the path
     // index; the substr test keeps it exact in a UTF-16 file, whose BINARY
     // order is not code point order.
-    this.stmts.renameFolder = this.db.prepare(`
+    renameFolder: db => db.prepare(`
       UPDATE adf_files SET path = @to || substr(path, length(@from) + 1), authorized = 0, updated_at = @now
       WHERE path >= @from || '/' AND path < @from || '0' AND substr(path, 1, length(@from) + 1) = @from || '/'
-    `)
-    this.stmts.setFileProtection = this.db.prepare(
+    `),
+    setFileProtection: db => db.prepare(
       'UPDATE adf_files SET protection = ?, updated_at = ? WHERE path = ?'
-    )
-    this.stmts.getFileProtection = this.db.prepare(
+    ),
+    getFileProtection: db => db.prepare(
       'SELECT protection FROM adf_files WHERE path = ?'
-    )
-    this.stmts.getFileAuthorized = this.db.prepare(
+    ),
+    getFileAuthorized: db => db.prepare(
       'SELECT authorized FROM adf_files WHERE path = ?'
-    )
-    this.stmts.setFileAuthorized = this.db.prepare(
+    ),
+    setFileAuthorized: db => db.prepare(
       'UPDATE adf_files SET authorized = ?, updated_at = ? WHERE path = ?'
-    )
+    ),
 
     // Identity
-    this.stmts.getIdentity = this.db.prepare(
+    getIdentity: db => db.prepare(
       'SELECT value, encryption_algo, salt FROM adf_identity WHERE purpose = ?'
-    )
+    ),
     // code_access is only set on INSERT — an upsert on an existing row keeps
     // whatever flag the row already has (so a user's revoke sticks).
-    this.stmts.setIdentity = this.db.prepare(
+    setIdentity: db => db.prepare(
       'INSERT INTO adf_identity (purpose, value, encryption_algo, code_access) VALUES (?, ?, ?, ?) ON CONFLICT(purpose) DO UPDATE SET value = excluded.value, encryption_algo = excluded.encryption_algo'
-    )
-    this.stmts.deleteIdentity = this.db.prepare(
+    ),
+    deleteIdentity: db => db.prepare(
       'DELETE FROM adf_identity WHERE purpose = ?'
-    )
-    this.stmts.listIdentityByPrefix = this.db.prepare(
+    ),
+    listIdentityByPrefix: db => db.prepare(
       "SELECT purpose FROM adf_identity WHERE substr(purpose, 1, length(?)) = ?"
-    )
-    this.stmts.getIdentityFull = this.db.prepare(
+    ),
+    getIdentityFull: db => db.prepare(
       'SELECT purpose, value, encryption_algo, salt, kdf_params, code_access FROM adf_identity WHERE purpose = ?'
-    )
-    this.stmts.getAllIdentityFull = this.db.prepare(
+    ),
+    getAllIdentityFull: db => db.prepare(
       'SELECT purpose, value, encryption_algo, salt, kdf_params, code_access FROM adf_identity'
-    )
+    ),
     // Password-locked means password-KDF-encrypted rows. Envelope-sealed rows
     // (env:*) unlock automatically via owner/runtime keys and must NOT trip
     // the password prompt.
-    this.stmts.hasEncryptedIdentity = this.db.prepare(
+    hasEncryptedIdentity: db => db.prepare(
       "SELECT 1 FROM adf_identity WHERE encryption_algo != 'plain' AND encryption_algo NOT LIKE 'env:%' LIMIT 1"
-    )
-    this.stmts.setIdentityRaw = this.db.prepare(
+    ),
+    setIdentityRaw: db => db.prepare(
       'INSERT INTO adf_identity (purpose, value, encryption_algo, salt, kdf_params) VALUES (?, ?, ?, ?, ?) ON CONFLICT(purpose) DO UPDATE SET value = excluded.value, encryption_algo = excluded.encryption_algo, salt = excluded.salt, kdf_params = excluded.kdf_params'
-    )
-    this.stmts.listAllIdentityPurposes = this.db.prepare('SELECT purpose FROM adf_identity')
-    this.stmts.getIdentityRow = this.db.prepare(
+    ),
+    listAllIdentityPurposes: db => db.prepare('SELECT purpose FROM adf_identity'),
+    getIdentityRow: db => db.prepare(
       'SELECT purpose, encryption_algo, code_access FROM adf_identity WHERE purpose = ?'
-    )
-    this.stmts.setIdentityCodeAccess = this.db.prepare(
+    ),
+    setIdentityCodeAccess: db => db.prepare(
       'UPDATE adf_identity SET code_access = ? WHERE purpose = ?'
-    )
+    ),
 
     // Audit
-    this.stmts.insertAudit = this.db.prepare(
+    insertAudit: db => db.prepare(
       'INSERT INTO adf_audit (source, start_seq, end_seq, ref, entry_count, size_bytes, data, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    )
-    this.stmts.getAuditById = this.db.prepare(
+    ),
+    getAuditById: db => db.prepare(
       'SELECT id, source, start_seq, end_seq, ref, entry_count, size_bytes, data, created_at FROM adf_audit WHERE id = ?'
-    )
-    this.stmts.listAudits = this.db.prepare(
+    ),
+    listAudits: db => db.prepare(
       'SELECT id, source, start_seq, end_seq, ref, entry_count, size_bytes, created_at FROM adf_audit ORDER BY created_at DESC, id DESC'
-    )
+    ),
 
     // Loop slice operations (range boundaries are ordering-key values, not raw
     // seqs — an ord'd summary row must resolve at its display position)
-    this.stmts.getLoopSeqs = this.db.prepare(
+    getLoopSeqs: db => db.prepare(
       'SELECT seq, COALESCE(ord, seq) AS ord_key FROM adf_loop WHERE loop = ? ORDER BY COALESCE(ord, seq) ASC, seq ASC'
-    )
-    this.stmts.hasLoopSeq = this.db.prepare(
+    ),
+    hasLoopSeq: db => db.prepare(
       'SELECT 1 FROM adf_loop WHERE loop = ? AND seq = ? LIMIT 1'
-    )
-    this.stmts.getLoopEntriesBySeqRange = this.db.prepare(
+    ),
+    getLoopEntriesBySeqRange: db => db.prepare(
       'SELECT seq, role, content_json, model, tokens, created_at, ord FROM adf_loop WHERE loop = ? AND COALESCE(ord, seq) >= ? AND COALESCE(ord, seq) <= ? ORDER BY COALESCE(ord, seq) ASC, seq ASC'
-    )
-    this.stmts.deleteLoopBySeqRange = this.db.prepare(
+    ),
+    deleteLoopBySeqRange: db => db.prepare(
       'DELETE FROM adf_loop WHERE loop = ? AND COALESCE(ord, seq) >= ? AND COALESCE(ord, seq) <= ?'
-    )
+    ),
 
     // Tasks
-    this.stmts.insertTask = this.db.prepare(
+    insertTask: db => db.prepare(
       'INSERT INTO adf_tasks (id, tool, args, status, created_at, origin, requires_authorization, executor_managed, approval_meta, loop) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    )
-    this.stmts.getTask = this.db.prepare(
+    ),
+    getTask: db => db.prepare(
       'SELECT id, tool, args, status, result, error, created_at, completed_at, origin, requires_authorization, executor_managed, approval_meta FROM adf_tasks WHERE id = ?'
-    )
-    this.stmts.updateTaskStatus = this.db.prepare(
+    ),
+    updateTaskStatus: db => db.prepare(
       // Cancelled is final: a run that settles after a cancel must not revive the row.
       "UPDATE adf_tasks SET status = ?, result = ?, error = ?, completed_at = ? WHERE id = ? AND status != 'cancelled'"
-    )
-    this.stmts.setTaskRequiresAuthorization = this.db.prepare(
+    ),
+    setTaskRequiresAuthorization: db => db.prepare(
       'UPDATE adf_tasks SET requires_authorization = 1 WHERE id = ?'
-    )
-    this.stmts.setTaskExecutorManaged = this.db.prepare(
+    ),
+    setTaskExecutorManaged: db => db.prepare(
       'UPDATE adf_tasks SET executor_managed = 1 WHERE id = ?'
-    )
-    this.stmts.setTaskApprovalMeta = this.db.prepare(
+    ),
+    setTaskApprovalMeta: db => db.prepare(
       'UPDATE adf_tasks SET approval_meta = ? WHERE id = ?'
-    )
-    this.stmts.updateTaskArgs = this.db.prepare(
+    ),
+    updateTaskArgs: db => db.prepare(
       'UPDATE adf_tasks SET args = ? WHERE id = ?'
-    )
-    this.stmts.getTasksByStatus = this.db.prepare(
+    ),
+    getTasksByStatus: db => db.prepare(
       'SELECT id, tool, args, status, result, error, created_at, completed_at, origin, requires_authorization, executor_managed, approval_meta FROM adf_tasks WHERE status = ? ORDER BY created_at ASC LIMIT ?'
-    )
-    this.stmts.getAllTasks = this.db.prepare(
+    ),
+    getAllTasks: db => db.prepare(
       'SELECT id, tool, args, status, result, error, created_at, completed_at, origin, requires_authorization, executor_managed, approval_meta FROM adf_tasks ORDER BY created_at DESC LIMIT ?'
-    )
+    ),
 
     // Logs
-    this.stmts.insertLog = this.db.prepare(
+    insertLog: db => db.prepare(
       'INSERT INTO adf_logs (level, origin, event, target, message, data, created_at, loop) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    )
-    this.stmts.getLogs = this.db.prepare(
+    ),
+    getLogs: db => db.prepare(
       'SELECT id, level, origin, event, target, message, data, created_at FROM adf_logs ORDER BY id DESC LIMIT ?'
-    )
-    this.stmts.getLogsAfterId = this.db.prepare(
+    ),
+    getLogsAfterId: db => db.prepare(
       'SELECT id, level, origin, event, target, message, data, created_at FROM adf_logs WHERE id > ? ORDER BY id ASC LIMIT ?'
-    )
-    this.stmts.clearLogs = this.db.prepare('DELETE FROM adf_logs')
+    ),
+    clearLogs: db => db.prepare('DELETE FROM adf_logs'),
     // Ring-buffer trim by id arithmetic. adf_logs.id is AUTOINCREMENT and rows
     // only ever leave from the front (this trim) or all at once (clearLogs), so
     // the live id range stays contiguous and `max - maxRows` is the exact cut
     // point — no COUNT(*), no OFFSET scan. On an empty table MAX(id) is NULL,
     // the comparison is NULL, and nothing is deleted.
-    this.stmts.trimLogs = this.db.prepare(
+    trimLogs: db => db.prepare(
       'DELETE FROM adf_logs WHERE id <= (SELECT MAX(id) FROM adf_logs) - ?'
-    )
-    this.stmts.countLogs = this.db.prepare('SELECT COUNT(*) as count FROM adf_logs')
-  }
+    ),
+    countLogs: db => db.prepare('SELECT COUNT(*) as count FROM adf_logs'),
+  } satisfies Record<string, (db: Database.Database) => Database.Statement>
 
   // ===========================================================================
   // Meta Table
   // ===========================================================================
 
   getMeta(key: string): string | null {
-    const row = this.stmts.getMeta!.get(key) as { value: string } | undefined
+    const row = this.statement('getMeta').get(key) as { value: string } | undefined
     return row?.value ?? null
   }
 
   setMeta(key: string, value: string, protection: MetaProtectionLevel = 'none'): void {
-    this.stmts.setMeta!.run(key, value, protection)
+    this.statement('setMeta').run(key, value, protection)
   }
 
   /**
@@ -3657,17 +3576,17 @@ export class AdfDatabase {
     // statements (BEGIN/COMMIT/ROLLBACK variants) on every call otherwise.
     this.incrementMetaTxn ??= this.db.transaction(
       (k: string, d: number, prot: MetaProtectionLevel): string | null => {
-        const row = this.stmts.getMeta!.get(k) as { value: string } | undefined
+        const row = this.statement('getMeta').get(k) as { value: string } | undefined
         if (row === undefined) {
           const initial = formatMetaNumber(d)
-          this.stmts.setMeta!.run(k, initial, prot)
+          this.statement('setMeta').run(k, initial, prot)
           return initial
         }
         // Number('') and Number(' ') are 0 — an empty value is not a counter.
         const current = row.value.trim() === '' ? NaN : Number(row.value)
         if (!Number.isFinite(current)) return null
         const next = formatMetaNumber(current + d)
-        this.stmts.setMeta!.run(k, next, prot)
+        this.statement('setMeta').run(k, next, prot)
         return next
       }
     )
@@ -3675,21 +3594,21 @@ export class AdfDatabase {
   }
 
   deleteMeta(key: string): boolean {
-    const result = this.stmts.deleteMeta!.run(key)
+    const result = this.statement('deleteMeta').run(key)
     return result.changes > 0
   }
 
   getAllMeta(): Array<{ key: string; value: string; protection: MetaProtectionLevel }> {
-    return this.stmts.getAllMeta!.all() as Array<{ key: string; value: string; protection: MetaProtectionLevel }>
+    return this.statement('getAllMeta').all() as Array<{ key: string; value: string; protection: MetaProtectionLevel }>
   }
 
   getMetaProtection(key: string): MetaProtectionLevel | null {
-    const row = this.stmts.getMetaProtection!.get(key) as { protection: MetaProtectionLevel } | undefined
+    const row = this.statement('getMetaProtection').get(key) as { protection: MetaProtectionLevel } | undefined
     return row?.protection ?? null
   }
 
   setMetaProtection(key: string, protection: MetaProtectionLevel): boolean {
-    const result = this.stmts.setMetaProtection!.run(protection, key)
+    const result = this.statement('setMetaProtection').run(protection, key)
     return result.changes > 0
   }
 
@@ -3698,7 +3617,7 @@ export class AdfDatabase {
   // ===========================================================================
 
   getIdentity(purpose: string): string | null {
-    const row = this.stmts.getIdentity!.get(purpose) as
+    const row = this.statement('getIdentity').get(purpose) as
       | { value: Buffer | Uint8Array; encryption_algo: string; salt: Buffer | Uint8Array | null }
       | undefined
     if (!row) return null
@@ -3709,11 +3628,11 @@ export class AdfDatabase {
   }
 
   setIdentity(purpose: string, value: string, codeAccess = false): void {
-    this.stmts.setIdentity!.run(purpose, Buffer.from(value, 'utf-8'), 'plain', codeAccess ? 1 : 0)
+    this.statement('setIdentity').run(purpose, Buffer.from(value, 'utf-8'), 'plain', codeAccess ? 1 : 0)
   }
 
   deleteIdentity(purpose: string): boolean {
-    const result = this.stmts.deleteIdentity!.run(purpose)
+    const result = this.statement('deleteIdentity').run(purpose)
     return result.changes > 0
   }
 
@@ -3730,10 +3649,10 @@ export class AdfDatabase {
 
   listIdentityPurposes(prefix?: string): string[] {
     if (prefix) {
-      const rows = this.stmts.listIdentityByPrefix!.all(prefix, prefix) as { purpose: string }[]
+      const rows = this.statement('listIdentityByPrefix').all(prefix, prefix) as { purpose: string }[]
       return rows.map((r) => r.purpose)
     }
-    const rows = this.stmts.listAllIdentityPurposes!.all() as { purpose: string }[]
+    const rows = this.statement('listAllIdentityPurposes').all() as { purpose: string }[]
     return rows.map((r) => r.purpose)
   }
 
@@ -3756,7 +3675,7 @@ export class AdfDatabase {
   }
 
   getIdentityRaw(purpose: string): IdentityRow | null {
-    const row = this.stmts.getIdentityFull!.get(purpose) as IdentityRow | undefined
+    const row = this.statement('getIdentityFull').get(purpose) as IdentityRow | undefined
     if (!row) return null
     return this.normalizeIdentityRow(row)
   }
@@ -3768,7 +3687,7 @@ export class AdfDatabase {
     salt: Buffer | null,
     kdf_params: string | null
   ): void {
-    this.stmts.setIdentityRaw!.run(purpose, value, encryption_algo, salt ?? null, kdf_params ?? null)
+    this.statement('setIdentityRaw').run(purpose, value, encryption_algo, salt ?? null, kdf_params ?? null)
   }
 
   getIdentityDecrypted(purpose: string, derivedKey: Buffer | null): string | null {
@@ -3787,16 +3706,16 @@ export class AdfDatabase {
   }
 
   isPasswordProtected(): boolean {
-    return !!this.stmts.hasEncryptedIdentity!.get()
+    return !!this.statement('hasEncryptedIdentity').get()
   }
 
   getAllIdentityRaw(): IdentityRow[] {
-    const rows = this.stmts.getAllIdentityFull!.all() as IdentityRow[]
+    const rows = this.statement('getAllIdentityFull').all() as IdentityRow[]
     return rows.map((r) => this.normalizeIdentityRow(r))
   }
 
   listIdentityEntries(): Array<{ purpose: string; encrypted: boolean; code_access: boolean }> {
-    const rows = this.stmts.getAllIdentityFull!.all() as IdentityRow[]
+    const rows = this.statement('getAllIdentityFull').all() as IdentityRow[]
     return rows.map((r) => ({
       purpose: r.purpose,
       encrypted: r.encryption_algo !== 'plain',
@@ -3809,7 +3728,7 @@ export class AdfDatabase {
    * Used by get_identity to check code_access flag before returning the value.
    */
   getIdentityRow(purpose: string): { purpose: string; code_access: boolean; encryption_algo: string } | null {
-    const row = this.stmts.getIdentityRow!.get(purpose) as
+    const row = this.statement('getIdentityRow').get(purpose) as
       { purpose: string; encryption_algo: string; code_access: number } | undefined
     if (!row) return null
     return { purpose: row.purpose, code_access: !!row.code_access, encryption_algo: row.encryption_algo }
@@ -3819,7 +3738,7 @@ export class AdfDatabase {
    * Update the code_access flag for an identity row.
    */
   setIdentityCodeAccess(purpose: string, codeAccess: boolean): boolean {
-    const result = this.stmts.setIdentityCodeAccess!.run(codeAccess ? 1 : 0, purpose)
+    const result = this.statement('setIdentityCodeAccess').run(codeAccess ? 1 : 0, purpose)
     return result.changes > 0
   }
 
@@ -3898,7 +3817,7 @@ export class AdfDatabase {
   // ===========================================================================
 
   getConfig(): AgentConfig {
-    const row = this.stmts.getConfig!.get() as { config_json: string } | undefined
+    const row = this.statement('getConfig').get() as { config_json: string } | undefined
     if (!row) {
       throw new Error('Agent config not found')
     }
@@ -4028,15 +3947,15 @@ export class AdfDatabase {
    * stamp. Take it before the read it stamps, so a commit racing that read
    * only invalidates it.
    */
-  private changeStamp(): string | null {
+  changeStamp(): string | null {
     if (this.db.inTransaction) return null
-    return `${this.dataVersion()}:${this.stmts.getTotalChanges!.get()}`
+    return `${this.dataVersion()}:${this.statement('getTotalChanges').get()}`
   }
 
   setConfig(config: AgentConfig): void {
     const now = new Date().toISOString()
     config.metadata.updated_at = now
-    this.stmts.setConfig!.run(JSON.stringify(config), now)
+    this.statement('setConfig').run(JSON.stringify(config), now)
     this.configWrites++
 
     // Keep denormalized meta keys in sync
@@ -4056,9 +3975,9 @@ export class AdfDatabase {
     let rows: Array<{ seq: number; role: string; content_json: string; model: string | null; tokens: string | null; created_at: number; ord: number | null }>
 
     if (limit !== undefined) {
-      rows = this.stmts.getLoopEntriesLimited!.all(loop, limit, offset ?? 0) as typeof rows
+      rows = this.statement('getLoopEntriesLimited').all(loop, limit, offset ?? 0) as typeof rows
     } else {
-      rows = this.stmts.getLoopEntries!.all(loop) as typeof rows
+      rows = this.statement('getLoopEntries').all(loop) as typeof rows
     }
 
     return rows.map((row) => this.rowToLoopEntry(row))
@@ -4066,9 +3985,7 @@ export class AdfDatabase {
 
   /** Session restore needs the entire stream, but no model or usage metadata. */
   getLoopMessages(loop: string): LLMMessage[] {
-    const stmt = this.stmts.getLoopMessages ??= this.db.prepare(
-      'SELECT role, content_json AS content, created_at, seq FROM adf_loop WHERE loop = ? ORDER BY COALESCE(ord, seq), seq'
-    )
+    const stmt = this.statement('getLoopMessages')
     const messages = stmt.all(loop) as LLMMessage[]
     for (const message of messages) message.content = JSON.parse(message.content as string)
     return messages
@@ -4076,7 +3993,7 @@ export class AdfDatabase {
 
   /** Read the newest rows by display order using the loop index in reverse. */
   getLoopEntriesTail(loop: string, limit: number): LoopEntryRow[] {
-    const rows = this.stmts.getLoopEntriesTail!.all(loop, limit) as Parameters<AdfDatabase['rowToLoopEntry']>[0][]
+    const rows = this.statement('getLoopEntriesTail').all(loop, limit) as Parameters<AdfDatabase['rowToLoopEntry']>[0][]
     return rows.reverse().map((row) => this.rowToLoopEntry(row))
   }
 
@@ -4113,7 +4030,7 @@ export class AdfDatabase {
    *  in the ordering key, in ascending order. Stable while the agent appends,
    *  unlike OFFSET. */
   getLoopEntriesBefore(loop: string, beforeSeq: number, limit: number): LoopEntryRow[] {
-    const rows = this.stmts.getLoopEntriesBefore!.all(beforeSeq, loop, limit) as Array<{
+    const rows = this.statement('getLoopEntriesBefore').all(beforeSeq, loop, limit) as Array<{
       seq: number; role: string; content_json: string; model: string | null; tokens: string | null; created_at: number; ord: number | null
     }>
     rows.reverse()
@@ -4121,7 +4038,7 @@ export class AdfDatabase {
   }
 
   getLoopCountBefore(loop: string, beforeSeq: number): number {
-    const row = this.stmts.getLoopCountBefore!.get(beforeSeq, loop) as { count: number }
+    const row = this.statement('getLoopCountBefore').get(beforeSeq, loop) as { count: number }
     return row.count
   }
 
@@ -4134,7 +4051,7 @@ export class AdfDatabase {
     createdAt?: number,
     opts?: { seq?: number; ord?: number }
   ): number {
-    const result = this.stmts.appendLoopEntry!.run(
+    const result = this.statement('appendLoopEntry').run(
       opts?.seq ?? null,
       role,
       JSON.stringify(content),
@@ -4167,13 +4084,13 @@ export class AdfDatabase {
 
   /** Replace one row's content in place (file references rewritten on rename/delete). */
   updateLoopContent(loop: string, seq: number, content: ContentBlock[]): void {
-    this.stmts.updateLoopContent!.run(JSON.stringify(content), seq, loop)
+    this.statement('updateLoopContent').run(JSON.stringify(content), seq, loop)
     this.bumpLoopRevision(loop)
   }
 
   /** Wipe ONE stream. The whole-table wipe is clearAllLoops(). */
   clearLoop(loop: string): void {
-    this.stmts.clearLoop!.run(loop)
+    this.statement('clearLoop').run(loop)
     this.bumpLoopRevision(loop)
   }
 
@@ -4188,13 +4105,13 @@ export class AdfDatabase {
   }
 
   getLoopCount(loop: string): number {
-    const row = this.stmts.getLoopCount!.get(loop) as { count: number }
+    const row = this.statement('getLoopCount').get(loop) as { count: number }
     return row.count
   }
 
   /** Usage for every role in display order, including compaction summaries. */
   getLoopUsageRows(loop: string): Array<Pick<LoopEntryRow, 'model' | 'tokens'>> {
-    const rows = this.stmts.getLoopUsageRows!.all(loop) as Array<{ model: string | null; tokens: string | null }>
+    const rows = this.statement('getLoopUsageRows').all(loop) as Array<{ model: string | null; tokens: string | null }>
     return rows.map(row => ({ model: row.model ?? undefined, tokens: AdfDatabase.parseLoopTokens(row.tokens) }))
   }
 
@@ -4207,7 +4124,7 @@ export class AdfDatabase {
    * predate it.
    */
   getLastAssistantTokens(loop: string): LoopTokenUsage | undefined {
-    const row = this.stmts.getLastAssistantTokens!.get(loop) as { tokens: string } | undefined
+    const row = this.statement('getLastAssistantTokens').get(loop) as { tokens: string } | undefined
     return AdfDatabase.parseLoopTokens(row?.tokens)
   }
 
@@ -4227,7 +4144,7 @@ export class AdfDatabase {
         cached.epoch === epoch && cached.dataVersion === dataVersion) return cached.rows
     // Release stale/other-loop snapshots even if the replacement is too large.
     this.assistantTokenCache = null
-    const rows = this.stmts.getAssistantTokenRows!.all(loop) as Array<{ seq: number; tokens: string }>
+    const rows = this.statement('getAssistantTokenRows').all(loop) as Array<{ seq: number; tokens: string }>
     const out: Array<Readonly<{ seq: number; tokens: Readonly<LoopTokenUsage> }>> = []
     let chars = 0
     for (const row of rows) {
@@ -4248,19 +4165,19 @@ export class AdfDatabase {
    *  (COALESCE(ord, seq)). Positional operations resolve boundaries against
    *  ordKey, never raw seq — an ord'd summary sorts at its override position. */
   getLoopSeqs(loop: string): Array<{ seq: number; ordKey: number }> {
-    const rows = this.stmts.getLoopSeqs!.all(loop) as Array<{ seq: number; ord_key: number }>
+    const rows = this.statement('getLoopSeqs').all(loop) as Array<{ seq: number; ord_key: number }>
     return rows.map(r => ({ seq: r.seq, ordKey: r.ord_key }))
   }
 
   /** True when the row with this seq still exists in the loop (a compaction or
    *  clear that archived it makes this false). Indexed point lookup. */
   hasLoopSeq(loop: string, seq: number): boolean {
-    return this.stmts.hasLoopSeq!.get(loop, seq) !== undefined
+    return this.statement('hasLoopSeq').get(loop, seq) !== undefined
   }
 
   /** Entries whose ordering key falls in [minKey, maxKey], in display order. */
   getLoopEntriesBySeqRange(loop: string, minKey: number, maxKey: number): LoopEntryRow[] {
-    const rows = this.stmts.getLoopEntriesBySeqRange!.all(loop, minKey, maxKey) as Array<{
+    const rows = this.statement('getLoopEntriesBySeqRange').all(loop, minKey, maxKey) as Array<{
       seq: number; role: string; content_json: string; model: string | null; tokens: string | null; created_at: number; ord: number | null
     }>
     return rows.map((row) => this.rowToLoopEntry(row))
@@ -4268,7 +4185,7 @@ export class AdfDatabase {
 
   /** Delete entries whose ordering key falls in [minKey, maxKey]. */
   deleteLoopBySeqRange(loop: string, minKey: number, maxKey: number): number {
-    const result = this.stmts.deleteLoopBySeqRange!.run(loop, minKey, maxKey)
+    const result = this.statement('deleteLoopBySeqRange').run(loop, minKey, maxKey)
     this.bumpLoopRevision(loop)
     return result.changes
   }
@@ -4278,7 +4195,7 @@ export class AdfDatabase {
    *  another stream. */
   deleteLoopBySeqs(loop: string, seqs: number[]): number {
     if (seqs.length === 0) return 0
-    const changes = this.stmts.deleteLoopBySeqs!.run(loop, JSON.stringify(seqs)).changes
+    const changes = this.statement('deleteLoopBySeqs').run(loop, JSON.stringify(seqs)).changes
     this.bumpLoopRevision(loop)
     return changes
   }
@@ -4291,7 +4208,7 @@ export class AdfDatabase {
     source: string,
     info: { startSeq?: number | null; endSeq?: number | null; ref?: string | null; entryCount: number; sizeBytes: number; data: Buffer }
   ): number {
-    const result = this.stmts.insertAudit!.run(
+    const result = this.statement('insertAudit').run(
       source,
       info.startSeq ?? null,
       info.endSeq ?? null,
@@ -4308,7 +4225,7 @@ export class AdfDatabase {
     id: number; source: string; start_seq: number | null; end_seq: number | null; ref: string | null
     entry_count: number; size_bytes: number; data: Buffer; created_at: number
   } | null {
-    const row = this.stmts.getAuditById!.get(id) as {
+    const row = this.statement('getAuditById').get(id) as {
       id: number; source: string; start_seq: number | null; end_seq: number | null; ref: string | null
       entry_count: number; size_bytes: number; data: Buffer; created_at: number
     } | undefined
@@ -4319,7 +4236,7 @@ export class AdfDatabase {
     id: number; source: string; start_seq: number | null; end_seq: number | null; ref: string | null
     entry_count: number; size_bytes: number; created_at: number
   }> {
-    return this.stmts.listAudits!.all() as Array<{
+    return this.statement('listAudits').all() as Array<{
       id: number; source: string; start_seq: number | null; end_seq: number | null; ref: string | null
       entry_count: number; size_bytes: number; created_at: number
     }>
@@ -4350,11 +4267,11 @@ export class AdfDatabase {
   }
 
   getOldestLoopOrderKey(loop: string): { seq: number; key: number } | undefined {
-    return this.stmts.getOldestLoopOrderKey!.get(loop) as { seq: number; key: number } | undefined
+    return this.statement('getOldestLoopOrderKey').get(loop) as { seq: number; key: number } | undefined
   }
 
   listLoopSeqs(loop: string): number[] {
-    return this.stmts.listLoopSeqs!.all(loop) as number[]
+    return this.statement('listLoopSeqs').all(loop) as number[]
   }
 
   // ===========================================================================
@@ -4479,7 +4396,7 @@ export class AdfDatabase {
   }
 
   getInboxMessageById(id: string): InboxMessage | null {
-    const row = this.stmts.getInboxMessageById!.get(id) as Record<string, unknown> | undefined
+    const row = this.statement('getInboxMessageById').get(id) as Record<string, unknown> | undefined
     return row ? this.rowToInboxMessage(row) : null
   }
 
@@ -4490,7 +4407,7 @@ export class AdfDatabase {
    */
   getInboxCounts(): { unread: number; read: number; archived: number; total: number } {
     const counts = { unread: 0, read: 0, archived: 0, total: 0 }
-    const rows = this.stmts.getInboxCounts!.all() as Array<{ status: string; count: number }>
+    const rows = this.statement('getInboxCounts').all() as Array<{ status: string; count: number }>
     for (const row of rows) {
       if (row.status === 'unread' || row.status === 'read' || row.status === 'archived') {
         counts[row.status] = row.count
@@ -4501,7 +4418,7 @@ export class AdfDatabase {
   }
 
   getInboxCount(status: InboxStatus): number {
-    return (this.stmts.getInboxCountByStatus!.get(status) as { count: number }).count
+    return (this.statement('getInboxCountByStatus').get(status) as { count: number }).count
   }
 
   /** Unread tallies grouped by sender and by source, plus the oldest arrival. */
@@ -4511,20 +4428,20 @@ export class AdfDatabase {
     oldest: number | undefined
   } {
     const bySender: Record<string, number> = {}
-    for (const row of this.stmts.getInboxUnreadBySender!.all() as Array<{ sender: string; count: number }>) {
+    for (const row of this.statement('getInboxUnreadBySender').all() as Array<{ sender: string; count: number }>) {
       bySender[row.sender] = row.count
     }
     const bySource: Record<string, number> = {}
-    for (const row of this.stmts.getInboxUnreadBySource!.all() as Array<{ source: string; count: number }>) {
+    for (const row of this.statement('getInboxUnreadBySource').all() as Array<{ source: string; count: number }>) {
       bySource[row.source] = row.count
     }
-    const oldest = (this.stmts.getOldestUnreadInbox!.get() as { oldest: number | null }).oldest
+    const oldest = (this.statement('getOldestUnreadInbox').get() as { oldest: number | null }).oldest
     return { bySender, bySource, oldest: oldest ?? undefined }
   }
 
   /** True when an inbox row from this source already carries this platform message_id (dedup guard for redelivery/backfill overlap). */
   hasInboxMessage(source: string, messageId: string): boolean {
-    return this.stmts.hasInboxMessage!.get(source, messageId) !== undefined
+    return this.statement('hasInboxMessage').get(source, messageId) !== undefined
   }
 
   addInboxMessage(msg: Omit<InboxMessage, 'id'>): string {
@@ -4555,25 +4472,25 @@ export class AdfDatabase {
       msg.status,
       msg.original_message ?? null
     ]
-    this.stmts.addInboxMessage!.run(...args)
+    this.statement('addInboxMessage').run(...args)
     return id
   }
 
   /** One transaction for the whole batch. */
   updateInboxStatus(ids: readonly string[], status: InboxStatus): void {
-    const stmt = this.stmts.updateInboxStatus!
+    const stmt = this.statement('updateInboxStatus')
     this.db.transaction(() => {
       for (const id of ids) stmt.run(status, id)
     })()
   }
 
   archiveAllInbox(): number {
-    const result = this.stmts.archiveAllInbox!.run()
+    const result = this.statement('archiveAllInbox').run()
     return result.changes
   }
 
   deleteInboxMessage(id: string): boolean {
-    const result = this.stmts.deleteInboxMessage!.run(id)
+    const result = this.statement('deleteInboxMessage').run(id)
     return result.changes > 0
   }
 
@@ -4620,9 +4537,9 @@ export class AdfDatabase {
     let rows: Array<Record<string, unknown>>
 
     if (status) {
-      rows = this.stmts.getOutboxByStatus!.all(status) as typeof rows
+      rows = this.statement('getOutboxByStatus').all(status) as typeof rows
     } else {
-      rows = this.stmts.getOutboxMessages!.all() as typeof rows
+      rows = this.statement('getOutboxMessages').all() as typeof rows
     }
 
     return rows.map((row) => this.rowToOutboxMessage(row))
@@ -4630,7 +4547,7 @@ export class AdfDatabase {
 
   addOutboxMessage(msg: Omit<OutboxMessage, 'id'>): string {
     const id = nanoid()
-    this.stmts.addOutboxMessage!.run(
+    this.statement('addOutboxMessage').run(
       id,
       msg.message_id ?? null,
       msg.from,
@@ -4661,18 +4578,18 @@ export class AdfDatabase {
 
   updateOutboxStatus(id: string, status: OutboxStatus, deliveredAt?: number): void {
     if (deliveredAt !== undefined) {
-      this.stmts.updateOutboxDelivery!.run(status, deliveredAt, id)
+      this.statement('updateOutboxDelivery').run(status, deliveredAt, id)
     } else {
-      this.stmts.updateOutboxStatus!.run(status, id)
+      this.statement('updateOutboxStatus').run(status, id)
     }
   }
 
   updateOutboxDeliveryFull(id: string, status: OutboxStatus, statusCode: number | null, deliveredAt: number | null): void {
-    this.stmts.updateOutboxDeliveryFull!.run(status, statusCode, deliveredAt, id)
+    this.statement('updateOutboxDeliveryFull').run(status, statusCode, deliveredAt, id)
   }
 
   updateOutboxMeta(id: string, meta: Record<string, unknown>): void {
-    this.stmts.updateOutboxMeta!.run(JSON.stringify(meta), id)
+    this.statement('updateOutboxMeta').run(JSON.stringify(meta), id)
   }
 
   /**
@@ -4685,7 +4602,7 @@ export class AdfDatabase {
     const needle = typeof messageId === 'number' || (/^[\x20-\x7e]*$/.test(messageId) && !/["\\/]/.test(messageId))
       ? String(messageId)
       : ''
-    const row = this.stmts.findOutboxByPlatformMessageId!.get(needle, messageId, messageId) as { id: string } | undefined
+    const row = this.statement('findOutboxByPlatformMessageId').get(needle, messageId, messageId) as { id: string } | undefined
     return row?.id ?? null
   }
 
@@ -4767,14 +4684,14 @@ export class AdfDatabase {
   }
 
   getTimers(): Timer[] {
-    const rows = this.stmts.getTimers!.all() as Array<Parameters<AdfDatabase['rowToTimer']>[0]>
+    const rows = this.statement('getTimers').all() as Array<Parameters<AdfDatabase['rowToTimer']>[0]>
     return rows.map((row) => this.rowToTimer(row))
   }
 
   /** `loop` is the stream the wake dispatches to; NULL (absent) means main. */
   addTimer(schedule: TimerSchedule, nextWakeAt: number, payload?: string, scope: string[] = ['system'], lambda?: string, warm?: boolean, locked?: boolean, loop?: string): number {
     const now = Date.now()
-    const result = this.stmts.addTimer!.run(
+    const result = this.statement('addTimer').run(
       JSON.stringify(schedule), nextWakeAt, payload ?? null, JSON.stringify(scope), lambda ?? null, warm ? 1 : 0, now, locked ? 1 : 0, loop ?? null
     )
     return Number(result.lastInsertRowid)
@@ -4786,12 +4703,12 @@ export class AdfDatabase {
    * re-inserting renewals doubled the row count per fire cycle.
    */
   advanceTimer(id: number, nextWakeAt: number, runCount: number, lastFiredAt: number): boolean {
-    const result = this.stmts.advanceTimer!.run(nextWakeAt, runCount, lastFiredAt, id)
+    const result = this.statement('advanceTimer').run(nextWakeAt, runCount, lastFiredAt, id)
     return result.changes > 0
   }
 
   updateTimer(id: number, schedule: TimerSchedule, nextWakeAt: number, payload?: string, scope: string[] = ['system'], lambda?: string, warm?: boolean, locked?: boolean): boolean {
-    const result = this.stmts.updateTimer!.run(
+    const result = this.statement('updateTimer').run(
       JSON.stringify(schedule), nextWakeAt, payload ?? null, JSON.stringify(scope), lambda ?? null, warm ? 1 : 0, locked ? 1 : 0, id
     )
     return result.changes > 0
@@ -4803,13 +4720,13 @@ export class AdfDatabase {
   }
 
   deleteTimer(id: number): boolean {
-    const result = this.stmts.deleteTimer!.run(id)
+    const result = this.statement('deleteTimer').run(id)
     return result.changes > 0
   }
 
   deleteTimers(ids: number[]): number {
     if (ids.length === 0) return 0
-    return this.stmts.deleteTimers!.run(JSON.stringify(ids)).changes
+    return this.statement('deleteTimers').run(JSON.stringify(ids)).changes
   }
 
   /**
@@ -4820,8 +4737,8 @@ export class AdfDatabase {
    */
   claimTimer(id: number, expectedNextWakeAt: number, expectedRunCount: number, nextWakeAt: number | null, firedAt: number): boolean {
     const result = nextWakeAt === null
-      ? this.stmts.expireTimer!.run(expectedRunCount + 1, firedAt, id, expectedNextWakeAt, expectedRunCount)
-      : this.stmts.advanceClaimedTimer!.run(nextWakeAt, expectedRunCount + 1, firedAt, id, expectedNextWakeAt, expectedRunCount)
+      ? this.statement('expireTimer').run(expectedRunCount + 1, firedAt, id, expectedNextWakeAt, expectedRunCount)
+      : this.statement('advanceClaimedTimer').run(nextWakeAt, expectedRunCount + 1, firedAt, id, expectedNextWakeAt, expectedRunCount)
     return result.changes > 0
   }
 
@@ -4832,10 +4749,10 @@ export class AdfDatabase {
     const stamp = this.changeStamp()
     const nextWake = stamp !== null && this.timerWake?.stamp === stamp
       ? this.timerWake.nextWake
-      : this.stmts.getNextTimerWake!.get() as number | undefined
+      : this.statement('getNextTimerWake').get() as number | undefined
     if (stamp !== null) this.timerWake = { stamp, nextWake }
     if (nextWake === undefined || nextWake > now) return []
-    const rows = this.stmts.getDueTimers!.all(nextWake, now) as Array<Parameters<AdfDatabase['rowToTimer']>[0]>
+    const rows = this.statement('getDueTimers').all(nextWake, now) as Array<Parameters<AdfDatabase['rowToTimer']>[0]>
     return rows.map((row) => this.rowToTimer(row))
   }
 
@@ -4844,7 +4761,7 @@ export class AdfDatabase {
   // ===========================================================================
 
   readFile(path: string): FileEntry | null {
-    const row = this.stmts.readFile!.get(path) as
+    const row = this.statement('readFile').get(path) as
       | {
           content: Buffer
           mime_type: string | null
@@ -4874,33 +4791,33 @@ export class AdfDatabase {
     const now = new Date().toISOString()
     const size = content.length
 
-    const exists = this.stmts.fileExists!.get(path)
+    const exists = this.statement('fileExists').get(path)
 
     if (exists) {
-      this.stmts.updateFile!.run(content, mimeType ?? null, size, now, path)
+      this.statement('updateFile').run(content, mimeType ?? null, size, now, path)
     } else {
-      this.stmts.writeFile!.run(path, content, mimeType ?? null, size, protection ?? 'none', now, now)
+      this.statement('writeFile').run(path, content, mimeType ?? null, size, protection ?? 'none', now, now)
     }
   }
 
   deleteFile(path: string): boolean {
-    const result = this.stmts.deleteFile!.run(path)
+    const result = this.statement('deleteFile').run(path)
     return result.changes > 0
   }
 
   /** null means the path is free. Compare BLOB bytes inside SQLite. */
   fileContentEquals(path: string, content: Buffer): boolean | null {
-    const result = this.stmts.fileContentEquals!.get(content.length, content, path) as { same: number } | undefined
+    const result = this.statement('fileContentEquals').get(content.length, content, path) as { same: number } | undefined
     return result ? result.same === 1 : null
   }
 
   /** Existence without reading the BLOB — the row's content can be megabytes. */
   fileExists(path: string): boolean {
-    return this.stmts.fileExists!.get(path) !== undefined
+    return this.statement('fileExists').get(path) !== undefined
   }
 
   getFileMeta(path: string): { path: string; mime_type: string | null; size: number; protection: FileProtectionLevel; authorized: boolean; created_at: string; updated_at: string } | null {
-    const row = this.stmts.getFileMeta!.get(path) as { path: string; mime_type: string | null; size: number; protection: FileProtectionLevel; authorized: number; created_at: string; updated_at: string } | undefined
+    const row = this.statement('getFileMeta').get(path) as { path: string; mime_type: string | null; size: number; protection: FileProtectionLevel; authorized: number; created_at: string; updated_at: string } | undefined
     if (!row) return null
     return { ...row, authorized: !!row.authorized }
   }
@@ -4911,7 +4828,7 @@ export class AdfDatabase {
    */
   listFiles(): FileListEntry[] {
     const stamp = this.changeStamp()
-    const rows = stamp !== null && this.fileList?.stamp === stamp ? this.fileList.rows : this.stmts.listFiles!.all()
+    const rows = stamp !== null && this.fileList?.stamp === stamp ? this.fileList.rows : this.statement('listFiles').all()
     if (stamp !== null) this.fileList = { stamp, rows }
     return this.fileListEntries(rows)
   }
@@ -4960,39 +4877,39 @@ export class AdfDatabase {
   }
 
   renameFile(oldPath: string, newPath: string): boolean {
-    const exists = this.stmts.fileExists!.get(newPath)
+    const exists = this.statement('fileExists').get(newPath)
     if (exists) {
       throw new Error(`File already exists: ${newPath}`)
     }
     const now = new Date().toISOString()
-    const result = this.stmts.renameFile!.run(newPath, now, oldPath)
+    const result = this.statement('renameFile').run(newPath, now, oldPath)
     return result.changes > 0
   }
 
   /** Move every file under `from/` to `to/`. Both are folder paths without a trailing slash. */
   renameFolder(from: string, to: string): number {
-    return this.stmts.renameFolder!.run({ from, to, now: new Date().toISOString() }).changes
+    return this.statement('renameFolder').run({ from, to, now: new Date().toISOString() }).changes
   }
 
   setFileProtection(path: string, protection: FileProtectionLevel): boolean {
     const now = new Date().toISOString()
-    const result = this.stmts.setFileProtection!.run(protection, now, path)
+    const result = this.statement('setFileProtection').run(protection, now, path)
     return result.changes > 0
   }
 
   getFileProtection(path: string): FileProtectionLevel | null {
-    const row = this.stmts.getFileProtection!.get(path) as { protection: FileProtectionLevel } | undefined
+    const row = this.statement('getFileProtection').get(path) as { protection: FileProtectionLevel } | undefined
     return row?.protection ?? null
   }
 
   getFileAuthorized(path: string): boolean {
-    const row = this.stmts.getFileAuthorized!.get(path) as { authorized: number } | undefined
+    const row = this.statement('getFileAuthorized').get(path) as { authorized: number } | undefined
     return !!row?.authorized
   }
 
   setFileAuthorized(path: string, authorized: boolean): boolean {
     const now = new Date().toISOString()
-    const result = this.stmts.setFileAuthorized!.run(authorized ? 1 : 0, now, path)
+    const result = this.statement('setFileAuthorized').run(authorized ? 1 : 0, now, path)
     return result.changes > 0
   }
 
@@ -5001,7 +4918,7 @@ export class AdfDatabase {
   // ===========================================================================
 
   insertTask(id: string, tool: string, args: string, origin?: string, requiresAuthorization?: boolean, executorManaged?: boolean, approvalMeta?: string, loop?: string): void {
-    this.stmts.insertTask!.run(id, tool, args, 'pending', Date.now(), origin ?? null, requiresAuthorization ? 1 : 0, executorManaged ? 1 : 0, approvalMeta ?? null, loop ?? null)
+    this.statement('insertTask').run(id, tool, args, 'pending', Date.now(), origin ?? null, requiresAuthorization ? 1 : 0, executorManaged ? 1 : 0, approvalMeta ?? null, loop ?? null)
   }
 
   private mapTaskRow(row: Record<string, unknown>): TaskEntry {
@@ -5019,7 +4936,7 @@ export class AdfDatabase {
   }
 
   getTask(id: string): TaskEntry | null {
-    const row = this.stmts.getTask!.get(id) as Record<string, unknown> | undefined
+    const row = this.statement('getTask').get(id) as Record<string, unknown> | undefined
     if (!row) return null
     return this.mapTaskRow(row)
   }
@@ -5027,32 +4944,32 @@ export class AdfDatabase {
   /** False when nothing changed: the task does not exist or was cancelled (cancelled is final). */
   updateTaskStatus(id: string, status: TaskStatus, result?: string, error?: string): boolean {
     const completedAt = ['completed', 'failed', 'denied', 'cancelled'].includes(status) ? Date.now() : null
-    return this.stmts.updateTaskStatus!.run(status, result ?? null, error ?? null, completedAt, id).changes > 0
+    return this.statement('updateTaskStatus').run(status, result ?? null, error ?? null, completedAt, id).changes > 0
   }
 
   setTaskRequiresAuthorization(id: string, _value: true): void {
-    this.stmts.setTaskRequiresAuthorization!.run(id)
+    this.statement('setTaskRequiresAuthorization').run(id)
   }
 
   setTaskExecutorManaged(id: string, _value: true): void {
-    this.stmts.setTaskExecutorManaged!.run(id)
+    this.statement('setTaskExecutorManaged').run(id)
   }
 
   setTaskApprovalMeta(id: string, approvalMeta: string): void {
-    this.stmts.setTaskApprovalMeta!.run(approvalMeta, id)
+    this.statement('setTaskApprovalMeta').run(approvalMeta, id)
   }
 
   updateTaskArgs(id: string, args: string): void {
-    this.stmts.updateTaskArgs!.run(args, id)
+    this.statement('updateTaskArgs').run(args, id)
   }
 
   getTasksByStatus(status: TaskStatus, limit = -1): TaskEntry[] {
-    const rows = this.stmts.getTasksByStatus!.all(status, limit) as Record<string, unknown>[]
+    const rows = this.statement('getTasksByStatus').all(status, limit) as Record<string, unknown>[]
     return rows.map(r => this.mapTaskRow(r))
   }
 
   getAllTasks(limit: number = 200): TaskEntry[] {
-    const rows = this.stmts.getAllTasks!.all(limit) as Record<string, unknown>[]
+    const rows = this.statement('getAllTasks').all(limit) as Record<string, unknown>[]
     return rows.map(r => this.mapTaskRow(r))
   }
 
@@ -5061,11 +4978,11 @@ export class AdfDatabase {
   // ===========================================================================
 
   insertLog(level: string, origin: string | null, event: string | null, target: string | null, message: string, data?: unknown, loop?: string): void {
-    this.stmts.insertLog!.run(level, origin, event, target, message, data ? JSON.stringify(data) : null, Date.now(), loop ?? null)
+    this.statement('insertLog').run(level, origin, event, target, message, data ? JSON.stringify(data) : null, Date.now(), loop ?? null)
   }
 
   getLogs(limit: number = 500): Array<{ id: number; level: string; origin: string | null; event: string | null; target: string | null; message: string; data: string | null; created_at: number }> {
-    return this.stmts.getLogs!.all(limit) as Array<{ id: number; level: string; origin: string | null; event: string | null; target: string | null; message: string; data: string | null; created_at: number }>
+    return this.statement('getLogs').all(limit) as Array<{ id: number; level: string; origin: string | null; event: string | null; target: string | null; message: string; data: string | null; created_at: number }>
   }
 
   /**
@@ -5074,15 +4991,15 @@ export class AdfDatabase {
    * poll instead of materializing an unbounded backlog in one call.
    */
   getLogsAfterId(afterId: number, limit: number = AdfDatabase.MAX_LOGS_AFTER_ID): Array<{ id: number; level: string; origin: string | null; event: string | null; target: string | null; message: string; data: string | null; created_at: number }> {
-    return this.stmts.getLogsAfterId!.all(afterId, limit) as Array<{ id: number; level: string; origin: string | null; event: string | null; target: string | null; message: string; data: string | null; created_at: number }>
+    return this.statement('getLogsAfterId').all(afterId, limit) as Array<{ id: number; level: string; origin: string | null; event: string | null; target: string | null; message: string; data: string | null; created_at: number }>
   }
 
   clearLogs(): void {
-    this.stmts.clearLogs!.run()
+    this.statement('clearLogs').run()
   }
 
   trimLogs(maxRows: number): void {
-    this.stmts.trimLogs!.run(maxRows)
+    this.statement('trimLogs').run(maxRows)
   }
 
   // ===========================================================================
@@ -5242,7 +5159,7 @@ export class AdfDatabase {
   // ===========================================================================
 
   getDocument(): { path: string; content: string } | null {
-    const row = this.stmts.getDocumentFile!.get() as
+    const row = this.statement('getDocumentFile').get() as
       | { path: string; content: Buffer }
       | undefined
     if (!row) return null

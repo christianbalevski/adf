@@ -135,7 +135,9 @@ function meshStatusView(answer: Row | null, overlay: ClientOverlay): Row | null 
 }
 
 function fleetStatusView(answer: FleetStatusResult, overlay: ClientOverlay): FleetStatusResult {
-  const view = structuredClone(answer)
+  // Only top-level row fields are overlaid. The in-flight answer may be
+  // shared across windows, and IPC already copies the result to each client.
+  const view = { ...answer, agents: answer.agents.map(agent => ({ ...agent })) }
   overlayRows(view.agents, overlay)
   return view
 }

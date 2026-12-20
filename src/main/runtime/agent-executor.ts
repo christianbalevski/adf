@@ -1620,7 +1620,7 @@ export class AgentExecutor extends EventEmitter {
     // that serialized JSON is what ships with every request. Rebuild-only cost.
     const { groups: toolGroups, totalTokens: toolsTotalTokens } = measureToolSchemas(
       schemas.map((schema, i) => ({ schema, tool: tools[i] })),
-      (text) => this.countPromptTokens(text)
+      (text) => getTokenCounterService().countToolSchemaTokens(text, this.tokenizerProviderId())
     )
     this.toolSnapshotCache = { updatedAt, snapshot, toolGroups, toolsTotalTokens }
     return snapshot
@@ -1631,10 +1631,6 @@ export class AgentExecutor extends EventEmitter {
   private tokenizerProviderId(): string {
     // Prefer the factory type (exact tokenizer family); the settings key is opaque.
     return this.provider?.providerType || this.provider?.providerId || this.config.model?.provider || 'unknown'
-  }
-
-  private countPromptTokens(text: string): number {
-    return getTokenCounterService().countTokens(text, this.tokenizerProviderId())
   }
 
   private countDynamicInstructionTokens(text: string | undefined): number {

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { PROVIDER_TYPES, type ProviderType } from '../../shared/constants/adf-defaults'
 import { mediaKindOfMime } from '../../shared/utils/file-ref'
 import type { LLMMessage } from '../../shared/types/provider.types'
@@ -113,18 +114,34 @@ export class TokenCounterService {
     return this.countWithTokenizer(text, this.resolveTokenizer(provider, model), provider)
   }
 
+  // Many agents offer identical tools. Cache only successful counts, keyed
+  // by tokenizer and the exact provider JSON. Never hold the schema itself.
+  private readonly schemaTokens = new Map<string, number>()
+
+  countToolSchemaTokens(json: string, provider: string): number {
+    const tokenizer = this.resolveTokenizer(provider)
+    const key = tokenizer + createHash('sha256').update(json).digest('base64')
+    const hit = this.schemaTokens.get(key)
+    if (hit !== undefined) return hit
+    return this.countWithTokenizer(json, tokenizer, provider, key)
+  }
+
   /** Keep tokenizer selection stable when measurement is deferred. */
   bindTokenizer(provider: string, model?: string): (text: string) => number {
     const tokenizer = this.resolveTokenizer(provider, model)
     return (text) => text ? this.countWithTokenizer(text, tokenizer, provider) : 0
   }
 
-  private countWithTokenizer(text: string, tokenizer: TokenizerFamily, provider: string): number {
+  private countWithTokenizer(text: string, tokenizer: TokenizerFamily, provider: string, schemaKey?: string): number {
     try {
-      if (tokenizer === 'anthropic') {
-        return countWithLongRunsEstimated(text, anthropicCountTokens)
+      const tokens = tokenizer === 'anthropic'
+        ? countWithLongRunsEstimated(text, anthropicCountTokens)
+        : countWithLongRunsEstimated(text, (t) => gptTokenizer().countTokens(t))
+      if (schemaKey) {
+        if (this.schemaTokens.size >= 512) this.schemaTokens.clear()
+        this.schemaTokens.set(schemaKey, tokens)
       }
-      return countWithLongRunsEstimated(text, (t) => gptTokenizer().encode(t).length)
+      return tokens
     } catch (err) {
       console.warn(`[TokenCounter] Error counting tokens for provider ${provider}:`, err)
       // Fallback to rough estimate: ~4 characters per token

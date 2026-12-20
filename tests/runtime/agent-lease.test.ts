@@ -1088,6 +1088,20 @@ describe('a copy of a running agent (same agent id, another path) is refused', (
     expect((await studio.acquire(copy, { agentId: config.id })).ok).toBe(true)
   })
 
+  it('concurrent starts of two copies in separate runtimes cannot both win', async () => {
+    const leases = tempDir('adf-lease-simultaneous-')
+    const { original, copy, config } = original_and_copy()
+    const left = registry(leases)
+    const right = registry(leases)
+    expect((await left.acquire(original)).ok).toBe(true)
+    expect((await right.acquire(copy)).ok).toBe(true)
+    const checks = await Promise.all([
+      left.noteAgentId(original, config.id),
+      right.noteAgentId(copy, config.id),
+    ])
+    expect(checks.some(result => result?.ok === false)).toBe(true)
+  })
+
   it('a lease taken before the file was read is checked when the id is noted; a dead holder of the id does not block', async () => {
     const leases = tempDir('adf-lease-id-note-')
     const { original, copy, config } = original_and_copy()

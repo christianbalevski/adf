@@ -945,8 +945,9 @@ export class RuntimeService extends EventEmitter {
         if (RuntimeGate.tearingDown) doc.holders.clear()
         this.closeOpenDocument(doc, RuntimeGate.tearingDown ? 'shutdown' : 'released')
       }
-      // Releases the lease when the load failed (the agent is not registered).
-      await this.agentLeases?.reconcile()
+      // A registered agent still owns its lease. Only an unregistered
+      // path can have fallen out of the hosted-paths probe during this load.
+      if (!this.filePathToAgentId.has(canonicalPath)) await this.agentLeases?.reconcile()
     }
   }
 
