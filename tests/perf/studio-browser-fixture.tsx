@@ -192,10 +192,14 @@ async function sidebarRows() {
     const focused = buttons()[first]
     flushSync(() => root.render(renderAgentRows(rows.slice(1), render)))
     check(document.activeElement === focused && focused.isConnected, 'stopping an earlier agent remounted the focused row')
+    // Give the focus-induced scroll and the list change their own frame
+    // before simulating a separate jump to the end.
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
     host.scrollTop = host.scrollHeight
     for (let i = 0; i < 100 && host.lastElementChild?.textContent?.endsWith('999') !== true; i++) await delay(20)
     const last = buttons()[buttons().length - 1]
-    check(last.textContent === '999' && host.scrollHeight === 999 * 22, 'last sidebar agent unreachable after a scroll jump')
+    check(last.textContent === '999' && host.scrollHeight === 999 * 22,
+      `last sidebar agent unreachable after a scroll jump (last=${last.textContent}, top=${host.scrollTop}, height=${host.scrollHeight})`)
     last.focus()
     const next = host.querySelector<HTMLElement>('[tabindex="0"]')!
     next.focus()
