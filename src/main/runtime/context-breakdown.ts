@@ -3,7 +3,7 @@
  * pre-flight overhead fix. Token counting is injected as a pre-bound function
  * (provider-specific tokenizer) so these stay side-effect-free and testable.
  *
- * Tool figures are measured on a tool snapshot rebuild. Per-file prompt
+ * Tool figures are measured once per snapshot, on demand. Per-file prompt
  * figures are measured on the first diagnostic read of a prompt snapshot.
  */
 

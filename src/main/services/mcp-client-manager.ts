@@ -325,6 +325,7 @@ export class McpClientManager extends EventEmitter {
         const args = managed.config.args?.map(expandHome)
 
         const { StdioClientTransport } = mcpStdio()
+        const env = inheritableEnv()
         transport = new StdioClientTransport({
           command,
           args,
@@ -332,8 +333,8 @@ export class McpClientManager extends EventEmitter {
           // ELECTRON_RUN_AS_NODE only for Studio's executable running a server
           // file it ships (bundled-mcp-servers.ts) — decided from the command
           // line, never settable through config env.
-          env: bundledMcpSpawnEnv(command, args, inheritableEnv(), managed.config.env ?? {})
-            ?? { ...inheritableEnv(), ...filterBlockedEnv(managed.config.env ?? {}) },
+          env: bundledMcpSpawnEnv(command, args, env, managed.config.env ?? {})
+            ?? { ...env, ...filterBlockedEnv(managed.config.env ?? {}) },
           stderr: 'pipe',
           cwd: this.scratchDir
         })
