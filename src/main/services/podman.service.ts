@@ -402,7 +402,7 @@ function browserControlScript(chromium: string, identity: BrowserHostIdentity, c
   const timeout = browserStartTimeout(containerName)
   // Use Mesa llvmpipe in guests without a virtual GPU.
   const graphics = vm
-    ? '--use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-webgl --disable-gpu-watchdog --disable-background-networking --disable-component-update --renderer-process-limit=2'
+    ? '--use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-webgl --disable-gpu-compositing --disable-gpu-rasterization --disable-features=Vulkan --disable-gpu-watchdog --disable-background-networking --disable-component-update --renderer-process-limit=2'
     : '--enable-unsafe-swiftshader'
   return `#!/bin/sh
 # ADF managed browser control. Written by ADF Studio on every desktop start.
