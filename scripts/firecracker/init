@@ -9,6 +9,11 @@ mkdir -p /dev/shm /dev/pts
 mount -t tmpfs tmpfs /dev/shm
 mount -t devpts devpts /dev/pts
 ip link set lo up
+# OCI normally supplies this at runtime. The ext4 guest needs local
+# resolution for websockify and MCP callbacks even without a DNS server.
+if [ ! -s /etc/hosts ]; then
+    printf '127.0.0.1 localhost\n::1 localhost ip6-localhost\n' >/etc/hosts
+fi
 if [ -n "${ADF_DNS:-}" ]; then
     ip address add 192.0.2.2/30 dev eth0
     ip link set eth0 up
