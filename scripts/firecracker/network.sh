@@ -1,19 +1,31 @@
 #!/bin/sh
 # Runs in the supervisor's private network namespace before the VMM starts.
-# Only an established reply can reach the guest. No guest packet is input
-# to the supervisor, even if the guest replaces its own firewall or routes.
+# Accept only replies, including QEMU control traffic initiated by the
+# supervisor. An offline TAP has neither a forwarding rule nor an uplink.
 set -eu
 ip tuntap add dev adftap mode tap user 65532
 ip address add 192.0.2.1/30 dev adftap
+control=''
+if [ "$2" = qemu ]; then
+  control='iifname "adftap" ip saddr 192.0.2.2 ip daddr 192.0.2.1 tcp sport 5050 ct state established accept'
+fi
 nft -f - <<RULES
 table inet adf {
   chain input {
     type filter hook input priority filter; policy drop;
     iifname lo accept
+    $control
     iifname "eth0" ct state established,related accept
   }
   chain forward {
     type filter hook forward priority filter; policy drop;
+  }
+}
+RULES
+if [ -n "$1" ]; then
+nft -f - <<RULES
+table inet adf {
+  chain forward {
     iifname "eth0" oifname "adftap" ip daddr 192.0.2.2 ct state established,related accept
     iifname "adftap" oifname "eth0" ip saddr 192.0.2.2 jump outbound
   }
@@ -28,4 +40,5 @@ table inet adf {
   }
 }
 RULES
+fi
 ip link set adftap up

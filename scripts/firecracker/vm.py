@@ -1,4 +1,4 @@
-"""ADF microVM. The supervisor only initiates vsock connections.
+"""ADF microVM. Only the supervisor initiates control connections.
 The guest handles requests in separate processes and reaps orphans as PID 1.
 """
 import base64
@@ -195,8 +195,9 @@ def guest():
             pass
 
     signal.signal(signal.SIGCHLD, reap)
-    with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as listener:
-        listener.bind((socket.VMADDR_CID_ANY, PORT))
+    tap = os.environ.pop("ADF_TAP", None) == "1"
+    with socket.socket(socket.AF_INET if tap else socket.AF_VSOCK, socket.SOCK_STREAM) as listener:
+        listener.bind(("192.0.2.2" if tap else socket.VMADDR_CID_ANY, PORT))
         listener.listen()
         while True:
             conn, _ = listener.accept()
@@ -214,6 +215,8 @@ def guest():
 
 
 def connect():
+    if os.getenv("ADF_VM_VMM") == "qemu":
+        return socket.create_connection(("192.0.2.2", PORT), timeout=2)
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         sock.settimeout(2)
@@ -237,36 +240,89 @@ def probe(op):
         return data.decode()
 
 
+def jail(config):
+    # Never let the previous VMM supply paths to a privileged restart.
+    # /srv/jailer is a new, private tmpfs on every container start.
+    root = Path("/srv/jailer/firecracker/adf/root")
+    root.mkdir(parents=True)
+    # The jailer takes ownership of /run and resets its permissions.
+    # Keep the group-accessible vsock directory separate.
+    for source in ("guest.ext4", "kernel", "run"):
+        target = root / ("control" if source == "run" else source)
+        if source == "run":
+            target.mkdir()
+        else:
+            target.touch()
+        subprocess.run(["mount", "--bind", os.path.abspath(source), target], check=True)
+    config["vsock"]["uds_path"] = "/control/vsock"
+    (root / "config.json").write_text(json.dumps(config))
+    return ["./jailer", "--id", "adf", "--exec-file", "/opt/adf/firecracker",
+            "--uid", "65532", "--gid", "65532", "--", "--no-api", "--config-file", "config.json"]
+
+
+def qemu(args, ram):
+    arch = os.uname().machine
+    machine, bus = {"aarch64": ("virt,gic-version=3", "device"), "x86_64": ("q35", "pci")}[arch]
+    return [f"qemu-system-{arch}", "-machine", machine, "-accel", "tcg", "-cpu", "max",
+            "-m", ram, "-nodefaults", "-no-user-config", "-display", "none", "-no-reboot",
+            "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
+            "-kernel", "kernel", "-append", args + " ADF_TAP=1",
+            "-drive", "if=none,id=root,file=guest.ext4,format=raw",
+            "-device", f"virtio-blk-{bus},drive=root",
+            "-netdev", "tap,id=net,ifname=adftap,script=no,downscript=no",
+            "-device", f"virtio-net-{bus},netdev=net"]
+
+
+def drop_privileges(gid):
+    os.setgroups([])
+    os.setgid(gid)
+    os.setuid(65532)
+
+
 def boot():
-    online = os.getenv("ADF_VM_NETWORK") == "public"
-    config = {
-        "boot-source": {"kernel_image_path": "kernel", "boot_args":
-                        "root=/dev/vda rw rootwait init=/opt/adf/init reboot=k panic=1 8250.nr_uarts=0"},
-        "drives": [{"drive_id": "rootfs", "path_on_host": "guest.ext4",
-                    "is_root_device": True, "is_read_only": False}],
-        "machine-config": {"vcpu_count": 1, "mem_size_mib": int(os.environ["ADF_VM_RAM"])},
-        "vsock": {"guest_cid": 3, "uds_path": SOCKET},
-    }
-    if online:
+    mode = os.environ["ADF_VM_VMM"]
+    if mode not in ("firecracker", "jailer", "qemu"):
+        raise ValueError("Unknown virtual machine monitor")
+    ram = os.environ["ADF_VM_RAM"]
+    args = "root=/dev/vda rw rootwait init=/opt/adf/init reboot=k panic=1 8250.nr_uarts=0"
+    dns = ""
+    if os.environ["ADF_VM_NETWORK"] == "public":
         servers = (line.split()[1] for line in Path("/etc/resolv.conf").read_text().splitlines()
                    if line.startswith("nameserver ") and ":" not in line)
         dns = ipaddress.IPv4Address(next(servers))
         if dns.is_loopback or dns.is_link_local or dns.is_unspecified or dns.is_multicast:
             raise ValueError("The engine needs a routable IPv4 DNS server")
-        subprocess.run(["./network.sh", str(dns)], check=True)
-        config["network-interfaces"] = [{"iface_id": "eth0", "host_dev_name": "adftap"}]
-        config["boot-source"]["boot_args"] += f" ADF_DNS={dns}"
+        args += f" ADF_DNS={dns}"
+    if dns or mode == "qemu":
+        subprocess.run(["./network.sh", str(dns), mode], check=True)
 
-    # Device setup is over. The VMM runs with no capabilities, under a
-    # dedicated UID with access to its own disk, TAP and KVM device only.
-    os.setgroups([])
-    os.setgid(os.stat("/dev/kvm").st_gid)
-    os.setuid(65532)
+    if mode == "qemu":
+        drop_privileges(65532)
+        command = qemu(args, ram)
+    else:
+        config = {
+            "boot-source": {"kernel_image_path": "kernel", "boot_args": args},
+            "drives": [{"drive_id": "rootfs", "path_on_host": "guest.ext4",
+                        "is_root_device": True, "is_read_only": False}],
+            "machine-config": {"vcpu_count": 1, "mem_size_mib": int(ram)},
+            "vsock": {"guest_cid": 3, "uds_path": SOCKET},
+        }
+        if dns:
+            config["network-interfaces"] = [{"iface_id": "eth0", "host_dev_name": "adftap"}]
+        if mode == "jailer":
+            command = jail(config)
+        else:
+            drop_privileges(os.stat("/dev/kvm").st_gid)
+            Path("run/config.json").write_text(json.dumps(config))
+            command = ["./firecracker", "--no-api", "--config-file", "run/config.json"]
+        Path(SOCKET).unlink(missing_ok=True)
+
     os.umask(0o007)
-    Path(SOCKET).unlink(missing_ok=True)
-    Path("run/config.json").write_text(json.dumps(config))
-    vm = subprocess.Popen(["./firecracker", "--no-api", "--config-file", "run/config.json"],
-                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    vm = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+    if mode == "jailer":
+        # Jailer itself drops privileges before exec. PID 1 also drops them
+        # before communicating with the guest or handling shutdown.
+        drop_privileges(65532)
 
     def stop(*_):
         try:

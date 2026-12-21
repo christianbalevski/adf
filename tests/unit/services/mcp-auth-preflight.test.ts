@@ -210,7 +210,7 @@ describe('runMcpAuthPreflight', () => {
 
 import { extractLoopbackPort, startLoopbackTunnel } from '../../../src/main/services/mcp-auth-preflight'
 import { createServer as createNetServer, connect as netConnect, type AddressInfo } from 'net'
-import { mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'fs'
+import { rmSync, mkdtempSync, writeFileSync, chmodSync, readFileSync, existsSync } from 'fs'
 import { tmpdir } from 'os'
 import { join as joinPath } from 'path'
 
@@ -335,6 +335,26 @@ posixOnly('startLoopbackTunnel', () => {
 })
 
 posixOnly('runMcpAuthPreflight container mode', () => {
+  it('keeps an automatically detected callback away from an unrelated listener', async () => {
+    const dir = mkdtempSync(joinPath(tmpdir(), 'adf-callback-'))
+    const podmanBin = joinPath(dir, 'podman')
+    const holder = createNetServer()
+    await new Promise<void>(resolve => holder.listen(0, '127.0.0.1', resolve))
+    try {
+      const port = (holder.address() as AddressInfo).port
+      const redirect = encodeURIComponent(`http://127.0.0.1:${port}/callback`)
+      writeFileSync(podmanBin, `#!/bin/sh\necho 'https://auth.example.com/?redirect_uri=${redirect}'\nsleep 2`, { mode: 0o755 })
+      const io = makeIO({ startupGraceMs: 10 })
+      await expect(runMcpAuthPreflight(serverCfg(''), {
+        container: { podmanBin, containerName: 'adf-fc-' + 'a'.repeat(64), command: 'node', args: [] },
+      }, io)).rejects.toThrow('already using that port')
+      expect(io.opened).toEqual([])
+    } finally {
+      holder.close()
+      rmSync(dir, { force: true, recursive: true })
+    }
+  })
+
   it('passes the crossing env via a 0600 --env-file (never on argv) and reaps it after the child exits', async () => {
     const dir = mkdtempSync(joinPath(tmpdir(), 'adf-container-preflight-'))
     const argvFile = joinPath(dir, 'argv.txt')

@@ -333,6 +333,8 @@ export async function runMcpAuthPreflight(
   // reach the browser) and headless; on this computer with a dialog, the
   // server opens the browser itself and the dialog offers the link again.
   const autoOpen = !!opts.container || !io.waitForUser
+  let failTunnel: (error: unknown) => void
+  let callbackReady = !opts.container
   let authUrlOpened = false
   let scrapedUrl: string | null = null
   let graceElapsed = false
@@ -352,12 +354,17 @@ export async function runMcpAuthPreflight(
             try {
               await startTunnel(port)
             } catch (err) {
-              log(`[MCP] Auth tunnel failed: ${err instanceof Error ? err.message : String(err)} — the OAuth callback will not reach the container.`)
+              // Opening the URL would deliver the authorization code to
+              // whichever process already owns the callback port.
+              failTunnel(err)
+              return
             }
           } else {
             log('[MCP] Auth preflight: no loopback callback detected in auth URL — proceeding without a tunnel (device-code flows need none)')
           }
         }
+        if (tunnelClosed || processState.earlyExit) return
+        callbackReady = true
         log(`[MCP] Auth preflight: opening auth URL in browser: ${url}`)
         await Promise.resolve(io.openUrl(url))
       })().catch(() => { /* best effort */ })
@@ -413,9 +420,10 @@ export async function runMcpAuthPreflight(
         cleanupEnvFile()
         fn()
       }
+      failTunnel = error => settle(() => reject(error))
       const timer = setTimeout(() => {
         const minutes = Math.round(timeoutMs / 60_000)
-        const urlHint = scrapedUrl && !io.waitForUser
+        const urlHint = callbackReady && scrapedUrl && !io.waitForUser
           ? ` Authorization URL: ${scrapedUrl} — complete it in a browser, then call mcp_restart.`
           : ''
         settle(() => reject(new Error(io.waitForUser
@@ -427,7 +435,7 @@ export async function runMcpAuthPreflight(
       // The dialog appears once the command has survived the startup grace.
       const dialogTimer = setTimeout(() => {
         if (!io.waitForUser || settled) return
-        void io.waitForUser({ serverName, authUrl: () => scrapedUrl, signal: finished.signal })
+        void io.waitForUser({ serverName, authUrl: () => callbackReady ? scrapedUrl : null, signal: finished.signal })
           .catch((err) => log(`[MCP] Sign-in dialog for "${serverName}" failed: ${err instanceof Error ? err.message : String(err)}`))
           .then(() => settle(() => reject(new Error(`Sign-in to "${serverName}" was cancelled. It is not signed in.`))))
       }, graceMs)

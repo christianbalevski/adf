@@ -31,6 +31,7 @@ const sizeBytes = (value: string): number =>
   value.endsWith('m') ? Number(value.slice(0, -1)) * 1024 * 1024 : Number(value)
 
 export class FakePodman {
+  vmMonitor = ''
   readonly containers = new Map<string, FakeContainer>()
   readonly calls: string[][] = []
   /** What `podman info` lists as cgroup controllers; unset = `info` fails. */
@@ -107,6 +108,7 @@ export class FakePodman {
       return ok('')
     }
     if (cmd === 'info' && args[2] === '{{.Host.CgroupControllers}}' && this.controllers) return ok(`[${this.controllers.join(' ')}]`)
+    if (cmd === 'image' && rest[0] === 'inspect' && args.some(a => a.includes('io.adf.vmm'))) return ok(this.vmMonitor)
     if (cmd === 'image' && rest[0] === 'exists') return ok()
     if (cmd === 'run') {
       const name = args[args.indexOf('--name') + 1]

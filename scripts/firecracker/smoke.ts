@@ -6,8 +6,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import WebSocket from 'ws'
 import { PodmanService, isolatedContainerName } from '../../src/main/services/podman.service'
+import { runMcpAuthPreflight } from '../../src/main/services/mcp-auth-preflight'
 import { PodmanStdioTransport } from '../../src/main/services/podman-stdio-transport'
-import { vmNetwork, firecrackerImage } from '../../src/main/services/firecracker'
+import { vmMonitor, vmNetwork, firecrackerImage } from '../../src/main/services/firecracker'
 
 async function checkStdio(podmanBin: string, containerName: string) {
   // Exercise the actual MCP transport, including the private env file, stdin
@@ -49,7 +50,7 @@ async function smoke() {
   const service = new PodmanService()
   const name = isolatedContainerName('smoke', id)
   const run = async (command: string) => {
-    const result = await service.execInContainer(name, '/workspace', command, 90000)
+    const result = await service.execInContainer(name, '/workspace', command, 330000)
     assert.equal(result.code, 0, command + ' ' + result.stderr)
     return result.stdout
   }
@@ -64,11 +65,34 @@ async function smoke() {
       await run('curl -fsS --max-time 12 https://example.com >/dev/null && npm view is-number version --fetch-retries=0 --fetch-timeout=12000 && python3 -c "import six"')
       await run('! curl --connect-timeout 2 -s http://192.0.2.1/')
     } else {
-      await run('test -z "$(ip route)"')
+      await run('test -z "$(ip route show default)"')
     }
     const bin = await service.findPodman()
     assert.ok(bin)
     await checkStdio(bin, name)
+    if (process.env.ADF_SMOKE_DEX) {
+      await service.copyToContainer(process.env.ADF_SMOKE_DEX, '/workspace/issuer', name)
+      await service.copyToContainer(join(__dirname, 'check-oauth.py'), '/workspace/oauth.py', name)
+      await run('chmod 700 issuer/dex && mkdir -m 700 home')
+      const command = 'python3'
+      const args = ['/workspace/oauth.py']
+      await runMcpAuthPreflight({ name: 'dex', transport: 'stdio', command, args }, {
+        container: { podmanBin: bin, containerName: name, command, args, home: '/workspace/home' },
+      }, {
+        log: () => {},
+        waitForExitTimeoutMs: 120000,
+        openUrl: async url => {
+          const callback = new URL(await run('python3 oauth.py authorize'))
+          const expected = new URL(url).searchParams.get('redirect_uri')
+          assert.equal(callback.protocol, 'http:')
+          assert.equal(callback.hostname, '127.0.0.1')
+          assert.equal(callback.origin + callback.pathname, expected)
+          const response = await fetch(callback, { redirect: 'error', signal: AbortSignal.timeout(20000) })
+          assert.equal(response.status, 200)
+        },
+      })
+      console.log('Dex sign-in completed through the MCP callback tunnel')
+    }
     const data = Buffer.from([1, 0, 255, 128])
     await writeFile(join(dir, 'in'), data)
     await service.copyToContainer(join(dir, 'in'), '/workspace/data', name)
@@ -79,6 +103,8 @@ async function smoke() {
     await service.browserReady(name)
     await service.ensureManagedBrowserUp(name)
     console.log(await run('adf-browser status && curl -fsS http://127.0.0.1:9222/json/version | jq .Browser && xdotool getdisplaygeometry && scrot /tmp/adf-screen.png'))
+    await service.copyToContainer(join(__dirname, 'check-webgl.py'), '/workspace/check-webgl.py', name)
+    console.log(await run('python3 check-webgl.py'))
     const port = await service.getNovncHostPort(name)
     assert.ok(port)
     const page = await fetch(`http://127.0.0.1:${port}/vnc.html`, { signal: AbortSignal.timeout(15000) })
@@ -98,7 +124,8 @@ async function smoke() {
     await service.ensureIsolatedRunning('smoke', id, [], undefined, false)
     await service.copyFromContainer('/workspace/data', join(dir, 'after-restart'), name)
     assert.deepEqual(await readFile(join(dir, 'after-restart')), data)
-    console.log('Firecracker smoke passed', vmNetwork())
+    if (process.env.ADF_SMOKE_DEX) await run('test -s home/token.json && test "$(stat -c %a home/token.json)" = 600')
+    console.log(vmMonitor(), 'smoke passed', vmNetwork())
   } finally {
     service.beginShutdown()
     await service.pendingStarts()

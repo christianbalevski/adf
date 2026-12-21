@@ -10,7 +10,7 @@ import { startLoopbackTunnel } from './container-loopback'
  */
 
 import { createHash } from 'crypto'
-import { containerExec, firecrackerImage, firecrackerName, vmNetwork, isFirecracker, readyVm, startVm, verifyVm, vmClient, vmCopy } from './firecracker'
+import { containerExec, firecrackerImage, firecrackerName, vmMonitor, vmNetwork, isFirecracker, readyVm, startVm, verifyVm, vmClient, vmCopy } from './firecracker'
 import { removeSpareRecord, spareLabel, spareOwner, sparePrefix, type AgentOwner, type Spare } from './compute-pool'
 import { IsolatedCompute, onlyKeepalive } from './isolated-compute'
 import { environmentRecipe, PodmanImages } from './podman-image'
@@ -400,10 +400,9 @@ const shellWriteFile = (path: string, content: string | Buffer): string =>
 function browserControlScript(chromium: string, identity: BrowserHostIdentity, containerName: string): string {
   const vm = isFirecracker(containerName)
   const timeout = browserStartTimeout(containerName)
-  // The guest has no virtual GPU. Avoid repeated graphics process crashes
-  // on ARM builds where SwiftShader cannot initialize.
+  // Use Mesa llvmpipe in guests without a virtual GPU.
   const graphics = vm
-    ? '--disable-gpu --disable-software-rasterizer --disable-background-networking --disable-component-update --renderer-process-limit=2'
+    ? '--use-gl=angle --use-angle=gl --ignore-gpu-blocklist --enable-webgl --disable-gpu-watchdog --disable-background-networking --disable-component-update --renderer-process-limit=2'
     : '--enable-unsafe-swiftshader'
   return `#!/bin/sh
 # ADF managed browser control. Written by ADF Studio on every desktop start.
@@ -1294,7 +1293,7 @@ export class PodmanService extends EventEmitter {
   }
 
   private async poolRecipe(bin: string, vm: boolean): Promise<string> {
-    if (vm) return JSON.stringify([firecrackerImage(), vmNetwork(), this._getSettings().containerMemoryMb])
+    if (vm) return JSON.stringify([firecrackerImage(), vmMonitor(), vmNetwork(), this._getSettings().containerMemoryMb])
     const cfg = this._getSettings()
     const base = cfg.containerImage || DEFAULT_SETTINGS.containerImage
     const image = await this.execStatus(bin, ['image', 'inspect', '--format', '{{.Id}}', base])
@@ -1350,6 +1349,7 @@ export class PodmanService extends EventEmitter {
     const vm = isFirecracker(name)
     if (vm) {
       firecrackerImage()
+      vmMonitor()
       vmNetwork()
     }
     await this.isolated.use(name, async () => {
@@ -2094,7 +2094,7 @@ export class PodmanService extends EventEmitter {
       const inspect = await this.execStatus(bin, ['container', 'inspect', containerName, '--format', '{{.State.Running}}'])
       if (inspect.code) {
         this.clearRunCaches(containerName)
-        this.setPhase(containerName, 'provisioning', 'Booting Firecracker', identity.kind === 'agent' ? identity.agentId : undefined)
+        this.setPhase(containerName, 'provisioning', 'Booting virtual machine', identity.kind === 'agent' ? identity.agentId : undefined)
         const settings = this._getSettings()
         const memory = containerMemoryArgs(settings)
         await startVm(run, containerName, labels, memory, containerMemoryLimitMb(settings.containerMemoryMb))
@@ -2102,7 +2102,7 @@ export class PodmanService extends EventEmitter {
         this.clearRunCaches(containerName)
         await verifyVm(run, containerName)
         const result = await run(['start', containerName], 120_000)
-        if (result.code) throw new Error(result.stderr || 'Firecracker could not start. Check KVM access.')
+        if (result.code) throw new Error(result.stderr || 'Virtual machine could not start. Check engine access.')
       }
       await readyVm(run, containerName)
       this.setPhase(containerName, 'ready', undefined, identity.kind === 'agent' ? identity.agentId : undefined)

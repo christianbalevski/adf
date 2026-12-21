@@ -10,7 +10,17 @@ RUN chmod 755 /opt/adf/init
 FROM docker.io/library/debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends python3 iproute2 nftables e2fsprogs libcap2 && rm -rf /var/lib/apt/lists/*
 WORKDIR /opt/adf
-COPY firecracker kernel vm.py network.sh ./
-RUN chmod 755 firecracker network.sh && install -d -o 65532 -g 0 -m 2750 /opt/adf/run
 RUN --mount=type=bind,from=guest,target=/rootfs mkfs.ext4 -F -d /rootfs guest.ext4 4G && chown 65532:65532 guest.ext4 && chmod 600 guest.ext4
+ARG VMM
+LABEL io.adf.vmm=$VMM
+COPY vm.py network.sh ./
+COPY bin/ ./
+RUN chmod 755 network.sh && install -d -o 65532 -g 0 -m 2750 /opt/adf/run && \
+    case "$VMM" in \
+      jailer) chmod 755 jailer firecracker && version="$(./jailer --version | head -1 | awk '{print $2}')" && test -n "$version" && test "$version" = "$(./firecracker --version | head -1 | awk '{print $2}')" ;; \
+      firecracker) chmod 755 firecracker ;; \
+      qemu) case "$(dpkg --print-architecture)" in arm64) arch=arm ;; amd64) arch=x86 ;; *) exit 1 ;; esac && \
+        apt-get update && apt-get install -y --no-install-recommends "qemu-system-$arch" && rm -rf /var/lib/apt/lists/* ;; \
+      *) exit 1 ;; \
+    esac
 ENTRYPOINT ["/usr/bin/python3", "-I", "/opt/adf/vm.py", "boot"]

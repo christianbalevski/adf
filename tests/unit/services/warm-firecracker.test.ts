@@ -19,6 +19,7 @@ beforeEach(async () => {
   leases = await mkdtemp(join(tmpdir(), 'adf-warm-'))
   vi.stubEnv('ADF_LEASE_DIR', leases)
   vi.stubEnv('ADF_FIRECRACKER_NETWORK', undefined)
+  vi.stubEnv('ADF_FIRECRACKER_VMM', undefined)
   vi.stubEnv('ADF_FIRECRACKER_AGENTS', id + ',' + next)
   vi.stubEnv('ADF_FIRECRACKER_IMAGE', image)
   vi.stubEnv('ADF_COMPUTE_WARM', '1')
@@ -132,6 +133,28 @@ describe('single-use warm compute', () => {
 })
 
 describe('Firecracker placement', () => {
+  it.each(['qemu', 'jailer'])('gates %s privileges on a matching local image and checks restart policy', async mode => {
+    const { service, fake, start } = setup()
+    vi.stubEnv('ADF_COMPUTE_WARM', '0')
+    vi.stubEnv('ADF_FIRECRACKER_VMM', mode)
+    await expect(start(id)).rejects.toThrow('Expected a ' + mode)
+    expect(fake.calls.some(a => a[0] === 'run')).toBe(false)
+    fake.vmMonitor = mode
+    await start(id)
+    const launch = fake.calls.find(a => a[0] === 'run')!
+    expect(launch).toContain('--network=none')
+    expect(launch).not.toContain('--privileged')
+    expect(launch.includes('--device=/dev/kvm')).toBe(mode === 'jailer')
+    expect(launch.includes('--cap-add=SYS_ADMIN')).toBe(mode === 'jailer')
+    expect(launch.includes('--device=/dev/net/tun')).toBe(mode === 'qemu')
+    expect(launch.includes('--cap-add=NET_ADMIN')).toBe(mode === 'qemu')
+    await service.stopContainer(isolatedContainerName('worker', id))
+    vi.stubEnv('ADF_FIRECRACKER_VMM', 'firecracker')
+    await expect(start(id)).rejects.toThrow('Cannot verify')
+    expect(fake.calls.some(a => a[0] === 'start')).toBe(false)
+    service.beginShutdown()
+  })
+
   it('keeps shared MCP independent and routes isolated commands through the guest only', async () => {
     vi.stubEnv('ADF_COMPUTE_WARM', '0')
     const { service, fake } = setup()
