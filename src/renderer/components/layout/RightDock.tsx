@@ -36,7 +36,7 @@ const DOCK_TABS_CHAT_IN_CENTER: readonly RightPanel[] = ['overview', 'inbox', 'f
  * With `chatPlacement: 'center'` the Loops tab moves to the center stage and
  * the dock renders without it — every other tab, and manual collapse, unchanged.
  */
-export function RightDock({ reserveWindowControls = false, compact = false }: { reserveWindowControls?: boolean; compact?: boolean }) {
+export function RightDock({ reserveWindowControls = false, compact = false, previewOverview = false }: { reserveWindowControls?: boolean; compact?: boolean; previewOverview?: boolean }) {
   const storedChatInCenter = useAppStore(selectChatInCenter)
   const showMeshGraph = useAppStore(s => s.showMeshGraph)
   const chatInCenter = compact ? !showMeshGraph : storedChatInCenter
@@ -49,6 +49,7 @@ export function RightDock({ reserveWindowControls = false, compact = false }: { 
   const compactSubTab = useCompactNavigationStore(s => s.agentSubTab)
   const selectedPanel = compact ? compactPanel : storedPanel
   const rightPanel = chatInCenter && selectedPanel === 'loop' ? 'overview' : selectedPanel
+  const showPreview = previewOverview && rightPanel !== 'overview'
   const setRightPanel = storedSetPanel
   const agentSubTab = compact ? compactSubTab : storedSubTab
   const setAgentSubTab = storedSetSubTab
@@ -102,7 +103,7 @@ export function RightDock({ reserveWindowControls = false, compact = false }: { 
               key={tab}
               onClick={() => setRightPanel(tab)}
               className={`px-2.5 text-xs font-medium whitespace-nowrap ${
-                rightPanel === tab
+                (previewOverview ? 'overview' : rightPanel) === tab
                   ? 'text-[var(--adf-ui-text)] border-b-2 border-[var(--adf-ui-text)]'
                   : 'text-[var(--adf-ui-text-muted)] border-b-2 border-transparent hover:text-[var(--adf-ui-text)]'
               }`}
@@ -124,7 +125,7 @@ export function RightDock({ reserveWindowControls = false, compact = false }: { 
         </div>
       </div>
       {/* Agent sub-tabs */}
-      {rightPanel === 'agent' && (
+      {!showPreview && rightPanel === 'agent' && (
         <div data-dock-subtabs className="flex border-b border-hairline bg-surface-0">
           {(['timers', 'identity', 'skills', 'config'] as const).map((sub) => (
             <button
@@ -144,7 +145,7 @@ export function RightDock({ reserveWindowControls = false, compact = false }: { 
       {/* Panel content */}
       <div
         ref={contentRef}
-        className="flex-1 overflow-auto min-w-0 relative"
+        className={showPreview ? 'hidden' : 'flex-1 overflow-auto min-w-0 relative'}
         onScrollCapture={(e) => {
           const root = contentRef.current
           if (!scrollKey || !root || !(e.target instanceof Element)) return
@@ -155,7 +156,7 @@ export function RightDock({ reserveWindowControls = false, compact = false }: { 
         <Suspense key={rightPanel} fallback={null}>
           {/* Keyed by placement as well as agent: moving the chat remounts it so
               the virtualised stream re-measures at the new panel width. */}
-          {rightPanel === 'overview' && <AgentOverview key={agentKey} />}
+          {rightPanel === 'overview' && <AgentOverview key={agentKey} compact={compact} preview={previewOverview} />}
           {rightPanel === 'loop' && <AgentLoop key={`side:${filePath ?? ''}`} />}
           {rightPanel === 'inbox' && <InboxPanel />}
           {rightPanel === 'files' && <AgentFiles />}
@@ -165,6 +166,10 @@ export function RightDock({ reserveWindowControls = false, compact = false }: { 
           {rightPanel === 'agent' && agentSubTab === 'skills' && <SkillsPanel />}
         </Suspense>
       </div>
+      {/* A cancelled pull must not unmount an existing form or reset its scroll. */}
+      {showPreview && <div className="flex-1 overflow-hidden min-w-0 relative">
+        <Suspense fallback={null}><AgentOverview key={agentKey} compact preview /></Suspense>
+      </div>}
     </>
   )
 }

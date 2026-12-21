@@ -82,7 +82,10 @@ adf pair                      # lists the ADF computers it finds; or: adf pair <
   and their tools, so it is as powerful as your seed phrase (below).
 - On a LAN the connection is plain http: the token travels unencrypted.
   With Tailscale, pair over the tailnet address (WireGuard encrypts it), or
-  run `adf daemon remote serve on` for https through `tailscale serve`.
+  run `adf daemon remote serve on` for private Tailscale HTTPS. A new link
+  defaults to port 9443. Use `adf daemon remote serve on --https-port 9444`
+  to select a free port or move the link. This leaves the daemon's local
+  port unchanged. Use `adf daemon remote serve off` to remove that route.
 - Windows and macOS ask once whether ADF may accept connections: allow it
   on private networks. On Linux, open the port in ufw or firewalld if they
   run (`adf daemon remote status` prints the commands).
@@ -279,7 +282,8 @@ adf daemon token
   owner identity create / restore / unlock / lock and `adf daemon stop`
   are refused there. Run them on the server against `127.0.0.1:7385`.
 - Clients: `adf --url https://<machine>.<tailnet>.ts.net --token <token>`.
-- To stop serving: `tailscale serve reset`.
+- To stop this manual example, use `tailscale serve --https=443 off` if
+  port 443 is dedicated to the daemon. A reset removes other routes too.
 
 Without `serve`, a daemon bound to its tailnet address
 (`adf daemon --host <100.x.y.z>`, with `ADF_DAEMON_TOKEN`) is reachable as

@@ -38,7 +38,7 @@ export function EditorToolbar({ editor, rawMode, onToggleRawMode }: EditorToolba
   // buttons have nothing to act on, but the user still needs the way in.
   if (!editor) {
     return (
-      <div className="border-b border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800">
+      <div className="markdown-toolbar border-b border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800">
         <div className="flex items-center justify-end px-4 py-1.5">{rawModeToggle}</div>
       </div>
     )
@@ -47,7 +47,7 @@ export function EditorToolbar({ editor, rawMode, onToggleRawMode }: EditorToolba
   const isInTable = editor.isActive('table')
 
   return (
-    <div className="border-b border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800">
+    <div className="markdown-toolbar border-b border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800">
       {/* Main toolbar */}
       <div className="flex items-center gap-1 px-4 py-1.5">
         <button

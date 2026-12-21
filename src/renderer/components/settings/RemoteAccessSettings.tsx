@@ -659,12 +659,8 @@ export function SharePanelView({ view, runtime = null, busy, error, now, opened 
 
 // --- Studio → Connections → Devices -------------------------------------------------
 
-/**
- * Devices: the Remote access switch (turning it on asks in a native dialog,
- * remote-access.md §7) and the devices that can access the local server,
- * each with Revoke. Only in Local mode; otherwise the reason.
- */
-export function DevicesGroup({ runtime = null }: { runtime?: string | null }) {
+/** Devices and Browser Studio share one status feed and refresh timer. */
+export function useDeviceAccess() {
   const [view, setView] = useState<RemoteAccessView | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
@@ -704,6 +700,11 @@ export function DevicesGroup({ runtime = null }: { runtime?: string | null }) {
     }
   }
 
+  return { view, setView, busy, message, now, act }
+}
+
+export function DevicesGroup({ runtime = null, access }: { runtime?: string | null; access: ReturnType<typeof useDeviceAccess> }) {
+  const { view, busy, message, now, act } = access
   return (
     <DevicesGroupView
       runtime={runtime}

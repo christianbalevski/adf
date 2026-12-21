@@ -12,7 +12,7 @@ The daemon is a headless ADF runtime: it loads agents from .adf files, runs them
 
 **Browser Studio.** `/studio/` serves the shared renderer. Native local clients obtain a 60-second single-use fragment link from `POST /web/launch`; the browser exchanges it at `POST /web/session`. Another device uses `POST /web/pair` and waits for host approval. Browser JSON responses never contain a daemon/device bearer token. A host-approved device credential may be retained only in an HttpOnly cookie for 30 days; active sessions last eight hours. `/web/invoke`, `/web/events`, `/web/desktop`, `/web/file` and `/web/snapshot` are version-coupled renderer transport, not replacements for the ordinary daemon REST API.
 
-**Request guard.** A Host header that does not name this daemon (403 `host_not_allowed`, DNS-rebinding protection) and browser cross-site requests — a foreign `Origin` or `Sec-Fetch-Site: cross-site|same-site` (403 `cross_origin`) — are refused on every route. No CORS headers are ever sent.
+**Request guard.** The daemon refuses an unrecognized Host (403 `host_not_allowed`, DNS rebinding protection) or a foreign Origin (403 `cross_origin`). It also refuses `Sec-Fetch-Site: cross-site|same-site` (403 `cross_origin`) except for top-level navigation to the public Studio page. Every API route keeps the full checks. The daemon sends no CORS headers.
 
 **Errors** are JSON `{ "error": "<message>", "code": "<code>" }`. Every error body carries a stable machine-readable `code`: a specific one where the route defines it (listed per response), otherwise the status default: 400 `bad_request`, 401 `unauthorized`, 403 `forbidden`, 404 `not_found`, 405 `not_supported`, 409 `conflict`, 500 `internal_error`, 502 `upstream_error`, 503 `unavailable`. Branch on `code`, not on the message. A body Fastify cannot parse — malformed JSON, or an empty body sent with `Content-Type: application/json` — is refused before the route with 400 in Fastify's shape `{ "statusCode": 400, "code": "FST_ERR_CTP_EMPTY_JSON_BODY", "error": "Bad Request", "message": "…" }`: send no Content-Type (or `{}`) on bodiless POSTs.
 
@@ -18711,7 +18711,7 @@ Example 200 (`application/json`):
 
 **Turn https through tailscale serve on or off**
 
-Runs `tailscale serve --bg <port>` (on) or removes the https:443 entry when it forwards to this daemon (off). Clients call it only after the owner confirmed the command.
+Enable a private Tailscale Serve HTTPS link to this daemon, move it to a free HTTPS port or remove its dedicated route. New links default to port 9443. Omitting httpsPort keeps an existing link. Clients call this after the owner confirms the change.
 
 Operation `setTailscaleServe` · bearer token
 
@@ -18720,10 +18720,12 @@ Operation `setTailscaleServe` · bearer token
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `enabled` | boolean | yes |  |
+| `httpsPort` | integer |  | Optional HTTPS listener port when enabling or moving the link. Defaults to the current port or 9443 for a new link. |
 
 ```json
 {
-  "enabled": true
+  "enabled": true,
+  "httpsPort": 1
 }
 ```
 
@@ -18732,7 +18734,7 @@ Operation `setTailscaleServe` · bearer token
 | Status | Body | Description |
 |---|---|---|
 | 200 | [TailscaleServeResult](#schema-tailscaleserveresult) | Tailscale state and the command output |
-| 400 | [ErrorResponse](#schema-errorresponse) | `enabled` is not a boolean |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid enabled flag or HTTPS port |
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | Not this machine: a non-local caller or no local proof (`loopback_only`), a device token (`device_token_refused`), or the request guard (`host_not_allowed`, `cross_origin`) |
 | 502 | [ErrorResponse](#schema-errorresponse) | The tailscale command failed (`tailscale_failed`, with `output` and `command`) |
@@ -24290,6 +24292,7 @@ Type: object \| object
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `enabled` | boolean | yes |  |
+| `httpsPort` | integer |  | Optional HTTPS listener port when enabling or moving the link. Defaults to the current port or 9443 for a new link. |
 
 <a id="schema-tailscaleserveresult"></a>
 

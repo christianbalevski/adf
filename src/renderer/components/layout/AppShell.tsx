@@ -1,4 +1,5 @@
 import { TitleBar } from './TitleBar'
+import { CompactNavigation } from './CompactNavigation'
 import { Sidebar } from './Sidebar'
 import { SidebarFrame } from './SidebarFrame'
 import { StatusBar } from './StatusBar'
@@ -79,6 +80,8 @@ export function AppShell() {
   const compact = useCompactWebLayout()
   const compactPanel = useCompactNavigationStore(s => s.panel)
   const setCompactPanel = useCompactNavigationStore(s => s.setPanel)
+  const openAgentList = useCallback(() => setCompactPanel('agents'), [setCompactPanel])
+  const openAgentOverview = useCallback(() => useCompactNavigationStore.setState({ panel: 'details', rightPanel: 'overview' }), [])
   const closeCompactPanel = useCallback(() => setCompactPanel(null), [setCompactPanel])
   const rightPanelCollapsed = useAppStore((s) => s.rightPanelCollapsed)
   // An agent window (agent-windows.md) shows its agent only: no Settings, no fleet map, no sidebar.
@@ -128,6 +131,7 @@ export function AppShell() {
 
   const fetchInboxCounts = useCallback(() => {
     openApi()?.getInbox().then((result) => setInboxCounts(result?.inbox?.counts ?? null))
+      .catch(() => { /* Keep existing counts during a disconnect. */ })
   }, [setInboxCounts])
 
   const fetchOutbox = useCallback(() => {
@@ -135,7 +139,7 @@ export function AppShell() {
       if (result?.outbox?.messages) {
         setOutboxMessages(result.outbox.messages)
       }
-    })
+    }).catch(() => { /* Keep the last outbox during a disconnect. */ })
   }, [setOutboxMessages])
 
   useEffect(() => {
@@ -189,18 +193,7 @@ export function AppShell() {
     <div className="h-full flex flex-col">
       {/* The fleet map brings its own top bar (nav + drag region), so the
           app titlebar would just double up. */}
-      {!showMeshGraph && <TitleBar />}
-
-      {compact && !showSettings && <nav aria-label="Workspace navigation" className="flex shrink-0 items-center justify-between border-b border-hairline bg-surface-1 px-2">
-        {!isAgentWindow && <button type="button" className="compact-web-navigation-button" aria-haspopup="dialog" aria-controls="compact-agent-list" aria-expanded={compactPanel === 'agents'} onClick={() => setCompactPanel('agents')}>
-          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
-          Agents
-        </button>}
-        {agentOnStage && <button type="button" className="compact-web-navigation-button ml-auto" aria-haspopup="dialog" aria-controls="compact-agent-details" aria-expanded={compactPanel === 'details'} onClick={() => setCompactPanel('details')}>
-          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 4h16v16H4zM14 4v16" /></svg>
-          Agent details
-        </button>}
-      </nav>}
+      {!showMeshGraph && !(compact && showSettings) && <TitleBar />}
 
       {/* Unreviewed-agent banner — main content area, right below the title
           bar. Hidden in Settings and on the fleet map (both replace the main
@@ -279,16 +272,33 @@ export function AppShell() {
             )}
           </div>
 
-          {meshEnabled && !showSettings && !isAgentWindow && <MeshTrafficBar />}
-          {!showSettings && <StatusBar />}
+          {meshEnabled && !compact && !showSettings && !isAgentWindow && <MeshTrafficBar />}
+          {!showSettings && !compact && <StatusBar />}
         </div>
       </div>
 
-      {compact && <CompactOverlay id="compact-agent-list" open={compactPanel === 'agents' && !showSettings && !isAgentWindow} title="Agents" onClose={closeCompactPanel}>
+      {compact && <CompactOverlay
+        id="compact-agent-list"
+        title="Agents"
+        open={compactPanel === 'agents' && !showSettings && !isAgentWindow}
+        onSwipeOpen={!compactPanel && !showSettings && !isAgentWindow ? openAgentList : undefined}
+        swipeDismiss
+        onClose={closeCompactPanel}
+        keepMounted={false}
+        footer={<CompactNavigation />}
+      >
         <Sidebar overlay onNavigate={closeCompactPanel} />
       </CompactOverlay>}
-      {compact && <CompactOverlay id="compact-agent-details" open={compactPanel === 'details' && agentOnStage && !showSettings} title="Agent details" onClose={closeCompactPanel}>
-        <RightDock compact />
+      {compact && <CompactOverlay
+        id="compact-agent-details"
+        title="Agent details"
+        open={compactPanel === 'details' && agentOnStage && !showSettings}
+        onSwipeOpen={!compactPanel && agentOnStage && !showSettings && !showMeshGraph ? openAgentOverview : undefined}
+        swipeFrom="right"
+        swipeDismiss
+        onClose={closeCompactPanel}
+      >
+        {preview => <RightDock compact previewOverview={preview} />}
       </CompactOverlay>}
 
       {/* Outside the view switch: an off-screen agent's approval must announce

@@ -24,6 +24,21 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const res = join(root, 'resources')
 const svg = readFileSync(join(res, 'icons/icon.svg'))
 
+// The iPhone icons and adaptive favicon are checked in separately from
+// adf-org. Light uses public/apple-touch-icon-adf.png. Dark centers the
+// original brand/logo/adf-mark-dark-1024.png at 112px on 180px of dark
+// paper (#0c0e13) to match the light icon's clear space.
+// Keep the manifest icons opaque with extra room for circular masks.
+const webDir = join(root, 'src/web/public')
+mkdirSync(webDir, { recursive: true })
+for (const size of [192, 512, 'maskable']) {
+  const pad = size === 'maskable' ? 48 : 0
+  await sharp(svg).resize(size === 'maskable' ? 416 : size)
+    .flatten({ background: '#fff' })
+    .extend({ top: pad, right: pad, bottom: pad, left: pad, background: '#fff' })
+    .png().toFile(join(webDir, `icon-${size}.png`))
+}
+
 // Render straight from the vector at each size (no downscaling a 1024 bitmap).
 const render = (size) =>
   sharp(svg, { density: Math.max(72, (72 * size) / 1024) * 4 })

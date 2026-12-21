@@ -1,5 +1,7 @@
 import { useEditor, EditorContent, type Editor } from '@tiptap/react'
-import { useEffect, useRef, useCallback, useState, type MutableRefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, useCallback, useState, type MutableRefObject } from 'react'
+import { createPortal } from 'react-dom'
+import { mobileTableDecorations } from './mobile-table'
 import { getEditorExtensions } from './EditorExtensions'
 import { EditorToolbar } from './EditorToolbar'
 import { SourceEditor } from './SourceEditor'
@@ -26,6 +28,8 @@ const CONFIRM_MD_CHARS = 512_000
 const SERIALIZE_DEBOUNCE_MS = 250
 
 interface MarkdownEditorProps {
+  /** Undefined on desktop, null while the phone's file bar is mounting. */
+  mobileActions?: HTMLSpanElement | null
   flushRef?: MutableRefObject<(() => void) | null>
   filePath: string
   content: string
@@ -93,6 +97,7 @@ function tiptapSelection(editor: Editor, source: () => string): ReturnType<Selec
 }
 
 interface RichMarkdownViewProps {
+  reading: boolean
   content: string
   onChange: (content: string) => void
   /** False while the source view is showing — don't parse into the hidden editor. */
@@ -113,7 +118,7 @@ interface RichMarkdownViewProps {
  * The Tiptap half of the editor. Split out so it can be mounted lazily — a file
  * that opens in source view never pays the parse until rich mode is asked for.
  */
-function RichMarkdownView({ content, onChange, active, onEditorChange, flushRef, shouldGate, onRendered }: RichMarkdownViewProps) {
+function RichMarkdownView({ content, onChange, active, onEditorChange, flushRef, shouldGate, onRendered, reading }: RichMarkdownViewProps) {
   const openWebsite = useRuntimeWebsiteLink()
   const openWebsiteRef = useRef(openWebsite)
   openWebsiteRef.current = openWebsite
@@ -215,6 +220,7 @@ function RichMarkdownView({ content, onChange, active, onEditorChange, flushRef,
 
   const editor = useEditor({
     immediatelyRender: !deferCreate,
+    editable: !reading,
     extensions: getEditorExtensions((href) => openWebsiteRef.current(href)),
     content: '',
     onCreate: ({ editor: editorInstance }) => {
@@ -243,11 +249,18 @@ function RichMarkdownView({ content, onChange, active, onEditorChange, flushRef,
       serializeTimer.current = setTimeout(flushSerialize, SERIALIZE_DEBOUNCE_MS)
     },
     editorProps: {
+      decorations: reading ? mobileTableDecorations : undefined,
       attributes: {
         class: 'tiptap'
       }
     }
   })
+
+  // Preserve selection, history and pending edits across mode changes. Do
+  // not emit an update just for changing whether the view accepts typing.
+  useLayoutEffect(() => {
+    if (editor && !editor.isDestroyed && editor.isEditable === reading) editor.setEditable(!reading, false)
+  }, [editor, reading])
 
   // Hand the instance to the toolbar, which lives in the parent.
   useEffect(() => {
@@ -319,13 +332,15 @@ function RichMarkdownView({ content, onChange, active, onEditorChange, flushRef,
   return <EditorContent editor={editor} />
 }
 
-export function MarkdownEditor({ filePath, content: externalContent, onChange, flushRef, selectionRef }: MarkdownEditorProps) {
+export function MarkdownEditor({ filePath, content: externalContent, onChange, flushRef, selectionRef, mobileActions }: MarkdownEditorProps) {
   const text = externalContent || ''
   // Re-evaluated on every render, not frozen at open: an agent can grow (or
   // empty) the file while the tab is open, and the gate has to follow it.
   const isLarge = text.length > LARGE_MD_CHARS
 
   const [rawMode, setRawMode] = useState(isLarge)
+  const [editing, setEditing] = useState(false)
+  const reading = mobileActions !== undefined && !editing && !rawMode
   // Rich editor is built on first request; a gated file never builds one unless asked.
   const [richMounted, setRichMounted] = useState(!isLarge)
   const [editor, setEditor] = useState<Editor | null>(null)
@@ -421,9 +436,21 @@ export function MarkdownEditor({ filePath, content: externalContent, onChange, f
 
   const onRendered = useCallback(() => setRendering(false), [])
 
+  const toggleEditing = () => {
+    if (reading) { setEditing(true); return }
+    if (rawMode) handleToggleRawMode()
+    else richFlushRef.current?.()
+    setEditing(false)
+  }
+
   return (
-    <div className="h-full flex flex-col bg-white dark:bg-neutral-900">
-      <EditorToolbar editor={editor} rawMode={rawMode} onToggleRawMode={handleToggleRawMode} />
+    <div className="h-full flex flex-col bg-white dark:bg-neutral-900" data-mobile-markdown={mobileActions === undefined ? undefined : reading ? 'read' : 'edit'}>
+      {mobileActions && createPortal(
+        <button type="button" className="phone-doc-mode" onClick={toggleEditing}>
+          {reading ? 'Edit' : 'Done'}
+        </button>, mobileActions
+      )}
+      {!reading && <EditorToolbar editor={editor} rawMode={rawMode} onToggleRawMode={handleToggleRawMode} />}
       {rendering && (
         <div className="px-4 py-1 text-[11px] text-blue-600 dark:text-blue-300 border-b border-neutral-200 dark:border-neutral-700 bg-blue-50 dark:bg-blue-900/30">
           Rendering rich text ({Math.round(text.length / 1024).toLocaleString()} KB) — the window will be unresponsive until it finishes.
@@ -447,7 +474,7 @@ export function MarkdownEditor({ filePath, content: externalContent, onChange, f
           Large file ({Math.round(text.length / 1024).toLocaleString()} KB) — showing source. Rich text would take tens of seconds to render.
         </div>
       )}
-      <div className={rawMode ? 'flex-1 overflow-hidden' : 'flex-1 overflow-y-auto'}>
+      <div className={rawMode ? 'flex-1 overflow-hidden' : 'markdown-scroll flex-1 overflow-y-auto'}>
         {rawMode && (
           <SourceEditor
             filePath={filePath}
@@ -462,6 +489,7 @@ export function MarkdownEditor({ filePath, content: externalContent, onChange, f
           // doesn't re-parse the document or lose undo history.
           <div className={rawMode ? 'hidden' : undefined}>
             <RichMarkdownView
+              reading={reading}
               content={text}
               onChange={handleContentChange}
               active={!rawMode}

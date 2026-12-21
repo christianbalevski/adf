@@ -1,5 +1,7 @@
 import { preserveBrowserEdits, preserveBrowserQueues } from './recovery'
 import { installWebViewport } from './viewport'
+import { appleMobile, installed, clearPush, configurePush, connectNotificationLinks, connectPwa, pushAvailability, reloadStudio, watchTouchIcon } from './pwa'
+import { COMPACT_WEB_QUERY } from '../renderer/hooks/useCompactWebLayout'
 import { takeLaunchTicket, readBrowserSession, redeemLaunchTicket, startBrowserPairing, pollBrowserPairing, type BrowserSession, type BrowserPairing, BrowserSessionRenewal } from './login'
 import { browserMediaUrl } from './media-url'
 import { claimBrowserClient, readStored } from './browser-storage'
@@ -28,6 +30,8 @@ if (import.meta.hot) import.meta.hot.dispose(disposeViewport)
 window.addEventListener('pageshow', (event) => { if (event.persisted) location.reload() })
 
 const params = new URLSearchParams(location.search)
+const disposeTouchIcon = watchTouchIcon(params.get('icon'))
+if (import.meta.hot) import.meta.hot.dispose(disposeTouchIcon)
 const launchTicket = takeLaunchTicket(location, history)
 const tabKey = `adf.web.client.${params.get('tab') || 'main'}`
 const clientClaim = claimBrowserClient(tabKey)
@@ -38,7 +42,9 @@ async function mountStudio(storageScope: string, recoveryScope: string, onState:
   if (mounted) { location.reload(); return }
   mounted = true
   const clientId = await clientClaim
-  transport = new WebTransport(clientId, storageScope, onState)
+  const sessionTransport = new WebTransport(clientId, storageScope, onState)
+  transport = sessionTransport
+  let listenForNotifications = !params.has('window')
   const ipc = browserIpc(transport, storageScope, recoveryScope)
   const resumeKey = `adf.web.resume.${storageScope}.${clientId}`
   let resumePath: string | null = null
@@ -59,6 +65,14 @@ async function mountStudio(storageScope: string, recoveryScope: string, onState:
         }),
         runtimeId: id, runtime: apiFor,
         getPendingOpenFile: async () => {
+          if (listenForNotifications) {
+            listenForNotifications = false
+            const target = await connectNotificationLinks(sessionTransport)
+            if (target) {
+              resumePath = null
+              return { ...target, runtimeId: 'local' }
+            }
+          }
           if (!resumePath) return { filePath: null }
           const filePath = resumePath; resumePath = null
           return { filePath, runtimeId: 'local' }
@@ -84,9 +98,17 @@ async function mountStudio(storageScope: string, recoveryScope: string, onState:
   // Renderer modules read adfApi during initialization: load only after the
   // shared facade exists, exactly as Electron's preload runs before the page.
   await import('../renderer/main')
+  await connectPwa()
 }
 
 function WebSession() {
+  const [compact, setCompact] = useState(() => matchMedia(COMPACT_WEB_QUERY).matches)
+  useEffect(() => {
+    const media = matchMedia(COMPACT_WEB_QUERY)
+    const update = () => setCompact(media.matches)
+    media.addEventListener('change', update)
+    return () => media.removeEventListener('change', update)
+  }, [])
   const [checking, setChecking] = useState(true)
   const [authenticated, setAuthenticated] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -117,7 +139,7 @@ function WebSession() {
       if (signingOut.current) return
       const filePath = useDocumentStore.getState().filePath
       if (filePath && transport) sessionStorage.setItem(`adf.web.resume.${transport.storageScope}.${transport.clientId}`, JSON.stringify({ filePath }))
-      location.reload()
+      reloadStudio()
     } catch (cause) {
       recoveryFailure(cause)
     }
@@ -133,7 +155,7 @@ function WebSession() {
         try { return await readBrowserSession(signal) }
         catch { return null }
       }, (renewed) => {
-        if (renewed) { location.reload(); return }
+        if (renewed) { reloadStudio(); return }
         setAuthenticated(false)
         document.getElementById('root')!.hidden = true
         setError('Your session has expired. Sign in again to reconnect. Unsaved edits and pending messages were kept in recovery storage.')
@@ -212,12 +234,25 @@ function WebSession() {
       transport?.close()
       const response = await fetch('/web/session', { method: 'DELETE', credentials: 'same-origin' })
       if (!response.ok) throw new Error('Sign out failed. Please try again.')
+      await Promise.race([clearPush().catch(() => {}), new Promise(resolve => setTimeout(resolve, 1500))])
       location.reload()
     } catch (cause) { signingOut.current = false; setError(cause instanceof Error ? cause.message : String(cause)); setBusy(false) }
   }, [preserveEdits])
   useEffect(() => {
-    if (!authenticated) return
-    return installBrowserSessionControls({ busy, signOut: logout })
+    const client = transport
+    if (!authenticated || !client) return
+    return installBrowserSessionControls({
+      busy, signOut: logout, pushUnavailable: pushAvailability(),
+      push: (action, value) => configurePush(client, action, value),
+      shareFile: typeof navigator.share === 'function' && typeof navigator.canShare === 'function' ? async filePath => {
+        const query = new URLSearchParams({ clientId: client.clientId, storageScope: client.storageScope, path: filePath, runtime: 'local', mode: 'share' })
+        const response = await fetch('/web/snapshot?' + query)
+        if (!response.ok) throw new Error('Could not prepare this copy. Try again.')
+        const file = new File([await response.blob()], filePath.split(/[\\/]/).pop() || 'agent.adf', { type: 'application/octet-stream' })
+        if (!navigator.canShare({ files: [file] })) throw new Error('This device cannot share ADF files directly. Download the copy instead.')
+        return file
+      } : undefined,
+    })
   }, [authenticated, busy, logout])
 
   if (authenticated) return state === 'connected' && !error ? null : <div className="web-session-bar">
@@ -226,27 +261,35 @@ function WebSession() {
   </div>
   return <main className="web-login">
     <form onSubmit={(event) => void pair(event)} className="web-login-card">
-      <Wordmark height={56} />
-      <h1>Studio in your browser</h1>
-      <p>Connect to Studio to work with your agents.</p>
+      <Wordmark height={compact ? 40 : 56} />
+      <h1>{compact ? 'Connect to Studio' : 'Studio in your browser'}</h1>
+      {!compact && <p>Connect to Studio to work with your agents.</p>}
       <div className="web-login-host">{location.host}</div>
       {checking ? <p role="status">{launchTicket !== null ? 'Signing you in…' : 'Checking your session…'}</p> : pairing ? <>
         <h2>Approve on the host computer</h2>
         <p role="status">Waiting for approval. Approve this browser in the host terminal running adf daemon pair, or in Studio. This page will open automatically.</p>
       </> : <>
+        {compact ? <>
+          {appleMobile && !installed && <aside className="web-install">
+            <strong>Install ADF Studio</strong>
+            <p>In Safari, tap Share → Add to Home Screen. Open the app from its icon to pair and receive notifications{location.protocol === 'https:' ? '.' : ' over HTTPS.'}</p>
+          </aside>}
+          <p>On the host computer, open Studio’s Share settings and start pairing. Enter the code below, then approve the request on the host.</p>
+        </> : <>
         <div className="web-login-local">
           <h2>On the same computer?</h2>
           <p>Run <code>adf web</code> on this computer to sign in automatically. Or use <strong>Open in browser</strong> in desktop Studio’s Settings → Studio → Connections.</p>
         </div>
         <h2>Connect another device</h2>
         <p className="web-login-help">On the host, run adf daemon remote on, then adf daemon pair. Enter its six-digit code here, then approve in that terminal. Studio’s Share settings also support pairing.</p>
+        </>}
         <label htmlFor="pairing-code">Pairing code</label>
-        <input id="pairing-code" name="code" type="text" inputMode="numeric" autoComplete="one-time-code" required autoFocus maxLength={12} placeholder="123456" disabled={busy} />
-        <label htmlFor="browser-name">Name this browser</label>
-        <input id="browser-name" name="deviceName" type="text" required maxLength={64} defaultValue="My browser" autoComplete="off" disabled={busy} />
+        <input id="pairing-code" name="code" type="text" inputMode="numeric" autoComplete="one-time-code" required autoFocus={!compact} maxLength={12} placeholder="123456" disabled={busy} />
+        <label htmlFor="browser-name">{compact ? 'Device name' : 'Name this browser'}</label>
+        <input id="browser-name" name="deviceName" type="text" required maxLength={64} defaultValue={compact ? /iPhone/.test(navigator.userAgent) ? 'My iPhone' : 'My device' : 'My browser'} autoComplete="off" disabled={busy} />
         {error && <p role="alert" className="web-login-error">{error}</p>}
-        <button type="submit" disabled={busy}>{busy ? 'Connecting…' : 'Pair this browser'}</button>
-        <p className="web-login-help">This browser is remembered for 30 days. You can revoke its access from the host’s CLI or Studio at any time.</p>
+        <button type="submit" disabled={busy}>{busy ? 'Connecting…' : compact ? 'Pair this device' : 'Pair this browser'}</button>
+        <p className="web-login-help">Access lasts 30 days. You can revoke it from the host at any time.</p>
       </>}
     </form>
   </main>

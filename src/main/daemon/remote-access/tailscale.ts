@@ -7,6 +7,7 @@
  */
 
 import { defaultExec, type Exec } from './network-category'
+import { DEFAULT_STUDIO_HTTPS_PORT, httpsPortOf, serveArgs, validHttpsPort } from '../../../shared/utils/tailscale-serve'
 
 const CANDIDATES = process.platform === 'win32'
   ? ['tailscale', 'C:\\Program Files\\Tailscale\\tailscale.exe']
@@ -47,24 +48,43 @@ export function parseTailscaleStatus(json: string): TailscaleSelf {
   return { state: running ? 'running' : 'stopped', ips: running ? ips : [], dnsName: running && dns ? dns : null, tailnet: running && name ? name.replace(/\.$/, '').toLowerCase() : null }
 }
 
-/**
- * `tailscale serve status --json`: `Web` maps `host:port` to handlers whose
- * `Proxy` is the target. On when a handler proxies to this daemon's loopback port.
- */
-export function parseServeStatus(json: string, port: number): TailscaleServe {
-  const text = json.trim()
-  if (!text || text === '{}' || text === 'null') return { serve: 'off', httpsUrl: null }
-  const status = JSON.parse(text) as { Web?: Record<string, { Handlers?: Record<string, { Proxy?: unknown }> }> }
+interface ServeConfig {
+  TCP?: Record<string, { HTTPS?: boolean }>
+  Web?: Record<string, { Handlers?: Record<string, { Proxy?: unknown }> }>
+  AllowFunnel?: Record<string, boolean>
+  Foreground?: Record<string, ServeConfig>
+}
+
+function portUsed(config: ServeConfig, port: string): boolean {
+  const matches = (key: string) => key.endsWith(':' + port)
+  return !!config.TCP?.[port] || Object.keys(config.Web ?? {}).some(matches) ||
+    Object.keys(config.AllowFunnel ?? {}).some(key => matches(key) && config.AllowFunnel?.[key]) ||
+    Object.values(config.Foreground ?? {}).some(child => portUsed(child, port))
+}
+
+// Studio needs both /studio/ and /web/. A path-only handler or a Funnel
+// endpoint must never be presented as a private Studio URL.
+function privateOrigins(status: ServeConfig, port: number): string[] {
+  const origins: string[] = []
   for (const [hostPort, web] of Object.entries(status.Web ?? {})) {
-    for (const handler of Object.values(web.Handlers ?? {})) {
-      const proxy = typeof handler.Proxy === 'string' ? handler.Proxy : ''
-      if (new RegExp(`^(https?://)?(127\\.0\\.0\\.1|localhost):${port}/?$`).test(proxy)) {
-        const [host, p] = [hostPort.slice(0, hostPort.lastIndexOf(':')), hostPort.slice(hostPort.lastIndexOf(':') + 1)]
-        return { serve: 'on', httpsUrl: p === '443' ? `https://${host}` : `https://${host}:${p}` }
-      }
-    }
+    const match = /^([a-z0-9.-]+\.ts\.net):([1-9]\d{0,4})$/i.exec(hostPort)
+    if (!match || Number(match[2]) > 65535) continue
+    const [, host, p] = match
+    if (status.TCP?.[p]?.HTTPS !== true || status.AllowFunnel?.[hostPort]) continue
+    if (Object.keys(status.Web ?? {}).filter(key => key.endsWith(':' + p)).length !== 1 ||
+        Object.values(status.Foreground ?? {}).some(child => portUsed(child, p))) continue
+    const proxy = web.Handlers?.['/']?.Proxy
+    if (typeof proxy !== 'string' || Object.keys(web.Handlers ?? {}).length !== 1) continue
+    const target = proxy.replace(/^http:\/\//, '').replace(/\/$/, '')
+    if (target !== '127.0.0.1:' + port && target !== 'localhost:' + port) continue
+    origins.push('https://' + (p === '443' ? host : hostPort))
   }
-  return { serve: 'off', httpsUrl: null }
+  return origins
+}
+
+export function parseServeStatus(json: string, port: number): TailscaleServe {
+  const [httpsUrl] = privateOrigins(JSON.parse(json.trim() || '{}') ?? {}, port)
+  return httpsUrl ? { serve: 'on', httpsUrl } : { serve: 'off', httpsUrl: null }
 }
 
 /**
@@ -172,20 +192,57 @@ export class TailscaleClient {
     }
   }
 
-  serveCommand(port: number, enabled: boolean): string[] {
-    return enabled ? ['serve', '--bg', String(port)] : ['serve', '--https=443', 'off']
+  serveCommand(port: number, enabled: boolean, currentUrl?: string | null, httpsPort?: number): string[] {
+    if (enabled) return serveArgs(port, httpsPort)
+    return ['serve', '--https=' + (currentUrl ? httpsPortOf(currentUrl) : DEFAULT_STUDIO_HTTPS_PORT), 'off']
   }
 
-  /** Run `tailscale serve` (on) or remove the https:443 entry when it forwards to this daemon (off). Returns the command's output; throws with it. */
-  async setServe(port: number, enabled: boolean): Promise<string> {
-    if (!enabled) {
-      const current = await this.serveStatus(port)
-      if (current.serve !== 'on') return 'tailscale serve does not forward to this daemon; nothing changed.'
-      if (current.httpsUrl && /:\d+$/.test(current.httpsUrl.replace(/^https:\/\//, ''))) {
-        throw new Error(`tailscale serve forwards ${current.httpsUrl} to this daemon on a port other than 443; remove it with the tailscale CLI.`)
+  private async readConfig(): Promise<ServeConfig> {
+    const json = await this.run(['serve', 'status', '--json'])
+    if (!json?.trim()) throw new Error('Could not check the current Tailscale Serve configuration.')
+    const config = JSON.parse(json) ?? {}
+    if (typeof config !== 'object' || Array.isArray(config)) throw new Error('Unrecognized Tailscale Serve configuration.')
+    return config
+  }
+
+  private changing = false
+
+  /** Tailscale persists the active port. Omission reuses a private origin if present. */
+  async setServe(port: number, enabled: boolean, httpsPort?: number): Promise<string> {
+    if (this.changing) throw new Error('Another Tailscale change is still in progress.')
+    if (httpsPort !== undefined && (!enabled || !validHttpsPort(httpsPort))) throw new Error('Invalid HTTPS port.')
+    this.changing = true
+    try {
+      const config = await this.readConfig()
+      const [current, other] = privateOrigins(config, port)
+      if (other) throw new Error('Several private routes point to this daemon. Select the route with the Tailscale CLI.')
+      if (!enabled) {
+        if (!current) return 'Tailscale Serve does not forward to this daemon. Nothing changed.'
+        return await this.change(this.serveCommand(port, false, current))
       }
+      if (current && (httpsPort === undefined || httpsPortOf(current) === httpsPort)) return 'Tailscale HTTPS is already enabled.'
+      const target = httpsPort ?? DEFAULT_STUDIO_HTTPS_PORT
+      if (portUsed(config, String(target))) throw new Error(`Tailscale port ${target} is already in use. The existing routes were left unchanged.`)
+      const output = await this.change(serveArgs(port, target))
+      if (!current) return output
+
+      // Verify both ends of the move before retiring the previous route.
+      const routes = privateOrigins(await this.readConfig(), port)
+      const next = new URL(current)
+      next.port = String(target)
+      if (!routes.includes(next.origin) || !routes.includes(current)) {
+        throw new Error('The Tailscale routes changed during setup. No route was removed. Check tailscale serve status.')
+      }
+      try { await this.change(this.serveCommand(port, false, current)) }
+      catch { throw new Error(`The new link is enabled, but the old route at ${current} could not be removed. Check tailscale serve status.`) }
+      return output
+    } finally {
+      this.changing = false
     }
-    const out = await this.run(this.serveCommand(port, enabled), 20_000)
+  }
+
+  private async change(args: string[]): Promise<string> {
+    const out = await this.run(args, 20_000)
     if (out === null) throw new Error('Tailscale is not installed on this computer.')
     return out.trim()
   }

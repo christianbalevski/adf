@@ -760,7 +760,7 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
   removeRemoteDevice: (id: string) => ipcRenderer.invoke(IPC.REMOTE_ACCESS_DEVICE_REMOVE, id),
   openRemotePairing: () => ipcRenderer.invoke(IPC.REMOTE_ACCESS_PAIRING_OPEN),
   closeRemotePairing: () => ipcRenderer.invoke(IPC.REMOTE_ACCESS_PAIRING_CLOSE),
-  setRemoteTailscaleServe: (enabled: boolean) => ipcRenderer.invoke(IPC.REMOTE_ACCESS_TAILSCALE_SERVE, enabled),
+  setRemoteTailscaleServe: (enabled: boolean, httpsPort?: number) => ipcRenderer.invoke(IPC.REMOTE_ACCESS_TAILSCALE_SERVE, enabled, httpsPort),
   onRemoteAccessChanged: (callback: (change: RemoteAccessChange) => void) => {
     const handler = (_event: unknown, change: RemoteAccessChange) => callback(change)
     ipcRenderer.on(IPC.REMOTE_ACCESS_CHANGED, handler)

@@ -1,5 +1,8 @@
 import { useState, useEffect, useRef } from 'react'
+import { useCompactNavigationStore } from '../../stores/compact-navigation.store'
 import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
+import { openConfigLoop, openConfigSection } from '../../utils/open-config-section'
+import { CompactActivity } from './CompactActivity'
 import { create } from 'zustand'
 import { MAIN_LOOP, selectLoopSlice, useAgentStore, type TokenUsage } from '../../stores/agent.store'
 import { useDocumentStore } from '../../stores/document.store'
@@ -240,8 +243,9 @@ function viewedModelOf(s: { config: AgentConfig | null; viewedLoop: string }): A
   return (s.viewedLoop !== MAIN_LOOP && s.config?.loops?.find((l) => l.name === s.viewedLoop)?.model) || s.config?.model
 }
 
-export function StatusBar() {
+export function StatusBar({ studioOnly = false, onNavigate }: { studioOnly?: boolean; onNavigate?: () => void } = {}) {
   const compact = useCompactWebLayout()
+  const awake = useCompactNavigationStore(s => s.awake)
   const moreRef = useRef<HTMLButtonElement>(null)
   const [moreAt, setMoreAt] = useState<{ x: number; y: number } | null>(null)
   useEffect(() => { if (!compact) setMoreAt(null) }, [compact])
@@ -315,6 +319,11 @@ export function StatusBar() {
     useBackgroundAgentsStore.getState().reset()
   }
 
+  const openSettings = (tab: 'connection' | 'networking') => {
+    onNavigate?.()
+    useAppStore.getState().openSettingsAt(tab)
+  }
+
   const togglePanel = (tab: 'logs' | 'tasks') => {
     if (showLogsPanel && bottomPanelTab === tab) toggleLogsPanel()
     else {
@@ -324,28 +333,32 @@ export function StatusBar() {
   }
 
   return (
-    <div data-compact-status={compact || undefined} className={compact ? 'relative min-w-0 h-11 shrink-0 px-1 gap-1 bg-surface-0 border-t border-hairline flex items-center text-xs text-[var(--adf-ui-text-subtle)]' : '@container h-7 bg-surface-0 border-t border-hairline flex items-center px-3 gap-4 text-xs text-[var(--adf-ui-text-subtle)]'}>
+    <div data-compact-status={compact || undefined} className={compact ? 'relative flex flex-wrap items-center shrink-0 min-w-0 text-sm text-[var(--adf-ui-text-subtle)]' : '@container h-7 bg-surface-0 border-t border-hairline flex items-center px-3 gap-4 text-xs text-[var(--adf-ui-text-subtle)]'}>
       {/* Everything left of the version describes the open agent's session; its
           name and state live in the titlebar. Home has no agent, so the group
           is absent there rather than a row of blank labels. */}
-      {filePath && !onHome && (
-        // Clips when even the icons do not fit, so what is right of it (Kill) never does.
-        <div className={compact ? 'contents' : 'flex min-w-0 items-center gap-4 overflow-hidden'}>
-      <button
+      {!studioOnly && filePath && !onHome ? (
+        // On desktop the session readouts yield space to the runtime controls.
+        <div className={compact ? 'phone-agent-status' : 'flex min-w-0 items-center gap-4 overflow-hidden'}>
+      {compact ? <div className="phone-status-heading">
+        <h3>Status</h3>
+        {viewedLoop !== MAIN_LOOP && <span>{viewedLoop}</span>}
+        {isDirty ? <button type="button" aria-label="Save unsaved changes" onClick={handleSave}>Save changes</button> : <span>Saved</span>}
+      </div> : <button
         onClick={handleSave}
-        className={`${compact ? 'min-h-11 min-w-11 shrink-0 px-1 ' : 'shrink-0 whitespace-nowrap '}hover:text-[var(--adf-ui-text)]`}
-        aria-label={compact ? isDirty ? 'Save unsaved changes' : 'Save' : isDirty ? 'Unsaved changes' : 'Saved'}
+        className="shrink-0 whitespace-nowrap hover:text-[var(--adf-ui-text)]"
+        aria-label={isDirty ? 'Unsaved changes' : 'Saved'}
         title="Save"
       >
-        {compact ? isDirty ? 'Unsaved' : 'Saved' : <>
-          <SaveStateIcon dirty={isDirty} />
-          <span className={NARROW_HIDE}>{isDirty ? 'Unsaved changes' : 'Saved'}</span>
-        </>}
-      </button>
+        <SaveStateIcon dirty={isDirty} />
+        <span className={NARROW_HIDE}>{isDirty ? 'Unsaved changes' : 'Saved'}</span>
+      </button>}
       {!compact && <div className={`w-px h-3.5 shrink-0 bg-[var(--adf-ui-border)] ${TIGHT_HIDE}`} />}
       {/* The model sits beside the gauge: the percentage is of its window. */}
       {compact
-        ? <span className="min-w-0 flex-1 truncate" title={viewedModelId}>{viewedModelId ?? 'No model'}</span>
+        ? <button type="button" className="phone-status-row" onClick={() => viewedLoop === MAIN_LOOP ? openConfigSection('Model') : openConfigLoop(viewedLoop)}>
+            Model <span className="phone-model">{viewedModelId ?? 'Choose model'}</span>
+          </button>
         : generationTiming
           ? <ModelWithSpeed model={viewedModelId ?? 'No model'} timing={generationTiming} />
           : <MiddleTruncate text={viewedModelId ?? 'No model'} className={`max-w-[240px] ${TIGHT_HIDE}`} />}
@@ -367,7 +380,7 @@ export function StatusBar() {
         threshold={compactThreshold}
         initialLoop={viewedLoop}
       />
-      {!compact && <>
+      {compact ? <CompactActivity /> : <>
       <div className="w-px h-3.5 shrink-0 bg-[var(--adf-ui-border)]" />
       <button
         onClick={() => togglePanel('logs')}
@@ -395,7 +408,8 @@ export function StatusBar() {
       </button>
       </>}
         </div>
-      )}
+      ) : null}
+      {compact && <strong>Studio</strong>}
       <span className="ml-auto" />
       {!compact && <>
       <UpdateBadge />
@@ -430,7 +444,9 @@ export function StatusBar() {
       )}
       <Tooltip tip={isAnythingRunning ? killTooltip(connection, false) : 'Nothing running'} className="flex">
       <button
-        onClick={isAnythingRunning ? handleEmergencyStop : undefined}
+        onClick={isAnythingRunning ? () => {
+          if (!compact || window.confirm('Stop all agents and the mesh on this server?')) return handleEmergencyStop()
+        } : undefined}
         disabled={!isAnythingRunning}
         aria-label={isAnythingRunning ? killTooltip(connection, false) : 'Kill: nothing running'}
         className={`${compact ? 'min-h-11 min-w-11 justify-center ' : ''}flex items-center gap-1.5 rounded px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider transition-colors ${
@@ -442,7 +458,7 @@ export function StatusBar() {
         <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true">
           <rect x="1" y="1" width="8" height="8" rx="1" fill="currentColor" />
         </svg>
-        Kill
+        {compact ? 'Stop all' : 'Kill'}
       </button>
       </Tooltip>
       </div>
@@ -467,12 +483,12 @@ export function StatusBar() {
           placement={{ x: 'end', y: 'above' }}
           anchor={moreRef}
           items={[
-            ...(filePath && !onHome ? [
-              { label: 'Logs', onSelect: () => togglePanel('logs') },
-              { label: 'Tasks', onSelect: () => togglePanel('tasks') }
-            ] : []),
-            { label: 'Connections', hint: connection ? `${connection.name}: ${CONNECTION_STATE_LABELS[connection.state]}` : undefined, onSelect: () => useAppStore.getState().openSettingsAt('connection') },
-            ...(!multi ? [{ label: 'Networking', hint: meshEnabled ? `Mesh on, ${activeAgentCount} participating agents` : 'Mesh off', onSelect: () => useAppStore.getState().openSettingsAt('networking') }] : []),
+            ...(navigator.wakeLock ? [{
+              label: awake ? 'Allow screen to sleep' : 'Keep screen awake',
+              onSelect: () => useCompactNavigationStore.setState({ awake: !awake }),
+            }] : []),
+            { label: 'Connections', hint: connection ? `${connection.name}: ${CONNECTION_STATE_LABELS[connection.state]}` : undefined, onSelect: () => openSettings('connection') },
+            ...(!multi ? [{ label: 'Networking', hint: meshEnabled ? `Mesh on, ${activeAgentCount} participating agents` : 'Mesh off', onSelect: () => openSettings('networking') }] : []),
             { label: `ADF Studio${appVersion ? ` v${appVersion}` : ''}${import.meta.env.DEV ? ' (dev)' : ''}`, disabled: true, onSelect: () => {} }
           ]}
         />
@@ -945,6 +961,16 @@ function ContextGauge({
   const pct = hasData ? (used / threshold) * 100 : 0
   const fillColor = pct >= 90 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-green-500'
   const isMain = !loop || loop === MAIN_LOOP
+  const label = `${isMain ? '' : `${loop}: `}Context ${hasData ? `${tokenEstimate != null ? 'approximately ' : ''}${Math.round(pct)} percent` : 'usage unavailable'}. Open context details`
+  if (compact) return (
+    <button type="button" className="phone-status-row" aria-label={label} aria-haspopup="dialog" onClick={onOpenBreakdown}>
+      Context
+      <span className="phone-context-track">
+        <span className={fillColor} style={{ width: `${Math.min(pct, 100)}%` }} />
+      </span>
+      <span className="tabular-nums">{hasData ? `${tokenEstimate != null ? '~' : ''}${Math.round(pct)}%` : 'Details'}</span>
+    </button>
+  )
 
   return (
     <Tooltip
@@ -961,23 +987,23 @@ function ContextGauge({
             onOpenBreakdown()
           }
         }}
-        aria-label={`${isMain ? '' : `${loop}: `}Context ${hasData ? `${tokenEstimate != null ? 'approximately ' : ''}${Math.round(pct)} percent` : 'usage unavailable'}. Open context details`}
-        className={compact ? 'flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center' : 'flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap'}
+        aria-label={label}
+        className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap"
       >
-        {!compact && !isMain && (
+        {!isMain && (
           <span className={`max-w-20 truncate text-[10px] font-medium ${loopColor(loop).label}`}>{loop}</span>
         )}
-        {!compact && <span className="relative w-16 h-1.5 rounded-full @max-[640px]:hidden bg-neutral-300 dark:bg-neutral-600 overflow-hidden">
+        <span className="relative w-16 h-1.5 rounded-full @max-[640px]:hidden bg-neutral-300 dark:bg-neutral-600 overflow-hidden">
           <span
             className={`absolute inset-y-0 left-0 rounded-full transition-[width] duration-300 ${fillColor}`}
             style={{ width: `${Math.min(pct, 100)}%` }}
           />
-        </span>}
-        <span className={`tabular-nums ${compact ? '' : '@max-[640px]:hidden'}`}>
+        </span>
+        <span className="tabular-nums @max-[640px]:hidden">
           {hasData ? `${tokenEstimate != null ? '~' : ''}${Math.round(pct)}%` : '–%'}
         </span>
         {/* Tight: a pill whose fill is the window used, the percent inside it. */}
-        {!compact && <span className="hidden items-center @max-[640px]:flex" aria-hidden="true">
+        <span className="hidden items-center @max-[640px]:flex" aria-hidden="true">
           <span className="relative flex h-3.5 w-8 items-center justify-center overflow-hidden rounded-full bg-neutral-300 dark:bg-neutral-500">
             <span
               className={`absolute inset-y-0 left-0 transition-[width] duration-300 ${fillColor}`}
@@ -987,7 +1013,7 @@ function ContextGauge({
               {hasData ? Math.min(Math.round(pct), 999) : '–'}
             </span>
           </span>
-        </span>}
+        </span>
       </span>
     </Tooltip>
   )

@@ -19,7 +19,7 @@ import { DeviceStore, DEVICES_FILENAME, parseDeviceToken } from '../src/main/dae
 import { cleanDisplayName, fingerprintOf, loadRemoteAccessConfig, newDaemonId, saveRemoteAccessConfig, defaultRemoteAccessConfig } from '../src/main/daemon/remote-access/config'
 import { PairingError, PairingManager, PAIRING_MAX_WRONG, PAIRING_MAX_WRONG_TOTAL } from '../src/main/daemon/remote-access/pairing'
 import { BoundedMap, SOURCE_TRACKING_CAP } from '../src/main/daemon/remote-access/bounded-map'
-import { parseServeStatus, parseTailscaleStatus } from '../src/main/daemon/remote-access/tailscale'
+import { parseServeStatus, parseTailscaleStatus, TailscaleClient } from '../src/main/daemon/remote-access/tailscale'
 import { probeFirewall } from '../src/main/daemon/remote-access/firewall'
 import { DaemonRequestGuard, isUnauthenticatedRoute, type DeviceTokenAuthority } from '../src/main/daemon/request-guard'
 import { isDeviceRefusedRoute, isLocalOnlyRoute } from '../src/main/daemon/local-access'
@@ -462,6 +462,88 @@ describe('Tailscale and firewall parsers', () => {
     expect(parseServeStatus(json, 7385)).toEqual({ serve: 'on', httpsUrl: 'https://host-1.tail1234.ts.net' })
     expect(parseServeStatus(json, 7386)).toEqual({ serve: 'off', httpsUrl: null })
     expect(parseServeStatus('{}', 7385)).toEqual({ serve: 'off', httpsUrl: null })
+  })
+
+  it('keeps Funnel and path-only Serve routes separate from the private Studio origin', async () => {
+    const host = 'studio.example.ts.net'
+    const target = { Proxy: 'http://127.0.0.1:7385' }
+    const existing = {
+      TCP: { 443: { HTTPS: true }, 8443: { HTTPS: true } },
+      AllowFunnel: { [host + ':443']: true },
+      Web: {
+        [host + ':443']: { Handlers: { '/': target } },
+        [host + ':8443']: { Handlers: { '/other': target } },
+      },
+    }
+    const active = {
+      ...existing, TCP: { ...existing.TCP, 9443: { HTTPS: true } },
+      Web: { ...existing.Web, [host + ':9443']: { Handlers: { '/': target } } },
+    }
+    let config = JSON.stringify(existing)
+    const calls: string[][] = []
+    const client = new TailscaleClient(async (_, args) => {
+      if (args[1] === 'status') return config
+      calls.push(args)
+      return 'ok'
+    })
+    expect(await client.serveStatus(7385)).toEqual({ serve: 'off', httpsUrl: null })
+    await client.setServe(7385, true)
+    expect(calls).toEqual([['serve', '--bg', '--https=9443', '7385']])
+    config = JSON.stringify(active)
+    expect(await client.serveStatus(7385)).toEqual({ serve: 'on', httpsUrl: 'https://' + host + ':9443' })
+    await client.setServe(7385, true)
+    await client.setServe(7385, false)
+    expect(calls.slice(1)).toEqual([['serve', '--https=9443', 'off']])
+  })
+
+  it('verifies a new port before removing the old private route, then reuses it until disabled', async () => {
+    const config = (ports: number[]) => JSON.stringify({
+      TCP: Object.fromEntries(ports.map(p => [p, { HTTPS: true }])),
+      Web: Object.fromEntries(ports.map(p => ['studio.example.ts.net:' + p, { Handlers: { '/': { Proxy: 'http://127.0.0.1:7385' } } }])),
+    })
+    let live = config([9443])
+    const changes: string[][] = []
+    let apply = false
+    const client = new TailscaleClient(async (_, args) => {
+      if (args[1] === 'status') return live
+      changes.push(args)
+      if (apply) live = config(args.includes('off') ? [10443] : [9443, 10443])
+      return 'ok'
+    })
+    await expect(client.setServe(7385, true, 65536)).rejects.toThrow('Invalid')
+    await expect(client.setServe(7385, true, 10443)).rejects.toThrow('No route was removed')
+    expect(changes).toEqual([['serve', '--bg', '--https=10443', '7385']])
+    apply = true
+    await client.setServe(7385, true, 10443)
+    expect(changes.slice(1)).toEqual([['serve', '--bg', '--https=10443', '7385'], ['serve', '--https=9443', 'off']])
+    await client.setServe(7385, true)
+    expect(changes).toHaveLength(3)
+    expect((await client.serveStatus(7385)).httpsUrl).toBe('https://studio.example.ts.net:10443')
+    await client.setServe(7385, false)
+    expect(changes.at(-1)).toEqual(['serve', '--https=10443', 'off'])
+  })
+
+  it('does not replace or disable an occupied, public, shared or unreadable listener', async () => {
+    const key = 'studio.example.ts.net:9443'
+    const proxy = { Proxy: 'http://127.0.0.1:7385' }
+    const https = { TCP: { 9443: { HTTPS: true } } }
+    const calls: string[][] = []
+    for (const config of [
+      { TCP: { 9443: { TCPForward: '127.0.0.1:8080' } } },
+      { Foreground: { other: https } },
+      { ...https, Web: { [key]: { Handlers: { '/': proxy, '/other': proxy } } } },
+      { ...https, Web: { [key]: { Handlers: { '/': proxy } } }, AllowFunnel: { [key]: true } },
+      { ...https, Web: { [key]: { Handlers: { '/': { Proxy: 'http://127.0.0.1:1234' } } } } },
+    ]) {
+      const client = new TailscaleClient(async (_, args) => {
+        if (args[1] !== 'status') calls.push(args)
+        return JSON.stringify(config)
+      })
+      await expect(client.setServe(7385, true)).rejects.toThrow('already in use')
+      await client.setServe(7385, false)
+    }
+    expect(calls).toEqual([])
+    await expect(new TailscaleClient(async () => 'invalid').setServe(7385, true)).rejects.toThrow()
   })
 
   it('firewall: Windows block rules and Public networks, macOS block-all, Linux commands', async () => {

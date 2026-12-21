@@ -1,3 +1,4 @@
+import { IPC } from '../shared/constants/ipc-channels'
 import type { IpcListener, IpcRendererLike } from '../shared/runtime-ipc'
 
 export type WebConnectionState = 'connecting' | 'connected' | 'disconnected' | 'unauthorized' | 'reset'
@@ -41,6 +42,8 @@ export class WebTransport implements IpcRendererLike {
     if (this.closed) throw new WebSessionError()
     const response = await this.request('/web/invoke', {
       method: 'POST', credentials: 'same-origin',
+      // Let the final visibility update finish as iOS suspends the app.
+      keepalive: channel === IPC.FILE_SET_VISIBLE,
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ channel, args, clientId: this.clientId, storageScope: this.storageScope, generation: this.generation }),
     })

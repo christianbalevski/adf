@@ -13,7 +13,8 @@
  *      attacker's hostname, so only the name matters; it never matches.
  *      Origin (check 2) still needs the bound port for loopback names.
  *   2. Browser context: a request carrying an Origin that is not one of the
- *      allowed hosts, or `Sec-Fetch-Site: cross-site|same-site`, is refused.
+ *      allowed hosts is refused. Cross-site and same-site requests are
+ *      refused except for top-level links to Studio's public HTML entry.
  *      Browsers always attach these to cross-site fetches and form posts;
  *      the CLI and terminal app send neither. No CORS headers are ever sent.
  *   3. Bearer token (daemon-token.ts) on everything but GET/HEAD /health
@@ -199,7 +200,7 @@ export class DaemonRequestGuard {
   /** The guard's verdict and, when allowed, who the request authenticated as. */
   authenticate(method: string, path: string, headers: Record<string, HeaderValue>, conn: GuardConnection): { rejection: GuardRejection | null; auth: RequestAuth } {
     const none: RequestAuth = { kind: 'none' }
-    const rejection = this.crossSite(headers)
+    const rejection = this.checkRequestSource(method, path, headers)
     if (rejection) return { rejection, auth: none }
     if (isUnauthenticatedRoute(method, path)) return { rejection: null, auth: none }
     if (!this.token) {
@@ -231,7 +232,7 @@ export class DaemonRequestGuard {
   }
 
   /** Checks 1 and 2: Host allow-list, Origin and Sec-Fetch-Site. */
-  private crossSite(headers: Record<string, HeaderValue>): GuardRejection | null {
+  checkRequestSource(method: string, path: string, headers: Record<string, HeaderValue>): GuardRejection | null {
     const rules = this.rules
     if (rules) {
       const parsed = parseHostHeader(single(headers.host) ?? '')
@@ -246,6 +247,15 @@ export class DaemonRequestGuard {
     }
     const site = single(headers['sec-fetch-site'])?.toLowerCase()
     if (site === 'cross-site' || site === 'same-site') {
+      // A link from another app or website can open the public shell. Keep
+      // frames, subresources, fetches and all API requests behind this check.
+      if (method === 'GET' && headers['sec-fetch-mode'] === 'navigate') {
+        const dest = headers['sec-fetch-dest']
+        if (dest === 'document' && (path === '/studio' || path === '/studio/' || path === '/studio/index.html')) return null
+        // Chromium keeps navigation mode but sends destination "empty"
+        // when Studio's offline worker forwards the /studio/ navigation.
+        if (dest === 'empty' && path === '/studio/') return null
+      }
       return forbidden('Cross-site requests are not accepted by the ADF daemon.', 'cross_origin')
     }
     return null
