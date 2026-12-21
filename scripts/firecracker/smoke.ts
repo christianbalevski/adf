@@ -129,7 +129,7 @@ async function smoke() {
     await service.ensureManagedBrowserUp(name)
     console.log(await run('adf-browser status && curl -fsS http://127.0.0.1:9222/json/version | jq .Browser && xdotool getdisplaygeometry && scrot /tmp/adf-screen.png'))
     await service.copyToContainer(join(__dirname, 'check-webgl.py'), '/workspace/check-webgl.py', name)
-    console.log(await run('python3 check-webgl.py'))
+    console.log(await run('python3 check-webgl.py || { tail -40 /tmp/adf-browser/chromium.log >&2; exit 1; }'))
     const port = await service.getNovncHostPort(name)
     assert.ok(port)
     const page = await fetch(`http://127.0.0.1:${port}/vnc.html`, { signal: AbortSignal.timeout(15000) })

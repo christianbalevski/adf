@@ -262,8 +262,12 @@ def jail(config):
 
 def qemu(args, ram):
     arch = os.uname().machine
-    machine, bus = {"aarch64": ("virt,gic-version=3", "device"), "x86_64": ("q35", "pci")}[arch]
-    return [f"qemu-system-{arch}", "-machine", machine, "-accel", "tcg", "-cpu", "max",
+    # Avoid advertising AVX to Mesa's JIT under x86 software emulation.
+    machine, bus, cpu = {
+        "aarch64": ("virt,gic-version=3", "device", "max"),
+        "x86_64": ("q35", "pci", "Nehalem"),
+    }[arch]
+    return [f"qemu-system-{arch}", "-machine", machine, "-accel", "tcg", "-cpu", cpu,
             "-m", ram, "-nodefaults", "-no-user-config", "-display", "none", "-no-reboot",
             "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
             "-kernel", "kernel", "-append", args + " ADF_TAP=1",

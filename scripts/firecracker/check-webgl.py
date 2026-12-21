@@ -1,5 +1,6 @@
 """Run in the managed guest browser, including its real display and flags."""
 import json
+import time
 from urllib.request import urlopen
 
 import websocket
@@ -18,12 +19,17 @@ try:
       gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel)
       return Array.from(pixel)
     })"""
-    connection.send(json.dumps({"id": 1, "method": "Runtime.evaluate",
-                                "params": {"expression": expression, "returnByValue": True}}))
-    result = json.loads(connection.recv())
-    pixels = result["result"]["result"]["value"]
-    if pixels != [[0, 255, 0, 255]] * 2:
+    # CDP can accept connections while the graphics process is starting.
+    for request_id in range(1, 4):
+        connection.send(json.dumps({"id": request_id, "method": "Runtime.evaluate",
+                                    "params": {"expression": expression, "returnByValue": True}}))
+        result = json.loads(connection.recv())
+        pixels = result["result"]["result"]["value"]
+        if pixels == [[0, 255, 0, 255]] * 2:
+            print("WebGL 1 and 2 rendered successfully")
+            break
+        time.sleep(2)
+    else:
         raise RuntimeError(f"WebGL 1/2 pixel readback failed: {pixels}")
-    print("WebGL 1 and 2 rendered successfully")
 finally:
     connection.close()
