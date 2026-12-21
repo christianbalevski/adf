@@ -14,7 +14,7 @@ export function isFirecracker(name: string): boolean {
 export function firecrackerImage(): string {
   const image = process.env.ADF_FIRECRACKER_IMAGE?.replace(/^sha256:/, '')
   if (!image || !/^[a-f0-9]{64}$/.test(image)) {
-    throw new Error('Firecracker requires ADF_FIRECRACKER_IMAGE with the full local supervisor image ID. Build the image on the configured Linux Podman engine.')
+    throw new Error('VM compute requires ADF_FIRECRACKER_IMAGE with the full local supervisor image ID. Build the image on the configured Linux Podman engine.')
   }
   return image
 }
@@ -116,7 +116,7 @@ export async function vmCopy(run: Run, name: string, host: string, guest: string
   const file = dir + '/data'
   const checked = async (args: string[]) => {
     const result = await run(args, 120_000)
-    if (result.code) throw new Error('Firecracker transfer failed. ' + result.stderr.slice(-300))
+    if (result.code) throw new Error('VM transfer failed. ' + result.stderr.slice(-300))
   }
   await checked(['exec', name, 'mkdir', '-m', '700', dir])
   try {

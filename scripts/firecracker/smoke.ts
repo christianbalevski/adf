@@ -1,5 +1,6 @@
 // Run with npx tsx scripts/firecracker/smoke.ts against a local test engine.
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -9,6 +10,29 @@ import { PodmanService, isolatedContainerName } from '../../src/main/services/po
 import { runMcpAuthPreflight } from '../../src/main/services/mcp-auth-preflight'
 import { PodmanStdioTransport } from '../../src/main/services/podman-stdio-transport'
 import { vmMonitor, vmNetwork, firecrackerImage } from '../../src/main/services/firecracker'
+
+// Check the actual post-boot processes outside the agent-controlled disk.
+function checkIsolation(bin: string, name: string) {
+  execFileSync(bin, ['exec', name, '/usr/bin/python3', '-I', '-c', `
+from pathlib import Path
+import sys
+mode = sys.argv[1]
+pid, = Path("/proc/1/task/1/children").read_text().split()
+for process in ("1", pid):
+    status = dict(line.split(":", 1) for line in Path(f"/proc/{process}/status").read_text().splitlines())
+    assert set(status["Uid"].split()) == {"65532"}
+    assert int(status["CapEff"], 16) == 0
+    assert int(status["NoNewPrivs"]) == 1
+    if process == pid:
+        assert int(status["Seccomp"]) == 2
+if mode == "jailer":
+    jail = Path("/srv/jailer/firecracker/adf/root")
+    assert (jail / "firecracker.pid").read_text().strip() == pid
+    assert (jail / "control/vsock").is_socket()
+if mode == "qemu":
+    assert not Path("/dev/kvm").exists()
+`, vmMonitor()], { windowsHide: true, timeout: 15000 })
+}
 
 async function checkStdio(podmanBin: string, containerName: string) {
   // Exercise the actual MCP transport, including the private env file, stdin
@@ -69,6 +93,7 @@ async function smoke() {
     }
     const bin = await service.findPodman()
     assert.ok(bin)
+    checkIsolation(bin, name)
     await checkStdio(bin, name)
     if (process.env.ADF_SMOKE_DEX) {
       await service.copyToContainer(process.env.ADF_SMOKE_DEX, '/workspace/issuer', name)
@@ -122,6 +147,7 @@ async function smoke() {
     await service.stopIsolated('smoke', id)
     assert.equal(await service.getNovncHostPort(name), null)
     await service.ensureIsolatedRunning('smoke', id, [], undefined, false)
+    checkIsolation(bin, name)
     await service.copyFromContainer('/workspace/data', join(dir, 'after-restart'), name)
     assert.deepEqual(await readFile(join(dir, 'after-restart')), data)
     if (process.env.ADF_SMOKE_DEX) await run('test -s home/token.json && test "$(stat -c %a home/token.json)" = 600')

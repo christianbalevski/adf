@@ -65,18 +65,27 @@ The same start queue and running cap cover the pool. For example, with a cap of 
 
 Podman labels cannot change after creation. To recover the owner of a renamed spare, ADF stores its random label, assigned name and agent identity under the local runtime lease directory in `compute/`. Keep that directory with the machine. After an abrupt crash, a container still named `adf.spare.<uuid>` is never adopted by another runtime. Once all runtimes are stopped, remove leftover spares by their exact names with `podman rm -f <name>`. Never remove an assigned environment to empty the pool.
 
-### Firecracker microVMs
+### Firecracker and QEMU virtual machines
 
-Select exact agent IDs on the machine that runs ADF. Each selected agent has a persistent Linux guest with its own workspace, package caches, credentials and browser profile. Podman runs the supervisor and stores the disk. Commands, file transfers, isolated stdio MCP, sign-in callbacks and the Computer tab use [vsock](https://github.com/firecracker-microvm/firecracker/blob/main/docs/vsock.md). Shared MCP stays in `adf-mcp`. Per-server shared pins, HTTP MCP, external targets and host grants keep their existing routing. Check those grants separately. A VM startup failure never grants another execution target.
+Select exact agent IDs on the machine that runs ADF. Each selected agent has a persistent Linux guest with its own workspace, package caches, credentials and browser profile. Podman runs the supervisor and stores the disk. Commands, file transfers, isolated stdio MCP, sign-in callbacks and the Computer tab use a private control connection. Firecracker uses [vsock](https://github.com/firecracker-microvm/firecracker/blob/main/docs/vsock.md). QEMU uses a dedicated TAP interface in the supervisor network namespace. Shared MCP stays in `adf-mcp`. Per-server shared pins, HTTP MCP, external targets and host grants keep their existing routing. Check those grants separately. A VM startup failure never grants another execution target.
 
 **Prerequisites**
 
-Use a local Linux Podman engine with cgroups, a group-readable and group-writable `/dev/kvm` accessible to the supervisor, and enough local storage for image assembly and a 4 GiB writable disk per VM. On macOS and Windows the Linux machine must expose nested virtualization. Check inside that machine with `podman machine ssh 'ls -l /dev/kvm /dev/net/tun'`. A normal desktop Podman installation may lack KVM. You can point the Podman CLI and ADF at a dedicated local Linux engine with `CONTAINER_HOST`. For Windows, check KVM inside the WSL2 engine itself. If unavailable, leave the IDs unset and use regular Podman.
+Use a local Linux Podman engine with cgroups and space for the build plus a 4 GiB writable disk per VM. On macOS and Windows, check inside the Linux machine with `podman machine ssh 'ls -l /dev/kvm /dev/net/tun'`. The ADF process and Podman CLI must use the same engine. Set `CONTAINER_HOST` to select a dedicated local engine if needed.
 
-Follow [Firecracker's setup instructions](https://github.com/firecracker-microvm/firecracker/blob/main/docs/getting-started.md) for a verified Linux binary and compatible guest kernel matching the engine architecture. Use an uncompressed arm64 kernel or an x86_64 ELF vmlinux with built-in virtio block, net, vsock, ext4 and devtmpfs. Use the repository's Node version and dependencies. The build script sends a clean temporary context to Podman and installs ADF's default packages and desktop. Test on a disposable engine first.
+Choose one monitor explicitly. ADF checks the local supervisor image before launch. There is no automatic switch if a device is missing.
+
+| `ADF_FIRECRACKER_VMM` | Build arguments after `build.mjs` | Linux engine requirements |
+| --- | --- | --- |
+| `firecracker` (default) | `/path/to/firecracker /path/to/kernel` | Usable group-readable and writable KVM device. Nested virtualization on desktop hosts. |
+| `jailer` | `/path/to/firecracker /path/to/kernel /path/to/jailer` | KVM and permission to create device nodes, mount and chroot. Use a dedicated engine. |
+| `qemu` | `--qemu /path/to/kernel` | TAP, nftables and network namespaces even offline. Software CPU emulation works without KVM. Allow extra CPU time and size the pool conservatively. |
+
+Follow [Firecracker's setup instructions](https://github.com/firecracker-microvm/firecracker/blob/main/docs/getting-started.md) for verified Linux binaries matching the engine architecture. Use a compatible uncompressed arm64 kernel or x86_64 ELF vmlinux with built-in virtio block, net, vsock, ext4 and devtmpfs. QEMU on x86_64 requires virtio PCI and a PVH entry point or a bootable bzImage. Use the repository's Node version and dependencies. The script builds a clean context with the default compute packages, desktop and Mesa. Test on a disposable engine first.
 
 ```sh
-node scripts/firecracker/build.mjs /path/to/firecracker /path/to/kernel
+export ADF_FIRECRACKER_VMM=jailer
+node scripts/firecracker/build.mjs /path/to/firecracker /path/to/kernel /path/to/jailer
 export ADF_FIRECRACKER_IMAGE=$(podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local)
 export ADF_FIRECRACKER_NETWORK=none
 npx tsx scripts/firecracker/smoke.ts
@@ -84,10 +93,11 @@ export ADF_FIRECRACKER_AGENTS='full-agent-id-one,full-agent-id-two'
 export ADF_COMPUTE_WARM=1
 ```
 
-In Windows PowerShell use the same local files and engine.
+On Windows with a WSL2 Podman machine, this PowerShell example uses QEMU without nested KVM.
 
 ```powershell
-node scripts/firecracker/build.mjs C:\vm\firecracker C:\vm\kernel
+$env:ADF_FIRECRACKER_VMM = 'qemu'
+node scripts/firecracker/build.mjs --qemu C:\vm\kernel
 $env:ADF_FIRECRACKER_IMAGE = podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local
 $env:ADF_FIRECRACKER_NETWORK = 'none'
 npx tsx scripts/firecracker/smoke.ts
@@ -95,17 +105,20 @@ $env:ADF_FIRECRACKER_AGENTS = 'full-agent-id-one,full-agent-id-two'
 $env:ADF_COMPUTE_WARM = '1'
 ```
 
-Launch the runtime from the configured shell. Enable isolated compute on the agent. Leave the browser enabled for the desktop or disable it for headless work. The smoke test uses a new temporary identity, checks repeated stdio MCP requests, binary transfers, Chromium, a screenshot, noVNC HTTP and WebSocket traffic, and disk persistence after a restart. Cold Chromium startup on nested virtualization can take minutes. Warm spares preboot the guest only. The managed VM browser disables accelerated graphics and SwiftShader because the virtual hardware has no GPU and some ARM builds fail to initialize SwiftShader. Use regular Podman for WebGL workloads.
+Launch the runtime from the configured shell. Enable isolated compute on the agent. Leave the browser enabled for the desktop or disable it for headless work. The smoke test uses a new temporary identity, checks repeated stdio MCP requests, binary transfers, Chromium, a screenshot, noVNC HTTP and WebSocket traffic, and disk persistence after a restart. Cold Chromium startup on nested virtualization can take minutes. Warm spares preboot the guest only. The managed browser uses Mesa llvmpipe for software WebGL. The smoke test checks WebGL 1 and 2 pixel readback. Rendering speed depends on the CPU.
+
+For an optional OAuth test, set `ADF_SMOKE_DEX` to a local directory containing a verified Linux `dex` binary and its `web` assets for the engine architecture. For example, copy `/usr/local/bin/dex` and `/srv/dex/web` from the official `ghcr.io/dexidp/dex:v2.44.0` image. The smoke test runs a local Dex issuer with a disposable test identity, follows the authorization redirect through the MCP tunnel, exchanges the code over TLS and checks that the private token file survives restart. It needs no personal account. Hosted providers still need their own registered redirects and consent.
 
 **Network and isolation**
 
-- `none` is the default. The guest has only loopback. Transfer or bake in offline packages. ADF forwards the desktop and sign-in callbacks through local loopback sockets, with no published Podman ports. Local users with access to loopback can reach the desktop while it is open.
+- `none` is the default. There is no external route. QEMU keeps a private control link with the supervisor. Transfer or bake in offline packages. ADF forwards the desktop and sign-in callbacks through local loopback sockets, with no published Podman ports. Local users with access to loopback can reach the desktop while it is open.
 - Set `ADF_FIRECRACKER_NETWORK=public` before creating an agent for online installs, sign-in and browsing. Run the same smoke test in this mode to exercise HTTPS, npm and pip. This requires bridge networking, TAP, nftables, IPv4 forwarding and an IPv4 resolver on the engine. The supervisor permits outbound public IPv4 TCP, UDP and ICMP, DNS to the engine resolver, and return traffic. It blocks direct access to private, link-local and reserved ranges. Public services can receive data from the guest. DNS can expose internal names. Keep sensitive networks and secrets separate.
-- Each guest gets one vCPU and up to 2 GiB RAM, reserving 128 MiB below a configured Podman memory cap at creation. A 4 GiB cap is recommended for desktop work. Each transfer supports up to 256 MiB and 10,000 entries of regular files and directories. Supervisor setup drops capabilities before running the VMM, disables the control API and uses the default Firecracker seccomp filters. The supervisor has no shared npm or host directory mount. This backend remains experimental. It does not configure Firecracker's production jailer. Review [upstream host requirements](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md) before deploying untrusted workloads.
+- Each guest gets one vCPU and up to 2 GiB RAM, reserving 128 MiB below a configured Podman memory cap at creation. A 4 GiB cap is recommended for desktop work. Each transfer supports up to 256 MiB and 10,000 entries of regular files and directories. The supervisor has no shared npm or host directory mount. Both monitors run without effective capabilities. Firecracker disables its control API and keeps its seccomp filters. QEMU enables its process sandbox.
+- The [upstream jailer](https://github.com/firecracker-microvm/firecracker/blob/main/docs/jailer.md) must match the Firecracker version. The jailed mode creates a fresh chroot on tmpfs for every boot and exposes the kernel, guest disk and control socket directory there. It grants the supervisor additional setup privileges including `SYS_ADMIN`, `MKNOD`, `SYS_CHROOT`, `CHOWN` and `DAC_OVERRIDE`. Only pin trusted supervisor images. Podman supplies the namespace and cgroup limits. The jailer cannot configure host patching, CPU mitigations or separation between tenants. Review [upstream host requirements](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md) before deploying untrusted workloads.
 
 **Upgrades and rollback**
 
-Use identical owner settings across runtimes. Image ID and network mode are pinned at creation. Stop agents and export needed data with `fs_transfer` under the original settings before changing either. Remove a VM only after verifying the backup. An older pilot image requires a fresh VM. Remove the ID from the list and restart ADF to return to the original Podman container. Disks and credentials are never migrated automatically.
+Use identical owner settings across runtimes. Image ID, monitor and network mode are pinned at creation. Stop agents and export needed data with `fs_transfer` under the original settings before changing them. Remove a VM only after verifying the backup. An older pilot image requires a fresh VM. Remove the ID from the list and restart ADF to return to the original Podman container. Disks and credentials are never migrated automatically.
 
 ### External Docker/Podman Container
 

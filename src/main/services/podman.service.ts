@@ -1435,7 +1435,7 @@ export class PodmanService extends EventEmitter {
    */
   browserReady(containerName: string): Promise<void> {
     if (isFirecracker(containerName) && (!this.prepared.has(containerName) || this._shuttingDown)) {
-      return Promise.reject(new Error('Start the agent before opening its Firecracker desktop.'))
+      return Promise.reject(new Error('Start the agent before opening its VM desktop.'))
     }
     const existing = this._browserReadyPending.get(containerName)
     if (existing) return existing
@@ -2542,7 +2542,7 @@ export class PodmanService extends EventEmitter {
         await tunnel.ready
         if (this._shuttingDown || this._stackStartPending.get(containerName) !== tracked) {
           tunnel.close()
-          throw new Error('Firecracker desktop stopped')
+          throw new Error('VM desktop stopped')
         }
         this._vmDesktops.set(containerName, tunnel)
         hostPort = tunnel.port
