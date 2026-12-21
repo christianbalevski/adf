@@ -58,7 +58,8 @@ async function smoke() {
     const online = vmNetwork() === 'public'
     await service.ensureIsolatedRunning('smoke', id, online ? ['six'] : [], undefined, false)
     console.log(await run('uname -a'))
-    await run('getent ahostsv4 localhost | grep -q "^127[.]0[.]0[.]1 "')
+    // getent ahostsv4 ignores loopback-only machines (AI_ADDRCONFIG).
+    assert.equal(await run(`python3 -c 'import socket; print(socket.gethostbyname("localhost"))'`), '127.0.0.1')
     if (online) {
       await run('curl -fsS --max-time 12 https://example.com >/dev/null && npm view is-number version --fetch-retries=0 --fetch-timeout=12000 && python3 -c "import six"')
       await run('! curl --connect-timeout 2 -s http://192.0.2.1/')
