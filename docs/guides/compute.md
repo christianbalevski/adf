@@ -57,6 +57,38 @@ Set these optional environment variables on the runtime process before launch. T
 
 On first creation, ADF builds a local Podman image with the configured system packages and uv. New shared and per-agent containers reuse that image. The build starts with the configured base image and never reads a running container, agent workspace, credentials or MCP installations. Agent-specific pip packages remain in that agent's container. A change to the local base image ID or installation recipe selects a new image. Existing containers keep their current contents. If the builder is unavailable ADF installs the same dependencies inside each new container.
 
+### Warm pool
+
+Set `ADF_COMPUTE_WARM` to a number from 1 to 8 on the Studio or daemon process to reserve that many **unused** environments. The default is 0. A first isolated start primes the pool in the background. Further starts can claim a matching spare by atomic rename. ADF never recycles an assigned disk, even after an agent is removed. The shared MCP container stays separate. Agents that have already used compute keep their original disks.
+
+The same start queue and running cap cover the pool. For example, with a cap of 5 and a pool of 2, three active agents leave room for two spares. Five leave no room. An in-progress spare can still take time to finish. A change of backend, image or package settings can cause a cold start instead. Idle shutdown applies to assigned environments. Unused spares stay warm until consumed or normal runtime shutdown, costing memory, disk and, for desktop containers, a loopback port. Start with one spare and measure the first command on **new** agents.
+
+Podman labels cannot change after creation. To recover the owner of a renamed spare, ADF stores its random label, assigned name and agent identity under the local runtime lease directory in `compute/`. Keep that directory with the machine. After an abrupt crash, a container still named `adf.spare.<uuid>` is never adopted by another runtime. Once all runtimes are stopped, remove leftover spares by their exact names with `podman rm -f <name>`. Never remove an assigned environment to empty the pool.
+
+### Firecracker pilot
+
+This opt-in backend runs **headless, offline** isolated commands, transfers and local stdio MCP servers in a dedicated Linux microVM. Podman supervises the VMM and its persistent writable disk. The agent command runs inside the guest over [vsock](https://github.com/firecracker-microvm/firecracker/blob/main/docs/vsock.md). The supervisor receives KVM and no network, shared npm volume, host directories, desktop ports or privileged mode. The guest has loopback only. There is no fallback to regular containers or host execution on failure.
+
+- macOS, Windows and Linux clients use the same Podman CLI. The **engine** must run Linux with read/write access to `/dev/kvm`. Desktop machines need nested virtualization exposed to their Linux VM. Check inside the engine with `podman machine ssh 'ls -l /dev/kvm'`, or locally on native Linux. Many desktop configurations lack this device. Keep regular Podman there.
+- Use a disposable test agent first. Set `compute.enabled` to true and `compute.browser` to false. The Computer tab, browser MCP servers, network sign-in and online installs are unavailable in the pilot. Bake public offline dependencies into the guest build stage or transfer local packages. Shared MCP, per-server shared pins, HTTP MCP, external targets and host grants retain their existing routing. Check those grants separately.
+- The supplied guest uses one vCPU, 384 MiB RAM and a 2 GiB writable ext4 disk per VM. The normal Podman memory limit also applies to the supervisor. Allow extra memory for the monitor and disk cache. Each file transfer is limited to 256 MiB and 10,000 entries, including the root. Only directories and regular files are supported.
+- This is experimental. It uses a container with dropped capabilities and Firecracker's default seccomp. It does not configure the production jailer or certify equivalent hardening. Review [upstream host requirements](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md) before handling untrusted workloads.
+
+Build the supervisor locally for the engine architecture. Follow [Firecracker's setup instructions](https://github.com/firecracker-microvm/firecracker/blob/main/docs/getting-started.md) for an official verified Linux binary and matching guest kernel with built-in virtio block, ext4, devtmpfs and virtio vsock. Use the uncompressed kernel image for arm64 or ELF vmlinux for x86_64. The following example uses a POSIX shell. On Windows use a Linux shell connected to the same engine or copy the same five inputs into a clean build directory and set the variables in the launching process.
+
+```sh
+context=$(mktemp -d)
+cp scripts/firecracker/Containerfile scripts/firecracker/init scripts/firecracker/vm.py "$context/"
+cp /path/to/verified/firecracker "$context/firecracker"
+cp /path/to/verified/guest-kernel "$context/kernel"
+podman build -t localhost/adf-firecracker:pilot "$context"
+export ADF_FIRECRACKER_IMAGE=$(podman image inspect --format '{{.Id}}' localhost/adf-firecracker:pilot)
+export ADF_FIRECRACKER_AGENTS='full-agent-id-one,full-agent-id-two'
+export ADF_COMPUTE_WARM=1
+```
+
+Set these owner-controlled variables before starting the runtime. Use exact IDs, separated by commas. Use identical settings on every runtime serving the same agents. Keep the image ID pinned for existing VMs. Changing it blocks their reuse. The guest disk is separate from the original Podman container. Export desired changes with `fs_transfer`, stop the agent, then remove its ID from the list and restart the runtime to return to the original container. No disk or credential migration is automatic.
+
 ### External Docker/Podman Container
 
 A user-owned, already-running container registered in Settings > Compute. ADF may execute commands in it, but never starts, stops, rebuilds, provisions, or removes it.

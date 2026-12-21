@@ -9,6 +9,8 @@
  */
 
 import { createHash } from 'crypto'
+import { containerExec, firecrackerImage, firecrackerName, headlessOnly, isFirecracker, readyVm, startVm, verifyVm, vmClient, vmCopy } from './firecracker'
+import { removeSpareRecord, spareLabel, spareOwner, sparePrefix, type AgentOwner, type Spare } from './compute-pool'
 import { IsolatedCompute, onlyKeepalive } from './isolated-compute'
 import { environmentRecipe, PodmanImages } from './podman-image'
 import { gradientWallpaperPng } from './desktop-wallpaper'
@@ -666,6 +668,8 @@ function isHostPortFree(port: number, host: string): Promise<boolean> {
 
 /** Build a container name for an isolated agent: adf-{sanitized-name} */
 export function isolatedContainerName(agentName: string, agentId: string): string {
+  const vm = firecrackerName(agentId)
+  if (vm) return vm
   const safe = agentName.toLowerCase().replace(/[^a-z0-9]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '').slice(0, 30)
   const shortId = agentId.slice(0, 8)
   return `adf-${safe || shortId}-${shortId}`
@@ -726,7 +730,7 @@ interface ProvisionFailure {
   message: string
   at: number
   image: string
-  identity: { kind: 'shared' } | { kind: 'agent'; agentId: string; agentName: string }
+  identity: { kind: 'shared' } | AgentOwner
 }
 
 const SETUP_STEPS: ReadonlySet<string> = new Set(['install', 'machine_init', 'machine_start', 'check'])
@@ -1184,6 +1188,7 @@ export class PodmanService extends EventEmitter {
   /** Record a phase transition and tell listeners (the Computer tab, the
    *  container list) when it actually changed. */
   private setPhase(name: string, phase: ContainerPhase, detail?: string, agentId?: string): void {
+    if (name.startsWith(sparePrefix)) return
     const prev = this._phases.get(name)
     const nextAgentId = agentId ?? prev?.agentId
     if (prev && prev.phase === phase && prev.detail === detail) return
@@ -1230,12 +1235,13 @@ export class PodmanService extends EventEmitter {
   private async isIdle(name: string): Promise<boolean> {
     if (!this.computeUsers.own().has(name) || this._stackStarted.has(name) || this._stackStartPending.has(name)) return false
     const bin = await this.requirePodman()
-    const top = await this.execStatus(bin, ['top', name, 'pid', 'comm', 'args'])
+    const vm = isFirecracker(name)
+    const top = await this.execStatus(bin, vm ? ['exec', name, ...vmClient, 'idle'] : ['top', name, 'pid', 'comm', 'args'])
     if (top.code !== 0) {
       this.noteContainerExec(name, top)
       return false
     }
-    if (!onlyKeepalive(top.stdout)) return false
+    if (vm ? top.stdout !== 'idle' : !onlyKeepalive(top.stdout)) return false
     const others = await this.computeUsers.others()
     return !others.unreadable.length && !others.claims.has(name)
   }
@@ -1267,22 +1273,91 @@ export class PodmanService extends EventEmitter {
     return this.prepared.get(name) === JSON.stringify(packages) && (!display || this._browserReadyPending.has(name))
   }
 
+  private runner(bin: string) {
+    return (args: string[], timeout?: number) => this.exec0(bin, args, timeout)
+  }
+
+  private async poolRecipe(bin: string, vm: boolean): Promise<string> {
+    if (vm) return firecrackerImage()
+    const cfg = this._getSettings()
+    const base = cfg.containerImage || DEFAULT_SETTINGS.containerImage
+    const image = await this.execStatus(bin, ['image', 'inspect', '--format', '{{.Id}}', base])
+    if (image.code || !image.stdout) throw new Error('Cold image required')
+    return JSON.stringify([base, image.stdout, cfg.containerPackages, cfg.containerMemoryMb])
+  }
+
+  private async prewarm(bin: string, vm: boolean): Promise<void> {
+    if (!this.isolated.pool.limit || this._shuttingDown) return
+    try {
+      const recipe = await this.poolRecipe(bin, vm)
+      await this.isolated.prewarm(recipe, async name => {
+        await this.computeUsers.claim(name)
+        try {
+          await this.ensureContainerRunning(bin, name, { kind: 'agent', agentName: '', agentId: '' }, vm)
+          if (!vm) await this.applyPeerFirewall(bin, name)
+          if (recipe !== await this.poolRecipe(bin, vm)) throw new Error('Compute settings changed during prewarm')
+        } finally {
+          this._novncPorts.delete(name)
+          this._browserCompatibilityInstalled.delete(name)
+          this._provisionFailures.delete(name)
+        }
+      })
+    } catch (err) {
+      console.warn('[Compute] Could not prepare a spare', err)
+    }
+  }
+
+  private async claimSpare(bin: string, spare: Spare, name: string, owner: AgentOwner): Promise<void> {
+    const run = this.runner(bin)
+    let claimed = false
+    try {
+      // A failed speculative boot cannot block demand for a different
+      // backend. Discard it before starting cold on the selected backend.
+      if (!spare.recipe || !await spare.ready.then(() => true, () => false)) return
+      // A restart always keeps its original writable layer. Only a confirmed
+      // absence can consume a new environment.
+      const exists = await run(['container', 'exists', name])
+      if (exists.code !== 1 || exists.stderr || exists.timedOut) return
+      const recipe = await this.poolRecipe(bin, isFirecracker(name)).catch(() => undefined)
+      if (spare.recipe !== recipe) return
+      await this.isolated.pool.assign(run, spare, name, owner)
+      claimed = true
+    } finally {
+      if (!claimed) await this.isolated.pool.discard(run, spare)
+      await this.computeUsers.release([spare.name])
+    }
+  }
+
   async ensureIsolatedRunning(agentName: string, agentId: string, pipPackages: string[] = [], agentFilePath?: string, browserEnabled = true): Promise<void> {
     if (this._shuttingDown) throw new Error('Compute environment is shutting down')
     const name = isolatedContainerName(agentName, agentId)
+    const vm = isFirecracker(name)
+    if (vm && browserEnabled) throw new Error(headlessOnly)
+    if (vm) firecrackerImage()
     await this.isolated.use(name, async () => {
       let pending = this._pendingCreates.get(name)
       if (!pending) {
-        pending = this.isolated.start(name, async () => {
+        pending = this.isolated.start(name, async spare => {
           const bin = await this.requirePodman()
           this._leftRunning = []
-          await this.computeUsers.claim(name)
-          await this.ensureMachine(bin)
-          await this.ensureContainerRunning(bin, name, { kind: 'agent', agentId, agentName })
-          await this.applyPeerFirewall(bin, name)
+          const owner: AgentOwner = { kind: 'agent', agentId, agentName }
+          try {
+            await this.computeUsers.claim(name)
+            await this.ensureMachine(bin)
+          } catch (err) {
+            if (spare) {
+              await this.isolated.pool.discard(this.runner(bin), spare)
+              await this.computeUsers.release([spare.name])
+            }
+            throw err
+          }
+          if (spare) await this.claimSpare(bin, spare, name, owner)
+          await this.ensureContainerRunning(bin, name, owner, vm)
+          if (!vm) await this.applyPeerFirewall(bin, name)
           await this.syncMemoryLimit(name)
           await this.ensurePipPackages(bin, name, pipPackages)
           this.prepared.set(name, JSON.stringify(pipPackages))
+          if (this.isolated.pool.limit) this.trackStart(this.prewarm(bin, vm))
         }).catch(err => {
           // A transient image pull or machine failure leaves no setup in
           // flight. Allow the next demand to retry, preserving rebuild errors.
@@ -1341,6 +1416,7 @@ export class PodmanService extends EventEmitter {
    * paths must NOT await this — it can take tens of seconds on first run.
    */
   browserReady(containerName: string): Promise<void> {
+    if (isFirecracker(containerName)) return Promise.reject(new Error(headlessOnly))
     const existing = this._browserReadyPending.get(containerName)
     if (existing) return existing
     const tracked = (async () => {
@@ -1391,11 +1467,7 @@ export class PodmanService extends EventEmitter {
   async destroyIsolated(agentName: string, agentId: string): Promise<void> {
     await this.stopIsolated(agentName, agentId)
     const name = isolatedContainerName(agentName, agentId)
-    this._novncPorts.delete(name)
-    const bin = await this.findPodman()
-    if (!bin) return
-    try { await this.exec0(bin, ['rm', '-f', name]) } catch { /* ok */ }
-    this.setPhase(name, 'absent', undefined, agentId)
+    await this.destroyContainer(name)
   }
 
   /**
@@ -1420,6 +1492,15 @@ export class PodmanService extends EventEmitter {
       return []
     }
 
+    await Promise.all(rows.map(async row => {
+      const token = row?.Labels?.[spareLabel]
+      if (!token) return
+      const owner = await spareOwner(token, String(row.Names?.[0] ?? row.Name ?? ''))
+      if (owner) {
+        row.Labels['io.adf.agent-id'] = owner.agentId
+        row.Labels['io.adf.agent-name'] = owner.agentName
+      }
+    }))
     const summaries = rows.flatMap((row): ContainerSummary[] => {
       const name = String(row?.Names?.[0] ?? row?.Name ?? '').trim()
       if (!name) return []
@@ -1427,7 +1508,7 @@ export class PodmanService extends EventEmitter {
       const managed = labels['io.adf.managed'] === 'true'
       const kind = labels['io.adf.kind']
       // Managed containers created before the current isolation feature set.
-      const outdated = managed && labels[PEER_ISOLATION_LABEL] !== PEER_ISOLATION_VERSION
+      const outdated = managed && !isFirecracker(name) && labels[PEER_ISOLATION_LABEL] !== PEER_ISOLATION_VERSION
       const state = String(row?.State ?? '').trim() || 'unknown'
       return [{
         id: String(row?.Id ?? name).slice(0, 12),
@@ -1478,7 +1559,7 @@ export class PodmanService extends EventEmitter {
     const existing = this._workspacesEnsured.get(key)
     if (existing) return existing
     const pending = this.requirePodman().then(async bin => {
-      const result = await this.exec0(bin, ['exec', containerName, 'mkdir', '-p', workspacePath])
+      const result = await this.exec0(bin, containerExec(containerName, ['mkdir', '-p', workspacePath]))
       if (this._workspacesEnsured.get(key) !== pending) return
       this.noteContainerExec(containerName, result)
       if (result.code !== 0 && this._workspacesEnsured.get(key) === pending) this._workspacesEnsured.delete(key)
@@ -1572,6 +1653,16 @@ export class PodmanService extends EventEmitter {
       return
     }
 
+    const pool = this.isolated.pool
+    const spares = Array.from({ length: pool.size }, () => pool.take()!)
+    for (const spare of spares) {
+      try {
+        await pool.discard(this.runner(bin), spare)
+        await this.computeUsers.release([spare.name])
+      } catch (err) {
+        console.warn('[Compute] Spare cleanup failed', spare.name, err)
+      }
+    }
     const containers = await this.listContainers()
     const running = containers.filter((c) => c.running && c.managed)
     if (running.length === 0) {
@@ -1619,12 +1710,15 @@ export class PodmanService extends EventEmitter {
   async startContainer(name: string): Promise<boolean> {
     const bin = await this.findPodman()
     if (!bin) return false
-    await this.assertManagedContainer(bin, name)
+    const labels = await this.assertManagedContainer(bin, name)
     if (name !== SHARED_CONTAINER) {
-      const identity = await this.managedIdentity(bin, name)
+      const identity = await this.managedIdentity(bin, name, labels)
       if (identity?.kind === 'agent' && isolatedContainerName(identity.agentName, identity.agentId) === name) {
         await this.ensureIsolatedRunning(identity.agentName, identity.agentId, [], undefined, false)
         return true
+      }
+      if (labels[spareLabel] || isFirecracker(name) || identity?.kind === 'agent' && firecrackerName(identity.agentId)) {
+        throw new Error('This environment does not match the current compute policy. Restore the original backend before starting it.')
       }
     }
     this._leftRunning = []
@@ -1647,8 +1741,9 @@ export class PodmanService extends EventEmitter {
     // allowLegacy: containers created before the managed labels existed can
     // only be migrated by removal (ADF recreates a labeled one on next start),
     // so removal must not require the very label they are missing.
+    let token: string | undefined
     try {
-      await this.assertManagedContainer(bin, name, { allowLegacy: true })
+      token = (await this.assertManagedContainer(bin, name, { allowLegacy: true }))[spareLabel]
     } catch (err) {
       // A failed-provision row has no container behind it: removing the row
       // is the whole action.
@@ -1665,8 +1760,11 @@ export class PodmanService extends EventEmitter {
     this._browserCompatibilityInstalled.delete(name)
     this._novncPorts.delete(name)
     this._provisionFailures.delete(name)
-    if (result.code === 0) await this.computeUsers.release([name])
-    if (result.code === 0) this.setPhase(name, 'absent')
+    if (result.code === 0) {
+      await this.computeUsers.release([name])
+      if (token) await removeSpareRecord(token)
+      this.setPhase(name, 'absent')
+    }
     return result.code === 0
   }
 
@@ -1684,6 +1782,9 @@ export class PodmanService extends EventEmitter {
       await this.destroy()
       await this.ensureRunning()
       return { recreated: true }
+    }
+    if (identity?.kind === 'agent' && isFirecracker(name) !== Boolean(firecrackerName(identity.agentId))) {
+      throw new Error('Restore the original compute policy before rebuilding this environment.')
     }
     const removed = await this.destroyContainer(name)
     if (!removed) throw new Error(`Could not remove ${name}`)
@@ -1705,14 +1806,16 @@ export class PodmanService extends EventEmitter {
   private async managedIdentity(
     bin: string,
     name: string,
+    labels?: Record<string, string>,
   ): Promise<ProvisionFailure['identity'] | null> {
-    const failure = this._provisionFailures.get(name)
-    const result = await this.execStatus(bin, ['inspect', name, '--format', '{{json .Config.Labels}}'])
-    if (result.code !== 0) return failure?.identity ?? null
-    let labels: Record<string, string> = {}
-    try { labels = objectStringValues(JSON.parse(result.stdout)) } catch { /* unlabeled */ }
+    if (!labels) {
+      const result = await this.execStatus(bin, ['inspect', name, '--format', '{{json .Config.Labels}}'])
+      if (result.code !== 0) return this._provisionFailures.get(name)?.identity ?? null
+      try { labels = objectStringValues(JSON.parse(result.stdout)) } catch { return null }
+    }
     if (labels['io.adf.managed'] !== 'true') return null
     if (labels['io.adf.kind'] === 'shared') return { kind: 'shared' }
+    if (labels[spareLabel]) return spareOwner(labels[spareLabel], name)
     const agentId = labels['io.adf.agent-id']
     const agentName = labels['io.adf.agent-name']
     if (!agentId || !agentName) return null
@@ -1897,6 +2000,7 @@ export class PodmanService extends EventEmitter {
   async copyToContainer(hostPath: string, containerPath: string, containerName = SHARED_CONTAINER): Promise<void> {
     const bin = await this.requirePodman()
 
+    if (isFirecracker(containerName)) return vmCopy(this.runner(bin), containerName, hostPath, containerPath, true)
     // Ensure parent directory exists inside container
     const parentDir = containerPath.substring(0, containerPath.lastIndexOf('/'))
     if (parentDir) {
@@ -1909,14 +2013,14 @@ export class PodmanService extends EventEmitter {
   /** Whether a regular file exists inside a container (exec `test -f`). */
   async containerFileExists(containerName: string, containerPath: string): Promise<boolean> {
     const bin = await this.requirePodman()
-    const result = await this.exec0(bin, ['exec', containerName, 'test', '-f', containerPath])
+    const result = await this.exec0(bin, containerExec(containerName, ['test', '-f', containerPath]))
     return result.code === 0
   }
 
   /** Byte size of a regular file inside a container, or null when absent / not a file. */
   async containerFileSize(containerName: string, containerPath: string): Promise<number | null> {
     const bin = await this.requirePodman()
-    const result = await this.exec0(bin, ['exec', containerName, 'sh', '-c', 'test -f "$1" && wc -c < "$1"', 'sh', containerPath])
+    const result = await this.exec0(bin, containerExec(containerName, ['sh', '-c', 'test -f "$1" && wc -c < "$1"', 'sh', containerPath]))
     if (result.code !== 0) return null
     const size = Number.parseInt(result.stdout, 10)
     return Number.isFinite(size) ? size : null
@@ -1939,6 +2043,7 @@ export class PodmanService extends EventEmitter {
    */
   async copyFromContainer(containerPath: string, hostPath: string, containerName = SHARED_CONTAINER): Promise<void> {
     const bin = await this.requirePodman()
+    if (isFirecracker(containerName)) return vmCopy(this.runner(bin), containerName, hostPath, containerPath, false)
     await this.exec0(bin, ['cp', `${containerName}:${containerPath}`, hostPath])
   }
 
@@ -1954,7 +2059,27 @@ export class PodmanService extends EventEmitter {
     bin: string,
     containerName: string,
     identity: ProvisionFailure['identity'],
+    vm = false,
   ): Promise<void> {
+    const spare = containerName.startsWith(sparePrefix)
+    const labels = ['--label', 'io.adf.managed=true', '--label', `io.adf.kind=${identity.kind}`]
+    if (spare) labels.push('--label', `${spareLabel}=${containerName}`)
+    else if (identity.kind === 'agent') labels.push('--label', `io.adf.agent-id=${identity.agentId}`, '--label', `io.adf.agent-name=${identity.agentName}`)
+    if (vm) {
+      const run = this.runner(bin)
+      const inspect = await this.execStatus(bin, ['container', 'inspect', containerName, '--format', '{{.State.Running}}'])
+      if (inspect.code) {
+        this.setPhase(containerName, 'provisioning', 'Booting Firecracker', identity.kind === 'agent' ? identity.agentId : undefined)
+        await startVm(run, containerName, labels, await this.hasMemoryController(bin) ? containerMemoryArgs(this._getSettings()) : [])
+      } else if (inspect.stdout.trim() !== 'true') {
+        await verifyVm(run, containerName)
+        const result = await run(['start', containerName], 120_000)
+        if (result.code) throw new Error(result.stderr || 'Firecracker could not start. Check KVM access.')
+      }
+      await readyVm(run, containerName)
+      this.setPhase(containerName, 'ready', undefined, identity.kind === 'agent' ? identity.agentId : undefined)
+      return
+    }
     const compatibility = await this.getBrowserRuntimeCompatibility(bin)
 
     // Check if container already exists. On timeout (VM wake latency) retry
@@ -2039,9 +2164,8 @@ export class PodmanService extends EventEmitter {
         '-e', `npm_config_cache=${NPM_CACHE_MOUNT}`,
         // Scoped to this container's own netns: lets the peer firewall load.
         '--cap-add', 'NET_ADMIN',
-        '--label', 'io.adf.managed=true',
+        ...labels,
         '--label', `${PEER_ISOLATION_LABEL}=${PEER_ISOLATION_VERSION}`,
-        '--label', `io.adf.kind=${identity.kind}`,
         '--label', `io.adf.schema=${RUNTIME_SCHEMA}`,
         '--label', `${RUNTIME_SCHEMA_LABEL}=${RUNTIME_SCHEMA}`,
         '--label', `${RUNTIME_PLATFORM_LABEL}=native`,
@@ -2063,8 +2187,6 @@ export class PodmanService extends EventEmitter {
         '-e', `ADF_BROWSER_LOCALE=${browserIdentity.locale}`,
       ]
       if (identity.kind === 'agent') {
-        runArgs.push('--label', `io.adf.agent-id=${identity.agentId}`)
-        runArgs.push('--label', `io.adf.agent-name=${identity.agentName}`)
         // Visible browser: publish noVNC to host loopback (ports are fixed at
         // create time) and give every process a display to render on. Any
         // automation stack (MCP server, compute_exec script) inherits DISPLAY.
@@ -2333,6 +2455,7 @@ export class PodmanService extends EventEmitter {
    * container label.
    */
   async getNovncHostPort(containerName: string): Promise<number | null> {
+    if (isFirecracker(containerName)) return null
     const cached = this._novncPorts.get(containerName)
     if (cached !== undefined) return cached
     const bin = await this.findPodman()
@@ -2439,6 +2562,7 @@ export class PodmanService extends EventEmitter {
    * fails with that message instead of an opaque CDP connection error.
    */
   async ensureManagedBrowserUp(containerName: string): Promise<void> {
+    if (isFirecracker(containerName)) throw new Error(headlessOnly)
     if (containerName === SHARED_CONTAINER || this._shuttingDown) return
     if (!this._stackStarted.has(containerName)) {
       this.kickBrowserReady(containerName)
@@ -2531,11 +2655,10 @@ export class PodmanService extends EventEmitter {
     }
 
     console.log(`[Compute] Ensuring Python packages in ${containerName}: ${packages.join(', ')}`)
-    const result = await this.exec0(bin, [
-      'exec', containerName,
+    const result = await this.exec0(bin, containerExec(containerName, [
       'python3', '-m', 'pip', 'install', '--disable-pip-version-check', '--break-system-packages',
       ...packages,
-    ], 300_000)
+    ], { timeout: 300_000 }), 300_000)
     if (result.code !== 0) {
       throw new Error(`Python package installation failed in ${containerName}: ${result.stderr.slice(0, 500)}`)
     }
@@ -2651,10 +2774,7 @@ export class PodmanService extends EventEmitter {
     const bin = await this.requirePodman()
     await this.syncMemoryLimit(containerName)
     const start = Date.now()
-    const result = await this.exec0(bin, [
-      'exec', '-w', cwd, containerName,
-      'sh', '-c', command
-    ], timeout)
+    const result = await this.exec0(bin, containerExec(containerName, ['sh', '-c', command], { cwd, timeout }), timeout)
     this.noteContainerExec(containerName, result)
 
     // Log for the detail view
@@ -2693,13 +2813,13 @@ export class PodmanService extends EventEmitter {
     if (!bin) return { overview: null, processes: '', packages: '', workspace: '', logs: '', inspect: '' }
 
     const [processes, packages, workspace, logs, inspectResult] = await Promise.all([
-      this.exec0(bin, ['exec', containerName, 'sh', '-c', 'ps aux --sort=-start_time 2>/dev/null || ps -ef 2>/dev/null || echo "ps not available"'], 10_000),
-      this.exec0(bin, ['exec', containerName, 'sh', '-c',
+      this.exec0(bin, containerExec(containerName, ['sh', '-c', 'ps aux --sort=-start_time 2>/dev/null || ps -ef 2>/dev/null || echo "ps not available"']), 10_000),
+      this.exec0(bin, containerExec(containerName, ['sh', '-c',
         'echo "=== apt ===" && dpkg -l 2>/dev/null | grep "^ii" | wc -l && echo "=== npm global ===" && (ls /root/.npm/_npx 2>/dev/null | head -20 || echo "none") && echo "=== uv tools ===" && (ls /root/.local/share/uv/tools 2>/dev/null | head -20 || echo "none") && echo "=== pip ===" && (pip list --format=columns 2>/dev/null | tail -20 || echo "none")'
-      ], 10_000),
-      this.exec0(bin, ['exec', containerName, 'sh', '-c',
+      ]), 10_000),
+      this.exec0(bin, containerExec(containerName, ['sh', '-c',
         'echo "=== /workspace ===" && ls -la /workspace/ 2>/dev/null && for d in /workspace/*/; do echo "--- $d ---" && ls -la "$d" 2>/dev/null | head -10; done'
-      ], 10_000),
+      ]), 10_000),
       this.exec0(bin, ['logs', '--tail', '200', '--timestamps', containerName], 10_000),
       this.exec0(bin, ['inspect', containerName], 10_000),
     ])
@@ -2729,20 +2849,23 @@ export class PodmanService extends EventEmitter {
     }
   }
 
-  private async assertManagedContainer(bin: string, name: string, opts: { allowLegacy?: boolean } = {}): Promise<void> {
+  private async assertManagedContainer(bin: string, name: string, opts: { allowLegacy?: boolean } = {}): Promise<Record<string, string>> {
     if (!/^adf-[a-z0-9][a-z0-9_.-]*$/i.test(name)) {
       throw new Error('Refusing lifecycle action for a container outside the ADF namespace.')
     }
-    const result = await this.execStatus(bin, ['inspect', name, '--format', '{{index .Config.Labels "io.adf.managed"}}'])
+    const result = await this.execStatus(bin, ['inspect', name, '--format', '{{json .Config.Labels}}'])
     if (result.code !== 0) {
       throw new Error(`Container "${name}" could not be inspected — it may no longer exist.`)
     }
     // An unlabeled container is either pre-label ADF state or something the
     // user named into the namespace; both are removable only on an explicit,
     // confirmed request (allowLegacy) — never through start/stop automation.
-    if (result.stdout.trim() !== 'true' && !opts.allowLegacy) {
+    let labels: Record<string, string> = {}
+    try { labels = objectStringValues(JSON.parse(result.stdout)) } catch { /* unlabeled */ }
+    if (labels['io.adf.managed'] !== 'true' && !opts.allowLegacy) {
       throw new Error('This container is not labeled as ADF-managed. ADF will not change its lifecycle.')
     }
+    return labels
   }
 
   // ---------------------------------------------------------------------------

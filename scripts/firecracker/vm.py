@@ -1,0 +1,327 @@
+"""Offline ADF microVM. The supervisor only initiates vsock connections.
+The guest handles requests in separate processes and reaps orphans as PID 1.
+"""
+import base64
+import json
+import os
+from pathlib import Path
+import selectors
+import signal
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+PORT = 5050
+CHUNK = 65536
+HEADER = struct.Struct("!cI")
+
+
+def send(sock, kind, data=b""):
+    sock.sendall(HEADER.pack(kind, len(data)) + data)
+
+
+def receive(reader):
+    header = reader.read(HEADER.size)
+    if len(header) != HEADER.size:
+        raise EOFError("Guest closed the connection")
+    kind, length = HEADER.unpack(header)
+    if length > CHUNK:
+        raise ValueError("Oversized guest frame")
+    data = reader.read(length)
+    if len(data) != length:
+        raise EOFError("Incomplete guest frame")
+    return kind, data
+
+
+def send_tree(sock, source):
+    def walk(path):
+        if path.is_symlink():
+            raise ValueError("Links cannot cross the VM boundary")
+        name = json.dumps(path.relative_to(source).parts).encode()
+        if path.is_dir():
+            send(sock, b"D", name)
+            for child in path.iterdir():
+                walk(child)
+        elif path.is_file():
+            # Only the owner needs access. Never import setuid, setgid or
+            # permissions for other users from either side of the boundary.
+            send(sock, b"F", name)
+            send(sock, b"M", bytes([(path.stat().st_mode >> 6) & 7]))
+            with path.open("rb") as handle:
+                while chunk := handle.read(CHUNK):
+                    send(sock, b"B", chunk)
+            send(sock, b"E")
+        else:
+            raise ValueError("Expected a regular file or directory")
+    walk(source)
+    send(sock, b"Z")
+
+
+def receive_tree(reader, dest):
+    # The supervisor always writes a new tree under its own private staging
+    # directory. Only regular files and directories, no tar extraction or links.
+    total = 0
+    for index in range(10001):
+        kind, raw = receive(reader)
+        if kind == b"Z" and index:
+            return
+        if kind not in (b"D", b"F"):
+            raise ValueError("Invalid file frame")
+        parts = json.loads(raw)
+        if not isinstance(parts, list) or bool(parts) != bool(index) or len(parts) > 128:
+            raise ValueError("Invalid tree")
+        for part in parts:
+            if not isinstance(part, str) or part in ("", ".", "..") or any(c in part for c in "/\\:\x00"):
+                raise ValueError("Invalid file name")
+        path = dest.joinpath(*parts)
+        if kind == b"D":
+            path.mkdir(parents=True, exist_ok=True)
+            continue
+        path.parent.mkdir(parents=True, exist_ok=True)
+        kind, mode = receive(reader)
+        if kind != b"M" or len(mode) != 1 or mode[0] > 7:
+            raise ValueError("Invalid file mode")
+        with path.open("wb") as handle:
+            os.fchmod(handle.fileno(), mode[0] << 6)
+            while True:
+                kind, chunk = receive(reader)
+                if kind == b"E":
+                    break
+                total += len(chunk)
+                if kind != b"B" or total > 256 * 1024 * 1024:
+                    raise ValueError("Invalid or oversized file transfer")
+                handle.write(chunk)
+    raise ValueError("Too many files")
+
+
+def execute(sock, request):
+    timeout = int(request["timeout"]) / 1000
+    deadline = time.monotonic() + timeout if timeout else None
+    process = subprocess.Popen(
+        request["argv"], cwd=request["cwd"], env={**os.environ, **request["env"]},
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+    )
+    # Firecracker vsock can close both directions on a host half-close.
+    # Frame stdin EOF explicitly so the guest can still return output.
+    def forward():
+        try:
+            with sock.makefile("rb") as reader, process.stdin as pipe:
+                while True:
+                    kind, chunk = receive(reader)
+                    if kind != b"I":
+                        break
+                    pipe.write(chunk)
+                    pipe.flush()
+        except (OSError, EOFError):
+            pass
+
+    threading.Thread(target=forward, daemon=True).start()
+    try:
+        with selectors.DefaultSelector() as streams:
+            streams.register(process.stdout, selectors.EVENT_READ, b"O")
+            streams.register(process.stderr, selectors.EVENT_READ, b"R")
+            while streams.get_map():
+                left = None if deadline is None else deadline - time.monotonic()
+                if left is not None and left <= 0:
+                    raise TimeoutError("Guest command timed out")
+                for key, _ in streams.select(left):
+                    chunk = os.read(key.fd, CHUNK)
+                    if chunk:
+                        send(sock, key.data, chunk)
+                    else:
+                        streams.unregister(key.fd)
+            status = process.wait(timeout=None if deadline is None else max(0, deadline - time.monotonic()))
+            send(sock, b"X", str(status).encode())
+    except BaseException:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        process.wait()
+        raise
+    finally:
+        process.stdout.close()
+        process.stderr.close()
+
+
+def idle():
+    for proc in Path("/proc").glob("[0-9]*"):
+        if int(proc.name) in (1, os.getpid()):
+            continue
+        try:
+            if (proc / "cmdline").read_bytes():
+                return False
+        except FileNotFoundError:
+            pass
+    return True
+
+
+def serve(sock):
+    # Read exactly the header. Subsequent stdin bytes belong to the child.
+    with sock.makefile("rb") as reader:
+        header = reader.readline(262144)
+        if not header.endswith(b"\n"):
+            raise ValueError("Invalid request")
+        request = json.loads(header)
+        op = request["op"]
+        if op == "exec":
+            sock.sendall(b"GO\n")
+            execute(sock, request)
+        elif op == "put":
+            receive_tree(reader, Path(request["path"]))
+            send(sock, b"X", b"0")
+        elif op == "get":
+            send_tree(sock, Path(request["path"]))
+        elif op == "idle":
+            send(sock, b"O", b"idle" if idle() else b"busy")
+        elif op == "ready":
+            send(sock, b"O", b"ready")
+        elif op == "sync":
+            os.sync()
+            send(sock, b"O", b"synced")
+
+
+def guest():
+    def reap(*_):
+        try:
+            while os.waitpid(-1, os.WNOHANG)[0]:
+                pass
+        except ChildProcessError:
+            pass
+
+    signal.signal(signal.SIGCHLD, reap)
+    with socket.socket(socket.AF_VSOCK, socket.SOCK_STREAM) as listener:
+        listener.bind((socket.VMADDR_CID_ANY, PORT))
+        listener.listen()
+        while True:
+            conn, _ = listener.accept()
+            with conn:
+                if os.fork() == 0:
+                    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+                    listener.close()
+                    try:
+                        serve(conn)
+                    except Exception as error:
+                        send(conn, b"R", str(error).encode()[:CHUNK])
+                        send(conn, b"X", b"1")
+                    finally:
+                        os._exit(0)
+
+
+def connect():
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(2)
+        sock.connect("/tmp/adf.vsock")
+        sock.sendall(f"CONNECT {PORT}\n".encode())
+        with sock.makefile("rb") as reader:
+            if not reader.readline(64).startswith(b"OK "):
+                raise ConnectionError("No guest vsock listener")
+        return sock
+    except BaseException:
+        sock.close()
+        raise
+
+
+def probe(op):
+    with connect() as sock, sock.makefile("rb") as reader:
+        sock.sendall(json.dumps({"op": op}).encode() + b"\n")
+        kind, data = receive(reader)
+        if kind != b"O":
+            raise ValueError("Guest probe failed")
+        return data.decode()
+
+
+def boot():
+    config = {
+        "boot-source": {"kernel_image_path": "kernel", "boot_args":
+                        "root=/dev/vda rw rootwait init=/opt/adf/init reboot=k panic=1 8250.nr_uarts=0"},
+        "drives": [{"drive_id": "rootfs", "path_on_host": "guest.ext4",
+                    "is_root_device": True, "is_read_only": False}],
+        "machine-config": {"vcpu_count": 1, "mem_size_mib": 384},
+        "vsock": {"guest_cid": 3, "uds_path": "/tmp/adf.vsock"},
+    }
+    Path("/tmp/adf.vsock").unlink(missing_ok=True)
+    Path("config.json").write_text(json.dumps(config))
+    vm = subprocess.Popen(["./firecracker", "--no-api", "--config-file", "config.json"],
+                          stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def stop(*_):
+        try:
+            probe("sync")
+        finally:
+            vm.terminate()
+
+    signal.signal(signal.SIGTERM, stop)
+    return vm.wait()
+
+
+def relay(sock, reader, cwd, timeout, argv):
+    env = json.loads(base64.b64decode(os.getenv("ADF_GUEST_ENV", "e30=")))
+    request = dict(op="exec", env=env, cwd=cwd, timeout=timeout, argv=argv)
+    sock.sendall(json.dumps(request).encode() + b"\n")
+    if reader.readline(4) != b"GO\n":
+        raise ValueError("Guest did not acknowledge exec")
+
+    def forward():
+        try:
+            while data := os.read(0, CHUNK):
+                send(sock, b"I", data)
+            send(sock, b"E")
+        except OSError:
+            pass
+
+    threading.Thread(target=forward, daemon=True).start()
+    while True:
+        kind, data = receive(reader)
+        if kind == b"X":
+            return int(data)
+        if kind not in (b"O", b"R"):
+            raise ValueError("Invalid guest output")
+        stream = sys.stdout if kind == b"O" else sys.stderr
+        stream.buffer.write(data)
+        stream.flush()
+
+
+def client(op, *args):
+    if op == "ready":
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                if probe(op) == "ready":
+                    print("ready")
+                    return
+            except (OSError, EOFError):
+                pass
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Guest readiness timed out")
+            time.sleep(0.1)
+    if op == "idle":
+        print(probe(op))
+        return
+    with connect() as sock, sock.makefile("rb") as reader:
+        sock.settimeout(None)
+        if op == "exec":
+            return relay(sock, reader, args[0], args[1], args[2:])
+        local, path = args
+        sock.settimeout(90)
+        sock.sendall(json.dumps(dict(op=op, path=path)).encode() + b"\n")
+        if op == "put":
+            send_tree(sock, Path(local))
+            if receive(reader) != (b"X", b"0"):
+                raise OSError("Guest rejected transfer")
+        elif op == "get":
+            receive_tree(reader, Path(local))
+
+
+if __name__ == "__main__":
+    mode, *params = sys.argv[1:]
+    if mode == "guest":
+        guest()
+    elif mode == "boot":
+        sys.exit(boot())
+    else:
+        sys.exit(client(mode, *params))

@@ -17,6 +17,8 @@ export interface FakeContainer {
   agentName?: string
   /** `HostConfig.Memory` in bytes; absent = no limit (podman reports 0). */
   memoryBytes?: number
+  labels?: Record<string, string>
+  imageId?: string
 }
 
 interface ExecResult { stdout: string; stderr: string; code: number; timedOut?: boolean }
@@ -59,12 +61,21 @@ export class FakePodman {
     const labels: Record<string, string> = { 'io.adf.managed': 'true', 'io.adf.kind': c.kind }
     if (c.agentId) labels['io.adf.agent-id'] = c.agentId
     if (c.agentName) labels['io.adf.agent-name'] = c.agentName
-    return labels
+    return { ...labels, ...c.labels }
   }
 
   exec0 = async (_bin: string, args: string[]): Promise<ExecResult> => {
     this.calls.push(args)
     const [cmd, ...rest] = args
+    if (cmd === 'container' && rest[0] === 'exists') return this.containers.has(rest[1]) ? ok() : fail('')
+    if (cmd === 'rename') {
+      const c = this.containers.get(rest[0])
+      if (!c || this.containers.has(rest[1])) return fail('rename failed')
+      this.containers.delete(c.name)
+      this.add({ ...c, name: rest[1] })
+      return ok()
+    }
+    if (cmd === 'rm') return this.containers.delete(args[args.length - 1]) ? ok() : fail('not found')
     if (cmd === 'ps') {
       return ok(JSON.stringify([...this.containers.values()].map((c) => ({
         Id: `${c.name}-id`,
@@ -87,6 +98,7 @@ export class FakePodman {
       const format = args[args.indexOf('--format') + 1] ?? ''
       const c = this.containers.get(name)
       if (!c) return fail(`no such container ${name}`)
+      if (format.includes('io.adf.backend')) return ok(c.imageId + ' ' + this.labels(c)['io.adf.backend'])
       if (format.includes('State.Running')) return ok(String(c.running))
       if (format.includes('HostConfig.Memory')) return ok(String(c.memoryBytes ?? 0))
       if (format.includes('io.adf.managed')) return ok(this.labels(c)['io.adf.managed'] ?? '')
@@ -99,7 +111,8 @@ export class FakePodman {
     if (cmd === 'run') {
       const name = args[args.indexOf('--name') + 1]
       const memory = args.indexOf('--memory')
-      this.add({ name, memoryBytes: memory < 0 ? undefined : sizeBytes(args[memory + 1]) })
+      const labels = Object.fromEntries(args.flatMap((a, i) => a === '--label' ? [args[i + 1].split('=')] : []))
+      this.add({ name, labels, imageId: args[args.length - 1], memoryBytes: memory < 0 ? undefined : sizeBytes(args[memory + 1]) })
       return ok(`${name}-id`)
     }
     if (cmd === 'update') {
@@ -112,6 +125,10 @@ export class FakePodman {
     if (cmd === 'machine' && rest[0] === 'list') return ok('true')
     if (cmd === 'exec') {
       const name = rest[0] === '-w' ? rest[2] : rest[0]
+      if (args.includes('/opt/adf/vm.py') && this.containers.get(name)?.running) {
+        if (args.at(-1) === 'ready') return ok('ready')
+        if (args.at(-1) === 'idle') return ok('idle')
+      }
       return this.containers.get(name)?.running ? ok('') : fail(`container state improper: ${name} is not running`)
     }
     return fail(`fake podman: unsupported command: ${args.join(' ')}`)

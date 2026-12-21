@@ -1,1 +1,2 @@
 registry/*.adf binary
+scripts/firecracker/init text eol=lf

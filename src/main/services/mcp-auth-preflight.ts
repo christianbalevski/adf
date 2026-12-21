@@ -1,3 +1,4 @@
+import { containerEnvFile, containerExec } from './firecracker'
 import { spawn as nodeSpawn } from 'child_process'
 import { inheritableEnv } from '../utils/child-env'
 import { mcpClientFileEnv } from './mcp-server-home'
@@ -149,7 +150,7 @@ export function startLoopbackTunnel(opts: {
   const sockets = new Set<Socket>()
 
   const server: Server = createServer((socket) => {
-    const bridge = nodeSpawn(podmanBin, ['exec', '-i', containerName, 'node', '-e', BRIDGE_SRC, String(containerPort)], {
+    const bridge = nodeSpawn(podmanBin, containerExec(containerName, ['node', '-e', BRIDGE_SRC, String(containerPort)], { interactive: true }), {
       stdio: ['pipe', 'pipe', 'ignore'],
       windowsHide: true,
     })
@@ -343,10 +344,10 @@ export async function runMcpAuthPreflight(
     // precedence the -e flags had.
     envFileDir = mkdtempSync(join(tmpdir(), 'adf-mcp-authenv-'))
     const envFilePath = join(envFileDir, 'env')
-    const envFileBody = Object.entries(containerEnv).map(([k, v]) => `${k}=${v}`).join('\n') + '\n'
+    const envFileBody = containerEnvFile(c.containerName, Object.entries(containerEnv))
     writeFileSync(envFilePath, envFileBody, { mode: 0o600 })
     spawnCmd = c.podmanBin
-    spawnArgs = ['exec', '-i', '--env-file', envFilePath, c.containerName, c.command, ...c.args, ...(opts.authArgs ?? [])]
+    spawnArgs = containerExec(c.containerName, [c.command, ...c.args, ...(opts.authArgs ?? [])], { interactive: true, envFile: envFilePath })
     // The podman client itself runs host-side and needs the host env (PATH,
     // machine connection); none of it is forwarded into the container.
     spawnEnv = inheritableEnv()

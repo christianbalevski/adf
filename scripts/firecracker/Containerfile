@@ -1,0 +1,19 @@
+# Build in a clean directory with just the reviewed VMM and matching guest
+# kernel. Never copy a live agent or the shared MCP container into the guest.
+FROM docker.io/library/node:22-bookworm-slim AS guest
+RUN apt-get update && apt-get install -y --no-install-recommends python3 python3-pip procps iproute2 && rm -rf /var/lib/apt/lists/* && mkdir -p /workspace /opt/adf
+COPY init vm.py /opt/adf/
+RUN chmod 755 /opt/adf/init
+
+FROM docker.io/library/debian:bookworm-slim AS disk
+RUN apt-get update && apt-get install -y --no-install-recommends e2fsprogs
+COPY --from=guest / /rootfs/
+RUN mkfs.ext4 -F -d /rootfs /guest.ext4 2G
+
+FROM docker.io/library/debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/adf
+COPY firecracker kernel vm.py ./
+RUN chmod 755 firecracker
+COPY --from=disk /guest.ext4 ./
+ENTRYPOINT ["/usr/bin/python3", "-I", "/opt/adf/vm.py", "boot"]

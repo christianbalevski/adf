@@ -8,6 +8,7 @@
 
 import type { ContainerPhase } from '../../../shared/types/compute.types'
 import type { AgentConfig } from '../../../shared/types/adf-v02.types'
+import { isFirecracker, headlessOnly } from '../../services/firecracker'
 import { isolatedContainerName, type PodmanService } from '../../services/podman.service'
 import { resolveAgentComputeTargetSelection } from '../../services/execution-target-settings'
 import type { ComputeCapabilities } from './compute-target'
@@ -73,6 +74,7 @@ export function withIsolatedCompute<T>(
 ): Promise<T> {
   const { isolatedContainerName: name, agentName, agentId, pipPackages = [], agentFilePath } = caps
   if (!name || !agentName) throw new Error('Isolated container not available.')
+  if (isFirecracker(name) && caps.browserDisplay !== false) throw new Error(headlessOnly)
   return podman.useIsolated(name, async () => {
     const { phase, detail } = await podman.containerPhase(name)
     if (phase === 'failed' || phase === 'starting' || phase === 'provisioning') {
