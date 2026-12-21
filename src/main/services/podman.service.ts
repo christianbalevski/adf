@@ -1,3 +1,4 @@
+import { startLoopbackTunnel } from './container-loopback'
 /**
  * Shared Podman container lifecycle manager for the ADF compute environment.
  *
@@ -9,7 +10,7 @@
  */
 
 import { createHash } from 'crypto'
-import { containerExec, firecrackerImage, firecrackerName, headlessOnly, isFirecracker, readyVm, startVm, verifyVm, vmClient, vmCopy } from './firecracker'
+import { containerExec, firecrackerImage, firecrackerName, vmNetwork, isFirecracker, readyVm, startVm, verifyVm, vmClient, vmCopy } from './firecracker'
 import { removeSpareRecord, spareLabel, spareOwner, sparePrefix, type AgentOwner, type Spare } from './compute-pool'
 import { IsolatedCompute, onlyKeepalive } from './isolated-compute'
 import { environmentRecipe, PodmanImages } from './podman-image'
@@ -162,8 +163,8 @@ const BROWSER_CONTROL_SCRIPT = '/usr/local/bin/adf-browser'
 const BROWSER_HOLD_FILE = '/tmp/adf-browser/hold'
 /** `adf-browser start` exit status while `stop` holds the browser down. */
 const BROWSER_HELD_EXIT_CODE = 3
-/** Script-side CDP wait is 25 s; the exec budget adds podman round-trip margin. */
-const BROWSER_START_TIMEOUT_MS = 35_000
+/** Leave room for slow cold starts under nested virtualization. */
+const browserStartTimeout = (name: string) => isFirecracker(name) ? 240_000 : 35_000
 
 /** Complete flat icon set (~16 MB). Adwaita stays installed as GTK's own
  *  dependency but ships only symbolic icons in bookworm. */
@@ -396,7 +397,14 @@ const shellWriteFile = (path: string, content: string | Buffer): string =>
  *  (exit 3), and otherwise launches detached (setsid survives the one-shot
  *  exec it was called from) and returns once CDP answers. `resume` is the
  *  explicit override that lifts a hold — the panel button runs it. */
-function browserControlScript(chromium: string, identity: BrowserHostIdentity): string {
+function browserControlScript(chromium: string, identity: BrowserHostIdentity, containerName: string): string {
+  const vm = isFirecracker(containerName)
+  const timeout = browserStartTimeout(containerName)
+  // The guest has no virtual GPU. Avoid repeated graphics process crashes
+  // on ARM builds where SwiftShader cannot initialize.
+  const graphics = vm
+    ? '--disable-gpu --disable-software-rasterizer --disable-background-networking --disable-component-update --renderer-process-limit=2'
+    : '--enable-unsafe-swiftshader'
   return `#!/bin/sh
 # ADF managed browser control. Written by ADF Studio on every desktop start.
 #   adf-browser start [url]  open the managed Chromium, or hand a URL to / raise the running one; exit 3 while held
@@ -408,7 +416,7 @@ PROFILE='${BROWSER_PROFILE_DIR}'
 ${DESKTOP_ENV} TZ='${identity.timezone}' LANG=C.UTF-8 LC_ALL=C.UTF-8
 mkdir -p "$PROFILE" /tmp/adf-browser
 # Bounded: a Chromium still shutting down accepts the connection and never answers.
-cdp_up() { wget -q -T 2 -t 1 -O /dev/null http://127.0.0.1:${BROWSER_CDP_PORT}/json/version 2>/dev/null; }
+cdp_up() { wget -q -T ${vm ? 10 : 2} -t 1 -O /dev/null http://127.0.0.1:${BROWSER_CDP_PORT}/json/version 2>/dev/null; }
 # Chromium is usually stopped by a container or display restart, so it
 # believes it crashed and asks "Restore pages?" on the next start. Mark the
 # last exit clean and restore the last session without asking.
@@ -422,7 +430,7 @@ cdp_up() { wget -q -T 2 -t 1 -O /dev/null http://127.0.0.1:${BROWSER_CDP_PORT}/j
 # exploits it is root in this container, and can write the npm cache that all managed containers share.
 launch() {
   sed -i 's/"exit_type":"Crashed"/"exit_type":"Normal"/' "$PROFILE/Default/Preferences" 2>/dev/null
-  exec '${chromium}' --no-sandbox --test-type --enable-unsafe-swiftshader --disable-dev-shm-usage --start-maximized --no-first-run --no-default-browser-check --password-store=basic --restore-last-session --hide-crash-restore-bubble --lang='${identity.locale}' --user-data-dir="$PROFILE" --remote-debugging-address=127.0.0.1 --remote-debugging-port=${BROWSER_CDP_PORT} "$@" </dev/null >>/tmp/adf-browser/chromium.log 2>&1
+  exec '${chromium}' --no-sandbox --test-type ${graphics} --disable-dev-shm-usage --start-maximized --no-first-run --no-default-browser-check --password-store=basic --restore-last-session --hide-crash-restore-bubble --lang='${identity.locale}' --user-data-dir="$PROFILE" --remote-debugging-address=127.0.0.1 --remote-debugging-port=${BROWSER_CDP_PORT} "$@" </dev/null >>/tmp/adf-browser/chromium.log 2>&1
 }
 # Browser (main) processes only — renderers/zygotes carry --type= and follow their parent.
 browser_pids() {
@@ -451,8 +459,9 @@ case "$cmd" in
     # would swallow our launch via its singleton: reclaim the profile first.
     [ -n "$(browser_pids)" ] && kill_browser
     # No URL: the restored session is the window (no extra blank tab per start).
+    ${vm ? 'if [ "$#" -eq 0 ] && [ ! -f "$PROFILE/Default/Preferences" ]; then set -- about:blank; fi' : ''}
     setsid -f "$0" launch-detached "$@" </dev/null >/dev/null 2>&1
-    i=0; while ! cdp_up && [ $i -lt 100 ]; do i=$((i+1)); sleep 0.25; done
+    i=0; while ! cdp_up && [ $i -lt ${(timeout - 10_000) / 250} ]; do i=$((i+1)); sleep 0.25; done
     cdp_up || { echo "managed Chromium did not come up; see /tmp/adf-browser/chromium.log" >&2; exit 1; } ;;
   # Rotate here, once per fresh browser: launch() also hands URLs to a running one, whose log this would cut.
   launch-detached) mv -f /tmp/adf-browser/chromium.log /tmp/adf-browser/chromium.log.1 2>/dev/null; launch "$@" ;;
@@ -903,6 +912,7 @@ export class PodmanService extends EventEmitter {
   /** containerName → published noVNC host port (backed by the NOVNC_PORT_LABEL label). */
   private _novncPorts = new Map<string, number | null>()
   /** Containers whose display stack was started this session (cleared on stop/destroy). */
+  private _vmDesktops = new Map<string, ReturnType<typeof startLoopbackTunnel>>()
   private _stackStarted = new Set<string>()
   /** In-flight display startup so every caller awaits the same readiness gate. */
   private _stackStartPending = new Map<string, Promise<void>>()
@@ -1090,6 +1100,8 @@ export class PodmanService extends EventEmitter {
    */
   beginShutdown(): void {
     this._shuttingDown = true
+    for (const tunnel of this._vmDesktops.values()) tunnel.close()
+    this._vmDesktops.clear()
     this.isolated.shutdown()
   }
 
@@ -1154,6 +1166,10 @@ export class PodmanService extends EventEmitter {
    *  Only a SETTLED shared memo is cleared — dead-container signatures arriving
    *  while a bring-up is still pending belong to the previous container run. */
   private invalidateContainer(name: string): void {
+    this._vmDesktops.get(name)?.close()
+    this._vmDesktops.delete(name)
+    this._stackStarted.delete(name)
+    this._stackStartPending.delete(name)
     this.prepared.delete(name)
     if (name === SHARED_CONTAINER && this._sharedRunningSettled) {
       this._sharedRunning = null
@@ -1278,7 +1294,7 @@ export class PodmanService extends EventEmitter {
   }
 
   private async poolRecipe(bin: string, vm: boolean): Promise<string> {
-    if (vm) return firecrackerImage()
+    if (vm) return JSON.stringify([firecrackerImage(), vmNetwork(), this._getSettings().containerMemoryMb])
     const cfg = this._getSettings()
     const base = cfg.containerImage || DEFAULT_SETTINGS.containerImage
     const image = await this.execStatus(bin, ['image', 'inspect', '--format', '{{.Id}}', base])
@@ -1332,8 +1348,10 @@ export class PodmanService extends EventEmitter {
     if (this._shuttingDown) throw new Error('Compute environment is shutting down')
     const name = isolatedContainerName(agentName, agentId)
     const vm = isFirecracker(name)
-    if (vm && browserEnabled) throw new Error(headlessOnly)
-    if (vm) firecrackerImage()
+    if (vm) {
+      firecrackerImage()
+      vmNetwork()
+    }
     await this.isolated.use(name, async () => {
       let pending = this._pendingCreates.get(name)
       if (!pending) {
@@ -1391,9 +1409,9 @@ export class PodmanService extends EventEmitter {
   /** Environment overrides for browser-launching MCP servers. Existing
    *  containers may predate the wrapper path in their immutable Config.Env,
    *  so transports apply these values per exec session. */
-  async getBrowserRuntimeEnv(): Promise<Record<string, string>> {
+  async getBrowserRuntimeEnv(containerName?: string): Promise<Record<string, string>> {
     const bin = await this.requirePodman()
-    const compatibility = await this.getBrowserRuntimeCompatibility(bin)
+    const compatibility = containerName && isFirecracker(containerName) ? null : await this.getBrowserRuntimeCompatibility(bin)
     const identity = this.getBrowserHostIdentity()
     const env: Record<string, string> = {
       PLAYWRIGHT_MCP_CDP_ENDPOINT: `http://127.0.0.1:${BROWSER_CDP_PORT}`,
@@ -1401,7 +1419,7 @@ export class PodmanService extends EventEmitter {
       LANG: 'C.UTF-8',
       LC_ALL: 'C.UTF-8',
     }
-    if (compatibility.maskSme) {
+    if (compatibility?.maskSme) {
       env.PUPPETEER_EXECUTABLE_PATH = CHROMIUM_WRAPPER
       env.CHROME_BIN = CHROMIUM_WRAPPER
     }
@@ -1416,12 +1434,16 @@ export class PodmanService extends EventEmitter {
    * paths must NOT await this — it can take tens of seconds on first run.
    */
   browserReady(containerName: string): Promise<void> {
-    if (isFirecracker(containerName)) return Promise.reject(new Error(headlessOnly))
+    if (isFirecracker(containerName) && (!this.prepared.has(containerName) || this._shuttingDown)) {
+      return Promise.reject(new Error('Start the agent before opening its Firecracker desktop.'))
+    }
     const existing = this._browserReadyPending.get(containerName)
     if (existing) return existing
     const tracked = (async () => {
       const bin = await this.requirePodman()
-      await this.verifyBrowserRuntime(bin, containerName)
+      // On nested KVM a second cold launch for the host compatibility
+      // probe can exceed the startup budget. Check the managed CDP endpoint.
+      if (!isFirecracker(containerName)) await this.verifyBrowserRuntime(bin, containerName)
       await this.ensureBrowserStack(containerName)
     })().catch((err) => {
       if (this._browserReadyPending.get(containerName) === tracked) {
@@ -1445,9 +1467,11 @@ export class PodmanService extends EventEmitter {
    *  next start short-circuits onto dead daemons. */
   private forgetContainerRunState(name: string): void {
     this.isolated.forget(name)
+    this.clearRunCaches(name)
+  }
+
+  private clearRunCaches(name: string): void {
     this.stopBrowserWatch(name)
-    this._stackStarted.delete(name)
-    this._stackStartPending.delete(name)
     this._browserRuntimeVerified.delete(name)
     this._browserAnnounced.delete(name)
     this.invalidateContainer(name)
@@ -2069,9 +2093,13 @@ export class PodmanService extends EventEmitter {
       const run = this.runner(bin)
       const inspect = await this.execStatus(bin, ['container', 'inspect', containerName, '--format', '{{.State.Running}}'])
       if (inspect.code) {
+        this.clearRunCaches(containerName)
         this.setPhase(containerName, 'provisioning', 'Booting Firecracker', identity.kind === 'agent' ? identity.agentId : undefined)
-        await startVm(run, containerName, labels, await this.hasMemoryController(bin) ? containerMemoryArgs(this._getSettings()) : [])
+        const settings = this._getSettings()
+        const memory = containerMemoryArgs(settings)
+        await startVm(run, containerName, labels, memory, containerMemoryLimitMb(settings.containerMemoryMb))
       } else if (inspect.stdout.trim() !== 'true') {
+        this.clearRunCaches(containerName)
         await verifyVm(run, containerName)
         const result = await run(['start', containerName], 120_000)
         if (result.code) throw new Error(result.stderr || 'Firecracker could not start. Check KVM access.')
@@ -2405,10 +2433,10 @@ export class PodmanService extends EventEmitter {
   /** Start a real renderer before advertising the browser session to the UI. */
   private async verifyBrowserRuntime(bin: string, containerName: string): Promise<void> {
     if (this._browserRuntimeVerified.has(containerName)) return
-    await this.exec0(bin, ['exec', containerName, 'mkdir', '-p', '/tmp/adf-browser'], 15_000)
-    const renderer = await this.exec0(bin, ['exec', containerName, 'sh', '-c', BROWSER_RENDERER_PROBE], 35_000)
+    await this.exec0(bin, containerExec(containerName, ['mkdir', '-p', '/tmp/adf-browser']), 15_000)
+    const renderer = await this.exec0(bin, containerExec(containerName, ['sh', '-c', BROWSER_RENDERER_PROBE]), 35_000)
     if (renderer.code !== 0) {
-      const log = await this.exec0(bin, ['exec', containerName, 'sh', '-c', 'tail -n 40 /tmp/adf-browser/probe.log 2>/dev/null'], 15_000)
+      const log = await this.exec0(bin, containerExec(containerName, ['sh', '-c', 'tail -n 40 /tmp/adf-browser/probe.log 2>/dev/null']), 15_000)
       const detail = log.stdout.trim() || renderer.stderr.trim() || 'renderer exited without diagnostics'
       throw new Error(`Chromium renderer health check failed in ${containerName}: ${detail.slice(0, 1000)}`)
     }
@@ -2455,7 +2483,7 @@ export class PodmanService extends EventEmitter {
    * container label.
    */
   async getNovncHostPort(containerName: string): Promise<number | null> {
-    if (isFirecracker(containerName)) return null
+    if (isFirecracker(containerName)) return this._vmDesktops.get(containerName)?.port ?? null
     const cached = this._novncPorts.get(containerName)
     if (cached !== undefined) return cached
     const bin = await this.findPodman()
@@ -2478,48 +2506,62 @@ export class PodmanService extends EventEmitter {
     const pending = this._stackStartPending.get(containerName)
     if (pending) return pending
 
-    const start = (async () => {
-      const hostPort = await this.getNovncHostPort(containerName)
-      if (hostPort === null) throw new Error('container has no published noVNC port')
+    const vm = isFirecracker(containerName)
+    const start = async () => {
+      let hostPort = vm ? null : await this.getNovncHostPort(containerName)
+      if (!vm && hostPort === null) throw new Error('container has no published noVNC port')
       const bin = await this.requirePodman()
       // Self-heal may install the whole desktop on an older container — same budget as provisioning.
-      const prep = await this.exec0(bin, ['exec', containerName, 'sh', '-c', BROWSER_STACK_PREP], 600_000)
+      const prep = await this.exec0(bin, containerExec(containerName, ['sh', '-c', BROWSER_STACK_PREP]), 600_000)
       if (prep.code !== 0) throw new Error(prep.stderr.slice(0, 300) || 'display stack prep failed')
       const configUpdated = prep.stdout.includes(DESKTOP_CONFIG_UPDATED_MARK)
       if (configUpdated) {
         // Daemons outlive Studio restarts and read config only at start:
         // restart the panel and desktop (the loop below brings them back),
         // reconfigure the WM in place after the loop.
-        await this.exec0(bin, ['exec', containerName, 'sh', '-c', 'pkill -x tint2; pkill -x pcmanfm; sleep 0.5; true'], 15_000)
+        await this.exec0(bin, containerExec(containerName, ['sh', '-c', 'pkill -x tint2; pkill -x pcmanfm; sleep 0.5; true']), 15_000)
       }
       for (const daemon of BROWSER_STACK_DAEMONS) {
-        const check = await this.exec0(bin, ['exec', containerName, 'sh', '-c', aliveCheck(daemon.proc)], 15_000)
+        const check = await this.exec0(bin, containerExec(containerName, ['sh', '-c', aliveCheck(daemon.proc)]), 15_000)
         if (check.stdout.trim() !== 'yes') {
-          const started = await this.exec0(bin, ['exec', '-d', containerName, 'sh', '-c', daemon.command], 15_000)
+          const started = await this.exec0(bin, containerExec(containerName, ['sh', '-c', daemon.command], { detached: true }), 15_000)
           if (started.code !== 0) throw new Error(`${daemon.proc}: ${started.stderr.slice(0, 200)}`)
         }
         if (daemon.waitAfter) {
-          const waited = await this.exec0(bin, ['exec', containerName, 'sh', '-c', daemon.waitAfter], 15_000)
+          const waited = await this.exec0(bin, containerExec(containerName, ['sh', '-c', daemon.waitAfter]), 15_000)
           if (waited.code !== 0) throw new Error(`${daemon.proc} did not come up; see /tmp/adf-browser/*.log`)
         }
       }
       if (configUpdated) {
-        await this.exec0(bin, ['exec', containerName, 'sh', '-c', `${DESKTOP_ENV}; openbox --reconfigure`], 15_000)
+        await this.exec0(bin, containerExec(containerName, ['sh', '-c', `${DESKTOP_ENV}; openbox --reconfigure`]), 15_000)
       }
-      const ready = await this.exec0(bin, ['exec', containerName, 'sh', '-c', BROWSER_STACK_READY], 30_000)
+      const ready = await this.exec0(bin, containerExec(containerName, ['sh', '-c', BROWSER_STACK_READY]), 30_000)
       if (ready.code !== 0) throw new Error(ready.stderr.slice(0, 300) || 'noVNC readiness check failed')
+      if (vm) {
+        const tunnel = startLoopbackTunnel({ podmanBin: bin, containerName, hostPort: 0, containerPort: NOVNC_CONTAINER_PORT })
+        await tunnel.ready
+        if (this._shuttingDown || this._stackStartPending.get(containerName) !== tracked) {
+          tunnel.close()
+          throw new Error('Firecracker desktop stopped')
+        }
+        this._vmDesktops.set(containerName, tunnel)
+        hostPort = tunnel.port
+      }
       // The desktop is up: a browser that fails to open must not fail the
       // stack (and re-run prep on every later call) — it is retried on demand.
       this._stackStarted.add(containerName)
       console.log(`[Compute] Desktop ready in ${containerName} (noVNC on 127.0.0.1:${hostPort})`)
       await this.ensureManagedBrowser(bin, containerName)
-    })()
-    const tracked = start.catch((err) => {
+    }
+    const tracked: Promise<void> = start().catch((err) => {
+      if (this._stackStartPending.get(containerName) !== tracked) throw err
+      this._vmDesktops.get(containerName)?.close()
+      this._vmDesktops.delete(containerName)
       console.warn(`[Compute] Browser display stack failed in ${containerName}:`, err instanceof Error ? err.message : err)
       this._stackStarted.delete(containerName)
       throw err
     }).finally(() => {
-      this._stackStartPending.delete(containerName)
+      if (this._stackStartPending.get(containerName) === tracked) this._stackStartPending.delete(containerName)
     })
     this._stackStartPending.set(containerName, tracked)
     return tracked
@@ -2534,17 +2576,16 @@ export class PodmanService extends EventEmitter {
    *  reason is logged and resurfaces when a consumer asks for the browser. */
   private async ensureManagedBrowser(bin: string, containerName: string): Promise<void> {
     const identity = this.getBrowserHostIdentity()
-    const compatibility = await this.getBrowserRuntimeCompatibility(bin)
-    const chromium = compatibility.maskSme ? CHROMIUM_WRAPPER : '/usr/bin/chromium'
-    const script = browserControlScript(chromium, identity)
+    const compatibility = isFirecracker(containerName) ? null : await this.getBrowserRuntimeCompatibility(bin)
+    const chromium = compatibility?.maskSme ? CHROMIUM_WRAPPER : '/usr/bin/chromium'
+    const script = browserControlScript(chromium, identity, containerName)
     // Atomic replace: a launcher or agent may be executing the old script.
-    const installed = await this.exec0(bin, [
-      'exec', containerName, 'sh', '-c',
+    const installed = await this.exec0(bin, containerExec(containerName, ['sh', '-c',
       `${shellWriteFile(`${BROWSER_CONTROL_SCRIPT}.tmp`, script)} && chmod 755 '${BROWSER_CONTROL_SCRIPT}.tmp' && mv -f '${BROWSER_CONTROL_SCRIPT}.tmp' '${BROWSER_CONTROL_SCRIPT}'`,
-    ], 15_000)
+    ]), 15_000)
     if (installed.code !== 0) throw new Error(`adf-browser install: ${installed.stderr.slice(0, 300)}`)
 
-    const started = await this.exec0(bin, ['exec', containerName, 'sh', '-c', `'${BROWSER_CONTROL_SCRIPT}' start`], BROWSER_START_TIMEOUT_MS)
+    const started = await this.exec0(bin, containerExec(containerName, ['sh', '-c', `'${BROWSER_CONTROL_SCRIPT}' start`]), browserStartTimeout(containerName))
     if (started.code === BROWSER_HELD_EXIT_CODE) {
       console.log(`[Compute] Managed browser in ${containerName} is held down (adf-browser stop); leaving it closed`)
     } else if (started.code !== 0) {
@@ -2554,22 +2595,22 @@ export class PodmanService extends EventEmitter {
 
   /**
    * Open the managed browser for a consumer about to attach over CDP (a
-   * browser MCP server being spawned). While the desktop is still booting
-   * this only kicks the boot (which opens the browser) — MCP spawn paths must
-   * not wait tens of seconds. Once the desktop runs, a closed browser is
+   * browser MCP server being spawned). Ordinary containers start the
+   * desktop in the background. Firecracker waits for the guest to finish
+   * launching Chromium. Once the desktop runs, a closed browser is
    * opened again (a few seconds). Throws with the reason when it cannot be
    * opened, including when `adf-browser stop` holds it down — the spawn then
    * fails with that message instead of an opaque CDP connection error.
    */
   async ensureManagedBrowserUp(containerName: string): Promise<void> {
-    if (isFirecracker(containerName)) throw new Error(headlessOnly)
     if (containerName === SHARED_CONTAINER || this._shuttingDown) return
+    if (isFirecracker(containerName)) await this.browserReady(containerName)
     if (!this._stackStarted.has(containerName)) {
       this.kickBrowserReady(containerName)
       return
     }
     const bin = await this.requirePodman()
-    const result = await this.exec0(bin, ['exec', containerName, 'sh', '-c', `'${BROWSER_CONTROL_SCRIPT}' start`], BROWSER_START_TIMEOUT_MS)
+    const result = await this.exec0(bin, containerExec(containerName, ['sh', '-c', `'${BROWSER_CONTROL_SCRIPT}' start`]), browserStartTimeout(containerName))
     if (result.code !== 0) {
       const reason = result.stderr.trim().slice(0, 300) || 'managed Chromium did not come up'
       console.warn(`[Compute] Managed browser in ${containerName}: ${reason}`)
@@ -2599,9 +2640,8 @@ export class PodmanService extends EventEmitter {
         let emitted = false
         const bin = this.podmanBin
         if (bin) {
-          const result = await this.exec0(bin, [
-            'exec', containerName, 'sh', '-c', aliveCheck(BROWSER_PROC_PATTERN)
-          ], 10_000)
+          const result = await this.exec0(bin, containerExec(containerName, ['sh', '-c', aliveCheck(BROWSER_PROC_PATTERN)
+          ]), 10_000)
           this.noteContainerExec(containerName, result)
           const present = result.code === 0 && result.stdout.trim() === 'yes'
           const wasPresent = this._browserSeen.get(containerName) ?? false
@@ -2669,6 +2709,7 @@ export class PodmanService extends EventEmitter {
   // ---------------------------------------------------------------------------
 
   private async ensureMachine(bin: string): Promise<void> {
+    if (process.env.CONTAINER_HOST || process.env.CONTAINER_CONNECTION) return
     const plat = process.platform
     if (plat !== 'darwin' && plat !== 'win32') return
 
@@ -2881,11 +2922,14 @@ export class PodmanService extends EventEmitter {
   protected async exec0(cmd: string, args: string[], timeout = 30_000): Promise<ExecResult> {
     const cwd = await podmanCwd(args)
     return new Promise((resolve) => {
+      // Exec carries the command's exit status. Only exit 1 from
+      // container exists means absent (125 is an engine error).
+      const preserveExit = args[0] === 'exec' || (args[0] === 'container' && args[1] === 'exists')
       execFile(cmd, args, { timeout, windowsHide: true, cwd }, (error, stdout, stderr) => {
         resolve({
           stdout: stdout?.trim() ?? '',
           stderr: stderr?.trim() ?? '',
-          code: error ? 1 : 0,
+          code: preserveExit && typeof error?.code === 'number' ? error.code : error ? 1 : 0,
           // execFile only kills the child itself when its timeout (or
           // maxBuffer) fires — killedByTimeout tells the timeout apart from
           // both a real nonzero exit, which otherwise looks identical (code 1,

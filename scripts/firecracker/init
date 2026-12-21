@@ -9,4 +9,21 @@ mkdir -p /dev/shm /dev/pts
 mount -t tmpfs tmpfs /dev/shm
 mount -t devpts devpts /dev/pts
 ip link set lo up
+if [ -n "${ADF_DNS:-}" ]; then
+    ip address add 192.0.2.2/30 dev eth0
+    ip link set eth0 up
+    ip route add default via 192.0.2.1
+    printf 'nameserver %s\n' "$ADF_DNS" >/etc/resolv.conf
+    unset ADF_DNS
+fi
+# These paths survive an unclean guest shutdown. The new kernel has no
+# corresponding X11 or D-Bus session.
+rm -f /tmp/.X99-lock /tmp/.X11-unix/X99
+export DISPLAY=:99 PLAYWRIGHT_MCP_CDP_ENDPOINT=http://127.0.0.1:9222
+export CHROME_BIN=/usr/bin/chromium PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
+export PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true CHROMEDRIVER_PATH=/usr/bin/chromedriver
+export CHROMIUM_FLAGS="--no-sandbox --disable-dev-shm-usage"
+export PUPPETEER_ARGS="--no-sandbox --disable-setuid-sandbox"
+export WDM_LOCAL=1 SE_CHROMEDRIVER=/usr/bin/chromedriver ALLOW_DANGEROUS=true
+export PUPPETEER_LAUNCH_OPTIONS='{"headless":false,"defaultViewport":null,"args":["--no-sandbox","--test-type","--disable-dev-shm-usage","--start-maximized"]}'
 exec /usr/bin/python3 -I /opt/adf/vm.py guest

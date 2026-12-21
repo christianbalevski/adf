@@ -65,29 +65,47 @@ The same start queue and running cap cover the pool. For example, with a cap of 
 
 Podman labels cannot change after creation. To recover the owner of a renamed spare, ADF stores its random label, assigned name and agent identity under the local runtime lease directory in `compute/`. Keep that directory with the machine. After an abrupt crash, a container still named `adf.spare.<uuid>` is never adopted by another runtime. Once all runtimes are stopped, remove leftover spares by their exact names with `podman rm -f <name>`. Never remove an assigned environment to empty the pool.
 
-### Firecracker pilot
+### Firecracker microVMs
 
-This opt-in backend runs **headless, offline** isolated commands, transfers and local stdio MCP servers in a dedicated Linux microVM. Podman supervises the VMM and its persistent writable disk. The agent command runs inside the guest over [vsock](https://github.com/firecracker-microvm/firecracker/blob/main/docs/vsock.md). The supervisor receives KVM and no network, shared npm volume, host directories, desktop ports or privileged mode. The guest has loopback only. There is no fallback to regular containers or host execution on failure.
+Select exact agent IDs on the machine that runs ADF. Each selected agent has a persistent Linux guest with its own workspace, package caches, credentials and browser profile. Podman runs the supervisor and stores the disk. Commands, file transfers, isolated stdio MCP, sign-in callbacks and the Computer tab use [vsock](https://github.com/firecracker-microvm/firecracker/blob/main/docs/vsock.md). Shared MCP stays in `adf-mcp`. Per-server shared pins, HTTP MCP, external targets and host grants keep their existing routing. Check those grants separately. A VM startup failure never grants another execution target.
 
-- macOS, Windows and Linux clients use the same Podman CLI. The **engine** must run Linux with read/write access to `/dev/kvm`. Desktop machines need nested virtualization exposed to their Linux VM. Check inside the engine with `podman machine ssh 'ls -l /dev/kvm'`, or locally on native Linux. Many desktop configurations lack this device. Keep regular Podman there.
-- Use a disposable test agent first. Set `compute.enabled` to true and `compute.browser` to false. The Computer tab, browser MCP servers, network sign-in and online installs are unavailable in the pilot. Bake public offline dependencies into the guest build stage or transfer local packages. Shared MCP, per-server shared pins, HTTP MCP, external targets and host grants retain their existing routing. Check those grants separately.
-- The supplied guest uses one vCPU, 384 MiB RAM and a 2 GiB writable ext4 disk per VM. The normal Podman memory limit also applies to the supervisor. Allow extra memory for the monitor and disk cache. Each file transfer is limited to 256 MiB and 10,000 entries, including the root. Only directories and regular files are supported.
-- This is experimental. It uses a container with dropped capabilities and Firecracker's default seccomp. It does not configure the production jailer or certify equivalent hardening. Review [upstream host requirements](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md) before handling untrusted workloads.
+**Prerequisites**
 
-Build the supervisor locally for the engine architecture. Follow [Firecracker's setup instructions](https://github.com/firecracker-microvm/firecracker/blob/main/docs/getting-started.md) for an official verified Linux binary and matching guest kernel with built-in virtio block, ext4, devtmpfs and virtio vsock. Use the uncompressed kernel image for arm64 or ELF vmlinux for x86_64. The following example uses a POSIX shell. On Windows use a Linux shell connected to the same engine or copy the same five inputs into a clean build directory and set the variables in the launching process.
+Use a local Linux Podman engine with cgroups, a group-readable and group-writable `/dev/kvm` accessible to the supervisor, and enough local storage for image assembly and a 4 GiB writable disk per VM. On macOS and Windows the Linux machine must expose nested virtualization. Check inside that machine with `podman machine ssh 'ls -l /dev/kvm /dev/net/tun'`. A normal desktop Podman installation may lack KVM. You can point the Podman CLI and ADF at a dedicated local Linux engine with `CONTAINER_HOST`. For Windows, check KVM inside the WSL2 engine itself. If unavailable, leave the IDs unset and use regular Podman.
+
+Follow [Firecracker's setup instructions](https://github.com/firecracker-microvm/firecracker/blob/main/docs/getting-started.md) for a verified Linux binary and compatible guest kernel matching the engine architecture. Use an uncompressed arm64 kernel or an x86_64 ELF vmlinux with built-in virtio block, net, vsock, ext4 and devtmpfs. Use the repository's Node version and dependencies. The build script sends a clean temporary context to Podman and installs ADF's default packages and desktop. Test on a disposable engine first.
 
 ```sh
-context=$(mktemp -d)
-cp scripts/firecracker/Containerfile scripts/firecracker/init scripts/firecracker/vm.py "$context/"
-cp /path/to/verified/firecracker "$context/firecracker"
-cp /path/to/verified/guest-kernel "$context/kernel"
-podman build -t localhost/adf-firecracker:pilot "$context"
-export ADF_FIRECRACKER_IMAGE=$(podman image inspect --format '{{.Id}}' localhost/adf-firecracker:pilot)
+node scripts/firecracker/build.mjs /path/to/firecracker /path/to/kernel
+export ADF_FIRECRACKER_IMAGE=$(podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local)
+export ADF_FIRECRACKER_NETWORK=none
+npx tsx scripts/firecracker/smoke.ts
 export ADF_FIRECRACKER_AGENTS='full-agent-id-one,full-agent-id-two'
 export ADF_COMPUTE_WARM=1
 ```
 
-Set these owner-controlled variables before starting the runtime. Use exact IDs, separated by commas. Use identical settings on every runtime serving the same agents. Keep the image ID pinned for existing VMs. Changing it blocks their reuse. The guest disk is separate from the original Podman container. Export desired changes with `fs_transfer`, stop the agent, then remove its ID from the list and restart the runtime to return to the original container. No disk or credential migration is automatic.
+In Windows PowerShell use the same local files and engine.
+
+```powershell
+node scripts/firecracker/build.mjs C:\vm\firecracker C:\vm\kernel
+$env:ADF_FIRECRACKER_IMAGE = podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local
+$env:ADF_FIRECRACKER_NETWORK = 'none'
+npx tsx scripts/firecracker/smoke.ts
+$env:ADF_FIRECRACKER_AGENTS = 'full-agent-id-one,full-agent-id-two'
+$env:ADF_COMPUTE_WARM = '1'
+```
+
+Launch the runtime from the configured shell. Enable isolated compute on the agent. Leave the browser enabled for the desktop or disable it for headless work. The smoke test uses a new temporary identity, checks repeated stdio MCP requests, binary transfers, Chromium, a screenshot, noVNC HTTP and WebSocket traffic, and disk persistence after a restart. Cold Chromium startup on nested virtualization can take minutes. Warm spares preboot the guest only. The managed VM browser disables accelerated graphics and SwiftShader because the virtual hardware has no GPU and some ARM builds fail to initialize SwiftShader. Use regular Podman for WebGL workloads.
+
+**Network and isolation**
+
+- `none` is the default. The guest has only loopback. Transfer or bake in offline packages. ADF forwards the desktop and sign-in callbacks through local loopback sockets, with no published Podman ports. Local users with access to loopback can reach the desktop while it is open.
+- Set `ADF_FIRECRACKER_NETWORK=public` before creating an agent for online installs, sign-in and browsing. Run the same smoke test in this mode to exercise HTTPS, npm and pip. This requires bridge networking, TAP, nftables, IPv4 forwarding and an IPv4 resolver on the engine. The supervisor permits outbound public IPv4 TCP, UDP and ICMP, DNS to the engine resolver, and return traffic. It blocks direct access to private, link-local and reserved ranges. Public services can receive data from the guest. DNS can expose internal names. Keep sensitive networks and secrets separate.
+- Each guest gets one vCPU and up to 2 GiB RAM, reserving 128 MiB below a configured Podman memory cap at creation. A 4 GiB cap is recommended for desktop work. Each transfer supports up to 256 MiB and 10,000 entries of regular files and directories. Supervisor setup drops capabilities before running the VMM, disables the control API and uses the default Firecracker seccomp filters. The supervisor has no shared npm or host directory mount. This backend remains experimental. It does not configure Firecracker's production jailer. Review [upstream host requirements](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md) before deploying untrusted workloads.
+
+**Upgrades and rollback**
+
+Use identical owner settings across runtimes. Image ID and network mode are pinned at creation. Stop agents and export needed data with `fs_transfer` under the original settings before changing either. Remove a VM only after verifying the backup. An older pilot image requires a fresh VM. Remove the ID from the list and restart ADF to return to the original Podman container. Disks and credentials are never migrated automatically.
 
 ### External Docker/Podman Container
 

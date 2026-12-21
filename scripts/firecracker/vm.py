@@ -1,7 +1,8 @@
-"""Offline ADF microVM. The supervisor only initiates vsock connections.
+"""ADF microVM. The supervisor only initiates vsock connections.
 The guest handles requests in separate processes and reaps orphans as PID 1.
 """
 import base64
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import threading
 import time
 
 PORT = 5050
+SOCKET = "/opt/adf/run/vsock"
 CHUNK = 65536
 HEADER = struct.Struct("!cI")
 
@@ -215,7 +217,7 @@ def connect():
     sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
         sock.settimeout(2)
-        sock.connect("/tmp/adf.vsock")
+        sock.connect(SOCKET)
         sock.sendall(f"CONNECT {PORT}\n".encode())
         with sock.makefile("rb") as reader:
             if not reader.readline(64).startswith(b"OK "):
@@ -236,17 +238,34 @@ def probe(op):
 
 
 def boot():
+    online = os.getenv("ADF_VM_NETWORK") == "public"
     config = {
         "boot-source": {"kernel_image_path": "kernel", "boot_args":
                         "root=/dev/vda rw rootwait init=/opt/adf/init reboot=k panic=1 8250.nr_uarts=0"},
         "drives": [{"drive_id": "rootfs", "path_on_host": "guest.ext4",
                     "is_root_device": True, "is_read_only": False}],
-        "machine-config": {"vcpu_count": 1, "mem_size_mib": 384},
-        "vsock": {"guest_cid": 3, "uds_path": "/tmp/adf.vsock"},
+        "machine-config": {"vcpu_count": 1, "mem_size_mib": int(os.environ["ADF_VM_RAM"])},
+        "vsock": {"guest_cid": 3, "uds_path": SOCKET},
     }
-    Path("/tmp/adf.vsock").unlink(missing_ok=True)
-    Path("config.json").write_text(json.dumps(config))
-    vm = subprocess.Popen(["./firecracker", "--no-api", "--config-file", "config.json"],
+    if online:
+        servers = (line.split()[1] for line in Path("/etc/resolv.conf").read_text().splitlines()
+                   if line.startswith("nameserver ") and ":" not in line)
+        dns = ipaddress.IPv4Address(next(servers))
+        if dns.is_loopback or dns.is_link_local or dns.is_unspecified or dns.is_multicast:
+            raise ValueError("The engine needs a routable IPv4 DNS server")
+        subprocess.run(["./network.sh", str(dns)], check=True)
+        config["network-interfaces"] = [{"iface_id": "eth0", "host_dev_name": "adftap"}]
+        config["boot-source"]["boot_args"] += f" ADF_DNS={dns}"
+
+    # Device setup is over. The VMM runs with no capabilities, under a
+    # dedicated UID with access to its own disk, TAP and KVM device only.
+    os.setgroups([])
+    os.setgid(os.stat("/dev/kvm").st_gid)
+    os.setuid(65532)
+    os.umask(0o007)
+    Path(SOCKET).unlink(missing_ok=True)
+    Path("run/config.json").write_text(json.dumps(config))
+    vm = subprocess.Popen(["./firecracker", "--no-api", "--config-file", "run/config.json"],
                           stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def stop(*_):
@@ -287,8 +306,18 @@ def relay(sock, reader, cwd, timeout, argv):
 
 
 def client(op, *args):
+    # Podman exec inherits the setup capabilities on every invocation.
+    # Transfers need the UID that owns the staging directory, but no client
+    # needs any capabilities while decoding untrusted guest responses.
+    import ctypes
+    lib = ctypes.CDLL("libcap.so.2")
+    lib.cap_init.restype = ctypes.c_void_p
+    caps = ctypes.c_void_p(lib.cap_init())
+    if not caps or lib.cap_set_proc(caps) != 0:
+        raise PermissionError("Cannot drop supervisor capabilities")
+    lib.cap_free(caps)
     if op == "ready":
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + 120
         while True:
             try:
                 if probe(op) == "ready":

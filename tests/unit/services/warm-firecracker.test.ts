@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { containerEnvFile, containerExec, isFirecracker, vmClient } from '../../../src/main/services/firecracker'
+import { getComputeBrowserInfo } from '../../../src/main/services/compute-browser-info'
 import { sparePrefix } from '../../../src/main/services/compute-pool'
 import { isolatedContainerName, PodmanService } from '../../../src/main/services/podman.service'
 import { prepareAgentMcpContainer } from '../../../src/main/services/mcp-container-ready'
@@ -17,6 +18,7 @@ let leases: string
 beforeEach(async () => {
   leases = await mkdtemp(join(tmpdir(), 'adf-warm-'))
   vi.stubEnv('ADF_LEASE_DIR', leases)
+  vi.stubEnv('ADF_FIRECRACKER_NETWORK', undefined)
   vi.stubEnv('ADF_FIRECRACKER_AGENTS', id + ',' + next)
   vi.stubEnv('ADF_FIRECRACKER_IMAGE', image)
   vi.stubEnv('ADF_COMPUTE_WARM', '1')
@@ -35,6 +37,7 @@ function setup() {
     own: () => own, others: async () => ({ claims: new Map(), unreadable: [] }),
   } })
   const fake = installFakePodman(service)
+  fake.controllers = ['memory', 'cpu', 'pids']
   const start = async (agentId: string) => service.ensureIsolatedRunning('worker', agentId, [], undefined, false)
   return { service, fake, start, own }
 }
@@ -152,9 +155,68 @@ describe('Firecracker placement', () => {
     service.beginShutdown()
   })
 
-  it('fails closed on desktop, missing image, unavailable KVM and wrong supervisor', async () => {
+  it('keeps the desktop in the guest and releases the loopback port on stop', async () => {
+    vi.stubEnv('ADF_COMPUTE_WARM', '0')
+    const { service, fake } = setup()
+    const name = isolatedContainerName('worker', id)
+    try {
+      await expect(service.browserReady(name)).rejects.toThrow('Start the agent')
+      await service.ensureIsolatedRunning('worker', id)
+      await Promise.all([service.browserReady(name), service.ensureManagedBrowserUp(name)])
+      expect(await service.getNovncHostPort(name)).toBeGreaterThan(0)
+      const calls = fake.calls.filter(a => a[0] === 'exec')
+      expect(calls.some(a => a.includes('-d') && a.at(-1)?.includes('Xtigervnc'))).toBe(true)
+      expect(calls.every(a => a.includes('/opt/adf/vm.py'))).toBe(true)
+      const launch = fake.calls.find(a => a[0] === 'run')!
+      expect(launch).not.toContain('-p')
+      expect(launch).not.toContain('--cap-add=NET_ADMIN')
+      expect(launch).not.toContain('--device=/dev/net/tun')
+      await service.stopIsolated('worker', id)
+      expect(await service.getNovncHostPort(name)).toBeNull()
+    } finally {
+      service.beginShutdown()
+    }
+  })
+
+  it('keeps a live desktop private when lookup has no matching browser-enabled agent', async () => {
+    vi.stubEnv('ADF_COMPUTE_WARM', '0')
+    const { service } = setup()
+    const args = { agentName: 'worker', agentId: id }
+    const config = { id, name: 'worker', compute: { enabled: true, browser: false } } as AgentConfig
+    try {
+      await service.ensureIsolatedRunning('worker', id)
+      await service.browserReady(isolatedContainerName('worker', id))
+      expect((await getComputeBrowserInfo(service, args)).hostPort).toBeNull()
+      expect((await getComputeBrowserInfo(service, args, { config, filePath: null })).hostPort).toBeNull()
+      const live = { config: { ...config, compute: { enabled: true } }, filePath: null }
+      expect((await getComputeBrowserInfo(service, args, live)).hostPort).toBeGreaterThan(0)
+      expect((await getComputeBrowserInfo(service, { ...args, agentName: 'other' }, live)).hostPort).toBeNull()
+    } finally {
+      service.beginShutdown()
+    }
+  })
+
+  it('pins egress at creation and rejects reuse under a different owner policy', async () => {
+    vi.stubEnv('ADF_COMPUTE_WARM', '0')
+    vi.stubEnv('ADF_FIRECRACKER_NETWORK', 'public')
+    const { service, fake, start } = setup()
+    await start(id)
+    const launch = fake.calls.find(a => a[0] === 'run')!
+    expect(launch).toEqual(expect.arrayContaining(['--network=bridge', '--cap-add=NET_ADMIN', '--device=/dev/net/tun',
+      'io.adf.network=public', 'ADF_VM_NETWORK=public', '--cap-drop=all', '--security-opt=no-new-privileges',
+      '--cpus=2', '--pids-limit=256', '--memory', '4096m', 'ADF_VM_RAM=2048']))
+    await service.stopIsolated('worker', id)
+    vi.stubEnv('ADF_FIRECRACKER_NETWORK', 'none')
+    await expect(start(id)).rejects.toThrow('network policy')
+    expect(fake.calls.some(a => a[0] === 'start')).toBe(false)
+    service.beginShutdown()
+  })
+
+  it('fails closed on invalid network mode, missing image, unavailable KVM and wrong supervisor', async () => {
     const { start, fake, service } = setup()
-    await expect(service.ensureIsolatedRunning('worker', id)).rejects.toThrow('browser=false')
+    vi.stubEnv('ADF_FIRECRACKER_NETWORK', 'host')
+    await expect(start(id)).rejects.toThrow('ADF_FIRECRACKER_NETWORK')
+    vi.stubEnv('ADF_FIRECRACKER_NETWORK', 'none')
     vi.stubEnv('ADF_FIRECRACKER_IMAGE', 'mutable:tag')
     await expect(start(id)).rejects.toThrow('image ID')
     expect(fake.calls).toEqual([])

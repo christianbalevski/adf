@@ -1,0 +1,108 @@
+// Run with npx tsx scripts/firecracker/smoke.ts against a local test engine.
+import assert from 'node:assert/strict'
+import { randomUUID } from 'node:crypto'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import WebSocket from 'ws'
+import { PodmanService, isolatedContainerName } from '../../src/main/services/podman.service'
+import { PodmanStdioTransport } from '../../src/main/services/podman-stdio-transport'
+import { vmNetwork, firecrackerImage } from '../../src/main/services/firecracker'
+
+async function checkStdio(podmanBin: string, containerName: string) {
+  // Exercise the actual MCP transport, including the private env file, stdin
+  // framing and a second request through the same guest process.
+  const transport = new PodmanStdioTransport({
+    podmanBin, containerName, cwd: '/workspace', env: { MARKER: 'guest' },
+    command: 'python3', args: ['-u', '-c', `import json, os, sys
+for line in sys.stdin:
+    print(json.dumps(dict(jsonrpc="2.0", id=json.loads(line)["id"], result=dict(marker=os.environ["MARKER"], cwd=os.getcwd()))))`],
+  })
+  try {
+    await transport.start()
+    for (const id of [1, 2]) {
+      const reply = new Promise((resolve, reject) => {
+        transport.onmessage = resolve
+        transport.onerror = reject
+        transport.onclose = () => reject(new Error('Guest transport closed'))
+      })
+      await transport.send({ jsonrpc: '2.0', id, method: 'ping' })
+      const timer = setTimeout(() => void transport.close(), 30000)
+      try {
+        assert.deepEqual(await reply, { jsonrpc: '2.0', id, result: { marker: 'guest', cwd: '/workspace' } })
+      } finally {
+        clearTimeout(timer)
+      }
+    }
+  } finally {
+    await transport.close()
+  }
+}
+
+async function smoke() {
+  firecrackerImage()
+  const id = randomUUID()
+  const dir = await mkdtemp(join(tmpdir(), 'adf-vm-test-'))
+  process.env.ADF_LEASE_DIR = dir
+  process.env.ADF_FIRECRACKER_AGENTS = id
+  process.env.ADF_COMPUTE_WARM = '0'
+  const service = new PodmanService()
+  const name = isolatedContainerName('smoke', id)
+  const run = async (command: string) => {
+    const result = await service.execInContainer(name, '/workspace', command, 90000)
+    assert.equal(result.code, 0, command + ' ' + result.stderr)
+    return result.stdout
+  }
+
+  try {
+    const online = vmNetwork() === 'public'
+    await service.ensureIsolatedRunning('smoke', id, online ? ['six'] : [], undefined, false)
+    console.log(await run('uname -a'))
+    if (online) {
+      await run('curl -fsS --max-time 12 https://example.com >/dev/null && npm view is-number version --fetch-retries=0 --fetch-timeout=12000 && python3 -c "import six"')
+      await run('! curl --connect-timeout 2 -s http://192.0.2.1/')
+    } else {
+      await run('test -z "$(ip route)"')
+    }
+    const bin = await service.findPodman()
+    assert.ok(bin)
+    await checkStdio(bin, name)
+    const data = Buffer.from([1, 0, 255, 128])
+    await writeFile(join(dir, 'in'), data)
+    await service.copyToContainer(join(dir, 'in'), '/workspace/data', name)
+    await service.copyFromContainer('/workspace/data', join(dir, 'out'), name)
+    assert.deepEqual(await readFile(join(dir, 'out')), data)
+    assert.equal((await service.execInContainer(name, '/', 'exit 9')).code, 9)
+    await service.ensureIsolatedRunning('smoke', id)
+    await service.browserReady(name)
+    await service.ensureManagedBrowserUp(name)
+    console.log(await run('adf-browser status && curl -fsS http://127.0.0.1:9222/json/version | jq .Browser && xdotool getdisplaygeometry && scrot /tmp/adf-screen.png'))
+    const port = await service.getNovncHostPort(name)
+    assert.ok(port)
+    const page = await fetch(`http://127.0.0.1:${port}/vnc.html`, { signal: AbortSignal.timeout(15000) })
+    assert.ok(page.ok && (await page.text()).includes('noVNC'))
+    await new Promise<void>((resolve, reject) => {
+      const socket = new WebSocket(`ws://127.0.0.1:${port}/websockify`, 'binary')
+      const timer = setTimeout(() => socket.terminate(), 15000)
+      socket.once('error', reject)
+      socket.once('close', () => { clearTimeout(timer); reject(new Error('Missing VNC greeting')) })
+      socket.once('message', data => {
+        if (data.toString().startsWith('RFB ')) resolve()
+        socket.terminate()
+      })
+    })
+    await service.stopIsolated('smoke', id)
+    assert.equal(await service.getNovncHostPort(name), null)
+    await service.ensureIsolatedRunning('smoke', id, [], undefined, false)
+    await service.copyFromContainer('/workspace/data', join(dir, 'after-restart'), name)
+    assert.deepEqual(await readFile(join(dir, 'after-restart')), data)
+    console.log('Firecracker smoke passed', vmNetwork())
+  } finally {
+    service.beginShutdown()
+    await service.pendingStarts()
+    if ((await service.listContainers()).some(c => c.name === name)) assert.ok(await service.destroyContainer(name))
+    await rm(dir, { recursive: true, force: true })
+  }
+}
+
+void smoke()

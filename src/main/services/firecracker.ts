@@ -19,7 +19,12 @@ export function firecrackerImage(): string {
   return image
 }
 
-export const headlessOnly = 'Firecracker requires compute.browser=false. Disable the desktop or ask the owner to select Podman.'
+export function vmNetwork(): 'public' | 'none' {
+  const mode = process.env.ADF_FIRECRACKER_NETWORK ?? 'none'
+  if (mode !== 'none' && mode !== 'public') throw new Error('Use public or none for ADF_FIRECRACKER_NETWORK.')
+  return mode
+}
+
 export const vmClient = ['/usr/bin/python3', '-I', '/opt/adf/vm.py']
 
 /** Never let a server control the supervisor's PATH, dynamic linker, Python
@@ -32,10 +37,11 @@ export function containerEnvFile(name: string, entries: [string, string][]): str
 }
 
 export function containerExec(name: string, command: string[], opts: {
-  cwd?: string; interactive?: boolean; envFile?: string; timeout?: number
+  detached?: boolean; cwd?: string; interactive?: boolean; envFile?: string; timeout?: number
 } = {}): string[] {
   const vm = isFirecracker(name)
   const args = ['exec']
+  if (opts.detached) args.push('-d')
   if (opts.interactive) args.push('-i')
   if (opts.cwd && !vm) args.push('-w', opts.cwd)
   if (opts.envFile) args.push('--env-file', opts.envFile)
@@ -46,25 +52,33 @@ export function containerExec(name: string, command: string[], opts: {
 
 type Run = (args: string[], timeout?: number) => Promise<{ code: number; stderr: string; stdout: string }>
 
-export async function startVm(run: Run, name: string, labels: string[], memory: string[]): Promise<void> {
+export async function startVm(run: Run, name: string, labels: string[], memory: string[], limitMb: number): Promise<void> {
+  const network = vmNetwork()
+  const netArgs = network === 'public'
+    ? ['--network=bridge', '--device=/dev/net/tun', '--cap-add=NET_ADMIN', '--sysctl', 'net.ipv4.ip_forward=1']
+    : ['--network=none']
+  const ram = Math.min(2048, limitMb ? limitMb - 128 : 2048)
   const result = await run([
-    'run', '-d', '--name', name, '--pull=never', '--network=none', '--device=/dev/kvm',
-    '--cap-drop=all', '--security-opt=no-new-privileges', '--log-driver=none', ...memory, ...labels,
+    'run', '-d', '--name', name, '--pull=never', '--device=/dev/kvm',
+    '--cap-drop=all', '--cap-add=SETUID', '--cap-add=SETGID', ...netArgs,
+    '--cpus=2', '--pids-limit=256', '--env', `ADF_VM_RAM=${ram}`, '--env', `ADF_VM_NETWORK=${network}`,
+    '--label', `io.adf.network=${network}`,
+    '--security-opt=no-new-privileges', '--log-driver=none', ...memory, ...labels,
     '--label', 'io.adf.backend=firecracker', firecrackerImage(),
   ], 120_000)
   if (result.code !== 0) throw new Error(`Firecracker requires a Linux Podman engine with usable /dev/kvm and a local supervisor image. ${result.stderr}`)
 }
 
 export async function verifyVm(run: Run, name: string): Promise<void> {
-  const info = await run(['container', 'inspect', name, '--format', '{{.Image}} {{index .Config.Labels "io.adf.backend"}}'])
-  if (info.code || info.stdout.trim().replace(/^sha256:/, '') !== firecrackerImage() + ' firecracker') {
-    throw new Error('Cannot verify the Firecracker supervisor image. Check the engine and image ID before reusing this disk.')
+  const info = await run(['container', 'inspect', name, '--format', '{{.Image}} {{index .Config.Labels "io.adf.backend"}} {{index .Config.Labels "io.adf.network"}}'])
+  if (info.code || info.stdout.trim().replace(/^sha256:/, '') !== firecrackerImage() + ' firecracker ' + vmNetwork()) {
+    throw new Error('Cannot verify the Firecracker supervisor image or network policy. Check the engine, network mode and image ID before reusing this disk.')
   }
 }
 
 export async function readyVm(run: Run, name: string): Promise<void> {
   await verifyVm(run, name)
-  const ready = await run(['exec', name, ...vmClient, 'ready'], 35_000)
+  const ready = await run(['exec', name, ...vmClient, 'ready'], 125_000)
   if (ready.code || ready.stdout.trim() !== 'ready') {
     throw new Error('Firecracker guest unavailable. Check KVM access, kernel, guest image and vsock. ' + ready.stderr.slice(-300))
   }

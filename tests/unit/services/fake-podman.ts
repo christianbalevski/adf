@@ -98,7 +98,7 @@ export class FakePodman {
       const format = args[args.indexOf('--format') + 1] ?? ''
       const c = this.containers.get(name)
       if (!c) return fail(`no such container ${name}`)
-      if (format.includes('io.adf.backend')) return ok(c.imageId + ' ' + this.labels(c)['io.adf.backend'])
+      if (format.includes('io.adf.backend')) return ok(c.imageId + ' ' + this.labels(c)['io.adf.backend'] + ' ' + this.labels(c)['io.adf.network'])
       if (format.includes('State.Running')) return ok(String(c.running))
       if (format.includes('HostConfig.Memory')) return ok(String(c.memoryBytes ?? 0))
       if (format.includes('io.adf.managed')) return ok(this.labels(c)['io.adf.managed'] ?? '')
@@ -124,7 +124,7 @@ export class FakePodman {
     }
     if (cmd === 'machine' && rest[0] === 'list') return ok('true')
     if (cmd === 'exec') {
-      const name = rest[0] === '-w' ? rest[2] : rest[0]
+      const name = rest[0] === '-w' ? rest[2] : rest[0] === '-d' ? rest[1] : rest[0]
       if (args.includes('/opt/adf/vm.py') && this.containers.get(name)?.running) {
         if (args.at(-1) === 'ready') return ok('ready')
         if (args.at(-1) === 'idle') return ok('idle')
