@@ -2192,7 +2192,7 @@ function ComputeTab({
       const recreated = isShared || ('recreated' in result && result.recreated === true)
       setSetupLog(
         rebuilding
-          ? recreated ? 'Container rebuilt.' : 'Container removed. It will be recreated when the agent starts.'
+          ? recreated ? 'Container rebuilt.' : 'Container removed. It will be recreated on next use.'
           : 'Container deleted.'
       )
       setDestroyRequest(null)

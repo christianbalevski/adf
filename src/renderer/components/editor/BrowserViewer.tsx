@@ -163,10 +163,10 @@ function PhasePlaceholder({ agentName, state, onRetry }: { agentName: string; st
       : phase === 'starting'
         ? 'The container is starting; the desktop appears here in a few seconds.'
         : phase === 'stopped'
-          ? 'The container starts with the agent. Start the agent, or start the container from Settings › Compute.'
+          ? detail ?? 'Check again to start the computer while the agent is running.'
           : phase === 'ready'
             ? detail ?? 'The container is running but its display did not answer yet.'
-            : 'The container is created the first time the agent starts.'
+            : 'Start the agent and check again to create its computer.'
 
   return (
     <div className="flex h-full w-full items-center justify-center bg-[var(--adf-ui-canvas)] p-6">

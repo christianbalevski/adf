@@ -28,6 +28,7 @@ export interface ComputeCapabilities {
   /** Agent name, needed with agentId to bring the isolated container back
    *  when a compute_exec finds it absent or stopped. */
   agentName?: string
+  agentFilePath?: string
   /** Agent-configured pip packages, installed on that same bring-up. */
   pipPackages?: string[]
   /** Isolated container has a visible display (:99) the user can watch (compute.browser !== false). */

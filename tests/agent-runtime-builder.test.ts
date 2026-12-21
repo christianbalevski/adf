@@ -224,7 +224,7 @@ describe('AgentRuntimeBuilder', () => {
     }
   })
 
-  it('awaits in-flight isolated compute startup before stopping on async dispose', async () => {
+  it('loads and unloads a compute-enabled agent without starting a container', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-builder-compute-dispose-'))
     const filePath = join(dir, 'compute-agent.adf')
     const created = createHeadlessAgent({
@@ -238,20 +238,10 @@ describe('AgentRuntimeBuilder', () => {
     created.dispose()
 
     const calls: string[] = []
-    let releaseStartup!: () => void
-    const startupGate = new Promise<void>(resolve => { releaseStartup = resolve })
     const podmanService = {
-      ensureIsolatedRunning: async () => {
-        calls.push('start')
-        await startupGate
-        calls.push('started')
-      },
-      ensureWorkspace: async () => {
-        calls.push('workspace')
-      },
-      stopIsolated: async () => {
-        calls.push('stop')
-      },
+      ensureIsolatedRunning: async () => { calls.push('start') },
+      ensureWorkspace: async () => { calls.push('workspace') },
+      releaseIsolated: async () => { calls.push('release') },
     } as unknown as PodmanService
 
     const workspace = AdfWorkspace.open(filePath)
@@ -264,15 +254,9 @@ describe('AgentRuntimeBuilder', () => {
       provider: new MockLLMProvider({ tokensPerResponse: 120 }),
     })
 
-    const dispose = agent.disposeAsync?.()
-    expect(dispose).toBeTruthy()
-    await Promise.resolve()
-    expect(calls).toEqual(['start'])
-
-    releaseStartup()
-    await dispose
-
-    expect(calls).toEqual(['start', 'started', 'workspace', 'stop'])
+    expect(calls).toEqual([])
+    await agent.disposeAsync()
+    expect(calls).toEqual(['release'])
   })
 
   it('skips unknown channel adapters without failing agent build', async () => {

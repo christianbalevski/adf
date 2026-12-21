@@ -725,7 +725,7 @@ describe('PodmanService lifecycle hardening', () => {
       if (args[0] === 'container' && args[1] === 'inspect') {
         return { code: 1, stdout: '', stderr: 'no such container', timedOut: false }
       }
-      if (args[0] === 'exec' && args.includes('sh') && /apt-get/.test(args[args.length - 1])) {
+      if (args[0] === 'exec' && args.includes('sh') && args.some(arg => arg.includes('apt-get'))) {
         return {
           code: 1,
           stdout: '',
@@ -839,7 +839,7 @@ describe('PodmanService lifecycle hardening', () => {
     const service = new PodmanService()
     const exec0 = vi.fn(async (_bin: string, args: string[]) => {
       if (args[0] === 'container' && args[1] === 'inspect') return { code: 1, stdout: '', stderr: 'no such container', timedOut: false }
-      if (args[0] === 'exec' && /apt-get/.test(args[args.length - 1])) return { code: 1, stdout: '', stderr: 'E: Unable to fetch some archives', timedOut: false }
+      if (args[0] === 'exec' && args.some(arg => arg.includes('apt-get'))) return { code: 1, stdout: '', stderr: 'E: Unable to fetch some archives', timedOut: false }
       if (args[0] === 'inspect') return { code: 0, stdout: 'true', stderr: '', timedOut: false }
       return { code: 0, stdout: '', stderr: '', timedOut: false }
     })

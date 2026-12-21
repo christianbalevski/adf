@@ -8,16 +8,28 @@
  * connection-refused right after a restart.
  */
 
-import { isolatedContainerName } from './podman.service'
+import type { AgentConfig } from '../../shared/types/adf-v02.types'
+import { isolatedContainerName, type PodmanService } from './podman.service'
 
 export interface BrowserInfoPodman {
+  requestDesktop?: PodmanService['requestDesktop']
   containerPhase(containerName: string): Promise<{ phase: string; detail?: string }>
   browserReady(containerName: string): Promise<unknown>
   getNovncHostPort(containerName: string): Promise<number | null>
 }
 
-export async function getComputeBrowserInfo(podman: BrowserInfoPodman, args: { agentName: string; agentId: string }) {
+export async function getComputeBrowserInfo(
+  podman: BrowserInfoPodman,
+  args: { agentName: string; agentId: string },
+  live?: { config: AgentConfig; filePath: string | null },
+) {
   const containerName = isolatedContainerName(args.agentName, args.agentId)
+  // Never provision from caller-supplied identity or an unloaded file.
+  const config = live?.config
+  if (config && config.id === args.agentId && config.name === args.agentName
+    && config.compute?.enabled && config.compute.browser !== false) {
+    podman.requestDesktop?.(config.name, config.id, config.compute.packages?.pip ?? [], live.filePath ?? undefined)
+  }
   const { phase, detail } = await podman.containerPhase(containerName)
   if (phase !== 'ready') return { containerName, hostPort: null, phase, detail }
   let browserError: string | undefined

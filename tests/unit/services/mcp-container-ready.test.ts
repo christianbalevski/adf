@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest'
-import { ComputeUnavailableError, computeGap, prepareMcpContainer } from '../../../src/main/services/mcp-container-ready'
+import { describe, expect, it, vi } from 'vitest'
+import { ComputeUnavailableError, computeGap, prepareAgentMcpContainer, prepareMcpContainer } from '../../../src/main/services/mcp-container-ready'
+import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import type { PodmanAvailability } from '../../../src/shared/types/compute.types'
 
 const avail = (over: Partial<PodmanAvailability> = {}): PodmanAvailability =>
@@ -54,4 +55,15 @@ describe('prepareMcpContainer', () => {
   it('no podman binary after a start is a ComputeUnavailableError', async () => {
     await expect(prepareMcpContainer(podman(null), 'files', async () => {}, async () => avail())).rejects.toBeInstanceOf(ComputeUnavailableError)
   })
+})
+
+it('keeps shared MCP placement independent of agent-specific packages and desktop preferences', async () => {
+  const config = { name: 'one', id: 'id1', compute: { enabled: true, browser: false, packages: { pip: ['numpy'] } } } as AgentConfig
+  const podman = { findPodman: async () => 'podman', ensureIsolatedRunning: vi.fn(), ensureRunning: vi.fn() }
+  await prepareAgentMcpContainer(podman, 'shared-server', false, config, 'one.adf')
+  expect(podman.ensureRunning).toHaveBeenCalledOnce()
+  expect(podman.ensureIsolatedRunning).not.toHaveBeenCalled()
+  await prepareAgentMcpContainer(podman, 'agent-server', true, config, 'one.adf')
+  expect(podman.ensureIsolatedRunning).toHaveBeenCalledWith('one', 'id1', ['numpy'], 'one.adf', false)
+  expect(podman.ensureRunning).toHaveBeenCalledOnce()
 })
