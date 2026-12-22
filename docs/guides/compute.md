@@ -55,7 +55,7 @@ Set these optional environment variables on the runtime process before launch. T
 
 ### Local environment image
 
-On first creation, ADF builds a local Podman image with the configured system packages and uv. New shared and per-agent containers reuse that image. The build starts with the configured base image and never reads a running container, agent workspace, credentials or MCP installations. Agent-specific pip packages remain in that agent's container. A change to the local base image ID or installation recipe selects a new image. Existing containers keep their current contents. If the builder is unavailable ADF installs the same dependencies inside each new container.
+On first creation, ADF builds a local Podman image with the configured system packages and uv. New shared and per-agent containers reuse that image. The build starts with the configured base image and never reads a running container, agent workspace, credentials or MCP installations. Agent-specific pip packages remain in that agent's container. A change to the local base image ID or installation recipe selects a new image. An image older than seven days is rebuilt before a new container uses it, and Rebuild always reinstalls current packages. If an expired image cannot be refreshed, for example offline, ADF uses it as it is. ADF removes its replaced and expired images once no container uses them. Existing containers keep their current contents. If the builder is unavailable ADF installs the same dependencies inside each new container.
 
 ### External Docker/Podman Container
 

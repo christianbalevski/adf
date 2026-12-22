@@ -182,6 +182,42 @@ describe('recovery', () => {
   })
 })
 
+describe('environment image', () => {
+  it('reuses the image for a new container and builds a new one for Rebuild', async () => {
+    const image = 'a'.repeat(64)
+    let built = 0
+    const { service, fake } = setup(args => {
+      const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' })
+      if (args[0] === 'build') return ok(String(built = Date.now()))
+      if (args[0] === 'images') return ok('[]')
+      if (args[0] === 'image' && args[1] === 'inspect') return args.at(-1)!.startsWith('localhost/') && !built ? { code: 1, stdout: '', stderr: '' } : ok(`${image} ${built}`)
+      if (args[0] === 'rm') {
+        fake.containers.delete(args.at(-1)!)
+        return ok()
+      }
+      return undefined
+    })
+    // The base image answers with its ID alone.
+    const { exec0 } = service as unknown as { exec0: (bin: string, args: string[]) => Promise<{ stdout: string }> }
+    Object.assign(service, { exec0: async (bin: string, args: string[]) => {
+      const result = await exec0(bin, args)
+      return args[1] === 'inspect' && args[3] === '{{.Id}}' ? { ...result, stdout: image } : result
+    } })
+    const builds = () => fake.calls.filter(a => a[0] === 'build').length
+    fake.containers.delete(name)
+    await command(service)
+    await service.destroyContainer('adf-mcp')
+    await service.ensureRunning()
+    expect(builds()).toBe(1)
+    fake.add({ name, agentId: id, agentName: 'test' })
+    await service.rebuildContainer(name)
+    expect(builds()).toBe(2)
+    await service.rebuildContainer('adf-mcp')
+    expect(builds()).toBe(3)
+    service.beginShutdown()
+  })
+})
+
 describe('runtime admission', () => {
   const make = (check = async () => true, stop = async () => true) => new IsolatedCompute(check, stop, async () => false)
   it('queues starts, frees capacity on failure and drains waiters on shutdown', async () => {

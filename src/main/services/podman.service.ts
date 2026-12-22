@@ -882,6 +882,8 @@ export class PodmanService extends EventEmitter {
   )
   private readonly prepared = new Map<string, string>()
   private readonly images = new PodmanImages()
+  /** Containers being rebuilt: their next creation installs current packages. */
+  private readonly _rebuilding = new Set<string>()
   private status: ComputeEnvStatus = 'stopped'
   private podmanBin: string | null = null
   /** Shared in-flight probe, so concurrent callers run one probe between them. */
@@ -1681,6 +1683,7 @@ export class PodmanService extends EventEmitter {
   async rebuildContainer(name: string): Promise<{ recreated: boolean }> {
     const bin = await this.requirePodman()
     const identity = await this.managedIdentity(bin, name)
+    this._rebuilding.add(name)
     if (identity?.kind === 'shared') {
       await this.destroy()
       await this.ensureRunning()
@@ -2021,7 +2024,7 @@ export class PodmanService extends EventEmitter {
       const pkgs = cfg.containerPackages?.length ? cfg.containerPackages : DEFAULT_SETTINGS.containerPackages
       const recipe = environmentRecipe(image, pkgs)
       this.setPhase(containerName, 'provisioning', 'Preparing the local environment image', agentId)
-      const prepared = await this.images.prepare((args, timeout) => this.exec0(bin, args, timeout), image, recipe)
+      const prepared = await this.images.prepare((args, timeout) => this.exec0(bin, args, timeout), image, recipe, this._rebuilding.has(containerName))
         .catch(err => {
           // Older or restricted Podman installations may not support local builds.
           console.warn('[Compute] Preparing packages inside the container instead:', err instanceof Error ? err.message : err)
@@ -2119,6 +2122,7 @@ export class PodmanService extends EventEmitter {
       }
 
       this._provisionFailures.delete(containerName)
+      this._rebuilding.delete(containerName)
       console.log(`[Compute] Container ${containerName} provisioned successfully`)
       await this.ensureBrowserCompatibility(bin, containerName, compatibility)
       this.setPhase(containerName, 'ready', undefined, agentId)
