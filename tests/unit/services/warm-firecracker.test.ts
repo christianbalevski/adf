@@ -113,6 +113,24 @@ describe('single-use warm compute', () => {
     service.beginShutdown()
   })
 
+  it('does not serve a rebuild from a spare, which may hold the old packages', async () => {
+    vi.stubEnv('ADF_COMPUTE_MAX_RUNNING', '0')
+    const { service, fake, start } = setup()
+    Object.assign(service, { exec0: (bin: string, args: string[]) => args[0] === 'image' && args[1] === 'inspect'
+      ? Promise.resolve({ code: 0, stdout: image, stderr: '' }) : fake.exec0(bin, args) })
+    const renames = () => fake.calls.filter(a => a[0] === 'rename').length
+    await start('ordinary')
+    await service.pendingStarts()
+    await start('another')
+    await service.pendingStarts()
+    expect(renames()).toBe(1)
+    await service.rebuildContainer(isolatedContainerName('worker', 'ordinary'))
+    await service.pendingStarts()
+    expect(renames()).toBe(1)
+    expect(fake.running()).toContain(isolatedContainerName('worker', 'ordinary'))
+    service.beginShutdown()
+  })
+
   it('rejects a Settings start when the pooled owner record was lost', async () => {
     const { service, fake } = setup()
     const name = isolatedContainerName('worker', 'ordinary')
