@@ -182,6 +182,41 @@ describe('recovery', () => {
   })
 })
 
+describe('start queue', () => {
+  it('serves a prepared running container at once while another agent starts, and still restarts a dead one', async () => {
+    vi.stubEnv('ADF_COMPUTE_MAX_RUNNING', '0')
+    const slow = gate()
+    const began = gate()
+    const other = isolatedContainerName('two', 'abcdefgh')
+    const { service, fake } = setup(async args => {
+      if (args[0] === 'start' && args[1] === other) {
+        began.release()
+        await slow.wait
+      }
+      return undefined
+    })
+    fake.add({ name: other, running: false, agentId: 'abcdefgh', agentName: 'two' })
+    const ensure = (packages: string[] = []) => service.ensureIsolatedRunning('test', id, packages, undefined, false)
+    await ensure()
+    const starting = service.ensureIsolatedRunning('two', 'abcdefgh', [], undefined, false)
+    await began.wait
+    await ensure()
+
+    // Died unseen: the check must not trust the remembered state.
+    fake.containers.get(name)!.running = false
+    const restart = ensure()
+    slow.release()
+    await Promise.all([starting, restart])
+    expect(fake.running()).toContain(name)
+    expect(fake.calls.filter(a => a[0] === 'start' && a[1] === name)).toHaveLength(2)
+    // Changed packages are an installation, not a reuse.
+    const installs = () => fake.calls.filter(a => a[0] === 'exec' && a.includes('numpy')).length
+    await ensure(['numpy'])
+    expect(installs()).toBeGreaterThan(0)
+    service.beginShutdown()
+  })
+})
+
 describe('environment image', () => {
   it('reuses the image for a new container and builds a new one for Rebuild', async () => {
     const image = 'a'.repeat(64)

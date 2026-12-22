@@ -1270,12 +1270,26 @@ export class PodmanService extends EventEmitter {
     return this.prepared.get(name) === JSON.stringify(packages) && (!display || this._browserReadyPending.has(name))
   }
 
+  /** Whether a container this runtime prepared is still up. Asks Podman, since
+   *  a container can die without this runtime seeing it. */
+  private async isPreparedRunning(name: string, packages: string[]): Promise<boolean> {
+    if (this._phases.get(name)?.phase !== 'ready' || !this.isPrepared(name, packages, false)) return false
+    const bin = await this.requirePodman()
+    const running = await this.execStatus(bin, ['container', 'inspect', name, '--format', '{{.State.Running}}'])
+    if (running.code !== 0 || running.stdout.trim() !== 'true') return false
+    await this.syncMemoryLimit(name)
+    return true
+  }
+
   async ensureIsolatedRunning(agentName: string, agentId: string, pipPackages: string[] = [], agentFilePath?: string, browserEnabled = true): Promise<void> {
     if (this._shuttingDown) throw new Error('Compute environment is shutting down')
     const name = isolatedContainerName(agentName, agentId)
     await this.isolated.use(name, async () => {
+      // Only a real start takes a place in the queue: an MCP reconnect must
+      // not wait for other agents' first-time setups.
+      const ready = !this._pendingCreates.has(name) && await this.isPreparedRunning(name, pipPackages)
       let pending = this._pendingCreates.get(name)
-      if (!pending) {
+      if (!pending && !ready) {
         pending = this.isolated.start(name, async () => {
           const bin = await this.requirePodman()
           this._leftRunning = []
