@@ -59,11 +59,11 @@ On first creation, ADF builds a local Podman image with the configured system pa
 
 ### Warm pool
 
-Set `ADF_COMPUTE_WARM` to a number from 1 to 8 on the Studio or daemon process to reserve that many **unused** environments. The default is 0. A first isolated start primes the pool in the background. Further starts can claim a matching spare by atomic rename. ADF never recycles an assigned disk, even after an agent is removed. The shared MCP container stays separate. Agents that have already used compute keep their original disks.
+Set `ADF_COMPUTE_WARM` to a number from 1 to 8 on the Studio or daemon process to reserve that many **unused** environments. The default is 0. A first isolated start primes the pool in the background. Further starts can claim a matching spare by atomic rename. ADF never recycles an assigned disk, even after an agent is removed. The shared MCP container stays separate. Agents that have already used compute keep their original disks, and starting one leaves the spares for new agents unless the running cap needs the room.
 
 The same start queue and running cap cover the pool. For example, with a cap of 5 and a pool of 2, three active agents leave room for two spares. Five leave no room. An in-progress spare can still take time to finish. A change of backend, image or package settings can cause a cold start instead. Idle shutdown applies to assigned environments. Unused spares stay warm until consumed or normal runtime shutdown, costing memory, disk and, for desktop containers, a loopback port. Start with one spare and measure the first command on **new** agents.
 
-Podman labels cannot change after creation. To recover the owner of a renamed spare, ADF stores its random label, assigned name and agent identity under the local runtime lease directory in `compute/`. Keep that directory with the machine. After an abrupt crash, a container still named `adf.spare.<uuid>` is never adopted by another runtime. Once all runtimes are stopped, remove leftover spares by their exact names with `podman rm -f <name>`. Never remove an assigned environment to empty the pool.
+Podman labels cannot change after creation. To recover the owner of a renamed spare, ADF stores its random label, assigned name and agent identity under the local runtime lease directory in `compute/`. Keep that directory with the machine. After an abrupt crash, a container still named `adf.spare.<uuid>` is never adopted by another runtime. Once all runtimes are stopped, remove leftover spares by their exact names with `podman rm -f <name>`. A VM spare also leaves a disk, see below. Never remove an assigned environment to empty the pool.
 
 ### Firecracker and QEMU virtual machines
 
@@ -116,9 +116,17 @@ For an optional OAuth test, set `ADF_SMOKE_DEX` to a local directory containing 
 - Each guest gets one vCPU and up to 2 GiB RAM, reserving 128 MiB below a configured Podman memory cap at creation. A 4 GiB cap is recommended for desktop work. Each transfer supports up to 256 MiB and 10,000 entries of regular files and directories. The supervisor has no shared npm or host directory mount. Both monitors run without effective capabilities. Firecracker disables its control API and keeps its seccomp filters. QEMU enables its process sandbox.
 - The [upstream jailer](https://github.com/firecracker-microvm/firecracker/blob/main/docs/jailer.md) must match the Firecracker version. The jailed mode creates a fresh chroot on tmpfs for every boot and exposes the kernel, guest disk and control socket directory there. It grants the supervisor additional setup privileges including `SYS_ADMIN`, `MKNOD`, `SYS_CHROOT`, `CHOWN` and `DAC_OVERRIDE`. Only pin trusted supervisor images. Podman supplies the namespace and cgroup limits. The jailer cannot configure host patching, CPU mitigations or separation between tenants. Review [upstream host requirements](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md) before deploying untrusted workloads.
 
+**Stopping**
+
+A stop ends the guest's programs, flushes its disk and then powers it off. This normally takes a few seconds and may take up to 60. If the guest does not confirm the flush in time, ADF stops it anyway and logs a warning that recent writes may be missing.
+
 **Upgrades and rollback**
 
-Use identical owner settings across runtimes. Image ID, monitor and network mode are pinned at creation. Stop agents and export needed data with `fs_transfer` under the original settings before changing them. Remove a VM only after verifying the backup. An older pilot image requires a fresh VM. Remove the ID from the list and restart ADF to return to the original Podman container. Disks and credentials are never migrated automatically.
+Each VM's disk is a Podman volume named `adf-disk-<uuid>`, separate from the supervisor container. To upgrade, build a new image, set `ADF_FIRECRACKER_IMAGE` to its ID and restart ADF. Each VM moves to the new image on its next start and keeps its disk. If the new image cannot boot the disk, ADF puts the previous VM back and reports its image ID, so do not delete the old image until your VMs have started. An upgrade replaces the supervisor, monitor and kernel. Packages and the control program inside the guest stay as they are on the disk. **Rebuild** in Settings gives the agent a new, empty disk from the current image.
+
+An upgrade is refused while another ADF runtime uses the VM. Monitor and network mode are pinned at creation. To change those, export needed data with `fs_transfer` under the original settings and remove the VM. Images and VMs built before disks were separate cannot be upgraded: export the data under the original image, then build a new image and VM.
+
+Removing a VM in Settings also deletes its disk. Removing the container with `podman rm` does not. List disks with `podman volume ls --filter label=io.adf.managed=true`. Remove the ID from the list and restart ADF to return to the original Podman container. Disks and credentials are never migrated between the two.
 
 ### External Docker/Podman Container
 

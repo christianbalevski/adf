@@ -58,17 +58,99 @@ export function containerExec(name: string, command: string[], opts: {
   return [...args, ...command]
 }
 
-type Run = (args: string[], timeout?: number) => Promise<{ code: number; stderr: string; stdout: string }>
+type Run = (args: string[], timeout?: number) => Promise<{ code: number; stderr: string; stdout: string; timedOut?: boolean }>
 
-export async function startVm(run: Run, name: string, labels: string[], memory: string[], limitMb: number): Promise<void> {
+/** Time for the guest to end its processes and flush its disk. vm.py gives
+ * up a little earlier, so that it can report a flush that did not finish. */
+const vmStopSeconds = 60
+/** vm.py's exit status when it could not confirm the flush. */
+const notFlushed = '75'
+const diskPath = '/opt/adf/disk'
+/** Holds the replaced supervisor until the new one has booted the disk. */
+const previousVm = (name: string) => name + '.previous'
+
+/** False only when Podman confirms there is no such container. */
+async function containerExists(run: Run, name: string): Promise<boolean> {
+  const result = await run(['container', 'exists', name])
+  if (result.code === 0) return true
+  if (result.code === 1 && !result.stderr && !result.timedOut) return false
+  throw new Error('Could not check ' + name + '. Check Podman and retry. ' + result.stderr)
+}
+
+/** Whether this name has no environment yet, not even one whose upgrade was
+ * interrupted. Only then may it be given a new disk. */
+export async function isNewEnvironment(run: Run, name: string): Promise<boolean> {
+  if (await containerExists(run, name)) return false
+  return !isFirecracker(name) || !await containerExists(run, previousVm(name))
+}
+
+interface VmState { status: string; image: string; policy: string; disk: string; spare: string }
+
+async function inspectVm(run: Run, name: string): Promise<VmState | null> {
+  if (!await containerExists(run, name)) return null
+  const info = await run(['container', 'inspect', name, '--format', [
+    '{{.State.Status}}', '{{.Image}}', '{{index .Config.Labels "io.adf.backend"}} {{index .Config.Labels "io.adf.network"}}',
+    `{{range .Mounts}}{{if eq .Destination "${diskPath}"}}{{.Name}}{{end}}{{end}}`, '{{index .Config.Labels "io.adf.spare"}}',
+  ].join('|')])
+  if (info.code) throw new Error('Could not inspect ' + name + '. ' + info.stderr)
+  const [status, image, policy, disk, spare] = info.stdout.trim().split('|')
+  return { status, image: image.replace(/^sha256:/, ''), policy, disk, spare }
+}
+
+/** Also waits for a stop that is already in progress. */
+export async function stopVm(run: Run, name: string) {
+  const result = await run(['stop', '-t', String(vmStopSeconds), name], (vmStopSeconds + 15) * 1000)
+  if (result.code === 0) {
+    const exit = await run(['container', 'inspect', name, '--format', '{{.State.ExitCode}}'])
+    if (exit.stdout.trim() === notFlushed) console.warn('[Compute] The VM stopped before it confirmed that its disk was flushed. Recent writes may be missing.', name)
+  }
+  return result
+}
+
+/** Remove a container and, for a VM, the disk it uses. A disk another
+ * container still uses stays: Podman refuses to remove it. */
+export async function removeWithDisk(run: Run, name: string) {
+  const disk = (await inspectVm(run, name))?.disk
+  // Nothing in it is kept, so do not wait for an orderly stop.
+  const removed = await run(['rm', '-f', '-t', '0', name])
+  if (removed.code || !disk) return removed
+  const volume = await run(['volume', 'rm', disk])
+  if (volume.code && !/no such volume|being used/.test(volume.stderr)) {
+    throw new Error(`Removed ${name} but not its disk. Run podman volume rm ${disk}. ${volume.stderr}`)
+  }
+  return removed
+}
+
+/** Remove an agent's VM, including what an interrupted upgrade left. */
+export async function removeVm(run: Run, name: string) {
+  // First, so that a failure in between cannot bring the old VM back.
+  if (await containerExists(run, previousVm(name))) {
+    const previous = await removeWithDisk(run, previousVm(name))
+    if (previous.code) return previous
+  }
+  return removeWithDisk(run, name)
+}
+
+async function checkVmImage(run: Run): Promise<void> {
+  const monitor = vmMonitor()
+  // Never grant jailer privileges implicitly.
+  const info = await run(['image', 'inspect', '--format', '{{index .Labels "io.adf.vmm"}} {{index .Labels "io.adf.disk"}}', firecrackerImage()])
+  const [vmm, disk] = info.stdout.trim().split(' ')
+  if (info.code || vmm !== monitor) {
+    throw new Error(`Check the pinned local image ID and ADF_FIRECRACKER_VMM. Expected a ${monitor} image.`)
+  }
+  if (disk !== 'volume') throw new Error('This VM image predates separate disks. Build a new one with scripts/firecracker/build.mjs.')
+}
+
+interface VmOptions { labels: string[]; memory: string[]; limitMb: number }
+
+async function createVm(run: Run, name: string, { labels, memory, limitMb }: VmOptions, existingDisk?: string): Promise<void> {
   const network = vmNetwork()
   const monitor = vmMonitor()
-  const image = firecrackerImage()
-  // Older Firecracker images predate the monitor label and only support
-  // the original capability set. Never grant jailer privileges implicitly.
-  const info = await run(['image', 'inspect', '--format', '{{index .Labels "io.adf.vmm"}}', image])
-  if (info.code || (info.stdout.trim() || 'firecracker') !== monitor) {
-    throw new Error(`Check the pinned local image ID and ADF_FIRECRACKER_VMM. Expected a ${monitor} image.`)
+  const disk = existingDisk ?? 'adf-disk-' + randomUUID()
+  if (!existingDisk) {
+    const volume = await run(['volume', 'create', '--label', 'io.adf.managed=true', '--label', `io.adf.vm=${name}`, disk])
+    if (volume.code) throw new Error('Could not create a VM disk. ' + volume.stderr)
   }
   const setup = network === 'public'
     ? ['--network=bridge', '--sysctl', 'net.ipv4.ip_forward=1']
@@ -82,27 +164,113 @@ export async function startVm(run: Run, name: string, labels: string[], memory: 
   const ram = Math.min(2048, limitMb ? limitMb - 128 : 2048)
   const result = await run([
     'run', '-d', '--name', name, '--pull=never', '--env', `ADF_VM_VMM=${monitor}`,
+    `--mount=type=volume,source=${disk},destination=${diskPath}`, `--stop-timeout=${vmStopSeconds}`,
     '--cap-drop=all', '--cap-add=SETUID', '--cap-add=SETGID', ...setup,
     '--cpus=2', '--pids-limit=256', '--env', `ADF_VM_RAM=${ram}`, '--env', `ADF_VM_NETWORK=${network}`,
     '--label', `io.adf.network=${network}`,
     '--security-opt=no-new-privileges', '--log-driver=none', ...memory, ...labels,
-    '--label', `io.adf.backend=${monitor}`, image,
+    '--label', `io.adf.backend=${monitor}`, firecrackerImage(),
   ], 120_000)
   if (result.code !== 0) {
+    // Refused, and kept, if Podman did create the container.
+    if (!existingDisk) await run(['volume', 'rm', disk])
     const device = monitor === 'qemu' ? '/dev/net/tun' : '/dev/kvm'
     throw new Error(`Cannot start ${monitor}. Check ${device} and the Linux Podman engine. ${result.stderr}`)
   }
 }
 
-export async function verifyVm(run: Run, name: string): Promise<void> {
-  const info = await run(['container', 'inspect', name, '--format', '{{.Image}} {{index .Config.Labels "io.adf.backend"}} {{index .Config.Labels "io.adf.network"}}'])
-  if (info.code || info.stdout.trim().replace(/^sha256:/, '') !== [firecrackerImage(), vmMonitor(), vmNetwork()].join(' ')) {
+function verifyVm(vm: VmState | null, image = firecrackerImage()): asserts vm is VmState {
+  if (vm?.image !== image || vm.policy !== [vmMonitor(), vmNetwork()].join(' ')) {
     throw new Error('Cannot verify the VM supervisor image, monitor or network policy. Check the engine, network mode and image ID before reusing this disk.')
   }
 }
 
+async function resumeVm(run: Run, name: string, vm: VmState): Promise<void> {
+  verifyVm(vm)
+  if (vm.status === 'stopping') await stopVm(run, name)
+  if (vm.status !== 'running') {
+    const result = await run(['start', name], 120_000)
+    if (result.code) throw new Error(result.stderr || 'Virtual machine could not start. Check engine access.')
+  }
+  await readyVm(run, name)
+}
+
+/** Create, start or reuse an agent's VM. A new supervisor image takes over
+ * the existing disk. Returns the spare record a replaced VM leaves behind.
+ *
+ * An upgrade keeps the old container, renamed, until the new one has booted
+ * the disk. Podman therefore always knows which disk is the agent's, and the
+ * next start can finish or undo an interrupted upgrade. */
+export async function ensureVm(run: Run, name: string, options: VmOptions & {
+  /** Another runtime uses this VM, so it must not be replaced. */
+  shared: () => Promise<boolean>
+  onBoot: (detail: string) => void
+}): Promise<string | undefined> {
+  let current = await inspectVm(run, name)
+  let previous = await inspectVm(run, previousVm(name))
+  if (!previous && (!current || current.image === firecrackerImage())) {
+    if (current) {
+      if (current.status !== 'running') options.onBoot('Booting virtual machine')
+      return resumeVm(run, name, current).then(() => undefined)
+    }
+    options.onBoot('Booting virtual machine')
+    await checkVmImage(run)
+    await createVm(run, name, options)
+    await readyVm(run, name)
+    return
+  }
+
+  const old = previous ?? current!
+  // Only the image may differ. Monitor and network are the owner's policy.
+  verifyVm(old, old.image)
+  if (!old.disk) throw new Error('This VM keeps its disk inside its container and cannot be upgraded. Restore the original ADF_FIRECRACKER_IMAGE and export its data first.')
+  if (await options.shared()) throw new Error('Another ADF runtime uses this VM. Stop it there before changing ADF_FIRECRACKER_IMAGE.')
+  await checkVmImage(run)
+  options.onBoot('Upgrading virtual machine')
+  // Two monitors must never open one disk.
+  if (old.status === 'running' || old.status === 'stopping') {
+    const stopped = await stopVm(run, previous ? previousVm(name) : name)
+    if (stopped.code) throw new Error('Could not stop the VM to upgrade it. ' + stopped.stderr)
+  }
+  if (!previous) {
+    const renamed = await run(['rename', name, previousVm(name)])
+    if (renamed.code) throw new Error('Could not upgrade the VM. ' + renamed.stderr)
+    previous = old
+    current = null
+  }
+  try {
+    if (current?.image === firecrackerImage()) await resumeVm(run, name, current)
+    else {
+      await removeReplacement(run, name)
+      await createVm(run, name, options, previous.disk)
+      await readyVm(run, name)
+    }
+  } catch (error) {
+    await restoreVm(run, name)
+    throw new Error(`The new VM image could not boot this agent's disk. The previous VM and its disk are kept. To use them, set ADF_FIRECRACKER_IMAGE to ${previous.image}. ${error instanceof Error ? error.message : error}`)
+  }
+  const removed = await run(['rm', previousVm(name)])
+  if (removed.code) console.warn('[Compute] Could not remove the replaced VM. The next start retries.', removed.stderr)
+  return previous.spare || undefined
+}
+
+/** Remove the new supervisor of an unfinished upgrade, keeping the disk. */
+async function removeReplacement(run: Run, name: string): Promise<void> {
+  if (!await containerExists(run, name)) return
+  await stopVm(run, name)
+  const removed = await run(['rm', '-f', name], (vmStopSeconds + 15) * 1000)
+  if (removed.code) throw new Error('Could not undo the VM upgrade. Its disk is kept. Retry the start. ' + removed.stderr)
+}
+
+/** Undo an upgrade. If this fails, the next start finds both and retries. */
+async function restoreVm(run: Run, name: string): Promise<void> {
+  await removeReplacement(run, name)
+  const renamed = await run(['rename', previousVm(name), name])
+  if (renamed.code) throw new Error('Could not undo the VM upgrade. Its disk is kept. Retry the start. ' + renamed.stderr)
+}
+
 export async function readyVm(run: Run, name: string): Promise<void> {
-  await verifyVm(run, name)
+  verifyVm(await inspectVm(run, name))
   const ready = await run(['exec', name, ...vmClient, 'ready'], 125_000)
   if (ready.code || ready.stdout.trim() !== 'ready') {
     throw new Error(`${vmMonitor()} guest unavailable. Check engine permissions, kernel and guest image. ${ready.stderr.slice(-300)}`)

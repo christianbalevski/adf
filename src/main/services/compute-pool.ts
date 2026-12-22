@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { leaseDir } from '../runtime/agent-lease'
+import { removeWithDisk } from './firecracker'
 
 export const spareLabel = 'io.adf.spare'
 export const sparePrefix = 'adf.spare.'
@@ -69,7 +70,7 @@ export class ComputePool {
   async discard(run: Run, spare: Spare): Promise<void> {
     await spare.ready.catch(() => {})
     try {
-      const removed = await run(['rm', '-f', spare.name])
+      const removed = await removeWithDisk(run, spare.name)
       if (!removed.code) {
         await removeSpareRecord(spare.name)
         return

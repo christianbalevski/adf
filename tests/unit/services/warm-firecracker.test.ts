@@ -32,15 +32,16 @@ afterEach(async () => {
 
 function setup() {
   const own = new Set<string>()
+  const others = new Map()
   const service = new PodmanService({ computeUsers: {
     claim: async name => { own.add(name) },
     release: async names => { names.forEach(n => own.delete(n)) },
-    own: () => own, others: async () => ({ claims: new Map(), unreadable: [] }),
+    own: () => own, others: async () => ({ claims: others, unreadable: [] }),
   } })
   const fake = installFakePodman(service)
   fake.controllers = ['memory', 'cpu', 'pids']
   const start = async (agentId: string) => service.ensureIsolatedRunning('worker', agentId, [], undefined, false)
-  return { service, fake, start, own }
+  return { service, fake, start, own, others }
 }
 
 describe('single-use warm compute', () => {
@@ -113,6 +114,23 @@ describe('single-use warm compute', () => {
     service.beginShutdown()
   })
 
+  it('keeps the spare when an agent returns to its existing disk', async () => {
+    vi.stubEnv('ADF_COMPUTE_MAX_RUNNING', '0')
+    const { service, fake, start } = setup()
+    await start(id)
+    await service.pendingStarts()
+    const [spare] = fake.running().filter(n => n.startsWith(sparePrefix))
+    const first = isolatedContainerName('worker', id)
+    await service.stopContainer(first)
+    await start(id)
+    await service.pendingStarts()
+    expect(fake.running().sort()).toEqual([first, spare].sort())
+    await start(next)
+    await service.pendingStarts()
+    expect(fake.calls.filter(a => a[0] === 'rename')).toEqual([['rename', spare, isolatedContainerName('worker', next)]])
+    service.beginShutdown()
+  })
+
   it('does not serve a rebuild from a spare, which may hold the old packages', async () => {
     vi.stubEnv('ADF_COMPUTE_MAX_RUNNING', '0')
     const { service, fake, start } = setup()
@@ -124,9 +142,12 @@ describe('single-use warm compute', () => {
     await start('another')
     await service.pendingStarts()
     expect(renames()).toBe(1)
+    const spares = fake.running().filter(n => n.startsWith(sparePrefix))
+    expect(spares).toHaveLength(1)
     await service.rebuildContainer(isolatedContainerName('worker', 'ordinary'))
     await service.pendingStarts()
     expect(renames()).toBe(1)
+    expect(fake.running().filter(n => n.startsWith(sparePrefix))).toEqual(spares)
     expect(fake.running()).toContain(isolatedContainerName('worker', 'ordinary'))
     service.beginShutdown()
   })
@@ -147,6 +168,142 @@ describe('single-use warm compute', () => {
     await service.pendingStarts()
     await service.stopAll()
     expect([...fake.containers.keys()]).toEqual([isolatedContainerName('worker', id)])
+    expect([...fake.volumes]).toEqual([fake.containers.get(isolatedContainerName('worker', id))!.disk])
+  })
+})
+
+describe('VM disks', () => {
+  const upgraded = 'b'.repeat(64)
+  let name: string
+  let previous: string
+  beforeEach(() => {
+    name = isolatedContainerName('worker', id)
+    previous = name + '.previous'
+  })
+
+  /** A stopped VM on the old image, as after quitting ADF. */
+  async function installed() {
+    vi.stubEnv('ADF_COMPUTE_WARM', '0')
+    const env = setup()
+    await env.start(id)
+    await env.service.stopContainer(name)
+    const { disk } = env.fake.containers.get(name)!
+    expect(disk).toBeTruthy()
+    vi.stubEnv('ADF_FIRECRACKER_IMAGE', upgraded)
+    env.fake.calls.length = 0
+    return { ...env, disk }
+  }
+
+  it.each([false, true])('moves the disk to a new image, running: %s', async running => {
+    const { service, fake, start, disk } = await installed()
+    fake.containers.get(name)!.running = running
+    await start(id)
+    expect([...fake.containers.keys()]).toEqual([name])
+    expect(fake.containers.get(name)).toMatchObject({ imageId: upgraded, disk, running: true })
+    expect([...fake.volumes]).toEqual([disk])
+    expect((await service.listContainers()).map(c => c.agentId)).toEqual([id])
+    service.beginShutdown()
+  })
+
+  it('moves the disk of a VM that began as a spare, and keeps its owner', async () => {
+    const { service, fake, start } = setup()
+    await start(id)
+    await service.pendingStarts()
+    await start(next)
+    await service.pendingStarts()
+    const claimed = isolatedContainerName('worker', next)
+    const { disk } = fake.containers.get(claimed)!
+    await service.stopContainer(claimed)
+    vi.stubEnv('ADF_FIRECRACKER_IMAGE', upgraded)
+    await start(next)
+    expect(fake.containers.get(claimed)).toMatchObject({ imageId: upgraded, disk })
+    expect((await service.listContainers()).find(c => c.name === claimed)?.agentId).toBe(next)
+    service.beginShutdown()
+  })
+
+  it('goes back to the previous VM when the new image cannot boot the disk', async () => {
+    const { service, fake, start, disk } = await installed()
+    fake.brokenImages.add(upgraded)
+    await expect(start(id)).rejects.toThrow(image)
+    expect([...fake.containers.values()]).toMatchObject([{ name, imageId: image, disk, running: false }])
+    vi.stubEnv('ADF_FIRECRACKER_IMAGE', image)
+    await start(id)
+    expect(fake.containers.get(name)).toMatchObject({ imageId: image, disk, running: true })
+    service.beginShutdown()
+  })
+
+  it.each([
+    ['before the new VM was created', undefined],
+    ['before the old VM was removed', upgraded],
+    ['on an image that is no longer selected', 'c'.repeat(64)],
+  ])('finishes an upgrade interrupted %s', async (_when, halfway) => {
+    const { service, fake, start, disk } = await installed()
+    const old = fake.containers.get(name)!
+    fake.containers.delete(name)
+    fake.add({ ...old, name: previous })
+    if (halfway) fake.add({ ...old, name, imageId: halfway })
+    await start(id)
+    expect([...fake.containers.values()]).toMatchObject([{ name, imageId: upgraded, disk, running: true }])
+    expect([...fake.volumes]).toEqual([disk])
+    service.beginShutdown()
+  })
+
+  it('never gives a spare to an agent whose upgrade was interrupted', async () => {
+    vi.stubEnv('ADF_COMPUTE_MAX_RUNNING', '0')
+    const { service, fake, start } = setup()
+    await start(id)
+    await service.stopContainer(name)
+    await start(next)
+    await service.pendingStarts()
+    const old = fake.containers.get(name)!
+    fake.containers.delete(name)
+    fake.add({ ...old, name: previous })
+    await start(id)
+    expect(fake.containers.get(name)!.disk).toBe(old.disk)
+    service.beginShutdown()
+  })
+
+  it('does not create an empty disk when Podman cannot say whether one exists', async () => {
+    const { service, fake, start } = await installed()
+    Object.assign(service, { exec0: (bin: string, args: string[]) => args[1] === 'exists'
+      ? Promise.resolve({ code: 125, stderr: 'engine unavailable', stdout: '' }) : fake.exec0(bin, args) })
+    await expect(start(id)).rejects.toThrow('Could not check')
+    expect(fake.calls.some(a => a[0] === 'run' || a[0] === 'volume')).toBe(false)
+    service.beginShutdown()
+  })
+
+  it('leaves a VM alone while another runtime uses it', async () => {
+    const { service, fake, start, others } = await installed()
+    others.set(name, ['other runtime'])
+    await expect(start(id)).rejects.toThrow('Another ADF runtime')
+    expect(fake.containers.get(name)).toMatchObject({ imageId: image })
+    service.beginShutdown()
+  })
+
+  it('removes the disk with the VM', async () => {
+    const { service, fake } = await installed()
+    await service.destroyContainer(name)
+    expect(fake.containers.size + fake.volumes.size).toBe(0)
+    service.beginShutdown()
+  })
+
+  it('gives every stop time to flush, and warns when the guest did not confirm it', async () => {
+    vi.stubEnv('ADF_COMPUTE_WARM', '0')
+    const { service, fake, start } = setup()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    for (const stop of [() => service.stopContainer(name), () => service.stopIsolated('worker', id), () => service.stopAll()]) {
+      await start(id)
+      fake.calls.length = 0
+      await stop()
+      expect(fake.calls.filter(a => a[0] === 'stop')).toEqual([['stop', '-t', '60', name]])
+    }
+    expect(warn).not.toHaveBeenCalled()
+    await start(id)
+    fake.containers.get(name)!.exitCode = 75
+    await service.stopContainer(name)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('Recent writes may be missing'), name)
+    warn.mockRestore()
+    service.beginShutdown()
   })
 })
 

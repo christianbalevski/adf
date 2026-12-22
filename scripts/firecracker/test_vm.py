@@ -5,7 +5,9 @@ import socket
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 
 import vm
 
@@ -36,6 +38,55 @@ class ProtocolTests(unittest.TestCase):
         thread.start()
         self.addCleanup(thread.join, 2)
         return client
+
+    def test_halt_ends_writers_before_the_flush(self):
+        # Never signals real processes: this runs on development machines.
+        steps = []
+        busy = iter([False, False, True, True])
+        with mock.patch.object(vm.os, "getppid", return_value=1), \
+                mock.patch.object(vm.os, "kill", lambda pid, sig: steps.append((pid, sig))), \
+                mock.patch.object(vm.os, "sync", lambda: steps.append("sync"), create=True), \
+                mock.patch.object(vm, "idle", lambda: next(busy)), \
+                mock.patch.object(vm.subprocess, "run", lambda argv, **_: steps.append(argv[-2:])), \
+                self.connection() as client, client.makefile("rb") as reader:
+            client.sendall(b'{"op": "halt"}\n')
+            self.assertEqual(vm.receive(reader), (b"O", b"halted"))
+        self.assertEqual(steps, [(-1, vm.signal.SIGTERM), (-1, vm.signal.SIGKILL), "sync", ["remount,ro", "/"]])
+
+    def test_halt_is_refused_outside_the_guest(self):
+        with mock.patch.object(vm.os, "getppid", return_value=2), \
+                mock.patch.object(vm.os, "kill") as kill:
+            with self.assertRaises(PermissionError):
+                vm.halt()
+        kill.assert_not_called()
+
+    def halted_by(self, guest):
+        """Run the supervisor's stop against a guest that answers with guest()."""
+        client, server = socket.socketpair()
+
+        def answer():
+            with server, server.makefile("rb") as reader:
+                reader.readline()
+                guest(server)
+
+        thread = threading.Thread(target=answer, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        machine = mock.Mock()
+        with mock.patch.object(vm, "connect", return_value=client):
+            flushed = vm.halt_guest(machine)
+        machine.terminate.assert_called_once_with()
+        return flushed
+
+    def test_stop_waits_for_a_slow_flush(self):
+        def slow(server):
+            time.sleep(2.5)
+            vm.send(server, b"O", b"halted")
+        self.assertTrue(self.halted_by(slow))
+
+    def test_stop_reports_a_guest_that_never_confirms(self):
+        with mock.patch("sys.stderr"):
+            self.assertFalse(self.halted_by(lambda server: None))
 
     def test_binary_tree_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:

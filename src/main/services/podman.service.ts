@@ -10,7 +10,7 @@ import { startLoopbackTunnel } from './container-loopback'
  */
 
 import { createHash } from 'crypto'
-import { containerExec, firecrackerImage, firecrackerName, vmMonitor, vmNetwork, isFirecracker, readyVm, startVm, verifyVm, vmClient, vmCopy } from './firecracker'
+import { containerExec, firecrackerImage, firecrackerName, vmMonitor, vmNetwork, ensureVm, isFirecracker, isNewEnvironment, readyVm, removeVm, stopVm, vmClient, vmCopy } from './firecracker'
 import { removeSpareRecord, spareLabel, spareOwner, sparePrefix, type AgentOwner, type Spare } from './compute-pool'
 import { IsolatedCompute, onlyKeepalive } from './isolated-compute'
 import { environmentRecipe, PodmanImages } from './podman-image'
@@ -1290,19 +1290,13 @@ export class PodmanService extends EventEmitter {
     }
   }
 
-  private async claimSpare(bin: string, spare: Spare, name: string, owner: AgentOwner): Promise<void> {
+  private async claimSpare(bin: string, spare: Spare, name: string, owner: AgentOwner, assignable: boolean): Promise<void> {
     const run = this.runner(bin)
     let claimed = false
     try {
       // A failed speculative boot cannot block demand for a different
       // backend. Discard it before starting cold on the selected backend.
-      // A rebuild asked for current packages, which a waiting spare may not have.
-      if (this.record(name).rebuilding && !isFirecracker(name)) return
-      if (!spare.recipe || !await spare.ready.then(() => true, () => false)) return
-      // A restart always keeps its original writable layer. Only a confirmed
-      // absence can consume a new environment.
-      const exists = await run(['container', 'exists', name])
-      if (exists.code !== 1 || exists.stderr || exists.timedOut) return
+      if (!assignable || !spare.recipe || !await spare.ready.then(() => true, () => false)) return
       const recipe = await this.poolRecipe(bin, isFirecracker(name)).catch(() => undefined)
       if (spare.recipe !== recipe) return
       await this.isolated.pool.assign(run, spare, name, owner)
@@ -1328,21 +1322,19 @@ export class PodmanService extends EventEmitter {
       // not wait for other agents' first-time setups.
       const ready = !record.starting && await this.isPreparedRunning(name, pipPackages)
       if (!record.starting && !ready) {
-        record.starting = this.isolated.start(name, async spare => {
+        record.starting = this.isolated.start(name, async takeSpare => {
           const bin = await this.requirePodman()
           this._leftRunning = []
           const owner: AgentOwner = { kind: 'agent', agentId, agentName }
-          try {
-            await this.computeUsers.claim(name)
-            await this.ensureMachine(bin)
-          } catch (err) {
-            if (spare) {
-              await this.isolated.pool.discard(this.runner(bin), spare)
-              await this.computeUsers.release([spare.name])
-            }
-            throw err
-          }
-          if (spare) await this.claimSpare(bin, spare, name, owner)
+          await this.computeUsers.claim(name)
+          await this.ensureMachine(bin)
+          // A restart always keeps its original disk: only a confirmed absence
+          // can consume a new environment. A rebuild asked for current
+          // packages, which a waiting spare may not have.
+          const assignable = (vm || !record.rebuilding)
+            && await isNewEnvironment(this.runner(bin), name).catch(() => false)
+          const spare = takeSpare(assignable)
+          if (spare) await this.claimSpare(bin, spare, name, owner, assignable)
           await this.ensureContainerRunning(bin, name, owner, vm)
           if (!vm) await this.applyPeerFirewall(bin, name)
           await this.syncMemoryLimit(name)
@@ -1451,9 +1443,14 @@ export class PodmanService extends EventEmitter {
     this.forgetContainerRunState(name)
     const bin = await this.findPodman()
     if (!bin) return
-    try { await this.exec0(bin, ['stop', '-t', '5', name], STOP_EXEC_TIMEOUT_MS) } catch { /* ok */ }
+    try { await this.podmanStop(bin, name) } catch { /* ok */ }
     this.setPhase(name, 'stopped', undefined, agentId)
     await this.computeUsers.release([name])
+  }
+
+  private podmanStop(bin: string, name: string) {
+    if (isFirecracker(name)) return stopVm(this.runner(bin), name)
+    return this.exec0(bin, ['stop', '-t', '5', name], STOP_EXEC_TIMEOUT_MS)
   }
 
   /** Destroy an isolated container completely. */
@@ -1626,7 +1623,7 @@ export class PodmanService extends EventEmitter {
       console.log(`[Compute] Leaving ${SHARED_CONTAINER} running (${plan.keep[0].reason})`)
     } else {
       try {
-        await this.exec0(bin, ['stop', '-t', '5', SHARED_CONTAINER], STOP_EXEC_TIMEOUT_MS)
+        await this.podmanStop(bin, SHARED_CONTAINER)
       } catch { /* may already be stopped */ }
     }
 
@@ -1677,7 +1674,7 @@ export class PodmanService extends EventEmitter {
     console.log(`[Compute] Stopping ${plan.stop.length} container(s)${plan.stop.length ? `: ${plan.stop.join(', ')}` : ''}${kept}`)
     const stopping = running.filter((c) => plan.stop.includes(c.name))
     await Promise.all(
-      stopping.map((c) => this.exec0(bin, ['stop', '-t', '5', c.name], STOP_EXEC_TIMEOUT_MS).catch(() => {}))
+      stopping.map((c) => this.podmanStop(bin, c.name).catch(() => {}))
     )
     for (const c of running) {
       // A container left to another runtime is no longer this runtime's.
@@ -1693,7 +1690,7 @@ export class PodmanService extends EventEmitter {
     const bin = await this.findPodman()
     if (!bin) return false
     await this.assertManagedContainer(bin, name)
-    const result = await this.exec0(bin, ['stop', '-t', '5', name], STOP_EXEC_TIMEOUT_MS)
+    const result = await this.podmanStop(bin, name)
     if (result.code === 0) {
       this.forgetContainerRunState(name)
       this.setPhase(name, 'stopped')
@@ -1751,7 +1748,9 @@ export class PodmanService extends EventEmitter {
       throw err
     }
     await this.warnRemovingUsedContainer(name)
-    const result = await this.exec0(bin, ['rm', '-f', name])
+    const result = isFirecracker(name)
+      ? await removeVm(this.runner(bin), name)
+      : await this.exec0(bin, ['rm', '-f', name])
     this.forgetContainerRunState(name)
     if (result.code === 0) {
       this.record(name).removed()
@@ -2063,21 +2062,21 @@ export class PodmanService extends EventEmitter {
     if (spare) labels.push('--label', `${spareLabel}=${containerName}`)
     else if (identity.kind === 'agent') labels.push('--label', `io.adf.agent-id=${identity.agentId}`, '--label', `io.adf.agent-name=${identity.agentName}`)
     if (vm) {
-      const run = this.runner(bin)
-      const inspect = await this.execStatus(bin, ['container', 'inspect', containerName, '--format', '{{.State.Running}}'])
-      if (inspect.code) {
-        this.clearRunCaches(containerName)
-        this.setPhase(containerName, 'provisioning', 'Booting virtual machine', identity.kind === 'agent' ? identity.agentId : undefined)
-        const settings = this._getSettings()
-        const memory = containerMemoryArgs(settings)
-        await startVm(run, containerName, labels, memory, containerMemoryLimitMb(settings.containerMemoryMb))
-      } else if (inspect.stdout.trim() !== 'true') {
-        this.clearRunCaches(containerName)
-        await verifyVm(run, containerName)
-        const result = await run(['start', containerName], 120_000)
-        if (result.code) throw new Error(result.stderr || 'Virtual machine could not start. Check engine access.')
-      }
-      await readyVm(run, containerName)
+      const settings = this._getSettings()
+      const retired = await ensureVm(this.runner(bin), containerName, {
+        labels,
+        memory: containerMemoryArgs(settings),
+        limitMb: containerMemoryLimitMb(settings.containerMemoryMb),
+        shared: async () => {
+          const others = await this.computeUsers.others()
+          return others.unreadable.length > 0 || others.claims.has(containerName)
+        },
+        onBoot: detail => {
+          this.clearRunCaches(containerName)
+          this.setPhase(containerName, 'provisioning', detail, identity.kind === 'agent' ? identity.agentId : undefined)
+        },
+      })
+      if (retired) await removeSpareRecord(retired)
       this.setPhase(containerName, 'ready', undefined, identity.kind === 'agent' ? identity.agentId : undefined)
       return
     }

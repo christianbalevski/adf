@@ -19,6 +19,12 @@ PORT = 5050
 SOCKET = "/opt/adf/run/vsock"
 CHUNK = 65536
 HEADER = struct.Struct("!cI")
+# Separate volume, so the disk outlives the supervisor container and image.
+DISK = "disk/guest.ext4"
+# Less than the engine's stop timeout (vmStopSeconds in firecracker.ts).
+HALT_TIMEOUT = 50
+# Exit status after a stop that could not confirm the flush.
+NOT_FLUSHED = 75
 
 
 def send(sock, kind, data=b""):
@@ -161,6 +167,25 @@ def idle():
     return True
 
 
+def halt(grace=5):
+    """End everything that can still write, then flush the disk. A flush
+    alone would miss what programs write while they shut down."""
+    if os.getppid() != 1:
+        raise PermissionError("Only the guest's init can halt it")
+    for sig, wait in ((signal.SIGTERM, grace), (signal.SIGKILL, 2)):
+        try:
+            # Every process except init and this one.
+            os.kill(-1, sig)
+        except ProcessLookupError:
+            pass
+        deadline = time.monotonic() + wait
+        while not idle() and time.monotonic() < deadline:
+            time.sleep(0.05)
+    os.sync()
+    # Leaves a clean filesystem. The data is already safe if this fails.
+    subprocess.run(["mount", "-o", "remount,ro", "/"], stdin=subprocess.DEVNULL, check=False)
+
+
 def serve(sock):
     # Read exactly the header. Subsequent stdin bytes belong to the child.
     with sock.makefile("rb") as reader:
@@ -181,9 +206,9 @@ def serve(sock):
             send(sock, b"O", b"idle" if idle() else b"busy")
         elif op == "ready":
             send(sock, b"O", b"ready")
-        elif op == "sync":
-            os.sync()
-            send(sock, b"O", b"synced")
+        elif op == "halt":
+            halt()
+            send(sock, b"O", b"halted")
 
 
 def guest():
@@ -231,13 +256,32 @@ def connect():
         raise
 
 
-def probe(op):
+def probe(op, timeout=2):
     with connect() as sock, sock.makefile("rb") as reader:
+        sock.settimeout(timeout)
         sock.sendall(json.dumps({"op": op}).encode() + b"\n")
         kind, data = receive(reader)
         if kind != b"O":
             raise ValueError("Guest probe failed")
         return data.decode()
+
+
+def seed():
+    """Copy the image's pristine disk into an empty volume. An existing disk
+    is never replaced. The rename makes an interrupted copy start over."""
+    subprocess.run(["sh", "-c", 'test -e "$1" || { cp --sparse=always guest.ext4 "$1.new" && '
+                    'sync "$1.new" && mv "$1.new" "$1"; }', "seed", DISK],
+                   check=True, user=65532, group=65532, extra_groups=[])
+
+
+def halt_guest(vm):
+    try:
+        return probe("halt", HALT_TIMEOUT) == "halted"
+    except Exception as error:
+        print("Guest did not confirm the flush:", error, file=sys.stderr)
+        return False
+    finally:
+        vm.terminate()
 
 
 def jail(config):
@@ -247,8 +291,8 @@ def jail(config):
     root.mkdir(parents=True)
     # The jailer takes ownership of /run and resets its permissions.
     # Keep the group-accessible vsock directory separate.
-    for source in ("guest.ext4", "kernel", "run"):
-        target = root / ("control" if source == "run" else source)
+    for source in (DISK, "kernel", "run"):
+        target = root / ("control" if source == "run" else Path(source).name)
         if source == "run":
             target.mkdir()
         else:
@@ -271,7 +315,7 @@ def qemu(args, ram):
             "-m", ram, "-nodefaults", "-no-user-config", "-display", "none", "-no-reboot",
             "-sandbox", "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny",
             "-kernel", "kernel", "-append", args + " ADF_TAP=1",
-            "-drive", "if=none,id=root,file=guest.ext4,format=raw",
+            "-drive", f"if=none,id=root,file={DISK},format=raw",
             "-device", f"virtio-blk-{bus},drive=root",
             "-netdev", "tap,id=net,ifname=adftap,script=no,downscript=no",
             "-device", f"virtio-net-{bus},netdev=net"]
@@ -288,6 +332,7 @@ def boot():
     if mode not in ("firecracker", "jailer", "qemu"):
         raise ValueError("Unknown virtual machine monitor")
     ram = os.environ["ADF_VM_RAM"]
+    seed()
     args = "root=/dev/vda rw rootwait init=/opt/adf/init reboot=k panic=1 8250.nr_uarts=0"
     dns = ""
     if os.environ["ADF_VM_NETWORK"] == "public":
@@ -306,7 +351,7 @@ def boot():
     else:
         config = {
             "boot-source": {"kernel_image_path": "kernel", "boot_args": args},
-            "drives": [{"drive_id": "rootfs", "path_on_host": "guest.ext4",
+            "drives": [{"drive_id": "rootfs", "path_on_host": "guest.ext4" if mode == "jailer" else DISK,
                         "is_root_device": True, "is_read_only": False}],
             "machine-config": {"vcpu_count": 1, "mem_size_mib": int(ram)},
             "vsock": {"guest_cid": 3, "uds_path": SOCKET},
@@ -328,14 +373,17 @@ def boot():
         # before communicating with the guest or handling shutdown.
         drop_privileges(65532)
 
+    flushed = None
+
     def stop(*_):
-        try:
-            probe("sync")
-        finally:
-            vm.terminate()
+        nonlocal flushed
+        # The engine repeats the signal if asked to stop twice.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        flushed = halt_guest(vm)
 
     signal.signal(signal.SIGTERM, stop)
-    return vm.wait()
+    code = vm.wait()
+    return code if flushed is None else 0 if flushed else NOT_FLUSHED
 
 
 def relay(sock, reader, cwd, timeout, argv):

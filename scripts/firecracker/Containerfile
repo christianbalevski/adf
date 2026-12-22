@@ -12,10 +12,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends python3 iproute
 WORKDIR /opt/adf
 RUN --mount=type=bind,from=guest,target=/rootfs mkfs.ext4 -F -d /rootfs guest.ext4 4G && chown 65532:65532 guest.ext4 && chmod 600 guest.ext4
 ARG VMM
-LABEL io.adf.vmm=$VMM
+LABEL io.adf.vmm=$VMM io.adf.disk=volume
 COPY vm.py network.sh ./
 COPY bin/ ./
 RUN chmod 755 network.sh && install -d -o 65532 -g 0 -m 2750 /opt/adf/run && \
+    install -d -o 65532 -g 65532 -m 0700 /opt/adf/disk && \
     case "$VMM" in \
       jailer) chmod 755 jailer firecracker && version="$(./jailer --version | head -1 | awk '{print $2}')" && test -n "$version" && test "$version" = "$(./firecracker --version | head -1 | awk '{print $2}')" ;; \
       firecracker) chmod 755 firecracker ;; \

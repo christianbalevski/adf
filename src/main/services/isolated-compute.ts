@@ -52,7 +52,7 @@ export class IsolatedCompute {
   }
 
   /** Caller coalesces concurrent requests for one name. */
-  async start(name: string, start: (spare?: Spare) => Promise<void>): Promise<void> {
+  async start(name: string, start: (takeSpare: (assignable: boolean) => Spare | undefined) => Promise<void>): Promise<void> {
     if (this.closed) throw new Error('Compute environment is shutting down')
     const controller = new AbortController()
     this.queued.set(name, controller)
@@ -63,11 +63,16 @@ export class IsolatedCompute {
         if (!existing && this.maxRunning && this.running.size >= this.maxRunning) {
           throw new Error('Isolated compute is at capacity. Stop an unused container in Settings → Compute or retry later.')
         }
-        // Transfer a reservation, including its place under the running cap.
-        const spare = existing ? undefined : this.pool.take()
         this.running.add(name)
+        // Transfer a reservation, including its place under the running cap.
+        // An agent that keeps its own disk leaves the pool alone, unless a
+        // spare must make room for it.
+        const takeSpare = (assignable: boolean) => {
+          const full = this.maxRunning > 0 && this.running.size + this.pool.size > this.maxRunning
+          return !existing && (assignable || full) ? this.pool.take() : undefined
+        }
         try {
-          await this.use(name, () => start(spare))
+          await this.use(name, () => start(takeSpare))
         } catch (err) {
           // A failed pip install or compatibility step may have left a
           // running container. Keep it counted and eligible for idle stop.

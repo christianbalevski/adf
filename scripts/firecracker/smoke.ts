@@ -64,6 +64,14 @@ for line in sys.stdin:
   }
 }
 
+/** An image that differs only in its ID, as after an update. */
+async function buildUpdate(bin: string, dir: string): Promise<string> {
+  await writeFile(join(dir, 'Containerfile'), `FROM ${firecrackerImage()}\nLABEL io.adf.smoke=${randomUUID()}\n`)
+  const tag = 'localhost/adf-firecracker:smoke-update'
+  execFileSync(bin, ['build', '-q', '--pull=never', '-t', tag, dir], { windowsHide: true, timeout: 300000 })
+  return execFileSync(bin, ['image', 'inspect', '--format', '{{.Id}}', tag], { windowsHide: true, encoding: 'utf8' }).trim()
+}
+
 async function smoke() {
   firecrackerImage()
   const id = randomUUID()
@@ -72,6 +80,7 @@ async function smoke() {
   process.env.ADF_FIRECRACKER_AGENTS = id
   process.env.ADF_COMPUTE_WARM = '0'
   const service = new PodmanService()
+  let update: string | undefined
   const name = isolatedContainerName('smoke', id)
   const run = async (command: string) => {
     const result = await service.execInContainer(name, '/workspace', command, 330000)
@@ -144,18 +153,31 @@ async function smoke() {
         socket.terminate()
       })
     })
+    // A program that saves its work while it shuts down.
+    await run(`nohup sh -c 'trap "sleep 1; echo saved > /workspace/late; exit" TERM; while :; do sleep .2; done' >/dev/null 2>&1 &`)
     await service.stopIsolated('smoke', id)
+    assert.equal(execFileSync(bin, ['container', 'inspect', name, '--format', '{{.State.ExitCode}}'], { windowsHide: true, encoding: 'utf8' }).trim(), '0', 'The guest did not confirm the flush')
     assert.equal(await service.getNovncHostPort(name), null)
     await service.ensureIsolatedRunning('smoke', id, [], undefined, false)
     checkIsolation(bin, name)
     await service.copyFromContainer('/workspace/data', join(dir, 'after-restart'), name)
     assert.deepEqual(await readFile(join(dir, 'after-restart')), data)
+    assert.equal(await run('cat late'), 'saved')
+    await service.stopIsolated('smoke', id)
+    update = await mkdtemp(join(tmpdir(), 'adf-vm-update-')).then(context => buildUpdate(bin, context).finally(() => rm(context, { recursive: true, force: true })))
+    process.env.ADF_FIRECRACKER_IMAGE = update
+    await service.ensureIsolatedRunning('smoke', id, [], undefined, false)
+    checkIsolation(bin, name)
+    assert.equal(await run('cat late'), 'saved')
+    console.log('The disk moved to an updated image')
     if (process.env.ADF_SMOKE_DEX) await run('test -s home/token.json && test "$(stat -c %a home/token.json)" = 600')
     console.log(vmMonitor(), 'smoke passed', vmNetwork())
   } finally {
     service.beginShutdown()
     await service.pendingStarts()
     if ((await service.listContainers()).some(c => c.name === name)) assert.ok(await service.destroyContainer(name))
+    const bin = await service.findPodman()
+    if (bin && update) execFileSync(bin, ['rmi', update], { windowsHide: true })
     await rm(dir, { recursive: true, force: true })
   }
 }
