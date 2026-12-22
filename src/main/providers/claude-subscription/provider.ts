@@ -42,7 +42,7 @@ function ttl(s: ClaudeCodeSession): number {
 function reap(): void {
   for (const s of pool) {
     if (s.isClosed) pool.delete(s)
-    else if (!inUse.has(s) && s.idleForMs > ttl(s)) { s.close(); pool.delete(s) }
+    else if (!inUse.has(s) && s.idleForMs > ttl(s)) { s.close('idle timeout'); pool.delete(s) }
   }
 }
 
@@ -51,7 +51,7 @@ reaper.unref?.()
 
 /** End every Claude Code process (shutdown, tests). */
 export function closeAllClaudeSessions(): void {
-  for (const s of pool) s.close()
+  for (const s of pool) s.close('shutdown')
   pool.clear()
 }
 process.once('exit', closeAllClaudeSessions)
@@ -60,7 +60,7 @@ function admit(session: ClaudeCodeSession): void {
   pool.add(session)
   if (pool.size <= MAX_SESSIONS) return
   const victim = evictionVictim([...pool].filter((s) => !inUse.has(s) && s !== session))
-  if (victim) { victim.close(); pool.delete(victim) }
+  if (victim) { victim.close('evicted'); pool.delete(victim) }
 }
 
 type EvictionCandidate = Pick<ClaudeCodeSession, 'continuations' | 'isAwaitingTools' | 'idleForMs'>
@@ -210,7 +210,7 @@ function retireSuperseded(key: string, fps: string[]): void {
   for (const s of pool) {
     if (inUse.has(s) || s.configKey !== key || s.fingerprints.length === 0) continue
     const known = s.fingerprints
-    if (known.length <= fps.length && known.every((fp, i) => fp === fps[i])) { s.close(); pool.delete(s) }
+    if (known.length <= fps.length && known.every((fp, i) => fp === fps[i])) { s.close('superseded'); pool.delete(s) }
   }
 }
 
@@ -242,6 +242,10 @@ export class ClaudeSubscriptionProvider implements LLMProvider {
     const callbacks = { onTextDelta: options.onTextDelta, onThinkingDelta: options.onThinkingDelta }
 
     const plan = planContinuation(key, options.messages, fps)
+    // Logged before anything that can wait on Claude Code, so a stalled call
+    // still shows which path it took.
+    const path = !plan ? 'new session' : plan.kind === 'tools' ? 'continue (tool results)' : 'continue (user message)'
+    logger.info(`[ClaudeSubscription] createMessage: ${path} model=${this.modelId} tools=${config.tools.length}`, { category: 'Provider' })
     let session: ClaudeCodeSession | undefined
     let turn: Promise<TurnResult>
     try {
@@ -263,7 +267,6 @@ export class ClaudeSubscriptionProvider implements LLMProvider {
         }
         turn = session.sendUser(prompt, options.dynamicInstructions, callbacks, options.signal)
       }
-      logger.debug(`[ClaudeSubscription] createMessage: model=${this.modelId} ${plan ? `continue(${plan.kind})` : 'new session'} tools=${config.tools.length}`, { category: 'Provider' })
 
       const result = await turn
       session.fingerprints.splice(0, session.fingerprints.length, ...fps, cachedFingerprint({ role: 'assistant', content: result.content }))

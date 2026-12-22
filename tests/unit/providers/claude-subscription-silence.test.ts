@@ -40,20 +40,29 @@ const sdk = vi.hoisted(() => {
       this.wake?.()
     }
 
+    /** The process dies: the SDK iterator throws (as on a non-zero exit). */
+    crash(err: Error): void {
+      this.crashed = err
+      this.wake?.()
+    }
+    crashed: Error | null = null
+
     async *messages(): AsyncGenerator<unknown> {
       while (true) {
         while (this.queue.length > 0) yield this.queue.shift()
+        if (this.crashed) throw this.crashed
         if (this.closed) return
         await new Promise<void>((r) => { this.wake = r })
         this.wake = null
       }
     }
   }
-  return { FakeProcess, processes: [] as InstanceType<typeof FakeProcess>[] }
+  return { FakeProcess, processes: [] as InstanceType<typeof FakeProcess>[], onQuery: null as null | (() => void) }
 })
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
   query: ({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+    sdk.onQuery?.()
     const p = new sdk.FakeProcess()
     sdk.processes.push(p)
     void (async () => { for await (const m of prompt) p.gotInput(m) })()
@@ -68,6 +77,7 @@ vi.mock('../../../src/main/providers/claude-subscription/claude-code', () => ({
 
 const { ClaudeSubscriptionProvider, closeAllClaudeSessions } = await import('../../../src/main/providers/claude-subscription/provider')
 const { SILENCE_LIMIT_MS } = await import('../../../src/main/providers/claude-subscription/session')
+const { logger } = await import('../../../src/main/utils/logger')
 
 const MODEL = 'claude-opus-5-5'
 const ev = (event: unknown) => ({ type: 'stream_event', parent_tool_use_id: null, event })
@@ -130,7 +140,9 @@ beforeEach(() => {
 afterEach(() => {
   closeAllClaudeSessions()
   sdk.processes.length = 0
+  sdk.onQuery = null
   vi.useRealTimers()
+  vi.restoreAllMocks()
 })
 
 describe('claude-subscription silence limit', () => {
@@ -307,5 +319,164 @@ describe('claude-subscription silence limit', () => {
     expect(sdk.processes[0].closed).toBe(true)
     // A session closed before its deadline leaves no timer behind.
     expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('claude-subscription reason logs', () => {
+  const PROMPT = 'PROMPT-TEXT-walnut'
+  const DETAIL = 'API-DETAIL-quokka'
+  const prompt: LLMMessage[] = [{ role: 'user', content: PROMPT }]
+
+  function infoLines() {
+    const spy = vi.spyOn(logger, 'info').mockImplementation(() => {})
+    return {
+      all: () => spy.mock.calls.map((c) => String(c[0])),
+      closed: () => spy.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('Claude Code session closed')),
+    }
+  }
+
+  /** One complete turn on a fresh session; returns its process and the reply. */
+  async function oneTurn(prov: InstanceType<typeof ClaudeSubscriptionProvider>, messages: LLMMessage[], n: number) {
+    const turn = track(prov.createMessage({ system: 's', messages }))
+    await until(() => sdk.processes.length === n)
+    const p = sdk.processes[n - 1]
+    await p.inputCount(1)
+    p.push(...streamed(`msg_${n}`, 'Reply.'), success)
+    await advance(0)
+    expect(turn.value?.stop_reason).toBe('end_turn')
+    return { p, reply: turn.value! }
+  }
+
+  it('logs the call path before Claude Code is started, without prompt text', async () => {
+    const log = infoLines()
+    let atStart: string[] = []
+    sdk.onQuery = () => { atStart = log.all() }
+    const prov = provider()
+    const { p, reply } = await oneTurn(prov, prompt, 1)
+    expect(atStart).toEqual([`[ClaudeSubscription] createMessage: new session model=${MODEL} tools=0`])
+
+    const next = track(prov.createMessage({ system: 's', messages: [...prompt, { role: 'assistant', content: reply.content }, { role: 'user', content: 'more' }] }))
+    await p.inputCount(2)
+    expect(log.all()).toContain(`[ClaudeSubscription] createMessage: continue (user message) model=${MODEL} tools=0`)
+    p.push(...streamed('msg_x', 'Ok.'), success)
+    await advance(0)
+    expect(next.value?.stop_reason).toBe('end_turn')
+    expect(log.all().join('\n')).not.toContain(PROMPT)
+  })
+
+  it('logs continue (tool results)', async () => {
+    const log = infoLines()
+    const prov = provider()
+    const first = track(prov.createMessage({ system: 's', messages: prompt, tools: [tool] }))
+    await until(() => sdk.processes.length === 1)
+    const p = sdk.processes[0]
+    await p.inputCount(1)
+    p.push(...toolUse('msg_tool', 'toolu_1'))
+    await advance(0)
+    const messages: LLMMessage[] = [...prompt, { role: 'assistant', content: first.value!.content }, { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'sunny' }] }]
+    const second = track(prov.createMessage({ system: 's', messages, tools: [tool] }))
+    await advance(0)
+    expect(log.all()).toContain(`[ClaudeSubscription] createMessage: continue (tool results) model=${MODEL} tools=1`)
+    p.push(...streamed('msg_f', 'Done.'), success)
+    await advance(0)
+    expect(second.value?.stop_reason).toBe('end_turn')
+  })
+
+  it('logs idle timeout when the reaper closes an unused session', async () => {
+    const log = infoLines()
+    const prov = provider()
+    await oneTurn(prov, prompt, 1)
+    // A session never continued goes after a minute; the next call reaps it.
+    await advance(61_000)
+    await oneTurn(prov, [{ role: 'user', content: 'unrelated' }], 2)
+    expect(log.closed()).toEqual([`[ClaudeSubscription] Claude Code session closed: idle timeout (was idle)`])
+    expect(sdk.processes[0].closed).toBe(true)
+    expect(log.all().join('\n')).not.toContain(PROMPT)
+  })
+
+  it('logs superseded when a cold start replaces a session holding the same past', async () => {
+    const log = infoLines()
+    const prov = provider()
+    const { reply } = await oneTurn(prov, prompt, 1)
+    // History that extends the session's but not as a continuation (an
+    // assistant message it never produced): a cold start retires it.
+    await oneTurn(prov, [...prompt, { role: 'assistant', content: reply.content }, { role: 'user', content: 'x' }, { role: 'assistant', content: 'y' }, { role: 'user', content: 'z' }], 2)
+    expect(log.closed()).toEqual([`[ClaudeSubscription] Claude Code session closed: superseded (was idle)`])
+    expect(log.all().join('\n')).not.toContain(PROMPT)
+  })
+
+  it('logs silent for the watchdog', async () => {
+    const log = infoLines()
+    const turn = track(provider().createMessage({ system: 's', messages: prompt }))
+    await until(() => sdk.processes.length === 1)
+    await sdk.processes[0].inputCount(1)
+    await advance(SILENCE_LIMIT_MS)
+    expect(turn.error).toMatchObject({ status: 504 })
+    expect(log.closed()).toEqual([`[ClaudeSubscription] Claude Code session closed: silent (was running)`])
+    expect(log.all().join('\n')).not.toContain(PROMPT)
+  })
+
+  it('logs a failure by its status only, never the error text', async () => {
+    const log = infoLines()
+    const turn = track(provider().createMessage({ system: 's', messages: prompt }))
+    await until(() => sdk.processes.length === 1)
+    const p = sdk.processes[0]
+    await p.inputCount(1)
+    p.push(
+      { type: 'assistant', parent_tool_use_id: null, uuid: 'e', session_id: 's', error: 'rate_limit', message: { id: 'msg_err', role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: DETAIL }] } },
+      { type: 'result', subtype: 'success', is_error: true, result: DETAIL },
+    )
+    await advance(0)
+    expect(turn.error).toMatchObject({ status: 429 })
+    expect((turn.error as Error).message).toContain(DETAIL)
+    expect(log.closed()).toEqual([`[ClaudeSubscription] Claude Code session closed: failed (status 429) (was running)`])
+    const text = log.all().join('\n')
+    expect(text).not.toContain(DETAIL)
+    expect(text).not.toContain(PROMPT)
+  })
+
+  it('logs crashed, without the error text, when the process dies mid-request', async () => {
+    const log = infoLines()
+    const turn = track(provider().createMessage({ system: 's', messages: prompt }))
+    await until(() => sdk.processes.length === 1)
+    const p = sdk.processes[0]
+    await p.inputCount(1)
+    p.crash(new Error(`Claude Code process exited with code 1: ${DETAIL}`))
+    await advance(0)
+    expect(turn.error).toMatchObject({ name: 'ClaudeProviderError', status: 500 })
+    // The stderr tail reaches the error, never the log.
+    expect((turn.error as Error).message).toContain(DETAIL)
+    expect(log.closed()).toEqual(['[ClaudeSubscription] Claude Code session closed: crashed (was running)'])
+    const text = log.all().join('\n')
+    expect(text).not.toContain(DETAIL)
+    expect(text).not.toContain(PROMPT)
+  })
+
+  it('logs aborted when the caller aborts a running request', async () => {
+    const log = infoLines()
+    const ac = new AbortController()
+    const turn = track(provider().createMessage({ system: 's', messages: prompt, signal: ac.signal }))
+    await until(() => sdk.processes.length === 1)
+    await sdk.processes[0].inputCount(1)
+    ac.abort()
+    await advance(0)
+    expect(turn.settled).toBe(true)
+    expect(log.closed()).toEqual(['[ClaudeSubscription] Claude Code session closed: aborted (was running)'])
+    expect(log.all().join('\n')).not.toContain(PROMPT)
+  })
+
+  it('logs exited when the process ends by itself, and shutdown, once per session', async () => {
+    const log = infoLines()
+    const prov = provider()
+    const { p } = await oneTurn(prov, prompt, 1)
+    p.close()
+    await advance(0)
+    await oneTurn(prov, [{ role: 'user', content: 'other' }], 2)
+    closeAllClaudeSessions()
+    closeAllClaudeSessions()
+    expect(log.closed()).toEqual([
+      `[ClaudeSubscription] Claude Code session closed: exited (was idle)`,
+      `[ClaudeSubscription] Claude Code session closed: shutdown (was idle)`,
+    ])
   })
 })
