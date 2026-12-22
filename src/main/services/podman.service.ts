@@ -1217,8 +1217,6 @@ export class PodmanService extends EventEmitter {
     // about — a bring-up on a container that exists after all reuses it).
     const known = this._phases.get(name)
     if (known && known.phase !== 'absent') return { phase: known.phase, detail: known.detail }
-    const failure = this._provisionFailures.get(name)
-    if (failure) return { phase: 'failed', detail: failure.message }
     const bin = await this.findPodman()
     if (!bin) return { phase: 'absent', detail: 'Podman is not available' }
     const inspect = await this.execStatus(bin, ['container', 'inspect', name, '--format', '{{.State.Running}}'])
@@ -1252,6 +1250,9 @@ export class PodmanService extends EventEmitter {
     this.isolated.cancel(name)
     const pending = this._pendingCreates.get(name)
     if (pending) await pending.catch(() => {})
+    // Reloading the agent retries a failed setup. The failure stays recorded
+    // for the container list until a setup succeeds or the row is removed.
+    if (this._phases.get(name)?.phase === 'failed') this.setPhase(name, 'absent')
     if (!this._computeUsers?.own().has(name)) return
     const others = await this.computeUsers.others()
     if (others.unreadable.length || others.claims.has(name)) {
@@ -1304,10 +1305,10 @@ export class PodmanService extends EventEmitter {
    * while a cold start or package installation runs in the background. */
   requestDesktop(agentName: string, agentId: string, packages: string[], filePath?: string): void {
     const name = isolatedContainerName(agentName, agentId)
-    if (this._provisionFailures.has(name) || this.isPrepared(name, packages, true)) return
+    if (this._phases.get(name)?.phase === 'failed' || this.isPrepared(name, packages, true)) return
     if (!this._pendingCreates.has(name)) this.setPhase(name, 'starting', 'Starting the computer', agentId)
     void this.ensureIsolatedRunning(agentName, agentId, packages, filePath).catch(err => {
-      if (!this._provisionFailures.has(name)) {
+      if (this._phases.get(name)?.phase !== 'failed') {
         this.setPhase(name, 'stopped', err instanceof Error ? err.message : String(err), agentId)
       }
     })

@@ -5,6 +5,8 @@ import { getComputeBrowserInfo } from '../../../src/main/services/compute-browse
 import { installFakePodman } from './fake-podman'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import type { OtherComputeUsers } from '../../../src/main/services/compute-users'
+import { withIsolatedCompute } from '../../../src/main/tools/built-in/compute-capabilities'
+import type { ComputeCapabilities } from '../../../src/main/tools/built-in/compute-target'
 
 const idle = 'PID         COMMAND      COMMAND\n1           podman-init  /run/podman-init -- sh -c exec sleep infinity\n2           sleep        sleep infinity'
 const id = '12345678-1111-4111-b111-123456789abc'
@@ -17,7 +19,10 @@ function gate() {
   return { wait, release }
 }
 
-function setup() {
+type Answer = { code: number; stdout: string; stderr: string } | undefined
+
+/** `answer` overrides the fake CLI for the calls a test cares about. */
+function setup(answer: (args: string[]) => Answer | Promise<Answer> = () => undefined) {
   const own = new Set<string>()
   const others: OtherComputeUsers = { claims: new Map(), unreadable: [] }
   const service = new PodmanService({ computeUsers: {
@@ -28,10 +33,21 @@ function setup() {
   const fake = installFakePodman(service)
   fake.add({ name, agentId: id, agentName: 'test', running: false }).add({ name: 'adf-mcp' })
   let processes = idle
-  Object.assign(service, { exec0: (bin: string, args: string[]) =>
-    args[0] === 'top' ? Promise.resolve({ code: 0, stdout: processes, stderr: '' }) : fake.exec0(bin, args),
-  })
+  Object.assign(service, { exec0: async (bin: string, args: string[]) => {
+    const own = await answer(args)
+    if (own) {
+      fake.calls.push(args)
+      return own
+    }
+    return args[0] === 'top' ? { code: 0, stdout: processes, stderr: '' } : fake.exec0(bin, args)
+  } })
   return { service, fake, others, own, setProcesses: (value: string) => { processes = value } }
+}
+
+/** One agent command through the same gate compute_exec uses. */
+function command(service: PodmanService, display = false) {
+  const caps = { hasIsolated: true, isolatedContainerName: name, agentName: 'test', agentId: id, pipPackages: [] } as unknown as ComputeCapabilities
+  return withIsolatedCompute(service, caps, display, async () => 'ran')
 }
 
 beforeEach(() => {
@@ -137,6 +153,31 @@ describe('isolated lifecycle', () => {
     expect(fake.running()).toContain(name)
     expect(ready).toHaveBeenCalledWith(name)
     service.stopBrowserWatch(name)
+    service.beginShutdown()
+  })
+})
+
+describe('recovery', () => {
+  it('retries a failed setup after the agent reloads and keeps the failure listed until then', async () => {
+    let offline = true
+    const { service, fake } = setup(args => {
+      if (args[0] === 'exec' && offline && args.some(a => a.includes('apt-get'))) return { code: 100, stdout: '', stderr: 'Temporary failure resolving deb.debian.org' }
+      if (args[0] === 'rm') {
+        fake.containers.delete(args.at(-1)!)
+        return { code: 0, stdout: '', stderr: '' }
+      }
+      return undefined
+    })
+    fake.containers.delete(name)
+    const listed = async () => (await service.listContainers()).find(c => c.name === name)?.state
+    await expect(command(service)).rejects.toThrow('could not be set up')
+    offline = false
+    // Within one load it waits, so an agent cannot loop on a long setup.
+    await expect(command(service)).rejects.toThrow('could not be set up')
+    await service.releaseIsolated('test', id)
+    expect(await listed()).toBe('failed')
+    await expect(command(service)).resolves.toBe('ran')
+    expect(await listed()).toBe('running')
     service.beginShutdown()
   })
 })
