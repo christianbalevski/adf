@@ -182,6 +182,59 @@ describe('recovery', () => {
   })
 })
 
+describe('desktop', () => {
+  type Internals = { ensureBrowserStack: (n: string) => Promise<void>; verifyBrowserRuntime: () => Promise<void> }
+  const internals = (service: PodmanService) => service as unknown as Internals
+
+  it('runs commands directly when the desktop failed, and retries it for the Computer tab', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { service, fake } = setup()
+    vi.spyOn(internals(service), 'verifyBrowserRuntime').mockResolvedValue()
+    const stack = vi.spyOn(internals(service), 'ensureBrowserStack').mockRejectedValue(new Error('no noVNC port'))
+    await command(service, true)
+    await vi.waitFor(() => expect(stack).toHaveBeenCalledOnce())
+    await vi.advanceTimersByTimeAsync(1)
+    const calls = fake.calls.length
+    await command(service, true)
+    await command(service, true)
+    expect(fake.calls).toHaveLength(calls)
+    expect(stack).toHaveBeenCalledOnce()
+    await expect(service.browserReady(name)).rejects.toThrow('no noVNC port')
+    expect(stack).toHaveBeenCalledTimes(2)
+    service.beginShutdown()
+  })
+
+  it('does not count a desktop that finishes after its container restarted', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const prep = gate()
+    const began = gate()
+    let gated = true
+    const { service } = setup(async args => {
+      if (args[0] !== 'exec') return undefined
+      if (gated) {
+        gated = false
+        began.release()
+        await prep.wait
+      }
+      return { code: 0, stdout: 'yes', stderr: '' }
+    })
+    vi.spyOn(service, 'getNovncHostPort').mockResolvedValue(6100)
+    await command(service)
+    gated = true
+    const old = internals(service).ensureBrowserStack(name)
+    await began.wait
+    await service.stopContainer(name)
+    await command(service)
+    // The old bring-up reports success only now, during the new run.
+    prep.release()
+    await old
+    // The new run has no desktop, so it is idle and can stop.
+    await vi.advanceTimersByTimeAsync(minute)
+    expect(await service.containerPhase(name)).toEqual({ phase: 'stopped', detail: undefined })
+    service.beginShutdown()
+  })
+})
+
 describe('start queue', () => {
   it('serves a prepared running container at once while another agent starts, and still restarts a dead one', async () => {
     vi.stubEnv('ADF_COMPUTE_MAX_RUNNING', '0')
