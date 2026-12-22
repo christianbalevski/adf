@@ -1,0 +1,311 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import type { LLMMessage } from '../../../src/shared/types/provider.types'
+
+/**
+ * A Claude Code process that stays alive but sends nothing must not hold an
+ * ADF agent forever: while a request is in flight ('running'), some SDK message
+ * has to arrive every SILENCE_LIMIT_MS. Waiting on ADF (tools, approvals) is
+ * never limited. The SDK's query() is faked: each test pushes messages into it
+ * or leaves it silent, and drives time with fake timers.
+ */
+
+const sdk = vi.hoisted(() => {
+  class FakeProcess {
+    private queue: unknown[] = []
+    private wake: (() => void) | null = null
+    closed = false
+    inputs: unknown[] = []
+    private inputWaiters: Array<{ n: number; resolve: () => void }> = []
+
+    push(...msgs: unknown[]): void {
+      this.queue.push(...msgs)
+      this.wake?.()
+    }
+
+    /** Resolves once Claude Code has read `n` user messages. */
+    inputCount(n: number): Promise<void> {
+      if (this.inputs.length >= n) return Promise.resolve()
+      return new Promise((resolve) => this.inputWaiters.push({ n, resolve }))
+    }
+
+    gotInput(m: unknown): void {
+      this.inputs.push(m)
+      for (const w of [...this.inputWaiters]) {
+        if (this.inputs.length >= w.n) { this.inputWaiters.splice(this.inputWaiters.indexOf(w), 1); w.resolve() }
+      }
+    }
+
+    close(): void {
+      this.closed = true
+      this.wake?.()
+    }
+
+    async *messages(): AsyncGenerator<unknown> {
+      while (true) {
+        while (this.queue.length > 0) yield this.queue.shift()
+        if (this.closed) return
+        await new Promise<void>((r) => { this.wake = r })
+        this.wake = null
+      }
+    }
+  }
+  return { FakeProcess, processes: [] as InstanceType<typeof FakeProcess>[] }
+})
+
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
+  query: ({ prompt }: { prompt: AsyncIterable<unknown> }) => {
+    const p = new sdk.FakeProcess()
+    sdk.processes.push(p)
+    void (async () => { for await (const m of prompt) p.gotInput(m) })()
+    return Object.assign(p.messages(), { close: () => p.close() })
+  },
+}))
+
+vi.mock('../../../src/main/providers/claude-subscription/claude-code', () => ({
+  requireClaudeCode: async () => ({ path: '/fake/claude', version: '2.1.312' }),
+  claudeCodeEnv: (extra?: Record<string, string>) => ({ ...extra }),
+}))
+
+const { ClaudeSubscriptionProvider, closeAllClaudeSessions } = await import('../../../src/main/providers/claude-subscription/provider')
+const { SILENCE_LIMIT_MS } = await import('../../../src/main/providers/claude-subscription/session')
+
+const MODEL = 'claude-opus-5-5'
+const ev = (event: unknown) => ({ type: 'stream_event', parent_tool_use_id: null, event })
+const success = { type: 'result', subtype: 'success', is_error: false, result: '' }
+const thinkingTokens = { type: 'system', subtype: 'thinking_tokens', estimated_tokens: 5, session_id: 's', uuid: 'u' }
+const rateLimitEvent = { type: 'rate_limit_event', rate_limit_info: { status: 'allowed' }, session_id: 's', uuid: 'u' }
+
+function streamed(id: string, text: string, stop = 'end_turn'): unknown[] {
+  return [
+    ev({ type: 'message_start', message: { id, usage: { input_tokens: 10 } } }),
+    ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }),
+    ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }),
+    ev({ type: 'content_block_stop', index: 0 }),
+    ev({ type: 'message_delta', delta: { stop_reason: stop }, usage: { output_tokens: 3 } }),
+    ev({ type: 'message_stop' }),
+  ]
+}
+
+function toolUse(id: string, toolUseId: string): unknown[] {
+  return [
+    ev({ type: 'message_start', message: { id } }),
+    ev({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: toolUseId, name: 'mcp__adf__get_weather' } }),
+    ev({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"city":"Oslo"}' } }),
+    ev({ type: 'message_delta', delta: { stop_reason: 'tool_use' } }),
+    ev({ type: 'message_stop' }),
+  ]
+}
+
+const tool = { name: 'get_weather', description: 'w', input_schema: { type: 'object', properties: {} } }
+const hi: LLMMessage[] = [{ role: 'user', content: 'hi' }]
+
+function provider() {
+  return new ClaudeSubscriptionProvider({ providerId: 'test', displayName: 'Claude', modelId: MODEL })
+}
+
+/** Settles a promise into an inspectable record without an unhandled rejection. */
+function track<T>(p: Promise<T>) {
+  const t: { settled: boolean; value?: T; error?: unknown } = { settled: false }
+  p.then((v) => { t.settled = true; t.value = v }, (e) => { t.settled = true; t.error = e })
+  return t
+}
+
+/** Wait for real I/O (session start) without moving fake time, unlike vi.waitUntil. */
+async function until(cond: () => boolean, timeoutMs = 5_000): Promise<void> {
+  // performance.now() and setImmediate are not faked: this is real time.
+  const deadline = performance.now() + timeoutMs
+  while (!cond()) {
+    if (performance.now() > deadline) throw new Error('timed out waiting for condition')
+    await new Promise((r) => setImmediate(r))
+  }
+}
+
+/** Advance fake time, letting the pump and promise chains run in between. */
+const advance = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+})
+
+afterEach(() => {
+  closeAllClaudeSessions()
+  sdk.processes.length = 0
+  vi.useRealTimers()
+})
+
+describe('claude-subscription silence limit', () => {
+  it('fails a turn whose Claude Code process never sends anything, at the limit and not before', async () => {
+    expect(SILENCE_LIMIT_MS).toBe(10 * 60_000)
+    const turn = track(provider().createMessage({ system: 's', messages: hi }))
+    await until(() => sdk.processes.length === 1)
+    await sdk.processes[0].inputCount(1)
+
+    await advance(SILENCE_LIMIT_MS - 1)
+    expect(turn.settled).toBe(false)
+    await advance(1)
+    expect(turn.settled).toBe(true)
+    expect(turn.error).toMatchObject({ name: 'ClaudeProviderError', status: 504 })
+    expect((turn.error as Error).message).toContain('Claude Code sent nothing for 10 minutes.')
+    // The session was closed: its Claude Code process was told to stop.
+    expect(sdk.processes[0].closed).toBe(true)
+  })
+
+  it.each([
+    ['a system thinking_tokens message', thinkingTokens],
+    ['a rate_limit_event', rateLimitEvent],
+  ])('restarts the clock on any message, e.g. %s', async (_label, msg) => {
+    const turn = track(provider().createMessage({ system: 's', messages: hi }))
+    await until(() => sdk.processes.length === 1)
+    const p = sdk.processes[0]
+    await p.inputCount(1)
+
+    await advance(SILENCE_LIMIT_MS - 60_000)
+    p.push(msg)
+    // Past the original deadline, the turn is still alive.
+    await advance(60_000 + 1)
+    expect(turn.settled).toBe(false)
+    expect(p.closed).toBe(false)
+    // It fails exactly one limit after the last message.
+    await advance(SILENCE_LIMIT_MS - 60_000 - 2)
+    expect(turn.settled).toBe(false)
+    await advance(1)
+    expect(turn.error).toMatchObject({ status: 504 })
+    expect(p.closed).toBe(true)
+  })
+
+  it('never limits a turn waiting on ADF tools or approval, and finishes it normally', async () => {
+    const prov = provider()
+    const first = track(prov.createMessage({ system: 's', messages: hi, tools: [tool] }))
+    await until(() => sdk.processes.length === 1)
+    const p = sdk.processes[0]
+    await p.inputCount(1)
+    p.push(...toolUse('msg_tool', 'toolu_1'))
+    await advance(0)
+    expect(first.value?.stop_reason).toBe('tool_use')
+
+    // ADF runs the tool / waits on the owner far past the limit, within the
+    // 60-minute awaiting TTL.
+    await advance(3 * SILENCE_LIMIT_MS)
+    expect(p.closed).toBe(false)
+
+    const messages: LLMMessage[] = [
+      ...hi,
+      { role: 'assistant', content: first.value!.content },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'sunny' }] },
+    ]
+    const second = track(prov.createMessage({ system: 's', messages, tools: [tool] }))
+    await advance(0)
+    // Same process: the tool results went back to it, no new session.
+    expect(sdk.processes).toHaveLength(1)
+    // The request after the tool results gets a full limit of its own.
+    await advance(SILENCE_LIMIT_MS - 1)
+    expect(second.settled).toBe(false)
+    p.push(...streamed('msg_final', 'It is sunny.'), success)
+    await advance(0)
+    expect(second.error).toBeUndefined()
+    expect(second.value?.stop_reason).toBe('end_turn')
+    expect(second.value?.content).toEqual([{ type: 'text', text: 'It is sunny.' }])
+    expect(p.closed).toBe(false)
+  })
+
+  it('limits the request after a long tool wait again, a full limit after the results', async () => {
+    const prov = provider()
+    const first = track(prov.createMessage({ system: 's', messages: hi, tools: [tool] }))
+    await until(() => sdk.processes.length === 1)
+    const p = sdk.processes[0]
+    await p.inputCount(1)
+    p.push(...toolUse('msg_tool', 'toolu_1'))
+    await advance(0)
+    await advance(3 * SILENCE_LIMIT_MS)
+
+    const messages: LLMMessage[] = [
+      ...hi,
+      { role: 'assistant', content: first.value!.content },
+      { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_1', content: 'sunny' }] },
+    ]
+    const second = track(prov.createMessage({ system: 's', messages, tools: [tool] }))
+    await advance(SILENCE_LIMIT_MS - 1)
+    expect(second.settled).toBe(false)
+    await advance(1)
+    expect(second.error).toMatchObject({ name: 'ClaudeProviderError', status: 504 })
+    expect(p.closed).toBe(true)
+  })
+
+  it('fails a session gone silent after an end_turn response without its result; the next call gets that failure', async () => {
+    const prov = provider()
+    const first = track(prov.createMessage({ system: 's', messages: hi }))
+    await until(() => sdk.processes.length === 1)
+    const p = sdk.processes[0]
+    await p.inputCount(1)
+    // The response completes, but the SDK 'result' never comes.
+    p.push(...streamed('msg_1', 'Hello.'))
+    await advance(0)
+    expect(first.value?.stop_reason).toBe('end_turn')
+
+    // The next user message continues this session and waits for it to go idle.
+    const messages: LLMMessage[] = [...hi, { role: 'assistant', content: first.value!.content }, { role: 'user', content: 'again' }]
+    const second = track(prov.createMessage({ system: 's', messages }))
+    await advance(SILENCE_LIMIT_MS - 1)
+    expect(second.settled).toBe(false)
+    await advance(1)
+    expect(second.error).toMatchObject({ name: 'ClaudeProviderError', status: 504 })
+    expect(p.closed).toBe(true)
+    // It never reached the silent process.
+    expect(p.inputs).toHaveLength(1)
+
+    // A call after the failure starts a fresh session from ADF's history.
+    const third = track(prov.createMessage({ system: 's', messages }))
+    await until(() => sdk.processes.length === 2)
+    const fresh = sdk.processes[1]
+    await fresh.inputCount(1)
+    fresh.push(...streamed('msg_2', 'Again.'), success)
+    await advance(0)
+    expect(third.value?.content).toEqual([{ type: 'text', text: 'Again.' }])
+  })
+
+  it('gives a continued session that sat idle a full limit for its next request', async () => {
+    const prov = provider()
+    const first = track(prov.createMessage({ system: 's', messages: hi }))
+    await until(() => sdk.processes.length === 1)
+    const p = sdk.processes[0]
+    await p.inputCount(1)
+    p.push(...streamed('msg_1', 'Hello.'), success)
+    await advance(0)
+    expect(first.value?.stop_reason).toBe('end_turn')
+
+    // Idle (not limited) for most of the limit, under the idle TTL.
+    const history: LLMMessage[] = [...hi, { role: 'assistant', content: first.value!.content }]
+    let messages: LLMMessage[] = [...history, { role: 'user', content: 'two' }]
+    const second = track(prov.createMessage({ system: 's', messages }))
+    await p.inputCount(2)
+    p.push(...streamed('msg_2', 'Two.'), success)
+    await advance(0)
+    expect(second.value?.stop_reason).toBe('end_turn')
+    await advance(SILENCE_LIMIT_MS - 60_000)
+
+    messages = [...messages, { role: 'assistant', content: second.value!.content }, { role: 'user', content: 'three' }]
+    const third = track(prov.createMessage({ system: 's', messages }))
+    await p.inputCount(3)
+    await advance(SILENCE_LIMIT_MS - 1)
+    expect(third.settled).toBe(false)
+    p.push(...streamed('msg_3', 'Three.'), success)
+    await advance(0)
+    expect(third.value?.content).toEqual([{ type: 'text', text: 'Three.' }])
+    expect(sdk.processes).toHaveLength(1)
+  })
+
+  it('still ends the turn at once when the abort signal fires during silence', async () => {
+    const ac = new AbortController()
+    const turn = track(provider().createMessage({ system: 's', messages: hi, signal: ac.signal }))
+    await until(() => sdk.processes.length === 1)
+    await sdk.processes[0].inputCount(1)
+    await advance(SILENCE_LIMIT_MS / 2)
+    ac.abort()
+    await advance(0)
+    expect(turn.settled).toBe(true)
+    expect((turn.error as { status?: number }).status).not.toBe(504)
+    expect(sdk.processes[0].closed).toBe(true)
+    // A session closed before its deadline leaves no timer behind.
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})

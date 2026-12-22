@@ -9,7 +9,10 @@ import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-bui
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import { clearAllUmbilicalBuses, ensureUmbilicalBus } from '../../../src/main/runtime/umbilical-bus'
 import { createDispatch, createEvent } from '../../../src/shared/types/adf-event.types'
-import type { RecoveryConfig } from '../../../src/shared/types/adf-v02.types'
+import type { CreateAgentOptions, RecoveryConfig } from '../../../src/shared/types/adf-v02.types'
+import { FsWriteTool } from '../../../src/main/tools/built-in/fs-write.tool'
+import { ClaudeProviderError } from '../../../src/main/providers/claude-subscription/session'
+import { toProviderError } from '../../../src/main/providers/ai-sdk-provider'
 import type { CreateMessageOptions, LLMProvider } from '../../../src/main/providers/provider.interface'
 import type { LLMResponse } from '../../../src/shared/types/provider.types'
 
@@ -138,13 +141,46 @@ class StructuralFailProvider implements LLMProvider {
   }
 }
 
-function makeWorkspace(name: string) {
+/**
+ * A tool round, then the Claude subscription provider's silence failure
+ * (what its createMessage throws: the ClaudeProviderError 504 wrapped by
+ * toProviderError), then a reply.
+ */
+class ClaudeSilentOnceProvider implements LLMProvider {
+  readonly name = 'claude-silent-once'
+  readonly modelId = 'claude-opus-5-5'
+  readonly calls: CreateMessageOptions['messages'][] = []
+
+  async createMessage(opts: CreateMessageOptions): Promise<LLMResponse> {
+    this.calls.push(structuredClone(opts.messages))
+    switch (this.calls.length) {
+      case 1:
+        return {
+          id: 'step-1',
+          content: [{ type: 'tool_use', id: 'write-1', name: 'fs_write', input: { mode: 'write', path: 'notes.txt', content: 'once' } }],
+          stop_reason: 'tool_use',
+          usage: { input_tokens: 1, output_tokens: 1 },
+        }
+      case 2:
+        throw toProviderError(new ClaudeProviderError('Claude Code sent nothing for 10 minutes.', 504))
+      default:
+        return { id: `step-${this.calls.length}`, content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }
+    }
+  }
+
+  async validateConfig(): Promise<{ valid: boolean; error?: string }> {
+    return { valid: true }
+  }
+}
+
+function makeWorkspace(name: string, tools?: CreateAgentOptions['tools']) {
   const dir = mkdtempSync(join(tmpdir(), `adf-recovery-${name}-`))
   const filePath = join(dir, `${name}.adf`)
   const created = createHeadlessAgent({
     filePath,
     name,
     provider: new MockLLMProvider(),
+    ...(tools ? { createOptions: { tools } } : {}),
   })
   created.dispose()
   return { filePath, workspace: AdfWorkspace.open(filePath) }
@@ -562,6 +598,48 @@ describe('AgentExecutor — automatic provider-error recovery', () => {
       expect(provider.validateCalls).toBe(2)
       expect(events.filter(e => e.type === 'provider.retry_scheduled').length).toBe(1)
     } finally {
+      await agent.disposeAsync()
+    }
+  })
+
+  it('retries a Claude Code silence failure after a tool round without running the tool twice', async () => {
+    const { filePath, workspace } = makeWorkspace('claude-silent', [{ name: 'fs_write', enabled: true, visible: true, restricted: false }])
+    const execute = vi.spyOn(FsWriteTool.prototype, 'execute')
+    const provider = new ClaudeSilentOnceProvider()
+    const events = collectRuntimeEvents(workspace.getAgentConfig().id)
+
+    const agent = await buildAgent(workspace, filePath, provider, { base_delay_ms: 20, max_delay_ms: 60 })
+    try {
+      await agent.executor.executeTurn(chatDispatch('write the note'))
+      await until(() => provider.calls.length >= 3)
+      await until(() => agent.executor.getState() === 'idle')
+
+      expect(provider.calls).toHaveLength(3)
+      expect(events.map(e => [e.type, e.payload.kind])).toEqual([
+        ['provider.retry_scheduled', 'provider'],
+        ['provider.retry_started', 'provider'],
+      ])
+      expect(JSON.stringify(provider.calls[2])).toContain('auto-recovery retry 1/5')
+      // `kind` is 'provider' for error-state recovery too; the executor's own
+      // log rows tell the transient branch from the structural one.
+      const logged = workspace.getLogs().filter(l => l.origin === 'executor').map(l => l.event)
+      expect(logged).toContain('provider_error')
+      expect(logged).toContain('provider_retry_scheduled')
+      expect(logged).not.toContain('turn_error')
+      // The tool ran exactly once, before the failure.
+      expect(execute).toHaveBeenCalledTimes(1)
+      expect(await execute.mock.results[0].value).toMatchObject({ isError: false })
+      expect(workspace.readFile('notes.txt')).toBe('once')
+      // The retry re-dispatched from the persisted history: the tool call and
+      // its single result are already there, in the request and in the loop.
+      const retried = JSON.stringify(provider.calls[2])
+      expect(retried.split('"tool_use_id":"write-1"').length - 1).toBe(1)
+      expect(retried).toContain('"id":"write-1"')
+      const loop = JSON.stringify(workspace.getLoop().map(e => e.content_json))
+      expect(loop.split('"tool_use_id":"write-1"').length - 1).toBe(1)
+      expect(loop).toContain('done')
+    } finally {
+      execute.mockRestore()
       await agent.disposeAsync()
     }
   })

@@ -272,6 +272,14 @@ function toCallToolResult(outcome: ToolOutcome): CallToolResult {
 
 type State = 'running' | 'awaiting_tools' | 'idle' | 'closed'
 
+/**
+ * While a session is 'running' (a request of ours is in flight), Claude Code
+ * must send some SDK message at least this often, or the session fails with a
+ * transient error the executor retries. Waiting on ADF ('awaiting_tools':
+ * tools, owner approval) and idleness are never limited.
+ */
+export const SILENCE_LIMIT_MS = 10 * 60_000
+
 export class ClaudeCodeSession {
   /** Fingerprints of the ADF messages this session's conversation contains. */
   readonly fingerprints: string[] = []
@@ -297,6 +305,8 @@ export class ClaudeCodeSession {
   private pendingContext: string | undefined
   private lastCallContext: string | undefined
   private lastUsed = Date.now()
+  /** Restarted by every request and every SDK message; see SILENCE_LIMIT_MS. */
+  private silence!: ReturnType<typeof setTimeout>
   private injections: string[] = []
   private syntheticNoted = new Set<string>()
   private prefixNoted = false
@@ -390,6 +400,10 @@ export class ClaudeCodeSession {
         stderr: (data) => logger.debug(`[ClaudeCode] ${data.trim()}`, { category: 'Provider' }),
       },
     })
+    this.silence = setTimeout(() => {
+      if (this.state === 'running') this.fail(new ClaudeProviderError('Claude Code sent nothing for 10 minutes.', 504))
+    }, SILENCE_LIMIT_MS)
+    this.silence.unref?.()
     void this.pump()
   }
 
@@ -538,6 +552,7 @@ export class ClaudeCodeSession {
   private awaitTurn(callbacks: TurnCallbacks, signal?: AbortSignal): Promise<TurnResult> {
     if (this.failure) return Promise.reject(this.failure)
     this.lastUsed = Date.now()
+    this.silence.refresh()
     return new Promise<TurnResult>((resolve, reject) => {
       const onAbort = () => {
         this.close()
@@ -558,7 +573,10 @@ export class ClaudeCodeSession {
 
   private async pump(): Promise<void> {
     try {
-      for await (const msg of this.query) this.handle(msg)
+      for await (const msg of this.query) {
+        this.silence.refresh()
+        this.handle(msg)
+      }
       this.fail(new ClaudeProviderError('Claude Code exited unexpectedly.', 500))
     } catch (err) {
       this.fail(new ClaudeProviderError(`Claude Code failed: ${err instanceof Error ? err.message : String(err)}`, 500))
@@ -769,6 +787,7 @@ export class ClaudeCodeSession {
   close(): void {
     if (this.state === 'closed') return
     this.state = 'closed'
+    clearTimeout(this.silence)
     this.failure ??= new ClaudeProviderError('Claude Code session closed.')
     for (const resolve of this.parked.values()) {
       resolve({ content: [{ type: 'text', text: 'Cancelled.' }], isError: true })
