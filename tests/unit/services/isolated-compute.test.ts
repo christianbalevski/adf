@@ -5,6 +5,8 @@ import { getComputeBrowserInfo } from '../../../src/main/services/compute-browse
 import { installFakePodman } from './fake-podman'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import type { OtherComputeUsers } from '../../../src/main/services/compute-users'
+import { withIsolatedCompute } from '../../../src/main/tools/built-in/compute-capabilities'
+import type { ComputeCapabilities } from '../../../src/main/tools/built-in/compute-target'
 
 const idle = 'PID         COMMAND      COMMAND\n1           podman-init  /run/podman-init -- sh -c exec sleep infinity\n2           sleep        sleep infinity'
 const id = '12345678-1111-4111-b111-123456789abc'
@@ -17,7 +19,10 @@ function gate() {
   return { wait, release }
 }
 
-function setup() {
+type Answer = { code: number; stdout: string; stderr: string } | undefined
+
+/** `answer` overrides the fake CLI for the calls a test cares about. */
+function setup(answer: (args: string[]) => Answer | Promise<Answer> = () => undefined) {
   const own = new Set<string>()
   const others: OtherComputeUsers = { claims: new Map(), unreadable: [] }
   const service = new PodmanService({ computeUsers: {
@@ -28,10 +33,21 @@ function setup() {
   const fake = installFakePodman(service)
   fake.add({ name, agentId: id, agentName: 'test', running: false }).add({ name: 'adf-mcp' })
   let processes = idle
-  Object.assign(service, { exec0: (bin: string, args: string[]) =>
-    args[0] === 'top' ? Promise.resolve({ code: 0, stdout: processes, stderr: '' }) : fake.exec0(bin, args),
-  })
+  Object.assign(service, { exec0: async (bin: string, args: string[]) => {
+    const own = await answer(args)
+    if (own) {
+      fake.calls.push(args)
+      return own
+    }
+    return args[0] === 'top' ? { code: 0, stdout: processes, stderr: '' } : fake.exec0(bin, args)
+  } })
   return { service, fake, others, own, setProcesses: (value: string) => { processes = value } }
+}
+
+/** One agent command through the same gate compute_exec uses. */
+function command(service: PodmanService, display = false) {
+  const caps = { hasIsolated: true, isolatedContainerName: name, agentName: 'test', agentId: id, pipPackages: [] } as unknown as ComputeCapabilities
+  return withIsolatedCompute(service, caps, display, async () => 'ran')
 }
 
 beforeEach(() => {
@@ -137,6 +153,155 @@ describe('isolated lifecycle', () => {
     expect(fake.running()).toContain(name)
     expect(ready).toHaveBeenCalledWith(name)
     service.stopBrowserWatch(name)
+    service.beginShutdown()
+  })
+})
+
+describe('recovery', () => {
+  it('retries a failed setup after the agent reloads and keeps the failure listed until then', async () => {
+    let offline = true
+    const { service, fake } = setup(args => {
+      if (args[0] === 'exec' && offline && args.some(a => a.includes('apt-get'))) return { code: 100, stdout: '', stderr: 'Temporary failure resolving deb.debian.org' }
+      if (args[0] === 'rm') {
+        fake.containers.delete(args.at(-1)!)
+        return { code: 0, stdout: '', stderr: '' }
+      }
+      return undefined
+    })
+    fake.containers.delete(name)
+    const listed = async () => (await service.listContainers()).find(c => c.name === name)?.state
+    await expect(command(service)).rejects.toThrow('could not be set up')
+    offline = false
+    // Within one load it waits, so an agent cannot loop on a long setup.
+    await expect(command(service)).rejects.toThrow('could not be set up')
+    await service.releaseIsolated('test', id)
+    expect(await listed()).toBe('failed')
+    await expect(command(service)).resolves.toBe('ran')
+    expect(await listed()).toBe('running')
+    service.beginShutdown()
+  })
+})
+
+describe('desktop', () => {
+  type Internals = { ensureBrowserStack: (n: string) => Promise<void>; verifyBrowserRuntime: () => Promise<void> }
+  const internals = (service: PodmanService) => service as unknown as Internals
+
+  it('runs commands directly when the desktop failed, and retries it for the Computer tab', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { service, fake } = setup()
+    vi.spyOn(internals(service), 'verifyBrowserRuntime').mockResolvedValue()
+    const stack = vi.spyOn(internals(service), 'ensureBrowserStack').mockRejectedValue(new Error('no noVNC port'))
+    await command(service, true)
+    await vi.waitFor(() => expect(stack).toHaveBeenCalledOnce())
+    await vi.advanceTimersByTimeAsync(1)
+    const calls = fake.calls.length
+    await command(service, true)
+    await command(service, true)
+    expect(fake.calls).toHaveLength(calls)
+    expect(stack).toHaveBeenCalledOnce()
+    await expect(service.browserReady(name)).rejects.toThrow('no noVNC port')
+    expect(stack).toHaveBeenCalledTimes(2)
+    service.beginShutdown()
+  })
+
+  it('does not count a desktop that finishes after its container restarted', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const prep = gate()
+    const began = gate()
+    let gated = true
+    const { service } = setup(async args => {
+      if (args[0] !== 'exec') return undefined
+      if (gated) {
+        gated = false
+        began.release()
+        await prep.wait
+      }
+      return { code: 0, stdout: 'yes', stderr: '' }
+    })
+    vi.spyOn(service, 'getNovncHostPort').mockResolvedValue(6100)
+    await command(service)
+    gated = true
+    const old = internals(service).ensureBrowserStack(name)
+    await began.wait
+    await service.stopContainer(name)
+    await command(service)
+    // The old bring-up reports success only now, during the new run.
+    prep.release()
+    await old
+    // The new run has no desktop, so it is idle and can stop.
+    await vi.advanceTimersByTimeAsync(minute)
+    expect(await service.containerPhase(name)).toEqual({ phase: 'stopped', detail: undefined })
+    service.beginShutdown()
+  })
+})
+
+describe('start queue', () => {
+  it('serves a prepared running container at once while another agent starts, and still restarts a dead one', async () => {
+    vi.stubEnv('ADF_COMPUTE_MAX_RUNNING', '0')
+    const slow = gate()
+    const began = gate()
+    const other = isolatedContainerName('two', 'abcdefgh')
+    const { service, fake } = setup(async args => {
+      if (args[0] === 'start' && args[1] === other) {
+        began.release()
+        await slow.wait
+      }
+      return undefined
+    })
+    fake.add({ name: other, running: false, agentId: 'abcdefgh', agentName: 'two' })
+    const ensure = (packages: string[] = []) => service.ensureIsolatedRunning('test', id, packages, undefined, false)
+    await ensure()
+    const starting = service.ensureIsolatedRunning('two', 'abcdefgh', [], undefined, false)
+    await began.wait
+    await ensure()
+
+    // Died unseen: the check must not trust the remembered state.
+    fake.containers.get(name)!.running = false
+    const restart = ensure()
+    slow.release()
+    await Promise.all([starting, restart])
+    expect(fake.running()).toContain(name)
+    expect(fake.calls.filter(a => a[0] === 'start' && a[1] === name)).toHaveLength(2)
+    // Changed packages are an installation, not a reuse.
+    const installs = () => fake.calls.filter(a => a[0] === 'exec' && a.includes('numpy')).length
+    await ensure(['numpy'])
+    expect(installs()).toBeGreaterThan(0)
+    service.beginShutdown()
+  })
+})
+
+describe('environment image', () => {
+  it('reuses the image for a new container and builds a new one for Rebuild', async () => {
+    const image = 'a'.repeat(64)
+    let built = 0
+    const { service, fake } = setup(args => {
+      const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' })
+      if (args[0] === 'build') return ok(String(built = Date.now()))
+      if (args[0] === 'images') return ok('[]')
+      if (args[0] === 'image' && args[1] === 'inspect') return args.at(-1)!.startsWith('localhost/') && !built ? { code: 1, stdout: '', stderr: '' } : ok(`${image} ${built}`)
+      if (args[0] === 'rm') {
+        fake.containers.delete(args.at(-1)!)
+        return ok()
+      }
+      return undefined
+    })
+    // The base image answers with its ID alone.
+    const { exec0 } = service as unknown as { exec0: (bin: string, args: string[]) => Promise<{ stdout: string }> }
+    Object.assign(service, { exec0: async (bin: string, args: string[]) => {
+      const result = await exec0(bin, args)
+      return args[1] === 'inspect' && args[3] === '{{.Id}}' ? { ...result, stdout: image } : result
+    } })
+    const builds = () => fake.calls.filter(a => a[0] === 'build').length
+    fake.containers.delete(name)
+    await command(service)
+    await service.destroyContainer('adf-mcp')
+    await service.ensureRunning()
+    expect(builds()).toBe(1)
+    fake.add({ name, agentId: id, agentName: 'test' })
+    await service.rebuildContainer(name)
+    expect(builds()).toBe(2)
+    await service.rebuildContainer('adf-mcp')
+    expect(builds()).toBe(3)
     service.beginShutdown()
   })
 })
