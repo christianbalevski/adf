@@ -242,6 +242,7 @@ export function registrationFromRegistryEntry(entry: McpRegistryEntry, id: strin
       repo: entry.repo,
       env: envKeys.map((k) => ({ key: k, value: '' })),
       ...(entry.oauth ? { oauth: true } : {}),
+      ...(entry.oauth && entry.oauthScopes?.length ? { oauthScopes: entry.oauthScopes } : {}),
       // The owner's OAuth client file, for an endpoint without dynamic client registration.
       ...(entry.oauth && entry.credentialFiles?.length ? { credentialFiles: entry.credentialFiles } : {}),
       // Dual-mode: even when oauth is the default, seed the bearer/header env so

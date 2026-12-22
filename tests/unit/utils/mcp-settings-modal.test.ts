@@ -85,6 +85,13 @@ describe('registrationFromRegistryEntry (args + HTTP entries)', () => {
     expect(registrationFromRegistryEntry({ ...base, url: 'https://mcp.example.test/mcp', credentialFiles: files }, 'mcp:t').credentialFiles).toBeUndefined()
   })
 
+  it('HTTP OAuth entry carries its scopes to the registration; without OAuth it has none', () => {
+    const url = 'https://mcp.example.test/mcp'
+    expect(registrationFromRegistryEntry({ ...base, url, oauth: true, oauthScopes: ['a', 'b'] }, 'mcp:t').oauthScopes).toEqual(['a', 'b'])
+    expect(registrationFromRegistryEntry({ ...base, url, oauthScopes: ['a'] }, 'mcp:t').oauthScopes).toBeUndefined()
+    expect('oauthScopes' in registrationFromRegistryEntry({ ...base, url, oauth: true }, 'mcp:t')).toBe(false)
+  })
+
   it('stdio entry carries args verbatim, placeholders included', () => {
     const registration = registrationFromRegistryEntry(
       { ...base, npmPackage: '@x/mcp', args: ['--repository', '{repo-path}'] },

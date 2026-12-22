@@ -523,11 +523,16 @@ describe('startOAuthCallbackServer', () => {
  * client_secret_post / client_secret_basic only, and a token endpoint that
  * rejects any request without the client secret.
  */
-async function startSecretAS(client: { id: string; secret: string }, { rejectClient = false }: { rejectClient?: boolean } = {}) {
+async function startSecretAS(client: { id: string; secret: string }, { scopesSupported, rejectClient = false }: { scopesSupported?: string[]; rejectClient?: boolean } = {}) {
   const hits = { token: 0, grants: [] as string[], withSecret: [] as boolean[] }
   let origin = ''
   const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
     const url = new URL(req.url ?? '/', origin)
+    if (scopesSupported && url.pathname === '/.well-known/oauth-protected-resource') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ resource: origin, authorization_servers: [origin], scopes_supported: scopesSupported }))
+      return
+    }
     if (url.pathname === '/.well-known/oauth-authorization-server') {
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(JSON.stringify({
@@ -687,6 +692,22 @@ describe('owner-supplied OAuth client (authorization server without dynamic regi
 
     await expect(auth(provider, { serverUrl: as.origin })).rejects.toThrow('client_secret is missing')
     expect(as.hits.withSecret).toEqual([false])
+  })
+
+  it('requests the configured scopes, not every scope the server lists; without any it requests the listed ones as before', async () => {
+    const scopesAsked: (string | null)[] = []
+    const io: McpHttpOAuthIO = {
+      openUrl: async (authUrl: string) => { scopesAsked.push(new URL(authUrl).searchParams.get('scope')); await browserIO().openUrl(authUrl) },
+      log: () => {},
+    }
+    for (const scopes of [['read'], undefined]) {
+      const as = await startSecretAS(client, { scopesSupported: ['read', 'write', 'admin'] })
+      toClose.push(as)
+      const store = makeStore()
+      await saveOwnerOAuthClient(store, as.origin, { client_id: client.id, client_secret: client.secret })
+      expect(await runMcpHttpOAuthFlow(as.origin, store, io, { scopes })).toEqual({ authorized: true })
+    }
+    expect(scopesAsked).toEqual(['read', 'read write admin'])
   })
 
   it('saveOwnerOAuthClient keeps tokens for the same client and drops them for a different one', async () => {

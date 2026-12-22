@@ -415,7 +415,8 @@ export async function runMcpHttpOAuthFlow(
   try {
     log(`[MCP][oauth] Starting authorization for ${urlWithoutQuery(serverUrl)}`)
     const { auth } = mcpAuth()
-    const r1: AuthResult = await auth(provider, { serverUrl, fetchFn })
+    // Without an explicit scope the SDK requests every scope the server lists.
+    const r1: AuthResult = await auth(provider, { serverUrl, scope: provider.clientMetadata.scope, fetchFn })
     if (r1 === 'AUTHORIZED') {
       // Valid token/refresh already in the store — nothing interactive to do.
       log('[MCP][oauth] Already authorized (existing token/refresh) — no browser step')
