@@ -16,6 +16,7 @@
  * manager, and unit tests.
  */
 import { AdfOAuthClientProvider, type McpHttpOAuthIO } from './mcp-http-oauth'
+import type { McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import type { McpOAuthStore } from './mcp-oauth.types'
 import type { McpServerConfig } from '../../shared/types/adf-v02.types'
 import type { McpOAuthProviderFactory } from './mcp-client-manager'
@@ -63,9 +64,10 @@ export const SILENT_OAUTH_REDIRECT_PLACEHOLDER = 'http://127.0.0.1/adf-oauth-sil
  *   disables oauth for that server (the connect then fails plainly on 401).
  * @param io  Injected IO — defaults to {@link SILENT_OAUTH_IO}. Only override in
  *   the interactive Settings path (never for a runtime connect).
- * @param resolveOpts  Optional per-config clientId/scopes (e.g. an allowlisted
- *   static client id from the registration). For DCR remotes these are unset and
- *   the stored client registration is used.
+ * @param resolveOpts  Optional per-config client options. The connect factories
+ *   pass only the registration's owner client file, so a missing owner client
+ *   fails plainly instead of attempting dynamic registration. For DCR remotes
+ *   these are unset and the stored client registration is used.
  */
 /**
  * Synthetic approval name for an agent-loop-triggered interactive OAuth sign-in.
@@ -160,7 +162,7 @@ export async function gateInteractiveOAuthSignIn(params: GateInteractiveOAuthSig
 export function buildOAuthProviderFactory(
   resolveStore: (cfg: McpServerConfig) => McpOAuthStore | undefined,
   io: McpHttpOAuthIO = SILENT_OAUTH_IO,
-  resolveOpts?: (cfg: McpServerConfig) => { clientId?: string; scopes?: string[] },
+  resolveOpts?: (cfg: McpServerConfig) => McpHttpOAuthClientOpts,
 ): McpOAuthProviderFactory {
   return (cfg) => {
     if (!cfg.oauth || !cfg.url) return undefined
@@ -170,6 +172,7 @@ export function buildOAuthProviderFactory(
     return new AdfOAuthClientProvider(cfg.url, store, io, {
       clientId: extra.clientId,
       scopes: extra.scopes,
+      clientFile: extra.clientFile,
       // Non-empty placeholder — MUST NOT be '' (see
       // SILENT_OAUTH_REDIRECT_PLACEHOLDER): an empty redirectUrl makes the SDK
       // treat this as a non-interactive provider and break silent refresh. This

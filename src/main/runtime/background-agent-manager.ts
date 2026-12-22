@@ -56,7 +56,7 @@ import type { SettingsService } from '../services/settings.service'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
 import type { AgentState, BackgroundAgentStatus, BackgroundAgentEvent, McpServerRegistration, AdapterRegistration, ProviderConfig } from '../../shared/types/ipc.types'
-import { pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
+import { oauthClientOpts, ownerClientFile, pinServerConfigToRegistration, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import type { CreateAdapterFn } from '../../shared/types/channel-adapter.types'
 import { loadBuiltInAdapter } from '../adapters/built-in-loaders'
 import { mapWithConcurrency, withDeadline } from '../utils/concurrency'
@@ -113,8 +113,8 @@ export interface BackgroundManagedAgent {
 export interface McpHttpOAuthSignInContext {
   serverName: string
   url: string
-  oauthClientId?: string
-  oauthScopes?: string[]
+  /** The server's client options (oauthClientOpts). */
+  oauth: McpHttpOAuthClientOpts
   /** The agent-sealed store the runner seals the freshly-signed-in token into. */
   agentStore: AgentKeystoreOAuthStore
 }
@@ -155,8 +155,7 @@ export async function maybeGateBackgroundOAuthSignIn(params: {
   agentStore: AgentKeystoreOAuthStore
   /** undefined in a headless host → stay silent. */
   signIn?: McpHttpOAuthSignInRunner
-  oauthClientId?: string
-  oauthScopes?: string[]
+  oauthClient?: McpHttpOAuthClientOpts
   log?: (level: 'info' | 'warn', message: string) => void
 }): Promise<void> {
   const { serverName, url, executor, agentStore, signIn } = params
@@ -172,8 +171,7 @@ export async function maybeGateBackgroundOAuthSignIn(params: {
     runInteractiveFlow: () => signIn({
       serverName,
       url,
-      oauthClientId: params.oauthClientId,
-      oauthScopes: params.oauthScopes,
+      oauth: params.oauthClient ?? {},
       agentStore,
     }),
     log: params.log,
@@ -1233,6 +1231,8 @@ export class BackgroundAgentManager extends EventEmitter {
     // matching resolveMcpEnvVars/materializeCredentialFiles below.
     const oauthProviderFactory = buildOAuthProviderFactory((cfg) =>
       resolveOAuthStoreForConnect({ agentStore: new AgentKeystoreOAuthStore(workspace, cfg.name, derivedKey ?? null) }),
+    undefined,
+    (cfg) => ({ clientFile: ownerClientFile(((this.settings.get('mcpServers') as McpServerRegistration[] | undefined) ?? []).find(r => r.name === cfg.name)) }),
     )
     const mgr = new McpClientManager(scratchDir, oauthProviderFactory)
     const mcpManager: McpClientManager | null = mgr
@@ -1323,7 +1323,6 @@ export class BackgroundAgentManager extends EventEmitter {
         if (connCfg.oauth && connCfg.url) {
           const live = liveManaged
           const executor = live && this.agents.get(filePath) === live ? live.executor : null
-          const oauthReg = reg as { oauthClientId?: string; oauthScopes?: string[] } | undefined
           await maybeGateBackgroundOAuthSignIn({
             serverName: connCfg.name,
             url: connCfg.url,
@@ -1332,8 +1331,7 @@ export class BackgroundAgentManager extends EventEmitter {
             executor,
             agentStore: new AgentKeystoreOAuthStore(workspace, connCfg.name, derivedKey ?? null),
             signIn: this.mcpHttpOAuthSignIn,
-            oauthClientId: oauthReg?.oauthClientId,
-            oauthScopes: oauthReg?.oauthScopes,
+            oauthClient: oauthClientOpts(reg),
             log: (level, message) => {
               console.log(`[BackgroundAgent][MCP] ${message}`)
               try { workspace.insertLog(level, 'mcp', 'oauth_signin', connCfg.name, message) } catch { /* non-fatal */ }

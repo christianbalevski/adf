@@ -4,7 +4,7 @@ import type { McpServerRegistration, McpServerStatusEvent } from '../../../share
 import { findEntryIn } from '../../../shared/constants/mcp-registry'
 import { useMcpRegistryStore } from '../../stores/mcp-registry.store'
 import { BrandIcon } from './BrandIcon'
-import { isRegistrationAgentVisible, sameExecutableIdentity } from '../../../shared/utils/mcp-config'
+import { isRegistrationAgentVisible, ownerClientFile, sameExecutableIdentity } from '../../../shared/utils/mcp-config'
 import { McpAddServerModal, HOST_BOUNDARY_TEXT, authNeedsSignIn, hasEmptyRequiredKeys, registryEntryFor, isOAuthEntry, oauthNeedsSignIn } from './McpAddServerModal'
 import { builtInManagedServer, installManagedMcpPackage } from './runtime-mcp-servers'
 import { ComputeNeededSheet } from './ComputeNeededSheet'
@@ -477,7 +477,7 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
                         any non-OAuth row, falls through to the keys/verified
                         logic below; unknown status shows nothing. */}
                     {isOAuthRow && signedIn === true ? (
-                      <Tooltip tip="Signed in via browser OAuth. Use Sign out to clear the stored token.">
+                      <Tooltip tip={`Signed in via browser OAuth. Use Sign out to clear the stored token${ownerClientFile(reg) ? ' and OAuth client file' : ''}.`}>
                         <span className="text-[9px] px-1 py-0.5 bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 rounded font-medium">
                           Signed in
                         </span>
@@ -502,7 +502,7 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
                   </div>
                   <div className="flex items-center shrink-0">
                     {isOAuthRow && signedIn === true && (
-                      <Tooltip tip="Sign out. Clears the stored token.">
+                      <Tooltip tip={`Sign out. Clears the stored token${ownerClientFile(reg) ? ' and OAuth client file' : ''}.`}>
                         <button
                           onClick={(e) => { e.stopPropagation(); handleOAuthSignOut(reg) }}
                           className="p-1 text-[var(--adf-ui-text-subtle)] hover:text-neutral-600 dark:hover:text-neutral-200"

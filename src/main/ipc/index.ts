@@ -177,7 +177,7 @@ import { resolveContainerCommand } from '../services/container-command-resolver'
 import { ExternalExecutionService } from '../services/external-execution.service'
 import { syncDiscoveredMcpTools, resyncServerTools, diffMcpServerNames } from '../services/mcp-tool-sync'
 import { pickFresherConfig } from '../runtime/config-freshness'
-import { pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
+import { oauthClientOpts, ownerClientFile, pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
 import type { AdapterAgentStatus } from '../../shared/types/channel-adapter.types'
 import { WsConnectionManager } from '../services/ws-connection-manager'
@@ -1909,10 +1909,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   // (mirrors setMcpAuthPreflight injection — Electron wiring stays in ipc).
   backgroundAgentManager.setMcpHttpOAuthSignIn(async (ctx) => {
     const appStore = getAppOAuthStore().forServer(ctx.serverName)
-    const flow = await runMcpHttpOAuthFlow(ctx.url, appStore, studioOAuthIO, {
-      clientId: ctx.oauthClientId,
-      scopes: ctx.oauthScopes,
-    })
+    const flow = await runMcpHttpOAuthFlow(ctx.url, appStore, studioOAuthIO, ctx.oauth)
     if (!flow.authorized) {
       console.warn(`[MCP] Background OAuth sign-in for "${ctx.serverName}" did not complete: ${flow.error ?? 'unknown'}`)
       return false
@@ -3838,9 +3835,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       try {
         if (getMainWindow()) {
           const regs = (settings.get('mcpServers') as McpServerRegistration[] | undefined) ?? []
-          const reg = regs.find((r) => r.name === cfg.name) as
-            | { oauthClientId?: string; oauthScopes?: string[] }
-            | undefined
+          const reg = regs.find((r) => r.name === cfg.name)
           const url = cfg.url
           await gateInteractiveOAuthSignIn({
             server: { name: cfg.name, url },
@@ -3850,10 +3845,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
             isAlreadySignedIn: async () => !!(await appStore.get(url))?.tokens,
             runInteractiveFlow: async () => {
               console.log(`[MCP] OAuth sign-in approved for "${cfg.name}" — opening browser for authorization.`)
-              const flow = await runMcpHttpOAuthFlow(url, appStore, studioOAuthIO, {
-                clientId: reg?.oauthClientId,
-                scopes: reg?.oauthScopes,
-              })
+              const flow = await runMcpHttpOAuthFlow(url, appStore, studioOAuthIO, oauthClientOpts(reg))
               if (!flow.authorized) {
                 console.warn(`[MCP] OAuth sign-in for "${cfg.name}" did not complete: ${flow.error ?? 'unknown'}`)
                 return false
@@ -4344,6 +4336,8 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
         agentStore: new AgentKeystoreOAuthStore(capturedWorkspace, cfg.name, capturedDerivedKey),
         appStore: getAppOAuthStore().forServer(cfg.name),
       }),
+      undefined,
+      (cfg) => ({ clientFile: ownerClientFile(getMcpRegistrationsForAttach().find((r) => r.name === cfg.name)) }),
     )
     const mcpManager = new McpClientManager(newScratchDir, mcpOAuthProviderFactory)
     // The owner's restart takes the agent's own reconnect path, so a server

@@ -259,7 +259,7 @@ export function setupChecklist(
   const requiredFiles = (draft.credentialFiles ?? []).filter((f) => f.required && !bundledPaths.has(f.path)).map((f) => f.path)
   const envDone = draft.credentialStorage === 'agent' ||
     requiredEnv.every((k) => (draft.env ?? []).some((e) => e.key === k && !!e.value))
-  const filesDone = !!draft.lastVerifiedAt || requiredFiles.every((p) => !!filePayloads[p])
+  const filesDone = credentialFilesStored(draft, signedIn) || requiredFiles.every((p) => !!filePayloads[p])
   return {
     placeholderArgs,
     requiredEnv,
@@ -274,6 +274,14 @@ export function placeholderLabel(arg: string): string {
   const token = arg.match(REGISTRY_ARG_PLACEHOLDER_RE)?.[0].slice(1, -1) ?? arg
   const words = token.replace(/-/g, ' ')
   return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/**
+ * Whether a verified server's credential files are still stored. An OAuth
+ * server keeps its client file with its sign-in, so Sign out removes both.
+ */
+export function credentialFilesStored(draft: Pick<McpServerRegistration, 'lastVerifiedAt' | 'oauth'>, signedIn: boolean | undefined): boolean {
+  return !!draft.lastVerifiedAt && !(draft.oauth && signedIn === false)
 }
 
 /**
@@ -675,7 +683,7 @@ function McpAddServerModalBody({ open, onClose, editing, existingServers, hostAc
   const optionalFiles = (draft?.credentialFiles ?? []).filter((f) => !f.required && !bundledPaths.has(f.path))
 
   const placeholderArgCount = checklist?.placeholderArgs.length ?? 0
-  const showDetailsStep = !catalogEntry || placeholderArgCount > 0 || stepEnvCount > 0 || (!isHttp && requiredFiles.length > 0)
+  const showDetailsStep = !catalogEntry || placeholderArgCount > 0 || stepEnvCount > 0 || ((!isHttp || isOAuth) && requiredFiles.length > 0)
   const detailsTitle = !catalogEntry ? 'Server'
     : placeholderArgCount === 0 && stepEnvCount === 0 ? (requiredFiles.length === 1 ? 'Credential file' : 'Credential files')
       : placeholderArgCount === 0 && requiredFiles.length === 0 ? (stepEnvCount === 1 ? 'Environment variable' : 'Environment variables')
@@ -736,7 +744,7 @@ function McpAddServerModalBody({ open, onClose, editing, existingServers, hostAc
     const base = f.path.split('/').pop()
     const status = payload
       ? `${payload.fileName} · ${payload.size < 2048 ? `${payload.size} B` : `${Math.round(payload.size / 1024)} KiB`}`
-      : draft?.lastVerifiedAt ? 'Stored' : bundledPaths.has(f.path) ? 'Built-in client, used only if no client file exists yet' : f.required ? 'Not chosen' : 'Created by the server'
+      : draft && credentialFilesStored(draft, draftSignedIn(draft, editing, signedIn)) ? 'Stored' : bundledPaths.has(f.path) ? 'Built-in client, used only if no client file exists yet' : f.required ? 'Not chosen' : 'Created by the server'
     return (
       <div key={f.path} className="flex items-center justify-between gap-2">
         <Tooltip tip={f.path} className="min-w-0">
@@ -1123,7 +1131,7 @@ function McpAddServerModalBody({ open, onClose, editing, existingServers, hostAc
                   </button>
                 </p>
               )}
-              {catalogEntry && !isHttp && requiredFiles.map(fileRow)}
+              {catalogEntry && (!isHttp || isOAuth) && requiredFiles.map(fileRow)}
               {!catalogEntry && hasPlaceholders && (
                 <p className="text-[10px] text-amber-600 dark:text-amber-400">
                   Replace {unresolvedPlaceholders.join(', ')} before connecting.

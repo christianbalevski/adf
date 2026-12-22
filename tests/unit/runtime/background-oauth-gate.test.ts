@@ -53,8 +53,7 @@ describe('maybeGateBackgroundOAuthSignIn', () => {
       executor,
       agentStore,
       signIn,
-      oauthClientId: 'client-123',
-      oauthScopes: ['read', 'write'],
+      oauthClient: { clientId: 'client-123', scopes: ['read', 'write'], clientFile: 'client.json' },
     })
 
     // Synthetic 'mcp_oauth_signin' approval → canAlwaysApprove:false (no
@@ -68,8 +67,7 @@ describe('maybeGateBackgroundOAuthSignIn', () => {
     expect(signIn).toHaveBeenCalledWith({
       serverName: 'remote-y',
       url: HTTP_URL,
-      oauthClientId: 'client-123',
-      oauthScopes: ['read', 'write'],
+      oauth: { clientId: 'client-123', scopes: ['read', 'write'], clientFile: 'client.json' },
       agentStore,
     })
   })

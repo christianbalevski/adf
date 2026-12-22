@@ -50,7 +50,7 @@ import { shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReaso
 import { resolveContainerCommand } from '../services/container-command-resolver'
 import { syncDiscoveredMcpTools, resyncServerTools, diffMcpServerNames } from '../services/mcp-tool-sync'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
-import { pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
+import { oauthClientOpts, ownerClientFile, pinServerConfigToRegistration, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
 import type { AdapterRegistration, ChannelAdapter, CreateAdapterFn } from '../../shared/types/channel-adapter.types'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations, withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
@@ -661,6 +661,8 @@ export class AgentRuntimeBuilder {
     // (prepareHttpOAuth). Reads use the agent's current derived key.
     const oauthProviderFactory = buildOAuthProviderFactory((cfg) =>
       resolveOAuthStoreForConnect({ agentStore: new AgentKeystoreOAuthStore(workspace, cfg.name, keyRef.current) }),
+    undefined,
+    (cfg) => ({ clientFile: ownerClientFile(this.getMcpRegistrations().find(r => r.name === cfg.name)) }),
     )
     const manager = new McpClientManager(scratchDir, oauthProviderFactory)
     const initialConnections = new Map<string, AbortController>()
@@ -1225,7 +1227,6 @@ export class AgentRuntimeBuilder {
     }
 
     if (params.signal.aborted) return 'unknown'
-    const reg = params.registration as { oauthClientId?: string; oauthScopes?: string[] } | undefined
     const gateExecutor = executor && params.restoreState
       ? { requestApproval: (n: string, i: unknown, o?: { canAlwaysApprove?: boolean }) => executor.requestApproval(n, i, { ...o, restoreState: true }) }
       : executor
@@ -1237,8 +1238,7 @@ export class AgentRuntimeBuilder {
         runInteractiveFlow: () => params.signal.aborted ? Promise.resolve(false) : this.runInteractiveOAuthFlow({
           serverName,
           url,
-          clientId: reg?.oauthClientId,
-          scopes: reg?.oauthScopes,
+          oauth: oauthClientOpts(params.registration),
           executor: executor!,
           agentStore,
           appStore,
@@ -1262,8 +1262,7 @@ export class AgentRuntimeBuilder {
   private async runInteractiveOAuthFlow(params: {
     serverName: string
     url: string
-    clientId?: string
-    scopes?: string[]
+    oauth: McpHttpOAuthClientOpts
     executor: AgentExecutor
     agentStore: AgentKeystoreOAuthStore
     appStore: McpOAuthStore | null
@@ -1318,8 +1317,7 @@ export class AgentRuntimeBuilder {
     let flow: { authorized: boolean; error?: string }
     try {
       flow = await this.mcpHttpOAuthFlow(url, appStore ?? agentStore, io, {
-        clientId: params.clientId,
-        scopes: params.scopes,
+        ...params.oauth,
         signal: controller.signal,
       })
     } catch (err) {

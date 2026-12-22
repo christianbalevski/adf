@@ -7,6 +7,8 @@ import {
   AdfOAuthClientProvider,
   startOAuthCallbackServer,
   runMcpHttpOAuthFlow,
+  parseOAuthClientFile,
+  saveOwnerOAuthClient,
   type McpHttpOAuthIO,
 } from '../../../src/main/services/mcp-http-oauth'
 import {
@@ -515,3 +517,216 @@ describe('startOAuthCallbackServer', () => {
     await expect(server.waitForCode).rejects.toThrow(/timed out/i)
   })
 })
+
+/**
+ * Mock authorization server shaped like Google's: no registration endpoint,
+ * client_secret_post / client_secret_basic only, and a token endpoint that
+ * rejects any request without the client secret.
+ */
+async function startSecretAS(client: { id: string; secret: string }, { rejectClient = false }: { rejectClient?: boolean } = {}) {
+  const hits = { token: 0, grants: [] as string[], withSecret: [] as boolean[] }
+  let origin = ''
+  const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
+    const url = new URL(req.url ?? '/', origin)
+    if (url.pathname === '/.well-known/oauth-authorization-server') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({
+        issuer: origin,
+        authorization_endpoint: `https://127.0.0.1:${new URL(origin).port}/authorize`,
+        token_endpoint: `${origin}/token`,
+        response_types_supported: ['code'],
+        grant_types_supported: ['authorization_code', 'refresh_token'],
+        code_challenge_methods_supported: ['S256'],
+        token_endpoint_auth_methods_supported: ['client_secret_post', 'client_secret_basic'],
+      }))
+      return
+    }
+    if (url.pathname === '/token' && req.method === 'POST') {
+      hits.token++
+      const params = new URLSearchParams(await readBody(req))
+      hits.grants.push(params.get('grant_type') ?? '')
+      const basic = req.headers.authorization?.startsWith('Basic ')
+        ? Buffer.from(req.headers.authorization.slice(6), 'base64').toString('utf8')
+        : ''
+      const ok = basic === `${client.id}:${client.secret}`
+        || (params.get('client_id') === client.id && params.get('client_secret') === client.secret)
+      hits.withSecret.push(ok)
+      if (!ok) {
+        res.writeHead(rejectClient ? 401 : 400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(rejectClient ? { error: 'invalid_client' } : { error: 'invalid_request', error_description: 'client_secret is missing.' }))
+        return
+      }
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ access_token: `access-${hits.token}`, token_type: 'Bearer', expires_in: 3600, refresh_token: `refresh-${hits.token}` }))
+      return
+    }
+    res.writeHead(404)
+    res.end()
+  })
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r))
+  origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+  return {
+    origin,
+    hits,
+    close: () => new Promise<void>((r) => {
+      ;(server as unknown as { closeAllConnections?: () => void }).closeAllConnections?.()
+      server.close(() => r())
+    }),
+  }
+}
+
+/** The browser hop: follow the authorization URL straight to the loopback callback. */
+const browserIO = (): McpHttpOAuthIO => ({
+  openUrl: async (authUrl: string) => {
+    const u = new URL(authUrl)
+    await fetch(`${u.searchParams.get('redirect_uri')}?code=the-code&state=${encodeURIComponent(u.searchParams.get('state')!)}`)
+  },
+  log: () => {},
+})
+
+describe('owner-supplied OAuth client (authorization server without dynamic registration)', () => {
+  const client = { id: 'owner-client.apps.googleusercontent.com', secret: 'owner-secret' }
+
+  it('first exchange: sends the stored client secret and is authorized', async () => {
+    const as = await startSecretAS(client)
+    toClose.push(as)
+    const store = makeStore()
+    await saveOwnerOAuthClient(store, as.origin, { client_id: client.id, client_secret: client.secret })
+
+    expect(await runMcpHttpOAuthFlow(as.origin, store, browserIO())).toEqual({ authorized: true })
+    expect(as.hits.grants).toEqual(['authorization_code'])
+    expect(as.hits.withSecret).toEqual([true])
+    expect(store.map.get(as.origin)?.tokens?.access_token).toBe('access-1')
+    expect(store.map.get(as.origin)?.clientInformation).toEqual({ client_id: client.id, client_secret: client.secret })
+  })
+
+  it('a server that requires a client file: with none stored (after sign out) the flow asks for it and never opens the browser', async () => {
+    const as = await startSecretAS(client)
+    toClose.push(as)
+    const store = makeStore()
+    await saveOwnerOAuthClient(store, as.origin, { client_id: client.id, client_secret: client.secret })
+    expect(await runMcpHttpOAuthFlow(as.origin, store, browserIO(), { clientFile: 'client.json' })).toEqual({ authorized: true })
+
+    await store.invalidate(as.origin, 'all') // Sign out
+    const opened: string[] = []
+    const io: McpHttpOAuthIO = { openUrl: async (u: string) => { opened.push(u) }, log: () => {} }
+    expect(await runMcpHttpOAuthFlow(as.origin, store, io, { clientFile: 'client.json' }))
+      .toEqual({ authorized: false, error: 'client.json is not stored. Choose it again in ADF Studio Settings → MCP Servers.' })
+    expect(opened).toEqual([])
+    expect(as.hits.token).toBe(1)
+  })
+
+  it('a server that rejects the stored client mid sign-in (deleted client, reset secret) says so and asks for a current file, not dynamic registration', async () => {
+    const as = await startSecretAS(client, { rejectClient: true })
+    toClose.push(as)
+    const store = makeStore()
+    await saveOwnerOAuthClient(store, as.origin, { client_id: client.id, client_secret: 'reset-secret' })
+    const rec = store.map.get(as.origin)!
+    store.map.set(as.origin, { ...rec, tokens: { access_token: 'old', token_type: 'Bearer', refresh_token: 'r' } })
+    const opened: string[] = []
+    const io: McpHttpOAuthIO = { openUrl: async (u: string) => { opened.push(u) }, log: () => {} }
+
+    // The refresh gets invalid_client; the SDK clears the client and retries.
+    expect(await runMcpHttpOAuthFlow(as.origin, store, io, { clientFile: 'client.json' }))
+      .toEqual({ authorized: false, error: 'The authorization server rejected the OAuth client in client.json. Choose a current client file in ADF Studio Settings → MCP Servers.' })
+    expect(as.hits.grants).toEqual(['refresh_token'])
+    expect(opened).toEqual([])
+  })
+
+  it('a connect without the owner client stored fails plainly instead of attempting dynamic registration', async () => {
+    const as = await startSecretAS(client)
+    toClose.push(as)
+    const provider = buildOAuthProviderFactory(() => makeStore(), { openUrl: () => {}, log: () => {} }, () => ({ clientFile: 'client.json' }))(
+      { name: 'srv', transport: 'http', url: as.origin, oauth: true } as never)!
+    await expect(auth(provider, { serverUrl: as.origin })).rejects.toThrow('client.json is not stored. Choose it again in ADF Studio Settings → MCP Servers.')
+    expect(as.hits.token).toBe(0)
+  })
+
+  it('first exchange: a client without its secret is rejected by the token endpoint and stores no token', async () => {
+    const as = await startSecretAS(client)
+    toClose.push(as)
+    const store = makeStore()
+    await saveOwnerOAuthClient(store, as.origin, { client_id: client.id })
+
+    const result = await runMcpHttpOAuthFlow(as.origin, store, browserIO())
+    expect(result.authorized).toBe(false)
+    expect(result.error).toContain('client_secret is missing')
+    expect(as.hits.withSecret).toEqual([false])
+    expect(store.map.get(as.origin)?.tokens).toBeUndefined()
+  })
+
+  it('refresh: the silent connect provider sends the stored client secret', async () => {
+    const as = await startSecretAS(client)
+    toClose.push(as)
+    const store = makeStore()
+    await saveOwnerOAuthClient(store, as.origin, { client_id: client.id, client_secret: client.secret })
+    const rec = store.map.get(as.origin)!
+    store.map.set(as.origin, { ...rec, tokens: { access_token: 'stale', token_type: 'Bearer', refresh_token: 'seed-refresh' } })
+
+    const openUrl = vi.fn()
+    const provider = buildOAuthProviderFactory(() => store, { openUrl, log: () => {} })({ name: 'srv', transport: 'http', url: as.origin, oauth: true } as never)!
+
+    expect(await auth(provider, { serverUrl: as.origin })).toBe('AUTHORIZED')
+    expect(as.hits.grants).toEqual(['refresh_token'])
+    expect(as.hits.withSecret).toEqual([true])
+    expect(openUrl).not.toHaveBeenCalled()
+    expect(store.map.get(as.origin)?.tokens?.access_token).toBe('access-1')
+  })
+
+  it('refresh: without the secret the token endpoint rejects the refresh', async () => {
+    const as = await startSecretAS(client)
+    toClose.push(as)
+    const store = makeStore()
+    store.map.set(as.origin, {
+      updatedAt: Date.now(),
+      serverUrl: canonicalizeServerUrl(as.origin),
+      clientInformation: { client_id: client.id } as never,
+      tokens: { access_token: 'stale', token_type: 'Bearer', refresh_token: 'seed-refresh' },
+    })
+    const provider = buildOAuthProviderFactory(() => store, { openUrl: () => {}, log: () => {} })({ name: 'srv', transport: 'http', url: as.origin, oauth: true } as never)!
+
+    await expect(auth(provider, { serverUrl: as.origin })).rejects.toThrow('client_secret is missing')
+    expect(as.hits.withSecret).toEqual([false])
+  })
+
+  it('saveOwnerOAuthClient keeps tokens for the same client and drops them for a different one', async () => {
+    const store = makeStore()
+    const url = 'https://mcp.example.test/mcp'
+    store.map.set(url, { updatedAt: 1, clientInformation: { client_id: 'a' } as never, tokens: { access_token: 't', token_type: 'Bearer' } })
+    await saveOwnerOAuthClient(store, url, { client_id: 'a', client_secret: 'new' })
+    expect(store.map.get(url)?.tokens?.access_token).toBe('t')
+    await saveOwnerOAuthClient(store, url, { client_id: 'b', client_secret: 's' })
+    expect(store.map.get(url)?.tokens).toBeUndefined()
+    expect(store.map.get(url)?.clientInformation).toEqual({ client_id: 'b', client_secret: 's' })
+  })
+})
+
+describe('parseOAuthClientFile', () => {
+  it("reads Google's Desktop (installed) client JSON and a flat client", () => {
+    expect(parseOAuthClientFile(JSON.stringify({ installed: { client_id: 'id', client_secret: 'sec', redirect_uris: ['http://localhost'] } })))
+      .toEqual({ client_id: 'id', client_secret: 'sec' })
+    expect(parseOAuthClientFile(JSON.stringify({ client_id: 'id' }))).toEqual({ client_id: 'id' })
+  })
+
+  it('rejects a Web application client and asks for a Desktop client', () => {
+    expect(() => parseOAuthClientFile(JSON.stringify({ web: { client_id: 'id', client_secret: 'SECRET' } })))
+      .toThrow('Not an OAuth client file: it is a Web application client; create a Desktop app client.')
+  })
+
+  it('rejects a Google service-account key and a gcloud credentials file, so a wrong file never replaces the client', () => {
+    const serviceAccount = { type: 'service_account', client_id: '1043210987654321', private_key: 'SECRET' }
+    const gcloud = { type: 'authorized_user', client_id: 'id.apps.googleusercontent.com', client_secret: 'SECRET', refresh_token: 'SECRET' }
+    for (const file of [serviceAccount, gcloud]) {
+      expect(() => parseOAuthClientFile(JSON.stringify(file)))
+        .toThrow('Not an OAuth client file: it is a service account or gcloud credentials file, not an OAuth client.')
+    }
+  })
+
+  it('rejects files that are not a client, without echoing their content', () => {
+    for (const bad of ['not json SECRET', '[]', JSON.stringify({ installed: { client_secret: 'SECRET' } }), JSON.stringify({ client_id: 'id', client_secret: 7 })]) {
+      expect(() => parseOAuthClientFile(bad)).toThrow(/^Not an OAuth client file/)
+      try { parseOAuthClientFile(bad) } catch (e) { expect((e as Error).message).not.toContain('SECRET') }
+    }
+  })
+})
+
