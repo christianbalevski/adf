@@ -5,6 +5,7 @@
 import type { CommandHandler, CommandContext, CommandResult } from './types'
 import type { ArgumentNode } from '../parser/ast'
 import { ok, err } from './types'
+import { DOCS_GUIDES_URL } from '../../../../shared/constants/adf-defaults'
 
 /** Discovery scope for who / ping / msg --agents. The mesh view is the whole
  *  point of discovery, so 'all' (local + remote peers) is the default; --local
@@ -57,6 +58,8 @@ const msgHandler: CommandHandler = {
     '  TAG',
     '',
     'Flags: --address, --attach, --subject, --thread, --parent',
+    '',
+    `Channel reference (telegram, slack, whatsapp, discord, email): fetch ${DOCS_GUIDES_URL}/channels.md`,
   ].join('\n'),
   category: 'messaging',
   // Tools are resolved per-subcommand below — a static ['msg_send'] would gate

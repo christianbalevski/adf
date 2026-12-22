@@ -814,7 +814,7 @@
       "message_meta": {
         "type": "object",
         "additionalProperties": {},
-        "description": "Metadata on the outer message. Always cleartext — visible to relays and intermediaries. Use for routing hints (e.g. { forward_to: \"did:key:...\" }), PoW proofs, TTL, priority."
+        "description": "Metadata on the outer message. Always cleartext — visible to relays and intermediaries. Use for routing hints (e.g. { forward_to: \"did:key:...\" }), PoW proofs, TTL, priority. Email: { reply_all: true, cc: [...], bcc: [...] }, see channels.md (linked in content_type)."
       }
     },
     "required": [

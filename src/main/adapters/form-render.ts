@@ -1,5 +1,6 @@
 import { parseFormHint, FORM_CONTENT_TYPE } from '../../shared/types/form-hints.types'
 import type { FormHint } from '../../shared/types/form-hints.types'
+import { DOCS_GUIDES_URL } from '../../shared/constants/adf-defaults'
 import { HTML_CONTENT_TYPE, htmlToPlainText } from './shared/html-content'
 import type { OutboundMessage } from '../../shared/types/channel-adapter.types'
 
@@ -25,7 +26,7 @@ export function parseFormJson(payload: string): FormHint {
   }
   const form = parseFormHint(json)
   if (!form) {
-    throw new TypedContentError(`content_type is ${FORM_CONTENT_TYPE} but content does not match the form schema (see msg_send's content_type parameter for the expected shape)`)
+    throw new TypedContentError(`content_type is ${FORM_CONTENT_TYPE} but content does not match the form schema (schema: fetch ${DOCS_GUIDES_URL}/channels.md)`)
   }
   return form
 }

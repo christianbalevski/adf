@@ -51,7 +51,7 @@ const InputSchema = z.object({
   message_meta: z
     .record(z.unknown())
     .optional()
-    .describe('Metadata on the outer message. Always cleartext — visible to relays and intermediaries. Use for routing hints (e.g. { forward_to: "did:key:..." }), PoW proofs, TTL, priority.')
+    .describe('Metadata on the outer message. Always cleartext — visible to relays and intermediaries. Use for routing hints (e.g. { forward_to: "did:key:..." }), PoW proofs, TTL, priority. Email: { reply_all: true, cc: [...], bcc: [...] }, see channels.md (linked in content_type).')
 })
 
 function isLoopbackUrlHost(hostname: string): boolean {
@@ -172,7 +172,7 @@ export class SendMessageTool implements Tool {
       if (!formCheck.success) {
         const issue = formCheck.error.issues[0]
         return {
-          content: `Invalid form content: ${issue ? `${issue.path.join('.')}: ${issue.message}` : 'schema mismatch'}. See the content_type parameter description for the expected shape.`,
+          content: `Invalid form content: ${issue ? `${issue.path.join('.')}: ${issue.message}` : 'schema mismatch'}. Form schema: fetch ${DOCS_GUIDES_URL}/channels.md`,
           isError: true
         }
       }
