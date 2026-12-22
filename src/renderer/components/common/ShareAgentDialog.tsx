@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { Dialog } from './Dialog'
+import { Tooltip } from './Tooltip'
 import { useBrowserSessionControls } from '../../utils/browser-session'
 import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
 import { useAppStore } from '../../stores/app.store'
@@ -8,8 +9,8 @@ import { OrbitalAvatar, useAgentAvatarMode } from '../orbital/OrbitalAvatar'
 import { agentAvatarEmoji } from '../orbital/agent-avatar'
 import { orbitalSeedFor } from '../orbital/orbital-seed'
 import { useShareDrag } from '../../hooks/useShareDrag'
-import { Button } from '../ui'
-import type { TrackedDirEntry } from '../../../shared/types/ipc.types'
+import { Button, SegmentedControl } from '../ui'
+import type { ShareContents, TrackedDirEntry } from '../../../shared/types/ipc.types'
 
 function flatten(entries: TrackedDirEntry[], out: TrackedDirEntry[] = []): TrackedDirEntry[] {
   for (const e of entries) {
@@ -26,12 +27,29 @@ function stem(file: TrackedDirEntry): string {
 /**
  * Share = send someone a copy of the file, the way you would a PDF. The
  * dialog shows the file to grab, a drawing of where it can go, and a save
- * button for the keyboard. What the copy contains is behind a disclosure:
- * the app enforces it, so most people never need to read it.
+ * button for the keyboard. History is left out unless the user picks it for
+ * this copy. The full contents are behind a disclosure: the app enforces them,
+ * so most people never need to read it.
  */
 export function ShareAgentDialog() {
   const target = useAppStore((s) => s.shareDialogFilePath)
   const closeShareDialog = useAppStore((s) => s.closeShareDialog)
+  return (
+    <Dialog open={target !== null} onClose={closeShareDialog} title="Share" wide>
+      {/* Mounted per open: the choice goes back to "Agent only" and a prepared copy is dropped. */}
+      {target !== null && <ShareAgentBody key={target} target={target} />}
+    </Dialog>
+  )
+}
+
+const HISTORY = [
+  'Chats, including cleared chats kept in the archive',
+  'Inbox and outbox messages',
+  'Tasks and logs',
+]
+
+function ShareAgentBody({ target }: { target: string }) {
+  const [contents, setContents] = useState<ShareContents>('agent')
   const filesByDir = useTrackedDirsStore((s) => s.filesByDir)
   const [saved, setSaved] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -39,25 +57,43 @@ export function ShareAgentDialog() {
   const browser = useBrowserSessionControls()
   const compact = useCompactWebLayout()
   const shareFile = compact && browser?.shareFile
-  const [prepared, setPrepared] = useState<{ path: string; file: File } | null>(null)
+  const [prepared, setPrepared] = useState<File | null>(null)
+  const [preparing, setPreparing] = useState(false)
+  // Bumped when the choice changes, so a copy still being prepared is dropped.
+  const prepareRun = useRef(0)
+  const chooseContents = (next: ShareContents) => {
+    if (next === contents) return
+    prepareRun.current++
+    setPrepared(null)
+    setPreparing(false)
+    setSaved(null)
+    setSaveError(null)
+    setContents(next)
+  }
   // Preparing a large snapshot can outlast iOS user activation. Offer the
   // actual share sheet on a fresh tap, and discard the copy on dismissal.
   const share = async (path: string) => {
     if (!shareFile) return
-    setSaving(true)
+    const run = ++prepareRun.current
+    const current = () => run === prepareRun.current
+    setPreparing(true)
     setSaveError(null)
     try {
-      if (prepared?.path === path) {
-        await navigator.share({ files: [prepared.file] })
-        setPrepared(null)
-      } else setPrepared({ path, file: await shareFile(path) })
+      if (prepared) {
+        await navigator.share({ files: [prepared] })
+        if (current()) setPrepared(null)
+      } else {
+        const file = await shareFile(path, contents)
+        if (current()) setPrepared(file)
+      }
     } catch (error) {
-      if (!(error instanceof Error && error.name === 'AbortError')) setSaveError('Could not share this file. Use Download copy instead.')
-    } finally { setSaving(false) }
+      if (!current() || (error instanceof Error && error.name === 'AbortError')) return
+      setSaveError(!prepared && error instanceof Error ? error.message : 'Could not share this file. Use Download copy instead.')
+    } finally { if (current()) setPreparing(false) }
   }
 
   const agents = useMemo(() => flatten(Object.values(filesByDir).flat()), [filesByDir])
-  const featured = useMemo(() => (target ? agents.find((a) => a.filePath === target) ?? null : null), [agents, target])
+  const featured = useMemo(() => agents.find((a) => a.filePath === target) ?? null, [agents, target])
   const others = useMemo(() => (featured ? agents.filter((a) => a.filePath !== featured.filePath) : agents), [agents, featured])
 
   const saveCopy = async (filePath: string) => {
@@ -65,7 +101,7 @@ export function ShareAgentDialog() {
     setSaved(null)
     setSaveError(null)
     try {
-      const r = await window.adfApi.saveShareCopy(filePath)
+      const r = await window.adfApi.saveShareCopy(filePath, contents)
       if (r.success) setSaved(r.filePath || (window.adfApi?.platform === 'web' ? 'your browser downloads' : 'a copy'))
       else if (r.error) setSaveError(r.error)
     } catch (err) {
@@ -79,85 +115,102 @@ export function ShareAgentDialog() {
   const seed = featured ? orbitalSeedFor({ did: featured.did, filePath: featured.filePath }) : null
   const icon = featured ? agentAvatarEmoji(featured.icon, featured.agentId || featured.filePath) : null
 
+  const busy = saving || preparing
+  const full = contents === 'full'
+
   return (
-    <Dialog open={target !== null} onClose={() => { setPrepared(null); closeShareDialog() }} title="Share" wide>
-      <div className="space-y-5">
-        <p className="text-[13px] leading-relaxed text-[var(--adf-ui-text-muted)]">
-          {shareFile ? 'Prepare a copy to send with another app, or download it to Files. The copy includes agent files and history.' : window.adfApi?.platform === 'web' ? 'Download a copy, then send it in Messages, Mail, Slack, or another app. The agent here does not change.' : 'Drag the file into Messages, Mail, Slack, or a folder to send a copy. The agent here does not change.'}
-        </p>
+    <div className="space-y-5">
+      <p className="text-[13px] leading-relaxed text-[var(--adf-ui-text-muted)]">
+        {shareFile ? 'Prepare a copy to send with another app, or download it to Files.' : window.adfApi?.platform === 'web' ? 'Download a copy, then send it in Messages, Mail, Slack, or another app. The agent here does not change.' : 'Drag the file into Messages, Mail, Slack, or a folder to send a copy. The agent here does not change.'}
+      </p>
 
-        {!compact && <ShareIllustration name={name} seed={seed} icon={icon} />}
+      <Tooltip className="inline-flex" tip="Agent only leaves out chats, messages, tasks, logs and the archive. Memory and files are in both.">
+        <SegmentedControl<ShareContents>
+          value={contents}
+          options={[
+            // A save already running keeps its choice, so the two cannot disagree.
+            { value: 'agent', label: 'Agent only', disabled: saving },
+            { value: 'full', label: 'With history', disabled: saving },
+          ]}
+          onChange={chooseContents}
+          ariaLabel="Copy contents"
+          size="default"
+        />
+      </Tooltip>
 
-        {featured ? (
-          <div className={compact ? 'flex flex-col items-stretch gap-3' : 'flex items-center gap-3'}>
-            <FileTile file={featured} seed={seed} icon={icon} />
-            {shareFile ? <Button variant="primary" loading={saving} onClick={() => void share(featured.filePath)}>
-              {prepared?.path === featured.filePath ? 'Share copy…' : 'Prepare to share'}
-            </Button> : <div className="min-w-0 flex-1 text-[12px] text-[var(--adf-ui-text-subtle)]">
-              {window.adfApi?.platform === 'web' ? 'Download this agent to share it.' : 'Drag to share.'}
-            </div>}
-            <Button size="compact" onClick={() => saveCopy(featured.filePath)} loading={saving}>
-              {window.adfApi?.platform === 'web' ? 'Download copy' : 'Save copy…'}
-            </Button>
-          </div>
-        ) : null}
+      {!compact && <ShareIllustration name={name} seed={seed} icon={icon} />}
 
-        {others.length > 0 && (
-          <div>
-            {featured && (
-              <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-[var(--adf-ui-text-subtle)]">
-                Other agents
-              </div>
-            )}
-            <div className="flex flex-wrap gap-2">
-              {others.map((a) => (
-                <SmallChip key={a.filePath} file={a} onSave={() => saveCopy(a.filePath)} />
-              ))}
+      {featured ? (
+        <div className={compact ? 'flex flex-col items-stretch gap-3' : 'flex items-center gap-3'}>
+          <FileTile file={featured} contents={contents} seed={seed} icon={icon} />
+          {shareFile ? <Button variant="primary" loading={busy} onClick={() => void share(featured.filePath)}>
+            {prepared ? 'Share copy…' : 'Prepare to share'}
+          </Button> : <div className="min-w-0 flex-1 text-[12px] text-[var(--adf-ui-text-subtle)]">
+            {window.adfApi?.platform === 'web' ? 'Download this agent to share it.' : 'Drag to share.'}
+          </div>}
+          <Button size="compact" onClick={() => saveCopy(featured.filePath)} loading={busy}>
+            {window.adfApi?.platform === 'web' ? 'Download copy' : 'Save copy…'}
+          </Button>
+        </div>
+      ) : null}
+
+      {others.length > 0 && (
+        <div>
+          {featured && (
+            <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wide text-[var(--adf-ui-text-subtle)]">
+              Other agents
             </div>
+          )}
+          <div className="flex flex-wrap gap-2">
+            {others.map((a) => (
+              <SmallChip key={a.filePath} file={a} contents={contents} disabled={busy} onSave={() => saveCopy(a.filePath)} />
+            ))}
           </div>
-        )}
-        {agents.length === 0 && (
-          <p className="text-[12px] text-[var(--adf-ui-text-subtle)]">No agents.</p>
-        )}
+        </div>
+      )}
+      {agents.length === 0 && (
+        <p className="text-[12px] text-[var(--adf-ui-text-subtle)]">No agents.</p>
+      )}
 
-        {saved && <p className="text-[12px] text-[var(--adf-ui-text-muted)]">Saved to {saved}</p>}
-        {saveError && <p className="text-[12px] text-[var(--adf-ui-danger)]">{saveError}</p>}
+      {saved && <p className="text-[12px] text-[var(--adf-ui-text-muted)]">Saved to {saved}</p>}
+      {saveError && <p role="alert" className="text-[12px] text-[var(--adf-ui-danger)]">{saveError}</p>}
 
-        <details className="group text-[12px]">
-          <summary className="cursor-pointer select-none text-[var(--adf-ui-text-subtle)] hover:text-[var(--adf-ui-text)]">
-            Copy contents
-          </summary>
-          <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <TravelColumn
-              title="Included"
-              tone="ok"
-              items={[
-                'Config and agent instructions',
-                'README, memory and files',
-                'Loop history',
-                'Lambdas, skills and tool settings',
-                'Provider names and base URLs (no keys)',
-              ]}
-            />
-            <TravelColumn
-              title="Left out"
-              tone="muted"
-              items={[
-                'Identity keys. The receiver claims a new identity',
-                'Provider keys and sign-ins kept in app settings',
-                'Credentials sealed to you, unless you set a share password; then they travel sealed and open only with it',
-              ]}
-            />
-          </div>
-        </details>
-      </div>
-    </Dialog>
+      <details className="group text-[12px]">
+        <summary className="cursor-pointer select-none text-[var(--adf-ui-text-subtle)] hover:text-[var(--adf-ui-text)]">
+          Copy contents
+        </summary>
+        <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <TravelColumn
+            title="Included"
+            tone="ok"
+            items={[
+              'Config and agent instructions',
+              'README, memory (mind.md) and files, including saved attachments',
+              'Timers and local tables',
+              'Lambdas, skills and tool settings',
+              'Provider names and base URLs (no keys)',
+              ...(full ? HISTORY : []),
+            ]}
+          />
+          <TravelColumn
+            title="Left out"
+            tone="muted"
+            items={[
+              ...(full ? [] : HISTORY),
+              'Identity keys. The receiver claims a new identity',
+              'Provider keys and sign-ins kept in app settings',
+              'Credentials sealed to you, unless you set a share password; then they travel sealed and open only with it',
+            ]}
+          />
+        </div>
+      </details>
+    </div>
   )
 }
 
 /** The draggable file, drawn like a document so it reads as "a file", not a button. */
-function FileTile({ file, seed, icon }: { file: TrackedDirEntry; seed: string | null; icon: string | null }) {
-  const drag = useShareDrag(file.filePath)
+function FileTile({ file, contents, seed, icon }: { file: TrackedDirEntry; contents: ShareContents; seed: string | null; icon: string | null }) {
+  const drag = useShareDrag(file.filePath, contents)
   return (
     <div
       {...drag}
@@ -172,8 +225,8 @@ function FileTile({ file, seed, icon }: { file: TrackedDirEntry; seed: string | 
   )
 }
 
-function SmallChip({ file, onSave }: { file: TrackedDirEntry; onSave: () => void }) {
-  const drag = useShareDrag(file.filePath)
+function SmallChip({ file, contents, disabled, onSave }: { file: TrackedDirEntry; contents: ShareContents; disabled: boolean; onSave: () => void }) {
+  const drag = useShareDrag(file.filePath, contents)
   return (
     <div
       {...drag}
@@ -184,9 +237,10 @@ function SmallChip({ file, onSave }: { file: TrackedDirEntry; onSave: () => void
       <button
         type="button"
         draggable={false}
+        disabled={disabled}
         onDragStart={(e) => { e.preventDefault(); e.stopPropagation() }}
         onClick={onSave}
-        className="ml-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--adf-ui-accent)] hover:bg-[var(--adf-ui-accent-subtle)]"
+        className="ml-1 rounded px-1.5 py-0.5 text-[11px] text-[var(--adf-ui-accent)] hover:bg-[var(--adf-ui-accent-subtle)] disabled:opacity-45"
       >
         Save…
       </button>

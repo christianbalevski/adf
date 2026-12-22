@@ -479,6 +479,35 @@ describe('daemon file routes: snapshots, export, save-as, import', () => {
     expect((await server.inject({ method: 'POST', url: '/files/save-as', payload: { path: a.filePath, destPath: dest } })).json().code).toBe('name_taken')
   })
 
+  it('a share copy carries history only as asked, and says which: header on the snapshot, field on save-as', async () => {
+    const root = tempDir('adf-files-')
+    const a = seedAgent(root, 'agent-1')
+    const ws = AdfWorkspace.open(a.filePath)
+    try { ws.getDatabase().appendLoopEntry('main', 'user', [{ type: 'text', text: 'MARK-HISTORY' }]) } finally { ws.close() }
+    const { server } = setup({ trackedDirectories: [root] })
+    const get = (query: string) => server.inject({ method: 'GET', url: `/files/snapshot?path=${q(a.filePath)}${query}` })
+
+    // Absent is what clients from before the parameter get: history included.
+    for (const [query, contents] of [['&mode=share&contents=agent', 'agent'], ['&contents=full', 'full'], ['&mode=share', 'full']]) {
+      const res = await get(query)
+      expect(res.statusCode, query).toBe(200)
+      expect(res.headers['x-adf-share-contents'], query).toBe(contents)
+      expect(res.rawPayload.includes('MARK-HISTORY'), query).toBe(contents === 'full')
+    }
+    expect((await get('&mode=share&contents=everything')).statusCode).toBe(400)
+    expect((await get('&mode=export&contents=agent')).statusCode).toBe(400)
+
+    const out = tempDir('adf-saveas-')
+    const saveAs = (name: string, contents?: unknown) =>
+      server.inject({ method: 'POST', url: '/files/save-as', payload: { path: a.filePath, destPath: join(out, name), contents } })
+    expect((await saveAs('clean.adf', 'agent')).json()).toMatchObject({ success: true, contents: 'agent' })
+    expect(readFileSync(join(out, 'clean.adf')).includes('MARK-HISTORY')).toBe(false)
+    expect((await saveAs('full.adf')).json()).toMatchObject({ success: true, contents: 'full' })
+    expect(readFileSync(join(out, 'full.adf')).includes('MARK-HISTORY')).toBe(true)
+    expect((await saveAs('other.adf', 'everything')).statusCode).toBe(400)
+    expect(existsSync(join(out, 'other.adf'))).toBe(false)
+  })
+
   it('save-as with overwrite refuses a destination open here as a document (409 document_open), leaving it as it was', async () => {
     const root = tempDir('adf-files-')
     const a = seedAgent(root, 'agent-1')

@@ -15835,6 +15835,7 @@ Operation `saveAgentFileAs` · bearer token
 | `path` | string | yes |  |
 | `destPath` | string | yes | Absolute .adf path on the daemon host; its folder must exist |
 | `mode` | `"share"` |  | Only `share`: the identity-free copy (signing keys, attestations and DID removed; credentials kept only behind a share password). A full copy would keep the agent's config.id and DID and pass review as the original; download one with GET /agents/{id}/export instead. Default `"share"`. |
+| `contents` | `"agent"` \| `"full"` |  | `agent` leaves out the agent's history (conversations of every loop, inbox, outbox, tasks, logs, audit, timer run counts); `full` keeps it. Files stay in both, message attachments included. Default `"full"`. |
 | `overwrite` | boolean |  | Default `false`. |
 
 ```json
@@ -15842,6 +15843,7 @@ Operation `saveAgentFileAs` · bearer token
   "path": "string",
   "destPath": "string",
   "mode": "share",
+  "contents": "full",
   "overwrite": false
 }
 ```
@@ -15864,7 +15866,8 @@ Example 200 (`application/json`):
 {
   "success": true,
   "filePath": "string",
-  "size": 0
+  "size": 0,
+  "contents": "agent"
 }
 ```
 
@@ -15874,7 +15877,7 @@ Example 200 (`application/json`):
 
 **Download a snapshot of an agent file**
 
-`share` (default): the identity-free copy Studio's Share and Save a copy… make. `export`: the whole file, which holds the agent's identity: local callers with this run's `X-ADF-Local-Proof` only, in every mode (403 `loopback_only` otherwise; see Local-only routes), and without its plain secrets (a legacy agent's plain `crypto:signing:private_key`, plain credential values; header `X-ADF-Export-Secrets: removed`) unless `includeSecrets=true` (`X-ADF-Export-Secrets: included`). Sealed rows, the public key, envelope descriptors and KDF parameters stay. Both are consistent while the agent runs (SQLite online backup) and travel as one file (rollback journal mode).
+`share` (default): the identity-free copy Studio's Share and Save a copy… make, without the agent's history when `contents=agent`. It is written from the rows it keeps: no deleted row stays readable in its free space. `export`: the whole file, which holds the agent's identity: local callers with this run's `X-ADF-Local-Proof` only, in every mode (403 `loopback_only` otherwise; see Local-only routes), and without its plain secrets (a legacy agent's plain `crypto:signing:private_key`, plain credential values; header `X-ADF-Export-Secrets: removed`) unless `includeSecrets=true` (`X-ADF-Export-Secrets: included`). Sealed rows, the public key, envelope descriptors and KDF parameters stay. Both are consistent while the agent runs (SQLite online backup) and travel as one file (rollback journal mode).
 
 Operation `getAgentFileSnapshot` · bearer token
 
@@ -15884,6 +15887,7 @@ Operation `getAgentFileSnapshot` · bearer token
 |---|---|---|---|---|
 | `path` | query | string | yes | Absolute path of the .adf file |
 | `mode` | query | `"share"` \| `"export"` |  |  |
+| `contents` | query | `"agent"` \| `"full"` |  | `mode=share` only: `agent` leaves out the agent's history (conversations of every loop, inbox, outbox, tasks, logs, audit, timer run counts); `full` keeps it. Files stay in both, message attachments included. 400 with `mode=export`. |
 | `includeSecrets` | query | boolean |  | `mode=export` only: keep the plain secrets (a legacy agent's plain signing key, plain credential values) in the copy. 400 with `mode=share`. |
 | `X-ADF-Local-Proof` | header | string |  | Required for `mode=export`, in every mode: the contents of `<settings dir>/daemon-local-proof` on the daemon host. |
 
@@ -19281,6 +19285,7 @@ Operation `getStudioBrowserSnapshot` · browser cookies
 | `path` | query | string |  | Agent document path; defaults to this tab’s open document. |
 | `runtime` | query | `"local"` |  | Only this daemon runtime is supported. |
 | `mode` | query | `"share"` |  | Only share-mode snapshots are supported. |
+| `contents` | query | `"agent"` \| `"full"` |  | `agent` leaves out the agent's history (conversations of every loop, inbox, outbox, tasks, logs, audit, timer run counts); `full` keeps it. Files stay in both, message attachments included. |
 
 **Responses**
 
@@ -23572,6 +23577,7 @@ The path → id rule. `loaded`: the /agents/{id} routes take `agentId` now. Not 
 | `path` | string | yes |  |
 | `destPath` | string | yes | Absolute .adf path on the daemon host; its folder must exist |
 | `mode` | `"share"` |  | Only `share`: the identity-free copy (signing keys, attestations and DID removed; credentials kept only behind a share password). A full copy would keep the agent's config.id and DID and pass review as the original; download one with GET /agents/{id}/export instead. Default `"share"`. |
+| `contents` | `"agent"` \| `"full"` |  | `agent` leaves out the agent's history (conversations of every loop, inbox, outbox, tasks, logs, audit, timer run counts); `full` keeps it. Files stay in both, message attachments included. Default `"full"`. |
 | `overwrite` | boolean |  | Default `false`. |
 
 <a id="schema-agentfilesaveasresult"></a>
@@ -23583,6 +23589,7 @@ The path → id rule. `loaded`: the /agents/{id} routes take `agentId` now. Not 
 | `success` | `true` | yes |  |
 | `filePath` | string | yes |  |
 | `size` | integer | yes |  |
+| `contents` | `"agent"` \| `"full"` | yes | What the copy carries |
 
 <a id="schema-agentfileimportresult"></a>
 

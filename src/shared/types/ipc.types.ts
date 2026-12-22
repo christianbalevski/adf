@@ -1092,6 +1092,13 @@ export interface AgentTemplateContents {
   extra: { path: string; size: number; mime: string }[]
 }
 
+/**
+ * What a shared copy of an agent carries: `agent` leaves out its history
+ * (conversations, messages, tasks, logs, audit), `full` keeps it. Neither
+ * carries the agent's identity.
+ */
+export type ShareContents = 'agent' | 'full'
+
 export interface FileSharePrepareResult {
   success: boolean
   /** Opaque handle for FILE_SHARE_DRAG_START; the snapshot behind it lives in a temp dir. */

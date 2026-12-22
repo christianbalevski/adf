@@ -10,6 +10,8 @@ import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import { recentFilesKey } from '../../../../shared/constants/client-settings-keys'
 import { IPC } from '../../../../shared/constants/ipc-channels'
 import type { DaemonClient } from '../../../../shared/daemon-client'
+import { shareContents } from '../../../../shared/utils/share-contents'
+import type { ShareContents } from '../../../../shared/types/ipc.types'
 import { scratchRootPath } from '../../../utils/scratch-dir'
 import { containsPath, dedupeTrackedDirectories } from '../../../utils/tracked-paths'
 import { CHANNEL_MAP } from '../../channel-map'
@@ -70,14 +72,23 @@ function remotePicker(ctx: DaemonModeContext, what: string): void {
   if (ctx.mode === 'remote') throw new DaemonModeUnavailableError(what, 'W4-B', 'daemon-side picker')
 }
 
-/** Download a daemon octet-stream answer to `dest` without buffering it in memory. */
-async function download(ctx: DaemonModeContext, path: string, query: Record<string, string>, dest: string): Promise<void> {
-  const res = await ctx.raw(path, query)
+/**
+ * Download a share copy (GET /files/snapshot) to `dest` without buffering it
+ * in memory. A daemon from before `contents` ignores it and sends the
+ * history: a copy asked for without it is refused before a byte is written
+ * unless the answer says it has none.
+ */
+async function downloadShare(ctx: DaemonModeContext, source: string, contents: ShareContents, dest: string): Promise<void> {
+  const res = await ctx.raw('/files/snapshot', { path: source, mode: 'share', contents })
   if (!res.ok) {
     let body: { error?: unknown; code?: unknown } | null
     try { body = await res.json() as { error?: unknown; code?: unknown } | null } catch { body = null }
     const message = typeof body?.error === 'string' ? body.error : `The ADF daemon answered ${res.status}`
     throw Object.assign(new Error(message), { status: res.status, code: typeof body?.code === 'string' ? body.code : undefined })
+  }
+  if (contents === 'agent' && res.headers.get('x-adf-share-contents') !== 'agent') {
+    await res.body?.cancel()
+    throw new Error('This ADF server is too old to leave the history out. Update the ADF server, or choose With history.')
   }
   if (!res.body) throw new Error('The ADF daemon sent no snapshot')
   await pipeline(Readable.fromWeb(res.body as unknown as WebReadableStream), createWriteStream(dest, { mode: 0o600 }))
@@ -380,7 +391,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
 
   // --- share by drag and "Save a copy…" (identity-free snapshot, GET /files/snapshot) ---
 
-  [IPC.FILE_SHARE_PREPARE]: async (ctx, _event, args: { filePath: string }) => {
+  [IPC.FILE_SHARE_PREPARE]: async (ctx, _event, args: { filePath: string; contents?: ShareContents }) => {
     const fp = args?.filePath
     if (!(await shareable(ctx, fp))) return { success: false, error: 'Not an .adf file' }
     const source = fp as string
@@ -394,7 +405,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 })
       const snapshot = join(dir, basename(source))
-      await download(ctx, '/files/snapshot', { path: source, mode: 'share' }, snapshot)
+      await downloadShare(ctx, source, shareContents(args.contents), snapshot)
       let icon: Electron.NativeImage
       try {
         icon = await app.getFileIcon(snapshot, { size: 'normal' })
@@ -419,7 +430,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
   },
 
   // The save dialog and the write stay here: in remote mode the copy lands on this machine.
-  [IPC.FILE_SHARE_SAVE_AS]: async (ctx, _event, args: { filePath: string }) => {
+  [IPC.FILE_SHARE_SAVE_AS]: async (ctx, _event, args: { filePath: string; contents?: ShareContents }) => {
     const fp = args?.filePath
     if (!(await shareable(ctx, fp))) return { success: false, error: 'Not an .adf file' }
     const source = fp as string
@@ -436,7 +447,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     const partial = `${dest}.partial`
     try {
       await removeSidecars(partial)
-      await download(ctx, '/files/snapshot', { path: source, mode: 'share' }, partial)
+      await downloadShare(ctx, source, shareContents(args.contents), partial)
       if (await exists(dest)) await unlink(dest)
       await rename(partial, dest)
       return { success: true, filePath: dest }

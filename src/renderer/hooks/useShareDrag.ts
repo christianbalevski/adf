@@ -1,4 +1,5 @@
 import { useCallback, useRef } from 'react'
+import type { ShareContents } from '../../shared/types/ipc.types'
 
 /** Fired on `window` after the first drag-out of the session, so the home screen's step can flip without polling. */
 export const SHARE_MARKED_EVENT = 'adf-share-marked'
@@ -35,8 +36,14 @@ async function markSharedOnce(): Promise<void> {
  * the native one, exactly as Electron documents. On dragend the token is
  * discarded so an abandoned drag leaves no temp file behind; main owns the
  * file once the drag has started and tolerates an unknown token.
+ *
+ * The copy leaves history out unless the caller passes 'full'.
  */
-export function useShareDrag(filePath: string | null) {
+export function useShareDrag(filePath: string | null, contents: ShareContents = 'agent') {
+  // A copy still being prepared when the choice changes is not dragged.
+  const chosen = useRef(contents)
+  chosen.current = contents
+
   // The token arrives after dragstart returns, and `preventDefault` makes
   // dragend fire almost immediately — so dragend waits on the same promise
   // rather than reading a token that may not be there yet.
@@ -45,16 +52,17 @@ export function useShareDrag(filePath: string | null) {
   const onDragStart = useCallback((e: React.DragEvent) => {
     if (!filePath || window.adfApi?.platform === 'web') { e.preventDefault(); return }
     e.preventDefault()
-    const token = window.adfApi.prepareShareFile(filePath)
+    const token = window.adfApi.prepareShareFile(filePath, contents)
       .then((r) => (r.success && r.token ? r.token : null))
       .catch(() => null)
     issued.current = token
     void token.then((t) => {
       if (!t) return
+      if (chosen.current !== contents) { void window.adfApi.discardShareFile(t).catch(() => {}); return }
       window.adfApi.startShareDrag(t)
       void markSharedOnce()
     })
-  }, [filePath])
+  }, [filePath, contents])
 
   const onDragEnd = useCallback(() => {
     const pending = issued.current

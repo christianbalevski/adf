@@ -11,12 +11,15 @@ import { nanoid as _nanoid } from 'nanoid'
 
 /** Short 10-char IDs — sufficient for per-agent uniqueness */
 const nanoid = () => _nanoid(10)
-import { existsSync, unlinkSync, renameSync, copyFileSync, readdirSync, readFileSync, openSync, closeSync, lstatSync, fstatSync, fsyncSync, statSync, promises as fsp } from 'fs'
+import { existsSync, unlinkSync, renameSync, copyFileSync, readdirSync, readFileSync, openSync, closeSync, lstatSync, fstatSync, fsyncSync, statSync, mkdtempSync, rmSync, promises as fsp } from 'fs'
+import { tmpdir } from 'os'
 import { createHash } from 'crypto'
 import { brotliDecompressSync } from 'zlib'
 import { assertSafeBrotliRuntime } from '../utils/brotli-runtime-guard'
 import { basename, dirname, join, resolve, sep } from 'path'
 import type { ContentBlock, LLMMessage } from '../../shared/types/provider.types'
+import type { ShareContents } from '../../shared/types/ipc.types'
+import { stripHistory } from './agent-history'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
 import type {
   AdfProviderConfig,
@@ -2791,23 +2794,40 @@ export class AdfDatabase {
    * rows are unusable to a receiver (and cleared on claim anyway), and plain
    * rows must never leave this machine.
    *
-   * The copy is in rollback-journal mode (snapshotTo), so the edit leaves no
-   * -wal/-shm sidecar beside it. adf_clean_close is left as the backup found
-   * it — a missing marker only makes the receiver run integrity_check on open.
+   * `contents` 'agent' also leaves out the agent's history (stripHistory);
+   * 'full' keeps it.
+   *
+   * The rows are removed from a working copy, and `destPath` (which must not
+   * exist) is written from the rows that are left, so it holds live rows only.
+   * VACUUM INTO, not VACUUM: the latter renumbers the rowids of a table
+   * without an index, which breaks a local FTS or vector table that points at
+   * them. The working copy is kept in a private temp folder and never beside
+   * `destPath`, which may be synced.
+   *
+   * The copy is one file in rollback-journal mode. adf_clean_close is left as
+   * the backup found it — a missing marker only makes the receiver run
+   * integrity_check on open.
    */
-  static async snapshotForSend(filePath: string, destPath: string): Promise<void> {
-    await AdfDatabase.snapshotTo(filePath, destPath)
-    const db = new Database(destPath, { fileMustExist: true })
+  static async snapshotForSend(filePath: string, destPath: string, contents: ShareContents): Promise<void> {
+    // Named for sweepStaleSnapshots (daemon boot), which removes one left by a crash.
+    const dir = mkdtempSync(join(tmpdir(), 'adf-snapshot-work-'))
+    const working = join(dir, 'working.adf')
     try {
-      db.pragma('busy_timeout = 5000')
-      AdfDatabase.stripIdentityRows(db)
-      if (!AdfDatabase.hasSharePasswordSlot(db)) {
-        db.prepare('DELETE FROM adf_identity').run()
+      await AdfDatabase.snapshotTo(filePath, working)
+      const db = new Database(working, { fileMustExist: true })
+      try {
+        AdfDatabase.stripIdentityRows(db)
+        if (!AdfDatabase.hasSharePasswordSlot(db)) {
+          db.prepare('DELETE FROM adf_identity').run()
+        }
+        if (contents === 'agent') stripHistory(db)
+        db.prepare('VACUUM INTO ?').run(destPath)
+      } finally {
+        try { db.close() } catch { /* ignore */ }
       }
     } finally {
-      try { db.close() } catch { /* ignore */ }
+      try { rmSync(dir, { recursive: true, force: true }) } catch { /* best-effort */ }
     }
-    AdfDatabase.makeSelfContained(destPath)
   }
 
   /**

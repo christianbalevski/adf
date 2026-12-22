@@ -24,6 +24,7 @@ import { constants as fsConstants, createReadStream, createWriteStream, existsSy
 import { copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { agentFileNameProblem } from '../../shared/utils/agent-file-name'
+import type { ShareContents } from '../../shared/types/ipc.types'
 import { defaultAgentsFolderName } from '../utils/agents-folder-name'
 import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
@@ -558,9 +559,9 @@ export function stripPlainSecrets(file: string): number {
  * whole file (SQLite online backup, safe while the agent runs and writes),
  * minus its plain secrets unless `includeSecrets` (stripPlainSecrets);
  * `share` is the identity-free copy Studio's Share and Save a copy… make
- * (AdfDatabase.snapshotForSend).
+ * (AdfDatabase.snapshotForSend), without its history when `contents` is 'agent'.
  */
-export async function snapshotToTemp(filePath: string, mode: SnapshotMode, opts: { includeSecrets?: boolean } = {}): Promise<TempSnapshot & { secretsRemoved: number }> {
+export async function snapshotToTemp(filePath: string, mode: SnapshotMode, opts: { includeSecrets?: boolean; contents?: ShareContents } = {}): Promise<TempSnapshot & { secretsRemoved: number }> {
   const dir = await mkdtemp(join(tmpdir(), 'adf-snapshot-'))
   const file = join(dir, basename(filePath))
   const cleanup = async () => {
@@ -571,7 +572,7 @@ export async function snapshotToTemp(filePath: string, mode: SnapshotMode, opts:
   }
   try {
     let secretsRemoved = 0
-    if (mode === 'share') await AdfDatabase.snapshotForSend(filePath, file)
+    if (mode === 'share') await AdfDatabase.snapshotForSend(filePath, file, opts.contents ?? 'full')
     else {
       await AdfDatabase.snapshotTo(filePath, file)
       if (!opts.includeSecrets) secretsRemoved = stripPlainSecrets(file)
@@ -1100,7 +1101,7 @@ export class AgentFileOps {
    * without `overwrite` an existing destination is never replaced, even one
    * that appears while the copy is written.
    */
-  async saveAs(input: unknown, destInput: unknown, overwrite: boolean): Promise<{ success: true; filePath: string; size: number }> {
+  async saveAs(input: unknown, destInput: unknown, overwrite: boolean, contents: ShareContents = 'full'): Promise<{ success: true; filePath: string; size: number; contents: ShareContents }> {
     const filePath = await this.adfPath(input)
     const dest = await this.adfPath(destInput, { mustExist: false, field: 'destPath', destructive: true })
     if (await sameFile(dest, filePath)) {
@@ -1122,7 +1123,7 @@ export class AgentFileOps {
     const partial = `${dest}.${randomUUID().slice(0, 8)}.partial`
     this.deps.events.expectFile(dest)
     try {
-      await AdfDatabase.snapshotForSend(filePath, partial)
+      await AdfDatabase.snapshotForSend(filePath, partial, contents)
       if (overwrite) {
         for (const side of ['-wal', '-shm']) { try { await unlink(`${dest}${side}`) } catch { /* none */ } }
         await rename(partial, dest)
@@ -1137,7 +1138,7 @@ export class AgentFileOps {
     }
     console.log(`[FileOps] Saved a shareable copy of ${filePath} to ${dest}`)
     this.deps.events.notifyPathChanged(dest)
-    return { success: true, filePath: dest, size: (await stat(dest)).size }
+    return { success: true, filePath: dest, size: (await stat(dest)).size, contents }
   }
 
   /** GET /agents/:id/export: the file of a loaded agent, else of a tracked file with that config id (async scan). */

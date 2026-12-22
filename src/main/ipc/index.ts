@@ -104,6 +104,7 @@ import { withSource } from '../runtime/execution-context'
 import { AGENT_WRITER, configRevision, documentRevision, fileRevision, fileRevisionKey, observeRevision, runAsWriter } from '../runtime/resource-revisions'
 import { atomicBatchFailure, commitFileBatch } from '../runtime/file-batch'
 import { isValidAgentFileName } from '../../shared/utils/agent-file-name'
+import { shareContents } from '../../shared/utils/share-contents'
 import { STUDIO_WRITER, baseRevisionArg, conflictAnswer } from '../backend/edit-conflicts'
 import { assembleAgent, type AgentHostBindings, type AssembledAgent, type HostAttachment } from '../runtime/assemble-agent'
 import type { AgentProfileName } from '../runtime/agent-capability-profiles'
@@ -120,7 +121,7 @@ import { approvalHub } from '../runtime/approval-hub'
 import { NativeNotifier, notificationPreferences, type NativeNotifierPlatform, type NativeToastHandle } from '../runtime/native-notifier'
 import { MenuBarController } from '../tray/menu-bar'
 import type { MenuBarAction, MenuBarAgent, MenuBarSnapshot } from '../tray/menu-bar-model'
-import type { AgentExecutionEvent, AgentState, ChatAppendedPayload, FleetPendingInteraction, FleetStatusResult, FleetMessageResult, FleetStateResult, FleetSettableState, NotificationsSnapshot } from '../../shared/types/ipc.types'
+import type { AgentExecutionEvent, AgentState, ChatAppendedPayload, FleetPendingInteraction, FleetStatusResult, FleetMessageResult, FleetStateResult, FleetSettableState, NotificationsSnapshot, ShareContents } from '../../shared/types/ipc.types'
 import { agentProviderKeySource, createProvider, resolveAgentProviderConfig } from '../providers/provider-factory'
 import { providerSelectionChanged } from '../providers/provider-selection'
 import { listProviderModelCatalog } from '../providers/model-catalog'
@@ -6820,7 +6821,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   // drag threshold is crossed) and sends the token on dragstart. Two calls
   // because the snapshot is async and a native drag must start inside the
   // OS drag session the renderer's dragstart opened.
-  ipcMain.handle(IPC.FILE_SHARE_PREPARE, async (_event, args: { filePath: string }) => {
+  ipcMain.handle(IPC.FILE_SHARE_PREPARE, async (_event, args: { filePath: string; contents?: ShareContents }) => {
     const fp = args?.filePath
     if (typeof fp !== 'string' || !fp.toLowerCase().endsWith('.adf') || !existsSync(fp)) {
       return { success: false, error: 'Not an .adf file' }
@@ -6838,7 +6839,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       const snapshot = join(dir, basename(fp))
       // Identity-free copy: see AdfDatabase.snapshotForSend for exactly what
       // is stripped. The Share dialog states the same lists to the user.
-      await AdfDatabase.snapshotForSend(fp, snapshot)
+      await AdfDatabase.snapshotForSend(fp, snapshot, shareContents(args.contents))
       let icon: Electron.NativeImage
       try {
         icon = await app.getFileIcon(snapshot, { size: 'normal' })
@@ -6879,7 +6880,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   // "Save a copy…": the same identity-free snapshot, written straight to a
   // path the user picks. Built on a .partial so a failure or a cancelled
   // write never leaves a half-copied .adf where the user asked for an agent.
-  ipcMain.handle(IPC.FILE_SHARE_SAVE_AS, async (_event, args: { filePath: string }) => {
+  ipcMain.handle(IPC.FILE_SHARE_SAVE_AS, async (_event, args: { filePath: string; contents?: ShareContents }) => {
     const fp = args?.filePath
     if (typeof fp !== 'string' || !fp.toLowerCase().endsWith('.adf') || !existsSync(fp)) {
       return { success: false, error: 'Not an .adf file' }
@@ -6900,7 +6901,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       for (const suffix of ['', '-wal', '-shm']) {
         try { unlinkSync(`${partial}${suffix}`) } catch { /* none */ }
       }
-      await AdfDatabase.snapshotForSend(fp, partial)
+      await AdfDatabase.snapshotForSend(fp, partial, shareContents(args.contents))
       if (existsSync(dest)) unlinkSync(dest)
       renameSync(partial, dest)
       return { success: true, filePath: dest }

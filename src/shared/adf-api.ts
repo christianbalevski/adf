@@ -1,6 +1,6 @@
 import { IPC } from './constants/ipc-channels'
 import type { RuntimeIpc } from './runtime-ipc'
-import type { AppSettings, AppUpdateState, FleetSettableState, NotificationsSnapshot, QueueHandoverEntry } from './types/ipc.types'
+import type { AppSettings, AppUpdateState, FleetSettableState, NotificationsSnapshot, QueueHandoverEntry, ShareContents } from './types/ipc.types'
 import type { AgentConfig } from './types/adf-v02.types'
 import type { InboxQuery } from './types/adf.types'
 import type { SubscriptionUsageHistoryRequest, SubscriptionUsageState } from './types/subscription-usage.types'
@@ -648,15 +648,15 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
     ipcRenderer.invoke(IPC.AGENT_MODEL_SET_FOR_FILE, { filePath, model }),
 
   // Share by drag
-  prepareShareFile: (filePath: string) =>
-    ipcRenderer.invoke(IPC.FILE_SHARE_PREPARE, { filePath }),
+  prepareShareFile: (filePath: string, contents?: ShareContents) =>
+    ipcRenderer.invoke(IPC.FILE_SHARE_PREPARE, { filePath, contents }),
   startShareDrag: (token: string) => {
     ipcRenderer.send(IPC.FILE_SHARE_DRAG_START, { token })
   },
   discardShareFile: (token: string) =>
     ipcRenderer.invoke(IPC.FILE_SHARE_DISCARD, { token }),
-  saveShareCopy: (filePath: string) =>
-    ipcRenderer.invoke(IPC.FILE_SHARE_SAVE_AS, { filePath }),
+  saveShareCopy: (filePath: string, contents?: ShareContents) =>
+    ipcRenderer.invoke(IPC.FILE_SHARE_SAVE_AS, { filePath, contents }),
 
   // Agent review (file open flow)
   checkAgentReview: () =>

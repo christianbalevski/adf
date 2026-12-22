@@ -124,16 +124,33 @@ Only the credentials envelope ever gets daemon slots — identity keys stay boun
 
 ### Before you send an agent
 
-Sharing can include conversation history, including cleared chats retained in the audit archive; clearing the conversation is not a privacy scrub. Whether a clear archives its rows depends on the agent's [loop audit setting](memory-management.md#audit). Existing archives remain in the `.adf` file. Review what the file contains before sending it, and do not share a file whose retained history is sensitive.
+The **Share** dialog makes one of two copies. It starts at **Agent only** each time it opens. Dragging an agent out of the sidebar always makes an **Agent only** copy.
 
-A share password gives the recipient access to the credentials included in the file. It does not hide configuration, conversation history, memory, or audit archives. Once the recipient unlocks the credentials, revoking access means rotating those credentials at the provider or service that issued them.
+| Contents | Agent only | With history |
+|----------|------------|--------------|
+| Config, instructions, skills, lambdas and tool settings | Yes | Yes |
+| README, memory (`mind.md`) and all other files | Yes | Yes |
+| `local_*` tables | Yes | Yes |
+| Timers | Active timers, with run counts reset | Yes |
+| Chats of every loop | No | Yes |
+| Inbox and outbox messages | No | Yes |
+| Tasks and logs | No | Yes |
+| Audit archive | No | Yes |
+
+**Agent only** does not make the rest of the copy private. Anything the agent wrote to its memory, files, timers or tables during a chat is in both copies, and so are message attachments saved as files. Review them before you send the copy.
+
+Clearing a chat does not remove it from a **With history** copy when the chat was archived. Whether a clear archives its rows depends on the agent's [loop audit setting](memory-management.md#audit), and existing archives remain in the `.adf` file. The archive can also hold messages and deleted files.
+
+The choice applies to copies made with **Share**. The agent's own `.adf` file always contains its history and identity rows, so do not send that file in place of a copy.
+
+A share password gives the recipient access to the credentials included in the file. It does not hide the other contents of the copy. Once the recipient unlocks the credentials, revoking access means rotating those credentials at the provider or service that issued them.
 
 ### Send and claim
 
 To hand a configured agent to another person, including any credentials you intend to give them:
 
 1. **Sender:** Agent → Identity → **Set share password…** This adds a password slot to the *credentials* envelope only. Use a strong passphrase; anyone with the file and that password can unlock its included credentials.
-2. Send the `.adf` file however you like, and tell them the password out of band.
+2. Make a copy with **Share**, send it however you like, and tell them the password out of band.
 3. **Recipient:** opening the file shows the arrival dialog — a capability review (tools, triggers, network, compute) followed by a claim step. Entering the password unlocks the credentials; claiming then wraps access to their own owner/runtime keys. The share password remains valid until explicitly changed or removed in the Identity panel. They can also skip the password and enter it later in that panel.
 4. **Claim & Open** completes the handover: the agent gets a fresh DID under their ownership, with a `clone` attestation recording where it came from. Your signing identity does not transfer. The agent runs under their ownership with the credentials they unlocked from the file; claiming does not replace those credentials with their own API keys. They can replace the included credentials with their own API keys before running it.
 

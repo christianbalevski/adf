@@ -2,7 +2,7 @@ import { browserId, readStored } from './browser-storage'
 import { splitRuntimeTag } from '../shared/runtime-tag'
 import { IPC } from '../shared/constants/ipc-channels'
 import type { IpcRendererLike } from '../shared/runtime-ipc'
-import type { QueueHandoverEntry } from '../shared/types/ipc.types'
+import type { QueueHandoverEntry, ShareContents } from '../shared/types/ipc.types'
 import type { WebTransport } from './transport'
 
 type Recovery = { agentFilePath: string; path: string; content: string | null; runtimeId?: string; kept?: string; modifiedAt: number; browserClientId?: string }
@@ -22,13 +22,28 @@ function download(name: string, data: string, type = 'application/json'): void {
   downloadBlob(name, new Blob([data], { type }))
 }
 
-async function downloadRemote(endpoint: string, query: Record<string, string>, name: string): Promise<void> {
+async function fetchRemote(endpoint: string, query: Record<string, string>, check?: (response: Response) => void): Promise<Blob> {
   const response = await fetch(`${endpoint}?${new URLSearchParams(query)}`, { credentials: 'same-origin' })
   if (!response.ok) {
     const body = await response.json().catch(() => ({}))
     throw new Error(body.error || `Download failed (${response.status})`)
   }
-  downloadBlob(name, await response.blob())
+  // Before the body is read: a refused copy is not held in memory.
+  try { check?.(response) } catch (error) { await response.body?.cancel().catch(() => {}); throw error }
+  return response.blob()
+}
+
+/**
+ * The bytes of a share copy. A daemon that predates `contents` ignores it and
+ * sends history, so a copy asked for without history is refused unless the
+ * daemon states that it left history out.
+ */
+export function fetchShareCopy(transport: Pick<WebTransport, 'clientId' | 'storageScope'>, filePath: string, contents: ShareContents): Promise<Blob> {
+  return fetchRemote('/web/snapshot', { clientId: transport.clientId, storageScope: transport.storageScope, path: filePath, runtime: 'local', mode: 'share', contents }, (response) => {
+    if (contents === 'agent' && response.headers.get('X-ADF-Share-Contents') !== 'agent') {
+      throw new Error('This server cannot leave history out of a copy. Update the ADF server, or choose With history.')
+    }
+  })
 }
 
 function pickFiles(): Promise<File[]> {
@@ -178,12 +193,12 @@ export function browserIpc(transport: WebTransport, storageScope: string, recove
           const { path } = args[0] as { path: string }
           const { useDocumentStore } = await import('../renderer/stores/document.store')
           const filePath = useDocumentStore.getState().filePath
-          await downloadRemote('/web/file', { clientId: transport.clientId, storageScope, path, runtime: 'local', ...(filePath ? { filePath } : {}) }, path.split('/').pop() || 'download')
+          downloadBlob(path.split('/').pop() || 'download', await fetchRemote('/web/file', { clientId: transport.clientId, storageScope, path, runtime: 'local', ...(filePath ? { filePath } : {}) }))
           return { success: true }
         }
         case IPC.FILE_SHARE_SAVE_AS: {
-          const { filePath } = args[0] as { filePath: string }
-          await downloadRemote('/web/snapshot', { clientId: transport.clientId, storageScope, path: filePath, runtime: 'local', mode: 'share' }, filePath.split(/[\\/]/).pop() || 'agent.adf')
+          const { filePath, contents = 'agent' } = args[0] as { filePath: string; contents?: ShareContents }
+          downloadBlob(filePath.split(/[\\/]/).pop() || 'agent.adf', await fetchShareCopy(transport, filePath, contents))
           return { success: true }
         }
         case IPC.FILE_REVEAL: {

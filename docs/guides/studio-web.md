@@ -234,9 +234,16 @@ the phone also needs to be able to reach that port on your tailnet.
 supported devices, choose **More → Keep screen awake** while watching an agent
 or the mesh.
 
-To share an agent, open its menu in **Agents**, choose **Share**,
-tap **Prepare to share**, then **Share copy**. Check the recipient carefully
-because the copy includes agent files and history. You can also download a copy.
+To share an agent, open its menu in **Agents**, choose **Share**, pick
+**Agent only** or **With history**, tap **Prepare to share**, then
+**Share copy**. Changing the choice discards a prepared copy. You can also
+download a copy. Both choices include the agent's memory and files, and
+**With history** adds its chats and messages, so check the recipient. See
+[Before you send an agent](security-and-identity.md#before-you-send-an-agent).
+
+A server that predates the choice sends history in every copy. Browser Studio
+refuses an **Agent only** copy from such a server. Update the ADF server, or
+choose **With history**.
 
 In all browser layouts, sign out through **Settings → Connections → Browser
 session → Sign out**. The connection banner appears only while reconnecting
