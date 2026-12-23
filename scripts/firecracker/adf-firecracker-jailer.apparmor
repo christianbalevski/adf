@@ -6,9 +6,12 @@ profile adf-firecracker-jailer flags=(attach_disconnected,mediate_deleted) {
   file,
   network,
   capability,
-  signal (receive) peer=unconfined,
-  signal (send,receive) peer=adf-firecracker-jailer,
-  ptrace (read,readby) peer=adf-firecracker-jailer,
+  # Podman and its OCI runtime probe the PID and deliver stop signals.
+  signal (receive) peer={unconfined,podman,conmon,crun,runc},
+  # Ubuntu can stack the OCI runtime profile with the container profile.
+  # Firecracker signals its own vCPU threads within that namespace.
+  signal (send,receive) peer=adf-firecracker-jailer{,//&crun,//&runc},
+  ptrace (read,readby) peer=adf-firecracker-jailer{,//&crun,//&runc},
 
   deny /proc/** wklx,
   deny /proc/{kcore,sysrq-trigger} r,

@@ -97,12 +97,13 @@ async function smoke(dir: string) {
       console.log(process.platform, monitor, 'saved policy, private workspace, stop and persistent restart passed')
     }
   } catch (error) {
+    console.error('Real target check failed', error)
     // Production supervisors disable persistent logs. On a failed first boot
     // of this disposable guest, attach once to show the jailer's startup error.
     if (vm && process.env.CI && !process.env.ADF_SMOKE_LIVE_OAUTH) {
       try {
         if (podman('inspect', '--format', '{{.State.Status}}', vm) === 'exited') {
-          execFileSync('podman', ['start', '--attach', vm], { stdio: 'inherit', timeout: 15000 })
+          execFileSync('podman', ['start', '--attach', vm], { windowsHide: true, stdio: 'inherit', timeout: 15000 })
         }
       } catch { /* preserve the original failure */ }
     }

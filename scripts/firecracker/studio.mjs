@@ -19,7 +19,9 @@ try {
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(ADF_|ELECTRON_|NODE_OPTIONS)/i.test(key)))
   app = await _electron.launch({
     executablePath: electron,
-    args: ['--use-mock-keychain', '--user-data-dir=' + dir, '.'],
+    // Match the existing Xvfb benchmark on disposable Ubuntu CI runners only.
+    args: [...(process.platform === 'linux' && process.env.GITHUB_ACTIONS === 'true' ? ['--no-sandbox'] : []),
+      '--use-mock-keychain', '--user-data-dir=' + dir, '.'],
     env: {
       ...env, ADF_USER_DATA_DIR: dir, ADF_KEYCHAIN: '0', ADF_STUDIO_BACKEND: 'embedded',
       ADF_TEMP_DIR: join(dir, 'tmp'), ADF_LEASE_DIR: join(dir, 'leases'),
