@@ -40,7 +40,7 @@ replication, monitoring, and governance are all taps.
 
 ## Tap configuration
 
-Add `umbilical_taps` to your agent config:
+Add `umbilical_taps` to your agent config. A saved change applies to the running agent at once, with no restart: adding the first tap starts tapping, an edit re-registers the taps, removing the last stops it. Events still queued for a tap are dropped when the taps are re-registered; a save that does not change `umbilical_taps` leaves them alone.
 
 ```jsonc
 {
@@ -190,6 +190,11 @@ reconnecting observer can catch up over a short gap instead of guessing.
 `turn.delta` and `binding.flow_summary` are **always** excluded — they are
 per-token-batch and per-heartbeat volume, and there is no way to opt back in.
 Anything in `exclude_types` is dropped on top of those.
+
+A saved change to `umbilical.log` applies at once: turning it on opens an
+empty window, a changed `max_events` or `exclude_types` starts a new empty
+window, and turning it off drops the window. A save that leaves
+`umbilical.log` unchanged keeps the window.
 
 Payloads whose JSON serialization exceeds **4 KB** are replaced by
 `{ "_truncated": true, "preview": "<first ~4000 chars>" }` and flagged

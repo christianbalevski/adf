@@ -88,6 +88,8 @@ sys_update_config({ path: "ws_connections", action: "append", value: { id: "rela
 
 Existing `ws_connections` elements are addressed by numeric index, not name — `ws_connections.0.enabled`, never `ws_connections.relay.enabled` (entries are keyed by `id`, and name-based path segments do not resolve for them).
 
+A saved change applies to the running agent at once, from the Agent Config panel or `sys_update_config`, with no restart. Entries are compared by `id` with the list last saved: a removed or disabled entry closes its connection and cancels a pending reconnect; an added or enabled one connects; an edited one closes and connects with the new entry. Unchanged entries keep their connection (same connection id), and inbound connections and `ws_connect { persist: false }` connections are never touched by a save.
+
 ## Hot Path vs Cold Path
 
 ### Hot Path (Lambda)

@@ -20,7 +20,7 @@ The runtime evaluates three gates at mesh startup and whenever a LAN-tier agent 
 2. **At least one registered agent has `visibility: "lan"` or `"public"`.** Browsing is always-on once the server is LAN-bound, but announcement is gated on having something to announce.
 3. **mDNS library initialized successfully.** Another process holding UDP 5353 exclusively, a kernel firewall, or a missing interface will surface as `[mdns] unavailable: <reason>` in the logs. The runtime continues — direct-address `msg_send` still works.
 
-The announcement is not re-emitted on tier changes at runtime (per spec). Setting the tier is the one step an agent can do itself — `sys_update_config({ path: "messaging.visibility", value: "lan" })`, HIL-gated (your principal approves) — but the app must be restarted before the announcement starts going out.
+Setting the tier is the one step an agent can do itself — `sys_update_config({ path: "messaging.visibility", value: "lan" })`, HIL-gated (your principal approves). In the daemon a tier change, from the agent or an owner save, opens or closes LAN listening and publishes or withdraws the announcement at once, with no restart.
 
 ## What gets announced
 
@@ -94,7 +94,7 @@ The `scripts/mdns-probe.mjs` utility lists every `_adf-runtime._tcp.local` servi
 node scripts/mdns-probe.mjs
 ```
 
-- **Your own runtime doesn't appear in your own probe** → the three gates above aren't all satisfied. Check main-process logs for `[mdns] announcing ...` (publish success) and `[mdns] using interface=... (bind=...)` (interface pick). If only `[mdns] browsing ...` appears but no `announcing`, gate 2 failed — add or restart an agent with `visibility: "lan"`.
+- **Your own runtime doesn't appear in your own probe** → the three gates above aren't all satisfied. Check main-process logs for `[mdns] announcing ...` (publish success) and `[mdns] using interface=... (bind=...)` (interface pick). If only `[mdns] browsing ...` appears but no `announcing`, gate 2 failed — set an agent's `visibility` to `"lan"` (applies at once in the daemon).
 - **Your own runtime appears but peers don't** → the peer's multicast isn't reaching your subnet. See *Forcing the mDNS interface* below and the LAN isolation section.
 - **Neither side appears** → the library failed to bind. Look for `[mdns] unavailable: ...`.
 
@@ -163,7 +163,7 @@ On clean shutdown the runtime emits `bonjour.unpublishAll()` goodbyes (TTL=0) be
 
 ## Explicitly out of scope
 
-- Live re-announcement on tier change (restart required).
+- Live re-announcement on tier change in ADF Studio's embedded backend (the daemon does it at once).
 - Signed directory responses (per-card signatures only; a directory-level envelope is a future spec).
 - Wide-area mDNS gateways, DHT discovery — mDNS is LAN-only by design.
 - Automatic tier escalation on discovery (tiers stay operator-declared).
