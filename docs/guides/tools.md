@@ -298,7 +298,9 @@ Security is config-gated by the agent's `stream_bind` config — TCP, host proce
 
 `ws` and `umbilical` endpoints need no extra config — they're scoped to connections and events the agent already owns. A binding request to a disabled or non-allowlisted target is rejected with an error.
 
-> Bindings can also be declared statically in the agent's `stream_bindings` config (with optional `reconnect`), which the runtime materializes on start. The tools below are the imperative equivalent for setting bindings up and tearing them down at runtime.
+These gates apply when the config is saved, from the config panel or `sys_update_config`, with no restart. A stream stays open only while the saved config would let it open again; when a save removes its permission it closes at once (reason `permission_revoked`), and a declared stream stays pending with the reason until the permission is back. A closed container-process stream only closes the runtime's side of the pipe; the process inside the container may still be running, and the agent log says so.
+
+> Bindings can also be declared statically in the agent's `stream_bindings` config (with optional `reconnect`), which the runtime materializes on start and on every save: an added declaration opens, a removed one closes, and an edited one reopens with the new version (reason `declaration_changed`). One that cannot open stays pending with the reason; the save still succeeds. A save that leaves a declaration's meaning unchanged (key order, a default written out) does not touch its stream. A declared stream that has ended (it finished, was unbound, or hit a limit) stays ended until its declaration is edited or the agent restarts. The tools below are the imperative equivalent for setting bindings up and tearing them down at runtime.
 
 ### stream_bind
 

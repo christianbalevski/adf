@@ -898,6 +898,7 @@ export function assembleAgent<P extends AgentProfileName>(
       }
     }
     loopPool.reconcile(updatedConfig)
+    streamBindingManager?.applyConfig(updatedConfig.stream_bind, updatedConfig.stream_bindings ?? [])
     refreshEffectiveRuntime()
     if (configOptions?.notifyHost !== false) {
       for (const bindings of hostBindings()) void bindings.onConfigChanged?.(updatedConfig)
