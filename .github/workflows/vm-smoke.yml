@@ -1,4 +1,4 @@
-name: Windows VM smoke
+name: Compute VM smoke
 
 on:
   pull_request:
@@ -6,6 +6,12 @@ on:
       - .github/workflows/vm-smoke.yml
       - scripts/firecracker/**
       - src/main/services/firecracker.ts
+      - src/main/services/compute-*.ts
+      - src/main/services/external-execution.service.ts
+      - src/main/services/podman.service.ts
+      - src/main/cli/compute.ts
+      - src/main/tools/built-in/compute-*.ts
+      - src/shared/utils/compute-*.ts
   workflow_dispatch:
 
 permissions:
@@ -47,4 +53,37 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:ADF_FIRECRACKER_IMAGE = podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local
           $env:ADF_FIRECRACKER_VMM = 'qemu'
+          npx tsx scripts/firecracker/targets.ts --vm
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npx tsx scripts/firecracker/smoke.ts
+
+  linux-vm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '^22.23.4'
+      - run: npm ci --ignore-scripts
+      - name: Prepare KVM and verified Firecracker binaries
+        working-directory: ${{ runner.temp }}
+        run: |
+          test -c /dev/kvm
+          # Use a rootful engine on this disposable runner so the guest can use KVM.
+          sudo systemctl start podman.socket
+          sudo chown "$USER" /run/podman/podman.sock
+          echo "CONTAINER_HOST=unix:///run/podman/podman.sock" >> "$GITHUB_ENV"
+          curl -fsSL --retry 3 -o firecracker.tgz https://github.com/firecracker-microvm/firecracker/releases/download/v1.19.0/firecracker-v1.19.0-x86_64.tgz
+          curl -fsSL --retry 3 -o kernel https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261216-389b9d58e0cc-0/x86_64/vmlinux-6.18.65
+          echo '400ed33374acad0ab938d0462bfcc4b86a972ea0ae36c8caaab2cf9dc9df5d4a  firecracker.tgz' | sha256sum -c -
+          echo '7f8ba4d0787cdd4167530c686a041943b999afc1157eaf558240541a679f1030  kernel' | sha256sum -c -
+          tar xzf firecracker.tgz --strip-components=1 release-v1.19.0-x86_64/firecracker-v1.19.0-x86_64
+      - name: Run real target and Firecracker guest tests
+        run: |
+          podman info
+          node scripts/firecracker/build.mjs "$RUNNER_TEMP/firecracker-v1.19.0-x86_64" "$RUNNER_TEMP/kernel"
+          ADF_FIRECRACKER_IMAGE=$(podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local)
+          export ADF_FIRECRACKER_IMAGE
+          npx tsx scripts/firecracker/targets.ts --vm
           npx tsx scripts/firecracker/smoke.ts

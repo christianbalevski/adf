@@ -88,10 +88,13 @@ export ADF_FIRECRACKER_VMM=jailer
 node scripts/firecracker/build.mjs /path/to/firecracker /path/to/kernel /path/to/jailer
 export ADF_FIRECRACKER_IMAGE=$(podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local)
 export ADF_FIRECRACKER_NETWORK=none
+npx tsx scripts/firecracker/targets.ts --vm
 npx tsx scripts/firecracker/smoke.ts
 export ADF_FIRECRACKER_AGENTS='full-agent-id-one,full-agent-id-two'
 export ADF_COMPUTE_WARM=1
 ```
+
+The targets test runs a temporary daemon on loopback, registers a disposable Podman container, assigns it through the CLI, verifies a command inside the container and revokes access. With `--vm` it also saves the VM policy and checks a private workspace across a stop and restart. Omit `--vm` to test container routing alone on macOS, Linux or Windows. The smoke test additionally checks the guest desktop, MCP transport, file transfers and disk upgrades.
 
 On Windows with a WSL2 Podman machine, this PowerShell example uses QEMU without nested KVM.
 
@@ -100,6 +103,7 @@ $env:ADF_FIRECRACKER_VMM = 'qemu'
 node scripts/firecracker/build.mjs --qemu C:\vm\kernel
 $env:ADF_FIRECRACKER_IMAGE = podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local
 $env:ADF_FIRECRACKER_NETWORK = 'none'
+npx tsx scripts/firecracker/targets.ts --vm
 npx tsx scripts/firecracker/smoke.ts
 $env:ADF_FIRECRACKER_AGENTS = 'full-agent-id-one,full-agent-id-two'
 $env:ADF_COMPUTE_WARM = '1'
