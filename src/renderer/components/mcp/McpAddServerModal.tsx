@@ -63,6 +63,8 @@ interface McpAddServerModalProps {
   onOAuthChanged?: () => void
   /** The dashboard's sign-in state of the server being edited (undefined: unknown). */
   signedIn?: boolean
+  /** The dashboard's answer whether the edited OAuth server's client is stored (undefined: unknown). */
+  hasClient?: boolean
   /**
    * Connect failed because Podman isn't set up (result.computeUnavailable):
    * the dashboard shows the compute sheet. `runOnHost` sets this draft to run
@@ -251,6 +253,7 @@ export function setupChecklist(
   filePayloads: Record<string, unknown>,
   bundledPaths: ReadonlySet<string> = new Set(),
   signedIn?: boolean,
+  hasClient?: boolean,
 ): { placeholderArgs: number[]; requiredEnv: string[]; requiredFiles: string[]; inputsDone: boolean; connected: boolean } {
   const placeholderArgs = (entry?.args ?? [])
     .map((arg, i) => (REGISTRY_ARG_PLACEHOLDER_RE.test(arg) && i < (draft.args ?? []).length ? i : -1))
@@ -259,7 +262,7 @@ export function setupChecklist(
   const requiredFiles = (draft.credentialFiles ?? []).filter((f) => f.required && !bundledPaths.has(f.path)).map((f) => f.path)
   const envDone = draft.credentialStorage === 'agent' ||
     requiredEnv.every((k) => (draft.env ?? []).some((e) => e.key === k && !!e.value))
-  const filesDone = !!draft.lastVerifiedAt || requiredFiles.every((p) => !!filePayloads[p])
+  const filesDone = credentialFilesStored(draft, hasClient) || requiredFiles.every((p) => !!filePayloads[p])
   return {
     placeholderArgs,
     requiredEnv,
@@ -274,6 +277,15 @@ export function placeholderLabel(arg: string): string {
   const token = arg.match(REGISTRY_ARG_PLACEHOLDER_RE)?.[0].slice(1, -1) ?? arg
   const words = token.replace(/-/g, ' ')
   return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+/**
+ * Whether a verified server's credential files are still stored. An OAuth
+ * server's client file is stored while its client is (hasClient); Sign out
+ * removes it.
+ */
+export function credentialFilesStored(draft: Pick<McpServerRegistration, 'lastVerifiedAt' | 'oauth'>, hasClient: boolean | undefined): boolean {
+  return !!draft.lastVerifiedAt && !(draft.oauth && hasClient === false)
 }
 
 /**
@@ -419,7 +431,7 @@ export function McpAddServerModal(props: McpAddServerModalProps) {
   return <McpAddServerModalBody {...props} />
 }
 
-function McpAddServerModalBody({ open, onClose, editing, existingServers, hostAccessEnabled, onEnableHostAccess, onSave, onRemove, onOAuthChanged, signedIn, onComputeNeeded, onEnableHostAccessNow, mcpOnHost }: McpAddServerModalProps) {
+function McpAddServerModalBody({ open, onClose, editing, existingServers, hostAccessEnabled, onEnableHostAccess, onSave, onRemove, onOAuthChanged, signedIn, hasClient, onComputeNeeded, onEnableHostAccessNow, mcpOnHost }: McpAddServerModalProps) {
   // The runtime the Settings picker shows (multi-runtime.md §6.3); api outside Settings.
   const api = useSettingsApi()
   const [mode, setMode] = useState<'choose' | 'form'>('choose')
@@ -656,7 +668,7 @@ function McpAddServerModalBody({ open, onClose, editing, existingServers, hostAc
   const catalogEntry = draft ? catalogRef.current?.entry : undefined
   // Required files the host fills itself move under Advanced, as an override.
   const bundledPaths = bundledFilePaths(draft, bundledCredentialFiles, hostAccessEnabled, mcpOnHost)
-  const checklist = draft ? setupChecklist(draft, catalogEntry, filePayloads, bundledPaths, draftSignedIn(draft, editing, signedIn)) : null
+  const checklist = draft ? setupChecklist(draft, catalogEntry, filePayloads, bundledPaths, draftSignedIn(draft, editing, signedIn), draftSignedIn(draft, editing, hasClient)) : null
   // Settings sign-in needs the host even after a client file is chosen.
   const showBuiltInOffHost = !!draft && bundledPaths.size === 0
     && bundledFilePaths({ ...draft, runLocation: 'host' }, bundledCredentialFiles, true).size > 0
@@ -675,7 +687,7 @@ function McpAddServerModalBody({ open, onClose, editing, existingServers, hostAc
   const optionalFiles = (draft?.credentialFiles ?? []).filter((f) => !f.required && !bundledPaths.has(f.path))
 
   const placeholderArgCount = checklist?.placeholderArgs.length ?? 0
-  const showDetailsStep = !catalogEntry || placeholderArgCount > 0 || stepEnvCount > 0 || (!isHttp && requiredFiles.length > 0)
+  const showDetailsStep = !catalogEntry || placeholderArgCount > 0 || stepEnvCount > 0 || ((!isHttp || isOAuth) && requiredFiles.length > 0)
   const detailsTitle = !catalogEntry ? 'Server'
     : placeholderArgCount === 0 && stepEnvCount === 0 ? (requiredFiles.length === 1 ? 'Credential file' : 'Credential files')
       : placeholderArgCount === 0 && requiredFiles.length === 0 ? (stepEnvCount === 1 ? 'Environment variable' : 'Environment variables')
@@ -736,7 +748,7 @@ function McpAddServerModalBody({ open, onClose, editing, existingServers, hostAc
     const base = f.path.split('/').pop()
     const status = payload
       ? `${payload.fileName} · ${payload.size < 2048 ? `${payload.size} B` : `${Math.round(payload.size / 1024)} KiB`}`
-      : draft?.lastVerifiedAt ? 'Stored' : bundledPaths.has(f.path) ? 'Built-in client, used only if no client file exists yet' : f.required ? 'Not chosen' : 'Created by the server'
+      : draft && credentialFilesStored(draft, draftSignedIn(draft, editing, hasClient)) ? 'Stored' : bundledPaths.has(f.path) ? 'Built-in client, used only if no client file exists yet' : f.required ? 'Not chosen' : 'Created by the server'
     return (
       <div key={f.path} className="flex items-center justify-between gap-2">
         <Tooltip tip={f.path} className="min-w-0">
@@ -1123,7 +1135,7 @@ function McpAddServerModalBody({ open, onClose, editing, existingServers, hostAc
                   </button>
                 </p>
               )}
-              {catalogEntry && !isHttp && requiredFiles.map(fileRow)}
+              {catalogEntry && (!isHttp || isOAuth) && requiredFiles.map(fileRow)}
               {!catalogEntry && hasPlaceholders && (
                 <p className="text-[10px] text-amber-600 dark:text-amber-400">
                   Replace {unresolvedPlaceholders.join(', ')} before connecting.
