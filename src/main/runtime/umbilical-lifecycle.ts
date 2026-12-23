@@ -23,9 +23,11 @@
  *     lands in the replay window as its final entry.
  */
 
+import { isDeepStrictEqual } from 'node:util'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type {
   AgentConfig,
+  UmbilicalTapConfig,
   McpServerLogEntry,
   McpServerStatus,
   McpToolInfo,
@@ -39,7 +41,8 @@ import type { LifecycleResource } from './assemble-agent'
 import { TapManager } from './tap-manager'
 import { emitUmbilicalEvent } from './emit-umbilical'
 import { withSource } from './execution-context'
-import { destroyUmbilicalBus, ensureWorkspaceUmbilicalBus } from './umbilical-bus'
+import { destroyUmbilicalBus, ensureWorkspaceUmbilicalBus, type UmbilicalBus } from './umbilical-bus'
+import { applyConfigSection } from './config-apply'
 import {
   createUmbilicalReplayBuffer,
   registerUmbilicalReplayBuffer,
@@ -79,50 +82,91 @@ function describeError(error: unknown): string {
 export function createUmbilicalLifecycleResource(
   options: UmbilicalLifecycleOptions,
 ): UmbilicalLifecycleResource {
-  const { agentId, workspace, filePath, config } = options
+  const { agentId, workspace, filePath } = options
+  let config = options.config
   let tapManager: TapManager | null = null
   let replayBuffer: UmbilicalReplayBuffer | null = null
+  // The sections last applied (copies: the caller may mutate its config).
+  let appliedTaps: UmbilicalTapConfig[] = []
+  let appliedLog: unknown = undefined
+  let running = false
+  let stopped = false
+  // start and every applyConfig run one at a time, so a save racing start()
+  // applies after it, and one arriving after stop() finds `stopped`.
+  let queue: Promise<void> = Promise.resolve()
+  const enqueue = (step: () => Promise<void>): Promise<void> => {
+    const next = queue.then(step)
+    queue = next.catch(() => {})
+    return next
+  }
+
+  const buildReplayBuffer = (bus: UmbilicalBus): void => {
+    appliedLog = structuredClone(config.umbilical?.log)
+    replayBuffer = createUmbilicalReplayBuffer({ agentId, config: config.umbilical })
+    if (replayBuffer) {
+      replayBuffer.attach(bus)
+      registerUmbilicalReplayBuffer(agentId, replayBuffer)
+    }
+  }
+  const dropReplayBuffer = (): void => {
+    replayBuffer?.detach()
+    replayBuffer = null
+    unregisterUmbilicalReplayBuffer(agentId)
+  }
+
+  const buildTaps = async (bus: UmbilicalBus): Promise<void> => {
+    const taps = config.umbilical_taps ?? []
+    appliedTaps = structuredClone(taps)
+    if (taps.length > 0 && options.codeSandboxService && options.adfCallHandler) {
+      // Keep the manager even if registration throws: `register` is
+      // per-tap best-effort, so some subscriptions may already be live and
+      // must still be disposed at stop.
+      const manager = new TapManager(
+        agentId,
+        workspace,
+        bus,
+        options.codeSandboxService,
+        options.adfCallHandler,
+      )
+      tapManager = manager
+      try {
+        await manager.register(taps)
+      } catch (error) {
+        if (options.onTapRegisterError) options.onTapRegisterError(error)
+        else {
+          console.error(`[Umbilical] Tap registration failed for ${agentId}:`, error)
+          try {
+            workspace.insertLog('error', 'runtime', 'tap_register_failed', null, describeError(error).slice(0, 200))
+          } catch { /* non-fatal */ }
+        }
+      }
+      // stop() ran while registering: it disposed whatever manager it saw.
+      if (stopped) {
+        manager.dispose()
+        if (tapManager === manager) tapManager = null
+      }
+    }
+  }
+  const dropTaps = (): void => {
+    tapManager?.dispose()
+    tapManager = null
+  }
 
   return {
     name: 'umbilical-lifecycle',
     getTapManager: () => tapManager,
     getReplayBuffer: () => replayBuffer,
-    start: async () => {
+    start: () => enqueue(async () => {
+      if (stopped) return
       const bus = ensureWorkspaceUmbilicalBus(agentId, workspace)
 
       // Subscribed before anything can emit, so the window opens with `agent.loaded`.
       // Registered under the agent id so the catch-up endpoint can find it
       // without host-specific plumbing (see umbilical-replay-buffer.ts).
-      replayBuffer = createUmbilicalReplayBuffer({ agentId, config: config.umbilical })
-      if (replayBuffer) {
-        replayBuffer.attach(bus)
-        registerUmbilicalReplayBuffer(agentId, replayBuffer)
-      }
-
-      const taps = config.umbilical_taps ?? []
-      if (taps.length > 0 && options.codeSandboxService && options.adfCallHandler) {
-        // Keep the manager even if registration throws: `register` is
-        // per-tap best-effort, so some subscriptions may already be live and
-        // must still be disposed at stop.
-        tapManager = new TapManager(
-          agentId,
-          workspace,
-          bus,
-          options.codeSandboxService,
-          options.adfCallHandler,
-        )
-        try {
-          await tapManager.register(taps)
-        } catch (error) {
-          if (options.onTapRegisterError) options.onTapRegisterError(error)
-          else {
-            console.error(`[Umbilical] Tap registration failed for ${agentId}:`, error)
-            try {
-              workspace.insertLog('error', 'runtime', 'tap_register_failed', null, describeError(error).slice(0, 200))
-            } catch { /* non-fatal */ }
-          }
-        }
-      }
+      buildReplayBuffer(bus)
+      await buildTaps(bus)
+      if (stopped) return
+      running = true
 
       // AFTER tap registration so a tap observes its own agent's load event.
       withSource('system:lifecycle', agentId, () => {
@@ -137,10 +181,28 @@ export function createUmbilicalLifecycleResource(
           },
         })
       })
+    }),
+    applyConfig: (next: AgentConfig) => {
+      config = next
+      return enqueue(async () => {
+        if (!running || stopped) return
+        const bus = ensureWorkspaceUmbilicalBus(agentId, workspace)
+        await applyConfigSection(workspace, 'umbilical.log', () => {
+          if (isDeepStrictEqual(config.umbilical?.log, appliedLog)) return
+          dropReplayBuffer()
+          buildReplayBuffer(bus)
+        })
+        await applyConfigSection(workspace, 'umbilical_taps', async () => {
+          if (isDeepStrictEqual(config.umbilical_taps ?? [], appliedTaps)) return
+          dropTaps()
+          await buildTaps(bus)
+        })
+      })
     },
     stop: () => {
-      tapManager?.dispose()
-      tapManager = null
+      stopped = true
+      running = false
+      dropTaps()
       // Emitted BEFORE the bus is destroyed so in-process taps and external
       // /events subscribers both see the unload.
       withSource('system:lifecycle', agentId, () => {
@@ -149,9 +211,7 @@ export function createUmbilicalLifecycleResource(
       // After the unload emit, so `agent.unloaded` is the window's last entry.
       // The ring is in-memory and dies with the agent, so it is dropped from the
       // registry here rather than kept readable past the agent's life.
-      replayBuffer?.detach()
-      replayBuffer = null
-      unregisterUmbilicalReplayBuffer(agentId)
+      dropReplayBuffer()
       destroyUmbilicalBus(agentId)
     },
   }

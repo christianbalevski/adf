@@ -37,6 +37,7 @@ import { killHostExecsFor } from '../services/host-exec.service'
 import { buildEffectiveRuntime, recordEffectiveRuntime, type EffectiveRuntimeSources } from './effective-runtime'
 // Read-only: used purely to describe config drift in the log, never to gate load.
 import { AgentConfigSchema } from '../adf/adf-schema'
+import { applyConfigSection } from './config-apply'
 import {
   SKILL_INDEX_SOURCE,
   SKILLS_REGISTRY_INJECT_KEY,
@@ -81,6 +82,13 @@ export interface LifecycleResource {
   start?: () => void | Promise<void>
   stop?: () => void | Promise<void>
   disposeSync?: () => void
+  /**
+   * A saved config, from applyConfigChange. The resource compares its own
+   * section with the one it last applied and re-applies it with its start
+   * code; an equal section does nothing. A throw or rejection is logged as
+   * config_apply_failed and does not fail the save.
+   */
+  applyConfig?: (config: AgentConfig) => void | Promise<void>
 }
 
 function assertSyncProfileResources<P extends AgentProfileName>(
@@ -898,7 +906,13 @@ export function assembleAgent<P extends AgentProfileName>(
       }
     }
     loopPool.reconcile(updatedConfig)
-    streamBindingManager?.applyConfig(updatedConfig.stream_bind, updatedConfig.stream_bindings ?? [])
+    if (streamBindingManager) {
+      void applyConfigSection(workspace, 'stream_bind', () =>
+        streamBindingManager.applyConfig(updatedConfig.stream_bind, updatedConfig.stream_bindings ?? []))
+    }
+    for (const resource of resources) {
+      if (resource.applyConfig) void applyConfigSection(workspace, resource.name, () => resource.applyConfig!(updatedConfig))
+    }
     refreshEffectiveRuntime()
     if (configOptions?.notifyHost !== false) {
       for (const bindings of hostBindings()) void bindings.onConfigChanged?.(updatedConfig)

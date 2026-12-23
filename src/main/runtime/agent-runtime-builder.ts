@@ -65,6 +65,7 @@ import { buildOAuthProviderFactory, gateInteractiveOAuthSignIn, MCP_OAUTH_AUTHOR
 import { ownerClientReady, runMcpHttpOAuthFlow, type McpHttpOAuthIO } from '../services/mcp-http-oauth'
 import { canonicalizeServerUrl, type McpOAuthStore } from '../services/mcp-oauth.types'
 import { ensureCoreToolDeclarations } from './core-tool-declarations'
+import { applyConfigSection } from './config-apply'
 import { emitAgentConfigChanged, emitAgentDerivedKeyChanged } from './agent-runtime-signals'
 import { liveExecutionTimeout } from './live-execution-timeout'
 
@@ -445,10 +446,10 @@ export class AgentRuntimeBuilder {
             emitAgentConfigChanged(workspace, updatedConfig)
             // Fire-and-forget like Studio: a container spawn must never block
             // the tool return or the config save; failures are logged inside.
-            void mcpRuntime.reconcile(updatedConfig).catch((err) =>
-              console.error(`[AgentRuntimeBuilder][MCP] Config reconcile failed for ${label}:`, err instanceof Error ? err.message : err))
-            if (!adapterRuntime.manager) return
-            await adapterRuntime.manager.reconcile({
+            void applyConfigSection(workspace, 'mcp.servers', () => mcpRuntime.reconcile(updatedConfig))
+            const adapterManager = adapterRuntime.manager
+            if (!adapterManager) return
+            await applyConfigSection(workspace, 'adapters', () => adapterManager.reconcile({
               registrations: this.getAdapterRegistrations(),
               adaptersConfig: updatedConfig.adapters,
               workspace,
@@ -459,7 +460,7 @@ export class AgentRuntimeBuilder {
               // real factory would fail on a null credential and never be
               // retried once the identity becomes ready.
               resolveFactory: (type, reg) => this.resolveAdapterFactoryUnlessLocked(type, reg, workspace, keyRef.current),
-            })
+            }))
           },
           onAutostartChild: async () => false,
         },
