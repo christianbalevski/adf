@@ -70,11 +70,6 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           test -c /dev/kvm
-          # Use a rootful engine on this disposable runner so the guest can use KVM.
-          mkdir -p "$RUNNER_TEMP/engine"
-          printf '%s\n' '#!/bin/sh' 'exec sudo -n /usr/bin/podman "$@"' > "$RUNNER_TEMP/engine/podman"
-          chmod 700 "$RUNNER_TEMP/engine/podman"
-          echo "$RUNNER_TEMP/engine" >> "$GITHUB_PATH"
           curl -fsSL --retry 3 -o firecracker.tgz https://github.com/firecracker-microvm/firecracker/releases/download/v1.19.0/firecracker-v1.19.0-x86_64.tgz
           curl -fsSL --retry 3 -o kernel https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261216-389b9d58e0cc-0/x86_64/vmlinux-6.18.65
           echo '400ed33374acad0ab938d0462bfcc4b86a972ea0ae36c8caaab2cf9dc9df5d4a  firecracker.tgz' | sha256sum -c -
@@ -82,9 +77,10 @@ jobs:
           tar xzf firecracker.tgz --strip-components=1 release-v1.19.0-x86_64/firecracker-v1.19.0-x86_64
       - name: Run real target and Firecracker guest tests
         run: |
-          podman info
-          node scripts/firecracker/build.mjs "$RUNNER_TEMP/firecracker-v1.19.0-x86_64" "$RUNNER_TEMP/kernel"
-          ADF_FIRECRACKER_IMAGE=$(podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local)
-          export ADF_FIRECRACKER_IMAGE
-          npx tsx scripts/firecracker/targets.ts --vm
-          npx tsx scripts/firecracker/smoke.ts
+          # KVM needs the rootful engine on this disposable runner. Keep the test
+          # and native Podman under the same UID so private podman cp files stay readable.
+          sudo -n podman info
+          sudo -n "$(command -v node)" scripts/firecracker/build.mjs "$RUNNER_TEMP/firecracker-v1.19.0-x86_64" "$RUNNER_TEMP/kernel"
+          image=$(sudo -n podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local)
+          sudo -n ADF_FIRECRACKER_IMAGE="$image" "$(command -v node)" --import tsx scripts/firecracker/targets.ts --vm
+          sudo -n ADF_FIRECRACKER_IMAGE="$image" "$(command -v node)" --import tsx scripts/firecracker/smoke.ts
