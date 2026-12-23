@@ -216,14 +216,13 @@ export class TapManager {
 
     const start = performance.now()
     emitTapLifecycle('lambda.started', this.agentId, lambdaSource, tap)
-    // A tap dispatch starts its own chain, even when another tap's lambda enqueued it.
-    const result = await withSource('system:tap', this.agentId, () => withSource(lambdaSource, this.agentId, () =>
+    const result = await withSource(lambdaSource, this.agentId, () =>
       this.codeSandboxService.execute(sandboxId, tap.code, liveExecutionTimeout(this.workspace)(), onAdfCall, toolConfig, {
         handlerAuthorized: fileAuthorized,
         agent: this.agentId,
         call: { fn: tap.fnName, arg: event, missing: `Tap lambda function ${tap.fnName} not found in ${tap.filePath}` },
       })
-    ))
+    )
     const durationMs = +(performance.now() - start).toFixed(2)
     if (result.error) {
       emitTapLifecycle('lambda.failed', this.agentId, lambdaSource, tap, durationMs, result.error)

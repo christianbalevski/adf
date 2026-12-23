@@ -44,11 +44,7 @@ export function withSource<T>(source: string, agentIdOrFn: string | undefined | 
   const loop = parent?.loop && sameAgent ? parent.loop : undefined
   // Likewise the turn: a lambda running inside a turn is part of that turn.
   const turnId = parent?.turnId && sameAgent ? parent.turnId : undefined
-  // Carried only from a lambda into a nested lambda: a turn (agent:) or the
-  // runtime (system:) starts a new chain.
-  const origins = sameAgent && parent?.source.startsWith('lambda:') && source.startsWith('lambda:')
-    ? [...(parent.origins ?? []), parent.source] : undefined
-  return store.run({ source, agentId, ...(loop ? { loop } : {}), ...(turnId ? { turnId } : {}), ...(origins ? { origins } : {}) }, fn)
+  return store.run({ source, agentId, ...(loop ? { loop } : {}), ...(turnId ? { turnId } : {}) }, fn)
 }
 
 /** Run `fn` with the current context bound to a cognition loop. */
@@ -63,7 +59,14 @@ export function withTurn<T>(turnId: string, fn: () => T): T {
   return store.run({ ...parent, source: parent?.source ?? 'system:unknown', turnId }, fn)
 }
 
-/** The lambda sources that led, lambda to lambda, to the current one. */
+/** withSource for sys_lambda only: the callee keeps the calling lambda, and its callers, as origins. */
+export function withCalledLambda<T>(source: string, agentId: string | undefined, fn: () => T): T {
+  const parent = store.getStore()
+  const origins = parent?.source.startsWith('lambda:') && parent.agentId === agentId ? [...(parent.origins ?? []), parent.source] : undefined
+  return withSource(source, agentId, () => origins ? store.run({ ...store.getStore()!, origins }, fn) : fn())
+}
+
+/** The lambda sources that called the current one through sys_lambda. */
 export function lambdaOrigins(): readonly string[] {
   return store.getStore()?.origins ?? []
 }

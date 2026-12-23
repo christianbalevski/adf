@@ -260,6 +260,16 @@ describe('exclude_own_origin and lambdas the tap calls', () => {
     expect(inner.map(e => e.agent_id)).toEqual([t.id])
   }, 30_000)
 
+  it('the same with sys_lambda _async runs once', async () => {
+    const t = await tapAgent('tap-async', [tap('atap', 'lib/atap.ts:on', ['db.write'])], {
+      'lib/atap.ts': "export async function on() { return await adf.sys_lambda({ source: 'lib/inner.ts:run', _async: true }) }",
+    })
+    await t.agent.dispatch(createDispatch(chat('CASE:dbexec'), { scope: 'agent' }))
+    expect(await until(() => t.events.some(e => e.event_type === 'db.write' && e.source === 'lambda:lib/inner.ts:run'))).toBe(true)
+    await quiet()
+    expect(t.runs('lib/atap.ts:on')).toBe(1)
+  }, 30_000)
+
   it('the same with a file write runs once', async () => {
     const t = await tapAgent('tap-file', [tap('ftap', 'lib/ftap.ts:on', ['file.written'])], {
       'lib/ftap.ts': "export async function on() { return await adf.sys_lambda({ source: 'lib/fw.ts:run' }) }",
