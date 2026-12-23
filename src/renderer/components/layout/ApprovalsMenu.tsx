@@ -12,6 +12,8 @@ import { apiFor } from '../../utils/runtime-api'
 import { noticeKey } from '../../../shared/runtime-tag'
 import { loopColor } from '../../utils/loop-color'
 import { ApprovalControls, OverrideBadge } from '../agent/ApprovalControls'
+import { useCompactNavigationStore } from '../../stores/compact-navigation.store'
+import { CompactOverlay } from './CompactOverlay'
 import type { NotificationOutcome, PendingNotification, ResolvedNotification } from '../../../shared/types/ipc.types'
 
 /**
@@ -286,7 +288,7 @@ function ResolvedRow({ entry, now, unread, onJump }: { entry: ResolvedNotificati
   )
 }
 
-export function ApprovalsMenu({ align = 'right' }: { align?: 'left' | 'right' } = {}) {
+export function ApprovalsMenu({ align = 'right', mobile = false }: { align?: 'left' | 'right'; mobile?: boolean } = {}) {
   const approvals = useApprovalsStore((s) => s.approvals)
   const history = useApprovalsStore((s) => s.history)
   const page = useApprovalsStore((s) => s.historyPage)
@@ -349,7 +351,7 @@ export function ApprovalsMenu({ align = 'right' }: { align?: 'left' | 'right' } 
   }, [panelOpen])
 
   useEffect(() => {
-    if (!panelOpen) return
+    if (!panelOpen || mobile) return
     const onPointerDown = (e: MouseEvent) => {
       // The modal (and its menus) sit outside the panel; using them keeps it open.
       if (inspectingRef.current) return
@@ -362,7 +364,7 @@ export function ApprovalsMenu({ align = 'right' }: { align?: 'left' | 'right' } 
       document.removeEventListener('mousedown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown)
     }
-  }, [panelOpen, setPanelOpen])
+  }, [panelOpen, setPanelOpen, mobile])
 
   const count = approvals.length
   const askCount = approvals.reduce((total, a) => total + (a.kind === 'ask' ? 1 : 0), 0)
@@ -387,7 +389,11 @@ export function ApprovalsMenu({ align = 'right' }: { align?: 'left' | 'right' } 
   return (
     <div ref={containerRef} className="relative" style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}>
       <button
-        onClick={togglePanel}
+        onClick={() => {
+          if (mobile) useCompactNavigationStore.getState().setPanel(null)
+          togglePanel()
+        }}
+        aria-expanded={mobile ? panelOpen : undefined}
         title={label}
         aria-label={label}
         className={`relative w-7 h-7 flex items-center justify-center rounded-md transition-colors ${
@@ -399,6 +405,7 @@ export function ApprovalsMenu({ align = 'right' }: { align?: 'left' | 'right' } 
         }`}
       >
         <BellIcon />
+        {mobile && 'Alerts'}
         {/* Pending only. A badge that counted history would never reach zero. */}
         {count > 0 && (
           <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-[3px] flex items-center justify-center rounded-full bg-[var(--status-draft-bg)] text-[var(--status-draft)] text-[9px] font-semibold leading-none tabular-nums">
@@ -411,11 +418,15 @@ export function ApprovalsMenu({ align = 'right' }: { align?: 'left' | 'right' } 
         )}
       </button>
 
-      {panelOpen && (
-        <div className={`absolute ${align === 'left' ? 'left-0' : 'right-0'} top-8 z-50 w-80 max-h-[60vh] overflow-y-auto rounded-[var(--adf-ui-container-radius)] border border-[var(--adf-ui-border)] bg-surface-raised shadow-float`}>
+      {panelOpen && !(mobile && inspecting) && (
+        <NotificationPanel mobile={mobile} align={align} close={() => setPanelOpen(false)}>
           {(clearError || historyError) && <div role="alert" className="px-3 py-2 text-xs text-[var(--adf-ui-danger)]">{clearError || historyError}</div>}
           {count === 0 && history.length === 0 ? (
-            <div className="px-3 py-4 text-xs text-neutral-500 dark:text-neutral-400">
+            mobile ? <div className="flex min-h-full flex-col items-center justify-center gap-3 px-8 text-center">
+              <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--adf-ui-accent-subtle)] text-[var(--adf-ui-accent)]"><BellIcon /></div>
+              <h3 className="text-lg font-semibold">No notifications</h3>
+              <p className="max-w-xs text-sm text-[var(--adf-ui-text-muted)]">Questions, approvals and finished turns from your agents will appear here.</p>
+            </div> : <div className="px-3 py-4 text-xs text-neutral-500 dark:text-neutral-400">
               No notifications
             </div>
           ) : (
@@ -463,7 +474,7 @@ export function ApprovalsMenu({ align = 'right' }: { align?: 'left' | 'right' } 
               )}
             </>
           )}
-        </div>
+        </NotificationPanel>
       )}
 
       {inspecting && createPortal(
@@ -477,6 +488,17 @@ export function ApprovalsMenu({ align = 'right' }: { align?: 'left' | 'right' } 
       )}
     </div>
   )
+}
+
+function NotificationPanel({ mobile, align, close, children }: {
+  mobile: boolean; align: 'left' | 'right'; close: () => void; children: React.ReactNode
+}) {
+  if (!mobile) return <div className={`absolute ${align === 'left' ? 'left-0' : 'right-0'} top-8 z-50 w-80 max-h-[60vh] overflow-y-auto rounded-[var(--adf-ui-container-radius)] border border-[var(--adf-ui-border)] bg-surface-raised shadow-float`}>{children}</div>
+  return <CompactOverlay open title="Notifications" onClose={close}>
+    <div className="phone-notices">{children}</div>
+    <button className="compact-web-navigation-button border-t border-hairline text-[var(--adf-ui-accent)]"
+      onClick={() => { close(); useAppStore.getState().openSettingsAt('notifications') }}>Notification settings</button>
+  </CompactOverlay>
 }
 
 /**
@@ -642,7 +664,7 @@ export function ApprovalToasts() {
       {toasts.map((toast) => (
         <div
           key={toast.id}
-          className="animate-bell-notice pointer-events-auto w-64 rounded-[var(--adf-ui-container-radius)] border border-[var(--adf-ui-border)] bg-surface-raised shadow-float px-3 py-2"
+          className={`animate-bell-notice pointer-events-auto w-64 rounded-[var(--adf-ui-container-radius)] border border-[var(--adf-ui-border)] bg-surface-raised shadow-float px-3 py-2${toast.kind === 'finished' ? ' relative' : ''}`}
         >
           <div className="flex items-start gap-2">
             <span className={`mt-0.5 shrink-0 ${toast.kind === 'finished' ? 'text-[var(--status-stable)]' : toast.kind === 'ask' ? 'text-[var(--status-info)]' : 'text-[var(--adf-ui-warning)]'}`}>
@@ -666,7 +688,7 @@ export function ApprovalToasts() {
                 )}
                 <button
                   onClick={() => { dismissToast(toast.id); jumpToAgent(toast.filePath, toast.runtimeId) }}
-                  className="text-[11px] text-neutral-500 dark:text-neutral-400 hover:underline"
+                  className={`text-[11px] text-neutral-500 dark:text-neutral-400 hover:underline${toast.kind === 'finished' ? ' after:absolute after:inset-0' : ''}`}
                 >
                   Open agent
                 </button>
@@ -675,7 +697,7 @@ export function ApprovalToasts() {
             <button
               onClick={() => dismissToast(toast.id)}
               aria-label="Dismiss"
-              className="shrink-0 text-[var(--adf-ui-text-subtle)] hover:text-neutral-600 dark:hover:text-neutral-200 text-xs leading-none"
+              className={`shrink-0 text-[var(--adf-ui-text-subtle)] hover:text-neutral-600 dark:hover:text-neutral-200 text-xs leading-none${toast.kind === 'finished' ? ' relative -m-2 p-2' : ''}`}
             >
               ×
             </button>

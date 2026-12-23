@@ -127,11 +127,13 @@ requests and DNS rebinding:
 |-------|--------------|
 | `Host` must be `127.0.0.1`, `localhost` or `[::1]` (any port, so SSH tunnels work), or the bind address with the bound port. A non-loopback bind also accepts any IP literal on the bound port and the names in `ADF_DAEMON_ALLOWED_HOSTS` (comma/space separated; `name` = any port, `name:port`) | `403 host_not_allowed` |
 | An `Origin` header that is not one of those hosts (`Origin: null` included) | `403 cross_origin` |
-| `Sec-Fetch-Site: cross-site` or `same-site` | `403 cross_origin` |
+| `Sec-Fetch-Site: cross-site` or `same-site` | `403 cross_origin` except for navigation to Studio's public HTML entry |
 
 The daemon sends no CORS headers. An unrelated website cannot call it by
 presenting a token. Browser Studio is served by the daemon at `/studio/` and
-uses its same-origin `/web/*` gateway with cookies. Native apps, CLIs and
+uses its same-origin `/web/*` gateway with cookies. A link from another
+site can open Studio in a top-level tab. The link grants no access to the
+gateway, and Host and Origin checks still apply. Native apps, CLIs and
 servers normally send neither `Origin` nor `Sec-Fetch-Site`.
 
 ### Browser Studio sign-in

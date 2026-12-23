@@ -1,4 +1,5 @@
 import type { DaemonClient } from '../../../shared/daemon-client'
+import { httpsPortOf, serveArgs, supportsPrivateServe, validHttpsPort } from '../../../shared/utils/tailscale-serve'
 import type { PairingClaimView, RemoteAccessEvent, RemoteAccessStatus } from '../../../shared/types/remote-access.types'
 import type { RemoteAccessChange, RemoteAccessResult, RemoteAccessView, RemoteDeviceAddResult, RemoteShareResult } from '../../../shared/types/remote-access-ipc.types'
 import { listenPlan, listensOnText, NO_NETWORK_YET, PUBLIC_WARNING } from '../../../shared/utils/network-consent-text'
@@ -373,23 +374,29 @@ export class RemoteAccessHost {
   }
 
   /** "Enable Tailscale https" / "Disable Tailscale https": the exact command is confirmed first (§5.7). */
-  async tailscaleServe(enabled: unknown): Promise<RemoteAccessResult & { output?: string }> {
+  async tailscaleServe(enabled: unknown, httpsPort?: unknown): Promise<RemoteAccessResult & { output?: string }> {
     if (typeof enabled !== 'boolean') return { ok: false, code: 'daemon', error: 'enabled must be true or false.' }
-    const command = this.last?.tailscale.serveCommand ?? null
+    if (httpsPort !== undefined && (!enabled || !validHttpsPort(httpsPort))) return { ok: false, code: 'daemon', error: 'Invalid HTTPS port.' }
+    const status = this.last
+    const advertised = status?.tailscale.serveCommand ?? null
+    if (httpsPort !== undefined && (!status || !supportsPrivateServe(advertised))) {
+      return { ok: false, code: 'daemon', error: 'Update and restart the local server before selecting a port.' }
+    }
+    const command = httpsPort && status ? 'tailscale ' + serveArgs(status.port, httpsPort).join(' ') : advertised
+    const current = status?.tailscale.httpsUrl
+    const moving = current && httpsPort && httpsPortOf(current) !== httpsPort
     const ok = await this.deps.confirm(enabled
-      ? { message: 'Enable Tailscale https', detail: `The server runs:\n${command ?? 'tailscale serve'}\n\nDevices on your tailnet then reach this computer over https.`, ok: 'Enable' }
-      : { message: 'Disable Tailscale https', detail: 'The server removes only the tailscale serve entry for its port.', ok: 'Disable' })
+      ? { message: moving ? 'Change Tailscale HTTPS port' : 'Enable Tailscale HTTPS',
+        detail: moving
+          ? `The server will run\n${command}\n\nAfter verifying the new route it will run\ntailscale serve --https=${httpsPortOf(current)} off\n\nPair again at the new address and update your Home Screen icon.`
+          : `The server will run\n${command ?? 'tailscale serve'}\n\nDevices allowed by your tailnet can reach the ADF server over HTTPS. Browser Studio still requires pairing. The route stays active until you disable it.`,
+        ok: moving ? 'Change port' : 'Enable' }
+      : { message: 'Disable Tailscale HTTPS', detail: 'This removes the private HTTPS route to this server. Other Tailscale routes and paired devices stay in place.', ok: 'Disable' })
     if (!ok) return { ok: false, code: 'cancelled', error: 'Nothing changed.' }
     let output: string | undefined
     const result = await this.run(`tailscale serve ${enabled ? 'on' : 'off'}`, async (m) => {
-      try {
-        output = (await m.tailscaleServe(enabled)).output
-      } catch (err) {
-        if (err instanceof RemoteAccessApiError && err.code === 'tailscale_failed') {
-          throw new RemoteAccessApiError(`${err.message}${err.extra.command ? ` Run it by hand: ${err.extra.command}` : ''}`, err.status, err.code)
-        }
-        throw err
-      }
+      // The daemon also checks for conflicts. Never suggest bypassing that check.
+      output = (await m.tailscaleServe(enabled, httpsPort)).output
       this.log.log(`[Remote access] tailscale serve ${enabled ? 'on' : 'off'}: ${output ?? ''}`.trim())
       return m.status({ refresh: true })
     })

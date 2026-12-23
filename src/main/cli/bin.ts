@@ -26,7 +26,8 @@ const DAEMON_HELP = `Usage: adf daemon [--port <n>] [--host <h>] [--settings <fi
        adf daemon status | stop | restart [--port <n>]
        adf daemon logs [-f] [-n <lines>] [--port <n>]
        adf daemon token
-       adf daemon remote on [--name <name>] | off | status | trust | untrust | serve on|off
+       adf daemon remote on [--name <name>] | off | status | trust | untrust
+       adf daemon remote serve on [--https-port <n>] | off
        adf daemon devices [list | add <label> | revoke <id|label>]
        adf daemon pair
 
@@ -50,7 +51,9 @@ remote on (remote access) does this without any of that: the daemon
 listens on this computer's private-network and Tailscale addresses too (no
 restart), and each other computer gets its own device token (pair, or
 devices add). A device token is as powerful as your owner seed phrase.
-See adf daemon remote --help.
+New Tailscale HTTPS links default to port 9443. To move a link, use
+adf daemon remote serve on --https-port <n>. The local daemon port stays
+the same. Omit --https-port to keep an existing link.
 
 Environment: ADF_DAEMON_PORT, ADF_DAEMON_HOST, ADF_DAEMON_SETTINGS,
 ADF_USER_DATA_DIR, ADF_DAEMON_PIDFILE, ADF_DAEMON_TOKEN,

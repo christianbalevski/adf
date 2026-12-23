@@ -472,6 +472,7 @@ export const ToolCallModal = memo(function ToolCallModal({
 
   return (
     <div
+      data-tool-overlay={variant}
       className={`${variant === 'fixed' ? 'fixed' : 'absolute'} inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-sm`}
       style={variant === 'absolute' ? { animation: 'meshFadeIn 150ms ease-out' } : undefined}
       onClick={onClose}

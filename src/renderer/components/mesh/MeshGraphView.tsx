@@ -54,6 +54,9 @@ import { Tooltip } from '../common/Tooltip'
 import { ACCELERATORS, formatKey } from '../../../shared/constants/keyboard-shortcuts'
 import { IS_MAC } from '../../utils/platform'
 import { ApprovalsMenu } from '../layout/ApprovalsMenu'
+import { AgentsButton, AlertsButton } from '../layout/CompactNavigation'
+import { useCompactNavigationStore } from '../../stores/compact-navigation.store'
+import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
 import { useMeshGraph } from '../../hooks/useMeshGraph'
 import { useMeshGraphStore } from '../../stores/mesh-graph.store'
 import { useMeshStore } from '../../stores/mesh.store'
@@ -603,6 +606,7 @@ function FleetTopBar({
   children?: React.ReactNode
 }) {
   const isFullscreen = useOsFullscreen()
+  const compact = useCompactWebLayout()
   const isMac = window.adfApi?.platform === 'darwin'
   const hasOpenAgent = useDocumentStore((s) => s.filePath !== null)
   return (
@@ -611,6 +615,7 @@ function FleetTopBar({
       // and keeps its activation band below it — parking the cursor on the
       // bar must not pan the map.
       data-map-chrome=""
+      data-fleet-header={compact || undefined}
       className="absolute top-0 left-0 right-0 z-10 h-10 flex items-center justify-between bg-white/80 dark:bg-neutral-900/80 backdrop-blur-sm border-b border-neutral-200 dark:border-neutral-800 select-none"
       style={{
         WebkitAppRegion: 'drag',
@@ -621,7 +626,7 @@ function FleetTopBar({
       } as React.CSSProperties}
     >
       <div className="flex items-center gap-3 min-w-0">
-        <nav
+        {!compact && <nav
           className="flex items-center gap-0.5 shrink-0"
           aria-label="Application navigation"
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
@@ -654,11 +659,13 @@ function FleetTopBar({
               <OpenAgentNavButton active={false} onClick={onOpenAgent} />
             </>
           )}
-        </nav>
-        {agentCluster ?? (
+        </nav>}
+        {compact && <AgentsButton />}
+        {compact && hasOpenAgent && <OpenAgentNavButton active={false} onClick={onOpenAgent} />}
+        {(!compact && agentCluster) || (
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-sm font-medium text-neutral-700 dark:text-neutral-300 truncate">Mesh</span>
-            {agentCount != null && (
+            {agentCount != null && !compact && (
               <span className="text-xs text-[var(--adf-ui-text-subtle)] shrink-0">
                 {agentCount} agent{agentCount !== 1 ? 's' : ''}
               </span>
@@ -670,6 +677,7 @@ function FleetTopBar({
         className="flex items-center gap-2 shrink-0"
         style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
       >
+        {compact && !hasOpenAgent && <AlertsButton />}
         {children}
       </div>
     </div>
@@ -1020,6 +1028,10 @@ function isTypingTarget(e: KeyboardEvent): boolean {
   return isTypingElement(e.target)
 }
 
+function MapInformation({ compact, children }: { compact: boolean; children: React.ReactNode }) {
+  return compact ? <div className="phone-map-info">{children}</div> : <>{children}</>
+}
+
 function MeshGraphCanvas({ onHome, onSettings, onOpenAgent }: { onHome: () => void; onSettings: () => void; onOpenAgent: () => void }) {
   // Subscribe to mesh graph events
   useMeshGraph()
@@ -1204,6 +1216,8 @@ function MeshGraphCanvas({ onHome, onSettings, onOpenAgent }: { onHome: () => vo
 
   // Keyboard command card — ? toggles, Esc dismisses before anything else
   const [shortcutsOpen, setShortcutsOpen] = useState(false)
+  const compactMap = useCompactWebLayout()
+  const [mapInfo, setMapInfo] = useState(false)
   const shortcutsOpenRef = useRef(false)
   shortcutsOpenRef.current = shortcutsOpen
 
@@ -2794,7 +2808,7 @@ function MeshGraphCanvas({ onHome, onSettings, onOpenAgent }: { onHome: () => vo
         // Voice-chip layer: flips against its effective state (auto = on
         // for terrain, off for diagnostic lenses)
         e.preventDefault()
-        const on = fleet.voicesOverride ?? fleet.lens === 'terrain'
+        const on = fleet.voicesOverride ?? (!compactMap && fleet.lens === 'terrain')
         fleet.setVoicesOverride(!on)
       } else if (e.key.startsWith('Arrow')) {
         // RTS camera: arrows pan the map (selection moves via . and ,)
@@ -2907,7 +2921,7 @@ function MeshGraphCanvas({ onHome, onSettings, onOpenAgent }: { onHome: () => vo
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('pointerdown', onPointerDown, true)
     }
-  }, [focusAgent, openFile, revealRightPanel, selectAgents, flyToAgents, reactFlow])
+  }, [focusAgent, openFile, revealRightPanel, selectAgents, flyToAgents, reactFlow, compactMap])
 
   // MiniMap colors — needs-input beats state so alerts stay visible zoomed out
   const miniMapNodeColor = useCallback((node: Node) => {
@@ -2954,6 +2968,10 @@ function MeshGraphCanvas({ onHome, onSettings, onOpenAgent }: { onHome: () => vo
               another one. Closes the file: dock + status bar revert to the
               map. Map chrome (?, fullscreen, Log) lives on the map itself,
               in the bottom-left control stack. */}
+          {compactMap && docFilePath && <button type="button" className="compact-web-navigation-button" aria-label="Agent details" aria-haspopup="dialog" onClick={() => useCompactNavigationStore.setState({ panel: 'details', rightPanel: 'overview' })}>Details</button>}
+          {compactMap && <button type="button" className="compact-web-navigation-button" aria-expanded={mapInfo} onClick={() => setMapInfo(!mapInfo)}>
+            {mapInfo ? 'Hide info' : 'Map info'}
+          </button>}
           {docFilePath && (
             <Tooltip tip="Close agent" shortcut={formatKey(ACCELERATORS.closeAgent, IS_MAC)} className="flex">
               <button
@@ -2970,6 +2988,7 @@ function MeshGraphCanvas({ onHome, onSettings, onOpenAgent }: { onHome: () => vo
         </FleetTopBar>
 
         {/* Alert layer — needs-me queue + fleet state counts + token burn */}
+        {(!compactMap || mapInfo) && <MapInformation compact={compactMap}>
         <FleetAlertBar
           onFocusAgent={focusAgent}
           onSelectGroup={selectKnownGroup}
@@ -2987,6 +3006,7 @@ function MeshGraphCanvas({ onHome, onSettings, onOpenAgent }: { onHome: () => vo
         <FleetLensLegend
           foreignHubs={lanPeers.map((p) => ({ runtimeId: p.runtime_id, label: (p.runtime_alias || p.host || p.runtime_id).replace(/\.local\.?$/, '') }))}
         />
+        </MapInformation>}
 
         {/* Cursor hex — light outline on the hovered tile, accented on agents */}
         <CursorHexOverlay pendingCells={pendingCells} />
@@ -3028,10 +3048,10 @@ function MeshGraphCanvas({ onHome, onSettings, onOpenAgent }: { onHome: () => vo
           nodeTypes={nodeTypes}
           edgeTypes={edgeTypes}
           nodesDraggable={false}
-          selectionOnDrag
+          selectionOnDrag={!compactMap}
           selectionKeyCode={null}
           zoomOnDoubleClick={false}
-          panOnDrag={panOnDrag}
+          panOnDrag={compactMap || panOnDrag}
           panOnScroll
           zoomOnScroll={false}
           zoomOnPinch
@@ -3043,7 +3063,7 @@ function MeshGraphCanvas({ onHome, onSettings, onOpenAgent }: { onHome: () => vo
           translateExtent={translateExtent}
           className="mesh-graph-flow"
         >
-          <MiniMap
+          {!compactMap && <MiniMap
             zoomable
             pannable
             position="bottom-right"
@@ -3052,7 +3072,7 @@ function MeshGraphCanvas({ onHome, onSettings, onOpenAgent }: { onHome: () => vo
             nodeComponent={FleetMiniMapNode}
             bgColor={isDark ? '#171717' : undefined}
             maskColor={isDark ? 'rgba(64, 64, 64, 0.6)' : undefined}
-          />
+          />}
           <HexBackground />
           <FleetGardenLayer />
           <Controls
@@ -3101,7 +3121,7 @@ function MeshGraphCanvas({ onHome, onSettings, onOpenAgent }: { onHome: () => vo
         </ReactFlow>
 
         {/* Ambient fireflies — motes along the lattice, density tracks state */}
-        <FleetAmbienceLayer emitters={ambienceEmitters} />
+        {!compactMap && <FleetAmbienceLayer emitters={ambienceEmitters} />}
         <FleetVoicesLayer terrains={voiceTerrains} />
 
         {/* Batch command bar — visible while agents are selected */}
@@ -3114,7 +3134,7 @@ function MeshGraphCanvas({ onHome, onSettings, onOpenAgent }: { onHome: () => vo
         {/* Hover preview — screen-space, readable at any zoom. Yields to an
             open approval/ask card on the same tile — the hover card paints
             above everything and would bury the controls the user must click. */}
-        {hovered && !hovered.filePath.startsWith('station:') && !agentReadout && !pendingInteractions[hovered.filePath] && (
+        {!compactMap && hovered && !hovered.filePath.startsWith('station:') && !agentReadout && !pendingInteractions[hovered.filePath] && (
           <FleetHoverCard
             filePath={hovered.filePath}
             x={hovered.x}
@@ -3128,7 +3148,7 @@ function MeshGraphCanvas({ onHome, onSettings, onOpenAgent }: { onHome: () => vo
             }}
           />
         )}
-        {hovered && hovered.filePath.startsWith('station:') && !peerAgentHover && (() => {
+        {!compactMap && hovered && hovered.filePath.startsWith('station:') && !peerAgentHover && (() => {
           const n = stationNodes.find((s) => s.id === hovered.filePath)
           if (!n) return null
           const d = n.data as unknown as StationNodeData

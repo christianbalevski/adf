@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Dialog } from './Dialog'
+import { useBrowserSessionControls } from '../../utils/browser-session'
+import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
 import { useAppStore } from '../../stores/app.store'
 import { useTrackedDirsStore } from '../../stores/tracked-dirs.store'
 import { OrbitalAvatar, useAgentAvatarMode } from '../orbital/OrbitalAvatar'
@@ -34,6 +36,25 @@ export function ShareAgentDialog() {
   const [saved, setSaved] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
+  const browser = useBrowserSessionControls()
+  const compact = useCompactWebLayout()
+  const shareFile = compact && browser?.shareFile
+  const [prepared, setPrepared] = useState<{ path: string; file: File } | null>(null)
+  // Preparing a large snapshot can outlast iOS user activation. Offer the
+  // actual share sheet on a fresh tap, and discard the copy on dismissal.
+  const share = async (path: string) => {
+    if (!shareFile) return
+    setSaving(true)
+    setSaveError(null)
+    try {
+      if (prepared?.path === path) {
+        await navigator.share({ files: [prepared.file] })
+        setPrepared(null)
+      } else setPrepared({ path, file: await shareFile(path) })
+    } catch (error) {
+      if (!(error instanceof Error && error.name === 'AbortError')) setSaveError('Could not share this file. Use Download copy instead.')
+    } finally { setSaving(false) }
+  }
 
   const agents = useMemo(() => flatten(Object.values(filesByDir).flat()), [filesByDir])
   const featured = useMemo(() => (target ? agents.find((a) => a.filePath === target) ?? null : null), [agents, target])
@@ -59,20 +80,22 @@ export function ShareAgentDialog() {
   const icon = featured ? agentAvatarEmoji(featured.icon, featured.agentId || featured.filePath) : null
 
   return (
-    <Dialog open={target !== null} onClose={closeShareDialog} title="Share" wide>
+    <Dialog open={target !== null} onClose={() => { setPrepared(null); closeShareDialog() }} title="Share" wide>
       <div className="space-y-5">
         <p className="text-[13px] leading-relaxed text-[var(--adf-ui-text-muted)]">
-          {window.adfApi?.platform === 'web' ? 'Download a copy, then send it in Messages, Mail, Slack, or another app. The agent here does not change.' : 'Drag the file into Messages, Mail, Slack, or a folder to send a copy. The agent here does not change.'}
+          {shareFile ? 'Prepare a copy to send with another app, or download it to Files. The copy includes agent files and history.' : window.adfApi?.platform === 'web' ? 'Download a copy, then send it in Messages, Mail, Slack, or another app. The agent here does not change.' : 'Drag the file into Messages, Mail, Slack, or a folder to send a copy. The agent here does not change.'}
         </p>
 
-        <ShareIllustration name={name} seed={seed} icon={icon} />
+        {!compact && <ShareIllustration name={name} seed={seed} icon={icon} />}
 
         {featured ? (
-          <div className="flex items-center gap-3">
+          <div className={compact ? 'flex flex-col items-stretch gap-3' : 'flex items-center gap-3'}>
             <FileTile file={featured} seed={seed} icon={icon} />
-            <div className="min-w-0 flex-1 text-[12px] text-[var(--adf-ui-text-subtle)]">
+            {shareFile ? <Button variant="primary" loading={saving} onClick={() => void share(featured.filePath)}>
+              {prepared?.path === featured.filePath ? 'Share copy…' : 'Prepare to share'}
+            </Button> : <div className="min-w-0 flex-1 text-[12px] text-[var(--adf-ui-text-subtle)]">
               {window.adfApi?.platform === 'web' ? 'Download this agent to share it.' : 'Drag to share.'}
-            </div>
+            </div>}
             <Button size="compact" onClick={() => saveCopy(featured.filePath)} loading={saving}>
               {window.adfApi?.platform === 'web' ? 'Download copy' : 'Save copy…'}
             </Button>

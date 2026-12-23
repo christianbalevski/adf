@@ -885,6 +885,7 @@ const LogEntryRow = memo(({
  * side loop's tab is fully isolated from it.
  */
 function LoopStream({ loop }: { loop: string }) {
+  const compactComposer = useCompactWebLayout()
   const isMainLoop = loop === MAIN_LOOP
   const filePath = useDocumentStore((s) => s.filePath)
   const setDraftInput = useDocumentStore((s) => s.setDraftInput)
@@ -1193,7 +1194,9 @@ function LoopStream({ loop }: { loop: string }) {
     getItemKey: getVirtualItemKey,
     rangeExtractor,
     overscan: 8,
-    // Measure before another append can move the row at this index.
+    // A soft keyboard can resize both the scroller and the rows during
+    // one layout pass. Let WebKit finish it before applying measurements.
+    useAnimationFrameWithResizeObserver: compactComposer,
   })
 
   const scrollAnchor = useRef<{ key: string; firstStep?: string; offset: number } | null>(null)
@@ -1897,6 +1900,7 @@ function LoopStream({ loop }: { loop: string }) {
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return
     // The palette owns Arrow/Tab/Escape, and Enter while a row is highlighted.
     if (slashOpen && slashRows.length > 0) {
       if (e.key === 'ArrowDown') {
@@ -1932,8 +1936,8 @@ function LoopStream({ loop }: { loop: string }) {
         return
       }
     }
-    // Enter sends, Shift+Enter inserts a newline
-    if (e.key === 'Enter' && !e.shiftKey) {
+    // Keep Return available for a newline on the phone keyboard.
+    if (e.key === 'Enter' && !e.shiftKey && (!compactComposer || e.metaKey || e.ctrlKey)) {
       e.preventDefault()
       // Submit through the form so handleInputSubmit applies the composer's gates
       e.currentTarget.form?.requestSubmit()
@@ -2170,7 +2174,7 @@ function LoopStream({ loop }: { loop: string }) {
   const hasBoundary = earlierCount > 0 || archiveBoundary
 
   return (
-    <div className="flex flex-col h-full" onKeyDown={handleLoopKeyDown}>
+    <div className="flex flex-col h-full" data-mobile-loop={compactComposer || undefined} onKeyDown={handleLoopKeyDown}>
       {/* Log */}
       <div className="relative flex-1 min-h-0">
       {/* The boundaries overlay the log instead of sitting above it: one that
@@ -2229,6 +2233,7 @@ function LoopStream({ loop }: { loop: string }) {
         onKeyDown={handleScrollKey}
         onPointerDown={handleScrollbarPointerDown}
         onTouchStart={startUserDrag}
+        data-transcript={compactComposer || undefined}
         className="absolute inset-0 overflow-y-auto"
       >
       <div className={columnClass}>
@@ -2492,7 +2497,7 @@ function LoopStream({ loop }: { loop: string }) {
             {/* Brand §10 input: paper, --rule-strong hairline, radius 3. The
                 textarea's own outline is suppressed (globals.css), so the box
                 draws the one global focus outline (2px --focus, 2px offset). */}
-            <div className={`relative overflow-hidden rounded-[var(--radius-sm)] border bg-[var(--paper)] focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--focus)] ${
+            <div className={`loop-composer relative overflow-hidden rounded-[var(--radius-sm)] border bg-[var(--paper)] focus-within:outline focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-[var(--focus)] ${
               draggingOverInput
                 ? 'border-[var(--blue)] outline outline-2 outline-offset-2 outline-[var(--focus)]'
                 : 'border-[var(--rule-strong)]'
@@ -2636,8 +2641,8 @@ function LoopStream({ loop }: { loop: string }) {
                   title={askPending ? 'Answer the questions above' : undefined}
                   placeholder={
                     askPending ? 'Answer the questions above'
+                    : compactComposer ? state === 'active' ? 'Queue a message' : 'Message'
                     : state === 'active' ? `Queue a message for ${agentName}`
-                    : state === 'off' ? `What should ${agentName} do?`
                     : `What should ${agentName} do?`
                   }
                   rows={1}
@@ -3035,7 +3040,8 @@ function PromoteChatToCenter() {
  * dimmed: its stream is still there to read, and its tab menu is where it is
  * enabled again.
  */
-export function AgentLoop() {
+export function AgentLoop({ files }: { files?: React.ReactNode } = {}) {
+  const [picker, setPicker] = useState<{ x: number; y: number } | null>(null)
   const configLoops = useAgentStore((s) => s.config?.loops)
   const sideLoops = useMemo(
     () => (configLoops ?? []).filter((l) => l.name && l.name !== MAIN_LOOP),
@@ -3135,6 +3141,33 @@ export function AgentLoop() {
     return () => observer.disconnect()
   }, [syncStripOverflow, sideLoops.length])
 
+  const current = sideLoops.some((l) => l.name === activeLoop) ? activeLoop : MAIN_LOOP
+  if (compactWeb) {
+    const snapshot = useAgentStore.getState()
+    return <div className="flex h-full flex-col">
+      <div className="phone-workspace">
+        {sideLoops.length ? <button type="button" className="phone-picker" aria-label={`Select loop, ${current}`} aria-haspopup="menu" aria-expanded={!!picker}
+          onClick={event => setPicker({ x: event.clientX, y: event.clientY })}>
+          <span>{current}</span>⌄
+        </button> : <span className="flex-1 px-2">Main loop</span>}
+        {current !== MAIN_LOOP && <button type="button" aria-label="Loop actions" aria-haspopup="menu"
+          onClick={event => openMenu(current, { x: event.clientX, y: event.clientY })}>•••</button>}
+        <NewLoopButton onCreated={setActiveLoop} />
+        {files}
+      </div>
+      <div className="min-h-0 flex-1"><LoopStream key={current} loop={current} /></div>
+      <ContextMenu position={picker} label="Agent loops" onClose={() => setPicker(null)}
+        items={picker ? [{ name: MAIN_LOOP, enabled: true }, ...sideLoops].map(({ name, enabled }) => {
+          const slice = selectLoopSlice(snapshot, name)
+          const waiting = slice.pendingAsks.size + slice.pendingApprovals.size
+          const status = !enabled ? 'Disabled' : !agentRunning ? 'Off' : slice.state
+          return { label: name, hint: [current === name && 'Selected', waiting ? `${waiting} pending` : status].filter(Boolean).join(' · '), onSelect: () => setActiveLoop(name) }
+        }) : []} />
+      <ContextMenu position={menu} items={menuItems} onClose={closeMenu} label={menu ? `Loop ${menu.name}` : undefined} />
+      {confirmDialog}
+    </div>
+  }
+
   // Single-loop agents get no strip, but the add and promote affordances still
   // have to be reachable — a bare right-aligned row, no divider, so the stream
   // keeps its full height and the panel doesn't grow a second border under
@@ -3153,7 +3186,6 @@ export function AgentLoop() {
     )
   }
 
-  const current = sideLoops.some((l) => l.name === activeLoop) ? activeLoop : MAIN_LOOP
   // `main` has no menu: it is the agent itself, with nothing to enable,
   // autostart or delete, and its config is the whole Config tab.
 

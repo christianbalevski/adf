@@ -385,6 +385,16 @@ describe('host panel (Settings → Connections: Add → Share, Devices)', () => 
     expect(result.ok && result.view.status?.tailscale.serve).toBe('on')
   })
 
+  it('confirms both commands when moving an existing private Studio link', async () => {
+    h.daemon.state.enabled = true
+    h.daemon.state.tailscale = { state: 'running', serve: 'on', serveCommand: 'tailscale serve --bg --https=9443 7385', httpsUrl: 'https://studio.example.ts.net:9443' }
+    await h.host.get()
+    expect((await h.host.tailscaleServe(true, 0)).ok).toBe(false)
+    expect((await h.host.tailscaleServe(true, 10443)).ok).toBe(true)
+    expect(h.confirms.at(-1)?.detail).toContain('tailscale serve --bg --https=10443 7385')
+    expect(h.confirms.at(-1)?.detail).toContain('tailscale serve --https=9443 off')
+  })
+
   it('counts connected computers for the quit question; none while off', async () => {
     expect(await h.host.connectedCount()).toBe(0)
     h.daemon.state.enabled = true

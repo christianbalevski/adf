@@ -1,3 +1,4 @@
+import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
 import { memo, useCallback, useMemo, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useFleetStore } from '../../stores/fleet.store'
@@ -56,15 +57,18 @@ function MoreSubmenu({
   disabled?: boolean
   children: React.ReactNode
 }) {
+  const compact = useCompactWebLayout()
   const [open, setOpen] = useState(false)
   return (
     <div
       className="relative"
-      onMouseEnter={() => !disabled && setOpen(true)}
-      onMouseLeave={() => setOpen(false)}
+      onMouseEnter={() => !compact && !disabled && setOpen(true)}
+      onMouseLeave={() => !compact && setOpen(false)}
     >
       <button
         disabled={disabled}
+        aria-expanded={open}
+        onClick={compact ? () => setOpen(!open) : undefined}
         className="w-full flex items-baseline gap-2 px-3 py-1 text-left whitespace-nowrap hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-40 disabled:cursor-not-allowed text-neutral-700 dark:text-neutral-200"
       >
         <span className="text-[11px] font-medium">{label}</span>
@@ -111,6 +115,7 @@ export const FleetCommandBar = memo(function FleetCommandBar({
   const [messageResult, setMessageResult] = useState<string | null>(null)
   /** A steward order the agent did not get (or whose turn's end is unknown), shown until dismissed. */
   const [orderNotice, setOrderNotice] = useState<string | null>(null)
+  const compact = useCompactWebLayout()
   const [moreOpen, setMoreOpen] = useState(false)
   const [groupNameOpen, setGroupNameOpen] = useState(false)
   const [groupName, setGroupName] = useState('')
@@ -333,7 +338,7 @@ If you are later relieved of stewardship, delete that timer and return your stat
   if (selection.length === 0) return null
 
   return (
-    <div className="absolute bottom-6 left-1/2 -translate-x-1/2 z-[35] flex flex-col items-center gap-1.5">
+    <div data-fleet-commands={compact || undefined} className="absolute bottom-6 left-1/2 -translate-x-1/2 z-[35] flex flex-col items-center gap-1.5">
       {orderNotice && (
         <div role="alert" className="flex items-center gap-1.5 px-2.5 py-1 rounded-2xl bg-white/95 dark:bg-neutral-900/95 border border-red-300 dark:border-red-800 shadow-lg max-w-[420px] text-[11px] text-red-600 dark:text-red-400">
           <span className="flex-1">{orderNotice}</span>
@@ -374,7 +379,7 @@ If you are later relieved of stewardship, delete that timer and return your stat
             rows={Math.min(4, Math.max(1, message.split('\n').length, Math.ceil(message.length / 52)))}
             onChange={(e) => setMessage(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage() }
+              if (e.key === 'Enter' && !e.shiftKey && (!compact || e.metaKey || e.ctrlKey)) { e.preventDefault(); sendMessage() }
               if (e.key === 'Escape') { e.stopPropagation(); setMessageOpen(false) }
             }}
             placeholder={`Message ${selection.length} agent${selection.length !== 1 ? 's' : ''}…`}
@@ -394,7 +399,7 @@ If you are later relieved of stewardship, delete that timer and return your stat
         </div>
       )}
 
-      <div className="flex flex-nowrap items-center gap-2 px-3 py-1.5 rounded-full bg-white/90 dark:bg-neutral-900/90 backdrop-blur-sm border border-neutral-200 dark:border-neutral-700 shadow-lg">
+      <div data-command-strip={compact || undefined} data-expanded={compact ? moreOpen : undefined} className="flex flex-nowrap items-center gap-2 px-3 py-1.5 rounded-full bg-white/90 dark:bg-neutral-900/90 backdrop-blur-sm border border-neutral-200 dark:border-neutral-700 shadow-lg">
       <span className="text-[11px] font-medium text-neutral-600 dark:text-neutral-300 select-none whitespace-nowrap">
         {selection.length} selected
       </span>
@@ -402,6 +407,7 @@ If you are later relieved of stewardship, delete that timer and return your stat
       {/* Stable layout: every command keeps its spot; the inapplicable ones
           disable with a why, so muscle memory always lands on the same pill */}
       <button
+        data-primary={compact || undefined}
         onClick={() => onOpenAgent(selection[0])}
         disabled={selection.length !== 1}
         className="px-2.5 py-0.5 text-[11px] rounded-full whitespace-nowrap bg-blue-500 text-white hover:bg-blue-600 disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-blue-500"
@@ -456,6 +462,7 @@ If you are later relieved of stewardship, delete that timer and return your stat
         {busy === 'stop' ? 'Stopping…' : `Off${stoppable.length > 0 ? ` ${stoppable.length}` : ''}`}
       </button>
       <button
+        data-primary={compact || undefined}
         onClick={() => setMessageOpen(!messageOpen)}
         className={`px-2.5 py-0.5 text-[11px] rounded-full whitespace-nowrap ${
           messageOpen
@@ -467,6 +474,7 @@ If you are later relieved of stewardship, delete that timer and return your stat
       </button>
       <div className="relative">
         <button
+          aria-expanded={moreOpen}
           onClick={() => setMoreOpen((v) => !v)}
           className={`px-2 py-0.5 text-[11px] rounded-full whitespace-nowrap ${
             moreOpen
@@ -553,6 +561,7 @@ If you are later relieved of stewardship, delete that timer and return your stat
         <kbd className="px-1 rounded border border-neutral-300 dark:border-neutral-700">{MOD_KEY}1-9</kbd> assign
       </span>
       <button
+        data-primary={compact || undefined}
         onClick={() => clearSelection([])}
         className="px-2 py-0.5 text-[11px] rounded-full whitespace-nowrap text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
       >

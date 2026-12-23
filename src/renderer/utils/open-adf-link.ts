@@ -1,5 +1,7 @@
 import { useEditorTabsStore } from '../stores/editor-tabs.store'
 import { useAppStore } from '../stores/app.store'
+import { captureAgentView, isCurrentAgentView, type AgentView } from './agent-view'
+import { reportFailure } from '../stores/failure-notices.store'
 import { openApi } from './runtime-api'
 import { resolveImageMime } from '../../shared/utils/image-files'
 import { downloadAgentFile } from './agent-file-actions'
@@ -22,9 +24,17 @@ function downloadsInstead(path: string, binary: boolean, mimeType?: string | nul
 }
 
 export async function openAdfFileLink(href: string): Promise<void> {
-  const filePath = extractAdfFilePath(href)
-  const api = openApi()
+  const view = captureAgentView()
+  try {
+    const filePath = extractAdfFilePath(href)
+    if (!filePath) throw new Error('The link has no file path.')
+    await revealFile(filePath, view)
+  } catch (error) {
+    if (isCurrentAgentView(view)) reportFailure('Could not open the linked file', error)
+  }
+}
 
+async function revealFile(filePath: string, view: AgentView): Promise<void> {
   // If tab is already open, just activate it
   const existing = useEditorTabsStore.getState().tabs.find(t => t.path === filePath)
   if (existing && existing.kind === 'file' && downloadsInstead(filePath, existing.isBinary, existing.mimeType)) {
@@ -39,8 +49,14 @@ export async function openAdfFileLink(href: string): Promise<void> {
     return
   }
 
-  const result = await api?.readInternalFile(filePath)
-  if (result?.content == null) return
+  const result = await openApi()?.readInternalFile(filePath)
+  if (!isCurrentAgentView(view)) return
+  // Some Markdown uses a URL-style third slash. Preserve exact paths first,
+  // including files stored with a leading slash.
+  if (result?.content == null && filePath.startsWith('/') && filePath.length > 1) {
+    return revealFile(filePath.replace(/^\/+/, ''), view)
+  }
+  if (result?.content == null) throw new Error(`“${filePath}” was not found in this agent.`)
   if (downloadsInstead(filePath, result.binary, result.mimeType)) {
     await downloadAgentFile(filePath)
     return

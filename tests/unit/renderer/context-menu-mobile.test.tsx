@@ -43,12 +43,12 @@ describe('touch menu scrolling', () => {
     return { listeners, onClose, scroller, outside: new FakeNode(), cleanup: () => cleanups.forEach(cleanup => cleanup?.()) }
   }
 
-  it('allows scrolling inside the compact menu, dismisses on outside scroll, and removes listeners', () => {
+  it('keeps the sheet open across internal and background scroll and removes listeners', () => {
     const menu = mount(true)
     menu.listeners.get('scroll')!({ target: menu.scroller })
     expect(menu.onClose).not.toHaveBeenCalled()
     menu.listeners.get('scroll')!({ target: menu.outside })
-    expect(menu.onClose).toHaveBeenCalledOnce()
+    expect(menu.onClose).not.toHaveBeenCalled()
     menu.cleanup()
     expect(menu.listeners.size).toBe(0)
   })
