@@ -39,6 +39,8 @@ import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import { MeshManager } from '../../../src/main/runtime/mesh-manager'
+import { MeshServer } from '../../../src/main/services/mesh-server'
+import { CodeSandboxService } from '../../../src/main/runtime/code-sandbox'
 import { emitUmbilicalEvent } from '../../../src/main/runtime/emit-umbilical'
 import { getUmbilicalReplayBuffer } from '../../../src/main/runtime/umbilical-replay-buffer'
 import { createUmbilicalLifecycleResource } from '../../../src/main/runtime/umbilical-lifecycle'
@@ -277,7 +279,7 @@ async function waitFor(predicate: () => boolean, ms = 3000): Promise<void> {
 }
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
-interface Peer { url: string; connections: WebSocket[]; close(): Promise<void> }
+interface Peer { url: string; connections: WebSocket[]; messages: string[]; close(): Promise<void> }
 /** `handshakeDelayMs` holds each upgrade, so a connect attempt stays in flight that long. */
 async function wsPeer(handshakeDelayMs = 0): Promise<Peer> {
   const server = new WebSocketServer({
@@ -286,11 +288,15 @@ async function wsPeer(handshakeDelayMs = 0): Promise<Peer> {
     ...(handshakeDelayMs > 0 && { verifyClient: (_info: unknown, done: (ok: boolean) => void) => { setTimeout(() => done(true), handshakeDelayMs) } }),
   })
   const connections: WebSocket[] = []
-  server.on('connection', ws => { connections.push(ws) })
+  const messages: string[] = []
+  server.on('connection', ws => {
+    connections.push(ws)
+    ws.on('message', data => messages.push(Buffer.from(data as Buffer).toString('utf-8')))
+  })
   await new Promise<void>(resolve => server.once('listening', () => resolve()))
   const close = () => new Promise<void>(resolve => { for (const c of server.clients) c.terminate(); server.close(() => resolve()) })
   cleanups.push(close)
-  return { url: `ws://127.0.0.1:${(server.address() as net.AddressInfo).port}`, connections, close }
+  return { url: `ws://127.0.0.1:${(server.address() as net.AddressInfo).port}`, connections, messages, close }
 }
 
 function wsManager(): WsConnectionManager {
@@ -442,6 +448,27 @@ describe('handle', () => {
     expect(m.getServableAgent('second')).toBeNull()
   })
 
+  it('handle: over HTTP the new address answers and the old one returns 404', async () => {
+    const m = mesh()
+    const env = await startAgent({ handle: 'before' }, { mesh: m })
+    const port = await new Promise<number>(resolve => {
+      const probe = net.createServer().listen(0, '127.0.0.1', () => {
+        const p = (probe.address() as net.AddressInfo).port
+        probe.close(() => resolve(p))
+      })
+    })
+    const server = new MeshServer(new CodeSandboxService(), { get: (k: string) => (k === 'meshPort' ? port : undefined) } as never)
+    server.setMeshManager(m)
+    await server.start()
+    cleanups.push(() => server.stop())
+    const status = async (handle: string) => (await fetch(`http://127.0.0.1:${server.getPort()}/agents/${handle}/card`)).status
+    expect(await status('before')).toBe(200)
+    env.save({ handle: 'after' })
+    await waitFor(() => m.getServableAgent('after') !== null)
+    expect(await status('after')).toBe(200)
+    expect(await status('before')).toBe(404)
+  })
+
   it('handle: a taken handle gets a suffix, and an unrelated save keeps it', async () => {
     const m = mesh()
     await startAgent({ handle: 'sage' }, { mesh: m })
@@ -556,6 +583,61 @@ describe('ws_connections', () => {
     await env.agentUpdate('description', 'unrelated again')
     await sleep(50)
     expect(outboundIds(ws, env.filePath)).toEqual(before)
+  })
+
+  it('ws_connections: a stream bound to two saved connections stays up across unrelated saves, losing no bytes', async () => {
+    const ws = wsManager()
+    const m = mesh()
+    m.setWsConnectionManager(ws)
+    const left = await wsPeer()
+    const right = await wsPeer()
+    const env = await startAgent({ ws_connections: [outbound('left', left.url), outbound('right', right.url)] }, { ws, mesh: m })
+    await waitFor(() => left.connections.length === 1 && right.connections.length === 1)
+    const leftId = byConfig(ws, env.filePath, 'left')[0].connection_id
+    const rightId = byConfig(ws, env.filePath, 'right')[0].connection_id
+    env.save({ stream_bindings: [{ id: 'pipe', a: { kind: 'ws', connection_id: leftId }, b: { kind: 'ws', connection_id: rightId } } as never] })
+    const binding = () => env.agent.streamBindingManager!.bindingsSummary().find(b => b.binding_id === 'pipe')
+    await waitFor(() => binding()?.status === 'active')
+    const createdAt = binding()!.created_at
+    let sent = 0
+    const pump = setInterval(() => { left.connections[0].send(`m${sent++}`) }, 2)
+    await sleep(30)
+    env.save({ description: 'unrelated' })
+    await env.agentUpdate('description', 'unrelated again')
+    await sleep(30)
+    clearInterval(pump)
+    await waitFor(() => right.messages.length === sent)
+    expect(right.messages).toEqual(Array.from({ length: sent }, (_, i) => `m${i}`))
+    expect(binding()?.created_at).toBe(createdAt)
+    expect(byConfig(ws, env.filePath, 'left')[0].connection_id).toBe(leftId)
+    expect(byConfig(ws, env.filePath, 'right')[0].connection_id).toBe(rightId)
+  })
+
+  it('ws_connections: an inbound connection stays up across saves, also one that changes ws_connections', async () => {
+    const ws = wsManager()
+    const m = mesh()
+    m.setWsConnectionManager(ws)
+    const peer = await wsPeer()
+    const env = await startAgent({}, { ws, mesh: m })
+    // Stand-in for the mesh server's WS route: hand the accepted socket to the manager.
+    const ingress = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+    cleanups.push(() => new Promise(resolve => { for (const c of ingress.clients) c.terminate(); ingress.close(() => resolve(null)) }))
+    ingress.on('connection', socket => ws.handleInboundUpgrade(env.filePath, socket, { method: 'WS', path: '/ws' } as never))
+    await new Promise<void>(resolve => ingress.once('listening', () => resolve()))
+    const { default: Client } = await import('ws')
+    const client = new Client(`ws://127.0.0.1:${(ingress.address() as net.AddressInfo).port}`)
+    cleanups.push(() => client.terminate())
+    await new Promise<void>(resolve => client.once('open', () => resolve()))
+    const inbound = () => ws.getConnections(env.filePath, { direction: 'inbound' }).map(c => c.connection_id)
+    await waitFor(() => inbound().length === 1)
+    const before = inbound()
+    env.save({ description: 'unrelated' })
+    env.save({ ws_connections: [outbound('a', peer.url)] })
+    await waitFor(() => peer.connections.length === 1)
+    await env.agentUpdate('ws_connections', [], 'set')
+    await sleep(50)
+    expect(inbound()).toEqual(before)
+    expect(client.readyState).toBe(1)
   })
 
   it('ws_connections: an unrelated save keeps saved, persist:false and ws_connect-saved connections', async () => {

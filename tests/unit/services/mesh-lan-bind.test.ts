@@ -445,3 +445,84 @@ describe('a saved messaging.visibility switches LAN reach on the running server'
     }
   })
 })
+
+describe('peer discovery follows a tier change', () => {
+  it.skipIf(process.platform === 'darwin')('localhost to lan publishes the announcement; back to localhost withdraws it', async () => {
+    const { EventEmitter } = await import('node:events')
+    const { RuntimeDiscovery } = await import('../../../src/main/services/runtime-discovery')
+    const { createMeshServerBinder } = await import('../../../src/main/daemon/mesh-controls')
+    const port = await freePort()
+    const server = meshServer(port, false)
+    const tiers = new Set<string>()
+    const mesh = Object.assign(new EventEmitter(), {
+      isEnabled: () => true,
+      hasAnyReachableAgent: () => true,
+      hasAgentOfTier: (t: string) => tiers.has(t),
+      setMeshServerAddress: () => {},
+      getServableAgents: () => [],
+      setMdnsService: () => {},
+      setDirectoryFetchCache: () => {},
+      emitRuntimeDiscovered: () => {},
+      emitRuntimeExpired: () => {},
+    })
+    server.setMeshManager(mesh as never)
+    server.setLanReach(reach({ listenable: ['127.0.0.2'] }))
+    const announcements: boolean[] = []
+    const fakeMdns = () => Object.assign(new EventEmitter(), {
+      announcing: false,
+      async start(opts: { announce: boolean }) { this.announcing = opts.announce; announcements.push(opts.announce) },
+      async updateAnnouncement(next: { announce: boolean }) { if (next.announce !== this.announcing) { this.announcing = next.announce; announcements.push(next.announce) } },
+      async stop() { this.announcing = false; announcements.push(false) },
+      isAnnouncing() { return this.announcing },
+      isAnnouncingRemote: () => false,
+      upsertTailnetDaemon: () => {}, expireTailnetDaemons: () => {},
+      getDiscoveredRuntimes: () => [], getDiscovered: () => undefined, peers: () => [],
+      upsertExternalPeer: () => {}, removeExternalPeer: () => {},
+    })
+    const settings = new Map<string, unknown>()
+    const discovery = new RuntimeDiscovery({
+      settings: { get: (k: string) => settings.get(k), set: (k: string, v: unknown) => { settings.set(k, v) } },
+      meshServer: server,
+      daemonPort: 7385,
+      mesh: mesh as never,
+      getRuntimeDid: () => 'did:key:runtime',
+      getOwnerDid: () => undefined,
+      createMdns: fakeMdns as never,
+      createTailnet: () => ({ start: () => {}, stop: () => {}, ensureFresh: () => {}, sweepNow: async () => {} }) as never,
+      fetchFn: (async () => new Response('{}')) as never,
+      pollIntervalMs: 60_000,
+    })
+    const binder = createMeshServerBinder({
+      settings: { get: () => undefined },
+      mesh,
+      server,
+      onBound: () => { void discovery.refresh() },
+      debounceMs: 10,
+      log: { log: () => {}, error: () => {} },
+    })
+    const announcing = () => announcements.at(-1) === true
+    const waitUntil = async (p: () => boolean) => { const t = Date.now(); while (!p()) { if (Date.now() - t > 3000) throw new Error('timeout'); await new Promise(r => setTimeout(r, 10)) } }
+    try {
+      discovery.start()
+      binder.ensure()
+      await waitUntil(() => server.isRunning())
+      await new Promise(r => setTimeout(r, 100))
+      expect(announcing()).toBe(false)
+
+      tiers.add('lan')
+      binder.ensure()
+      await waitUntil(() => server.getBindMode() === 'lan' && announcing())
+      expect(server.getLanAddresses()).toEqual(['127.0.0.2'])
+
+      tiers.delete('lan')
+      binder.ensure()
+      await waitUntil(() => server.getBindMode() === 'loopback' && !announcing())
+      expect(await health('127.0.0.2', port)).toBe(0)
+      expect(await health('127.0.0.1', port)).toBe(200)
+    } finally {
+      binder.dispose()
+      await discovery.stop()
+      await server.stop()
+    }
+  })
+})
