@@ -172,7 +172,7 @@ export class StreamBindingManager {
         throw new Error('bidirectional bindings require both endpoints to be readable and writable')
       }
       // Opening is async: a config save or stopAll may have landed meanwhile.
-      const denied = this.permissionError(input.a) ?? this.permissionError(input.b)
+      const denied = this.refusal(input.a, input.b)
       if (denied) throw new Error(denied)
       const superseded = input.declaration_id !== undefined && this.declarations.get(input.declaration_id) !== declaration
       if (this.stopped || superseded) throw new Error('Stream binding was closed while connecting')
@@ -266,6 +266,8 @@ export class StreamBindingManager {
   }
 
   loadDeclarations(declarations: StreamBindingDeclaration[]): void {
+    // Repeated ids: the first one wins, as at start.
+    declarations = declarations.filter((d, i, all) => all.findIndex(x => x.id === d.id) === i)
     const nextIds = new Set(declarations.map(declaration => declaration.id))
     for (const [id, pending] of this.pendingDeclarations) {
       if (!nextIds.has(id)) {
@@ -302,7 +304,9 @@ export class StreamBindingManager {
    */
   applyConfig(streamBind: StreamBindConfig | undefined, declarations: StreamBindingDeclaration[]): void {
     if (this.stopped) return
-    const permissionChanged = !isDeepStrictEqual(this.config, streamBind)
+    const refusedBefore = new Set(Array.from(this.pendingDeclarations.values())
+      .filter(p => this.refusal(p.declaration.a, p.declaration.b))
+      .map(p => p.declaration.id))
     this.config = streamBind
     // Keep the current object for a declaration equal in meaning: identity is
     // what marks a stream or a pending attempt as belonging to this version.
@@ -316,10 +320,12 @@ export class StreamBindingManager {
     }
 
     // A pending record belongs to one version of its declaration: an edit
-    // drops it; a permission change retries it now. scheduleMaterialization
-    // leaves an attempt in flight alone, so a save never starts a second copy.
+    // drops it; a change in whether its own permission refuses it retries it
+    // now. scheduleMaterialization leaves an attempt in flight alone, so a save
+    // never starts a second copy.
     for (const [id, pending] of this.pendingDeclarations) {
-      if (!edited(id) && !permissionChanged) continue
+      const refused = !!this.refusal(pending.declaration.a, pending.declaration.b)
+      if (!edited(id) && refused === refusedBefore.has(id)) continue
       if (pending.retryTimer) clearTimeout(pending.retryTimer)
       pending.retryTimer = undefined
       if (edited(id)) this.pendingDeclarations.delete(id)
@@ -327,15 +333,14 @@ export class StreamBindingManager {
     }
 
     for (const binding of Array.from(this.bindings.values())) {
-      if (this.permissionError(binding.aConfig) ?? this.permissionError(binding.bConfig)) {
+      if (this.refusal(binding.aConfig, binding.bConfig)) {
         this.terminate(binding, 'permission_revoked')
         // Still declared: pending with the reason until the permission is back.
         const declared = next.find(d => d.id === binding.declaration_id)
         if (declared) this.scheduleMaterialization(declared, 0, false)
         if ([binding.aConfig, binding.bConfig].some(e => e.kind === 'process' && e.isolation !== 'host')) {
-          this.workspace?.insertLog('warn', 'stream_bind', 'binding.permission_revoked', binding.binding_id,
-            'Stream closed because its permission was removed; the process inside the container may still be running.',
-            { binding_id: binding.binding_id })
+          this.logEvent('binding.permission_revoked', { binding_id: binding.binding_id }, 'warn',
+            'Stream closed because its permission was removed; the process inside the container may still be running.')
         }
       } else if (binding.declaration_id && edited(binding.declaration_id)) {
         this.terminate(binding, 'declaration_changed')
@@ -506,8 +511,15 @@ export class StreamBindingManager {
     // close it. Left paused, that socket goes permanently silent (no further
     // message/data events) while getConnections() still reports it healthy.
     this.resumePausedSources(binding)
-    binding.a.dispose()
-    binding.b.dispose()
+    // Each endpoint on its own: one that fails to let go must not leave the
+    // binding half-closed, nor stop a config save from handling the rest.
+    for (const endpoint of [binding.a, binding.b]) {
+      try {
+        endpoint.dispose()
+      } catch (err) {
+        this.logEvent('binding.dispose_failed', { binding_id: binding.binding_id, error: String(err instanceof Error ? err.message : err) }, 'warn')
+      }
+    }
     this.bindings.delete(binding.binding_id)
     this.emit('binding.terminated', {
       binding_id: binding.binding_id,
@@ -602,8 +614,6 @@ export class StreamBindingManager {
     if (pending.retryTimer || pending.connecting) return
     pending.retryTimer = setTimeout(() => {
       pending.retryTimer = undefined
-      // A save that edited or removed the declaration, or stopAll, dropped this record.
-      if (this.pendingDeclarations.get(declaration.id) !== pending) return
       if (this.bindings.has(declaration.id)) {
         this.pendingDeclarations.delete(declaration.id)
         return
@@ -621,6 +631,7 @@ export class StreamBindingManager {
         // Exponential backoff — a permanently unreachable target (bad host,
         // podman down) used to be retried once a second for the agent's whole
         // lifetime, logging an error every time.
+        // A save that edited or removed the declaration, or stopAll, dropped this record.
         if (this.pendingDeclarations.get(declaration.id) !== pending) return
         const next = this.ensurePending(declaration, !reconnecting)
         next.attempts += 1
@@ -951,12 +962,20 @@ export class StreamBindingManager {
 
   private emit(event_type: string, payload: Record<string, unknown>): void {
     this.logEvent(event_type, payload)
-    emitUmbilicalEvent({
-      event_type,
-      agentId: this.agentId,
-      source: 'system:stream_bind',
-      payload,
-    })
+    try {
+      emitUmbilicalEvent({
+        event_type,
+        agentId: this.agentId,
+        source: 'system:stream_bind',
+        payload,
+      })
+    } catch {
+      // A listener that throws must not affect the data path either.
+    }
+  }
+
+  private refusal(a: StreamBindEndpoint, b: StreamBindEndpoint): string | null {
+    return this.permissionError(a) ?? this.permissionError(b)
   }
 
   /**
@@ -994,12 +1013,12 @@ export class StreamBindingManager {
     })
   }
 
-  private logEvent(eventType: string, payload: Record<string, unknown>): void {
+  private logEvent(eventType: string, payload: Record<string, unknown>, level: 'info' | 'warn' = 'info', message?: string): void {
     if (!this.workspace) return
     const bindingId = typeof payload.binding_id === 'string' ? payload.binding_id : null
     const reason = typeof payload.reason === 'string' ? ` (${payload.reason})` : ''
     try {
-      this.workspace.insertLog('info', 'stream_bind', eventType, bindingId, `${eventType}${reason}`, payload)
+      this.workspace.insertLog(level, 'stream_bind', eventType, bindingId, message ?? `${eventType}${reason}`, payload)
     } catch {
       // Stream binding observability must not affect the data path.
     }

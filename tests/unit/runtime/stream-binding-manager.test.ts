@@ -716,6 +716,29 @@ describe('StreamBindingManager', () => {
     }
   })
 
+  it('a log insert that throws for a container stream does not stop a save', async () => {
+    const one = await createTcpSink('never-matched')
+    const two = await createTcpSink('never-matched')
+    try {
+      ensureUmbilicalBus('00000000-0000-0000-0000-000000000001')
+      const workspace = { insertLog: (level: string) => { if (level === 'warn') throw new Error('database closed') } }
+      const allow = { allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port: one.port }, { host: '127.0.0.1', port: two.port }] }
+      const manager = createManager({ container_shared_bind: true, ...allow }, null, createFakePodman().service, workspace as never)
+      for (const sink of [one, two]) {
+        await manager.bind({
+          a: { kind: 'process', isolation: 'container_shared', command: [process.execPath, '-e', 'setInterval(() => {}, 1000)'] },
+          b: { kind: 'tcp', host: sink.host, port: sink.port },
+        })
+      }
+      expect(() => manager.applyConfig(allow, [])).not.toThrow()
+      expect(manager.bindingsSummary()).toEqual([])
+      manager.stopAll('agent_stopped')
+    } finally {
+      await one.close()
+      await two.close()
+    }
+  })
+
   it('binds an isolated image process source through the Podman pipe surface', async () => {
     const sink = await createTcpSink('isolated')
     try {

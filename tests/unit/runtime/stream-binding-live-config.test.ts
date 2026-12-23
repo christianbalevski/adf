@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import WebSocket, { WebSocketServer } from 'ws'
 import { afterEach, describe, expect, it } from 'vitest'
+import { ensureUmbilicalBus } from '../../../src/main/runtime/umbilical-bus'
 
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
@@ -351,6 +352,9 @@ describe('stream bindings follow config saves', () => {
     env.save({ description: 'unrelated change' })
     // stream_bind changes but still allows the stream: the attempt in flight stands.
     env.save({ stream_bind: { host_process_bind: true, container_shared_bind: false } })
+    // Revoked and granted again while connecting: the attempt in flight re-checks; no second copy.
+    env.save({ stream_bind: {} })
+    env.save({ stream_bind: { host_process_bind: true } })
     await sleep(300)
     expect(held.calls()).toBe(1)
     expect(pids(file)).toHaveLength(1)
@@ -444,6 +448,115 @@ describe('stream bindings follow config saves', () => {
       await sleep(300)
       expect(env.binding('d')).toBeUndefined()
       expect(sink.sockets).toHaveLength(1)
+    })
+  })
+
+  describe('closing a stream during a save cannot throw', () => {
+    const allowBoth = (p: number, q: number) => ({ host_process_bind: true, allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port: p }, { host: '127.0.0.1', port: q }] })
+
+    async function twoStreams() {
+      const p = await tcpSink()
+      const q = await tcpSink()
+      const env = await startAgent({ stream_bind: allowBoth(p.port, q.port), stream_bindings: [hostProc('p', p.port), hostProc('q', q.port)] })
+      await waitFor(() => env.binding('p')?.status === 'active' && env.binding('q')?.status === 'active')
+      const notified: AgentConfig[] = []
+      env.agent.attachHost({ onConfigChanged: config => { notified.push(config) } })
+      return { env, p, q, notified }
+    }
+
+    async function saveStillApplies(setup: (env: Awaited<ReturnType<typeof startAgent>>) => void) {
+      const { env, p, q, notified } = await twoStreams()
+      setup(env)
+      const model = { ...env.workspace.getAgentConfig().model, model_id: 'changed-model' }
+      expect(() => env.save({ stream_bind: undefined, model } as Partial<AgentConfig>)).not.toThrow()
+      for (const id of ['p', 'q']) expect(env.binding(id)?.status ?? 'gone').not.toMatch(/active|draining/)
+      expect(notified.at(-1)?.model?.model_id).toBe('changed-model')
+      expect(env.agent.executor.getConfig().model?.model_id).toBe('changed-model')
+      env.save({ stream_bind: allowBoth(p.port, q.port) })
+      await waitFor(() => env.binding('p')?.status === 'active' && env.binding('q')?.status === 'active')
+    }
+
+    it('an endpoint whose dispose throws', async () => {
+      await saveStillApplies(env => {
+        const p = env.internal('p') as { a: { dispose: () => void } }
+        const dispose = p.a.dispose
+        p.a.dispose = () => { dispose(); throw new Error('dispose failed') }
+      })
+    })
+
+    it('an event listener that throws', async () => {
+      await saveStillApplies(env => {
+        const bus = ensureUmbilicalBus(env.agent.executor.getConfig().id)
+        const off = bus.subscribe(event => {
+          if (event.event_type === 'binding.terminated') throw new Error('listener failed')
+        })
+        cleanups.push(off)
+      })
+    })
+  })
+
+  describe('repeated declaration ids use the first one', () => {
+    it('saves that change nothing leave one connection; an ended one stays ended', async () => {
+      const sink = await tcpSink()
+      const allow = { host_process_bind: true, allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port: sink.port }] }
+      const twice = [hostProc('d', sink.port, 'setInterval(() => {}, 1000) // one'), hostProc('d', sink.port, 'setInterval(() => {}, 1000) // two')]
+      const env = await startAgent({ stream_bind: allow, stream_bindings: twice })
+      await waitFor(() => env.binding('d')?.status === 'active' && sink.sockets.length === 1)
+      env.save({ stream_bindings: structuredClone(twice) })
+      env.save({ stream_bindings: structuredClone(twice) })
+      await sleep(300)
+      expect(sink.sockets).toHaveLength(1)
+      expect(JSON.stringify(env.binding('d')?.a)).toContain('// one')
+
+      const file = join(mkdtempSync(join(tmpdir(), 'adf-stream-dup-')), 'runs')
+      const once = (tag: string): StreamBindingDeclaration => ({
+        id: 'once',
+        a: { kind: 'process', isolation: 'host', command: [process.execPath, '-e', `require('fs').appendFileSync(${JSON.stringify(file)}, '${tag}\\n')`] },
+        b: { kind: 'tcp', host: '127.0.0.1', port: sink.port },
+      })
+      env.save({ stream_bindings: [once('first'), once('second')] })
+      await waitFor(() => existsSync(file) && env.binding('once') === undefined)
+      env.save({ description: 'unrelated change' })
+      env.save({ stream_bindings: [once('first'), once('second')] })
+      await sleep(300)
+      expect(readFileSync(file, 'utf-8')).toBe('first\n')
+    })
+  })
+
+  describe('a waiting stream is retried at once only when its own permission changed', () => {
+    it('an unreachable host is not retried when another host is allowed; one waiting for permission opens', async () => {
+      const open = await tcpSink()
+      const closed = await new Promise<number>(resolve => {
+        const server = net.createServer().listen(0, '127.0.0.1', () => {
+          const port = (server.address() as net.AddressInfo).port
+          server.close(() => resolve(port))
+        })
+      })
+      const base = { host_process_bind: true, allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port: closed }] }
+      const env = await startAgent({ stream_bind: base, stream_bindings: [hostProc('unreachable', closed), hostProc('waiting', open.port)] })
+      await waitFor(() => (env.binding('unreachable')?.attempts ?? 0) >= 1 && (env.binding('waiting')?.attempts ?? 0) >= 1)
+      const attempts = env.binding('unreachable')!.attempts
+
+      env.save({ stream_bind: { ...base, tcp_allowlist: [...base.tcp_allowlist, { host: '127.0.0.1', port: open.port }] } })
+      await waitFor(() => env.binding('waiting')?.status === 'active', 300)
+      expect(env.binding('unreachable')?.attempts).toBe(attempts)
+    })
+
+    it('a stream waiting to reconnect keeps its wait across an unrelated stream_bind change', async () => {
+      const sink = await tcpSink()
+      const file = join(mkdtempSync(join(tmpdir(), 'adf-stream-reconnect-')), 'runs')
+      const allow = { host_process_bind: true, allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port: sink.port }] }
+      const declaration: StreamBindingDeclaration = {
+        id: 'r',
+        reconnect: true,
+        a: { kind: 'process', isolation: 'host', command: [process.execPath, '-e', `require('fs').appendFileSync(${JSON.stringify(file)}, 'run\\n')`] },
+        b: { kind: 'tcp', host: '127.0.0.1', port: sink.port },
+      }
+      const env = await startAgent({ stream_bind: allow, stream_bindings: [declaration] })
+      await waitFor(() => existsSync(file) && env.binding('r')?.status === 'pending')
+      env.save({ stream_bind: { ...allow, tcp_allowlist: [...allow.tcp_allowlist, { host: '127.0.0.1', port: 1 }] } })
+      await sleep(400)
+      expect(readFileSync(file, 'utf-8')).toBe('run\n')
     })
   })
 })
