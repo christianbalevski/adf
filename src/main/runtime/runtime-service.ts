@@ -4641,21 +4641,22 @@ export class RuntimeService extends EventEmitter {
     autostart = false,
   ): Promise<RuntimeAgent> {
     const prompts = this.currentPrompts()
-    // model_invoke's provider, and main's after a config change selects
-    // another provider (applyConfigChange).
-    const createProviderForModel = (model: ModelConfig): LLMProvider => {
-      if (!this.providerFactory) return provider
-      // The config and key at call time: an owner's provider entry edit and
-      // an unlock after start both reach it.
-      const modelConfig = { ...workspace.getAgentConfig(), model }
-      const stub = this.lockedKeyStub(modelConfig, workspace, keyCell.current)
+    // A provider for a config, as agentProvider builds it, synchronously:
+    // model_invoke's, and main's after a config change selects another
+    // provider (applyConfigChange). The key at call time: an unlock after
+    // start reaches both.
+    const providerFor = (forConfig: AgentConfig): LLMProvider => {
+      const stub = this.lockedKeyStub(forConfig, workspace, keyCell.current)
       if (stub) return stub
-      const resolved = this.providerFactory(modelConfig, filePath, { workspace, derivedKey: keyCell.current })
+      const resolved = this.providerFactory!(forConfig, filePath, { workspace, derivedKey: keyCell.current })
       if (isPromiseLike(resolved)) {
-        throw new Error('RuntimeService: model_invoke providerFactory must be synchronous.')
+        throw new Error('RuntimeService: providerFactory must be synchronous for model_invoke and a model change on a running agent.')
       }
       return resolved
     }
+    const createProviderForModel = (model: ModelConfig): LLMProvider =>
+      this.providerFactory ? providerFor({ ...config, model }) : provider
+    const createProvider = this.providerFactory ? providerFor : undefined
     if (this.agentRuntimeBuilder) {
       return await this.agentRuntimeBuilder.build({
         workspace,
@@ -4669,6 +4670,7 @@ export class RuntimeService extends EventEmitter {
         derivedKey: keyCell.current,
         prompts,
         createProviderForModel,
+        createProvider,
       })
     }
 
@@ -4676,7 +4678,7 @@ export class RuntimeService extends EventEmitter {
       provider,
       ...prompts,
       restoreLoop: true,
-      createProviderForModel,
+      createProvider,
     })
   }
 

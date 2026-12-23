@@ -122,6 +122,8 @@ export interface BuildAgentRuntimeOptions {
   /** Register the runtime while its initial tool connections warm up. */
   autostart?: boolean
   createProviderForModel?: (model: ModelConfig) => LLMProvider
+  /** Main's provider for a config, as the host's owner save builds it (applyConfigChange rebuilds with it). */
+  createProvider?: (config: AgentConfig) => LLMProvider
   /**
    * Legacy-password derived key when the host already holds one (an agent
    * unlocked before start). Later unlocks go through applyDerivedKey.
@@ -400,7 +402,7 @@ export class AgentRuntimeBuilder {
         toolPrompts: opts.prompts ? opts.prompts.toolPrompts : this.toolPrompts,
         compactionPrompt: opts.prompts ? opts.prompts.compactionPrompt : this.compactionPrompt,
         adfCallHandler,
-        createProviderForModel: opts.createProviderForModel,
+        createProvider: opts.createProvider,
         systemScopeHandler,
         adapterManager: adapterRuntime.manager,
         codeSandboxService: this.codeSandboxService,

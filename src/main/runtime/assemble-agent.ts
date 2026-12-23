@@ -1,5 +1,5 @@
 import type { AgentExecutionEvent } from '../../shared/types/ipc.types'
-import type { AgentConfig, ModelConfig, TaskEntry } from '../../shared/types/adf-v02.types'
+import type { AgentConfig, TaskEntry } from '../../shared/types/adf-v02.types'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
 import {
   createDispatch,
@@ -129,12 +129,11 @@ export interface AssembleAgentOptions<P extends AgentProfileName> {
   compactionPrompt?: string
   adfCallHandler?: AdfCallHandler | null
   /**
-   * The host's provider factory (the one model_invoke uses), resolving
-   * credentials against the agent's current config. applyConfigChange builds
-   * main's provider with it when a change selects another provider.
+   * Main's provider for a config, built as the host's owner save builds it.
+   * applyConfigChange calls it when a change selects another provider.
    * Absent: the provider passed here stays for the agent's life.
    */
-  createProviderForModel?: (model: ModelConfig) => LLMProvider
+  createProvider?: (config: AgentConfig) => LLMProvider
   systemScopeHandler?: SystemScopeHandler | null
   mcpManager?: McpClientManager | null
   adapterManager?: ChannelAdapterManager | null
@@ -889,9 +888,9 @@ export function assembleAgent<P extends AgentProfileName>(
     registry.syncDeclared(updatedConfig.tools ?? [])
     loopPool.reconcile(updatedConfig)
     let providerError: Error | undefined
-    if (options.createProviderForModel && providerSelectionChanged(previousConfig, updatedConfig)) {
+    if (options.createProvider && providerSelectionChanged(previousConfig, updatedConfig)) {
       try {
-        executor.updateProvider(options.createProviderForModel(updatedConfig.model))
+        executor.updateProvider(options.createProvider(updatedConfig))
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
         const { provider: providerId, model_id: modelId } = updatedConfig.model

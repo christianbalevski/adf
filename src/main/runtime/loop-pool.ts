@@ -33,6 +33,7 @@ import {
   type ChatEventData,
 } from '../../shared/types/adf-event.types'
 import type { LLMProvider } from '../providers/provider.interface'
+import { providerSelectionChanged } from '../providers/provider-selection'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { ToolRegistry } from '../tools/tool-registry'
 import type { McpClientManager } from '../services/mcp-client-manager'
@@ -1240,12 +1241,11 @@ export class LoopPool implements LoopPoolApi {
   private rederive(host: AgentConfig, runtime: LoopRuntime): void {
     try {
       const derived = deriveLoopConfig(host, runtime.config)
-      const modelChanged =
-        derived.model?.model_id !== runtime.derived.model?.model_id ||
-        derived.model?.provider !== runtime.derived.model?.provider
+      // Main's rule (providerSelectionChanged): a change of id, provider,
+      // params or provider entry needs a new provider, or the loop keeps
+      // calling with the old one while its config claims otherwise.
+      const modelChanged = providerSelectionChanged(runtime.derived, derived)
       runtime.derived = derived
-      // A changed model override needs a provider for the new id/provider, or the
-      // loop would keep calling the old model while its config claims otherwise.
       if (modelChanged) runtime.executor.updateProvider(this.providerFor(derived, runtime.name))
       // The DERIVED config, never the raw host config: handing a loop
       // executor the host config is total attenuation loss (review D6b).

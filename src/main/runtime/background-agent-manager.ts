@@ -53,7 +53,7 @@ import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations, wit
 import { adapterCredentialsLocked, createLockedCredentialsAdapter, describeHostEnv, detectLockedEnvelopes } from './agent-runtime-builder'
 import { createHeadlessMcpAuthPreflight, type McpAuthPreflightRunner } from '../services/mcp-auth-preflight'
 import type { SettingsService } from '../services/settings.service'
-import type { AgentConfig, ModelConfig } from '../../shared/types/adf-v02.types'
+import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import type { LLMProvider } from '../providers/provider.interface'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
 import type { AgentState, BackgroundAgentStatus, BackgroundAgentEvent, McpServerRegistration, AdapterRegistration, ProviderConfig } from '../../shared/types/ipc.types'
@@ -1141,13 +1141,10 @@ export class BackgroundAgentManager extends EventEmitter {
     // Studio background agent. The bridge alone grants neither a tool nor code
     // execution; normal per-call config gates remain authoritative.
     const needsAdfHandler = !!this.codeSandboxService
-    // model_invoke's provider, and main's after a config change selects
-    // another provider (applyConfigChange). The config at call time.
-    const createProviderForModel = (model: ModelConfig): LLMProvider => {
-      const overrideConfig = { ...workspace.getAgentConfig(), model }
-      const overrideResolved = this.resolveAdfProvider(overrideConfig, workspace, derivedKey ?? null)
-      return createProvider(overrideConfig, this.settings, overrideResolved)
-    }
+    // A provider for a config: model_invoke's, and main's after a config
+    // change selects another provider (applyConfigChange).
+    const providerFor = (forConfig: AgentConfig): LLMProvider =>
+      createProvider(forConfig, this.settings, this.resolveAdfProvider(forConfig, workspace, derivedKey ?? null))
     let adfCallHandler: AdfCallHandler | null = null
     if (needsAdfHandler) {
       adfCallHandler = new AdfCallHandler({
@@ -1155,7 +1152,7 @@ export class BackgroundAgentManager extends EventEmitter {
         workspace,
         config,
         provider,
-        createProviderForModel,
+        createProviderForModel: (model) => providerFor({ ...config, model }),
         // ONLY reads from adf_identity — code_access + spec-D13 key-material guard.
         resolveIdentity: (purpose: string) => workspace.getIdentityForCode(purpose, derivedKey ?? null),
         getSigningKey: () => workspace.getSigningKeys(derivedKey ?? null)?.privateKey ?? null
@@ -1756,7 +1753,7 @@ export class BackgroundAgentManager extends EventEmitter {
       toolPrompts: this.toolPrompts,
       compactionPrompt: this.compactionPrompt,
       adfCallHandler,
-      createProviderForModel,
+      createProvider: providerFor,
       systemScopeHandler,
       mcpManager,
       adapterManager,

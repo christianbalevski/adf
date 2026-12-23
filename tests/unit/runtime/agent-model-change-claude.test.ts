@@ -151,6 +151,7 @@ async function startAgent() {
     workspace, filePath, config,
     provider: claude('claude-old'),
     createProviderForModel: (model) => claude(model.model_id),
+    createProvider: (forConfig) => claude(forConfig.model.model_id),
   })
   cleanups.push(async () => {
     try { await agent.disposeAsync() } catch { /* cleanup */ }

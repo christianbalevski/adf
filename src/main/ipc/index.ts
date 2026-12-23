@@ -194,7 +194,7 @@ import { MAX_INLINE_BINARY_BYTES } from '../../shared/utils/image-files'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations, withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
 import { createEvent, createDispatch } from '../../shared/types/adf-event.types'
 import type { MeshEvent, BackgroundAgentEvent, McpServerRegistration, AdapterRegistration, ProviderConfig, AgentConfigSummary } from '../../shared/types/ipc.types'
-import type { AgentConfig, LoopEntry, McpServerLogEntry, MetaProtectionLevel, ModelConfig } from '../../shared/types/adf-v02.types'
+import type { AgentConfig, LoopEntry, McpServerLogEntry, MetaProtectionLevel } from '../../shared/types/adf-v02.types'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
 import type { Inbox, InboxQuery } from '../../shared/types/adf.types'
 import type { ContentBlock } from '../../shared/types/provider.types'
@@ -3930,16 +3930,13 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     // be added after Studio assembled the agent, without exposing sys_lambda or
     // relaxing any code_execution/tool declaration gate.
     const needsAdfHandler = true
-    // model_invoke's provider, and main's after a config change selects
-    // another provider (applyConfigChange). The config and key at call time,
-    // as the save handler used: an owner's provider entry edit and an unlock
-    // after start both reach it.
-    const createProviderForModel = (model: ModelConfig): LLMProvider => {
-      const overrideConfig = { ...capturedWorkspace.getAgentConfig(), model }
-      const key = currentWorkspace === capturedWorkspace ? currentDerivedKey : capturedDerivedKey
-      const resolved = resolveProviderConfig(overrideConfig, capturedWorkspace, key)
-      return createProvider(overrideConfig, settings, resolved)
-    }
+    const providerFor = (forConfig: AgentConfig, key: Buffer | null): LLMProvider =>
+      createProvider(forConfig, settings, resolveProviderConfig(forConfig, capturedWorkspace, key))
+    // Main's provider after a config change selects another provider
+    // (applyConfigChange), with the key the save handler used: the open
+    // file's current one, while this agent's file is the open one.
+    const createMainProvider = (forConfig: AgentConfig): LLMProvider =>
+      providerFor(forConfig, currentWorkspace === capturedWorkspace ? currentDerivedKey : capturedDerivedKey)
     let adfCallHandler: AdfCallHandler | null = null
     if (needsAdfHandler) {
       adfCallHandler = new AdfCallHandler({
@@ -3947,7 +3944,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
         workspace: capturedWorkspace,
         config,
         provider,
-        createProviderForModel,
+        createProviderForModel: (model) => providerFor({ ...config, model }, capturedDerivedKey),
         // ONLY reads from adf_identity — code_access + spec-D13 key-material guard.
         resolveIdentity: (purpose: string) => capturedWorkspace.getIdentityForCode(purpose, capturedDerivedKey),
         getSigningKey: () => capturedWorkspace.getSigningKeys(capturedDerivedKey)?.privateKey ?? null
@@ -4691,7 +4688,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       toolPrompts,
       compactionPrompt,
       adfCallHandler,
-      createProviderForModel,
+      createProvider: createMainProvider,
       systemScopeHandler: adfCallHandler
         ? new SystemScopeHandler(capturedWorkspace, codeSandboxService, adfCallHandler, capturedFilePath)
         : null,

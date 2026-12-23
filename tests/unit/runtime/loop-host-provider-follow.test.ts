@@ -54,7 +54,7 @@ function pin(modelId: string): Promise<unknown> {
 }
 
 /** An agent on model-old with one loop, 'inherits'. Without a model factory the handler cannot build a loop its own provider. */
-async function assemble(withFactory: boolean): Promise<void> {
+async function assemble(withFactory: boolean, hostFactory = false): Promise<void> {
   dir = mkdtempSync(join(tmpdir(), 'adf-loop-host-provider-'))
   workspace = AdfWorkspace.create(join(dir, 'agent.adf'), { name: 'follow', start_in_state: 'idle' })
   const initial = workspace.getAgentConfig()
@@ -64,20 +64,17 @@ async function assemble(withFactory: boolean): Promise<void> {
   registerBuiltInTools(registry)
   const provider = withModel('model-old')
   built = new Map()
+  const createProviderForModel = (model: AgentConfig['model']): MockLLMProvider => {
+    const own = withModel(model.model_id)
+    built.set(model.model_id, own)
+    return own
+  }
   const adfCallHandler = handler = new AdfCallHandler({
     workspace,
     config: workspace.getAgentConfig(),
     toolRegistry: registry,
     provider,
-    ...(withFactory
-      ? {
-          createProviderForModel: (model) => {
-            const own = withModel(model.model_id)
-            built.set(model.model_id, own)
-            return own
-          },
-        }
-      : {}),
+    ...(withFactory ? { createProviderForModel } : {}),
   })
   agent = assembleAgent({
     profile: 'headlessLive',
@@ -86,6 +83,8 @@ async function assemble(withFactory: boolean): Promise<void> {
     provider,
     registry,
     adfCallHandler,
+    // A host that hands assembleAgent its factory: applyConfigChange rebuilds main itself.
+    ...(hostFactory ? { createProvider: (forConfig: AgentConfig) => createProviderForModel(forConfig.model) } : {}),
   })
   await agent.loopPool.createLoop({ name: 'inherits', goal: 'Follow main.', enabled: true, tools: [] })
 }
@@ -204,3 +203,28 @@ describe('model_invoke runs on the provider of the executor it serves', () => {
   })
 })
 
+describe('a model change through the choke point alone', () => {
+  it('rebuilds main and moves the inheriting loop with it, as an owner save did', async () => {
+    teardown()
+    await assemble(true, true)
+    const config = workspace.getAgentConfig()
+    config.model = { ...config.model, model_id: 'model-new' }
+    workspace.setAgentConfig(config)
+    expect(agent.applyConfigChange(config, { notifyHost: false })).toBeUndefined()
+    expect(agent.executor.getProvider()!.modelId).toBe('model-new')
+    expect(loopProvider('inherits')).toBe(agent.executor.getProvider())
+  })
+})
+
+describe('a pinned loop whose model params change', () => {
+  it('gets a provider built for the new params, as main does', async () => {
+    await pin('model-other')
+    const before = loopProvider('inherits')
+    expect(before).toBe(built.get('model-other'))
+    await agent.loopPool.updateLoop('inherits', {
+      model: { provider: 'anthropic', model_id: 'model-other', params: [{ key: 'seed', value: '7' }] } as AgentConfig['model'],
+    })
+    expect(loopProvider('inherits')).not.toBe(before)
+    expect(loopProvider('inherits')).toBe(built.get('model-other'))
+  })
+})
