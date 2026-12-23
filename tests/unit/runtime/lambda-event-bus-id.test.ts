@@ -22,6 +22,7 @@ const CALLS: Record<string, { name: string; input: Record<string, unknown> }> = 
   code: { name: 'sys_code', input: { code: "await adf.db_execute({ sql: 'INSERT INTO local_t (v) VALUES (1)' })" } },
   lambda: { name: 'sys_lambda', input: { source: 'lib/outer.ts:run' } },
   fswrite: { name: 'fs_write', input: { mode: 'write', path: 'seed.md', content: 'x' } },
+  noop: { name: 'sys_lambda', input: { source: 'lib/noop.ts:run' } },
   dbexec: { name: 'db_execute', input: { sql: 'INSERT INTO local_t (v) VALUES (2)' } },
 }
 
@@ -268,6 +269,20 @@ describe('exclude_own_origin and lambdas the tap calls', () => {
     expect(await until(() => t.events.some(e => e.event_type === 'db.write' && e.source === 'lambda:lib/inner.ts:run'))).toBe(true)
     await quiet()
     expect(t.runs('lib/atap.ts:on')).toBe(1)
+  }, 30_000)
+
+  it('a tap on lambda.completed whose lambda calls sys_lambda runs once per outside event', async () => {
+    const t = await tapAgent('tap-lc', [tap('lc', 'lib/lc.ts:on', ['lambda.completed'])], {
+      'lib/noop.ts': 'export async function run() { return 1 }',
+      'lib/lc.ts': "export async function on() { return await adf.sys_lambda({ source: 'lib/noop.ts:run' }) }",
+    })
+    // One outside lambda.completed: a turn's sys_lambda.
+    await t.agent.dispatch(createDispatch(chat('CASE:noop'), { scope: 'agent' }))
+    expect(await until(() => t.settled('lib/lc.ts:on', 1))).toBe(true)
+    await quiet()
+    expect(t.runs('lib/lc.ts:on')).toBe(1)
+    // The called lambda's own lambda.completed still reaches the bus.
+    expect(t.events.filter(e => e.event_type === 'lambda.completed' && e.source === 'lambda:lib/noop.ts:run')).toHaveLength(2)
   }, 30_000)
 
   it('the same with a file write runs once', async () => {

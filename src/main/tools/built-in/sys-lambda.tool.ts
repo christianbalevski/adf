@@ -128,13 +128,6 @@ export class SysLambdaTool implements Tool {
       isAuthorized: this.adfCallHandler.getAuthorizationContext()
     }
 
-    const t0 = performance.now()
-    emitUmbilicalEvent({
-      event_type: 'lambda.started',
-      agentId: workspace.ownAgentId(),
-      source: `lambda:${filePath}:${functionName}`,
-      payload: { lambda_path: filePath, function_name: functionName, kind: 'sys_lambda' }
-    })
     // onAdfCall is bound to the file's authorization; toolConfig's copy
     // comes from the ambient context and can disagree.
     const options = {
@@ -149,20 +142,31 @@ export class SysLambdaTool implements Tool {
     // Run as a task, the lambda gets a sandbox of its own so cancelling the
     // task can terminate it without killing the warm per-file worker.
     const taskId = context?.taskId
-    const result = await withCalledLambda(`lambda:${filePath}:${functionName}`, workspace.ownAgentId(), () => taskId
-      ? this.codeSandboxService.executeIsolated(`${this.agentId}:task:${taskId}`, fileContent, timeout ?? this.maxTimeout, onAdfCall, toolConfig, { ...options, signal: context.signal })
-      : this.codeSandboxService.execute(`${this.agentId}:fn:${filePath}`, fileContent, timeout ?? this.maxTimeout, onAdfCall, toolConfig, options)
-    )
-    const durationMs = +(performance.now() - t0).toFixed(2)
-    emitUmbilicalEvent({
-      event_type: result.error ? 'lambda.failed' : 'lambda.completed',
-      agentId: workspace.ownAgentId(),
-      source: `lambda:${filePath}:${functionName}`,
-      payload: {
-        lambda_path: filePath, function_name: functionName, kind: 'sys_lambda',
-        duration_ms: durationMs,
-        ...(result.error ? { error: result.error } : {})
-      }
+    // The lifecycle emits run inside the call, so they carry its origins.
+    const { result, durationMs } = await withCalledLambda(`lambda:${filePath}:${functionName}`, workspace.ownAgentId(), async () => {
+      const t0 = performance.now()
+      emitUmbilicalEvent({
+        event_type: 'lambda.started',
+        agentId: workspace.ownAgentId(),
+        source: `lambda:${filePath}:${functionName}`,
+        payload: { lambda_path: filePath, function_name: functionName, kind: 'sys_lambda' }
+      })
+      const result = await (taskId
+        ? this.codeSandboxService.executeIsolated(`${this.agentId}:task:${taskId}`, fileContent, timeout ?? this.maxTimeout, onAdfCall, toolConfig, { ...options, signal: context.signal })
+        : this.codeSandboxService.execute(`${this.agentId}:fn:${filePath}`, fileContent, timeout ?? this.maxTimeout, onAdfCall, toolConfig, options)
+      )
+      const durationMs = +(performance.now() - t0).toFixed(2)
+      emitUmbilicalEvent({
+        event_type: result.error ? 'lambda.failed' : 'lambda.completed',
+        agentId: workspace.ownAgentId(),
+        source: `lambda:${filePath}:${functionName}`,
+        payload: {
+          lambda_path: filePath, function_name: functionName, kind: 'sys_lambda',
+          duration_ms: durationMs,
+          ...(result.error ? { error: result.error } : {})
+        }
+      })
+      return { result, durationMs }
     })
 
     const parts: string[] = []
