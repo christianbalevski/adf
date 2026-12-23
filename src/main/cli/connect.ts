@@ -300,7 +300,7 @@ export function setupText(agentName: string, agent: string, command: string[], e
   // PowerShell drops a bare -- before a script such as claude.ps1, and the app's own parser then reads our options.
   const sep = extra.length ? '"--"' : '--'
   const line = [command[0], ...args].map((arg) => (/^[\w./:\\@=-]+$/.test(arg) ? arg : `"${arg}"`)).join(' ')
-  const json = JSON.stringify({ mcpServers: { [name]: { command: command[0], args } } }, null, 2)
+  const json = JSON.stringify({ mcpServers: { [name]: { type: 'stdio', command: command[0], args } } }, null, 2)
   return `${agentName} is ready. Add it to an app:
 
 Claude Code
@@ -309,7 +309,7 @@ Claude Code
 Codex
   codex mcp add ${name} ${sep} ${line}
 
-Cursor and other apps with an MCP settings file
+Cursor (~/.cursor/mcp.json) and other apps with an MCP settings file
 ${json.split('\n').map((l) => `  ${l}`).join('\n')}
 
 Then start a new chat there and say: Work with ${agentName}.

@@ -236,8 +236,8 @@ describe('adf connect in a terminal', () => {
 
   it('prints settings JSON an app can read', () => {
     const text = setupText('Ava', 'C:\\agents\\my ava.adf', ['node', 'adf.js'], ['--url', 'http://127.0.0.1:7485'])
-    const json = JSON.parse(text.slice(text.indexOf('  {'), text.lastIndexOf('  }') + 3)) as { mcpServers: { ava: { command: string; args: string[] } } }
-    expect(json.mcpServers.ava).toEqual({ command: 'node', args: ['adf.js', 'connect', 'C:\\agents\\my ava.adf', '--url', 'http://127.0.0.1:7485'] })
+    const json = JSON.parse(text.slice(text.indexOf('  {'), text.lastIndexOf('  }') + 3)) as { mcpServers: { ava: { type: string; command: string; args: string[] } } }
+    expect(json.mcpServers.ava).toEqual({ type: 'stdio', command: 'node', args: ['adf.js', 'connect', 'C:\\agents\\my ava.adf', '--url', 'http://127.0.0.1:7485'] })
     expect(text).toContain('"C:\\agents\\my ava.adf"')
     // PowerShell drops a bare --, and claude would then refuse our --url.
     expect(text).toContain('claude mcp add --scope user ava "--" node')
