@@ -278,7 +278,7 @@ describe('share by drag and save a copy', () => {
     writeFileSync(source, 'x')
     daemon.routes.set('GET /files/snapshot', () => ({ status: 200, raw: 'SNAPSHOT', headers: { 'Content-Type': 'application/octet-stream', 'X-ADF-Share-Contents': 'agent' } }))
     const prepared = await call(IPC.FILE_SHARE_PREPARE, { filePath: source }) as { success: boolean; token: string }
-    expect(prepared).toEqual({ success: true, token: expect.any(String) })
+    expect(prepared).toEqual({ success: true, token: expect.any(String), lineage: false })
     expect(daemon.requests.find((r) => r.path === '/files/snapshot')?.query).toEqual({ path: source, mode: 'share', contents: 'agent' })
     const drags: unknown[] = []
     const event = { sender: { startDrag: (d: { file: string }) => { drags.push(d); expect(readFileSync(d.file, 'utf-8')).toBe('SNAPSHOT') } } }
@@ -315,7 +315,7 @@ describe('share by drag and save a copy', () => {
     expect(await call(IPC.FILE_SHARE_SAVE_AS, { filePath: source })).toEqual({ success: false, error: 'Choose a different file — a shared copy cannot overwrite the agent it came from' })
     const dest = join(dir, 'copy.adf')
     native.saveDialog = { canceled: false, filePath: dest }
-    expect(await call(IPC.FILE_SHARE_SAVE_AS, { filePath: source })).toEqual({ success: true, filePath: dest })
+    expect(await call(IPC.FILE_SHARE_SAVE_AS, { filePath: source })).toEqual({ success: true, filePath: dest, lineage: false })
     expect(readFileSync(dest, 'utf-8')).toBe('COPY')
     expect(existsSync(`${dest}.partial`)).toBe(false)
   })
@@ -332,6 +332,23 @@ describe('share by drag and save a copy', () => {
     }
     expect(daemon.requests.filter((r) => r.path === '/files/snapshot').map((r) => r.query.contents))
       .toEqual(['full', 'full', 'agent', 'agent', 'agent', 'agent', 'agent', 'agent'])
+  })
+
+  it('asks for lineage only when the caller does, and says whether the daemon signed it', async () => {
+    const source = join(dir, 'agent-1.adf')
+    writeFileSync(source, 'x')
+    native.saveDialog = { canceled: false, filePath: join(dir, 'copy.adf') }
+    // No header is a daemon from before `lineage`.
+    for (const [header, lineage] of [['signed', true], ['none', false], [null, false]] as const) {
+      daemon.routes.set('GET /files/snapshot', () => ({ status: 200, raw: 'COPY', headers: { 'X-ADF-Share-Contents': 'agent', ...(header ? { 'X-ADF-Share-Lineage': header } : {}) } }))
+      expect(await call(IPC.FILE_SHARE_SAVE_AS, { filePath: source, lineage: true })).toMatchObject({ success: true, lineage })
+      const prepared = await call(IPC.FILE_SHARE_PREPARE, { filePath: source, lineage: true }) as { token: string; lineage: boolean }
+      expect(prepared.lineage).toBe(lineage)
+      await call(IPC.FILE_SHARE_DISCARD, { token: prepared.token })
+    }
+    await call(IPC.FILE_SHARE_SAVE_AS, { filePath: source, lineage: false })
+    expect(daemon.requests.filter((r) => r.path === '/files/snapshot').map((r) => r.query.lineage))
+      .toEqual([...Array(6).fill('true'), undefined])
   })
 
   it('a daemon that does not say it left the history out: no copy, nothing left on disk, and what to do about it', async () => {
@@ -352,7 +369,7 @@ describe('share by drag and save a copy', () => {
     }
     // With history was the choice: an older daemon still serves it.
     daemon.routes.set('GET /files/snapshot', () => ({ status: 200, raw: 'WITH HISTORY', headers: {} }))
-    expect(await call(IPC.FILE_SHARE_SAVE_AS, { filePath: source, contents: 'full' })).toEqual({ success: true, filePath: dest })
+    expect(await call(IPC.FILE_SHARE_SAVE_AS, { filePath: source, contents: 'full' })).toEqual({ success: true, filePath: dest, lineage: false })
     expect(readFileSync(dest, 'utf-8')).toBe('WITH HISTORY')
   })
 })

@@ -20,6 +20,7 @@ import { basename, dirname, join, resolve, sep } from 'path'
 import type { ContentBlock, LLMMessage } from '../../shared/types/provider.types'
 import type { ShareContents } from '../../shared/types/ipc.types'
 import { stripHistory } from './agent-history'
+import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
 import type {
   AdfProviderConfig,
@@ -2797,6 +2798,11 @@ export class AdfDatabase {
    * `contents` 'agent' also leaves out the agent's history (stripHistory);
    * 'full' keeps it.
    *
+   * With `signLineage` the copy also records the agent it was made from
+   * (share-lineage.ts): a DID of its own, `adf_parent_did` and a `clone` cert
+   * the source signs. Without it, or when the source cannot sign, the copy
+   * names no parent at all. Returns whether lineage was signed.
+   *
    * The rows are removed from a working copy, and `destPath` (which must not
    * exist) is written from the rows that are left, so it holds live rows only.
    * VACUUM INTO, not VACUUM: the latter renumbers the rowids of a table
@@ -2808,7 +2814,7 @@ export class AdfDatabase {
    * the backup found it — a missing marker only makes the receiver run
    * integrity_check on open.
    */
-  static async snapshotForSend(filePath: string, destPath: string, contents: ShareContents): Promise<void> {
+  static async snapshotForSend(filePath: string, destPath: string, contents: ShareContents, signLineage?: SignShareLineage): Promise<{ lineage: boolean }> {
     // Named for sweepStaleSnapshots (daemon boot), which removes one left by a crash.
     const dir = mkdtempSync(join(tmpdir(), 'adf-snapshot-work-'))
     const working = join(dir, 'working.adf')
@@ -2816,12 +2822,26 @@ export class AdfDatabase {
       await AdfDatabase.snapshotTo(filePath, working)
       const db = new Database(working, { fileMustExist: true })
       try {
+        const lineage = signLineage?.(db) ?? null
         AdfDatabase.stripIdentityRows(db)
+        // The strip keeps this one, which names the source's own parent.
+        if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'adf_meta'").get()) {
+          db.prepare("DELETE FROM adf_meta WHERE key = 'adf_parent_did'").run()
+        }
+        if (lineage) {
+          const setMeta = db.prepare("INSERT OR REPLACE INTO adf_meta (key, value, protection) VALUES (?, ?, 'readonly')")
+          setMeta.run('adf_did', lineage.copyDid)
+          setMeta.run('adf_parent_did', lineage.sourceDid)
+          const att = lineage.attestation
+          db.prepare('INSERT INTO adf_attestations (issuer, subject, role, issued_at, scope, signature, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            .run(att.issuer, att.subject, att.role, att.issued_at, att.scope, att.signature, JSON.stringify(att))
+        }
         if (!AdfDatabase.hasSharePasswordSlot(db)) {
           db.prepare('DELETE FROM adf_identity').run()
         }
         if (contents === 'agent') stripHistory(db)
         db.prepare('VACUUM INTO ?').run(destPath)
+        return { lineage: lineage !== null }
       } finally {
         try { db.close() } catch { /* ignore */ }
       }

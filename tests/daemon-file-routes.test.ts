@@ -508,6 +508,33 @@ describe('daemon file routes: snapshots, export, save-as, import', () => {
     expect(existsSync(join(out, 'other.adf'))).toBe(false)
   })
 
+  it('a share copy carries lineage only when asked, signed by the agent, and says so', async () => {
+    const root = tempDir('adf-files-')
+    const a = seedAgent(root, 'agent-1')
+    const ws = AdfWorkspace.open(a.filePath)
+    let did: string
+    try { did = ws.getDid() ?? ws.generateIdentityKeys(null).did } finally { ws.close() }
+    const { server } = setup({ trackedDirectories: [root] })
+    const get = (query: string) => server.inject({ method: 'GET', url: `/files/snapshot?path=${q(a.filePath)}${query}` })
+    expect((await get('')).headers['x-adf-share-lineage']).toBe('none')
+    expect((await get('&lineage=true')).headers['x-adf-share-lineage']).toBe('signed')
+    expect((await get('&lineage=maybe')).statusCode).toBe(400)
+    expect((await get('&mode=export&lineage=true')).statusCode).toBe(400)
+
+    const out = tempDir('adf-saveas-')
+    const saveAs = (name: string, lineage?: unknown) =>
+      server.inject({ method: 'POST', url: '/files/save-as', payload: { path: a.filePath, destPath: join(out, name), lineage } })
+    expect((await saveAs('signed.adf', true)).json()).toMatchObject({ success: true, lineage: true })
+    expect((await saveAs('plain.adf')).json()).toMatchObject({ success: true, lineage: false })
+    expect((await saveAs('other.adf', 'yes')).statusCode).toBe(400)
+    const parent = (name: string) => {
+      const db = new Database(join(out, name), { readonly: true })
+      try { return db.prepare("SELECT value FROM adf_meta WHERE key = 'adf_parent_did'").get() } finally { db.close() }
+    }
+    expect(parent('signed.adf')).toEqual({ value: did })
+    expect(parent('plain.adf')).toBeUndefined()
+  })
+
   it('save-as with overwrite refuses a destination open here as a document (409 document_open), leaving it as it was', async () => {
     const root = tempDir('adf-files-')
     const a = seedAgent(root, 'agent-1')

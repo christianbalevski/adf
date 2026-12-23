@@ -124,7 +124,7 @@ Only the credentials envelope ever gets daemon slots — identity keys stay boun
 
 ### Before you send an agent
 
-The **Share** dialog makes one of two copies. It starts at **Agent only** each time it opens. Dragging an agent out of the sidebar always makes an **Agent only** copy.
+The **Share** dialog makes one of two copies. It starts at **Agent only** each time it opens. Dragging an agent out of the sidebar always makes an **Agent only** copy with lineage.
 
 | Contents | Agent only | With history |
 |----------|------------|--------------|
@@ -143,6 +143,10 @@ Clearing a chat does not remove it from a **With history** copy when the chat wa
 
 The choice applies to copies made with **Share**. The agent's own `.adf` file always contains its history and identity rows, so do not send that file in place of a copy.
 
+**Lineage** is on each time the dialog opens. The copy then gets a DID of its own, names the original agent as its parent (`adf_parent_did`), and carries a `clone` attestation about that DID signed by the original agent's key. When the recipient claims the copy, their own `clone` attestation points to the copy's DID, so the two attestations link the claimed agent to the original. The recipient, and anyone the claimed agent publishes its attestations to, can see the original agent's DID. The attestation does not name you or your runtime. It covers one step: attestations the original agent holds about its own origin stay behind.
+
+With **Lineage** off, the copy names no parent. A copy also has no lineage when the original agent's key is locked or missing; the dialog says so. Lineage is not enforced: whoever holds the copy can remove it.
+
 A share password gives the recipient access to the credentials included in the file. It does not hide the other contents of the copy. Once the recipient unlocks the credentials, revoking access means rotating those credentials at the provider or service that issued them.
 
 ### Send and claim
@@ -152,7 +156,7 @@ To hand a configured agent to another person, including any credentials you inte
 1. **Sender:** Agent → Identity → **Set share password…** This adds a password slot to the *credentials* envelope only. Use a strong passphrase; anyone with the file and that password can unlock its included credentials.
 2. Make a copy with **Share**, send it however you like, and tell them the password out of band.
 3. **Recipient:** opening the file shows the arrival dialog — a capability review (tools, triggers, network, compute) followed by a claim step. Entering the password unlocks the credentials; claiming then wraps access to their own owner/runtime keys. The share password remains valid until explicitly changed or removed in the Identity panel. They can also skip the password and enter it later in that panel.
-4. **Claim & Open** completes the handover: the agent gets a fresh DID under their ownership, with a `clone` attestation recording where it came from. Your signing identity does not transfer. The agent runs under their ownership with the credentials they unlocked from the file; claiming does not replace those credentials with their own API keys. They can replace the included credentials with their own API keys before running it.
+4. **Claim & Open** completes the handover: the agent gets a fresh DID under their ownership, with `clone` attestations recording where it came from, unless **Lineage** was off. Your signing identity does not transfer. The agent runs under their ownership with the credentials they unlocked from the file; claiming does not replace those credentials with their own API keys. They can replace the included credentials with their own API keys before running it.
 
 ## Claiming a Foreign Agent
 

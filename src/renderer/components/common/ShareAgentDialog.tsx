@@ -9,7 +9,7 @@ import { OrbitalAvatar, useAgentAvatarMode } from '../orbital/OrbitalAvatar'
 import { agentAvatarEmoji } from '../orbital/agent-avatar'
 import { orbitalSeedFor } from '../orbital/orbital-seed'
 import { useShareDrag } from '../../hooks/useShareDrag'
-import { Button, SegmentedControl } from '../ui'
+import { Button, SegmentedControl, Switch } from '../ui'
 import type { ShareContents, TrackedDirEntry } from '../../../shared/types/ipc.types'
 
 function flatten(entries: TrackedDirEntry[], out: TrackedDirEntry[] = []): TrackedDirEntry[] {
@@ -47,9 +47,13 @@ const HISTORY = [
   'Inbox and outbox messages',
   'Tasks and logs',
 ]
+const LINEAGE = 'The DID and signature of the agent it came from'
 
 function ShareAgentBody({ target }: { target: string }) {
   const [contents, setContents] = useState<ShareContents>('agent')
+  const [lineage, setLineage] = useState(true)
+  /** The last copy was asked to carry lineage and does not. */
+  const [unsigned, setUnsigned] = useState(false)
   const filesByDir = useTrackedDirsStore((s) => s.filesByDir)
   const [saved, setSaved] = useState<string | null>(null)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -59,17 +63,26 @@ function ShareAgentBody({ target }: { target: string }) {
   const shareFile = compact && browser?.shareFile
   const [prepared, setPrepared] = useState<File | null>(null)
   const [preparing, setPreparing] = useState(false)
-  // Bumped when the choice changes, so a copy still being prepared is dropped.
+  // Bumped when a choice changes, so a copy still being prepared is dropped.
   const prepareRun = useRef(0)
-  const chooseContents = (next: ShareContents) => {
-    if (next === contents) return
+  const dropCopy = () => {
     prepareRun.current++
     setPrepared(null)
     setPreparing(false)
     setSaved(null)
     setSaveError(null)
+    setUnsigned(false)
+  }
+  const chooseContents = (next: ShareContents) => {
+    if (next === contents) return
+    dropCopy()
     setContents(next)
   }
+  const chooseLineage = (next: boolean) => {
+    dropCopy()
+    setLineage(next)
+  }
+  const noteLineage = (signed: boolean) => setUnsigned(lineage && !signed)
   // Preparing a large snapshot can outlast iOS user activation. Offer the
   // actual share sheet on a fresh tap, and discard the copy on dismissal.
   const share = async (path: string) => {
@@ -83,8 +96,8 @@ function ShareAgentBody({ target }: { target: string }) {
         await navigator.share({ files: [prepared] })
         if (current()) setPrepared(null)
       } else {
-        const file = await shareFile(path, contents)
-        if (current()) setPrepared(file)
+        const copy = await shareFile(path, contents, lineage)
+        if (current()) { setPrepared(copy.file); noteLineage(copy.lineage) }
       }
     } catch (error) {
       if (!current() || (error instanceof Error && error.name === 'AbortError')) return
@@ -100,10 +113,13 @@ function ShareAgentBody({ target }: { target: string }) {
     setSaving(true)
     setSaved(null)
     setSaveError(null)
+    setUnsigned(false)
     try {
-      const r = await window.adfApi.saveShareCopy(filePath, contents)
-      if (r.success) setSaved(r.filePath || (window.adfApi?.platform === 'web' ? 'your browser downloads' : 'a copy'))
-      else if (r.error) setSaveError(r.error)
+      const r = await window.adfApi.saveShareCopy(filePath, contents, lineage)
+      if (r.success) {
+        setSaved(r.filePath || (window.adfApi?.platform === 'web' ? 'your browser downloads' : 'a copy'))
+        noteLineage(r.lineage === true)
+      } else if (r.error) setSaveError(r.error)
     } catch (err) {
       setSaveError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -124,25 +140,33 @@ function ShareAgentBody({ target }: { target: string }) {
         {shareFile ? 'Prepare a copy to send with another app, or download it to Files.' : window.adfApi?.platform === 'web' ? 'Download a copy, then send it in Messages, Mail, Slack, or another app. The agent here does not change.' : 'Drag the file into Messages, Mail, Slack, or a folder to send a copy. The agent here does not change.'}
       </p>
 
-      <Tooltip className="inline-flex" tip="Agent only leaves out chats, messages, tasks, logs and the archive. Memory and files are in both.">
-        <SegmentedControl<ShareContents>
-          value={contents}
-          options={[
-            // A save already running keeps its choice, so the two cannot disagree.
-            { value: 'agent', label: 'Agent only', disabled: saving },
-            { value: 'full', label: 'With history', disabled: saving },
-          ]}
-          onChange={chooseContents}
-          ariaLabel="Copy contents"
-          size="default"
-        />
-      </Tooltip>
+      <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+        <Tooltip className="inline-flex" tip="Agent only leaves out chats, messages, tasks, logs and the archive. Memory and files are in both.">
+          <SegmentedControl<ShareContents>
+            value={contents}
+            options={[
+              // A save already running keeps its choice, so the two cannot disagree.
+              { value: 'agent', label: 'Agent only', disabled: saving },
+              { value: 'full', label: 'With history', disabled: saving },
+            ]}
+            onChange={chooseContents}
+            ariaLabel="Copy contents"
+            size="default"
+          />
+        </Tooltip>
+        <Tooltip className="inline-flex" tip="Records which agent the copy came from, signed by that agent. The receiver can see this agent's DID.">
+          <span className="inline-flex items-center gap-2 text-[12px] text-[var(--adf-ui-text)]">
+            Lineage
+            <Switch checked={lineage} onChange={chooseLineage} label="Lineage" disabled={saving} hideState />
+          </span>
+        </Tooltip>
+      </div>
 
       {!compact && <ShareIllustration name={name} seed={seed} icon={icon} />}
 
       {featured ? (
         <div className={compact ? 'flex flex-col items-stretch gap-3' : 'flex items-center gap-3'}>
-          <FileTile file={featured} contents={contents} seed={seed} icon={icon} />
+          <FileTile file={featured} contents={contents} lineage={lineage} onPrepared={noteLineage} seed={seed} icon={icon} />
           {shareFile ? <Button variant="primary" loading={busy} onClick={() => void share(featured.filePath)}>
             {prepared ? 'Share copy…' : 'Prepare to share'}
           </Button> : <div className="min-w-0 flex-1 text-[12px] text-[var(--adf-ui-text-subtle)]">
@@ -163,7 +187,7 @@ function ShareAgentBody({ target }: { target: string }) {
           )}
           <div className="flex flex-wrap gap-2">
             {others.map((a) => (
-              <SmallChip key={a.filePath} file={a} contents={contents} disabled={busy} onSave={() => saveCopy(a.filePath)} />
+              <SmallChip key={a.filePath} file={a} contents={contents} lineage={lineage} onPrepared={noteLineage} disabled={busy} onSave={() => saveCopy(a.filePath)} />
             ))}
           </div>
         </div>
@@ -173,6 +197,7 @@ function ShareAgentBody({ target }: { target: string }) {
       )}
 
       {saved && <p className="text-[12px] text-[var(--adf-ui-text-muted)]">Saved to {saved}</p>}
+      {unsigned && <p role="status" className="text-[12px] text-[var(--adf-ui-text-muted)]">The last copy has no lineage. This agent&apos;s key is locked or missing, or the ADF server is too old.</p>}
       {saveError && <p role="alert" className="text-[12px] text-[var(--adf-ui-danger)]">{saveError}</p>}
 
       <details className="group text-[12px]">
@@ -190,6 +215,7 @@ function ShareAgentBody({ target }: { target: string }) {
               'Lambdas, skills and tool settings',
               'Provider names and base URLs (no keys)',
               ...(full ? HISTORY : []),
+              ...(lineage ? [LINEAGE] : []),
             ]}
           />
           <TravelColumn
@@ -197,6 +223,7 @@ function ShareAgentBody({ target }: { target: string }) {
             tone="muted"
             items={[
               ...(full ? [] : HISTORY),
+              ...(lineage ? [] : [LINEAGE]),
               'Identity keys. The receiver claims a new identity',
               'Provider keys and sign-ins kept in app settings',
               'Credentials sealed to you, unless you set a share password; then they travel sealed and open only with it',
@@ -209,8 +236,8 @@ function ShareAgentBody({ target }: { target: string }) {
 }
 
 /** The draggable file, drawn like a document so it reads as "a file", not a button. */
-function FileTile({ file, contents, seed, icon }: { file: TrackedDirEntry; contents: ShareContents; seed: string | null; icon: string | null }) {
-  const drag = useShareDrag(file.filePath, contents)
+function FileTile({ file, contents, lineage, onPrepared, seed, icon }: { file: TrackedDirEntry; contents: ShareContents; lineage: boolean; onPrepared: (lineage: boolean) => void; seed: string | null; icon: string | null }) {
+  const drag = useShareDrag(file.filePath, contents, lineage, onPrepared)
   return (
     <div
       {...drag}
@@ -225,8 +252,8 @@ function FileTile({ file, contents, seed, icon }: { file: TrackedDirEntry; conte
   )
 }
 
-function SmallChip({ file, contents, disabled, onSave }: { file: TrackedDirEntry; contents: ShareContents; disabled: boolean; onSave: () => void }) {
-  const drag = useShareDrag(file.filePath, contents)
+function SmallChip({ file, contents, lineage, onPrepared, disabled, onSave }: { file: TrackedDirEntry; contents: ShareContents; lineage: boolean; onPrepared: (lineage: boolean) => void; disabled: boolean; onSave: () => void }) {
+  const drag = useShareDrag(file.filePath, contents, lineage, onPrepared)
   return (
     <div
       {...drag}

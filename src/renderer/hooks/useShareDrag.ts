@@ -37,12 +37,16 @@ async function markSharedOnce(): Promise<void> {
  * discarded so an abandoned drag leaves no temp file behind; main owns the
  * file once the drag has started and tolerates an unknown token.
  *
- * The copy leaves history out unless the caller passes 'full'.
+ * The copy leaves history out unless the caller passes 'full', and carries
+ * signed lineage unless it passes false. `onPrepared` hears whether it does.
  */
-export function useShareDrag(filePath: string | null, contents: ShareContents = 'agent') {
-  // A copy still being prepared when the choice changes is not dragged.
-  const chosen = useRef(contents)
-  chosen.current = contents
+export function useShareDrag(filePath: string | null, contents: ShareContents = 'agent', lineage = true, onPrepared?: (lineage: boolean) => void) {
+  // A copy still being prepared when a choice changes is not dragged.
+  const choice = `${contents}:${lineage}`
+  const chosen = useRef(choice)
+  chosen.current = choice
+  const prepared = useRef(onPrepared)
+  prepared.current = onPrepared
 
   // The token arrives after dragstart returns, and `preventDefault` makes
   // dragend fire almost immediately — so dragend waits on the same promise
@@ -52,17 +56,21 @@ export function useShareDrag(filePath: string | null, contents: ShareContents = 
   const onDragStart = useCallback((e: React.DragEvent) => {
     if (!filePath || window.adfApi?.platform === 'web') { e.preventDefault(); return }
     e.preventDefault()
-    const token = window.adfApi.prepareShareFile(filePath, contents)
-      .then((r) => (r.success && r.token ? r.token : null))
+    const token = window.adfApi.prepareShareFile(filePath, contents, lineage)
+      .then((r) => {
+        if (!r.success || !r.token) return null
+        if (chosen.current === choice) prepared.current?.(r.lineage === true)
+        return r.token
+      })
       .catch(() => null)
     issued.current = token
     void token.then((t) => {
       if (!t) return
-      if (chosen.current !== contents) { void window.adfApi.discardShareFile(t).catch(() => {}); return }
+      if (chosen.current !== choice) { void window.adfApi.discardShareFile(t).catch(() => {}); return }
       window.adfApi.startShareDrag(t)
       void markSharedOnce()
     })
-  }, [filePath, contents])
+  }, [filePath, contents, lineage, choice])
 
   const onDragEnd = useCallback(() => {
     const pending = issued.current

@@ -76,10 +76,11 @@ function remotePicker(ctx: DaemonModeContext, what: string): void {
  * Download a share copy (GET /files/snapshot) to `dest` without buffering it
  * in memory. A daemon from before `contents` ignores it and sends the
  * history: a copy asked for without it is refused before a byte is written
- * unless the answer says it has none.
+ * unless the answer says it has none. Returns whether the copy has signed
+ * lineage (never, from a daemon that predates it).
  */
-async function downloadShare(ctx: DaemonModeContext, source: string, contents: ShareContents, dest: string): Promise<void> {
-  const res = await ctx.raw('/files/snapshot', { path: source, mode: 'share', contents })
+async function downloadShare(ctx: DaemonModeContext, source: string, contents: ShareContents, lineage: boolean, dest: string): Promise<boolean> {
+  const res = await ctx.raw('/files/snapshot', { path: source, mode: 'share', contents, ...(lineage ? { lineage: 'true' } : {}) })
   if (!res.ok) {
     let body: { error?: unknown; code?: unknown } | null
     try { body = await res.json() as { error?: unknown; code?: unknown } | null } catch { body = null }
@@ -92,6 +93,7 @@ async function downloadShare(ctx: DaemonModeContext, source: string, contents: S
   }
   if (!res.body) throw new Error('The ADF daemon sent no snapshot')
   await pipeline(Readable.fromWeb(res.body as unknown as WebReadableStream), createWriteStream(dest, { mode: 0o600 }))
+  return res.headers.get('x-adf-share-lineage') === 'signed'
 }
 
 async function removeSidecars(base: string): Promise<void> {
@@ -391,7 +393,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
 
   // --- share by drag and "Save a copy…" (identity-free snapshot, GET /files/snapshot) ---
 
-  [IPC.FILE_SHARE_PREPARE]: async (ctx, _event, args: { filePath: string; contents?: ShareContents }) => {
+  [IPC.FILE_SHARE_PREPARE]: async (ctx, _event, args: { filePath: string; contents?: ShareContents; lineage?: boolean }) => {
     const fp = args?.filePath
     if (!(await shareable(ctx, fp))) return { success: false, error: 'Not an .adf file' }
     const source = fp as string
@@ -405,7 +407,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 })
       const snapshot = join(dir, basename(source))
-      await downloadShare(ctx, source, shareContents(args.contents), snapshot)
+      const lineage = await downloadShare(ctx, source, shareContents(args.contents), args.lineage === true, snapshot)
       let icon: Electron.NativeImage
       try {
         icon = await app.getFileIcon(snapshot, { size: 'normal' })
@@ -417,7 +419,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
       timer.unref?.()
       shareSnapshots.set(token, { path: snapshot, dir, icon, timer, used: false })
       armQuitCleanup()
-      return { success: true, token }
+      return { success: true, token, lineage }
     } catch (error) {
       try { await rm(dir, { recursive: true, force: true }) } catch { /* best-effort */ }
       if (notAnAdf(error)) return { success: false, error: 'Not an .adf file' }
@@ -430,7 +432,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
   },
 
   // The save dialog and the write stay here: in remote mode the copy lands on this machine.
-  [IPC.FILE_SHARE_SAVE_AS]: async (ctx, _event, args: { filePath: string; contents?: ShareContents }) => {
+  [IPC.FILE_SHARE_SAVE_AS]: async (ctx, _event, args: { filePath: string; contents?: ShareContents; lineage?: boolean }) => {
     const fp = args?.filePath
     if (!(await shareable(ctx, fp))) return { success: false, error: 'Not an .adf file' }
     const source = fp as string
@@ -447,10 +449,10 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     const partial = `${dest}.partial`
     try {
       await removeSidecars(partial)
-      await downloadShare(ctx, source, shareContents(args.contents), partial)
+      const lineage = await downloadShare(ctx, source, shareContents(args.contents), args.lineage === true, partial)
       if (await exists(dest)) await unlink(dest)
       await rename(partial, dest)
-      return { success: true, filePath: dest }
+      return { success: true, filePath: dest, lineage }
     } catch (error) {
       await removeSidecars(partial)
       if (notAnAdf(error)) return { success: false, error: 'Not an .adf file' }

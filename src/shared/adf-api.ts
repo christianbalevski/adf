@@ -648,15 +648,15 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
     ipcRenderer.invoke(IPC.AGENT_MODEL_SET_FOR_FILE, { filePath, model }),
 
   // Share by drag
-  prepareShareFile: (filePath: string, contents?: ShareContents) =>
-    ipcRenderer.invoke(IPC.FILE_SHARE_PREPARE, { filePath, contents }),
+  prepareShareFile: (filePath: string, contents?: ShareContents, lineage?: boolean) =>
+    ipcRenderer.invoke(IPC.FILE_SHARE_PREPARE, { filePath, contents, lineage }),
   startShareDrag: (token: string) => {
     ipcRenderer.send(IPC.FILE_SHARE_DRAG_START, { token })
   },
   discardShareFile: (token: string) =>
     ipcRenderer.invoke(IPC.FILE_SHARE_DISCARD, { token }),
-  saveShareCopy: (filePath: string, contents?: ShareContents) =>
-    ipcRenderer.invoke(IPC.FILE_SHARE_SAVE_AS, { filePath, contents }),
+  saveShareCopy: (filePath: string, contents?: ShareContents, lineage?: boolean) =>
+    ipcRenderer.invoke(IPC.FILE_SHARE_SAVE_AS, { filePath, contents, lineage }),
 
   // Agent review (file open flow)
   checkAgentReview: () =>

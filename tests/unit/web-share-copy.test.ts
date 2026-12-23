@@ -8,10 +8,10 @@ const transport = { clientId: 'browser-tab-1', storageScope: 'scope-of-this-sess
 const FILE = '/agents/agent-1.adf'
 const REFUSED = 'This server cannot leave history out of a copy. Update the ADF server, or choose With history.'
 
-function setup(header: string | null) {
+function setup(header: string | null, lineage?: string) {
   const cancelled = vi.fn()
   const response = new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('copy')); if (header === 'agent') c.close() }, cancel: cancelled }),
-    { headers: header ? { 'X-ADF-Share-Contents': header } : {} })
+    { headers: { ...(header ? { 'X-ADF-Share-Contents': header } : {}), ...(lineage ? { 'X-ADF-Share-Lineage': lineage } : {}) } })
   const blob = vi.spyOn(response, 'blob').mockResolvedValue(new Blob(['copy']))
   const fetch = vi.fn<(url: string) => Promise<Response>>(async () => response)
   const link = { href: '', download: '', click: vi.fn() }
@@ -34,7 +34,7 @@ describe('browser share copy', () => {
   for (const header of [null, 'full']) {
     it(`refuses an Agent only copy when the header is ${header ?? 'missing'}, without reading it`, async () => {
       const { blob, cancelled, link } = setup(header)
-      await expect(fetchShareCopy(transport, FILE, 'agent')).rejects.toThrow(REFUSED)
+      await expect(fetchShareCopy(transport, FILE, 'agent', true)).rejects.toThrow(REFUSED)
       expect(blob).not.toHaveBeenCalled()
       expect(cancelled).toHaveBeenCalledOnce()
       expect(link.click).not.toHaveBeenCalled()
@@ -49,12 +49,23 @@ describe('browser share copy', () => {
 
   it('downloads a copy the daemon states is without history', async () => {
     const { link, query } = setup('agent')
-    await expect(save({ filePath: FILE, contents: 'agent' })).resolves.toEqual({ success: true })
+    await expect(save({ filePath: FILE, contents: 'agent' })).resolves.toEqual({ success: true, lineage: false })
     expect(query().get('contents')).toBe('agent')
     expect(query().get('mode')).toBe('share')
     expect(query().get('path')).toBe(FILE)
     expect(link.download).toBe('agent-1.adf')
     expect(link.click).toHaveBeenCalledOnce()
+  })
+
+  it('asks for lineage only when told to, and says whether it was signed', async () => {
+    for (const [answer, lineage] of [['signed', true], ['none', false], [undefined, false]] as const) {
+      const { query } = setup('agent', answer)
+      await expect(save({ filePath: FILE, contents: 'agent', lineage: true })).resolves.toEqual({ success: true, lineage })
+      expect(query().get('lineage')).toBe('true')
+    }
+    const { query } = setup('agent')
+    await save({ filePath: FILE, contents: 'agent', lineage: false })
+    expect(query().get('lineage')).toBeNull()
   })
 
   it('asks for Agent only when no contents are given', async () => {
@@ -65,7 +76,7 @@ describe('browser share copy', () => {
 
   it('accepts With history from a daemon that predates the choice', async () => {
     const { link, query } = setup(null)
-    await expect(save({ filePath: FILE, contents: 'full' })).resolves.toEqual({ success: true })
+    await expect(save({ filePath: FILE, contents: 'full' })).resolves.toEqual({ success: true, lineage: false })
     expect(query().get('contents')).toBe('full')
     expect(link.click).toHaveBeenCalledOnce()
   })

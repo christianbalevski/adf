@@ -68,20 +68,20 @@ const tiles = () => view.find((n) => n.props.draggable === true)
 const dragStart = (node: HostNode) => act(async () => { (node.props.onDragStart as (e: unknown) => void)({ preventDefault() {} }) })
 
 /** The installed browser client on a phone: a "Prepare to share" step. */
-function phone(shareFile: (filePath: string, contents: ShareContents) => Promise<File>) {
+function phone(shareFile: (filePath: string, contents: ShareContents, lineage: boolean) => Promise<{ file: File; lineage: boolean }>) {
   api.platform = 'web'
   release = installBrowserSessionControls({ busy: false, signOut: async () => {}, shareFile })
   const share = vi.fn(async () => {})
   vi.stubGlobal('navigator', { share })
   return share
 }
-const file = (name: string) => ({ name } as unknown as File)
+const file = (name: string, lineage = true) => ({ file: { name } as unknown as File, lineage })
 
 beforeEach(() => {
   vi.clearAllMocks()
   api.platform = 'linux'
-  api.saveShareCopy.mockResolvedValue({ success: true, filePath: '/copies/agent-1.adf' })
-  api.prepareShareFile.mockResolvedValue({ success: true, token: 'token' })
+  api.saveShareCopy.mockResolvedValue({ success: true, filePath: '/copies/agent-1.adf', lineage: true })
+  api.prepareShareFile.mockResolvedValue({ success: true, token: 'token', lineage: true })
   api.discardShareFile.mockResolvedValue(undefined)
   vi.stubGlobal('window', {
     adfApi: api, dispatchEvent: () => true, addEventListener() {}, removeEventListener() {},
@@ -123,7 +123,7 @@ describe('the contents choice', () => {
     await click('With history')
     await click('Save copy…')
     await click('Save…')
-    expect(api.saveShareCopy.mock.calls).toEqual([[FILE_1, 'agent'], [FILE_2, 'agent'], [FILE_1, 'full'], [FILE_2, 'full']])
+    expect(api.saveShareCopy.mock.calls).toEqual([[FILE_1, 'agent', true], [FILE_2, 'agent', true], [FILE_1, 'full', true], [FILE_2, 'full', true]])
   })
 
   it('cannot change while a save runs', async () => {
@@ -150,13 +150,67 @@ describe('the contents choice', () => {
   })
 })
 
+describe('the lineage choice', () => {
+  const toggle = () => view.find((n) => n.props.role === 'switch')[0]
+  const flip = () => act(() => (toggle().props.onClick as () => void)())
+  const LINEAGE = 'The DID and signature of the agent it came from'
+  const NOTE = 'The last copy has no lineage.'
+
+  it('is on at every open, and reaches save and drag', async () => {
+    mount()
+    expect([toggle().props['aria-label'], toggle().props['aria-checked']]).toEqual(['Lineage', true])
+    expect(column('Included')).toContain(LINEAGE)
+    flip()
+    expect(column('Left out')).toContain(LINEAGE)
+    api.saveShareCopy.mockResolvedValue({ success: true, filePath: '/copies/agent-1.adf', lineage: false })
+    await click('Save copy…')
+    await dragStart(tiles()[0])
+    expect(api.saveShareCopy).toHaveBeenCalledWith(FILE_1, 'agent', false)
+    expect(api.prepareShareFile).toHaveBeenCalledWith(FILE_1, 'agent', false)
+    expect(view.text()).not.toContain(NOTE)
+    open(null)
+    open()
+    expect(toggle().props['aria-checked']).toBe(true)
+  })
+
+  it('says when a copy could not be signed: saved, dragged or prepared', async () => {
+    api.saveShareCopy.mockResolvedValue({ success: true, filePath: '/copies/agent-1.adf', lineage: false })
+    api.prepareShareFile.mockResolvedValue({ success: true, token: 'token', lineage: false })
+    mount()
+    await click('Save copy…')
+    expect(view.text()).toContain('Saved to /copies/agent-1.adf')
+    expect(view.text()).toContain(NOTE)
+    flip()
+    expect(view.text()).not.toContain(NOTE)
+    flip()
+    await dragStart(tiles()[0])
+    expect(view.text()).toContain(NOTE)
+    act(() => view.unmount())
+    phone(async () => file('agent', false))
+    mount()
+    await click('Prepare to share')
+    expect(view.text()).toContain(NOTE)
+  })
+
+  it('drops a copy still being prepared when it changes', async () => {
+    const pending = deferred<{ success: boolean; token: string; lineage: boolean }>()
+    api.prepareShareFile.mockReturnValue(pending.promise)
+    mount()
+    await dragStart(tiles()[0])
+    flip()
+    await act(async () => { pending.resolve({ success: true, token: 'signed', lineage: true }) })
+    expect(api.startShareDrag).not.toHaveBeenCalled()
+    expect(api.discardShareFile).toHaveBeenCalledWith('signed')
+  })
+})
+
 describe('dragging', () => {
   it('prepares the chosen copy for the tile and the other agents', async () => {
     mount()
     for (const tile of tiles()) await dragStart(tile)
     await click('With history')
     for (const tile of tiles()) await dragStart(tile)
-    expect(api.prepareShareFile.mock.calls).toEqual([[FILE_1, 'agent'], [FILE_2, 'agent'], [FILE_1, 'full'], [FILE_2, 'full']])
+    expect(api.prepareShareFile.mock.calls).toEqual([[FILE_1, 'agent', true], [FILE_2, 'agent', true], [FILE_1, 'full', true], [FILE_2, 'full', true]])
     expect(api.startShareDrag).toHaveBeenCalledTimes(4)
   })
 
@@ -176,7 +230,7 @@ describe('dragging', () => {
     const Row = () => <div {...useShareDrag(FILE_1)} />
     mount(<Row />)
     await dragStart(tiles()[0])
-    expect(api.prepareShareFile).toHaveBeenCalledWith(FILE_1, 'agent')
+    expect(api.prepareShareFile).toHaveBeenCalledWith(FILE_1, 'agent', true)
   })
 })
 
@@ -188,7 +242,7 @@ describe('Prepare to share on a phone', () => {
     expect(view.text()).toContain('Prepare a copy to send with another app, or download it to Files.')
     expect(view.text()).not.toContain('The copy includes agent files and history')
     await click('Prepare to share')
-    expect(shareFile).toHaveBeenCalledWith(FILE_1, 'agent')
+    expect(shareFile).toHaveBeenCalledWith(FILE_1, 'agent', true)
     await click('Share copy…')
     expect(share).toHaveBeenCalledWith({ files: [{ name: 'agent' }] })
   })
@@ -208,8 +262,8 @@ describe('Prepare to share on a phone', () => {
   })
 
   it('discards a copy still being prepared when the choice changes', async () => {
-    const full = deferred<File>()
-    const agent = deferred<File>()
+    const full = deferred<ReturnType<typeof file>>()
+    const agent = deferred<ReturnType<typeof file>>()
     const share = phone((_path, contents) => (contents === 'full' ? full : agent).promise)
     mount()
     const start = () => act(() => { void (button('Prepare to share').props.onClick as () => unknown)() })
@@ -227,7 +281,7 @@ describe('Prepare to share on a phone', () => {
   })
 
   it('ignores the failure of a dropped copy', async () => {
-    const full = deferred<File>()
+    const full = deferred<ReturnType<typeof file>>()
     phone(() => full.promise)
     mount()
     await click('With history')

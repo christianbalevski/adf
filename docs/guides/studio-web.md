@@ -236,7 +236,7 @@ or the mesh.
 
 To share an agent, open its menu in **Agents**, choose **Share**, pick
 **Agent only** or **With history**, tap **Prepare to share**, then
-**Share copy**. Changing the choice discards a prepared copy. You can also
+**Share copy**. Changing the choice or **Lineage** discards a prepared copy. You can also
 download a copy. Both choices include the agent's memory and files, and
 **With history** adds its chats and messages, so check the recipient. See
 [Before you send an agent](security-and-identity.md#before-you-send-an-agent).

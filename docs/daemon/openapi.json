@@ -13463,6 +13463,16 @@
             }
           },
           {
+            "name": "lineage",
+            "in": "query",
+            "required": false,
+            "description": "`mode=share` only: record in the copy which agent it was made from. The copy gets a DID of its own, `adf_parent_did` naming the agent, and a `clone` attestation signed by the agent's key. Without it, or when that key is locked or missing, the copy names no parent. 400 with `mode=export`.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
             "name": "includeSecrets",
             "in": "query",
             "required": false,
@@ -13498,6 +13508,16 @@
                 "description": "attachment; filename=\"<name>.adf\"",
                 "schema": {
                   "type": "string"
+                }
+              },
+              "X-ADF-Share-Lineage": {
+                "description": "Share copies only: `signed` when the copy carries signed lineage, else `none`. A daemon from before `lineage` sends no such header.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "signed",
+                    "none"
+                  ]
                 }
               },
               "X-ADF-Share-Contents": {
@@ -31223,6 +31243,11 @@
             "default": "full",
             "description": "`agent` leaves out the agent's history (conversations of every loop, inbox, outbox, tasks, logs, audit, timer run counts); `full` keeps it. Files stay in both, message attachments included."
           },
+          "lineage": {
+            "type": "boolean",
+            "default": false,
+            "description": "Record in the copy which agent it was made from. The copy gets a DID of its own, `adf_parent_did` naming the agent, and a `clone` attestation signed by the agent's key. Without it, or when that key is locked or missing, the copy names no parent."
+          },
           "overwrite": {
             "type": "boolean",
             "default": false
@@ -31235,7 +31260,8 @@
           "success",
           "filePath",
           "size",
-          "contents"
+          "contents",
+          "lineage"
         ],
         "properties": {
           "success": {
@@ -31247,6 +31273,10 @@
           },
           "size": {
             "type": "integer"
+          },
+          "lineage": {
+            "type": "boolean",
+            "description": "Whether the copy carries signed lineage"
           },
           "contents": {
             "type": "string",

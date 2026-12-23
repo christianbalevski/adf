@@ -1107,6 +1107,8 @@ export interface FileSharePrepareResult {
   success: boolean
   /** Opaque handle for FILE_SHARE_DRAG_START; the snapshot behind it lives in a temp dir. */
   token?: string
+  /** The copy records, signed, the agent it was made from. */
+  lineage?: boolean
   error?: string
 }
 

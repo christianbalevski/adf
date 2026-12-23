@@ -36,14 +36,18 @@ async function fetchRemote(endpoint: string, query: Record<string, string>, chec
 /**
  * The bytes of a share copy. A daemon that predates `contents` ignores it and
  * sends history, so a copy asked for without history is refused unless the
- * daemon states that it left history out.
+ * daemon states that it left history out. `lineage` in the answer is whether
+ * the daemon signed it.
  */
-export function fetchShareCopy(transport: Pick<WebTransport, 'clientId' | 'storageScope'>, filePath: string, contents: ShareContents): Promise<Blob> {
-  return fetchRemote('/web/snapshot', { clientId: transport.clientId, storageScope: transport.storageScope, path: filePath, runtime: 'local', mode: 'share', contents }, (response) => {
+export async function fetchShareCopy(transport: Pick<WebTransport, 'clientId' | 'storageScope'>, filePath: string, contents: ShareContents, lineage: boolean): Promise<{ blob: Blob; lineage: boolean }> {
+  let signed = false
+  const blob = await fetchRemote('/web/snapshot', { clientId: transport.clientId, storageScope: transport.storageScope, path: filePath, runtime: 'local', mode: 'share', contents, ...(lineage ? { lineage: 'true' } : {}) }, (response) => {
     if (contents === 'agent' && response.headers.get('X-ADF-Share-Contents') !== 'agent') {
       throw new Error('This server cannot leave history out of a copy. Update the ADF server, or choose With history.')
     }
+    signed = response.headers.get('X-ADF-Share-Lineage') === 'signed'
   })
+  return { blob, lineage: signed }
 }
 
 function pickFiles(): Promise<File[]> {
@@ -197,9 +201,10 @@ export function browserIpc(transport: WebTransport, storageScope: string, recove
           return { success: true }
         }
         case IPC.FILE_SHARE_SAVE_AS: {
-          const { filePath, contents = 'agent' } = args[0] as { filePath: string; contents?: ShareContents }
-          downloadBlob(filePath.split(/[\\/]/).pop() || 'agent.adf', await fetchShareCopy(transport, filePath, contents))
-          return { success: true }
+          const { filePath, contents = 'agent', lineage = false } = args[0] as { filePath: string; contents?: ShareContents; lineage?: boolean }
+          const copy = await fetchShareCopy(transport, filePath, contents, lineage)
+          downloadBlob(filePath.split(/[\\/]/).pop() || 'agent.adf', copy.blob)
+          return { success: true, lineage: copy.lineage }
         }
         case IPC.FILE_REVEAL: {
           const { filePath } = args[0] as { filePath: string }

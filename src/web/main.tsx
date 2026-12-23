@@ -238,10 +238,11 @@ function WebSession() {
     return installBrowserSessionControls({
       busy, signOut: logout, pushUnavailable: pushAvailability(),
       push: (action, value) => configurePush(client, action, value),
-      shareFile: typeof navigator.share === 'function' && typeof navigator.canShare === 'function' ? async (filePath, contents) => {
-        const file = new File([await fetchShareCopy(client, filePath, contents)], filePath.split(/[\\/]/).pop() || 'agent.adf', { type: 'application/octet-stream' })
+      shareFile: typeof navigator.share === 'function' && typeof navigator.canShare === 'function' ? async (filePath, contents, wantLineage) => {
+        const { blob, lineage } = await fetchShareCopy(client, filePath, contents, wantLineage)
+        const file = new File([blob], filePath.split(/[\\/]/).pop() || 'agent.adf', { type: 'application/octet-stream' })
         if (!navigator.canShare({ files: [file] })) throw new Error('This device cannot share ADF files directly. Download the copy instead.')
-        return file
+        return { file, lineage }
       } : undefined,
     })
   }, [authenticated, busy, logout])

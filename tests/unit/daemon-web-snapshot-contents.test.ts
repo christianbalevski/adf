@@ -42,6 +42,8 @@ it('passes contents through and forwards X-ADF-Share-Contents; an unknown value 
       expect(res.headers['x-adf-share-contents']).toBe(contents)
       expect(res.rawPayload.includes('MARK-HISTORY')).toBe(contents === 'full')
     }
+    expect((await get({ lineage: 'true' })).headers['x-adf-share-lineage']).toBe('none') // agent-1 here has no signing key
+    expect((await get({ lineage: 'maybe' })).statusCode).toBe(400)
     const refused = await get({ contents: 'everything' })
     expect(refused.statusCode).toBe(400)
     expect(refused.json().code).toBe('invalid_snapshot')
