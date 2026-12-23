@@ -220,7 +220,7 @@ describe('OAuth status and sign-out', () => {
     const store = { forServer: vi.fn(() => view) }
     const server = setup({ routes: { gaps: { mcpAppOAuthStore: store } } })
     const status = await server.inject({ method: 'GET', url: '/admin/mcp/oauth/status?name=remote&url=https%3A%2F%2Fmcp.example.test%2Fmcp' })
-    expect(status.json()).toEqual({ signedIn: true })
+    expect(status.json()).toEqual({ signedIn: true, hasClient: false })
     expect(status.body).not.toContain(TOKEN)
     expect(store.forServer).toHaveBeenCalledWith('remote')
     expect(view.get).toHaveBeenCalledWith('https://mcp.example.test/mcp')
