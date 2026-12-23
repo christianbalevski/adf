@@ -17,6 +17,7 @@ import type {
 import type { McpOAuthStore, McpOAuthRecord } from './mcp-oauth.types'
 import { canonicalizeServerUrl } from './mcp-oauth.types'
 import { egressFetch, MCP_HTTP_EGRESS } from '../utils/guarded-fetch'
+import type { McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 
 /**
  * Interactive HTTP-OAuth for remote (`type: 'http'`) MCP servers — the
@@ -54,6 +55,8 @@ export interface AdfOAuthClientProviderOpts {
   clientId?: string
   /** Requested OAuth scopes. */
   scopes?: string[]
+  /** The owner's client file, when it is the server's only client (no dynamic registration). */
+  clientFile?: string
   /** Loopback callback URL — set by the flow after the callback server binds. */
   redirectUrl: string
 }
@@ -68,6 +71,14 @@ function urlWithoutQuery(url: string | URL): string {
   }
 }
 
+/** The server's owner client is not stored or was rejected; only the owner can fix it. */
+export class OAuthClientMissingError extends Error {}
+
+/** Whether a sign-in can start without dynamic registration: true unless the owner's client file is required and `store` holds no client. */
+export async function ownerClientReady(store: McpOAuthStore, url: string, opts: { clientId?: string; clientFile?: string } | undefined): Promise<boolean> {
+  return !opts?.clientFile || !!opts.clientId || !!(await store.get(url))?.clientInformation
+}
+
 /**
  * `OAuthClientProvider` backed by an {@link McpOAuthStore}. Tokens, the
  * DCR-issued client registration, and the discovery cache persist through the
@@ -77,6 +88,8 @@ function urlWithoutQuery(url: string | URL): string {
 export class AdfOAuthClientProvider implements OAuthClientProvider {
   private _codeVerifier: string | undefined
   private _state: string | undefined
+  /** The server rejected the stored client (the SDK cleared it to retry). */
+  private _clientRejected = false
   /** Serializes read-modify-write of the single store record for this URL. */
   private _writeChain: Promise<void> = Promise.resolve()
 
@@ -118,8 +131,16 @@ export class AdfOAuthClientProvider implements OAuthClientProvider {
   async clientInformation(): Promise<OAuthClientInformationMixed | undefined> {
     // A statically-known client id short-circuits DCR.
     if (this.opts.clientId) return { client_id: this.opts.clientId }
-    const record = await this.store.get(this.serverUrl)
-    return record?.clientInformation
+    const info = (await this.store.get(this.serverUrl))?.clientInformation
+    // Without the owner's client the SDK would register one dynamically, which
+    // such a server doesn't offer. Sign out removes it, and so does the SDK
+    // when the server rejects it (invalid_client) before it retries.
+    if (!info && this.opts.clientFile) {
+      throw new OAuthClientMissingError(this._clientRejected
+        ? `The authorization server rejected the OAuth client in ${this.opts.clientFile}. Choose a current client file in ADF Studio Settings → MCP Servers.`
+        : `${this.opts.clientFile} is not stored. Choose it again in ADF Studio Settings → MCP Servers.`)
+    }
+    return info
   }
 
   async saveClientInformation(info: OAuthClientInformationMixed): Promise<void> {
@@ -175,6 +196,8 @@ export class AdfOAuthClientProvider implements OAuthClientProvider {
         return
       }
       case 'all':
+        // The SDK clears everything only when the server rejects the client.
+        this._clientRejected = true
         this._codeVerifier = undefined
         this._state = undefined
         await this.store.invalidate(this.serverUrl, 'all')
@@ -361,7 +384,7 @@ export async function runMcpHttpOAuthFlow(
   serverUrl: string,
   store: McpOAuthStore,
   io: McpHttpOAuthIO,
-  opts?: { clientId?: string; scopes?: string[]; timeoutMs?: number; signal?: AbortSignal },
+  opts?: McpHttpOAuthClientOpts & { timeoutMs?: number; signal?: AbortSignal },
 ): Promise<{ authorized: boolean; error?: string }> {
   const log = io.log ?? (() => {})
   const timeoutMs = opts?.timeoutMs ?? DEFAULT_FLOW_TIMEOUT_MS
@@ -387,6 +410,7 @@ export async function runMcpHttpOAuthFlow(
   provider = new AdfOAuthClientProvider(serverUrl, store, io, {
     clientId: opts?.clientId,
     scopes: opts?.scopes,
+    clientFile: opts?.clientFile,
     redirectUrl: server.url,
   })
   const cancel = (): void => {
@@ -399,7 +423,8 @@ export async function runMcpHttpOAuthFlow(
   try {
     log(`[MCP][oauth] Starting authorization for ${urlWithoutQuery(serverUrl)}`)
     const { auth } = mcpAuth()
-    const r1: AuthResult = await auth(provider, { serverUrl, fetchFn })
+    // Without an explicit scope the SDK requests every scope the server lists.
+    const r1: AuthResult = await auth(provider, { serverUrl, scope: provider.clientMetadata.scope, fetchFn })
     if (r1 === 'AUTHORIZED') {
       // Valid token/refresh already in the store — nothing interactive to do.
       log('[MCP][oauth] Already authorized (existing token/refresh) — no browser step')
@@ -457,4 +482,52 @@ function errorPage(detail: string): string {
     `<p style="opacity:.75;margin:0">${safe}</p>`,
     '</main></body></html>',
   ].join('')
+}
+
+/** An OAuth client the owner registered with the provider themselves. */
+export interface OwnerOAuthClient {
+  client_id: string
+  client_secret: string
+}
+
+/**
+ * Read an owner-supplied OAuth client file, for authorization servers without
+ * dynamic client registration (Google): Google's Desktop client JSON
+ * (`installed`) or a flat `{ client_id, client_secret }`. Messages never
+ * include the input.
+ */
+export function parseOAuthClientFile(content: string): OwnerOAuthClient {
+  const fail = (why: string): never => {
+    throw new Error(`Not an OAuth client file: ${why}.`)
+  }
+  let doc: unknown
+  // Windows editors may save the file with a UTF-8 byte order mark.
+  try { doc = JSON.parse(content.replace(/^\uFEFF/, '')) } catch { return fail('it is not valid JSON') }
+  const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
+  if (!isObject(doc)) return fail('expected a JSON object')
+  // A Web application client fails on the random loopback port and gets no refresh token.
+  if (doc.web !== undefined && doc.installed === undefined) return fail('it is a Web application client; create a Desktop app client')
+  const client = doc.installed ?? doc
+  if (!isObject(client)) return fail('expected a JSON object')
+  // A Google service-account key or gcloud credentials file names its type; an OAuth client file doesn't.
+  if (client.type !== undefined) return fail('it is a service account or gcloud credentials file, not an OAuth client')
+  if (typeof client.client_id !== 'string' || client.client_id === '') return fail('client_id is missing')
+  if (typeof client.client_secret !== 'string' || client.client_secret === '') return fail('client_secret is missing')
+  return { client_id: client.client_id, client_secret: client.client_secret }
+}
+
+/**
+ * Store an owner-supplied client in the record a dynamic registration would
+ * fill, so sign-in, capture into the agent keystore and silent refresh all
+ * send it. Tokens minted for a different client are dropped.
+ */
+export async function saveOwnerOAuthClient(store: McpOAuthStore, serverUrl: string, client: OwnerOAuthClient): Promise<void> {
+  const { tokens, ...rest }: Partial<McpOAuthRecord> = (await store.get(serverUrl)) ?? {}
+  const sameClient = rest.clientInformation?.client_id === client.client_id
+  await store.save(serverUrl, {
+    ...rest,
+    ...(sameClient && tokens ? { tokens } : {}),
+    clientInformation: client as OAuthClientInformationFull,
+    updatedAt: Date.now(),
+  })
 }

@@ -16,6 +16,7 @@
  * manager, and unit tests.
  */
 import { AdfOAuthClientProvider, type McpHttpOAuthIO } from './mcp-http-oauth'
+import type { McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import type { McpOAuthStore } from './mcp-oauth.types'
 import type { McpServerConfig } from '../../shared/types/adf-v02.types'
 import type { McpOAuthProviderFactory } from './mcp-client-manager'
@@ -63,9 +64,10 @@ export const SILENT_OAUTH_REDIRECT_PLACEHOLDER = 'http://127.0.0.1/adf-oauth-sil
  *   disables oauth for that server (the connect then fails plainly on 401).
  * @param io  Injected IO — defaults to {@link SILENT_OAUTH_IO}. Only override in
  *   the interactive Settings path (never for a runtime connect).
- * @param resolveOpts  Optional per-config clientId/scopes (e.g. an allowlisted
- *   static client id from the registration). For DCR remotes these are unset and
- *   the stored client registration is used.
+ * @param resolveOpts  Optional per-config client options. The connect factories
+ *   pass only the registration's owner client file, so a missing owner client
+ *   fails plainly instead of attempting dynamic registration. For DCR remotes
+ *   these are unset and the stored client registration is used.
  */
 /**
  * Synthetic approval name for an agent-loop-triggered interactive OAuth sign-in.
@@ -100,6 +102,8 @@ export interface GateInteractiveOAuthSignInParams {
   executor: OAuthApprovalGate | null
   /** True iff a token is already stored (idempotent skip — no prompt). May throw on a locked envelope. */
   isAlreadySignedIn: () => Promise<boolean>
+  /** False when sign-in cannot start (the server's owner client file is not stored): no prompt. */
+  canSignIn?: () => Promise<boolean>
   /** Browser consent flow + token seal; returns true iff a token is now stored. Runs ONLY after approval. */
   runInteractiveFlow: () => Promise<boolean>
   log?: (level: 'info' | 'warn', message: string) => void
@@ -128,7 +132,7 @@ export interface GateInteractiveOAuthSignInParams {
  * re-asks). Never logs token/code values.
  */
 export async function gateInteractiveOAuthSignIn(params: GateInteractiveOAuthSignInParams): Promise<boolean> {
-  const { server, executor, isAlreadySignedIn, runInteractiveFlow, log } = params
+  const { server, executor, isAlreadySignedIn, canSignIn, runInteractiveFlow, log } = params
   // (1) No live executor — an initial-startup connect, never a loop call. Do not
   // prompt, do not open a browser, do not even consult the store.
   if (!executor) return false
@@ -140,6 +144,20 @@ export async function gateInteractiveOAuthSignIn(params: GateInteractiveOAuthSig
     return false
   }
   if (already) return true
+  // No prompt for a sign-in that cannot start.
+  if (canSignIn) {
+    let ready: boolean
+    try {
+      ready = await canSignIn()
+    } catch {
+      log?.('warn', `Could not read the OAuth client for "${server.name}"; not asking to sign in.`)
+      return false
+    }
+    if (!ready) {
+      log?.('warn', `The OAuth client file for "${server.name}" is not stored. Choose it again in ADF Studio Settings → MCP Servers.`)
+      return false
+    }
+  }
   // (3) Blocking human approval — synthetic approval, so no "Always approve".
   const approved = await executor.requestApproval(
     MCP_OAUTH_SIGNIN_APPROVAL,
@@ -160,7 +178,7 @@ export async function gateInteractiveOAuthSignIn(params: GateInteractiveOAuthSig
 export function buildOAuthProviderFactory(
   resolveStore: (cfg: McpServerConfig) => McpOAuthStore | undefined,
   io: McpHttpOAuthIO = SILENT_OAUTH_IO,
-  resolveOpts?: (cfg: McpServerConfig) => { clientId?: string; scopes?: string[] },
+  resolveOpts?: (cfg: McpServerConfig) => McpHttpOAuthClientOpts,
 ): McpOAuthProviderFactory {
   return (cfg) => {
     if (!cfg.oauth || !cfg.url) return undefined
@@ -170,6 +188,7 @@ export function buildOAuthProviderFactory(
     return new AdfOAuthClientProvider(cfg.url, store, io, {
       clientId: extra.clientId,
       scopes: extra.scopes,
+      clientFile: extra.clientFile,
       // Non-empty placeholder — MUST NOT be '' (see
       // SILENT_OAUTH_REDIRECT_PLACEHOLDER): an empty redirectUrl makes the SDK
       // treat this as a non-interactive provider and break silent refresh. This
