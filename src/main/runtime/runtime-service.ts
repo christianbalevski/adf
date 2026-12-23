@@ -21,7 +21,6 @@ import { lockedCredentialWrite, replaceLockedCredential, type LockedCredential }
 import { buildConfigSummary, deriveReviewIdentity, isConfigReviewed, markConfigReviewed } from '../services/agent-review'
 import { withDeadline } from '../utils/concurrency'
 import type { LLMProvider } from '../providers/provider.interface'
-import { providerSelectionChanged } from '../providers/provider-selection'
 import {
   agentProviderKeySource,
   providerNeedsApiKey,
@@ -51,6 +50,7 @@ import type {
   TaskStatus,
   TimerSchedule,
   TriggerConfig,
+  ModelConfig,
 } from '../../shared/types/adf-v02.types'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
 import type { AdapterInstanceConfig, AdapterState } from '../../shared/types/channel-adapter.types'
@@ -2713,7 +2713,6 @@ export class RuntimeService extends EventEmitter {
       }
     }
     const managed = target.managed
-    const previousConfig = managed.config
     // Derived-config-only marker: strip before the save, so an imported .adf
     // cannot persist one that binds main's executor to a side loop's guards.
     stripLoopNameMarker(config)
@@ -2727,12 +2726,10 @@ export class RuntimeService extends EventEmitter {
     // next loop_manage write reverted the save (review C2).
     // Taken before the change fans out, so its config_changed frame names this write's writer.
     const revision = configRevision(managed.agent.workspace, currentResourceWriter()).revision
-    managed.agent.applyConfigChange(config)
-
-    if (providerSelectionChanged(previousConfig, config) && this.providerFactory) {
-      const provider = await this.agentProvider(config, managed.filePath, managed.agent.workspace, managed.derivedKey)
-      managed.agent.executor.updateProvider(provider)
-    }
+    // A change of model or provider rebuilds main's provider in there too.
+    // The save is kept when that fails, and the call rejects with the reason.
+    const providerError = managed.agent.applyConfigChange(config)
+    if (providerError) throw providerError
 
     return { agentId: managed.id, success: true, config, revision }
   }
@@ -4644,6 +4641,21 @@ export class RuntimeService extends EventEmitter {
     autostart = false,
   ): Promise<RuntimeAgent> {
     const prompts = this.currentPrompts()
+    // model_invoke's provider, and main's after a config change selects
+    // another provider (applyConfigChange).
+    const createProviderForModel = (model: ModelConfig): LLMProvider => {
+      if (!this.providerFactory) return provider
+      // The config and key at call time: an owner's provider entry edit and
+      // an unlock after start both reach it.
+      const modelConfig = { ...workspace.getAgentConfig(), model }
+      const stub = this.lockedKeyStub(modelConfig, workspace, keyCell.current)
+      if (stub) return stub
+      const resolved = this.providerFactory(modelConfig, filePath, { workspace, derivedKey: keyCell.current })
+      if (isPromiseLike(resolved)) {
+        throw new Error('RuntimeService: model_invoke providerFactory must be synchronous.')
+      }
+      return resolved
+    }
     if (this.agentRuntimeBuilder) {
       return await this.agentRuntimeBuilder.build({
         workspace,
@@ -4656,18 +4668,7 @@ export class RuntimeService extends EventEmitter {
         restoreLoop: !autostart || resolveStartInState(config) === 'active',
         derivedKey: keyCell.current,
         prompts,
-        createProviderForModel: (model) => {
-          if (!this.providerFactory) return provider
-          // The key at call time: an unlock after start reaches model_invoke too.
-          const modelConfig = { ...config, model }
-          const stub = this.lockedKeyStub(modelConfig, workspace, keyCell.current)
-          if (stub) return stub
-          const resolved = this.providerFactory(modelConfig, filePath, { workspace, derivedKey: keyCell.current })
-          if (isPromiseLike(resolved)) {
-            throw new Error('RuntimeService: model_invoke providerFactory must be synchronous.')
-          }
-          return resolved
-        },
+        createProviderForModel,
       })
     }
 
@@ -4675,6 +4676,7 @@ export class RuntimeService extends EventEmitter {
       provider,
       ...prompts,
       restoreLoop: true,
+      createProviderForModel,
     })
   }
 

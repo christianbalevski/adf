@@ -2,7 +2,7 @@ import { AdfWorkspace } from '../../adf/adf-workspace'
 import { ToolRegistry } from '../../tools/tool-registry'
 import { registerBuiltInTools } from '../../tools/built-in/register-built-in-tools'
 import type { LLMProvider } from '../../providers/provider.interface'
-import type { CreateAgentOptions } from '../../../shared/types/adf-v02.types'
+import type { CreateAgentOptions, ModelConfig } from '../../../shared/types/adf-v02.types'
 import { assembleAgent, type AssembledAgent } from '../assemble-agent'
 
 export type HeadlessProfile = 'headlessLive' | 'benchmark'
@@ -55,6 +55,8 @@ export interface CreateHeadlessAgentFromWorkspaceOptions {
   /** Restore persisted loop rows into the session before constructing the executor. */
   restoreLoop?: boolean
   profile?: HeadlessProfile
+  /** The host's provider factory: a config change that selects another provider rebuilds main's with it. */
+  createProviderForModel?: (model: ModelConfig) => LLMProvider
 }
 
 export function createHeadlessAgent(opts: CreateHeadlessAgentOptions): HeadlessAgent {
@@ -105,6 +107,7 @@ export function createHeadlessAgentFromWorkspace(
     basePrompt: opts.basePrompt,
     toolPrompts: opts.toolPrompts,
     compactionPrompt: opts.compactionPrompt,
+    createProviderForModel: opts.createProviderForModel,
   })
   // Both lightweight profiles have no asynchronous startup resources. start()
   // reaches running synchronously before returning its already-resolved promise.

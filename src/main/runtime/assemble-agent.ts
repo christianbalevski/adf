@@ -1,5 +1,5 @@
 import type { AgentExecutionEvent } from '../../shared/types/ipc.types'
-import type { AgentConfig, TaskEntry } from '../../shared/types/adf-v02.types'
+import type { AgentConfig, ModelConfig, TaskEntry } from '../../shared/types/adf-v02.types'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
 import {
   createDispatch,
@@ -8,6 +8,7 @@ import {
   type AdfEventDispatch,
 } from '../../shared/types/adf-event.types'
 import type { LLMProvider } from '../providers/provider.interface'
+import { providerSelectionChanged } from '../providers/provider-selection'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { ToolRegistry } from '../tools/tool-registry'
 import type { Tool } from '../tools/tool.interface'
@@ -127,6 +128,13 @@ export interface AssembleAgentOptions<P extends AgentProfileName> {
   toolPrompts?: Record<string, string>
   compactionPrompt?: string
   adfCallHandler?: AdfCallHandler | null
+  /**
+   * The host's provider factory (the one model_invoke uses), resolving
+   * credentials against the agent's current config. applyConfigChange builds
+   * main's provider with it when a change selects another provider.
+   * Absent: the provider passed here stays for the agent's life.
+   */
+  createProviderForModel?: (model: ModelConfig) => LLMProvider
   systemScopeHandler?: SystemScopeHandler | null
   mcpManager?: McpClientManager | null
   adapterManager?: ChannelAdapterManager | null
@@ -208,12 +216,21 @@ export interface AssembledAgentBase<P extends AgentProfileName> {
    * it skips `stripLoopNameMarker`, so an imported .adf can bind main's
    * executor to a side loop's guards (review C2).
    *
+   * A change that selects another provider (providerSelectionChanged: model,
+   * provider id, params, or the agent's entry for that provider) builds main's
+   * provider here, for every path alike, and swaps it in at once
+   * (AgentExecutor.updateProvider): the next model request uses it, even
+   * inside the turn that made the change. If it cannot be built, main keeps
+   * its provider and the error is returned (the config is saved either way):
+   * sys_update_config tells the agent, the daemon's save rejects with it.
+   * Undefined when nothing failed.
+   *
    * The caller has already persisted the config (this only fans out). Pass
    * `notifyHost: false` when the caller performs the host-level side effects
    * (mesh update, file rename, MCP/adapter reconcile) itself, so they don't run
    * twice.
    */
-  applyConfigChange(config: AgentConfig, options?: { notifyHost?: boolean }): void
+  applyConfigChange(config: AgentConfig, options?: { notifyHost?: boolean }): Error | undefined
   start(): Promise<void>
   stop(options?: { mode?: AgentStopMode; graceMs?: number }): Promise<void>
   disposeAsync(options?: { mode?: AgentStopMode; graceMs?: number }): Promise<void>
@@ -853,11 +870,12 @@ export function assembleAgent<P extends AgentProfileName>(
   const applyConfigChange = (
     updatedConfig: AgentConfig,
     configOptions?: { notifyHost?: boolean },
-  ): void => {
+  ): Error | undefined => {
     // The raw host config never reaches a loop: the pool re-derives per loop
     // and pushes the DERIVED config to each loop's executor and call handler.
     // Handing a side loop this object would be total attenuation loss (D6b).
     stripLoopNameMarker(updatedConfig)
+    const previousConfig = rawConfig
     rawConfig = updatedConfig
     snapshotConfig = updatedConfig
     executor.updateConfig(updatedConfig)
@@ -870,13 +888,24 @@ export function assembleAgent<P extends AgentProfileName>(
     // a declaration added on a running agent registers its tool here.
     registry.syncDeclared(updatedConfig.tools ?? [])
     loopPool.reconcile(updatedConfig)
+    let providerError: Error | undefined
+    if (options.createProviderForModel && providerSelectionChanged(previousConfig, updatedConfig)) {
+      try {
+        executor.updateProvider(options.createProviderForModel(updatedConfig.model))
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        const { provider: providerId, model_id: modelId } = updatedConfig.model
+        providerError = new Error(`The provider for ${providerId}/${modelId} could not be built: ${reason}. ` +
+          `Still running on ${mainProvider().modelId}.`)
+      }
+    }
     refreshEffectiveRuntime()
-    if (configOptions?.notifyHost === false) return
-    for (const bindings of hostBindings()) void bindings.onConfigChanged?.(updatedConfig)
+    if (configOptions?.notifyHost !== false) {
+      for (const bindings of hostBindings()) void bindings.onConfigChanged?.(updatedConfig)
+    }
+    return providerError
   }
-  const sysUpdateOnConfigChanged = (updatedConfig: AgentConfig): void => {
-    applyConfigChange(updatedConfig)
-  }
+  const sysUpdateOnConfigChanged = (updatedConfig: AgentConfig): Error | undefined => applyConfigChange(updatedConfig)
   if (sysUpdateTool) {
     sysUpdateTool.onConfigChanged = sysUpdateOnConfigChanged
   }

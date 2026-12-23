@@ -122,7 +122,7 @@ import { MenuBarController } from '../tray/menu-bar'
 import type { MenuBarAction, MenuBarAgent, MenuBarSnapshot } from '../tray/menu-bar-model'
 import type { AgentExecutionEvent, AgentState, ChatAppendedPayload, FleetPendingInteraction, FleetStatusResult, FleetMessageResult, FleetStateResult, FleetSettableState, NotificationsSnapshot } from '../../shared/types/ipc.types'
 import { agentProviderKeySource, createProvider, resolveAgentProviderConfig } from '../providers/provider-factory'
-import { providerSelectionChanged } from '../providers/provider-selection'
+import type { LLMProvider } from '../providers/provider.interface'
 import { listProviderModelCatalog } from '../providers/model-catalog'
 import { ensureCoreToolDeclarations } from '../runtime/core-tool-declarations'
 import { seedMandatoryReasoningModels, setMandatoryReasoningPersister } from '../providers/ai-sdk-provider'
@@ -194,7 +194,7 @@ import { MAX_INLINE_BINARY_BYTES } from '../../shared/utils/image-files'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations, withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
 import { createEvent, createDispatch } from '../../shared/types/adf-event.types'
 import type { MeshEvent, BackgroundAgentEvent, McpServerRegistration, AdapterRegistration, ProviderConfig, AgentConfigSummary } from '../../shared/types/ipc.types'
-import type { AgentConfig, LoopEntry, McpServerLogEntry, MetaProtectionLevel } from '../../shared/types/adf-v02.types'
+import type { AgentConfig, LoopEntry, McpServerLogEntry, MetaProtectionLevel, ModelConfig } from '../../shared/types/adf-v02.types'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
 import type { Inbox, InboxQuery } from '../../shared/types/adf.types'
 import type { ContentBlock } from '../../shared/types/provider.types'
@@ -2921,17 +2921,6 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       agentExecutor?.updateConfig(config)
     }
 
-    if (agentExecutor) {
-      if (providerSelectionChanged(previousConfig, config)) {
-        try {
-          const resolved = resolveProviderConfig(config, currentWorkspace, currentDerivedKey)
-          const provider = createProvider(config, settings, resolved)
-          agentExecutor.updateProvider(provider)
-        } catch {
-          // Provider creation may fail — keep existing
-        }
-      }
-    }
     // Only when applyConfigChange did not already do both — it fans out to the
     // evaluator and the call handler itself, and a raw updateConfig here would
     // race that fan-out rather than add to it.
@@ -3941,6 +3930,16 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     // be added after Studio assembled the agent, without exposing sys_lambda or
     // relaxing any code_execution/tool declaration gate.
     const needsAdfHandler = true
+    // model_invoke's provider, and main's after a config change selects
+    // another provider (applyConfigChange). The config and key at call time,
+    // as the save handler used: an owner's provider entry edit and an unlock
+    // after start both reach it.
+    const createProviderForModel = (model: ModelConfig): LLMProvider => {
+      const overrideConfig = { ...capturedWorkspace.getAgentConfig(), model }
+      const key = currentWorkspace === capturedWorkspace ? currentDerivedKey : capturedDerivedKey
+      const resolved = resolveProviderConfig(overrideConfig, capturedWorkspace, key)
+      return createProvider(overrideConfig, settings, resolved)
+    }
     let adfCallHandler: AdfCallHandler | null = null
     if (needsAdfHandler) {
       adfCallHandler = new AdfCallHandler({
@@ -3948,11 +3947,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
         workspace: capturedWorkspace,
         config,
         provider,
-        createProviderForModel: (model) => {
-          const overrideConfig = { ...config, model }
-          const resolved = resolveProviderConfig(overrideConfig, capturedWorkspace, capturedDerivedKey)
-          return createProvider(overrideConfig, settings, resolved)
-        },
+        createProviderForModel,
         // ONLY reads from adf_identity — code_access + spec-D13 key-material guard.
         resolveIdentity: (purpose: string) => capturedWorkspace.getIdentityForCode(purpose, capturedDerivedKey),
         getSigningKey: () => capturedWorkspace.getSigningKeys(capturedDerivedKey)?.privateKey ?? null
@@ -4696,6 +4691,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       toolPrompts,
       compactionPrompt,
       adfCallHandler,
+      createProviderForModel,
       systemScopeHandler: adfCallHandler
         ? new SystemScopeHandler(capturedWorkspace, codeSandboxService, adfCallHandler, capturedFilePath)
         : null,

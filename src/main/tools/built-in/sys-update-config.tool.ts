@@ -176,7 +176,9 @@ export class SysUpdateConfigTool implements Tool {
   readonly inputSchema = InputSchema
   readonly category = 'self' as const
 
-  onConfigChanged?: (config: AgentConfig) => void
+  /** The host's fan-out of a saved change. An error it returns (the new
+   *  provider could not be built) goes into the result: the change is saved. */
+  onConfigChanged?: (config: AgentConfig) => Error | undefined | void
 
   async execute(input: unknown, workspace: AdfWorkspace): Promise<ToolResult> {
     const isAuthorized = (input as Record<string, unknown> | undefined)?._authorized === true
@@ -304,7 +306,7 @@ export class SysUpdateConfigTool implements Tool {
       }
 
       workspace.setAgentConfig(config)
-      this.onConfigChanged?.(config)
+      const applyError = this.onConfigChanged?.(config)
 
       // No Secrets: a locked setting changed by an authorized/human bypass must
       // never be silent — audit it and append a visible marker to the result.
@@ -318,6 +320,9 @@ export class SysUpdateConfigTool implements Tool {
         marker = ` (⚠ protection override: ${lockViolation.level}, ${isOverride ? 'human-approved' : 'authorized'})`
       }
 
+      if (applyError) {
+        return this.err(`Saved ${path}, but it did not take effect: ${applyError.message}${marker}`)
+      }
       if (action === 'append') {
         return { content: `Appended to ${path}.${marker}`, isError: false }
       } else if (action === 'remove') {

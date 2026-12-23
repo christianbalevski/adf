@@ -400,6 +400,7 @@ export class AgentRuntimeBuilder {
         toolPrompts: opts.prompts ? opts.prompts.toolPrompts : this.toolPrompts,
         compactionPrompt: opts.prompts ? opts.prompts.compactionPrompt : this.compactionPrompt,
         adfCallHandler,
+        createProviderForModel: opts.createProviderForModel,
         systemScopeHandler,
         adapterManager: adapterRuntime.manager,
         codeSandboxService: this.codeSandboxService,
