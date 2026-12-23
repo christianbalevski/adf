@@ -1,6 +1,6 @@
 import { nanoid } from 'nanoid'
 import { runTask, type TaskCompletedFn } from './task-run'
-import type { ToolRegistry } from '../tools/tool-registry'
+import { currentToolSignal, type ToolRegistry } from '../tools/tool-registry'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { isReservedMcpRuntimePurpose, mcpRuntimeIdentityAccess, isCodeForbiddenIdentityWrite } from '../adf/adf-workspace'
 import type { AgentConfig, ModelConfig, CodeExecutionConfig, MetaProtectionLevel, FileProtectionLevel, AlfAttestation, TaskEntry } from '../../shared/types/adf-v02.types'
@@ -19,6 +19,7 @@ import type { AgentSession } from './agent-session'
 import { currentSourceOrUnknown } from './execution-context'
 import { LOOP_RESET_TOOLS, TURN_ONLY_TOOLS, loopResetRefusal } from '../tools/built-in/loop-reset-tools'
 import { dedupeToolDeclarations } from '../../shared/utils/tool-declarations'
+import { authorizedCodeIn } from './authorized-code-binding'
 
 /** Raw message from sandbox input — supports system role unlike LLMMessage. */
 interface ModelInvokeMessage {
@@ -220,6 +221,18 @@ export class AdfCallHandler {
     if (!authorized && args && typeof args === 'object') {
       delete (args as Record<string, unknown>)._authorized
       delete (args as Record<string, unknown>)._protection_override
+    }
+    // Unauthorized code may not run or schedule authorized code (sys_lambda,
+    // a timer's or a WebSocket's lambda): it would borrow the owner's
+    // authority at a time it chose. Here it is refused; the loop's own call,
+    // and the shell's, go to the owner for approval.
+    const authorizedFile = authorized ? null : authorizedCodeIn(method, args, this.workspace)
+    if (authorizedFile) {
+      this.logCall('warn', 'call_rejected', method, `Unauthorized code cannot run authorized code "${authorizedFile}"`)
+      return {
+        error: `Cannot call authorized code from unauthorized context: "${authorizedFile}" is authorized, so ${method} may name it only from authorized code. Make the call from the agent's turn, where the owner is asked to approve it, or from an authorized file.`,
+        errorCode: 'REQUIRES_AUTHORIZED_CALLER'
+      }
     }
     try {
       // Restricted code execution methods — check before CE dispatch. An
@@ -598,8 +611,8 @@ export class AdfCallHandler {
       }
     }
 
-    // Resolve parameters — input overrides config, with fallback defaults
-    const temperature = input.temperature ?? this.config.model.temperature ?? 0.7
+    // Resolve parameters — input overrides config; unset ones are not sent
+    const temperature = input.temperature ?? this.config.model.temperature ?? undefined
     const maxTokens = (input.max_tokens ?? this.config.model.max_tokens) || undefined
     const topP = input.top_p ?? this.config.model.top_p ?? undefined
 
@@ -612,7 +625,9 @@ export class AdfCallHandler {
         topP,
         providerParams: input.provider_params ?? this.config.model.provider_params,
         // One-shot: a cache write would cost more than plain input and is not read.
-        oneShot: true
+        oneShot: true,
+        // The call that ran this code (sys_code, sys_lambda) stops the request.
+        signal: currentToolSignal(),
       })
       const eventData = toLlmCallEventData(metadata, 'model_invoke')
       this.onLlmCall?.(eventData)
@@ -755,15 +770,8 @@ export class AdfCallHandler {
         }
       }
 
-      // Call-chain enforcement: unauthorized code cannot call authorized code
-      const targetAuthorized = this.workspace.isFileAuthorized(filePath)
-      if (targetAuthorized && !this.effectiveAuthorization()) {
-        this.logCall('warn', 'call_rejected', callKey, `Unauthorized code cannot call authorized code`)
-        return {
-          error: `Cannot call authorized code from unauthorized context`,
-          errorCode: 'REQUIRES_AUTHORIZED_CALLER'
-        }
-      }
+      // Unauthorized callers never get here with an authorized target:
+      // handleCall refuses them first (authorizedCodeIn).
 
       // The sys_lambda tool will handle execution — delegate to it
       const sysLambdaTool = this.toolRegistry.get('sys_lambda')
@@ -785,7 +793,9 @@ export class AdfCallHandler {
 
       return { result: result.content }
     } finally {
-      this.callStack.pop()
+      // Remove this call's own entry (a key is in the stack at most once). With
+      // overlapping calls, pop() would remove another call's entry.
+      this.callStack.splice(this.callStack.indexOf(callKey), 1)
     }
   }
 
@@ -1377,7 +1387,7 @@ export class AdfCallHandler {
             prompt: { type: 'string', description: 'Shorthand for a single user message — used only when "messages" is omitted' },
             system: { type: 'string', description: 'Shorthand system message, prepended when "prompt" is used' },
             model: { type: 'string', description: 'Override model ID (uses agent\'s configured model if omitted)' },
-            temperature: { type: 'number', description: 'Sampling temperature (default: config value or 0.7)' },
+            temperature: { type: 'number', description: 'Sampling temperature (default: the agent\'s model.temperature; unset: not sent)' },
             max_tokens: { type: 'number', description: 'Max output tokens (default: the agent\'s configured cap, else the model\'s own limit)' },
             top_p: { type: 'number', description: 'Nucleus sampling top-p' },
             provider_params: { type: 'object', description: 'Provider-specific parameters' }

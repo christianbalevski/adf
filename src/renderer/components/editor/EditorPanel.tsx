@@ -9,7 +9,7 @@ import { saveTabState } from '../../utils/editor-tab-persistence'
 import { openTabsKey } from '../../hooks/useAdfFile'
 import { TabBar } from './TabBar'
 import { MarkdownEditor } from './MarkdownEditor'
-import { CodeMirrorEditor } from './CodeMirrorEditor'
+import { SourceEditor } from './SourceEditor'
 import { BinaryFilePlaceholder } from './BinaryFilePlaceholder'
 import { BrowserViewer } from './BrowserViewer'
 import { SelectionCommentArea, type SelectionGetter } from './SelectionCommentLayer'
@@ -70,6 +70,8 @@ function useAggregateChatUnread(chatInCenter: boolean, chatVisible: boolean, age
 
 export function EditorPanel() {
   const compact = useCompactWebLayout()
+  // The editor owns read/edit state. Its mobile controls share the file bar.
+  const [markdownActions, setMarkdownActions] = useState<HTMLSpanElement | null>(null)
   const tabs = useEditorTabsStore((s) => s.tabs)
   const activeTabPath = useEditorTabsStore((s) => s.activeTabPath)
   const setActiveTab = useEditorTabsStore((s) => s.setActiveTab)
@@ -392,9 +394,7 @@ export function EditorPanel() {
   // selectChatColumnCapped and re-measures the virtualiser itself); the mount
   // resets only when the agent changes.
   if (showChat) {
-    return (
-      <div className="h-full flex flex-col">
-        <TabBar
+    const files = <TabBar
           // The chat holds the stage, so no file tab may also look selected —
           // the editor's own activeTabPath is untouched and comes back on exit.
           tabs={tabs}
@@ -406,8 +406,11 @@ export function EditorPanel() {
           menuItems={tabMenuItems}
           onRename={renameAgentFile}
         />
+    return (
+      <div className="h-full flex flex-col">
+        {!compact && files}
         <div className="flex-1 min-h-0">
-          <AgentLoop key={`center:${agentFilePath ?? ''}`} />
+          <AgentLoop key={`center:${agentFilePath ?? ''}`} files={compact ? files : undefined} />
         </div>
       </div>
     )
@@ -434,17 +437,19 @@ export function EditorPanel() {
   }
 
   const isMarkdown = MD_EXTENSIONS.has(activeTab.extension)
+  const mobileMarkdown = compact && isMarkdown && activeTab.kind === 'file' && !activeTab.isBinary
   // Only files main already classed as binary: an image tab is read-only, and
   // nothing a text editor can open should lose its editor to a mime string.
   const imageMime = activeTab.kind === 'file' && activeTab.isBinary
     ? resolveImageMime(activeTab.path, activeTab.mimeType)
     : null
   // Text files only — one overlay here covers every editor mode (rich, source, code).
-  const showTokens = activeTab.kind === 'file' && !activeTab.isBinary
+  const showTokens = activeTab.kind === 'file' && !activeTab.isBinary && !mobileMarkdown
 
   return (
     <div className="h-full flex flex-col">
-      <TabBar tabs={tabs} activeTabPath={activeTabPath} onSelect={selectFileTab} onClose={handleCloseTab} onReload={reloadBrowserTab} chatTab={chatTab} menuItems={tabMenuItems} onRename={renameAgentFile} />
+      <TabBar tabs={tabs} activeTabPath={activeTabPath} onSelect={selectFileTab} onClose={handleCloseTab} onReload={reloadBrowserTab}
+        chatTab={chatTab} menuItems={tabMenuItems} onRename={renameAgentFile} markdownActions={mobileMarkdown ? setMarkdownActions : undefined} />
       {activeTab.conflict && (
         <ChangedElsewhereNotice
           what={activeTab.path}
@@ -480,6 +485,7 @@ export function EditorPanel() {
         ) : isMarkdown ? (
           <MarkdownEditor
             key={activeTab.path}
+            mobileActions={mobileMarkdown ? markdownActions : undefined}
             filePath={activeTab.path}
             content={activeTab.content}
             flushRef={editorFlushRef}
@@ -488,7 +494,7 @@ export function EditorPanel() {
           />
         ) : (
           <div className="relative h-full">
-            <CodeMirrorEditor
+            <SourceEditor
               key={activeTab.path}
               filePath={activeTab.path}
               content={activeTab.content}

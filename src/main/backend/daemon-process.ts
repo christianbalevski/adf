@@ -27,10 +27,12 @@ import {
   DEFAULT_DAEMON_PORT,
   daemonPaths,
   isHealthy,
+  waitHealthy,
   processAlive as defaultProcessAlive,
   type DaemonPaths,
 } from '../cli/daemon-control'
 import { daemonTokenPath } from '../daemon/daemon-token'
+import { rotateLogFile } from '../utils/log-rotation'
 import { isLocalOnlyRoute, LOCAL_PROOF_HEADER, readLocalProof } from '../daemon/local-access'
 import {
   CLIENT_API_VERSION,
@@ -396,6 +398,7 @@ export class DaemonProcessController {
     this.log(`[DaemonProcess] Starting the ADF daemon: ${this.config.execPath} ${this.config.daemonEntry} on ${this.url} (settings ${this.config.settingsPath}, log ${paths.logFile})`)
     onProgress?.('Starting the ADF daemon…')
     const started = Date.now()
+    rotateLogFile(paths.logFile)
     // Where this run's lines start in the shared log: its own startup error is read from here on.
     const logStart = await stat(paths.logFile).then((s) => s.size, () => 0)
     const log = await open(paths.logFile, 'a')
@@ -595,14 +598,8 @@ export class DaemonProcessController {
     return { stopped, message }
   }
 
-  private async waitHealthy(alive: () => boolean, budgetMs = this.startTimeoutMs): Promise<boolean> {
-    const deadline = Date.now() + budgetMs
-    while (Date.now() < deadline) {
-      if (await isHealthy(this.url, this.fetchImpl, 1000)) return true
-      if (!alive()) return false
-      await this.sleep(POLL_MS)
-    }
-    return false
+  private waitHealthy(alive: () => boolean, budgetMs = this.startTimeoutMs): Promise<boolean> {
+    return waitHealthy(this.url, this.fetchImpl, budgetMs, alive, this.sleep)
   }
 }
 

@@ -68,7 +68,6 @@ export class LanReach {
       readGateways: this.opts.gateways ?? ((ifaces, interfaces) => readGatewayReadings(ifaces, interfaces)),
       readWifiNames: this.opts.wifiNames ?? ((ifaces) => readWifiNames(ifaces)),
       readOsCategories: this.opts.osCategories ?? ((ifaces) => readOsCategories(ifaces)),
-      slowCheckMs: SLOW_REFRESH_MS,
       log: this.opts.log ?? ((line) => console.warn(`[Networking] ${line}`)),
       ...(this.opts.now ? { now: this.opts.now } : {}),
     })

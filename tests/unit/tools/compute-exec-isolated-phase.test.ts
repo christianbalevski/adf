@@ -3,6 +3,8 @@ import { ComputeExecTool, describeNotReady } from '../../../src/main/tools/built
 import type { PodmanService } from '../../../src/main/services/podman.service'
 
 function tool(podman: Partial<PodmanService>) {
+  podman.useIsolated = (_name, work) => work()
+  podman.isPrepared = () => true
   return new ComputeExecTool(podman as PodmanService, {
     hasIsolated: true,
     hasShared: false,

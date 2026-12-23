@@ -68,6 +68,11 @@ function existingFileMode(path: string): number | null {
   }
 }
 
+/** A fresh temp file name next to `path`; cleanStaleTmpFiles matches it. */
+function tempPathFor(path: string): string {
+  return `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+}
+
 /**
  * Atomically persist JSON: write to a process-unique sibling temp file, then
  * rename. rename() on the same volume is atomic on both NTFS and POSIX, and the temp
@@ -88,7 +93,7 @@ function existingFileMode(path: string): number | null {
  */
 export function writeJsonAtomic(path: string, data: unknown): void {
   const json = JSON.stringify(data, null, 2)
-  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  const tmp = tempPathFor(path)
   try {
     writeFileDurableSync(tmp, json, existingFileMode(path) ?? 0o600)
     for (let attempt = 1; ; attempt++) {
@@ -167,6 +172,11 @@ export class StrictReplaceError extends Error {
   }
 }
 
+function renameFailure(err: unknown): StrictReplaceError {
+  const code = (err as NodeJS.ErrnoException).code ?? 'rename error'
+  return new StrictReplaceError(isDestinationLocked(err) ? 'locked' : 'write', `The file could not be replaced (${code}); it was left as it was.`)
+}
+
 /**
  * Replace `path` with `text` for a change that must never leave a damaged or
  * truncated file: unlike writeJsonAtomic there is no direct-overwrite fallback.
@@ -183,7 +193,7 @@ export class StrictReplaceError extends Error {
  */
 export function replaceFileStrict(path: string, text: string, opts: { unchanged?: () => boolean; fs?: Partial<StrictReplaceFs> } = {}): void {
   const fs: StrictReplaceFs = { ...strictFs, ...opts.fs }
-  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  const tmp = tempPathFor(path)
   const drop = (): void => {
     try { fs.unlink(tmp) } catch { /* best effort; cleanStaleTmpFiles removes leftovers */ }
   }
@@ -222,8 +232,7 @@ export function replaceFileStrict(path: string, text: string, opts: { unchanged?
     } catch (err) {
       if (!isDestinationLocked(err) || attempt >= RENAME_ATTEMPTS) {
         drop()
-        const code = (err as NodeJS.ErrnoException).code ?? 'rename error'
-        throw new StrictReplaceError(isDestinationLocked(err) ? 'locked' : 'write', `The file could not be replaced (${code}); it was left as it was.`)
+        throw renameFailure(err)
       }
       sleepSync(RENAME_RETRY_DELAY_MS)
     }
@@ -231,6 +240,61 @@ export function replaceFileStrict(path: string, text: string, opts: { unchanged?
   // Replaced: from here on nothing may report failure (the new file is in place).
   try { fs.syncDir(dirname(path)) } catch { /* best effort */ }
   cleanStaleTmpFiles(path)
+}
+
+/**
+ * Async twin of `replaceFileStrict`: a synced, read-back temp file,
+ * `unchanged()` asked right before each rename, and `path` untouched whenever
+ * it throws (StrictReplaceError). Rename retries wait on a timer instead of
+ * blocking the thread. The window between the check and the rename is wider
+ * here: the rename waits in the I/O thread pool.
+ */
+export async function replaceFileStrictAsync(path: string, text: string, opts: { unchanged?: () => boolean } = {}): Promise<void> {
+  const tmp = tempPathFor(path)
+  const drop = (): Promise<void> => fsp.unlink(tmp).catch(() => {})
+  try {
+    const fh = await fsp.open(tmp, 'wx', (await existingFileModeAsync(path)) ?? 0o600)
+    try {
+      await fh.writeFile(text, 'utf-8')
+      await fh.sync()
+    } finally {
+      await fh.close()
+    }
+  } catch (err) {
+    await drop()
+    throw new StrictReplaceError('write', `The new file could not be written (${(err as NodeJS.ErrnoException).code ?? 'write error'}).`)
+  }
+  if (await fsp.readFile(tmp, 'utf-8').catch(() => '') !== text) {
+    await drop()
+    throw new StrictReplaceError('temp-mismatch', 'The new file did not read back as written.')
+  }
+  for (let attempt = 1; ; attempt++) {
+    let unchanged: boolean
+    try {
+      unchanged = !opts.unchanged || opts.unchanged()
+    } catch {
+      unchanged = false
+    }
+    if (!unchanged) {
+      await drop()
+      throw new StrictReplaceError('changed', 'The file was changed by another writer meanwhile.')
+    }
+    try {
+      await fsp.rename(tmp, path)
+      break
+    } catch (err) {
+      if (!isDestinationLocked(err) || attempt >= RENAME_ATTEMPTS) {
+        await drop()
+        throw renameFailure(err)
+      }
+      await delay(RENAME_RETRY_DELAY_MS)
+    }
+  }
+  // Best effort, as in replaceFileStrict.
+  await fsp.open(dirname(path), 'r')
+    .then(async (dir) => { try { await dir.sync() } finally { await dir.close() } })
+    .catch(() => {})
+  await cleanStaleTmpFilesAsync(path)
 }
 
 /** Remove abandoned `${path}.*.tmp` files (crashed writers) older than ~1h. */
@@ -284,7 +348,7 @@ export function writeJsonAtomicAsync(path: string, data: unknown): Promise<void>
 
 async function writeJsonAtomicOnce(path: string, data: unknown): Promise<void> {
   const json = JSON.stringify(data, null, 2)
-  const tmp = `${path}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  const tmp = tempPathFor(path)
   try {
     await writeFileDurable(tmp, json, (await existingFileModeAsync(path)) ?? 0o600)
     for (let attempt = 1; ; attempt++) {

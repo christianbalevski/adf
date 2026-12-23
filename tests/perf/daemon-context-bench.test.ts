@@ -50,9 +50,9 @@ describe.skipIf(MEASURE_ONLY)('daemon context performance guards', () => {
     const { agent, executor } = fixture()
     seed(agent, 1000)
     const db = agent.workspace.getDatabase() as unknown as {
-      stmts: { getAssistantTokenRows: { all(...args: unknown[]): unknown[] } }
+      statement(name: string): { all(...args: unknown[]): unknown[] }
     }
-    const queries = vi.spyOn(db.stmts.getAssistantTokenRows, 'all')
+    const queries = vi.spyOn(db.statement('getAssistantTokenRows'), 'all')
     executor.getContextBreakdown()
     for (let i = 0; i < 100; i++) executor.getContextBreakdown()
     expect(queries).toHaveBeenCalledTimes(1)

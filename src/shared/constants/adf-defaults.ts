@@ -30,6 +30,9 @@ export const PROVIDER_TYPES = [
 
 export type ProviderType = (typeof PROVIDER_TYPES)[number]['type']
 
+/** The provider type ids, as a non-empty tuple for z.enum. */
+export const PROVIDER_TYPE_IDS = PROVIDER_TYPES.map((p) => p.type) as [ProviderType, ...ProviderType[]]
+
 /**
  * Baseline for a new agent: what AdfDatabase.create writes before the user's
  * agent template and explicit options are applied. The template UI diffs
@@ -46,12 +49,7 @@ export const DEFAULT_AGENT_CONFIG: NewAgentBaseline = {
   state: AGENT_DEFAULTS.state,
   autonomous: false,
   autostart: false,
-  model: {
-    provider: '',
-    model_id: '',
-    temperature: 0.7,
-    vision: false
-  },
+  model: AGENT_DEFAULTS.model,
   instructions: '',
   context: AGENT_DEFAULTS.context,
   tools: DEFAULT_TOOLS,

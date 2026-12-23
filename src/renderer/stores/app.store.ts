@@ -596,6 +596,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({ startingFilePaths: new Set(s.startingFilePaths).add(filePath) })),
   removeStartingFilePath: (filePath) =>
     set((s) => {
+      if (!s.startingFilePaths.has(filePath)) return s
       const next = new Set(s.startingFilePaths)
       next.delete(filePath)
       return { startingFilePaths: next }
@@ -604,6 +605,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set((s) => ({ stoppingFilePaths: new Set(s.stoppingFilePaths).add(filePath) })),
   removeStoppingFilePath: (filePath) =>
     set((s) => {
+      if (!s.stoppingFilePaths.has(filePath)) return s
       const next = new Set(s.stoppingFilePaths)
       next.delete(filePath)
       return { stoppingFilePaths: next }

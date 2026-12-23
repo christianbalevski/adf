@@ -12,15 +12,12 @@
  * node_modules. A file is listed once. Files and folders that cannot be read
  * are skipped.
  *
- * Two walks, one per-file check: Studio's handlers use the synchronous walk
- * (as before the extraction); the daemon uses the `*Async` walk, which reads
- * directories asynchronously and yields to the event loop after every file,
- * so a scan of a large tracked tree never blocks other clients or the
- * agents. Each file's peek (a short readonly SQLite open) is the only
- * synchronous step between yields. Both walks visit files in the same order.
+ * Directories are read asynchronously and the walk yields to the event loop
+ * after every file, so a scan of a large tracked tree never blocks other
+ * clients or the agents. Each file's peek (a short readonly SQLite open) is
+ * the only synchronous step between yields.
  */
 
-import { readdirSync } from 'fs'
 import { readdir } from 'fs/promises'
 import { basename, join } from 'path'
 import { AdfDatabase } from '../adf/adf-database'
@@ -47,46 +44,9 @@ const MAX_DEPTH = 3
 const isAdf = (e: { isFile(): boolean; name: string }) => e.isFile() && e.name.endsWith('.adf')
 const isWalkable = (e: { isDirectory(): boolean; name: string }) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules'
 
-function collectSync<T>(sources: CredentialFileSources, check: FileCheck<T>): T[] {
-  const results: T[] = []
-  const seen = new Set<string>()
-  const checkFile = (filePath: string): void => {
-    if (seen.has(filePath)) return
-    seen.add(filePath)
-    try {
-      const entry = check(filePath)
-      if (entry) results.push(entry)
-    } catch {
-      // Skip files that can't be read
-    }
-  }
-
-  for (const filePath of sources.knownFiles) checkFile(filePath)
-
-  for (const dir of sources.trackedDirs) {
-    try {
-      const scanFiles = (dirPath: string, depth: number) => {
-        if (depth > MAX_DEPTH) return
-        const entries = readdirSync(dirPath, { withFileTypes: true })
-        for (const e of entries) {
-          if (isAdf(e)) {
-            checkFile(join(dirPath, e.name))
-          } else if (isWalkable(e)) {
-            scanFiles(join(dirPath, e.name), depth + 1)
-          }
-        }
-      }
-      scanFiles(dir, 0)
-    } catch {
-      // Skip dirs that can't be read
-    }
-  }
-  return results
-}
-
 const yieldToEventLoop = (): Promise<void> => new Promise((resolve) => setImmediate(resolve))
 
-async function collectAsync<T>(sources: CredentialFileSources, check: FileCheck<T>): Promise<T[]> {
+async function collect<T>(sources: CredentialFileSources, check: FileCheck<T>): Promise<T[]> {
   const results: T[] = []
   const seen = new Set<string>()
   const checkFile = async (filePath: string): Promise<void> => {
@@ -104,8 +64,8 @@ async function collectAsync<T>(sources: CredentialFileSources, check: FileCheck<
   for (const filePath of sources.knownFiles) await checkFile(filePath)
 
   for (const dir of sources.trackedDirs) {
-    // Same as the sync walk: an unreadable directory stops this tracked
-    // root's walk where it is; files already found are kept.
+    // An unreadable directory stops this tracked root's walk where it is;
+    // files already found are kept.
     try {
       const scanFiles = async (dirPath: string, depth: number): Promise<void> => {
         if (depth > MAX_DEPTH) return
@@ -198,37 +158,19 @@ function providerCheck(providerId: string): FileCheck<ProviderCredentialFileInfo
 }
 
 /** Files holding `mcp:<serverName>:*` credentials or naming the server in their config. */
-export function listMcpCredentialFiles(
-  args: { serverName: string },
-  sources: CredentialFileSources,
-): { files: CredentialFileInfo[] } {
-  return { files: collectSync(sources, mcpCheck(args)) }
-}
-
-/** Files holding `adapter:<type>:*` credentials or configuring the adapter. */
-export function listAdapterCredentialFiles(adapterType: string, sources: CredentialFileSources): { files: CredentialFileInfo[] } {
-  return { files: collectSync(sources, adapterCheck(adapterType)) }
-}
-
-/** Files holding `provider:<id>:*` credentials or a copy of the provider in their config. */
-export function listProviderCredentialFiles(providerId: string, sources: CredentialFileSources): { files: ProviderCredentialFileInfo[] } {
-  return { files: collectSync(sources, providerCheck(providerId)) }
-}
-
-/** listMcpCredentialFiles without blocking the event loop (daemon). */
-export async function listMcpCredentialFilesAsync(
+export async function listMcpCredentialFiles(
   args: { serverName: string },
   sources: CredentialFileSources,
 ): Promise<{ files: CredentialFileInfo[] }> {
-  return { files: await collectAsync(sources, mcpCheck(args)) }
+  return { files: await collect(sources, mcpCheck(args)) }
 }
 
-/** listAdapterCredentialFiles without blocking the event loop (daemon). */
-export async function listAdapterCredentialFilesAsync(adapterType: string, sources: CredentialFileSources): Promise<{ files: CredentialFileInfo[] }> {
-  return { files: await collectAsync(sources, adapterCheck(adapterType)) }
+/** Files holding `adapter:<type>:*` credentials or configuring the adapter. */
+export async function listAdapterCredentialFiles(adapterType: string, sources: CredentialFileSources): Promise<{ files: CredentialFileInfo[] }> {
+  return { files: await collect(sources, adapterCheck(adapterType)) }
 }
 
-/** listProviderCredentialFiles without blocking the event loop (daemon). */
-export async function listProviderCredentialFilesAsync(providerId: string, sources: CredentialFileSources): Promise<{ files: ProviderCredentialFileInfo[] }> {
-  return { files: await collectAsync(sources, providerCheck(providerId)) }
+/** Files holding `provider:<id>:*` credentials or a copy of the provider in their config. */
+export async function listProviderCredentialFiles(providerId: string, sources: CredentialFileSources): Promise<{ files: ProviderCredentialFileInfo[] }> {
+  return { files: await collect(sources, providerCheck(providerId)) }
 }

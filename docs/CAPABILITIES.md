@@ -188,7 +188,7 @@ An agent can write small scripts (lambdas) that the runtime executes in a sandbo
 - **Local models** — LM Studio, Ollama, vLLM, llama.cpp, or any custom URL. Every tool-driven capability works on any model with native tool calling, the one model requirement ([details](guides/settings.md#provider-types)).
 - **Subscriptions instead of API keys** — sign in with a ChatGPT Plus/Pro account or an xAI account and use the flat-rate allowance; the agent can see how much of the ChatGPT allowance is left. A Claude Pro/Max plan works through the user's installed Claude Code, which handles the sign-in; ADF never sees Claude credentials.
 - **Multiple accounts per service** — with per-agent overrides so one agent can use a different key, model, or parameters.
-- **Reasoning controls** — one setting for thinking effort and budget, translated to each provider's mechanism.
+- **Reasoning controls** — one setting for thinking effort and budget; effort is the model's own level name, sent to each provider's mechanism as stored.
 - **Custom request parameters** — inject any provider-specific parameter per provider or per agent.
 - **Retry with backoff** — transient provider errors are retried; rate-limit errors from subscriptions surface immediately with the reset time.
 - **Usage ledger** — every call's tokens and cost recorded in the file and in an app-wide ledger, with a chart by day, provider, and model.
@@ -361,7 +361,7 @@ This part is for anyone building on ADF, operating it at scale, or evaluating it
 *Full reference: [Settings](guides/settings.md)*
 
 - **Unified provider interface** — one `createMessage` contract; connection pooling by key and base URL for 100+ concurrent agents.
-- **Reasoning translation** — one effort/max-tokens/exclude/preserve setting mapped to Anthropic thinking, OpenAI reasoning, xAI effort clamps, and OpenRouter reasoning details round-tripped across tool calls.
+- **Reasoning translation** — one effort/reasoning-budget/exclude/preserve setting mapped to Anthropic thinking and effort, OpenAI reasoning, xAI reasoning effort, and OpenRouter reasoning details round-tripped across tool calls.
 - **Error enrichment** — retry errors unwrapped to the underlying status, body, and `Retry-After` for the executor's classifier; structural faults enter `error`, transient ones return to `idle`.
 - **Subscription sessions** — Studio and daemon keep separate encrypted token files with concurrent-writer safety and refusal to downgrade encryption. The Claude session stays in Claude Code's own store; ADF keeps no Claude tokens.
 - **Cost precedence** — provider-reported cost wins, then a local pricing table with cache-aware input math, never for subscriptions; `cost_source` is recorded.

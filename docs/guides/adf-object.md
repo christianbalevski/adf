@@ -513,7 +513,7 @@ Make a direct LLM call using a messages array (chat completion format). No tools
 | `system` | string | No | Shorthand system message, prepended when `prompt` is used |
 | `model` | string | No | Model ID override (e.g., `"anthropic/claude-haiku-3-5-20241022"`) |
 | `max_tokens` | number | No | Max response tokens (default: from agent config, else the model's own limit) |
-| `temperature` | number | No | Sampling temperature (default: from agent config, fallback 0.7) |
+| `temperature` | number | No | Sampling temperature (default: from agent config; unset: not sent) |
 | `top_p` | number | No | Top-p sampling (default: from agent config) |
 
 Each message object has:

@@ -182,7 +182,8 @@ export function buildEffectiveRuntime(args: {
     }
   }
 
-  // Prompts — hashes, not text: the text itself is persisted to the loop.
+  // Prompts — hashes, not text: base and tool prompt text is persisted to the
+  // loop; the compaction prompt text is in each compaction_input log row.
   const defaultToolPrompts: Record<string, string> = { ...DEFAULT_TOOL_PROMPTS, ...DEFAULT_DYNAMIC_PROMPTS }
   const overridden = Object.keys(args.toolPrompts)
     .filter(k => args.toolPrompts[k] !== defaultToolPrompts[k])

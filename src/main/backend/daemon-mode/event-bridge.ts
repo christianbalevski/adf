@@ -1,11 +1,12 @@
 import { parseOwnerCommandRow } from '../../../shared/utils/owner-command-row'
 import { IPC } from '../../../shared/constants/ipc-channels'
-import type { DaemonClient, AgentSummary, AgentStatus } from '../../../shared/daemon-client'
+import type { DaemonClient, AgentStatus } from '../../../shared/daemon-client'
 import type { AgentExecutionEvent, AgentState, BackgroundAgentEvent, NotificationsSnapshot } from '../../../shared/types/ipc.types'
 import { applyBackgroundEvent, countActiveLoops, type BackgroundMappingState } from '../../runtime/background-event-mapping'
 import { toDisplayState } from '../../../shared/utils/display-state'
 import { turnEndOf, type ClientFrame, type ExecutorFrame, type HostFrame, type PushFrame, type PushTopic, type StreamGap, type TurnFrame } from './client-stream'
 import { dirname, win32 } from 'node:path'
+import { readAgentStatuses } from './context'
 import type { DaemonModeSession } from './session'
 
 /**
@@ -54,7 +55,7 @@ export interface PushTopicRoute {
 
 /** Every push topic and the channel it feeds. The payload is the channel's own (client-stream.ts). */
 export const PUSH_TOPICS: Readonly<Record<PushTopic, PushTopicRoute>> = {
-  inbox: { channel: IPC.INBOX_UPDATED, openFileOnly: true },
+  inbox: { channel: null, none: 'counts only; Studio rereads the inbox on workspace_data' },
   adapter_status: { channel: IPC.ADAPTER_STATUS_CHANGED, openFileOnly: true },
   mcp_status: { channel: IPC.MCP_SERVER_STATUS_CHANGED, openFileOnly: true },
   mcp_install: { channel: IPC.MCP_INSTALL_PROGRESS },
@@ -204,6 +205,7 @@ interface ForegroundHold {
 
 export class EventBridge {
   private readonly agents = new Map<string, BridgeAgent>()
+  private readonly lifecycleWaiters = new Set<(frame?: HostFrame) => void>()
   private readonly commandWaiters = new Set<{ agentId: string; id: string; loop: string; resolve: () => void }>()
   private readonly waiters = new Set<TurnWaiter>()
   /** Insertion-ordered ring of ended turns, oldest first, keyed by turnKey(agentId, turnId). */
@@ -231,6 +233,46 @@ export class EventBridge {
   /** Agents the bridge knows are running, with their display state (menu bar). */
   runningAgents(): readonly BridgeAgent[] {
     return [...this.agents.values()]
+  }
+
+  /**
+   * A successful Kill can beat its final stream frames over HTTP. Deliver
+   * those before the renderer resets its stores. Only wait for agents still
+   * present from before the request, never a subsequent restart.
+   */
+  async waitForStops(before: readonly BridgeAgent[]): Promise<void> {
+    if (this.disposed || !this.agents.size) return
+    const pending = new Set<string>()
+    for (const agent of before) {
+      if (this.agents.get(agent.agentId) === agent) pending.add(agent.agentId)
+    }
+    if (pending.size) await this.waitForLifecycle(frame => {
+      if (frame.type === 'agent_started' || !frame.agentId) return false
+      pending.delete(frame.agentId)
+      return pending.size === 0
+    }, 250)
+  }
+
+  /** Keep our foreground start held until its own host frame has arrived.
+   * Otherwise a delayed start looks like another client's start after release. */
+  async waitForStart(agentId: string): Promise<void> {
+    if (this.disposed || this.agents.has(agentId)) return
+    await this.waitForLifecycle(frame => frame.agentId === agentId, 100)
+  }
+
+  private waitForLifecycle(matches: (frame: HostFrame) => boolean, graceMs: number): Promise<void> {
+    return new Promise<void>(resolve => {
+      const finish = (frame?: HostFrame) => {
+        if (frame && !matches(frame)) return
+        clearTimeout(timer)
+        this.lifecycleWaiters.delete(finish)
+        resolve()
+      }
+      // Delivery is best effort. A lost stream cannot hold up the HTTP result.
+      const timer = setTimeout(finish, graceMs)
+      timer.unref?.()
+      this.lifecycleWaiters.add(finish)
+    })
   }
 
   /** The file of a running agent, when the bridge has seen it. */
@@ -432,6 +474,7 @@ export class EventBridge {
 
   /** End every open wait (the connector failed, the daemon stayed away past the grace period, or its process exited). */
   failTurns(outcome: Extract<TurnOutcome, 'disconnected' | 'exited' | 'stopped'>): void {
+    for (const finish of this.lifecycleWaiters) finish()
     for (const w of [...this.commandWaiters]) w.resolve()
     for (const w of [...this.waiters]) w.resolve(outcome)
   }
@@ -453,6 +496,11 @@ export class EventBridge {
 
   handleGap(gap: StreamGap): Promise<void> {
     if (this.disposed) return Promise.resolve()
+    const client = this.deps.client()
+    if (gap.reason === 'oversized' && gap.agentId && gap.agentId === this.deps.session.agentId && client) {
+      return this.reloadOpenAgent(client, gap.agentId)
+    }
+    for (const finish of this.lifecycleWaiters) finish()
     for (const w of [...this.commandWaiters]) w.resolve()
     this.log.warn(`[Backend] The client event stream lost frames (${gap.reason}${gap.dropped !== undefined ? `, ${gap.dropped} dropped` : ''}); resyncing`)
     // A wait whose end was among the lost frames settles when its loop is not busy (resync reads it, or the next state change says so).
@@ -469,6 +517,7 @@ export class EventBridge {
   dispose(): void {
     // Quitting is not a file switch: the session's release must not move agents to the background list.
     this.disposed = true
+    for (const finish of this.lifecycleWaiters) finish()
     for (const w of [...this.commandWaiters]) w.resolve()
     for (const w of [...this.waiters]) w.resolve('stopped')
     this.deps.batcher.flush()
@@ -750,6 +799,9 @@ export class EventBridge {
       }
     }
     const stopped = frame.type === 'agent_stopped' || frame.type === 'agent_start_failed'
+    if (stopped || frame.type === 'agent_started') {
+      for (const finish of this.lifecycleWaiters) finish(frame)
+    }
     if (stopped && frame.agentId) {
       const wasDetached = this.detached.delete(frame.agentId)
       this.agents.delete(frame.agentId)
@@ -874,29 +926,77 @@ export class EventBridge {
 
   // --- resync --------------------------------------------------------------
 
+  /** One resync step: a failure is logged and the next step still runs. */
+  private async resyncStep(name: string, run: () => Promise<void>): Promise<void> {
+    try { await run() } catch (err) {
+      this.log.warn(`[Backend] Resync step "${name}" failed: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+
+  /**
+   * One frame of the open agent was too large to stream: only that agent's
+   * views are stale. Other agents' frames (stubs) are never that large; a
+   * gap that names no agent, or another one, resyncs everything.
+   */
+  private async reloadOpenAgent(client: DaemonClient, agentId: string): Promise<void> {
+    this.log.warn('[Backend] A frame of the open agent was too large to stream; reloading its chat and config')
+    for (const w of [...this.commandWaiters]) if (w.agentId === agentId) w.resolve()
+    const waits = [...this.waiters].filter((w) => w.agentId === agentId)
+    for (const w of waits) w.lenient = true
+    await this.resyncFocused(client)
+    if (waits.length === 0) return
+    // The lost frame may have ended a turn: its waits settle now when the agent is not busy.
+    await this.resyncStep('open agent state', async () => {
+      const status = await client.request<AgentStatus>('GET', `/agents/${encodeURIComponent(agentId)}/status`)
+      if (toDisplayState(String(status.runtimeState)) === 'active') return
+      for (const w of waits) if (w.loop === 'main') w.resolve('gap')
+    })
+  }
+
+  /** The open agent's chat (every loop not mid-turn) and config, as the daemon has them now. */
+  private async resyncFocused(client: DaemonClient): Promise<void> {
+    const focusedId = this.deps.session.agentId
+    const focusedPath = this.deps.session.filePath
+    if (focusedId && focusedPath && this.agents.has(focusedId)) {
+      await this.resyncStep('focused chat', async () => {
+        const agent = this.agents.get(focusedId)
+        const { loops } = await client.request<{ loops: Array<{ name: string }> }>('GET', `/agents/${encodeURIComponent(focusedId)}/loops`)
+          .catch(() => ({ loops: [{ name: 'main' }] }))
+        for (const { name } of loops) {
+          // A turn still streaming repaints itself; a chat_updated now would
+          // replace the live entries (embedded skips it the same way).
+          // Its frames were lost, though: refresh once the turn settles.
+          const busy = name === 'main' ? agent?.mapping.state === 'active' : agent?.mapping.loopStates.get(name) === 'active'
+          if (busy) {
+            this.refreshAfterTurn.add(`${focusedId}\0${name}`)
+            continue
+          }
+          await this.sendChatUpdated(client, focusedId, name)
+        }
+      })
+      await this.resyncStep('focused config', async () => {
+        const { config, revision } = await client.request<{ config: unknown; revision?: number }>('GET', `/agents/${encodeURIComponent(focusedId)}/config`)
+        // W3-F: the revision the config panel saves over from now on (a resync names no writer).
+        this.deps.output.send(IPC.DOC_AGENT_CONFIG_CHANGED, { filePath: focusedPath, config, ...(revision !== undefined ? { revision } : {}) })
+      })
+    } else if (focusedPath) {
+      this.log.warn('[Backend] Resync: the open file has no agent id in the daemon; its chat and config are read when it opens again')
+    }
+  }
+
   private async runResync(): Promise<void> {
     const client = this.deps.client()
     if (!client) return
-    const step = async (name: string, run: () => Promise<void>): Promise<void> => {
-      try { await run() } catch (err) {
-        this.log.warn(`[Backend] Resync step "${name}" failed: ${err instanceof Error ? err.message : String(err)}`)
-      }
-    }
-
-    await step('running agents', async () => {
-      const summaries = await client.request<AgentSummary[]>('GET', '/agents')
+    await this.resyncStep('running agents', async () => {
       // A status read that fails other than 404 (a timeout, a 5xx) says
       // nothing about the agent: it is kept as it is, as recheckTurns does.
       const unknown = new Set<string>()
-      const statuses = (await Promise.all(summaries.map((s) =>
-        client.request<AgentStatus>('GET', `/agents/${encodeURIComponent(s.id)}/status`).catch((err) => {
-          if ((err as { status?: unknown }).status !== 404) {
-            unknown.add(s.id)
-            this.log.warn(`[Backend] Could not read the state of ${s.filePath ?? s.id} during the resync; it is kept as it was: ${err instanceof Error ? err.message : String(err)}`)
-          }
-          return null
-        }))))
-        .filter((s): s is AgentStatus => !!s && !!s.filePath)
+      const statuses = (await readAgentStatuses(client, (s, err) => {
+        if ((err as { status?: unknown }).status !== 404) {
+          unknown.add(s.id)
+          this.log.warn(`[Backend] Could not read the state of ${s.filePath ?? s.id} during the resync; it is kept as it was: ${err instanceof Error ? err.message : String(err)}`)
+        }
+      })).filter((s) => !!s.filePath)
       const live = new Set([...statuses.map((s) => s.id), ...unknown])
       const ts = this.now()
       // Agents that died during the gap: the renderer still lists them.
@@ -932,35 +1032,9 @@ export class EventBridge {
       this.deps.onAgentsChanged?.()
     })
 
-    const focusedId = this.deps.session.agentId
-    const focusedPath = this.deps.session.filePath
-    if (focusedId && focusedPath && this.agents.has(focusedId)) {
-      await step('focused chat', async () => {
-        const agent = this.agents.get(focusedId)
-        const { loops } = await client.request<{ loops: Array<{ name: string }> }>('GET', `/agents/${encodeURIComponent(focusedId)}/loops`)
-          .catch(() => ({ loops: [{ name: 'main' }] }))
-        for (const { name } of loops) {
-          // A turn still streaming repaints itself; a chat_updated now would
-          // replace the live entries (embedded skips it the same way).
-          // Its frames were lost, though: refresh once the turn settles.
-          const busy = name === 'main' ? agent?.mapping.state === 'active' : agent?.mapping.loopStates.get(name) === 'active'
-          if (busy) {
-            this.refreshAfterTurn.add(`${focusedId}\0${name}`)
-            continue
-          }
-          await this.sendChatUpdated(client, focusedId, name)
-        }
-      })
-      await step('focused config', async () => {
-        const { config, revision } = await client.request<{ config: unknown; revision?: number }>('GET', `/agents/${encodeURIComponent(focusedId)}/config`)
-        // W3-F: the revision the config panel saves over from now on (a resync names no writer).
-        this.deps.output.send(IPC.DOC_AGENT_CONFIG_CHANGED, { filePath: focusedPath, config, ...(revision !== undefined ? { revision } : {}) })
-      })
-    } else if (focusedPath) {
-      this.log.warn('[Backend] Resync: the open file has no agent id in the daemon; its chat and config are read when it opens again')
-    }
+    await this.resyncFocused(client)
 
-    await step('tracked directories', async () => {
+    await this.resyncStep('tracked directories', async () => {
       const { directories } = await client.request<{ directories: Array<string | { path: string }> }>('GET', '/tracked-dirs')
       for (const dir of directories ?? []) {
         const dirPath = typeof dir === 'string' ? dir : dir.path
@@ -968,7 +1042,7 @@ export class EventBridge {
       }
     })
 
-    await step('approvals', async () => {
+    await this.resyncStep('approvals', async () => {
       const snapshot = await client.request<NotificationsSnapshot>('GET', '/approvals')
       this.deps.onApprovals?.(snapshot)
       this.deps.output.sendAll(IPC.APPROVALS_CHANGED, snapshot)

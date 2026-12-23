@@ -64,7 +64,8 @@ export class RemoteAccessManagement {
   }
 
   status(opts: { refresh?: boolean; timeoutMs?: number } = {}): Promise<RemoteAccessStatus> {
-    return this.call('GET', '/remote-access', undefined, opts.refresh ? { refresh: '1' } : undefined, opts.timeoutMs)
+    const query = opts.refresh === undefined ? undefined : { refresh: opts.refresh ? '1' : '0' }
+    return this.call('GET', '/remote-access', undefined, query, opts.timeoutMs)
   }
 
   set(body: RemoteAccessPatch): Promise<RemoteAccessStatus> {
@@ -101,8 +102,8 @@ export class RemoteAccessManagement {
     return this.call('POST', `/remote-access/pairing/claims/${enc(claimId)}`, { allow })
   }
 
-  tailscaleServe(enabled: boolean): Promise<{ tailscale: RemoteAccessStatus['tailscale']; output: string }> {
-    return this.call('POST', '/remote-access/tailscale-serve', { enabled }, undefined, 60_000)
+  tailscaleServe(enabled: boolean, httpsPort?: number): Promise<{ tailscale: RemoteAccessStatus['tailscale']; output: string }> {
+    return this.call('POST', '/remote-access/tailscale-serve', { enabled, httpsPort }, undefined, 60_000)
   }
 }
 

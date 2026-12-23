@@ -33,6 +33,7 @@ export class InboxUpdateTool implements Tool {
 
     const results: string[] = []
     const errors: string[] = []
+    const updated: string[] = []
 
     for (const id of ids) {
       // Primary-key lookup — reading the whole inbox to scan for an id pulls
@@ -53,10 +54,11 @@ export class InboxUpdateTool implements Tool {
         workspace.deleteInboxMessage(id)
         results.push(`Deleted message "${id}"`)
       } else {
-        workspace.updateInboxStatus(id, status)
+        updated.push(id)
         results.push(`Message "${id}" marked as ${status}`)
       }
     }
+    if (status !== 'delete') workspace.updateInboxStatus(updated, status)
 
     // Build response
     const parts: string[] = []

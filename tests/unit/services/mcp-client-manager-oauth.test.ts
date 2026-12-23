@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 // Same UnauthorizedError the manager catches (re-exported from the SDK via the
 // CJS shim), so `instanceof` matches in the terminal-status path.
-import { UnauthorizedError } from '../../../src/main/services/mcp-http-oauth'
+import { mcpAuth } from '../../../src/main/services/mcp-sdk'
+const { UnauthorizedError } = mcpAuth()
 
 /**
  * Controllable mock of the SDK Client: connect() optionally rejects (with the
@@ -30,7 +31,10 @@ const h = vi.hoisted(() => {
   return { MockClient }
 })
 
-vi.mock('@modelcontextprotocol/sdk/client', () => ({ Client: h.MockClient }))
+vi.mock('../../../src/main/services/mcp-sdk', async (original) => ({
+  ...await original<typeof import('../../../src/main/services/mcp-sdk')>(),
+  mcpClient: () => ({ Client: h.MockClient }),
+}))
 
 // Imported after the mock so the manager sees the mocked Client.
 import { McpClientManager, type McpOAuthProviderFactory } from '../../../src/main/services/mcp-client-manager'

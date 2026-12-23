@@ -135,6 +135,21 @@ describe('agent-lifecycle events', () => {
     expect(states).toEqual(['active', 'idle'])
   })
 
+  it('delivers even a short streamed reply before its final response metadata', async () => {
+    const { filePath } = seedAgent(tempDir(), 'agent-1')
+    const runtime = runtimeWith({
+      agentRuntimeBuilder: new AgentRuntimeBuilder(),
+      providerFactory: () => new MockLLMProvider({ streamDeltas: true }),
+    })
+    const ref = await runtime.loadAgent(filePath)
+    const seen = record(runtime)
+    await runtime.sendChat(ref.id, 'hello')
+    const types = seen.flatMap(s => s.kind === 'agent' ? [s.type] : [])
+    const lastText = types.lastIndexOf('text_delta_batch')
+    expect(lastText).toBeGreaterThanOrEqual(0)
+    expect(types.lastIndexOf('response_metadata')).toBeGreaterThan(lastText)
+  })
+
   it('concurrent loads of one file share one build and one starting/started pair', async () => {
     const { filePath } = seedAgent(tempDir(), 'agent-1')
     const builder = new AgentRuntimeBuilder()

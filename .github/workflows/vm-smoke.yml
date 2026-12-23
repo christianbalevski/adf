@@ -1,0 +1,50 @@
+name: Windows VM smoke
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/vm-smoke.yml
+      - scripts/firecracker/**
+      - src/main/services/firecracker.ts
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vm-smoke-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-vm:
+    # The 2025 runner includes WSL2. The guest runs under TCG, without KVM.
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '^24.22.1'
+      - name: Prepare Podman and the x86_64 guest kernel
+        shell: pwsh
+        run: |
+          function Get-VerifiedFile($Url, $Path, $Sha256) {
+            curl.exe -fsSL --retry 3 -o $Path $Url
+            if ($LASTEXITCODE -or (Get-FileHash $Path).Hash -ne $Sha256) { throw "Download failed verification for $Path" }
+          }
+          Set-Location $env:RUNNER_TEMP
+          Get-VerifiedFile 'https://github.com/containers/podman/releases/download/v6.2.1/podman-remote-release-windows_amd64.zip' podman.zip 'a42468966997bade4e161b8a5aac96f757f4f88e5d5aa8a4ccaa4e3c089bd55d'
+          Get-VerifiedFile 'https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261216-389b9d58e0cc-0/x86_64/vmlinux-6.18.65' kernel '7f8ba4d0787cdd4167530c686a041943b999afc1157eaf558240541a679f1030'
+          Expand-Archive podman.zip -DestinationPath .
+          "$env:RUNNER_TEMP\podman-6.2.1\usr\bin" >> $env:GITHUB_PATH
+      - run: podman machine init --rootful --now
+      - run: podman info
+      - run: npm ci --ignore-scripts
+      - name: Build the local supervisor and boot a disposable guest
+        shell: pwsh
+        run: |
+          node scripts/firecracker/build.mjs --qemu "$env:RUNNER_TEMP\kernel"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:ADF_FIRECRACKER_IMAGE = podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local
+          $env:ADF_FIRECRACKER_VMM = 'qemu'
+          npx tsx scripts/firecracker/smoke.ts

@@ -345,6 +345,8 @@ export const CORE_HANDLERS: DaemonHandlerTable = {
       const agentId = started.agent?.id ?? await ctx.runningAgentAt(filePath)
       if (agentId) ctx.session.noteAgent(filePath, agentId)
       const config = agentId ? (await client.request<{ config: AgentConfig }>('GET', `/agents/${enc(agentId)}/config`)).config : null
+      if (agentId) await ctx.bridge.waitForStart(agentId)
+      if (killed()) return { success: false, code: 'kill_in_progress', error: KILL_IN_PROGRESS_ERROR }
       const answer = { success: true, sessionId: started.sessionId, agentState: config ? resolveStartInState(config) : started.agent?.runtimeState }
       if (started.preflight) ctx.log.warn(`[Backend] AGENT_START: ${started.preflight.message}`)
       // The key was locked after the open (another client, a wipe): the agent

@@ -73,6 +73,9 @@ jobs:
         # better-sqlite3 ships a Node-API prebuild. Skip Electron's postinstall.
         run: npm ci --ignore-scripts
 
+      - name: Firecracker guest protocol
+        run: python3 -B -m unittest discover -s scripts/firecracker
+
       # Includes lifecycle conformance, route coverage, and the ADF format
       # contract. The dedicated parity job runs tests/parity under Electron.
       - name: Test
@@ -152,6 +155,10 @@ jobs:
       - name: Install dependencies
         id: install
         run: npm ci --ignore-scripts
+
+      - name: Podman lifecycle and image tests (Windows)
+        if: runner.os == 'Windows'
+        run: npx vitest run tests/unit/services/warm-firecracker.test.ts tests/unit/services/isolated-compute.test.ts tests/unit/services/podman-image.test.ts tests/unit/tools/compute-exec-live-config.test.ts tests/unit/tools/fs-transfer-async.test.ts tests/unit/services/container-routing.test.ts
 
       - name: Node tests (macOS)
         if: runner.os == 'macOS'

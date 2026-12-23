@@ -96,7 +96,7 @@ describe('AgentRuntimeBuilder parity: MCP', () => {
     const podmanService = {
       ensureRunning,
       findPodman: async () => '/local/podman',
-      ensureWorkspace: async () => {},
+      ensureWorkspace: vi.fn(async () => {}),
       getBrowserRuntimeEnv: async () => ({}),
     } as unknown as PodmanService
     const { filePath, workspace } = makeAgentFile('agent-1', {
@@ -108,6 +108,7 @@ describe('AgentRuntimeBuilder parity: MCP', () => {
     try {
       expect(ensureRunning).toHaveBeenCalledOnce()
       expect(ensureUv).not.toHaveBeenCalled()
+      expect(podmanService.ensureWorkspace).toHaveBeenCalledExactlyOnceWith('adf-mcp', `/workspace/${workspace.getAgentConfig().id}/home`)
       expect(connect.mock.calls[0][1]?.externalTransport).toBeDefined()
     } finally {
       await agent.disposeAsync()
@@ -277,6 +278,120 @@ describe('AgentRuntimeBuilder parity: start window, tool toggles (review fix)', 
 })
 
 describe('AgentRuntimeBuilder subsystem startup', () => {
+  it('accepts input before boot connections settle and gives the first request the discovered tools', async () => {
+    let releaseMcp!: (tools: McpToolInfo[]) => void
+    let releaseAdapter!: (ok: boolean) => void
+    vi.spyOn(McpClientManager.prototype, 'connect').mockImplementation(function (this: McpClientManager, server) {
+      return new Promise<McpToolInfo[]>(resolve => {
+        releaseMcp = tools => {
+          this.emit('tools-discovered', server.name, tools)
+          resolve(tools)
+        }
+      })
+    })
+    vi.spyOn(ChannelAdapterManager.prototype, 'startAdapter').mockReturnValue(new Promise(resolve => { releaseAdapter = resolve }))
+    const { filePath, workspace } = makeAgentFile('early-input', {
+      mcp: { servers: [stdioServer('srv')] },
+      adapters: { telegram: { enabled: true, config: {} } },
+    })
+    const provider = new MockLLMProvider()
+    const calls = vi.spyOn(provider, 'createMessage')
+    const agent = await new AgentRuntimeBuilder().build({
+      workspace, filePath, config: workspace.getAgentConfig(), provider, autostart: true,
+    })
+    try {
+      const turn = agent.dispatch(chat('boot message'))
+      await waitFor(() => JSON.stringify(workspace.getLoopMessages()).includes('boot message'))
+      const edited = { ...workspace.getAgentConfig(), description: 'saved after boot' }
+      workspace.setAgentConfig(edited)
+      agent.applyConfigChange(edited)
+      const save = vi.spyOn(workspace, 'setAgentConfig')
+      releaseMcp([PING_TOOL])
+      await waitFor(() => !!agent.registry.get('mcp_srv_ping'))
+      expect(save).toHaveBeenCalledOnce()
+      expect(agent.executor.getConfig().description).toBe(edited.description)
+      expect(calls).not.toHaveBeenCalled()
+      releaseAdapter(true)
+      await turn
+      expect(calls.mock.calls[0][0].tools?.some(t => t.name === 'mcp_srv_ping')).toBe(true)
+    } finally {
+      releaseAdapter(true)
+      await agent.disposeAsync()
+    }
+  })
+
+  it('refreshes a first-turn tool snapshot after recovery even when stored schemas match', async () => {
+    vi.spyOn(McpClientManager.prototype, 'connect').mockResolvedValue(null)
+    const { filePath, workspace } = makeAgentFile('boot-retry', {
+      mcp: { servers: [stdioServer('srv', { available_tools: [PING_TOOL] })] },
+    })
+    const config = workspace.getAgentConfig()
+    config.tools.push({ name: 'mcp_srv_ping', enabled: true, visible: true, restricted: true, mcp_tool_hash: hashMcpToolInfo(PING_TOOL) })
+    workspace.setAgentConfig(config)
+    const provider = new MockLLMProvider()
+    const calls = vi.spyOn(provider, 'createMessage')
+    const agent = await new AgentRuntimeBuilder().build({ workspace, filePath, config, provider, autostart: true })
+    try {
+      await agent.dispatch(chat('first'))
+      expect(calls.mock.calls[0][0].tools?.some(t => t.name === 'mcp_srv_ping')).toBe(false)
+      const save = vi.spyOn(workspace, 'setAgentConfig')
+      agent.mcpManager!.emit('tools-discovered', 'srv', [PING_TOOL])
+      expect(save).not.toHaveBeenCalled()
+      await agent.dispatch(chat('second'))
+      expect(calls.mock.calls.at(-1)![0].tools?.some(t => t.name === 'mcp_srv_ping')).toBe(true)
+    } finally {
+      await agent.disposeAsync()
+    }
+  })
+
+  it('cancels queued starts and ignores a removed server completing after a boot-time edit', async () => {
+    const releases = new Map<string, (tools: McpToolInfo[]) => void>()
+    vi.spyOn(McpClientManager.prototype, 'connect').mockImplementation(server =>
+      new Promise<McpToolInfo[]>(resolve => { releases.set(server.name, resolve) }))
+    const servers = Array.from({ length: 9 }, (_, i) => stdioServer('s' + i))
+    const { filePath, workspace } = makeAgentFile('boot-edit', { mcp: { servers } })
+    const agent = await new AgentRuntimeBuilder().build({
+      workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider(), autostart: true,
+    })
+    try {
+      await waitFor(() => releases.size === 6)
+      const remaining = servers.slice(1, -1)
+      const edited = { ...workspace.getAgentConfig(), mcp: { servers: remaining } }
+      workspace.setAgentConfig(edited)
+      agent.applyConfigChange(edited)
+      releases.get('s0')!([PING_TOOL])
+      await waitFor(() => releases.has('s6'))
+      expect(agent.registry.get('mcp_s0_ping')).toBeUndefined()
+      await agent.disposeAsync()
+      for (const release of releases.values()) release([PING_TOOL])
+      await new Promise<void>(resolve => setImmediate(resolve))
+      expect(releases.has('s7')).toBe(false)
+      expect(releases.has('s8')).toBe(false)
+    } finally {
+      await agent.disposeAsync()
+    }
+  })
+
+  it('stops an accepted turn without waiting for a hung boot connection', async () => {
+    let release!: (tools: McpToolInfo[]) => void
+    vi.spyOn(McpClientManager.prototype, 'connect').mockReturnValue(new Promise(resolve => { release = resolve }))
+    const { filePath, workspace } = makeAgentFile('stop-early', { mcp: { servers: [stdioServer('srv')] } })
+    const provider = new MockLLMProvider()
+    const agent = await new AgentRuntimeBuilder().build({
+      workspace, filePath, config: workspace.getAgentConfig(), provider, autostart: true,
+    })
+    try {
+      const turn = agent.dispatch(chat('early'))
+      await waitFor(() => workspace.getLoopMessages().length > 0)
+      agent.executor.endTurnAndSetState('idle')
+      await turn
+      expect(provider.getCallCount()).toBe(0)
+    } finally {
+      release([])
+      await agent.disposeAsync()
+    }
+  })
+
   it('starts adapter I/O while MCP is still connecting and waits for both before assembly', async () => {
     let releaseMcp!: (tools: McpToolInfo[]) => void
     let releaseAdapter!: (started: boolean) => void

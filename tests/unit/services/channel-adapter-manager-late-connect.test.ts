@@ -20,6 +20,21 @@ let manager: ChannelAdapterManager | null = null
 afterEach(async () => { await manager?.stopAll(); manager = null })
 
 describe('ChannelAdapterManager with an adapter that connects after start() returns', () => {
+  it('closes a late login without reviving the stopped adapter or its health check', async () => {
+    manager = new ChannelAdapterManager()
+    const adapter = new LateConnectAdapter()
+    let login!: () => void
+    adapter.start = () => new Promise<void>(resolve => {
+      login = () => { adapter.current = 'connected'; resolve() }
+    })
+    const started = manager.startAdapter('late', () => adapter, { enabled: true }, workspace)
+    await manager.stopAll()
+    login()
+    expect(await started).toBe(false)
+    expect(adapter.current).toBe('disconnected')
+    expect(manager.getRunningTypes()).toEqual([])
+  })
+
   it('reports connected as soon as the adapter is, without waiting for the health check', async () => {
     manager = new ChannelAdapterManager()
     const adapter = new LateConnectAdapter()

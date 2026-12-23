@@ -19,9 +19,8 @@ import type { Line } from '../views/inspect/format'
 import { isCredentialsLocked, type AgentConfig, type AgentMcpDiagnostics, type CredentialMeta, type McpRestartResult, type McpServerConfig } from '../api/types'
 import { LockedCredential, credentialPlaceholder } from './LockedCredential'
 import type { OverlayProps } from '../views/types'
-import { channelsIdentityReady, identityFirst } from './open'
+import { MCP_OVERLAY, channelsIdentityReady, identityFirst, type McpOverlayProps } from './open'
 import {
-  MCP_OVERLAY,
   defaultServerName,
   envKeysOf,
   joinArgs,
@@ -34,7 +33,6 @@ import {
   serverToolDecls,
   studioOnlyReason,
   validateMcpForm,
-  type McpOverlayProps,
   type McpSourceRow,
 } from './mcp'
 

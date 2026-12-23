@@ -22,6 +22,7 @@ export interface WebTab {
   invoke(channel: string, args: unknown[]): Promise<unknown>
   readFile(path: string, filePath?: string): Promise<Response>
   snapshot(path?: string): Promise<Response>
+  setConnected?(connected: boolean): void
   resync(): Promise<void>
   close(): Promise<void>
 }
@@ -184,6 +185,7 @@ export async function createWebTab(options: WebTabOptions): Promise<WebTab> {
       if (!target) throw new Error('No agent is open in this tab.')
       return ctx.raw('/files/snapshot', { path: target, mode: 'share' })
     },
+    setConnected: connected => { if (!closed) session.setWindowOpen(connected) },
     resync: () => closed ? Promise.resolve() : bridge.resync(),
     close() {
       if (closePromise) return closePromise

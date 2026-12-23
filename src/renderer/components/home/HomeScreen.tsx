@@ -91,7 +91,7 @@ function HomeBody({ runtime }: { runtime: RuntimeId }) {
             <HomeExplainer did={identity.draft?.did ?? null} quip={quips.quip} creature={creature} nameSlot={setNameSlot}>
               <RuntimeSelect runtime={runtime} />
             </HomeExplainer>
-            <ConnectProviderCard />
+            {!compact && <ConnectProviderCard />}
           </div>
         </div>
       </div>

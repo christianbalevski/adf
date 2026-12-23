@@ -25,7 +25,11 @@ export function getReviewedIds(raw: unknown): string[] {
  * enough.
  */
 export function isConfigReviewed(raw: unknown, config: AgentConfig): boolean {
-  return getReviewedIds(raw).includes(config.id)
+  if (Array.isArray(raw)) return raw.includes(config.id)
+  // Preserve Object.keys membership without allocating the whole roster
+  // for each file. Inherited and non-enumerable properties never grant review.
+  return raw !== null && typeof raw === 'object' && typeof config.id === 'string' &&
+    Object.prototype.propertyIsEnumerable.call(raw, config.id)
 }
 
 export function markConfigReviewed(raw: unknown, config: AgentConfig): ReviewedAgentMap {

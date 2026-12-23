@@ -226,10 +226,8 @@ describe('umbilical host parity', () => {
     await new Promise(resolve => setTimeout(resolve, 10))
 
     expect(execute).toHaveBeenCalledTimes(1)
-    const dispatched = JSON.parse(
-      /\(({[\s\S]*})\);/.exec(execute.mock.calls[0][1] as unknown as string)?.[1] ?? '{}',
-    )
-    expect(dispatched.event_type).toBe('agent.loaded')
+    const options = (execute.mock.calls[0] as unknown[])[5] as { call: { arg: { event_type: string } } }
+    expect(options.call.arg.event_type).toBe('agent.loaded')
 
     await stopAll(resources)
     expect(lifecycle.getTapManager()).toBeNull()

@@ -32,6 +32,7 @@ import {
   summarizeEvent,
 } from './transcript'
 import {
+  parseTranscriptKey,
   transcriptKey,
   type AgentEntry,
   type ContextItem,
@@ -188,7 +189,10 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
       const agentOrder = action.agents.map(agent => agent.id)
       const previous = Object.fromEntries(Object.entries(state.agents).map(([id, a]) => [id, a.summary]))
       const tracked = state.tracked ? pruneLoaded(state.tracked, action.agents) : null
-      const next = { ...state, agents, agentOrder, tracked }
+      // An unloaded agent's conversations go with it; its history reloads if it comes back.
+      const kept = Object.entries(state.transcripts).filter(([key]) => agents[parseTranscriptKey(key).agentId])
+      const transcripts = kept.length === Object.keys(state.transcripts).length ? state.transcripts : Object.fromEntries(kept)
+      const next = { ...state, agents, agentOrder, tracked, transcripts }
       if (action.initialSelection) {
         const { agentId, loop } = action.initialSelection
         const selectedLoop = loop && loop !== MAIN_LOOP ? { ...next.selectedLoop, [agentId]: loop } : next.selectedLoop
@@ -294,6 +298,8 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
     case 'transcript/loading':
       return patchTranscript(state, action.key, t => ({ ...t, loading: true, error: undefined }))
     case 'transcript/history':
+      // A read that outlived its agent (unloaded meanwhile) would bring its transcript back.
+      if (!state.agents[parseTranscriptKey(action.key).agentId]) return state
       return patchTranscript(state, action.key, t => {
         const page = historyToItems(action.entries)
         if (action.mode === 'prepend') {
@@ -383,11 +389,12 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         return { ...t, items }
       })
     case 'event':
-      return applyEvent(state, action.frame.event, !isSynthetic(action.frame))
-    case 'events':
-      return action.frames.reduce((next, frame) => applyEvent(next, frame.event, !isSynthetic(frame)), state)
+    case 'events': {
+      const frames = action.type === 'event' ? [action.frame] : action.frames
+      return frames.reduce((next, frame) => applyEvent(next, frame.event), logEvents(state, frames))
+    }
     case 'activity/note':
-      return { ...state, activity: pushBounded(state.activity, { id: localId('a'), at: Date.now(), agentId: null, loop: MAIN_LOOP, type: action.kind, summary: action.text }, MAX_ACTIVITY) }
+      return { ...state, activity: appendBounded(state.activity, [{ id: localId('a'), at: Date.now(), agentId: null, loop: MAIN_LOOP, type: action.kind, summary: action.text }], MAX_ACTIVITY) }
     case 'viewState/set':
       return { ...state, viewState: { ...state.viewState, [action.view]: action.value } }
     default:
@@ -420,22 +427,29 @@ function isSynthetic(frame: DaemonEventFrame): boolean {
   return (frame as LiveFrame).synthetic === true
 }
 
-function applyEvent(state: TuiState, event: UmbilicalEvent, log = true): TuiState {
-  const agentId = event.agent_id ?? null
-  const loop = eventLoop(event)
-  let next: TuiState = log ? {
+/** The daemon's frames (not the app's own) onto the activity log and the event tail, once per batch. */
+function logEvents(state: TuiState, frames: DaemonEventFrame[]): TuiState {
+  const events = frames.filter(frame => !isSynthetic(frame)).map(frame => frame.event)
+  if (events.length === 0) return state
+  return {
     ...state,
-    activity: pushBounded(state.activity, {
+    activity: appendBounded(state.activity, events.map(event => ({
       id: localId('a'),
       at: event.timestamp || Date.now(),
-      agentId,
-      loop,
+      agentId: event.agent_id ?? null,
+      loop: eventLoop(event),
       type: event.event_type,
       summary: summarizeEvent(event),
-    }, MAX_ACTIVITY),
-    lastEvents: pushBounded(state.lastEvents, event, MAX_LAST_EVENTS),
-  } : state
-  if (!agentId || !next.agents[agentId]) return next
+    })), MAX_ACTIVITY),
+    lastEvents: appendBounded(state.lastEvents, events, MAX_LAST_EVENTS),
+  }
+}
+
+function applyEvent(state: TuiState, event: UmbilicalEvent): TuiState {
+  const agentId = event.agent_id ?? null
+  const loop = eventLoop(event)
+  if (!agentId || !state.agents[agentId]) return state
+  let next = state
   const p = event.payload ?? {}
 
   switch (event.event_type) {
@@ -564,10 +578,8 @@ function patchLoop(
   })
 }
 
-function pushBounded<T>(list: T[], item: T, max: number): T[] {
-  const next = list.length >= max ? list.slice(list.length - max + 1) : list.slice()
-  next.push(item)
-  return next
+function appendBounded<T>(list: T[], items: T[], max: number): T[] {
+  return list.slice(Math.max(0, list.length + items.length - max)).concat(items.slice(-max))
 }
 
 function num(value: unknown): number {

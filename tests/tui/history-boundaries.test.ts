@@ -4,7 +4,7 @@ import type { LoopEntry } from '../../src/main/tui/api/types'
 import { createTuiStore } from '../../src/main/tui/state/store'
 import { initialState, tuiReducer } from '../../src/main/tui/state/reducer'
 import { transcriptKey, type TuiState } from '../../src/main/tui/state/types'
-import { AGENT_1_ID, startMockDaemon } from './fixtures/mock-daemon'
+import { AGENT_1_ID, AGENT_2_ID, startMockDaemon } from './fixtures/mock-daemon'
 
 const key = transcriptKey(AGENT_1_ID, 'main')
 const row = (seq: number, text = `row ${seq}`, created_at = seq): LoopEntry => ({ seq, role: 'user', content_json: [{ type: 'text', text }], created_at })
@@ -77,5 +77,38 @@ describe('transcript history boundaries', () => {
       store.stop()
       await mock.close()
     }
+  })
+
+  it('rereads a transcript that is not on screen when it is next viewed, not after each of its turns', async () => {
+    const mock = await startMockDaemon()
+    const client = new DaemonClient({ baseUrl: mock.url })
+    const store = createTuiStore({ client, clientSessions: false })
+    try {
+      await store.start()
+      store.actions.selectAgent(AGENT_1_ID)
+      await until(() => !!store.getState().transcripts[key]?.loaded)
+      store.actions.selectAgent(AGENT_2_ID)
+      const reads = vi.spyOn(client, 'loopHistory')
+      const agent1Reads = () => reads.mock.calls.filter(([id]) => id === AGENT_1_ID).length
+      for (let i = 0; i < 3; i++) mock.emit({ event_type: 'turn.completed', agent_id: AGENT_1_ID, payload: { content: `reply ${i}` } })
+      // Shown as it is meanwhile.
+      await until(() => store.getState().transcripts[key].items.some(i => 'text' in i && i.text === 'reply 0'))
+      await new Promise(r => setTimeout(r, 400))
+      expect(agent1Reads()).toBe(0)
+      store.actions.selectAgent(AGENT_1_ID)
+      await until(() => agent1Reads() === 1 && store.getState().transcripts[key].loaded)
+    } finally {
+      store.stop()
+      await mock.close()
+    }
+  })
+
+  it('drops the transcripts of an agent the daemon no longer has', () => {
+    let s = history(base(), [row(1)])
+    s = tuiReducer(s, { type: 'agents/loaded', agents: [] })
+    expect(s.transcripts[key]).toBeUndefined()
+    // A read that was in flight when it went does not bring it back.
+    s = history(s, [row(1)])
+    expect(s.transcripts[key]).toBeUndefined()
   })
 })

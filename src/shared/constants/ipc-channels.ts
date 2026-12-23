@@ -48,6 +48,7 @@ export const IPC = {
   DOC_SET_CHAT: 'adf:doc:set-chat',
   DOC_CLEAR_CHAT: 'adf:doc:clear-chat',
   DOC_GET_INBOX: 'adf:doc:get-inbox',
+  DOC_GET_INBOX_MESSAGE: 'adf:doc:get-inbox-message',
   DOC_CLEAR_INBOX: 'adf:doc:clear-inbox',
   DOC_GET_OUTBOX: 'adf:doc:get-outbox',
   DOC_GET_BATCH: 'adf:doc:get-batch',
@@ -223,9 +224,6 @@ export const IPC = {
   DOC_LIST_LOCAL_TABLES: 'adf:doc:list-local-tables',
   DOC_QUERY_LOCAL_TABLE: 'adf:doc:query-local-table',
   DOC_DROP_LOCAL_TABLE: 'adf:doc:drop-local-table',
-
-  // Inbox push (main -> renderer)
-  INBOX_UPDATED: 'adf:inbox:updated',
 
   // Workspace data-change push (main -> renderer): data of the open file mutated;
   // payload is { scope: WorkspaceDataScope } and consumers refetch.
@@ -429,6 +427,7 @@ export const IPC = {
 
   // Emergency stop
   EMERGENCY_STOP: 'adf:emergency-stop',
+  EMERGENCY_STOP_STATUS: 'adf:emergency-stop:status',
 
   // Identity drafts: a keypair minted before the agent exists, so the home
   // composer can show its DID. Only { draftId, did } crosses IPC.

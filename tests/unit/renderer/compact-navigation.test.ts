@@ -22,6 +22,54 @@ beforeEach(() => {
 })
 afterEach(() => { vi.clearAllTimers(); vi.useRealTimers() })
 
+describe('keeping the screen awake', () => {
+  const awake = () => useCompactNavigationStore.getState().awake
+  const setAwake = (next: boolean) => useCompactNavigationStore.getState().setAwake(next)
+  const screen = () => {
+    const lock = Object.assign(new EventTarget(), { release: vi.fn(async () => { lock.dispatchEvent(new Event('release')) }) })
+    return lock
+  }
+  const settle = () => vi.advanceTimersByTimeAsync(0)
+  const request = vi.fn()
+  beforeEach(() => { request.mockReset(); vi.stubGlobal('navigator', { wakeLock: { request } }) })
+  afterEach(async () => { setAwake(false); await settle() })
+
+  it('holds one lock until it is turned off, and follows a lock the browser releases', async () => {
+    const first = screen(), second = screen()
+    request.mockResolvedValueOnce(first).mockResolvedValueOnce(second)
+    setAwake(true); setAwake(true)
+    await settle()
+    expect(request).toHaveBeenCalledOnce()
+    setAwake(false)
+    await settle()
+    expect(first.release).toHaveBeenCalledOnce()
+    setAwake(true)
+    await settle()
+    expect(awake()).toBe(true)
+    second.dispatchEvent(new Event('release'))
+    expect(awake()).toBe(false)
+  })
+  it('releases a lock granted after it was turned off, without ending the next one', async () => {
+    const late = screen(), current = screen()
+    let grant!: (lock: object) => void
+    request.mockReturnValueOnce(new Promise(resolve => { grant = resolve })).mockResolvedValueOnce(current)
+    setAwake(true); setAwake(false); setAwake(true)
+    grant(late)
+    await settle()
+    expect(late.release).toHaveBeenCalledOnce()
+    expect(current.release).not.toHaveBeenCalled()
+    expect(awake()).toBe(true)
+  })
+  it('reports a refused lock and turns the setting off', async () => {
+    const { useFailureNoticesStore } = await import('../../../src/renderer/stores/failure-notices.store')
+    request.mockRejectedValueOnce(new Error('low battery'))
+    setAwake(true)
+    await settle()
+    expect(awake()).toBe(false)
+    expect(useFailureNoticesStore.getState().notices.at(-1)?.text).toBe('Could not keep the screen awake: low battery')
+  })
+})
+
 describe('compact navigation through existing shared actions', () => {
   it('opens Config from tool links and reveals the requested loop without changing desktop layout', () => {
     openConfigSection('Tools')

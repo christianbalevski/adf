@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import { initialState, tuiReducer, type TuiAction } from '../../src/main/tui/state/reducer'
+import { MAX_ACTIVITY, MAX_LAST_EVENTS, initialState, tuiReducer, type LiveFrame, type TuiAction } from '../../src/main/tui/state/reducer'
+import { eventsAfter } from '../../src/main/tui/state/hooks'
 import { historyToItems, mergeHistory, applyEventToItems, prependHistory } from '../../src/main/tui/state/transcript'
 import { transcriptKey, type TranscriptItem, type TuiState } from '../../src/main/tui/state/types'
 import type { DaemonEventFrame, LoopEntry, UmbilicalEvent } from '../../src/main/tui/api/types'
@@ -127,6 +128,31 @@ describe('reducer: loop-aware event ingestion', () => {
     expect(state.selectedLoop[AGENT]).toBe('consolidator')
     state = reduce(state, { type: 'loops/loaded', agentId: AGENT, loops: [state.agents[AGENT].loops![0].info] })
     expect(state.selectedLoop[AGENT]).toBeUndefined()
+  })
+})
+
+describe('event log', () => {
+  it('logs a batch once, in order, bounded, without the app\'s own frames', () => {
+    let state = loaded()
+    const batch = Array.from({ length: MAX_LAST_EVENTS + 10 }, (_, i) => frame(i % 2 ? 'tool.started' : 'turn.delta', { id: `tu${i}` }))
+    const synthetic: LiveFrame = { ...frame('turn.delta', { text: 'local' }), synthetic: true }
+    state = reduce(state, { type: 'events', frames: [...batch, synthetic] })
+    expect(state.lastEvents).toHaveLength(MAX_LAST_EVENTS)
+    expect(state.lastEvents.at(-1)).toBe(batch.at(-1)!.event)
+    expect(state.lastEvents[0]).toBe(batch[10].event)
+    expect(state.activity).toHaveLength(MAX_ACTIVITY)
+    expect(state.activity.at(-1)!.type).toBe('tool.started')
+    const before = state.lastEvents
+    state = reduce(state, { type: 'events', frames: [synthetic] })
+    expect(state.lastEvents).toBe(before)
+  })
+
+  it('reads the events after the last one seen', () => {
+    const events = [frame('a').event, frame('b').event, frame('c').event]
+    expect(eventsAfter(events, events[0])).toEqual(events.slice(1))
+    expect(eventsAfter(events, events[2])).toEqual([])
+    expect(eventsAfter(events, undefined)).toEqual(events)
+    expect(eventsAfter(events, frame('gone').event)).toEqual(events)
   })
 })
 

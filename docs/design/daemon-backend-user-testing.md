@@ -140,7 +140,7 @@ daemon while Studio runs (DMN-17).
 | ID | Steps | Expected | E | L | R |
 |---|---|---|---|---|---|
 | AGT-01 | Agent → Identity: description, icon picker. | Saved; icon updates in sidebar, title bar, map. | [ ] | [ ] | [ ] |
-| AGT-02 | Model: change provider and model (list loads), temperature, max tokens, reasoning effort/max tokens/exclude/preserve, custom params. | Saved; next turn uses them (model shown on row). | [ ] | [ ] | [ ] |
+| AGT-02 | Model: change provider and model (list loads), output limit, reasoning effort/budget/exclude/preserve, custom params. | Saved; next turn uses them (model shown on row). | [ ] | [ ] | [ ] |
 | AGT-03 | Instructions + System Prompt mode (Full / No base prompt / Bare). | Token-count preview updates per mode. | [ ] | [ ] | [ ] |
 | AGT-04 | Start-in-state, Autostart, Loop mode, context/compaction, audit toggles. | Saved; effective on next start. | [ ] | [ ] | [ ] |
 | AGT-05 | Tools panel: enable, visible, restricted, lock; descriptions shown. | Saved; a restricted tool now requires approval. | [ ] | [ ] | [ ] |

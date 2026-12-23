@@ -38,6 +38,7 @@
  */
 
 import { NotificationStore, notificationReceipt } from './notification-store'
+import { StrictReplaceError } from '../utils/atomic-json'
 import type {
   NotificationOutcome,
   NotificationHistoryPage,
@@ -170,6 +171,10 @@ export class ApprovalHub {
   private store: NotificationStore | null = null
   private persistenceUnavailable = false
   private persistenceDirty = false
+  /** A coalesced write is in flight (persistSoon). */
+  private persisting = false
+  /** Bumped by every synchronous write: a coalesced write that started before one is dropped. */
+  private syncWrites = 0
 
   /** Called once by the runtime host, before any executors start. */
   initializePersistence(path: string): void {
@@ -192,16 +197,50 @@ export class ApprovalHub {
     if (history.length > 0) this.notify(false)
   }
 
-  /** Shutdown/OS session-end durability hook, also used by the coalesced flush. */
+  /** Shutdown/OS session-end durability hook: on disk when it returns. */
   flushPersistence(): void {
-    if (!this.store || !this.persistenceDirty) return
+    // A coalesced write in flight is not on disk yet: write its state here.
+    if (!this.store || (!this.persistenceDirty && !this.persisting)) return
     try {
-      this.store.save({ pending: this.snapshot(), history: this.history })
+      this.saveNow({ pending: this.snapshot(), history: this.history })
       this.persistenceDirty = false
     } catch (err) {
       // Keep the dirty state and retry on the next mutation or shutdown.
       console.error('[ApprovalHub] Could not save notification history:', err)
     }
+  }
+
+  /** A synchronous write. A coalesced write in flight is then dropped or written again. */
+  private saveNow(snapshot: NotificationsSnapshot): void {
+    this.store!.save(snapshot)
+    this.syncWrites++
+  }
+
+  /** The coalesced flush, with its I/O off the main thread, one write at a time. */
+  private persistSoon(): void {
+    if (!this.store || !this.persistenceDirty || this.persisting) return
+    this.persistenceDirty = false
+    this.persisting = true
+    const syncWrites = this.syncWrites
+    this.store.saveAsync({ pending: this.snapshot(), history: this.history }, () => this.syncWrites === syncWrites).then(
+      () => {
+        this.persisting = false
+        // A synchronous write may have landed after the rename was queued: write again.
+        if (this.syncWrites !== syncWrites) this.persistenceDirty = true
+        this.persistSoon() // also when changed while writing
+      },
+      (err) => {
+        this.persisting = false
+        // Superseded by a synchronous write: nothing was lost.
+        if (err instanceof StrictReplaceError && err.reason === 'changed') {
+          this.persistSoon()
+          return
+        }
+        // Keep the dirty state and retry on the next mutation or shutdown.
+        this.persistenceDirty = true
+        console.error('[ApprovalHub] Could not save notification history:', err)
+      },
+    )
   }
 
   /** Clearing receipts never answers or hides a live request. */
@@ -210,7 +249,7 @@ export class ApprovalHub {
     try {
       // Persist first: a failed clear must not appear successful then return
       // on restart. Normal notification writes must not interrupt executors.
-      this.store?.save({ pending: this.snapshot(), history: [] })
+      if (this.store) this.saveNow({ pending: this.snapshot(), history: [] })
     } catch (err) {
       console.error('[ApprovalHub] Could not clear notification history:', err)
       return { success: false, error: 'Could not save the cleared notification history. Please try again.' }
@@ -431,8 +470,8 @@ export class ApprovalHub {
    * burst collapses into one push carrying the final state. Correctness is
    * unaffected — the snapshot is always the live state at flush time, and
    * COALESCE_MS is well under human reaction time. Disk saves share this batch
-   * even without subscribers. Shutdown flushes synchronously; an abrupt kill
-   * can lose the last 50ms of notifications.
+   * even without subscribers, written asynchronously. Shutdown flushes
+   * synchronously; an abrupt kill can lose the last batch of notifications.
    */
   private notifyTimer: ReturnType<typeof setTimeout> | null = null
   private static readonly NOTIFY_COALESCE_MS = 50
@@ -443,7 +482,7 @@ export class ApprovalHub {
     if (this.notifyTimer) return // a flush is already scheduled for this burst
     this.notifyTimer = setTimeout(() => {
       this.notifyTimer = null
-      this.flushPersistence()
+      this.persistSoon()
       this.emitSnapshot()
     }, ApprovalHub.NOTIFY_COALESCE_MS)
   }

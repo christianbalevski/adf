@@ -712,7 +712,6 @@ Example (non-normative values):
   "model": {
     "provider": "anthropic",
     "model_id": "claude-sonnet-4-5-20250929",
-    "temperature": 0.7,
     "max_tokens": 4096,
     "top_p": null,
     "reasoning": { "enabled": true, "max_tokens": 8000 },
@@ -1251,7 +1250,7 @@ Route fields: `method` (`GET` \| `POST` \| `PUT` \| `PATCH` \| `DELETE` \| `WS`)
 }
 ```
 
-`type` is `anthropic` \| `openai` \| `openai-compatible` \| `openrouter`. `preset` is a runtime catalog key used for display. Provider entries travel with the file; provider credentials travel only when stored in `adf_identity` (§8.2).
+`type` is `anthropic` \| `openai` \| `openai-compatible` \| `openrouter` \| `chatgpt-subscription` \| `grok-subscription` \| `claude-subscription`. `preset` is a runtime catalog key used for display. Provider entries travel with the file; provider credentials travel only when stored in `adf_identity` (§8.2). A subscription entry holds settings only: it authenticates through the host runtime's own sign-in, so it has no credential in `adf_identity`.
 
 ### 5.17 Locked Fields and Owner-Only Paths
 
@@ -1276,10 +1275,10 @@ Locks constrain the agent. The owner changes any field through the runtime's own
 |-------|---------|-------------|
 | `provider` | `""` | Provider id: a built-in provider or an entry in `providers` (§5.16). |
 | `model_id` | `""` | Model id at that provider. |
-| `temperature` | `0.7` | Sampling temperature. |
+| `temperature` | absent | Sampling temperature, sent as stored, except to a model that takes no sampling parameters (e.g. Anthropic with thinking on, OpenAI reasoning models), where the runtime leaves it out. Absent or `null`: not sent; the model or provider decides. |
 | `max_tokens` | absent | Maximum output tokens per request. Absent, `null` or `0`: no cap; the model's own output limit applies. |
 | `top_p` | absent | Nucleus sampling. |
-| `reasoning` | absent | `{ enabled?, effort?, max_tokens?, exclude?, preserve?, summary? }`; `effort` is `minimal` \| `low` \| `medium` \| `high` \| `xhigh`, `summary` is `auto` \| `concise` \| `detailed`. The runtime maps it to each provider's reasoning parameters. |
+| `reasoning` | absent | `{ enabled?, effort?, max_tokens?, exclude?, preserve?, summary? }`; `effort` is a non-empty string: the model's own reasoning level name (e.g. `low`, `max`), sent to the provider as stored; `summary` is `auto` \| `concise` \| `detailed`. |
 | `multimodal` | absent | `{ image?, audio?, video? }`: which media types the runtime sends to the model. |
 | `params` | absent | `{ key, value }[]` extra request parameters. |
 | `provider_params` | absent | Provider-specific request options. |
@@ -2244,7 +2243,7 @@ This section lists what the reference runtime writes when it creates a file. A v
 | `autonomous` | `false` |
 | `autostart` | `false` |
 | `model.provider`, `model.model_id` | `""` (set by the runtime or template) |
-| `model.temperature` | `0.7` |
+| `model.temperature` | absent (not sent) |
 | `model.max_tokens` | absent (no cap) |
 | `context.compact_threshold` | absent (`100000`) |
 | `context.audit` | `{ "loop": true, "inbox": false, "outbox": false, "files": false }` |

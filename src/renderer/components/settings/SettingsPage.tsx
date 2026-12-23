@@ -1,8 +1,12 @@
-import { meshWebsiteUrl } from '../../../shared/utils/agent-website-url'
+import { runtimeWebsiteUrl } from '../../utils/runtime-website-link'
 import { flushIfUnsaved, listsToWrite, rebaseSettingsLists, settingsListsOf, type SettingsLists } from '../../utils/settings-lists'
 import { sameContent } from '../../utils/list-rebase'
 import React, { useState, useEffect, useRef, useCallback } from 'react'
 import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
+import { BrowserNotifications } from './BrowserNotifications'
+import { CopyButton } from '../common/CopyButton'
+import { supportsAgentToasts } from '../../utils/browser-session'
+import { StatusBar } from '../layout/StatusBar'
 import { CompactOverlay } from '../layout/CompactOverlay'
 import { useAppStore, UI_FONT_PRESETS, UI_SCALE_OPTIONS, type UiFont, type UiScale } from '../../stores/app.store'
 import { isFontInstalled } from '../../utils/fonts'
@@ -196,22 +200,13 @@ export function SecretStorageGroup({ view, remoteName = null, onUseKeyring, onCh
 }
 
 /** A copyable monospace DID or URL, as the control of a SettingsRow on the Identity page. */
-function DidValue({ copyKey, value, copied, onCopy }: {
-  copyKey: string
-  value?: string
-  copied: string | null
-  onCopy: (key: string, value?: string) => void
-}) {
+function DidValue({ value }: { value?: string }) {
   return (
     <div className="flex min-w-0 items-center gap-2">
       <span className="min-w-0 flex-1 break-all rounded-[var(--adf-ui-control-radius)] bg-[var(--adf-ui-canvas)] px-2 py-1.5 font-mono text-[12px] text-[var(--adf-ui-text)]">
         {value ?? 'Not generated yet'}
       </span>
-      {value && (
-        <Button onClick={() => onCopy(copyKey, value)} variant="ghost" size="compact">
-          {copied === copyKey ? 'Copied' : 'Copy'}
-        </Button>
-      )}
+      {value && <CopyButton text={value} variant="ghost" size="compact" />}
     </div>
   )
 }
@@ -237,7 +232,6 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
   const runtime = useRuntime(useSettingsRuntimeId())
   const [status, setStatus] = useState<OwnerIdentityStatusView | null>(null)
   const [meshServer, setMeshServer] = useState<{ running: boolean; port: number; host: string } | null>(null)
-  const [copied, setCopied] = useState<string | null>(null)
   const [backupOpen, setBackupOpen] = useState(false)
   const [mnemonic, setMnemonic] = useState<string | null>(null)
   /** Why no phrase is shown (a remote daemon never sends it). */
@@ -282,13 +276,6 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
 
   useEffect(() => { refresh() }, [refresh])
 
-  const handleCopy = (label: string, value?: string) => {
-    if (!value) return
-    void navigator.clipboard.writeText(value)
-    setCopied(label)
-    setTimeout(() => setCopied(null), 1500)
-  }
-
   const openBackup = async () => {
     const r = await api?.revealOwnerMnemonic()
     setMnemonic(r?.mnemonic ?? null)
@@ -330,7 +317,7 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
   }
 
   const directoryUrl = meshServer?.running
-    ? meshWebsiteUrl(meshServer, '/agents', runtime?.kind === 'remote' ? runtime.url : null)
+    ? runtimeWebsiteUrl(meshServer, '/agents', runtime?.kind === 'remote' ? runtime.url : null)
     : undefined
 
   return (
@@ -374,7 +361,7 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
           stacked
           help={status && status.legacyOwnerDids.length > 0 ? <>Previous: <span className="font-mono break-all">{status.legacyOwnerDids.join(', ')}</span></> : undefined}
         >
-          <DidValue copyKey="owner" value={status?.ownerDid} copied={copied} onCopy={handleCopy} />
+          <DidValue value={status?.ownerDid} />
         </SettingsRow>
 
         {/* Owner alias — a friendly name for you, keyed to the DID. Display
@@ -433,7 +420,7 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
             {status && status.legacyRuntimeDids.length > 0 && <>Previous: <span className="font-mono break-all">{status.legacyRuntimeDids.join(', ')}</span></>}
           </> : undefined}
         >
-          <DidValue copyKey="runtime" value={status?.runtimeDid} copied={copied} onCopy={handleCopy} />
+          <DidValue value={status?.runtimeDid} />
         </SettingsRow>
 
         {/* Runtime alias — the name this install shows as on the mesh map,
@@ -462,7 +449,7 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
             label={<>Directory<InfoHint tip="Lists the agent cards that this server serves. Each requester sees only what its visibility scope allows. Other servers fetch it to find your agents." /></>}
             help={meshServer?.running ? undefined : 'The mesh server is not running; start it in Networking to serve agent cards.'}
           >
-            <DidValue copyKey="directory" value={directoryUrl} copied={copied} onCopy={handleCopy} />
+            <DidValue value={directoryUrl} />
           </SettingsRow>
         )}
       </SettingsGroup>
@@ -497,13 +484,7 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
           <p className="text-sm text-[var(--adf-ui-danger)] mb-4">{mnemonicReason ?? 'No seed phrase available.'}</p>
         )}
         <div className="flex items-center justify-between gap-2">
-          <Button
-            onClick={() => handleCopy('mnemonic', mnemonic ?? undefined)}
-            disabled={!mnemonic}
-            variant="ghost"
-          >
-            {copied === 'mnemonic' ? 'Copied' : 'Copy phrase'}
-          </Button>
+          <CopyButton text={mnemonic ?? ''} disabled={!mnemonic} variant="ghost">Copy phrase</CopyButton>
           <div className="flex gap-2">
             <Button onClick={() => { setBackupOpen(false); setMnemonic(null) }}>
               Cancel
@@ -952,6 +933,7 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
   setSettingsSearch: (search: string) => void
 }) {
   const compactLayout = useCompactWebLayout()
+  const agentToasts = supportsAgentToasts()
   const [sectionsOpen, setSectionsOpen] = useState(false)
   useEffect(() => { setSectionsOpen(false) }, [compactLayout, activeTab])
   const selectSection = (tab: SettingsTab) => {
@@ -1073,10 +1055,11 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
 
   // Honor a pending settings section requested by a home dashboard tile.
   // Runs once on mount; the store action also clears the pending value.
+  const requestedSection = useAppStore(s => s.pendingSettingsSection)
   useEffect(() => {
     const pending = consumePendingSettingsSection()
-    if (pending) setActiveTab(settingsTabFor(pending, useAppStore.getState().pendingSettingsAnchor))
-  }, [consumePendingSettingsSection])
+    if (pending) selectSection(settingsTabFor(pending, useAppStore.getState().pendingSettingsAnchor))
+  }, [consumePendingSettingsSection, requestedSection])
 
   useEffect(() => {
     contentScrollRef.current?.scrollTo({ top: 0 })
@@ -1575,6 +1558,7 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
         </div>
         <CompactOverlay id="settings-sections" open={sectionsOpen} title="Settings sections" onClose={() => setSectionsOpen(false)}>
           {navigation}
+          {sectionsOpen && <StatusBar studioOnly onNavigate={() => setSectionsOpen(false)} />}
         </CompactOverlay>
       </> : navigation}
 
@@ -1591,7 +1575,9 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
               <span className="ml-auto"><SaveIndicator /></span>
             </div>
             <p className="mt-1 text-sm text-[var(--adf-ui-text-muted)]">
-              {activeNavItem.description}
+              {activeTab === 'notifications' && window.adfApi?.platform === 'web'
+                ? 'Choose which alerts appear on this device and in Studio.'
+                : activeNavItem.description}
             </p>
           </header>
 
@@ -1708,33 +1694,33 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
           </>}
 
           {activeTab === 'notifications' && <>
-          <SettingsGroup title="Notifications">
-            <SettingsRow
+          <SettingsGroup title={compactLayout ? undefined : 'Notifications'}>
+            {window.adfApi?.platform === 'web' ? <BrowserNotifications /> : <SettingsRow
               label="System notifications"
               description="Show an operating-system notification for each new bell notification: an approval, a question, or an agent finished. Clicking one opens that agent."
               help="While In-app notices is on, a focused Studio window shows the in-app notice instead. While it is off, the operating-system notification shows in both cases."
             >
               <Switch label="System notifications" checked={nativeNotifications} onChange={(next) => void persist({ nativeNotificationsEnabled: next }, setNativeNotifications, next, nativeNotifications)} />
-            </SettingsRow>
-            <SettingsRow
+            </SettingsRow>}
+            {agentToasts && <SettingsRow
               label="In-app notices"
-              description="Show a notice under the bell for each new notification of an agent that is not open. Notices close after 8 seconds."
+              description="Show a notice for each new notification from an agent that is not open. Notices close after 8 seconds."
             >
               <Switch label="In-app notices" checked={inAppNotifications} onChange={(next) => void persist({ inAppNotificationsEnabled: next }, setInAppNotifications, next, inAppNotifications)} />
-            </SettingsRow>
+            </SettingsRow>}
             <SettingsRow
               label="Finished turns"
-              description="Notify when the main loop of an agent that is not on screen ends a turn with a reply. Not on screen: another agent is shown, Home is shown, or the window is closed. The notification shows the start of the reply."
-              help="Off: no finished rows in the bell, no in-app notices and no operating-system notifications for them. The runtime still records them."
+              description={window.adfApi?.platform === 'web' ? 'Include completed replies in Notifications and push alerts.' : 'Notify when the main loop of an agent that is not on screen ends a turn with a reply. Not on screen: another agent is shown, Home is shown, or the window is closed. The notification shows the start of the reply.'}
+              help={agentToasts ? 'Off: no finished rows in the bell, no in-app notices and no operating-system notifications for them. The runtime still records them.' : 'Turn off to hide completed replies in the bell and stop their push alerts. The runtime still records them.'}
             >
               <Switch label="Finished turns" checked={finishedNotificationsEnabled} onChange={(next) => void persist({ finishedNotificationsEnabled: next }, setFinishedNotifications, next, finishedNotificationsEnabled)} />
             </SettingsRow>
-            <SettingsRow
+            {window.adfApi?.platform !== 'web' && <SettingsRow
               label="Message previews"
               description="Include the question, reply or tool arguments in operating-system notifications. Off: the notification names the agent, the event and, for an approval, the tool."
             >
               <Switch label="Message previews" checked={notificationPreviews} onChange={(next) => void persist({ notificationPreviewsEnabled: next }, setNotificationPreviews, next, notificationPreviews)} />
-            </SettingsRow>
+            </SettingsRow>}
             {window.adfApi?.platform === 'darwin' && (
               <SettingsRow
                 label="Menu bar icon"
@@ -2192,7 +2178,7 @@ function ComputeTab({
       const recreated = isShared || ('recreated' in result && result.recreated === true)
       setSetupLog(
         rebuilding
-          ? recreated ? 'Container rebuilt.' : 'Container removed. It will be recreated when the agent starts.'
+          ? recreated ? 'Container rebuilt.' : 'Container removed. It will be recreated on next use.'
           : 'Container deleted.'
       )
       setDestroyRequest(null)

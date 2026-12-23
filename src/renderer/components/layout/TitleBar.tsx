@@ -19,6 +19,9 @@ import { openApi } from '../../utils/runtime-api'
 import { useRuntime } from '../../stores/runtimes.store'
 import { RemoteIcon } from '../common/RemoteMark'
 import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
+import { useCompactNavigationStore } from '../../stores/compact-navigation.store'
+import { AgentsButton, AlertsButton } from './CompactNavigation'
+import { ContextMenu } from '../common/ContextMenu'
 
 /** An icon-only nav control: its label shows as a tooltip (a native title never renders here). */
 function NavButton({
@@ -206,6 +209,9 @@ export function AgentTitleCluster({ onActivate, avatar = true }: { onActivate?: 
 
 export function TitleBar() {
   const compact = useCompactWebLayout()
+  const [actions, setActions] = useState<{ x: number; y: number } | null>(null)
+  const dirty = useDocumentStore(s => compact && s.isDirty)
+  const detailsOpen = useCompactNavigationStore(s => s.panel === 'details')
   const filePath = useDocumentStore((s) => s.filePath)
   const showSettings = useAppStore((s) => s.showSettings)
   const setShowSettings = useAppStore((s) => s.setShowSettings)
@@ -284,6 +290,34 @@ export function TitleBar() {
     })
   }, [addLogEntry, setState, filePath, config])
 
+  if (compact) {
+    const hasAgent = filePath && config && !showHome
+    const details = () => useCompactNavigationStore.setState({ panel: 'details', rightPanel: 'overview' })
+    return <header data-phone-header>
+      <AgentsButton />
+      {hasAgent ? <button className="phone-identity" type="button" aria-haspopup="dialog" aria-controls="compact-agent-details"
+        aria-expanded={detailsOpen} onClick={details} aria-label={`Agent details, ${agentNameOf(filePath)}`}>
+        <span><strong>{agentNameOf(filePath)}{dirty ? ' •' : ''}</strong><span aria-hidden>⌄</span></span>
+        <small data-state={agentState}>{starting ? 'Starting…' : stopping ? 'Stopping…' : agentState === 'active' ? 'Working' : agentState}</small>
+      </button> : <div className="phone-wordmark"><Wordmark height={21} /> Studio</div>}
+      <AlertsButton />
+      {hasAgent && <>
+        <button type="button" className="phone-icon" aria-label="Agent actions" aria-haspopup="menu" aria-expanded={!!actions}
+          onClick={event => setActions({ x: event.clientX, y: event.clientY })}>
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <circle cx="5" cy="12" r="2" /><circle cx="12" cy="12" r="2" /><circle cx="19" cy="12" r="2" />
+          </svg>
+        </button>
+        <ContextMenu label={agentNameOf(filePath)} position={actions} onClose={() => setActions(null)}
+          items={[
+            { label: 'Agent details', onSelect: details },
+            agentState === 'off' ? { label: 'Start agent', disabled: starting, onSelect: handleStart }
+              : { label: 'Turn off agent', disabled: stopping, danger: true, onSelect: handleOff },
+          ]} />
+      </>}
+    </header>
+  }
+
   return (
     <div
       className="relative h-10 shrink-0 flex items-center select-none"
@@ -308,7 +342,7 @@ export function TitleBar() {
           }
         />
 
-        {!isAgentWindow && <nav
+        {!compact && !isAgentWindow && <nav
           className="flex items-center gap-0.5 shrink-0"
           aria-label="Application navigation"
           style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
@@ -382,7 +416,7 @@ export function TitleBar() {
             : 'calc(8px + max(0px, 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)))'
         } as React.CSSProperties}
       >
-        {filePath && config && !showHome && agentWindowsAvailable && (
+        {!compact && filePath && config && !showHome && agentWindowsAvailable && (
           <Tooltip tip="Open in new window" className="flex">
             <button
               onClick={() => openAgentWindow({ filePath, agentId: config.id ?? null, name: agentNameOf(filePath), runtimeId: useDocumentStore.getState().runtimeId })}

@@ -206,6 +206,7 @@ const ROUTES: RouteCase[] = [
   { method: 'DELETE', path: `${A}/files/content`, url: c => `/agents/${c.id}/files/content?path=archive/b.txt`, expect: { ok: 200 } },
   { method: 'GET', path: `${A}/export`, url: c => `/agents/${c.id}/export`, headers: { 'x-adf-local-proof': PROOF }, expect: { ok: 200 } },
   { method: 'GET', path: `${A}/inbox`, url: c => `/agents/${c.id}/inbox`, expect: { ok: 200 } },
+  { method: 'GET', path: `${A}/inbox/{messageId}`, url: c => `/agents/${c.id}/inbox/no-such-message`, expect: { ok: 404 } },
   { method: 'DELETE', path: `${A}/inbox`, url: c => `/agents/${c.id}/inbox`, expect: { ok: 200 } },
   { method: 'GET', path: `${A}/outbox`, url: c => `/agents/${c.id}/outbox`, expect: { ok: 200 } },
   {

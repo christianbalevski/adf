@@ -3,8 +3,9 @@ import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { IPC } from '../../../../shared/constants/ipc-channels'
 import { DaemonError, type DaemonClient } from '../../../../shared/daemon-client'
-import type { AgentConfig, InboxMessage, OutboxMessage, TaskEntry, Timer } from '../../../../shared/types/adf-v02.types'
-import { enc, type DaemonHandlerTable, type DaemonModeContext } from '../context'
+import type { AgentConfig, InboxCounts, InboxMessage, OutboxMessage, TaskEntry, Timer } from '../../../../shared/types/adf-v02.types'
+import type { Inbox, InboxQuery } from '../../../../shared/types/adf.types'
+import { enc, isNotFound, type DaemonHandlerTable, type DaemonModeContext } from '../context'
 import { errorString, isAgentGone, onOpenFile } from './open-file'
 import { baseRevisionArg, conflictAnswer } from '../../edit-conflicts'
 import type { ResourceWriter } from '../../../../shared/types/resource-revision.types'
@@ -302,20 +303,33 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
 
   // --- Inbox, outbox ------------------------------------------------------------------
 
-  // Unread, read, archived, in that order (embedded's three reads).
-  [IPC.DOC_GET_INBOX]: (ctx) => onOpenFile(ctx, 'Reading the open agent\'s inbox', { inbox: null } as { inbox: { version: number; messages: InboxMessage[] } | null }, async (client, id) => {
-    const read = (status: string) => client.request<{ messages: InboxMessage[] }>('GET', `/agents/${enc(id)}/inbox`, { query: { status } })
-    const pages = await Promise.all([read('unread'), read('read'), read('archived')])
-    return { inbox: { version: 1, messages: pages.flatMap((p) => p.messages) } }
+  [IPC.DOC_GET_INBOX]: (ctx, _event, query?: InboxQuery | null) => onOpenFile(ctx, 'Reading the open agent\'s inbox', { inbox: null } as { inbox: Inbox | null }, async (client, id): Promise<{ inbox: Inbox }> => {
+    // An omitted filter in the web IPC argument array arrives as JSON null.
+    const { status, limit } = query ?? {}
+    const path = `/agents/${enc(id)}/inbox`
+    const count = (status?: InboxMessage['status']) => client.request<{ count: number; counts?: InboxCounts }>('GET', path, { query: { countOnly: 1, status } })
+    const [total, page] = await Promise.all([
+      count(),
+      limit ? client.request<{ messages: InboxMessage[] }>('GET', path, { query: { status, limit, includeOriginal: 0 } }) : null,
+    ])
+    // A daemon older than per-status counts answers one count per status.
+    const counts = total.counts ?? Object.fromEntries(await Promise.all(
+      (['unread', 'read', 'archived'] as const).map(async (s) => [s, (await count(s)).count])
+    )) as InboxCounts
+    return { inbox: { version: 1, messages: page?.messages ?? [], counts } }
   }),
 
-  /**
-   * Embedded pushes INBOX_UPDATED with an empty inbox itself. The daemon
-   * publishes that `inbox` push for DELETE /agents/:id/inbox to every
-   * session, the writer included (origin dedup covers config_changed only,
-   * D5.1), and the bridge forwards it for the open file. A push here as well
-   * would reach the renderer twice.
-   */
+  [IPC.DOC_GET_INBOX_MESSAGE]: (ctx, _event, { id: messageId }: { id: string }) => onOpenFile(ctx, 'Reading an inbox message', { message: null } as { message: InboxMessage | null }, async (client, id) => {
+    try {
+      const { message } = await client.request<{ message: InboxMessage }>('GET', `/agents/${enc(id)}/inbox/${enc(messageId)}`)
+      return { message }
+    } catch (err) {
+      if (isNotFound(err) && !isAgentGone(err, id)) return { message: null }
+      throw err
+    }
+  }),
+
+  // The renderer rereads the inbox on the workspace_data push the delete raises.
   [IPC.DOC_CLEAR_INBOX]: (ctx) => onOpenFile(ctx, 'Clearing the open agent\'s inbox', { success: false }, async (client, id) => {
     await client.request('DELETE', `/agents/${enc(id)}/inbox`)
     return { success: true }
@@ -409,8 +423,9 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
   }),
 
   // `unique` numbers the new file instead of replacing one; the daemon picks the free name.
-  [IPC.DOC_UPLOAD_FILE]: (ctx, _event, args: { path: string; data: number[]; mimeType?: string; unique?: boolean }) => onOpenFile(ctx, 'Uploading a file to the open agent', { success: false } as { success: boolean; path?: string }, async (client, id) => {
-    const saved = await putRaw(client, id, { path: args.path, mimeType: args.mimeType ?? 'application/octet-stream', unique: args.unique }, Buffer.from(new Uint8Array(args.data)))
+  // Studio sends bytes; Browser Studio's JSON transport sends them as numbers.
+  [IPC.DOC_UPLOAD_FILE]: (ctx, _event, args: { path: string; data: Uint8Array | number[]; mimeType?: string; unique?: boolean }) => onOpenFile(ctx, 'Uploading a file to the open agent', { success: false } as { success: boolean; path?: string }, async (client, id) => {
+    const saved = await putRaw(client, id, { path: args.path, mimeType: args.mimeType ?? 'application/octet-stream', unique: args.unique }, Buffer.from(args.data))
     return { success: true, path: saved.path }
   }),
 

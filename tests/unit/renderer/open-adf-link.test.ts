@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { useFailureNoticesStore } from '../../../src/renderer/stores/failure-notices.store'
+import { useDocumentStore } from '../../../src/renderer/stores/document.store'
 import { useAppStore } from '../../../src/renderer/stores/app.store'
 import { useEditorTabsStore } from '../../../src/renderer/stores/editor-tabs.store'
 import { openAdfFileLink } from '../../../src/renderer/utils/open-adf-link'
@@ -9,6 +11,7 @@ vi.mock('../../../src/renderer/utils/runtime-api', () => ({
 }))
 
 beforeEach(() => {
+  useFailureNoticesStore.setState({ notices: [] })
   readInternalFile.mockReset()
   downloadInternalFile.mockReset()
   useEditorTabsStore.getState().reset()
@@ -58,10 +61,28 @@ describe('file links from the center Loops tab', () => {
     expect(useAppStore.getState().centerChatTabActive).toBe(false)
   })
 
+  it('resolves a third slash without discarding a real leading slash', async () => {
+    readInternalFile.mockResolvedValueOnce({ content: null }).mockResolvedValue({ content: 'ok', binary: false })
+    await openAdfFileLink('adf-file:///my%20notes.md#heading')
+    expect(useEditorTabsStore.getState().activeTabPath).toBe('my notes.md')
+    await openAdfFileLink('adf-file:///literal.md')
+    expect(useEditorTabsStore.getState().activeTabPath).toBe('/literal.md')
+  })
+
+  it('ignores a read that completed after changing agents', async () => {
+    readInternalFile.mockResolvedValue({ content: 'old', binary: false })
+    const pending = openAdfFileLink('adf-file://report.md')
+    useDocumentStore.setState(s => ({ viewGeneration: s.viewGeneration + 1 }))
+    await pending
+    expect(useEditorTabsStore.getState().tabs).toHaveLength(0)
+    expect(useFailureNoticesStore.getState().notices).toEqual([])
+  })
+
   it('keeps Loops visible when the file cannot be read', async () => {
     readInternalFile.mockResolvedValue(null)
 
     await openAdfFileLink('adf-file://missing.md')
+    expect(useFailureNoticesStore.getState().notices[0].text).toContain('missing.md')
 
     expect(useEditorTabsStore.getState().tabs).toHaveLength(0)
     expect(useAppStore.getState().centerChatTabActive).toBe(true)

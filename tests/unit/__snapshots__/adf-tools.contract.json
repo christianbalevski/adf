@@ -1215,13 +1215,8 @@
               },
               "effort": {
                 "type": "string",
-                "enum": [
-                  "minimal",
-                  "low",
-                  "medium",
-                  "high",
-                  "xhigh"
-                ]
+                "minLength": 1,
+                "description": "The model's own reasoning level name, e.g. \"low\", \"high\", \"max\". Sent to the provider as is."
               },
               "max_tokens": {
                 "type": "number"

@@ -39,7 +39,7 @@ export function buildStudioCreateOptions(
 function toAdfProviderConfig(p: ProviderConfig): AdfProviderConfig {
   const adf: AdfProviderConfig = {
     id: p.id,
-    type: p.type as AdfProviderConfig['type'],
+    type: p.type,
     name: p.name,
     baseUrl: p.baseUrl,
   }

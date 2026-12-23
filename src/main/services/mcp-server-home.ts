@@ -90,7 +90,10 @@ export function mcpServerHostHome(cfg: HomeCfg, owner: McpCredentialOwner): stri
   return hasOwnHome(cfg) ? mcpOwnHostHome(cfg.name, owner) : homedir()
 }
 
-/** HOME of a containerized server, given the agent's container home (containerAgentHome). */
+/**
+ * Always the agent home or a child of it. One recursive mkdir of this path
+ * also creates the agent home and its parent, the container workspace.
+ */
 export function mcpServerContainerHome(cfg: HomeCfg, agentHome: string): string {
   return hasOwnHome(cfg) ? `${agentHome}/.mcp-home/${segment(cfg.name, 'Server name')}` : agentHome
 }

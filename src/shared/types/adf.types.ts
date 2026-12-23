@@ -1,4 +1,4 @@
-import type { AgentConfig } from './adf-v02.types'
+import type { AgentConfig, InboxCounts } from './adf-v02.types'
 import type { LLMMessage } from './provider.types'
 
 /** A single entry in the chat UI log (mirrors AgentLogEntry shape) */
@@ -46,9 +46,17 @@ export interface InboxMessage {
   original_message?: string
 }
 
+/** DOC_GET_INBOX: the newest `limit` messages of `status` (every status when omitted). Without a limit, only the counts. */
+export interface InboxQuery {
+  status?: InboxMessage['status']
+  limit?: number
+}
+
+/** DOC_GET_INBOX's answer: the messages asked for, newest first and without `original_message`, and the counts. */
 export interface Inbox {
   version: 1
   messages: InboxMessage[]
+  counts: InboxCounts
 }
 
 export interface RendererOutboxMessage {

@@ -10,7 +10,14 @@ import type { PodmanService } from '../../../src/main/services/podman.service'
  * Behaviour must be unchanged: same files, same walk order, same errors.
  */
 
+const ready = {
+  useIsolated: (_name: string, work: () => Promise<unknown>) => work(),
+  containerPhase: async () => ({ phase: 'ready' }),
+  isPrepared: () => true,
+}
+
 const caps = {
+  agentName: 'agent',
   hasIsolated: true,
   hasShared: true,
   hasHost: false,
@@ -37,7 +44,7 @@ describe('fs_transfer async copy', () => {
       'sub/b.txt': 'B',
       'sub/deep/c.txt': 'C',
     })
-    const service = { copyFromContainer } as unknown as PodmanService
+    const service = { ...ready, copyFromContainer } as unknown as PodmanService
     const writeFileBuffer = vi.fn()
     const tool = new FsTransferTool(service, caps)
 
@@ -57,11 +64,11 @@ describe('fs_transfer async copy', () => {
 
   it('reports a missing VFS source without leaving the temp dir behind', async () => {
     const copyToContainer = vi.fn(async () => {})
-    const tool = new FsTransferTool({ copyToContainer } as unknown as PodmanService, caps)
+    const tool = new FsTransferTool({ ...ready, copyToContainer } as unknown as PodmanService, caps)
 
     const result = await tool.execute(
       { from: 'vfs', to: 'isolated', path: 'nothing/here' },
-      { readFileBuffer: () => null, listFiles: () => [] } as any,
+      { readFileBuffer: () => null, listFilePage: () => ({ files: [], total: 0 }) } as any,
     )
 
     expect(result.isError).toBe(true)
