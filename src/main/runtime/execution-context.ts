@@ -26,6 +26,8 @@ export interface ExecutionContext {
   loop?: string
   /** Turn correlation id stamped on umbilical events as `turn_id` (see withTurn). */
   turnId?: string
+  /** Lambda sources that called this one through sys_lambda (see lambdaOrigins). */
+  origins?: string[]
 }
 
 const store = new AsyncLocalStorage<ExecutionContext>()
@@ -42,7 +44,11 @@ export function withSource<T>(source: string, agentIdOrFn: string | undefined | 
   const loop = parent?.loop && sameAgent ? parent.loop : undefined
   // Likewise the turn: a lambda running inside a turn is part of that turn.
   const turnId = parent?.turnId && sameAgent ? parent.turnId : undefined
-  return store.run({ source, agentId, ...(loop ? { loop } : {}), ...(turnId ? { turnId } : {}) }, fn)
+  // Carried only from a lambda into a nested lambda: a turn (agent:) or the
+  // runtime (system:) starts a new chain.
+  const origins = sameAgent && parent?.source.startsWith('lambda:') && source.startsWith('lambda:')
+    ? [...(parent.origins ?? []), parent.source] : undefined
+  return store.run({ source, agentId, ...(loop ? { loop } : {}), ...(turnId ? { turnId } : {}), ...(origins ? { origins } : {}) }, fn)
 }
 
 /** Run `fn` with the current context bound to a cognition loop. */
@@ -55,6 +61,11 @@ export function withLoop<T>(loop: string, fn: () => T): T {
 export function withTurn<T>(turnId: string, fn: () => T): T {
   const parent = store.getStore()
   return store.run({ ...parent, source: parent?.source ?? 'system:unknown', turnId }, fn)
+}
+
+/** The lambda sources that led, lambda to lambda, to the current one. */
+export function lambdaOrigins(): readonly string[] {
+  return store.getStore()?.origins ?? []
 }
 
 export function currentTurnId(): string | undefined {

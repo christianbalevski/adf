@@ -25,7 +25,7 @@ import type { CodeSandboxService } from './code-sandbox'
 import type { AdfCallHandler } from './adf-call-handler'
 import type { UmbilicalTapConfig } from '../../shared/types/adf-v02.types'
 import type { UmbilicalBus, UmbilicalEvent } from './umbilical-bus'
-import { withSource } from './execution-context'
+import { withSource, lambdaOrigins } from './execution-context'
 import { withAuthorization } from './authorization-context'
 import { loadLambdaSource } from './ts-transpiler'
 import { emitUmbilicalEvent } from './emit-umbilical'
@@ -140,6 +140,9 @@ export class TapManager {
 
     tap.unsubscribe = this.bus.subscribe((event) => {
       if (this.disposed) return
+      // exclude_own_origin also covers lambdas this tap's lambda called; the
+      // bus publishes in the emitter's async context.
+      if (cfg.exclude_own_origin && lambdaOrigins().includes(`lambda:${cfg.lambda}`)) return
       const matches = tap.filter.test(event)
       if (process.env.ADF_UMBILICAL_TRACE === '1') {
         console.log(`[Umbilical:tap] agent=${this.agentId} tap=${tap.config.name} type=${event.event_type} matched=${matches}`)
@@ -213,13 +216,14 @@ export class TapManager {
 
     const start = performance.now()
     emitTapLifecycle('lambda.started', this.agentId, lambdaSource, tap)
-    const result = await withSource(lambdaSource, this.agentId, () =>
+    // A tap dispatch starts its own chain, even when another tap's lambda enqueued it.
+    const result = await withSource('system:tap', this.agentId, () => withSource(lambdaSource, this.agentId, () =>
       this.codeSandboxService.execute(sandboxId, tap.code, liveExecutionTimeout(this.workspace)(), onAdfCall, toolConfig, {
         handlerAuthorized: fileAuthorized,
         agent: this.agentId,
         call: { fn: tap.fnName, arg: event, missing: `Tap lambda function ${tap.fnName} not found in ${tap.filePath}` },
       })
-    )
+    ))
     const durationMs = +(performance.now() - start).toFixed(2)
     if (result.error) {
       emitTapLifecycle('lambda.failed', this.agentId, lambdaSource, tap, durationMs, result.error)

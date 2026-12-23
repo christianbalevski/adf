@@ -4,7 +4,7 @@
  * agent's umbilical bus, through the daemon builder. Sandbox ids stay keyed by
  * the host's id (the file path).
  */
-import { copyFileSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, mkdtempSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -21,6 +21,7 @@ import { clearAllUmbilicalBuses, ensureUmbilicalBus, type UmbilicalEvent } from 
 const CALLS: Record<string, { name: string; input: Record<string, unknown> }> = {
   code: { name: 'sys_code', input: { code: "await adf.db_execute({ sql: 'INSERT INTO local_t (v) VALUES (1)' })" } },
   lambda: { name: 'sys_lambda', input: { source: 'lib/outer.ts:run' } },
+  fswrite: { name: 'fs_write', input: { mode: 'write', path: 'seed.md', content: 'x' } },
   dbexec: { name: 'db_execute', input: { sql: 'INSERT INTO local_t (v) VALUES (2)' } },
 }
 
@@ -115,12 +116,8 @@ describe('lambda and inner-loop events reach the agent bus', () => {
     const { agent } = await build(filePath)
     await setupTable(agent)
     const events = record(id)
-    // Diagnostic only: a bus under the path shows where the missing events went.
-    const pathEvents = process.env.BUS_ID_REPRO_OUT ? record(filePath) : []
-    const out: Record<string, unknown> = {}
-    const take = (label: string) => {
-      out[label] = { config_id_bus: summary(events.splice(0)), file_path_bus: summary(pathEvents.splice(0)) }
-    }
+    const out: Record<string, ReturnType<typeof summary>> = {}
+    const take = (label: string) => { out[label] = summary(events.splice(0)) }
 
     await agent.dispatch(createDispatch(chat('CASE:code'), { scope: 'agent' }))
     take('1 sys_code -> db_execute')
@@ -131,8 +128,7 @@ describe('lambda and inner-loop events reach the agent bus', () => {
     await agent.dispatch(createDispatch(chat('CASE:lambda'), { scope: 'agent' }))
     take('3 sys_lambda -> sys_lambda -> db_execute')
 
-    const created = await agent.loopPool.createLoop({ name: 'side', enabled: true, tools: TOOLS } as never)
-    out['4 createLoop'] = created
+    await agent.loopPool.createLoop({ name: 'side', enabled: true, tools: TOOLS } as never)
     const r1 = agent.loopPool.dispatchToLoop('side', createDispatch(chat('CASE:lambda'), { scope: 'agent' }))
     if (r1.ok) await r1.done
     take('4a inner loop -> sys_lambda -> sys_lambda -> db_execute')
@@ -143,19 +139,15 @@ describe('lambda and inner-loop events reach the agent bus', () => {
     if (r3.ok) await r3.done
     take('4c inner loop -> sys_code -> db_execute')
 
-    out.rows = agent.workspace.querySQL('SELECT v FROM local_t')
-    if (process.env.BUS_ID_REPRO_OUT) writeFileSync(process.env.BUS_ID_REPRO_OUT, `REPRO agent config id=${id} filePath=${filePath}\n` + JSON.stringify(out, null, 2))
-
     const L = 'lambda.started', C = 'lambda.completed', W = 'db.write'
     const check = (label: string, types: string[], loop: string | undefined, inTurn: boolean) => {
-      const got = out[label] as { config_id_bus: ReturnType<typeof summary>; file_path_bus: unknown[] }
-      expect(got.file_path_bus, label).toEqual([])
-      expect(got.config_id_bus.map(e => e.type), label).toEqual(types)
-      for (const e of got.config_id_bus) {
+      const got = out[label]
+      expect(got.map(e => e.type), label).toEqual(types)
+      for (const e of got) {
         expect(e.agent_id, label).toBe(id)
         expect(e.loop, label).toBe(loop)
       }
-      const turns = new Set(got.config_id_bus.map(e => e.turn_id))
+      const turns = new Set(got.map(e => e.turn_id))
       expect(turns.size, label).toBe(1)
       if (inTurn) expect([...turns][0], label).toEqual(expect.any(String))
       else expect([...turns][0], label).toBeUndefined()
@@ -226,29 +218,103 @@ describe('lambda and inner-loop events reach the agent bus', () => {
     ])
   }, 60_000)
 
-  it('a tap whose lambda writes through sys_lambda: the inner event comes back, and a when clause stops it', async () => {
-    // docs/guides/umbilical.md, Loop protection: an event from a lambda the
-    // tap's lambda calls carries that lambda's source, so exclude_own_origin
-    // does not match it; the tap filters it with `when`.
-    const { filePath, id } = seed('bus-tap', {
-      umbilical_taps: [{
-        name: 'echo', lambda: 'lib/tap.ts:onWrite',
-        filter: { event_types: ['db.write'], when: "event.source !== 'lambda:lib/inner.ts:run'", allow_wildcard: false },
-        exclude_own_origin: true, max_rate_per_sec: 2,
-      }],
+})
+
+const tap = (name: string, lambda: string, types: string[], extra: Record<string, unknown> = {}) => ({
+  name, lambda, filter: { event_types: types, allow_wildcard: false }, exclude_own_origin: true, max_rate_per_sec: 2, ...extra,
+})
+
+/** An agent with `taps`, the table made, and a recorder on its bus. */
+async function tapAgent(name: string, taps: unknown[], files: Record<string, string> = {}, tools: string[] = []) {
+  const { filePath, id } = seed(name, { umbilical_taps: taps })
+  const ws = AdfWorkspace.open(filePath)
+  const config = ws.getAgentConfig()
+  for (const t of tools) config.tools.push({ name: t, enabled: true, visible: true, restricted: false })
+  ws.setAgentConfig(config)
+  for (const [path, content] of Object.entries(files)) ws.writeFile(path, content)
+  ws.close()
+  const { agent, workspace } = await build(filePath)
+  workspace.executeSQL('CREATE TABLE IF NOT EXISTS local_t (v INTEGER)')
+  const events = record(id)
+  const runs = (lambda: string) => events.filter(e => e.event_type === 'lambda.started' && e.source === `lambda:${lambda}`).length
+  const settled = (lambda: string, n: number) => events.filter(e => e.event_type === 'lambda.completed' && e.source === `lambda:${lambda}`).length >= n
+  return { agent, id, events, runs, settled }
+}
+
+async function until(done: () => boolean, ms = 5000): Promise<boolean> {
+  for (let t = 0; t < ms && !done(); t += 25) await new Promise(r => setTimeout(r, 25))
+  return done()
+}
+/** Long enough for a re-dispatch: it starts as soon as the event is enqueued. */
+const quiet = () => new Promise(r => setTimeout(r, 300))
+
+describe('exclude_own_origin and lambdas the tap calls', () => {
+  it('a tap on db.write whose lambda writes through sys_lambda runs once', async () => {
+    const t = await tapAgent('tap-db', [tap('echo', 'lib/tap.ts:onWrite', ['db.write'])])
+    await t.agent.dispatch(createDispatch(chat('CASE:dbexec'), { scope: 'agent' }))
+    expect(await until(() => t.settled('lib/tap.ts:onWrite', 1))).toBe(true)
+    await quiet()
+    expect(t.runs('lib/tap.ts:onWrite')).toBe(1)
+    // The nested write still reaches the bus (stream bindings, other taps).
+    const inner = t.events.filter(e => e.event_type === 'db.write' && e.source === 'lambda:lib/inner.ts:run')
+    expect(inner.map(e => e.agent_id)).toEqual([t.id])
+  }, 30_000)
+
+  it('the same with a file write runs once', async () => {
+    const t = await tapAgent('tap-file', [tap('ftap', 'lib/ftap.ts:on', ['file.written'])], {
+      'lib/ftap.ts': "export async function on() { return await adf.sys_lambda({ source: 'lib/fw.ts:run' }) }",
+      'lib/fw.ts': "export async function run() { await adf.fs_write({ mode: 'write', path: 'note.md', content: String(Date.now()) }); return 'ok' }",
     })
-    const { agent, workspace } = await build(filePath)
-    workspace.executeSQL('CREATE TABLE IF NOT EXISTS local_t (v INTEGER)')
-    const events = record(id)
-    await agent.dispatch(createDispatch(chat('CASE:dbexec'), { scope: 'agent' }))
-    const tapDone = () => events.some(e => e.event_type === 'lambda.completed' && e.source === 'lambda:lib/tap.ts:onWrite')
-    for (let i = 0; i < 100 && !tapDone(); i++) await new Promise(r => setTimeout(r, 50))
-    expect(tapDone()).toBe(true)
-    // A second dispatch would start as soon as the inner write is enqueued.
-    await new Promise(r => setTimeout(r, 300))
-    const inner = events.filter(e => e.event_type === 'db.write' && e.source === 'lambda:lib/inner.ts:run')
-    expect(inner).toHaveLength(1)
-    expect(inner[0].agent_id).toBe(id)
-    expect(events.filter(e => e.event_type === 'lambda.started' && e.source === 'lambda:lib/tap.ts:onWrite')).toHaveLength(1)
+    await t.agent.dispatch(createDispatch(chat('CASE:fswrite'), { scope: 'agent' }))
+    expect(await until(() => t.settled('lib/ftap.ts:on', 1))).toBe(true)
+    await quiet()
+    expect(t.runs('lib/ftap.ts:on')).toBe(1)
+    expect(t.events.some(e => e.event_type === 'file.written' && e.source === 'lambda:lib/fw.ts:run')).toBe(true)
+  }, 30_000)
+
+  it('a second tap on db.write still gets the nested write', async () => {
+    const t = await tapAgent('tap-two', [
+      tap('echo', 'lib/tap.ts:onWrite', ['db.write']),
+      tap('watch', 'lib/watch.ts:on', ['db.write'], { max_rate_per_sec: 10 }),
+    ], { 'lib/watch.ts': 'export async function on() { return 1 }' })
+    await t.agent.dispatch(createDispatch(chat('CASE:dbexec'), { scope: 'agent' }))
+    // The kick's write and the nested one.
+    expect(await until(() => t.settled('lib/watch.ts:on', 2))).toBe(true)
+    await quiet()
+    expect(t.runs('lib/watch.ts:on')).toBe(2)
+    expect(t.runs('lib/tap.ts:onWrite')).toBe(1)
+  }, 30_000)
+
+  it('an inner-loop turn the tap wakes still sends its events to the tap', async () => {
+    const t = await tapAgent('tap-wake', [tap('wake', 'lib/wtap.ts:on', ['turn.completed'], {
+      filter: { event_types: ['turn.completed'], when: "event.loop === 'side'", allow_wildcard: false },
+    })], { 'lib/wtap.ts': "export async function on() { return await adf.loop_send({ to_loop: 'side', content: 'again', wake: true }) }" }, ['loop_send'])
+    await t.agent.loopPool.createLoop({ name: 'side', enabled: true, tools: ['db_execute'] } as never)
+    const r = t.agent.loopPool.dispatchToLoop('side', createDispatch(chat('hello'), { scope: 'agent' }))
+    if (r.ok) await r.done
+    // The woken turn's turn.completed sets the tap off again (rate-bounded).
+    expect(await until(() => t.runs('lib/wtap.ts:on') >= 2)).toBe(true)
+  }, 30_000)
+
+  it('a tap still gets the write of another tap its own write set off', async () => {
+    // B's dispatch is enqueued inside A's lambda; it must not count as A's.
+    const t = await tapAgent('tap-pair', [
+      tap('a', 'lib/ta.ts:on', ['db.write'], { filter: { event_types: ['db.write'], when: "!event.payload.sql.includes('local_a')", allow_wildcard: false } }),
+      tap('b', 'lib/tb.ts:on', ['db.write'], { filter: { event_types: ['db.write'], when: "event.payload.sql.includes('local_a')", allow_wildcard: false } }),
+    ], {
+      'lib/ta.ts': "export async function on() { await adf.db_execute({ sql: 'INSERT INTO local_a (v) VALUES (1)' }); return 1 }",
+      'lib/tb.ts': "export async function on() { await adf.db_execute({ sql: 'INSERT INTO local_b (v) VALUES (1)' }); return 1 }",
+    })
+    t.agent.workspace.executeSQL('CREATE TABLE IF NOT EXISTS local_a (v INTEGER)')
+    t.agent.workspace.executeSQL('CREATE TABLE IF NOT EXISTS local_b (v INTEGER)')
+    await t.agent.dispatch(createDispatch(chat('CASE:dbexec'), { scope: 'agent' }))
+    // Kick -> A -> B -> A again (then the rate limit bounds the pair).
+    expect(await until(() => t.runs('lib/ta.ts:on') >= 2)).toBe(true)
+  }, 30_000)
+
+  it('exclude_own_origin false still receives the nested write', async () => {
+    const t = await tapAgent('tap-open', [tap('echo', 'lib/tap.ts:onWrite', ['db.write'], { exclude_own_origin: false, max_rate_per_sec: 2 })])
+    await t.agent.dispatch(createDispatch(chat('CASE:dbexec'), { scope: 'agent' }))
+    expect(await until(() => t.runs('lib/tap.ts:onWrite') >= 2)).toBe(true)
   }, 30_000)
 })
