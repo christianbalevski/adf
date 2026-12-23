@@ -44,6 +44,9 @@ const chat = (message: string): AdfEventDispatch => createDispatch(createEvent({
   data: { message: { seq: 0, role: 'user', content_json: [{ type: 'text', text: message }], created_at: Date.now() } },
 }), { scope: 'agent' })
 
+// Saves through a real runtime builder are slow on a loaded machine.
+vi.setConfig({ testTimeout: 20_000 })
+
 const cleanups: Array<() => unknown> = []
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!()

@@ -48,14 +48,14 @@ import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/m
 import { containerLinkedFileReader } from '../services/mcp-linked-files'
 import { shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, type ComputeSettings } from '../services/container-routing'
 import { resolveContainerCommand } from '../services/container-command-resolver'
-import { syncDiscoveredMcpTools, resyncServerTools, mcpServersToConnect, serialReconcile } from '../services/mcp-tool-sync'
+import { syncDiscoveredMcpTools, resyncServerTools, planMcpReconcile, isRoutableMcpServer } from '../services/mcp-tool-sync'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
 import { oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
 import type { AdapterRegistration, ChannelAdapter, CreateAdapterFn } from '../../shared/types/channel-adapter.types'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations, withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
 import { loadBuiltInAdapter } from '../adapters/built-in-loaders'
-import { StartupQueue, withDeadline } from '../utils/concurrency'
+import { StartupQueue, serialQueue, withDeadline } from '../utils/concurrency'
 import { createHeadlessMcpAuthPreflight, type McpAuthPreflightRunner } from '../services/mcp-auth-preflight'
 import { materializeCredentialFiles, writeBackCredentialFiles, containerCredentialTarget, type CredentialFileTarget } from '../services/mcp-credential-files'
 import { inheritableEnv } from '../utils/child-env'
@@ -211,7 +211,7 @@ interface McpRuntime {
   manager: McpClientManager | null
   scratchDir: string | null
   connect: (serverName: string, reason: string, opts: McpConnectOpts) => Promise<McpConnectOutcome>
-  reconcile: (nextConfig: AgentConfig) => Promise<void>
+  reconcile: () => Promise<void>
   initialConnections: ReadonlyMap<string, AbortController>
   cancelPending: () => void
   /** Raise the sign-ins deferred to this agent's next LLM turn (host beforeDispatch, not awaited). */
@@ -446,7 +446,7 @@ export class AgentRuntimeBuilder {
             emitAgentConfigChanged(workspace, updatedConfig)
             // Fire-and-forget like Studio: a container spawn must never block
             // the tool return or the config save; failures are logged inside.
-            void applyConfigSection(workspace, 'mcp.servers', () => mcpRuntime.reconcile(updatedConfig))
+            void applyConfigSection(workspace, 'mcp.servers', () => mcpRuntime.reconcile())
             const adapterManager = adapterRuntime.manager
             if (!adapterManager) return
             await applyConfigSection(workspace, 'adapters', () => adapterManager.reconcile({
@@ -896,23 +896,11 @@ export class AgentRuntimeBuilder {
       if (signal.aborted) return
       // The config now, so two quick edits end on the second.
       const nextConfig = workspace.getAgentConfig()
-      const servers = nextConfig.mcp?.servers ?? []
-      const removed = [...lastAttempted.keys()].filter(name => !servers.some(s => s.name === name))
-      for (const name of removed) { cancelInitial(name); lastAttempted.delete(name) }
-      const registrations = this.getMcpRegistrations()
-      const toConnect = mcpServersToConnect(nextConfig, lastAttempted, registrations)
-      if (toConnect.length === 0 && removed.length === 0) return
-
-      const registeredNames = new Set(registrations.map(r => r.name))
-      for (const name of toConnect) {
+      const { connect, remove: removed } = planMcpReconcile(nextConfig, lastAttempted, this.getMcpRegistrations())
+      for (const name of removed) cancelInitial(name)
+      for (const serverCfg of connect) {
         if (signal.aborted) return
-        const serverCfg = nextConfig.mcp?.servers?.find(s => s.name === name)
-        if (!serverCfg) continue
-        // Same skip rule as the start-up connect loop.
-        if (!registeredNames.has(name) && !serverCfg.source) {
-          console.log(`[AgentRuntimeBuilder][MCP] Reconcile: skipping "${name}" — not registered in Settings`)
-          continue
-        }
+        const name = serverCfg.name
         try {
           // Interactive only while a turn runs (the agent's own
           // sys_update_config). A daemon config write to an idle or off agent
@@ -955,8 +943,8 @@ export class AgentRuntimeBuilder {
         console.log(`[AgentRuntimeBuilder][MCP] Reconcile: disconnected "${name}" (removed from config)`)
       }
     }
-    const reconcileQueued = serialReconcile(reconcileOnce)
-    const reconcile = (_nextConfig: AgentConfig): Promise<void> => reconcileQueued()
+    const reconcileQueue = serialQueue()
+    const reconcile = (): Promise<void> => reconcileQueue.run(reconcileOnce)
 
     const connectCurrent = (serverName: string, reason: string, opts: McpConnectOpts): Promise<McpConnectOutcome> =>
       signal.aborted ? Promise.resolve(stopped) : connectOneServer(workspace.getAgentConfig(), serverName, reason, opts)
@@ -1093,7 +1081,7 @@ export class AgentRuntimeBuilder {
 
       // Only missing registrations disable declarations. A queued, failed
       // or slow connection must not persistently turn its tools off.
-      const eligible = config.mcp.servers.filter(server => registrations.has(server.name) || server.source)
+      const eligible = config.mcp.servers.filter(server => isRoutableMcpServer(server, [...registrations.values()]))
       const attempted = new Set(eligible.map(server => server.name))
       const disabled = new Set<string>()
       for (const declaration of config.tools) {

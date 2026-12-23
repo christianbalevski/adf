@@ -12,6 +12,7 @@
  */
 
 import { isDeepStrictEqual } from 'node:util'
+import { permits, type Scope } from '../runtime/scope-resolver'
 import WebSocket from 'ws'
 import { randomBytes } from 'crypto'
 import { nanoid } from 'nanoid'
@@ -67,6 +68,8 @@ export interface WsManagerDelegate {
 interface ManagedConnection {
   id: string
   agentFilePath: string
+  /** Inbound: the remote's scope at upgrade, as the visibility check classified it. */
+  scope?: Scope
   /**
    * Agent id captured at connect time. Used to attribute umbilical lifecycle
    * events (ws.opened/ws.closed) to the owning agent. Captured up front because
@@ -271,6 +274,16 @@ export class WsConnectionManager {
         this.connectOutbound(agentFilePath, entry).catch(err => {
           console.error(`[WS] Failed to connect outbound ${cur.id} for ${agentFilePath}:`, err)
         })
+      }
+    }
+  }
+
+  /** Close the agent's inbound connections whose upgrade-time scope `visibility` no longer permits. */
+  closeInboundRefused(agentFilePath: string, visibility: Parameters<typeof permits>[0]): void {
+    for (const connId of [...(this.agentConnections.get(agentFilePath) ?? [])]) {
+      const conn = this.connections.get(connId)
+      if (conn?.direction === 'inbound' && conn.scope && !permits(visibility, conn.scope)) {
+        this.closeConnection(connId, 1008, 'Visibility changed')
       }
     }
   }
@@ -561,7 +574,7 @@ export class WsConnectionManager {
     agentFilePath: string,
     socket: WebSocket,
     route: ServingApiRoute,
-    requestMeta?: { url_params?: Record<string, string>; headers?: Record<string, string> }
+    requestMeta?: { url_params?: Record<string, string>; headers?: Record<string, string>; scope?: Scope }
   ): void {
     const connectionId = nanoid(10)
     const conn: ManagedConnection = {
@@ -581,7 +594,8 @@ export class WsConnectionManager {
       identityVerified: false,
       highWaterMarkBytes: route.high_water_mark_bytes ?? DEFAULT_HIGH_WATER_MARK_BYTES,
       urlParams: requestMeta?.url_params,
-      headers: requestMeta?.headers
+      headers: requestMeta?.headers,
+      scope: requestMeta?.scope
     }
 
     this.connections.set(connectionId, conn)

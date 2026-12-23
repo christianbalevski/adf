@@ -160,7 +160,7 @@ import { inheritableEnv } from '../utils/child-env'
 import { AppSettingsOAuthStore, AgentKeystoreOAuthStore, resolveOAuthStoreForConnect, captureOAuthToAgent } from '../services/mcp-oauth-store'
 import { buildOAuthProviderFactory, gateInteractiveOAuthSignIn } from '../services/mcp-oauth-connect'
 import { ownerClientReady, runMcpHttpOAuthFlow, type McpHttpOAuthIO } from '../services/mcp-http-oauth'
-import { mapWithConcurrency, withDeadline } from '../utils/concurrency'
+import { mapWithConcurrency, serialQueue, withDeadline } from '../utils/concurrency'
 import { readComputeSettings } from '../../shared/constants/compute-defaults'
 import { killAllHostExecs } from '../services/host-exec.service'
 import { getLanAddresses } from '../utils/network'
@@ -178,7 +178,7 @@ import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/m
 import { registerMcpConnector, mcpConnectorFor } from '../runtime/mcp-connectors'
 import { resolveContainerCommand } from '../services/container-command-resolver'
 import { ExternalExecutionService } from '../services/external-execution.service'
-import { syncDiscoveredMcpTools, resyncServerTools, mcpServersToConnect, serialReconcile } from '../services/mcp-tool-sync'
+import { syncDiscoveredMcpTools, resyncServerTools, planMcpReconcile, isRoutableMcpServer } from '../services/mcp-tool-sync'
 import { pickFresherConfig } from '../runtime/config-freshness'
 import { oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
@@ -255,7 +255,7 @@ let currentMcpManager: McpClientManager | null = null
 // disconnects removed ones when the config changes (Agents-screen edit or agent
 // sys_update_config) without a full restart. Reassigned on each foreground
 // attach, nulled on teardown. See the fresh-construction attach in AGENT_START.
-let currentMcpReconcile: ((nextConfig: AgentConfig) => Promise<void>) | null = null
+let currentMcpReconcile: (() => Promise<void>) | null = null
 let currentAdapterManager: ChannelAdapterManager | null = null
 let currentAdfCallHandler: AdfCallHandler | null = null
 let mcpRegistryFetchService: McpRegistryFetchService | null = null
@@ -2943,7 +2943,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     // reconcile logs and continues past any single server's failure. Only set
     // when a foreground agent is running (nulled on teardown).
     if (currentMcpReconcile) {
-      void currentMcpReconcile(config).catch((err) =>
+      void currentMcpReconcile().catch((err) =>
         console.error('[MCP] Config-driven reconcile failed:', err instanceof Error ? err.message : err))
     }
 
@@ -4117,26 +4117,10 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       if (currentFilePath !== capturedFilePath || !currentMcpManager) return
       // The config when this run starts: two quick edits end on the second.
       const nextConfig = capturedWorkspace.getAgentConfig()
-      const servers = nextConfig.mcp?.servers ?? []
-      const removed = [...lastAttemptedMcp.keys()].filter((name) => !servers.some((s) => s.name === name))
-      for (const name of removed) lastAttemptedMcp.delete(name)
       const mcpRegistrations = (settings.get('mcpServers') as McpServerRegistration[] | undefined) ?? []
-      const toConnect = mcpServersToConnect(nextConfig, lastAttemptedMcp, mcpRegistrations)
-      if (toConnect.length === 0 && removed.length === 0) return
-
-      const registeredNames = new Set(mcpRegistrations.map((r) => r.name))
-
-      for (const name of toConnect) {
-        const serverCfg = nextConfig.mcp?.servers?.find((s) => s.name === name)
-        if (!serverCfg) continue
-        // Same skip rule as the start-up connect loop: never try to spawn a
-        // server that isn't Settings-registered unless it carries a `source`
-        // (agent-installed via mcp_install or manually configured) — otherwise
-        // it's unroutable.
-        if (!registeredNames.has(name) && !serverCfg.source) {
-          console.log(`[MCP] Reconcile: skipping "${name}" — not registered in Settings`)
-          continue
-        }
+      const { connect, remove: removed } = planMcpReconcile(nextConfig, lastAttemptedMcp, mcpRegistrations)
+      for (const serverCfg of connect) {
+        const name = serverCfg.name
         try {
           const result = await connectConfiguredMcpServer(nextConfig, name, 'Attached')
           if (result.toolsDiscovered > 0) {
@@ -4169,8 +4153,8 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
         }
       }
     }
-    const reconcileMcpServersQueued = serialReconcile(reconcileMcpServersOnce)
-    const reconcileMcpServers = (_nextConfig: AgentConfig): Promise<void> => reconcileMcpServersQueued()
+    const reconcileMcpServersQueue = serialQueue()
+    const reconcileMcpServers = (): Promise<void> => reconcileMcpServersQueue.run(reconcileMcpServersOnce)
 
     // Register MCP management tools unconditionally — declared/enabled gating
     // happens per-call in AdfCallHandler, and gating registration on the
@@ -4779,7 +4763,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
         // server via sys_update_config (rather than mcp_install/mcp_uninstall)
         // gets it connected/disconnected live. Fire-and-forget — never block the
         // tool return on a container spawn; failures are logged inside.
-        void reconcileMcpServers(updatedConfig).catch((err) =>
+        void reconcileMcpServers().catch((err) =>
           console.error('[MCP] sys_update_config reconcile failed:', err instanceof Error ? err.message : err))
         if (!newAdapterManager) return
         await newAdapterManager.reconcile({
@@ -4883,9 +4867,9 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     currentMcpManager = newMcpManager
     // Start-up tried every server it could route (its own connect path), so
     // each counts as attempted; then expose the reconcile to DOC_SET_AGENT_CONFIG.
-    const startRegistrations = new Set(((settings.get('mcpServers') as McpServerRegistration[] | undefined) ?? []).map((r) => r.name))
+    const startRegistrations = (settings.get('mcpServers') as McpServerRegistration[] | undefined) ?? []
     for (const server of finalConfig.mcp?.servers ?? []) {
-      if (startRegistrations.has(server.name) || server.source) lastAttemptedMcp.set(server.name, structuredClone(server))
+      if (isRoutableMcpServer(server, startRegistrations)) lastAttemptedMcp.set(server.name, structuredClone(server))
     }
     currentMcpReconcile = reconcileMcpServers
     currentAdapterManager = newAdapterManager

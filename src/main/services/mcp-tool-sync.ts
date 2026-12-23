@@ -29,31 +29,33 @@ function connectionView(entry: McpServerConfig, registration: McpServerRegistrat
   return used
 }
 
+/** The one skip rule: a host can route a server registered in Settings or one with a `source`. */
+export function isRoutableMcpServer(server: McpServerConfig, registrations: readonly McpServerRegistration[]): boolean {
+  return !!server.source || registrations.some(r => r.name === server.name)
+}
+
 /**
- * Configured servers a save has to connect: never tried, or tried with an
- * entry that differs from this one as a connect would use it.
+ * What a save does to the MCP servers. `lastAttempted` holds the entry each
+ * server was last connected or tried with: connect each routable server with
+ * no record, or with one that differs from its entry as a connect would use
+ * it; remove (and forget) each record whose server left the config.
  */
-export function mcpServersToConnect(
+export function planMcpReconcile(
   config: AgentConfig,
-  lastAttempted: ReadonlyMap<string, McpServerConfig>,
+  lastAttempted: Map<string, McpServerConfig>,
   registrations: readonly McpServerRegistration[],
-): string[] {
-  return (config.mcp?.servers ?? []).filter(entry => {
+): { connect: McpServerConfig[]; remove: string[] } {
+  const servers = config.mcp?.servers ?? []
+  const remove = [...lastAttempted.keys()].filter(name => !servers.some(s => s.name === name))
+  for (const name of remove) lastAttempted.delete(name)
+  const connect = servers.filter(entry => {
+    if (!isRoutableMcpServer(entry, registrations)) return false
     const attempted = lastAttempted.get(entry.name)
     if (!attempted) return true
     const registration = registrations.find(r => r.name === entry.name)
     return !isDeepStrictEqual(connectionView(attempted, registration), connectionView(entry, registration))
-  }).map(entry => entry.name)
-}
-
-/** Runs one reconcile at a time; each run reads the config when it starts. */
-export function serialReconcile(run: () => Promise<void>): () => Promise<void> {
-  let queue: Promise<void> = Promise.resolve()
-  return () => {
-    const next = queue.then(run)
-    queue = next.catch(() => {})
-    return next
-  }
+  })
+  return { connect, remove }
 }
 
 export function hashMcpToolInfo(tool: McpToolInfo): string {

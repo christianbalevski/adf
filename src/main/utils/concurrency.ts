@@ -151,3 +151,19 @@ export class StartupQueue {
     }
   }
 }
+
+/**
+ * Runs steps one at a time, each after the previous one settled; a failed
+ * step does not stop the next. `idle()` resolves when every queued step has.
+ */
+export function serialQueue(): { run<T>(step: () => Promise<T>): Promise<T>; idle(): Promise<void> } {
+  let tail: Promise<unknown> = Promise.resolve()
+  return {
+    run<T>(step: () => Promise<T>): Promise<T> {
+      const next = tail.then(step)
+      tail = next.catch(() => {})
+      return next
+    },
+    idle: () => tail.then(() => {}),
+  }
+}

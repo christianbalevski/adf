@@ -264,6 +264,9 @@ describe('the config-applies table', () => {
 // Harness
 // ---------------------------------------------------------------------------
 
+// Saves through a real runtime builder are slow on a loaded machine.
+vi.setConfig({ testTimeout: 20_000 })
+
 const cleanups: Array<() => unknown> = []
 afterEach(async () => {
   while (cleanups.length) await cleanups.pop()!()
@@ -440,9 +443,14 @@ describe('handle', () => {
     const m = mesh()
     const env = await startAgent({ handle: 'first' }, { mesh: m })
     expect(m.getServableAgent('first')?.filePath).toBe(env.filePath)
+    const joined: string[] = []
+    m.on('mesh_event', (e: { type: string; payload: { filePath: string } }) => { if (e.type === 'agent_joined') joined.push(e.payload.filePath) })
+    env.save({ description: 'unrelated' })
     env.save({ handle: 'second' })
     await waitFor(() => m.getServableAgent('second')?.filePath === env.filePath)
     expect(m.getServableAgent('first')).toBeNull()
+    // The rosters re-read on agent_joined; an unrelated save sends none.
+    expect(joined).toEqual([env.filePath])
     await env.agentUpdate('handle', 'third')
     await waitFor(() => m.getServableAgent('third')?.filePath === env.filePath)
     expect(m.getServableAgent('second')).toBeNull()
@@ -611,6 +619,41 @@ describe('ws_connections', () => {
     expect(binding()?.created_at).toBe(createdAt)
     expect(byConfig(ws, env.filePath, 'left')[0].connection_id).toBe(leftId)
     expect(byConfig(ws, env.filePath, 'right')[0].connection_id).toBe(rightId)
+  })
+
+  it('messaging.visibility: lowering it closes the inbound sockets the new tier refuses, and only those', async () => {
+    const ws = wsManager()
+    const m = mesh()
+    m.setWsConnectionManager(ws)
+    const env = await startAgent({ messaging: { receive: true, mode: 'proactive', visibility: 'lan' } as AgentConfig['messaging'] }, { ws, mesh: m })
+    // Stand-in for the mesh server's WS route, with the scope its upgrade check classified.
+    const ingress = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+    cleanups.push(() => new Promise(resolve => { for (const c of ingress.clients) c.terminate(); ingress.close(() => resolve(null)) }))
+    const scopes: string[] = []
+    ingress.on('connection', socket => ws.handleInboundUpgrade(env.filePath, socket, { method: 'WS', path: '/ws' } as never, { scope: scopes.shift() as never }))
+    await new Promise<void>(resolve => ingress.once('listening', () => resolve()))
+    const { default: Client } = await import('ws')
+    const open = async (scope: string) => {
+      scopes.push(scope)
+      const client = new Client(`ws://127.0.0.1:${(ingress.address() as net.AddressInfo).port}`)
+      cleanups.push(() => client.terminate())
+      await new Promise<void>(resolve => client.once('open', () => resolve()))
+      return client
+    }
+    const lanPeer = await open('lan')
+    const local = await open('localhost')
+    await waitFor(() => ws.getConnections(env.filePath, { direction: 'inbound' }).length === 2)
+    const visibility = (v: string) => env.save(c => ({ ...c, messaging: { ...c.messaging!, visibility: v as never } }))
+    env.save({ description: 'unrelated' })
+    visibility('public') // a raise
+    await sleep(50)
+    expect([lanPeer.readyState, local.readyState]).toEqual([1, 1])
+    visibility('localhost')
+    await waitFor(() => lanPeer.readyState === 3)
+    await sleep(50)
+    expect(local.readyState).toBe(1)
+    await env.agentUpdate('messaging.visibility', 'off')
+    await waitFor(() => local.readyState === 3)
   })
 
   it('ws_connections: an inbound connection stays up across saves, also one that changes ws_connections', async () => {

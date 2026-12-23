@@ -51,6 +51,7 @@ import { withSource } from '../runtime/execution-context'
 import { withAuthorization } from '../runtime/authorization-context'
 import { emitUmbilicalEvent } from '../runtime/emit-umbilical'
 import { LanListeners, LanReach, type LanReachSnapshot } from './lan-reach'
+import { serialQueue } from '../utils/concurrency'
 
 /**
  * Request body limit for the ALF inbox route. Inline attachments travel as
@@ -188,7 +189,7 @@ export class MeshServer {
   private host = '127.0.0.1'
   private bindMode: MeshBindMode = 'loopback'
   /** syncBindMode runs one switch at a time. */
-  private bindModeSync: Promise<void> = Promise.resolve()
+  private readonly bindModeSwitches = serialQueue()
   private running = false
   private starting: Promise<void> | null = null
   private stopping: Promise<void> | null = null
@@ -333,7 +334,7 @@ export class MeshServer {
    * MESH_HOST ('env' mode) never switches.
    */
   syncBindMode(): Promise<void> {
-    const next = this.bindModeSync.then(async () => {
+    return this.bindModeSwitches.run(async () => {
       if (!this.running || !this.server || this.stopping || this.bindMode === 'env') return
       const wanted = this.wantedBindMode()
       if (wanted === this.bindMode) return
@@ -346,9 +347,7 @@ export class MeshServer {
         this.setBindMode('loopback')
         console.log('[MeshServer] LAN mode off: loopback only')
       }
-    })
-    this.bindModeSync = next.catch(err => console.error('[MeshServer] Bind mode switch failed:', err))
-    return next
+    }).catch(err => console.error('[MeshServer] Bind mode switch failed:', err))
   }
 
   private async stopLan(): Promise<void> {
@@ -424,7 +423,7 @@ export class MeshServer {
     // A stop during the imports must not leave a listener behind. The start
     // caller handles its error, and we still close any partially built server.
     if (this.starting) await this.starting.catch(() => {})
-    await this.bindModeSync
+    await this.bindModeSwitches.idle()
     await this.stopLan()
     if (this.server) {
       try {
@@ -622,7 +621,8 @@ export class MeshServer {
         if (typeof value === 'string') headers[key] = value
         else if (Array.isArray(value)) headers[key] = value.join(', ')
       }
-      this.wsConnectionManager.handleInboundUpgrade(agent.filePath, socket, match.route, { url_params, headers })
+      const scope = classifyRemote(request.socket?.remoteAddress)
+      this.wsConnectionManager.handleInboundUpgrade(agent.filePath, socket, match.route, { url_params, headers, scope })
     }
 
     // --- Agent web/api routes (API lambdas, public files, shared files) ---

@@ -81,8 +81,6 @@ interface RegisteredAgent {
   handle: string
   /** The handle asked for (config.handle, else derived from the file) before any collision suffix. */
   wantedHandle: string
-  /** A copy of the saved ws_connections last applied; never the manager's live list. */
-  appliedWsConnections: WsConnectionConfig[]
   config: AgentConfig
   toolRegistry: ToolRegistry
   workspace: AdfWorkspace
@@ -395,7 +393,6 @@ export class MeshManager extends EventEmitter {
       trackedDirRoot,
       handle,
       wantedHandle,
-      appliedWsConnections: structuredClone(config.ws_connections ?? []),
       config,
       toolRegistry,
       workspace,
@@ -521,6 +518,7 @@ export class MeshManager extends EventEmitter {
     const reg = this.registeredAgents.get(filePath)
     if (!reg) return
     const previousTier = reg.config.messaging?.visibility ?? 'localhost'
+    const previousWs = reg.config.ws_connections ?? []
     reg.config = config
 
     void applyConfigSection(reg.workspace, 'handle', () => {
@@ -529,19 +527,20 @@ export class MeshManager extends EventEmitter {
       if (this.handleToFilePath.get(reg.handle) === filePath) this.handleToFilePath.delete(reg.handle)
       reg.handle = this.claimHandle(wanted, filePath)
       reg.wantedHandle = wanted
+      // The rosters (Studio useMesh, runtime feeds) re-read the directory on agent_joined.
+      this.emitMeshEvent({ type: 'agent_joined', payload: { filePath }, timestamp: Date.now() })
     })
 
     void applyConfigSection(reg.workspace, 'ws_connections', () => {
       const next = config.ws_connections ?? []
-      if (isDeepStrictEqual(next, reg.appliedWsConnections)) return
-      const previous = reg.appliedWsConnections
-      reg.appliedWsConnections = structuredClone(next)
-      this.wsConnectionManager?.applyConfigs(filePath, previous, next)
+      if (!isDeepStrictEqual(next, previousWs)) this.wsConnectionManager?.applyConfigs(filePath, previousWs, next)
     })
 
     const tier = config.messaging?.visibility ?? 'localhost'
     if (tier !== previousTier) {
       void applyConfigSection(reg.workspace, 'messaging.visibility', () => {
+        // Inbound sockets opened under the old tier get the upgrade check again.
+        this.wsConnectionManager?.closeInboundRefused(filePath, tier)
         this.emit('agent-visibility-changed', { filePath, visibility: tier })
       })
     }
@@ -2291,7 +2290,6 @@ export class MeshManager extends EventEmitter {
       // Keep the cached registration in step so a later reconcile does not
       // resurrect the pre-write ws_connections; already connected, so applied.
       reg.config = updated
-      reg.appliedWsConnections = structuredClone(list)
     } catch (err) {
       console.warn(`[Mesh] Failed to persist ws_connection "${cfg.id}" for ${filePath}:`, err)
     }

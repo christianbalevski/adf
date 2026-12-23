@@ -42,6 +42,7 @@ import { TapManager } from './tap-manager'
 import { emitUmbilicalEvent } from './emit-umbilical'
 import { withSource } from './execution-context'
 import { destroyUmbilicalBus, ensureWorkspaceUmbilicalBus, type UmbilicalBus } from './umbilical-bus'
+import { serialQueue } from '../utils/concurrency'
 import { applyConfigSection } from './config-apply'
 import {
   createUmbilicalReplayBuffer,
@@ -93,12 +94,8 @@ export function createUmbilicalLifecycleResource(
   let stopped = false
   // start and every applyConfig run one at a time, so a save racing start()
   // applies after it, and one arriving after stop() finds `stopped`.
-  let queue: Promise<void> = Promise.resolve()
-  const enqueue = (step: () => Promise<void>): Promise<void> => {
-    const next = queue.then(step)
-    queue = next.catch(() => {})
-    return next
-  }
+  const queue = serialQueue()
+  const enqueue = (step: () => Promise<void>): Promise<void> => queue.run(step)
 
   const buildReplayBuffer = (bus: UmbilicalBus): void => {
     appliedLog = structuredClone(config.umbilical?.log)
