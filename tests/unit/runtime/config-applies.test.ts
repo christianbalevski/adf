@@ -512,6 +512,28 @@ describe('ws_connections', () => {
     expect(ws.getPendingReconnect(env.filePath, 'a')).toBe(0)
   })
 
+  it('ws_connections: a persist:false connection survives the next unrelated owner save and sys_update_config', async () => {
+    const ws = wsManager()
+    const m = mesh()
+    m.setWsConnectionManager(ws)
+    const saved = await wsPeer()
+    const ephemeral = await wsPeer()
+    const env = await startAgent({ ws_connections: [outbound('saved', saved.url)] }, { ws, mesh: m })
+    await waitFor(() => saved.connections.length === 1)
+    await env.agent.registry.get('ws_connect')!.execute({ id: 'eph', url: ephemeral.url, persist: false }, env.workspace)
+    await waitFor(() => byConfig(ws, env.filePath, 'eph').length === 1)
+    const before = outboundIds(ws, env.filePath)
+    expect(env.workspace.getAgentConfig().ws_connections?.map(c => c.id)).toEqual(['saved'])
+    // Never in the running agent's config either (the config object it registered with).
+    expect(env.agent.executor.getConfig().ws_connections?.map(c => c.id)).toEqual(['saved'])
+    env.save({ description: 'unrelated' })
+    await sleep(50)
+    expect(outboundIds(ws, env.filePath)).toEqual(before)
+    await env.agentUpdate('description', 'unrelated again')
+    await sleep(50)
+    expect(outboundIds(ws, env.filePath)).toEqual(before)
+  })
+
   it('ws_connections: an unrelated save keeps saved, persist:false and ws_connect-saved connections', async () => {
     const ws = wsManager()
     const m = mesh()
