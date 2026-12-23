@@ -13,10 +13,13 @@ import { List } from '../../ui/List'
 import { Modal } from '../../ui/Modal'
 import { truncate } from '../../ui/text'
 import { MAIN_LOOP } from '../../api/types'
-import { catalogEntryForProvider } from '../../../../shared/constants/provider-catalog'
+import * as catalogNs from '../../../../shared/constants/provider-catalog'
+import { cjs } from '../../interop'
 import type { TuiStore } from '../../state/store'
 import type { TuiState } from '../../state/types'
 import type { OverlayProps } from '../types'
+
+const { catalogEntryForProvider } = cjs(catalogNs)
 
 export const MODEL_OVERLAY = 'inspect.model'
 

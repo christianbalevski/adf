@@ -1,6 +1,7 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useCallback } from 'react'
 import { Dialog } from './Dialog'
 import { Button } from '../ui'
+import { useListTables } from '../../hooks/useListTables'
 import { apiFor } from '../../utils/runtime-api'
 
 interface TableInfo {
@@ -29,23 +30,17 @@ export function CloneDialog({ open, onClose, filePath, runtimeId, onCloned }: Cl
   // Non-blocking fixup skips reported by a successful clone (no owner key, locked keys)
   const [warnings, setWarnings] = useState<string[]>([])
 
-  useEffect(() => {
-    if (!open) return
-    setLoading(true)
-    setError(null)
-    setWarnings([])
-    apiFor(runtimeId).listTables(filePath).then((result) => {
-      if (result.error) {
-        setError(result.error)
-        setTables([])
-      } else {
-        setTables(result.tables)
-        // Select all by default, except adf_identity
-        setSelected(new Set(result.tables.filter((t) => t.name !== IDENTITY_TABLE).map((t) => t.name)))
-      }
-      setLoading(false)
-    })
-  }, [open, filePath])
+  useListTables(filePath, (result) => {
+    setLoading(!result)
+    setError(result?.error ?? null)
+    if (!result) {
+      setWarnings([])
+      return
+    }
+    setTables(result.error ? [] : result.tables)
+    // Select all by default, except adf_identity
+    if (!result.error) setSelected(new Set(result.tables.filter((t) => t.name !== IDENTITY_TABLE).map((t) => t.name)))
+  }, { enabled: open, runtimeId })
 
   const toggleTable = useCallback((name: string) => {
     if (REQUIRED_TABLES.has(name)) return

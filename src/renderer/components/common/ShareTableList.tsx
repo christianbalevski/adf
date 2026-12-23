@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
+import { useListTables } from '../../hooks/useListTables'
 import { isShareOptional, SHARE_OPTIONAL_TABLES } from '../../../shared/utils/share-tables'
 
 const LABELS: Record<string, { label: string; note?: string }> = {
@@ -30,14 +31,11 @@ export function ShareTableList({ filePath, unticked, onChange, disabled }: {
 }) {
   const [tables, setTables] = useState<Table[] | null>(null)
   const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    let current = true
-    window.adfApi.listTables(filePath).then(
-      (r) => { if (current) { if (r.error) setError(r.error); else setTables(order(r.tables)) } },
-      (err: unknown) => { if (current) setError(err instanceof Error ? err.message : String(err)) },
-    )
-    return () => { current = false }
-  }, [filePath])
+  useListTables(filePath, (r) => {
+    setError(r?.error ?? null)
+    setTables(r && !r.error ? order(r.tables) : null)
+    // The window's own runtime, as the copy itself.
+  }, { runtimeId: window.adfApi.runtimeId })
 
   if (error) return <p role="alert" className="mt-2 text-[var(--adf-ui-danger)]">Could not list the tables, so the copy has all of them. {error}</p>
   if (!tables) return <p className="mt-2 text-[var(--adf-ui-text-subtle)]">Loading…</p>
