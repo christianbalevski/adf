@@ -113,9 +113,11 @@ infinite loops:
 1. **`exclude_own_origin` (default `true`).** An event the tap's own lambda
    produces is not delivered back to that tap, and neither is one from a
    lambda it calls through `sys_lambda`, at any depth. Only that tap is
-   affected: other taps and stream bindings still get the event. The
-   exclusion ends where new work starts: a turn the tap wakes, a timer or a
-   trigger, and another tap's dispatch.
+   affected: other taps and stream bindings still get the event. Only
+   `sys_lambda` carries the exclusion; any other lambda starts new work, and
+   its events reach the tap: a turn the tap wakes, a timer or a trigger,
+   another tap's dispatch, a WebSocket handler for a connection the tap
+   opened, or middleware.
 2. **`max_rate_per_sec` token bucket.** Backstop for multi-hop loops
    (tap A fires tap B fires tap A, or a turn the tap wakes) and for filter
    mistakes. Overruns are
@@ -130,7 +132,7 @@ A tap subscribed to `"*"` or `"lambda.*"` matches its own invocation because
 tap invocations produce `lambda.started/completed/failed` events.
 `exclude_own_origin` covers the tap's lambda and the lambdas it calls
 through `sys_lambda` — but if the tap starts other work (wakes a turn, sets
-off a trigger or another tap), the lambdas that work runs pass the filter
+off a trigger or another tap, opens a WebSocket), the lambdas that work runs pass the filter
 and fan back through the rate limiter.
 
 The safe pattern is to exclude `lambda.*` explicitly in your `when` clause:
