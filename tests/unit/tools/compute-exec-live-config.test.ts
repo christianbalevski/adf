@@ -11,6 +11,8 @@ function makeConfig(compute: AgentConfig['compute']): AgentConfig {
 }
 
 function setup(podman: Partial<PodmanService>) {
+  podman.useIsolated = (_name, work) => work()
+  podman.isPrepared = () => false
   let config = makeConfig({ enabled: false })
   const inputs = (): ComputeCapabilityInputs => ({
     podmanService: podman as PodmanService,
@@ -42,13 +44,12 @@ describe('compute_exec follows config changes made mid-run', () => {
 
     expect(tool.description).toContain('Commands run in isolated.')
     expect(tool.description).toContain('DISPLAY=:99')
-    // Enabling brings the container up right away, so the Computer tab can show it.
-    await Promise.resolve()
-    expect(ensureIsolatedRunning).toHaveBeenCalledWith('agent-1', AGENT_ID, [], 'C:/agents/agent-1.adf', true)
+    expect(ensureIsolatedRunning).not.toHaveBeenCalled()
 
     const after = await tool.execute({ command: 'hostname' }, {} as any)
     expect(JSON.parse(after.content).target).toBe('isolated')
     expect(execInContainer).toHaveBeenLastCalledWith('adf-agent-1-3f1c9a2e', '/workspace', 'hostname', expect.any(Number))
+    expect(ensureIsolatedRunning).toHaveBeenCalledWith('agent-1', AGENT_ID, [], 'C:/agents/agent-1.adf', true)
     expect(ensureIsolatedRunning).toHaveBeenCalledTimes(1)
   })
 

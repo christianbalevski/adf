@@ -485,7 +485,7 @@ export function StatusBar({ studioOnly = false, onNavigate }: { studioOnly?: boo
           items={[
             ...(navigator.wakeLock ? [{
               label: awake ? 'Allow screen to sleep' : 'Keep screen awake',
-              onSelect: () => useCompactNavigationStore.setState({ awake: !awake }),
+              onSelect: () => useCompactNavigationStore.getState().setAwake(!awake),
             }] : []),
             { label: 'Connections', hint: connection ? `${connection.name}: ${CONNECTION_STATE_LABELS[connection.state]}` : undefined, onSelect: () => openSettings('connection') },
             ...(!multi ? [{ label: 'Networking', hint: meshEnabled ? `Mesh on, ${activeAgentCount} participating agents` : 'Mesh off', onSelect: () => openSettings('networking') }] : []),

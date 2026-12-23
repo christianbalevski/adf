@@ -10,6 +10,8 @@
  * other container failure stays a plain error. Neither ever falls back to
  * running the server on the host.
  */
+import type { PodmanService } from './podman.service'
+import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import type { PodmanAvailability } from '../../shared/types/compute.types'
 import { checkPodmanAvailability } from './podman-bootstrap'
 
@@ -58,4 +60,18 @@ export async function prepareMcpContainer(
   const bin = await podman.findPodman()
   if (!bin) throw new ComputeUnavailableError(needsComputeMessage(serverName, 'Podman is not installed'))
   return bin
+}
+
+/** All three runtimes use the same start path for connect and sign-in.
+ * Placement has already been decided, including a per-server shared pin. */
+export function prepareAgentMcpContainer(
+  podman: Pick<PodmanService, 'findPodman' | 'ensureIsolatedRunning' | 'ensureRunning'>,
+  serverName: string,
+  isolated: boolean,
+  config: AgentConfig,
+  filePath: string,
+): Promise<string> {
+  return prepareMcpContainer(podman, serverName, () => isolated
+    ? podman.ensureIsolatedRunning(config.name, config.id, config.compute?.packages?.pip, filePath, config.compute?.browser !== false)
+    : podman.ensureRunning())
 }

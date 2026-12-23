@@ -1,12 +1,12 @@
+import { startLoopbackTunnel } from './container-loopback'
+export { startLoopbackTunnel } from './container-loopback'
+import { containerEnvFile, containerExec } from './firecracker'
 import { spawn as nodeSpawn } from 'child_process'
 import { inheritableEnv } from '../utils/child-env'
 import { mcpClientFileEnv } from './mcp-server-home'
-import type { ChildProcess } from 'child_process'
 import { homedir, tmpdir } from 'os'
 import { join } from 'path'
 import { existsSync, mkdtempSync, writeFileSync, rmSync } from 'fs'
-import { createServer } from 'net'
-import type { Server, Socket } from 'net'
 import type { McpServerConfig } from '../../shared/types/adf-v02.types'
 import { trackChild, killTree } from '../utils/child-registry'
 import { bundledMcpSpawnEnv, resolveBundledMcpSpawn } from './bundled-mcp-servers'
@@ -115,97 +115,6 @@ export function extractLoopbackPort(authUrl: string): number | null {
     }
   } catch { /* malformed auth URL */ }
   return null
-}
-
-/**
- * In-container half of the loopback tunnel: connects to the callback port on
- * the container's loopback and pipes stdin/stdout. Runs via `node -e` inside
- * the MCP container (node is guaranteed there — it runs npx servers).
- */
-const BRIDGE_SRC =
-  "const net=require('net');const p=+process.argv[1];const s=net.connect(p,'127.0.0.1');" +
-  'process.stdin.pipe(s);s.pipe(process.stdout);' +
-  "const bye=()=>process.exit(0);s.on('close',bye);s.on('error',bye);process.stdin.on('close',bye);process.stdin.on('error',bye);"
-
-/**
- * Ephemeral host→container TCP tunnel for OAuth loopback callbacks: listens
- * on 127.0.0.1:hostPort on the host and bridges each connection into
- * 127.0.0.1:containerPort inside the container via `podman exec node -e`.
- *
- * `ready` rejects plainly on listen errors (EADDRINUSE names the port);
- * `close()` stops listening and reaps live bridges.
- */
-export function startLoopbackTunnel(opts: {
-  podmanBin: string
-  containerName: string
-  hostPort: number
-  containerPort?: number
-  log?: (m: string) => void
-}): { close(): void; ready: Promise<void> } {
-  const { podmanBin, containerName, hostPort } = opts
-  const containerPort = opts.containerPort ?? hostPort
-  const log = opts.log ?? (() => {})
-  const bridges = new Set<ChildProcess>()
-  const sockets = new Set<Socket>()
-
-  const server: Server = createServer((socket) => {
-    const bridge = nodeSpawn(podmanBin, ['exec', '-i', containerName, 'node', '-e', BRIDGE_SRC, String(containerPort)], {
-      stdio: ['pipe', 'pipe', 'ignore'],
-      windowsHide: true,
-    })
-    bridges.add(bridge)
-    sockets.add(socket)
-    socket.pipe(bridge.stdin!)
-    bridge.stdout!.pipe(socket)
-    const teardown = () => {
-      bridges.delete(bridge)
-      sockets.delete(socket)
-      try { socket.destroy() } catch { /* already gone */ }
-      try { bridge.kill() } catch { /* already gone */ }
-    }
-    socket.on('close', teardown)
-    socket.on('error', teardown)
-    bridge.on('close', teardown)
-    bridge.on('error', teardown)
-    // .pipe() attaches no error handler to its destination: a bridge that
-    // exits mid-transfer (the normal OAuth shape — the in-container listener
-    // answers and closes) raises EPIPE on stdin, and an unhandled stream
-    // 'error' would crash the whole process.
-    bridge.stdin!.on('error', teardown)
-    bridge.stdout!.on('error', teardown)
-  })
-
-  const ready = new Promise<void>((resolve, reject) => {
-    let listening = false
-    server.on('error', (err: NodeJS.ErrnoException) => {
-      if (listening) {
-        // Post-bind errors are rare on a bound server; log rather than crash.
-        log(`[MCP] Auth tunnel listener error on 127.0.0.1:${hostPort}: ${err.message}`)
-        return
-      }
-      reject(new Error(
-        err.code === 'EADDRINUSE'
-          ? `Cannot listen on 127.0.0.1:${hostPort} for the MCP auth callback — another process is already using that port. Free the port (or pass a different auth_port matching the server's redirect URI) and retry.`
-          : `Cannot listen on 127.0.0.1:${hostPort} for the MCP auth callback: ${err.message}`,
-      ))
-    })
-    server.listen(hostPort, '127.0.0.1', () => {
-      listening = true
-      log(`[MCP] Auth tunnel: forwarding 127.0.0.1:${hostPort} (host) → 127.0.0.1:${containerPort} (${containerName})`)
-      resolve()
-    })
-  })
-
-  return {
-    ready,
-    close() {
-      try { server.close() } catch { /* already closed */ }
-      for (const socket of sockets) { try { socket.destroy() } catch { /* ignore */ } }
-      for (const bridge of bridges) { try { bridge.kill() } catch { /* ignore */ } }
-      sockets.clear()
-      bridges.clear()
-    },
-  }
 }
 
 export async function runMcpAuthPreflight(
@@ -343,10 +252,10 @@ export async function runMcpAuthPreflight(
     // precedence the -e flags had.
     envFileDir = mkdtempSync(join(tmpdir(), 'adf-mcp-authenv-'))
     const envFilePath = join(envFileDir, 'env')
-    const envFileBody = Object.entries(containerEnv).map(([k, v]) => `${k}=${v}`).join('\n') + '\n'
+    const envFileBody = containerEnvFile(c.containerName, Object.entries(containerEnv))
     writeFileSync(envFilePath, envFileBody, { mode: 0o600 })
     spawnCmd = c.podmanBin
-    spawnArgs = ['exec', '-i', '--env-file', envFilePath, c.containerName, c.command, ...c.args, ...(opts.authArgs ?? [])]
+    spawnArgs = containerExec(c.containerName, [c.command, ...c.args, ...(opts.authArgs ?? [])], { interactive: true, envFile: envFilePath })
     // The podman client itself runs host-side and needs the host env (PATH,
     // machine connection); none of it is forwarded into the container.
     spawnEnv = inheritableEnv()
@@ -424,6 +333,8 @@ export async function runMcpAuthPreflight(
   // reach the browser) and headless; on this computer with a dialog, the
   // server opens the browser itself and the dialog offers the link again.
   const autoOpen = !!opts.container || !io.waitForUser
+  let failTunnel: (error: unknown) => void
+  let callbackReady = !opts.container
   let authUrlOpened = false
   let scrapedUrl: string | null = null
   let graceElapsed = false
@@ -443,12 +354,17 @@ export async function runMcpAuthPreflight(
             try {
               await startTunnel(port)
             } catch (err) {
-              log(`[MCP] Auth tunnel failed: ${err instanceof Error ? err.message : String(err)} — the OAuth callback will not reach the container.`)
+              // Opening the URL would deliver the authorization code to
+              // whichever process already owns the callback port.
+              failTunnel(err)
+              return
             }
           } else {
             log('[MCP] Auth preflight: no loopback callback detected in auth URL — proceeding without a tunnel (device-code flows need none)')
           }
         }
+        if (tunnelClosed || processState.earlyExit) return
+        callbackReady = true
         log(`[MCP] Auth preflight: opening auth URL in browser: ${url}`)
         await Promise.resolve(io.openUrl(url))
       })().catch(() => { /* best effort */ })
@@ -504,9 +420,10 @@ export async function runMcpAuthPreflight(
         cleanupEnvFile()
         fn()
       }
+      failTunnel = error => settle(() => reject(error))
       const timer = setTimeout(() => {
         const minutes = Math.round(timeoutMs / 60_000)
-        const urlHint = scrapedUrl && !io.waitForUser
+        const urlHint = callbackReady && scrapedUrl && !io.waitForUser
           ? ` Authorization URL: ${scrapedUrl} — complete it in a browser, then call mcp_restart.`
           : ''
         settle(() => reject(new Error(io.waitForUser
@@ -518,7 +435,7 @@ export async function runMcpAuthPreflight(
       // The dialog appears once the command has survived the startup grace.
       const dialogTimer = setTimeout(() => {
         if (!io.waitForUser || settled) return
-        void io.waitForUser({ serverName, authUrl: () => scrapedUrl, signal: finished.signal })
+        void io.waitForUser({ serverName, authUrl: () => callbackReady ? scrapedUrl : null, signal: finished.signal })
           .catch((err) => log(`[MCP] Sign-in dialog for "${serverName}" failed: ${err instanceof Error ? err.message : String(err)}`))
           .then(() => settle(() => reject(new Error(`Sign-in to "${serverName}" was cancelled. It is not signed in.`))))
       }, graceMs)
