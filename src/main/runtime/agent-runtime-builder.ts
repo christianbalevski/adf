@@ -60,7 +60,7 @@ import { createHeadlessMcpAuthPreflight, type McpAuthPreflightRunner } from '../
 import { materializeCredentialFiles, writeBackCredentialFiles, containerCredentialTarget, type CredentialFileTarget } from '../services/mcp-credential-files'
 import { inheritableEnv } from '../utils/child-env'
 import { mcpContainerHomeEnv, mcpHostHomeEnv, mcpServerContainerHome, mcpServerCredentials, mcpServerHostHome } from '../services/mcp-server-home'
-import { AgentKeystoreOAuthStore, resolveOAuthStoreForConnect, type McpAppOAuthStore } from '../services/mcp-oauth-store'
+import { AgentKeystoreOAuthStore, type McpAppOAuthStore } from '../services/mcp-oauth-store'
 import { buildOAuthProviderFactory, gateInteractiveOAuthSignIn, MCP_OAUTH_AUTHORIZE_APPROVAL } from '../services/mcp-oauth-connect'
 import { runMcpHttpOAuthFlow, type McpHttpOAuthIO } from '../services/mcp-http-oauth'
 import { canonicalizeServerUrl, type McpOAuthStore } from '../services/mcp-oauth.types'
@@ -128,8 +128,8 @@ export interface BuildAgentRuntimeOptions {
    */
   derivedKey?: Buffer | null
   /**
-   * Prompt settings as the host read them for this start (Studio reads them
-   * at every AGENT_START, so a settings change applies to the next start).
+   * Prompt settings as the host read them for this start, so a settings change
+   * applies to the next start.
    * Absent: the prompts the builder was constructed with.
    */
   prompts?: AgentRuntimePrompts
@@ -219,10 +219,7 @@ interface McpRuntime {
 /**
  * Builds a fully wired headless agent runtime.
  *
- * This is daemon-first extraction of the runtime setup that Studio currently
- * performs inside BackgroundAgentManager. Studio keeps its existing path for
- * now; the daemon uses this builder so parity can grow without renderer/IPC
- * churn.
+ * The one path that builds an agent's runtime (RuntimeService).
  */
 export class AgentRuntimeBuilder {
   // Once discovery can outlive a build, the file scan's worker count no
@@ -278,10 +275,9 @@ export class AgentRuntimeBuilder {
     const keyRef: DerivedKeyRef = { current: opts.derivedKey ?? null }
     if (keyRef.current) emitAgentDerivedKeyChanged(workspace, keyRef.current)
 
-    // Inbox and stream-binding declarations, in the running config and the
-    // file — the same shared helper both Studio hosts call.
+    // Inbox and stream-binding declarations, in the running config and the file.
     ensureCoreToolDeclarations(config, workspace, filePath ?? config.id)
-    // Backward compat, running config only (as Studio): container_exec →
+    // Backward compat, running config only: container_exec →
     // compute_exec. AdfDatabase migrates the stored declaration on open.
     const legacyComputeDecl = config.tools.find(t => t.name === 'container_exec')
     if (legacyComputeDecl) legacyComputeDecl.name = 'compute_exec'
@@ -334,9 +330,8 @@ export class AgentRuntimeBuilder {
       }
       streamBindingManager?.stopAll('agent_stopped')
       if (this.podmanService) {
-        // Parity with Studio background teardown: drop this agent from the
-        // compute environment's active set so the daemon never leaks
-        // activeAgentIds across load/unload cycles.
+        // Drop this agent from the compute environment's active set so the
+        // daemon never leaks activeAgentIds across load/unload cycles.
         try { this.podmanService.unregisterAgent(config.id) } catch { /* best effort */ }
         cleanupPromises.push(this.podmanService.releaseIsolated(config.name, config.id))
       }
@@ -360,9 +355,8 @@ export class AgentRuntimeBuilder {
         registry.initialDiscovery = Promise.allSettled(pending).then(() => { registry.initialDiscovery = undefined })
       }
 
-      // StreamBindingManager is keyed by the stable agent id (config.id) —
-      // parity with the Studio background path, and the id the podman compute
-      // registry tracks.
+      // StreamBindingManager is keyed by the stable agent id (config.id), the
+      // id the podman compute registry tracks.
       streamBindingManager = this.registerStreamBindingTools(registry, workspace, config, config.id, filePath ?? config.id)
       this.wireFetchMiddleware(registry, workspace, agentId, adfCallHandler)
       const sysGetConfigTool = registry.get('sys_get_config') as SysGetConfigTool | undefined
@@ -372,10 +366,9 @@ export class AgentRuntimeBuilder {
         ? new SystemScopeHandler(workspace, this.codeSandboxService, adfCallHandler, agentId)
         : null
 
-      // Umbilical bus + taps + agent.loaded/unloaded + adapter/MCP bridges.
-      // Shared with both Studio hosts (runtime/umbilical-lifecycle.ts) so all
-      // three produce the same ordered event stream. Listed FIRST so its start
-      // runs before every other resource and its stop runs last.
+      // Umbilical bus + taps + agent.loaded/unloaded + adapter/MCP bridges
+      // (runtime/umbilical-lifecycle.ts). Listed FIRST so its start runs before
+      // every other resource and its stop runs last.
       const umbilical = createUmbilicalResources({
         agentId: config.id,
         workspace,
@@ -404,11 +397,9 @@ export class AgentRuntimeBuilder {
         adapterManager: adapterRuntime.manager,
         codeSandboxService: this.codeSandboxService,
         mcpManager: mcpRuntime.manager,
-        streamBindingManager,
         // The umbilical lifecycle creates the TapManager in its start(), so the
-        // handle reads it late — parity with both Studio hosts.
+        // handle reads it late.
         getTapManager: () => umbilical.lifecycle.getTapManager(),
-        scratchDir: mcpRuntime.scratchDir,
         resources: [
           ...umbilical.resources,
           { name: 'daemon-runtime-resources', stop: cleanup },
@@ -435,10 +426,8 @@ export class AgentRuntimeBuilder {
           },
           // Fires for every config change routed through applyConfigChange:
           // the agent's own sys_update_config / loop_manage and the daemon's
-          // config writes (RuntimeService.setAgentConfig). The Studio hosts do
-          // the same four things in their onConfigChanged and the Agents-screen
-          // save: mesh copy, MCP reconcile, adapter reconcile (file rename is
-          // RuntimeService's).
+          // config writes (RuntimeService.setAgentConfig): mesh copy, MCP
+          // reconcile, adapter reconcile (file rename is RuntimeService's).
           onConfigChanged: async (updatedConfig) => {
             emitAgentConfigChanged(workspace, updatedConfig)
             // Fire-and-forget like Studio: a container spawn must never block
@@ -464,7 +453,7 @@ export class AgentRuntimeBuilder {
       })
       // Late MCP connects (background retry after a failed initial connect, or
       // auto-restart after a drop) must register their tools exactly like
-      // initial success — parity with the Studio foreground listener.
+      // initial success.
       // syncDiscoveredMcpTools is idempotent, so re-discovery of an
       // already-registered server does not duplicate.
       //
@@ -630,9 +619,8 @@ export class AgentRuntimeBuilder {
     keyRef: DerivedKeyRef,
     background?: Promise<unknown>[],
   ): Promise<McpRuntime> {
-    // Create the manager unconditionally (parity with the Studio foreground and
-    // background paths): mcp_install must be able to connect a server even when
-    // the agent started with zero configured servers.
+    // Create the manager unconditionally: mcp_install must be able to connect a
+    // server even when the agent started with zero configured servers.
     const scratchDir = createScratchDir(filePathOrId)
     // OAuth (http) connect: attach + silently refresh the agent-sealed token.
     // The connect itself never opens a browser: an absent token surfaces the
@@ -641,7 +629,7 @@ export class AgentRuntimeBuilder {
     // interactive sign-in runs BEFORE the connect, from an agent call only
     // (prepareHttpOAuth). Reads use the agent's current derived key.
     const oauthProviderFactory = buildOAuthProviderFactory((cfg) =>
-      resolveOAuthStoreForConnect({ agentStore: new AgentKeystoreOAuthStore(workspace, cfg.name, keyRef.current) }),
+      new AgentKeystoreOAuthStore(workspace, cfg.name, keyRef.current),
     )
     const manager = new McpClientManager(scratchDir, oauthProviderFactory)
     const initialConnections = new Map<string, AbortController>()
@@ -759,8 +747,8 @@ export class AgentRuntimeBuilder {
         const containerCmd = resolveContainerCommand(connCfg)
         const isolated = shouldIsolate(freshConfig) && !isServerForceShared(connCfg)
         location = isolated ? 'isolated container' : 'shared container'
-        // Why a host-preferring server runs in a container (Studio foreground
-        // parity: mcp_install / mcp_restart report it to the agent).
+        // Why a host-preferring server runs in a container (mcp_install /
+        // mcp_restart report it to the agent).
         hostDenied = hostDenialReason(connCfg.name, connCfg, freshConfig, computeSettings) ?? undefined
         // Fail plainly — never silently fall back to host execution when
         // routing decided this server must be containerized.
@@ -785,7 +773,7 @@ export class AgentRuntimeBuilder {
         if (signal.aborted) return stopped
         if (podmanBin) {
           // Browser-dependent MCP servers need the container's browser
-          // runtime env — parity with the Studio foreground connect path.
+          // runtime env.
           let browserEnv: Record<string, string> = {}
           try { browserEnv = await this.podmanService.getBrowserRuntimeEnv(containerName) } catch { /* best effort */ }
           if (signal.aborted) return stopped
@@ -880,7 +868,7 @@ export class AgentRuntimeBuilder {
 
     // --- Live MCP reconcile ----------------------------------------------------
     // Connect servers newly added to the config and disconnect removed ones
-    // WITHOUT restarting the agent (Studio foreground reconcileMcpServers). The
+    // WITHOUT restarting the agent. The
     // host's onConfigChanged drives it for both an agent's sys_update_config and
     // the daemon's config writes. `previousReconciled` is the diff's "before"
     // side: the workspace already holds the new config when either fires.
@@ -993,7 +981,7 @@ export class AgentRuntimeBuilder {
     }
 
     // The owner's restart / connect-after-attach (POST /agents/:id/mcp/servers/:name/restart).
-    // Not interactive: Studio's owner restart reuses the stored connection and never prompts.
+    // Not interactive: the owner's restart reuses the stored connection and never prompts.
     registerMcpConnector(manager, (serverName, reason = 'Owner restart') => connectCurrent(serverName, reason, { interactive: false }))
 
     // Register the MCP management tools UNCONDITIONALLY — declared/enabled
@@ -1097,7 +1085,7 @@ export class AgentRuntimeBuilder {
         }
       }
 
-      // Onto a fresh read, as Studio's foreground start syncs MCP tools: the
+      // Onto a fresh read: the
       // start-time config must not overwrite a config write made while the
       // servers connected (the start window, design §6.1 row 24).
       if (disabled.size) {
@@ -1138,8 +1126,7 @@ export class AgentRuntimeBuilder {
       else await discovery
     } catch (err) {
       // Setup-level failure (not a single server): keep the manager and its
-      // scratch dir — parity with both Studio hosts — so mcp_install can
-      // still hot-load. Per-server failures are already isolated above.
+      // scratch dir so mcp_install can still hot-load. Per-server failures are already isolated above.
       console.error(`[AgentRuntimeBuilder][MCP] setup failed for ${config.name} — keeping the MCP manager for later installs:`, err)
       try { workspace.insertLog('error', 'mcp', 'setup_failed', null, String(err instanceof Error ? err.message : err).slice(0, 200)) } catch { /* ignore */ }
     }
@@ -1148,16 +1135,15 @@ export class AgentRuntimeBuilder {
 
   /**
    * Interactive HTTP-OAuth sign-in for an http+oauth server, before its
-   * connect (Studio foreground captureAttachedOAuthToken, background
-   * maybeGateBackgroundOAuthSignIn).
+   * connect.
    *
    * 1. Capture-on-attach: with an app-level store, a token signed in there is
    *    sealed into this agent first, so the silent connect finds it.
    * 2. With a live executor (an agent's mcp_install / mcp_restart, or a
    *    reconcile after its config write) and no stored token: the shared
-   *    consent gate raises the same `mcp_oauth_signin` HIL request as Studio.
+   *    consent gate raises the `mcp_oauth_signin` HIL request.
    * 3. On approval the flow runs here, with this process's loopback callback.
-   *    Where Studio opens the browser itself, the daemon raises a second HIL
+   *    The daemon opens no browser itself: it raises a second HIL
    *    request, `mcp_oauth_authorize`, whose input carries the authorize URL;
    *    the client opens it. It stays pending until the callback lands or the
    *    flow ends: approving means "opened" and re-raises it, denying cancels
@@ -1431,9 +1417,8 @@ export class AgentRuntimeBuilder {
 
   /**
    * The owner unlocked (Buffer) or locked (null) the agent's legacy-password
-   * keystore after it started. Studio holds the key before a start (FILE_OPEN
-   * asks for the password), so its consumers read it from the first connect;
-   * the daemon loads first and unlocks later, so this updates the key every
+   * keystore after it started. An agent can load first and be unlocked later
+   * (autostart), so this updates the key every
    * builder-created consumer reads (MCP env, credential files and OAuth store,
    * channel adapters, AdfCallHandler identity and signing), hands it to the
    * mesh registration, and restarts the consumers that could not read their
@@ -1615,7 +1600,7 @@ export class AgentRuntimeBuilder {
   }
 }
 
-export function describeHostEnv(): string {
+function describeHostEnv(): string {
   try {
     const env = resolveHostEnv()
     return `Host environment (target='host'): ${env.osLabel} ${env.release}, shell: ${env.shell.label} (${env.shell.family}). Adjust commands to match the host OS and shell when targeting 'host'.`
@@ -1650,7 +1635,7 @@ export function detectLockedEnvelopes(workspace: AdfWorkspace): string[] {
  * Adapter credentials live only in the agent's identity, so there is no
  * fallback: starting such an adapter would fail fast and never recover.
  */
-export function adapterCredentialsLocked(
+function adapterCredentialsLocked(
   workspace: AdfWorkspace,
   adapterType: string,
   derivedKey: Buffer | null,
@@ -1676,7 +1661,7 @@ export const CREDENTIALS_UNLOCK_HINT =
  * message: startAdapter records the error status/log without ever attempting
  * a real connection.
  */
-export function createLockedCredentialsAdapter(adapterType: string): ChannelAdapter {
+function createLockedCredentialsAdapter(adapterType: string): ChannelAdapter {
   const error = `${LOCKED_ADAPTER_ERROR_PREFIX} — envelope-sealed credentials for "${adapterType}" cannot be decrypted in this process. ${CREDENTIALS_UNLOCK_HINT} The adapter restarts automatically once they unlock.`
   return {
     start: async () => { throw new Error(error) },
@@ -1690,7 +1675,7 @@ export function createLockedCredentialsAdapter(adapterType: string): ChannelAdap
 /**
  * Seal an app-level OAuth record into the agent keystore, stamped with the
  * canonical server URL (the agent store is keyed by server NAME and refuses a
- * token minted for another endpoint). Same contract as captureOAuthToAgent,
+ * token minted for another endpoint). Same contract as DaemonAppOAuthStore,
  * for the app store's view of one server (`forServer(name)`). Returns false
  * when the app store holds nothing for it.
  */

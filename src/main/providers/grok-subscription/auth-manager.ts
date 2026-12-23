@@ -32,19 +32,6 @@ function decodeJwtPayload(token: string): Record<string, unknown> {
   }
 }
 
-async function openExternal(url: string): Promise<void> {
-  try {
-    const electron = require('electron') as { shell?: { openExternal?: (url: string) => Promise<unknown> } }
-    if (electron.shell?.openExternal) {
-      await electron.shell.openExternal(url)
-      return
-    }
-  } catch {
-    // Running outside Electron (daemon/CLI). Fall through and print the URL.
-  }
-  console.log(`[Grok Auth] Open this URL to sign in: ${url}`)
-}
-
 interface TokenResponse {
   access_token: string
   refresh_token?: string
@@ -129,9 +116,8 @@ class GrokAuthManager {
   }
 
   /**
-   * Re-read the token file, picking up writes from the other process. Studio
-   * and the daemon share one file. See the ChatGPT manager for the full
-   * rationale on why this never trusts a cache.
+   * Re-read the token file, picking up writes from other processes. See the
+   * ChatGPT manager for why this never trusts a cache.
    */
   private syncFromDisk(): TokenSet | null {
     const tokens = readTokens()
@@ -146,11 +132,6 @@ class GrokAuthManager {
   private persist(tokens: TokenSet): void {
     writeTokens(tokens)
     this.cachedTokens = tokens
-  }
-
-  async startAuthFlow(): Promise<void> {
-    const flow = await this.startAuthFlowDetached()
-    await flow.completion
   }
 
   async startAuthFlowDetached(): Promise<GrokAuthFlow> {
@@ -179,7 +160,7 @@ class GrokAuthManager {
     // verification_uri_complete has the user_code pre-filled — prefer it so the
     // user only has to confirm, not type the code.
     const openUrl = device.verification_uri_complete ?? device.verification_uri
-    await openExternal(openUrl)
+    console.log(`[Grok Auth] Open this URL to sign in: ${openUrl}`)
 
     const completion = (async () => {
       try {
@@ -257,9 +238,9 @@ class GrokAuthManager {
   }
 
   /**
-   * Re-check the file after winning the in-process refresh lock — Studio may
-   * have refreshed while this call queued, and xAI may rotate the refresh
-   * token, which would leave our copy dead.
+   * Re-check the file after winning the in-process refresh lock — another
+   * process may have refreshed while this call queued, and xAI may rotate the
+   * refresh token, which would leave our copy dead.
    */
   private async refreshIfStillNeeded(tokens: TokenSet): Promise<string> {
     const fresh = this.syncFromDisk()
@@ -292,7 +273,7 @@ class GrokAuthManager {
 
       data = await response.json() as TokenResponse
     } catch (err) {
-      // A failure here may just mean another surface rotated the refresh token
+      // A failure here may just mean another process rotated the refresh token
       // between our disk check and this request. Look once more before
       // destroying what could be a perfectly live session.
       const fresh = this.syncFromDisk()

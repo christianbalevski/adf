@@ -181,6 +181,7 @@ export function mergeHistory(existing: TranscriptItem[], incoming: TranscriptIte
   })
   const historyTools = new Set<string>()
   const historyCommands = new Set(history.flatMap(item => item.kind === 'context' && item.ownerCommand ? [item.ownerCommand.id] : []))
+  const historySeqs = new Set(history.map(item => item.seq))
   const historyTexts = new Map<string, number>()
   const countText = (key: string) => historyTexts.set(key, (historyTexts.get(key) ?? 0) + 1)
   for (const item of history) {
@@ -205,7 +206,8 @@ export function mergeHistory(existing: TranscriptItem[], incoming: TranscriptIte
       case 'thinking':
         return !consume(`${item.kind}:${item.text.trim()}`)
       case 'context':
-        return !!item.ownerCommand && !historyCommands.has(item.ownerCommand.id)
+        // Injected context has its row's seq: it stays when this page was read before the row.
+        return item.ownerCommand ? !historyCommands.has(item.ownerCommand.id) : item.seq !== undefined && !historySeqs.has(item.seq)
       case 'ask':
         return !consume(`ask:${askKey(item.questions)}`)
       default:
@@ -238,8 +240,9 @@ export function prependHistory(existing: TranscriptItem[], older: TranscriptItem
   }
   const merged = new Set<TranscriptItem>()
   const commands = new Set(older.flatMap(item => item.kind === 'context' && item.ownerCommand ? [item.ownerCommand.id] : []))
+  const olderSeqs = new Set(older.map(item => item.seq))
   for (const item of existing) {
-    if (item.local && item.kind === 'context' && item.ownerCommand && commands.has(item.ownerCommand.id)) {
+    if (item.local && item.kind === 'context' && (item.ownerCommand ? commands.has(item.ownerCommand.id) : item.seq !== undefined && olderSeqs.has(item.seq))) {
       merged.add(item)
       ids.delete(item.id)
     }
@@ -276,6 +279,18 @@ export function finalizeStreaming(items: TranscriptItem[]): TranscriptItem[] {
 /** The streaming assistant item, cut off by an interrupt. */
 function markInterrupted(items: TranscriptItem[]): TranscriptItem[] {
   return items.map(item => (item.kind === 'assistant' && item.streaming ? { ...item, interrupted: true } : item))
+}
+
+/** Add a row written while a model call streams: it precedes the assistant row that text becomes. */
+export function insertBeforeStream(items: TranscriptItem[], item: TranscriptItem): TranscriptItem[] {
+  let at = items.length
+  const last = items[at - 1]
+  if (last && (last.kind === 'assistant' || last.kind === 'thinking') && last.streaming) {
+    at--
+    // The thinking ahead of the streaming text is part of the same row.
+    while (at > 0 && items[at - 1].local && items[at - 1].kind === 'thinking') at--
+  }
+  return cap([...items.slice(0, at), item, ...items.slice(at)])
 }
 
 function cap(items: TranscriptItem[]): TranscriptItem[] {

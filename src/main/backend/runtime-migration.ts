@@ -4,7 +4,7 @@ import { readRemotesAsync, remotesFilePath, type SavedRemote } from '../cli/remo
 import { LOCAL_RUNTIME, type RuntimeId } from '../../shared/runtime-tag'
 import { writeJsonAtomicAsync } from '../utils/atomic-json'
 import { AGENT_WINDOWS_KEY, type SavedAgentWindow } from './agent-windows'
-import type { BootBackend, StudioBackendConfig } from './backend-config'
+import { backendFileContents, type BootBackend, type StudioBackendConfig } from './backend-config'
 import { runtimeSlot } from './connections'
 import { clientSettingsPath } from './daemon-mode/settings'
 import { runtimeOrder, savedRuntimeId, SLOT_RUNTIME } from './daemon-mode/runtime-manager'
@@ -28,7 +28,7 @@ import { runtimeOrder, savedRuntimeId, SLOT_RUNTIME } from './daemon-mode/runtim
  *
  * Each file is written atomically, before any connector.
  *
- * A file in `mode: local` or `mode: embedded` is never read here, and no file
+ * A file in `mode: local` is never read here, and no file
  * of a local-only install is written (M11). Electron-free.
  */
 
@@ -113,7 +113,7 @@ export async function migrateRemoteMode(boot: BootBackend, saved: Record<string,
     return { runtime, written: false, notice: migrationNotice(runtime) }
   }
   try {
-    await writeJsonAtomicAsync(boot.configPath, next)
+    await writeJsonAtomicAsync(boot.configPath, backendFileContents({ ...boot, remoteModePending: null }, next))
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     log.warn(`[Backend] Could not write the migrated ${boot.configPath} (${message}); this launch runs Local with ${what}, and the next launch migrates it again`)
@@ -285,8 +285,7 @@ function clientKeysInMemory(config: Pick<StudioBackendConfig, 'remote'>, runtime
  * connections, and Settings → Connections says so.
  *
  * Null when the file is not in remote mode (a client file still marked
- * `remoteModeMigrated` is unmarked), or the launch runs Inside Studio (it
- * leaves both files for the next launch).
+ * `remoteModeMigrated` is unmarked).
  */
 export async function migrateRemoteModeInstall(boot: BootBackend, userDataDir: string, saved: Record<string, SavedRemote>, log: Log = console, opts: { savedUnreadable?: string | null } = {}): Promise<RemoteModeMigration | null> {
   if (boot.config.mode !== 'remote') {
@@ -294,7 +293,6 @@ export async function migrateRemoteModeInstall(boot: BootBackend, userDataDir: s
     await markClientFile(userDataDir, false, log)
     return null
   }
-  if (boot.mode !== 'local') return null
   const legacy = boot.config
   const runtime = remoteModeRuntime(legacy, saved)
   const clientWrite = await migrateRemoteModeClientFile(userDataDir, legacy, runtime, saved, log, { mark: true })

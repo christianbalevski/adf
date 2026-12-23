@@ -86,6 +86,42 @@ describe('client-session frames for the terminal app', () => {
     expect(clientFrameEffects({ kind: 'push', cursor: 1, agentId: null, filePath: null, topic: 'daemon_orphan_hold', payload: { holding: true, reason: 'studio closed', sessions: 1 } } as ClientFrame).notice).toEqual({ text: expect.stringContaining('studio closed'), level: 'warn' })
   })
 
+  describe('loop_inject context', () => {
+    const key = transcriptKey(AGENT, 'critic')
+    const text = (body: string) => `[Context: notes | loop_inject=v2 | origin=lambda:x.ts] ${body}`
+    const inject = (seq: number, body: string) => clientFrameEffects(exec('context_injected', { category: 'notes', origin: 'lambda:x.ts', delivery: 'next_boundary', seq, content: text(body) }, { loop: 'critic' }))
+    const row = (seq: number, body: string, at = 5) => ({ seq, role: 'user' as const, content_json: [{ type: 'text' as const, text: text(body) }], created_at: at })
+    const loaded = () => reduce(initialState('http://127.0.0.1:7385'), { type: 'agents/loaded', agents: [{ id: AGENT, filePath: null, name: 'agent-1', handle: 'agent-1', autostart: false }] })
+    const add = (state: TuiState, seq: number, body: string) => reduce(state, { type: 'transcript/injected', key, item: inject(seq, body).injected!.item })
+
+    it('is one item live and after a history read, whichever comes first', () => {
+      const history = { type: 'transcript/history', key, entries: [row(4, 'a')], total: 1, offset: 0, mode: 'replace' } as TuiAction
+      const live = add(loaded(), 4, 'a')
+      expect(live.transcripts[key].items).toEqual([expect.objectContaining({ kind: 'context', category: 'injected', text: 'a', seq: 4 })])
+      const [shown] = live.transcripts[key].items
+      const reread = reduce(live, history)
+      expect(reread.transcripts[key].items).toHaveLength(1)
+      expect(reread.transcripts[key].items[0]).toEqual({ ...shown, id: reread.transcripts[key].items[0].id, local: undefined })
+      expect(add(reduce(loaded(), history), 4, 'a').transcripts[key].items).toHaveLength(1)
+      // A page read before the row was written does not drop it; an older page that has it does not repeat it.
+      const ahead = reduce(add(loaded(), 5, 'b'), { ...history, entries: [row(4, 'a', 4)] } as TuiAction)
+      expect(ahead.transcripts[key].items.map(i => i.seq)).toEqual([4, 5])
+      const older = reduce(add(loaded(), 5, 'b'), { ...history, entries: [row(5, 'b')], mode: 'prepend' } as TuiAction)
+      expect(older.transcripts[key].items.map(i => i.seq)).toEqual([5])
+    })
+
+    it('goes before the text that is streaming', () => {
+      const streaming = reduce(loaded(), { type: 'events', frames: clientFrameEffects(exec('text_delta_batch', { deltas: ['Hel'] }, { loop: 'critic' })).frames })
+      const after = reduce(add(streaming, 4, 'a'), { type: 'events', frames: clientFrameEffects(exec('text_delta_batch', { deltas: ['lo'] }, { loop: 'critic' })).frames })
+      expect(after.transcripts[key].items.map(i => (i as { text: string }).text)).toEqual(['a', 'Hello'])
+    })
+
+    it('an unfocused agent\'s reduced frame rereads the loop; other context stays with history', () => {
+      expect(clientFrameEffects(exec('context_injected', { category: 'notes', delivery: 'next_boundary', seq: 4, size: 900 }, { loop: 'critic', stripped: 'stub' }))).toEqual({ frames: [], reload: { agentId: AGENT, loop: 'critic' } })
+      expect(clientFrameEffects(exec('context_injected', { category: 'system_prompt', content: 'You are', seq: 1 }))).toEqual({ frames: [] })
+    })
+  })
+
   it('chat_updated reloads that loop; host and push frames need nothing here', () => {
     expect(clientFrameEffects(exec('chat_updated', { uiLog: [] }, { loop: 'critic' })).reload).toEqual({ agentId: AGENT, loop: 'critic' })
     expect(clientFrameEffects({ kind: 'host', cursor: 1, agentId: AGENT, filePath: null, type: 'agent_started', payload: {}, timestamp: 1 } as ClientFrame)).toEqual({ frames: [] })

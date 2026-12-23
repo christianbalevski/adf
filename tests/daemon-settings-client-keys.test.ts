@@ -29,7 +29,7 @@ describe('FileSettingsStore and client keys', () => {
     expect(onDisk(path).meshEnabled).toBe(false)
   })
 
-  it('keeps client keys the file holds (embedded Studio shares the file), and writes one set through the store', () => {
+  it('keeps client keys the file holds (a Studio 0.8.x in embedded mode shares the file), and writes one set through the store', () => {
     const path = file({ theme: 'dark' })
     const store = new FileSettingsStore(path)
     store.set('meshEnabled', true)

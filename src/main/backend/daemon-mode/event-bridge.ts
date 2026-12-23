@@ -19,18 +19,17 @@ import type { DaemonModeSession } from './session'
  *   failures are not repeated: RuntimeService emitted the `error` executor
  *   event already (W1-A, D5.1).
  * - Every other agent: `executor` and `host` frames go through the pure
- *   background mapping shared with the background agent manager
- *   (background-event-mapping.ts, W1-F) into `BackgroundEventBatcher`, i.e.
- *   BACKGROUND_AGENT_EVENT_BATCH exactly as embedded batches it.
+ *   background mapping (runtime/background-event-mapping.ts, W1-F) into
+ *   `BackgroundEventBatcher`, which sends BACKGROUND_AGENT_EVENT_BATCH.
  * - `push` frames go to the channel PUSH_TOPICS names, or run its action
- *   (`adf_file_created`: embedded's notifyAdfFileCreated; `daemon_orphan_hold`:
- *   a notice).
+ *   (`adf_file_created`: track or rescan the new file's folder;
+ *   `daemon_orphan_hold`: a notice).
  * - `stream.gap`: frames were lost, so the bridge resyncs: `chat_updated`
  *   (full uiLog) for the focused agent, DOC_AGENT_CONFIG_CHANGED,
  *   TRACKED_DIRS_CHANGED, a fresh approvals snapshot, and one batch with
  *   `agent_started` + `agent_state_changed` for every running agent. A loop
  *   still mid-turn gets its `chat_updated` when the turn's state change
- *   arrives, so the chat ends as embedded shows it.
+ *   arrives, so the chat ends complete.
  *
  * Mapping state is kept for the focused agent as well (its events are folded
  * in without being emitted), so the batch is right the moment focus moves.
@@ -39,9 +38,9 @@ import type { DaemonModeSession } from './session'
 export interface PushTopicRoute {
   /** The push channel; null for topics that feed no channel (see `action` / `none`). */
   channel: string | null
-  /** APPROVALS_CHANGED goes to every window (ipc/index.ts:1822); everything else to the first. */
+  /** APPROVALS_CHANGED goes to every window; everything else to the first. */
   allWindows?: boolean
-  /** Sent only when the push is about the open file (embedded guards on currentFilePath). */
+  /** Sent only when the push is about the open file. */
   openFileOnly?: boolean
   /** Sent on AGENT_EVENT for the focused agent, as an executor event of the topic's name (inter_agent_message, §7). */
   focusedAgentEvent?: boolean
@@ -49,7 +48,7 @@ export interface PushTopicRoute {
   action?: 'adf_file_created' | 'notice' | 'rekey' | 'remote_access'
   /** No Studio push and no action: why. */
   none?: string
-  /** The channel carries no payload in embedded Studio (TEMPLATES_CHANGED): the frame's `{}` is not passed on. */
+  /** The channel carries no payload (TEMPLATES_CHANGED): the frame's `{}` is not passed on. */
   noPayload?: boolean
 }
 
@@ -74,8 +73,8 @@ export const PUSH_TOPICS: Readonly<Record<PushTopic, PushTopicRoute>> = {
   adf_file_created: { channel: null, action: 'adf_file_created' },
   daemon_orphan_hold: { channel: null, action: 'notice' },
   agent_path_changed: { channel: null, action: 'rekey' },
-  autostart: { channel: null, none: 'the tracked-folder watcher\'s autostart; embedded Studio pushes nothing for it' },
-  autostart_overflow: { channel: null, none: 'logged by the daemon; embedded Studio pushes nothing for it' },
+  autostart: { channel: null, none: 'the tracked-folder watcher\'s autostart; no Studio channel shows it' },
+  autostart_overflow: { channel: null, none: 'logged by the daemon only' },
   // remote-access.md §8: Studio main re-reads GET /remote-access, pushes REMOTE_ACCESS_CHANGED, asks "Allow <label>?" on claim_pending.
   remote_access: { channel: null, action: 'remote_access' },
   subscription_usage: { channel: IPC.SUBSCRIPTION_USAGE_CHANGED, allWindows: true },
@@ -85,7 +84,7 @@ export const PUSH_TOPICS: Readonly<Record<PushTopic, PushTopicRoute>> = {
 export const FRAME_CHANNELS = [IPC.AGENT_EVENT, IPC.BACKGROUND_AGENT_EVENT_BATCH] as const
 
 export interface BridgeOutput {
-  /** webContents.send on the first window (embedded getMainWindow()); dropped when there is none. */
+  /** webContents.send on the first window; dropped when there is none. */
   send(channel: string, ...args: unknown[]): void
   /** webContents.send on every window. */
   sendAll(channel: string, ...args: unknown[]): void
@@ -128,8 +127,8 @@ export interface EventBridgeDeps {
   /** The `remote_access` push (remote-access.md §8): Settings → Networking → Remote access re-reads the status. */
   onRemoteAccess?: (payload: unknown) => void
   /**
-   * Track the folder of a file an agent created (embedded's
-   * notifyAdfFileCreated). Default true; false for an agent window's bridge
+   * Track the folder of a file an agent created (fileCreated). Default
+   * true; false for an agent window's bridge
    * (agent-windows.md): the main window's bridge does it once.
    */
   trackCreatedFiles?: boolean
@@ -157,7 +156,7 @@ function initialMapping(state: AgentState): BackgroundMappingState {
 
 /**
  * How a chat POST's turn ended for AGENT_INVOKE. `completed` / `error`: the
- * turn ended (embedded: the dispatch resolved). `discarded`: a stop dropped it
+ * turn ended. `discarded`: a stop dropped it
  * or cut it off. `stopped`: the agent unloaded. `gap`: frames were lost, the
  * end cannot be known. `disconnected`: the daemon did not come back.
  * `timeout`: TURN_WAIT_TIMEOUT_MS passed.
@@ -168,8 +167,8 @@ export type TurnOutcome = 'completed' | 'error' | 'discarded' | 'stopped' | 'gap
 type EndOutcome = 'completed' | 'error' | 'discarded'
 
 /**
- * A turn a chat POST started. AGENT_INVOKE awaits it, as embedded awaits the
- * dispatch: that resolves once the turn ended and the executor left its busy
+ * A turn a chat POST started. AGENT_INVOKE awaits it: that resolves once the
+ * turn ended and the executor left its busy
  * state, i.e. after `turn_complete` (or `error`) and the state change that
  * follows it on the same loop.
  */
@@ -210,7 +209,7 @@ export class EventBridge {
   private readonly waiters = new Set<TurnWaiter>()
   /** Insertion-ordered ring of ended turns, oldest first, keyed by turnKey(agentId, turnId). */
   private readonly ended = new Map<string, EndedTurn>()
-  /** Agents whose events the client no longer wants (it is stopping them, embedded detaches its host first). */
+  /** Agents whose events the client no longer wants (it is stopping them). */
   private readonly detached = new Set<string>()
   private focus: string | null = null
   /** AGENT_EVENTs held back per file while its start request is in flight (see holdForeground). */
@@ -397,11 +396,11 @@ export class EventBridge {
 
   /**
    * A chat the daemon accepted can never end: its process exited before the
-   * turn did. The chat gets what embedded's executor sends on a failed
-   * turn: an `error` event, then `state_changed` idle, routed as the
+   * turn did. The chat gets what the executor sends on a failed turn: an
+   * `error` event, then `state_changed` idle, routed as the
    * daemon's own events (open file: AGENT_EVENT; else the background list).
    * A chat the daemon refused is not reported here: AGENT_INVOKE answers
-   * it, as embedded does, and the renderer shows it.
+   * it, and the renderer shows it.
    *
    * The idle ends the open file's spinner. An agent in the background shows
    * none, so its idle is sent only when its loop reads busy: an idle loop's
@@ -480,8 +479,7 @@ export class EventBridge {
   }
 
   /**
-   * The client is stopping `agentId` (AGENT_STOP): embedded detaches the
-   * foreground host before it disposes the agent, so the renderer sees none
+   * The client is stopping `agentId` (AGENT_STOP): the renderer sees none
    * of the teardown's events. Undone by `attach` when the stop failed, and
    * cleared when the agent unloads.
    */
@@ -524,9 +522,9 @@ export class EventBridge {
   }
 
   /**
-   * AGENT_START: embedded answers the start before the startup turn's first
-   * event reaches the renderer (the turn is dispatched after the reply); the
-   * daemon's events can arrive before its HTTP reply. AGENT_EVENTs of the
+   * AGENT_START: the renderer needs the start's answer before the startup
+   * turn's first event, but the daemon's events can arrive before its HTTP
+   * reply. AGENT_EVENTs of the
    * agent at `filePath` are held until the returned release runs, then sent
    * in order. Only that file's events wait: another file opened meanwhile
    * streams as usual. Held events of a file that lost the focus are dropped
@@ -565,9 +563,9 @@ export class EventBridge {
   // --- focus ---------------------------------------------------------------
 
   /**
-   * The open file changed. Embedded moves the agent that loses the window to
-   * the background manager (`agent_started` with its state) and takes the
-   * one that gains it out (`agent_stopped`). Pending batches flush first, so
+   * The open file changed. The agent that loses the window joins the
+   * renderer's background list (`agent_started` with its state), and the one
+   * that gains it leaves it (`agent_stopped`). Pending batches flush first, so
    * the gaining agent's background events never arrive after its live
    * AGENT_EVENTs.
    */
@@ -706,8 +704,8 @@ export class EventBridge {
   }
 
   /**
-   * Embedded's notifyAdfFileCreated: the tracked directory that covers the
-   * new file is rescanned; a file outside every tracked directory has its
+   * An agent created a file: the tracked directory that covers it is
+   * rescanned; a file outside every tracked directory has its
    * folder tracked (the daemon owns the list, POST /tracked-dirs).
    */
   private async adfFileCreated(filePath: string): Promise<void> {
@@ -772,7 +770,7 @@ export class EventBridge {
 
   private onHost(frame: HostFrame): void {
     // RuntimeService emitted the `error` executor event for these already
-    // (W1-A); embedded shows that one error, so nothing is added (D5.1).
+    // (W1-A), and the chat shows that one error: nothing is added (D5.1).
     if (frame.type === 'trigger_error' || frame.type === 'startup_failed') return
     const agent = frame.agentId ? this.agentFor(frame.agentId, frame.filePath) : null
     const filePath = agent?.filePath ?? frame.filePath
@@ -874,7 +872,7 @@ export class EventBridge {
     }
     if (!route.channel) return
     if (route.focusedAgentEvent) {
-      // Embedded: the open file's agent only, as an executor event (meshManager 'foreground_incoming').
+      // The open file's agent only, as an executor event.
       if (frame.stripped || !this.deps.session.isFocused(frame.agentId ?? null, frame.filePath ?? null)) return
       this.deps.output.send(route.channel, { type: frame.topic, payload: frame.payload, timestamp: this.now() })
       return
@@ -897,10 +895,10 @@ export class EventBridge {
 
   /**
    * Resolves true once a push of `topic` whose payload `match`es has reached
-   * the window, false after `timeoutMs`. A handler whose embedded twin sends
-   * the push before it answers (a rename applied at stop, a relocate on
-   * review accept) registers before its request and awaits it before
-   * answering, so the renderer sees the same order. Register first: the push
+   * the window, false after `timeoutMs`. The renderer needs some pushes
+   * before the answer (a rename applied at stop, a relocate on review
+   * accept): such a handler registers before its request and awaits the push
+   * before answering. Register first: the push
    * can arrive before the HTTP answer.
    */
   awaitPush(topic: PushTopic, match: (payload: unknown) => boolean, timeoutMs = 5_000): { done: Promise<boolean>; cancel(): void } {
@@ -964,7 +962,7 @@ export class EventBridge {
           .catch(() => ({ loops: [{ name: 'main' }] }))
         for (const { name } of loops) {
           // A turn still streaming repaints itself; a chat_updated now would
-          // replace the live entries (embedded skips it the same way).
+          // replace the live entries.
           // Its frames were lost, though: refresh once the turn settles.
           const busy = name === 'main' ? agent?.mapping.state === 'active' : agent?.mapping.loopStates.get(name) === 'active'
           if (busy) {

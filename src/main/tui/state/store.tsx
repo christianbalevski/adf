@@ -1259,6 +1259,12 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       const { agentId, loop, item } = effects.ownerCommand
       dispatch({ type: 'transcript/owner-command', key: transcriptKey(agentId, loop), item })
     }
+    if (effects.injected) {
+      flushFrames()
+      const { agentId, loop, item } = effects.injected
+      // A transcript never opened reads the row with its history.
+      if (state.transcripts[transcriptKey(agentId, loop)]) dispatch({ type: 'transcript/injected', key: transcriptKey(agentId, loop), item })
+    }
     if (effects.toolResult) {
       // After the tool.completed already queued for this call.
       flushFrames()

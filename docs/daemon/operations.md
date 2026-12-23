@@ -9,10 +9,9 @@ Studio compatibility, and troubleshooting. Building a client instead? See the
 
 - **Personal machine:** install `@agentdocumentformat/cli` and run `adf`. It
   starts the daemon in the background when needed, and the daemon keeps your
-  agents running after you close the terminal app. Studio and the daemon share
-  settings and owner identity. Studio in Local mode uses this daemon
-  as its backend; a Studio in Inside Studio mode and the daemon never run the same agent
-  at once (see [Studio compatibility](#studio-compatibility)).
+  agents running after you close the terminal app. Studio uses this daemon as
+  its backend and shares its settings and owner identity (see
+  [Studio compatibility](#studio-compatibility)).
 - **Server or always-on host:** run `adf daemon` (foreground) under a service
   manager, with a dedicated settings file (`ADF_DAEMON_SETTINGS`), dedicated
   tracked folders, and a passphrase-file owner identity unlocked at boot
@@ -39,11 +38,11 @@ WebSocket connections, the mesh server, sandboxes and child processes. The
 whole shutdown is capped at 20 seconds. On Windows, `adf daemon stop` is the
 only graceful way to stop a detached daemon.
 
-`adf daemon start` refuses while an ADF Studio in Inside Studio mode runs on
-the same settings (see below); `--force` skips that. A Studio in Local
-or Remote computer mode is a client, not a conflict. A daemon that is starting under an existing pid
-file is waited for rather than started twice, and the daemon itself refuses to
-start when its pid file names a live process.
+`adf daemon start` refuses next to an older ADF Studio that runs agents itself on
+the same settings (see below); `--force` skips that. A current Studio is a
+client, not a conflict. A daemon that is starting under an existing pid file is
+waited for rather than started twice, and the daemon itself refuses to start
+when its pid file names a live process.
 
 Startup output includes the listen address, settings path, owner identity
 status, token file, envelope key, and the autostart report. Uncaught errors in
@@ -61,7 +60,7 @@ else `ADF_USER_DATA_DIR`, else the platform default: `ADF Studio` or
 |------|------|
 | `adf-settings.json` | Settings ([Runtime Settings](runtime-settings.md)) |
 | `daemon-token` | The API access token (0600) |
-| `runtime-enc-key`, `runtime-enc-key.pub` | The daemon's envelope key (lets it unlock agent credentials Studio shared with it) |
+| `runtime-enc-key`, `runtime-enc-key.pub` | The daemon's envelope key (opens agents it created or opened once with the owner key, without the passphrase) |
 | `owner-secrets.json` | The owner identity, when stored in a passphrase file instead of the OS keychain |
 | `adf-daemon[-<port>].pid` | Pid file of a daemon started by `adf` or by Studio |
 | `daemon-local-proof[-<port>]` | A secret the daemon writes at every start, readable by this OS user only. `adf` and Studio on this machine send it on the routes that stay on this machine ([loopback-only routes](api-guide.md#loopback-only-routes)) |
@@ -91,9 +90,9 @@ The mesh server is on by default. It binds once a loaded agent is reachable
 over the mesh, on loopback, and rebinds to all interfaces when an agent with
 `lan` or `public` visibility loads (or when `meshLan` is set). `adf network
 server stop|start` (or `POST /network/server/stop|start`) turns it off or on
-and persists the choice as `meshServerEnabled`. An Embedded Studio uses the
-same port: running both on one machine makes one fail to bind. Studio in
-Local mode binds no mesh port; the daemon serves it.
+and persists the choice as `meshServerEnabled`. Studio binds no mesh port; the
+daemon serves it. An older Studio that runs agents itself uses the same port:
+running both on one machine makes one fail to bind.
 
 ## Access token
 
@@ -254,22 +253,20 @@ http://127.0.0.1:7295/agents/{handle}/health
 
 If a website does not appear: the agent is loaded, has a unique handle and a
 reachable visibility, mesh is enabled (`meshEnabled` is not `false`), the mesh
-server is not turned off (`meshServerEnabled`), and nothing else (Studio) holds
+server is not turned off (`meshServerEnabled`), and nothing else (an older Studio) holds
 port 7295. `adf network` shows the state.
 
 ## Studio compatibility
 
-Studio runs agents in one of three backends ([Studio backend](../guides/studio-backend.md)):
-Local (this daemon), Remote computer (a daemon on another machine)
-or Inside Studio (legacy; Studio's own process). In Local mode Studio starts this daemon or attaches to it and
-runs no agents itself; Studio, the terminal app and `adf` commands are all
-clients of one daemon. Whether quitting Studio stops the daemon is the
-setting **Keep the daemon running when Studio quits**; a daemon started with
+Studio starts this daemon or attaches to it and runs no agents itself; Studio,
+the terminal app and `adf` commands are all clients of one daemon ([Studio
+backend](../guides/studio-backend.md)). Whether quitting Studio stops the daemon
+is the setting **Keep running after Studio quits**; a daemon started with
 `adf daemon start` is never stopped by Studio.
 
-An Embedded Studio is a runtime of its own. On one machine, one agent file
-runs in one runtime at a time: each runtime takes a lease on the agent file
-when it starts the agent.
+An older Studio that runs agents itself (0.7.x, or 0.8.x set to Inside Studio)
+is a runtime of its own. On one machine, one agent file runs in one runtime at a
+time: each runtime takes a lease on the agent file when it starts the agent.
 
 - Starting an agent another runtime runs is refused with `agent_leased` and a
   sentence that names the holder and its pid
@@ -283,7 +280,7 @@ when it starts the agent.
   (`%LOCALAPPDATA%\adf\leases`, `~/Library/Application Support/adf/leases`,
   `$XDG_CONFIG_HOME/adf/leases`; `ADF_LEASE_DIR` overrides it). A dead
   holder's lease is replaced at the next start.
-- `adf daemon start` refuses while an Embedded Studio runs on the same
+- `adf daemon start` refuses while such a Studio runs on the same
   settings file ("ADF Studio (pid N) is running agents from the same settings
   file (…)."), because both would bind mesh port 7295 and the same channel
   accounts. Give the daemon its own settings (`ADF_DAEMON_SETTINGS`) to run

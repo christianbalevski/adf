@@ -1,6 +1,5 @@
-// Characterization of the smaller Studio handler bodies that moved into
-// shared modules for the daemon's gap routes (rule E1), written against
-// ipc/index.ts before the move:
+// Characterization of the smaller modules behind the daemon's gap routes, by
+// the Studio channel (and helper) each one answers:
 //   ADAPTER_GET_STATUS (getAdapterStatus)     -> services/adapter-status.ts
 //   MESH_PEER_AGENT_HEALTH, MESH_PEER_SHARED_FILE -> services/peer-fetch.ts (peer-fetch.test.ts)
 //   SKILLS_CATALOG_GET, SKILLS_PACKAGE_GET    -> services/skills-catalog-fetch.ts

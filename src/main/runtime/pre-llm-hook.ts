@@ -366,12 +366,12 @@ export class PreLlmHookRunner {
       hookHandler = this.adfCallHandler.forLoop(this.workspace, config, hookRegistry)
       const session = this.adfCallHandler.getAttachedSession()
       if (session) hookHandler.attachSession(session)
-      hookHandler.onEvent = this.adfCallHandler.onEvent
       hookHandler.onTaskCompleted = this.adfCallHandler.onTaskCompleted
       hookHandler.onLambdaToolEndTurn = this.adfCallHandler.onLambdaToolEndTurn
       hookHandler.onHilApproved = this.adfCallHandler.onHilApproved
       hookHandler.requestProtectionApproval = this.adfCallHandler.requestProtectionApproval
       hookHandler.onLlmCall = this.adfCallHandler.onLlmCall
+      hookHandler.onContextInjected = this.adfCallHandler.onContextInjected
       hookRegistry.register(new SysLambdaTool(
         this.codeSandboxService,
         hookHandler,

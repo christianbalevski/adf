@@ -12,9 +12,9 @@ import { existsSync, mkdirSync, writeFileSync } from 'fs'
 import { dirname } from 'path'
 import { BUILT_IN_CLIENT_FILES } from '../../shared/utils/google-oauth-client'
 
-// Defined by electron.vite.config.ts in the Studio main and daemon builds
-// (undefined when the build had no client). Builds that do not define it at
-// all (npm CLI, tests) read it as undefined via typeof.
+// Defined by electron.vite.config.ts in the daemon build (undefined
+// when the build had no client). Builds that do not define it at all (Studio
+// main, npm CLI, tests) read it as undefined via typeof.
 declare const __ADF_GMAIL_OAUTH_CLIENT__: string | undefined
 
 /** The client JSON compiled into this build, if any. */

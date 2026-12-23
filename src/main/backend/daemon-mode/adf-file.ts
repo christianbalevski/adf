@@ -2,13 +2,12 @@ import type { DaemonModeSession } from './session'
 import type { DaemonConnection } from './connection'
 
 /**
- * `adf-file://<path>` in daemon mode (design D1, §9.3): the open agent's
+ * `adf-file://<path>` (design D1, §9.3): the open agent's
  * internal file, streamed from the daemon's `GET /agents/:id/files/raw`
  * (W1-E) through Studio main. The token stays in main; the renderer only
  * ever sees the scheme.
  *
- * Same URL rules and response headers as the embedded handler
- * (main/index.ts): the path is the URL after the scheme, `..` and absolute
+ * The path is the URL after the scheme, `..` and absolute
  * paths are refused, and a MIME type outside the safe prefixes is served as
  * application/octet-stream with `nosniff`.
  */
@@ -17,8 +16,8 @@ const SAFE_MIME_PREFIXES = ['image/', 'text/', 'audio/', 'video/', 'application/
 
 type Log = Pick<Console, 'warn'>
 
-/** adf-file://img1.png → img1.png, adf-file://files/chart.png → files/chart.png (as embedded). */
-export function adfFilePathFromUrl(url: string): string {
+/** adf-file://img1.png → img1.png, adf-file://files/chart.png → files/chart.png. */
+function adfFilePathFromUrl(url: string): string {
   return decodeURIComponent(url.replace('adf-file://', '').split('?')[0].split('#')[0].replace(/\/+$/, ''))
 }
 

@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -13,7 +13,8 @@ import { McpClientManager } from '../src/main/services/mcp-client-manager'
 import { UvManager } from '../src/main/services/uv-manager'
 import type { PodmanService } from '../src/main/services/podman.service'
 import { ChannelAdapterManager } from '../src/main/services/channel-adapter-manager'
-import { AgentKeystoreOAuthStore } from '../src/main/services/mcp-oauth-store'
+import { extractRawX25519PublicKey, generateX25519KeyPair } from '../src/main/crypto/envelope-crypto'
+import { AgentKeystoreOAuthStore, DaemonAppOAuthStore } from '../src/main/services/mcp-oauth-store'
 import { MCP_OAUTH_AUTHORIZE_APPROVAL, MCP_OAUTH_SIGNIN_APPROVAL } from '../src/main/services/mcp-oauth-connect'
 import { currentAgentDerivedKey, subscribeAgentRuntimeSignals } from '../src/main/runtime/agent-runtime-signals'
 import { approvalHub } from '../src/main/runtime/approval-hub'
@@ -169,7 +170,7 @@ describe('AgentRuntimeBuilder parity: MCP', () => {
     const agent = await new AgentRuntimeBuilder({ settings }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
     try {
       expect(agent.mcpManager).toBeInstanceOf(McpClientManager)
-      expect(agent.scratchDir).toBeTruthy()
+      expect(existsSync(scratchDirForAgent(filePath))).toBe(true)
       const logs = workspace.getLogs?.() ?? []
       expect(JSON.stringify(logs)).toContain('setup_failed')
     } finally {
@@ -602,6 +603,32 @@ describe('AgentRuntimeBuilder parity: interactive MCP OAuth', () => {
     }
   })
 
+  it('passes the client id and scopes of the MCP registration to the sign-in flow', async () => {
+    fakeAgentStore()
+    vi.spyOn(McpClientManager.prototype, 'connect').mockResolvedValue(null)
+    const flow = vi.fn<typeof runMcpHttpOAuthFlow>(async (url, store) => {
+      await store.save(url, { tokens: { access_token: 'r', token_type: 'Bearer' }, updatedAt: Date.now() } as McpOAuthRecord)
+      return { authorized: true }
+    })
+    const registration = { id: 'reg-1', name: 'remote', type: 'http', url: 'https://mcp.example.test/mcp', oauth: true, oauthClientId: 'client-123', oauthScopes: ['read', 'write'] }
+    const { filePath, workspace } = makeAgentFile('agent-1', { mcp: { servers: [oauthServer()] } })
+    const agent = await new AgentRuntimeBuilder({
+      mcpHttpOAuthFlow: flow,
+      settings: { get: (key: string) => (key === 'mcpServers' ? [registration] : undefined) },
+    }).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
+    try {
+      const result = agent.registry.get('mcp_restart')!.execute({ name: 'remote' }, workspace)
+      await waitFor(() => agent.executor.getPendingApprovals().length === 1)
+      agent.executor.resolveHilTask(agent.executor.getPendingApprovals()[0].requestId, true)
+      await result
+      expect(flow).toHaveBeenCalledTimes(1)
+      expect(flow.mock.calls[0][0]).toBe('https://mcp.example.test/mcp')
+      expect(flow.mock.calls[0][3]).toMatchObject({ clientId: 'client-123', scopes: ['read', 'write'] })
+    } finally {
+      await agent.disposeAsync()
+    }
+  })
+
   it('raises the Studio consent request, then a request carrying the authorize URL that settles on the callback', async () => {
     const records = fakeAgentStore()
     let completeCallback!: () => void
@@ -881,6 +908,86 @@ describe('AgentRuntimeBuilder parity: interactive MCP OAuth', () => {
     await agent.disposeAsync()
     await result
     expect(aborted).toBe(true)
+  })
+})
+
+describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
+  const PURPOSE = 'mcp:remote:oauth'
+  // Not in canonical form: upper-case scheme and host, and a query.
+  const SERVER_URL = 'HTTPS://MCP.Example.test/mcp?team=1'
+  const CANONICAL_URL = 'https://mcp.example.test/mcp'
+
+  function appStore(): DaemonAppOAuthStore {
+    const secrets = new Map<string, string>()
+    return new DaemonAppOAuthStore({
+      isUnlocked: () => true,
+      get: (account) => secrets.get(account) ?? null,
+      set: (account, value) => { secrets.set(account, value) },
+      delete: (account) => { secrets.delete(account) },
+    }, 'mcp-oauth-credentials:test')
+  }
+
+  /** A record with no serverUrl, as an older Studio's handover imports it: only the copy can stamp one. */
+  function appRecord(token: string): McpOAuthRecord {
+    return { tokens: { access_token: token, token_type: 'Bearer', refresh_token: 'rt' }, updatedAt: 1000 } as McpOAuthRecord
+  }
+
+  /** Build an agent whose credentials envelope is unlocked, and read its sealed row at the moment of the first connect. */
+  async function buildWith(mcpOAuthAppStore: DaemonAppOAuthStore) {
+    const { filePath, workspace } = makeAgentFile('agent-1', {
+      mcp: { servers: [{ name: 'remote', transport: 'http', url: SERVER_URL, oauth: true, source: `http:${SERVER_URL}` }] },
+    })
+    workspace.provisionEnvelopes({
+      ownerDid: 'did:key:owner',
+      ownerEncPublicKey: extractRawX25519PublicKey(generateX25519KeyPair().publicKey),
+      runtimeDid: 'did:key:runtime',
+      runtimeEncPublicKey: extractRawX25519PublicKey(generateX25519KeyPair().publicKey),
+    })
+    const atConnect: Array<string | null> = []
+    vi.spyOn(McpClientManager.prototype, 'connect').mockImplementation(async () => {
+      atConnect.push(workspace.getIdentityDecrypted(PURPOSE, null))
+      return [PING_TOOL]
+    })
+    const agent = await new AgentRuntimeBuilder({ mcpOAuthAppStore }).build({
+      workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider(),
+    })
+    return { agent, workspace, atConnect }
+  }
+
+  it('is sealed into the agent before its first connect, bound to the canonical server URL', async () => {
+    const store = appStore()
+    store.importBlob({ remote: appRecord('at-app') })
+    const { agent, workspace, atConnect } = await buildWith(store)
+    try {
+      expect(atConnect).toHaveLength(1)
+      expect(JSON.parse(atConnect[0]!)).toEqual({ ...appRecord('at-app'), serverUrl: CANONICAL_URL })
+      // Sealed, and not readable by the agent's code.
+      const row = workspace.getIdentityRow(PURPOSE)
+      expect(row?.encryption_algo).toBe('env:credentials')
+      expect(row?.code_access).toBeFalsy()
+      // Bound: the agent refuses it for another endpoint.
+      await expect(new AgentKeystoreOAuthStore(workspace, 'remote').get('https://evil.example.test/mcp')).rejects.toThrow(/refusing to send credentials/)
+    } finally {
+      await agent.disposeAsync()
+    }
+  })
+
+  it('writes nothing to the agent when there is no sign-in for that server', async () => {
+    const store = appStore()
+    store.importBlob({ another: appRecord('at-other') })
+    const { agent, workspace, atConnect } = await buildWith(store)
+    try {
+      expect(atConnect).toEqual([null])
+      expect(workspace.getIdentityRow(PURPOSE)).toBeNull()
+    } finally {
+      await agent.disposeAsync()
+    }
+  })
+
+  it('daemon/index.ts gives its agents the app-level sign-ins (ownerIdentity.mcpOAuth)', () => {
+    const source = readFileSync(join(__dirname, '../src/main/daemon/index.ts'), 'utf-8')
+    const options = /new AgentRuntimeBuilder\(\{([\s\S]*?)\r?\n\}\)/.exec(source)?.[1]
+    expect(options).toMatch(/^ *mcpOAuthAppStore: ownerIdentity\.mcpOAuth,/m)
   })
 })
 

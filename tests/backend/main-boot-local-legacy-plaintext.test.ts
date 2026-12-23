@@ -16,16 +16,16 @@ import { afterAll, expect, it, vi } from 'vitest'
 import { IPC } from '../../src/shared/constants/ipc-channels'
 
 vi.mock('electron', async () => (await import('./main-boot-harness')).h.electron)
-vi.mock('../../src/main/ipc/index', async () => {
+vi.mock('../../src/main/runtime/runtime-service', async () => {
   const { h } = await import('./main-boot-harness')
-  h.calls.push('load ipc/index')
+  h.calls.push('load runtime-service')
   return {}
 })
 vi.mock('../../src/main/services/podman.service', async () => {
   const { h } = await import('./main-boot-harness')
   return { PodmanService: class { constructor() { h.calls.push('new PodmanService') } } }
 })
-vi.mock('../../src/main/ipc/orbital-cache', () => ({ registerOrbitalCacheHandlers: () => {} }))
+vi.mock('../../src/main/backend/orbital-cache', () => ({ registerOrbitalCacheHandlers: () => {} }))
 vi.mock('../../src/main/backend/edit-recovery', () => ({ registerEditRecoveryHandlers: () => {} }))
 vi.mock('../../src/main/utils/main-log-file', () => ({ installMainLogFile: () => null, flushMainLogSync: () => {} }))
 vi.mock('../../src/main/utils/stall-monitor', () => ({ startStallMonitor: () => null, stopStallMonitor: () => {} }))
@@ -35,7 +35,6 @@ vi.mock('../../src/main/services/app-updater.service', async () => {
   return { initAppUpdater: () => { h.calls.push('initAppUpdater') } }
 })
 vi.mock('../../src/main/services/spellcheck-dictionaries.service', () => ({ initSpellcheckDictionaries: () => {} }))
-vi.mock('../../src/main/runtime/sandbox-host', () => ({ shutdownSandboxHosts: () => {} }))
 
 // This computer's daemon, faked: a connection, a route table and a client session; never the real 127.0.0.1:7385.
 const fake = vi.hoisted(() => ({ base: 'http://127.0.0.1:47391', quits: [] as boolean[] }))
@@ -83,7 +82,6 @@ import { bootMain, fireReadyToShow, h, invokeMain, quitMain } from './main-boot-
 h.state.userData = mkdtempSync(join(tmpdir(), 'adf-main-boot-'))
 process.env.ADF_USER_DATA_DIR = h.state.userData
 process.env.ADF_KEYCHAIN = '0'
-delete process.env.ADF_STUDIO_BACKEND
 delete process.env.ADF_INSTANCE
 writeFileSync(join(h.state.userData, 'studio-backend.json'), JSON.stringify({ v: 1, mode: 'local', keepDaemonRunning: false, remote: { url: null, token: null, allowInsecureHttp: false } }))
 const PHRASE = 'legal winner thank year wave sausage worth useful legal winner thank yellow'
@@ -124,7 +122,7 @@ it('Local mode: plain-text secrets are asked about first, then encrypted in plac
   for (const key of ['ownerDid', 'runtimeDid', 'runtimeEncPublicKey', 'ownerAlias'] as const) expect(after[key]).toBe(LEGACY[key])
 
   // Settings → Identity → Secret storage in Local mode: Studio's own copies, not hidden behind the daemon.
-  expect(await invokeMain(IPC.STUDIO_SECRET_STORAGE_GET)).toEqual({ policy: 'keyring', keyringAvailable: true, plaintextSecrets: 0, writesBlocked: false, storedSecrets: 3, scope: 'studio-copies' })
+  expect(await invokeMain(IPC.STUDIO_SECRET_STORAGE_GET)).toEqual({ policy: 'keyring', keyringAvailable: true, plaintextSecrets: 0, storedSecrets: 3 })
 
   await quitMain()
 })

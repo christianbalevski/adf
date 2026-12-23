@@ -692,7 +692,7 @@ export interface AdfApi {
     runtimeDelegation: { issuer: string; subject: string; role: string; issued_at: string; expires_at?: string; scope?: string; signature: string } | null
     runtimeDelegationValid: boolean
   }>
-  /** How Studio stores its own secrets in its settings file, in every mode; null when it holds none (no plain-text choice saved). */
+  /** How Studio stores its own secrets in its settings file; null when it holds none (no plain-text choice saved). */
   getStudioSecretStorage: () => Promise<SecretStorageView | null>
   /** Encrypt Studio's plain-text secrets with the keychain and save that choice, in one verified swap. */
   useKeyringForSecrets: () => Promise<{ success: boolean; encrypted?: number; error?: string }>
@@ -794,11 +794,11 @@ export interface AdfApi {
   getBackendSettings: () => Promise<BackendSettingsView>
   setBackendSettings: (patch: BackendSettingsPatch) => Promise<BackendSettingsSaveResult>
   /**
-   * Quit and start Studio again, so a saved backend applies (design D9).
-   * `kind`: the restart main asked for after the daemon connection failed
-   * (the window first kept its unsaved editor text as recovery copies).
+   * Quit and start Studio again: the restart main asked for after the
+   * daemon connection failed (`stash-edits-and-reconnect`), once the window
+   * kept its unsaved editor text as recovery copies.
    */
-  restartStudio: (kind?: 'reconnect' | 'embedded-session') => Promise<void>
+  restartStudio: () => Promise<void>
 
   // Remote access (remote-access.md §7, §9.1). Host: Settings → Connections → Add → Share, and Devices.
   /** The host panel: the daemon's remote-access status, in local mode only. */
@@ -827,8 +827,6 @@ export interface AdfApi {
   listConnections: () => Promise<ConnectionsView>
   /** Open this computer's Studio in its browser using a single-use sign-in link. */
   openStudioInBrowser: () => Promise<{ success: true } | { success: false; error: string }>
-  /** This computer or Inside Studio (legacy): saved for the next launch; Studio does not restart (multi-runtime.md §7.2). */
-  useConnection: (id: string) => Promise<ConnectionResult>
   /** Add connection with a token; the code path is startRemotePairing. */
   addConnection: (request: ConnectionAddRequest) => Promise<ConnectionResult>
   /** Remove a saved connection (confirmed first in a native dialog). */

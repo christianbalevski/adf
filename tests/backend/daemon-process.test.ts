@@ -12,7 +12,7 @@ import {
   type SpawnFn,
 } from '../../src/main/backend/daemon-process'
 import { CLIENT_API_VERSION, type DaemonVersionInfo } from '../../src/main/daemon/routes/meta-routes'
-import { localDaemonConnector, SwitchToEmbeddedError } from '../../src/main/backend/daemon-mode/connectors'
+import { localDaemonConnector, StudioQuittingError } from '../../src/main/backend/daemon-mode/connectors'
 
 const TOKEN = 'a'.repeat(43)
 const PORT = 17491
@@ -424,10 +424,6 @@ describe('DaemonProcessController', () => {
       expect(calls.every((call) => call.auth === null), c.name).toBe(true)
       expect(await ctl.ensure(), c.name).toMatchObject({ kind: 'unidentified' })
       expect(logs.some((l) => l.includes('Not sending the token')), c.name).toBe(true)
-      // The local-only call never carries the proof either.
-      writeFileSync(join(dir, `daemon-local-proof-${PORT}`), `${'p'.repeat(43)}\n`)
-      await ctl.notifyCredentialsMoved()
-      expect(calls.filter((call) => call.path !== '/health'), c.name).toEqual([])
     }
   })
 
@@ -438,19 +434,10 @@ describe('DaemonProcessController', () => {
     expect(await controller(fetchImpl).ctl.detect()).toMatchObject({ state: 'running', info: { pid: 4242 } })
   })
 
-  it('asks a running daemon to reload its credential stores, with the local proof (W4-A)', async () => {
-    const { fetchImpl, calls } = fakeDaemon({ up: true, info: info({ startedBy: 'cli' }) })
-    writeFileSync(join(dir, `daemon-local-proof-${PORT}`), `${'p'.repeat(43)}\n`)
-    const message = await controller(fetchImpl).ctl.notifyCredentialsMoved()
-    expect(message).toMatch(/reloaded its credential stores \(runtime identity absent\)/)
-    expect(calls.find(c => c.path === '/client/reload-credentials')).toMatchObject({ method: 'POST', auth: `Bearer ${TOKEN}`, proof: 'p'.repeat(43) })
-    const none = await controller(fakeDaemon({ up: false, info: null }).fetchImpl).ctl.notifyCredentialsMoved()
-    expect(none).toBe('no ADF daemon runs on these settings')
-  })
 })
 
 describe('local connector: version mismatch choice (§8.2 step 3, W4-A)', () => {
-  function connector(state: { up: boolean; info: DaemonVersionInfo | null }, choice: 'restart' | 'embedded', spawn?: SpawnFn) {
+  function connector(state: { up: boolean; info: DaemonVersionInfo | null }, choice: 'restart' | 'quit' | 'dismissed', spawn?: SpawnFn) {
     const { fetchImpl, calls } = fakeDaemon(state)
     const asked: string[] = []
     const connect = localDaemonConnector({
@@ -465,9 +452,9 @@ describe('local connector: version mismatch choice (§8.2 step 3, W4-A)', () => 
     return { connect, calls, asked }
   }
 
-  it('"Use embedded mode for this session" fails the connection with the reason and restarts nothing', async () => {
-    const { connect, calls, asked } = connector({ up: true, info: info({ clientApiVersion: 99, version: '0.6.0', pid: 900 }) }, 'embedded')
-    await expect(connect(() => {})).rejects.toBeInstanceOf(SwitchToEmbeddedError)
+  it('"Quit Studio" fails the connection as quitting and restarts nothing', async () => {
+    const { connect, calls, asked } = connector({ up: true, info: info({ clientApiVersion: 99, version: '0.6.0', pid: 900 }) }, 'quit')
+    await expect(connect(() => {})).rejects.toBeInstanceOf(StudioQuittingError)
     expect(asked).toEqual(['0.6.0/900'])
     expect(calls.some(c => c.path === '/daemon/shutdown')).toBe(false)
   })

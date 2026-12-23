@@ -258,7 +258,7 @@ export async function materializeCredentialFiles(
       if (rowExists) {
         throw new Error(
           `Credential file "${file.path}" for MCP server "${serverCfg.name}" exists in the keystore but the ` +
-          'credentials envelope is locked in this runtime — open the agent in ADF Studio once, or provision a daemon runtime key.' +
+          'credentials envelope is locked in this runtime — make the owner identity available (adf identity restore or adf identity unlock) and open the agent once.' +
           (store.envelopeLockedHint ? ` ${store.envelopeLockedHint}` : ''),
         )
       }

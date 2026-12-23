@@ -6,7 +6,7 @@
  * owner-status shapes of every daemon identity status, the ChatGPT relay,
  * and the secrets that must not cross into the renderer.
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -19,6 +19,7 @@ import { IPC } from '../../src/shared/constants/ipc-channels'
 import { lockedCredentialCancelled } from '../../src/main/services/locked-credential'
 import { REVEAL_REFUSED_REASON } from '../../src/shared/constants/identity-reveal'
 import { registerDaemonModeHandlers, type DaemonModeHandle } from '../../src/main/backend/daemon-mode'
+import { readStudioOwnerPhrase } from '../../src/main/backend/studio-owner-phrase'
 import { LOCAL_PROOF_HEADER, mintLocalProof } from '../../src/main/daemon/local-access'
 import identityFixture from '../parity/harness/identity.fixture.json'
 
@@ -41,7 +42,6 @@ const invoke = (channel: string, ...args: unknown[]) => Promise.resolve(electron
 const requests = (method: string, path: string) => daemon.requests.filter((r) => r.method === method && r.path === path)
 const locked = (message: string) => ({ status: 409, body: { error: message, code: 'credentials_locked' } })
 
-
 beforeAll(async () => {
   dir = mkdtempSync(join(tmpdir(), 'adf-daemon-mode-w3b-'))
   daemon.routes.set('GET /agents', () => [])
@@ -54,6 +54,7 @@ beforeAll(async () => {
     fetch: daemon.fetch,
     createSession: () => createFakeClientSession(),
     sharedMnemonic: () => ({ read: () => keychain, write: () => { throw new Error('Studio never writes the shared phrase in daemon mode') } }),
+    studioOwnerPhrase: (ownerDid) => readStudioOwnerPhrase(join(dir, 'adf-settings.json'), ownerDid, (stored) => (stored === `safe:${PHRASE.length}` ? PHRASE : null)),
     log,
   })
   expect(await handle.ready).toBe(true)
@@ -79,7 +80,7 @@ describe('provider keys never cross as values they are not', () => {
     expect(daemon.requests.some((r) => JSON.stringify(r.body ?? {}).includes('__redacted__'))).toBe(false)
   })
 
-  it('PROVIDER_ATTACH drops fields the embedded schema drops (an apiKey never lands in the agent config)', async () => {
+  it('PROVIDER_ATTACH drops fields its schema does not name (an apiKey never lands in the agent config)', async () => {
     daemon.routes.set('POST /files/agent/providers', () => ({ success: true, alreadyAttached: false }))
     const provider = { id: 'p1', type: 'openai', name: 'OpenAI', baseUrl: '', apiKey: '__redacted__', credentialStorage: 'app' }
     expect(await invoke(IPC.PROVIDER_ATTACH, { filePath: FILE, provider })).toEqual({ success: true })
@@ -88,7 +89,7 @@ describe('provider keys never cross as values they are not', () => {
     expect(sent.body).toEqual({ provider: { id: 'p1', type: 'openai', name: 'OpenAI', baseUrl: '' } })
   })
 
-  it('PROVIDER_CREDENTIAL_GET reads values through the local-only reveal route, keyed as embedded keys them', async () => {
+  it('PROVIDER_CREDENTIAL_GET reads values through the local-only reveal route, keyed by field', async () => {
     daemon.routes.set('GET /files/agent/providers/p1/credentials', () => ({ credentials: { apiKey: { present: true } }, providerConfig: { defaultModel: 'm', params: [], requestDelayMs: 5 } }))
     daemon.routes.set('POST /files/agent/identity/reveal', ({ body }) => {
       expect(body).toEqual({ prefix: 'provider:p1:' })
@@ -101,9 +102,9 @@ describe('provider keys never cross as values they are not', () => {
   })
 })
 
-// W5-D3: Settings → Providers showed the app key as a placeholder in local
-// mode; embedded shows the stored key. Local mode reads it through the
-// local-proof reveal route, as W3-B reads an agent's own values.
+// W5-D3: Settings → Providers shows the stored app key in local mode, not a
+// placeholder. Local mode reads it through the local-proof reveal route, as
+// W3-B reads an agent's own values.
 describe('Settings → Providers app keys in local mode', () => {
   const providers = [
     { id: 'p1', type: 'openai', name: 'OpenAI', baseUrl: '', apiKey: '__redacted__' },
@@ -155,7 +156,7 @@ describe('locked-envelope choices (409 credentials_locked)', () => {
     expect(logs.some((l) => l.includes('the owner chose to replace'))).toBe(true)
   })
 
-  it('a sealed value is named as such; Cancel stores nothing and answers as embedded does', async () => {
+  it('a sealed value is named as such; Cancel stores nothing and says so', async () => {
     daemon.routes.set(route, lockedThenOk('provider:p1:apiKey', true))
     electronStub.dialogResponse = 1
     expect(await invoke(IPC.PROVIDER_CREDENTIAL_SET, { filePath: FILE, providerId: 'p1', value: 'sk-new' }))
@@ -184,7 +185,7 @@ describe('locked-envelope choices (409 credentials_locked)', () => {
 })
 
 describe('identity of the open agent', () => {
-  it('with no file open answers what embedded answers without a workspace, and calls nothing', async () => {
+  it('with no file open answers empty values or "No ADF open", and calls nothing', async () => {
     await handle.session.closeFile()
     expect(await invoke(IPC.IDENTITY_GET, { purpose: 'x' })).toBeNull()
     expect(await invoke(IPC.IDENTITY_REVEAL, { purpose: 'x' })).toEqual({ value: null })
@@ -197,9 +198,9 @@ describe('identity of the open agent', () => {
     expect(daemon.requests).toEqual([])
   })
 
-  it('a file whose agent the daemon does not have open fails visibly (W2-B)', async () => {
+  it('a file whose agent the daemon does not have open fails visibly', async () => {
     await handle.session.openFile(FILE, async () => null)
-    await expect(invoke(IPC.IDENTITY_GET_DID)).rejects.toMatchObject({ code: 'daemon_mode_unavailable', message: expect.stringContaining('W2-B') })
+    await expect(invoke(IPC.IDENTITY_GET_DID)).rejects.toMatchObject({ code: 'daemon_mode_unavailable', message: expect.stringContaining('is not available (') })
     await handle.session.closeFile()
   })
 
@@ -220,7 +221,7 @@ describe('identity of the open agent', () => {
     await handle.session.closeFile()
   })
 
-  it('unlock keeps the key in the daemon and maps a wrong password as embedded does', async () => {
+  it('unlock keeps the key in the daemon and answers a wrong password with success: false', async () => {
     await handle.session.openFile(FILE, async () => AGENT)
     daemon.routes.set(`POST /agents/${AGENT}/identity/password/unlock`, ({ body }) => ((body as { password: string }).password === 'right'
       ? { agentId: AGENT, success: true }
@@ -314,6 +315,28 @@ describe('owner identity (§5.4)', () => {
     keychain = PHRASE
   })
 
+  it('a daemon without a keychain: the phrase an older Studio left in its settings file can still be shown and backed up', async () => {
+    const settingsFile = join(dir, 'adf-settings.json')
+    daemon.routes.set('GET /identity', () => ({ status: 200, body: identity('restore-needed') }))
+    keychain = null
+    try {
+      for (const stored of [`safe:${PHRASE.length}`, PHRASE]) {
+        writeFileSync(settingsFile, JSON.stringify({ ownerMnemonic: stored }))
+        expect(await statusFor(identity('restore-needed'))).toMatchObject({ hasMnemonic: true, restoreRequired: true })
+        expect(await invoke(IPC.IDENTITY_OWNER_REVEAL_MNEMONIC)).toEqual({ mnemonic: PHRASE })
+      }
+      // Another owner's phrase, or one that cannot be decrypted, is not shown.
+      for (const stored of ['abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about', 'safe:other']) {
+        writeFileSync(settingsFile, JSON.stringify({ ownerMnemonic: stored }))
+        expect(await statusFor(identity('restore-needed'))).toMatchObject({ hasMnemonic: false })
+        expect(await invoke(IPC.IDENTITY_OWNER_REVEAL_MNEMONIC)).toEqual({ mnemonic: null })
+      }
+    } finally {
+      rmSync(settingsFile, { force: true })
+      keychain = PHRASE
+    }
+  })
+
   it('import sends this machine\'s local proof and switches owners unless restoring', async () => {
     // Local mode: the daemon keeps its settings (and its proof) next to Studio's.
     const { proof } = mintLocalProof(dir, 47391)
@@ -335,7 +358,7 @@ describe('owner identity (§5.4)', () => {
 })
 
 describe('models and subscription sign-in', () => {
-  it('MODELS_LIST says "not found in settings" as embedded does, and drops the daemon\'s extra field', async () => {
+  it('MODELS_LIST says "not found in settings", and drops the daemon\'s extra field', async () => {
     daemon.routes.set('GET /runtime/models', ({ query }) => ({ provider: query.provider, models: [], error: `Provider "${query.provider}" not found.` }))
     expect(await invoke(IPC.MODELS_LIST, { provider: 'nope' })).toEqual({ models: [], error: 'Provider "nope" not found in settings.' })
     daemon.routes.set('GET /runtime/models', ({ query }) => ({ provider: query.provider, models: ['m1'] }))
@@ -364,7 +387,7 @@ describe('models and subscription sign-in', () => {
     expect(electronStub.calls.filter((c) => c.api === 'shell.openExternal').map((c) => c.args[0])).toEqual(['https://x.ai/device?c=ABCD'])
   })
 
-  it('Claude: "not installed" in embedded words in local mode; status errors keep the embedded shape', async () => {
+  it('Claude: "not installed" in Studio\'s words in local mode; status errors keep the status shape', async () => {
     daemon.routes.set('POST /auth/claude/start', () => ({ status: 409, body: { error: 'Claude Code is not installed on the daemon host.', code: 'claude_code_not_installed', installUrl: 'https://claude.com/code' } }))
     expect(await invoke(IPC.CLAUDE_AUTH_START)).toEqual({ success: false, error: 'Claude Code is not installed. Install it (https://claude.com/code), then sign in with Claude.' })
     daemon.routes.set('GET /auth/claude/status', () => ({ status: 500, body: { error: 'boom' } }))

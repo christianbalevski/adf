@@ -1,7 +1,7 @@
 import { BrowserWindow, ipcMain as electronIpcMain, type IpcMain } from 'electron'
 import * as desktopPlatform from 'electron'
 import { setDaemonDesktopPlatform } from './platform'
-import type { BackendDaemonStatus, StudioBackendMode } from '../../../shared/types/backend.types'
+import type { BackendDaemonStatus } from '../../../shared/types/backend.types'
 import type { DaemonClient } from '../../../shared/daemon-client'
 import type { NotificationsSnapshot } from '../../../shared/types/ipc.types'
 import { IPC } from '../../../shared/constants/ipc-channels'
@@ -15,10 +15,8 @@ import { ApprovalsUi } from './approvals-ui'
 import type { ClientSession } from './client-stream'
 import type { DaemonConnection, DaemonConnector } from './connection'
 import type { DaemonInvokeHandler, DaemonModeContext } from './context'
-import { DaemonModeUnavailableError } from './errors'
 import type { EventBridge } from './event-bridge'
 import { DAEMON_MODE_HANDLERS, DAEMON_MODE_SEND_HANDLERS } from './handlers'
-import { channelKey, pendingWorkstream } from './pending'
 import { samePath, type DaemonModeSession } from './session'
 import { ClientSettingsStore, clientSettingsPath } from './settings'
 import { REMOTE_MODE_HANDLERS } from './remote/handlers'
@@ -43,20 +41,15 @@ export {
 export { RuntimeManager, RuntimeRouteError } from './runtime-manager'
 
 /**
- * Daemon-mode IPC registration (design D1, §3): the alternative to
- * `registerAllIpcHandlers` when `studio-backend.json` selects `local` (This
- * computer). The renderer and preload are the same in both modes.
+ * Studio's IPC registration as a client of the ADF daemon (design D1, §3).
  *
  * Every channel of the channel map (channel-map.ts) gets its handler here,
- * except the ones main/index.ts and the services register in both modes
+ * except the ones main/index.ts and the services register
  * (REGISTERED_OUTSIDE):
  *
- * - implemented handlers (handlers/) forward to the daemon or are
- *   Electron-local;
- * - every other invoke channel gets a handler that throws
- *   `DaemonModeUnavailableError` naming the workstream that writes it
- *   (pending.ts), so a call fails visibly instead of with "no handler" or,
- *   worse, against embedded state;
+ * - invoke and send handlers (handlers/) forward to the daemon or are
+ *   Electron-local. A channel without one is not registered, so a call of
+ *   it rejects; tests/backend/daemon-mode-handlers.test.ts fails on it;
  * - push channels are fed by the event bridge from the client stream.
  *
  * Runtime-aware (docs/design/multi-runtime.md §3, §4): Studio holds one
@@ -68,12 +61,11 @@ export { RuntimeManager, RuntimeRouteError } from './runtime-manager'
  * before. Approvals are merged here (ApprovalsAggregator); the native
  * notifier, the menu bar, the client settings and the menu are Studio's.
  *
- * Nothing here imports the embedded backend (ipc/index.ts, the background
- * agent manager, the runtime): Studio main reads no embedded module state in
- * daemon mode (tests/backend/daemon-mode-isolation.test.ts).
+ * Nothing here imports the agent runtime: it runs in the daemon only
+ * (tests/backend/daemon-mode-isolation.test.ts).
  */
 
-/** Registered in both modes outside the backend registration (main/index.ts, app-updater, spellcheck, orbital cache, backend settings, secret storage, edit recovery). */
+/** Registered outside the backend registration (main/index.ts, app-updater, spellcheck, orbital cache, backend settings, secret storage, edit recovery). */
 export const REGISTERED_OUTSIDE: readonly MappedChannel[] = [
   IPC.OPEN_FILE_GET_PENDING,
   IPC.APP_GET_FULLSCREEN,
@@ -110,7 +102,6 @@ export const REGISTERED_OUTSIDE: readonly MappedChannel[] = [
   IPC.REMOTE_PAIR_SUBMIT_CODE,
   IPC.REMOTE_PAIR_CANCEL,
   IPC.CONNECTION_LIST,
-  IPC.CONNECTION_USE,
   IPC.CONNECTION_ADD,
   IPC.CONNECTION_REMOVE,
   IPC.NETWORK_STATUS_GET,
@@ -149,7 +140,7 @@ export interface DaemonModeDeps {
    * tests/backend/daemon-mode-remote*.test.ts) runs one remote daemon as
    * the primary; no Studio launch reaches it.
    */
-  mode: Exclude<StudioBackendMode, 'embedded'>
+  mode: 'local' | 'remote'
   /** Finds or starts the daemon (local: daemon-process.ts; remote: URL + token). */
   connect: DaemonConnector
   /** Studio's userData (studio-client-settings.json lives here). */
@@ -198,10 +189,10 @@ export interface DaemonModeDeps {
   remoteOAuth?: { bindHost?: string; allowPage?: (url: URL) => boolean }
   /** The shared owner-phrase keychain entry (tests: a stand-in). Default: the OS keychain's. */
   sharedMnemonic?: () => SharedMnemonicStore | null
+  /** Local mode: the owner phrase Studio's settings file still holds (DaemonModeContext.studioOwnerPhrase). */
+  studioOwnerPhrase?: (ownerDid: string) => Promise<string | null>
   /** Tests: whether the daemon's pid is alive (local mode exit detection). Default: process liveness. */
   processAlive?: (pid: number) => boolean
-  /** Tests: wait for the daemon's pid to exit (a restart into Inside Studio). Default: daemon-exit.ts waitForDaemonExit. */
-  waitForExit?: (pid: number, budgetMs: number) => Promise<boolean>
   /** Tests: the pause after the daemon exited before Studio starts it again, or shows the exit (default DAEMON_RESPAWN_DELAY_MS). */
   respawnDelayMs?: number
   /**
@@ -212,8 +203,8 @@ export interface DaemonModeDeps {
   powerMonitor?: Pick<Electron.PowerMonitor, 'on' | 'removeListener'> | null
   /** Local mode: rewrite Studio's runtime identity entry after an owner import (DaemonModeContext.afterOwnerImport). */
   afterOwnerImport?: (phrase: string) => Promise<string>
-  /** Tests: Studio's restarts after This computer's daemon failed. Default: relaunchStudio / relaunchEmbeddedForSession (boot-handover.ts). */
-  relaunch?: { reconnect(reason: string): void; embeddedForSession(reason: string): void }
+  /** Tests: Studio's restart after This computer's daemon failed. Default: relaunchStudio (boot-handover.ts). */
+  relaunch?: { reconnect(reason: string): void }
   /** How long a restart waits for the window to keep its unsaved editors and restart itself. Default 15 s. */
   stashWaitMs?: number
   /** The daemon's `remote_access` push (remote-access.md §8), for Settings → Networking → Remote access. */
@@ -244,17 +235,15 @@ export interface DaemonModeDeps {
 }
 
 export interface DaemonModeHandle {
-  /** Channels registered here, implemented or pending. */
+  /** The invoke and send channels registered here. */
   registered: MappedChannel[]
-  /** Invoke channels registered with the visible "not available yet" handler (for the primary runtime's kind). */
-  pending: Array<{ channel: MappedChannel; workstream: string }>
   connection: DaemonConnection
   session: DaemonModeSession
   bridge: EventBridge
   clientSettings: ClientSettingsStore
   /** Resolves once connected and the client stream started; false when no daemon could be reached. */
   ready: Promise<boolean>
-  /** `protocol.handle('adf-file', …)` in daemon mode. */
+  /** `protocol.handle('adf-file', …)`. */
   adfFile(request: Request): Promise<Response>
   /** Drop the client stream connection and reconnect now (Help > Reconnect). */
   reconnect(): void
@@ -265,7 +254,7 @@ export interface DaemonModeHandle {
   /** keepDaemonRunning changed in Settings: the session's crash behaviour follows it (exitDaemonWhenClosed). */
   setKeepDaemonRunning(keep: boolean): Promise<void>
   /**
-   * Studio's quit path in daemon mode (§8.3): end the client session; with
+   * Studio's quit path (§8.3): end the client session; with
    * `keepDaemonRunning` off, This computer's daemon stops when Studio
    * started it and no other client session is open (the daemon decides,
    * POST /client/sessions/:id/quit). `keepDaemonRunning`: this quit only,
@@ -309,8 +298,11 @@ export interface DaemonWindows {
   stashed(id: number): void
 }
 
-function isInvoke(entry: ChannelEntry): boolean {
-  return entry.kind === 'invoke'
+const KEY_OF: ReadonlyMap<string, string> = new Map(Object.entries(IPC).map(([key, value]) => [value, key]))
+
+/** `adf:file:open` → `FILE_OPEN`, for log lines. */
+function channelKey(channel: string): string {
+  return KEY_OF.get(channel) ?? channel
 }
 
 /** The handler of a channel for a runtime of `kind` (M5): the remote variant first for a remote, else the shared one. */
@@ -358,8 +350,7 @@ export function registerDaemonModeHandlers(deps: DaemonModeDeps): DaemonModeHand
   /**
    * The merged approvals snapshot to every window (an aggregate push, never
    * tagged). With agent windows open, each copy names the requests whose
-   * notice that window shows (`notify`); with none, the push is exactly
-   * embedded's.
+   * notice that window shows (`notify`); with none, the push has no `notify`.
    */
   const publishApprovals = (snapshot: NotificationsSnapshot): void => {
     if (!manager || manager.windowCount() === 0) { sendAll(IPC.APPROVALS_CHANGED, snapshot); return }
@@ -549,87 +540,56 @@ export function registerDaemonModeHandlers(deps: DaemonModeDeps): DaemonModeHand
   }
 
   const registered: MappedChannel[] = []
-  const pending: Array<{ channel: MappedChannel; workstream: string }> = []
   for (const [channel, entry] of Object.entries(CHANNEL_MAP) as Array<[MappedChannel, ChannelEntry]>) {
     if (REGISTERED_OUTSIDE.includes(channel)) continue
     if (entry.kind === 'send') {
       const sendHandler = DAEMON_MODE_SEND_HANDLERS[channel]
-      if (sendHandler) {
-        ipc.on(channel, (event, ...raw) => {
-          let call: { ctx: DaemonModeContext; args: unknown[] }
-          try {
-            call = route(channel, entry, event, raw)
-          } catch (err) {
-            // A send has no answer: the refusal is logged (closed agent windows' sends are dropped quietly, as before).
-            if (err instanceof RuntimeRouteError && err.message !== 'This agent window is closed.') log.warn(`[IPC] ${channelKey(channel)} dropped: ${err.message}`)
-            return
-          }
-          sendHandler(call.ctx, event as Electron.IpcMainEvent, ...call.args)
-        })
-        registered.push(channel)
-        continue
-      }
-      const workstream = pendingWorkstream(channel)
-      ipc.on(channel, () => {
-        log.error(`[Backend] ${channelKey(channel)} is not available in daemon mode yet: ${workstream}`)
+      if (!sendHandler) continue
+      ipc.on(channel, (event, ...raw) => {
+        let call: { ctx: DaemonModeContext; args: unknown[] }
+        try {
+          call = route(channel, entry, event, raw)
+        } catch (err) {
+          // A send has no answer: the refusal is logged (closed agent windows' sends are dropped quietly, as before).
+          if (err instanceof RuntimeRouteError && err.message !== 'This agent window is closed.') log.warn(`[IPC] ${channelKey(channel)} dropped: ${err.message}`)
+          return
+        }
+        sendHandler(call.ctx, event as Electron.IpcMainEvent, ...call.args)
       })
       registered.push(channel)
-      pending.push({ channel, workstream })
       continue
     }
-    if (!isInvoke(entry)) continue
-    const anyHandler = handlerFor('local', channel) ?? handlerFor('remote', channel)
-    if (!handlerFor(deps.mode, channel)) pending.push({ channel, workstream: pendingWorkstream(channel) })
-    if (anyHandler) {
-      let warned = false
-      ipc.handle(channel, (event, ...raw) => {
-        const { ctx, args } = route(channel, entry, event, raw)
-        // M5: the variant follows the runtime's kind in main's table, never the renderer.
-        const handler = handlerFor(ctx.mode, channel)
-        if (!handler) {
-          const workstream = pendingWorkstream(channel)
-          if (!warned) {
-            warned = true
-            log.warn(`[Backend] ${channelKey(channel)} was called; it is not available in daemon mode yet: ${workstream}`)
-          }
-          throw new DaemonModeUnavailableError(channelKey(channel), workstream)
-        }
-        // The main window's open agent is on the runtime of its latest open (§4.3; R2A-5): each main-window open is
-        // numbered when it is called, on any runtime, and applied when it resolves only while it is still the latest.
-        // One on the runtime the window is on already applies too, so an overtaken open elsewhere cannot move it.
-        const mainOpen = MAIN_OPEN_CHANNELS.has(channel) && ctx.runtime && !isAgentWindow(event) ? { id: ctx.runtime.id, seq: ++mainOpenSeq } : null
-        const result = handler(ctx, event, ...args)
-        if (mainOpen) {
-          void Promise.resolve(result).then((r) => {
-            // R3B-5: an open or create that failed opened nothing there.
-            if ((r as { success?: unknown } | null)?.success !== true) return
-            if (mainOpen.seq === mainOpenSeq) manager.setMainOpenRuntime(mainOpen.id)
-            else log.log(`[Runtimes] A main-window open on ${mainOpen.id} was overtaken by a later one; the main window stays on ${manager.mainOpenRuntime().id}`)
-          }, () => {})
-        }
-        // The file is on a runtime other than This computer: the renderer reopens it there.
-        if (channel === IPC.FILE_GET_CURRENT && ctx.runtime && !ctx.runtime.primary) {
-          const runtimeId = ctx.runtime.id
-          return Promise.resolve(result).then((r) => (r && typeof r === 'object' && (r as { filePath?: unknown }).filePath ? { ...r, runtimeId } : r))
-        }
-        return result
-      })
-    } else {
-      const workstream = pendingWorkstream(channel)
-      let warned = false
-      ipc.handle(channel, () => {
-        // Once per channel: renderer call sites that swallow the rejection
-        // (docs/design/daemon-backend-gaps.md) leave only this line.
-        if (!warned) {
-          warned = true
-          log.warn(`[Backend] ${channelKey(channel)} was called; it is not available in daemon mode yet: ${workstream}`)
-        }
-        throw new DaemonModeUnavailableError(channelKey(channel), workstream)
-      })
-    }
+    if (entry.kind !== 'invoke') continue
+    const localHandler = handlerFor('local', channel)
+    const remoteHandler = handlerFor('remote', channel)
+    if (!localHandler || !remoteHandler) continue
+    ipc.handle(channel, (event, ...raw) => {
+      const { ctx, args } = route(channel, entry, event, raw)
+      // M5: the variant follows the runtime's kind in main's table, never the renderer.
+      const handler = ctx.mode === 'remote' ? remoteHandler : localHandler
+      // The main window's open agent is on the runtime of its latest open (§4.3; R2A-5): each main-window open is
+      // numbered when it is called, on any runtime, and applied when it resolves only while it is still the latest.
+      // One on the runtime the window is on already applies too, so an overtaken open elsewhere cannot move it.
+      const mainOpen = MAIN_OPEN_CHANNELS.has(channel) && ctx.runtime && !isAgentWindow(event) ? { id: ctx.runtime.id, seq: ++mainOpenSeq } : null
+      const result = handler(ctx, event, ...args)
+      if (mainOpen) {
+        void Promise.resolve(result).then((r) => {
+          // R3B-5: an open or create that failed opened nothing there.
+          if ((r as { success?: unknown } | null)?.success !== true) return
+          if (mainOpen.seq === mainOpenSeq) manager.setMainOpenRuntime(mainOpen.id)
+          else log.log(`[Runtimes] A main-window open on ${mainOpen.id} was overtaken by a later one; the main window stays on ${manager.mainOpenRuntime().id}`)
+        }, () => {})
+      }
+      // The file is on a runtime other than This computer: the renderer reopens it there.
+      if (channel === IPC.FILE_GET_CURRENT && ctx.runtime && !ctx.runtime.primary) {
+        const runtimeId = ctx.runtime.id
+        return Promise.resolve(result).then((r) => (r && typeof r === 'object' && (r as { filePath?: unknown }).filePath ? { ...r, runtimeId } : r))
+      }
+      return result
+    })
     registered.push(channel)
   }
-  log.log(`[Backend] ${deps.mode} daemon mode: ${registered.length - pending.length} channels implemented, ${pending.length} answer "not available in daemon mode yet"`)
+  log.log(`[Backend] ${deps.mode} daemon mode: ${registered.length} channels registered`)
 
   // An agent window's request carries its webContents id (main/index.ts sets the header); the main window's
   // is served by the runtime of its open file (§4.4).
@@ -660,7 +620,6 @@ export function registerDaemonModeHandlers(deps: DaemonModeDeps): DaemonModeHand
 
   return {
     registered,
-    pending,
     connection: primary.connection,
     session: primary.session,
     bridge: primary.bridge,

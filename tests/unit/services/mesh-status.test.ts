@@ -1,8 +1,6 @@
-// Characterization of Studio's MESH_STATUS body (getMeshStatus in
-// ipc/index.ts, also the debug slice of MESH_MAP_POLL) and of
-// readRecentToolsFromWorkspace (MESH_GET_RECENT_TOOLS), written against the
-// handler code before both moved into src/main/services (rule E1). The daemon's
-// /fleet routes call the same functions.
+// Characterization of Studio's MESH_STATUS answer (services/mesh-status.ts,
+// also the debug slice of MESH_MAP_POLL) and of readRecentToolsFromWorkspace
+// (MESH_GET_RECENT_TOOLS). The daemon's /fleet routes call these functions.
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'

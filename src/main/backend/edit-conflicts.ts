@@ -1,6 +1,6 @@
 /**
  * W3-F: what Studio main answers the renderer for a save that someone else's
- * write overtook, in both backends. The renderer's editors save with the
+ * write overtook. The renderer's editors save with the
  * revision they last saw (preload `{ baseRevision }`); a stale one answers
  * `{ success: false, error, conflict }` instead of `{ success: true, revision }`,
  * and the editor offers Reload (their text) or Overwrite (the save again with
@@ -11,11 +11,8 @@
  * that only moved (the content it based its edit on is still current: it
  * saves again without asking).
  */
-import type { ResourceConflict, ResourceWriter } from '../../shared/types/resource-revision.types'
+import type { ResourceConflict } from '../../shared/types/resource-revision.types'
 import { describeWriter } from '../../shared/types/resource-revision.types'
-
-/** Embedded Studio's writer: its own window. */
-export const STUDIO_WRITER: ResourceWriter = Object.freeze({ kind: 'client', client: 'studio' }) as ResourceWriter
 
 /** The renderer's base revision from an IPC argument (absent or not a number: none). */
 export function baseRevisionArg(value: unknown): number | undefined {

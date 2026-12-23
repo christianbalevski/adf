@@ -28,21 +28,27 @@ describe('createComputeService (ADF_COMPUTE=fake seam)', () => {
   })
 
   it('builds the fake with ADF_COMPUTE=fake and ADF_TEST_SEAMS=1 in an unpackaged process', () => {
-    expect(createComputeService({ env: { ADF_COMPUTE: 'fake', ADF_TEST_SEAMS: '1' }, packaged: false })).toBeInstanceOf(FakeComputeService)
+    expect(createComputeService({ env: { ADF_COMPUTE: 'fake', ADF_TEST_SEAMS: '1' } })).toBeInstanceOf(FakeComputeService)
   })
 
   it('ignores ADF_COMPUTE=fake without ADF_TEST_SEAMS=1', () => {
-    expect(createComputeService({ env: { ADF_COMPUTE: 'fake' }, packaged: false })).not.toBeInstanceOf(FakeComputeService)
+    expect(createComputeService({ env: { ADF_COMPUTE: 'fake' } })).not.toBeInstanceOf(FakeComputeService)
     expect(warnings).toEqual(['[Compute] Ignoring ADF_COMPUTE=fake: ADF_TEST_SEAMS=1 is not set; using Podman'])
   })
 
   it('ignores ADF_COMPUTE=fake in a packaged app', () => {
-    expect(createComputeService({ env: { ADF_COMPUTE: 'fake', ADF_TEST_SEAMS: '1' }, packaged: true })).not.toBeInstanceOf(FakeComputeService)
+    const execPath = process.execPath
+    process.execPath = '/opt/ADF Studio/ADF Studio'
+    try {
+      expect(createComputeService({ env: { ADF_COMPUTE: 'fake', ADF_TEST_SEAMS: '1' } })).not.toBeInstanceOf(FakeComputeService)
+    } finally {
+      process.execPath = execPath
+    }
     expect(warnings).toEqual(['[Compute] Ignoring ADF_COMPUTE=fake: this is a packaged app; using Podman'])
   })
 
   it('warns about an unknown ADF_COMPUTE value', () => {
-    expect(createComputeService({ env: { ADF_COMPUTE: 'mock', ADF_TEST_SEAMS: '1' }, packaged: false })).not.toBeInstanceOf(FakeComputeService)
+    expect(createComputeService({ env: { ADF_COMPUTE: 'mock', ADF_TEST_SEAMS: '1' } })).not.toBeInstanceOf(FakeComputeService)
     expect(warnings[0]).toContain('ADF_COMPUTE=mock')
   })
 })

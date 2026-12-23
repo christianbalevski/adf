@@ -41,7 +41,7 @@ describe('DaemonModeSession (D3)', () => {
     expect(session.focusAgentId).toBe('id-1')
     session.noteUnlocked('C:/a/agent-1.adf', 'id-1')
     await session.openFile('C:/a/agent-2.adf', async () => null)
-    // agent-1 was unlocked in this session: still held, as embedded keeps its key cached.
+    // agent-1 was unlocked in this session: still held, so its key stays in the daemon.
     expect(client.released).toEqual([])
     await session.openFile('C:/a/agent-1.adf', async () => null)
     expect(client.released).toEqual(['id-2'])
@@ -68,14 +68,14 @@ describe('DaemonModeSession (D3)', () => {
     expect(session.focusAgentId).toBe('id-1')
   })
 
-  it('without client sessions (until W2-B) resolves the running agent and logs the gap once', async () => {
+  it('without document holds resolves the running agent and logs it once', async () => {
     const warnings: string[] = []
     const session = new DaemonModeSession(createFakeClientSession(), { log: () => {}, warn: (m: string) => { warnings.push(m) } })
     await session.openFile('C:/a/agent-1.adf', async () => 'running-id')
     await session.openFile('C:/a/agent-2.adf', async () => null)
     expect(session.agentId).toBeNull()
     expect(warnings).toHaveLength(1)
-    expect(warnings[0]).toContain('not available in daemon mode yet: W2-B')
+    expect(warnings[0]).toContain('Holding an agent file as an open document is not available')
   })
 
   it('matches frames by id, or by path before the id is known (case-insensitive on Windows and macOS)', async () => {
@@ -182,14 +182,14 @@ describe('backend not connected (visible state, reconnect)', () => {
     }
   })
 
-  it('a connector failure is shown once, with the reason and the recovery override', async () => {
+  it('a connector failure is shown once, with the reason and the recovery hint', async () => {
     electronStub.calls.length = 0
     const connection = new DaemonConnection(async () => { throw new Error('The ADF daemon exited during startup (code 1).') }, quiet)
-    const ui = new ConnectionStatusUi(connection, { reconnect: () => {}, openLog: () => {}, recoveryHint: 'Start Studio with ADF_STUDIO_BACKEND=embedded.' }, quiet)
+    const ui = new ConnectionStatusUi(connection, { reconnect: () => {}, openLog: () => {}, recoveryHint: 'The daemon log says why.' }, quiet)
     await expect(connection.client()).rejects.toThrow('Studio is not connected to an ADF daemon: The ADF daemon exited during startup (code 1).')
     await Promise.resolve()
     const dialog = electronStub.calls.find((c) => c.api === 'dialog.showMessageBox')
-    expect((dialog?.args[0] as { detail: string }).detail).toContain('ADF_STUDIO_BACKEND=embedded')
+    expect((dialog?.args[0] as { detail: string }).detail).toContain('The daemon log says why.')
     ui.dispose()
   })
 })
@@ -205,7 +205,7 @@ describe('adf-file:// (daemon mode)', () => {
     return { daemon, handler }
   }
 
-  it('streams the file from GET /agents/:id/files/raw with the embedded header rules', async () => {
+  it('streams the file from GET /agents/:id/files/raw with Studio\'s own headers', async () => {
     const { daemon, handler } = await setup()
     daemon.routes.set('GET /agents/id-1/files/raw', ({ query }) => ({ status: 200, raw: `bytes of ${query.path}`, headers: { 'Content-Type': 'text/html' } }))
     const res = await handler(new Request('adf-file://files/Chart%20One.png'))

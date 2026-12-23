@@ -1,26 +1,16 @@
 import { describe, it, expect, vi } from 'vitest'
 import { resyncServerTools } from '../../../src/main/services/mcp-tool-sync'
-import { pickFresherConfig } from '../../../src/main/runtime/config-freshness'
 import type { AgentConfig, McpToolInfo } from '../../../src/shared/types/adf-v02.types'
 
 /**
  * Regression tests for the live-reported trust bug: the Studio UI shows a tool
  * as ENABLED while the adf_shell gate exits 126 "disabled".
  *
- * Root causes fixed:
- *
- * 1. The foreground `tools-discovered` MCP reconnect listener (ipc/index.ts)
- *    synced into the config object captured AT AGENT START and wrote that
- *    snapshot back over the workspace + executor on every reconnect —
- *    silently reverting all config changes made since start (UI toggles,
- *    sys_update_config, "Always approve"). resyncServerTools now reads the
- *    config through a provider AT EVENT TIME.
- *
- * 2. AGENT_START assembles the executor from a config captured before seconds
- *    of awaits. A DOC_SET_AGENT_CONFIG landing in that window persisted to
- *    the workspace but had no executor to fan out to (agentExecutor === null),
- *    so the fresh executor kept the pre-start snapshot. pickFresherConfig is
- *    the adoption comparator used at install time.
+ * The `tools-discovered` MCP reconnect listener synced into the config object
+ * captured AT AGENT START and wrote that snapshot back over the workspace and
+ * the executor on every reconnect, reverting all config changes made since
+ * start (UI toggles, sys_update_config, "Always approve"). resyncServerTools
+ * reads the config through a provider AT EVENT TIME.
  */
 
 function makeConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
@@ -149,32 +139,5 @@ describe('resyncServerTools (long-lived tools-discovered listeners)', () => {
     expect(persist).toHaveBeenCalledTimes(1)
     resyncServerTools(opts)
     expect(persist).toHaveBeenCalledTimes(1) // unchanged — no clobbering rewrite
-  })
-})
-
-describe('pickFresherConfig (AGENT_START startup-window adoption)', () => {
-  it('keeps the captured snapshot when the workspace was not written during startup', () => {
-    const captured = makeConfig()
-    const workspace = makeConfig() // same updated_at
-    expect(pickFresherConfig(captured, workspace)).toBe(captured)
-  })
-
-  it('adopts the workspace config when a write landed during the startup window', () => {
-    const captured = makeConfig()
-    const workspace = makeConfig({
-      tools: [{ name: 'fs_delete', enabled: true, visible: false }],
-      metadata: { created_at: '2026-08-09T00:00:00.000Z', updated_at: '2026-08-09T00:00:05.000Z' },
-    } as any)
-    const picked = pickFresherConfig(captured, workspace)
-    expect(picked).toBe(workspace)
-    expect(picked.tools.find((t) => t.name === 'fs_delete')?.enabled).toBe(true)
-  })
-
-  it('adopts the workspace config even if its timestamp is somehow older (any drift means missed writes)', () => {
-    const captured = makeConfig({
-      metadata: { created_at: '2026-08-09T00:00:00.000Z', updated_at: '2026-08-09T00:00:09.000Z' },
-    } as any)
-    const workspace = makeConfig()
-    expect(pickFresherConfig(captured, workspace)).toBe(workspace)
   })
 })

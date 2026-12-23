@@ -112,8 +112,6 @@ export interface LoopPoolDeps {
   saveConfig: (config: AgentConfig) => void
   /** Executor events from a loop, already stamped with `loop`. */
   onLoopEvent: (event: AgentExecutionEvent) => void
-  /** `adf_call` events from a loop's code (mirrors the host's onAdfEvent). */
-  onLoopAdfEvent?: (event: { type: string; payload: unknown; timestamp: number }) => void
   /** The agent's task-create hook (main's on_task_create trigger fabric), so a
    *  remote-approval lambda sees a loop's pending_approval rows as it sees main's. */
   onTaskCreated?: (task: TaskEntry) => void
@@ -213,7 +211,6 @@ export class LoopRuntime {
   private disposed = false
   /** `stop()` already aborted the executor; `dispose()` must not abort twice. */
   private aborted = false
-  lastActivityAt = Date.now()
   /**
    * Set the moment main decides this loop stops (delete, disable, config-edit
    * removal). New dispatches are refused from then on — the router and
@@ -284,7 +281,6 @@ export class LoopRuntime {
   dispatch(value: AdfEventDispatch | AdfBatchDispatch): Promise<void> {
     if (this.disposed) return Promise.reject(new Error(`Loop "${this.name}" is no longer running`))
     if (this.condemned) return Promise.reject(new Error(`Loop "${this.name}" is ${this.condemned}`))
-    this.lastActivityAt = Date.now()
     const operation = (async () => {
       if (value.scope !== 'system' && this.session.getMessages().length === 0) this.session.restoreFromLoop()
       await this.executor.executeTurn(value)
@@ -383,10 +379,10 @@ export class LoopRuntime {
     this.executor.onTaskCompleted = undefined
     try { this.executor.removeAllListeners() } catch { /* continue teardown */ }
     if (this.callHandler) {
-      this.callHandler.onEvent = undefined
       this.callHandler.onTaskCompleted = undefined
       this.callHandler.onLambdaToolEndTurn = undefined
       this.callHandler.onTaskCreated = undefined
+      this.callHandler.onContextInjected = undefined
       this.callHandler.onHilApproved = undefined
       this.callHandler.requestProtectionApproval = undefined
     }
@@ -504,7 +500,7 @@ export class LoopPool implements LoopPoolApi {
     return this.declaredLoops().find(l => l.name === name)
   }
 
-  /** Live runtimes, for the idle sweep and lifecycle paths. */
+  /** Live runtimes. */
   getRuntimes(): LoopRuntime[] {
     return Array.from(this.runtimes.values())
   }
@@ -514,9 +510,9 @@ export class LoopPool implements LoopPoolApi {
   }
 
   /**
-   * Every live side loop's display state, for a host that starts watching
-   * mid-stream (a background adopt, a foreground re-attach) and would
-   * otherwise know nothing until each loop's next `state_changed`. A loop the
+   * Every live side loop's display state, for a client that starts watching
+   * mid-stream and would otherwise know nothing until each loop's next
+   * `state_changed`. A loop the
    * executor reports idle inside an accepted dispatch is busy (see isBusy).
    */
   sideLoopStates(): Record<string, AgentState> {
@@ -1310,7 +1306,6 @@ export class LoopPool implements LoopPoolApi {
         } catch { /* invalid tool result; the executor already surfaced it */ }
       }
       if (callHandler) {
-        callHandler.onEvent = (event) => this.deps.onLoopAdfEvent?.(event)
         callHandler.onLambdaToolEndTurn = (tool, resultContent) => {
           if (tool !== 'sys_set_state' && tool !== 'adf_shell') return
           try {
@@ -1319,6 +1314,7 @@ export class LoopPool implements LoopPoolApi {
           } catch { /* invalid tool result */ }
         }
         callHandler.onTaskCreated = this.deps.onTaskCreated
+        callHandler.onContextInjected = (event) => this.deps.onLoopEvent({ ...event, loop: loop.name })
         // task_resolve from this loop's code resumes whichever executor holds
         // the task; a protection denial from its code parks an override on
         // THIS loop's executor, shown in this loop's tab.
@@ -1505,57 +1501,89 @@ export class LoopPool implements LoopPoolApi {
   }
 
   /**
-   * Idle sweep, per loop (RT-F9). Each runtime is gated on its OWN state, so a
-   * ticking side loop never shields main's session from release, and a sweep
-   * never resets a mid-turn loop out from under its own executor.
+   * Release the in-memory history of main and of every side loop that has been
+   * idle for `idleMs`; the stream keeps it and the next dispatch reads it back.
+   * Called by RuntimeService on a timer. Each loop is gated on its OWN state
+   * (RT-F9), so a busy one never keeps another in memory. Returns how many
+   * sessions were released.
    */
   sweepIdle(idleMs: number, minMessages = 50): number {
-    const now = Date.now()
+    if (this.disposed) return 0
+    const { main } = this.deps
     let released = 0
+    if (this.releaseIfIdle({
+      name: MAIN_LOOP,
+      session: main.session,
+      state: main.getState(),
+      busy: main.isBusy(),
+      wakeOwed: this.mainPendingWakes.length > 0,
+    }, idleMs, minMessages)) released++
     for (const runtime of this.runtimes.values()) {
-      if (now - runtime.lastActivityAt < idleMs) continue
-      const state = runtime.executor.getState()
-      if (state !== 'idle' && state !== 'stopped' && state !== 'error') continue
-      if (runtime.isBusy()) continue
-      if (!this.pendingInjectionsAreReplayable(runtime)) continue
-      if (runtime.hasPendingWake()) continue
-      const count = runtime.session.getMessages().length
-      if (count <= minMessages) continue
-      runtime.session.flushToLoop()
-      // A failed flush keeps its buffer by contract; reset() would drop it and
-      // the rows with it.
-      if (runtime.session.hasPendingWrites()) continue
-      runtime.session.reset()
-      released++
-      this.logLoop('info', 'session_released', runtime.name,
-        `Idle sweep released ${count} in-memory messages from loop "${runtime.name}"; its stream retains the full history`)
+      if (this.releaseIfIdle({
+        name: runtime.name,
+        session: runtime.session,
+        state: runtime.executor.getState(),
+        busy: runtime.isBusy(),
+        wakeOwed: runtime.hasPendingWake(),
+      }, idleMs, minMessages)) released++
     }
     return released
   }
 
+  /** `busy` covers what `state` misses: an executor reads 'idle' during the
+   *  awaits before its first model call and between queued turns. */
+  private releaseIfIdle(
+    loop: { name: string; session: AgentSession; state: string; busy: boolean; wakeOwed: boolean },
+    idleMs: number,
+    minMessages: number,
+  ): boolean {
+    const { session } = loop
+    const idleFor = Date.now() - session.lastUsedAt
+    if (idleFor < idleMs) return false
+    if (loop.state !== 'idle' && loop.state !== 'stopped' && loop.state !== 'error') return false
+    if (loop.busy || loop.wakeOwed) return false
+    if (!this.pendingInjectionsAreReplayable(session)) return false
+    const count = session.getMessages().length
+    if (count <= minMessages) return false
+    session.flushToLoop()
+    // A failed flush keeps its buffer by contract; a release would drop it and
+    // the rows with it.
+    if (session.hasPendingWrites()) return false
+    session.release()
+    // No on_logs trigger: an agent woken by its own release would run a turn,
+    // go idle and be released again, for as long as it is loaded.
+    try {
+      this.deps.workspace.insertLog('info', 'loop', 'session_released', loop.name,
+        `Released ${count} in-memory messages of loop "${loop.name}" after ${Math.round(idleFor / 60_000)}m idle; adf_loop keeps the full history and the next turn reads it back`,
+        undefined, { trigger: false })
+    } catch { /* observability is never fatal */ }
+    return true
+  }
+
   /**
-   * True when releasing this loop's session would lose nothing that is queued.
+   * True when releasing this session would lose nothing that is queued.
    *
-   * A pending context injection normally pins a session open forever: an
-   * unkeyed `loop_inject` notice exists ONLY in that queue (its loop row is
-   * audit-only and deliberately never replayed), so releasing would drop it.
-   * A `wake: false` loop_send is the exception — `sendToLoop` appends the row to
-   * the stream BEFORE queueing the injection, so the content is durable and a
-   * rehydrate restores it as an ordinary user message. Those may be dropped,
-   * which is what keeps `wake: false` from pinning a quiet loop's session in
-   * memory indefinitely (review m11).
+   * A pending context injection normally pins a session open: an unkeyed
+   * `loop_inject` notice exists ONLY in that queue (its loop row is audit-only
+   * and deliberately never replayed), so releasing would drop it. A row
+   * appended to the stream BEFORE it was queued (a `wake: false` loop_send, a
+   * timer) is the exception: a rehydrate restores it as an ordinary user
+   * message, so it may be dropped, which keeps it from pinning a quiet loop's
+   * session in memory indefinitely (review m11).
    *
-   * Conservative by construction: one non-loop injection in the queue and the
+   * `loop_inject` accepts any category, 'loop' included, so its
+   * `[Context: ` row prefix is checked too: restoreMessages skips those rows.
+   *
+   * Conservative by construction: one other injection in the queue and the
    * whole session stays.
    */
-  private pendingInjectionsAreReplayable(runtime: LoopRuntime): boolean {
-    const pending = runtime.session.peekPendingContextInjections()
-    if (pending.length === 0) return true
+  private pendingInjectionsAreReplayable(session: AgentSession): boolean {
     // A wake:true injection whose boundary kick is still owed is NOT
     // replayable: releasing would silently downgrade that wake to
     // read-on-next-run. It is pending only briefly (until the next boundary).
-    return pending.every(injection =>
-      injection.category === 'loop' && typeof injection.seq === 'number' && injection.wake !== true)
+    return session.peekPendingContextInjections().every(injection =>
+      injection.category === 'loop' && typeof injection.seq === 'number' && injection.wake !== true
+      && !injection.text.startsWith('[Context: '))
   }
 
   /** Stop every loop. The agent's suspend/off cascade and teardown both land here. */

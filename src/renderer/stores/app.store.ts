@@ -190,6 +190,8 @@ export interface ProviderSetupRequest {
   reason: ProviderSetupReason
   /** The agent whose start was blocked (null when unknown, or no agent exists yet). */
   filePath: string | null
+  /** Open the sheet on this provider's form (its stored key is not there) instead of the picker. */
+  providerId?: string
   /** The id of the provider connected, or null when the sheet was cancelled. */
   resolve: (providerId: string | null) => void
 }
@@ -366,7 +368,7 @@ export interface AppState {
   /** Open the provider setup sheet; resolves when it closes (true = connected). */
   requestProviderSetup: (reason: ProviderSetupReason, filePath: string | null) => Promise<boolean>
   /** The same sheet; resolves with the connected provider's id, or null when cancelled. */
-  connectProvider: (reason: ProviderSetupReason, filePath: string | null) => Promise<string | null>
+  connectProvider: (reason: ProviderSetupReason, filePath: string | null, providerId?: string) => Promise<string | null>
   /** The sheet closed: the provider connected, or null (cancelled). */
   resolveProviderSetup: (providerId: string | null) => void
   openShareDialog: (filePath?: string) => void
@@ -665,13 +667,13 @@ export const useAppStore = create<AppState>((set, get) => ({
   resetAgentReview: () =>
     set({ agentReviewDialogOpen: false, agentReviewSummary: null, agentNeedsReview: false, fileMoveWarning: null }),
   requestProviderSetup: (reason, filePath) => get().connectProvider(reason, filePath).then((id) => id !== null),
-  connectProvider: (reason, filePath) =>
+  connectProvider: (reason, filePath, providerId) =>
     new Promise<string | null>((resolve) => {
       set((s) => {
         // A second request while one is up loses: resolve it as cancelled
         // rather than stacking two sheets.
         s.providerSetupRequest?.resolve(null)
-        return { providerSetupRequest: { reason, filePath, resolve } }
+        return { providerSetupRequest: { reason, filePath, providerId, resolve } }
       })
     }),
   resolveProviderSetup: (providerId) =>

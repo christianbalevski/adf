@@ -5,7 +5,7 @@ import type { ModelListState, SubscriptionAuthState } from './ProviderModal'
 import { generateProviderId, type ProviderTestStatus } from './provider-status'
 import { countOverrides } from './override-utils'
 import { rebaseProviderList, type ProviderSaveFailure } from './provider-save'
-import { recommendedModel } from './provider-ready'
+import { recommendedModel, storedKeyProblem } from './provider-ready'
 import type { ClaudeAuthStatusView } from '../../../preload/api'
 import { useSettingsApi } from '../settings/settings-runtime'
 import { invalidateProviderModels } from '../../hooks/useProviderModels'
@@ -54,8 +54,16 @@ export function useProviderManager({ providers, setProviders, defaultProviderId,
       next = 'failed'
     }
     setStatus((s) => ({ ...s, [id]: next }))
+    // The stored key was not there: ask whether it is now (the keychain was unlocked).
+    const row = providersRef.current.find((p) => p.id === id)
+    if (force && row && storedKeyProblem(row)) {
+      const fresh = await api?.getSettings().then((s) => s.providers?.find((p) => p.id === id)).catch(() => undefined)
+      if (fresh && fresh.apiKeyStatus !== row.apiKeyStatus) {
+        setProviders((prev) => prev.map((p) => (p.id === id && storedKeyProblem(p) ? { ...p, apiKey: fresh.apiKey, apiKeyStatus: fresh.apiKeyStatus } : p)))
+      }
+    }
     return next
-  }, [])
+  }, [api, setProviders])
 
   // Cached (non-forced) test per row on first sight; the modal's Test forces.
   useEffect(() => {

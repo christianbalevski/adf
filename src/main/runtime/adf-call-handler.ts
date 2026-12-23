@@ -15,7 +15,8 @@ import type { LlmCallEventData } from '../../shared/types/adf-event.types'
 import { callLlmWithMetadata, getAttachedLlmCallMetadata, toLlmCallEventData } from './llm-call-metadata'
 import { emitUmbilicalEvent } from './emit-umbilical'
 import { withAuthorization, currentAuthorization } from './authorization-context'
-import type { AgentSession } from './agent-session'
+import { contextInjectedEvent, type AgentSession, type QueuedContextInjection } from './agent-session'
+import type { AgentExecutionEvent } from '../../shared/types/ipc.types'
 import { currentSourceOrUnknown } from './execution-context'
 import { LOOP_RESET_TOOLS, TURN_ONLY_TOOLS, loopResetRefusal } from '../tools/built-in/loop-reset-tools'
 import { dedupeToolDeclarations } from '../../shared/utils/tool-declarations'
@@ -123,9 +124,11 @@ export class AdfCallHandler {
     protection: ProtectionDenial
   ) => Promise<{ approved: boolean; modifiedArgs?: Record<string, unknown>; feedback?: string }>
 
-  /** Event callback for UI updates (set by IPC layer) */
-  onEvent?: (event: { type: string; payload: unknown; timestamp: number }) => void
   onLlmCall?: (data: LlmCallEventData) => void
+
+  /** A `loop_inject` row was written: its live event for the host's clients.
+   *  Not sent on the umbilical, because it carries the content. */
+  onContextInjected?: (event: AgentExecutionEvent) => void
 
   constructor(options: AdfCallHandlerOptions) {
     this.toolRegistry = options.toolRegistry
@@ -991,22 +994,9 @@ export class AdfCallHandler {
     try {
       const text = `[Context: ${category} | loop_inject=v2 | origin=${origin}${key ? ` | key=${key}` : ''}] ${input.content}`
       const loopSeq = this.workspace.appendToLoop('user', [{ type: 'text', text }])
-      this.session?.queueContextInjection({
-        role: 'user',
-        text,
-        category,
-        origin,
-        seq: loopSeq,
-        ...(key ? { key } : {}),
-      })
-      this.onEvent?.({
-        type: 'context_injected',
-        // `seq` is the row just appended — the chat panel stamps it on the
-        // entry it appends live so it matches the rehydrated row (pagination
-        // cursor only; nothing renders it).
-        payload: { category, origin, ...(key ? { key } : {}), content: text, delivery: 'next_boundary', seq: loopSeq },
-        timestamp: Date.now()
-      })
+      const injection: QueuedContextInjection = { role: 'user', text, category, origin, seq: loopSeq, ...(key ? { key } : {}) }
+      this.session?.queueContextInjection(injection)
+      try { this.onContextInjected?.(contextInjectedEvent(injection)) } catch { /* render is best-effort */ }
       return { result: `Queued ${category} context for the next model boundary (${input.content.length} chars).` }
     } catch (err) {
       const errorMsg = `loop_inject failed: ${err instanceof Error ? err.message : String(err)}`

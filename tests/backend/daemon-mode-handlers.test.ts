@@ -1,8 +1,7 @@
 /**
  * Daemon-mode registration against the channel map (design D2, §12 item 1):
- * every channel the map gives a daemon-mode handler has one, every push
- * channel has a bridge mapping, and every handler not written yet fails
- * visibly with the workstream that writes it.
+ * every invoke and send channel has a handler, and every push channel has a
+ * bridge mapping.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -18,8 +17,6 @@ import { IPC } from '../../src/shared/constants/ipc-channels'
 import { REGISTERED_OUTSIDE, registerDaemonModeHandlers, type DaemonModeHandle } from '../../src/main/backend/daemon-mode'
 import { DAEMON_MODE_HANDLERS, DAEMON_MODE_SEND_HANDLERS } from '../../src/main/backend/daemon-mode/handlers'
 import { FRAME_CHANNELS, PUSH_TOPICS } from '../../src/main/backend/daemon-mode/event-bridge'
-import { DAEMON_MODE_UNAVAILABLE } from '../../src/main/backend/daemon-mode/errors'
-import { channelKey, pendingWorkstream } from '../../src/main/backend/daemon-mode/pending'
 
 const entries = Object.entries(CHANNEL_MAP) as Array<[MappedChannel, ChannelEntry]>
 const BASE = 'http://127.0.0.1:47385'
@@ -90,14 +87,12 @@ describe('daemon-mode handler registration (D2)', () => {
     }
   })
 
-  it('splits registered channels into implemented and pending, each pending one naming its workstream', () => {
-    const pending = new Set(handle.pending.map((p) => p.channel))
-    for (const channel of handle.registered) {
-      const implemented = !!DAEMON_MODE_HANDLERS[channel] || !!DAEMON_MODE_SEND_HANDLERS[channel]
-      expect(implemented !== pending.has(channel), channel).toBe(true)
-    }
-    for (const { workstream } of handle.pending) expect(workstream).toMatch(/^W[1-4]-[A-E]$/)
-    // Implemented handlers are only for channels the map routes through daemon-mode registration.
+  it('has a handler for every invoke and send channel, and only for those', () => {
+    // A channel without a handler is not registered: a call of it would only reject.
+    const wanted = entries.filter(([channel, e]) => (e.kind === 'invoke' || e.kind === 'send') && !REGISTERED_OUTSIDE.includes(channel)).map(([channel]) => channel)
+    const missing = wanted.filter((channel) => !(CHANNEL_MAP[channel].kind === 'invoke' ? DAEMON_MODE_HANDLERS : DAEMON_MODE_SEND_HANDLERS)[channel])
+    expect(missing).toEqual([])
+    expect([...handle.registered].sort()).toEqual([...wanted].sort())
     for (const channel of Object.keys(DAEMON_MODE_HANDLERS) as MappedChannel[]) {
       expect(CHANNEL_MAP[channel].kind, channel).toBe('invoke')
       expect(REGISTERED_OUTSIDE.includes(channel), channel).toBe(false)
@@ -105,11 +100,6 @@ describe('daemon-mode handler registration (D2)', () => {
     for (const channel of Object.keys(DAEMON_MODE_SEND_HANDLERS) as MappedChannel[]) {
       expect(CHANNEL_MAP[channel].kind, channel).toBe('send')
     }
-  })
-
-  it('every Wave 3 channel has its handler: nothing is left pending', () => {
-    // The pending mechanism (pending.ts) stays for a channel added later without a handler.
-    expect(handle.pending).toEqual([])
   })
 
   it('every push channel the map feeds from the client stream has a bridge mapping', () => {
@@ -141,7 +131,7 @@ describe('daemon-mode handler registration (D2)', () => {
     expect(helpLabels(electronStub)).toEqual(['Keyboard Shortcuts', 'ADF Studio Documentation', '<separator>', 'Open Daemon Log'])
   })
 
-  it('local handlers answer without the daemon, as embedded does', async () => {
+  it('local handlers answer without the daemon', async () => {
     expect(electronStub.handlers.get(IPC.APP_GET_VERSION)!({})).toBe('9.9.9')
     electronStub.handlers.get(IPC.APP_SET_BADGE_COUNT)!({}, -2)
     expect(electronStub.calls.at(-1)).toEqual({ api: 'app.setBadgeCount', args: [0] })
@@ -226,7 +216,7 @@ describe('daemon-mode handlers: review fixes', () => {
     await electronStub.handlers.get(IPC.FILE_CLOSE)!({})
   })
 
-  it('AGENT_INVOKE: a chat the daemon took and lost ends in the chat; a refused one is only answered, as embedded answers it', async () => {
+  it('AGENT_INVOKE: a chat the daemon took and lost ends in the chat; a refused one is only answered', async () => {
     daemon.routes.set('GET /files/agent', () => ({ filePath: join(dir, 'agent-1.adf'), agentId: AGENT, loaded: true, tracked: false }))
     daemon.routes.set(`GET /agents/${AGENT}/status`, () => ({ id: AGENT, filePath: join(dir, 'agent-1.adf'), name: 'agent-1', autostart: false, runtimeState: 'idle', targetState: null, loopCount: 0 }))
     daemon.routes.set(`GET /agents/${AGENT}/identity/password`, () => ({ agentId: AGENT, needsPassword: false, unlocked: false }))
@@ -288,7 +278,7 @@ describe('daemon-mode handlers: review fixes', () => {
     await electronStub.handlers.get(IPC.FILE_CLOSE)!({})
   })
 
-  it('W2-A routes: DOC_GET_BATCH and DOC_GET_HEADER in the embedded shape; AGENT_INVOKE sends content blocks as they are', async () => {
+  it('W2-A routes: DOC_GET_BATCH and DOC_GET_HEADER in the renderer\'s shape; AGENT_INVOKE sends content blocks as they are', async () => {
     daemon.routes.set('GET /files/agent', () => ({ filePath: join(dir, 'agent-1.adf'), agentId: AGENT, loaded: true, tracked: false }))
     daemon.routes.set(`GET /agents/${AGENT}/status`, () => ({ id: AGENT, filePath: join(dir, 'agent-1.adf'), name: 'agent-1', autostart: false, runtimeState: 'idle', targetState: null, loopCount: 0 }))
     daemon.routes.set(`GET /agents/${AGENT}/identity/password`, () => ({ agentId: AGENT, needsPassword: false, unlocked: false }))

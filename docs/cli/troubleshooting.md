@@ -106,12 +106,10 @@ messages. Recovered queued messages require review before sending.
 
 ## Studio at the same time
 
-ADF Studio runs agents in one of three backends
-([Studio backend](../guides/studio-backend.md)). In **Local** mode
-Studio uses the same daemon as `adf`: both are clients and run side by side.
-In **Inside Studio (legacy)** mode Studio runs agents itself, from the same
-settings and files, so `adf` does not start a daemon while such a Studio runs
-on the same settings:
+ADF Studio uses the same daemon as `adf`: both are clients and run side by side
+([Studio backend](../guides/studio-backend.md)). An older Studio (0.7.x, or 0.8.x
+set to Inside Studio) runs agents itself, from the same settings and files, so
+`adf` does not start a daemon while it runs on the same settings:
 
 ```text
 ADF Studio (pid 4242) is running agents from the same settings file (C:\Users\me\AppData\Roaming\ADF Studio\adf-settings.json).
@@ -121,8 +119,7 @@ Quit ADF Studio, then run adf again. Or keep using Studio.
 
 Choose one:
 
-- Connect Studio to ***name* (Local)** (Settings → Connections). Studio and `adf`
-  then share one daemon.
+- Update Studio. Studio and `adf` then share one daemon.
 - Quit Studio and run `adf` again.
 - Give the daemon separate data
   (`ADF_DAEMON_SETTINGS=/path/to/other/adf-settings.json`), or override the
@@ -136,10 +133,10 @@ that check prints `ADF Studio is running.`
 
 ## Agent is already running (`agent_leased`)
 
-On one computer, one agent file runs in one runtime at a time (an Embedded
-Studio, or a daemon). Each runtime takes a lease on the agent file when it
-starts the agent. Starting it in a second runtime is refused with code
-`agent_leased` and one of these sentences:
+On one computer, one agent file runs in one runtime at a time (a daemon,
+or an older Studio that runs agents itself). Each runtime takes a lease on the
+agent file when it starts the agent. Starting it in a second runtime is refused
+with code `agent_leased` and one of these sentences:
 
 | Sentence | What to do |
 |---|---|
@@ -166,7 +163,7 @@ file:
 
 `ADF_LEASE_DIR` overrides it. The file names the holder (`kind`, `pid`,
 `settingsPath`, `controlUrl` for a daemon). `hosts/<pid>.json` lists the
-runtimes on this machine and `clients/<pid>.json` the Studios in daemon mode.
+runtimes on this machine and `clients/<pid>.json` the Studios that use a daemon.
 A lease whose holder is gone is replaced at the next start; delete one by
 hand only when a sentence above says so.
 
@@ -211,12 +208,10 @@ folder could not be read, so the container was kept to be safe.
 
 ## macOS keeps asking for Keychain access
 
-The daemon (a `node` process, or Studio's own binary when Studio starts it in
-Local mode) reads the owner identity and, in Local mode, Studio's
-runtime key from the Keychain. macOS asks the first time; choose **Always
-Allow**. That grants access to the binary that runs the daemon, and to any
-script it runs. If it asks at
-every start, open Keychain Access, find the `ADF` item, and allow `node`
+The daemon (a `node` process, or Studio's own binary when Studio starts it)
+reads the owner identity and Studio's runtime key from the Keychain. macOS asks
+the first time; choose **Always Allow**. That grants access to the binary that
+runs the daemon, and to any script it runs. If it asks at every start, open Keychain Access, find the `ADF` item, and allow `node`
 under Access Control. To keep the keychain out of it, set
 `ADF_KEYCHAIN=0` (the identity then lives in a passphrase file; see
 [Identity and security](identity-and-security.md#where-the-phrase-is-kept)).
@@ -252,10 +247,9 @@ access clipboard".
 
 ## Sign-in problems
 
-- `adf auth` (or `/auth`) shows who is signed in. The daemon's sign-in is
-  separate from that of a Studio in Inside Studio mode: sign in here even if
-  Studio is signed in. Switching Studio to Local moves Studio's ChatGPT, Grok and MCP
-  sign-ins to the daemon ([what moves](../guides/studio-backend.md#what-moves-during-a-switch)).
+- `adf auth` (or `/auth`) shows who is signed in. Studio uses the
+  daemon's sign-in. Updating a Studio that ran agents itself moves its
+  ChatGPT, Grok and MCP sign-ins to the daemon ([what moves](../guides/studio-backend.md#what-moves-at-the-upgrade)).
 - **The browser does not open:** the URL is printed (in the app, `c` copies
   it); open it by hand.
 - **Timed out:** the sign-in was not finished in time; run it again.

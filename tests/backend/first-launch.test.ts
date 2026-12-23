@@ -1,11 +1,10 @@
 /**
- * The first launch of the release that made Local daemon the default (W5-I,
- * owner decision 2026-10-16): a 0.7.x-shaped user data folder (no
- * studio-backend.json) upgrades to Local daemon, the handover moves what
- * Studio held, and one notice says so over the window once the daemon
- * connected. A fresh install sees no dialog. An unusable studio-backend.json
- * is asked about before anything moves; an older daemon on the port makes
- * the first launch Embedded for one session, with nothing moved.
+ * The first launch of a Studio whose agents run in the ADF daemon only: a
+ * 0.7.x-shaped user data folder (no studio-backend.json), or one of 0.8.x
+ * that still said `embedded`, is handed over, and one notice says so over the
+ * window once the daemon connected. A fresh install sees no dialog. An
+ * unusable studio-backend.json is rewritten and said; an older daemon on the
+ * port must stop before anything moves.
  *
  * The handover is the real one (handover.ts) on an in-memory keychain that
  * was never used; Studio's safeStorage is a fake codec. Never touches the
@@ -47,7 +46,7 @@ vi.mock('electron', () => ({
 
 process.env.ADF_KEYCHAIN = '0'
 
-const { backendConfigPath, resolveBootBackend } = await import('../../src/main/backend/backend-config')
+const { backendConfigPath, createBackendSettingsStore, resolveBootBackend } = await import('../../src/main/backend/backend-config')
 const { runHandover } = await import('../../src/main/backend/handover')
 const {
   DEFAULT_SWITCH_FILE,
@@ -73,7 +72,7 @@ import type { HandoverDeps, HandoverReport, StudioSecretCodec } from '../../src/
 import type { BootGuardDeps } from '../../src/main/backend/first-launch'
 import type { BrowserWindow, MessageBoxOptions } from 'electron'
 
-const studioCodec: StudioSecretCodec = {
+const studioCodec: StudioSecretCodec & { encrypt(plain: string): string } = {
   available: () => true,
   encrypt: (plain) => 'safe:' + Buffer.from(`studio-safe:${plain}`).toString('base64'),
   decrypt: (stored) => {
@@ -152,15 +151,16 @@ type Detection = Awaited<ReturnType<NonNullable<BootGuardDeps['detectDaemon']>>>
 const absent = async (): Promise<Detection> => ({ state: 'absent' })
 
 /** One Studio boot as main/index.ts runs it: resolve, guard, handover, settle. */
-async function boot(opts: { keychain?: boolean; detect?: () => Promise<Detection>; answer?: number } = {}) {
+async function boot(opts: { keychain?: boolean; detect?: () => Promise<Detection>; answers?: number[]; stop?: () => Promise<void> } = {}) {
   const backend = resolveBootBackend(backendConfigPath(dir), {}, { log: quiet, warn: quiet })
   const asked: MessageBoxOptions[] = []
+  const answers = [...(opts.answers ?? [])]
   const guard = await guardBoot(backend, dir, {
     detectDaemon: opts.detect ?? absent,
-    ask: async (_waitingOn, options) => { asked.push(options); return { response: opts.answer ?? 0 } },
+    ask: async (_waitingOn, options) => { asked.push(options); return { response: answers.shift() ?? 0 } },
+    ...(opts.stop ? { stopDaemon: opts.stop } : {}),
     log: quiet,
   })
-  const sessionOnly = backend.source === 'env' || backend.source === 'session'
   const deps: HandoverDeps = {
     userDataDir: dir,
     settingsPath,
@@ -170,18 +170,18 @@ async function boot(opts: { keychain?: boolean; detect?: () => Promise<Detection
     daemonSecretsUnavailable: opts.keychain === false ? 'no OS keychain is available (Linux without a Secret Service)' : undefined,
     log: quiet,
   }
-  const report: HandoverReport | null = guard.skipHandover ? null : await runHandover(backend.mode as 'local' | 'embedded', deps, { sessionOnly })
-  const notice = await settleDefaultBackend(backend, dir, report, { version: '0.8.0', log: quiet })
+  const report: HandoverReport | null = guard.skipHandover ? null : await runHandover(deps)
+  const notice = guard.skipHandover ? null : await settleDefaultBackend(backend, dir, report, { version: '0.8.0', log: quiet })
   return { backend, guard, asked, report, notice }
 }
 
 const show = (b: Awaited<ReturnType<typeof boot>>, ready?: Promise<boolean>) =>
-  showBootNotices({ report: b.report, mode: b.backend.mode, notice: b.notice, guard: b.guard.notice, window: WINDOW, ready: ready ?? Promise.resolve(true), userDataDir: dir, log: quiet })
+  showBootNotices({ report: b.report, notice: b.notice, guard: b.guard.notice, window: WINDOW, ready: ready ?? Promise.resolve(true), userDataDir: dir, log: quiet })
 
 describe('fresh install', () => {
   it('boots Local daemon, saves it, and shows no dialog', async () => {
     const first = await boot()
-    expect(first.backend).toMatchObject({ mode: 'local', source: 'default' })
+    expect(first.backend).toMatchObject({ source: 'default', wasEmbedded: false })
     expect(first.report).toMatchObject({ changed: false, failed: false })
     expect(first.notice).toBeNull()
     expect(readJson(backendConfigPath(dir))).toMatchObject({ v: 1, mode: 'local' })
@@ -200,7 +200,7 @@ describe('upgrade from 0.7.x', () => {
   it('moves what Studio held into the daemon on a keychain never used, and says so once the daemon connected', async () => {
     const { phrase } = write07xUserData({ chatgpt: 'acct-1' })
     const first = await boot()
-    expect(first.backend).toMatchObject({ mode: 'local', source: 'default' })
+    expect(first.backend).toMatchObject({ source: 'default' })
     expect(first.report?.failed).toBe(false)
     // K12 adoption on an empty keychain: the runtime entry and the owner phrase are written.
     expect(keychain.backend.get(studioRuntimeAccount(studioRuntimeScope(settingsPath)))).not.toBeNull()
@@ -241,7 +241,7 @@ describe('upgrade from 0.7.x', () => {
     // The next launch: an explicit file, nothing to move, no dialog; Settings → Connections still has the record.
     h.dialogs.length = 0
     const second = await boot()
-    expect(second.backend).toMatchObject({ mode: 'local', source: 'file' })
+    expect(second.backend).toMatchObject({ source: 'file' })
     expect(second.report).toMatchObject({ changed: false, failed: false })
     expect(second.notice).toBeNull()
     expect(second.backend.defaultSwitch).toMatchObject({ moved: first.notice!.record.moved })
@@ -265,10 +265,10 @@ describe('upgrade from 0.7.x', () => {
     expect((await boot()).notice).toBeNull()
   })
 
-  it('Studio quitting or restarting (e.g. "Run Inside Studio for This Session"): no notice, and it stays pending', async () => {
+  it('Studio quitting or restarting: no notice, and it stays pending', async () => {
     write07xUserData({ identity: false })
     const first = await boot()
-    await showBootNotices({ report: first.report, mode: 'local', notice: first.notice, guard: null, window: WINDOW, ready: Promise.resolve(false), userDataDir: dir, log: quiet, quitting: () => true })
+    await showBootNotices({ report: first.report, notice: first.notice, guard: null, window: WINDOW, ready: Promise.resolve(false), userDataDir: dir, log: quiet, quitting: () => true })
     expect(h.dialogs).toEqual([])
     expect(existsSync(join(dir, DEFAULT_SWITCH_FILE))).toBe(false)
     expect(existsSync(join(dir, PENDING_NOTICE_FILE))).toBe(true)
@@ -313,9 +313,9 @@ describe('upgrade from 0.7.x', () => {
     expect(first.notice?.identityNotShared).toBe(true)
     await show(first)
     expect(h.dialogs).toHaveLength(1)
-    expect(h.dialogs[0].detail).toMatch(/Stays in Studio: Runtime identity \(no OS keychain is available/)
+    expect(h.dialogs[0].detail).toMatch(/Stays in Studio: Owner phrase \(no OS keychain is available[^;]*; Runtime identity \(no OS keychain is available/)
     expect(h.dialogs[0].detail).toMatch(/MCP sign-ins \(left in Studio/)
-    expect(h.dialogs[0].detail).toMatch(/adf identity trust-daemon/)
+    expect(h.dialogs[0].detail).toMatch(/unlock there only after adf identity restore, once each has been opened/)
   })
 
   it('agents that ran under 0.7.x: Studio starts none itself; the daemon autostarts them from the same tracked folders', async () => {
@@ -325,78 +325,173 @@ describe('upgrade from 0.7.x', () => {
     expect(readJson(settingsPath).trackedDirectories).toEqual(['C:/agents'])
   })
 
-  it('an explicit mode: embedded is kept: no handover to local, no notice', async () => {
+})
+
+describe('upgrade from 0.8.x with mode: embedded saved', () => {
+  it('becomes local: everything moves, the file is rewritten, and one notice says Inside Studio is gone', async () => {
+    write07xUserData({ chatgpt: 'acct-1' })
+    writeFileSync(backendConfigPath(dir), JSON.stringify({ v: 1, mode: 'embedded', keepDaemonRunning: true }))
+    // An earlier launch had already shown the 0.8 default-switch notice.
+    writeFileSync(join(dir, DEFAULT_SWITCH_FILE), JSON.stringify({ v: 1, from: 'embedded', to: 'local', at: '2026-10-22T00:00:00.000Z', version: '0.8.0', moved: ['Client settings'], notDone: [], shownAt: '2026-10-22T00:00:01.000Z' }))
+    const b = await boot()
+    expect(b.backend).toMatchObject({ source: 'file', wasEmbedded: true })
+    expect(b.asked).toEqual([])
+    expect(readJson(backendConfigPath(dir))).toMatchObject({ mode: 'local', keepDaemonRunning: true })
+    expect(existsSync(join(dir, 'chatgpt-subscription', 'auth.json'))).toBe(false)
+    expect(createSubscriptionTokenStore('chatgpt-subscription').readTokens()).toMatchObject({ account_id: 'acct-1' })
+    await show(b)
+    expect(h.dialogs).toHaveLength(1)
+    expect(h.dialogs[0].detail).toContain('Inside Studio (legacy) was removed in this version.')
+    expect(h.dialogs[0].detail).toMatch(/Moved: Client settings, Owner phrase, Runtime identity, ChatGPT session, MCP sign-ins\./)
+    h.dialogs.length = 0
+    const second = await boot()
+    expect(second.backend.wasEmbedded).toBe(false)
+    expect(second.notice).toBeNull()
+  })
+
+  it('a file that cannot be rewritten: the notice comes once, not at every launch', async () => {
+    write07xUserData({ identity: false })
+    writeFileSync(backendConfigPath(dir), JSON.stringify({ v: 1, mode: 'embedded' }))
+    const saved = readFileSync(backendConfigPath(dir), 'utf-8')
+    const first = await boot()
+    await show(first)
+    expect(h.dialogs).toHaveLength(1)
+    // As if the write had failed: the file still says embedded, and cannot be written.
+    writeFileSync(backendConfigPath(dir), saved)
+    const backend = { ...resolveBootBackend(backendConfigPath(dir), {}, { log: quiet, warn: quiet }), writeBlocked: 'read-only' }
+    expect(await settleDefaultBackend(backend, dir, null, { version: '0.8.0', log: quiet })).toBeNull()
+  })
+
+  it('an older daemon on the port is asked about first, as at a first launch', async () => {
     write07xUserData({ identity: false, chatgpt: 'acct-1' })
     writeFileSync(backendConfigPath(dir), JSON.stringify({ v: 1, mode: 'embedded' }))
-    const b = await boot()
-    expect(b.backend).toMatchObject({ mode: 'embedded', source: 'file' })
-    expect(b.asked).toEqual([])
-    expect(b.notice).toBeNull()
-    expect(existsSync(join(dir, 'chatgpt-subscription', 'auth.json'))).toBe(true)
+    const b = await boot({ detect: unidentified, answers: [2] })
+    expect(b.guard).toMatchObject({ skipHandover: true, quit: true })
     expect(readJson(backendConfigPath(dir))).toEqual({ v: 1, mode: 'embedded' })
   })
 })
 
 describe('an unusable studio-backend.json', () => {
-  it('a corrupt file: asked before anything moves; the answer is saved, then the handover runs for it', async () => {
+  it.each([
+    ['a corrupt file', '{ not json', /could not be parsed and was moved to .*corrupt/],
+    ['an unknown mode', JSON.stringify({ v: 1, mode: 'hybrid' }), /names the unknown mode "hybrid"/],
+  ])('%s: rewritten with the defaults, said over the window, and the handover runs', async (_name, text, why) => {
     write07xUserData({ identity: false, chatgpt: 'acct-1' })
-    writeFileSync(backendConfigPath(dir), '{ not json')
-    const b = await boot({ answer: 1 })
-    expect(b.asked).toHaveLength(1)
-    expect(b.asked[0].detail).toContain(backendConfigPath(dir))
-    expect(b.asked[0].detail).toMatch(/could not be parsed and was moved to .*corrupt/)
-    expect(b.asked[0].buttons).toEqual(['Run Locally (Recommended)', 'Run Inside Studio (Legacy)'])
-    expect(b.backend).toMatchObject({ mode: 'embedded', source: 'file', fileProblem: null })
-    expect(readJson(backendConfigPath(dir))).toMatchObject({ mode: 'embedded' })
-    // Embedded: Studio's sign-in stays with Studio.
-    expect(existsSync(join(dir, 'chatgpt-subscription', 'auth.json'))).toBe(true)
-    expect(b.notice).toBeNull()
-  })
-
-  it('an unknown mode, answered Local daemon: saved, and the handover moves the sign-ins', async () => {
-    write07xUserData({ identity: false, chatgpt: 'acct-1' })
-    writeFileSync(backendConfigPath(dir), JSON.stringify({ v: 1, mode: 'hybrid' }))
-    const b = await boot({ answer: 0 })
-    expect(b.asked[0].detail).toMatch(/names the unknown mode "hybrid"/)
-    expect(b.backend).toMatchObject({ mode: 'local', source: 'file' })
+    writeFileSync(backendConfigPath(dir), text)
+    const b = await boot()
+    expect(b.asked).toEqual([])
     expect(readJson(backendConfigPath(dir))).toMatchObject({ mode: 'local' })
     expect(existsSync(join(dir, 'chatgpt-subscription', 'auth.json'))).toBe(false)
+    expect(b.guard.notice).toMatchObject({ type: 'warning', detail: expect.stringMatching(why) })
+    expect(b.guard.notice!.detail).toContain('Studio wrote a new file with the defaults.')
+    await show(b)
+    expect(h.dialogs.map((d) => d.message)).toContain('Studio could not use its connection settings file.')
   })
 
-  it('a file Studio cannot read or replace (EACCES-like): the path, the error and the fix; this launch only, and no sign-in moves', async () => {
+  it('a file Studio cannot read or replace (EACCES-like): the path, the error and the fix; the defaults for this launch', async () => {
     write07xUserData({ identity: false, chatgpt: 'acct-1' })
     mkdirSync(backendConfigPath(dir)) // readFileSync fails (EISDIR), as for EACCES: writeBlocked
-    const b = await boot({ answer: 0 })
-    expect(b.asked).toHaveLength(1)
-    expect(b.asked[0].detail).toContain(backendConfigPath(dir))
-    expect(b.asked[0].detail).toMatch(/could not be read \(EISDIR\)/)
-    expect(b.asked[0].detail).toMatch(/Fix its permissions or delete it, then restart Studio/)
-    expect(b.asked[0].buttons).toEqual(['Run Locally for This Launch', 'Run Inside Studio for This Launch'])
-    expect(b.backend).toMatchObject({ mode: 'local', source: 'session', sessionReason: expect.stringContaining(backendConfigPath(dir)) })
-    // Session-only: client keys follow, credentials stay.
-    expect(existsSync(join(dir, 'chatgpt-subscription', 'auth.json'))).toBe(true)
-    expect(b.notice).toBeNull()
+    const b = await boot()
+    expect(b.asked).toEqual([])
+    expect(b.guard.notice!.detail).toContain(backendConfigPath(dir))
+    expect(b.guard.notice!.detail).toMatch(/could not be read \(EISDIR\)/)
+    expect(b.guard.notice!.detail).toMatch(/Fix its permissions or delete it, then restart Studio/)
+    expect(b.guard.notice!.detail).toMatch(/changes in Settings → Connections are not saved/)
+    expect(b.backend.writeBlocked).toContain(backendConfigPath(dir))
   })
 })
 
+const unidentified = async (): Promise<Detection> => ({ state: 'unidentified', status: 404, message: 'A daemon is running on port 7385 but has no GET /version; it is an older ADF build.' })
+
 describe('an older ADF daemon on the port at the first launch', () => {
-  it('unidentified (no /version): no handover, nothing saved, Embedded for this session without the boot autostart, and the dialog over the window', async () => {
-    write07xUserData({ identity: false, chatgpt: 'acct-1' })
-    const b = await boot({ detect: async () => ({ state: 'unidentified', status: 404, message: 'A daemon is running on port 7385 but has no GET /version; it is an older ADF build.' }) })
-    expect(b.guard.skipHandover).toBe(true)
-    expect(b.guard.skipAutostart).toMatch(/older ADF daemon/)
-    expect(b.backend).toMatchObject({ mode: 'embedded', source: 'session' })
-    expect(b.report).toBeNull()
+  const old = () => ({ version: '0.7.8', clientApiVersion: 1, settingsPath, dataDir: dir, runtimeId: null, pid: 4242, startedBy: 'cli' as const })
+  const nothingMoved = () => {
     expect(existsSync(backendConfigPath(dir))).toBe(false)
     expect(existsSync(join(dir, 'chatgpt-subscription', 'auth.json'))).toBe(true)
     expect(existsSync(join(dir, 'studio-handover.json'))).toBe(false)
+    expect(existsSync(join(dir, 'studio-client-settings.json'))).toBe(false)
+  }
+
+  it('unidentified (no /version): Check Again until it is gone, then the handover runs', async () => {
+    write07xUserData({ identity: false, chatgpt: 'acct-1' })
+    let checks = 0
+    const b = await boot({ detect: () => (++checks < 3 ? unidentified() : absent()), answers: [0, 0] })
+    expect(b.asked).toHaveLength(2)
+    expect(b.asked[0].message).toMatch(/^An ADF daemon that Studio cannot identify is running on port 7385/)
+    expect(b.asked[0].buttons).toEqual(['Check Again', 'Open Without a Daemon', 'Quit Studio'])
+    expect(b.guard).toMatchObject({ skipHandover: false, quit: false })
+    expect(existsSync(join(dir, 'chatgpt-subscription', 'auth.json'))).toBe(false)
+  })
+
+  it.each([[1, false], [2, true]])('unidentified, answer %i: nothing moves or is saved (quit: %s)', async (answer, quit) => {
+    write07xUserData({ identity: false, chatgpt: 'acct-1' })
+    const b = await boot({ detect: unidentified, answers: [answer] })
+    expect(b.guard).toMatchObject({ skipHandover: true, quit })
+    expect(b.report).toBeNull()
     expect(b.notice).toBeNull()
-    await show(b)
-    expect(h.dialogs).toHaveLength(1)
-    expect(h.dialogs[0]).toMatchObject({ parent: WINDOW, message: expect.stringMatching(/^An ADF daemon that Studio cannot identify is running on port 7385/) })
-    expect(h.dialogs[0].detail).toMatch(/^Stop it with `adf daemon stop`, update the CLI \(`npm i -g @agentdocumentformat\/cli@latest`\), then restart Studio\./)
-    expect(h.dialogs[0].detail).toMatch(/Studio did not autostart your agents: that daemon may be running them\./)
-    expect(h.dialogs[0].detail).toMatch(/stop it there \(`adf stop <name>`\), then press Start in Studio\./)
+    nothingMoved()
+  })
+
+  it.each([
+    ['no file yet (0.7.x)', null],
+    ['a file that says embedded (0.8.x)', { v: 1, mode: 'embedded' }],
+  ])('Open Without a Daemon, then a save in Settings → Connections: the next launch still asks, then moves everything (%s)', async (_name, file) => {
+    write07xUserData({ identity: false, chatgpt: 'acct-1' })
+    if (file) writeFileSync(backendConfigPath(dir), JSON.stringify(file))
+    const first = await boot({ detect: unidentified, answers: [1] })
+    expect(first.guard).toMatchObject({ skipHandover: true, quit: false })
+    const codec = { available: () => true, encrypt: studioCodec.encrypt, decrypt: studioCodec.decrypt }
+    const store = createBackendSettingsStore({ boot: first.backend, codec, log: { log: quiet, warn: quiet } })
+    expect(await store.set({ keepDaemonRunning: true })).toMatchObject({ ok: true })
+    expect(await store.setRuntimeOrder(['remote:box-1'])).toBe(true)
+    expect(readJson(backendConfigPath(dir))).toMatchObject({ mode: file ? 'embedded' : 'local', keepDaemonRunning: true, handoverPending: true })
+
+    const second = await boot({ detect: unidentified, answers: [2] })
+    expect(second.asked).toHaveLength(1)
+    expect(existsSync(join(dir, 'chatgpt-subscription', 'auth.json'))).toBe(true)
+
+    const third = await boot()
+    expect(third.notice?.record.moved).toEqual(['Client settings', 'ChatGPT session', 'MCP sign-ins'])
+    expect(third.notice?.embeddedRemoved).toBe(!!file)
+    expect(readJson(backendConfigPath(dir))).toMatchObject({ mode: 'local', keepDaemonRunning: true, runtimeOrder: ['remote:box-1'] })
+    expect(readJson(backendConfigPath(dir))).not.toHaveProperty('handoverPending')
+    await show(third)
+    expect((await boot({ detect: unidentified })).asked).toEqual([])
+  })
+
+  it('an unusable studio-backend.json may have said embedded: the old daemon is asked about, at the next launch too', async () => {
+    write07xUserData({ identity: false, chatgpt: 'acct-1' })
+    writeFileSync(backendConfigPath(dir), '{ not json')
+    expect((await boot({ detect: unidentified, answers: [1] })).asked).toHaveLength(1)
+    expect((await boot({ detect: unidentified, answers: [2] })).asked).toHaveLength(1)
+    expect(existsSync(join(dir, 'chatgpt-subscription', 'auth.json'))).toBe(true)
+  })
+
+  it('the check itself fails: nothing moves, Studio says so, and the next launch checks again', async () => {
+    write07xUserData({ identity: false, chatgpt: 'acct-1' })
+    const b = await boot({ detect: async () => { throw new Error('no answer') } })
+    expect(b.guard).toMatchObject({ skipHandover: true, quit: false, notice: { message: 'Studio could not check for an older ADF daemon.' } })
+    nothingMoved()
+    expect((await boot({ detect: unidentified, answers: [2] })).asked).toHaveLength(1)
+  })
+
+  it('an older daemon it can identify: Stop It and Continue stops it, then the handover runs', async () => {
+    write07xUserData({ identity: false, chatgpt: 'acct-1' })
+    let running = true
+    const b = await boot({ detect: async () => (running ? { state: 'running', info: old() } : { state: 'absent' }), answers: [0], stop: async () => { running = false } })
+    expect(b.asked).toHaveLength(1)
+    expect(b.asked[0].buttons).toEqual(['Stop It and Continue', 'Quit Studio'])
+    expect(b.asked[0].detail).toMatch(/pid 4242/)
+    expect(existsSync(join(dir, 'chatgpt-subscription', 'auth.json'))).toBe(false)
+  })
+
+  it('a stop that fails is said, and asked again; Quit Studio then moves nothing', async () => {
+    write07xUserData({ identity: false, chatgpt: 'acct-1' })
+    const b = await boot({ detect: async () => ({ state: 'running', info: old() }), answers: [0, 1], stop: async () => { throw new Error('it did not exit') } })
+    expect(b.asked).toHaveLength(2)
+    expect(b.asked[1].detail).toMatch(/It could not be stopped: it did not exit/)
+    expect(b.guard).toMatchObject({ skipHandover: true, quit: true })
+    nothingMoved()
   })
 
   it('an older client API on the same settings: named with its version and starter', () => {
@@ -412,7 +507,7 @@ describe('an older ADF daemon on the port at the first launch', () => {
     const info = { version: '0.8.0', clientApiVersion: CLIENT_API_VERSION, settingsPath, dataDir: dir, runtimeId: null, pid: 4242, startedBy: 'cli' as const }
     const b = await boot({ detect: async () => ({ state: 'running', info }) })
     expect(b.guard.skipHandover).toBe(false)
-    expect(b.backend).toMatchObject({ mode: 'local', source: 'default' })
+    expect(b.backend).toMatchObject({ source: 'default' })
     expect(existsSync(join(dir, 'chatgpt-subscription', 'auth.json'))).toBe(false)
   })
 })
@@ -436,7 +531,7 @@ describe('reading its own JSON files', () => {
     const userData = mkdtempSync(join(tmpdir(), 'adf-first-launch-bom-'))
     const record = { v: 1, from: 'embedded', to: 'local', at: '2026-10-16T00:00:00.000Z', version: '0.8.0', moved: ['Client settings'], notDone: [], shownAt: '2026-10-16T00:00:01.000Z' }
     writeFileSync(join(userData, DEFAULT_SWITCH_FILE), String.fromCharCode(0xfeff) + JSON.stringify(record))
-    const backend = { mode: 'local', source: 'file' } as Parameters<typeof settleDefaultBackend>[0]
+    const backend = { source: 'file' } as Parameters<typeof settleDefaultBackend>[0]
     expect(await settleDefaultBackend(backend, userData, null, { version: '0.8.0', log: quiet })).toBeNull()
     expect(backend.defaultSwitch).toEqual({ at: record.at, version: '0.8.0', moved: ['Client settings'], notDone: [] })
   })

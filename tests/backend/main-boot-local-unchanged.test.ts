@@ -11,16 +11,16 @@ import { join } from 'node:path'
 import { afterAll, expect, it, vi } from 'vitest'
 
 vi.mock('electron', async () => (await import('./main-boot-harness')).h.electron)
-vi.mock('../../src/main/ipc/index', async () => {
+vi.mock('../../src/main/runtime/runtime-service', async () => {
   const { h } = await import('./main-boot-harness')
-  h.calls.push('load ipc/index')
+  h.calls.push('load runtime-service')
   return {}
 })
 vi.mock('../../src/main/services/podman.service', async () => {
   const { h } = await import('./main-boot-harness')
   return { PodmanService: class { constructor() { h.calls.push('new PodmanService') } } }
 })
-vi.mock('../../src/main/ipc/orbital-cache', () => ({ registerOrbitalCacheHandlers: () => {} }))
+vi.mock('../../src/main/backend/orbital-cache', () => ({ registerOrbitalCacheHandlers: () => {} }))
 vi.mock('../../src/main/backend/edit-recovery', () => ({ registerEditRecoveryHandlers: () => {} }))
 vi.mock('../../src/main/utils/main-log-file', () => ({ installMainLogFile: () => null }))
 vi.mock('../../src/main/utils/stall-monitor', () => ({ startStallMonitor: () => null, stopStallMonitor: () => {} }))
@@ -30,7 +30,6 @@ vi.mock('../../src/main/services/app-updater.service', async () => {
   return { initAppUpdater: () => { h.calls.push('initAppUpdater') } }
 })
 vi.mock('../../src/main/services/spellcheck-dictionaries.service', () => ({ initSpellcheckDictionaries: () => {} }))
-vi.mock('../../src/main/runtime/sandbox-host', () => ({ shutdownSandboxHosts: () => {} }))
 
 // This computer's daemon, faked: a connection, a route table and a client session; never the real 127.0.0.1:7385.
 const fake = vi.hoisted(() => ({ base: 'http://127.0.0.1:47391', quits: [] as boolean[] }))
@@ -78,7 +77,6 @@ import { bootMain, fireReadyToShow, h, quitMain } from './main-boot-harness'
 h.state.userData = mkdtempSync(join(tmpdir(), 'adf-main-boot-'))
 process.env.ADF_USER_DATA_DIR = h.state.userData
 process.env.ADF_KEYCHAIN = '0'
-delete process.env.ADF_STUDIO_BACKEND
 delete process.env.ADF_INSTANCE
 // As the previous version wrote them, on a local-only install with an agent window saved.
 const BACKEND = JSON.stringify({ v: 1, mode: 'local', keepDaemonRunning: false, remote: { url: null, token: null, allowInsecureHttp: false } })

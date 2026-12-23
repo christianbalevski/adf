@@ -262,7 +262,7 @@ describe('several clients on one daemon, in real time', () => {
     for (const r of others) await waitFor(() => seen(r).length >= expected.length, 5000, 'write frames')
     for (const r of others) expect(seen(r)).toEqual(expected)
     await waitFor(() => seen(writer).length >= 2)
-    // The writer's own echoes are skipped, as embedded Studio never echoes its own edits.
+    // The writer's own echoes are skipped.
     expect(seen(writer)).toEqual(['inbox', 'config_changed:edited by the cli'])
     expect(others[0].frames.find(f => f.kind === 'push' && f.topic === 'inbox')).toMatchObject({ payload: { inbox: { version: 1, messages: [] } } })
   })

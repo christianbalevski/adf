@@ -38,7 +38,7 @@ export interface ShortcutRow {
   label: string
   /** macOS label when it differs. */
   macLabel?: string
-  /** Offered in daemon mode only (agent windows). */
+  /** Offered only where agent windows exist. */
   agentWindowsOnly?: boolean
 }
 

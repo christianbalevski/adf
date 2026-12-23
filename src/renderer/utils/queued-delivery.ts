@@ -147,7 +147,7 @@ export function sendProblem(result: InvokeAnswer): { reason: string; notSent: bo
 /**
  * Orders the fleet map sends one agent (a steward's appointment or relief).
  * The call resolves when the turn ends, so it is not awaited; a send that
- * went wrong is said through `notify`, in both backends.
+ * went wrong is said through `notify`.
  */
 export function sendFleetOrders(filePath: string, who: string, text: string, notify: (notice: string) => void): void {
   const pending = invokeOn(filePath, text)
@@ -170,8 +170,8 @@ export function sendFleetOrders(filePath: string, who: string, text: string, not
  * Send a message the owner typed straight to an idle loop (the composer shows
  * it already, and the loop as active). A send the backend refused (the agent
  * is not running, the message is too large) ends in that chat as an error
- * row, and the loop's optimistic `active` goes back to idle, the same in
- * both backends. When the owner has switched to another agent meanwhile, the
+ * row, and the loop's optimistic `active` goes back to idle. When the owner
+ * has switched to another agent meanwhile, the
  * message goes into its own agent's queue instead, marked "Not sent" with
  * the reason, so it is never lost. A send the backend accepted is the turn's
  * own business.

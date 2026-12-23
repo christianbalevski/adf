@@ -29,7 +29,7 @@ import { MockLLMProvider } from '../src/main/runtime/headless'
 import { setWorkspaceIdentityHooks } from '../src/main/runtime/identity-provisioner'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
 import { CreateAdfTool } from '../src/main/tools/built-in/sys-create-adf.tool'
-import { SettingsService } from '../src/main/services/settings.service'
+import { LegacyStudioSettings, mirrorOwnerPhrase } from './helpers/legacy-studio-settings'
 import { readAdfAttestations, verifyAttestation } from '../src/main/services/attestation.service'
 import { deriveOwnerEncryptionKey, deriveOwnerIdentity, generateMnemonic } from '../src/main/crypto/mnemonic-identity'
 import {
@@ -158,7 +158,7 @@ describe('daemon owner identity API', () => {
   it('restore: refuses a phrase for another owner, accepts the matching one, and never writes Studio runtime keys', async () => {
     // Studio already set this machine up (its owner + its own runtime key).
     const studioPhrase = generateMnemonic()
-    const studio = new SettingsService()
+    const studio = new LegacyStudioSettings()
     studio.getOwnerIdentity().importMnemonic(studioPhrase)
     studio.getOwnerIdentity().ensureIdentity()
     const studioRuntime = studio.get('runtimeDid')
@@ -231,7 +231,7 @@ describe('daemon agent creation', () => {
     const early = await server.inject({ method: 'POST', url: '/agents/create', payload: { name: 'agent-0', directory: agentsDir, load: false } })
     expect(early.statusCode).toBe(201)
     expect(early.json()).toMatchObject({ name: 'agent-0', loaded: false, warnings: [expect.stringContaining("The owner identity is not set up yet, so agent-0's identity is not sealed to an owner.")] })
-    // Templates work before the owner identity exists, as in embedded (W5-D2 e7a4479d).
+    // Templates work before the owner identity exists (W5-D2 e7a4479d).
     expect((await server.inject({ method: 'GET', url: '/templates' })).statusCode).toBe(200)
 
     const { mnemonic } = (await server.inject({ method: 'POST', url: '/identity/create', payload: {} })).json()
@@ -388,12 +388,10 @@ describe('daemon agent creation', () => {
 describe('Studio ↔ daemon on one machine (shared keychain entry)', () => {
   it('Studio identity is ready in the daemon with zero steps; agents open both ways; Studio runtime key untouched', async () => {
     const keychain = fakeKeychain()
-    const studio = new SettingsService()
+    const studio = new LegacyStudioSettings()
     const studioId = studio.getOwnerIdentity()
-    studioId.setSharedMnemonicStore(keychain.shared)
     const { ownerDid, runtimeDid: studioRuntimeDid } = studioId.ensureIdentity()
-    const phrase = studioId.revealMnemonic()!
-    expect(keychain.shared.read()).toBe(phrase) // mirrored on create
+    mirrorOwnerPhrase(studio, keychain.shared)
 
     const daemon = makeDaemon({ backend: keychain.backend })
     const status = daemon.identity.status()
@@ -427,29 +425,6 @@ describe('Studio ↔ daemon on one machine (shared keychain entry)', () => {
     expect(disk.runtimeDid).toBe(studioRuntimeDid)
   }, 60_000)
 
-  it('Studio imports the phrase from the keychain when it has the owner DID but cannot read its own copy', () => {
-    const keychain = fakeKeychain()
-    const phrase = generateMnemonic()
-    const owner = deriveOwnerIdentity(phrase)
-    keychain.shared.write(phrase)
-
-    // Settings written by a daemon-created identity: owner DID, no Studio secret.
-    const seed = new FileSettingsStore(settingsPath)
-    seed.set('ownerDid', owner.did)
-    seed.set('ownerSeedBackupConfirmed', true)
-
-    const studio = new SettingsService()
-    const svc = studio.getOwnerIdentity()
-    svc.setSharedMnemonicStore(keychain.shared)
-    const result = svc.ensureIdentity()
-    expect(result.ownerDid).toBe(owner.did)
-    expect(result.migrated).toBe(false)
-    expect(svc.revealMnemonic()).toBe(phrase)
-    expect(svc.getStatus().legacyOwnerDids).toEqual([])
-    expect(result.runtimeDid).toMatch(/^did:key:z/)
-    expect(svc.getStatus().runtimeDelegationValid).toBe(true)
-  })
-
   it('passphrase-file identity from the daemon: Studio never mints over it and restores it with the same words', async () => {
     const file = () => new FileSecretBackend(join(h.userDataDir, 'owner-secrets.json'))
     const { server, settings } = makeDaemon({ backend: file() })
@@ -466,22 +441,21 @@ describe('Studio ↔ daemon on one machine (shared keychain entry)', () => {
     ws.close()
 
     // Studio on the same machine: no keychain entry, so it cannot read the phrase.
-    const studio = new SettingsService().getOwnerIdentity()
-    const result = studio.ensureIdentity()
-    expect(result).toMatchObject({ ownerDid, migrated: false })
-    const status = studio.getStatus()
-    expect(status).toMatchObject({ ownerDid, hasMnemonic: false, mnemonicLocked: false, restoreRequired: true, legacyOwnerDids: [] })
-    expect(studio.revealMnemonic()).toBeNull()
+    const studio = new LegacyStudioSettings()
+    const studioId = studio.getOwnerIdentity()
+    expect(studioId.ensureIdentity()).toMatchObject({ ownerDid, migrated: false })
+    expect(studio.secretStatus('ownerMnemonic')).toBe('absent')
+    expect(studio.get('legacyOwnerDids') ?? []).toEqual([])
     const again = AdfWorkspace.open(agentPath)
     expect(again.getMeta('adf_owner_did')).toBe(ownerDid)
     again.close()
 
-    // Restore: a phrase of another owner is refused, the right one is taken.
-    expect(() => studio.importMnemonic(generateMnemonic(), { expectedOwnerDid: ownerDid })).toThrow(/not this machine's owner/)
-    expect(studio.getStatus().ownerDid).toBe(ownerDid)
-    studio.importMnemonic(mnemonic.toUpperCase(), { expectedOwnerDid: ownerDid })
-    expect(studio.getStatus()).toMatchObject({ ownerDid, hasMnemonic: true, restoreRequired: false, legacyOwnerDids: [] })
-    expect(studio.getStatus().runtimeDelegationValid).toBe(true)
+    // The same words in another case restore the same owner: no switch is recorded.
+    studioId.importMnemonic(mnemonic.toUpperCase())
+    expect(studioId.getOwnerDid()).toBe(ownerDid)
+    expect(studio.getSecret('ownerMnemonic')).toBe(mnemonic)
+    expect(studio.get('legacyOwnerDids') ?? []).toEqual([])
+    expect(verifyAttestation(studioId.getRuntimeDelegation()!, { expectedSubject: studioId.getRuntimeDid() })).toBe(true)
   })
 
   it('pre-flag seed-derived owners are recognised; a true legacy label-only DID still migrates', () => {
@@ -491,31 +465,18 @@ describe('Studio ↔ daemon on one machine (shared keychain entry)', () => {
     // Written by a daemon from before the flag: its delegation proves a seed.
     seed.set('ownerDid', owner.did)
     seed.set('daemonRuntimeDelegation', { issuer: owner.did, subject: 'did:key:zDaemonRuntime', role: 'runtime', issued_at: new Date().toISOString(), signature: 'x' })
-    const studio = new SettingsService().getOwnerIdentity()
+    const studio = new LegacyStudioSettings().getOwnerIdentity()
     expect(studio.ensureIdentity()).toMatchObject({ ownerDid: owner.did, migrated: false })
-    expect(studio.getStatus().restoreRequired).toBe(true)
 
     rmSync(settingsPath, { force: true })
     new FileSettingsStore(settingsPath).set('ownerDid', 'did:key:zLegacyOwner111')
-    const legacy = new SettingsService().getOwnerIdentity()
-    const migrated = legacy.ensureIdentity()
+    const legacy = new LegacyStudioSettings()
+    const migrated = legacy.getOwnerIdentity().ensureIdentity()
     expect(migrated.migrated).toBe(true)
     expect(migrated.ownerDid).not.toBe('did:key:zLegacyOwner111')
-    expect(legacy.getStatus()).toMatchObject({ hasMnemonic: true, restoreRequired: false, legacyOwnerDids: ['did:key:zLegacyOwner111'] })
+    expect(legacy.getSecret('ownerMnemonic')).not.toBeNull()
+    expect(legacy.get('legacyOwnerDids')).toEqual(['did:key:zLegacyOwner111'])
     expect(JSON.parse(readFileSync(settingsPath, 'utf-8')).ownerDidSeedDerived).toBe(true)
-  })
-
-  it('Studio does not import a keychain phrase for a different owner', () => {
-    const keychain = fakeKeychain()
-    keychain.shared.write(generateMnemonic())
-    const svc = new SettingsService().getOwnerIdentity()
-    svc.setSharedMnemonicStore(keychain.shared)
-    const phrase = generateMnemonic()
-    svc.importMnemonic(phrase)
-    // Own copy readable: mirrored over the stale entry, not replaced by it.
-    svc.ensureIdentity()
-    expect(svc.revealMnemonic()).toBe(phrase)
-    expect(keychain.shared.read()).toBe(phrase)
   })
 })
 
@@ -523,7 +484,7 @@ describe('identity ready → loaded agents unlock without reload', () => {
   it('an agent loaded before restore is degraded, then unlocks and clears degraded once the identity is ready', async () => {
     // Studio made the agent (owner + Studio runtime slots); the daemon has neither key yet.
     const studioPhrase = generateMnemonic()
-    const studioId = new SettingsService().getOwnerIdentity()
+    const studioId = new LegacyStudioSettings().getOwnerIdentity()
     studioId.importMnemonic(studioPhrase)
     studioId.ensureIdentity()
     const file = join(agentsDir, 'agent-1.adf')
@@ -558,9 +519,10 @@ describe('identity ready → loaded agents unlock without reload', () => {
 
 describe('Studio sweep seals + attests plain-key children', () => {
   it('a reviewed child with a plain key gets envelopes, a sealed key, owner stamps and attestations', () => {
-    const svc = new SettingsService().getOwnerIdentity()
+    const studio = new LegacyStudioSettings()
+    const svc = studio.getOwnerIdentity()
     svc.ensureIdentity()
-    const phrase = svc.revealMnemonic()!
+    const phrase = studio.getSecret('ownerMnemonic')!
     const file = join(agentsDir, 'agent-1.adf')
     const ws = AdfWorkspace.create(file, { name: 'agent-1' })
     ws.generateIdentityKeys(null) // what an older headless daemon wrote

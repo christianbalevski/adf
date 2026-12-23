@@ -1,12 +1,11 @@
 /**
- * Phase 1b: one umbilical lifecycle implementation, three hosts.
+ * Phase 1b: one umbilical lifecycle implementation, whatever the host adds.
  *
- * The daemon (via AgentRuntimeBuilder), the Studio background manager, and the
- * Studio foreground IPC path each used to carry their own copy of the umbilical
- * wiring. They now all spread `createUmbilicalResources(...)` at the front of
- * their `LifecycleResource[]`, so a start → adapter status → mcp log → stop
- * sequence must produce a byte-identical ordered event stream regardless of
- * which host's extra resources surround it.
+ * A host (AgentRuntimeBuilder in the daemon) spreads
+ * `createUmbilicalResources(...)` at the front of its `LifecycleResource[]`, so
+ * a start → adapter status → mcp log → stop sequence must produce a
+ * byte-identical ordered event stream regardless of the host's extra resources
+ * that follow it. Three shapes of extra resources are tried.
  *
  * Two fences here:
  *   1. Behavioural — the three host shapes emit the same ordered event types.
@@ -86,8 +85,9 @@ interface HostShape {
 }
 
 /**
- * The three production host shapes. Only their non-umbilical resources differ;
- * every one of them spreads the shared umbilical set at the front.
+ * Three host shapes. Only their non-umbilical resources differ; every one of
+ * them spreads the shared umbilical set at the front. The daemon's is the
+ * production one; the other two vary how the resources are split.
  */
 const HOSTS: HostShape[] = [
   {
@@ -98,8 +98,8 @@ const HOSTS: HostShape[] = [
     ],
   },
   {
-    // BackgroundAgentManager: several fine-grained resources.
-    name: 'studio-background',
+    // Several fine-grained resources.
+    name: 'fine-grained',
     extraResources: (adapter, mcp) => [
       { name: 'code-sandbox', stop: () => {} },
       { name: 'compute-registration', stop: async () => {} },
@@ -110,10 +110,10 @@ const HOSTS: HostShape[] = [
     ],
   },
   {
-    // Studio foreground IPC: one combined stop closure.
-    name: 'studio-foreground',
+    // One combined stop closure, MCP before adapters.
+    name: 'one-closure',
     extraResources: (adapter, mcp) => [
-      { name: 'studio-foreground-resources', stop: async () => { mcp.removeAllListeners(); adapter.removeAllListeners() } },
+      { name: 'host-resources', stop: async () => { mcp.removeAllListeners(); adapter.removeAllListeners() } },
     ],
   },
 ]
@@ -157,8 +157,8 @@ describe('umbilical host parity', () => {
       'agent.unloaded',
     ]
     expect(streams.daemon).toEqual(expected)
-    expect(streams['studio-background']).toEqual(streams.daemon)
-    expect(streams['studio-foreground']).toEqual(streams.daemon)
+    expect(streams['fine-grained']).toEqual(streams.daemon)
+    expect(streams['one-closure']).toEqual(streams.daemon)
   })
 
   it('carries identical sources and payloads regardless of host', async () => {

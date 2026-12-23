@@ -17,7 +17,7 @@ import type { RemotePickAnswer, RemotePickKind, RemotePickRequest } from '../../
 export type { RemotePickAnswer, RemotePickKind, RemotePickRequest }
 
 /** A pick nobody answers (renderer reloaded or crashed mid-pick) gives up after this long. */
-export const PICK_TIMEOUT_MS = 30 * 60_000
+const PICK_TIMEOUT_MS = 30 * 60_000
 
 const INVALID_FILENAME = /[<>:"/\\|?*\u0000-\u001f]/
 

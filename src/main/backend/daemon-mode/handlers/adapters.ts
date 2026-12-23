@@ -16,15 +16,14 @@ import {
 /**
  * Daemon-mode handlers for channel adapters (tracker W3-C): packages, the
  * fleet's adapter status, restarts and logs of a running agent's adapters,
- * and the per-file credential, attach and detach actions. Answers have the
- * embedded handlers' shapes (src/main/ipc/index.ts "Channel Adapters");
- * arguments are parsed as embedded parses them, so a bad argument rejects
- * the invoke the same way.
+ * and the per-file credential, attach and detach actions. Answers have
+ * the shapes the renderer expects (shared/types/ipc.types.ts); a bad
+ * argument rejects the invoke (mcp/mcp-adapter-args.ts).
  *
  * ADAPTER_CREDENTIAL_GET reads the values through the daemon's reveal route
  * in local mode; a remote daemon sends none, and the channel setup dialog
- * shows each stored key as "stored", as it does for a key embedded cannot
- * decrypt.
+ * shows each stored key as "stored", as it does for a key that cannot be
+ * decrypted.
  */
 
 const NOT_RUNNING_RESTART = 'That agent is not running, so its channel has nothing to restart. Start the agent instead.'
@@ -44,7 +43,7 @@ export const ADAPTER_HANDLERS: DaemonHandlerTable = {
     })
   },
 
-  // The registration leaves settings.adapters too, as embedded removes it.
+  // The registration leaves settings.adapters too.
   [IPC.ADAPTER_UNINSTALL_PACKAGE]: async (ctx, _event, rawArgs: unknown) => {
     const { package: pkg } = AdapterPackageArgs.parse(rawArgs)
     try {
@@ -66,7 +65,7 @@ export const ADAPTER_HANDLERS: DaemonHandlerTable = {
 
   [IPC.ADAPTER_GET_STATUS]: async (ctx) => (await ctx.ready()).request('GET', '/fleet/adapters'),
 
-  // No path: the open agent's channel, as embedded.
+  // No path: the open agent's channel.
   [IPC.ADAPTER_RESTART]: async (ctx, _event, rawArgs: unknown) => {
     const args = AdapterTypeArgs.parse(rawArgs)
     const filePath = args.filePath ?? ctx.session.filePath ?? undefined
@@ -110,8 +109,8 @@ export const ADAPTER_HANDLERS: DaemonHandlerTable = {
   },
 
   /**
-   * `storedKeys` names every stored key, readable or not (embedded lists the
-   * rows). `credentials`: in local mode the readable values (reveal route,
+   * `storedKeys` names every stored key, readable or not.
+   * `credentials`: in local mode the readable values (reveal route,
    * as MCP_CREDENTIAL_GET); a remote daemon sends none, and the channel
    * dialog shows each stored key as "stored".
    */
@@ -138,7 +137,7 @@ export const ADAPTER_HANDLERS: DaemonHandlerTable = {
   },
 
   /**
-   * Embedded semantics: an adapter the agent already has and has on is left
+   * An adapter the agent already has and has on is left
    * as it is; one it has turned off is turned on, its policy and limits kept;
    * a new one gets the config given.
    */

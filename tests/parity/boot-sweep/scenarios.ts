@@ -17,9 +17,8 @@ const oldFiles = new Map<string, Array<{ filePath: string; sha256: string }>>()
 const sha256 = (filePath: string) => createHash('sha256').update(readFileSync(filePath)).digest('hex')
 
 /**
- * The boot envelope sweep (spec §8), in every backend (W5-G): embedded
- * Studio and the daemon provision the reviewed agents of the tracked folders
- * that have no keys, 2 s after boot. Here it runs at boot and has finished
+ * The boot envelope sweep (spec §8, W5-G): the daemon provisions the reviewed
+ * agents of the tracked folders that have no keys, 2 s after boot. Here it runs at boot and has finished
  * before the scenario starts (ParityScenario.envelopeSweep).
  *
  * - agent-1: reviewed, no keys → provisioned (keys, DID, owner and operator
@@ -30,7 +29,7 @@ const sha256 = (filePath: string) => createHash('sha256').update(readFileSync(fi
  * - agent-4 (schema v31) and agent-5 (v2, older than the migration ladder),
  *   both reviewed (W5-H): the sweep never migrates, so both are left
  *   byte-identical (checked in `run`; no .bak, no sidecars in the listing).
- *   Opening agent-5 is refused with the same sentence in every backend.
+ *   Opening agent-5 is refused.
  */
 export const bootEnvelopeSweepScenario: ParityScenario = {
   name: 'w5g-boot-envelope-sweep',

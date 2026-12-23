@@ -2,7 +2,7 @@
  * E3 (found by W3-A's template-create scenario): the templates service
  * notifies TEMPLATES_CHANGED once for its own write. Its folder watcher used
  * to report the same file again ~0.6 s later, or not, depending on when the
- * watcher became ready: one or two refreshes for one create, in either mode.
+ * watcher became ready: one or two refreshes for one create.
  * A file changed outside the service is still reported.
  */
 import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('electron', () => ({ app: { getPath: () => tmpdir() }, shell: { trashItem: async () => {} } }))
+vi.mock('electron', () => ({ app: { getPath: () => tmpdir() } }))
 
 import { AgentTemplatesService } from '../../../src/main/adf/agent-templates'
 
@@ -28,6 +28,7 @@ beforeEach(() => {
     settings: { get: (k: string) => data[k], set: (k: string, v: unknown) => { data[k] = v }, delete: (k: string) => { delete data[k] } } as never,
     getOwnerDid: () => '',
     notifyChanged: () => { notified++ },
+    trashItem: async () => { throw new Error('not used') },
   })
 })
 

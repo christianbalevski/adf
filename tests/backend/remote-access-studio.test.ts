@@ -26,7 +26,7 @@ import { RemoteAccessHost, deviceAddedNotice, deviceRemovedNotice, NO_NETWORK_YE
 import { PairingFlow, type PairingSaveInput } from '../../src/main/backend/remote-access/pairing'
 import { DaemonPeerFeed, RemoteDiscovery, type PeerFeed } from '../../src/main/backend/remote-access/discovery'
 import { RemoteQuitGate, quitQuestion } from '../../src/main/backend/remote-access/quit-gate'
-import { claimQuestion, MAIN_WINDOW_ONLY, networkStatusView, registerRemoteAccessHandlers, runtimeName, unavailableReason } from '../../src/main/backend/remote-access-ipc'
+import { claimQuestion, MAIN_WINDOW_ONLY, networkStatusView, registerRemoteAccessHandlers, runtimeName } from '../../src/main/backend/remote-access-ipc'
 import type { LanReach } from '../../src/main/services/lan-reach'
 import { NetworkConsentPrompt, networkQuestion, PUBLIC_MESH_WARNING, PUBLIC_WARNING, type NetworkQuestion } from '../../src/main/backend/remote-access/network-consent'
 import type { NetworkPeer, NetworkView } from '../../src/shared/types/remote-access.types'
@@ -402,13 +402,13 @@ describe('host panel (Settings → Connections: Add → Share, Devices)', () => 
     expect(await h.host.connectedCount()).toBe(2)
   })
 
-  it('outside local mode every action answers why, and nothing is requested', async () => {
-    const other = hostSetup({ daemon: () => ({ unavailable: unavailableReason('remote') }) })
-    expect(await other.host.get()).toMatchObject({ available: false, unavailableReason: unavailableReason('remote'), status: null, stopsWithStudio: false })
+  it('without a daemon every action answers why, and nothing is requested', async () => {
+    const why = 'Studio is not connected to the local server yet.'
+    const other = hostSetup({ daemon: () => ({ unavailable: why }) })
+    expect(await other.host.get()).toMatchObject({ available: false, unavailableReason: why, status: null, stopsWithStudio: false })
     expect(await other.host.set({ enabled: true })).toMatchObject({ ok: false, code: 'unavailable' })
     expect(await other.host.addDevice('x')).toMatchObject({ ok: false, code: 'unavailable' })
     expect(other.daemon.requests).toEqual([])
-    expect(unavailableReason('embedded')).toContain('needs Local as the connection')
   })
 
   it('Allow on this network posts the network id; Remove deletes it; set() has no trustNetwork', async () => {
@@ -798,12 +798,11 @@ describe('Discovered (discovery): a view of the one discovery feed', () => {
     list: NetworkPeer[] = []
     waits: number[] = []
     trouble: string | null = null
-    released = 0
     private listeners = new Set<() => void>()
     async peers(opts: { waitMs?: number } = {}): Promise<NetworkPeer[]> { this.waits.push(opts.waitMs ?? 0); return this.list }
     subscribe(listener: () => void): () => void { this.listeners.add(listener); return () => { this.listeners.delete(listener) } }
     problem(): string | null { return this.trouble }
-    release(): void { this.released++ }
+    get subscribers(): number { return this.listeners.size }
     changed(): void { for (const l of this.listeners) l() }
   }
   const peer = (over: Partial<NetworkPeer> = {}, remote: Partial<NonNullable<NetworkPeer['remote']>> | null = {}): NetworkPeer => ({
@@ -826,7 +825,7 @@ describe('Discovered (discovery): a view of the one discovery feed', () => {
     return { feed, discovery, updates, setPaired: (fp: string) => { paired.add(fp) }, setOwn: (fp: string) => { own = fp } }
   }
 
-  it('lists the feed\'s entries with remote access; pairing open is "ready to pair"; a peers_changed re-reads; stop releases the feed', async () => {
+  it('lists the feed\'s entries with remote access; pairing open is "ready to pair"; a peers_changed re-reads; stop unsubscribes from the feed', async () => {
     const d = setup()
     d.feed!.list = [peer({}, { pairingOpen: true }), peer({ key: 'mesh-only', name: 'mesh-only', mesh: { url: 'http://192.168.1.9:7295', port: 7295 } }, null)]
     d.discovery.start()
@@ -837,8 +836,9 @@ describe('Discovered (discovery): a view of the one discovery feed', () => {
     d.feed!.list = []
     d.feed!.changed()
     await until(() => d.updates.at(-1)?.entries.length === 0)
+    expect(d.feed!.subscribers).toBe(1)
     d.discovery.stop()
-    expect(d.feed!.released).toBe(1)
+    expect(d.feed!.subscribers).toBe(0)
   })
 
   it('discovery review 3: one fingerprint at two addresses lists both', async () => {
@@ -993,7 +993,7 @@ describe('quit while computers are connected (owner decision 5)', () => {
 
 // --- IPC registration and the saved pairing ---------------------------------------------
 
-describe('IPC (registered in every mode) and the saved pairing', () => {
+describe('IPC and the saved pairing', () => {
   const dirs: string[] = []
   afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }) })
 
@@ -1005,7 +1005,7 @@ describe('IPC (registered in every mode) and the saved pairing', () => {
     return { path, store: createBackendSettingsStore({ boot: resolveBootBackend(path, {}, quiet), codec, log: quiet }) }
   }
 
-  it('registers every remote-access channel; the host answers "unavailable" in embedded mode; pairing saves the connection where adf pair does (cli-remotes.json, the keychain)', async () => {
+  it('registers every remote-access channel; the host answers "unavailable" without a daemon; pairing saves the connection where adf pair does (cli-remotes.json, the keychain)', async () => {
     electronStub.handlers.clear()
     electronStub.pushes.length = 0
     const daemon = createFakeRemoteDaemon({ loopback: LOOPBACK })
@@ -1019,7 +1019,7 @@ describe('IPC (registered in every mode) and the saved pairing', () => {
     const env = { ...inherited, ADF_DAEMON_SETTINGS: join(settingsDir, 'adf-settings.json'), ADF_TEST_KEYCHAIN_FILE: join(settingsDir, 'keychain.json'), ADF_TEST_SEAMS: '1' }
     let changes = 0
     const ipc = registerRemoteAccessHandlers({
-      mode: 'embedded', daemon: () => null, backend: s.store, codec: fakeCodec(), window: () => null, keepDaemonRunning: () => false,
+      daemon: () => null, backend: s.store, codec: fakeCodec(), window: () => null, keepDaemonRunning: () => false,
       remotesEnv: env, onConnectionsChanged: () => { changes++ },
       overrides: { discovery: { feed: () => null }, pairing: { fetch: daemon.fetch, retryMs: 5 } },
       log: quiet,
@@ -1028,7 +1028,7 @@ describe('IPC (registered in every mode) and the saved pairing', () => {
       expect(electronStub.handlers.has(channel)).toBe(true)
     }
     const invoke = (channel: string, ...args: unknown[]) => electronStub.handlers.get(channel)!({}, ...args)
-    expect(await invoke(IPC.REMOTE_ACCESS_GET)).toMatchObject({ available: false, unavailableReason: unavailableReason('embedded') })
+    expect(await invoke(IPC.REMOTE_ACCESS_GET)).toMatchObject({ available: false, unavailableReason: 'Studio is not connected to the local server yet.' })
     expect(await invoke(IPC.REMOTE_ACCESS_SET, { enabled: true })).toMatchObject({ ok: false, code: 'unavailable' })
 
     await invoke(IPC.REMOTE_DISCOVERY_START)
@@ -1060,7 +1060,7 @@ describe('IPC (registered in every mode) and the saved pairing', () => {
     const s = store()
     const main = { isDestroyed: () => false, isFocused: () => true, webContents: { id: 1 } }
     const ipc = registerRemoteAccessHandlers({
-      mode: 'local', daemon: () => ({ client: async () => client, status: () => ({ startedBy: 'studio' }) }), backend: s.store, codec: fakeCodec(),
+      daemon: () => ({ client: async () => client, status: () => ({ startedBy: 'studio' }) }), backend: s.store, codec: fakeCodec(),
       window: () => main as never, keepDaemonRunning: () => false,
       overrides: { discovery: { feed: () => null }, consentPollMs: 0 },
       log: quiet,
@@ -1108,7 +1108,7 @@ describe('IPC (registered in every mode) and the saved pairing', () => {
     }
     const main = { isDestroyed: () => false, isFocused: () => true, webContents }
     const ipc = registerRemoteAccessHandlers({
-      mode: 'local', daemon: () => ({ client: async () => client, status: () => ({ startedBy: 'studio' }) }), backend: store().store, codec: fakeCodec(),
+      daemon: () => ({ client: async () => client, status: () => ({ startedBy: 'studio' }) }), backend: store().store, codec: fakeCodec(),
       window: () => main as never, keepDaemonRunning: () => false,
       overrides: { discovery: { feed: () => null }, consentPollMs: 0 },
       log: quiet,
@@ -1217,7 +1217,7 @@ describe('one name and the Networking status line', () => {
     expect(networkStatusView(snapshot, { state: 'ok', message: '', commands: [] }, allowedTailnet, { remoteAccess: true, mesh: false }).waiting).toEqual({ remoteAccess: true, mesh: false })
   })
 
-  it('NETWORK_STATUS_GET reads this computer\'s network; remote mode answers available: false', async () => {
+  it('NETWORK_STATUS_GET reads this computer\'s network', async () => {
     electronStub.handlers.clear()
     const dir = mkdtempSync(join(tmpdir(), 'adf-netstatus-'))
     dirs.push(dir)
@@ -1227,17 +1227,13 @@ describe('one name and the Networking status line', () => {
     writeFileSync(join(dir, 'remote-access.json'), JSON.stringify({ v: 1, enabled: false, name: 'h', daemonId: null, allowedNetworks: [{ id: home.id, kind: 'lan', label: home.label, addedAt: '2026-10-18T00:00:00Z' }] }))
     const reach = { snapshot: async () => ({ addresses: [{ address: '192.168.1.20', family: 'IPv4', kind: 'lan', iface: 'Wi-Fi', networkId: home.id, refusal: null }], listenable: ['192.168.1.20'], networks: [home], tailscale: 'absent' }) } as unknown as LanReach
     const ipc = registerRemoteAccessHandlers({
-      mode: 'embedded', daemon: () => null, backend: store, codec: fakeCodec(), window: () => null, keepDaemonRunning: () => false, settingsDir: dir,
+      daemon: () => null, backend: store, codec: fakeCodec(), window: () => null, keepDaemonRunning: () => false, settingsDir: dir,
       overrides: { reach, firewall: async () => ({ state: 'ok', message: 'fine', commands: [] }), platform: 'win32', discovery: { feed: () => null } },
       log: quiet,
     })
     const view = await electronStub.handlers.get(IPC.NETWORK_STATUS_GET)!({})
     expect(view).toMatchObject({ available: true, lan: [{ address: '192.168.1.20', iface: 'Wi-Fi', allowed: true }], networks: [home], allowedNetworks: [{ id: home.id }], tailscale: 'absent', firewall: { state: 'ok' } })
     ipc.dispose()
-    electronStub.handlers.clear()
-    const remote = registerRemoteAccessHandlers({ mode: 'remote', daemon: () => null, backend: store, codec: fakeCodec(), window: () => null, keepDaemonRunning: () => false, overrides: { reach }, log: quiet })
-    expect(await electronStub.handlers.get(IPC.NETWORK_STATUS_GET)!({})).toMatchObject({ available: false })
-    remote.dispose()
   })
 })
 
@@ -1299,25 +1295,26 @@ describe('consent per network in Studio (owner decision 2026-10-18 b)', () => {
     electronStub.pushes.length = 0
     const dir = mkdtempSync(join(tmpdir(), 'adf-netnotice-'))
     dirs.push(dir)
-    writeFileSync(join(dir, 'studio-backend.json'), JSON.stringify({ v: 1, mode: 'embedded' }))
+    writeFileSync(join(dir, 'studio-backend.json'), JSON.stringify({ v: 1, mode: 'local' }))
     const store = createBackendSettingsStore({ boot: resolveBootBackend(join(dir, 'studio-backend.json'), {}, quiet), codec: fakeCodec(), log: quiet })
     const cafe = net()
     const home = net({ id: 'lan-fedcba9876543210', label: 'Home (192.168.1.0/24)', osCategory: 'private' })
-    let networks = [cafe, home]
-    const reach = { snapshot: async () => ({ addresses: [], listenable: [], networks, tailscale: 'absent' }) } as unknown as LanReach
+    const daemon = createFakeRemoteDaemon({ loopback: LOOPBACK })
+    daemon.state.enabled = true
+    daemon.state.networks.splice(0, Infinity, cafe, home)
+    daemon.state.allowed = []
+    const client = new DaemonClient({ baseUrl: LOOPBACK, credentials: staticCredentials(MASTER), fetch: daemon.fetch })
     const ipc = registerRemoteAccessHandlers({
-      mode: 'embedded', daemon: () => null, backend: store, codec: fakeCodec(), window: () => mainWindow as never, keepDaemonRunning: () => false, settingsDir: dir,
-      meshLan: () => ({ on: true, sync: async () => {} }),
-      overrides: { reach, consentPollMs: 0, discovery: { feed: () => null } },
+      daemon: () => ({ client: async () => client, status: () => ({ startedBy: 'studio' }) }), backend: store, codec: fakeCodec(), window: () => mainWindow as never, keepDaemonRunning: () => false, settingsDir: dir,
+      overrides: { consentPollMs: 0, discovery: { feed: () => null } },
       log: quiet,
     })
     await ipc.consent.check()
     expect(electronStub.calls.filter((c) => c.api === 'dialog.showMessageBox')).toEqual([])
     const last = () => electronStub.pushes.filter((p) => p.channel === IPC.NETWORK_NOTICES_CHANGED).at(-1)?.args[0] as Array<{ key: string; message: string; warning: string | null; canAllow: boolean }>
-    // Without a daemon only the mesh's LAN mode waits: the notice says Agent sharing, not Remote access.
     expect(last().map((n) => [n.message, n.warning, n.canAllow])).toEqual([
-      ['Agent sharing paused on Cafe (10.0.0.0/24).', PUBLIC_MESH_WARNING, true],
-      ['Agent sharing paused on Home (192.168.1.0/24).', null, true],
+      ['Remote access paused on Cafe (10.0.0.0/24).', PUBLIC_WARNING, true],
+      ['Remote access paused on Home (192.168.1.0/24).', null, true],
     ])
     expect(await electronStub.handlers.get(IPC.NETWORK_NOTICES_GET)!({})).toEqual(last())
     // Not now on Home; Allow on this network on Cafe.
@@ -1326,41 +1323,12 @@ describe('consent per network in Studio (owner decision 2026-10-18 b)', () => {
     expect(await electronStub.handlers.get(IPC.NETWORK_ALLOW)!(fromMain, cafe.id)).toEqual({ ok: true })
     expect(last()).toEqual([])
     // Home flaps: no new notice this session.
-    networks = [cafe]
+    daemon.state.networks.splice(0, Infinity, { ...cafe, allowed: true })
     await ipc.consent.check()
-    networks = [{ ...cafe, allowed: true }, home]
+    daemon.state.networks.splice(0, Infinity, { ...cafe, allowed: true }, home)
     await ipc.consent.check()
     expect(await electronStub.handlers.get(IPC.NETWORK_NOTICES_GET)!({})).toEqual([])
     ipc.dispose()
   })
 
-  it('without a daemon: Allow writes remote-access.json and re-syncs the mesh; Remove too', async () => {
-    electronStub.handlers.clear()
-    const dir = mkdtempSync(join(tmpdir(), 'adf-netconsent-'))
-    dirs.push(dir)
-    writeFileSync(join(dir, 'studio-backend.json'), JSON.stringify({ v: 1, mode: 'embedded' }))
-    const store = createBackendSettingsStore({ boot: resolveBootBackend(join(dir, 'studio-backend.json'), {}, quiet), codec: fakeCodec(), log: quiet })
-    const cafe = net()
-    const reach = { snapshot: async () => ({ addresses: [], listenable: [], networks: [cafe], tailscale: 'absent' }) } as unknown as LanReach
-    let syncs = 0
-    const ipc = registerRemoteAccessHandlers({
-      mode: 'embedded', daemon: () => null, backend: store, codec: fakeCodec(), window: () => mainWindow as never, keepDaemonRunning: () => false, settingsDir: dir,
-      meshLan: () => ({ on: true, sync: async () => { syncs++ } }),
-      overrides: { reach, consentPollMs: 0, discovery: { feed: () => null } },
-      log: quiet,
-    })
-    expect(await electronStub.handlers.get(IPC.NETWORK_ALLOW)!(fromMain, cafe.id)).toEqual({ ok: true })
-    const saved = () => JSON.parse(readFileSync(join(dir, 'remote-access.json'), 'utf-8')).allowedNetworks
-    expect(saved()).toEqual([expect.objectContaining({ id: cafe.id, kind: 'lan', label: cafe.label })])
-    expect(syncs).toBe(1)
-    expect(await electronStub.handlers.get(IPC.NETWORK_FORGET)!(fromMain, cafe.id)).toEqual({ ok: true })
-    expect(saved()).toEqual([])
-    expect(syncs).toBe(2)
-    expect(await electronStub.handlers.get(IPC.NETWORK_ALLOW)!(fromMain, 'lan-ffffffffffffffff')).toEqual({ ok: false, error: 'That network is not one this computer is on now.' })
-    ipc.dispose()
-    electronStub.handlers.clear()
-    const remote = registerRemoteAccessHandlers({ mode: 'remote', daemon: () => null, backend: store, codec: fakeCodec(), window: () => mainWindow as never, keepDaemonRunning: () => false, overrides: { reach, consentPollMs: 0 }, log: quiet })
-    expect(await electronStub.handlers.get(IPC.NETWORK_ALLOW)!(fromMain, cafe.id)).toEqual({ ok: false, error: unavailableReason('remote') })
-    remote.dispose()
-  })
 })

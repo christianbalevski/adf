@@ -227,7 +227,93 @@ describe('POST /runtime/providers', () => {
   })
 })
 
+describe('a stored key that is not there', () => {
+  const entry = (id: string, patch: Partial<ProviderConfig> = {}): ProviderConfig =>
+    ({ id, type: 'openai-compatible', name: id, preset: 'groq', baseUrl: 'https://llm.example.com/v1', apiKey: '', defaultModel: 'model-a', apiKeyStorage: 'secret-store', ...patch })
+
+  /** One reading of every response that carries providers: id → apiKeyStatus. */
+  async function statuses(server: ReturnType<typeof setup>['server']) {
+    const get = async (url: string) => (await server.inject({ method: 'GET', url })).json()
+    const map = (list: ProviderConfig[]) => Object.fromEntries(list.map((p) => [p.id, p.apiKeyStatus]))
+    const all = [
+      map((await get('/settings')).settings.providers),
+      map((await get('/settings/providers')).value),
+      map((await get('/runtime/providers')).providers),
+      map((await get('/runtime/auth')).providers),
+    ]
+    for (const one of all) expect(one).toEqual(all[0])
+    return all[0]
+  }
+
+  it('is told as missing or unavailable everywhere; keyless and present keys carry no status', async () => {
+    const { server, settings, vault } = setup()
+    vault.set('kept', KEY)
+    settings.set('providers', [
+      entry('kept'),
+      entry('gone'),
+      entry('keyless', { apiKeyStorage: undefined, preset: 'openai-compatible', baseUrl: 'http://127.0.0.1:9/v1' }),
+      entry('per-agent', { credentialStorage: 'agent' }),
+      entry('sub', { type: 'chatgpt-subscription', preset: 'chatgpt-subscription', apiKeyStorage: undefined }),
+    ])
+    expect(await statuses(server)).toEqual({ gone: 'missing' })
+    vault.setUnlocked(false)
+    expect(await statuses(server)).toEqual({ kept: 'unavailable', gone: 'unavailable' })
+    vault.setUnlocked(true)
+    expect(await statuses(server)).toEqual({ gone: 'missing' })
+  })
+
+  it('the status is never written to the settings file, and a new key clears it', async () => {
+    const { server, settings, file } = setup()
+    settings.set('providers', [entry('gone')])
+    const echoed = (await server.inject({ method: 'GET', url: '/settings/providers' })).json().value
+    expect(echoed[0].apiKeyStatus).toBe('missing')
+    await server.inject({ method: 'PATCH', url: '/settings', payload: { providers: echoed } })
+    expect(readFileSync(file, 'utf8')).not.toContain('apiKeyStatus')
+    expect(settings.getProvider('gone')).not.toHaveProperty('apiKeyStatus')
+    const res = await server.inject({ method: 'PATCH', url: '/settings', payload: { providers: [{ ...echoed[0], apiKey: KEY }] } })
+    expect(res.json().settings.providers[0]).toMatchObject({ apiKey: '__redacted__' })
+    expect(res.json().settings.providers[0]).not.toHaveProperty('apiKeyStatus')
+    expect(res.body).not.toContain(KEY)
+    expect(readFileSync(file, 'utf8')).not.toContain('apiKeyStatus')
+  })
+
+  it('the provider test answers unconfigured without a request', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const { server, settings } = setup()
+      settings.set('providers', [entry('gone')])
+      for (const force of [false, true]) {
+        expect((await server.inject({ method: 'POST', url: '/runtime/providers/gone/test', payload: { force } })).json()).toEqual({ status: 'unconfigured' })
+      }
+      expect(fetchMock).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
 describe('SecretBackendProviderKeyVault', () => {
+  it('tells a missing key from one the keychain refuses to read, and reads a refused one once per get', () => {
+    let refuse = true
+    let reads = 0
+    const store = new Map([['provider-api-key:abc123:custom:1', KEY]])
+    const backend = {
+      kind: 'keychain' as const, isUnlocked: () => true, set: () => {}, delete: () => {},
+      get: (a: string) => { reads++; if (refuse) throw new Error('denied'); return store.get(a) ?? null },
+    }
+    const vault = new SecretBackendProviderKeyVault(backend, 'abc123')
+    expect(vault.get('custom:1')).toBeNull()
+    expect(vault.status('custom:1')).toBe('unavailable')
+    expect(reads).toBe(1)
+    refuse = false
+    expect(vault.get('custom:1')).toBe(KEY)
+    expect(vault.status('custom:1')).toBeNull()
+    expect(vault.status('custom:2')).toBe('missing')
+    // The passphrase file standing in for an unreadable keychain: the key may be in the keychain.
+    expect(new SecretBackendProviderKeyVault(backend, 'abc123', () => true).status('custom:2')).toBe('unavailable')
+  })
+
   it('scopes accounts per daemon and follows the backend lock', () => {
     const store = new Map<string, string>()
     let unlocked = true

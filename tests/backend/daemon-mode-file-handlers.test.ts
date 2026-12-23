@@ -1,8 +1,8 @@
 import './daemon-mode-platform'
 /**
  * W3-A file handlers in daemon mode (documents/file-handlers.ts): each answer
- * has the embedded handler's shape (src/main/ipc/index.ts), error answers
- * included, and the work goes to the daemon routes.
+ * has the shape the renderer expects (shared/types/ipc.types.ts), error
+ * answers included, and the work goes to the daemon routes.
  */
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -90,7 +90,7 @@ beforeEach(() => setup())
 afterAll(() => rmSync(dir, { recursive: true, force: true }))
 
 describe('FILE_SAVE', () => {
-  it('answers embedded\'s refusal without a file, checkpoints the open one', async () => {
+  it('refuses without a file, checkpoints the open one', async () => {
     expect(await call(IPC.FILE_SAVE)).toEqual({ success: false, error: 'No file open' })
     await ctx.session.openFile(agent1, async () => null)
     daemon.routes.set(`POST /agents/${AGENT_1}/checkpoint`, () => ({ agentId: AGENT_1, success: true }))
@@ -121,9 +121,9 @@ describe('FILE_CREATE_QUICK / FILE_CREATE', () => {
     expect(recent).toEqual([made])
   })
 
-  it('refuses a missing folder and a taken typed name with embedded\'s sentences; a template refusal keeps its code', async () => {
+  it('refuses a missing folder and a taken typed name, each with its sentence; a template refusal keeps its code', async () => {
     expect(await call(IPC.FILE_CREATE_QUICK, { folder: join(dir, 'nope') })).toEqual({ success: false, error: 'That folder does not exist' })
-    // The test folder is under the OS temp dir: refused as embedded refuses it.
+    // The test folder is under the OS temp dir: refused.
     expect(await call(IPC.FILE_CREATE_QUICK, { folder: dir })).toEqual({ success: false, error: 'Pick a folder outside the temporary directory' })
     daemon.routes.set('GET /files/agents-folder', () => ({ path: join(dir, 'adf-agents'), source: 'default', exists: true }))
     daemon.routes.set('POST /agents/create', () => ({ status: 409, body: { error: `An agent named "agent-1" already exists in ${join(dir, 'adf-agents')}.`, code: 'name_taken' } }))
@@ -145,9 +145,9 @@ describe('FILE_CREATE_QUICK / FILE_CREATE', () => {
     expect(daemon.requests.find((r) => r.path === '/agents/create')?.body).toEqual({ name: 'agent-2', directory: dir, replace: true, load: false })
   })
 
-  it('remote mode refuses the native save dialog with the W4-B hook', async () => {
+  it('remote mode refuses the native save dialog', async () => {
     setup('remote')
-    await expect(call(IPC.FILE_CREATE, { name: 'agent-2' })).rejects.toMatchObject({ code: DAEMON_MODE_UNAVAILABLE, message: expect.stringContaining('W4-B') })
+    await expect(call(IPC.FILE_CREATE, { name: 'agent-2' })).rejects.toMatchObject({ code: DAEMON_MODE_UNAVAILABLE, message: expect.stringContaining('the native dialog picks a path on this computer') })
   })
 })
 
@@ -162,7 +162,7 @@ describe('FILE_RENAME / FILE_DELETE', () => {
     expect(ctx.session.filePath).toBe(renamed)
   })
 
-  it('a running agent: renameDeferred; a taken name: embedded\'s plain sentence', async () => {
+  it('a running agent: renameDeferred; a taken name: a plain sentence', async () => {
     ctx.runningAgentAt = async () => AGENT_1
     daemon.routes.set('POST /files/rename', () => ({ success: true, filePath: agent1, renameDeferred: true, agentId: AGENT_1 }))
     expect(await call(IPC.FILE_RENAME, { filePath: agent1, newName: 'agent-3' })).toEqual({ success: true, filePath: agent1, renameDeferred: true })
@@ -180,7 +180,7 @@ describe('FILE_RENAME / FILE_DELETE', () => {
     expect(await call(IPC.FILE_DELETE, { filePath: agent1 })).toEqual({ success: false, error: 'Error: agent-1 is running in the ADF daemon, pid 4242' })
   })
 
-  it('FILE_CLONE and FILE_LIST_TABLES in embedded shapes', async () => {
+  it('FILE_CLONE and FILE_LIST_TABLES in the renderer\'s shapes', async () => {
     daemon.routes.set('POST /files/clone', () => ({ status: 201, body: { success: true, filePath: join(dir, 'agent-1 (2).adf'), name: 'agent-1 (2)', agentId: AGENT_2, identity: 'fresh', warnings: ['w'] } }))
     expect(await call(IPC.FILE_CLONE, { filePath: agent1, selectedTables: ['adf_loop'] })).toEqual({ success: true, filePath: join(dir, 'agent-1 (2).adf'), warnings: ['w'] })
     daemon.routes.set('GET /files/agent/tables', () => ({ filePath: agent1, loaded: false, tables: [{ name: 'adf_loop', row_count: 3 }] }))
@@ -217,7 +217,7 @@ describe('review of the open file', () => {
     expect(recent).toContain(moved)
   })
 
-  it('FILE_REVIEW_ACCEPT: embedded\'s refusal sentences', async () => {
+  it('FILE_REVIEW_ACCEPT: the refusal sentences', async () => {
     await ctx.session.openFile(agent1, async () => null)
     daemon.routes.set('POST /agents/review/accept', () => ({ status: 409, body: { error: 'Owner and runtime encryption keys are unavailable (keystore locked?), so the agent cannot be claimed securely.', code: 'identity_not_ready' } }))
     expect(await call(IPC.FILE_REVIEW_ACCEPT, { expectedPath: agent1, claim: true })).toEqual({
@@ -238,7 +238,7 @@ describe('tracked directories, picker, drafts, reveal', () => {
     expect(await call(IPC.TRACKED_DIRS_ADD)).toEqual({ directories: [dir] })
     daemon.routes.set('POST /tracked-dirs', () => ({ status: 201, body: { directories: [dir, join(tmpdir(), 'other')] } }))
     expect(await call(IPC.TRACKED_DIRS_ADD)).toEqual({ directories: [dir, join(tmpdir(), 'other')] })
-    // As embedded Studio: tracking does not start the folder's agents.
+    // Tracking a folder in Studio does not start its agents.
     expect(daemon.requests.filter((r) => r.method === 'POST' && r.path === '/tracked-dirs').at(-1)?.body).toEqual({ path: join(dir, 'sub'), autostart: false })
   })
 
@@ -292,7 +292,7 @@ describe('share by drag and save a copy', () => {
     expect(await call(IPC.FILE_SHARE_PREPARE, { filePath: join(dir, 'missing.adf') })).toEqual({ success: false, error: 'Not an .adf file' })
   })
 
-  it('at quit every snapshot left is deleted synchronously, before the process can exit (embedded rmSync)', async () => {
+  it('at quit every snapshot left is deleted synchronously, before the process can exit', async () => {
     const source = join(dir, 'agent-1.adf')
     mkdirSync(dir, { recursive: true })
     writeFileSync(source, 'x')

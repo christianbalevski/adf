@@ -127,14 +127,11 @@ type OwnerIdentityStatusView = {
  * as it is saved; switching back to the keychain is the user's move, offered
  * once the keychain works.
  */
-export function secretStorageDescription(view: SecretStorageView, remoteName: string | null): string | undefined {
+export function secretStorageDescription(view: SecretStorageView, remoteName: string | null): string {
   if (remoteName) {
     return `Studio's own secrets, in its settings file on this computer, not ${remoteName}'s. ${remoteName} keeps its secrets on that computer; nothing here moves or changes them.`
   }
-  if (view.scope === 'studio-copies') {
-    return `Agents run on the ADF daemon, which keeps its own secrets. Studio's settings file still holds ${view.storedSecrets} secret${view.storedSecrets === 1 ? '' : 's'} of its own (kept from Inside Studio).`
-  }
-  return undefined
+  return `Agents run on the ADF daemon, which keeps its own secrets. Studio's settings file still holds ${view.storedSecrets} secret${view.storedSecrets === 1 ? '' : 's'} of its own, kept from when it ran agents itself.`
 }
 
 export function SecretStorageGroup({ view, remoteName = null, onUseKeyring, onCheckAgain }: {
@@ -173,9 +170,7 @@ export function SecretStorageGroup({ view, remoteName = null, onUseKeyring, onCh
           description={plaintext ? 'Unencrypted on this computer, as you chose.' : 'Encrypted with the system keychain.'}
           error={plaintext
             ? 'Anyone, and any program, that can read your files or a backup of them can copy your seed phrase and keys and act as you.'
-            : view.writesBlocked
-              ? 'The system keychain is not available: Studio cannot read these secrets or save new ones until it is. Nothing is stored unencrypted.'
-              : undefined}
+            : undefined}
           help={plaintext && view.plaintextSecrets > 0 ? `${view.plaintextSecrets} secret${view.plaintextSecrets === 1 ? '' : 's'} stored as plain text now.` : undefined}
         >
           {plaintext && (
@@ -259,7 +254,7 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
     void commit(which === 'owner' ? { ownerAlias: next } : { runtimeAlias: next }, () => { savedAliases.current[which] = prev; set(prev) })
   }
 
-  // Studio's own secrets in its settings file: a Studio call, in every mode (null when it holds none).
+  // Studio's own secrets in its settings file: a Studio call (null when it holds none).
   const [secretStorage, setSecretStorage] = useState<SecretStorageView | null>(null)
   const refresh = useCallback(() => {
     api?.getOwnerIdentityStatus().then(setStatus)
@@ -330,7 +325,9 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
           <SettingsGroup
             title="Restore identity"
             description="Enter this owner's 12 words to use it here; Studio never creates a new owner or restamps your agents for this."
-            hint="This computer's owner was set up in the ADF terminal, and Studio cannot read its seed phrase."
+            hint={status.hasMnemonic
+              ? "The ADF daemon on this computer cannot read this owner's seed phrase. Studio still holds a copy: Back up seed phrase below shows it."
+              : "This computer's owner was set up in the ADF terminal, and Studio cannot read its seed phrase."}
           >
             <SettingsRow label="Owner" description={<span className="font-mono break-all">{status.ownerDid}</span>}>
               {remote

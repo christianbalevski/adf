@@ -1,10 +1,7 @@
 // Characterization of Studio's home-dashboard slices and provider connection
 // checks (DASHBOARD_QUICK_STATS, DASHBOARD_PROVIDER_TESTS,
-// DASHBOARD_AGENT_STATS, PROVIDER_TEST and the autoProviderCheck /
-// testProviderCredentialsForDashboard helpers in ipc/index.ts), written
-// against that code before it moved into services/provider-checks.ts and
-// services/dashboard-stats.ts (rule E1). The daemon's dashboard routes call
-// the same functions.
+// DASHBOARD_AGENT_STATS, PROVIDER_TEST): services/provider-checks.ts and
+// services/dashboard-stats.ts, which the daemon's dashboard routes call.
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -56,6 +53,18 @@ describe('ProviderChecks', () => {
     expect(await checks.test(anthropic, true)).toBe('ok')
     expect(fetchMock.mock.calls.length).toBe(calls + 1) // force re-probes
     expect(await checks.test({ ...anthropic, apiKey: undefined })).toBe('unconfigured') // key presence is part of the cache key
+  })
+
+  it('a missing or unreadable stored key is unconfigured without a request; a preset that needs no key is still probed', async () => {
+    fetchMock.mockResolvedValue({ ok: true })
+    let missing = true
+    const checks = new ProviderChecks({ isEnabled: () => true, keyStatus: () => (missing ? 'missing' : undefined) })
+    expect(await checks.test(local, true)).toBe('unconfigured')
+    expect(await checks.autoCheck(local)).toBe('unconfigured')
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(await checks.test({ ...local, id: 'custom:ollama', preset: 'ollama' })).toBe('ok')
+    missing = false
+    expect(await checks.test(local)).toBe('ok') // the refusal was not cached
   })
 
   it('a network error is offline; the opt-out serves the cache or unchecked without a request', async () => {

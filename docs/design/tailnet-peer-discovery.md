@@ -1,7 +1,7 @@
 # Tailnet Peer Discovery — friends' hubs in your landscape
 
 **Status: SHIPPED.** Implemented in `src/main/services/tailnet-discovery.ts`,
-wired up in `src/main/ipc/index.ts`, with a Networking-page toggle
+wired up in `src/main/services/runtime-discovery.ts`, with a Networking-page toggle
 (`tailnetDiscovery`, on unless explicitly disabled). This document is kept as
 the design record; where it and the code disagree, the code is authoritative.
 Known deltas from this draft: the sweep interval landed at 45s (not 60s), and

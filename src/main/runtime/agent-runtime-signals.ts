@@ -2,12 +2,9 @@
  * Per-agent runtime signals from the daemon's AgentRuntimeBuilder to the
  * services that hold their own copy of agent state (the mesh registration).
  *
- * Studio's hosts push these changes by hand: the foreground and background
- * `onConfigChanged` call `meshManager.updateAgentConfig`, and every unlock or
- * lock calls `syncDerivedKeyToMesh`. In the daemon the builder owns the
- * config-change choke point and the derived key, and the mesh registration
- * happens elsewhere (daemon/index.ts), so the two meet here instead of through
- * a reference the builder would have to hold.
+ * The builder owns the config-change choke point and the derived key, and the
+ * mesh registration happens elsewhere (daemon/index.ts), so the two meet here
+ * instead of through a reference the builder would have to hold.
  *
  * Keyed by the agent's workspace object: it is the one handle both sides
  * already have. Weakly held, so a disposed agent leaves nothing behind.

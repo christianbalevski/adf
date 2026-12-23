@@ -105,9 +105,9 @@ jobs:
           node node_modules/electron/install.js
           xvfb-run -a npm run bench:studio -- --no-sandbox
 
-  # Build on each target OS and compare the embedded runtime with the bundled
-  # daemon running under Electron-as-Node, as it does in packaged Studio.
-  # Both sides load better-sqlite3 under Electron's Node runtime. The harness
+  # Build on each target OS and compare the bundled daemon with the committed
+  # recordings. It runs under Electron-as-Node, as in packaged Studio, and
+  # loads better-sqlite3 under Electron's Node runtime. The harness
   # uses a test keychain. The release workflow explains the Windows runner pin.
   # macOS also runs the full Node suite and packaged smoke test on this runner,
   # sharing the build and avoiding a second macOS runner allocation.

@@ -7,7 +7,7 @@ the flows. Every endpoint, parameter and response field is in the generated
 [`openapi.json`](openapi.json) (also served by the daemon at
 `GET /openapi.json`).
 
-The ADF CLI, the terminal app and ADF Studio in daemon mode are clients of
+The ADF CLI, the terminal app and ADF Studio are clients of
 exactly this API
 ([`src/shared/daemon-client/client.ts`](../../src/shared/daemon-client/client.ts)
 is a complete typed client, shared by the terminal app and Studio), so
@@ -165,7 +165,7 @@ otherwise), on top of the token:
   Origin or proxy headers; used by the local browser launch command
 - `POST /daemon/shutdown`
 - `POST /client/sessions/:id/quit` with `stopDaemon` and
-  `POST /client/reload-credentials` (Studio's quit and backend switch)
+  `POST /client/reload-credentials` (Studio's quit, and the re-read of credentials Studio changed)
 - `POST /identity/import`, `POST /agents/:id/identity/reveal` and
   `POST /files/agent/identity/reveal`: these also require the local proof
   (below) in every mode, so a token forwarded to the loopback port
@@ -652,8 +652,9 @@ even if it differs from the boot passphrase. `storage` (`keychain` or
 Agents loaded while the identity was not ready run `degraded`
 (`CREDENTIALS_LOCKED`) without their sealed credentials, unless a runtime key
 the daemon holds opens them first (Studio's runtime key when the daemon uses
-Studio's runtime identity, then its own `runtime-enc-key`, which also opens
-trusted-daemon slots). When the identity
+Studio's runtime identity, then its own `runtime-enc-key`, which opens agents
+the daemon created or opened once with the owner key, and trusted-daemon
+slots). When the identity
 becomes ready (create, restore, unlock, or a phrase Studio put in the shared
 keychain; re-checked every minute while any agent is degraded), the daemon
 unlocks them in place, no reload: `degraded` clears, their channels restart,
@@ -724,7 +725,8 @@ optional). The key goes to the daemon's secret store (OS keychain, or the
 owner's passphrase file), never to the settings file, and is never returned;
 `409 secret_store_locked` until the owner identity is set up or unlocked. A new
 provider becomes the default (`defaultProviderId`) when there is none. `GET /runtime/providers` lists them
-(`hasApiKey`, no key) and which provider each loaded agent resolves;
+(`hasApiKey`, no key; `apiKeyStatus` is `missing` or `unavailable` when a
+stored key is gone or cannot be read) and which provider each loaded agent resolves;
 `DELETE /runtime/providers/:id` removes one and its key. `GET
 /runtime/models?provider=&agentId=` lists a provider's models. An agent picks
 its provider and model in its config (`model.provider`, `model.model_id`); an

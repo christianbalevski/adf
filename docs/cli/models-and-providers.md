@@ -23,9 +23,9 @@ written to the settings file, never shown again, and never returned (only
 | `/provider list` | Runtime › Providers: every provider and which agents use it |
 | `/provider remove <id>` | Remove it and its key (asks) |
 
-Desktop Studio in Local mode and the terminal app use the same daemon's
-provider settings and secret store. Browser Studio uses those settings too. Inside Studio (legacy) runs its own backend;
-see [Studio backend](../guides/studio-backend.md).
+Desktop Studio and the terminal app use the same daemon's provider settings
+and secret store. Browser Studio uses those settings too; see
+[Studio backend](../guides/studio-backend.md).
 
 One-shot: `adf providers` (providers and which agent resolves to which).
 
@@ -54,17 +54,16 @@ input, and you must enable images in the agent's model settings
 
 ## Subscriptions
 
-Agents on a subscription need the **daemon** to be signed in. Desktop Studio
-in Local mode, the terminal app and Browser Studio share that daemon's
-ChatGPT and Grok sign-ins. Inside Studio (legacy) uses a separate backend.
-Claude uses the sign-in of Claude Code installed on the daemon's machine.
+Agents on a subscription need the **daemon** to be signed in. Desktop Studio,
+the terminal app and Browser Studio share that daemon's ChatGPT and Grok
+sign-ins. Claude uses the sign-in of Claude Code installed on the daemon's machine.
 
 | In the app | One-shot | How |
 |---|---|---|
 | `/login chatgpt` | `adf auth login chatgpt` | Opens your browser; the URL is shown too (`c` copies it) in case it does not open |
 | `/login grok` | `adf auth login grok` | Shows a device code and URL; approve in any browser |
 | `/login claude` | `adf auth login claude` | Runs `claude auth login`, which opens your browser; the URL is shown too. Paste the code if the page shows one |
-| `/auth` | `adf auth` | Status of each, and which providers have keys |
+| `/auth` | `adf auth` | Status of each, and which providers have keys (`missing` or `unreadable`: a stored key is gone or cannot be read) |
 | `/logout <provider>` | `adf auth logout <provider>` | Sign out (the app asks first) |
 
 Browser Studio's own login is separate from these provider sign-ins. You can

@@ -1,6 +1,6 @@
 ---
 type: guide
-description: Where ADF Studio runs agents (Local, the default, with every saved connection to another computer; Inside Studio, legacy), upgrading from 0.7.x and from remote mode, choosing the mode, what moves, quitting, Studio and the terminal app together, version mismatch, recovery, and every message these features show
+description: Where ADF Studio runs agents (the local server on this computer, and every saved connection to another computer), upgrading from 0.7.x, from Inside Studio and from remote mode, what moves, quitting, Studio and the terminal app together, version mismatch, recovery, and every message these features show
 see_also:
   - ../cli/remote-daemon.md — setting up a daemon on another machine (SSH tunnel, LAN, TLS proxy, tailscale serve)
   - ../daemon/operations.md — running the daemon itself: start, stop, data directory, ports, token
@@ -9,21 +9,21 @@ see_also:
 
 # Studio backend
 
-The desktop ADF Studio app runs agents in one of two modes. You choose it in
-**Settings → Connections** ([Connection](#connection)); Studio reads the choice
-at launch, so a change applies at the next launch. In Local mode, Studio
-also connects to every saved connection to another computer; adding or
-removing one takes effect at once, without a restart.
-
-| Mode | Agents run in | Typical use |
-|---|---|---|
-| **Local** | A background service on this computer, with the same settings file and agent files as Studio | The default. Studio and the terminal app (`adf`) show the same agents at the same time; with **Keep running after Studio quits** on, agents keep running when Studio is closed |
-| **Inside Studio (legacy)** | Studio's own process | A fallback for this release only, if the background service does not work for you; the next release removes it. Agents stop when you quit Studio |
+The desktop ADF Studio app runs no agents itself. It connects to a background
+service on this computer, which uses the same settings file and agent files as
+Studio, and to every saved connection to another computer. Studio and the
+terminal app (`adf`) show the same agents at the same time; with **Keep running
+after Studio quits** on, agents keep running when Studio is closed. Adding or
+removing a connection takes effect at once, without a restart.
 
 Agents on another computer (a server, a desktop) run in the background
 service there. Each saved connection is a runtime of its own, listed with
-the local runtime ([Remote computer](#remote-computer)). Inside Studio connects
-to none of them.
+the local runtime ([Remote computer](#remote-computer)).
+
+Studio 0.7.x ran agents in its own process, and 0.8.x kept that as **Inside
+Studio (legacy)**. It is removed: an install that still used it is moved to the
+background service at its next start ([Upgrading from
+0.7.x](#upgrading-from-07x)).
 
 The background service is the agent server (the ADF daemon, `adf daemon`).
 Studio calls it a **server**: the **local server** on this computer, a
@@ -31,25 +31,23 @@ Studio calls it a **server**: the **local server** on this computer, a
 for what Studio shows and "daemon" where it names the CLI, its files or its
 messages.
 
-Without a `studio-backend.json` in Studio's user data folder, Studio runs
-in Local mode and writes that choice into the file at its first launch, so a
-later release reads an explicit choice. The file names the modes `local`
-(Local) and `embedded` (Inside Studio); a file that says
-`"mode": "embedded"` keeps Inside Studio. A file an earlier release wrote
-with `"mode": "remote"` is migrated at the first launch ([Upgrading from
-remote mode](#upgrading-from-remote-mode)). The file holds the mode,
-`keepDaemonRunning`, the origins you confirmed plain http for, the order of
-the other computers'
-runtimes (`runtimeOrder`, written only once a connection is saved, so the
-file of a Studio with the local runtime only is not rewritten), and one
-connection without a fingerprint (its URL and token, encrypted with Electron's safeStorage: DPAPI
-on Windows, the Keychain on macOS, the Secret Service on Linux). Saved
-connections with a fingerprint are in `cli-remotes.json`
-([Saved connections and adf](#saved-connections-and-adf)).
+Studio keeps its connection settings in `studio-backend.json` in its user data
+folder, and writes the file at its first launch. The file holds the mode
+(always `"mode": "local"`), `keepDaemonRunning`, the origins you confirmed
+plain http for, the order of the other computers' runtimes (`runtimeOrder`,
+written only once a connection is saved, so the file of a Studio with the local
+runtime only is not rewritten), and one connection without a fingerprint (its
+URL and token, encrypted with Electron's safeStorage: DPAPI on Windows, the
+Keychain on macOS, the Secret Service on Linux). A file an earlier release wrote
+with `"mode": "embedded"` or `"mode": "remote"` is migrated at the first launch
+([Upgrading from 0.7.x](#upgrading-from-07x), [Upgrading from
+remote mode](#upgrading-from-remote-mode)). Saved connections with a fingerprint
+are in `cli-remotes.json` ([Saved connections and adf](#saved-connections-and-adf)).
+The environment variable `ADF_STUDIO_BACKEND` of earlier releases does nothing;
+the main log says so when it is set.
 
-Inside Studio and the local runtime look and behave the same. A runtime on
-another computer differs where the machine boundary forces it; [Remote
-computer](#remote-computer) lists each difference.
+A runtime on another computer differs from the local runtime where the machine
+boundary forces it; [Remote computer](#remote-computer) lists each difference.
 
 ## Connection
 
@@ -57,16 +55,15 @@ computer](#remote-computer) lists each difference.
 
 In desktop Studio, **Settings → Studio → Connections → Browser Studio → Open
 in browser** opens the local daemon's Studio page already signed in. It requires
-the local server; Inside Studio mode reports that the local server is needed.
-The button does not launch a saved remote server's page.
+the local server. The button does not launch a saved remote server's page.
 
 You can also install the CLI and run `adf web` without the desktop app. Browser
 Studio uses the same renderer and daemon handlers, with one daemon per browser
 session. Open another daemon's `/studio/` address to use that server. A direct
 URL requires sign-in unless this browser already has a valid session; use
 [browser pairing](studio-web.md#access-from-another-device) for another device.
-Closing a browser tab leaves the daemon running. The backend mode, native
-window and daemon shutdown controls described below apply to desktop Studio.
+Closing a browser tab leaves the daemon running. The native window and daemon
+shutdown controls described below apply to desktop Studio.
 See [Studio in a browser](studio-web.md) for browser behavior and limitations.
 
 ### Desktop connection settings
@@ -116,22 +113,17 @@ outright.
 
 The local server is always listed here, never under Remote servers:
 
-| Row | State | Action |
-|---|---|---|
-| *name* (Local) | Connected (or Connecting, Not connected, retrying, Not connected); none while Inside Studio runs | None; **Connect** while Inside Studio runs |
-| Inside Studio (legacy), only while it runs or is saved | Connected, or none | **Connect** |
+| Row | State |
+|---|---|
+| *name* (Local) | Connected, Connecting, Not connected, retrying, or Not connected |
 
 **Details** under the name shows the pid, who started the server, its URL,
 its version and the trust in its key ([Local server status](#local-server-status)).
-**Inside Studio (legacy)** is in the local row's **More** menu (⋯) while it
-is not a row. **Connect** on *name* (Local) (while Inside Studio runs) or on
-Inside Studio (legacy) saves that mode for the next launch, and the page
-shows "Next launch: *name*." with **Restart**. Nothing restarts until then
-([Switch the backend](#switch-the-backend)).
 
-In Local mode the section also holds **Keep running after Studio quits**
+The section also holds **Keep running after Studio quits**
 ([Quit Studio](#quit-studio)), the one quit setting, and "Default changed"
-after the upgrade from 0.7.x ([Upgrading from 0.7.x](#upgrading-from-07x)).
+after the upgrade from 0.7.x or Inside Studio
+([Upgrading from 0.7.x](#upgrading-from-07x)).
 
 ### Remote servers
 
@@ -154,10 +146,6 @@ pair` saved; answer that prompt (it can be behind other windows). If the
 keychain does not give the token, that runtime is not connected and says
 why: "The OS keychain did not give the token for *name*; allow ADF Studio to
 use it, or pair again." The other runtimes connect as usual.
-
-While Inside Studio runs, Studio connects to no other computer: the saved
-connections are listed with no state, and connect at the next launch in
-Local mode.
 
 The status bar shows the runtime right of the version, grouped with its
 mesh and Kill. With the local runtime only: nothing while it is connected, and
@@ -235,7 +223,7 @@ titled **Add**. Its first step is two cards side by side, each with an icon:
 | Card | Icon | Help line | Use |
 |---|---|---|---|
 | **Connect** | A computer, an arrow out to a server | "Connect to a remote agent server." | This Studio uses a remote server ([Connect](#connect)) |
-| **Share** | Computers, arrows in to a server | "Share this server." ("Share *name* (Local)." while a connection is saved) | Other devices use the local server ([Share](#share)). Only in Local mode; otherwise disabled, with the reason in its tooltip |
+| **Share** | Computers, arrows in to a server | "Share this server." ("Share *name* (Local)." while a connection is saved) | Other devices use the local server ([Share](#share)); otherwise disabled, with the reason in its tooltip |
 
 **Back** returns to the two cards.
 
@@ -288,10 +276,10 @@ update it."
 
 ## Upgrading from 0.7.x
 
-Studio 0.7.x ran agents itself (Inside Studio). From this release on, every
-install runs in Local mode, including an install that ran 0.7.x. The first
-launch after the upgrade runs the handover of a launch that changes from
-Inside Studio to Local (see [What moves](#what-moves-during-a-switch)):
+Studio 0.7.x ran agents itself, and 0.8.x did so when it was set to **Inside
+Studio (legacy)**. From this release on, agents run only in the ADF daemon. The
+first launch after the upgrade runs a handover (see [What
+moves](#what-moves-at-the-upgrade)):
 
 1. Studio moves your client settings, ChatGPT and Grok sessions, app-level MCP
    sign-ins and the runtime identity into the daemon's stores, before it
@@ -311,12 +299,15 @@ Inside Studio to Local (see [What moves](#what-moves-during-a-switch)):
    and what is still not done. Settings → Connections keeps a **Default changed** row
    with the date and the version; its **Details** lists what moved.
 
-The dialog also says, when it applies:
+For an install that was set to Inside Studio, the dialog also says "Inside
+Studio (legacy) was removed in this version."
+
+The dialog adds, when it applies:
 
 | Text | Meaning |
 |---|---|
 | "Not done yet, retried at the next start: …" | An item did not move; it stays where it was and Studio retries at each start. See [When a move is not done](#when-a-move-is-not-done) |
-| "Stays in Studio: Runtime identity (…)" and "The daemon runs as its own runtime: …" | This computer has no keychain the daemon can read (Linux without a Secret Service). Agents made in Studio unlock in the daemon only with the owner phrase (`adf identity restore`) or after `adf identity trust-daemon`. Files the daemon stamps show as "recognized" in Studio's review |
+| "Stays in Studio: Owner phrase (…); Runtime identity (…)" and "The daemon runs as its own runtime: …" | This computer has no keychain the daemon can read (Linux without a Secret Service). The second text reads: "The daemon runs as its own runtime: agents made in Studio unlock there only after adf identity restore, once each has been opened with the owner identity available." Run `adf identity restore` with the owner phrase, then open each agent once; after that it opens without the passphrase ([Headless daemons](security-and-identity.md#headless-daemons-and-the-credentials-envelope)). Files the daemon stamps show as "recognized" in Studio's review |
 | "macOS asks once whether the ADF daemon may read Studio's runtime key from the keychain." | macOS shows that question when the daemon first reads the key. Choose **Always Allow** |
 
 A fresh install has nothing to move: no dialog appears.
@@ -325,27 +316,29 @@ If the daemon was signed in to another account before the upgrade
 (`adf auth login`), the accounts dialog of [Two accounts](#two-accounts-the-conflict-dialog)
 appears during the first launch, on the small "ADF Studio is starting" window.
 
-Two cases stop the first launch from moving anything:
+Before anything moves, these dialogs can come up:
 
 | Dialog | Meaning | What to do |
 |---|---|---|
-| "An older ADF daemon (adf *X.Y*, started by the npm CLI) is running and uses the same settings." (or "An ADF daemon that Studio cannot identify is running on port *N* …") | An `adf` installed from npm before this release runs a daemon on Studio's settings. Agents run inside Studio for this launch only: nothing moves, the default is not saved, and Studio does not start your agents set to start automatically, since that daemon may run them | Stop it with `adf daemon stop`, update the CLI (`npm i -g @agentdocumentformat/cli@latest`), then restart Studio. To run one agent in Studio before that, stop it in the daemon (`adf stop <name>`), then open it in Studio and press Start |
-| "Studio cannot use its backend settings file." with **Run on This Computer (Recommended)** and **Run Inside Studio (Legacy)** | `studio-backend.json` could not be parsed (Studio moved it aside as `studio-backend.json.corrupt-*`) or names an unknown mode | Choose one. Studio saves it, then moves your sign-ins to that side |
-| "Studio cannot use or replace its backend settings file." with **… for This Launch** | The file cannot be read (for example `EACCES`); the dialog names the path and the error | Fix its permissions or delete it, then restart Studio. Until then the choice applies to one launch, and no sign-in moves |
+| "An older ADF daemon (adf *X.Y*, started by the npm CLI) is running and uses the same settings." with **Stop It and Continue** and **Quit Studio** | An `adf` installed from npm before 0.8 runs a daemon on Studio's settings. Studio moves sign-ins into its own daemon only once that one has stopped | **Stop It and Continue** stops it and its agents; those set to start automatically start again in Studio's daemon. Update the CLI too (`npm i -g @agentdocumentformat/cli@latest`) |
+| "An ADF daemon that Studio cannot identify is running on port *N* …" with **Check Again**, **Open Without a Daemon** and **Quit Studio** | Studio cannot authenticate to that daemon, so it cannot stop it | Stop it with `adf daemon stop`, then **Check Again**. **Open Without a Daemon** opens Studio with no agents on this computer and with default preferences; nothing moves, and Studio asks again at the next start |
+| "Studio could not check for an older ADF daemon." | The check for an older daemon failed (the dialog has the error). Studio opened, but moved nothing | Studio tries again at the next start |
 
-To keep running agents in Studio for this release, open **Settings →
-Connections**, choose **Inside Studio (legacy)** in the local server row's
-**More** menu (Local server), then **Restart**. The next launch moves your
-sign-ins back into Studio. Do not use `ADF_STUDIO_BACKEND=embedded` for this;
-it runs agents inside Studio for one launch without moving anything back.
+"Studio could not use its connection settings file." says that
+`studio-backend.json` could not be read or parsed. Studio wrote a new file with
+the defaults: check **Settings → Connections**. If the new file could not be
+written, the dialog names the path and the error; fix its permissions or delete
+it, then restart Studio. Until then Studio uses the defaults and does not save
+changes in Settings → Connections.
 
-To go back to 0.7.x, first choose Inside Studio as above, check that the summary
-after the restart lists no pending item, quit Studio, stop the daemon
-(`adf daemon stop`) and install 0.7.x. Installing 0.7.x without that switch
-leaves the ChatGPT, Grok and MCP sign-ins with the daemon, and the theme,
-recent files and fleet layout in `studio-client-settings.json`, where 0.7.x
-does not read them: sign in again in 0.7.x. Agent files, providers and the
-owner identity are not affected.
+This release has no way back to running agents inside Studio. To go back to
+0.7.x, install Studio 0.8.x first, choose **Inside Studio (legacy)** in the
+local server row's **More** menu there, restart, check that the summary lists no
+pending item, quit Studio, stop the daemon (`adf daemon stop`) and install
+0.7.x. Installing 0.7.x without that step leaves the ChatGPT, Grok and MCP
+sign-ins with the daemon, and the theme, recent files and fleet layout in
+`studio-client-settings.json`, where 0.7.x does not read them: sign in again in
+0.7.x. Agent files, providers and the owner identity are not affected.
 
 ## Upgrading from remote mode
 
@@ -370,8 +363,8 @@ Agents on the other computer keep running there; nothing restarts them.
 Once the window is open, one dialog says "*name* is in Settings →
 Connections." Its agent windows reopen once it connects. If that connection
 is no longer saved (`adf remotes forget`), the dialog says "*name* is no
-longer saved; add it again in Settings → Connections." and Studio runs This
-computer only.
+longer saved; add it again in Settings → Connections." and Studio uses the
+local server only.
 
 If either file cannot be written, this launch runs the same way, Settings →
 Connections says "studio-backend.json still says remote …", and the next
@@ -388,130 +381,47 @@ Any launch that reads a `studio-backend.json` that does not say remote
 removes it. A launch that cannot read `cli-remotes.json` moves the client
 keys, leaves `studio-backend.json` for the first launch that can read it,
 and Settings → Connections says "studio-backend.json still says remote; it
-is migrated at the first launch that can read the saved connections." A
-launch Inside Studio (`ADF_STUDIO_BACKEND=embedded`) leaves both files for
-the next launch.
-`ADF_STUDIO_BACKEND=remote` is read as `local`. An older Studio that reads
-the migrated file runs the local runtime only; the connections stay saved in
-`cli-remotes.json`.
-
-## Before your daily-driver week
-
-For the week of daily use on a pre-release build of this branch
-(`0.8.0-daemon.N`). The checklist walked during that week is
-[daemon-backend-user-testing.md](../design/daemon-backend-user-testing.md).
-
-1. **Only this branch's builds on the machine.** Quit the release Studio, or
-   uninstall it, and stop the daemon of an `adf` installed from npm
-   (`adf daemon stop`), then uninstall that package. Then check:
-   - `adf daemon status` reports no daemon (exit code 3), or one whose version
-     is this build's;
-   - `<config>/adf/leases/hosts/` (Windows: `%LOCALAPPDATA%\adf\leases\hosts\`)
-     holds no `<pid>.json` of a process that is not this build's Studio or
-     daemon. Each file names its `kind`, `pid`, `version` and `settingsPath`.
-     A runtime of another build there runs agents from the same files.
-2. **After the first launch in Local mode**, confirm the daemon took over
-   Studio's identity and can prove it is local:
-   - `adf identity` shows the runtime as `studio (adopted)`. Anything else
-     means agents made by Studio stay locked in the daemon.
-   - `adf daemon status` has no `proof     unavailable` line. With that line,
-     owner import and the stored-value reveal (Settings → Providers keys,
-     Identity panel Reveal) refuse until the daemon restarts.
-3. **No owner switch from the terminal during the week.** Do not run
-   `adf identity import` with a phrase of another owner (the import that asks
-   you to type "switch"), unless you restart Studio in Local mode right
-   after it. Studio re-signs its runtime entry for the new owner only at a
-   local-mode boot; until then, agents Studio made do not open in the daemon.
-   An owner import in Studio itself does this at once.
-4. **Watchdogs that look for Studio by process name do not see a dead
-   Studio.** The daemon Studio starts is `ADF Studio.exe` (or `ADF Studio` on
-   macOS) too, so a check for the process name passes while only the daemon
-   runs. Check for the window, or for Studio's pid, instead.
-5. **The way back**, in this order:
-   1. Settings → Connections → Inside Studio (legacy) → **Connect**, then **Restart**.
-   2. After the restart, check the handover summary: no item may be pending.
-      A pending item means a credential is still with the daemon. Fix what it
-      names and restart again before going on.
-   3. Stop the daemon: `adf daemon stop`.
-   4. Reinstall the release (v0.7.8).
-
-   Do not use `ADF_STUDIO_BACKEND=embedded` as the way back. It runs agents
-   inside Studio without running the handover, so credentials moved to the daemon
-   stay there.
-
-## Switch the backend
-
-1. Open **Settings → Connections** and choose **Inside Studio (legacy)** in
-   the local server row's **More** menu (Local server), or
-   **Connect** on ***name* (Local)** while Inside Studio runs. A saved
-   connection has no Connect: it is connected while it is saved
-   ([Connection](#connection)).
-2. Studio saves the mode. Nothing restarts and no agent stops. The page
-   shows "Next launch: *name*." with **Restart**.
-3. At the next launch (**Restart**, or quit and start Studio), Studio moves
-   what belongs to that mode's side before it starts anything (see [What
-   moves](#what-moves-during-a-switch)). If something moved or is not done, a
-   summary dialog says "Agents now run *on B*." (or "Agents now run *on B*,
-   but part of the handover is not done.") and lists each item with its
-   outcome.
-
-Choosing the mode this launch runs again keeps it: "Saved."
-
-**Restart** quits Studio as any quit does ([Quit Studio](#quit-studio)): a
-daemon Studio started stops with its agents, and their turns in flight stop
-with it. Running agents are not carried across: the next launch starts the
-agents set to start automatically, in Studio or in the daemon. An agent a
-daemon that keeps running still runs cannot start in Studio ([Agents in two
-runtimes](#agents-in-two-runtimes)).
-
-If `ADF_STUDIO_BACKEND` is set in Studio's environment, it overrides the
-saved mode; Settings → Connections shows "*Mode* because ADF_STUDIO_BACKEND
-is set." (for example "Inside Studio (legacy) because ADF_STUDIO_BACKEND is
-set.").
+is migrated at the first launch that can read the saved connections." An older
+Studio that reads the migrated file runs the local runtime only; the
+connections stay saved in `cli-remotes.json`.
 
 ### Messages on the Connection page
 
 | Message | Meaning |
 |---|---|
-| "Saved." | You chose the mode this launch already runs |
-| "Next launch: *name*." with **Restart** | The mode is stored in `studio-backend.json` and differs from the one this launch runs; the next launch runs it |
 | "The OS keychain did not give the token for *name*; …" | Allow ADF Studio in the keychain prompt, or pair again |
 | "In use." | Remove on *name* (Local) |
-| "Add it first." | Connect on a computer that is not saved |
-| "Already connected." | Connect on a saved connection; it is connected while it is saved |
-| "Remote mode is gone; use Add in Settings → Connections." | A `mode: remote` save; this release has no remote mode |
 | "Saved *name*." | Add saved the connection (with a code or a token); it connects |
-| "Could not save *path*." / "Could not save the backend settings." / "Could not read the backend settings." | `studio-backend.json` could not be written or read; check the user data folder |
+| "Could not save *path*." | `studio-backend.json` could not be written; check the user data folder |
 | "studio-backend.json: …" / "studio-backend.json: ignored …" | The file has a problem or fields this Studio does not use; Studio says what it ignored |
 | "studio-backend.json still says remote …" | The migration of an earlier release's remote mode could not be saved; see [Upgrading from remote mode](#upgrading-from-remote-mode) |
 
-## What moves during a switch
+## What moves at the upgrade
 
-Some state cannot be shared between Studio and the daemon, so it moves with
-the backend. Studio performs each move at its next start, before it starts or
-attaches to the daemon. Each move writes the destination, reads it back, then
-deletes the source, so a crash in the middle leaves two copies, never none;
-the next start finishes the move.
+Some state cannot be shared between Studio and the daemon, so it moves to the
+daemon's side once. Studio performs each move at its next start, before it
+starts or attaches to the daemon. Each move writes the destination, reads it
+back, then deletes the source, so a crash in the middle leaves two copies,
+never none; the next start finishes the move.
 
-| State | Inside Studio → Local | Local → Inside Studio |
-|---|---|---|
-| Running agents | Stop when Studio quits; the daemon starts the ones set to start automatically | A daemon Studio started stops with its agents when Studio quits; Studio starts the ones set to start automatically, unless a daemon that keeps running still runs them |
-| Client settings (theme, fonts, recent files, Mesh view layout, notifications, menu bar, update and spellcheck choices) | Moved from `adf-settings.json` into `studio-client-settings.json` | Moved back |
-| Runtime identity | Studio's runtime key is written to the OS keychain (account `studio-runtime:<scope>`), so the daemon signs as the same runtime and your agents show as yours in review | The keychain copy is deleted |
-| ChatGPT and Grok sessions | `<provider>/auth.json` moves to `<provider>/auth.daemon.json` | Moved back |
-| App-level MCP sign-ins | Moved into the daemon's keychain entries. They stay in Studio when the keychain cannot be opened or is locked; agents keep their own sealed copies | Moved back into Studio's settings: the ones Studio moved and the ones signed in while in Local mode. Sign-ins the daemon had before the first switch stay with it. When that first switch did not read the daemon's keychain entries (Studio had nothing to put there, or the keychain was unavailable or locked) and a daemon had already run on these settings, only the ones Studio moved come back; sign in again in Studio for the others. When the keychain cannot be opened or is locked at the switch back, none move |
-| Owner seed phrase | Mirrored into the keychain entry `ADF / owner-mnemonic` when it is not there | Nothing |
-| Open agent and tabs | Reopened after the restart | Reopened after the restart |
+| State | Where it goes |
+|---|---|
+| Running agents | They stopped when the older Studio quit; the daemon starts the ones set to start automatically |
+| Client settings (theme, fonts, recent files, Mesh view layout, notifications, menu bar, update and spellcheck choices) | From `adf-settings.json` into `studio-client-settings.json` |
+| Runtime identity | Studio's runtime key is written to the OS keychain (account `studio-runtime:<scope>`), so the daemon signs as the same runtime and your agents show as yours in review |
+| ChatGPT and Grok sessions | `<provider>/auth.json` moves to `<provider>/auth.daemon.json` |
+| App-level MCP sign-ins | Into the daemon's keychain entries. They stay in Studio when the keychain cannot be opened or is locked; agents keep their own sealed copies |
+| Owner seed phrase | Mirrored into the keychain entry `ADF / owner-mnemonic` when it is not there. Without a keychain it stays in Studio's settings file, and **Settings → Identity → Back up seed phrase** still shows it |
+| Open agent and tabs | Reopened |
 
 Agent files, tracked folders, providers and every other setting stay where
-they are: in Local mode the daemon uses Studio's settings file and
-agent files. Nothing moves to or from another computer: a runtime on another
-computer uses its own sign-ins, keys and identity, and Studio sends it none
-of this computer's. See [§5.5](../design/daemon-backend.md#55-remote-mode).
+they are: the daemon uses Studio's settings file and agent files. Nothing moves
+to or from another computer: a runtime on another computer uses its own
+sign-ins, keys and identity, and Studio sends it none of this computer's. See [§5.5](../design/daemon-backend.md#55-remote-mode).
 
-Rationale: sessions move instead of being copied because ChatGPT and MCP
-refresh tokens rotate. A copy left behind stops working the first time the other side
-refreshes it, which would sign you out after you switch back.
+Sessions move instead of being copied because ChatGPT and MCP refresh tokens
+rotate: a copy left behind stops working the first time the other side refreshes
+it.
 
 The record of what moved is `studio-handover.json` in Studio's user data
 folder. Do not edit it.
@@ -538,8 +448,8 @@ fails). Studio deletes each `auth.replaced.*.json` 30 days after it was written
 the log names each file it deleted.
 
 The same account signed in on both sides independently (the daemon signed in
-before your first switch) keeps both sessions, each on its side; no accounts
-dialog appears (the summary dialog still lists the switch).
+before the upgrade) keeps both sessions, each on its side; no accounts
+dialog appears (the summary dialog still lists the move).
 
 ### When a move is not done
 
@@ -548,14 +458,8 @@ the next start. Common reasons:
 
 | Summary text | What to do |
 |---|---|
-| "not moved back: the ADF daemon pid N (started by cli) still runs on these settings …" | Stop it (`adf daemon stop`) and restart Studio |
 | "not moved: `studio-handover.json` cannot be read …" / "is not a handover record this Studio reads" | Fix or delete the file, then restart Studio. Until then sign-ins stay where they are |
-| "`studio-handover.json` is missing, so Studio cannot tell its sign-ins from the daemon's own …" | Sign in again in Studio where needed |
-| MCP sign-ins "stay in Studio (…)" / Runtime identity "not shared: …" | This computer has no keychain the daemon can read (Linux without a Secret Service). The daemon runs as its own runtime; files it stamps show as "recognized" in Studio's review |
-
-A launch in a session-only backend (`ADF_STUDIO_BACKEND`, or "Run Inside
-Studio for This Session") moves client settings only; sign-ins and the runtime
-identity stay where the saved backend keeps them.
+| "MCP sign-ins: kept (left in Studio: …)" / "Runtime identity: kept (…)" | This computer has no keychain the daemon can read (Linux without a Secret Service). The daemon runs as its own runtime; files it stamps show as "recognized" in Studio's review |
 
 ## Quit Studio
 
@@ -571,10 +475,9 @@ in one sentence:
 | "When you quit Studio, the server and its agents keep running." | On |
 | "The ADF CLI started this server. Studio does not stop it when you quit Studio." (or "A service started this server. …") | Off, and `adf daemon start` or a service started it |
 
-
 | Setting | When you quit Studio | After a Studio crash |
 |---|---|---|
-| Off | Studio stops a daemon it started, as quitting stops agents in Inside Studio mode | The daemon stops 60 seconds later |
+| Off | Studio stops a daemon it started, and its agents | The daemon stops 60 seconds later |
 | On | The daemon keeps running your agents; manage it with the ADF CLI (`adf daemon stop`) | The daemon keeps running |
 
 A change applies from then on, also to the crash case; the page header
@@ -605,7 +508,7 @@ When devices are connected to this computer, quitting asks first:
 
 ## Studio and the terminal app together
 
-In Local mode, and on each runtime of another computer, Studio, the
+On this computer, and on each runtime of another computer, Studio, the
 terminal app (`adf`) and other `adf` commands are clients of the same daemon.
 Each sees the same agents:
 
@@ -615,11 +518,6 @@ Each sees the same agents:
   one show in the others within a second.
 - An approval or question resolved in one clears in all of them.
 - Two Studios on different computers with the same saved connection see the same state of it.
-
-In Inside Studio mode the terminal app cannot connect: `adf` refuses to start a
-daemon while a Studio that runs agents inside itself uses the same settings ("ADF Studio (pid N)
-is running agents from the same settings file (…)"). See
-[Troubleshooting › Studio at the same time](../cli/troubleshooting.md#studio-at-the-same-time).
 
 ### Changed elsewhere
 
@@ -670,13 +568,15 @@ fall back to `/events` and say so once in its activity log: "Live events over
 
 Three places show the local server (the daemon) Studio uses:
 
-- **Settings → Connections → Local server** (in Local mode): the
+- **Settings → Connections → Local server**: the
   connection state beside *name* (Local) ("Connected", "Connecting", "Not
   connected, retrying", "Not connected"; "Key not trusted" while the owner
   does not trust the server's key); **Details** shows the PID, who started
   it ("this Studio", "Studio", "the ADF CLI", "a service"), the URL, the
-  version and the key ("trusted by the owner", or "not trusted. To trust it,
-  run adf identity trust-daemon."). Studio reads who started
+  version and the key ("Key: trusted by the owner", or "Key: not trusted.
+  Agents opened here once with the owner identity available unlock without
+  it."). Trusting the key is not needed to run agents
+  ([Headless daemons](security-and-identity.md#headless-daemons-and-the-credentials-envelope)). Studio reads who started
   the daemon again whenever it reconnects, so a daemon restarted with
   `adf daemon restart` reads "started by the ADF CLI".
 - **Help menu**: **Open Daemon Log** (the local runtime; if the OS cannot open the
@@ -684,7 +584,7 @@ Three places show the local server (the daemon) Studio uses:
   reason). While the connection is
   down, a status line ("ADF daemon: connecting…", "ADF daemon: not connected
   (*url*), retrying", "ADF daemon: not connected") and **Reconnect to the ADF
-  Daemon**; after a failed launch also **Run Inside Studio for This Session**.
+  Daemon**.
 - **`adf daemon status`** in a terminal: also `started by …`, and `proof
   unavailable: …` when the daemon runs without its local proof (below).
 
@@ -701,7 +601,7 @@ of the server's data folder. Then restart the server." **Details** shows
 | Task-bar progress and the line "Starting the ADF daemon…" | Studio is starting the daemon | Wait; Studio connects when it answers |
 | The line "Waiting for the ADF daemon (pid N)…" and one notification "Waiting for the ADF daemon (pid N)… Studio connects when it answers." | Another daemon is starting or stopping on these settings | Wait |
 | Dialog "Studio lost its connection to the ADF daemon." (**Reconnect Now**, **Open Daemon Log**, **Dismiss**) | The connection dropped for more than 3 seconds. Studio keeps reconnecting. The dialog is not shown again within 60 seconds | Check `adf daemon status`. If the daemon stopped, start it (`adf daemon start`) or restart Studio, which starts one. Studio reconnects by itself and notifies "Reconnected to the ADF daemon." |
-| Dialog "Studio could not connect to an ADF daemon." with **Reconnect**, **Run Inside Studio for This Session** and **Open Daemon Log** | No daemon for this launch (see the table below) | Fix the cause (Settings → Connections works without a daemon), then **Reconnect**: it restarts Studio and tries the daemon again. **Run Inside Studio for This Session** restarts Studio running agents itself for this launch only; the saved mode stays. The Help menu offers both later (**Reconnect to the ADF Daemon**, **Run Inside Studio for This Session**) |
+| Dialog "Studio could not connect to an ADF daemon." with **Reconnect** and **Open Daemon Log** | No daemon for this launch (see the table below) | Fix the cause (Settings → Connections works without a daemon), then **Reconnect**: it restarts Studio and tries the daemon again. The Help menu offers it later (**Reconnect to the ADF Daemon**) |
 | An action fails with "Cannot reach daemon at *url*: …" | The call was made while disconnected. Nothing was done | Retry after the reconnect |
 | A chat waiting for its answer ends after 15 seconds without the daemon | Studio stops waiting; the daemon may still run the turn | Reopen the agent after the reconnect |
 | Dialog "Emergency stop did not reach the ADF daemon. … Agents may still be running." (after **Kill**) | The stop request failed | Run `adf daemon stop` in a terminal, or stop the agents once Studio reconnects |
@@ -709,8 +609,8 @@ of the server's data folder. Then restart the server." **Details** shows
 | Notification "Studio could not reopen *agent* on the ADF daemon after reconnecting (…). Open it again." | The open agent could not be held again after a reconnect | Open it again |
 | Notification "*agent* is locked again after the ADF daemon restarted. Open it again to enter its password." | The daemon restarted and forgot the file password | Open the agent and enter its password |
 
-Studio never falls back to Inside Studio on its own. The reasons in "Studio could
-not connect to an ADF daemon." include:
+Without the daemon no agent runs on this computer; Studio does not run them
+itself. The reasons in "Studio could not connect to an ADF daemon." include:
 
 | Reason | Fix |
 |---|---|
@@ -732,37 +632,17 @@ before it touches it: "The running ADF daemon is version *X*; this Studio is
 | Button | What happens |
 |---|---|
 | **Restart the Daemon with Studio's Version** | Stops that daemon and its agents, starts this Studio's daemon, which starts the agents set to autostart |
-| **Run Inside Studio for This Session** | Studio restarts and runs agents inside itself for this launch only. The daemon, its agents and its sign-ins stay as they are; Studio does not start an agent the daemon runs, and nothing moves between them. The next launch uses the saved backend again |
+| **Quit Studio** | Nothing changes: the daemon, its agents and its sign-ins stay as they are |
 
 When the daemon was started by the ADF CLI or a service, or other clients are
 connected to it, the dialog names them and the restart button reads
-**Restart It Anyway**; **Run Inside Studio for This Session** is then the default. A replacement daemon
+**Restart It Anyway**; **Quit Studio** is then the default. A replacement daemon
 keeps the original's "started by", so Studio's quit does not stop a daemon
 the CLI started.
 
 A daemon of another release with the same client API version attaches
 without a question. Settings → Connections shows its version under **Local server** →
 **Details**.
-
-## Run agents inside Studio when the daemon does not work
-
-Inside Studio is the legacy backend. It stays for this release only, as a fallback;
-the next release removes it. There are two ways to run agents in Studio again:
-
-- **Settings → Connections → Inside Studio (legacy) → Connect**, then
-  **Restart**. At that launch sign-ins and the runtime identity move back
-  (if a daemon still runs on these settings, they stay with it until you
-  stop it). This is the persistent way back.
-- **One session**: start Studio with `ADF_STUDIO_BACKEND=embedded`. Only
-  client settings move; sign-ins and the runtime identity stay as the saved
-  backend keeps them. Settings →
-  Connections shows "Inside Studio (legacy) because ADF_STUDIO_BACKEND is
-  set." The version-mismatch dialog's **Run Inside Studio for This Session**
-  does the same for one launch.
-
-In a session-only Inside Studio launch, an agent the daemon still runs cannot
-start in Studio (see [Agents in two runtimes](#agents-in-two-runtimes)), and
-ChatGPT, Grok and MCP sign-ins that live in the daemon are not available.
 
 ## Remote computer
 
@@ -853,7 +733,7 @@ every 5 seconds, and takes the browser's callback on this computer and hands
 it to the daemon. A refused page says why: "The ADF daemon sent a sign-in page
 Studio does not open: …". If the callback port is in use here: "Port N on
 this computer is in use, so Studio cannot take the sign-in callback for the
-daemon. …". ChatGPT sign-in relays its callback the same way in every mode.
+daemon. …". ChatGPT sign-in relays its callback the same way, for the local server too.
 
 ### What stays on the server
 
@@ -877,9 +757,8 @@ Providers, MCP servers, channels, compute and the mesh act on the server:
 ## Remote access
 
 Another computer uses the agents on this computer: Studio on a laptop
-connects to the daemon on your desktop. This works while Studio runs agents
-on ***name* (Local)**; the daemon must be running. Design:
-[remote-access.md](../design/remote-access.md).
+connects to the daemon on your desktop. The daemon there must be running.
+Design: [remote-access.md](../design/remote-access.md).
 
 On this computer, **Settings → Connections → Add → Share** asks for consent
 when remote access is off or a network here is not allowed:
@@ -1072,7 +951,7 @@ connect to *name* (Local).") with its line (below), then the devices that
 use the local server: each name, how it was added (Paired or Token), and
 "Connected now", "Last seen *time* (*address*)" or "Never connected"; "None.
 To add a device, click Add, then Share." without any. Its heading says
-"Off", "On" or "On · *N* devices"; outside Local mode "Not available".
+"Off", "On" or "On · *N* devices"; "Not available" while Studio is not connected to the local server.
 **Revoke** asks in a **Revoke device** dialog: "*name* is disconnected now
 and its token stops working." After it: "Device revoked: *name*." In the
 terminal: `adf daemon devices [list|add|revoke]`.
@@ -1151,9 +1030,9 @@ and closing the window on Windows and Linux all ask.
 ## Agents in two runtimes
 
 On one computer, one agent file runs in one runtime at a time. Each runtime
-(Studio in Inside Studio mode, a daemon) takes a lease on the agent file when it starts
-the agent. Starting an agent another runtime runs is refused with code
-`agent_leased` and a sentence naming the holder:
+(a daemon, or an older Studio that runs agents itself) takes a lease on the
+agent file when it starts the agent. Starting an agent another runtime runs is
+refused with code `agent_leased` and a sentence naming the holder:
 
 - "agent-1 is already running in the ADF daemon (pid 4242). Stop it there with
   "adf stop agent-1", or stop that daemon with "adf daemon stop", then start
@@ -1162,8 +1041,8 @@ the agent. Starting an agent another runtime runs is refused with code
   agent there or quit that Studio, then start it here."
 
 Autostart skips such agents (`leased_elsewhere` in the daemon's autostart
-report). A Studio in Local mode runs no agents and holds no leases,
-so `adf daemon start` does not refuse it.
+report). Studio itself runs no agents and holds no leases, so `adf daemon
+start` does not refuse it.
 
 One Studio shows the agents of the local runtime and of each saved connection at
 the same time; a second Studio is not needed to watch two computers. The
@@ -1178,8 +1057,7 @@ can read it, and a write answers `agent_leased` with the same sentence.
 
 An action on the open agent while Studio does not hold it in the daemon (it
 is not running there and the client session could not hold it) fails with
-"*Action* is not available in daemon mode yet: W2-B (*path* is not running in
-the daemon, and holding it open needs a client session)". Open the agent
+"*Action* is not available (*path* is not open in the daemon)". Open the agent
 again; if it repeats, restart Studio.
 
 ## Message index
@@ -1189,20 +1067,17 @@ Every message the backend features show, and where it is explained. Text in
 
 | Message (start) | Section |
 |---|---|
-| "Next launch: *name*." / Restart | [Switch the backend](#switch-the-backend) |
 | "*name* is in Settings → Connections." / "*name* is no longer saved; …" | [Upgrading from remote mode](#upgrading-from-remote-mode) |
 | "macOS asks once whether the ADF daemon may read Studio's runtime key from the keychain." | [Upgrading from 0.7.x](#upgrading-from-07x), [Troubleshooting](../cli/troubleshooting.md#macos-keeps-asking-for-keychain-access) |
-| "Agents now run *on B*." / "… part of the handover is not done." | [What moves](#what-moves-during-a-switch), [When a move is not done](#when-a-move-is-not-done) |
+| "Studio moved its settings and sign-ins to the ADF daemon." / "…, but not all of them." | [What moves](#what-moves-at-the-upgrade), [When a move is not done](#when-a-move-is-not-done) |
 | "Agents now run in a background service on this computer (the ADF daemon)." / Open the Guide | [Upgrading from 0.7.x](#upgrading-from-07x) |
 | "Default changed" (Settings → Connections) | [Upgrading from 0.7.x](#upgrading-from-07x) |
-| "Inside Studio (legacy)" | [Run agents inside Studio when the daemon does not work](#run-agents-inside-studio-when-the-daemon-does-not-work) |
+| "Inside Studio (legacy) was removed in this version." | [Upgrading from 0.7.x](#upgrading-from-07x) |
 | "Agents now run in a background service on this computer (the ADF daemon), but Studio could not connect to it." | [Upgrading from 0.7.x](#upgrading-from-07x) |
-| "An older ADF daemon (adf …) is running and uses the same settings." / "An ADF daemon that Studio cannot identify …" | [Upgrading from 0.7.x](#upgrading-from-07x) |
-| "Studio cannot use its backend settings file." / "… or replace its backend settings file." | [Upgrading from 0.7.x](#upgrading-from-07x) |
+| "An older ADF daemon (adf …) is running and uses the same settings." / "An ADF daemon that Studio cannot identify …" / "Studio could not check for an older ADF daemon." | [Upgrading from 0.7.x](#upgrading-from-07x) |
+| "Studio could not use its connection settings file." | [Upgrading from 0.7.x](#upgrading-from-07x) |
 | "Studio and the ADF daemon are signed in to … with different accounts." | [Two accounts](#two-accounts-the-conflict-dialog) |
 | `auth.replaced.<time>.json` | [Two accounts](#two-accounts-the-conflict-dialog) |
-| "not moved back: … still runs on these settings" | [When a move is not done](#when-a-move-is-not-done) |
-| "… is missing, so Studio cannot tell its sign-ins from the daemon's own" | [When a move is not done](#when-a-move-is-not-done) |
 | Keep running after Studio quits / "When you quit Studio, …" | [Quit Studio](#quit-studio) |
 | "The ADF daemon keeps running while *N* other client(s) are connected …" | [Quit Studio](#quit-studio) |
 | "The daemon stays up because this app is connected: …" (terminal app) | [Quit Studio](#quit-studio) |
@@ -1217,18 +1092,16 @@ Every message the backend features show, and where it is explained. Text in
 | "Studio lost its connection to the ADF daemon." / "Reconnected to the ADF daemon." | [When the daemon is not reachable](#when-the-daemon-is-not-reachable) |
 | "Studio could not connect to an ADF daemon." and its reasons | [When the daemon is not reachable](#when-the-daemon-is-not-reachable) |
 | "Studio could not reopen … after reconnecting" / "… is locked again after the ADF daemon restarted." | [When the daemon is not reachable](#when-the-daemon-is-not-reachable) |
-| "Saved." and the other Connection page messages | [Messages on the Connection page](#messages-on-the-connection-page) |
+| The other Connection page messages | [Messages on the Connection page](#messages-on-the-connection-page) |
 | "Uploading … failed" / "… did not take the copy of …" | [Files on the server](#files-on-the-server) |
 | "Cannot reach daemon at …" | [When the daemon is not reachable](#when-the-daemon-is-not-reachable) |
 | "Emergency stop did not reach the ADF daemon." / "Emergency stop was partial." | [When the daemon is not reachable](#when-the-daemon-is-not-reachable) |
 | "Could not open the daemon log." | [Local server status](#local-server-status) (Help menu) |
-| "*Action* is not available in daemon mode yet: W2-B (…)" | [Agents in two runtimes](#agents-in-two-runtimes) |
+| "*Action* is not available (*path* is not open in the daemon)" | [Agents in two runtimes](#agents-in-two-runtimes) |
 | "… Its log says: "Failed to start: port 7385 on 127.0.0.1 is already in use"." | [When the daemon is not reachable](#when-the-daemon-is-not-reachable) |
-| "Run Inside Studio for This Session" (failure dialog, Help menu) | [When the daemon is not reachable](#when-the-daemon-is-not-reachable) |
 | "The running ADF daemon is version *X*; this Studio is *Y*." / Restart It Anyway | [Version mismatch](#version-mismatch) |
-| "Agents run … because ADF_STUDIO_BACKEND is set." / "… for this session only" | [Run agents inside Studio when the daemon does not work](#run-agents-inside-studio-when-the-daemon-does-not-work) |
 | The remote sentences | [Connection problems](#connection-problems) |
-| "The OS keychain did not give the token for *name*; …" / "In use." / "Add it first." | [Connection](#connection) |
+| "The OS keychain did not give the token for *name*; …" / "In use." | [Connection](#connection) |
 | "No fingerprint; identity not checked." / "Saved without a fingerprint; identity not checked." / "Replace connection" | [Add](#add) |
 | Unencrypted / "This address uses http. …" / "Enter the 6-digit code." | [Add](#add) |
 | "Waiting for the remote ADF daemon at …" | [Connection problems](#connection-problems) |
@@ -1250,6 +1123,6 @@ Every message the backend features show, and where it is explained. Text in
 | "The browser viewer needs the daemon on this computer …" | [What stays on the server](#what-stays-on-the-server) |
 | "The firewall check applies to this computer, but the mesh server runs on the remote daemon's machine." | [What stays on the server](#what-stays-on-the-server) |
 | "… is already running in the ADF daemon (pid N)." (`agent_leased`) | [Agents in two runtimes](#agents-in-two-runtimes) |
-| "ADF Studio (pid N) is running agents from the same settings file (…)." | [Studio and the terminal app together](#studio-and-the-terminal-app-together) |
+| "ADF Studio (pid N) is running agents from the same settings file (…)." | [Troubleshooting](../cli/troubleshooting.md#studio-at-the-same-time) |
 | "Agent leases unavailable: …" / "… its lease file … could not be read or replaced" | [Troubleshooting](../cli/troubleshooting.md#agent-is-already-running-agent_leased) |
 | "*X* was left running: used by …" (Settings → Compute) | [Troubleshooting](../cli/troubleshooting.md#containers-left-running) |

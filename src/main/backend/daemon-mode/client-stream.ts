@@ -17,8 +17,8 @@ import type { AgentExecutionEvent } from '../../../shared/types/ipc.types'
  * /client/sessions, GET /client/sessions/:id/events, focus, documents).
  *
  * Frames carry domain events. For `push` frames the payload of each topic is
- * the payload of its IPC push channel, exactly as embedded Studio sends it
- * (PUSH_TOPICS in event-bridge.ts names the channel).
+ * the payload of its IPC push channel (PUSH_TOPICS in event-bridge.ts names
+ * the channel).
  *
  * Turn bookkeeping (D5): executor frames carry the `turnId` of their turn
  * and, on `turn_complete` and `error`, the ids it absorbed; a stop that
@@ -172,7 +172,7 @@ export interface HeldDocument {
   [key: string]: unknown
 }
 
-export const STUDIO_CLIENT_NAME = 'studio'
+const STUDIO_CLIENT_NAME = 'studio'
 
 function stringList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : []
@@ -240,7 +240,7 @@ export function translateClientFrame(frame: WireFrame): ClientFrame | null {
 }
 
 /** The message shown when the daemon speaks another client API (§8.2: the switch dialog handles version skew). */
-export function clientApiMismatchMessage(daemonVersion: unknown, clientApiVersion: unknown): string {
+function clientApiMismatchMessage(daemonVersion: unknown, clientApiVersion: unknown): string {
   return `The ADF daemon${typeof daemonVersion === 'string' ? ` ${daemonVersion}` : ''} speaks client API ${String(clientApiVersion)}; this Studio needs ${SUPPORTED_CLIENT_API_VERSION}. Update the daemon (or Studio) so both are the same version.`
 }
 
@@ -262,7 +262,7 @@ export interface DaemonClientSessionOptions {
 }
 
 /** How long a call waits for a session that is still opening. */
-export const SESSION_WAIT_MS = 15_000
+const SESSION_WAIT_MS = 15_000
 
 const isGone = (err: unknown): boolean => err instanceof DaemonError && err.status === 404
 /**

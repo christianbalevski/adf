@@ -11,8 +11,7 @@
 // daemon" (design §5.4.1). They answer local callers that ALSO present this
 // run's local proof (X-ADF-Local-Proof, the daemon-local-proof file next to
 // the daemon settings), in every mode: the token alone, forwarded to the
-// loopback port (`ssh -L`, socat), is refused. Embedded Studio shows these
-// values in its own window; in daemon mode that window's process is a
+// loopback port (`ssh -L`, socat), is refused. Studio on this machine is a
 // local client that can read the proof file. Key material (`crypto:*`) is
 // never returned, whoever asks. Answers carry `Cache-Control: no-store`;
 // values are never logged.
@@ -28,7 +27,7 @@
 // the daemon's settings file, never one kept in the OS keychain (that one is
 // not in GET /settings either, so a save never writes it into the file). Same
 // local-proof rule as the reveal routes: Studio in local mode fills its key
-// field with it, as embedded Studio does; remote mode keeps the placeholder.
+// field with it; remote mode keeps the placeholder.
 //
 // copy-app-key stores the app provider's own key (Settings → Providers) as
 // the agent's provider credential, inside the daemon: the app key reaches a

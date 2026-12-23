@@ -12,6 +12,17 @@ pairing also work with a standalone daemon and CLI. See [Studio in a
 browser](../guides/studio-web.md) for the current workflow and limitations;
 this note does not assert availability in an already published release.
 
+**Status 2026-12-23**: the embedded backend is removed. Studio is only a
+client of the ADF daemon, so there is no backend to choose and no baseline to
+compare with. R1 to R3, the `embedded` mode, D9, §3.2, §11 (the switch and the
+moves back) and §13 are the record of the migration. "Embedded" below means
+the removed backend; `src/main/ipc/*`, `background-agent-manager.ts` (BAM),
+`settings.service.ts`, `locked-credential-dialog.ts` and `mode-switch.ts` no
+longer exist. Remote mode as a mode of Studio went earlier
+([multi-runtime.md](multi-runtime.md) §7). What was removed and kept is in the
+tracker, [Embedded removal (PR-2)](daemon-backend-tracker.md#embedded-removal-pr-2).
+Notes dated 2026-12-23 in the sections below give the current behaviour.
+
 ## 1. Goal and constraints
 
 ADF Studio gains a second backend. In **daemon mode** the Electron main process registers the same IPC channels as today, but each handler forwards to an ADF daemon over its HTTP API. The renderer and preload do not change. The headless daemon becomes the one API backend for Studio, the terminal app, the ADF CLI and later clients.
@@ -32,7 +43,7 @@ Modes:
 
 | Mode | Backend | Agents run in |
 |---|---|---|
-| `embedded` | `registerAllIpcHandlers` (`src/main/ipc/index.ts:1864`) | Studio main process. Legacy since Q6 (§14): a fallback for one release |
+| `embedded` | `registerAllIpcHandlers` (`src/main/ipc/index.ts:1864`) | Studio main process. Legacy since Q6 (§14): a fallback for one release. Removed 2026-12-23 |
 | `local` | Daemon on this machine, same settings file and data dir as Studio | Daemon process spawned or attached by Studio. The default since Q6 (§4.4) |
 | `remote` | Daemon on another machine, reached by URL and token | Remote daemon |
 
@@ -173,7 +184,7 @@ Push topics. Each payload is the IPC payload of the named channel; `agentId`/`fi
 | `workspace_data` | `WORKSPACE_DATA_CHANGED` | workspace data-change callback of a loaded agent, 250 ms per scope |
 | `approvals` | `APPROVALS_CHANGED` | `approvalHub.subscribe`: the full snapshot, not a delta (the hub coalesces; a late or resynced client is correct after one frame) |
 | `mesh` | `MESH_EVENT` | mesh `mesh_event`; `station:<adapter>` `message_routed` on adapter inbound |
-| `inter_agent_message` | `AGENT_EVENT` `inter_agent_message` (focused agent); the mesh-graph `msg_recv` pulse | mesh `agent_incoming`: every delivery to a registered agent (local send, ingress, message bus); the daemon registers no foreground agents, so `foreground_incoming` never fires there |
+| `inter_agent_message` | `AGENT_EVENT` `inter_agent_message` (focused agent); the mesh-graph `msg_recv` pulse | mesh `agent_incoming`: every delivery to a registered agent (local send, ingress, message bus); the daemon registers no foreground agents, so `foreground_incoming` never fires there (that event was deleted 2026-12-23) |
 | `templates` | `TEMPLATES_CHANGED` | the templates service: its writes and the templates-folder watcher (`DaemonAgentFactory` `notifyTemplatesChanged`), debounced as in Studio |
 | `daemon_orphan_hold` | none (the TUI shows a notice) | orphan rule, below |
 | `tracked_dirs` | `TRACKED_DIRS_CHANGED` | `TrackedDirWatcher` (W1-E) |
@@ -230,6 +241,8 @@ The BAM mapping MUST be extracted into a pure function shared by both modes (Rul
 **D9. Mode switch restarts Studio.** The backend is chosen at boot, before any IPC handler is registered. Changing it in Settings shows what will happen and restarts Studio. Hot switching would require unregistering 242 handlers and migrating live executors; the restart is deterministic and testable.
 
 ### 3.2 Rules for changing embedded code
+
+2026-12-23: retired with the embedded backend. The table of deviations is kept because the rules it records are still those of the shared code and the daemon.
 
 The embedded backend is the A/B baseline. Changes to embedded-mode code paths are limited to:
 
@@ -335,9 +348,18 @@ Rationale: in `local` mode both processes could share `adf-settings.json`, but t
 
 ### 4.3 Seeding on switch
 
+2026-12-23: the client keys move once, at the first launch of an install whose agents ran inside Studio. Nothing moves them back.
+
 Client keys are copied from `adf-settings.json` into `studio-client-settings.json` when switching to a daemon mode, and back when switching to embedded (§11). Nothing else is copied: in `local` mode backend keys already live in the shared file.
 
 ### 4.4 Default backend (Q6, W5-I)
+
+Changed 2026-12-23 (embedded removed); the rest of this section is the 0.8.x behaviour:
+
+- `"mode": "embedded"` is read as an upgrade: the handover runs, the file is rewritten to `local`, and the notice starts with "Inside Studio (legacy) was removed in this version."
+- `ADF_STUDIO_BACKEND` is ignored with a log line. There is no `env` or `session` source and no fallback to embedded.
+- Bad file: no question. Studio writes a new file with the defaults and says so over the main window. A file that cannot be replaced: the defaults apply to this launch and changes are not saved.
+- Older daemon, on a first launch: Studio asks before anything moves. **Stop It and Continue** stops it and runs the handover; **Quit Studio** moves nothing. For a daemon Studio cannot identify: **Check Again**, **Open Without a Daemon** (no handover, no agents on this computer, asked again at the next start) or **Quit Studio**.
 
 No `studio-backend.json` and no `ADF_STUDIO_BACKEND` resolve to `local` (`DEFAULT_BACKEND_MODE`, `backend-config.ts`), for new installs and for 0.7.x installs upgrading. An explicit `"mode": "embedded"` is honoured. A file that exists but cannot be used is never a silent fallback (Bad file below).
 
@@ -366,7 +388,7 @@ This is the riskiest part. It decides whether agents open, unlock and show the s
 | Owner DID, owner enc public key, backup flag | Shared settings keys | Same keys; writing a different `ownerDid` throws `owner_mismatch` (`daemon-identity.ts:115`) |
 | Runtime signing key | `runtimePrivateKey` (`safe:`) → `runtimeDid`, `runtimeDelegation` | Keychain account `daemon-runtime-signing-key:<scope>` → `daemonRuntimeDid`, `daemonRuntimeDelegation` |
 | Runtime enc key (X25519) | `runtimeEncPrivateKey` (`safe:`), `runtimeEncPublicKey` | `runtime-enc-key` file, immutable (`daemon-enc-key.ts`) |
-| Trusted-daemon slots | Studio wraps the credentials DEK to each `trustedDaemonEncKeys` entry | Unlocks through those slots |
+| Trusted-daemon slots | Studio wraps the credentials DEK to each `trustedDaemonEncKeys` entry (embedded only; no longer since 2026-12-23) | Unlocks through those slots |
 | App-level MCP OAuth | `mcpOauthCredentials` (`safe:`, `AppSettingsOAuthStore`) | None; agent keystore only |
 | ChatGPT / Grok sessions | `<provider>/auth.json` (safeStorage) | `<provider>/auth.daemon.json` (AES-GCM under a machine key file) |
 | Provider API keys | Settings file, or keychain `provider-api-key:<scope>:<id>` | Same (shared scope) |
@@ -446,6 +468,8 @@ Security: on Windows (Credential Manager) and Linux (Secret Service) any process
 The daemon token is equivalent to the owner phrase. A token holder can run code as the daemon's OS user: it can attach a stdio MCP server or an adapter whose command it chooses and start the agent, and that process reads the owner phrase from the keychain entry `ADF / owner-mnemonic` (or from the daemon's memory once the passphrase file is unlocked) and every `ADF` entry. The local proof keeps a token holder off the routes that return secrets directly; it does not stop that path. Whoever holds the token MUST be treated as holding the 12 words: the token file is restricted to the current user (mode 0600; on Windows its own ACL, §5.4.1), a remote client is a machine the owner trusts with the phrase, and a leaked token is answered by rotating it (delete `daemon-token`, restart the daemon) and, if the daemon had the phrase, by moving the agents to a new owner.
 
 Fallback: without a usable keychain (Linux without Secret Service), adoption is not possible. The daemon keeps its own runtime; Studio enrolls the daemon's enc key into `trustedDaemonEncKeys` on switch (Phase C) so credentials unlock. Review then shows `recognized` for files stamped by the other runtime. This difference MUST be stated in the switch dialog.
+
+2026-12-23 (embedded removed): nothing wraps agents to `trustedDaemonEncKeys` for a daemon that cannot open them. Trusting the key opens nothing the daemon could not already open. An agent the daemon opened once with the owner key (`adf identity restore`, or `adf identity unlock` for the passphrase file) has a runtime slot for its `runtime-enc-key` and opens without the passphrase afterwards, trusted or not; an agent never opened that way stays locked. Slots an older Studio added keep working. `untrust-daemon` still rotates the key and removes the old slots. The text below is the record for 0.8.x. Test: `tests/daemon-keychainless-enrollment.test.ts`.
 
 As built (W5-A1 and its review): trusting the daemon's key is an explicit owner action, never automatic.
 
@@ -600,11 +624,11 @@ Studio boot in `local` mode:
 
 1. Read the pid file; if a live daemon answers `/health`, call `/version`. Before that call (and before any other request that carries the token or the local proof) Studio checks who answers (W5-D1): `GET /health` reports the daemon's `pid` (no token), the pid file MUST name that pid (Studio waits up to 3 s for the file a daemon writes right after it listens), and the pid MUST be alive. Otherwise Studio sends nothing and shows why (`detect` → `unidentified`). This puts the bare pid, and nothing else, on the unauthenticated `/health`: a narrowing of the lead decision above, so that a program squatting on the port never receives the token. A pid can be claimed by anyone who reads the pid file; a token-keyed challenge would close that and is not built.
 2. Same `settingsPath` and same `clientApiVersion`: attach.
-3. Different `clientApiVersion`: show a dialog naming both versions, with "Restart the daemon with Studio's version" and "Use embedded mode for this session". Studio MUST NOT restart a daemon without that choice.
+3. Different `clientApiVersion`: show a dialog naming both versions, with "Restart the daemon with Studio's version" and "Quit Studio" (until 2026-12-23 "Use embedded mode for this session"). Studio MUST NOT restart a daemon without that choice.
 4. Different `settingsPath`: refuse local attach and say which file the running daemon uses.
 5. No daemon: spawn, wait for `/health` (90 s budget, same as `cli/daemon-control.ts`), show progress in the window.
 
-The CLI's Studio conflict check (`daemon-control.ts:120-158`) MUST be replaced by the runtime host registry (§10.3): only an embedded-mode Studio on the same settings file is a conflict. A Studio in `local` mode is a client.
+The CLI's Studio conflict check (`daemon-control.ts:120-158`) MUST be replaced by the runtime host registry (§10.3): only an embedded-mode Studio on the same settings file is a conflict (since 2026-12-23 that is an older Studio: 0.7.x, or 0.8.x set to Inside Studio). A Studio in `local` mode is a client.
 
 ### 8.3 Quit behaviour (R4)
 
@@ -670,7 +694,7 @@ Remote mode and the user-testing rows. Owner identity actions are not available 
 
 ### 10.1 Problem
 
-Two runtime hosts on one machine (embedded Studio and a daemon, or two daemons on different settings files) both autostart the same agents: duplicate timers and turns, duplicate Telegram pollers (HTTP 409), contention on mesh port 7295 (`docs/daemon/operations.md:237-249`). Studio in daemon mode runs no agents, so the lease matters for embedded + daemon and daemon + daemon.
+Two runtime hosts on one machine (embedded Studio and a daemon, or two daemons on different settings files) both autostart the same agents: duplicate timers and turns, duplicate Telegram pollers (HTTP 409), contention on mesh port 7295 (`docs/daemon/operations.md:237-249`). Studio in daemon mode runs no agents, so the lease matters for embedded + daemon and daemon + daemon. Since 2026-12-23 an embedded host is an older Studio on the same machine; the `studio-embedded` kind (§10.2, §10.3) stays for it.
 
 ### 10.2 Design
 
@@ -689,6 +713,8 @@ Rationale against a sidecar lease next to the `.adf`: a sidecar would also cover
 `<lease dir>/hosts/<pid>.json` = `{kind, pid, settingsPath, startedAt, version, mode}` for every runtime host process (embedded Studio, daemon). Studio in `local`/`remote` mode does not register as a host. The CLI conflict check reads this registry (§8.2) and keeps the old heuristics only for Studio versions that do not write it.
 
 ## 11. Mode switch and handover
+
+2026-12-23: there is no switch. The handover runs in one direction, embedded → `local`, at the first launch of an install whose agents ran inside Studio, and again at each start until every item moved. The column `local` → embedded and every "back" below are gone from the code. The moves, their order, the accounts conflict and the format of `studio-handover.json` are unchanged; Studio 0.8.x reads that file when the user goes back to it.
 
 Switching backends happens at restart (D9) and moves, not copies, the state that cannot be shared:
 
@@ -710,6 +736,8 @@ App-level MCP OAuth mapping (`DaemonAppOAuthStore`, `src/main/services/mcp-oauth
 Rationale: ChatGPT and MCP OAuth refresh tokens rotate. A copied session is invalidated in one place the first time the other refreshes it, so one-way import on first switch would sign the user out after switching back. Moving the session with the backend role keeps exactly one live copy.
 
 #### 11.1 As built (W4-A)
+
+2026-12-23: `mode-switch.ts` became `boot-handover.ts` (multi-runtime.md §7.1), and `tests/backend/mode-switch.test.ts` became `boot-handover.test.ts`. These rows no longer apply: Session-only modes, Running agents, Turns in flight, Remote, "Running daemon" (moves back), the "back" parts of Marker, and the wait of a switch to embedded under Quit. Version mismatch: restart the daemon, or quit Studio; quitting is the default when the restart needs "Restart It Anyway".
 
 Code: `src/main/backend/handover.ts` (moves, Electron-free), `mode-switch.ts` (dialogs, restart, resuming agents), `daemon-secrets.ts` (the keychain the daemon reads), `daemon-mode/daemon-exit.ts`, `daemon/routes/client-lifecycle-routes.ts`. Tests: `tests/backend/handover.test.ts` (round trip with a rotating-refresh fake, crash mid-move, accounts conflict, unreadable stores, running daemon, corrupt and missing marker, the daemon's own sign-ins), `tests/backend/mode-switch.test.ts`, `tests/daemon-client-lifecycle-routes.test.ts`, `tests/daemon-quit-e2e.test.ts` (real bundle).
 
@@ -733,6 +761,8 @@ Code: `src/main/backend/handover.ts` (moves, Electron-free), `mode-switch.ts` (d
 
 ## 12. Testing
 
+2026-12-23: the parity harness (item 2) has no embedded side. Each scenario runs on the built daemon and is compared with its committed recording (`tests/parity/recordings/<name>.local.txt`); the remote run is compared with the local one, and the difference is committed (`<name>.remote.diff`). Handover tests (item 6) cover the move into the daemon only.
+
 1. **Channel map test** (D2): every channel classified; every `proxied` channel has a handler; every `push` topic has a bridge mapping.
 2. **Parity harness** (`tests/parity/`): loads `registerAllIpcHandlers` and `registerDaemonModeHandlers` with a mocked `electron` (`ipcMain.handle` captured into a map, `webContents.send` recorded), the daemon in-process on port 0, a scripted mock provider, and fixture agents `agent-1`, `agent-2` (UUID ids). Each scenario runs the same IPC call sequence against both and diffs normalized results and push sequences (ids, timestamps, DIDs, paths normalized; ordering per agent compared exactly). Runs under Electron-as-Node vitest.
 3. **Daemon route tests** for every new route, and `tests/openapi-coverage.test.ts` for the contract.
@@ -742,6 +772,8 @@ Code: `src/main/backend/handover.ts` (moves, Electron-free), `mode-switch.ts` (d
 7. **Manual checklist and one week of daily use** (separate document).
 
 ## 13. Deletion criteria (R3)
+
+2026-12-23: the embedded code is deleted. The owner decided it on months of daily use of the daemon only, not on the criteria below: the checklist was not walked to the end, and W5-B's open items stay open.
 
 Embedded code is deleted when all hold: parity harness green on the three OSes; zero open parity bugs of severity "visible"; one week of daily use in `local` mode with no fallback to embedded; the checklist signed off by the owner. Deletion is its own project and is not scheduled here.
 

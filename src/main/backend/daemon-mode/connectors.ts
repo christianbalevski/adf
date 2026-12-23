@@ -6,14 +6,12 @@ import type { DaemonVersionInfo } from '../../daemon/routes/meta-routes'
 import type { DaemonConnector } from './connection'
 
 /** §8.2 step 3: the user's answer to a daemon of another client API version; `dismissed`: Studio was closed before an answer. */
-export type VersionMismatchChoice = 'restart' | 'embedded' | 'dismissed'
+export type VersionMismatchChoice = 'restart' | 'quit' | 'dismissed'
 
-/** Thrown when the user chose embedded mode for this session; Studio restarts into it. */
-export class SwitchToEmbeddedError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'SwitchToEmbeddedError'
-  }
+
+/** Thrown when the user chose Quit Studio in that question: no failure dialog. */
+export class StudioQuittingError extends Error {
+  override name = 'StudioQuittingError'
 }
 
 export { remoteDaemonConnector } from './remote/connector'
@@ -53,9 +51,9 @@ export function localDaemonConnector(opts: {
   log?: (line: string) => void
   /**
    * A daemon of another client API version runs (§8.2 step 3): ask the user.
-   * `restart` stops it and starts Studio's; `embedded` makes this session
-   * embedded (the caller restarts Studio). Without it the connector fails
-   * with the decision's sentence.
+   * `restart` stops it and starts Studio's; `quit` leaves it (the caller
+   * quits Studio). Without it the connector fails with the decision's
+   * sentence.
    */
   onVersionMismatch?: (
     decision: Extract<AttachDecision, { kind: 'version-mismatch' }>,
@@ -81,8 +79,8 @@ export function localDaemonConnector(opts: {
     if (result.kind === 'refused' && result.decision.kind === 'version-mismatch' && opts.onVersionMismatch) {
       const choice = await opts.onVersionMismatch(result.decision, result.info, await controller.listClientSessions())
       if (choice === 'dismissed') throw new Error(`${result.decision.message} Studio was closed before the question was answered; nothing was restarted.`)
-      ;(opts.log ?? console.log)(`[Backend] ${result.decision.message} The user chose: ${choice === 'restart' ? "restart the daemon with Studio's version" : 'embedded mode for this session'}`)
-      if (choice === 'embedded') throw new SwitchToEmbeddedError(`${result.decision.message} Studio restarts in embedded mode for this session.`)
+      ;(opts.log ?? console.log)(`[Backend] ${result.decision.message} The user chose: ${choice === 'restart' ? "restart the daemon with Studio's version" : 'quit Studio'}`)
+      if (choice === 'quit') throw new StudioQuittingError(`${result.decision.message} Studio is quitting.`)
       result = await controller.restart(result.info, progress)
     }
     if (result.kind === 'refused') throw new Error(result.decision.message)

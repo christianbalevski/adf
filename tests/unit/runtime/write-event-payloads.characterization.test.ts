@@ -1,6 +1,6 @@
 /**
  * Characterization (rule E3, written before W3-F): the payloads of the two
- * events an agent's writes raise for open editors, in both backends.
+ * events an agent's writes raise for open editors.
  * `file_updated` comes from the workspace's file-change choke point
  * (assemble-agent.ts), `document_updated` from the executor's fs_write of the
  * document (agent-executor.ts). Studio's own writes (`system:studio`) raise
@@ -99,7 +99,7 @@ describe('write events an open editor follows', () => {
     agent.attachHost({ onEvent: (event) => { if (event.type === 'file_updated') events.push(event) } })
     try {
       const id = agent.workspace.getAgentConfig().id
-      // Embedded Studio (its IPC write: Studio's writer and source): no echo, as before.
+      // A write with Studio's writer and source that does not go through the API: no echo.
       runAsWriter({ kind: 'client', client: 'studio' }, () => withSource('system:studio', id, () => agent.workspace.writeFile('notes.md', 'embedded')))
       expect(events).toEqual([])
       // The daemon's route for Studio's session: same source, the event is kept with its writer.

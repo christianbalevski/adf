@@ -498,7 +498,16 @@ export class DaemonProcessController {
    * wait for it to exit, then start Studio's. Never called without that choice.
    */
   async restart(running: DaemonVersionInfo, onProgress?: (text: string) => void): Promise<EnsureResult> {
-    this.log(`[DaemonProcess] Restarting the ADF daemon pid ${running.pid} (version ${running.version}, client API ${running.clientApiVersion}, started by ${running.startedBy}) with Studio's version, as the user chose`)
+    await this.stopRunning(running, onProgress)
+    // The replacement counts as started by whoever started the one it replaces: a CLI user's daemon is not stopped by Studio's quit later.
+    this.log(`[DaemonProcess] Starting Studio's ADF daemon (started by ${running.startedBy}, as the one it replaces)`)
+    const handle = await this.spawn(onProgress, false, running.startedBy)
+    return this.attachOrRefuse(handle.info, handle.spawnedHere ? 'spawned' : 'attached')
+  }
+
+  /** Stop the daemon that answers now, whoever started it, and wait for it to exit. Never called without the user's choice. */
+  async stopRunning(running: DaemonVersionInfo, onProgress?: (text: string) => void): Promise<void> {
+    this.log(`[DaemonProcess] Stopping the ADF daemon pid ${running.pid} (version ${running.version}, client API ${running.clientApiVersion}, started by ${running.startedBy}), as the user chose`)
     onProgress?.(`Stopping the ADF daemon (pid ${running.pid})…`)
     try {
       const res = await this.request('/daemon/shutdown', { method: 'POST' }, 5000)
@@ -517,10 +526,7 @@ export class DaemonProcessController {
       }
       await this.sleep(POLL_MS)
     }
-    // The replacement counts as started by whoever started the one it replaces: a CLI user's daemon is not stopped by Studio's quit later.
-    this.log(`[DaemonProcess] ADF daemon pid ${running.pid} stopped; starting Studio's (started by ${running.startedBy}, as the one it replaces)`)
-    const handle = await this.spawn(onProgress, false, running.startedBy)
-    return this.attachOrRefuse(handle.info, handle.spawnedHere ? 'spawned' : 'attached')
+    this.log(`[DaemonProcess] ADF daemon pid ${running.pid} stopped`)
   }
 
   /** The clients connected to the running daemon (GET /client/sessions); null when it cannot say (an older daemon). */
@@ -532,26 +538,6 @@ export class DaemonProcessController {
       return Array.isArray(body.sessions) ? body.sessions : null
     } catch {
       return null
-    }
-  }
-
-  /**
-   * After a handover at an embedded boot (handover.ts): a daemon that keeps
-   * running on Studio's settings re-reads the stores Studio moved credentials
-   * out of (POST /client/reload-credentials, local-only, no secrets). Returns
-   * what happened, for the log; never throws.
-   */
-  async notifyCredentialsMoved(): Promise<string> {
-    try {
-      const found = await this.detect()
-      if (found.state !== 'running') return 'no ADF daemon runs on these settings'
-      if (decideAttach(found.info, { settingsPath: this.config.settingsPath }).kind === 'settings-mismatch') return `the ADF daemon on ${this.url} uses other settings`
-      const res = await this.request('/client/reload-credentials', { method: 'POST' }, 10_000)
-      if (!res.ok) return `the ADF daemon pid ${found.info.pid} answered HTTP ${res.status}`
-      const body = await res.json() as { runtime?: { state?: string } | null }
-      return `the ADF daemon pid ${found.info.pid} reloaded its credential stores (runtime identity ${body.runtime?.state ?? 'n/a'})`
-    } catch (err) {
-      return `the ADF daemon could not be asked to reload its credential stores: ${err instanceof Error ? err.message : String(err)}`
     }
   }
 

@@ -12,15 +12,14 @@ import { showMcpSignInDialog } from '../../../services/mcp-sign-in-dialog'
  * daemon hands to the client because it cannot open a browser or a dialog:
  *
  * - `open_url` (an OAuth authorization page, or the URL the stdio auth
- *   preflight found): opened with shell.openExternal, as embedded Studio's
- *   OAuth IO and preflight do, then acknowledged;
- * - `sign_in` (a stdio server's sign-in command is running): the same
- *   dialog as embedded (services/mcp-sign-in-dialog.ts), closed when the step
- *   leaves the list; Cancel posts …/cancel. The server opens the browser on
+ *   preflight found): opened with shell.openExternal, then acknowledged;
+ * - `sign_in` (a stdio server's sign-in command is running): a dialog
+ *   (services/mcp-sign-in-dialog.ts), closed when the step leaves the list;
+ *   Cancel posts …/cancel. The server opens the browser on
  *   its own computer, so a remote daemon's page is opened here at once.
  *
- * The renderer awaits one promise; it resolves with the job's result, which
- * is the embedded handler's McpRegistrationTestResult. An OAuth sign-in waits
+ * The renderer awaits one promise; it resolves with the job's result, a
+ * McpRegistrationTestResult. An OAuth sign-in waits
  * up to 5 minutes for its callback, so the wait allows TEST_DEADLINE_MS.
  */
 
@@ -45,7 +44,7 @@ function isWebUrl(value: string): boolean {
   }
 }
 
-/** A failed result when the daemon could not tell how the test ended (location as the embedded validation exit derives it). */
+/** A failed result when the daemon could not tell how the test ended; the location comes from the registration. */
 function failedResult(rawArgs: unknown, error: string): McpRegistrationTestResult {
   const reg = (rawArgs as { registration?: { url?: unknown; type?: unknown; runLocation?: unknown } } | null | undefined)?.registration
   const location: McpRegistrationTestResult['location'] =

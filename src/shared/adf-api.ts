@@ -749,7 +749,7 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
   // Settings → Connections
   getBackendSettings: () => ipcRenderer.invoke(IPC.BACKEND_SETTINGS_GET),
   setBackendSettings: (patch: BackendSettingsPatch) => ipcRenderer.invoke(IPC.BACKEND_SETTINGS_SET, patch),
-  restartStudio: (kind?: 'reconnect' | 'embedded-session') => ipcRenderer.invoke(IPC.BACKEND_RESTART_STUDIO, kind),
+  restartStudio: () => ipcRenderer.invoke(IPC.BACKEND_RESTART_STUDIO),
 
   // Remote access (remote-access.md)
   getRemoteAccess: (opts?: { refresh?: boolean }) => ipcRenderer.invoke(IPC.REMOTE_ACCESS_GET, opts ?? {}),
@@ -775,7 +775,6 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
   },
   listConnections: () => ipcRenderer.invoke(IPC.CONNECTION_LIST),
   openStudioInBrowser: () => ipcRenderer.invoke(IPC.STUDIO_OPEN_BROWSER),
-  useConnection: (id: string) => ipcRenderer.invoke(IPC.CONNECTION_USE, id),
   addConnection: (request: ConnectionAddRequest) => ipcRenderer.invoke(IPC.CONNECTION_ADD, request),
   removeConnection: (id: string) => ipcRenderer.invoke(IPC.CONNECTION_REMOVE, id),
   onConnectionChanged: (callback: (view: ConnectionsView) => void) => {

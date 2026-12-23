@@ -63,7 +63,7 @@ async function showRemotePath(message: string, detail: string, path: string): Pr
 }
 
 /** A plain message box on the focused window. */
-export async function showMessage(type: 'info' | 'warning' | 'error', message: string, detail: string): Promise<void> {
+async function showMessage(type: 'info' | 'warning' | 'error', message: string, detail: string): Promise<void> {
   const win = windowFor()
   const options = { type, message, detail, buttons: ['OK'], defaultId: 0 } as Electron.MessageBoxOptions
   if (win) await dialog.showMessageBox(win, options)

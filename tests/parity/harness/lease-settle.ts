@@ -9,8 +9,7 @@ import type { ParityEnv } from './env'
  * rewrites and removes its records as agents start and stop. A state dump
  * taken while that chain still runs holds the client record without
  * `controlUrl` (or no record yet) in one run and the final one in the next
- * (CI run 39157150645, ubuntu emergency-stop: `mode:lease-roles` matched
- * nothing). The dump therefore waits for the real state, as for token usage
+ * (CI run 39157150645, ubuntu emergency-stop). The dump therefore waits for the real state, as for token usage
  * (usage-flush.ts): Studio's client record names the daemon it uses, and the
  * lease folder reads the same twice in a row.
  */

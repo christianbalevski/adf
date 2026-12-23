@@ -1,24 +1,14 @@
 /**
- * Shared token store for subscription providers (ChatGPT, Grok).
- *
- * Sessions are per-surface: Studio (Electron) and the daemon each own a
- * separate token file and never write to the other's. A shared file can't
- * work — Studio encrypts via safeStorage, which the daemon can't decrypt,
- * and both surfaces refreshing one token set races refresh-token rotation.
- *
- *  - Studio:  <userData>/<provider>/auth.json         (safeStorage-encrypted)
- *  - Daemon:  <userData>/<provider>/auth.daemon.json  (AES-256-GCM, 0600)
- *
- * The daemon has no keychain access, but "no keychain" needn't mean "no
- * encryption": it falls back to AES-256-GCM under a machine-local key file
- * rather than writing bearer tokens in the clear. That key sits beside the
+ * The daemon's token store for subscription providers (ChatGPT, Grok):
+ * `<userData>/<provider>/auth.daemon.json`, 0600, AES-256-GCM under a
+ * machine-local key file (utils/credential-cipher). The key sits beside the
  * ciphertext, so it protects against other users and against a copied file,
- * not against code already running as you — strictly better than plaintext,
- * strictly weaker than Studio's keychain. See `utils/credential-cipher`.
+ * not against code already running as you.
  *
- * The daemon adopts a legacy plaintext auth.json once (pre-split shared
- * file); an encrypted auth.json is Studio's and is left alone — the daemon
- * reports "not logged in" rather than guessing.
+ * An older Studio (0.8.x and older) kept its own session in `auth.json`,
+ * encrypted with the OS keychain; Studio's handover (backend/handover.ts)
+ * moves it. This store adopts a plaintext auth.json once (written before the
+ * two had separate files) and leaves an encrypted one alone: "not logged in".
  */
 
 import { readFileSync, writeFileSync, unlinkSync, existsSync, mkdirSync, readdirSync } from 'fs'
@@ -35,12 +25,6 @@ const DAEMON_FILE = 'auth.daemon.json'
  */
 const REPLACED_FILE_PATTERN = /^auth\.replaced(\.[\w-]+)?\.json$/
 
-interface ElectronSafeStorage {
-  isEncryptionAvailable: () => boolean
-  encryptString: (value: string) => Buffer
-  decryptString: (value: Buffer) => string
-}
-
 export interface SubscriptionTokenStore<T> {
   readTokens: () => T | null
   writeTokens: (tokens: T) => void
@@ -51,20 +35,6 @@ export interface SubscriptionTokenStore<T> {
    * needed and is deleted (logged). Never throws.
    */
   signedIn: (accountId: string | undefined) => void
-}
-
-function getSafeStorage(): ElectronSafeStorage | null {
-  try {
-    const electron = require('electron') as { safeStorage?: ElectronSafeStorage }
-    return electron.safeStorage ?? null
-  } catch {
-    return null
-  }
-}
-
-/** Electron main process (Studio) vs plain Node (daemon/CLI). */
-function isElectronSurface(): boolean {
-  return getSafeStorage() !== null
 }
 
 export function createSubscriptionTokenStore<T>(dirName: string): SubscriptionTokenStore<T> {
@@ -78,24 +48,12 @@ export function createSubscriptionTokenStore<T>(dirName: string): SubscriptionTo
     return dir
   }
 
-  /** This surface's own token file — the only file this store ever writes. */
+  /** The only file this store ever writes. */
   function getStorePath(): string {
-    return join(getDir(), isElectronSurface() ? STUDIO_FILE : DAEMON_FILE)
+    return join(getDir(), DAEMON_FILE)
   }
 
-  function encryptValue(value: string): string {
-    const safeStorage = getSafeStorage()
-    if (safeStorage?.isEncryptionAvailable()) {
-      const encrypted = safeStorage.encryptString(value)
-      return SAFE_STORAGE_PREFIX + encrypted.toString('base64')
-    }
-    if (safeStorage) {
-      console.warn(`${logTag} safeStorage unavailable — falling back to key-file encryption`)
-    }
-    return encryptCredential(value)
-  }
-
-  /** Handles safeStorage, key-file, and pre-split plaintext payloads alike. */
+  /** Handles key-file and pre-split plaintext payloads. */
   function decryptValue(raw: string): string | null {
     return decryptCredential(raw, logTag)
   }
@@ -127,7 +85,7 @@ export function createSubscriptionTokenStore<T>(dirName: string): SubscriptionTo
 
   function readTokens(): T | null {
     const path = getStorePath()
-    if (!existsSync(path) && !isElectronSurface()) {
+    if (!existsSync(path)) {
       adoptLegacyFile(path)
     }
     if (!existsSync(path)) return null
@@ -145,12 +103,11 @@ export function createSubscriptionTokenStore<T>(dirName: string): SubscriptionTo
 
   function writeTokens(tokens: T): void {
     const path = getStorePath()
-    const value = encryptValue(JSON.stringify(tokens))
-    // Never downgrade a keychain-backed session: if the existing file is
-    // safeStorage-encrypted and this process can only reach the key file,
-    // overwriting would silently weaken at-rest protection on a session a
-    // healthier surface wrote. Log out first to make the downgrade deliberate.
-    if (!value.startsWith(SAFE_STORAGE_PREFIX) && existsSync(path)) {
+    const value = encryptCredential(JSON.stringify(tokens))
+    // Never downgrade a keychain-encrypted session: overwriting it with
+    // key-file encryption would silently weaken its at-rest protection.
+    // Log out first to make the downgrade deliberate.
+    if (existsSync(path)) {
       let existing: string | null = null
       try {
         existing = readFileSync(path, 'utf-8')

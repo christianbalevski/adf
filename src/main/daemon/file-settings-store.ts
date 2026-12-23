@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path'
 import { existsSync, mkdirSync, statSync } from 'node:fs'
-import type { ProviderConfig } from '../../shared/types/ipc.types'
+import type { ProviderConfig, ProviderKeyStatus } from '../../shared/types/ipc.types'
 import type { AdapterRegistration } from '../../shared/types/channel-adapter.types'
 import type { ProviderSettingsStore } from '../providers/provider-factory'
 import { defaultUserDataPath } from '../utils/user-data-path'
@@ -11,21 +11,7 @@ import { writeJsonAtomic, readJsonOrQuarantine } from '../utils/atomic-json'
 import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE, type ProviderKeyVault } from './provider-key-vault'
 import { CLIENT_SETTINGS_KEYS } from '../../shared/constants/client-settings-keys'
 
-export interface SettingsQuarantineInfo {
-  originalPath: string
-  quarantinedTo: string
-  at: number
-}
-
-let lastQuarantine: SettingsQuarantineInfo | null = null
-
-/** Last settings-file corruption event (file was moved aside, not deleted). */
-export function getSettingsQuarantine(): SettingsQuarantineInfo | null {
-  return lastQuarantine
-}
-
 function recordQuarantine(originalPath: string, quarantinedTo: string): void {
-  lastQuarantine = { originalPath, quarantinedTo, at: Date.now() }
   console.error(
     `[FileSettingsStore] CORRUPT SETTINGS FILE: ${originalPath} could not be parsed. ` +
     `It was quarantined to ${quarantinedTo} (NOT deleted) and defaults were loaded. ` +
@@ -81,7 +67,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
       if (quarantinedTo) recordQuarantine(filePath, quarantinedTo)
       this.noteClientKeys(data)
       this.writeBlocked = corruptUnpreserved
-      // Merge the same defaults SettingsService uses (file values win) so the
+      // Merge the defaults (file values win) so the
       // daemon never runs agents with an empty system prompt or bare compute
       // config when keys are missing from the file.
       this.data = { ...createSettingsDefaults(), ...(data ?? {}) }
@@ -89,7 +75,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
     } else {
       this.data = createSettingsDefaults()
     }
-    // Same migrations SettingsService runs, so stale values (e.g. a partial
+    // Settings migrations, so stale values (e.g. a partial
     // compute.containerPackages missing VNC packages) never survive in the daemon.
     const { changedKeys } = applySettingsMigrations(this.data)
     // A migration of a client key the file does not hold is Studio's to run on its own file.
@@ -148,7 +134,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
   }
 
   set(key: string, value: unknown): void {
-    // Same merge semantics as SettingsService: partial compute updates merge
+    // Partial compute updates merge
     // instead of replacing wholesale, so a daemon PUT /settings/compute with a
     // partial body cannot erase hostAccessEnabled/hostApproved/executionTargets.
     this.data[key] = mergeSettingsValue(this.data[key], key, key === 'providers' ? this.sealProviderKeys(value) : value)
@@ -177,6 +163,16 @@ export class FileSettingsStore implements ProviderSettingsStore {
     return provider ? this.withVaultKey(provider) : undefined
   }
 
+  /**
+   * Why a secret-store provider (as read from this store) has no key;
+   * undefined when it has one, or keeps none here (a keyless endpoint, a
+   * subscription, keys kept per agent).
+   */
+  providerKeyStatus(provider: ProviderConfig): ProviderKeyStatus | undefined {
+    if (provider.apiKeyStorage !== SECRET_STORE_KEY_STORAGE || provider.apiKey || provider.credentialStorage === 'agent') return undefined
+    return this.providerKeys ? this.providerKeys.status(provider.id) ?? undefined : 'unavailable'
+  }
+
   /** Secret-store providers get their key from the vault (the file holds none). */
   private withVaultKey(provider: ProviderConfig): ProviderConfig {
     if (provider.apiKeyStorage !== SECRET_STORE_KEY_STORAGE || provider.apiKey || !this.providerKeys) return provider
@@ -199,6 +195,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
    * read, saved nor removed, so any of those changes, and a new key for a
    * secret-store entry, is refused (ProviderKeyVaultLockedError) and nothing
    * is written. An entry with no stored key can still be set up.
+   * `apiKeyStatus` (added to reads) is dropped when a client echoes it back.
    */
   private sealProviderKeys(value: unknown): unknown {
     if (!Array.isArray(value)) return value
@@ -231,8 +228,8 @@ export class FileSettingsStore implements ProviderSettingsStore {
     }
     return value.map(entry => {
       if (!entry || typeof entry !== 'object') return entry
-      const provider = entry as ProviderConfig
-      if (!sealed(provider) || !provider.apiKey) return entry
+      const { apiKeyStatus: _readOnly, ...provider } = entry as ProviderConfig
+      if (!sealed(provider) || !provider.apiKey) return provider
       if (!keys) console.error(`[FileSettingsStore] Provider "${provider.id}" keeps its key in the secret store, which this daemon does not have: the key was not saved.`)
       else if (keys.get(provider.id) !== provider.apiKey) keys.set(provider.id, provider.apiKey)
       return { ...provider, apiKey: '' }

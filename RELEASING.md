@@ -78,8 +78,9 @@ that candidate:
   the intended published tag and its actual assets. Record the URLs and
   check date. Do not assume that editing this repository updates the site.
 - Check Studio/CLI coexistence guidance against the selected version's
-  behavior: Local mode uses a shared daemon; Inside Studio runs an embedded
-  runtime and must not start a second runtime on the same settings and files.
+  behavior: Studio and the CLI share one daemon. An older Studio (0.7.x, or
+  0.8.x set to Inside Studio) runs agents itself, and a daemon must not start
+  next to it on the same settings and files.
   Keep the website and [CLI guide](docs/cli/index.md#studio-and-the-cli)
   consistent with the [backend guide](docs/guides/studio-backend.md).
 - Copy the exact Node engine range for the version being described and

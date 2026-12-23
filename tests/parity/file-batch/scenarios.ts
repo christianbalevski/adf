@@ -3,8 +3,8 @@ import type { ParityScenario, ScenarioContext } from '../harness/scenario'
 
 /**
  * Atomic multi-file writes of the open agent (DOC_WRITE_INTERNAL_FILES):
- * the skill browser's install path. The same answers, revisions and final
- * state in both backends:
+ * the skill browser's install path. Recorded: the answers, the revisions and
+ * the final state.
  *
  * - a batch names the file it means; another open file writes nothing;
  * - every file carries mustNotExist or the revision read; one stale or
@@ -61,8 +61,7 @@ export const fileBatchScenario: ParityScenario = {
 
     // Another agent in the foreground: a batch naming agent-1 writes to neither.
     // First let the coalesced WORKSPACE_DATA_CHANGED hint of the install (250 ms)
-    // land while agent-1 is still open: daemon mode delivers it for the open
-    // file only, embedded mode to the window whatever is open.
+    // land while agent-1 is still open: it is delivered for the open file only.
     await new Promise((resolve) => setTimeout(resolve, 400))
     await openAgent(ctx, two.filePath)
     await ctx.invoke(IPC.DOC_WRITE_INTERNAL_FILES, {

@@ -24,7 +24,6 @@ import { CLIENT_SESSION_EXPIRY_MS } from '../src/main/daemon/client-sessions'
 import { FENCE_PATH, removeTreeWithoutLinks } from './parity/harness/env'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
 import { AgentLeaseRegistry } from '../src/main/runtime/agent-lease'
-import { waitForDaemonExit } from '../src/main/backend/daemon-mode/daemon-exit'
 
 const REPO = resolve(__dirname, '..')
 const BUNDLE = resolve(REPO, 'out/main/daemon.js')
@@ -95,7 +94,7 @@ async function startDaemon(startedBy: 'studio' | 'cli'): Promise<Daemon & { root
   const home = join(root, 'home')
   for (const d of [userData, temp, home, join(home, 'AppData', 'Roaming'), join(home, 'AppData', 'Local')]) mkdirSync(d, { recursive: true })
   stdlibManifest(userData)
-  // A provider for the agent the switch test loads; it never runs a turn, so nothing calls it.
+  // A provider for the agent the lease test loads; it never runs a turn, so nothing calls it.
   writeFileSync(join(userData, 'adf-settings.json'), JSON.stringify({
     providers: [{ id: 'p1', type: 'openai-compatible', name: 'P1', baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'k', defaultModel: 'm1' }],
     defaultProviderId: 'p1', providerChecksEnabled: false, remoteCatalogsEnabled: false, updateChecksEnabled: false, meshEnabled: false,
@@ -200,7 +199,7 @@ describe.skipIf(!existsSync(BUNDLE))('quit behaviour against the daemon bundle (
     expect(d.log()).toMatch(/Not stopping the daemon: .*started by cli, not Studio/)
   }, 90_000)
 
-  it('a switch to embedded: Studio waits for the daemon process, which unloads its agent and frees its lease before it is gone', async () => {
+  it('Studio quits with an agent loaded: the daemon process unloads it and frees its lease before it is gone', async () => {
     const d = await startDaemon('studio')
     const agentsDir = join(d.root, 'agents')
     mkdirSync(agentsDir, { recursive: true })
@@ -213,11 +212,9 @@ describe.skipIf(!existsSync(BUNDLE))('quit behaviour against the daemon bundle (
     try {
       expect((await other.acquire(filePath)).ok).toBe(false)
       await call(d, 'POST', `/client/sessions/${studio.sessionId}/quit`, { stopDaemon: true })
-      // /health goes quiet first (the server closes before the agents unload); the pid is what Studio waits on.
-      expect(await waitForDaemonExit(d.pid, 25_000)).toBe(true)
+      expect(await d.waitExit(25_000)).toBe(true)
       expect(d.log()).toContain('stopping the daemon: Studio started this daemon run')
-      expect(await d.waitExit(2_000)).toBe(true)
-      // Embedded Studio can start the agent now.
+      // Another runtime (here a Studio 0.8.x, whose leases say studio-embedded) can start the agent now.
       expect((await other.acquire(filePath)).ok).toBe(true)
     } finally {
       await other.close()

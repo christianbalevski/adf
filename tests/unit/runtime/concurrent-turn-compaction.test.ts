@@ -409,13 +409,13 @@ describe('AgentExecutor — queued owner chats', () => {
     return { ...chatDispatch(text), turnId }
   }
 
-  /** Studio's IPC chat (AGENT_INVOKE): echoed into the panel, no turnId. */
+  /** A chat with no turnId. */
   function studioChat(text: string) {
     return createDispatch(
       createEvent({
         type: 'chat',
         source: 'system',
-        data: { message: { seq: 0, role: 'user', content_json: [{ type: 'text', text }], created_at: Date.now() }, echoed: true },
+        data: { message: { seq: 0, role: 'user', content_json: [{ type: 'text', text }], created_at: Date.now() } },
       }),
       { scope: 'agent' },
     )

@@ -13,7 +13,7 @@ In [Browser Studio](studio-web.md), use the gear to open the same settings UI.
 Runtime settings belong to the daemon serving the page; browser appearance
 preferences are separate from desktop preferences. A browser session uses one
 daemon, so open another server's `/studio/` page to work with its settings.
-Native app updates, backend switching and desktop keychain controls are not
+Native app updates, saved server connections and desktop keychain controls are not
 available in the browser. Update the daemon on its host and reload Browser
 Studio to update its UI. Host-only identity and network controls remain on the
 host even when you opened Browser Studio locally.
@@ -58,7 +58,7 @@ Your user identity as a `did:key` DID, derived from a 12-word seed phrase genera
 - **Back up seed phrase** — reveals the 12 words (numbered for order, with a copy button) and asks you to confirm you've written them down. Until confirmed, a "Seed not backed up" badge shows.
 - **Import identity** — enter a seed phrase from another computer to become the same owner there; agent files you own locally are restamped to the imported DID, and the result reports how many files were updated. Because the owner changes, Studio asks first; the button reads **Replace owner**.
 - Previously used (migrated) owner DIDs are listed so you can see what older files were stamped with.
-- **Secret storage** shows how Studio stores the seed phrase, its runtime keys and app-level MCP sign-ins in its own settings file (in Local mode, the copies it still holds from Inside Studio; the daemon keeps its own secrets). It is shown with a remote server picked too, and is then still about this computer's Studio file, never the remote's secrets: **Encrypted** with the system keychain, or **Unencrypted** if you chose that when Studio asked at launch (no keychain available). While unencrypted storage is chosen, a warning stays on this page, even once a keychain works. **Encrypt with Keychain** switches back once the keychain is available: every secret is encrypted and checked in one step, and your owner and runtime identity stay the same. If the keychain was chosen and is unavailable now, the group says that secrets cannot be read or saved until it is back. On Linux, a keychain means a Secret Service keyring (GNOME Keyring, KWallet) that is running and unlocked; see [Owner secret storage](../daemon/owner-secret-storage.md#adf-studio).
+- **Secret storage** shows how Studio stores the seed phrase, its runtime keys and app-level MCP sign-ins in its own settings file (the copies it still holds from when it ran agents itself; the daemon keeps its own secrets). It appears only while there are such copies, or while unencrypted storage is chosen. It is shown with a remote server picked too, and is then still about this computer's Studio file, never the remote's secrets: **Encrypted** with the system keychain, or **Unencrypted** if you chose that when Studio asked at launch. While unencrypted storage is chosen, a warning stays on this page, even once a keychain works. **Encrypt with Keychain** switches back once the keychain is available: every secret is encrypted and checked in one step, and your owner and runtime identity stay the same. If the copies are encrypted and the keychain is unavailable now, the group shows **Keychain unavailable**. On Linux, a keychain means a Secret Service keyring (GNOME Keyring, KWallet) that is running and unlocked; see [Owner secret storage](../daemon/owner-secret-storage.md#adf-studio).
 
 ![Settings → Identity showing the Owner Identity card with owner DID, alias field, mesh-sharing checkbox, Back up seed phrase and Import identity buttons plus a "Seed not backed up" badge, and the Runtime Identity card below with the runtime DID, a green "Delegation valid" badge, and the agent directory URL.](../assets/screenshots/settings-identity.png)
 
@@ -93,7 +93,7 @@ Every provider row opens the same modal, in two parts:
 |-------|-------------|
 | **Name** | Display name for this provider configuration |
 | **Base URL** | Only shown for OpenAI-compatible entries; prefilled from the tile |
-| **API Key** / **Account** | Your key for the service, or the sign-in state for subscription providers |
+| **API Key** / **Account** | Your key for the service, or the sign-in state for subscription providers. **API key missing**: the stored key is gone, enter it again. **API key can't be read**: unlock the OS keychain on the server (or run `adf identity unlock` there), then click **Test** |
 | **Default Model** | The model to use when an agent doesn't specify one. **Fetch models** lists what the endpoint offers |
 | **Advanced** | **Request delay** (milliseconds before each call, for rate limits) and **Request parameters** (extra JSON fields merged into every request body) |
 
@@ -124,8 +124,8 @@ Setup:
 4. Select a model from the dropdown (e.g., `gpt-6-sol`, `gpt-5.6-luna`)
 
 Notes:
-- Authentication is app-wide within Studio — all agents using this provider share the same session. A Studio in Inside Studio mode and the daemon keep separate sessions; in Local mode the session moves to the daemon (see [Where subscription sessions are stored](#where-subscription-sessions-are-stored))
-- Tokens are encrypted at rest via the system keychain (macOS Keychain, Windows DPAPI, etc.)
+- Authentication is app-wide within Studio — all agents using this provider share the same session. The session is the daemon's (see [Where subscription sessions are stored](#where-subscription-sessions-are-stored))
+- Tokens are encrypted at rest with the daemon's key file
 - Token refresh is automatic; if your session expires, click **Sign In** again
 - The API key and Base URL fields are not used — authentication is handled entirely via OAuth
 - These models are reasoning models — a stored temperature or topP is left out (a `temperature` custom parameter is still sent)
@@ -144,8 +144,8 @@ Setup:
 5. Select a model from the dropdown (e.g., `grok-4.5`, `grok-4.3`)
 
 Notes:
-- Authentication is app-wide within Studio — all agents using this provider share the same session. A Studio in Inside Studio mode and the daemon keep separate sessions; in Local mode the session moves to the daemon (see [Where subscription sessions are stored](#where-subscription-sessions-are-stored))
-- Tokens are encrypted at rest via the system keychain (macOS Keychain, Windows DPAPI, etc.)
+- Authentication is app-wide within Studio — all agents using this provider share the same session. The session is the daemon's (see [Where subscription sessions are stored](#where-subscription-sessions-are-stored))
+- Tokens are encrypted at rest with the daemon's key file
 - Token refresh is automatic; if your session expires, click **Sign In** again
 - xAI decides which accounts are eligible for OAuth API tokens — if sign-in succeeds but requests fail with 403, check your subscription tier on xAI's side (or use an `openai-compatible` provider with a `console.x.ai` API key instead)
 - The device-code flow needs no localhost callback, so it also works over SSH against the daemon (`POST /auth/grok/start` returns the code and verification URL)
@@ -181,33 +181,31 @@ Available models (reported by Claude Code for the signed-in plan; fallback catal
 
 adf does not store the Claude session. It lives in Claude Code's own credential store, shared by every surface on the machine. The rest of this section covers ChatGPT and Grok.
 
-Sessions are **per-surface**: Studio and the daemon each own a token file and never write to the other's.
+The daemon holds the session, and Studio, the terminal app and the CLI use it. See [`adf auth login`](../daemon/cli.md#auth) for signing in from a terminal, including the remote-daemon case. A Studio that ran agents itself (0.7.x, and Inside Studio in 0.8.x) had a session file of its own, `auth.json`. The first launch of this release moves it to `auth.daemon.json`; see [Studio backend › What moves](studio-backend.md#what-moves-at-the-upgrade).
 
 Browser Studio uses the daemon's subscription sessions and stores no provider
 tokens in browser storage. Its ChatGPT sign-in button is unavailable: sign the
-daemon in with desktop Studio in Local mode or `adf auth login chatgpt`, then
+daemon in with desktop Studio or `adf auth login chatgpt`, then
 use that session from the browser. Other callback and native integration
 limits are listed under [Browser differences](studio-web.md#browser-differences).
 
-| Surface | File | At rest |
+| Used by | File | At rest |
 | --- | --- | --- |
-| Studio (Electron) | `<userData>/<provider>/auth.json` | OS keychain via `safeStorage` (macOS Keychain, Windows DPAPI) |
-| Daemon / CLI (plain Node) | `<userData>/<provider>/auth.daemon.json` | AES-256-GCM under `<userData>/credential.key` |
+| Daemon | `<userData>/<provider>/auth.daemon.json` | AES-256-GCM under `<userData>/credential.key` |
+| An older Studio that runs agents itself | `<userData>/<provider>/auth.json` | OS keychain via `safeStorage` (macOS Keychain, Windows DPAPI) |
 
 `<provider>` is `chatgpt-subscription` or `grok-subscription`.
 
-**Signing in to Studio in Inside Studio mode does not sign in the daemon.** They are separate sessions — sign in to each surface once. See [`adf auth login`](../daemon/cli.md#auth) for the daemon side, including the remote-daemon case. At the first launch in Local mode, Studio moves its session file to `auth.daemon.json` (and back at the first launch Inside Studio), so one session follows the mode; see [Studio backend › What moves](studio-backend.md#what-moves-during-a-switch).
-
-**Why split them?** `safeStorage` is only callable from inside Electron, so anything it encrypts is opaque to a plain-Node daemon. Sharing one file would mean dropping Studio to an encryption scheme the daemon can also open — trading the OS keychain for a key file sitting beside the ciphertext. The split keeps Studio's keychain protection intact.
+**Why two files?** `safeStorage` is only callable from inside Electron, so anything it encrypts is opaque to a plain-Node daemon. The daemon encrypts its own file with a key it can read.
 
 **The daemon still encrypts.** No keychain access is not a licence to store bearer tokens in the clear, so the daemon falls back to AES-256-GCM under `credential.key` — a 32-byte key generated on first use with mode `0600`. Be clear about what that buys: it protects against other users on the machine and against a copied token file, but not against code already running as you, which the keychain does. On Windows, Node's `mode` only toggles the read-only attribute; the real protection is the NTFS ACL on your profile directory.
 
 Two safety rules follow from the split:
 
-- A `safe:` payload the daemon **cannot** decrypt is never overwritten or adopted — it belongs to Studio, so the daemon reports signed-out rather than guessing. A *plaintext* `auth.json` from a pre-split build is adopted once into `auth.daemon.json`.
+- A `safe:` payload the daemon **cannot** decrypt is never overwritten or adopted — it belongs to a Studio that ran agents itself, so the daemon reports signed-out rather than guessing. A *plaintext* `auth.json` from a pre-split build is adopted once into `auth.daemon.json`.
 - A write that would replace keychain-encrypted tokens with the weaker key-file encryption is refused outright. Log out first, so the downgrade is deliberate.
 
-Within a surface, the daemon and every `adf` CLI invocation share one file and may refresh concurrently. Since OpenAI rotates the refresh token on every refresh, each re-reads before spending its copy and adopts a newer session rather than invalidating the other's.
+The daemon and every `adf` CLI invocation share one file and may refresh concurrently. Since OpenAI rotates the refresh token on every refresh, each re-reads before spending its copy and adopts a newer session rather than invalidating the other's.
 
 #### Rate Limits and Provider Status
 
@@ -631,8 +629,8 @@ Displays async tasks from `adf_tasks` — tool calls that require human approval
 
 **Studio → Connections** ("Servers and devices.") is last in the Studio group. In Studio the runtime is an agent server (the ADF daemon). In the desktop app the page has one **Add**, then these sections ([Studio backend › Connection](studio-backend.md#connection)):
 
-- **Local server** ("The agent server on this computer."): *name* (Local) with its state, **Details** (pid, who started it, URL, version, key), its **More** menu (⋯, **Inside Studio (legacy)**), and **Keep running after Studio quits** (`keepDaemonRunning`, default off). It is never listed under Remote servers.
-- **Browser Studio**: **Open in browser** opens the local daemon's Studio page already signed in. It requires Local server mode. For a browser without the desktop app, run `adf web`; for another device, use [browser pairing](studio-web.md#access-from-another-device).
+- **Local server** ("The agent server on this computer."): *name* (Local) with its state, **Details** (pid, who started it, URL, version, key), and **Keep running after Studio quits** (`keepDaemonRunning`, default off). It is never listed under Remote servers.
+- **Browser Studio**: **Open in browser** opens the local daemon's Studio page already signed in. It requires the local server. For a browser without the desktop app, run `adf web`; for another device, use [browser pairing](studio-web.md#access-from-another-device).
 - **Remote servers** ("Agent servers on other computers that this Studio connects to."): each saved connection (shared with `adf`) with its state, address and fingerprint, and **Remove** in its **More** menu. The menu opens over the page, so the card never cuts it.
 - **Devices** ("Devices that can access *name* (Local)."): the **Remote access** switch and the devices that use the local server, each with **Revoke** (see [Studio backend › Devices](studio-backend.md#devices)).
 
@@ -643,46 +641,21 @@ For a Studio with the local server only, **Remote servers** and **Devices** fold
 | Card | Help line | What it does |
 |---|---|---|
 | **Connect** | "Connect to a remote agent server." | Lists the servers found on this network and your tailnet as picks, then **Address**, **Code** and **Token**, all visible: "Enter a code or a token. To get a code, click Add, then Share on the other server." With a code, Studio shows the server's fingerprint to check, then **Pair**. The connection is saved and connects. |
-| **Share** | "Share this server." | **Name** (the name devices see, the runtime alias), consent first when remote access is off or this network is not allowed (one **Allow**), then a 6-digit code with its countdown (**Renew** once it is gone), and one table of this server's addresses grouped by network, each row with its own **Copy**. The other computer enters the code; this computer still asks **Allow device**. Then "Approved: *name*." A token shown once is under **Token**. Only in Local mode. |
+| **Share** | "Share this server." | **Name** (the name devices see, the runtime alias), consent first when remote access is off or this network is not allowed (one **Allow**), then a 6-digit code with its countdown (**Renew** once it is gone), and one table of this server's addresses grouped by network, each row with its own **Copy**. The other computer enters the code; this computer still asks **Allow device**. Then "Approved: *name*." A token shown once is under **Token**. |
 
 On success the connection is saved and connects at once; the dialog shows **Done**. Studio does not restart. **Remove** asks first: "Removes the address and token from Studio and adf.", and "Closes *N* agent windows." when that server has agent windows open, then "Still listed on *name*; revoke it there."; it then disconnects and forgets the connection.
 
-| Choice | `mode` | Agents run in |
-|--------|--------|---------------|
-| Local | `local` | A background service on this computer (the ADF daemon), using Studio's settings and agent files. The default. Each saved connection is connected too. |
-| Inside Studio (legacy) | `embedded` | Studio. Removed in the next release. |
-
-**Connect** on *name* (Local) (while Inside Studio runs) or on Inside Studio (legacy) saves the mode for the next launch. Studio does not restart; the page shows "Next launch: *name*." with **Restart**. While Inside Studio runs, saved connections are listed with no state and connect at the next launch in Local mode.
+Agents run in the ADF daemon on this computer, using Studio's settings and agent files, and on each saved connection. Studio runs none itself: **Inside Studio (legacy)** of earlier releases is removed, and an install that used it moves to the daemon at its first launch (see [Upgrading from 0.7.x](studio-backend.md#upgrading-from-07x)).
 
 A `studio-backend.json` saved by an earlier release with `"mode": "remote"` is migrated at the first launch of this release: it becomes `"mode": "local"`, and that connection stays saved and connects (see [Upgrading from remote mode](studio-backend.md#upgrading-from-remote-mode)).
 
-Studio stores the choice in `studio-backend.json` in its user data directory (`%APPDATA%\ADF Studio` on Windows, `~/Library/Application Support/ADF Studio` on macOS, `~/.config/ADF Studio` on Linux) and reads it once at launch, so a change applies at the next launch. Without the file, Studio runs in Local mode: at that launch it saves `"mode": "local"` and moves its ChatGPT and Grok sessions, and its MCP sign-ins when the keychain can be opened, to the daemon, as any first launch in Local mode does (see [Upgrading from 0.7.x](studio-backend.md#upgrading-from-07x)). Deleting `studio-backend.json` is therefore not a way back to Inside Studio.
+Studio stores its connection settings in `studio-backend.json` in its user data directory (`%APPDATA%\ADF Studio` on Windows, `~/Library/Application Support/ADF Studio` on macOS, `~/.config/ADF Studio` on Linux) and writes the file at its first launch.
 
-**Keep running after Studio quits** is the one quit setting (earlier releases showed it twice, as **Background** and as **On quit** → **Keep running**). Its row says what happens: "When you quit Studio, Studio stops the server and its agents." (off), "When you quit Studio, the server and its agents keep running." (on; the ADF CLI manages it, `adf daemon stop`), or "Studio does not stop this server when you quit Studio, because the ADF CLI started it." Inside Studio does not show it.
+**Keep running after Studio quits** is the one quit setting (earlier releases showed it twice, as **Background** and as **On quit** → **Keep running**). Its row says what happens: "When you quit Studio, Studio stops the server and its agents." (off), "When you quit Studio, the server and its agents keep running." (on; the ADF CLI manages it, `adf daemon stop`), or "Studio does not stop this server when you quit Studio, because the ADF CLI started it."
 
 - An address must be `https://`, or `http://` to loopback (an SSH tunnel) or a Tailscale address (`100.64.0.0/10`, `fd7a:115c:a1e0::/48`). Any other `http://` address needs the confirmation that the token is sent unencrypted.
 - Tokens are in the OS keychain (shared with `adf`), sent only to their connection's address, and never shown again.
 - Once a connection is saved, the status bar has one group per runtime, right of the version: its name, its state while it is not connected, its **Mesh** and its **Kill**, whose tooltip adds "on *name*". With none saved, only a problem shows, in the state's words.
-
-### Go back to running agents inside Studio
-
-In **Settings → Connections → Local server**, choose **Inside Studio (legacy)** in the local row's **More** menu, then **Restart**. This is the persistent way back: the next launch moves the ChatGPT and Grok sessions back and deletes the keychain copy of the runtime identity. MCP sign-ins move back except those the daemon had before the first switch; when that switch could not read the daemon's keychain entries and a daemon had already run on these settings, only the ones Studio moved come back (see [What moves during a switch](studio-backend.md#what-moves-during-a-switch)). See [Run agents inside Studio when the daemon does not work](studio-backend.md#run-agents-inside-studio-when-the-daemon-does-not-work).
-
-### Run agents inside Studio for one launch
-
-If Studio does not start in Local mode, set `ADF_STUDIO_BACKEND=embedded` for one launch. It overrides `studio-backend.json` and leaves the file unchanged. Nothing moves back: sign-ins and the runtime identity stay where the saved backend keeps them, so ChatGPT, Grok and MCP sign-ins held by the daemon are not available in that launch. Settings → Connections shows "Inside Studio (legacy) because ADF_STUDIO_BACKEND is set." Do not use the variable as the way back; use Settings → Connections as above.
-
-```powershell
-# Windows (PowerShell)
-$env:ADF_STUDIO_BACKEND = 'embedded'; & "$env:LOCALAPPDATA\Programs\ADF Studio\ADF Studio.exe"
-```
-
-```sh
-# macOS
-ADF_STUDIO_BACKEND=embedded "/Applications/ADF Studio.app/Contents/MacOS/ADF Studio"
-```
-
-On Linux, set the variable in the terminal you start Studio from. The variable also accepts `local`; `remote` is read as `local`.
 
 ## Keyboard Shortcuts
 

@@ -13,6 +13,7 @@ import { List } from '../../ui/List'
 import { Modal } from '../../ui/Modal'
 import { truncate } from '../../ui/text'
 import { MAIN_LOOP } from '../../api/types'
+import { catalogEntryForProvider } from '../../../../shared/constants/provider-catalog'
 import type { TuiStore } from '../../state/store'
 import type { TuiState } from '../../state/types'
 import type { OverlayProps } from '../types'
@@ -23,7 +24,7 @@ export interface ProviderChoice {
   id: string
   name: string
   type: string
-  /** `signed in`, `not signed in`, `key set`, `no key`, `local`. */
+  /** `signed in`, `not signed in`, `key set`, `key missing`, `key unreadable`, `no key`, `local`. */
   access: string
   ready: boolean
 }
@@ -39,6 +40,10 @@ export function providerChoices(providers: Array<Record<string, unknown>>, auth:
       return { id, name, type, access: signedIn?.authenticated ? 'signed in' : 'not signed in (/login)', ready: !!signedIn?.authenticated }
     }
     if (p.hasApiKey === true) return { id, name, type, access: 'key set', ready: true }
+    // The daemon says a key is stored but not there (absent from older daemons); local presets run without one.
+    if (p.apiKeyStatus && !catalogEntryForProvider({ type, preset: p.preset as string | undefined })?.keyOptional) {
+      return { id, name, type, access: p.apiKeyStatus === 'missing' ? 'key missing: add it again (/provider)' : 'key unreadable: unlock the keychain', ready: false }
+    }
     const base = String(p.baseUrl ?? '')
     if (/localhost|127\.0\.0\.1/.test(base)) return { id, name, type, access: 'local', ready: true }
     return { id, name, type, access: 'no key', ready: false }

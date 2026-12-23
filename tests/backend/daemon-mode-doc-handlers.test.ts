@@ -1,7 +1,7 @@
 import './daemon-mode-platform'
 /**
  * W3-A DOC_* daemon-mode handlers (documents/doc-handlers.ts): each answers
- * what the embedded handler answers, built from the /agents/:id resource
+ * in the shape the renderer expects, built from the /agents/:id resource
  * routes, against a scripted daemon.
  */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -87,7 +87,7 @@ async function open(): Promise<void> {
 }
 
 describe('DOC_* without an open file', () => {
-  it('answers embedded\'s no-workspace values, without a request', async () => {
+  it('answers the no-workspace values, without a request', async () => {
     expect(await call(IPC.DOC_GET_DOCUMENT)).toEqual({ content: '' })
     expect(await call(IPC.DOC_SET_DOCUMENT, { content: 'x' })).toEqual({ success: false })
     expect(await call(IPC.DOC_GET_AGENT_CONFIG)).toBeNull()
@@ -152,7 +152,7 @@ describe('DOC_* on the open file', () => {
     expect(await call(IPC.DOC_GET_OUTBOX)).toEqual({ outbox: { messages: [{ id: 'm1', content: 'hi', status: 'sent' }] } })
   })
 
-  it('DOC_GET_TASKS drops the daemon\'s always-approve affordance; DOC_GET_LOGS asks for embedded\'s 500 and counts', async () => {
+  it('DOC_GET_TASKS drops the daemon\'s always-approve affordance; DOC_GET_LOGS asks for 500 and counts', async () => {
     daemon.routes.set(`GET /agents/${AGENT}/tasks`, () => ({ agentId: AGENT, tasks: [{ id: 't1', tool: 'x', status: 'pending_approval', canAlwaysApprove: false, alwaysApproveBlockedReason: 'r' }] }))
     expect(await call(IPC.DOC_GET_TASKS, {})).toEqual({ tasks: [{ id: 't1', tool: 'x', status: 'pending_approval' }] })
     daemon.routes.set(`GET /agents/${AGENT}/logs`, () => ({ agentId: AGENT, logs: [{ id: 1 }, { id: 2 }] }))
@@ -160,7 +160,7 @@ describe('DOC_* on the open file', () => {
     expect(lastRequest('GET', `/agents/${AGENT}/logs`)?.query).toEqual({ limit: '500' })
   })
 
-  it('DOC_SET_AGENT_CONFIG refuses another agent\'s config, as embedded', async () => {
+  it('DOC_SET_AGENT_CONFIG refuses another agent\'s config', async () => {
     daemon.routes.set(`GET /agents/${AGENT}/config`, () => ({ agentId: AGENT, config: { id: AGENT, name: 'agent-1' } }))
     expect(await call(IPC.DOC_SET_AGENT_CONFIG, { id: OTHER, name: 'agent-1' })).toEqual({ success: false, error: 'Save refused: config belongs to a different agent file' })
     expect(lastRequest('PUT', `/agents/${AGENT}/config`)).toBeUndefined()
@@ -183,7 +183,7 @@ describe('DOC_* on the open file', () => {
     expect(session.filePath).toBe(moved)
   })
 
-  it('DOC_ADD_TIMER answers embedded\'s refusals before any request and keeps a loop only for agent scope', async () => {
+  it('DOC_ADD_TIMER refuses invalid timers before any request and keeps a loop only for agent scope', async () => {
     expect(await call(IPC.DOC_ADD_TIMER, { mode: 'once_at', at: 1, scope: ['agent'] })).toEqual({ success: false, error: 'Timestamp must be in the future' })
     expect(await call(IPC.DOC_ADD_TIMER, { mode: 'cron', scope: ['agent'] })).toEqual({ success: false, error: 'Cron expression required' })
     expect((await call(IPC.DOC_ADD_TIMER, { mode: 'cron', cron: 'not a cron', scope: ['agent'] })).error).toMatch(/^Invalid cron: /)
@@ -213,14 +213,14 @@ describe('DOC_* on the open file', () => {
     expect(lastRequest('PUT', `/agents/${AGENT}/timers/3`)?.body).toEqual({ mode: 'once_delay', delay_ms: 10, scope: ['agent'] })
   })
 
-  it('DOC_CLEAR_CHAT refuses a side loop of an agent that is not running, in embedded\'s words', async () => {
+  it('DOC_CLEAR_CHAT refuses a side loop of an agent that is not running', async () => {
     expect(await call(IPC.DOC_CLEAR_CHAT, { loop: 'side' })).toEqual({ success: false, error: 'No loop named "side"' })
     daemon.routes.set(`DELETE /agents/${AGENT}/chat`, () => ({ agentId: AGENT, loop: 'main', success: true }))
     expect(await call(IPC.DOC_CLEAR_CHAT)).toEqual({ success: true })
     expect(lastRequest('DELETE', `/agents/${AGENT}/chat`)?.query).toEqual({ loop: 'main' })
   })
 
-  it('local tables: names are checked as embedded checks them; a failed query is an answer', async () => {
+  it('local tables: names are checked; a failed query is an answer', async () => {
     expect(await call(IPC.DOC_QUERY_LOCAL_TABLE, { table: 'adf_meta' })).toEqual({ columns: [], rows: [], error: 'Invalid table name' })
     expect(await call(IPC.DOC_DROP_LOCAL_TABLE, { table: 'adf_audit' })).toEqual({ success: false, error: 'Invalid table name' })
     daemon.routes.set(`GET /agents/${AGENT}/tables/local_x`, () => ({ status: 500, body: { error: 'no such table: local_x' } }))
@@ -230,7 +230,7 @@ describe('DOC_* on the open file', () => {
     expect(lastRequest('GET', `/agents/${AGENT}/tables/adf_audit`)?.query).toEqual({ limit: '100', offset: '0' })
   })
 
-  it('DOC_RENAME_INTERNAL_FILE and DOC_RENAME_FOLDER answer a failure as embedded\'s String(error)', async () => {
+  it('DOC_RENAME_INTERNAL_FILE and DOC_RENAME_FOLDER answer a failure as String(error)', async () => {
     daemon.routes.set(`POST /agents/${AGENT}/files/rename`, () => ({ status: 500, body: { error: 'File is read-only' } }))
     expect(await call(IPC.DOC_RENAME_INTERNAL_FILE, { oldPath: 'a', newPath: 'b' })).toEqual({ success: false, error: 'Error: File is read-only' })
     daemon.routes.set(`POST /agents/${AGENT}/files/rename-folder`, () => ({ agentId: AGENT, success: true, count: 3 }))
@@ -259,7 +259,7 @@ describe('DOC_* on the open file', () => {
     expect(await call(IPC.DOC_IMPORT_PATHS, { paths: [join(dir, 'missing')] })).toEqual({ success: false, count: 0 })
   })
 
-  it('DOC_DOWNLOAD_INTERNAL_FILE: a missing file is embedded\'s "File not found"; the bytes go where the save dialog says', async () => {
+  it('DOC_DOWNLOAD_INTERNAL_FILE: a missing file is "File not found"; the bytes go where the save dialog says', async () => {
     daemon.routes.set(`GET /agents/${AGENT}/files/raw`, ({ query }) => query.path === 'there.txt'
       ? { status: 200, raw: 'bytes' }
       : { status: 404, body: { error: `Unknown file "${query.path}"`, code: 'not_found' } })

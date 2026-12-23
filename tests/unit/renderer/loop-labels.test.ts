@@ -100,6 +100,36 @@ describe('live loop rows', () => {
     expect(live.metadata).toEqual(loaded.metadata)
   })
 
+  const inject = (seq: number, body: string, loop?: string) => ({
+    type: 'context_injected', timestamp: seq, ...(loop ? { loop } : {}),
+    payload: { category: 'notes', origin: 'lambda:x.ts', key: 'k', seq, content: `[Context: notes | loop_inject=v2 | origin=lambda:x.ts | key=k] ${body}` },
+  }) as AgentExecutionEvent
+
+  it('keyed updates each keep a card, as on reload', () => {
+    const events = [inject(1, 'old'), inject(2, 'new')]
+    const loaded = parseLoopToDisplay(events.map((e) => ({ seq: e.timestamp, role: 'user' as const, content_json: [{ type: 'text' as const, text: (e.payload as { content: string }).content }], created_at: e.timestamp })))
+    expect(run(events).map((e) => [e.content, e.metadata])).toEqual(loaded.map((e) => [e.content, e.metadata]))
+  })
+
+  it('a row a history read already returned gets no second card', () => {
+    const uiLog = [context('loop-3-0', { category: 'injected', seq: 3 })]
+    expect(run([{ type: 'chat_updated', payload: { uiLog }, timestamp: 1 } as AgentExecutionEvent, inject(3, 'x')])).toHaveLength(1)
+  })
+
+  it('goes to its own loop only', () => {
+    expect(run([inject(4, 'side', 'critic')])).toEqual([])
+    expect(useAgentStore.getState().sideLoops.critic.log).toHaveLength(1)
+  })
+
+  it('goes before the block that is streaming and does not cut it in two', () => {
+    const delta = (type: string, text: string) => ({ type, payload: { delta: text }, timestamp: 1 }) as AgentExecutionEvent
+    const log = run([
+      { type: 'state_changed', payload: { state: 'thinking' }, timestamp: 1 } as AgentExecutionEvent,
+      delta('thinking_delta', 'hm'), delta('text_delta', 'Hel'), inject(5, 'mid'), delta('text_delta', 'lo'),
+    ])
+    expect(log.map((e) => [e.type, e.content])).toEqual([['context', 'mid'], ['thinking', 'hm'], ['text', 'Hello']])
+  })
+
   it('a wake is named from its text, as on reload', () => {
     const [live] = run([{ type: 'trigger_message', payload: { content: 'A scheduled timer has fired.\nPayload: x', triggerType: 'timer' }, timestamp: 1 } as AgentExecutionEvent])
     expect(live).toMatchObject({ type: 'trigger', metadata: { triggerType: 'timer' } })

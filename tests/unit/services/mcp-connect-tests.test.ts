@@ -1,6 +1,5 @@
 // Characterization of Studio's MCP_PROBE_SERVER and MCP_REGISTRATION_TEST
-// handlers (ipc/index.ts), written against their bodies before they moved
-// into services/mcp-connect-tests.ts (rule E1). The client manager, the OAuth
+// (services/mcp-connect-tests.ts). The client manager, the OAuth
 // flow and the podman transport are faked; what is pinned is the argument
 // validation, the connect config each branch builds, the logs it hands back
 // and the result shape.

@@ -84,7 +84,7 @@ const call = async (server: Server, method: 'GET' | 'POST' | 'PATCH' | 'PUT' | '
 const templatesDir = () => join(h.userDataDir, 'templates')
 
 describe('daemon template routes', () => {
-  it('work without the owner identity, as embedded Studio; only a review accept needs it (W5-D2)', async () => {
+  it('work without the owner identity; only a review accept needs it (W5-D2)', async () => {
     const { server } = makeDaemon()
     const list = await call(server, 'GET', '/templates')
     expect(list.status).toBe(200)

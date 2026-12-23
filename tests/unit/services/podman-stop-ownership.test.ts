@@ -159,7 +159,7 @@ describe('PodmanService shutdown with two runtimes', () => {
     expect(podman.running()).toEqual([])
   })
 
-  it('stop() (BackgroundAgentManager.stopAll, Settings → Stop) leaves the shared container to the other runtime', async () => {
+  it('stop() (Settings → Stop) leaves the shared container to the other runtime', async () => {
     const { podman, a, b } = machine()
     await a.svc.ensureRunning()
     await b.svc.ensureRunning()
@@ -495,9 +495,10 @@ describe('planContainerShutdown', () => {
   })
 })
 
-// Settings → Compute in embedded Studio (IPC COMPUTE_LIST_CONTAINERS) lists
+// GET /compute/containers (Settings → Compute) lists
 // PodmanService.listContainers(). Characterization: its rows never name the
-// other runtimes using a container, even when one claims it.
+// other runtimes using a container, even when one claims it (Studio asks
+// GET /compute/users for them).
 describe('Settings → Compute container rows (characterization)', () => {
   it('listContainers rows carry no users, whoever else claims the container', async () => {
     const { a, b } = machine()
@@ -509,19 +510,18 @@ describe('Settings → Compute container rows (characterization)', () => {
   })
 })
 
-// E3 (W5-D3): embedded Settings → Compute never named the other runtimes
-// using a container, so Stop, Remove and Rebuild could not warn.
-describe('Settings → Compute container rows name the other runtimes using them', () => {
-  it('listContainersWithUsers adds users to a row another live runtime claims, and only there', async () => {
+// E3 (W5-D3): containerUsers names the other runtimes using a container, so
+// destroy and rebuild can warn.
+describe('the other runtimes using a container', () => {
+  it('containerUsers names another live runtime that claims it, and only there', async () => {
     const { alive, a, b } = machine()
     await a.svc.ensureIsolatedRunning('agent-1', ID_1)
     await b.svc.ensureIsolatedRunning('agent-1', ID_1)
     await a.svc.ensureIsolatedRunning('agent-2', ID_2)
-    const rows = await a.svc.listContainersWithUsers()
-    expect(rows.find((r) => r.name === BOX_1)?.users).toEqual([`daemon pid ${PID_B}`])
-    expect(rows.find((r) => r.name === BOX_2)).not.toHaveProperty('users')
+    expect(await a.svc.containerUsers(BOX_1)).toEqual([`daemon pid ${PID_B}`])
+    expect(await a.svc.containerUsers(BOX_2)).toEqual([])
     // A runtime that died no longer counts.
     alive.delete(PID_B)
-    expect((await a.svc.listContainersWithUsers()).find((r) => r.name === BOX_1)).not.toHaveProperty('users')
+    expect(await a.svc.containerUsers(BOX_1)).toEqual([])
   })
 })

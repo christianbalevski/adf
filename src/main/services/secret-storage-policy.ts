@@ -10,8 +10,8 @@ export type { SecretStoragePolicy, SecretStorageView }
  * place that changes it (docs/daemon/owner-secret-storage.md, "ADF Studio").
  *
  * The secrets are exactly SETTINGS_SECRET_KEYS plus every
- * `ownerMnemonicSuperseded:<owner DID>` copy: the only keys
- * SettingsService.setSecret writes. Nothing is guessed from key names or
+ * `ownerMnemonicSuperseded:<owner DID>` copy: the only keys a Studio that
+ * ran agents itself (0.8.x and older) encrypted. Nothing is guessed from key names or
  * values. Provider API keys and MCP server env/headers are ordinary settings
  * the daemon reads as plain JSON; they are not covered here.
  *
@@ -39,7 +39,7 @@ export function isSecretSettingsKey(key: string): boolean {
   return SETTINGS_SECRET_KEYS.includes(key) || key.startsWith(SUPERSEDED_MNEMONIC_PREFIX)
 }
 
-export function savedSecretStoragePolicy(data: Record<string, unknown>): SecretStoragePolicy | null {
+function savedSecretStoragePolicy(data: Record<string, unknown>): SecretStoragePolicy | null {
   const value = data[SECRET_STORAGE_POLICY_KEY]
   return value === 'keyring' || value === 'plaintext' ? value : null
 }
@@ -48,7 +48,7 @@ export function savedSecretStoragePolicy(data: Record<string, unknown>): SecretS
 export interface SecretInventory {
   encrypted: string[]
   plaintext: string[]
-  /** Neither a string nor absent: never written by setSecret. Migration refuses to touch the file. */
+  /** Neither a string nor absent: never a stored secret. Migration refuses to touch the file. */
   unexpected: string[]
 }
 
@@ -65,71 +65,44 @@ export function secretInventory(data: Record<string, unknown>): SecretInventory 
   return inventory
 }
 
-/** A secret write refused by the saved secret-storage choice. Carries no value. */
-export class SecretStorageRefusedError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'SecretStorageRefusedError'
-  }
-}
-
-/**
- * Why a secret cannot be written right now, or null when it can. A saved
- * `keyring` choice (or none) with no usable keychain refuses: the user never
- * agreed to plain text, and a keychain that is back later must find its
- * ciphertext untouched.
- */
-export function secretWriteRefusal(policy: SecretStoragePolicy | null, keyring: boolean): string | null {
-  if (policy === 'plaintext' || keyring) return null
-  return 'The OS keychain is not available, and ADF Studio does not store secrets unencrypted unless you choose to. ' +
-    'Unlock or set up your keychain and restart Studio, or choose unencrypted storage when Studio asks at launch.'
-}
-
-export function secretStorageView(data: Record<string, unknown>, keyring: boolean, scope: SecretStorageView['scope'] = 'inside-studio'): SecretStorageView {
+export function secretStorageView(data: Record<string, unknown>, keyring: boolean): SecretStorageView {
   const policy = savedSecretStoragePolicy(data) ?? 'keyring'
   const inventory = secretInventory(data)
   return {
     policy,
     keyringAvailable: keyring,
     plaintextSecrets: inventory.plaintext.length,
-    writesBlocked: scope === 'inside-studio' && secretWriteRefusal(policy, keyring) !== null,
     storedSecrets: inventory.plaintext.length + inventory.encrypted.length + inventory.unexpected.length,
-    scope,
   }
 }
 
 /** What Studio must ask at launch, or null when nothing. */
 export interface LaunchChoice {
-  /** `plaintext-found`: secrets stored unencrypted without a saved choice. `no-keyring`: nothing could be saved. */
-  reason: 'plaintext-found' | 'no-keyring'
   keyringAvailable: boolean
   plaintextSecrets: number
   /**
    * The keychain was chosen before (saved, or secrets already encrypted with
-   * it): Studio may also run without it, writing no secrets until it is back.
+   * it): Studio may also run without it.
    */
   keyringChosenBefore: boolean
 }
 
 /**
- * Asked whenever no explicit `plaintext` choice is saved and either secrets
- * are stored unencrypted (even with a working keychain: changing them is the
- * user's call) or Studio will need to save secrets with no keychain to do it.
- * A saved `plaintext` choice is never asked again, even once a keychain
+ * Asked when secrets are stored unencrypted (even with a working keychain:
+ * changing them is the user's call) and no explicit `plaintext` choice is
+ * saved: `plaintextSecrets` is at least 1. A saved `plaintext` choice is never asked again, even once a keychain
  * works: Settings → Identity offers the switch back.
  */
-export function launchChoice(data: Record<string, unknown>, keyring: boolean, opts: { writesSecrets: boolean }): LaunchChoice | null {
+export function launchChoice(data: Record<string, unknown>, keyring: boolean): LaunchChoice | null {
   const policy = savedSecretStoragePolicy(data)
   if (policy === 'plaintext') return null
   const inventory = secretInventory(data)
-  const base = {
+  if (inventory.plaintext.length === 0) return null
+  return {
     keyringAvailable: keyring,
     plaintextSecrets: inventory.plaintext.length,
     keyringChosenBefore: policy === 'keyring' || inventory.encrypted.length > 0,
   }
-  if (inventory.plaintext.length > 0) return { reason: 'plaintext-found', ...base }
-  if (!keyring && opts.writesSecrets) return { reason: 'no-keyring', ...base }
-  return null
 }
 
 // --- Changing the policy -----------------------------------------------------------

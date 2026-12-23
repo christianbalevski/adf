@@ -428,7 +428,7 @@ describe('cancelling a task', () => {
   it('turning the agent off stops its task runs, though the workspace stays open', async () => {
     const { workspace, agent } = await open(newAgentFile(), new MockLLMProvider(), { sandbox: true, enable: ['sys_code'] })
     const completions = countCompletions(agent)
-    agent.setWorkspaceOwnership(false) // as Studio's foreground: the file stays open after Off
+    agent.setWorkspaceOwnership(false) // as with an open document: the file stays open after Off
     try {
       const res = await agent.adfCallHandler!.handleCall('sys_code', { code: slowScript, _async: true })
       const { task_id } = JSON.parse(res.result!) as { task_id: string }

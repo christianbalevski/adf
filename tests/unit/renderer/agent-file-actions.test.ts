@@ -115,7 +115,7 @@ describe('renameAgentFile', () => {
     expect(useEditorTabsStore.getState().activeTabPath).toBe('other.md')
   })
 
-  it('reports the refusal without the "Error: " both backends prefix, and leaves the tab', async () => {
+  it('reports the refusal without the "Error: " prefix of the answer, and leaves the tab', async () => {
     useEditorTabsStore.getState().openTab('a.md', 'x', false)
     api.renameInternalFile.mockResolvedValue({ success: false, error: 'Error: File already exists: b.md' })
 

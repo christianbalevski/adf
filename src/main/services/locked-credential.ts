@@ -1,9 +1,8 @@
 /**
  * Owner credential writes while the agent's credentials envelope is locked
  * in this process (sealed to another owner, or to this owner while the
- * owner identity is not available). One rule for embedded Studio
- * (IDENTITY_SET, PROVIDER_CREDENTIAL_SET), the daemon's credential routes
- * and its path-addressed file ops:
+ * owner identity is not available). One rule for the daemon's credential
+ * routes and its path-addressed file ops:
  *
  * - a plain write is never made silently: it would store a new value
  *   unsealed, or destroy a sealed value nobody here can read;

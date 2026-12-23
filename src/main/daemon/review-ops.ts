@@ -26,7 +26,7 @@ import { autoLockFields, buildConfigSummary, deriveReviewIdentity, isConfigRevie
 import { ProviderChecks } from '../services/provider-checks'
 import type { RuntimeService } from '../runtime/runtime-service'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
-import type { AgentConfigSummary, ProviderConfig } from '../../shared/types/ipc.types'
+import type { AgentConfigSummary, ProviderConfig, ProviderKeyStatus } from '../../shared/types/ipc.types'
 import { canonicalizePath, isSameOrSubPath } from '../utils/tracked-paths'
 import type { DaemonIdentity } from './daemon-identity'
 import { leaseHolderElsewhere, resolveAgentsFolderSync } from './file-ops'
@@ -35,6 +35,7 @@ import { AGENT_LEASED_CODE } from '../runtime/agent-lease'
 export interface ReviewSettings {
   get(key: string): unknown
   set?(key: string, value: unknown): void
+  providerKeyStatus?(provider: ProviderConfig): ProviderKeyStatus | undefined
 }
 
 export interface ReviewDeps {
@@ -61,7 +62,7 @@ export function reviewProviderChecks(settings: ReviewSettings | undefined): Prov
   const key = settings ?? NO_SETTINGS
   let checks = checksBySettings.get(key)
   if (!checks) {
-    checks = new ProviderChecks({ isEnabled: () => settings?.get('providerChecksEnabled') !== false })
+    checks = new ProviderChecks({ isEnabled: () => settings?.get('providerChecksEnabled') !== false, keyStatus: (p) => settings?.providerKeyStatus?.(p) })
     checksBySettings.set(key, checks)
   }
   return checks

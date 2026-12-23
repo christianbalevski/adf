@@ -5,7 +5,7 @@ import {
   elideMiddle,
   sanitizeDisplayBlock,
   splitSkillDocument
-} from '../../../src/renderer/utils/skill-preview'
+} from '../../../src/shared/utils/skill-preview'
 
 /**
  * The decisions the catalog's SKILL.md preview depends on.

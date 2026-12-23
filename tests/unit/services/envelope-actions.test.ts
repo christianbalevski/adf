@@ -1,9 +1,8 @@
 // Characterization of Studio's per-file envelope, attestation and claim
 // handlers (IDENTITY_ENVELOPE_STATUS, _SHARE_SET_PASSWORD,
 // _SHARE_REMOVE_PASSWORD, _UNLOCK_PASSWORD, IDENTITY_ATTESTATIONS_GET,
-// _REISSUE, IDENTITY_CLAIM in ipc/index.ts), written against their bodies
-// before they moved into services/envelope-actions.ts (rule E1). The daemon's
-// owner-envelope routes call the same functions.
+// _REISSUE, IDENTITY_CLAIM): services/envelope-actions.ts, which the daemon's
+// owner-envelope routes call.
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -20,7 +19,7 @@ vi.mock('electron', () => ({
   dialog: {},
 }))
 
-import { SettingsService } from '../../../src/main/services/settings.service'
+import { LegacyStudioSettings } from '../../helpers/legacy-studio-settings'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import {
   claimAgentWorkspace,
@@ -33,13 +32,13 @@ import {
 } from '../../../src/main/services/envelope-actions'
 
 let rootDir: string
-let settings: SettingsService
+let settings: LegacyStudioSettings
 
 beforeEach(() => {
   rootDir = mkdtempSync(join(tmpdir(), 'adf-envelope-actions-'))
   h.userDataDir = join(rootDir, 'userData')
   mkdirSync(h.userDataDir, { recursive: true })
-  settings = new SettingsService()
+  settings = new LegacyStudioSettings()
   settings.getOwnerIdentity().ensureIdentity()
 })
 

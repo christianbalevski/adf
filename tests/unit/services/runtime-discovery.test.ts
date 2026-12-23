@@ -33,7 +33,6 @@ class FakeMdns extends EventEmitter {
     this.announcing = next.announce && this.publishWorks
   }
   async stop(): Promise<void> { this.stops++; this.announcing = false }
-  isAnnouncing(): boolean { return this.announcing }
   isAnnouncingRemote(): boolean { return this.announcing && !!this.current?.remote }
   upsertTailnetDaemon(): void {}
   expireTailnetDaemons(): void {}

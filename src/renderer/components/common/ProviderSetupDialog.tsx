@@ -39,18 +39,19 @@ export function ProviderSetupDialog() {
   const addedIdRef = useRef<string | null>(null)
 
   const m = useProviderManager({ providers, setProviders, defaultProviderId, setDefaultProviderId, flushSave, saveFailure })
-  const { openPicker, closeModal, pick, remove } = m
+  const { openPicker, openRow, closeModal, pick, remove } = m
 
-  // Fresh sheet for every request: read the current list, then open the picker.
+  // Fresh sheet for every request: read the current list, then open the picker,
+  // or the form of the provider the request names (its key is not there).
   useEffect(() => {
     if (!request) return
     let cancelled = false
     addedIdRef.current = null
     setError(null)
-    load().then(() => { if (!cancelled) openPicker() })
+    load().then(() => { if (!cancelled) { if (request.providerId) openRow(request.providerId); else openPicker() } })
       .catch((err) => { if (!cancelled) setError(err instanceof Error ? err.message : String(err)) })
     return () => { cancelled = true }
-  }, [request, load, openPicker])
+  }, [request, load, openPicker, openRow])
 
   const onPick = useCallback((entry: Parameters<typeof pick>[0]) => {
     void pick(entry).then((id) => { addedIdRef.current = id })

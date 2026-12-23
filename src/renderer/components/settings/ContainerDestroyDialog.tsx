@@ -15,8 +15,8 @@ export interface ContainerDestroyRequest {
 /**
  * The question Stop asks before stopping a running container, or null to
  * stop without asking: the shared container while agents use it, and any
- * container another live runtime on this machine uses (`users`, W1-G: an
- * embedded Studio and a daemon share one podman).
+ * container another live runtime on this machine uses (`users`, W1-G: the
+ * runtimes of one machine share one podman).
  */
 export function containerStopConfirmation(container: ContainerSummary, isShared: boolean, activeAgents: string[]): string | null {
   if (!container.running) return null

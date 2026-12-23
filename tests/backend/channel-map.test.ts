@@ -1,8 +1,8 @@
 /**
  * The daemon-backend channel map (src/main/backend/channel-map.ts) against the
  * code it describes: every channel classified once, each entry's kind matching
- * how preload and main use the channel, every listed route documented in the
- * OpenAPI contract, and the gap list doc in step with the map.
+ * how preload and main use the channel, and every listed route documented in
+ * the OpenAPI contract.
  *
  * The compile-time half (`satisfies Record<IpcChannel | RawChannel, …>`) makes
  * an unclassified IPC constant a type error; these checks cover what the type
@@ -17,7 +17,6 @@ import {
   CHANNEL_MAP,
   RAW_CHANNELS,
   channelScope,
-  listChannelGaps,
   type ChannelEntry,
   type ChannelKind,
   type MappedChannel,
@@ -37,15 +36,19 @@ function sourceFiles(dir: string): Array<{ path: string; text: string }> {
 }
 
 const mainFiles = sourceFiles(join(ROOT, 'src', 'main'))
+/** Without the map itself, whose keys look like a handler table's. */
+const handlerFiles = mainFiles.filter((f) => !f.path.endsWith('channel-map.ts'))
 const preload = readFileSync(join(ROOT, 'src', 'shared', 'adf-api.ts'), 'utf8')
 const entries = Object.entries(CHANNEL_MAP) as Array<[MappedChannel, ChannelEntry]>
 const nameOf = new Map<string, string>(Object.entries(IPC).map(([name, value]) => [value, name]))
 
 /** How preload and main actually use an IPC constant. */
-function observedKind(name: string): { kind: ChannelKind; registered: boolean; sent: boolean } {
+function observedKind(name: string): { kind: ChannelKind | 'none'; registered: boolean; sent: boolean } {
   const ref = `IPC\\.${name}\\b`
-  const registered = mainFiles.some((f) => new RegExp(`ipcMain\\.(handle|on)\\(\\s*${ref}`).test(f.text))
-  const sent = mainFiles.some((f) => new RegExp(`\\.send\\(\\s*${ref}`).test(f.text))
+  // ipcMain directly, or a key of a daemon-mode handler table (context.ts DaemonHandlerTable).
+  const registered = handlerFiles.some((f) => new RegExp(`ipcMain\\.(handle|on)\\(\\s*${ref}|\\[${ref}\\]:`).test(f.text))
+  // A window's send, or the output bridge's.
+  const sent = handlerFiles.some((f) => new RegExp(`\\bsend(All)?\\(\\s*${ref}|channel: ${ref}`).test(f.text))
   if (new RegExp(`ipcRenderer\\.invoke\\(\\s*${ref}`).test(preload)) return { kind: 'invoke', registered, sent }
   if (new RegExp(`ipcRenderer\\.send\\(\\s*${ref}`).test(preload)) return { kind: 'send', registered, sent }
   if (new RegExp(`ipcRenderer\\.on\\(\\s*${ref}`).test(preload)) return { kind: 'push', registered, sent }
@@ -103,20 +106,19 @@ describe('channel map', () => {
     expect([...raw].sort()).toEqual([...RAW_CHANNELS].sort())
   })
 
-  it('gives each proxied channel a route, a gap or both, and each proxied push a frame', () => {
+  it('gives each proxied channel a route, and each proxied push a frame', () => {
     const bad: string[] = []
     for (const [channel, entry] of entries) {
       const label = nameOf.get(channel) ?? channel
       if (entry.class === 'local') {
-        if (entry.gaps.length > 0) bad.push(`${label}: local entry with gaps`)
         if (entry.frame) bad.push(`${label}: local entry with a frame`)
         continue
       }
       if (entry.kind === 'push') {
         if (!entry.frame) bad.push(`${label}: push without a client-stream frame`)
         if (entry.routes.length > 0) bad.push(`${label}: push with request routes`)
-      } else if (entry.class === 'proxied' && entry.routes.length === 0 && entry.gaps.length === 0) {
-        bad.push(`${label}: proxied with neither a route nor a gap`)
+      } else if (entry.class === 'proxied' && entry.routes.length === 0) {
+        bad.push(`${label}: proxied without a route`)
       }
       if ((entry.class === 'remote-variant' || entry.class === 'remote-unsupported') && !entry.remote) {
         bad.push(`${label}: ${entry.class} without its remote behaviour`)
@@ -129,47 +131,6 @@ describe('channel map', () => {
     const missing = entries.flatMap(([channel, entry]) =>
       entry.routes.filter((route) => !documented(route)).map((route) => `${nameOf.get(channel) ?? channel}: ${route}`))
     expect(missing).toEqual([])
-  })
-
-  it('keeps docs/design/daemon-backend-gaps.md in step with the map, need by need', () => {
-    const doc = readFileSync(join(ROOT, 'docs', 'design', 'daemon-backend-gaps.md'), 'utf8')
-    // "## W1-D" section -> need -> channel names, from rows "| need | `A`, `B` |".
-    const inDoc = new Map<string, Map<string, string[]>>()
-    for (const part of doc.split(/^## /m).slice(1)) {
-      const ws = /^(W\d-[A-Z])\b/.exec(part)?.[1]
-      if (!ws) continue
-      const rows = new Map<string, string[]>()
-      for (const line of part.split('\n')) {
-        if (!line.startsWith('| ') || line.startsWith('| Need |')) continue
-        const cut = line.lastIndexOf(' | ')
-        const need = line.slice(2, cut).replaceAll('\\|', '|')
-        const channels = [...line.slice(cut).matchAll(/`([^`]+)`/g)].map((m) => m[1]).sort()
-        rows.set(need, channels)
-      }
-      inDoc.set(ws, rows)
-    }
-
-    const inMap = new Map<string, Map<string, string[]>>()
-    for (const g of listChannelGaps()) {
-      const rows = inMap.get(g.ws) ?? new Map<string, string[]>()
-      const list = rows.get(g.need) ?? []
-      const name = nameOf.get(g.channel) ?? g.channel
-      if (!list.includes(name)) list.push(name)
-      rows.set(g.need, list)
-      inMap.set(g.ws, rows)
-    }
-    const flatten = (m: Map<string, Map<string, string[]>>) =>
-      [...m].flatMap(([ws, rows]) => [...rows].map(([need, names]) => `${ws} | ${need} | ${[...names].sort().join(', ')}`)).sort()
-    expect(flatten(inDoc)).toEqual(flatten(inMap))
-  })
-
-  it('keeps embedded side effects out of notes', () => {
-    // A note that describes what embedded mode does is a parity difference;
-    // it belongs in `gaps`, where a workstream owns it.
-    const offenders = entries
-      .filter(([, entry]) => entry.note && /\bembedded\b/i.test(entry.note))
-      .map(([channel, entry]) => `${nameOf.get(channel) ?? channel}: ${entry.note}`)
-    expect(offenders).toEqual([])
   })
 })
 
@@ -203,8 +164,8 @@ describe('runtime scopes (docs/design/multi-runtime.md §4.2)', () => {
   })
 
   it('studio channels registered outside the backend registration go through the guard that refuses a tag', () => {
-    // daemon-mode/index.ts routes its own studio channels (and refuses a tag there); ipc/index.ts is the embedded backend.
-    const exempt = [join('backend', 'daemon-mode', 'index.ts'), join('main', 'ipc', 'index.ts')]
+    // daemon-mode/index.ts routes its own studio channels (and refuses a tag there).
+    const exempt = [join('backend', 'daemon-mode', 'index.ts')]
     const offenders: string[] = []
     for (const f of mainFiles) {
       if (exempt.some((e) => f.path.endsWith(e))) continue

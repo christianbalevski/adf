@@ -16,7 +16,7 @@ import { REMOTE_MODE_HANDLERS } from '../../backend/daemon-mode/remote/handlers'
 import { RemotePicker } from '../../backend/daemon-mode/remote/picker'
 import { InstallProgressRelay } from '../../backend/daemon-mode/mcp/install-progress'
 import { clientSettingsDefaults, type ClientSettingsStore } from '../../backend/daemon-mode/settings'
-import { BackgroundEventBatcher } from '../../ipc/background-event-batch'
+import { BackgroundEventBatcher } from '../../runtime/background-event-batch'
 
 export interface WebTab {
   invoke(channel: string, args: unknown[]): Promise<unknown>
@@ -98,7 +98,7 @@ export async function createWebTab(options: WebTabOptions): Promise<WebTab> {
     const state = status === 'disconnected' ? 'retrying' : status === 'failed' ? 'not-connected' : status
     return {
       current: { id: 'local', kind: 'local', name: 'ADF daemon', url: null, state },
-      next: null, discovery: null,
+      discovery: null,
       rows: [{ id: 'local', kind: 'local', name: 'ADF daemon', state, action: null, url: null, address: null, fingerprint: null, encrypted: false, pairingOpen: false, removable: false, version: options.version }],
     }
   }
@@ -146,8 +146,8 @@ export async function createWebTab(options: WebTabOptions): Promise<WebTab> {
     [IPC.NETWORK_NOTICES_GET]: () => [],
     [IPC.NETWORK_NOTICE_DISMISS]: () => undefined,
     [IPC.BACKEND_SETTINGS_GET]: () => ({
-      active: { mode: 'local', source: 'session', notices: [], sessionReason: 'Connected from a browser.' },
-      configured: { mode: 'local', keepDaemonRunning: true, remoteUrl: null, remoteTokenSaved: false, allowInsecureHttp: false },
+      active: { notices: ['Connected from a browser.'] },
+      configured: { keepDaemonRunning: true, remoteUrl: null, remoteTokenSaved: false, allowInsecureHttp: false },
       remoteUrlProblem: null, encryptionAvailable: false, encryptionUnavailableReason: 'Browser sessions use an HttpOnly cookie.',
       daemon: { connection: connection.state.state, progress: null, message: connection.state.state === 'failed' ? connection.state.message : connection.state.state === 'disconnected' ? connection.state.error ?? null : null, url: null, pid: null, version: options.version, startedBy: null, how: 'attached', localProof: null, trust: null, keychainProblem: null, logFile: null },
     }),

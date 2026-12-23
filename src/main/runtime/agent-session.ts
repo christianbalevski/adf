@@ -1,6 +1,7 @@
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { LLMMessage, ContentBlock } from '../../shared/types/provider.types'
 import type { LoopTokenUsage } from '../../shared/types/adf-v02.types'
+import type { AgentExecutionEvent } from '../../shared/types/ipc.types'
 import { applyFileRefChanges, type FileRefChange } from '../../shared/utils/file-ref'
 import type { FileRefHolder } from '../adf/file-ref-registry'
 
@@ -22,6 +23,20 @@ export interface QueuedContextInjection {
   wake?: boolean
 }
 
+/**
+ * The live event of an injection whose row is already in the loop. It carries
+ * the row's exact text and seq, so a client renders it as a reload does. The
+ * queue drain emits nothing: this is the row's only live event.
+ */
+export function contextInjectedEvent(injection: QueuedContextInjection): AgentExecutionEvent {
+  const { category, origin, key, text, seq } = injection
+  return {
+    type: 'context_injected',
+    payload: { category, origin, ...(key ? { key } : {}), content: text, delivery: 'next_boundary', ...(seq !== undefined ? { seq } : {}) },
+    timestamp: Date.now(),
+  }
+}
+
 export class AgentSession implements FileRefHolder {
   private messages: LLMMessage[] = []
   private workspace: AdfWorkspace
@@ -39,6 +54,13 @@ export class AgentSession implements FileRefHolder {
   // its user tool_result, so the executor drains this queue only immediately
   // before a model request.
   private pendingContextInjections: QueuedContextInjection[] = []
+
+  /** Set by release() until the history is read back: `messages` is empty
+   *  although the stream holds rows. */
+  private released = false
+
+  /** When the in-memory history was last filled or extended (the idle sweep's clock). */
+  lastUsedAt = Date.now()
 
   constructor(workspace: AdfWorkspace) {
     this.workspace = workspace
@@ -74,7 +96,15 @@ export class AgentSession implements FileRefHolder {
   }
 
   addMessage(msg: LLMMessage, meta?: { model?: string; tokens?: LoopTokenUsage }, opts?: { skipLoop?: boolean; seq?: number }): void {
+    // Dispatch reads a released history back before a turn. A caller that
+    // skipped that (or whose read failed) must not start a new history here:
+    // every later request would silently miss the rows before this message.
+    if (this.released) {
+      this.restoreFromLoop()
+      if (opts?.skipLoop && typeof opts.seq === 'number' && this.messages.some(m => m.seq === opts.seq)) return
+    }
     const now = Date.now()
+    this.lastUsedAt = now
     msg.created_at = now
     this.messages.push(msg)
 
@@ -145,7 +175,7 @@ export class AgentSession implements FileRefHolder {
     if (this.pendingLoopWrites.length === 0) return
     // Wrap all inserts in a single transaction to avoid per-INSERT fsync.
     // On failure keep the buffer for a later retry — bare call sites
-    // (executor finally, sweepIdleAgents) must never receive a throw.
+    // (executor finally) must never receive a throw.
     // Collect seq assignments inside the transaction but stamp them only after
     // commit — a rolled-back INSERT's seq must never leak onto a live message.
     const assignments: Array<{ backref: LLMMessage; seq: number }> = []
@@ -278,6 +308,7 @@ export class AgentSession implements FileRefHolder {
    *  context filtering and tool-pair repair, as used by manual compaction. */
   restoreFromLoop(): number {
     const messages = this.workspace.getLoopMessages()
+    this.released = false
     if (messages.length) this.restoreMessages(messages)
     return messages.length
   }
@@ -310,6 +341,8 @@ export class AgentSession implements FileRefHolder {
    *  - Tool_use with no result anywhere (answered with an unknown outcome) */
   restoreMessages(messages: LLMMessage[]): void {
     const undelivered = this.pendingContextInjections
+    this.released = false
+    this.lastUsedAt = Date.now()
     this.messages = []
     this.pendingContextInjections = []
     let hasToolBlocks = false
@@ -501,7 +534,15 @@ export class AgentSession implements FileRefHolder {
     this.messages = this.messages.slice()
   }
 
+  /** Drop the in-memory history while the stream keeps it (the idle sweep).
+   *  The caller has checked that nothing exists only in memory. */
+  release(): void {
+    this.reset()
+    this.released = true
+  }
+
   reset(): void {
+    this.released = false
     this.messages = []
     this.pendingLoopWrites = []
     this.pendingContextInjections = []

@@ -47,7 +47,7 @@ describe('boot window under a dialog (review 4300792043)', () => {
   it('the main window becoming ready does not close the boot window while its dialog is open; the answer does', async () => {
     let answer!: (r: MessageBoxReturnValue) => void
     let parent: BrowserWindow | null = null
-    const pending = showWindowlessMessageBox('daemon version differs', { message: 'ADF daemon version', buttons: ['Restart', 'Inside Studio'] }, {
+    const pending = showWindowlessMessageBox('daemon version differs', { message: 'ADF daemon version', buttons: ['Restart', 'Quit'] }, {
       log: () => {},
       flushLog: () => {},
       parent: (status) => showBootWindow(status),
@@ -69,7 +69,7 @@ describe('closing Studio while a boot dialog is open (review follow-up to c57a89
   it('dismisses the dialog as Cancel, rejects with BootDialogDismissedError and closes the boot window', async () => {
     let parent: BrowserWindow | null = null
     let shownSignal: AbortSignal | undefined
-    const pending = showWindowlessMessageBox('daemon version differs', { message: 'ADF daemon version', buttons: ['Restart', 'Inside Studio'], cancelId: 1 }, {
+    const pending = showWindowlessMessageBox('daemon version differs', { message: 'ADF daemon version', buttons: ['Restart', 'Quit'], cancelId: 1 }, {
       log: () => {},
       flushLog: () => {},
       parent: (status) => showBootWindow(status),

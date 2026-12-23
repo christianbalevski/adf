@@ -10,8 +10,8 @@ import type { ProviderModelCatalog } from '../../../../shared/types/provider.typ
 
 /**
  * The daemon-mode handlers of providers, models and subscription sign-in
- * (tracker W3-B). Results have the embedded handlers' shapes
- * (src/main/ipc/index.ts); the daemon holds every key and session token.
+ * (tracker W3-B). Results have the shapes
+ * the renderer expects (shared/types/ipc.types.ts); the daemon holds every key and session token.
  *
  * Secrets: an app provider's key reaches Studio only as `__redacted__`
  * (GET /settings, §4.2). "Copy app key" sends that placeholder back as an
@@ -40,7 +40,7 @@ export function remoteName(ctx: { remote?: { name(): string } | null }): string 
 /** GET /settings answers provider keys as this (daemon/http-api.ts). */
 export const REDACTED_API_KEY = '__redacted__'
 
-/** The embedded handlers' argument schemas: a bad call is refused the same way, and unknown fields are dropped. */
+/** Argument schemas: a bad call is refused, and unknown fields are dropped. */
 const credentialSetArgs = z.object({ filePath: z.string(), providerId: z.string(), value: z.string() })
 const credentialGetArgs = z.object({ filePath: z.string(), providerId: z.string() })
 const providerAttachArgs = z.object({
@@ -63,7 +63,7 @@ const keySourcesArgs = z.object({
 })
 
 const message = (err: unknown): string => (err instanceof Error ? err.message : String(err))
-/** Embedded answers `String(error)` of a thrown Error: `Error: <message>`. */
+/** `String(error)` of a thrown Error: `Error: <message>`. */
 const errorText = (err: unknown): string => String(new Error(message(err)))
 const codeOf = (err: unknown): string | undefined => {
   const body = err instanceof DaemonError ? (err.body as { code?: unknown } | null) : null
@@ -86,9 +86,8 @@ function lockedOf(err: unknown, purpose: string): { purpose: string; sealed: boo
  * A credential write the daemon refused because the agent's credentials
  * envelope is locked there: the owner chooses Replace (the daemon stores it,
  * discarding a locked sealed value unread, and logs that in the agent's
- * logs) or Cancel, in the dialog embedded Studio shows for the same case
- * (services/locked-credential-dialog.ts). Returns the write's outcome:
- * written, or the cancel sentence (also embedded's).
+ * logs) or Cancel, in a dialog. Returns the write's outcome:
+ * written, or the cancel sentence.
  */
 export async function writeWithLockedChoice(ctx: DaemonModeContext, purpose: string, write: (replace: boolean) => Promise<unknown>): Promise<void> {
   try {
@@ -126,7 +125,7 @@ const GROK_SIGN_IN_HOSTS = ['x.ai', '.x.ai']
  * starting with "." admits subdomains): a daemon, or anything that answers
  * on its port, never makes Studio open another address.
  */
-export async function openSignInPage(url: string, hosts: readonly string[]): Promise<void> {
+async function openSignInPage(url: string, hosts: readonly string[]): Promise<void> {
   let parsed: URL
   try { parsed = new URL(url) } catch { throw new Error('The ADF daemon sent a sign-in address that is not a URL; it was not opened.') }
   const host = parsed.hostname.toLowerCase()
@@ -137,14 +136,14 @@ export async function openSignInPage(url: string, hosts: readonly string[]): Pro
   await shell.openExternal(parsed.toString())
 }
 
-/** One ChatGPT sign-in at a time per Studio, as the embedded auth manager runs one flow. */
+/** One ChatGPT sign-in at a time per Studio. */
 const chatgptFlows = new WeakMap<DaemonModeContext, Promise<{ success: boolean; error?: string }>>()
 
 /**
  * ChatGPT sign-in in relay mode, in both daemon modes: Studio main runs the
  * OAuth callback server on this machine (where the browser is), the daemon
  * keeps the PKCE verifier and exchanges the code, and the tokens are written
- * only by the daemon. Resolves, as embedded does, when the sign-in finished
+ * only by the daemon. Resolves when the sign-in finished
  * or failed (the callback server waits 120 s).
  */
 async function chatgptSignIn(ctx: DaemonModeContext, client: DaemonClient): Promise<{ success: boolean; error?: string }> {
@@ -178,7 +177,7 @@ export const PROVIDER_HANDLERS: DaemonHandlerTable = {
     try {
       answer = await list(args.filePath)
     } catch (err) {
-      // Embedded looks at app providers first and ignores a file it cannot open.
+      // The daemon could not open the file: the app providers alone answer.
       if (!(err instanceof DaemonError) || err.status !== 400 || !args.filePath) throw err
       answer = await list(undefined)
     }
@@ -312,7 +311,7 @@ export const PROVIDER_HANDLERS: DaemonHandlerTable = {
   },
 
   // --- Grok (device code) ----------------------------------------------------------------
-  /** The daemon polls xAI for the approval; Studio opens the approval page in this machine's browser, as embedded does. */
+  /** The daemon polls xAI for the approval; Studio opens the approval page in this machine's browser. */
   [IPC.GROK_AUTH_START]: async (ctx) => {
     try {
       const client = await ctx.ready()
@@ -362,7 +361,7 @@ export const PROVIDER_HANDLERS: DaemonHandlerTable = {
     } catch (err) {
       const body = err instanceof DaemonError ? (err.body as { code?: unknown; installUrl?: unknown } | null) : null
       if (ctx.mode === 'local' && body?.code === 'claude_code_not_installed' && typeof body.installUrl === 'string') {
-        // The daemon host is this machine: say it as embedded does.
+        // The daemon host is this machine: no host is named.
         return { success: false, error: `Claude Code is not installed. Install it (${body.installUrl}), then sign in with Claude.` }
       }
       return { success: false, error: message(err) }
@@ -382,7 +381,7 @@ export const PROVIDER_HANDLERS: DaemonHandlerTable = {
       const client = await ctx.ready()
       const code = args?.code ?? ''
       if (!code.trim()) {
-        // The daemon refuses a blank code before it looks for a sign-in; embedded looks first.
+        // The daemon refuses a blank code before it looks for a sign-in; a missing sign-in is said first.
         const status = await client.request<{ flowPending?: boolean }>('GET', '/auth/claude/status')
         return { success: false, error: status.flowPending ? 'Paste the code shown on the Claude sign-in page.' : 'No Claude sign-in is in progress.' }
       }

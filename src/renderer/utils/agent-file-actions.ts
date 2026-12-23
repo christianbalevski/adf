@@ -96,7 +96,7 @@ export function renameAgentFile(from: string, to: string): Promise<boolean> {
     if (there?.isDirty || there?.conflict) throw new Error(`${to} is open with unsaved text. Close its tab first.`)
     const view = captureAgentView()
     const result = await api.renameInternalFile(from, to)
-    // Both backends answer String(err): "Error: File already exists: …".
+    // The answer is String(err): "Error: File already exists: …".
     if (!result.success) throw new Error(result.error?.replace(/^Error: /, '') || 'the rename was refused')
     if (!isCurrentAgentView(view)) return
     useEditorTabsStore.getState().renameTabPath(from, to)

@@ -248,8 +248,7 @@ export function registerFleetRoutes(server: FastifyInstance, ctx: DaemonRouteCon
   server.get<{ Querystring: { baseUrl?: string; path?: string } }>('/network/peers/shared-file', async (request) =>
     fetchPeerSharedFile(request.query.baseUrl, request.query.path))
 
-  // Studio's teardownRuntime({ disposeMode: 'emergency' }) on the daemon:
-  // close the runtime gate first and hold it closed until the Kill is done
+  // Kill: close the runtime gate first and hold it closed until the Kill is done
   // (RuntimeGate.beginKill: every start and load in between is refused; the
   // next deliberate start after it reopens the gate), mesh off (not
   // persisted), every agent unloaded at once, WS connections, mesh server,

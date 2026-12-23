@@ -12,14 +12,13 @@
  *
  * | Class | Meaning |
  * |---|---|
- * | `local` | Electron-only (dialogs, window, updater, spellcheck, shell, drag, orbital cache, firewall) or a stub with no backend state. One implementation, shared by both modes. `routes` lists daemon state the handler still reads. |
- * | `proxied` | Daemon mode forwards to the daemon routes in `routes`, plus the routes the `gaps` workstreams add. The same implementation serves `local` and `remote`. |
+ * | `local` | Electron-only (dialogs, window, updater, spellcheck, shell, drag, orbital cache, firewall) or a stub with no backend state. `routes` lists daemon state the handler still reads. |
+ * | `proxied` | The handler forwards to the daemon routes in `routes`. The same implementation serves `local` and `remote`. |
  * | `remote-variant` | The `local`-mode implementation (daemon routes, Electron APIs, or both) does not work across machines; `remote` needs the different implementation in `remote` (§9.3). |
  * | `remote-unsupported` | Works in `local` mode; in `remote` the handler returns a typed error the renderer already displays, worded as in `remote`. |
  *
  * Kinds: `invoke` (renderer `ipcRenderer.invoke`), `send` (renderer
- * `ipcRenderer.send`), `push` (main `webContents.send`), `none` (defined in
- * `IPC` but neither registered, sent nor exposed in preload).
+ * `ipcRenderer.send`), `push` (main `webContents.send`).
  *
  * Routes are written as `METHOD /path` with `:param`, exactly as registered
  * and documented in docs/daemon/openapi.json (tests/backend/channel-map.test.ts
@@ -30,16 +29,12 @@
  * neither loaded nor held) MUST first be held as a document (W2-B) or reached
  * through a path-addressed file route (`/files/agent*`, W1-E).
  *
- * A `gaps` entry names the workstream that adds what the daemon lacks today
- * (docs/design/daemon-backend-tracker.md §4). The same list, grouped by
- * workstream, is docs/design/daemon-backend-gaps.md; the test keeps the two in
- * step. Proxied push channels name the client-stream frame (D5) that feeds
- * them in `frame`; the event bridge (W2-C) maps frames to pushes.
+ * Proxied push channels name the client-stream frame (D5) that feeds them in
+ * `frame`; the event bridge (daemon-mode/event-bridge.ts) maps frames to
+ * pushes.
  *
- * Every embedded side effect a daemon-mode handler does not reproduce from
- * existing routes is a gap, never a `note`. A note states what the daemon-mode
- * handler itself does in Studio main, or a verified daemon fact; the test
- * rejects a note that describes embedded behaviour.
+ * A note states what the handler itself does in Studio main, or a verified
+ * daemon fact.
  */
 
 import { IPC, type IpcChannel } from '../../shared/constants/ipc-channels'
@@ -49,12 +44,12 @@ import { IPC, type IpcChannel } from '../../shared/constants/ipc-channels'
  * `webContents.send('…')` or `ipcMain.handle('…')` in src/main fails
  * tests/backend/channel-map.test.ts until it is listed here and classified.
  */
-export const RAW_CHANNELS = ['stdlib-install-progress'] as const
+export const RAW_CHANNELS = [] as const
 export type RawChannel = (typeof RAW_CHANNELS)[number]
 export type MappedChannel = IpcChannel | RawChannel
 
-export type ChannelClass = 'local' | 'proxied' | 'remote-variant' | 'remote-unsupported'
-export type ChannelKind = 'invoke' | 'send' | 'push' | 'none'
+type ChannelClass = 'local' | 'proxied' | 'remote-variant' | 'remote-unsupported'
+export type ChannelKind = 'invoke' | 'send' | 'push'
 
 /**
  * Runtime scope (docs/design/multi-runtime.md §4.2):
@@ -65,15 +60,7 @@ export type ChannelKind = 'invoke' | 'send' | 'push' | 'none'
  * | `studio` | `local` | Refused: an invoke rejects with "This call has no runtime."; a send is dropped and logged |
  * | `aggregate` | listed | Untagged; entries carry `runtimeId`, omitted for the primary runtime |
  */
-export type ChannelScope = 'runtime' | 'studio' | 'aggregate'
-
-/** Workstreams that add daemon routes, producers or behaviour a channel needs. */
-export type GapWorkstream = 'W1-A' | 'W1-B' | 'W1-C' | 'W1-D' | 'W1-E' | 'W2-A' | 'W2-B' | 'W2-C' | 'W3-A'
-
-export interface ChannelGap {
-  ws: GapWorkstream
-  need: string
-}
+type ChannelScope = 'runtime' | 'studio' | 'aggregate'
 
 export interface ChannelEntry {
   class: ChannelClass
@@ -83,24 +70,22 @@ export interface ChannelEntry {
   routes: readonly string[]
   /** Proxied push: the client-stream frame (D5) it is fed from: `executor`, `host` or `push:<topic>`. */
   frame?: string
-  gaps: readonly ChannelGap[]
   /** Remote-mode behaviour where it differs from `local` mode. */
   remote?: string
   note?: string
 }
 
 interface EntryOpts {
-  gaps?: readonly ChannelGap[]
   frame?: string
   note?: string
 }
 
 function local(kind: ChannelKind, note?: string, opts: { reads?: readonly string[]; remote?: string } = {}): ChannelEntry {
-  return { class: 'local', kind, scope: 'studio', routes: opts.reads ?? [], gaps: [], ...(opts.remote ? { remote: opts.remote } : {}), ...(note ? { note } : {}) }
+  return { class: 'local', kind, scope: 'studio', routes: opts.reads ?? [], ...(opts.remote ? { remote: opts.remote } : {}), ...(note ? { note } : {}) }
 }
 
 function proxied(kind: ChannelKind, routes: readonly string[], opts: EntryOpts = {}): ChannelEntry {
-  return { class: 'proxied', kind, scope: 'runtime', routes, gaps: opts.gaps ?? [], ...(opts.frame ? { frame: opts.frame } : {}), ...(opts.note ? { note: opts.note } : {}) }
+  return { class: 'proxied', kind, scope: 'runtime', routes, ...(opts.frame ? { frame: opts.frame } : {}), ...(opts.note ? { note: opts.note } : {}) }
 }
 
 function variant(kind: ChannelKind, routes: readonly string[], remote: string, opts: EntryOpts = {}): ChannelEntry {
@@ -120,8 +105,6 @@ function onRuntime(entry: ChannelEntry): ChannelEntry {
 function unsupported(kind: ChannelKind, routes: readonly string[], remote: string, opts: EntryOpts = {}): ChannelEntry {
   return { ...proxied(kind, routes, opts), class: 'remote-unsupported', remote }
 }
-
-// Gaps shared by many channels.
 
 /** Lifetime burn totals live in the client key fleetMapState.burnTotals (§4.1). */
 const BURN_HYDRATE = 'Once per session, POST /fleet/burn/hydrate with the client key fleetMapState.burnTotals.'
@@ -212,10 +195,10 @@ export const CHANNEL_MAP = {
   [IPC.APPROVALS_RESOLVE]: proxied('invoke', ['POST /approvals/resolve']),
   [IPC.APPROVALS_CHANGED]: aggregate(proxied('push', [], {
     frame: 'push:approvals',
-    note: 'Sent to every window, not only the first (ipc/index.ts:1938).',
+    note: 'Sent to every window, not only the first.',
   })),
   [IPC.APPROVALS_GET_INPUT]: proxied('invoke', ['GET /approvals/input'], { note: 'Unwraps { input }; {} answers undefined.' }),
-  [IPC.APPROVALS_REVEAL]: aggregate(local('push', 'Studio native notifier and menu bar click. In daemon mode the notifier is fed from the approvals frames.')),
+  [IPC.APPROVALS_REVEAL]: aggregate(local('push', 'Studio native notifier (fed from the approvals frames) and menu bar click.')),
   [IPC.APPROVALS_GET_PENDING_REVEAL]: local('invoke', 'Reveal queued in Studio main for a loading renderer.'),
 
   [IPC.AGENT_ASK_RESPOND]: proxied('invoke', ['POST /agents/:id/asks/:requestId/respond'], { note: 'Forwards `answers` (one per question); 400 invalid_answers answers { success: false, error } and the ask stays pending.' }),
@@ -264,9 +247,8 @@ export const CHANNEL_MAP = {
   [IPC.MESH_EVENT]: proxied('push', [], {
     frame: 'push:mesh',
   }),
-  [IPC.MESH_DEBUG]: local('none', 'Defined in IPC; never registered, sent or exposed in preload.'),
   [IPC.MESH_GET_RECENT_TOOLS]: proxied('invoke', ['GET /fleet/recent-tools']),
-  [IPC.MESH_PENDING_INTERACTIONS]: proxied('invoke', ['GET /approvals/interactions'], { note: 'No Studio renderer consumer (ipc/index.ts:5899).' }),
+  [IPC.MESH_PENDING_INTERACTIONS]: proxied('invoke', ['GET /approvals/interactions'], { note: 'No Studio renderer consumer.' }),
   [IPC.MESH_FLEET_STATUS]: proxied('invoke', ['GET /fleet/status']),
   [IPC.MESH_TOKEN_BURN]: proxied('invoke', ['GET /fleet/burn', 'POST /fleet/burn/hydrate'], { note: BURN_HYDRATE }),
   [IPC.MESH_MAP_POLL]: proxied('invoke', ['GET /fleet/map', 'POST /fleet/burn/hydrate'], { note: BURN_HYDRATE }),
@@ -543,18 +525,18 @@ export const CHANNEL_MAP = {
   [IPC.APP_UPDATE_DOWNLOAD]: local('invoke', 'Registered in services/app-updater.service.ts.'),
   [IPC.APP_UPDATE_INSTALL]: local('invoke', 'Registered in services/app-updater.service.ts.'),
   [IPC.SPELLCHECK_DOWNLOAD]: local('invoke', 'Registered in services/spellcheck-dictionaries.service.ts; writes the client key spellcheckDownloadsEnabled.'),
-  [IPC.ORBITAL_CACHE_GET]: local('invoke', 'Registered in ipc/orbital-cache.ts; cache under Studio userData.'),
-  [IPC.ORBITAL_CACHE_PUT]: local('invoke', 'Registered in ipc/orbital-cache.ts; cache under Studio userData.'),
+  [IPC.ORBITAL_CACHE_GET]: local('invoke', 'Registered in backend/orbital-cache.ts; cache under Studio userData.'),
+  [IPC.ORBITAL_CACHE_PUT]: local('invoke', 'Registered in backend/orbital-cache.ts; cache under Studio userData.'),
 
   // --- Settings → Connections (W0-E) --------------------------------------------
-  [IPC.BACKEND_SETTINGS_GET]: local('invoke', 'Registered in backend/backend-settings-ipc.ts in both modes; reads studio-backend.json.'),
-  [IPC.STUDIO_SECRET_STORAGE_GET]: local('invoke', 'How Studio stores its own secrets in its settings file (secret-storage-ipc.ts): SettingsService Inside Studio, the file itself otherwise; null when Studio holds none and no plain-text choice is saved. No values.'),
-  [IPC.STUDIO_SECRET_STORAGE_USE_KEYRING]: local('invoke', 'Encrypt Studio\'s plain-text secrets with the keychain and save that choice, in one verified swap (chooseKeyringStorage). Studio\'s own file in every mode; never the daemon\'s store.'),
-  [IPC.BACKEND_SETTINGS_SET]: local('invoke', 'Registered in backend/backend-settings-ipc.ts in both modes; writes studio-backend.json (token as safe:).'),
-  [IPC.BACKEND_RESTART_STUDIO]: local('invoke', 'Registered in backend/backend-settings-ipc.ts in every mode: relaunchStudio (boot-handover.ts), then the normal quit path.'),
+  [IPC.BACKEND_SETTINGS_GET]: local('invoke', 'Registered in backend/backend-settings-ipc.ts; reads studio-backend.json.'),
+  [IPC.STUDIO_SECRET_STORAGE_GET]: local('invoke', 'How Studio stores its own secrets in its settings file (secret-storage-ipc.ts); null when Studio holds none and no plain-text choice is saved. No values.'),
+  [IPC.STUDIO_SECRET_STORAGE_USE_KEYRING]: local('invoke', 'Encrypt Studio\'s plain-text secrets with the keychain and save that choice, in one verified swap (chooseKeyringStorage). Studio\'s own file; never the daemon\'s store.'),
+  [IPC.BACKEND_SETTINGS_SET]: local('invoke', 'Registered in backend/backend-settings-ipc.ts; writes studio-backend.json (token as safe:).'),
+  [IPC.BACKEND_RESTART_STUDIO]: local('invoke', 'Registered in backend/backend-settings-ipc.ts: relaunchStudio (boot-handover.ts), then the normal quit path.'),
 
   // --- Remote access (remote-access.md §9.1) --------------------------------
-  // Registered in every mode in backend/remote-access-ipc.ts. The host
+  // Registered in backend/remote-access-ipc.ts. The host
   // channels answer { ok: false, code: 'unavailable' } outside local mode;
   // in local mode they call the daemon's /remote-access routes (§11.2) with
   // the master token and the local proof (routes listed in the notes until
@@ -577,42 +559,41 @@ export const CHANNEL_MAP = {
   [IPC.REMOTE_PAIR_CANCEL]: local('invoke', 'Stops the pairing flow here.'),
   [IPC.REMOTE_PAIR_STATE]: local('push', 'Pairing progress and errors; never the code or the token.'),
   [IPC.CONNECTION_LIST]: local('invoke', 'Settings → Connections (settings-scopes.md §5): Local, the saved connections (cli-remotes.json, studio-backend.json) and the computers found; for the window that asks. No token.'),
-  [IPC.CONNECTION_USE]: local('invoke', 'Local or Inside Studio (legacy): saves the mode in studio-backend.json for the next launch (multi-runtime.md §7.2); no restart. A saved connection is refused: it is connected while it is saved.'),
   [IPC.CONNECTION_ADD]: local('invoke', 'Add connection with a token: /remote/hello on the other computer, the pinned-fingerprint check, then the version handshake; saved to cli-remotes.json and the keychain, or without a fingerprint to studio-backend.json. Never returns the token.'),
   [IPC.CONNECTION_REMOVE]: local('invoke', 'Remove after a native confirmation: forgets the address and token (adf remotes forget), or the remote URL of studio-backend.json.'),
   [IPC.CONNECTION_CHANGED]: aggregate(local('push', 'The list and the connection state, pushed on a change (discovery, pairing, Add, Remove, the connection of a runtime).')),
   [IPC.RUNTIMES_MOVED]: local('push', 'The ids of the set that are the same computer under another id now, and those that are another computer, from cli-remotes.json; sent before the list that follows, so the main window re-keys what it keeps per agent.'),
-  [IPC.NETWORK_STATUS_GET]: local('invoke', 'This computer\'s network for Settings → Networking (lan-reach.ts, the firewall probe), read in Studio main; remote mode answers available: false.'),
-  [IPC.NETWORK_ALLOW]: local('invoke', 'Allow on this network: local mode POST /remote-access/networks; with no daemon Studio main writes remote-access.json allowedNetworks and re-syncs the mesh; remote mode refuses.'),
+  [IPC.NETWORK_STATUS_GET]: local('invoke', 'This computer\'s network for Settings → Networking (lan-reach.ts, the firewall probe), read in Studio main.'),
+  [IPC.NETWORK_ALLOW]: local('invoke', 'Allow on this network: POST /remote-access/networks.'),
   [IPC.NETWORK_NOTICES_GET]: local('invoke', 'The "<Service> paused on <network>." notices on screen now, for a window that opens after they were pushed.'),
   [IPC.NETWORK_NOTICE_DISMISS]: local('invoke', 'Dismiss on a notice: it goes and is not shown again this session.'),
   [IPC.NETWORK_NOTICES_CHANGED]: local('push', 'The notices list, pushed when one is shown, dismissed, allowed or withdrawn; non-modal, never a dialog.'),
-  [IPC.WINDOW_OPEN_AGENT]: local('invoke', 'Registered in main/index.ts in daemon mode only: opens or focuses the agent\'s window (agent-windows.md), its own client session. Inside Studio never offers it.'),
-  [IPC.WINDOW_CLOSE]: local('invoke', 'Registered in main/index.ts in daemon mode: closes the asking agent window (Close Agent, a cancelled open); the main window is never closed this way.'),
-  [IPC.WINDOW_OPEN_FAILED]: local('invoke', 'Registered in main/index.ts in daemon mode: the asking agent window could not open its agent, so it is not saved for the next launch.'),
-  [IPC.WINDOW_OPEN_SETTINGS]: local('invoke', 'Registered in main/index.ts in daemon mode: focuses the main window and opens Settings there, at a section.'),
-  [IPC.WINDOW_STASH_DONE]: local('invoke', 'Registered in main/index.ts in daemon mode: the asking agent window kept its unsaved text before a restart.'),
-  [IPC.WINDOW_QUEUE_SYNC]: local('invoke', 'Registered in main/index.ts in daemon mode: the queued messages of the asking agent window, held in main for the main window.'),
-  [IPC.WINDOW_QUEUE_GET]: local('invoke', 'Registered in main/index.ts in daemon mode: the queued messages main holds for the asking agent window, which a reloaded page takes back before it mirrors again.'),
-  [IPC.QUEUE_HANDOVER_TAKE]: local('invoke', 'Registered in main/index.ts in daemon mode: the queued messages of closed agent windows, taken once by the main window.'),
+  [IPC.WINDOW_OPEN_AGENT]: local('invoke', 'Registered in main/index.ts: opens or focuses the agent\'s window (agent-windows.md), its own client session.'),
+  [IPC.WINDOW_CLOSE]: local('invoke', 'Registered in main/index.ts: closes the asking agent window (Close Agent, a cancelled open); the main window is never closed this way.'),
+  [IPC.WINDOW_OPEN_FAILED]: local('invoke', 'Registered in main/index.ts: the asking agent window could not open its agent, so it is not saved for the next launch.'),
+  [IPC.WINDOW_OPEN_SETTINGS]: local('invoke', 'Registered in main/index.ts: focuses the main window and opens Settings there, at a section.'),
+  [IPC.WINDOW_STASH_DONE]: local('invoke', 'Registered in main/index.ts: the asking agent window kept its unsaved text before a restart.'),
+  [IPC.WINDOW_QUEUE_SYNC]: local('invoke', 'Registered in main/index.ts: the queued messages of the asking agent window, held in main for the main window.'),
+  [IPC.WINDOW_QUEUE_GET]: local('invoke', 'Registered in main/index.ts: the queued messages main holds for the asking agent window, which a reloaded page takes back before it mirrors again.'),
+  [IPC.QUEUE_HANDOVER_TAKE]: local('invoke', 'Registered in main/index.ts: the queued messages of closed agent windows, taken once by the main window.'),
   [IPC.QUEUE_HANDOVER_READY]: local('push', 'Studio main tells the main window that a closed agent window left queued messages.'),
-  [IPC.WINDOW_LIST_AGENTS]: local('invoke', 'Registered in main/index.ts in daemon mode: the agents open in agent windows ({filePath, agentId}), for the sidebar marker.'),
+  [IPC.WINDOW_LIST_AGENTS]: local('invoke', 'Registered in main/index.ts: the agents open in agent windows ({filePath, agentId}), for the sidebar marker.'),
   [IPC.WINDOW_AGENTS_CHANGED]: aggregate(local('push', 'Studio main sends the main window the agents open in agent windows when a window opens, closes or fails to open its agent.')),
-  [IPC.MENU_ACTION_TAKE_PENDING]: local('invoke', 'Registered in main/index.ts in daemon mode: the menu actions sent while the page loaded; the call marks the page as listening.'),
+  [IPC.MENU_ACTION_TAKE_PENDING]: local('invoke', 'Registered in main/index.ts: the menu actions sent while the page loaded; the call marks the page as listening.'),
   [IPC.APPEARANCE_CHANGED]: local('push', 'Studio main sends the appearance keys a window saved to every other window.'),
   [IPC.NETWORK_FORGET]: local('invoke', 'Remove an allowed network: local mode DELETE /remote-access/networks/:id; with no daemon Studio main writes remote-access.json and re-syncs the mesh; remote mode refuses.'),
 
   // --- Remote mode: daemon-side picker (W4-B) -------------------------------
   [IPC.REMOTE_PICKER_REQUEST]: onRuntime(local('push', 'Studio main asks the renderer for a daemon-side pick (remote/picker.ts); the answer comes back on REMOTE_PICKER_RESPOND.')),
-  [IPC.REMOTE_PICKER_RESPOND]: onRuntime(local('invoke', 'Settles the pick remote/picker.ts is waiting for; reads no daemon state. Outside daemon mode it answers false (backend-settings-ipc.ts).')),
-  [IPC.REMOTE_FS_BROWSE]: proxied('invoke', ['GET /fs/browse'], { note: 'Answers { error, code } instead of rejecting, so the picker shows it. Outside daemon mode it answers an error (backend-settings-ipc.ts).' }),
-  [IPC.REMOTE_FS_MKDIR]: proxied('invoke', ['POST /fs/folders'], { note: 'The picker\'s New folder. Answers { error, code } instead of rejecting. Outside daemon mode it answers an error (backend-settings-ipc.ts).' }),
+  [IPC.REMOTE_PICKER_RESPOND]: onRuntime(local('invoke', 'Settles the pick remote/picker.ts is waiting for; reads no daemon state.')),
+  [IPC.REMOTE_FS_BROWSE]: proxied('invoke', ['GET /fs/browse'], { note: 'Answers { error, code } instead of rejecting, so the picker shows it.' }),
+  [IPC.REMOTE_FS_MKDIR]: proxied('invoke', ['POST /fs/folders'], { note: 'The picker\'s New folder. Answers { error, code } instead of rejecting.' }),
 
   // --- Recovery copies of unsaved text (W3-F) ---------------------------------
-  [IPC.RECOVERY_STASH]: local('invoke', 'Registered in backend/edit-recovery.ts in both modes; writes <userData>/recovered.'),
-  [IPC.RECOVERY_LIST]: local('invoke', 'Registered in backend/edit-recovery.ts in both modes.'),
-  [IPC.RECOVERY_ARCHIVE]: local('invoke', 'Registered in backend/edit-recovery.ts in both modes.'),
-  [IPC.RECOVERY_REVEAL]: local('invoke', 'Registered in backend/edit-recovery.ts in both modes; opens the folder on this machine.'),
+  [IPC.RECOVERY_STASH]: local('invoke', 'Registered in backend/edit-recovery.ts; writes <userData>/recovered.'),
+  [IPC.RECOVERY_LIST]: local('invoke', 'Registered in backend/edit-recovery.ts.'),
+  [IPC.RECOVERY_ARCHIVE]: local('invoke', 'Registered in backend/edit-recovery.ts.'),
+  [IPC.RECOVERY_REVEAL]: local('invoke', 'Registered in backend/edit-recovery.ts; opens the folder on this machine.'),
 
   // --- Overview, emergency stop, identity drafts -----------------------------
   [IPC.AGENT_VITALS]: proxied('invoke', ['GET /fleet/vitals']),
@@ -623,23 +604,9 @@ export const CHANNEL_MAP = {
   [IPC.IDENTITY_DRAFT_DISCARD]: proxied('invoke', ['DELETE /identity/drafts/:draftId'], { note: 'Unwraps { discarded }.' }),
 
   // --- Raw string channels ---------------------------------------------------
-  'stdlib-install-progress': local('push', 'Dead push: no preload or renderer listener. Daemon mode sends nothing.'),
 } satisfies Record<MappedChannel, ChannelEntry>
-
-export function channelEntry(channel: MappedChannel): ChannelEntry {
-  return CHANNEL_MAP[channel]
-}
 
 /** The scope of a channel (§4.2); null for a string that is not in the map. */
 export function channelScope(channel: string): ChannelScope | null {
   return (CHANNEL_MAP as Record<string, ChannelEntry>)[channel]?.scope ?? null
-}
-
-/** Every gap in the map, one row per (channel, gap). */
-export function listChannelGaps(): Array<{ channel: MappedChannel; ws: GapWorkstream; need: string }> {
-  const rows: Array<{ channel: MappedChannel; ws: GapWorkstream; need: string }> = []
-  for (const [channel, entry] of Object.entries(CHANNEL_MAP) as Array<[MappedChannel, ChannelEntry]>) {
-    for (const g of entry.gaps) rows.push({ channel, ws: g.ws, need: g.need })
-  }
-  return rows
 }

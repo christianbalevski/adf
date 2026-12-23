@@ -328,7 +328,7 @@ describe('AgentRuntimeBuilder', () => {
 
     try {
       expect(agent.adapterManager?.getStatus('telegram')).toBe('error')
-      expect(agent.adapterManager?.getState('telegram')?.error).toContain('Missing TELEGRAM_BOT_TOKEN')
+      expect(agent.adapterManager?.getStates().find((s) => s.type === 'telegram')?.error).toContain('Missing TELEGRAM_BOT_TOKEN')
     } finally {
       await agent.disposeAsync()
     }

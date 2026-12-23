@@ -82,8 +82,8 @@ function makePair(opts: {
   const mesh = new MeshManager([base])
   mesh.enableMesh()
 
-  mesh.registerServableAgent(senderFile, sender.workspace.getAgentConfig(), sender.registry, sender.workspace, sender.session, sender.executor)
-  mesh.registerServableAgent(recipientFile, recipient.workspace.getAgentConfig(), recipient.registry, recipient.workspace, recipient.session, recipient.executor)
+  mesh.registerServableAgent(senderFile, sender.workspace.getAgentConfig(), sender.registry, sender.workspace, sender.executor)
+  mesh.registerServableAgent(recipientFile, recipient.workspace.getAgentConfig(), recipient.registry, recipient.workspace, recipient.executor)
 
   const dispose = () => {
     try { mesh.unregisterAgent(senderFile) } catch { /* idempotent */ }
@@ -247,9 +247,9 @@ describe('agent_discover visibility filtering', () => {
 
     const mesh = new MeshManager([base])
     mesh.enableMesh()
-    mesh.registerServableAgent(callerFile, caller.workspace.getAgentConfig(), caller.registry, caller.workspace, caller.session, caller.executor)
-    mesh.registerServableAgent(okFile, ok.workspace.getAgentConfig(), ok.registry, ok.workspace, ok.session, ok.executor)
-    mesh.registerServableAgent(offFile, off.workspace.getAgentConfig(), off.registry, off.workspace, off.session, off.executor)
+    mesh.registerServableAgent(callerFile, caller.workspace.getAgentConfig(), caller.registry, caller.workspace, caller.executor)
+    mesh.registerServableAgent(okFile, ok.workspace.getAgentConfig(), ok.registry, ok.workspace, ok.executor)
+    mesh.registerServableAgent(offFile, off.workspace.getAgentConfig(), off.registry, off.workspace, off.executor)
 
     try {
       const dir = mesh.getDirectoryForAgent(callerFile)
@@ -287,8 +287,8 @@ describe('agent_discover visibility filtering', () => {
 
     const mesh = new MeshManager([base])
     mesh.enableMesh()
-    mesh.registerServableAgent(callerFile, caller.workspace.getAgentConfig(), caller.registry, caller.workspace, caller.session, caller.executor)
-    mesh.registerServableAgent(otherFile, other.workspace.getAgentConfig(), other.registry, other.workspace, other.session, other.executor)
+    mesh.registerServableAgent(callerFile, caller.workspace.getAgentConfig(), caller.registry, caller.workspace, caller.executor)
+    mesh.registerServableAgent(otherFile, other.workspace.getAgentConfig(), other.registry, other.workspace, other.executor)
 
     try {
       expect(mesh.getDirectoryForAgent(callerFile)).toEqual([])
@@ -318,8 +318,8 @@ describe('hasAgentOfTier / hasAnyReachableAgent', () => {
 
     const mesh = new MeshManager([base])
     mesh.enableMesh()
-    mesh.registerServableAgent(aFile, a.workspace.getAgentConfig(), a.registry, a.workspace, a.session, a.executor)
-    mesh.registerServableAgent(bFile, b.workspace.getAgentConfig(), b.registry, b.workspace, b.session, b.executor)
+    mesh.registerServableAgent(aFile, a.workspace.getAgentConfig(), a.registry, a.workspace, a.executor)
+    mesh.registerServableAgent(bFile, b.workspace.getAgentConfig(), b.registry, b.workspace, b.executor)
 
     try {
       expect(mesh.hasAgentOfTier('lan')).toBe(true)
@@ -344,7 +344,7 @@ describe('hasAgentOfTier / hasAnyReachableAgent', () => {
     })
     const mesh = new MeshManager([base])
     mesh.enableMesh()
-    mesh.registerServableAgent(file, ghost.workspace.getAgentConfig(), ghost.registry, ghost.workspace, ghost.session, ghost.executor)
+    mesh.registerServableAgent(file, ghost.workspace.getAgentConfig(), ghost.registry, ghost.workspace, ghost.executor)
     try {
       expect(mesh.hasAnyReachableAgent()).toBe(false)
     } finally {

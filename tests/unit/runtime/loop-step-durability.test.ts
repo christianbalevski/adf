@@ -449,8 +449,8 @@ describe('write-through loop persistence (AgentSession unit)', () => {
       session.addMessage({ role: 'user', content: [{ type: 'text', text: 'entry-A' }] })
       session.addMessage({ role: 'assistant', content: [{ type: 'text', text: 'entry-B' }] })
 
-      // The retry-flush itself fails — bare call sites (executor finally,
-      // sweepIdleAgents) must not receive a throw, and the buffer survives.
+      // The retry-flush itself fails — bare call sites (executor finally)
+      // must not receive a throw, and the buffer survives.
       const txSpy = vi.spyOn(workspace, 'transaction').mockImplementationOnce(() => {
         throw new Error('SQLITE_BUSY: database is locked')
       })

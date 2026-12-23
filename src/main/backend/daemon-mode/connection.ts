@@ -170,10 +170,10 @@ export class DaemonConnection {
           this.log.log(`[Backend] The connector stopped: ${CLOSED_CONNECTION}`)
           throw new BackendNotConnectedError(`Studio is not connected to an ADF daemon: ${CLOSED_CONNECTION}`)
         }
-        if (err instanceof Error && err.name === 'SwitchToEmbeddedError') {
-          // The user chose embedded for this session (§8.2): Studio is restarting, no failure dialog.
+        if (err instanceof Error && err.name === 'StudioQuittingError') {
+          // The user chose to quit (§8.2 version mismatch): no failure dialog.
           this.log.log(`[Backend] ${message}`)
-          this.set({ state: 'connecting', progress: 'Restarting Studio to run agents inside Studio…' })
+          this.set({ state: 'connecting', progress: 'Quitting Studio…' })
           throw new BackendNotConnectedError(message)
         }
         this.log.error(`[Backend] No ADF daemon for this session: ${message}`)

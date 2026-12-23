@@ -114,7 +114,7 @@ describe('POST /agents/create without load (FILE_CREATE, FILE_CREATE_QUICK, MESH
     expect(runtime.listOpenDocuments()).toEqual([])
     expect(existsSync(closed.body.filePath)).toBe(true)
 
-    // Names follow embedded Studio's rule (W5-D2): no 64-character limit; a Windows device name is the one refusal it adds.
+    // Names have no 64-character limit (W5-D2); a Windows device name is refused.
     const long = `agent-${'x'.repeat(70)}`
     expect((await call(server, 'POST', '/agents/create', { name: long, directory: dir, load: false })).body).toMatchObject({ name: long })
     expect((await call(server, 'POST', '/agents/create', { name: 'aux', directory: dir, load: false })).body.error).toMatch(/^name must be a file name: "aux" is a Windows device name/)

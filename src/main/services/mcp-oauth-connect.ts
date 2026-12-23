@@ -11,9 +11,8 @@
  * surprise-open a browser. Interactive sign-in lives in runMcpHttpOAuthFlow
  * (mcp-http-oauth.ts), driven only from the Studio Settings / IPC test path.
  *
- * Kept electron-free and dependency-injected so it is usable from the Studio
- * foreground path (ipc/index.ts), the runtime builder, the daemon background
- * manager, and unit tests.
+ * Kept electron-free and dependency-injected so it is usable from the
+ * runtime builder and unit tests.
  */
 import { AdfOAuthClientProvider, type McpHttpOAuthIO } from './mcp-http-oauth'
 import type { McpOAuthStore } from './mcp-oauth.types'
@@ -57,9 +56,8 @@ export const SILENT_OAUTH_REDIRECT_PLACEHOLDER = 'http://127.0.0.1/adf-oauth-sil
 /**
  * Build the McpClientManager `oauthProviderFactory`.
  *
- * @param resolveStore  Picks the token store for a given server config —
- *   app-level for a Settings-only test, agent-sealed (preferred) for a runtime
- *   with an agent context (see resolveOAuthStoreForConnect). Returning undefined
+ * @param resolveStore  Picks the token store for a given server config:
+ *   the agent-sealed one (AgentKeystoreOAuthStore). Returning undefined
  *   disables oauth for that server (the connect then fails plainly on 401).
  * @param io  Injected IO — defaults to {@link SILENT_OAUTH_IO}. Only override in
  *   the interactive Settings path (never for a runtime connect).
@@ -78,9 +76,9 @@ export const MCP_OAUTH_SIGNIN_APPROVAL = 'mcp_oauth_signin'
  * Synthetic approval a runtime without a browser of its own (the daemon)
  * raises after `mcp_oauth_signin` was approved: its input carries
  * `authorize_url`, the page the client opens (Studio does it without a
- * click, as embedded Studio opens the browser itself). The runtime settles
- * it when the loopback callback lands or the flow fails; denying it cancels
- * the sign-in. Maps to no declared tool, so "Always approve" is suppressed.
+ * click). The runtime settles it when the loopback callback lands or the flow
+ * fails; denying it cancels the sign-in. Maps to no declared tool, so "Always
+ * approve" is suppressed.
  */
 export const MCP_OAUTH_AUTHORIZE_APPROVAL = 'mcp_oauth_authorize'
 
@@ -107,12 +105,9 @@ export interface GateInteractiveOAuthSignInParams {
 
 /**
  * Shared HIL consent gate for an interactive HTTP-OAuth sign-in triggered from
- * an agent loop (mcp_install / mcp_restart). Used by BOTH the foreground
- * (captureAttachedOAuthToken in ipc/index.ts) and the background
- * (maybeGateBackgroundOAuthSignIn) paths so the consent contract can never
- * drift between them. Returns true iff a token is now stored.
+ * an agent loop (mcp_install / mcp_restart). Returns true iff a token is now stored.
  *
- * Order of checks (identical across paths):
+ * Order of checks:
  *  1. No live executor (`executor === null`) ⇒ initial-startup connect, not a
  *     loop call: return false WITHOUT prompting or opening a browser — and
  *     without consulting the store (never block boot on an absent human).

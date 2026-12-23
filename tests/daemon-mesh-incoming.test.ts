@@ -1,7 +1,5 @@
 /**
- * inter_agent_message parity (W2-B review item 9): the daemon registers its
- * agents with registerServableAgent (never foreground), so mesh-manager's
- * `foreground_incoming` never fires there. `agent_incoming` fires for every
+ * inter_agent_message (W2-B review item 9): `agent_incoming` fires for every
  * delivery to a registered agent and reaches the client stream as the
  * `inter_agent_message` push: the full message to the session focused on the
  * recipient, a stub to the others.
@@ -85,13 +83,11 @@ describe('mesh: incoming messages for every registered agent', () => {
       await a2.agent.disposeAsync()
     })
     for (const a of [a1, a2]) {
-      mesh.registerServableAgent(a.filePath, a.config, a.agent.registry, a.agent.workspace, a.agent.session, a.agent.executor, a.agent.adfCallHandler, a.agent.codeSandboxService, a.agent.triggerEvaluator)
+      mesh.registerServableAgent(a.filePath, a.config, a.agent.registry, a.agent.workspace, a.agent.executor, a.agent.adfCallHandler, a.agent.codeSandboxService, a.agent.triggerEvaluator)
     }
 
     const incoming: Array<{ filePath: string; fromAgent: string; toAgent: string; content: string }> = []
     mesh.on('agent_incoming', (e) => incoming.push(e))
-    const foreground: unknown[] = []
-    mesh.on('foreground_incoming', (e) => foreground.push(e))
 
     const sessions = new ClientSessionRegistry({ log: () => {} })
     sessions.indexAgent(a2.filePath, a2.config.id)
@@ -112,7 +108,6 @@ describe('mesh: incoming messages for every registered agent', () => {
     await waitFor(() => incoming.length > 0)
     await new Promise(r => setImmediate(r))
 
-    expect(foreground).toEqual([]) // the daemon has no foreground agents
     expect(incoming).toEqual([expect.objectContaining({ fromAgent: 'agent-1', toAgent: 'agent-2', content: 'hello from agent-1' })])
     const message = (sink: Sink) => sink.frames().find(f => f.kind === 'push' && f.topic === 'inter_agent_message')
     expect(message(focusedSink)).toMatchObject({ agentId: a2.config.id, payload: { fromAgent: 'agent-1', toAgent: 'agent-2', content: 'hello from agent-1', direction: 'incoming' } })

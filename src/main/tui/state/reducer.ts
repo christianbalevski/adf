@@ -25,6 +25,7 @@ import {
   emptyTranscript,
   finalizeStreaming,
   historyToItems,
+  insertBeforeStream,
   isTaskRef,
   localId,
   mergeHistory,
@@ -74,6 +75,7 @@ export type TuiAction =
   | { type: 'transcript/error'; key: TranscriptKey; error: string }
   | { type: 'transcript/append'; key: TranscriptKey; item: TranscriptItem }
   | { type: 'transcript/owner-command'; key: TranscriptKey; item: ContextItem }
+  | { type: 'transcript/injected'; key: TranscriptKey; item: ContextItem }
   | { type: 'transcript/remove'; key: TranscriptKey; id: string }
   | { type: 'transcript/update'; key: TranscriptKey; id: string; patch: Partial<TranscriptItem> }
   | { type: 'transcript/reset'; key: TranscriptKey }
@@ -340,6 +342,11 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
         // A durable event/history row wins over a late HTTP response.
         if (existing?.seq !== undefined && (action.item.seq === undefined || existing.seq === action.item.seq)) return t
         return { ...t, items: [...t.items.filter(item => !matches(item)), action.item] }
+      })
+    case 'transcript/injected':
+      return patchTranscript(state, action.key, t => {
+        if (t.items.some(item => item.seq === action.item.seq)) return t
+        return { ...t, items: insertBeforeStream(t.items, action.item) }
       })
     case 'transcript/remove':
       return patchTranscript(state, action.key, t => ({ ...t, items: t.items.filter(item => item.id !== action.id || item.seq !== undefined) }))

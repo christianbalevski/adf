@@ -25,6 +25,8 @@
  * name loses its middle, Kill always stays on screen).
  * toasts.html was updated on 2026-11-26 for the requested safe-area toast
  * offset (iPad PWA: toasts sit below the inset title bar).
+ * connections.html lost the local row's More menu on 2026-12-23: its only item
+ * was Inside Studio (legacy), which is removed.
  * Every other baseline is d00491a0's.
  *
  * Normalization: React's useId ids (`:R…:` / `«r…»`) are replaced by their

@@ -1020,7 +1020,7 @@ describe('daemon file routes: rename keeps the mesh registration', () => {
     mesh.enableMesh()
     runtime.on('agent-loaded', e => {
       if (!e.filePath) return
-      mesh.registerServableAgent(e.filePath, e.ref.config, e.agent.registry, e.agent.workspace, e.agent.session,
+      mesh.registerServableAgent(e.filePath, e.ref.config, e.agent.registry, e.agent.workspace,
         e.agent.executor, e.agent.adfCallHandler ?? null, e.agent.codeSandboxService as never, e.agent.triggerEvaluator)
     })
     runtime.on('agent-unloaded', e => { if (e.filePath) mesh.unregisterAgent(e.filePath) })
@@ -1119,13 +1119,13 @@ describe('daemon file routes: re-review fixes', () => {
     for (const name of ['CON', 'nul', 'com1', 'Lpt9.backup']) {
       const res = (await server.inject({ method: 'POST', url: '/files/rename', payload: { path: a.filePath, newName: name } })).json()
       expect(res.code).toBe('invalid_name')
-      // The one deliberate difference from embedded's rule (W5-D2): said as such, not "characters not allowed".
+      // A device name is refused as such (W5-D2), not as "characters not allowed".
       expect(res.error).toBe(`"${name}" is a Windows device name (CON, NUL, COM1, …), which no file can be named on Windows. Choose another name.`)
     }
     expect(existsSync(a.filePath)).toBe(true)
   })
 
-  it('names follow embedded Studio\'s rule: no length limit on rename or create (W5-D2)', async () => {
+  it('names have no length limit on rename or create (W5-D2)', async () => {
     const root = tempDir('adf-files-')
     const a = seedAgent(root, 'agent-1')
     const { server } = setup({ trackedDirectories: [root] })
@@ -1133,7 +1133,7 @@ describe('daemon file routes: re-review fixes', () => {
     const renamed = await server.inject({ method: 'POST', url: '/files/rename', payload: { path: a.filePath, newName: long } })
     expect(renamed.statusCode).toBe(200)
     expect(existsSync(join(root, `${long}.adf`))).toBe(true)
-    // Embedded's rule is the daemon's: a backslash or a trailing dot is refused (a name is trimmed first, as there).
+    // A backslash, a pipe or a trailing dot is refused (a name is trimmed first).
     for (const name of ['a\\b', 'trailing.', 'a|b']) {
       expect((await server.inject({ method: 'POST', url: '/files/rename', payload: { path: join(root, `${long}.adf`), newName: name } })).json()).toMatchObject({ code: 'invalid_name', error: 'Name contains characters not allowed in file names.' })
     }

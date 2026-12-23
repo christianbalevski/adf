@@ -90,8 +90,8 @@ export interface FileOpsDeps {
 
 // --- Names and paths -------------------------------------------------------------
 
-// A name a rename or import may give a file: embedded Studio's rule, plus no
-// Windows device name (shared/utils/agent-file-name.ts agentFileNameProblem).
+// A name a rename or import may give a file: shared/utils/agent-file-name.ts
+// agentFileNameProblem.
 
 export interface AdfPathOptions {
   mustExist?: boolean

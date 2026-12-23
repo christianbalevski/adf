@@ -39,7 +39,7 @@ async function revealProviderKeys(ctx: DaemonModeContext, client: DaemonClient, 
 }
 
 /** The client keys App.tsx applies to the page (theme, typeface, scale, avatars, the bell's notice switches). */
-export const APPEARANCE_KEYS = ['theme', 'uiFont', 'uiFontCustom', 'uiScale', 'agentAvatars', 'finishedNotificationsEnabled', 'inAppNotificationsEnabled'] as const
+const APPEARANCE_KEYS = ['theme', 'uiFont', 'uiFontCustom', 'uiScale', 'agentAvatars', 'finishedNotificationsEnabled', 'inAppNotificationsEnabled'] as const
 
 export const APP_HANDLERS: DaemonHandlerTable = {
   // --- local -----------------------------------------------------------------
@@ -47,7 +47,7 @@ export const APP_HANDLERS: DaemonHandlerTable = {
   [IPC.APP_SET_BADGE_COUNT]: (_ctx, _event, count: unknown) => {
     app.setBadgeCount(Number.isInteger(count) && (count as number) > 0 ? (count as number) : 0)
   },
-  // Chat is written by the runtime only; embedded is the same no-op.
+  // Chat is written by the runtime only: a no-op.
   [IPC.DOC_SET_CHAT]: () => ({ success: true }),
   // A client key (§4.1); TEMPLATES_LIST drops `migrated` once it is set (W3-A).
   [IPC.TEMPLATES_MIGRATION_SEEN]: (ctx) => {
@@ -55,14 +55,14 @@ export const APP_HANDLERS: DaemonHandlerTable = {
   },
   // Per window (agent windows): a window takes only the reveal sent to it.
   [IPC.APPROVALS_GET_PENDING_REVEAL]: (ctx, event) => ctx.approvals.takePendingReveal((event as { sender?: { id?: number } } | undefined)?.sender?.id),
-  // Deprecated whole-file password changes: the same refusals as embedded, no daemon call.
+  // Deprecated whole-file password changes: refused here, no daemon call.
   [IPC.IDENTITY_PASSWORD_SET]: () => ({ success: false, error: 'Whole-file passwords are no longer supported — use a share password instead.' }),
   [IPC.IDENTITY_PASSWORD_CHANGE]: () => ({ success: false, error: 'Whole-file passwords are no longer supported — remove the password and use a share password instead.' }),
 
   // --- settings (§4.2) ---------------------------------------------------------
   // Local mode: the app provider keys GET /settings answers as the
   // placeholder come from the local-proof reveal route, so the key field
-  // holds the stored key as in embedded (W5-D3). Remote mode keeps the
+  // holds the stored key (W5-D3). Remote mode keeps the
   // placeholder: a remote daemon never sends stored values.
   [IPC.SETTINGS_GET]: async (ctx) => {
     const client = await ctx.ready()
@@ -152,8 +152,8 @@ export const APP_HANDLERS: DaemonHandlerTable = {
   // --- tool catalog ----------------------------------------------------------------
   /**
    * Built-in and stubbed runtime tools from the daemon, plus the open agent's
-   * own tools (its MCP and adapter tools) in provider format, as embedded
-   * folds `currentAgentToolRegistry` in. Built-ins win a name clash, as the
+   * own tools (its MCP and adapter tools) in provider format. Built-ins win
+   * a name clash, as the
    * first registry does in buildToolDescriptions. A declared tool the agent
    * has not registered (no schema) is left out, as it is not in a registry.
    */

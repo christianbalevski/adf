@@ -209,7 +209,7 @@ const projectsDir = () => join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), 
 let swept = false
 /**
  * Remove leftovers of sessions a previous run never closed (crash, kill).
- * Only day-old entries: a concurrent Studio/daemon process may own newer ones.
+ * Only day-old entries: a concurrent process may own newer ones.
  */
 async function sweepStale(): Promise<void> {
   if (swept) return

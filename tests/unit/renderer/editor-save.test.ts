@@ -8,7 +8,7 @@ import { CONFIG_RECOVERY_PATH, recoveredEditsMessage, startEditRecovery, stashUn
 import { setSkillMuted } from '../../../src/renderer/utils/skills-state'
 
 /**
- * W3-F review fixes in the renderer, both backends:
+ * W3-F review fixes in the renderer:
  * - Ctrl+S / File > Save goes through the editor's save path (over the
  *   revision; not while the notice is up: the notice gets focus);
  * - the base of a save is taken when it is scheduled, so a save delivered

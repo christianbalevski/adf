@@ -1,7 +1,7 @@
 /**
  * Apply one daemon setting when its value changes, as Studio's SETTINGS_SET
  * applies `sandboxMaxWorkers` at once. The daemon's settings file has more
- * than one writer (PATCH /settings, an embedded Studio on the same file,
+ * than one writer (PATCH /settings, an older Studio on the same file,
  * a hand edit), and FileSettingsStore re-reads it on `get` when it changed on
  * disk, so the value is polled rather than hooked into one writer.
  */

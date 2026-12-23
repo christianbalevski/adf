@@ -35,7 +35,7 @@ describe('desktop Open in browser', () => {
     expect(h.open).not.toHaveBeenCalled()
   })
 
-  it('refuses embedded and remote-only modes without requesting a ticket', async () => {
+  it('refuses a missing or remote runtime without requesting a ticket', async () => {
     const h = setup()
     expect(await openStudioInBrowser(null, h.open)).toMatchObject({ success: false, error: expect.stringContaining('Local server') })
     expect(await openStudioInBrowser({ ...h.runtime, kind: 'remote' }, h.open)).toMatchObject({ success: false })

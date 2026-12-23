@@ -271,11 +271,10 @@ export default function App() {
           }
           break
         }
-        // Daemon mode: main restarts Studio after This computer's daemon connection failed; keep unsaved editors first.
+        // Main restarts Studio after This computer's daemon connection failed; keep unsaved editors first.
         case 'stash-edits-and-reconnect':
-        case 'stash-edits-and-use-embedded':
           await stashUnsavedEditors()
-          await window.adfApi?.restartStudio(action === 'stash-edits-and-reconnect' ? 'reconnect' : 'embedded-session')
+          await window.adfApi?.restartStudio()
           break
         // An agent window before that restart: keep its unsaved editors; the main window restarts.
         case 'stash-edits':
@@ -285,7 +284,7 @@ export default function App() {
       }
     }
     const off = window.adfApi?.onMenuAction((action) => { void handle(action) })
-    // Daemon mode: actions sent while this page loaded wait in main until it listens.
+    // Actions sent while this page loaded wait in main until it listens.
     if (isAgentWindow || agentWindowsAvailable) {
       void window.adfApi?.takePendingMenuActions?.().then((actions) => { for (const action of actions ?? []) void handle(action) }).catch(() => {})
     }

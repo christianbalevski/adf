@@ -1,8 +1,6 @@
 /**
  * The wire form of an atomic multi-file write (AdfWorkspace.writeFilesAtomic),
- * shared by the daemon route (POST /agents/:id/files/batch) and Studio's
- * embedded DOC_WRITE_INTERNAL_FILES handler, so both decode, bound and refuse
- * a batch the same way.
+ * as POST /agents/:id/files/batch takes it: decode, bound and refuse a batch.
  */
 import {
   AtomicBatchError,
@@ -72,9 +70,8 @@ export function atomicBatchFailure(err: unknown): { status: 400 | 403 | 409; cod
 
 /**
  * Decode a client batch, commit it to `workspace` inside `run` (the caller's
- * writer/source context), and answer the revision each path has now. Shared by
- * the daemon route (RuntimeService.writeAgentFiles) and Studio's embedded
- * DOC_WRITE_INTERNAL_FILES handler. Throws AtomicBatchError for a refusal.
+ * writer/source context), and answer the revision each path has now
+ * (RuntimeService.writeAgentFiles). Throws AtomicBatchError for a refusal.
  */
 export function commitFileBatch(workspace: AdfWorkspace, input: unknown, writer: ResourceWriter, run: (commit: () => void) => void): Record<string, number> {
   const batch = decodeAgentFileBatch(input)

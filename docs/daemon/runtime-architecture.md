@@ -84,20 +84,20 @@ Code: `src/main/runtime/document-host.ts`, `RuntimeService`, `src/main/daemon/ro
 
 ## Client sessions
 
-Clients that need the same view as Studio (Studio in Local or Remote daemon mode, the terminal app) open a client session instead of reading `GET /events`. The routes are internal (`/client/*`, tag `Client (internal)`, `x-adf-stability: internal`) and may change between versions; clients check `clientApiVersion` from `GET /version`.
+Clients that need the full live view (Studio, the terminal app) open a client session instead of reading `GET /events`. The routes are internal (`/client/*`, tag `Client (internal)`, `x-adf-stability: internal`) and may change between versions; clients check `clientApiVersion` from `GET /version`.
 
 - A session has its own SSE stream of frames: `executor` (raw executor events), `host` (lifecycle), `push` (inbox, approvals, config changes, mesh, install progress, …) and, on request, `umbilical`. Token deltas go only to the session focused on that agent, whatever `umbilical.stream_deltas` says.
 - Each session has its own ring of 4096 frames and cursor. A resume past the ring, or across a daemon restart, gets `stream.gap`, and the client resyncs.
 - A request with `X-ADF-Client-Session` is not echoed back to its own session; every other session sees the change.
-- A session expires 60 seconds after its stream disconnects and releases its documents. A session opened with `exitDaemonWhenClosed` (Studio with "Keep the daemon running" off) stops a Studio-started daemon when it expires and no other session is open; with other sessions open, the stop waits for the last one and they get `daemon_orphan_hold`.
-- `POST /client/sessions/:id/quit` is Studio's quit: it ends the session and stops the daemon only when Studio started it and no other session is open. `POST /client/reload-credentials` re-reads the credentials Studio moved during a backend switch.
+- A session expires 60 seconds after its stream disconnects and releases its documents. A session opened with `exitDaemonWhenClosed` (Studio with "Keep running after Studio quits" off) stops a Studio-started daemon when it expires and no other session is open; with other sessions open, the stop waits for the last one and they get `daemon_orphan_hold`.
+- `POST /client/sessions/:id/quit` is Studio's quit: it ends the session and stops the daemon only when Studio started it and no other session is open. `POST /client/reload-credentials` re-reads the daemon's credential stores: Studio calls it after it moved credentials there at the upgrade and after an owner import.
 - Config, document and file writes carry revisions; a stale base answers `409 stale_revision` ([design D5.2](../design/daemon-backend.md#d52-revisions-and-write-conflicts-w3-f)).
 
 Contract: [design D5.1](../design/daemon-backend.md#d51-client-stream-contract-w2-b). Code: `src/main/daemon/client-sessions.ts`, `src/main/daemon/routes/client-routes.ts`, `client-lifecycle-routes.ts`.
 
 ## Agent leases
 
-Every runtime host on a machine (an Embedded Studio, each daemon) takes a lease on an agent file before it starts the agent and releases it when the agent stops. A live lease held by another process refuses the start with `agent_leased` and a sentence naming the holder; autostart records `leased_elsewhere`. Runtime hosts register in `<lease dir>/hosts/<pid>.json`, Studio clients in `<lease dir>/clients/<pid>.json`; `adf daemon start` reads them to refuse only an Embedded Studio on the same settings. Code: `src/main/runtime/agent-lease.ts`. Operations: [Studio compatibility](operations.md#studio-compatibility).
+Every runtime host on a machine (each daemon, and an older Studio that runs agents itself) takes a lease on an agent file before it starts the agent and releases it when the agent stops. A live lease held by another process refuses the start with `agent_leased` and a sentence naming the holder; autostart records `leased_elsewhere`. Runtime hosts register in `<lease dir>/hosts/<pid>.json`, Studio clients in `<lease dir>/clients/<pid>.json`; `adf daemon start` reads them to refuse only a Studio that runs agents itself on the same settings. Code: `src/main/runtime/agent-lease.ts`. Operations: [Studio compatibility](operations.md#studio-compatibility).
 
 ## Dispatch Boundary
 
@@ -228,7 +228,7 @@ This wakes the agent loop when the agent has an enabled `on_inbox` trigger with 
 
 Daemon agents use the full asynchronous lifecycle: `created`, `starting`, `running`, `stopping`, `stopped`, and `disposed`. Lifecycle calls are idempotent and concurrent callers share the active promise. Full profiles expose `disposeAsync()` rather than synchronous `dispose()` because MCP, adapters, compute, stream bindings, and mesh/WebSocket resources may require asynchronous cleanup.
 
-Normal stop (`POST /agents/:id/stop`) disables timer and trigger intake, waits for tracked dispatches, and aborts at `DEFAULT_STOP_GRACE_MS` (`5_000`) if work remains. Owner-off and emergency modes abort immediately. Cleanup runs in reverse startup order and continues after individual failures. Daemon shutdown (`SIGINT`, `SIGTERM`, `adf daemon stop` / `POST /daemon/shutdown`) flushes token usage, closes the HTTP server, unloads every agent in immediate mode under a per-agent deadline, stops compute, runs the remaining shutdown hooks (WebSockets, mesh, sandboxes, child processes, WAL sweep), and removes its pid file, all within a 20-second budget.
+Normal stop (`POST /agents/:id/stop`) disables timer and trigger intake, waits for tracked dispatches, and aborts at `DEFAULT_STOP_GRACE_MS` (`5_000`) if work remains. The `immediate` and `owner-off` modes abort at once; the emergency stop (`POST /runtime/emergency-stop`) uses `immediate`. Cleanup runs in reverse startup order and continues after individual failures. Daemon shutdown (`SIGINT`, `SIGTERM`, `adf daemon stop` / `POST /daemon/shutdown`) flushes token usage, closes the HTTP server, unloads every agent in immediate mode under a per-agent deadline, stops compute, runs the remaining shutdown hooks (WebSockets, mesh, sandboxes, child processes, WAL sweep), and removes its pid file, all within a 20-second budget.
 
 See [Lifecycle Assembly Contract](lifecycle-assembly.md) for the shared contract and profile matrix.
 

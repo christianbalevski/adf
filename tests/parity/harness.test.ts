@@ -4,9 +4,9 @@ import { createServer, connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { embeddedBackend, srcPath, type ParityBackend } from './harness/backend'
+import type { ParityBackend } from './harness/backend'
 import { createFakeElectron } from './harness/electron-fake'
-import { createParityEnv, removeTreeWithoutLinks, writeSettingsFile } from './harness/env'
+import { createParityEnv, removeTreeWithoutLinks } from './harness/env'
 import { createComputeLog, createFakePodmanServiceClass } from './harness/fake-compute'
 import { diffRendered, renderRecording } from './harness/format'
 import { normalizeRecording, toGoldenForm, type NormalizationContext } from './harness/normalize'
@@ -466,22 +466,6 @@ describe('parity harness: fences', () => {
     }
   })
 
-  it('embedded boot and shutdown reach only the fake compute service', async () => {
-    const env = await createParityEnv('selftest')
-    try {
-      writeSettingsFile(env, { meshEnabled: false, updateChecksEnabled: false, remoteCatalogsEnabled: false, providerChecksEnabled: false, menuBarEnabled: false })
-      const electron = createFakeElectron(env)
-      const booted = await embeddedBackend.boot(env, electron)
-      const mod = await import(/* @vite-ignore */ srcPath('main/services/podman.service.ts')) as { PodmanService: new () => { getStatus(): { status: string } } }
-      expect(new mod.PodmanService().getStatus().status).toBe('not_installed')
-      await booted.shutdown()
-      expect(booted.computeCalls()).toContain('stopAll')
-      expect(booted.leaks()).toEqual([])
-      env.assertRealStateUntouched()
-    } finally {
-      env.dispose()
-    }
-  }, 60_000)
 })
 
 describe('parity harness: runner', () => {
