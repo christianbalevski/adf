@@ -520,4 +520,29 @@ describe('claude-subscription reason logs', () => {
       `[ClaudeSubscription] Claude Code session closed: shutdown (was idle)`,
     ])
   })
+
+  it('ends a held stop (no stop reason, no marker) followed by silence at the limit', async () => {
+    const turn = track(provider().createMessage({ system: 's', messages: hi }))
+    await until(() => sdk.processes.length === 1)
+    const p = sdk.processes[0]
+    await p.inputCount(1)
+    // A 2.1.248-style cut-off: an unmarked message_stop with no message_delta, then nothing.
+    p.push(
+      ev({ type: 'message_start', message: { id: 'msg_cut', usage: { input_tokens: 5 } } }),
+      ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }),
+      ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'partial-' } }),
+      ev({ type: 'content_block_stop', index: 0 }),
+      ev({ type: 'message_stop' }),
+    )
+    await advance(0)
+    expect(turn.settled).toBe(false)
+
+    await advance(SILENCE_LIMIT_MS - 1)
+    expect(turn.settled).toBe(false)
+    await advance(1)
+    expect(turn.settled).toBe(true)
+    expect(turn.error).toMatchObject({ name: 'ClaudeProviderError', status: 504 })
+    expect(turn.value).toBeUndefined()
+    expect(p.closed).toBe(true)
+  })
 })
