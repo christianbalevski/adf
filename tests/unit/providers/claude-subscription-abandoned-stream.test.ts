@@ -34,7 +34,7 @@ import { createDispatch, createEvent } from '../../../src/shared/types/adf-event
 
 type Step = unknown | { type: '__do'; fn: (o: Options) => Promise<void> }
 type Options = { mcpServers: Record<string, { instance: McpServer }> }
-const sdk = vi.hoisted(() => ({ turns: [] as Array<Step[]> }))
+const sdk = vi.hoisted(() => ({ turns: [] as Array<Step[]>, keepAfterClose: false }))
 /** A step that ends the Claude Code process (the query iterator finishes). */
 const EXIT = { type: '__exit' }
 const doStep = (fn: (o: Options) => Promise<void>) => ({ type: '__do', fn })
@@ -53,7 +53,9 @@ vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
         }
       }
     })()
-    return Object.assign(gen, { close: () => { void gen.return(undefined) } })
+    // keepAfterClose: like a real closed Claude Code process, which still
+    // sends for about a second after ADF closes it.
+    return Object.assign(gen, { close: () => { if (!sdk.keepAfterClose) void gen.return(undefined) } })
   },
 }))
 
@@ -63,7 +65,6 @@ vi.mock('../../../src/main/providers/claude-subscription/claude-code', () => ({
 }))
 
 const { ClaudeSubscriptionProvider, closeAllClaudeSessions } = await import('../../../src/main/providers/claude-subscription/provider')
-const { ClaudeCodeSession } = await import('../../../src/main/providers/claude-subscription/session')
 const { logger } = await import('../../../src/main/utils/logger')
 
 const MODEL = 'claude-opus-5-5'
@@ -203,23 +204,32 @@ function cleanToolNoDelta(callFirst = true): Step[] {
   ]
 }
 
-/** A step that waits until the test releases it. */
-function gate(): { step: Step; release: () => void } {
+/** A step that waits until the test releases it. `reached` resolves once every earlier step was handled. */
+function gate(): { step: Step; release: () => void; reached: Promise<void> } {
   let release = () => {}
+  let arrive = () => {}
   const opened = new Promise<void>((r) => { release = r })
-  return { step: doStep(async () => { await opened }), release }
+  const reached = new Promise<void>((r) => { arrive = r })
+  return { step: doStep(async () => { arrive(); await opened }), release, reached }
 }
 
-/** The session the provider starts next, to look at its hold. */
-function nextSession(): { held: () => unknown } {
-  let session: unknown
-  const start = ClaudeCodeSession.start.bind(ClaudeCodeSession)
-  vi.spyOn(ClaudeCodeSession, 'start').mockImplementationOnce(async (...args) => {
-    const s = await start(...args)
-    session = s
-    return s
-  })
-  return { held: () => (session as { held: unknown } | undefined)?.held }
+/** A step that marks that every earlier step was handled. */
+function marker(): { step: Step; passed: () => boolean } {
+  let passed = false
+  return { step: doStep(async () => { passed = true }), passed: () => passed }
+}
+
+/**
+ * A held 2.1.248 cut-off, then (once released) what Claude Code would do next:
+ * its retry's message_start and reply, and a clean result. On a session that
+ * still held the stop, the message_start would fail it and the result would
+ * keep it (logging "kept as the reply").
+ */
+function heldThenRetry() {
+  const g = gate()
+  const end = marker()
+  const steps: Step[] = [...cutOff248('text-open').slice(0, 5), g.step, ...normal('msg_cc_retry', 'late reply'), success, end.step]
+  return { steps, g, end }
 }
 
 /** A tool call ADF runs; once ADF answers it, the continuation (the turn's second request) is cut short. */
@@ -279,6 +289,7 @@ async function until(check: () => boolean, ms = 5000): Promise<void> {
 afterEach(() => {
   closeAllClaudeSessions()
   sdk.turns = []
+  sdk.keepAfterClose = false
   vi.restoreAllMocks()
 })
 
@@ -395,30 +406,71 @@ describe('claude-subscription abandoned stream', () => {
     }
   })
 
-  it('ends a held stop at once on abort, leaving no hold behind', async () => {
-    const g = gate()
-    sdk.turns.push([...cutOff248('text-open').slice(0, 5), g.step, success])
-    const s = nextSession()
-    const abort = new AbortController()
-    const reply = provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }], signal: abort.signal })
-    await until(() => s.held() != null)
-    abort.abort()
-    // close() runs first in the abort handler, so the waiter gets its error.
-    await expect(reply).rejects.toThrow('Claude Code session closed.')
-    expect(s.held()).toBeNull()
-    g.release()
+  for (const how of ['abort', 'close'] as const) {
+    it(`ends a held stop at once on ${how}; what Claude Code sends afterwards changes nothing`, async () => {
+      sdk.keepAfterClose = true
+      const { steps, g, end } = heldThenRetry()
+      sdk.turns.push(steps)
+      const info = vi.spyOn(logger, 'info')
+      const errors = vi.spyOn(logger, 'error')
+      const abort = new AbortController()
+      let settled = 0
+      const reply = provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }], signal: abort.signal })
+      reply.then(() => { settled++ }, () => { settled++ })
+      await g.reached
+      if (how === 'abort') abort.abort()
+      else closeAllClaudeSessions()
+      // close() runs first in the abort handler, so either way the waiter gets the session's error.
+      await expect(reply).rejects.toThrow('Claude Code session closed.')
+      // The closed process now starts its retry and finishes the turn.
+      g.release()
+      await until(end.passed)
+      await new Promise((r) => setTimeout(r, 10))
+      expect(settled).toBe(1)
+      expect(info.mock.calls.filter((c) => String(c[0]).includes('kept as the reply'))).toEqual([])
+      expect(errors).not.toHaveBeenCalled()
+    })
+  }
+
+  it('ends a hold when ADF takes a whole-message fallback reply: tool call, then continuation, no error', async () => {
+    let answered: Promise<unknown> = Promise.resolve()
+    sdk.turns.push([
+      ...partial('msg_stream', false),
+      ev({ type: 'content_block_stop', index: 0 }),
+      ev({ type: 'message_stop' }),
+      assistant({ id: 'msg_fb', type: 'message', role: 'assistant', model: MODEL, content: [{ type: 'tool_use', id: 'toolu_fb', name: 'mcp__adf__fs_read', input: { path: 'real.txt' } }], stop_reason: 'tool_use' }),
+      doStep(async (o) => { answered = callTool(o, 'toolu_fb', 'real.txt') }),
+      doStep(async () => { await answered }),
+      ...normal('msg_after_fb', FULL),
+      success,
+    ])
+    const info = vi.spyOn(logger, 'info')
+    const { agent, events, assistantRows } = agentFor('held-then-fallback-tool')
+    try {
+      await agent.executor.executeTurn(hi())
+      await until(() => assistantRows().some((c) => JSON.stringify(c).includes(FULL)) || events.some((e) => e.type === 'error'))
+      expect(events.filter((e) => e.type === 'error')).toEqual([])
+      expect(events.filter((e) => e.type === 'tool_call_start').map((e) => e.payload?.id)).toEqual(['toolu_fb'])
+      expect(assistantRows().at(-1)).toEqual([{ type: 'text', text: FULL }])
+      expect(JSON.stringify(agent.workspace.getLoop())).not.toContain('partial-')
+      expect(info.mock.calls.filter((c) => String(c[0]).includes('kept as the reply'))).toEqual([])
+    } finally {
+      await agent.disposeAsync({ mode: 'immediate' })
+    }
   })
 
-  it('ends a held stop at once when the session closes, leaving no hold behind', async () => {
-    const g = gate()
-    sdk.turns.push([...cutOff248('text-open').slice(0, 5), g.step, success])
-    const s = nextSession()
-    const reply = provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }] })
-    await until(() => s.held() != null)
-    closeAllClaudeSessions()
-    await expect(reply).rejects.toThrow()
-    expect(s.held()).toBeNull()
-    g.release()
+  it('ends a hold when ADF takes a whole-message fallback reply: text, then result, nothing logged as kept', async () => {
+    sdk.turns.push([
+      ...partial('msg_stream', false),
+      ev({ type: 'content_block_stop', index: 0 }),
+      ev({ type: 'message_stop' }),
+      assistant({ id: 'msg_fb', type: 'message', role: 'assistant', model: MODEL, content: [{ type: 'text', text: 'fallback reply' }], stop_reason: 'end_turn' }),
+      success,
+    ])
+    const info = vi.spyOn(logger, 'info')
+    const r = await provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }] })
+    expect(r).toMatchObject({ id: 'msg_fb', content: [{ type: 'text', text: 'fallback reply' }] })
+    expect(info.mock.calls.filter((c) => String(c[0]).includes('kept as the reply'))).toEqual([])
   })
 
   for (const callFirst of [true, false]) {

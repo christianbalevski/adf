@@ -475,7 +475,6 @@ export class ClaudeCodeSession {
   /** Claude Code kept the held response: it is the reply. */
   private acceptHeld(): void {
     const held = this.held
-    this.held = null
     if (!held) return
     logger.info('[ClaudeSubscription] message_stop without a stop reason; kept as the reply', { category: 'Provider' })
     this.complete(held)
@@ -638,7 +637,6 @@ export class ClaudeCodeSession {
         // Claude Code then retried.) On an error result the held response is
         // dropped and the turn fails below.
         if (!errorText) this.acceptHeld()
-        this.held = null
         const failure = errorText || this.apiError
           ? this.toError(this.apiError ?? errorText ?? 'Claude request failed')
           : this.waiter
@@ -668,7 +666,6 @@ export class ClaudeCodeSession {
         // A new request after a held response: Claude Code is retrying, so
         // the held response was cut short (see message_stop).
         if (this.held) {
-          this.held = null
           this.fail(new ClaudeProviderError('Claude Code lost the response partway through.', 500))
           return
         }
@@ -762,6 +759,9 @@ export class ClaudeCodeSession {
    * one at a time, so waiting for every call first would deadlock.
    */
   private complete(msg: MessageBuilder): void {
+    // Whatever ADF takes as the reply ends a hold, including a whole message
+    // (the non-streaming fallback) that follows a held stop.
+    this.held = null
     const w = this.waiter
     if (!w) return
     this.waiter = null
