@@ -6,15 +6,18 @@ import { createHeadlessAgent } from '../../../src/main/runtime/headless'
 import { createDispatch, createEvent } from '../../../src/shared/types/adf-event.types'
 
 /**
- * Claude Code gives up on a streaming request that stalls after some output
- * (about 300 s). The sequences below are what the real binaries produced
- * against a fake API; the SDK is mocked here.
+ * Claude Code cuts a streaming response short when the API's stream stalls
+ * (about 300 s), resets, ends early or fails mid-stream. The sequences below
+ * are what the real binaries produced against a fake API; the SDK is mocked.
  *
  * 2.1.309: a made-up content_block_stop + message_stop with no message_delta,
  * the message_stop marked `abandoned_blocks`. Text-only partial: it then runs
  * a non-streaming fallback. Partial with a tool call: it has already run the
  * tool (calls are made as each block ends), reports the API error after the
  * stop, and retries streaming with the partial kept.
+ * With its non-streaming fallback off, 2.1.309 also closes a partial without
+ * the marker: it reports the API error, then a made-up content_block_stop,
+ * message_delta with a null stop reason and an unmarked message_stop.
  * That attempt has no reply: ADF fails it as a transient provider error and
  * the executor's retry starts from ADF's own history.
  *
@@ -126,6 +129,28 @@ function normal(id: string, text: string, stop: string | null = 'end_turn'): unk
   ]
 }
 
+/** 2.1.309 with its non-streaming fallback off: a mid-stream API error, then an unmarked close. */
+const unmarkedCloseAfterError = (): Step[] => [
+  ...partial('msg_stream', false),
+  assistant({ id: 'synth-err', role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'API Error: boom' }], stop_reason: 'stop_sequence' }, { error: 'unknown' }),
+  ev({ type: 'content_block_stop', index: 0 }, { api_message_id: 'msg_stream' }),
+  ev({ type: 'message_delta', delta: { stop_reason: null }, usage: { output_tokens: 1 } }, { api_message_id: 'msg_stream' }),
+  ev({ type: 'message_stop' }, { api_message_id: 'msg_stream' }),
+  { type: 'result', subtype: 'success', is_error: false, result: 'API Error: boom' },
+]
+
+/** A tool call ADF runs; once ADF answers it, the continuation (the turn's second request) is cut short. */
+const toolThenAbandon = (): Step[] => [
+  ev({ type: 'message_start', message: { id: 'msg_tool', usage: { input_tokens: 10 } } }),
+  ev({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'toolu_a', name: 'mcp__adf__fs_read' } }),
+  ev({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"path":"real.txt"}' } }),
+  ev({ type: 'content_block_stop', index: 0 }),
+  ev({ type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 3 } }),
+  ev({ type: 'message_stop' }, { api_message_id: 'msg_tool' }),
+  doStep(async (o) => { await callTool(o, 'toolu_a', 'real.txt') }),
+  ...partial('msg_cont', false), ...abandonStop309('msg_cont', 0),
+]
+
 /** A normal tool call; Claude Code calls the handler and continues once ADF answers. */
 function normalTool(id: string, toolUseId: string): Step[] {
   return [
@@ -178,7 +203,7 @@ describe('claude-subscription abandoned stream', () => {
     sdk.turns.push(abandonedText309())
     const deltas: string[] = []
     await expect(provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }], onTextDelta: (d) => deltas.push(d) }))
-      .rejects.toMatchObject({ status: 500, message: expect.stringContaining('abandoned a stalled response') })
+      .rejects.toMatchObject({ status: 500, message: expect.stringContaining('lost the response partway through') })
     // The partial had already been streamed live.
     expect(deltas).toEqual(['partial-'])
   })
@@ -235,6 +260,32 @@ describe('claude-subscription abandoned stream', () => {
     }
   })
 
+  it('fails an unmarked close Claude Code reported an API error for (fallback off)', async () => {
+    sdk.turns.push(unmarkedCloseAfterError())
+    await expect(provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }] }))
+      .rejects.toMatchObject({ status: 500, message: expect.stringContaining('lost the response partway through') })
+  })
+
+  it('retries a continuation cut short after a tool call from ADF\'s history: tool result once, reply once', async () => {
+    sdk.turns.push(toolThenAbandon(), [...normal('msg_retry', FULL), success])
+    const { agent, events, assistantRows } = agentFor('abandoned-continuation')
+    try {
+      await agent.executor.executeTurn(hi())
+      await until(() => assistantRows().some((c) => JSON.stringify(c).includes(FULL)))
+      expect(events.filter((e) => e.type === 'tool_call_start').map((e) => e.payload?.id)).toEqual(['toolu_a'])
+      const rows = agent.workspace.getLoop()
+      const blocks = rows.flatMap((row) => row.content_json as Array<{ type: string; id?: string; tool_use_id?: string }>)
+      expect(blocks.filter((b) => b.type === 'tool_use' && b.id === 'toolu_a')).toHaveLength(1)
+      expect(blocks.filter((b) => b.type === 'tool_result' && b.tool_use_id === 'toolu_a')).toHaveLength(1)
+      expect(assistantRows().filter((c) => JSON.stringify(c).includes(FULL))).toEqual([[{ type: 'text', text: FULL }]])
+      expect(JSON.stringify(rows)).not.toContain('partial-')
+      // The cut-off continuation became a provider error and the retry ran.
+      expect(String(events.find((e) => e.type === 'error')?.payload?.error)).toContain('lost the response partway through')
+    } finally {
+      await agent.disposeAsync({ mode: 'immediate' })
+    }
+  })
+
   it('keeps a normal streamed reply unchanged', async () => {
     sdk.turns.push([...normal('msg_ok', 'hello'), success])
     const deltas: string[] = []
@@ -248,6 +299,15 @@ describe('claude-subscription abandoned stream', () => {
     sdk.turns.push([...normal('msg_nodelta', 'complete', null), success])
     const r = await provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }] })
     expect(r).toMatchObject({ id: 'msg_nodelta', stop_reason: 'end_turn', content: [{ type: 'text', text: 'complete' }] })
+  })
+
+  it('keeps a clean finish without a stop reason after an API error Claude Code reported for an earlier request in the turn', async () => {
+    // Claude Code keeps a turn going after reporting an API error (it retries
+    // the request). That error belongs to the earlier request, not this reply.
+    const earlierError = assistant({ id: 'synth-earlier', role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'API Error: overloaded' }], stop_reason: 'stop_sequence' }, { error: 'unknown' })
+    sdk.turns.push([earlierError, ...normal('msg_after_error', 'complete', null), success])
+    const r = await provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }] })
+    expect(r).toMatchObject({ id: 'msg_after_error', stop_reason: 'end_turn', content: [{ type: 'text', text: 'complete' }] })
   })
 
   it('keeps a refusal Claude Code also reports as an API error (2.1.248)', async () => {

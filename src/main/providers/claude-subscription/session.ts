@@ -130,6 +130,8 @@ class MessageBuilder {
   stopReason: string | null = null
   usage: TurnUsage = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
   thinkingEstimate = 0
+  /** Claude Code reported an API error while this message was streaming. */
+  errorReported = false
 
   reasoningTokens(): number | undefined {
     const reported = this.usage.reasoning ?? 0
@@ -570,8 +572,7 @@ export class ClaudeCodeSession {
     switch (msg.type) {
       case 'stream_event':
         if (msg.parent_tool_use_id === null) {
-          // Undeclared in the SDK types: Claude Code (2.1.309) sets it on the
-          // message_stop it makes up when it gives up on a stalled stream.
+          // `abandoned_blocks`: see the message_stop gate.
           this.handleStreamEvent(msg.event as unknown as StreamEvent, 'abandoned_blocks' in msg)
         }
         return
@@ -585,6 +586,7 @@ export class ClaudeCodeSession {
             .join(' ')
             .trim()
           this.apiError = `${msg.error}: ${text || 'request failed'}`
+          if (this.builder) this.builder.errorReported = true
           return
         }
         // Claude Code's own filler (no request was made): context, not a reply.
@@ -692,16 +694,24 @@ export class ClaudeCodeSession {
         const message = this.builder
         if (!message) return
         this.builder = null
-        // Claude Code gave up on a stalled stream and made this stop up (no
-        // stop reason). What streamed is a partial it may already have run
-        // tools from; this attempt has no reply, so fail it (closing answers
-        // the tool calls it waits on) and let the retry start from ADF's own
-        // history. A stream that ends cleanly without a stop reason is not
-        // marked and stays a reply, as Claude Code treats it.
-        if (abandoned) {
-          this.fail(new ClaudeProviderError('Claude Code abandoned a stalled response.', 500))
+        // Claude Code cut this response short. `abandoned_blocks` marks the
+        // message_stop it makes up after the API's stream failed, stalled or
+        // ended early. The field is undocumented (not in the SDK types); it was
+        // seen on Claude Code 2.1.309, 2.1.322 and 2.1.335 and is absent on
+        // 2.1.248, and if a later version drops it, cut-off replies return
+        // without any error. Claude Code also closes some cut-off responses
+        // without the marker, after reporting an API error for them (e.g. with
+        // its non-streaming fallback off). Either way what streamed is a
+        // partial it may already have run tools from, so fail the attempt
+        // (closing answers the tool calls it waits on) and let the retry start
+        // from ADF's own history.
+        if (abandoned || (message.errorReported && !message.stopReason)) {
+          this.fail(new ClaudeProviderError('Claude Code lost the response partway through.', 500))
           return
         }
+        // A clean finish without a stop reason is a reply, as Claude Code
+        // treats it.
+        if (!message.stopReason) logger.info('[ClaudeSubscription] message_stop without a stop reason; kept as the reply', { category: 'Provider' })
         this.streamedIds.add(message.id)
         this.complete(message)
         return
