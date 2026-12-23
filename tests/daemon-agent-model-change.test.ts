@@ -217,8 +217,40 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     await d.chat('edit', 4)
     expect(d.runtime.getAgentConfig(d.ref.id).config.instructions).toBe('Own edit.')
     const last = toolResults.at(-1)!
-    expect(last.is_error).toBe(true)
-    expect(String(last.content)).toContain('Saved instructions. Requests still go to model-old: the provider for anthropic/model-broken could not be built')
+    expect(last.is_error).toBe(false)
+    expect(String(last.content)).toContain('Updated instructions. Requests still go to model-old: the provider for anthropic/model-broken could not be built')
+  })
+
+  it("the agent's append to a list succeeds once and reports where requests still go", async () => {
+    const d = await brokenByAgent()
+    script = [toolUse('sys_update_config', { path: 'messaging.block_list', action: 'append', value: 'did:key:z6MkBlockedOnce' })]
+    await d.chat('tag', 4)
+    const last = toolResults.at(-1)!
+    expect(last.is_error).toBe(false)
+    expect(String(last.content)).toContain('Appended to messaging.block_list. Requests still go to model-old')
+    expect(d.runtime.getAgentConfig(d.ref.id).config.messaging.block_list?.filter(t => t === 'did:key:z6MkBlockedOnce')).toEqual(['did:key:z6MkBlockedOnce'])
+  })
+
+  it("the agent's append to model.params succeeds once and reports where requests still go", async () => {
+    const d = await brokenByAgent()
+    script = [toolUse('sys_update_config', { path: 'model.params', action: 'append', value: { key: 'seed', value: '7' } })]
+    await d.chat('param', 4)
+    const last = toolResults.at(-1)!
+    expect(last.is_error).toBe(false)
+    expect(String(last.content)).toContain('Appended to model.params. Requests still go to model-old')
+    expect(d.runtime.getAgentConfig(d.ref.id).config.model.params?.filter(p => p.key === 'seed')).toEqual([{ key: 'seed', value: '7' }])
+  })
+
+  it('setting the same unbuildable model again is an error both times', async () => {
+    const d = await brokenByAgent()
+    const first = toolResults.at(-1)!
+    expect(first.is_error).toBe(true)
+    expect(String(first.content)).toContain('Saved model.model_id. Requests still go to model-old')
+    script = [toolUse('sys_update_config', { path: 'model.model_id', value: 'model-broken' })]
+    await d.chat('again', 4)
+    const again = toolResults.at(-1)!
+    expect(again.is_error).toBe(true)
+    expect(String(again.content)).toContain('Saved model.model_id. Requests still go to model-old')
   })
 
   it('a save of an unrelated field succeeds and is saved', async () => {

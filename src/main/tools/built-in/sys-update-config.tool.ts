@@ -320,15 +320,16 @@ export class SysUpdateConfigTool implements Tool {
         marker = ` (⚠ protection override: ${lockViolation.level}, ${isOverride ? 'human-approved' : 'authorized'})`
       }
 
-      if (applyError) {
+      // The model could not be built: setting the model is an error (a repeat
+      // changes nothing); any other change took, so it succeeds and says where
+      // requests still go, or a retried append would add its item twice.
+      if (applyError && action === 'set' && (path === 'model' || path.startsWith('model.'))) {
         return this.err(`Saved ${path}. ${applyError.message}${marker}`)
       }
-      if (action === 'append') {
-        return { content: `Appended to ${path}.${marker}`, isError: false }
-      } else if (action === 'remove') {
-        return { content: `Removed index ${index} from ${path}.${marker}`, isError: false }
-      }
-      return { content: `Updated ${path}.${marker}`, isError: false }
+      const done = action === 'append' ? `Appended to ${path}.`
+        : action === 'remove' ? `Removed index ${index} from ${path}.`
+          : `Updated ${path}.`
+      return { content: `${done}${applyError ? ` ${applyError.message}` : ''}${marker}`, isError: false }
     } catch (error) {
       return this.err(`Failed to update config: ${String(error)}`)
     }
