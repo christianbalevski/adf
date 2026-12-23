@@ -111,8 +111,9 @@ Taps that act on events generate new events. Three layered mechanisms stop
 infinite loops:
 
 1. **`exclude_own_origin` (default `true`).** An event the tap's own lambda
-   produces is not delivered back to that tap, and neither is one from a
-   lambda it calls through `sys_lambda`, at any depth. Only that tap is
+   produces is not delivered back to that tap, and neither is one that a
+   lambda it calls through `sys_lambda` (at any depth) sends while that call
+   runs. A socket or timer the called lambda leaves behind is new work. Only that tap is
    affected: other taps and stream bindings still get the event. Only
    `sys_lambda` carries the exclusion; any other lambda starts new work, and
    its events reach the tap: a turn the tap wakes, a timer or a trigger,
