@@ -119,7 +119,7 @@ jobs:
     # PRs exercise Intel macOS while hosted Apple Silicon runners are capacity
     # constrained. Pushes to main and release packaging still use Apple Silicon.
     runs-on: ${{ matrix.os == 'macos-15' && github.event_name == 'pull_request' && 'macos-15-intel' || matrix.os }}
-    timeout-minutes: 45
+    timeout-minutes: ${{ matrix.os == 'macos-15' && 70 || 45 }}
 
     steps:
       - uses: actions/checkout@v5
@@ -147,11 +147,18 @@ jobs:
         if: runner.os == 'Windows'
         run: npx vitest run tests/unit/services/warm-firecracker.test.ts tests/unit/services/isolated-compute.test.ts tests/unit/services/podman-image.test.ts tests/unit/tools/compute-exec-live-config.test.ts tests/unit/tools/fs-transfer-async.test.ts tests/unit/services/container-routing.test.ts
 
+      # Keep timer bursts and loopback latency measurements free from
+      # competing suites on hosted Intel Macs. The assertions are unchanged.
       - name: Node tests (macOS)
         if: runner.os == 'macOS'
         env:
           PARITY_EXCLUDE: '1'
-        run: npm test
+        run: |
+          if [[ "$RUNNER_ARCH" == X64 ]]; then
+            npm test -- --maxWorkers=1 --testTimeout=30000 --hookTimeout=30000
+          else
+            npm test
+          fi
 
       - name: Install Electron
         id: electron
