@@ -47,7 +47,7 @@ import { buildOAuthProviderFactory, gateInteractiveOAuthSignIn } from '../servic
 import { PodmanStdioTransport } from '../services/podman-stdio-transport'
 import { containerLinkedFileReader } from '../services/mcp-linked-files'
 import { shouldContainerize, shouldIsolate, isServerForceShared, type ComputeSettings } from '../services/container-routing'
-import { prepareMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
+import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
 import { syncDiscoveredMcpTools } from '../services/mcp-tool-sync'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations, withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
 import { adapterCredentialsLocked, createLockedCredentialsAdapter, describeHostEnv, detectLockedEnvelopes } from './agent-runtime-builder'
@@ -1189,14 +1189,6 @@ export class BackgroundAgentManager extends EventEmitter {
       // Live: a compute change the agent makes mid-run applies on its next call.
       const liveComputeCaps = liveComputeCapabilities(bgComputeCaps, () => workspace.getAgentConfig(), computeInputs, filePath)
 
-      if (bgComputeCaps.hasIsolated && this.podmanService) {
-        this.podmanService.ensureIsolatedRunning(config.name, config.id, config.compute?.packages?.pip, filePath, config.compute?.browser !== false)
-          .then(() => this.podmanService!.ensureWorkspace(bgComputeCaps.isolatedContainerName!, '/workspace'))
-          .catch((err) => {
-            console.warn(`[Compute] Isolated container for ${config.name} is not ready:`, err instanceof Error ? err.message : err)
-          })
-      }
-
       agentToolRegistry.register(new FsTransferTool(this.podmanService ?? null, liveComputeCaps))
       agentToolRegistry.register(new ComputeExecTool(this.podmanService ?? null, liveComputeCaps, liveExecutionTimeout(workspace)))
 
@@ -1352,10 +1344,7 @@ export class BackgroundAgentManager extends EventEmitter {
         // Fail plainly — never silently fall back to host execution when
         // routing decided this server must be containerized.
         const podman = this.podmanService
-        const podmanBin = await prepareMcpContainer(podman, connCfg.name, () => isolated
-          ? podman.ensureIsolatedRunning(freshConfig.name, freshConfig.id, freshConfig.compute?.packages?.pip)
-          : podman.ensureRunning(),
-        ).catch((err: unknown) => {
+        const podmanBin = await prepareAgentMcpContainer(podman, connCfg.name, isolated, freshConfig, filePath).catch((err: unknown) => {
           if (err instanceof ComputeUnavailableError) mgr.markFailed(serverCfg, err.message, 'needs_compute')
           throw err
         })
@@ -1480,9 +1469,7 @@ export class BackgroundAgentManager extends EventEmitter {
         if (this.podmanService && willContainerize) {
           const isolated = shouldIsolate(freshConfig) && !isServerForceShared(cfg)
           const podman = this.podmanService
-          const podmanBin = await prepareMcpContainer(podman, cfg.name, () => isolated
-            ? podman.ensureIsolatedRunning(freshConfig.name, freshConfig.id, freshConfig.compute?.packages?.pip)
-            : podman.ensureRunning()).catch((err: unknown) => {
+          const podmanBin = await prepareAgentMcpContainer(podman, cfg.name, isolated, freshConfig, filePath).catch((err: unknown) => {
             if (err instanceof ComputeUnavailableError) mgr.markFailed(cfg, err.message, 'needs_compute')
             throw err
           })
@@ -1716,9 +1703,9 @@ export class BackgroundAgentManager extends EventEmitter {
       {
         name: 'compute-registration',
         stop: async () => {
-          if (!this.podmanService || !config.compute?.enabled) return
+          if (!this.podmanService) return
           this.podmanService.unregisterAgent(config.id)
-          await this.podmanService.stopIsolated(config.name, config.id).catch(() => {})
+          await this.podmanService.releaseIsolated(config.name, config.id).catch(() => {})
         },
       },
       {

@@ -19,7 +19,7 @@ ADF-managed Podman is the recommended configuration because Studio owns setup, l
 
 ### Shared Container (`adf-mcp`)
 
-The shared container starts on app launch and is always available when Podman is running. **Every MCP server runs here by default** — the ones an agent installs with `mcp_install` and the ones you add yourself in Settings alike. Host is a deliberate per-server choice in either case (or, for every server, the owner's explicit **MCP servers on the host**; see [below](#mcp-server-execution-location)), and the few curated registry servers that cannot work containerized declare it up front (see the [MCP integration guide](mcp-integration.md#run-location)).
+The shared container starts on app launch and is always available when Podman is running. **This is the default installation environment for local MCP servers without agent isolation** — the ones an agent installs with `mcp_install` and the ones you add yourself in Settings alike. Host is a deliberate per-server choice in either case (or, for every server, the owner's explicit **MCP servers on the host**; see [below](#mcp-server-execution-location)), and the few curated registry servers that cannot work containerized declare it up front (see the [MCP integration guide](mcp-integration.md#run-location)).
 
 - **Scope:** All agents share one container
 - **Workspace:** `/workspace/{agentId}/` — each agent gets its own directory
@@ -29,7 +29,7 @@ The shared container starts on app launch and is always available when Podman is
 
 ### Isolated Container (`adf-{name}-{shortid}`)
 
-A dedicated container per agent, created when `compute.enabled` is set to `true` in the agent's config.
+Setting `compute.enabled` to `true` makes a dedicated container available on demand. The first isolated command, transfer, MCP connection or Computer tab request starts it. An isolated MCP server that connects at startup counts as immediate use. Servers pinned to `shared` still run in `adf-mcp`. Loading an agent or reading its tool descriptions alone does not start a container.
 
 - **Scope:** One container per agent
 - **Workspace:** `/workspace/` — the agent owns the entire workspace
@@ -37,7 +37,25 @@ A dedicated container per agent, created when `compute.enabled` is set to `true`
 - **Network:** Network-isolated from other agents' containers (new containers only — see [Security Considerations](#security-considerations))
 - **Risk level:** Low — fully isolated from other agents and the host
 - **Lifecycle:** Container persists across agent restarts (stopped, not removed). Rebuild for a clean slate: the container is deleted and a fresh one is provisioned right away. If provisioning fails, the container list keeps a "Setup failed" row with the error; Rebuild retries, Remove clears it.
-- **Not ready yet:** the Computer tab opens in every state and says what the container is doing (setting up, starting, stopped, setup failed) until the desktop is up. The agent's `compute_exec` gets the same state in plain words instead of a shell error; a missing or stopped container is brought back on the next command, a failed one waits for Rebuild.
+- **Not ready yet:** the Computer tab opens in every state and says what the container is doing (setting up, starting, stopped, setup failed) until the desktop is up. The agent's `compute_exec` gets the same state in plain words instead of a shell error; a missing or stopped container is brought back on the next command. A failed setup is retried after the agent is reloaded or when you choose Rebuild.
+
+### Scheduling and idle shutdown
+
+Each Studio runtime or daemon schedules its agents together. Two isolated containers can start at once by default. Other starts wait in order. The shared MCP container runs independently and is never stopped by the idle policy. External containers and host commands are unaffected.
+
+After 15 minutes without use, ADF stops an isolated container only if Podman reports just its init and keepalive processes and no other runtime claims it. Commands, transfers, MCP servers, background processes and a running desktop keep the container alive. Uncertain process or ownership information defers shutdown. A stop preserves the writable filesystem. The next request starts the same container. Use `compute.browser: false` for headless workers that should be able to sleep between commands.
+
+Set these optional environment variables on the runtime process before launch. They apply on macOS, Windows and Linux.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `ADF_COMPUTE_MAX_STARTS` | 2 | Concurrent isolated starts, from 1 to 64 |
+| `ADF_COMPUTE_MAX_RUNNING` | 0 | Maximum isolated environments admitted by this runtime, including starts in progress. Zero disables the cap. When full, stop an unused container or retry after idle shutdown. |
+| `ADF_COMPUTE_IDLE_MINUTES` | 15 | Idle interval in whole minutes, up to 1440. Zero disables automatic stops. |
+
+### Local environment image
+
+On first creation, ADF builds a local Podman image with the configured system packages and uv. New shared and per-agent containers reuse that image. The build starts with the configured base image and never reads a running container, agent workspace, credentials or MCP installations. Agent-specific pip packages remain in that agent's container. A change to the local base image ID or installation recipe selects a new image. An image older than seven days is rebuilt before a new container uses it, and Rebuild always reinstalls current packages. If an expired image cannot be refreshed, for example offline, ADF uses it as it is. ADF removes its replaced and expired images once no container uses them. Existing containers keep their current contents. If the builder is unavailable ADF installs the same dependencies inside each new container.
 
 ### External Docker/Podman Container
 

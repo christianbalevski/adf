@@ -217,7 +217,7 @@ describe('PodmanService managed container safety', () => {
 
     expect(second).toBe(first)
     await expect(first).resolves.toBeUndefined()
-    expect((service as any)._stackStarted.has('adf-agent-12345678')).toBe(true)
+    expect((service as any).record('adf-agent-12345678').run.stackStarted).toBe(true)
   })
 
   it('provides the Chromium wrapper path to container MCP transports', async () => {
@@ -286,7 +286,7 @@ describe('PodmanService managed container safety', () => {
     expect(exec0).not.toHaveBeenCalled()
 
     // Desktop running: start the browser through the control script.
-    ;(service as any)._stackStarted.add('adf-agent-12345678')
+    ;(service as any).record('adf-agent-12345678').run.stackStarted = true
     await service.ensureManagedBrowserUp('adf-agent-12345678')
     const call = exec0.mock.calls[0][1]
     expect(call.slice(0, 4)).toEqual(['exec', 'adf-agent-12345678', 'sh', '-c'])
@@ -507,14 +507,14 @@ describe('PodmanService lifecycle hardening', () => {
     const service = new PodmanService()
     let release!: () => void
     const gate = new Promise<void>((resolve) => { release = resolve })
-    ;(service as any)._pendingCreates.set('adf-agent-12345678', gate)
+    ;(service as any).record('adf-agent-12345678').starting = gate
 
     let settled = false
     const waiter = service.pendingStarts().then(() => { settled = true })
     await new Promise((resolve) => setImmediate(resolve))
     expect(settled).toBe(false)
 
-    ;(service as any)._pendingCreates.delete('adf-agent-12345678')
+    ;(service as any).record('adf-agent-12345678').starting = undefined
     release()
     await waiter
     expect(settled).toBe(true)
@@ -725,7 +725,7 @@ describe('PodmanService lifecycle hardening', () => {
       if (args[0] === 'container' && args[1] === 'inspect') {
         return { code: 1, stdout: '', stderr: 'no such container', timedOut: false }
       }
-      if (args[0] === 'exec' && args.includes('sh') && /apt-get/.test(args[args.length - 1])) {
+      if (args[0] === 'exec' && args.includes('sh') && args.some(arg => arg.includes('apt-get'))) {
         return {
           code: 1,
           stdout: '',
@@ -839,7 +839,7 @@ describe('PodmanService lifecycle hardening', () => {
     const service = new PodmanService()
     const exec0 = vi.fn(async (_bin: string, args: string[]) => {
       if (args[0] === 'container' && args[1] === 'inspect') return { code: 1, stdout: '', stderr: 'no such container', timedOut: false }
-      if (args[0] === 'exec' && /apt-get/.test(args[args.length - 1])) return { code: 1, stdout: '', stderr: 'E: Unable to fetch some archives', timedOut: false }
+      if (args[0] === 'exec' && args.some(arg => arg.includes('apt-get'))) return { code: 1, stdout: '', stderr: 'E: Unable to fetch some archives', timedOut: false }
       if (args[0] === 'inspect') return { code: 0, stdout: 'true', stderr: '', timedOut: false }
       return { code: 0, stdout: '', stderr: '', timedOut: false }
     })
@@ -864,7 +864,7 @@ describe('PodmanService lifecycle hardening', () => {
     const name = 'adf-agent-12345678'
     const missing = { code: 1, stdout: '', stderr: `Error: no container with name or ID "${name}" found: no such container`, timedOut: false }
     ;(service as any).exec0 = vi.fn().mockResolvedValue(missing)
-    ;(service as any)._phases.set(name, { phase: 'ready' })
+    ;(service as any).record(name).phase = { phase: 'ready' }
     const phaseChanged = vi.fn()
     service.on('container-phase', phaseChanged)
 

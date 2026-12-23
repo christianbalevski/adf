@@ -23,10 +23,19 @@ export function watchTouchIcon(preference: string | null): () => void {
 
 async function registerWorker() {
   if (!window.isSecureContext || !('serviceWorker' in navigator)) return null
-  await navigator.serviceWorker.register('/studio/sw.js', { scope: '/studio/' })
+  const registration = await navigator.serviceWorker.register('/studio/sw.js', { scope: '/studio/' })
   // An install can fail after register resolves, for example if storage is
-  // unavailable. Never let a pending ready promise hold sign-out indefinitely.
-  return Promise.race([navigator.serviceWorker.ready, new Promise<null>(resolve => setTimeout(() => resolve(null), 10000))])
+  // unavailable. `serviceWorker.ready` then stays pending forever, so follow the
+  // installing worker, which reports the failure as "redundant".
+  const next = registration.installing ?? registration.waiting
+  return new Promise<ServiceWorkerRegistration | null>(resolve => {
+    const settle = () => {
+      if (registration.active) resolve(registration)
+      else if (!next || next.state === 'redundant') resolve(null)
+    }
+    next?.addEventListener('statechange', settle)
+    settle()
+  })
 }
 const worker = registerWorker().catch(() => null)
 

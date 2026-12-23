@@ -44,7 +44,7 @@ import { captureEnvSchema, resolveMcpEnvVars, resolveMcpSpawnConfig } from '../s
 import type { UvxPackageResolver } from '../services/uvx-package-resolver'
 import type { UvManager } from '../services/uv-manager'
 import { PodmanStdioTransport } from '../services/podman-stdio-transport'
-import { prepareMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
+import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
 import { containerLinkedFileReader } from '../services/mcp-linked-files'
 import { shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, type ComputeSettings } from '../services/container-routing'
 import { resolveContainerCommand } from '../services/container-command-resolver'
@@ -299,7 +299,7 @@ export class AgentRuntimeBuilder {
     })
 
     this.registerCodeTools(registry, workspace, config, agentId, adfCallHandler)
-    const computeStartup = this.registerComputeTools(registry, workspace, config, filePath)
+    this.registerComputeTools(registry, workspace, config, filePath)
     // A discovery can complete on either side of assembly. Once assembled,
     // send the updated declarations to every live loop.
     let assembled: AssembledAgent<'daemon'> | undefined
@@ -316,7 +316,7 @@ export class AgentRuntimeBuilder {
     const cleanup = async () => {
       if (disposed) return
       disposed = true
-      const cleanupPromises: Promise<unknown>[] = [...computeStartup]
+      const cleanupPromises: Promise<unknown>[] = []
       const mcpRuntime = mcpStartup.status === 'fulfilled' ? mcpStartup.value : null
       const adapterRuntime = adapterStartup.status === 'fulfilled' ? adapterStartup.value : null
       // Stop preprocessing, handshakes and interactive OAuth before removing
@@ -338,9 +338,7 @@ export class AgentRuntimeBuilder {
         // compute environment's active set so the daemon never leaks
         // activeAgentIds across load/unload cycles.
         try { this.podmanService.unregisterAgent(config.id) } catch { /* best effort */ }
-        if (config.compute?.enabled) {
-          cleanupPromises.push(this.stopIsolatedAfterStartup(config, computeStartup))
-        }
+        cleanupPromises.push(this.podmanService.releaseIsolated(config.name, config.id))
       }
       await Promise.allSettled(cleanupPromises)
       removeScratchDir(mcpRuntime?.scratchDir ?? null)
@@ -592,7 +590,7 @@ export class AgentRuntimeBuilder {
     }
   }
 
-  private registerComputeTools(registry: ToolRegistry, workspace: AdfWorkspace, config: AgentConfig, filePath: string | null): Promise<void>[] {
+  private registerComputeTools(registry: ToolRegistry, workspace: AdfWorkspace, config: AgentConfig, filePath: string | null): void {
     const inputs = (): ComputeCapabilityInputs => ({
       podmanService: this.podmanService,
       computeSettings: this.settings?.get('compute'),
@@ -603,20 +601,8 @@ export class AgentRuntimeBuilder {
     // Live: a compute change the agent makes mid-run applies on its next call.
     const liveCaps = liveComputeCapabilities(caps, () => workspace.getAgentConfig(), inputs, filePath ?? undefined)
 
-    const startup: Promise<void>[] = []
-    if (caps.hasIsolated && this.podmanService) {
-      const p = this.podmanService.ensureIsolatedRunning(config.name, config.id, config.compute?.packages?.pip, filePath ?? undefined, config.compute?.browser !== false)
-        .then(() => this.podmanService?.ensureWorkspace(caps.isolatedContainerName!, '/workspace'))
-        .then(() => undefined)
-      p.catch((err) => {
-        console.warn(`[Compute] Isolated container for ${config.name} is not ready:`, err instanceof Error ? err.message : err)
-      })
-      startup.push(p)
-    }
-
     registry.register(new FsTransferTool(this.podmanService, liveCaps))
     registry.register(new ComputeExecTool(this.podmanService, liveCaps, liveExecutionTimeout(workspace)))
-    return startup
   }
 
   private registerStreamBindingTools(
@@ -632,11 +618,6 @@ export class AgentRuntimeBuilder {
     registry.register(new StreamBindingsTool(manager))
     manager.loadDeclarations(config.stream_bindings ?? [])
     return manager
-  }
-
-  private async stopIsolatedAfterStartup(config: AgentConfig, startup: Promise<void>[]): Promise<void> {
-    await Promise.allSettled(startup)
-    await this.podmanService?.stopIsolated(config.name, config.id)
   }
 
   private async registerMcpTools(
@@ -784,10 +765,7 @@ export class AgentRuntimeBuilder {
         // Fail plainly — never silently fall back to host execution when
         // routing decided this server must be containerized.
         const podman = this.podmanService
-        const podmanBin = await prepareMcpContainer(podman, connCfg.name, () => isolated
-          ? podman.ensureIsolatedRunning(freshConfig.name, freshConfig.id, freshConfig.compute?.packages?.pip)
-          : podman.ensureRunning(),
-        ).catch((err: unknown) => {
+        const podmanBin = await prepareAgentMcpContainer(podman, connCfg.name, isolated, freshConfig, filePathOrId).catch((err: unknown) => {
           if (signal.aborted) return undefined
           if (err instanceof ComputeUnavailableError) manager.markFailed(serverCfg, err.message, 'needs_compute')
           throw err
@@ -1051,9 +1029,7 @@ export class AgentRuntimeBuilder {
         if (this.podmanService && willContainerize) {
           const isolated = shouldIsolate(freshConfig) && !isServerForceShared(cfg)
           const podman = this.podmanService
-          const podmanBin = await prepareMcpContainer(podman, cfg.name, () => isolated
-            ? podman.ensureIsolatedRunning(freshConfig.name, freshConfig.id, freshConfig.compute?.packages?.pip)
-            : podman.ensureRunning()).catch((err: unknown) => {
+          const podmanBin = await prepareAgentMcpContainer(podman, cfg.name, isolated, freshConfig, filePathOrId).catch((err: unknown) => {
             if (signal.aborted) return undefined
             if (err instanceof ComputeUnavailableError) manager.markFailed(cfg, err.message, 'needs_compute')
             throw err

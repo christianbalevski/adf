@@ -138,6 +138,10 @@ jobs:
         id: install
         run: npm ci --ignore-scripts
 
+      - name: Podman lifecycle and image tests (Windows)
+        if: runner.os == 'Windows'
+        run: npx vitest run tests/unit/services/isolated-compute.test.ts tests/unit/services/podman-image.test.ts tests/unit/tools/compute-exec-live-config.test.ts tests/unit/tools/fs-transfer-async.test.ts tests/unit/services/container-routing.test.ts
+
       - name: Node tests (macOS)
         if: runner.os == 'macOS'
         env:

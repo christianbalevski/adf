@@ -47,7 +47,7 @@ export function environmentStatus(id: string, allowed: boolean, agentId: string,
   const container = snapshot.containers.find((c) => c.managed && (id === 'shared' ? c.scope === 'shared' : c.scope === 'dedicated' && c.agentId === agentId))
   if (phase?.phase === 'provisioning' || phase?.phase === 'starting') return { text: phase.phase === 'provisioning' ? 'Setting up' : 'Starting', detail: phase.detail }
   if (phase?.phase === 'failed' || container?.state === 'failed') return { text: 'Setup failed', detail: phase?.detail ?? container?.error, action: 'settings', actionLabel: 'Review in Settings' }
-  if (phase?.phase === 'absent' || (!container && !phase)) return { text: 'Not created', detail: id === 'isolated' ? 'Created when this agent runs or requests compute.' : undefined, action: 'settings', actionLabel: 'Open Compute settings' }
+  if (phase?.phase === 'absent' || (!container && !phase)) return { text: 'Not created', detail: id === 'isolated' ? 'Created on first use.' : undefined, action: 'settings', actionLabel: 'Open Compute settings' }
   if (phase?.phase === 'ready' || (!phase && container?.running)) return { text: 'Running' }
   const name = phase?.containerName ?? container?.name
   if (phase?.phase === 'stopped' || ['stopped', 'exited', 'created'].includes(container?.state ?? '')) return { text: 'Stopped', action: 'start', actionLabel: 'Start', container: name }
