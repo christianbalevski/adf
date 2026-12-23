@@ -7,6 +7,9 @@ import type { TuiState } from '../../state/types'
 
 export const VIEW_ID = 'files'
 
+/** A burst of the agent's writes reloads a listing at its first write, then at most once per this window. */
+export const LIVE_RELOAD_MS = 250
+
 export type FilesTab = 'files' | 'inbox' | 'outbox' | 'meta'
 export const TABS: FilesTab[] = ['files', 'inbox', 'outbox', 'meta']
 

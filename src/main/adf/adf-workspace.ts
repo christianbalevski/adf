@@ -9,7 +9,7 @@ import { brotliCompress, brotliCompressSync, brotliDecompressSync, constants as 
 import { assertSafeBrotliRuntime } from '../utils/brotli-runtime-guard'
 import { promisify } from 'util'
 import { createPrivateKey, createPublicKey } from 'crypto'
-import type { ContentBlock } from '@shared/types/provider.types'
+import type { ContentBlock, LLMMessage } from '@shared/types/provider.types'
 import type { WorkspaceDataScope } from '@shared/types/ipc.types'
 import type {
   AgentConfig,
@@ -186,6 +186,11 @@ export { MAIN_LOOP }
 
 /** adf_meta key of the main loop's context baseline; side loops append `:<loop>`. */
 export const CONTEXT_BASELINE_META_KEY = 'context_baseline_tokens'
+
+/** The abort reason of a task run stopped with its agent (abortTaskRuns). */
+export const TASK_RUN_AGENT_STOPPED = new DOMException('Agent stopped before the task finished', 'AbortError')
+/** The error of a task whose run was still running when its file closed. */
+export const TASK_RUN_LEFT_RUNNING = 'The agent file closed while the task was still running, so its result is not recorded.'
 
 /**
  * Envelope lifecycle state (ADF_IDENTITY_SPEC D10):
@@ -1239,6 +1244,10 @@ export class AdfWorkspace {
     return this.db.getLoopEntries(this.boundLoop)
   }
 
+  getLoopMessages(): LLMMessage[] {
+    return this.db.getLoopMessages(this.boundLoop)
+  }
+
   getLoopPaginated(limit: number, offset?: number): LoopEntryRow[] {
     return this.db.getLoopEntries(this.boundLoop, limit, offset)
   }
@@ -1902,11 +1911,12 @@ export class AdfWorkspace {
   // Inbox
   // ===========================================================================
 
+  /** Every message of one status (all statuses when omitted), newest first. */
   getInbox(status?: InboxStatus): InboxMessage[] {
-    return this.db.getInboxMessages(status)
+    return this.db.readInboxMessages(status, undefined, true)
   }
 
-  readInbox(status: InboxStatus, limit: number | undefined, includeOriginal: boolean): InboxMessage[] {
+  readInbox(status: InboxStatus | undefined, limit: number | undefined, includeOriginal: boolean): InboxMessage[] {
     return this.db.readInboxMessages(status, limit, includeOriginal)
   }
 
@@ -1921,10 +1931,6 @@ export class AdfWorkspace {
    */
   getInboxCounts(): { unread: number; read: number; archived: number; total: number } {
     return this.db.getInboxCounts()
-  }
-
-  getInboxCount(status?: InboxStatus): number {
-    return status ? this.db.getInboxCount(status) : this.db.getInboxCounts().total
   }
 
   /** Unread tallies by sender and by source, plus the oldest arrival time. */
@@ -1952,8 +1958,9 @@ export class AdfWorkspace {
     return id
   }
 
-  updateInboxStatus(id: string, status: InboxStatus): void {
-    this.db.updateInboxStatus(id, status)
+  updateInboxStatus(ids: readonly string[], status: InboxStatus): void {
+    if (ids.length === 0) return
+    this.db.updateInboxStatus(ids, status)
     this.emitDataChange('inbox')
   }
 
@@ -2015,12 +2022,8 @@ export class AdfWorkspace {
     this.emitDataChange('outbox')
   }
 
-  findOutboxByMetaValue(jsonKey: string, value: unknown): string | null {
-    return this.db.findOutboxByMetaValue(jsonKey, value)
-  }
-
-  findOutboxByMetaArrayValue(jsonKey: string, value: unknown): string | null {
-    return this.db.findOutboxByMetaArrayValue(jsonKey, value)
+  findOutboxByPlatformMessageId(messageId: string | number): string | null {
+    return this.db.findOutboxByPlatformMessageId(messageId)
   }
 
   getPendingOutbox(): OutboxMessage[] {
@@ -2128,28 +2131,22 @@ export class AdfWorkspace {
   }
 
   writeFile(relativePath: string, content: string, protection?: FileProtectionLevel): void {
-    // created-vs-modified is a SELECT 1; the previous BLOB is only read when a
-    // sink is actually registered to receive it as a diff base.
-    const existed = this.db.fileExists(relativePath)
-    const previous = this.onFileChangeCallback ? this.db.readFile(relativePath)?.content : undefined
-    const level: FileProtectionLevel = protection ?? defaultProtection(relativePath)
-    const buffer = Buffer.from(content, 'utf-8')
-    this.db.writeFile(
-      relativePath,
-      buffer,
-      this.getMimeType(relativePath),
-      level
-    )
-    this.emitUmbilical('file.written', { path: relativePath, bytes: buffer.length })
-    this.emitFileChange(relativePath, existed ? 'modified' : 'created', buffer, previous, this.fileChangeMeta(relativePath))
+    this.writeStoredFile(relativePath, Buffer.from(content, 'utf-8'), this.getMimeType(relativePath), protection)
   }
 
   writeFileBuffer(relativePath: string, content: Buffer, mimeType?: string): void {
-    const existed = this.db.fileExists(relativePath)
-    const previous = this.onFileChangeCallback ? this.db.readFile(relativePath)?.content : undefined
-    this.db.writeFile(relativePath, content, mimeType, defaultProtection(relativePath))
-    this.emitUmbilical('file.written', { path: relativePath, bytes: content.length })
-    this.emitFileChange(relativePath, existed ? 'modified' : 'created', content, previous, this.fileChangeMeta(relativePath))
+    this.writeStoredFile(relativePath, content, mimeType)
+  }
+
+  /** A new file gets `protection` (default: defaultProtection); an existing one keeps its own. */
+  private writeStoredFile(path: string, content: Buffer, mimeType: string | undefined, protection?: FileProtectionLevel): void {
+    // getFileMeta reads past the BLOB; created-vs-modified alone is a SELECT 1.
+    const meta = this.fileChangeMeta(path)
+    const existed = this.onFileChangeCallback ? meta !== null : this.db.fileExists(path)
+    const previous = this.diffBase(path, meta, mimeType ?? null)
+    this.db.writeFile(path, content, mimeType, protection ?? defaultProtection(path))
+    this.emitUmbilical('file.written', { path, bytes: content.length })
+    this.emitFileChange(path, existed ? 'modified' : 'created', content, previous, this.fileChangeMeta(path))
   }
 
   /**
@@ -2192,7 +2189,6 @@ export class AdfWorkspace {
    */
   writeFilesAtomic(files: ReadonlyArray<AtomicFileWrite>): void {
     validateAtomicBatch(files)
-    const notify = !!this.onFileChangeCallback
     const applied = this.db.immediateTransaction(() => {
       const plan: Array<{ file: AtomicFileWrite; existed: boolean; previous: Buffer | undefined }> = []
       for (const file of files) {
@@ -2210,7 +2206,7 @@ export class AdfWorkspace {
             : staleRevision(file.path, current, file.expect.baseRevision, meta?.size ?? null)
           if (stale) throw new AtomicBatchError(staleRevisionMessage(stale), 'stale_revision', file.path, { ...stale })
         }
-        plan.push({ file, existed: !!meta, previous: notify && meta ? this.db.readFile(file.path)?.content : undefined })
+        plan.push({ file, existed: !!meta, previous: this.diffBase(file.path, meta, file.mimeType ?? null) })
       }
       for (const { file } of plan) {
         this.db.writeFile(file.path, file.content, file.mimeType ?? this.getMimeType(file.path), defaultProtection(file.path))
@@ -2234,6 +2230,21 @@ export class AdfWorkspace {
   /** File metadata for a change event — skipped entirely when no sink is registered. */
   private fileChangeMeta(path: string): WorkspaceFileChange['metadata'] {
     return this.onFileChangeCallback ? this.getFileMeta(path) : null
+  }
+
+  /**
+   * A file's stored bytes as the base of a change event's diff, read only
+   * when a sink is registered and toDiffText would keep them: small, and
+   * text by `mimeType`, the type the event will carry.
+   */
+  private diffBase(
+    path: string,
+    meta: { size: number; mime_type?: string | null } | null,
+    mimeType = meta?.mime_type,
+  ): Buffer | undefined {
+    if (!this.onFileChangeCallback || !meta || meta.size > AdfWorkspace.MAX_DIFF_BYTES) return undefined
+    if (!this.isTextLikeMimeType(mimeType ?? this.getMimeType(path))) return undefined
+    return this.db.readFile(path)?.content
   }
 
   /**
@@ -2278,8 +2289,7 @@ export class AdfWorkspace {
       }
       return deleted
     }
-    // Unaudited path: only a sink registered for the diff needs the old bytes.
-    const previous = this.onFileChangeCallback ? this.db.readFile(relativePath)?.content : undefined
+    const previous = this.diffBase(relativePath, metadata)
     if (opts?.force && this.db.fileExists(relativePath)) this.db.setFileProtection(relativePath, 'none')
     const deleted = this.db.deleteFile(relativePath)
     if (deleted) {
@@ -2323,8 +2333,8 @@ export class AdfWorkspace {
   }
 
   renameInternalFile(oldPath: string, newPath: string): boolean {
-    const previous = this.onFileChangeCallback ? this.db.readFile(oldPath)?.content : undefined
     const metadata = this.fileChangeMeta(oldPath)
+    const previous = this.diffBase(oldPath, metadata)
     // The rename and the references that follow it commit together.
     const renamed = this.db.transaction(() => {
       const done = this.db.renameFile(oldPath, newPath)
@@ -2341,32 +2351,25 @@ export class AdfWorkspace {
   }
 
   renameFolder(oldPrefix: string, newPrefix: string): number {
-    const prefix = oldPrefix.endsWith('/') ? oldPrefix : `${oldPrefix}/`
-    // Only small text snapshots can be included in file-change events.
-    const notify = !!this.onFileChangeCallback
-    const moved = this.listFiles()
-      .filter(file => file.path.startsWith(prefix))
-      .map(file => ({
-        path: file.path,
-        content: notify && file.size <= AdfWorkspace.MAX_DIFF_BYTES &&
-          this.isTextLikeMimeType(file.mime_type ?? this.getMimeType(file.path))
-          ? this.db.readFile(file.path)?.content
-          : undefined,
-        metadata: notify ? this.getFileMeta(file.path) : null
-      }))
-    const replacementPrefix = newPrefix.endsWith('/') ? newPrefix : `${newPrefix}/`
+    const from = oldPrefix.replace(/\/$/, '')
+    const to = newPrefix.replace(/\/$/, '')
+    const moved = this.listFilePage(`${from}/`, undefined).files.map(file => ({
+      path: file.path,
+      newPath: to + file.path.slice(from.length),
+      content: this.diffBase(file.path, file),
+      metadata: this.onFileChangeCallback ? { ...file, mime_type: file.mime_type ?? null } : null
+    }))
     const count = this.db.transaction(() => {
-      const changed = this.db.renameFolder(oldPrefix, newPrefix)
+      const changed = this.db.renameFolder(from, to)
       if (changed > 0) {
-        this.rewriteFileRefs(moved.map(file => ({ op: 'rename' as const, from: file.path, to: replacementPrefix + file.path.slice(prefix.length) })))
+        this.rewriteFileRefs(moved.map(file => ({ op: 'rename' as const, from: file.path, to: file.newPath })))
       }
       return changed
     })
     if (count > 0) {
       for (const file of moved) {
-        const newPath = replacementPrefix + file.path.slice(prefix.length)
         this.emitFileChange(file.path, 'deleted', undefined, file.content, file.metadata)
-        this.emitFileChange(newPath, 'created', file.content, undefined, this.fileChangeMeta(newPath))
+        this.emitFileChange(file.newPath, 'created', file.content, undefined, this.fileChangeMeta(file.newPath))
       }
     }
     return count
@@ -2585,8 +2588,9 @@ export class AdfWorkspace {
   }
 
   /**
-   * Mark a task running and return the signal that cancelTask aborts. Null when
-   * the task cannot run (missing or cancelled). Pair with endTaskRun.
+   * Mark a task running and return the signal that cancelTask and
+   * abortTaskRuns abort. Null when the task cannot run (missing or cancelled).
+   * Pair with endTaskRun, called once the run has actually returned.
    */
   startTaskRun(id: string): AbortSignal | null {
     if (!this.updateTaskStatus(id, 'running')) return null
@@ -2596,9 +2600,9 @@ export class AdfWorkspace {
   }
 
   /**
-   * Forget the run that startTaskRun returned `signal` for. A newer run of the
-   * same task is kept. False when the run was no longer tracked (abortTaskRuns
-   * dropped it).
+   * The run that startTaskRun returned `signal` for has returned. A newer run
+   * of the same task is kept. False when the run was no longer tracked: the
+   * file closed meanwhile (closeTaskRuns wrote its row), or a newer run owns it.
    */
   endTaskRun(id: string, signal: AbortSignal): boolean {
     const runs = this.getRoot().taskRuns
@@ -2607,34 +2611,53 @@ export class AdfWorkspace {
     return true
   }
 
-  /**
-   * Stop every task run in flight: the agent is stopping. Each row becomes
-   * `cancelled` (final, so the run's late write is refused); runTask reports
-   * nothing for them, since nothing is left to wake.
-   */
-  abortTaskRuns(): void {
-    const runs = this.getRoot().taskRuns
-    const inFlight = [...runs]
-    runs.clear()
-    for (const [id, run] of inFlight) {
-      this.updateTaskStatus(id, 'cancelled', undefined, 'Agent stopped before the task finished')
-      run.abort()
-    }
+  /** A run of this task started here has not returned yet (it may be aborted and still going). */
+  hasTaskRun(id: string): boolean {
+    return this.getRoot().taskRuns.has(id)
   }
 
   /**
-   * Cancel a pending task, or a running one this workspace can stop: the row
-   * becomes `cancelled` (final) and its run is aborted. False when there was
-   * nothing it can cancel: unknown id, finished, awaiting approval, or running
-   * with no tracked run (an approved call running inside a turn).
+   * Abort every task run in flight: the agent is stopping. A row stays
+   * `running` until its run returns; runTask then writes it `cancelled`
+   * (signal reason TASK_RUN_AGENT_STOPPED) and reports nothing, since nothing
+   * is left to wake.
+   */
+  abortTaskRuns(): void {
+    for (const run of this.getRoot().taskRuns.values()) run.abort(TASK_RUN_AGENT_STOPPED)
+  }
+
+  /**
+   * Cancel a pending task, or a running one this workspace can stop. A pending
+   * row becomes `cancelled` (final) at once. A running one has its run aborted
+   * and stays `running` until the run returns; runTask then writes it
+   * `cancelled`. False when there was nothing it can cancel: unknown id,
+   * finished, awaiting approval, or running with no tracked run (an approved
+   * call running inside a turn).
    */
   cancelTask(id: string): boolean {
     const status = this.getTask(id)?.status
     const run = this.getRoot().taskRuns.get(id)
-    if (status !== 'pending' && !(status === 'running' && run)) return false
-    this.updateTaskStatus(id, 'cancelled')
-    run?.abort()
+    if (status === 'pending') {
+      this.updateTaskStatus(id, 'cancelled')
+      return true
+    }
+    if (status !== 'running' || !run) return false
+    run.abort()
     return true
+  }
+
+  /**
+   * The file is closing: abort the task runs still in flight. A run that has
+   * not returned by now cannot write its row once the file is closed, so the
+   * row is written `failed` saying so; it is not `cancelled`, since the work
+   * may still be going on.
+   */
+  private closeTaskRuns(): void {
+    this.abortTaskRuns()
+    for (const id of this.taskRuns.keys()) {
+      this.updateTaskStatus(id, 'failed', undefined, TASK_RUN_LEFT_RUNNING)
+    }
+    this.taskRuns.clear()
   }
 
   setTaskRequiresAuthorization(id: string, value: true): void {
@@ -2836,7 +2859,7 @@ export class AdfWorkspace {
     // skill indexer; it must never close the file (or dispose the indexer) out
     // from under the agent or the other loops. The root owns the lifecycle.
     if (this.loopHost) return
-    this.abortTaskRuns()
+    this.closeTaskRuns()
     this.skillIndexer.dispose()
     if (this.autoCheckpointStartTimer) {
       clearTimeout(this.autoCheckpointStartTimer)

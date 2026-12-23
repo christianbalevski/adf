@@ -24,7 +24,9 @@ terminal app and ADF Studio in daemon mode
 
 Each request passes, in order: a `Host` allow-list (`403 host_not_allowed`),
 a browser check that refuses a foreign `Origin` or `Sec-Fetch-Site:
-cross-site|same-site` (`403 cross_origin`; no CORS headers are sent). Ordinary
+cross-site|same-site` (`403 cross_origin`; no CORS headers are sent). A
+top-level link to Studio's public HTML page is allowed to cross sites while
+the Host and Origin checks remain in effect. Ordinary
 control routes then require a bearer token (`401 unauthorized`); public entry
 points and the browser cookie routes have their own authentication rules.
 The install token is minted on first start into

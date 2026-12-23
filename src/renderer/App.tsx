@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, Component, type ReactNode } from 'react'
+import { useCallback, useEffect, useRef, useState, Component, type ReactNode } from 'react'
 import { AppShell } from './components/layout/AppShell'
 import { useAppStore, isUiScale, resolveUiFontStack, isUiFont, type SettingsSection } from './stores/app.store'
 import { useDocumentStore } from './stores/document.store'
@@ -96,29 +96,36 @@ export default function App() {
   const { openFile, createFile, closeFile } = useAdfFile()
   const { addDirectory } = useTrackedDirs()
 
-  // Session resync: main outlives the renderer, so after a window reload or
-  // recreation it may still hold an open file with a running foreground agent
-  // the fresh renderer knows nothing about (it would render Home with the
-  // agent toggled off while the agent keeps running). Re-open that file
-  // through the normal flow, which adopts the running agent and restores the
-  // loop, state, and pending approvals.
+  // Subscribe before pulling. A live request takes priority over a queued
+  // open, which in turn takes priority over restoring the previous session.
+  const receivedOpen = useRef(false)
   useEffect(() => {
-    if (sessionResyncDone) return
-    sessionResyncDone = true
-    // An agent window opens its agent (agent-windows.md); a reload reopens the file its session has open.
     if (isAgentWindow) {
-      void openWindowAgent(openFile)
+      if (!sessionResyncDone) void openWindowAgent(openFile)
+      sessionResyncDone = true
       return
     }
-    // Main answers for the runtime of the main window's open agent, and names it when it is not This computer.
-    window.adfApi?.getCurrentFile?.().then((session) => {
-      if (session?.filePath && !useDocumentStore.getState().filePath) {
-        openFile(session.filePath, session.runtimeId || undefined)
+    const api = window.adfApi
+    const unsubscribe = api?.onOpenFileRequest(({ filePath, runtimeId }) => {
+      receivedOpen.current = true
+      void openFile(filePath, runtimeId || undefined)
+    })
+    if (!sessionResyncDone) {
+      sessionResyncDone = true
+      const restore = async () => {
+        const pending = await api?.getPendingOpenFile?.().catch(() => null)
+        if (receivedOpen.current) return
+        // Main outlives a reload. With no OS request, adopt its open
+        // document and any running agent on the runtime main names.
+        const target = pending?.filePath ? pending : await api?.getCurrentFile?.().catch(() => null)
+        if (target?.filePath && !receivedOpen.current && !useDocumentStore.getState().filePath) {
+          void openFile(target.filePath, target.runtimeId || undefined)
+        }
       }
-    }).catch(() => { /* older main without the handler */ })
-    // Run once on mount — openFile's identity is stable enough for this purpose
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+      void restore()
+    }
+    return unsubscribe
+  }, [openFile])
 
   // W3-F: copies of unsaved text a "changed elsewhere" notice holds, so a quit keeps them.
   useEffect(() => startEditRecovery(), [])
@@ -141,27 +148,6 @@ export default function App() {
       }
     })
   }, [])
-
-  // Listen for open-file requests from main (double-click .adf in Finder)
-  useEffect(() => {
-    // Main sends these to the main window; an agent window keeps its agent.
-    if (isAgentWindow) return
-    // `runtimeId`: Open Recent of another runtime (multi-runtime.md §6.6); absent, This computer's.
-    const unsubscribe = window.adfApi?.onOpenFileRequest(({ filePath, runtimeId }) => {
-      openFile(filePath, runtimeId || undefined)
-    })
-    // Drain any request queued before this listener existed — main's one-shot
-    // did-finish-load push can fire before the React effect registers (the
-    // pull clears main's queue on read, so push + pull never double-open).
-    window.adfApi?.getPendingOpenFile?.().then((pending) => {
-      const filePath = pending?.filePath
-      const doc = useDocumentStore.getState()
-      if (filePath && (doc.filePath !== filePath || (pending.runtimeId && doc.runtimeId !== pending.runtimeId))) {
-        openFile(filePath, pending.runtimeId || undefined)
-      }
-    }).catch(() => { /* pull is best-effort; the push path still works */ })
-    return unsubscribe
-  }, [openFile])
 
   // Keep the open document's path current when an .adf file is renamed on
   // disk (immediate rename, or a deferred one applied after the agent stops)

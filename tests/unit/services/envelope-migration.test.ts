@@ -199,9 +199,12 @@ describe('sweepEnvelopeMigration (spec §8)', () => {
     expect(sweep.provisioned).toBe(1) // A got keys (sealed at generation, not counted here)
     expect(sweep.sealed).toBe(2) // B's private key + B's token
 
-    // Second sweep is a no-op (fast path)
+    // Second sweep is a no-op, decided read-only: no file is opened
+    const open = vi.spyOn(AdfWorkspace, 'open')
     const again = await svc.sweepEnvelopeMigration()
     expect(again).toEqual({ provisioned: 0, sealed: 0, failures: [], skipped: [], needUpgradeOrReview: [] })
+    expect(open).not.toHaveBeenCalled()
+    open.mockRestore()
 
     // Both files unlock with this install's runtime key
     for (const name of ['a', 'b']) {

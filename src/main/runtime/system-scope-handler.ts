@@ -108,18 +108,6 @@ export class SystemScopeHandler {
     const isAuthorized = this.workspace.isFileAuthorized(filePath)
     this.adfCallHandler.setAuthorizationContext(isAuthorized)
 
-    // Pass the AdfEvent directly to the lambda — no transformation needed.
-    // The event has typed data accessible via event.data.*
-    const wrappedCode = `
-${fileContent}
-
-if (typeof ${fnName} === 'function') {
-  return await ${fnName}(${JSON.stringify(event)});
-} else {
-  throw new Error('Lambda function "${fnName}" not found in "${filePath}"');
-}
-`
-
     // Bind the file's authorization to every call this lambda makes, so nested
     // sys_lambda / sys_code invocations can't clobber the outer scope's auth.
     const onAdfCall = (method: string, args: unknown) =>
@@ -161,10 +149,15 @@ if (typeof ${fnName} === 'function') {
       // handlerAuthorized is the file's authorization, which is what
       // onAdfCall is bound to — toolConfig.isAuthorized comes from the
       // ambient call context and can read `true` for an unauthorized file.
-      const opts = { handlerAuthorized: isAuthorized, agent: this.agentId }
+      // The AdfEvent goes to the lambda as is; its typed data is event.data.*.
+      const opts = {
+        handlerAuthorized: isAuthorized,
+        agent: this.agentId,
+        call: { fn: fnName, arg: event, missing: `Lambda function "${fnName}" not found in "${filePath}"` },
+      }
       const result = await withSource(`lambda:${filePath}:${fnName}`, this.agentId, () => warm
-        ? this.codeSandboxService.execute(lambdaId, wrappedCode, timeout, onAdfCall, toolConfig, opts)
-        : this.codeSandboxService.executeIsolated(lambdaId, wrappedCode, timeout, onAdfCall, toolConfig, { ...opts, ephemeral: true })
+        ? this.codeSandboxService.execute(lambdaId, fileContent, timeout, onAdfCall, toolConfig, opts)
+        : this.codeSandboxService.executeIsolated(lambdaId, fileContent, timeout, onAdfCall, toolConfig, { ...opts, ephemeral: true })
       )
 
       const durationMs = +(performance.now() - startTime).toFixed(2)
@@ -261,6 +254,15 @@ if (typeof ${fnName} === 'function') {
       const toolRegistry = this.adfCallHandler.getToolRegistry()
 
       const ast = parse(command)
+      // A trigger target or timer is a binding the owner made or approved (an
+      // agent's timer on authorized code needs approval when it is set). So
+      // when the whole command is one authorized file, `./path` with nothing
+      // else, it runs with that file's authority, as a .ts lambda does. Any
+      // other command runs unauthorized: no one here can approve more.
+      const only = ast.kind === 'pipeline' && ast.stages.length === 1 ? ast.stages[0] : null
+      const authorized = !!only && only.name.startsWith('./') && only.args.length === 0 &&
+        only.redirects.length === 0 && !only.heredoc && !only.assignments?.length &&
+        this.workspace.isFileAuthorized(only.name.slice(2))
       const startTime = performance.now()
       const result = await executeNode(ast, '', {
         workspace: this.workspace,
@@ -269,9 +271,8 @@ if (typeof ${fnName} === 'function') {
         env,
         // System-scope triggers have no interactive authorizer, so restricted
         // tools fail closed (no onApprovalRequired). A trigger that must use a
-        // restricted tool authorizes its .sh script instead — executeShellScript
-        // then grants the bypass. This closes the trigger/timer gating bypass.
-        gate: { command },
+        // restricted tool points at an authorized script (above).
+        gate: { command, authorized },
       })
       const durationMs = +(performance.now() - startTime).toFixed(2)
 

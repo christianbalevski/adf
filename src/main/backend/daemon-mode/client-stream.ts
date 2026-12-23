@@ -100,10 +100,12 @@ export interface TurnFrame {
 export type ClientFrame = ExecutorFrame | HostFrame | PushFrame | TurnFrame
 
 export interface StreamGap {
-  /** `evicted`: frames past the session ring (or one oversized frame) were lost; `epoch_changed`: the daemon restarted. */
+  /** `evicted`: frames past the session ring were lost; `oversized`: one frame over the daemon's limit; `epoch_changed`: the daemon restarted; `new_session`: a new session replaced a lost one. */
   reason: 'evicted' | 'epoch_changed' | 'oversized' | 'new_session'
   epoch?: string
   dropped?: number
+  /** `oversized`: the agent the lost frame was about (a daemon that names it). */
+  agentId?: string
 }
 
 export interface StreamConnection {
@@ -413,7 +415,7 @@ export function createDaemonClientSession(client: DaemonClient, options: DaemonC
       onGap: (gap: WireGap) => {
         if (!active()) return
         const raw = (gap as { reason: string }).reason
-        deliver({ gap: { reason: raw === 'oversized' || raw === 'epoch_changed' ? raw : 'evicted', epoch: gap.epoch, ...(gap.dropped !== undefined ? { dropped: gap.dropped } : {}) }, size: 0 })
+        deliver({ gap: { reason: raw === 'oversized' || raw === 'epoch_changed' ? raw : 'evicted', epoch: gap.epoch, ...(gap.dropped !== undefined ? { dropped: gap.dropped } : {}), ...(gap.agentId ? { agentId: gap.agentId } : {}) }, size: 0 })
       },
     }).start()
   }

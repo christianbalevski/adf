@@ -134,9 +134,8 @@ console.log(
 )
 
 let mainWindow: BrowserWindow | null = null
-let fileToOpen: string | null = null
-// The runtime of fileToOpen when it is not This computer's (Open Recent of a remote, multi-runtime.md §6.6).
-let fileToOpenRuntime: string | null = null
+let pendingOpen: { filePath: string; runtimeId?: string } | null = null
+let openFileReady = false
 // Resolves once the main window first showed: saved agent windows of a remote reopen after it (§7.5).
 let mainWindowShown: () => void = () => {}
 const mainWindowFirstShown = new Promise<void>((resolve) => { mainWindowShown = resolve })
@@ -356,17 +355,6 @@ if (!instanceId) {
 }
 
 /**
- * A pushed OPEN_FILE_REQUEST only lands once the renderer has finished
- * loading (and even then its listener registers in a React effect — the
- * OPEN_FILE_GET_PENDING pull covers that gap). Anything earlier queues.
- */
-function canPushOpenFile(): boolean {
-  if (!mainWindow || mainWindow.isDestroyed()) return false
-  const wc = mainWindow.webContents
-  return !wc.isDestroyed() && !wc.isLoading()
-}
-
-/**
  * Bring the main window forward, creating it if there is none (macOS keeps
  * the app alive with no window). A no-op until startup completes — startup
  * creates the window itself — and once shutdown has begun. Rules and tests:
@@ -381,21 +369,24 @@ function showMainWindow(): BrowserWindow | null {
 }
 
 /**
- * Open an .adf in the main window. Pushes straight to a loaded renderer;
+ * Open an .adf in the main window. Pushes straight to a listening renderer;
  * otherwise queues it for the renderer's OPEN_FILE_GET_PENDING pull, making
  * sure a window exists to do the pulling.
  */
 function requestOpenFile(filePath: string, runtimeId?: string): void {
   // This computer's request is the one sent before (multi-runtime.md §4.6).
-  const request = runtimeId && runtimeId !== 'local' ? { filePath, runtimeId } : { filePath }
-  if (canPushOpenFile()) {
-    showMainWindow()
-    mainWindow!.webContents.send(IPC.OPEN_FILE_REQUEST, request)
-    return
-  }
-  fileToOpen = filePath
-  fileToOpenRuntime = runtimeId && runtimeId !== 'local' ? runtimeId : null
+  pendingOpen = runtimeId && runtimeId !== 'local' ? { filePath, runtimeId } : { filePath }
   showMainWindow()
+  pushPendingOpen()
+}
+
+function pushPendingOpen(): void {
+  if (!pendingOpen || !openFileReady || !mainWindow || mainWindow.isDestroyed()) return
+  const wc = mainWindow.webContents
+  // While a reload is starting the old page may still be listening.
+  if (wc.isDestroyed() || wc.isLoading()) return
+  wc.send(IPC.OPEN_FILE_REQUEST, pendingOpen)
+  pendingOpen = null
 }
 
 // macOS: fired when user double-clicks .adf or uses Open With
@@ -406,16 +397,15 @@ app.on('open-file', (event, filePath) => {
   requestOpenFile(filePath)
 })
 
-// Cold-start pull: the renderer calls this once its OPEN_FILE_REQUEST
-// listener is registered. The queue is cleared here, not by the
-// did-finish-load push — that push races the listener registration and may
-// be dropped; pull + push are idempotent (re-opening the same path is safe).
-ipcMain.handle(IPC.OPEN_FILE_GET_PENDING, () => {
-  const filePath = fileToOpen
-  const runtimeId = fileToOpenRuntime
-  fileToOpen = null
-  fileToOpenRuntime = null
-  return runtimeId && filePath ? { filePath, runtimeId } : { filePath }
+// The main page pulls after installing its listener. This is the handoff
+// from queued to live opens. Pushing on did-finish-load as well could open
+// the same document twice before the first open had returned.
+ipcMain.handle(IPC.OPEN_FILE_GET_PENDING, (event) => {
+  if (event.sender !== mainWindow?.webContents) return { filePath: null }
+  openFileReady = true
+  const request = pendingOpen
+  pendingOpen = null
+  return request ?? { filePath: null }
 })
 
 // Windows/Linux: .adf file path passed as CLI argument
@@ -424,7 +414,7 @@ const adfArg = process.argv.find(
 )
 if (adfArg) {
   grantLocalOpen(adfArg)
-  fileToOpen = adfArg
+  pendingOpen = { filePath: adfArg }
 }
 
 function getOverlayColors(): { color: string; symbolColor: string } {
@@ -516,14 +506,15 @@ function createWindow(): BrowserWindow {
 
   prepareStudioWindow(mainWindow)
 
-  // Belt-and-braces push once the renderer is ready. Deliberately does NOT
-  // clear the queue: the renderer's listener registers in a React effect and
-  // may miss this push — the OPEN_FILE_GET_PENDING pull clears instead.
-  mainWindow.webContents.on('did-finish-load', () => {
-    if (fileToOpen && mainWindow && !mainWindow.webContents.isDestroyed()) {
-      mainWindow.webContents.send(IPC.OPEN_FILE_REQUEST, fileToOpenRuntime ? { filePath: fileToOpen, runtimeId: fileToOpenRuntime } : { filePath: fileToOpen })
-    }
+  // Like menu actions, a new page must register again. Blocked and
+  // in-page navigations leave the current listener in place.
+  openFileReady = false
+  mainWindow.webContents.on('did-navigate', () => {
+    if (mainWindow === createdWindow) openFileReady = false
   })
+
+  // A request can arrive after the page pulled, while it is still loading.
+  mainWindow.webContents.on('did-stop-loading', pushPendingOpen)
 
   // Daemon mode: the main window offers Open in new window (agent-windows.md).
   loadRenderer(mainWindow, daemonMode ? { agentWindows: '1' } : {})

@@ -2,7 +2,7 @@
 
 # ADF Daemon API reference
 
-Version 0.2.0 · OpenAPI 3.1.0 · 353 operations · base URL `http://127.0.0.1:7385`
+Version 0.2.0 · OpenAPI 3.1.0 · 355 operations · base URL `http://127.0.0.1:7385`
 
 Generated from [openapi.json](openapi.json) (also served by the daemon at `GET /openapi.json`). The interactive version is [api-reference.html](api-reference.html).
 
@@ -12,7 +12,7 @@ The daemon is a headless ADF runtime: it loads agents from .adf files, runs them
 
 **Browser Studio.** `/studio/` serves the shared renderer. Native local clients obtain a 60-second single-use fragment link from `POST /web/launch`; the browser exchanges it at `POST /web/session`. Another device uses `POST /web/pair` and waits for host approval. Browser JSON responses never contain a daemon/device bearer token. A host-approved device credential may be retained only in an HttpOnly cookie for 30 days; active sessions last eight hours. `/web/invoke`, `/web/events`, `/web/desktop`, `/web/file` and `/web/snapshot` are version-coupled renderer transport, not replacements for the ordinary daemon REST API.
 
-**Request guard.** A Host header that does not name this daemon (403 `host_not_allowed`, DNS-rebinding protection) and browser cross-site requests — a foreign `Origin` or `Sec-Fetch-Site: cross-site|same-site` (403 `cross_origin`) — are refused on every route. No CORS headers are ever sent.
+**Request guard.** The daemon refuses an unrecognized Host (403 `host_not_allowed`, DNS rebinding protection) or a foreign Origin (403 `cross_origin`). It also refuses `Sec-Fetch-Site: cross-site|same-site` (403 `cross_origin`) except for top-level navigation to the public Studio page. Every API route keeps the full checks. The daemon sends no CORS headers.
 
 **Errors** are JSON `{ "error": "<message>", "code": "<code>" }`. Every error body carries a stable machine-readable `code`: a specific one where the route defines it (listed per response), otherwise the status default: 400 `bad_request`, 401 `unauthorized`, 403 `forbidden`, 404 `not_found`, 405 `not_supported`, 409 `conflict`, 500 `internal_error`, 502 `upstream_error`, 503 `unavailable`. Branch on `code`, not on the message. A body Fastify cannot parse — malformed JSON, or an empty body sent with `Content-Type: application/json` — is refused before the route with 400 in Fastify's shape `{ "statusCode": 400, "code": "FST_ERR_CTP_EMPTY_JSON_BODY", "error": "Bad Request", "message": "…" }`: send no Content-Type (or `{}`) on bodiless POSTs.
 
@@ -31,7 +31,7 @@ The daemon is a headless ADF runtime: it loads agents from .adf files, runs them
 - [Events](#tag-events) (2)
 - [Agents](#tag-agents) (33)
 - [Loops](#tag-loops) (9)
-- [Chat](#tag-chat) (8)
+- [Chat](#tag-chat) (9)
 - [Files](#tag-files) (16)
 - [Identity (agent)](#tag-identity-agent) (23)
 - [Owner identity](#tag-owner-identity) (11)
@@ -43,7 +43,7 @@ The daemon is a headless ADF runtime: it loads agents from .adf files, runs them
 - [Timers](#tag-timers) (4)
 - [Templates](#tag-templates) (14)
 - [Tracked folders](#tag-tracked-folders) (6)
-- [Runtime](#tag-runtime) (17)
+- [Runtime](#tag-runtime) (18)
 - [Network](#tag-network) (15)
 - [Compute](#tag-compute) (16)
 - [Admin](#tag-admin) (16)
@@ -353,11 +353,18 @@ Load, start, stop and inspect agents: status, config, tools, metadata, local tab
 
 Operation `listAgents` · bearer token
 
+**Parameters**
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `include` | query | `"status"` |  | `status`: each agent as GET /agents/{id}/status answers it, in one request. Other values answer 400. |
+
 **Responses**
 
 | Status | Body | Description |
 |---|---|---|
-| 200 | [AgentList](#schema-agentlist) | Loaded agents |
+| 200 | [AgentList](#schema-agentlist) \| [AgentStatus](#schema-agentstatus)[] | Loaded agents; with `include=status`, their statuses |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 
@@ -3293,6 +3300,7 @@ Chat turns, event triggers and the agent's message inbox / outbox.
 | POST | [`/agents/{id}/trigger`](#op-triggeragent) | Queue an ADF event dispatch |
 | GET | [`/agents/{id}/inbox`](#op-getagentinbox) | List inbox messages or count them |
 | DELETE | [`/agents/{id}/inbox`](#op-clearagentinbox) | Delete all inbox messages |
+| GET | [`/agents/{id}/inbox/{messageId}`](#op-getagentinboxmessage) | Read one inbox message |
 | GET | [`/agents/{id}/outbox`](#op-getagentoutbox) | List outbox messages |
 
 <a id="op-getagentchat"></a>
@@ -3564,6 +3572,8 @@ Operation `getAgentInbox` · bearer token
 | `id` | path | string | yes | Loaded agent: its id, handle or name. |
 | `status` | query | `"unread"` \| `"read"` \| `"archived"` |  | Only this status |
 | `countOnly` | query | `"1"` \| `"0"` \| `"true"` \| `"false"` |  | Return the count of matching inbox messages without their contents. Use 1 or true to enable it. An omitted status counts the whole inbox. |
+| `limit` | query | integer |  | Only the newest this many messages. Omitted: every message. |
+| `includeOriginal` | query | `"1"` \| `"0"` \| `"true"` \| `"false"` |  | Include each message's `original_message` (the raw platform payload, often large). Default 1; 0 or false leaves it out, and `GET /agents/{id}/inbox/{messageId}` reads it for one message. |
 
 **Responses**
 
@@ -3646,6 +3656,68 @@ Example 200 (`application/json`):
   "agentId": "Xk3v9QpLm2",
   "success": true,
   "deleted": 0
+}
+```
+
+<a id="op-getagentinboxmessage"></a>
+
+### GET `/agents/{id}/inbox/{messageId}`
+
+**Read one inbox message**
+
+With its `original_message`.
+
+Operation `getAgentInboxMessage` · bearer token
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | string | yes | Loaded agent: its id, handle or name. |
+| `messageId` | path | string | yes | The message's `id` |
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [InboxMessageResponse](#schema-inboxmessageresponse) | The message |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+| 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "agentId": "Xk3v9QpLm2",
+  "message": {
+    "id": "string",
+    "from": "string",
+    "to": "string",
+    "reply_to": "string",
+    "network": "string",
+    "thread_id": "string",
+    "parent_id": "string",
+    "subject": "string",
+    "content": "string",
+    "content_type": "string",
+    "attachments": [
+      {}
+    ],
+    "meta": {},
+    "sender_alias": "string",
+    "recipient_alias": "string",
+    "message_id": "string",
+    "owner": "string",
+    "card": "string",
+    "return_path": "string",
+    "source": "string",
+    "source_context": {},
+    "sent_at": 0,
+    "received_at": 0,
+    "status": "unread",
+    "original_message": "string"
+  }
 }
 ```
 
@@ -7974,7 +8046,7 @@ Operation `listRuntimeProviderModels` · bearer token
 | `provider` | query | string | yes | Provider id |
 | `agentId` | query | string |  | Resolve the provider in this agent's config |
 | `filePath` | query | string |  | An agent file (absolute .adf) whose own provider entry to use when the provider is not in settings: through the open document or running agent, else read from the closed file |
-| `refresh` | query | `"true"` |  | `true` skips the runtime's cached list (Claude Code's, kept 10 minutes) and asks the provider again |
+| `refresh` | query | `"true"` |  | `true` skips the runtime's cached list (Claude Code's and the ChatGPT subscription's, each kept 10 minutes) and asks the provider again |
 
 **Responses**
 
@@ -10978,6 +11050,7 @@ Runtime diagnostics, token usage and token counting, daemon-wide and per agent.
 | GET | [`/agents/{id}/triggers`](#op-getagenttriggers) | One agent's trigger configuration (same as …/runtime/triggers) |
 | GET | [`/agents/{id}/runtime/ws`](#op-getagentruntimews) | One agent's WebSocket connections |
 | GET | [`/agents/{id}/ws`](#op-getagentws) | One agent's WebSocket connections (same as …/runtime/ws) |
+| GET | [`/runtime/emergency-stop`](#op-getemergencystopstatus) | Emergency stop status |
 | POST | [`/runtime/emergency-stop`](#op-emergencystop) | Emergency stop |
 | GET | [`/runtime/tools/descriptions`](#op-gettooldescriptions) | Tool schema catalog |
 | GET | [`/runtime/subscription-usage`](#op-getsubscriptionusage) | Quota left on signed-in subscriptions |
@@ -11865,13 +11938,41 @@ Example 200 (`application/json`):
 }
 ```
 
+<a id="op-getemergencystopstatus"></a>
+
+### GET `/runtime/emergency-stop`
+
+**Emergency stop status**
+
+The tool calls the last emergency stop aborted that have still not returned, each as `tool (agent.adf)`. An emergency stop that answered `stillRunning` is complete once this list is empty.
+
+Operation `getEmergencyStopStatus` · bearer token
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [EmergencyStopStatus](#schema-emergencystopstatus) | OK |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "stillRunning": [
+    "sys_fetch (research.adf)"
+  ]
+}
+```
+
 <a id="op-emergencystop"></a>
 
 ### POST `/runtime/emergency-stop`
 
 **Emergency stop**
 
-Closes the runtime gate (resumable: the next deliberate start reopens it), disables the mesh without persisting it, unloads every agent at once, stops WS connections, the mesh server, tracked child processes, host execs and sandbox workers, then the compute containers. Files stay reopenable. Any part left running or failed makes the answer `success: false` naming it.
+Closes the runtime gate (resumable: the next deliberate start reopens it), disables the mesh without persisting it, unloads every agent at once, stops WS connections, the mesh server, tracked child processes, host execs and sandbox workers, then the compute containers. Files stay reopenable. Last, every tool call still in flight is aborted and given 5 s to return. Any part left running or failed makes the answer `success: false` naming it, and so does a tool call still running (`stillRunning`); GET /runtime/emergency-stop says when those have returned.
 
 Operation `emergencyStop` · bearer token
 
@@ -17835,7 +17936,7 @@ Other computers reach this daemon (docs/design/remote-access.md): the toggle, de
 
 **Remote access status**
 
-The toggle, addresses (with the network category), URLs, Tailscale, mDNS, firewall, devices and the open pairing window (with its code). `refresh=1` re-reads the network, Tailscale and the firewall first.
+The toggle, addresses (with the network category), URLs, Tailscale, mDNS, firewall, devices and the open pairing window (with its code). `refresh=1` re-reads the network, Tailscale and the firewall first. `refresh=0` uses the last network list (possibly empty) and still reports live device connections.
 
 Operation `getRemoteAccess` · bearer token
 
@@ -17843,7 +17944,7 @@ Operation `getRemoteAccess` · bearer token
 
 | Name | In | Type | Required | Description |
 |---|---|---|---|---|
-| `refresh` | query | `"1"` \| `"true"` |  |  |
+| `refresh` | query | `"0"` \| `"1"` \| `"true"` |  |  |
 
 **Responses**
 
@@ -18610,7 +18711,7 @@ Example 200 (`application/json`):
 
 **Turn https through tailscale serve on or off**
 
-Runs `tailscale serve --bg <port>` (on) or removes the https:443 entry when it forwards to this daemon (off). Clients call it only after the owner confirmed the command.
+Enable a private Tailscale Serve HTTPS link to this daemon, move it to a free HTTPS port or remove its dedicated route. New links default to port 9443. Omitting httpsPort keeps an existing link. Clients call this after the owner confirms the change.
 
 Operation `setTailscaleServe` · bearer token
 
@@ -18619,10 +18720,12 @@ Operation `setTailscaleServe` · bearer token
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `enabled` | boolean | yes |  |
+| `httpsPort` | integer |  | Optional HTTPS listener port when enabling or moving the link. Defaults to the current port or 9443 for a new link. |
 
 ```json
 {
-  "enabled": true
+  "enabled": true,
+  "httpsPort": 1
 }
 ```
 
@@ -18631,7 +18734,7 @@ Operation `setTailscaleServe` · bearer token
 | Status | Body | Description |
 |---|---|---|
 | 200 | [TailscaleServeResult](#schema-tailscaleserveresult) | Tailscale state and the command output |
-| 400 | [ErrorResponse](#schema-errorresponse) | `enabled` is not a boolean |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid enabled flag or HTTPS port |
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | Not this machine: a non-local caller or no local proof (`loopback_only`), a device token (`device_token_refused`), or the request guard (`host_not_allowed`, `cross_origin`) |
 | 502 | [ErrorResponse](#schema-errorresponse) | The tailscale command failed (`tailscale_failed`, with `output` and `command`) |
@@ -19576,7 +19679,7 @@ A provider carried in the agent's own config. Its API key is a credential (PUT �
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `id` | string | yes | `anthropic`, `openai`, … or `custom:<id>` |
-| `type` | `"anthropic"` \| `"openai"` \| `"openai-compatible"` \| `"openrouter"` | yes |  |
+| `type` | `"anthropic"` \| `"openai"` \| `"openai-compatible"` \| `"openrouter"` \| `"chatgpt-subscription"` \| `"grok-subscription"` \| `"claude-subscription"` | yes | A subscription type holds settings only: it signs in through the runtime's own sign-in and has no credential. |
 | `name` | string | yes |  |
 | `baseUrl` | string | yes |  |
 | `preset` | string |  |  |
@@ -20676,6 +20779,19 @@ Whose runtime identity the daemon uses. `adopted`: ADF Studio's, from a verified
 |---|---|---|---|
 | `agentId` | string | yes | Agent id |
 | `count` | integer | yes |  |
+| `counts` | object | yes | The whole inbox by status, whatever `status` asked for |
+| `counts.unread` | integer | yes |  |
+| `counts.read` | integer | yes |  |
+| `counts.archived` | integer | yes |  |
+
+<a id="schema-inboxmessageresponse"></a>
+
+### InboxMessageResponse
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `agentId` | string | yes | Agent id |
+| `message` | [InboxMessage](#schema-inboxmessage) | yes |  |
 
 <a id="schema-inboxresponse"></a>
 
@@ -21217,7 +21333,20 @@ Type: `"none"` \| `"readonly"` \| `"increment"`
 |---|---|---|---|
 | `provider` | string | yes |  |
 | `models` | string[] | yes |  |
+| `reasoning` | map<string, [ReasoningLevels](#schema-reasoninglevels)> |  | Reasoning levels keyed by model id; a model missing here has unknown levels (any level may be typed) |
 | `error` | string |  | Listing failed (the call itself still answers 200) |
+
+<a id="schema-reasoninglevels"></a>
+
+### ReasoningLevels
+
+The reasoning levels one model accepts, as its provider lists them
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `levels` | string[] | yes | Level names exactly as the provider takes them, lowest to highest |
+| `default` | string |  | The level the model uses when none is sent, when the provider says |
+| `budget` | boolean |  | True when the model also takes a reasoning token budget |
 
 <a id="schema-networkdiagnostics"></a>
 
@@ -21326,6 +21455,8 @@ Type: object
 <a id="schema-providerattachbody"></a>
 
 ### ProviderAttachBody
+
+Attach adds a provider copy that takes a per-agent API key. Subscription types sign in through the runtime and need no per-agent copy.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -23264,10 +23395,20 @@ ExternalExecutionService.probe result
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `success` | boolean | yes | False when any part was not wired on this daemon or failed to stop |
+| `success` | boolean | yes | False when any part was not wired on this daemon or failed to stop, or a tool call is still running |
+| `stoppedAgents` | integer |  | How many agents the stop ended |
 | `error` | string |  |  |
 | `skipped` | string[] |  | Parts this daemon cannot stop (left running) |
 | `failed` | string[] |  | Parts whose stop threw |
+| `stillRunning` | string[] |  | Tool calls the stop aborted that had not returned when it answered, each as `tool (agent.adf)` |
+
+<a id="schema-emergencystopstatus"></a>
+
+### EmergencyStopStatus
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `stillRunning` | string[] | yes | Tool calls the last emergency stop aborted that have not returned |
 
 <a id="schema-job"></a>
 
@@ -23729,6 +23870,7 @@ Data of the `stream.gap` control frame on a client session stream: frames were l
 | `latestCursor` | integer | yes |  |
 | `dropped` | integer |  | Frames lost (`evicted`, `oversized`) |
 | `size` | integer |  | Serialized size of the oversized frame |
+| `agentId` | string |  | The agent the oversized frame was about, when it was about one: reload that agent's views only |
 
 <a id="schema-clientframe"></a>
 
@@ -24150,6 +24292,7 @@ Type: object \| object
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `enabled` | boolean | yes |  |
+| `httpsPort` | integer |  | Optional HTTPS listener port when enabling or moving the link. Defaults to the current port or 9443 for a new link. |
 
 <a id="schema-tailscaleserveresult"></a>
 

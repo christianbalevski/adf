@@ -1,4 +1,5 @@
 import type { DaemonClient } from '../../../shared/daemon-client'
+import { httpsPortOf, serveArgs, supportsPrivateServe, validHttpsPort } from '../../../shared/utils/tailscale-serve'
 import type { PairingClaimView, RemoteAccessEvent, RemoteAccessStatus } from '../../../shared/types/remote-access.types'
 import type { RemoteAccessChange, RemoteAccessResult, RemoteAccessView, RemoteDeviceAddResult, RemoteShareResult } from '../../../shared/types/remote-access-ipc.types'
 import { listenPlan, listensOnText, NO_NETWORK_YET, PUBLIC_WARNING } from '../../../shared/utils/network-consent-text'
@@ -145,7 +146,7 @@ export class RemoteAccessHost {
     const mgmt = this.management()
     if (typeof mgmt === 'string') return this.view(null, null)
     try {
-      return this.adopt(await mgmt.status({ refresh: opts.refresh === true }))
+      return this.adopt(await mgmt.status(opts.refresh ? { refresh: true } : {}))
     } catch (err) {
       return this.view(this.last, errorText(err))
     }
@@ -373,23 +374,29 @@ export class RemoteAccessHost {
   }
 
   /** "Enable Tailscale https" / "Disable Tailscale https": the exact command is confirmed first (§5.7). */
-  async tailscaleServe(enabled: unknown): Promise<RemoteAccessResult & { output?: string }> {
+  async tailscaleServe(enabled: unknown, httpsPort?: unknown): Promise<RemoteAccessResult & { output?: string }> {
     if (typeof enabled !== 'boolean') return { ok: false, code: 'daemon', error: 'enabled must be true or false.' }
-    const command = this.last?.tailscale.serveCommand ?? null
+    if (httpsPort !== undefined && (!enabled || !validHttpsPort(httpsPort))) return { ok: false, code: 'daemon', error: 'Invalid HTTPS port.' }
+    const status = this.last
+    const advertised = status?.tailscale.serveCommand ?? null
+    if (httpsPort !== undefined && (!status || !supportsPrivateServe(advertised))) {
+      return { ok: false, code: 'daemon', error: 'Update and restart the local server before selecting a port.' }
+    }
+    const command = httpsPort && status ? 'tailscale ' + serveArgs(status.port, httpsPort).join(' ') : advertised
+    const current = status?.tailscale.httpsUrl
+    const moving = current && httpsPort && httpsPortOf(current) !== httpsPort
     const ok = await this.deps.confirm(enabled
-      ? { message: 'Enable Tailscale https', detail: `The server runs:\n${command ?? 'tailscale serve'}\n\nDevices on your tailnet then reach this computer over https.`, ok: 'Enable' }
-      : { message: 'Disable Tailscale https', detail: 'The server removes only the tailscale serve entry for its port.', ok: 'Disable' })
+      ? { message: moving ? 'Change Tailscale HTTPS port' : 'Enable Tailscale HTTPS',
+        detail: moving
+          ? `The server will run\n${command}\n\nAfter verifying the new route it will run\ntailscale serve --https=${httpsPortOf(current)} off\n\nPair again at the new address and update your Home Screen icon.`
+          : `The server will run\n${command ?? 'tailscale serve'}\n\nDevices allowed by your tailnet can reach the ADF server over HTTPS. Browser Studio still requires pairing. The route stays active until you disable it.`,
+        ok: moving ? 'Change port' : 'Enable' }
+      : { message: 'Disable Tailscale HTTPS', detail: 'This removes the private HTTPS route to this server. Other Tailscale routes and paired devices stay in place.', ok: 'Disable' })
     if (!ok) return { ok: false, code: 'cancelled', error: 'Nothing changed.' }
     let output: string | undefined
     const result = await this.run(`tailscale serve ${enabled ? 'on' : 'off'}`, async (m) => {
-      try {
-        output = (await m.tailscaleServe(enabled)).output
-      } catch (err) {
-        if (err instanceof RemoteAccessApiError && err.code === 'tailscale_failed') {
-          throw new RemoteAccessApiError(`${err.message}${err.extra.command ? ` Run it by hand: ${err.extra.command}` : ''}`, err.status, err.code)
-        }
-        throw err
-      }
+      // The daemon also checks for conflicts. Never suggest bypassing that check.
+      output = (await m.tailscaleServe(enabled, httpsPort)).output
       this.log.log(`[Remote access] tailscale serve ${enabled ? 'on' : 'off'}: ${output ?? ''}`.trim())
       return m.status({ refresh: true })
     })
@@ -416,21 +423,21 @@ export class RemoteAccessHost {
   }
 
   /**
-   * Computers connected now, for the quit prompt: a fresh read within
-   * `timeoutMs`, else the last status. Null when unknown.
+   * Read live devices for the quit prompt, without probing gateways or Wi-Fi.
+   * Keep this response out of Settings: its network list may be stale.
    */
   async connectedCount(timeoutMs = 1_500): Promise<number | null> {
     const mgmt = this.management()
     if (typeof mgmt === 'string') return null
     try {
-      this.last = await mgmt.status({ timeoutMs })
+      const status = await mgmt.status({ refresh: false, timeoutMs })
+      return status.enabled ? status.devices.filter((d) => d.connected).length : 0
     } catch (err) {
       // An older daemon has no remote access: nobody can be connected.
       if (err instanceof RemoteAccessApiError && err.status === 404 && (err.code === 'not_found' || err.code === 'http_404')) return 0
       this.log.warn(`[Remote access] Could not read the connected devices at quit: ${errorText(err)}`)
       return null
     }
-    return this.last.enabled ? this.last.devices.filter((d) => d.connected).length : 0
   }
 
   dispose(): void {

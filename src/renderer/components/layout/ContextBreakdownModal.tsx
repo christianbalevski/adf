@@ -165,7 +165,9 @@ export function ContextBreakdownModal({
 }) {
   const [breakdown, setBreakdown] = useState<ContextBreakdown | null>(null)
   const [loading, setLoading] = useState(false)
-  const config = useAgentStore((s) => s.config)
+  // The loops, not the config: AgentConfig replaces the config on every
+  // keystroke, and this modal stays mounted while closed.
+  const loops = useAgentStore((s) => s.config?.loops)
   // WHICH loops have a slice, as a stable string. The `sideLoops` record itself
   // gets a new identity on every streaming delta of every loop, and this modal
   // stays mounted (Dialog renders its children while closed) — subscribing to
@@ -179,11 +181,11 @@ export function ContextBreakdownModal({
   // user is viewing; they measure nothing and say why.
   const loopTabs = useMemo(() => {
     const reported = new Set(reportedLoops ? reportedLoops.split('\u0000') : [])
-    const declared = (config?.loops ?? []).filter(
+    const declared = (loops ?? []).filter(
       (l) => l.name && l.name !== MAIN_LOOP && reported.has(l.name)
     )
     return [MAIN_LOOP, ...declared.map((l) => l.name)]
-  }, [config?.loops, reportedLoops])
+  }, [loops, reportedLoops])
 
   const [selected, setSelected] = useState<string>(initialLoop ?? MAIN_LOOP)
   // Re-anchor on the viewed loop each time the modal opens, not on every render
@@ -194,10 +196,10 @@ export function ContextBreakdownModal({
   // A loop can be disabled or dropped while the modal is open.
   const loop = loopTabs.includes(selected) ? selected : MAIN_LOOP
   const isMain = loop === MAIN_LOOP
-  const loopDisabled = !isMain && config?.loops?.find((l) => l.name === loop)?.enabled === false
+  const loopDisabled = !isMain && loops?.find((l) => l.name === loop)?.enabled === false
 
   const tokenUsage = useAgentStore((s) => selectLoopSlice(s, loop).tokenUsage)
-  const loopThreshold = isMain ? threshold : resolveLoopThreshold(config, loop)
+  const loopThreshold = useAgentStore((s) => (isMain ? threshold : resolveLoopThreshold(s.config, loop)))
 
   const fetchBreakdown = useCallback(async () => {
     if (!filePath) {

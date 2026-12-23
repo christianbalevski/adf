@@ -294,6 +294,8 @@ describe('tokens on the remote listener (§4.4)', () => {
     expect(ok.status).toBe(200)
     const listed = await h.server.inject({ method: 'GET', url: '/remote-access', headers: managed })
     expect(listed.json().devices[0]).toMatchObject({ id: device.id, label: 'agent-2 laptop', origin: 'token', createdBy: 'cli', lastSeenAddress: '127.0.0.1', connected: true })
+    const quit = await h.server.inject({ method: 'GET', url: '/remote-access?refresh=0', headers: managed })
+    expect(quit.json().devices[0]).toMatchObject({ id: device.id, connected: true })
     // The same device token through a proxy on this host (tailscale serve) works too; the install token keeps working on loopback.
     expect((await h.server.inject({ method: 'GET', url: '/version', headers: master })).statusCode).toBe(200)
     expect((await h.server.inject({ method: 'GET', url: '/version', headers: { authorization: `Bearer ${device.token}`, 'x-forwarded-for': '100.64.1.2' } })).statusCode).toBe(200)
@@ -739,6 +741,18 @@ describe('pairing over the remote listener (§5)', () => {
 })
 
 describe('quit with devices connected (§3.6, owner decision O3)', () => {
+  it('can read devices without probing networks while sharing is off', async () => {
+    const h = await harness()
+    const reads = h.network.reads
+    const status = await h.server.inject({ method: 'GET', url: '/remote-access?refresh=0', headers: managed })
+    expect(status.json()).toMatchObject({ enabled: false, devices: [] })
+    expect(h.network.reads).toBe(reads)
+
+    const settings = await h.server.inject({ method: 'GET', url: '/remote-access', headers: managed })
+    expect(settings.json().networks).toHaveLength(1)
+    expect(h.network.reads).toBeGreaterThan(reads)
+  })
+
   it('a device session does not hold the stop Studio asked for', async () => {
     const h = await harness({ startedBy: 'studio' })
     await turnOn(h)

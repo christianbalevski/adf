@@ -389,10 +389,10 @@ body,
   background: var(--adf-ui-separator); pointer-events: none;
 }
 .tree-children:hover > .tree-guide,
-.tree-children:has(> [data-active]) > .tree-guide { background: var(--adf-ui-text-subtle); }
+.tree-children:has(> [data-active], > .sidebar-row > [data-active]) > .tree-guide { background: var(--adf-ui-text-subtle); }
 /* Only the innermost hovered folder stays bright — except when this folder is
    the one holding the open agent, which outranks a nested hover. */
-.tree-children:hover:has(.tree-children:hover):not(:has(> [data-active])) > .tree-guide {
+.tree-children:hover:has(.tree-children:hover):not(:has(> [data-active], > .sidebar-row > [data-active])) > .tree-guide {
   background: var(--adf-ui-separator);
 }
 

@@ -20,12 +20,12 @@ import {
   SCHEDULE_KINDS,
   describeTimer,
   formatWhen,
-  scheduleToTimer,
   timerLoop,
   timerToDraft,
   timerTriggerWarning,
   type ScheduleKind,
 } from './model'
+import { scheduleToTimer } from './schedule'
 import type { OverlayProps } from '../types'
 
 export interface TimerDialogProps {

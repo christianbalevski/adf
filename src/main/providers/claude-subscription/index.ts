@@ -1,5 +1,6 @@
 import type { LLMProvider } from '../provider.interface'
 import { ClaudeSubscriptionProvider } from './provider'
+import type { ProviderModelCatalog } from '../../../shared/types/provider.types'
 import { lastSupportedModels, listSupportedModels } from './session'
 
 export { getClaudeAuthManager } from './auth-manager'
@@ -34,16 +35,16 @@ export const CLAUDE_SUBSCRIPTION_MODELS = [
  * comes back with an `error` saying so. `refresh` asks Claude Code again
  * instead of using the cached list.
  */
-export async function listClaudeSubscriptionModels(opts: { refresh?: boolean } = {}): Promise<{ models: string[]; error?: string }> {
+export async function listClaudeSubscriptionModels(opts: { refresh?: boolean } = {}): Promise<ProviderModelCatalog> {
   try {
-    const models = await listSupportedModels(opts)
-    if (models.length > 0) return { models }
+    const list = await listSupportedModels(opts)
+    if (list.models.length > 0) return { models: list.models, reasoning: list.reasoning }
     return { models: [...CLAUDE_SUBSCRIPTION_MODELS], error: 'Claude Code listed no models. Showing the built-in list.' }
   } catch (err) {
     const last = lastSupportedModels()
     const reason = (err instanceof Error ? err.message : String(err)).replace(/\.?$/, '.')
     return last
-      ? { models: last, error: `Claude Code could not list models: ${reason} Showing the last list.` }
+      ? { models: last.models, reasoning: last.reasoning, error: `Claude Code could not list models: ${reason} Showing the last list.` }
       : { models: [...CLAUDE_SUBSCRIPTION_MODELS], error: `Claude Code could not list models: ${reason} Showing the built-in list.` }
   }
 }

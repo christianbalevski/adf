@@ -39,7 +39,7 @@ import { useConnectionStore } from '../../stores/connection.store'
 import { useMesh } from '../../hooks/useMesh'
 import { agentWindowsAvailable, openAgentWindow } from '../../utils/window-kind'
 import { useRuntime } from '../../stores/runtimes.store'
-import { meshWebsiteUrl } from '../../../shared/utils/agent-website-url'
+import { runtimeWebsiteUrl } from '../../utils/runtime-website-link'
 import { useSettingsApi, useSettingsRuntimeId } from './settings-runtime'
 import { useSettingsSave } from './settings-save'
 import { checkPeerAddress, checkWholeNumber } from './settings-inputs'
@@ -793,7 +793,7 @@ export function NetworkingSettings({ remote, runtimeName, pickedMesh }: {
             {meshEnabled && !remote && meshAgents.length > 0 && (
               <ul className="space-y-1">
                 {meshAgents.map((agent) => {
-                  const url = meshServerStatus.running ? meshWebsiteUrl(meshServerStatus, `/agents/${encodeURIComponent(agent.handle ?? '')}`, runtime?.kind === 'remote' ? runtime.url : null) : null
+                  const url = meshServerStatus.running ? runtimeWebsiteUrl(meshServerStatus, `/agents/${encodeURIComponent(agent.handle ?? '')}`, runtime?.kind === 'remote' ? runtime.url : null) : null
                   return (
                     <li key={agent.filePath} className="flex items-center justify-between gap-2">
                       <div className="min-w-0">

@@ -50,7 +50,8 @@ import { checkRemoteDaemonUrl } from '../../../shared/utils/remote-backend-url'
 import { CONNECTION_STATE_LABELS, type ConnectionResult, type ConnectionRow, type ConnectionState, type ConnectionsView } from '../../../shared/types/connection.types'
 import type { BackendDaemonStatus, BackendSettingsView, StudioRunMode } from '../../../shared/types/backend.types'
 import type { RemotePairErrorCode, RemotePairStartRequest, RemotePairState } from '../../../shared/types/remote-access-ipc.types'
-import { DevicesGroup, SharePanel, pairMessage } from './RemoteAccessSettings'
+import { DevicesGroup, SharePanel, pairMessage, useDeviceAccess } from './RemoteAccessSettings'
+import { TailscaleStudio } from './TailscaleStudio'
 import type { RemoteDiscoveryEntry } from '../../../shared/types/remote-access-ipc.types'
 import { startConnectionFeed, useConnectionStore } from '../../stores/connection.store'
 import { DetailsList, PageSection, SectionRow, StateDot } from './page-section'
@@ -773,7 +774,7 @@ export function AddBar({ busy, message, onAdd }: { busy: boolean; message: { kin
 }
 
 /** The page (static in tests): notices, Add, Local server, Remote servers, Devices. */
-export function ConnectionsPage({ view, backend, busy, message, onAdd, onConnect, onRemove, onKeepRunning, onRestart, onOpenBrowser, devices }: {
+export function ConnectionsPage({ view, backend, busy, message, onAdd, onConnect, onRemove, onKeepRunning, onRestart, onOpenBrowser, browserLink, devices }: {
   view: ConnectionsView
   backend: BackendSettingsView
   busy: boolean
@@ -784,6 +785,7 @@ export function ConnectionsPage({ view, backend, busy, message, onAdd, onConnect
   onKeepRunning: (next: boolean) => void
   onRestart: () => void
   onOpenBrowser?: () => void
+  browserLink?: React.ReactNode
   devices: React.ReactNode
 }) {
   const override = overrideLine(backend)
@@ -808,6 +810,7 @@ export function ConnectionsPage({ view, backend, busy, message, onAdd, onConnect
         <SectionRow separator={false} actions={<Button disabled={busy} onClick={onOpenBrowser}>Open in browser</Button>}>
           <span className="text-[var(--adf-ui-text-muted)]">Open this computer’s Studio in your browser, already signed in.</span>
         </SectionRow>
+        {browserLink}
       </PageSection>}
       <RemoteServersSection rows={view.rows} busy={busy} onConnect={onConnect} onRemove={onRemove} />
       {devices}
@@ -827,6 +830,7 @@ export function BrowserSessionSettings() {
 }
 
 export function ConnectionSettings() {
+  const access = useDeviceAccess()
   const view = useConnectionStore((s) => s.view)
   const [backend, setBackend] = useState<BackendSettingsView | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -927,7 +931,8 @@ export function ConnectionSettings() {
         onKeepRunning={saveKeepRunning}
         onRestart={() => void window.adfApi.restartStudio()}
         onOpenBrowser={window.adfApi.platform === 'web' ? undefined : () => void openBrowser()}
-        devices={<DevicesGroup runtime={localName} />}
+        browserLink={<TailscaleStudio access={access} />}
+        devices={<DevicesGroup runtime={localName} access={access} />}
       />
       {adding && <AddDialog runtime={shared} onClose={() => setAdding(false)} />}
     </>

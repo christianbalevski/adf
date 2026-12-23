@@ -5,6 +5,8 @@ import type { ToolResult, ToolProviderFormat } from '../../shared/types/tool.typ
 import type { McpClientManager } from '../services/mcp-client-manager'
 import type { McpToolInfo } from '../../shared/types/adf-v02.types'
 
+const mcpInput = z.record(z.unknown())
+
 /**
  * Wraps an MCP tool so it's indistinguishable from built-in tools.
  * Name format: mcp_{serverName}_{originalToolName}
@@ -12,7 +14,7 @@ import type { McpToolInfo } from '../../shared/types/adf-v02.types'
 export class McpTool implements Tool {
   readonly name: string
   readonly description: string
-  readonly inputSchema = z.record(z.unknown())
+  readonly inputSchema = mcpInput
   readonly category: ToolCategory = 'external'
 
   private readonly serverName: string

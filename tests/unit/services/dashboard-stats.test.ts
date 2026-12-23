@@ -123,7 +123,7 @@ describe('dashboard slices', () => {
     beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'adf-dash-stats-')) })
     afterEach(() => { rmSync(dir, { recursive: true, force: true }) })
 
-    it('counts unique files (by realpath) across tracked dirs, with depth 5', async () => {
+    it('counts unique files across tracked dirs, with depth 5', async () => {
       const a = join(dir, 'a')
       mkdirSync(a)
       const files: Record<string, { autostart: boolean; autonomous: boolean; hostAccess: boolean } | null> = {

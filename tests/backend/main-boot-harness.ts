@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
 
 /**
@@ -17,9 +18,7 @@ function createBootHarness() {
   const rec = (name: string) => (...args: unknown[]) => {
     calls.push(args.length && typeof args[0] === 'string' ? `${name}(${args[0]})` : name)
   }
-  class FakeWebContents {
-    on = () => this
-    once = () => this
+  class FakeWebContents extends EventEmitter {
     /** Recorded in calls, and with its payload in state.sent (the renderer-facing pushes, in order). */
     send = (channel: string, payload?: unknown) => { calls.push(`webContents.send(${channel})`); state.sent.push({ channel, payload }) }
     setWindowOpenHandler = () => {}

@@ -34,7 +34,7 @@ import type { SandboxPackagesService } from '../services/sandbox-packages.servic
 import type { LLMProvider } from '../providers/provider.interface'
 import type { AgentExecutor } from './agent-executor'
 import type { AdfWorkspace } from '../adf/adf-workspace'
-import type { AgentConfig, McpServerConfig, McpToolInfo, ModelConfig } from '../../shared/types/adf-v02.types'
+import type { AgentConfig, McpServerConfig, ModelConfig } from '../../shared/types/adf-v02.types'
 import { buildComputeCapabilities, liveComputeCapabilities, type ComputeCapabilityInputs } from '../tools/built-in/compute-capabilities'
 import type { RuntimeSettingsStore } from './runtime-service'
 import { McpClientManager } from '../services/mcp-client-manager'
@@ -44,7 +44,7 @@ import { captureEnvSchema, resolveMcpEnvVars, resolveMcpSpawnConfig } from '../s
 import type { UvxPackageResolver } from '../services/uvx-package-resolver'
 import type { UvManager } from '../services/uv-manager'
 import { PodmanStdioTransport } from '../services/podman-stdio-transport'
-import { prepareMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
+import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
 import { containerLinkedFileReader } from '../services/mcp-linked-files'
 import { shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, type ComputeSettings } from '../services/container-routing'
 import { resolveContainerCommand } from '../services/container-command-resolver'
@@ -55,7 +55,7 @@ import { ChannelAdapterManager, createUnavailableAdapter } from '../services/cha
 import type { AdapterRegistration, ChannelAdapter, CreateAdapterFn } from '../../shared/types/channel-adapter.types'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations, withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
 import { loadBuiltInAdapter } from '../adapters/built-in-loaders'
-import { withDeadline } from '../utils/concurrency'
+import { StartupQueue, withDeadline } from '../utils/concurrency'
 import { createHeadlessMcpAuthPreflight, type McpAuthPreflightRunner } from '../services/mcp-auth-preflight'
 import { materializeCredentialFiles, writeBackCredentialFiles, containerCredentialTarget, type CredentialFileTarget } from '../services/mcp-credential-files'
 import { inheritableEnv } from '../utils/child-env'
@@ -119,6 +119,8 @@ export interface BuildAgentRuntimeOptions {
   config: AgentConfig
   provider: LLMProvider
   restoreLoop?: boolean
+  /** Register the runtime while its initial tool connections warm up. */
+  autostart?: boolean
   createProviderForModel?: (model: ModelConfig) => LLMProvider
   /**
    * Legacy-password derived key when the host already holds one (an agent
@@ -208,6 +210,7 @@ interface McpRuntime {
   scratchDir: string | null
   connect: (serverName: string, reason: string, opts: McpConnectOpts) => Promise<McpConnectOutcome>
   reconcile: (nextConfig: AgentConfig) => Promise<void>
+  initialConnections: ReadonlyMap<string, AbortController>
   cancelPending: () => void
   /** Raise the sign-ins deferred to this agent's next LLM turn (host beforeDispatch, not awaited). */
   runDeferredSignIns: () => Promise<void>
@@ -222,6 +225,10 @@ interface McpRuntime {
  * churn.
  */
 export class AgentRuntimeBuilder {
+  // Once discovery can outlive a build, the file scan's worker count no
+  // longer bounds process launches. Keep remote waits off the spawn queue.
+  private readonly localStarts = new StartupQueue(6)
+  private readonly remoteStarts = new StartupQueue(12)
   private readonly settings?: RuntimeSettingsStore
   private readonly codeSandboxService: CodeSandboxService | null
   private readonly sandboxPackagesService: SandboxPackagesService | null
@@ -292,16 +299,16 @@ export class AgentRuntimeBuilder {
     })
 
     this.registerCodeTools(registry, workspace, config, agentId, adfCallHandler)
-    const computeStartup = this.registerComputeTools(registry, workspace, config, filePath)
-    // `assembled` is created further down; the MCP install/restart closures fan
-    // a freshly-synced config out to the live executor once it exists (a no-op
-    // during the initial connect, which runs before assembly).
+    this.registerComputeTools(registry, workspace, config, filePath)
+    // A discovery can complete on either side of assembly. Once assembled,
+    // send the updated declarations to every live loop.
     let assembled: AssembledAgent<'daemon'> | undefined
-    // MCP tool setup runs first, and adapter startup buffers inbound until
-    // assembly. Await both outcomes so cleanup owns any successful sibling.
+    // Always install managers and their lifecycle hooks before publishing the
+    // runtime. On boot only, let network I/O overlap the rest of the fleet.
+    const pending: Promise<unknown>[] | undefined = opts.autostart ? [] : undefined
     const [mcpStartup, adapterStartup] = await Promise.allSettled([
-      this.registerMcpTools(registry, workspace, config, label, adfCallHandler, () => assembled ?? null, keyRef),
-      this.registerChannelAdapters(workspace, config, keyRef),
+      this.registerMcpTools(registry, workspace, config, label, adfCallHandler, () => assembled ?? null, keyRef, pending),
+      this.registerChannelAdapters(workspace, config, keyRef, pending),
     ])
 
     let disposed = false
@@ -309,7 +316,7 @@ export class AgentRuntimeBuilder {
     const cleanup = async () => {
       if (disposed) return
       disposed = true
-      const cleanupPromises: Promise<unknown>[] = [...computeStartup]
+      const cleanupPromises: Promise<unknown>[] = []
       const mcpRuntime = mcpStartup.status === 'fulfilled' ? mcpStartup.value : null
       const adapterRuntime = adapterStartup.status === 'fulfilled' ? adapterStartup.value : null
       // Stop preprocessing, handshakes and interactive OAuth before removing
@@ -331,9 +338,7 @@ export class AgentRuntimeBuilder {
         // compute environment's active set so the daemon never leaks
         // activeAgentIds across load/unload cycles.
         try { this.podmanService.unregisterAgent(config.id) } catch { /* best effort */ }
-        if (config.compute?.enabled) {
-          cleanupPromises.push(this.stopIsolatedAfterStartup(config, computeStartup))
-        }
+        cleanupPromises.push(this.podmanService.releaseIsolated(config.name, config.id))
       }
       await Promise.allSettled(cleanupPromises)
       removeScratchDir(mcpRuntime?.scratchDir ?? null)
@@ -351,6 +356,9 @@ export class AgentRuntimeBuilder {
       if (adapterStartup.status === 'rejected') throw adapterStartup.reason
       const mcpRuntime = mcpStartup.value
       const adapterRuntime = adapterStartup.value
+      if (pending?.length) {
+        registry.initialDiscovery = Promise.allSettled(pending).then(() => { registry.initialDiscovery = undefined })
+      }
 
       // StreamBindingManager is keyed by the stable agent id (config.id) —
       // parity with the Studio background path, and the id the podman compute
@@ -472,6 +480,8 @@ export class AgentRuntimeBuilder {
       if (mcpRuntime.manager) {
         const lateMcpManager = mcpRuntime.manager
         lateMcpManager.on('tools-discovered', (serverName, tools) => {
+          // The initial connect owns its discovery and env-schema update.
+          if (mcpRuntime.initialConnections.has(serverName)) return
           // The whole body is guarded: a throw here would propagate through
           // emit into the MCP retry promise and surface as an
           // unhandledRejection in the daemon.
@@ -580,7 +590,7 @@ export class AgentRuntimeBuilder {
     }
   }
 
-  private registerComputeTools(registry: ToolRegistry, workspace: AdfWorkspace, config: AgentConfig, filePath: string | null): Promise<void>[] {
+  private registerComputeTools(registry: ToolRegistry, workspace: AdfWorkspace, config: AgentConfig, filePath: string | null): void {
     const inputs = (): ComputeCapabilityInputs => ({
       podmanService: this.podmanService,
       computeSettings: this.settings?.get('compute'),
@@ -591,20 +601,8 @@ export class AgentRuntimeBuilder {
     // Live: a compute change the agent makes mid-run applies on its next call.
     const liveCaps = liveComputeCapabilities(caps, () => workspace.getAgentConfig(), inputs, filePath ?? undefined)
 
-    const startup: Promise<void>[] = []
-    if (caps.hasIsolated && this.podmanService) {
-      const p = this.podmanService.ensureIsolatedRunning(config.name, config.id, config.compute?.packages?.pip, filePath ?? undefined, config.compute?.browser !== false)
-        .then(() => this.podmanService?.ensureWorkspace(caps.isolatedContainerName!, '/workspace'))
-        .then(() => undefined)
-      p.catch((err) => {
-        console.warn(`[Compute] Isolated container for ${config.name} is not ready:`, err instanceof Error ? err.message : err)
-      })
-      startup.push(p)
-    }
-
     registry.register(new FsTransferTool(this.podmanService, liveCaps))
     registry.register(new ComputeExecTool(this.podmanService, liveCaps, liveExecutionTimeout(workspace)))
-    return startup
   }
 
   private registerStreamBindingTools(
@@ -622,11 +620,6 @@ export class AgentRuntimeBuilder {
     return manager
   }
 
-  private async stopIsolatedAfterStartup(config: AgentConfig, startup: Promise<void>[]): Promise<void> {
-    await Promise.allSettled(startup)
-    await this.podmanService?.stopIsolated(config.name, config.id)
-  }
-
   private async registerMcpTools(
     registry: ToolRegistry,
     workspace: AdfWorkspace,
@@ -635,6 +628,7 @@ export class AgentRuntimeBuilder {
     adfCallHandler: AdfCallHandler | null,
     getAssembled: () => AssembledAgent<'daemon'> | null,
     keyRef: DerivedKeyRef,
+    background?: Promise<unknown>[],
   ): Promise<McpRuntime> {
     // Create the manager unconditionally (parity with the Studio foreground and
     // background paths): mcp_install must be able to connect a server even when
@@ -650,6 +644,11 @@ export class AgentRuntimeBuilder {
       resolveOAuthStoreForConnect({ agentStore: new AgentKeystoreOAuthStore(workspace, cfg.name, keyRef.current) }),
     )
     const manager = new McpClientManager(scratchDir, oauthProviderFactory)
+    const initialConnections = new Map<string, AbortController>()
+    const cancelInitial = (name: string) => {
+      initialConnections.get(name)?.abort()
+      initialConnections.delete(name)
+    }
     const lifecycle = new AbortController()
     const { signal } = lifecycle
     const stopped: McpConnectOutcome = { toolsDiscovered: 0, error: 'Agent stopped before MCP connection completed' }
@@ -685,28 +684,17 @@ export class AgentRuntimeBuilder {
     // are never clobbered by a start-time snapshot. `interactive` is true only
     // for calls an agent loop drives (Studio gates its interactive OAuth on the
     // same thing: a live executor during a hot install/restart/reconcile).
-    /**
-     * Persist one server's tool sync onto a fresh read of the file's config:
-     * the connect awaited, and a config write made meanwhile (a client's save
-     * or a tool toggle during the start window, design §6.1 row 24) must not
-     * be overwritten with the caller's copy. The sync runs again on that read,
-     * so only what the discovery changes moves over.
-     */
-    const persistServerSync = (serverName: string, tools: McpToolInfo[], envSchema: McpServerConfig['env_schema'] | null | undefined): void => {
-      const onDisk = workspace.getAgentConfig()
-      const server = onDisk.mcp?.servers?.find(s => s.name === serverName)
-      if (!server) return
-      syncDiscoveredMcpTools(onDisk, server, tools, registry, manager)
-      if (envSchema) server.env_schema = envSchema
-      workspace.setAgentConfig(onDisk)
-    }
-
     const connectOneServer = async (
       freshConfig: AgentConfig,
       serverName: string,
       reason: string,
       connectOpts: McpConnectOpts,
+      initial?: AbortController,
     ): Promise<McpConnectOutcome> => {
+      // A restart or unlock supersedes queued work and preflight too, before
+      // there is a transport in the manager for disconnect() to cancel.
+      if (!initial) cancelInitial(serverName)
+      const signal = initial ? AbortSignal.any([initial.signal, lifecycle.signal]) : lifecycle.signal
       if (signal.aborted) return stopped
       const serverCfg = freshConfig.mcp?.servers?.find(s => s.name === serverName)
       if (!serverCfg) throw new Error(`Server "${serverName}" not found.`)
@@ -777,24 +765,17 @@ export class AgentRuntimeBuilder {
         // Fail plainly — never silently fall back to host execution when
         // routing decided this server must be containerized.
         const podman = this.podmanService
-        const podmanBin = await prepareMcpContainer(podman, connCfg.name, () => isolated
-          ? podman.ensureIsolatedRunning(freshConfig.name, freshConfig.id, freshConfig.compute?.packages?.pip)
-          : podman.ensureRunning(),
-        ).catch((err: unknown) => {
+        const podmanBin = await prepareAgentMcpContainer(podman, connCfg.name, isolated, freshConfig, filePathOrId).catch((err: unknown) => {
           if (signal.aborted) return undefined
           if (err instanceof ComputeUnavailableError) manager.markFailed(serverCfg, err.message, 'needs_compute')
           throw err
         })
         if (signal.aborted) return stopped
         const containerName = isolated ? isolatedContainerName(freshConfig.name, freshConfig.id) : 'adf-mcp'
-        try { await this.podmanService.ensureWorkspace(containerName, containerWorkspacePath(isolated, freshConfig.id)) } catch { /* ignore */ }
-        if (signal.aborted) return stopped
-        try { await this.podmanService.ensureWorkspace(containerName, containerAgentHome(isolated, freshConfig.id)) } catch { /* ignore */ }
-        if (signal.aborted) return stopped
         // Materialize stored credential files into the server's home before spawn.
         const agentHome = containerAgentHome(isolated, freshConfig.id)
         const serverHome = mcpServerContainerHome(connCfg, agentHome)
-        if (serverHome !== agentHome) { try { await this.podmanService.ensureWorkspace(containerName, serverHome) } catch { /* ignore */ } }
+        try { await this.podmanService.ensureWorkspace(containerName, serverHome) } catch { /* best effort */ }
         if (signal.aborted) return stopped
         await materializeCredentialFiles(
           credFiles,
@@ -806,7 +787,7 @@ export class AgentRuntimeBuilder {
           // Browser-dependent MCP servers need the container's browser
           // runtime env — parity with the Studio foreground connect path.
           let browserEnv: Record<string, string> = {}
-          try { browserEnv = await this.podmanService.getBrowserRuntimeEnv() } catch { /* best effort */ }
+          try { browserEnv = await this.podmanService.getBrowserRuntimeEnv(containerName) } catch { /* best effort */ }
           if (signal.aborted) return stopped
           connectOptions = {
             externalTransport: new PodmanStdioTransport({
@@ -847,7 +828,12 @@ export class AgentRuntimeBuilder {
 
       if (signal.aborted) return stopped
       console.log(`[AgentRuntimeBuilder][MCP] ${reason}: connecting "${serverName}" (${location})`)
-      const tools = await manager.connect(connCfg, { ...connectOptions, signal })
+      const tools = await manager.connect(connCfg, {
+        ...connectOptions,
+        signal,
+        // Don't hold a fleet startup slot during retry backoff.
+        backgroundRetry: !!(initial && background),
+      })
       if (signal.aborted) return stopped
       if (!tools) {
         if (connectOpts.deferSignIn && oauthReadiness === 'no_token') {
@@ -866,19 +852,29 @@ export class AgentRuntimeBuilder {
       }
       deferredSignIns.delete(serverName)
 
-      const changed = syncDiscoveredMcpTools(freshConfig, serverCfg, tools, registry, manager)
-      const nextSchema = captureEnvSchema(serverCfg, appEnvKeys, agentEnvKeys)
-      if (nextSchema) serverCfg.env_schema = nextSchema
-      if (changed || nextSchema) persistServerSync(serverName, tools, nextSchema)
-      const assembled = getAssembled()
-      // Through the assembled choke point (as the late resync below), so side
-      // loops re-derive their MCP declarations too. notifyHost:false — a tool
-      // sync is not an edit and must not re-enter the reconcile. The file's
-      // config, not the caller's copy: a config write made during the connect
-      // is already on the running agent and must not be reverted.
+      // Read once, after the handshake: a toggle or removal while it was
+      // pending must win. Never publish tools for a detached server.
       const applied = workspace.getAgentConfig()
-      if (assembled) assembled.applyConfigChange(applied, { notifyHost: false })
-      else adfCallHandler?.updateConfig(applied)
+      const current = applied.mcp?.servers?.find(s => s.name === serverName)
+      if (!current) {
+        await manager.disconnect(serverName)
+        return stopped
+      }
+      const changed = syncDiscoveredMcpTools(applied, current, tools, registry, manager)
+      const nextSchema = captureEnvSchema(current, appEnvKeys, agentEnvKeys)
+      if (nextSchema) current.env_schema = nextSchema
+      if (changed || nextSchema) workspace.setAgentConfig(applied)
+      const assembled = getAssembled()
+      if (assembled) {
+        // Refresh side-loop registries even when the schemas didn't change.
+        assembled.applyConfigChange(applied, { notifyHost: false })
+      } else {
+        // Assembly consumes the original object, including discoveries that
+        // finished before the channel adapters.
+        config.tools = applied.tools
+        config.mcp = applied.mcp
+        adfCallHandler?.updateConfig(applied)
+      }
       return { toolsDiscovered: tools.length, location, hostDenied }
     }
 
@@ -894,6 +890,7 @@ export class AgentRuntimeBuilder {
       const prev = previousReconciled
       previousReconciled = nextConfig
       const { added, removed } = diffMcpServerNames(prev, nextConfig)
+      for (const name of removed) cancelInitial(name)
       if (added.length === 0 && removed.length === 0) return
 
       const registeredNames = new Set(this.getMcpRegistrations().map(r => r.name))
@@ -957,12 +954,15 @@ export class AgentRuntimeBuilder {
     const connectCurrent = (serverName: string, reason: string, opts: McpConnectOpts): Promise<McpConnectOutcome> =>
       signal.aborted ? Promise.resolve(stopped) : connectOneServer(workspace.getAgentConfig(), serverName, reason, opts)
     const runtime: McpRuntime = {
+      initialConnections,
       manager,
       scratchDir,
       connect: connectCurrent,
       reconcile,
       cancelPending: () => {
         lifecycle.abort()
+        for (const pending of initialConnections.values()) pending.abort()
+        initialConnections.clear()
         for (const controller of signIns) controller.abort()
         signIns.clear()
         deferredSignIns.clear()
@@ -1029,9 +1029,7 @@ export class AgentRuntimeBuilder {
         if (this.podmanService && willContainerize) {
           const isolated = shouldIsolate(freshConfig) && !isServerForceShared(cfg)
           const podman = this.podmanService
-          const podmanBin = await prepareMcpContainer(podman, cfg.name, () => isolated
-            ? podman.ensureIsolatedRunning(freshConfig.name, freshConfig.id, freshConfig.compute?.packages?.pip)
-            : podman.ensureRunning()).catch((err: unknown) => {
+          const podmanBin = await prepareAgentMcpContainer(podman, cfg.name, isolated, freshConfig, filePathOrId).catch((err: unknown) => {
             if (signal.aborted) return undefined
             if (err instanceof ComputeUnavailableError) manager.markFailed(cfg, err.message, 'needs_compute')
             throw err
@@ -1076,81 +1074,68 @@ export class AgentRuntimeBuilder {
       return connectCurrent(serverName, 'Agent reconnect', { interactive: true })
     }))
     registry.register(new McpUninstallTool((serverName) => {
+      cancelInitial(serverName)
       manager.disconnect(serverName).catch(() => {})
     }))
 
     if (!config.mcp?.servers?.length) return runtime
 
     try {
-      const registrations = this.getMcpRegistrations()
-      const registeredNames = new Set(registrations.map(r => r.name))
+      const registrations = new Map(this.getMcpRegistrations().map(r => [r.name, r]))
 
-      const connectPromise = Promise.allSettled(
-        config.mcp.servers.map(async (serverCfg) => {
-          if (!registeredNames.has(serverCfg.name) && !serverCfg.source) {
-            console.log(`[AgentRuntimeBuilder][MCP] Skipping "${serverCfg.name}" — not registered in Settings`)
-            return { name: serverCfg.name, skipped: true, attempted: false, connected: false }
-          }
-          try {
-            const outcome = await connectOneServer(config, serverCfg.name, 'Initial connect', { interactive: false })
-            return { name: serverCfg.name, skipped: false, attempted: true, connected: outcome.toolsDiscovered > 0 }
-          } catch (err) {
-            if (signal.aborted) return { name: serverCfg.name, skipped: false, attempted: true, connected: false }
-            console.error(`[AgentRuntimeBuilder][MCP] connect failed for "${serverCfg.name}":`, err)
-            if (!(err instanceof ComputeUnavailableError)) manager.markFailed(serverCfg, err instanceof Error ? err.message : String(err))
-            return { name: serverCfg.name, skipped: false, attempted: true, connected: false }
-          }
-        }),
-      )
-
-      // Per-agent MCP connect budget: a single hung server must not stall
-      // agent start (worst case previously 120s timeout x 3 retries). Past
-      // the deadline the agent proceeds degraded — unconnected servers'
-      // tools stay unavailable and auto-restart recovers in the background.
-      const { timedOut, value: results } = await withDeadline(connectPromise, MCP_CONNECT_BUDGET_MS, () => {
-        console.error(`[AgentRuntimeBuilder][MCP] Connect budget (${MCP_CONNECT_BUDGET_MS}ms) exceeded for ${config.name} — starting degraded; pending MCP servers will keep connecting in the background`)
-        try { workspace.insertLog('error', 'mcp', 'connect_timeout', null, `MCP connect budget exceeded after ${MCP_CONNECT_BUDGET_MS}ms — agent started degraded; pending servers recover in background`) } catch { /* ignore */ }
-      })
-      const settledResults = timedOut || !results ? [] : results
-
-      let configChanged = false
-      const connectedServerNames = new Set<string>()
-      const attemptedServerNames = new Set<string>()
-
-      if (timedOut) {
-        // Deadline hit: treat every registered server as "attempted" so the
-        // disable-loop below does not persistently turn off tools for
-        // servers that may still connect late or via auto-restart.
-        for (const serverCfg of config.mcp.servers) {
-          if (registeredNames.has(serverCfg.name) || serverCfg.source) attemptedServerNames.add(serverCfg.name)
-        }
-      }
-
-      for (const result of settledResults) {
-        if (result.status !== 'fulfilled' || result.value.skipped) continue
-        if (result.value.attempted) attemptedServerNames.add(result.value.name)
-        if (result.value.connected) connectedServerNames.add(result.value.name)
-      }
-
+      // Only missing registrations disable declarations. A queued, failed
+      // or slow connection must not persistently turn its tools off.
+      const eligible = config.mcp.servers.filter(server => registrations.has(server.name) || server.source)
+      const attempted = new Set(eligible.map(server => server.name))
       const disabled = new Set<string>()
       for (const declaration of config.tools) {
         if (!declaration.name.startsWith('mcp_')) continue
         const serverName = config.mcp.servers.find(server => declaration.name.startsWith(`mcp_${server.name}_`))?.name
-        if (serverName && !connectedServerNames.has(serverName) && !attemptedServerNames.has(serverName) && declaration.enabled) {
+        if (serverName && !attempted.has(serverName) && declaration.enabled) {
           declaration.enabled = false
           disabled.add(declaration.name)
-          configChanged = true
         }
       }
 
       // Onto a fresh read, as Studio's foreground start syncs MCP tools: the
       // start-time config must not overwrite a config write made while the
       // servers connected (the start window, design §6.1 row 24).
-      if (configChanged) {
+      if (disabled.size) {
         const fresh = workspace.getAgentConfig()
         for (const declaration of fresh.tools ?? []) if (disabled.has(declaration.name)) declaration.enabled = false
         workspace.setAgentConfig(fresh)
       }
+
+      const connections = eligible.map(server => {
+        const pending = new AbortController()
+        initialConnections.set(server.name, pending)
+        const connect = async () => {
+          if (pending.signal.aborted) return
+          try {
+            const current = getAssembled() ? workspace.getAgentConfig() : config
+            await connectOneServer(current, server.name, 'Initial connect', { interactive: false }, pending)
+          } catch (err) {
+            if (pending.signal.aborted) return
+            console.error(`[AgentRuntimeBuilder][MCP] connect failed for "${server.name}":`, err)
+            if (!(err instanceof ComputeUnavailableError)) manager.markFailed(server, err instanceof Error ? err.message : String(err))
+          } finally {
+            if (initialConnections.get(server.name) === pending) initialConnections.delete(server.name)
+          }
+        }
+        if (!background) return connect()
+        const registration = registrations.get(server.name)
+        const queue = (registration ? registration.type : server.transport) === 'http' ? this.remoteStarts : this.localStarts
+        return queue.run(connect, pending.signal)
+      })
+      // Preserve the original deadline for the first model request, even
+      // when the agent can already accept input and run system work.
+      const discovery = withDeadline(Promise.allSettled(connections), MCP_CONNECT_BUDGET_MS, () => {
+        if (signal.aborted) return
+        console.error(`[AgentRuntimeBuilder][MCP] Connect budget (${MCP_CONNECT_BUDGET_MS}ms) exceeded for ${config.name} — pending MCP servers will keep connecting in the background`)
+        try { workspace.insertLog('error', 'mcp', 'connect_timeout', null, `MCP connect budget exceeded after ${MCP_CONNECT_BUDGET_MS}ms — pending servers recover in background`) } catch { /* ignore */ }
+      })
+      if (background) background.push(discovery)
+      else await discovery
     } catch (err) {
       // Setup-level failure (not a single server): keep the manager and its
       // scratch dir — parity with both Studio hosts — so mcp_install can
@@ -1365,6 +1350,7 @@ export class AgentRuntimeBuilder {
     workspace: AdfWorkspace,
     config: AgentConfig,
     keyRef: DerivedKeyRef,
+    background?: Promise<unknown>[],
   ): Promise<{ manager: ChannelAdapterManager | null }> {
     const registrations = this.getAdapterRegistrations()
     if (registrations.length === 0) return { manager: null }
@@ -1402,21 +1388,18 @@ export class AgentRuntimeBuilder {
 
       const createFn = (await this.resolveAdapterFactory(adapterType, registration)) ?? (() => createUnavailableAdapter(adapterType))
 
-      try {
-        const started = await manager.startAdapter(
-          adapterType,
-          createFn,
-          adapterConfig,
-          workspace,
-          keyRef.current,
-        )
-        if (started) {
-          console.log(`[AgentRuntimeBuilder][Adapter] Started "${adapterType}" for ${config.name}`)
-        }
-      } catch (err) {
-        console.error(`[AgentRuntimeBuilder][Adapter] Failed to start "${adapterType}" for ${config.name}:`, err)
-        try { workspace.insertLog('error', 'adapter', 'start_failed', adapterType, String(err instanceof Error ? err.message : err).slice(0, 200)) } catch { /* ignore */ }
-      }
+      // startAdapter installs the managed entry synchronously. Await factory
+      // resolution above, so a stop or config edit can always find it.
+      const started = manager.startAdapter(adapterType, createFn, adapterConfig, workspace, keyRef.current)
+        .then(ok => {
+          if (ok) console.log(`[AgentRuntimeBuilder][Adapter] Started "${adapterType}" for ${config.name}`)
+        })
+        .catch(err => {
+          console.error(`[AgentRuntimeBuilder][Adapter] Failed to start "${adapterType}" for ${config.name}:`, err)
+          try { workspace.insertLog('error', 'adapter', 'start_failed', adapterType, String(err instanceof Error ? err.message : err).slice(0, 200)) } catch { /* ignore */ }
+        })
+      if (background) background.push(started)
+      else await started
     }))
 
     // Keep the manager alive even with zero running adapters: the agent may

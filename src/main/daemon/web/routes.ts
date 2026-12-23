@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { readFile, realpath } from 'node:fs/promises'
-import { extname, isAbsolute, relative, resolve, sep } from 'node:path'
+import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
 import { gzip } from 'node:zlib'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
@@ -18,6 +18,8 @@ import { CHAT_BODY_LIMIT_BYTES } from '../../../shared/constants/chat-limits'
 import { IPC } from '../../../shared/constants/ipc-channels'
 import type { WebTab, WebTabOptions } from './context'
 import { findWebRoot } from './assets'
+import { BrowserPush, type PushOptions } from './push'
+import { approvalHub } from '../../runtime/approval-hub'
 export { findWebRoot } from './assets'
 
 const COOKIE = 'adf_web_session'
@@ -76,7 +78,8 @@ export interface WebStudioOptions {
   root?: string
   version?: string
   localProof?: string | null
-  remoteAccess?: Pick<RemoteAccessService, 'enabled' | 'claim' | 'poll' | 'wrongCodeDelayMs'> | null
+  remoteAccess?: Pick<RemoteAccessService, 'enabled' | 'claim' | 'poll' | 'wrongCodeDelayMs'> & Partial<Pick<RemoteAccessService, 'store'>> | null
+  push?: PushOptions
   /** Dependency injection for bounded transport tests. */
   createTab?: (options: WebTabOptions) => Promise<WebTab>
 }
@@ -122,6 +125,7 @@ function reject(reply: FastifyReply, status: number, error: string, code = 'web_
   return reply.code(status).header('Cache-Control', 'no-store').send({ error, code })
 }
 const MIME: Record<string, string> = {
+  '.webmanifest': 'application/manifest+json',
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
   '.ico': 'image/x-icon', '.woff': 'font/woff', '.woff2': 'font/woff2', '.webp': 'image/webp', '.wasm': 'application/wasm',
@@ -142,6 +146,17 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
   const pairs = new Map<string, { claimId: string; collectSecret: string; expires: number; approvalExpires: string; remote: boolean; polling: boolean }>()
   const loginAttempts = new Map<string, { count: number; until: number }>()
   const root = findWebRoot(options.root)
+  const remote = options.remoteAccess
+  const store = remote?.store
+  const push = options.push ? new BrowserPush(options.push) : remote && store && new BrowserPush({
+    path: join(dirname(store.path), 'browser-push.json'),
+    hub: approvalHub,
+    enabled: () => remote.enabled,
+    deviceExpiry: id => {
+      const device = store.get(id)
+      return device?.origin === 'paired' ? Date.parse(device.createdAt) + DEVICE_COOKIE_SECONDS * 1000 : null
+    },
+  })
   const createTab = options.createTab ?? (async (opts: WebTabOptions) => (await import('./context')).createWebTab(opts))
   const endTab = (entry: TabEntry): void => {
     if (entry.closed) return
@@ -190,6 +205,7 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
   sweep.unref()
   let closing: Promise<void> | null = null
   const closeSessions = (): Promise<void> => closing ??= (async () => {
+    push?.close()
     clearInterval(sweep)
     tickets.clear(); pairs.clear()
     const tabs = [...sessions.values()].flatMap(session => [...session.tabs.values()])
@@ -285,6 +301,9 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
         send: (channel, ...args) => sendTab(created, channel, ...args),
         appearanceChanged: (changed) => {
           if (created.closed) return
+          if (session.deviceId && typeof changed.finishedNotificationsEnabled === 'boolean') {
+            push?.setFinished(session.deviceId, changed.finishedNotificationsEnabled)
+          }
           for (const sibling of session.tabs.values()) {
             if (sibling !== created) sendTab(sibling, IPC.APPEARANCE_CHANGED, changed)
           }
@@ -304,8 +323,8 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     const path = request.routeOptions.url ?? request.url.split('?')[0]
     if (!isWebStudioRoute(path)) { done(); return }
     reply.header('Cache-Control', 'no-store').header('X-Content-Type-Options', 'nosniff').header('Referrer-Policy', 'no-referrer')
-    const publicVerdict = guard.authenticate('GET', '/health', request.headers, { remoteListener: remoteListenerOf(request.raw.socket) !== null })
-    if (publicVerdict.rejection) { reject(reply, publicVerdict.rejection.status, publicVerdict.rejection.body.error, publicVerdict.rejection.body.code); return }
+    const rejection = guard.checkRequestSource(request.method, request.url.split('?')[0], request.headers)
+    if (rejection) { reject(reply, rejection.status, rejection.body.error, rejection.body.code); return }
     if (request.headers.origin) {
       let same = false
       try { same = new URL(request.headers.origin).host === request.headers.host } catch { /* malformed */ }
@@ -379,7 +398,7 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     const principal = verdict.auth.kind === 'device' ? `device:${verdict.auth.deviceId}` : 'master'
     // Nonsecret principal identity, never an offline verifier of a user token.
     const recoveryScope = createHash('sha256').update(`adf-web-recovery-v1:${principal}`).digest('hex')
-    sessions.set(id, { deviceId, storageScope, recoveryScope, token, expires: Date.now() + SESSION_MS, remote, tabs: new Map(), settings: {}, requests: { remaining: 120, at: Date.now() }, inFlight: 0, desktops: new Set() })
+    sessions.set(id, { deviceId, storageScope, recoveryScope, token, expires: Date.now() + SESSION_MS, remote, tabs: new Map(), settings: push?.preferences(deviceId) ?? {}, requests: { remaining: 120, at: Date.now() }, inFlight: 0, desktops: new Set() })
     const existing = reply.getHeader('Set-Cookie')
     const cookies = existing === undefined ? [] : Array.isArray(existing) ? existing.map(String) : [String(existing)]
     if (kind === 'paired') cookies.push(cookie(request, token, DEVICE_COOKIE_SECONDS, DEVICE_COOKIE))
@@ -493,7 +512,10 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
       const verdict = guard.authenticate('POST', '/web/invoke', { ...request.headers, authorization: `Bearer ${remembered}` }, { remoteListener: remoteListenerOf(request.raw.socket) !== null })
       if (!verdict.rejection && verdict.auth.kind === 'device') deviceIds.add(verdict.auth.deviceId)
     }
-    for (const deviceId of deviceIds) signedOutDevices.set(deviceId, Date.now() + DEVICE_COOKIE_SECONDS * 1000)
+    for (const deviceId of deviceIds) {
+      signedOutDevices.set(deviceId, Date.now() + DEVICE_COOKIE_SECONDS * 1000)
+      try { push?.remove(deviceId) } catch { console.warn('[Studio] Could not persist push sign-out.') }
+    }
     if (id) endSession(id)
     for (const [sessionId, session] of sessions) if (session.deviceId && deviceIds.has(session.deviceId)) endSession(sessionId)
     const pairId = cookieId(request, PAIR_COOKIE)
@@ -510,6 +532,20 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     if (!entry) return reply
     if (body.generation !== undefined && body.generation !== entry.generation) {
       return reject(reply, 409, 'This tab was inactive and its document session has closed. Reload Studio.', 'web_tab_reset')
+    }
+    // Browser transport only. Bind to the authenticated device, never a
+    // device id, destination origin or runtime supplied in args.
+    if (body.channel === 'web:push') {
+      if (!push || !session.deviceId || !request.headers.origin?.startsWith('https://')) {
+        return reject(reply, 403, 'Push requires a paired device connected over HTTPS.', 'web_push_unavailable')
+      }
+      try {
+        const result = await push.configure(session.deviceId, new URL(request.headers.origin).origin, body.args[0], body.args[1],
+          session.settings.finishedNotificationsEnabled !== false, () => !entry.closed)
+        return { result }
+      } catch (error) {
+        return reject(reply, 400, error instanceof Error && error.name === 'Error' ? error.message : 'Could not save notification settings.', 'web_push_failed')
+      }
     }
     try {
       const result = await (await readyTab(entry)).invoke(body.channel, body.args)
@@ -588,7 +624,8 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     if (!takeRequest(session, reply)) return reply
     const entry = getTab(session, (request.query as { clientId?: unknown }).clientId, reply)
     if (!entry) return reply
-    try { await readyTab(entry) } catch {
+    let streamTab: WebTab
+    try { streamTab = await readyTab(entry) } catch {
       return entry.closed
         ? reject(reply, 401, 'Sign in to browser Studio again.')
         : reject(reply, 503, 'Could not open the Studio runtime session.', 'web_session_failed')
@@ -601,6 +638,7 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     reply.hijack()
     reply.raw.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no', 'X-Content-Type-Options': 'nosniff' })
     entry.responses.add(reply.raw)
+    streamTab.setConnected?.(true)
     reply.raw.write(': connected\n\n')
     reply.raw.write(`data: ${JSON.stringify({ channel: 'web:tab-generation', args: [entry.generation] })}\n\n`)
     for (const pending of entry.pending) reply.raw.write(pending)
@@ -608,7 +646,10 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     request.raw.on('close', () => {
       // A successful write only queues bytes: the last frames may never have
       // reached the browser. Reconcile on every reconnect, not just overflow.
-      if (entry.responses.delete(reply.raw) && !entry.closed) entry.needsResync = true
+      if (entry.responses.delete(reply.raw) && !entry.closed) {
+        entry.needsResync = true
+        streamTab.setConnected?.(false)
+      }
       entry.lastUsed = Date.now()
     })
     if (entry.needsResync) { entry.needsResync = false; void entry.tab.then(tab => tab.resync()).catch(() => {}) }

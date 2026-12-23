@@ -45,7 +45,10 @@ const h = vi.hoisted(() => {
   return { MockClient }
 })
 
-vi.mock('@modelcontextprotocol/sdk/client', () => ({ Client: h.MockClient }))
+vi.mock('../../../src/main/services/mcp-sdk', async (original) => ({
+  ...await original<typeof import('../../../src/main/services/mcp-sdk')>(),
+  mcpClient: () => ({ Client: h.MockClient }),
+}))
 
 // Imported after the mock so the manager sees the mocked Client
 import { McpClientManager } from '../../../src/main/services/mcp-client-manager'
@@ -68,6 +71,30 @@ function serverConfig(name = 's'): McpServerConfig {
 const flush = () => new Promise<void>((r) => setTimeout(r, 0))
 
 describe('McpClientManager stale-connect guard', () => {
+  it('can release boot on a failed attempt and still publish tools on background recovery', async () => {
+    vi.useFakeTimers()
+    const manager = new McpClientManager()
+    const discovered = vi.fn()
+    manager.on('tools-discovered', discovered)
+    try {
+      const result = manager.connect(serverConfig(), { externalTransport: fakeTransport(), backgroundRetry: true })
+      const first = h.MockClient.instances.at(-1)!
+      first.connectDeferred.reject(new Error('offline'))
+      await vi.advanceTimersByTimeAsync(0)
+      expect(await result).toBeNull()
+      await vi.advanceTimersByTimeAsync(2000)
+      const second = h.MockClient.instances.at(-1)!
+      expect(second).not.toBe(first)
+      second.connectDeferred.resolve()
+      second.listToolsDeferred.resolve({ tools: [{ name: 'recovered' }] })
+      await vi.advanceTimersByTimeAsync(0)
+      expect(discovered).toHaveBeenCalledWith('s', [expect.objectContaining({ name: 'recovered' })])
+    } finally {
+      vi.useRealTimers()
+      await manager.disconnectAll()
+    }
+  })
+
   it('closes and settles a pending initialize during disconnectAll(), even if the SDK never answers', async () => {
     const manager = new McpClientManager()
     const transport = fakeTransport()

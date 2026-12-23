@@ -98,12 +98,14 @@ afterEach(async () => {
  * category, Tailscale, the firewall. `allowed` (default true): the user already
  * allowed the test LAN. `gateway`: the probe's answer ('192.168.77.1|': no MAC).
  */
-async function host(opts: { allowed?: boolean; platform?: NodeJS.Platform; gateway?: string; interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]> } = {}) {
+async function host(opts: { allowed?: boolean; platform?: NodeJS.Platform; gateway?: string; interfaces?: NodeJS.Dict<NetworkInterfaceInfo[]>; serve?: boolean } = {}) {
   const dataDir = tempDir()
   if (opts.allowed !== false) {
     writeFileSync(join(dataDir, 'remote-access.json'), JSON.stringify({ v: 1, enabled: false, name: 'host-1', daemonId: null, allowedNetworks: [{ id: HOME, kind: 'lan', label: 'eth0 (192.168.77.0/24)', addedAt: '2026-10-18T00:00:00.000Z' }] }))
   }
   const remotePort = await freePort()
+  const serveChanges: Array<number | null> = []
+  let httpsPort: number | null = null
   const service = new RemoteAccessService({
     settingsDir: dataDir,
     port: remotePort,
@@ -115,10 +117,14 @@ async function host(opts: { allowed?: boolean; platform?: NodeJS.Platform; gatew
     wifiNames: async () => new Map(),
     osCategories: async () => new Map(),
     tailscale: {
-      self: async () => ({ state: 'absent', ips: [], dnsName: null }),
-      serveStatus: async () => ({ serve: 'unknown', httpsUrl: null }),
-      setServe: async () => { throw new Error('not installed') },
-      serveCommand: (p, on) => (on ? ['serve', '--bg', String(p)] : ['serve', '--https=443', 'off']),
+      self: async () => ({ state: opts.serve ? 'running' : 'absent', ips: [], dnsName: null }),
+      serveStatus: async () => httpsPort ? { serve: 'on', httpsUrl: 'https://host.example.ts.net:' + httpsPort } : { serve: 'off', httpsUrl: null },
+      setServe: async (_, enabled, next) => {
+        httpsPort = enabled ? next ?? httpsPort ?? 9443 : null
+        serveChanges.push(httpsPort)
+        return 'ok'
+      },
+      serveCommand: (p, on) => (on ? ['serve', '--bg', '--https=9443', String(p)] : ['serve', '--https=9443', 'off']),
       whois: async () => null,
       command: null,
     },
@@ -150,8 +156,26 @@ async function host(opts: { allowed?: boolean; platform?: NodeJS.Platform; gatew
   }
   const target = { url: `http://127.0.0.1:${port}`, port, dataDir }
   const run = (sub: 'remote' | 'devices' | 'pair', ...args: string[]) => runHostRemoteCommand(sub, args, io, target)
-  return { run, out, err, answers, remoteUrl: `http://127.0.0.1:${remotePort}`, remotePort, target }
+  return { run, out, err, answers, remoteUrl: `http://127.0.0.1:${remotePort}`, remotePort, target, serveChanges }
 }
+
+it('selects a Serve port independently of the local daemon port and rejects invalid flags', async () => {
+  const h = await host({ serve: true })
+  expect(await h.run('remote', 'on')).toBe(0)
+  for (const option of ['', '0', '65536', '1.1', '9e3', '--bg']) {
+    expect(await h.run('remote', 'serve', 'on', '--https-port', option)).toBe(2)
+  }
+  expect(await h.run('remote', 'serve', 'off', '--https-port', '9443')).toBe(2)
+  expect(await h.run('remote', 'serve', 'on')).toBe(0)
+  expect(await h.run('remote', 'serve', 'on', '--https-port', '10443')).toBe(0)
+  expect(h.out.join('')).toContain('https://host.example.ts.net:10443/studio/')
+  h.out.length = 0
+  expect(await h.run('remote', 'status')).toBe(0)
+  expect(h.out.join('')).toContain('Browser Studio: https://host.example.ts.net:10443/studio/')
+  expect(await h.run('remote', 'serve', 'on', '--https-port=9443')).toBe(0)
+  expect(await h.run('remote', 'serve', 'off')).toBe(0)
+  expect(h.serveChanges).toEqual([9443, 10443, 9443, null])
+})
 
 /**
  * The platform is injected into the network and status layer (RemoteAccessService `platform`, its

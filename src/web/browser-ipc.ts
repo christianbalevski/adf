@@ -193,9 +193,10 @@ export function browserIpc(transport: WebTransport, storageScope: string, recove
           return
         }
         case IPC.DOC_UPLOAD_FILE: {
-          const upload = args[0] as { data?: unknown[] }
-          if ((upload?.data?.length ?? 0) > UPLOAD_MAX_BYTES) throw new Error('This file exceeds the browser upload limit of 24 MiB.')
-          return transport.invoke(channel, ...args)
+          const upload = args[0] as { data: Uint8Array }
+          if (upload.data.length > UPLOAD_MAX_BYTES) throw new Error('This file exceeds the browser upload limit of 24 MiB.')
+          // The transport is JSON: bytes go as numbers.
+          return transport.invoke(channel, { ...upload, data: Array.from(upload.data) })
         }
         case IPC.DOC_PICK_AND_IMPORT: {
           const files = await pickFiles()

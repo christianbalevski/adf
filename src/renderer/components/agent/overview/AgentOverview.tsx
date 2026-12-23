@@ -54,6 +54,8 @@
  * Keep new rows inside this budget: cap lists with a row limit + "+N".
  */
 
+import { StatusBar } from '../../layout/StatusBar'
+import { useCompactNavigationStore } from '../../../stores/compact-navigation.store'
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { OverviewActivity, readActivity } from './OverviewActivity'
 import { OverviewOrbital } from './OverviewOrbital'
@@ -268,7 +270,8 @@ function openConfigFor(configPath: string): void {
 // Panel
 // =============================================================================
 
-export function AgentOverview() {
+export function AgentOverview({ compact = false, preview = false }: { compact?: boolean; preview?: boolean } = {}) {
+  const detailsOpen = useCompactNavigationStore(s => compact && (preview || s.panel === 'details'))
   const filePath = useDocumentStore((s) => s.filePath)
   const config = useAgentStore((s) => s.config)
   const seed = useOpenAgentOrbitalSeed()
@@ -309,7 +312,7 @@ export function AgentOverview() {
 
   const name = (filePath ? agentNameOf(filePath) : '') || vitals?.name || vitals?.handle || ''
   const handle = config?.handle || vitals?.handle || ''
-  const model = config?.model?.model_id || vitals?.model
+  const model = compact ? undefined : config?.model?.model_id || vitals?.model
   const motion = orbitalMotionStateFor(live.state, live.toolRunning)
   const description = (config ? config.description?.trim() : vitals?.description) || ''
   const isPublic = config ? !!config.serving?.public?.enabled : !!vitals?.public
@@ -378,6 +381,8 @@ export function AgentOverview() {
             </div>
           )}
         </header>
+
+        {detailsOpen && <StatusBar />}
 
         <section className="space-y-1.5">
           {vitals && <StatGrid vitals={vitals} />}

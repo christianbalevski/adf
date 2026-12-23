@@ -303,17 +303,7 @@ export function assembleAgent<P extends AgentProfileName>(
   // loop's stream and turn on the side-loop guards for the host. Strip at load.
   stripLoopNameMarker(config)
   const session = options.session ?? new AgentSession(workspace)
-  if (options.restoreLoop && session.getMessages().length === 0) {
-    const existingLoop = workspace.getLoop()
-    if (existingLoop.length > 0) {
-      session.restoreMessages(existingLoop.map((entry) => ({
-        role: entry.role,
-        content: entry.content_json,
-        created_at: entry.created_at,
-        seq: entry.seq,
-      })))
-    }
-  }
+  if (options.restoreLoop && session.getMessages().length === 0) session.restoreFromLoop()
 
   // Code-execution context must join the same live session as the executor.
   // `loop_inject` queues its messages here and the executor drains them only
@@ -350,7 +340,9 @@ export function assembleAgent<P extends AgentProfileName>(
   executor.setModelProviderFactory(adfCallHandler ? (model) => adfCallHandler.providerForModel(model) : null)
   executor.recoverStaleTurnCheckpoint()
   // Both sweeps run before any turn of this session: every row/field they see
-  // predates this load, so nothing legitimately in flight can be affected.
+  // predates this load. The one thing in flight they can meet is a task run of
+  // an earlier session on this open file that has not returned yet (stopped,
+  // still going); the task sweep leaves its row to it.
   executor.reconcileOrphanedTasks()
   validateConfigOnLoad(workspace, config)
   // Effective runtime snapshot: written now, and rewritten whenever the main
@@ -442,17 +434,7 @@ export function assembleAgent<P extends AgentProfileName>(
       // including hosts whose beforeDispatch does not rehydrate. System-scope
       // dispatches (lambda/timer handlers) never read the session; skipping
       // them avoids release/rehydrate churn on lambda-heavy swept agents.
-      if (dispatchValue.scope !== 'system' && session.getMessages().length === 0) {
-        const existingLoop = workspace.getLoop()
-        if (existingLoop.length > 0) {
-          session.restoreMessages(existingLoop.map((entry) => ({
-            role: entry.role,
-            content: entry.content_json,
-            created_at: entry.created_at,
-            seq: entry.seq,
-          })))
-        }
-      }
+      if (dispatchValue.scope !== 'system' && session.getMessages().length === 0) session.restoreFromLoop()
       await executor.executeTurn(dispatchValue, dispatchOptions)
     })()
     inFlight.add(operation)
@@ -508,7 +490,7 @@ export function assembleAgent<P extends AgentProfileName>(
       // Multiple fires coalesce via the executor's pendingTriggers dedup and
       // its unread==0 guard; shouldFire already suppresses off/suspended/
       // hibernate, and an 'active' start's own turn makes the fires no-ops.
-      const unread = workspace.getInbox('unread')
+      const unread = workspace.readInbox('unread', undefined, false)
       if (unread.length > 0) {
         const newestByOrigin = new Map<string, (typeof unread)[number]>()
         for (const row of unread) {
@@ -853,7 +835,6 @@ export function assembleAgent<P extends AgentProfileName>(
     sync('loop_send', () => new LoopSendTool(() => loopPool))
     sync('loop_list', () => new LoopListTool(() => loopPool))
     sync('loop_manage', () => new LoopManageTool(() => loopPool))
-    registry.clearCache()
   }
   syncLoopToolRegistration(config)
 
@@ -918,7 +899,7 @@ export function assembleAgent<P extends AgentProfileName>(
       triggerEvaluator.onToolCall(tool, args, taskId, origin, systemScopeHandled)
     }
   const shellOnApprovalRequired: ShellTool['onApprovalRequired'] =
-    (toolName, command) => executor.requestApproval(toolName, { command })
+    (toolName, command, input) => executor.requestApproval(toolName, { ...input, command })
   // Interactive shell approvals have no auto-deny — abort/teardown resolves
   // parked approvals as denied.
   const shellOnProtectionBlocked: ShellTool['onProtectionBlocked'] =

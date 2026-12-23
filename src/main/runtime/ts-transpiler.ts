@@ -4,14 +4,14 @@
  * In-process type-strip only — no bundling, no module resolution, no type
  * checking. Cached by SHA-256 content hash.
  *
- * Primary: Node's built-in `module.stripTypeScriptTypes` (Node ≥ 22.6).
+ * Primary: Node's built-in `module.stripTypeScriptTypes` (Node ≥ 22.13).
  *   - Sub-millisecond, native, zero dependencies.
  *   - `mode: 'transform'` so TS-specific runtime features (enums, namespaces,
  *     parameter properties) are compiled, not rejected.
  *
  * Fallback: sucrase `transform` with `transforms: ['typescript']`.
- *   - Used if the built-in is unavailable (older runtime) or throws on
- *     syntax it can't handle. Pure JS, in-process, no native binary.
+ *   - Used if the built-in throws on syntax it can't handle. Pure JS,
+ *     in-process, no native binary; loaded on first use.
  *
  * Both run on the current thread; per-call work is microseconds-to-low-ms,
  * far cheaper than the IPC hop of esbuild's subprocess transform (which is
@@ -21,11 +21,8 @@
 
 import { createHash } from 'crypto'
 import { stripTypeScriptTypes } from 'node:module'
-import { transform as sucraseTransform } from 'sucrase'
 
 const cache = new Map<string, string>()
-
-const hasNodeStrip = typeof stripTypeScriptTypes === 'function'
 
 // Note: Node emits a one-shot `ExperimentalWarning: stripTypeScriptTypes ...`
 // to stderr on first use. Harmless and not visible to packaged-app users.
@@ -44,8 +41,9 @@ function runNodeStrip(source: string, filePath: string): string {
   })
 }
 
-function runSucrase(source: string, filePath: string): string {
-  const { code } = sucraseTransform(source, {
+async function runSucrase(source: string, filePath: string): Promise<string> {
+  const { transform } = await import('sucrase')
+  const { code } = transform(source, {
     transforms: ['typescript'],
     filePath,
     // Lambdas are loaded via __require in the worker; keep ESM→CJS off so we
@@ -67,18 +65,14 @@ export async function transpileTs(source: string, filePath: string): Promise<str
 
   let code: string
   try {
-    if (hasNodeStrip) {
-      try {
-        code = runNodeStrip(source, filePath)
-      } catch (err: unknown) {
-        // Node's strip is strict about a few edge cases sucrase tolerates
-        // (e.g. some decorator/legacy-syntax combos). Fall back transparently.
-        const msg = err instanceof Error ? err.message : String(err)
-        console.warn(`[ts-transpiler] node strip failed for "${filePath}", falling back to sucrase: ${msg}`)
-        code = runSucrase(source, filePath)
-      }
-    } else {
-      code = runSucrase(source, filePath)
+    try {
+      code = runNodeStrip(source, filePath)
+    } catch (err: unknown) {
+      // Node's strip is strict about a few edge cases sucrase tolerates
+      // (e.g. some decorator/legacy-syntax combos). Fall back transparently.
+      const msg = err instanceof Error ? err.message : String(err)
+      console.warn(`[ts-transpiler] node strip failed for "${filePath}", falling back to sucrase: ${msg}`)
+      code = await runSucrase(source, filePath)
     }
   } catch (err: unknown) {
     const msg = err instanceof Error ? err.message : String(err)

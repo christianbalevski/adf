@@ -1,22 +1,25 @@
-import { AgentLoop } from '../agent/AgentLoop'
-import { AgentConfig } from '../agent/AgentConfig'
-import { InboxPanel } from '../inbox/InboxPanel'
-import { AgentTimers } from '../agent/AgentTimers'
-import { AgentFiles } from '../agent/AgentFiles'
-import { IdentityPanel } from '../agent/IdentityPanel'
-import { SkillsPanel } from '../agent/SkillsPanel'
-import { AgentOverview } from '../agent/overview/AgentOverview'
 import { useAppStore, selectChatInCenter, selectActiveDockPanel } from '../../stores/app.store'
 import type { RightPanel } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
 import { useInboxStore } from '../../stores/inbox.store'
-import { useLayoutEffect, useRef } from 'react'
+import { lazy, Suspense, useLayoutEffect, useRef } from 'react'
 import { useCompactNavigationStore } from '../../stores/compact-navigation.store'
 import { dockStateKey, elementAtPath, elementPath, readDockState, writeDockState, type DockScroll } from '../../stores/dock-panel-state'
 import { Tooltip } from '../common/Tooltip'
 import { IS_MAC } from '../../utils/platform'
 import { useOpenAgentKey } from '../../utils/runtime-api'
 import { ACCELERATORS, formatKey } from '../../../shared/constants/keyboard-shortcuts'
+
+// The home screen needs the dock controls, but no panel content. The editor
+// also imports AgentLoop, so warming it on idle covers both chat placements.
+const AgentLoop = lazy(() => import('../agent/AgentLoop').then((m) => ({ default: m.AgentLoop })))
+const AgentOverview = lazy(() => import('../agent/overview/AgentOverview').then((m) => ({ default: m.AgentOverview })))
+const InboxPanel = lazy(() => import('../inbox/InboxPanel').then((m) => ({ default: m.InboxPanel })))
+const AgentFiles = lazy(() => import('../agent/AgentFiles').then((m) => ({ default: m.AgentFiles })))
+const AgentConfig = lazy(() => import('../agent/AgentConfig').then((m) => ({ default: m.AgentConfig })))
+const AgentTimers = lazy(() => import('../agent/AgentTimers').then((m) => ({ default: m.AgentTimers })))
+const IdentityPanel = lazy(() => import('../agent/IdentityPanel').then((m) => ({ default: m.IdentityPanel })))
+const SkillsPanel = lazy(() => import('../agent/SkillsPanel').then((m) => ({ default: m.SkillsPanel })))
 
 const DOCK_TABS: readonly RightPanel[] = ['overview', 'loop', 'inbox', 'files', 'agent']
 /** Center placement takes Loops off the dock; every other tab stays put. */
@@ -33,7 +36,7 @@ const DOCK_TABS_CHAT_IN_CENTER: readonly RightPanel[] = ['overview', 'inbox', 'f
  * With `chatPlacement: 'center'` the Loops tab moves to the center stage and
  * the dock renders without it — every other tab, and manual collapse, unchanged.
  */
-export function RightDock({ reserveWindowControls = false, compact = false }: { reserveWindowControls?: boolean; compact?: boolean }) {
+export function RightDock({ reserveWindowControls = false, compact = false, previewOverview = false }: { reserveWindowControls?: boolean; compact?: boolean; previewOverview?: boolean }) {
   const storedChatInCenter = useAppStore(selectChatInCenter)
   const showMeshGraph = useAppStore(s => s.showMeshGraph)
   const chatInCenter = compact ? !showMeshGraph : storedChatInCenter
@@ -46,13 +49,14 @@ export function RightDock({ reserveWindowControls = false, compact = false }: { 
   const compactSubTab = useCompactNavigationStore(s => s.agentSubTab)
   const selectedPanel = compact ? compactPanel : storedPanel
   const rightPanel = chatInCenter && selectedPanel === 'loop' ? 'overview' : selectedPanel
+  const showPreview = previewOverview && rightPanel !== 'overview'
   const setRightPanel = storedSetPanel
   const agentSubTab = compact ? compactSubTab : storedSubTab
   const setAgentSubTab = storedSetSubTab
   const toggleRightPanel = useAppStore((s) => s.toggleRightPanel)
   const filePath = useDocumentStore((s) => s.filePath)
   const agentKey = useOpenAgentKey()
-  const unreadInboxCount = useInboxStore((s) => s.unreadCount)
+  const unreadInboxCount = useInboxStore((s) => s.counts.unread)
   const contentRef = useRef<HTMLDivElement>(null)
   // Loops keeps its own scroll (it follows the tail); every other panel gets
   // its scroll position back when its tab comes back (per agent, this session).
@@ -99,7 +103,7 @@ export function RightDock({ reserveWindowControls = false, compact = false }: { 
               key={tab}
               onClick={() => setRightPanel(tab)}
               className={`px-2.5 text-xs font-medium whitespace-nowrap ${
-                rightPanel === tab
+                (previewOverview ? 'overview' : rightPanel) === tab
                   ? 'text-[var(--adf-ui-text)] border-b-2 border-[var(--adf-ui-text)]'
                   : 'text-[var(--adf-ui-text-muted)] border-b-2 border-transparent hover:text-[var(--adf-ui-text)]'
               }`}
@@ -121,7 +125,7 @@ export function RightDock({ reserveWindowControls = false, compact = false }: { 
         </div>
       </div>
       {/* Agent sub-tabs */}
-      {rightPanel === 'agent' && (
+      {!showPreview && rightPanel === 'agent' && (
         <div data-dock-subtabs className="flex border-b border-hairline bg-surface-0">
           {(['timers', 'identity', 'skills', 'config'] as const).map((sub) => (
             <button
@@ -141,7 +145,7 @@ export function RightDock({ reserveWindowControls = false, compact = false }: { 
       {/* Panel content */}
       <div
         ref={contentRef}
-        className="flex-1 overflow-auto min-w-0 relative"
+        className={showPreview ? 'hidden' : 'flex-1 overflow-auto min-w-0 relative'}
         onScrollCapture={(e) => {
           const root = contentRef.current
           if (!scrollKey || !root || !(e.target instanceof Element)) return
@@ -149,17 +153,23 @@ export function RightDock({ reserveWindowControls = false, compact = false }: { 
           if (path) writeDockState(scrollKey, { path, top: e.target.scrollTop } satisfies DockScroll)
         }}
       >
-        {/* Keyed by placement as well as agent: moving the chat remounts it so
-            the virtualised stream re-measures at the new panel width. */}
-        {rightPanel === 'overview' && <AgentOverview key={agentKey} />}
-        {rightPanel === 'loop' && <AgentLoop key={`side:${filePath ?? ''}`} />}
-        {rightPanel === 'inbox' && <InboxPanel />}
-        {rightPanel === 'files' && <AgentFiles />}
-        {rightPanel === 'agent' && agentSubTab === 'config' && <AgentConfig />}
-        {rightPanel === 'agent' && agentSubTab === 'timers' && <AgentTimers />}
-        {rightPanel === 'agent' && agentSubTab === 'identity' && <IdentityPanel />}
-        {rightPanel === 'agent' && agentSubTab === 'skills' && <SkillsPanel />}
+        <Suspense key={rightPanel} fallback={null}>
+          {/* Keyed by placement as well as agent: moving the chat remounts it so
+              the virtualised stream re-measures at the new panel width. */}
+          {rightPanel === 'overview' && <AgentOverview key={agentKey} compact={compact} preview={previewOverview} />}
+          {rightPanel === 'loop' && <AgentLoop key={`side:${filePath ?? ''}`} />}
+          {rightPanel === 'inbox' && <InboxPanel />}
+          {rightPanel === 'files' && <AgentFiles />}
+          {rightPanel === 'agent' && agentSubTab === 'config' && <AgentConfig />}
+          {rightPanel === 'agent' && agentSubTab === 'timers' && <AgentTimers />}
+          {rightPanel === 'agent' && agentSubTab === 'identity' && <IdentityPanel />}
+          {rightPanel === 'agent' && agentSubTab === 'skills' && <SkillsPanel />}
+        </Suspense>
       </div>
+      {/* A cancelled pull must not unmount an existing form or reset its scroll. */}
+      {showPreview && <div className="flex-1 overflow-hidden min-w-0 relative">
+        <Suspense fallback={null}><AgentOverview key={agentKey} compact preview /></Suspense>
+      </div>}
     </>
   )
 }
@@ -242,7 +252,7 @@ export function RightDockIconBar({ reserveWindowControls = false }: { reserveWin
   const rightPanel = useAppStore(selectActiveDockPanel)
   const agentSubTab = useAppStore((s) => s.agentSubTab)
   const expandRightPanelToTab = useAppStore((s) => s.expandRightPanelToTab)
-  const unreadInboxCount = useInboxStore((s) => s.unreadCount)
+  const unreadInboxCount = useInboxStore((s) => s.counts.unread)
 
   const isActive = (panel: string, subTab?: string) => {
     if (panel === 'agent' && subTab) return rightPanel === 'agent' && agentSubTab === subTab

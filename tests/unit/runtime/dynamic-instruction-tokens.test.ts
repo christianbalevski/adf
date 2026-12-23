@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { createDispatch, createEvent } from '../../../src/shared/types/adf-event.types'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import { getTokenCounterService } from '../../../src/main/services/token-counter.service'
 import type { AgentExecutor } from '../../../src/main/runtime/agent-executor'
@@ -7,7 +8,7 @@ import type { AgentExecutor } from '../../../src/main/runtime/agent-executor'
 // and tokenizer; tokenizer call counts are deterministic performance guards.
 type ContextAccess = {
   recordRequestContext(system: string, dynamic: string | undefined): void
-  estimatePreflightTokens(baseline: number, dynamic: string | undefined): number
+  estimatePreflightTokens(baseline: number, dynamic: string | undefined, threshold?: number): number
 }
 const agents: ReturnType<typeof createHeadlessAgent>[] = []
 afterEach(() => { while (agents.length) agents.pop()!.dispose(); vi.restoreAllMocks() })
@@ -67,5 +68,54 @@ describe('dynamic instruction token memo', () => {
     expect(executor.getContextBreakdown()?.dynamic_instructions_tokens).toBe(large.length)
     executor.getContextBreakdown()
     expect(counter.mock.calls.filter(([text]) => text === large)).toHaveLength(2)
+  })
+})
+
+describe('cold preflight', () => {
+  it('sends the full request before measuring schemas and prices the same snapshot on demand', async () => {
+    const provider = new MockLLMProvider()
+    const agent = createHeadlessAgent({ provider, profile: 'benchmark' })
+    agents.push(agent)
+    const counter = getTokenCounterService()
+    const price = vi.spyOn(counter, 'countToolSchemaTokens')
+    const send = vi.spyOn(provider, 'createMessage')
+    await agent.executor.executeTurn(createDispatch(createEvent({
+      type: 'chat', source: 'test',
+      data: { message: { seq: 0, role: 'user', content_json: [{ type: 'text', text: 'go' }], created_at: Date.now() } },
+    }), { scope: 'agent' }))
+    expect(price).not.toHaveBeenCalled()
+    const { system, tools } = send.mock.calls[0][0]
+    expect(tools?.length).toBeGreaterThan(0)
+    const breakdown = agent.executor.getContextBreakdown()
+    expect(price.mock.calls.map(([json]) => json)).toEqual(tools!.map(tool => JSON.stringify(tool)))
+    expect(breakdown?.system_prompt_tokens).toBe(counter.countTokens(system, 'openai'))
+    expect(breakdown?.tools_total_tokens).toBe(tools!.reduce((sum, tool) => sum + counter.countTokens(JSON.stringify(tool), 'openai'), 0))
+    agent.executor.getContextBreakdown()
+    expect(price).toHaveBeenCalledTimes(tools!.length)
+  })
+
+  it('uses exact overhead at the threshold even with many multibyte dynamic instructions', () => {
+    const agent = createHeadlessAgent({ provider: new MockLLMProvider(), profile: 'benchmark' })
+    agents.push(agent)
+    const executor = agent.executor as unknown as ContextAccess
+    const hint = '𐀀 '.repeat(20000)
+    const price = vi.spyOn(getTokenCounterService(), 'countToolSchemaTokens')
+    const provisional = executor.estimatePreflightTokens(0, hint, 1_000_000)
+    expect(price).not.toHaveBeenCalled()
+    const exact = executor.estimatePreflightTokens(0, hint, provisional + 1)
+    expect(price).toHaveBeenCalled()
+    expect(exact).toBeGreaterThan(provisional)
+    expect(executor.estimatePreflightTokens(0, hint)).toBe(exact)
+    expect(executor.estimatePreflightTokens(exact + 1, hint, exact)).toBe(exact + 1)
+  })
+
+  it('keeps the bound off tokenizers that normalize text before counting', () => {
+    const provider = Object.assign(new MockLLMProvider(), { providerId: 'anthropic' })
+    const agent = createHeadlessAgent({ provider, profile: 'benchmark' })
+    agents.push(agent)
+    const price = vi.spyOn(getTokenCounterService(), 'countToolSchemaTokens')
+    const executor = agent.executor as unknown as ContextAccess
+    executor.estimatePreflightTokens(0, 'ﷺ', 1_000_000)
+    expect(price).toHaveBeenCalled()
   })
 })

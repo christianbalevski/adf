@@ -169,7 +169,7 @@ Push topics. Each payload is the IPC payload of the named channel; `agentId`/`fi
 | Topic | Channel | Daemon source |
 |---|---|---|
 | `config_changed` | `DOC_AGENT_CONFIG_CHANGED` | `agent-runtime-signals` config change of a loaded agent; mesh-persisted defaults (`setConfigPersistedListener`) |
-| `inbox` | `INBOX_UPDATED` | mesh `inbox_updated`; adapter `inbound`; `DELETE /agents/:id/inbox` (empty inbox) |
+| `inbox` | None: counts only; Studio rereads the inbox on `workspace_data` | mesh `inbox_updated`; adapter `inbound`; `DELETE /agents/:id/inbox` (empty inbox) |
 | `workspace_data` | `WORKSPACE_DATA_CHANGED` | workspace data-change callback of a loaded agent, 250 ms per scope |
 | `approvals` | `APPROVALS_CHANGED` | `approvalHub.subscribe`: the full snapshot, not a delta (the hub coalesces; a late or resynced client is correct after one frame) |
 | `mesh` | `MESH_EVENT` | mesh `mesh_event`; `station:<adapter>` `message_routed` on adapter inbound |

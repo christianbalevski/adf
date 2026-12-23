@@ -1,9 +1,11 @@
 import { IMAGE_ONLY_MEDIA } from '../media-capabilities'
 import { createHash } from 'node:crypto'
+import { totalmem } from 'node:os'
 import type { LLMProvider, CreateMessageOptions } from '../provider.interface'
-import type { ContentBlock, LLMMessage, LLMResponse, ReasoningEffort } from '../../../shared/types/provider.types'
+import type { ContentBlock, LLMMessage, LLMResponse } from '../../../shared/types/provider.types'
 import type { ProviderType } from '../../../shared/constants/adf-defaults'
 import { toProviderError } from '../ai-sdk-provider'
+import { ANTHROPIC_EFFORTS, claudeLevels } from '../reasoning-levels'
 import { logger } from '../../utils/logger'
 import { getClaudeAuthManager } from './auth-manager'
 import { ClaudeCodeSession, type SessionConfig, type ToolOutcome, type TurnResult } from './session'
@@ -21,7 +23,8 @@ import type { ClaudeSubscriptionProviderOptions } from './index'
  * rebuild providers freely.
  */
 
-const MAX_SESSIONS = 8
+/** Each Claude Code process takes ~150-300 MB; past the cap, every turn of an extra agent spawns one. */
+const MAX_SESSIONS = Math.max(8, Math.floor(totalmem() / 2 ** 31))
 const IDLE_TTL_MS = 10 * 60_000
 /** Waiting on ADF (tools, approvals) is not idleness. */
 const AWAITING_TTL_MS = 60 * 60_000
@@ -56,15 +59,31 @@ process.once('exit', closeAllClaudeSessions)
 function admit(session: ClaudeCodeSession): void {
   pool.add(session)
   if (pool.size <= MAX_SESSIONS) return
-  // Evict an idle session before one an agent is mid-way through.
-  const victim = [...pool]
-    .filter((s) => !inUse.has(s) && s !== session)
-    .sort((a, b) => Number(a.isAwaitingTools) - Number(b.isAwaitingTools) || b.idleForMs - a.idleForMs)[0]
+  const victim = evictionVictim([...pool].filter((s) => !inUse.has(s) && s !== session))
   if (victim) { victim.close(); pool.delete(victim) }
 }
 
-const EFFORT: Record<ReasoningEffort, NonNullable<SessionConfig['effort']>> = {
-  minimal: 'low', low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh',
+type EvictionCandidate = Pick<ClaudeCodeSession, 'continuations' | 'isAwaitingTools' | 'idleForMs'>
+
+/**
+ * The session to close when the pool is full: one never continued
+ * (compaction, model_invoke, superseded) first, one an agent is mid-way
+ * through (waiting on its tools) last, the least recently used within each.
+ */
+export function evictionVictim<T extends EvictionCandidate>(candidates: T[]): T | undefined {
+  const rank = (s: T) => (s.isAwaitingTools ? 2 : s.continuations === 0 ? 0 : 1)
+  return candidates.sort((a, b) => rank(a) - rank(b) || b.idleForMs - a.idleForMs)[0]
+}
+
+/**
+ * Claude Code ignores a level it doesn't take (for the model, or at all) and
+ * runs at its default, with no error. Check first, so the runtime fails plainly.
+ */
+function checkLevel(modelId: string, level: string): void {
+  const levels = claudeLevels(modelId)?.levels ?? ANTHROPIC_EFFORTS
+  if (levels.includes(level)) return
+  const choice = levels.length > 0 ? `Pick one of ${levels.join(', ')}` : 'Set a reasoning budget or turn Reasoning off'
+  throw new Error(`${modelId} has no reasoning level "${level}" on the Claude subscription. ${choice} in the agent's Reasoning setting.`)
 }
 
 /**
@@ -78,6 +97,7 @@ export function sessionConfig(modelId: string, options: CreateMessageOptions): S
   const budget = r?.max_tokens ?? options.thinkingBudget
   const enabled = r?.enabled ?? (r?.effort !== undefined || (budget !== undefined && budget > 0))
   const display = r?.exclude ? 'omitted' as const : 'summarized' as const
+  if (enabled && r?.effort) checkLevel(modelId, r.effort)
   return {
     model: modelId,
     system: options.system,
@@ -85,7 +105,8 @@ export function sessionConfig(modelId: string, options: CreateMessageOptions): S
     thinking: !enabled ? { type: 'disabled' }
       : budget ? { type: 'enabled', budgetTokens: budget, display }
         : { type: 'adaptive', display },
-    ...(enabled && r?.effort ? { effort: EFFORT[r.effort] } : {}),
+    // The stored level goes out as is: no mapping onto another scale.
+    ...(enabled && r?.effort ? { effort: r.effort as NonNullable<SessionConfig['effort']> } : {}),
   }
 }
 

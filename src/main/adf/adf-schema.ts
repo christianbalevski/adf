@@ -1,6 +1,7 @@
 import { COMMAND_NAME_PATTERN, RESERVED_COMMAND_NAMES, validateAgentCommands } from '../../shared/utils/agent-commands'
 import { z } from 'zod'
 import { AGENT_STATES, MESSAGING_MODES, START_IN_STATES, RESERVED_AGENT_PATH_SEGMENTS, MAX_SIDE_LOOPS, hasLoopGoal } from '../../shared/types/adf-v02.types'
+import { PROVIDER_TYPE_IDS } from '../../shared/constants/adf-defaults'
 import { isKnownUmbilicalEventType, isUmbilicalEventWildcard } from '../../shared/types/umbilical-events'
 
 /**
@@ -338,7 +339,8 @@ export const AdapterInstanceConfigSchema = z.object({
 export const ModelConfigSchema = z.object({
   provider: z.string().min(1),
   model_id: z.string().default(''),
-  temperature: z.number().min(0).max(2).nullable().default(0.7),
+  /** Sampling temperature. Unset or null: not sent; the model or provider decides. */
+  temperature: z.number().min(0).max(2).nullable().optional(),
   /** Output cap per response. Unset, null or 0: the model's own limit. */
   max_tokens: z.number().int().nonnegative().nullable().optional(),
   top_p: z.number().min(0).max(1).nullable().optional(),
@@ -346,7 +348,8 @@ export const ModelConfigSchema = z.object({
   thinking_budget: z.number().int().positive().nullable().optional(),
   reasoning: z.object({
     enabled: z.boolean().optional(),
-    effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh']).optional(),
+    /** The model's own level name ("low", "max", …), sent to the provider as stored. */
+    effort: z.string().min(1).optional(),
     max_tokens: z.number().int().positive().optional(),
     exclude: z.boolean().optional(),
     preserve: z.boolean().optional(),
@@ -687,7 +690,7 @@ export const AgentConfigSchema = z.object({
   }).optional(),
   providers: z.array(z.object({
     id: z.string().min(1),
-    type: z.enum(['anthropic', 'openai', 'openai-compatible', 'openrouter']),
+    type: z.enum(PROVIDER_TYPE_IDS),
     name: z.string(),
     baseUrl: z.string(),
     preset: z.string().optional(),

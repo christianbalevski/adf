@@ -18,6 +18,7 @@ import {
   runtimeOfRegion,
   runtimeRegionRoot,
   selectMapAgents,
+  selectMapAgentsByPath,
   setStoredRuntimeFleet,
   storedRuntimeFleetOf,
   splitGroups,
@@ -81,6 +82,15 @@ describe('two runtimes: one region per runtime', () => {
     expect(meshNodes(layout.nodes)).toHaveLength(2)
     // Memoized: a second read is the same list.
     expect(selectMapAgents(useMeshStore.getState())).toBe(agents)
+  })
+
+  it('the by-path index is one map per roster, keyed like the tiles', () => {
+    const byPath = selectMapAgentsByPath(useMeshStore.getState())
+    const hostKey = agentKey({ runtimeId: HOST_1, filePath: AGENT_1.filePath })
+    expect([...byPath.keys()]).toEqual([AGENT_1.filePath, hostKey])
+    expect(selectMapAgentsByPath(useMeshStore.getState())).toBe(byPath)
+    useMeshStore.setState({ agents: [AGENT_1, AGENT_2] })
+    expect(selectMapAgentsByPath(useMeshStore.getState())).not.toBe(byPath)
   })
 
   it('the other runtime is one region, named after it, its folder a district', () => {

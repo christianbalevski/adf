@@ -6,11 +6,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Box, Text, useApp } from 'ink'
 import { useTheme } from '../../app/theme'
-import { useActions, useClient, useTuiSelector } from '../../state/store'
+import { useActions, useClient } from '../../state/store'
+import { useCoalesced, useDaemonEvents } from '../../state/hooks'
 import { List } from '../../ui/List'
 import { displayWidth, formatAgo, truncate } from '../../ui/text'
 import type { FileListEntry } from '../../api/types'
-import type { UmbilicalEvent } from '../../api/types'
 import { editTarget } from './editor'
 import { externalChanged, externalCopy, openExternal, saveBackExternal, type ExternalDeps } from './external'
 import { listFiles, loadTarget, type LoadedContent } from './io'
@@ -18,7 +18,7 @@ import {
   buildRows, formatBytes, nextProtection, parentDir, protectionMark, targetFromKey, targetKey, targetLabel,
   DOCUMENT_KEY, MIND_KEY, type FileTarget, type TreeRow,
 } from './model'
-import { askText, type AgentFilesState, type FilesPane, type FilesRequest } from './state'
+import { LIVE_RELOAD_MS, askText, type AgentFilesState, type FilesPane, type FilesRequest } from './state'
 import { Viewer } from './Viewer'
 import { recordRecentFile } from '../../app/palette/entries'
 
@@ -125,12 +125,8 @@ export function FilesTab(props: FilesTabProps) {
   }, [viewerKey, content[viewerKey] === undefined])
 
   // Live: the agent (any loop) writing or deleting files updates the tree and the open file.
-  const lastEvents = useTuiSelector(s => s.lastEvents)
-  const seen = useRef<UmbilicalEvent | undefined>(lastEvents[lastEvents.length - 1])
-  useEffect(() => {
-    const fresh: UmbilicalEvent[] = []
-    for (let i = lastEvents.length - 1; i >= 0 && lastEvents[i] !== seen.current; i--) fresh.unshift(lastEvents[i])
-    seen.current = lastEvents[lastEvents.length - 1]
+  const reloadListSoon = useCoalesced(() => { void reloadList() }, LIVE_RELOAD_MS)
+  useDaemonEvents(fresh => {
     const relevant = fresh.filter(e => e.agent_id === agentId && (e.event_type === 'file.written' || e.event_type === 'file.deleted'))
     if (relevant.length === 0) return
     const perAgent = recentWrites.get(agentId) ?? new Map<string, RecentWrite>()
@@ -144,7 +140,7 @@ export function FilesTab(props: FilesTabProps) {
       const pinned = pinnedKeyForPath(path)
       if (pinned) touched.add(pinned)
     }
-    void reloadList()
+    reloadListSoon()
     if (touched.has(viewerKey)) {
       const last = relevant[relevant.length - 1]
       const by = last.loop ? `${theme.glyph.loop} ${last.loop}` : 'main'
@@ -155,7 +151,7 @@ export function FilesTab(props: FilesTabProps) {
       for (const key of touched) delete next[key]
       return next
     })
-  }, [lastEvents])
+  })
 
   // Keep "written 3s ago" badges fresh.
   useEffect(() => {

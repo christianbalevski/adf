@@ -23,6 +23,8 @@ import { CodeSandboxService } from '../src/main/runtime/code-sandbox'
 import { MeshServer } from '../src/main/services/mesh-server'
 import { UvManager } from '../src/main/services/uv-manager'
 import { daemonGapRouteDeps } from '../src/main/daemon/routes/gap-deps'
+import { ToolRegistry } from '../src/main/tools/tool-registry'
+import { z } from 'zod'
 import type { FleetMessageResult, MeshAgentStatus } from '../src/shared/types/ipc.types'
 
 const cleanups: Array<() => Promise<unknown> | unknown> = []
@@ -100,6 +102,35 @@ describe('mesh status and fleet routes', () => {
     expect(burn.json()).toEqual(JSON.parse(JSON.stringify(getFleetBurnService().getBurn())))
     expect(burn.json().perAgent[key].totalTokens).toBe(1234)
     expect((await server.inject({ method: 'POST', url: '/fleet/burn/hydrate', payload: { burnTotals: [1] } })).statusCode).toBe(400)
+  })
+
+  it('reuses unchanged fleet configs and observes status, local saves and external edits on the next poll', async () => {
+    const { dir, runtime, server, data } = setup()
+    data.trackedDirectories = [dir]
+    const { filePath } = seedAgent(dir, 1)
+    await runtime.loadAgent(filePath)
+    const ws = runtime.listLiveAgents()[0].workspace
+    const poll = async () => (await server.inject({ method: 'GET', url: '/fleet/status' })).json().agents[0]
+    await poll()
+    const meta = vi.spyOn(ws, 'getMeta')
+    await poll()
+    expect(meta).not.toHaveBeenCalled()
+    const reads = vi.spyOn(ws, 'getAgentConfig')
+    ws.setMeta('status', 'working')
+    expect(await poll()).toMatchObject({ status: 'working' })
+    expect(reads).not.toHaveBeenCalled()
+
+    ws.setAgentConfig({ ...ws.getAgentConfig(), icon: 'local' })
+    expect(await poll()).toMatchObject({ icon: 'local' })
+    const external = AdfWorkspace.open(filePath)
+    try {
+      external.setMeta('status', 'new status')
+      expect(await poll()).toMatchObject({ status: 'new status' })
+      external.setAgentConfig({ ...external.getAgentConfig(), icon: 'external' })
+      expect(await poll()).toMatchObject({ icon: 'external' })
+    } finally {
+      external.close()
+    }
   })
 
   it('GET /fleet/map aggregates the slices in one call', async () => {
@@ -314,6 +345,38 @@ describe('POST /runtime/emergency-stop: partial stops and the daemon wiring', ()
     const source = readFileSync(join(__dirname, '../src/main/daemon/index.ts'), 'utf-8')
     expect(source).toMatch(/routes: \{ startedBy, gaps: daemonGapRouteDeps\(\{ codeSandboxService, meshServer, uvManager, mcpAppOAuthStore: ownerIdentity\.mcpOAuth \}\)(, [\w, ]+)? \}/)
   })
+})
+
+describe('POST /runtime/emergency-stop: tool calls still running', () => {
+  it('reports the stop incomplete while a tool call that ignores the abort runs, and GET says when it returns', async () => {
+    let finish!: () => void
+    let signal: AbortSignal | undefined
+    const registry = new ToolRegistry()
+    registry.register({
+      name: 'ignores_abort',
+      description: 'test tool',
+      inputSchema: z.object({}),
+      category: 'general',
+      execute: (_input, _ws, context) => {
+        signal = context?.signal
+        return new Promise((resolve) => { finish = () => resolve({ content: 'done', isError: false }) })
+      },
+      toProviderFormat: () => ({ name: 'ignores_abort', description: 'test tool', input_schema: {} }),
+    })
+    const gaps = { codeSandboxService: { destroyAll: () => {} } as never, meshServer: { stop: async () => {} } }
+    const { server } = setup({ mesh: fakeMesh([]), routes: { gaps } })
+    const call = registry.executeTool('ignores_abort', {}, { getFilePath: () => '/agents/worker.adf' } as never)
+
+    const res = await server.inject({ method: 'POST', url: '/runtime/emergency-stop' })
+    expect(signal?.aborted).toBe(true)
+    expect(res.json()).toMatchObject({ success: false, stoppedAgents: 0, stillRunning: ['ignores_abort (worker.adf)'] })
+    expect(res.json().error).toBe('Stop incomplete: tool calls still running: ignores_abort (worker.adf).')
+    expect((await server.inject({ method: 'GET', url: '/runtime/emergency-stop' })).json()).toEqual({ stillRunning: ['ignores_abort (worker.adf)'] })
+
+    finish()
+    await call
+    expect((await server.inject({ method: 'GET', url: '/runtime/emergency-stop' })).json()).toEqual({ stillRunning: [] })
+  }, 15_000)
 })
 
 describe('POST /runtime/emergency-stop: nothing starts while it runs', () => {

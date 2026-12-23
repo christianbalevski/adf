@@ -199,6 +199,23 @@ describe('the Servers popover', () => {
     expect(renderToStaticMarkup(<bar.StatusBar />)).toContain('Stopped 2 agents · Mesh off')
   })
 
+  it('a stop with tool calls still running reads incomplete until the runtime says they returned', async () => {
+    const stop = vi.fn(async () => ({ success: false, stoppedAgents: 1, stillRunning: ['sys_fetch (a.adf)'], error: 'Stop incomplete: tool calls still running: sys_fetch (a.adf).' }))
+    const answers = [['sys_fetch (a.adf)'], []]
+    const status = vi.fn(async () => ({ stillRunning: answers.shift() ?? [] }))
+    const { bar, useMeshStore, selectMeshSlice } = await page([LOCAL, REMOTE], { remote: { emergencyStop: stop, emergencyStopStatus: status } })
+    useMeshStore.getState().setEnabled(true, HOST_1)
+    const { elements } = capture(() => renderToStaticMarkup(<bar.RuntimesPopover runtimes={[LOCAL, REMOTE]} position={open} onClose={() => {}} />))
+    await (byLabel(elements, 'Stops all agents and mesh on host-1')!.props.onClick as () => Promise<void>)()
+    await flush()
+    // The agents stopped: the window shows them off; the stop is not complete yet.
+    expect(selectMeshSlice(useMeshStore.getState(), HOST_1).enabled).toBe(false)
+    expect(bar.useKillResultsStore.getState().results[HOST_1]).toBe('Stop incomplete · 1 tool call still running')
+    await new Promise((resolve) => setTimeout(resolve, 2_300))
+    expect(status).toHaveBeenCalledTimes(2)
+    expect(bar.useKillResultsStore.getState().results[HOST_1]).toBe('Stopped 1 agent · Mesh off')
+  }, 10_000)
+
   it('Kill all stops every runtime and says what it stopped', async () => {
     const { bar, local, remote, useMeshStore, selectMeshSlice } = await page([LOCAL, REMOTE], {
       local: { emergencyStop: vi.fn(async () => ({ success: true, stoppedAgents: 1 })) },
@@ -227,9 +244,9 @@ describe('the Servers popover', () => {
       remote: { emergencyStop: async () => { throw new Error('host-1 is not connected') } },
     })
     const down = { ...REMOTE_2, state: 'not-connected' as const }
-    expect(await bar.killAll([LOCAL, REMOTE, down])).toBe('Partial stop · Not reached: host-2, host-1')
+    expect((await bar.killAll([LOCAL, REMOTE, down])).text).toBe('Partial stop · Not reached: host-2, host-1')
     expect(remote.names()).toEqual(['emergencyStop'])
-    expect(await bar.killAll([REMOTE])).toBe('Not stopped: host-1 is not connected')
+    expect((await bar.killAll([REMOTE])).text).toBe('Not stopped: host-1 is not connected')
   })
 
   it('Kill all with nothing running is disabled and says so', async () => {
@@ -327,8 +344,8 @@ describe('compact browser status bar', () => {
     const { html, elements } = capture(() => renderToStaticMarkup(<bar.StatusBar />))
     expect(html).toContain('data-compact-status="true"')
     expect(html).toContain('aria-label="Save unsaved changes"')
-    expect(html).toContain('>Unsaved</button>')
-    expect(html).toContain('min-w-0 flex-1 truncate')
+    expect(html).toContain('>Save changes</button>')
+    expect(html).toContain('phone-model')
     expect(html).toContain('long-provider-name/long-model-identifier')
     expect(html).toContain('Open context details')
     expect(html).not.toContain('Toggle Logs Panel')
@@ -339,11 +356,15 @@ describe('compact browser status bar', () => {
     expect(more.props.className).toContain('min-h-11')
     const kill = byLabel(elements, 'Stops all agents and mesh')!
     expect(kill.props.className).toContain('min-h-11')
+    const confirm = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    Object.assign(window, { confirm })
+    await (kill.props.onClick as () => Promise<void>)()
+    expect(stop).not.toHaveBeenCalled()
     await (kill.props.onClick as () => Promise<void>)()
     expect(stop).toHaveBeenCalledOnce()
   })
 
-  it('More reuses the logs/tasks toggles and exposes connection and mesh information', async () => {
+  it('keeps Logs and Tasks directly on the agent and Studio controls available separately', async () => {
     const { bar, useDocumentStore } = await page([LOCAL], { compact: true })
     const { useAppStore } = await import('../../../src/renderer/stores/app.store')
     const { ContextMenu } = await import('../../../src/renderer/components/common/ContextMenu')
@@ -351,16 +372,47 @@ describe('compact browser status bar', () => {
     useAppStore.setState({ showHome: false, showLogsPanel: false })
     const menu = () => capture(() => renderToStaticMarkup(<bar.StatusBar />)).elements.find(e => e.type === ContextMenu && e.props.label === 'Status actions')!
     const items = () => menu().props.items as { label: string; hint?: string; onSelect: () => void }[]
-    expect(items().map(i => i.label)).toEqual(['Logs', 'Tasks', 'Connections', 'Networking', expect.stringContaining('ADF Studio')])
+    expect(items().map(i => i.label)).toEqual(['Connections', 'Networking', expect.stringContaining('ADF Studio')])
     expect(items().find(i => i.label === 'Networking')?.hint).toBe('Mesh off')
-    items().find(i => i.label === 'Tasks')!.onSelect()
-    expect(useAppStore.getState().showLogsPanel).toBe(true)
-    expect(useAppStore.getState().bottomPanelTab).toBe('tasks')
-    items().find(i => i.label === 'Tasks')!.onSelect()
+    const { html, elements } = capture(() => renderToStaticMarkup(<bar.StatusBar />))
+    expect(html).toContain('<h3>Status</h3>')
+    expect(html).toContain('>Saved</span>')
+    for (const label of ['Logs', 'Tasks']) {
+      expect(byLabel(elements, label)?.props['aria-haspopup']).toBe('dialog')
+    }
+    const settings = renderToStaticMarkup(<bar.StatusBar studioOnly />)
+    expect(settings).toContain('More status actions')
+    expect(settings).not.toContain('phone-agent-status')
     expect(useAppStore.getState().showLogsPanel).toBe(false)
-    items().find(i => i.label === 'Logs')!.onSelect()
-    expect(useAppStore.getState().bottomPanelTab).toBe('logs')
-    expect(useAppStore.getState().showLogsPanel).toBe(true)
+  })
+
+  it('links the model and context to the viewed loop, including a loop override', async () => {
+    const { bar, useDocumentStore } = await page([LOCAL], { compact: true })
+    const { useAgentStore } = await import('../../../src/renderer/stores/agent.store')
+    const { useAppStore } = await import('../../../src/renderer/stores/app.store')
+    const config = await import('../../../src/renderer/utils/open-config-section')
+    const section = vi.spyOn(config, 'openConfigSection').mockImplementation(() => {})
+    const loop = vi.spyOn(config, 'openConfigLoop').mockImplementation(() => {})
+    useDocumentStore.getState().setFilePath(PATH)
+    useAppStore.setState({ showHome: false })
+    useAgentStore.setState({ config: {
+      model: { model_id: 'main-model' },
+      loops: [{ name: 'review', model: { model_id: 'review-model' } }]
+    } as never })
+    const openModel = () => {
+      const { elements, html } = capture(() => renderToStaticMarkup(<bar.StatusBar />))
+      const button = elements.find(e => e.type === 'button' && e.props.className === 'phone-status-row')!
+      const click = button.props.onClick as () => void
+      click()
+      return html
+    }
+    expect(openModel()).toContain('main-model')
+    expect(section).toHaveBeenCalledWith('Model')
+    useAgentStore.setState({ viewedLoop: 'review' })
+    const html = openModel()
+    expect(html).toContain('review-model')
+    expect(html).toContain('review: Context')
+    expect(loop).toHaveBeenCalledWith('review')
   })
 
   it('multi-runtime compact stop still targets the open agent, with touch-sized Servers access', async () => {
@@ -386,9 +438,11 @@ describe('compact browser status bar', () => {
     const onClose = vi.fn()
     const anchor = { focus: vi.fn(), isConnected: true }
     const { html, elements } = capture(() => renderToStaticMarkup(<ContextMenu position={{ x: 350, y: 600 }} onClose={onClose} anchor={{ current: anchor as never }} items={[{ label: 'Tasks', onSelect() {} }]} />))
-    expect(html).toContain('max-width:312px')
-    expect(html).toContain('max-height:202px')
-    expect(html).toContain('overflow-y:auto')
+    // The sheet follows the visual viewport through CSS, even during a
+    // keyboard resize. It never inherits the off-screen pointer position.
+    expect(html).toContain('class="phone-sheet"')
+    expect(html).not.toContain('left:350px')
+    expect(html).not.toContain('top:600px')
     const menu = elements.find(e => e.type === 'div' && e.props.role === 'menu')!
     ;(menu.props.onKeyDown as (event: unknown) => void)({ key: 'Escape', preventDefault() {}, stopPropagation() {} })
     expect(onClose).toHaveBeenCalledOnce()

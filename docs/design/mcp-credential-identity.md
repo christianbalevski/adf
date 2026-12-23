@@ -25,7 +25,7 @@ Meanwhile the identity keystore already solves exactly this problem for *env-var
 | D12: password-share of the credentials envelope **transfers the enclosed keys** — "revocation = rotate them upstream" | ADF_IDENTITY_SPEC §3 D12 (`:151`), §7 threat table |
 | D13: envelope rows readable by code only while the envelope is unlocked; identity-envelope rows never | ADF_IDENTITY_SPEC §3 D13 (`:158`) |
 | Daemon never calls `setWorkspaceIdentityHooks` (only `ipc/index.ts:1151`), so `env:credentials` rows decrypt to `null` in the daemon today | `identity-provisioner.ts:25`, `daemon/index.ts` |
-| Container write plumbing exists: `copyToContainer` (`:919`), `stageBytes` (`:943`, currently unreferenced), `copyFromContainer` (`:934`), `execInContainer` (`:1532`) | `podman.service.ts` |
+| Container write plumbing exists: `copyToContainer` (`:919`), `copyFromContainer` (`:934`), `execInContainer` (`:1532`) | `podman.service.ts` |
 | `PodmanStdioTransport.buildExecArgs` passes env as `-e K=V` argv (host-visible in process listings) | `podman-stdio-transport.ts:290-324` |
 | Zod `McpServerConfigSchema` strips undeclared fields (types and zod must move in lockstep) | `adf-schema.ts:535-572`, `assemble-agent.ts:190` |
 | `McpCredentialFileInfo` name is TAKEN (means "an .adf file holding creds") — do not reuse | `ipc.types.ts:406-413` |

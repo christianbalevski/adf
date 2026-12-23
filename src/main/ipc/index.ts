@@ -5,6 +5,7 @@ import { join, dirname, basename, resolve, sep } from 'path'
 import { networkInterfaces, tmpdir } from 'os'
 import { randomUUID, createHash } from 'crypto'
 import { canonicalizePath, containsPath, isSameOrSubPath, dedupeTrackedDirectories } from '../utils/tracked-paths'
+import { invalidateAdfFileScans, listAdfFilesCached } from '../utils/adf-file-scan'
 import { prepareFoundAgent } from '../utils/found-agent'
 import { defaultAgentsFolderName } from '../utils/agents-folder-name'
 import {
@@ -77,6 +78,7 @@ import { isKeyMaterialPurpose, REVEAL_REFUSED_REASON } from '../../shared/consta
 import { lockedCredentialCancelled, lockedCredentialWrite, replaceLockedCredential } from '../services/locked-credential'
 import { askReplaceLockedCredential } from '../services/locked-credential-dialog'
 import { IPC } from '../../shared/constants/ipc-channels'
+import { PROVIDER_TYPE_IDS } from '../../shared/constants/adf-defaults'
 import { AdfWorkspace, isReservedMcpRuntimePurpose } from '../adf/adf-workspace'
 import { teardownRemovedLoopsOffline } from '../adf/loop-teardown'
 import { MAIN_LOOP } from '../adf/derive-loop-config'
@@ -106,7 +108,7 @@ import { STUDIO_WRITER, baseRevisionArg, conflictAnswer } from '../backend/edit-
 import { assembleAgent, type AgentHostBindings, type AssembledAgent, type HostAttachment } from '../runtime/assemble-agent'
 import type { AgentProfileName } from '../runtime/agent-capability-profiles'
 import { KILL_IN_PROGRESS_ERROR, RuntimeGate } from '../runtime/runtime-gate'
-import { MeshManager, type MeshInboxUpdate } from '../runtime/mesh-manager'
+import { MeshManager } from '../runtime/mesh-manager'
 import { BackgroundAgentManager, toDisplayState } from '../runtime/background-agent-manager'
 import { LeasedStartTracker, openHereOrLeasedElsewhere, processAgentLeases } from '../runtime/agent-lease'
 import { appendOwnerMessageUnderLease } from '../runtime/owner-message-append'
@@ -121,9 +123,10 @@ import type { MenuBarAction, MenuBarAgent, MenuBarSnapshot } from '../tray/menu-
 import type { AgentExecutionEvent, AgentState, ChatAppendedPayload, FleetPendingInteraction, FleetStatusResult, FleetMessageResult, FleetStateResult, FleetSettableState, NotificationsSnapshot } from '../../shared/types/ipc.types'
 import { agentProviderKeySource, createProvider, resolveAgentProviderConfig } from '../providers/provider-factory'
 import { providerSelectionChanged } from '../providers/provider-selection'
+import { listProviderModelCatalog } from '../providers/model-catalog'
 import { ensureCoreToolDeclarations } from '../runtime/core-tool-declarations'
 import { seedMandatoryReasoningModels, setMandatoryReasoningPersister } from '../providers/ai-sdk-provider'
-import { ToolRegistry } from '../tools/tool-registry'
+import { ToolRegistry, stopIncompleteError, stopToolCalls, stoppedToolCallsRunning } from '../tools/tool-registry'
 import { SysCodeTool, SysLambdaTool, SysGetConfigTool, SysFetchTool, CreateAdfTool, NpmInstallTool, NpmUninstallTool, FsTransferTool, ComputeExecTool, McpInstallTool, McpUninstallTool, McpRestartTool, StreamBindTool, StreamUnbindTool, StreamBindingsTool, buildToolDiscovery, type McpConnectOutcome } from '../tools/built-in'
 import { registerBuiltInTools } from '../tools/built-in/register-built-in-tools'
 import { StreamBindingManager } from '../runtime/stream-binding-manager'
@@ -168,7 +171,7 @@ import { setManagedBrowserEnsurer } from '../services/managed-browser-hook'
 import { PodmanStdioTransport } from '../services/podman-stdio-transport'
 import { containerLinkedFileReader } from '../services/mcp-linked-files'
 import { shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, type ComputeSettings } from '../services/container-routing'
-import { prepareMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
+import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
 import { registerMcpConnector, mcpConnectorFor } from '../runtime/mcp-connectors'
 import { resolveContainerCommand } from '../services/container-command-resolver'
 import { ExternalExecutionService } from '../services/external-execution.service'
@@ -184,7 +187,6 @@ import { getFleetBurnService } from '../services/fleet-burn.service'
 import { listAdapterCredentialFiles, listMcpCredentialFiles, listProviderCredentialFiles, type CredentialFileSources } from '../services/credential-list-files'
 import { getTokenCounterService } from '../services/token-counter.service'
 import { buildConfigSummary, deriveReviewIdentity, autoLockFields, getReviewedIds, isConfigReviewed, markConfigReviewed } from '../services/agent-review'
-import { inboxSnapshot } from '../runtime/inbox-snapshot'
 import { liveExecutionTimeout } from '../runtime/live-execution-timeout'
 import { parseLoopToDisplay } from '../../shared/utils/loop-parser'
 import { readArchivedChatPage } from '../adf/archived-loop-page'
@@ -194,6 +196,7 @@ import { createEvent, createDispatch } from '../../shared/types/adf-event.types'
 import type { MeshEvent, BackgroundAgentEvent, McpServerRegistration, AdapterRegistration, ProviderConfig, AgentConfigSummary } from '../../shared/types/ipc.types'
 import type { AgentConfig, LoopEntry, McpServerLogEntry, MetaProtectionLevel } from '../../shared/types/adf-v02.types'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
+import type { Inbox, InboxQuery } from '../../shared/types/adf.types'
 import type { ContentBlock } from '../../shared/types/provider.types'
 import type { CreateAdapterFn } from '../../shared/types/channel-adapter.types'
 import { loadBuiltInAdapter } from '../adapters/built-in-loaders'
@@ -940,47 +943,6 @@ function findTrackedRootFor(filePath: string): string | null {
 }
 
 /**
- * Cached `.adf` listings for the tracked directories. The fleet poll, the
- * sidebar tree and the dashboard all walk the same trees every few seconds; a
- * synchronous depth-5 `readdirSync` recursion per poll blocks the main process
- * for as long as the filesystem takes.
- *
- * Invalidated by the directory watcher (an agent file appearing or vanishing
- * bumps the epoch) with a short TTL as the backstop for anything the watcher
- * cannot see.
- */
-let adfScanEpoch = 0
-const ADF_SCAN_TTL_MS = 15_000
-const adfScanCache = new Map<string, { epoch: number; at: number; files: string[] }>()
-
-async function listAdfFiles(root: string, maxDepth: number): Promise<string[]> {
-  const key = `${canonicalizePath(root)}\0${maxDepth}`
-  const hit = adfScanCache.get(key)
-  if (hit && hit.epoch === adfScanEpoch && Date.now() - hit.at < ADF_SCAN_TTL_MS) return hit.files
-
-  const files: string[] = []
-  const walk = async (dir: string, depth: number): Promise<void> => {
-    if (depth > maxDepth) return
-    let entries: Dirent[]
-    try {
-      entries = await readdirAsync(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    const subdirs: string[] = []
-    for (const e of entries) {
-      if (e.isFile() && e.name.endsWith('.adf')) files.push(join(dir, e.name))
-      else if (e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules') subdirs.push(join(dir, e.name))
-    }
-    for (const sub of subdirs) await walk(sub, depth + 1)
-  }
-  await walk(root, 0)
-
-  adfScanCache.set(key, { epoch: adfScanEpoch, at: Date.now(), files })
-  return files
-}
-
-/**
  * mtime-keyed memo around the readonly `AdfDatabase.peek*` helpers. Each peek
  * is a fresh better-sqlite3 open (plus a checkpoint), so a poll that touches
  * every tracked file pays for all of them; an unchanged file is never reopened.
@@ -1058,12 +1020,12 @@ function startDirWatcher(directories: string[]): void {
   // An agent file appearing or vanishing is exactly what the cached `.adf`
   // listings must not miss.
   dirWatcher.on('add', (filePath: string) => {
-    if (filePath.endsWith('.adf')) adfScanEpoch++
+    if (filePath.endsWith('.adf')) invalidateAdfFileScans()
     emit(filePath)
     maybeAutostartTrackedFile(filePath)
   })
   dirWatcher.on('unlink', (filePath: string) => {
-    if (filePath.endsWith('.adf')) adfScanEpoch++
+    if (filePath.endsWith('.adf')) invalidateAdfFileScans()
     emit(filePath)
   })
 }
@@ -1981,7 +1943,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       await podmanService.ensureRunning()
       console.log('[Compute] Shared MCP container ready')
     }).catch((err) => {
-      console.warn('[Compute] Shared container failed to start (MCP servers will run on host):', err instanceof Error ? err.message : err)
+      console.warn('[Compute] Shared container failed to start (shared MCP servers need compute):', err instanceof Error ? err.message : err)
     })
   }, 5_000).unref?.()
 
@@ -2017,14 +1979,6 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   // Fleet map: background adapter inbound → station tower pulse
   backgroundAgentManager.on('adapter_inbound', (data: { filePath: string; type: string }) => {
     notifyStationInbound(data.type, data.filePath)
-  })
-
-  // Forward background adapter inbox updates to renderer
-  backgroundAgentManager.on('inbox_updated', (data: { filePath: string; inbox: unknown }) => {
-    const win = getMainWindow()
-    if (win && data.filePath === currentFilePath) {
-      win.webContents.send(IPC.INBOX_UPDATED, { inbox: data.inbox })
-    }
   })
 
   // Forward background adapter status changes to renderer
@@ -2637,7 +2591,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       credentialsEnvelope: workspace.getEnvelopeState('credentials'),
       sharePasswordSet: credentialSlots.some((s) => s.type === 'password'),
       filePasswordProtected: workspace.isPasswordProtected(),
-      ownerKeyAvailable: svc.getOwnerEncPrivateKey() !== null
+      ownerKeyAvailable: svc.hasOwnerKey()
     })
     // Provider usability: can this install actually run the agent's model?
     // Resolve the configured provider id against local settings, falling
@@ -3114,35 +3068,20 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
 
   // --- Inbox ---
 
-  ipcMain.handle(IPC.DOC_GET_INBOX, async () => {
-    const t0 = performance.now()
+  ipcMain.handle(IPC.DOC_GET_INBOX, async (_event, { status, limit }: InboxQuery = {}): Promise<{ inbox: Inbox | null }> => {
     if (!currentWorkspace) return { inbox: null }
-    // Include archived: the agent's tools can read archived messages, so the
-    // operator must be able to see them too (the Archived tab was always empty).
-    const unread = currentWorkspace.getInbox('unread')
-    const read = currentWorkspace.getInbox('read')
-    const archived = currentWorkspace.getInbox('archived')
-    const messages = [...unread, ...read, ...archived]
-    perfLog(`[PERF] DOC_GET_INBOX: ${(performance.now() - t0).toFixed(1)}ms (messages=${messages.length})`)
+    const { unread, read, archived } = currentWorkspace.getInboxCounts()
+    const messages = limit ? currentWorkspace.readInbox(status, limit, false) : []
+    return { inbox: { version: 1, messages, counts: { unread, read, archived } } }
+  })
 
-    const result = {
-      inbox: {
-        version: 1,
-        messages
-      }
-    }
-
-    return result
+  ipcMain.handle(IPC.DOC_GET_INBOX_MESSAGE, async (_event, { id }: { id: string }) => {
+    return { message: currentWorkspace?.getInboxMessageById(id) ?? null }
   })
 
   ipcMain.handle(IPC.DOC_CLEAR_INBOX, async () => {
     if (!currentWorkspace) return { success: false }
-    // Actually delete all inbox messages (audit-before-delete if audit enabled)
     currentWorkspace.deleteInboxByFilter({})
-    const win = getMainWindow()
-    if (win) {
-      win.webContents.send(IPC.INBOX_UPDATED, { inbox: { version: 1, messages: [] } })
-    }
     return { success: true }
   })
 
@@ -3374,9 +3313,9 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   // `unique` keeps an existing file with the same name and numbers the new
   // one instead. The name is picked here, not in the renderer, because
   // parallel uploads would otherwise race each other to the same free name.
-  ipcMain.handle(IPC.DOC_UPLOAD_FILE, async (_event, { path, data, mimeType, unique }: { path: string; data: number[]; mimeType?: string; unique?: boolean }) => {
+  ipcMain.handle(IPC.DOC_UPLOAD_FILE, async (_event, { path, data, mimeType, unique }: { path: string; data: Uint8Array; mimeType?: string; unique?: boolean }) => {
     if (!currentWorkspace) return { success: false }
-    const buffer = Buffer.from(new Uint8Array(data))
+    const buffer = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
     const savedPath = withSource('system:studio', currentWorkspace.getAgentConfig().id, () => {
       const mime = mimeType ?? 'application/octet-stream'
       if (unique) return currentWorkspace!.writeFileBufferUnique(path, buffer, mime)
@@ -3990,11 +3929,8 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     // context to post-adoption messages while the loop retains full history.
     if (!capturedSession || session.getMessages().length === 0) {
       const tLoop = performance.now()
-      const loopEntries = capturedWorkspace.getLoop()
-      perfLog(`[PERF] AGENT_START.getLoop: ${(performance.now() - tLoop).toFixed(1)}ms (entries=${loopEntries.length})`)
-      if (loopEntries.length > 0) {
-        session.restoreMessages(loopEntries.map(e => ({ role: e.role, content: e.content_json, created_at: e.created_at, seq: e.seq })))
-      }
+      const entries = session.restoreFromLoop()
+      perfLog(`[PERF] AGENT_START.restoreFromLoop: ${(performance.now() - tLoop).toFixed(1)}ms (entries=${entries})`)
     }
 
     // Ensure inbox tools are in config — and in the file, with the open editor told.
@@ -4098,28 +4034,23 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
           location = isolated ? 'isolated container' : 'shared container'
           hostDenied = hostDenialReason(connCfg.name, connCfg, freshConfig, computeSettings) ?? undefined
 
-          const podmanBin = await prepareMcpContainer(podmanService, serverName, () => isolated
-            ? podmanService.ensureIsolatedRunning(freshConfig.name, freshConfig.id, freshConfig.compute?.packages?.pip)
-            : podmanService.ensureRunning(),
-          ).catch((err: unknown) => {
+          const podmanBin = await prepareAgentMcpContainer(podmanService, serverName, isolated, freshConfig, capturedFilePath).catch((err: unknown) => {
             if (err instanceof ComputeUnavailableError) currentMcpManager?.markFailed(serverCfg, err.message, 'needs_compute')
             throw err
           })
           const { isolatedContainerName } = await import('../services/podman.service')
           const containerName = isolated ? isolatedContainerName(freshConfig.name, freshConfig.id) : 'adf-mcp'
-          try { await podmanService.ensureWorkspace(containerName, containerWorkspacePath(isolated, freshConfig.id)) } catch { /* ignore */ }
-          try { await podmanService.ensureWorkspace(containerName, containerAgentHome(isolated, freshConfig.id)) } catch { /* ignore */ }
           // Materialize stored credential files into the server's home before spawn.
           const agentHome = containerAgentHome(isolated, freshConfig.id)
           const serverHome = mcpServerContainerHome(connCfg, agentHome)
-          if (serverHome !== agentHome) { try { await podmanService.ensureWorkspace(containerName, serverHome) } catch { /* ignore */ } }
+          try { await podmanService.ensureWorkspace(containerName, serverHome) } catch { /* best effort */ }
           await materializeCredentialFiles(
             credFiles,
             connCfg,
             containerCredentialTarget(podmanService, containerName, serverHome),
           )
           if (podmanBin) {
-            const browserEnv = await podmanService.getBrowserRuntimeEnv()
+            const browserEnv = await podmanService.getBrowserRuntimeEnv(containerName)
             console.log(`[MCP] ${reason}: connecting "${serverName}" in container ${containerName}: ${containerCmd.command} ${containerCmd.args.join(' ')}`)
             connectOptions = {
               externalTransport: new PodmanStdioTransport({
@@ -4294,9 +4225,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
             const willContainerize = shouldContainerize(connCfg.name, connCfg, freshConfig, computeSettings)
             if (podmanService && willContainerize) {
               const isolated = shouldIsolate(freshConfig) && !isServerForceShared(connCfg)
-              const podmanBin = await prepareMcpContainer(podmanService, serverName, () => isolated
-                ? podmanService.ensureIsolatedRunning(freshConfig.name, freshConfig.id, freshConfig.compute?.packages?.pip)
-                : podmanService.ensureRunning()).catch((err: unknown) => {
+              const podmanBin = await prepareAgentMcpContainer(podmanService, serverName, isolated, freshConfig, capturedFilePath).catch((err: unknown) => {
             if (err instanceof ComputeUnavailableError) currentMcpManager?.markFailed(connCfg, err.message, 'needs_compute')
             throw err
           })
@@ -4359,15 +4288,6 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     const computeCaps = buildComputeCapabilities(config, computeInputs())
     // Live: a compute change the agent makes mid-run applies on its next call.
     const liveComputeCaps = liveComputeCapabilities(computeCaps, () => capturedWorkspace.getAgentConfig(), computeInputs, currentFilePath ?? undefined)
-
-    // Pre-create isolated container when compute.enabled
-    if (computeCaps.hasIsolated && podmanService) {
-      podmanService.ensureIsolatedRunning(config.name, config.id, config.compute?.packages?.pip, currentFilePath ?? undefined, config.compute?.browser !== false)
-        .then(() => podmanService.ensureWorkspace(computeCaps.isolatedContainerName!, '/workspace'))
-        .catch((err) => {
-          console.warn(`[Compute] Pre-create isolated container failed:`, err instanceof Error ? err.message : err)
-        })
-    }
 
     agentToolRegistry.register(new FsTransferTool(podmanService, liveComputeCaps))
     agentToolRegistry.register(new ComputeExecTool(podmanService, liveComputeCaps, liveExecutionTimeout(capturedWorkspace)))
@@ -4540,26 +4460,21 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
               // Container path: resolve commands for in-container execution
               const containerCmd = resolveContainerCommand(connCfg)
               const isolated = shouldIsolate(config) && !isServerForceShared(connCfg)
-              const podmanBin = await prepareMcpContainer(podmanService, connCfg.name, () => isolated
-                ? podmanService.ensureIsolatedRunning(config.name, config.id, config.compute?.packages?.pip)
-                : podmanService.ensureRunning(),
-              ).catch((err: unknown) => {
+              const podmanBin = await prepareAgentMcpContainer(podmanService, connCfg.name, isolated, config, capturedFilePath).catch((err: unknown) => {
                 if (err instanceof ComputeUnavailableError) mcpManager.markFailed(serverCfg, err.message, 'needs_compute')
                 throw err
               })
               const { isolatedContainerName } = await import('../services/podman.service')
               const containerName = isolated ? isolatedContainerName(config.name, config.id) : 'adf-mcp'
-              try { await podmanService.ensureWorkspace(containerName, containerWorkspacePath(isolated, config.id)) } catch { /* ignore */ }
-              try { await podmanService.ensureWorkspace(containerName, containerAgentHome(isolated, config.id)) } catch { /* ignore */ }
               const agentHome = containerAgentHome(isolated, config.id)
               const serverHome = mcpServerContainerHome(connCfg, agentHome)
-              if (serverHome !== agentHome) { try { await podmanService.ensureWorkspace(containerName, serverHome) } catch { /* ignore */ } }
+              try { await podmanService.ensureWorkspace(containerName, serverHome) } catch { /* best effort */ }
               await materializeCredentialFiles(
                 credFiles,
                 connCfg,
                 containerCredentialTarget(podmanService, containerName, serverHome),
               )
-              const browserEnv = await podmanService.getBrowserRuntimeEnv()
+              const browserEnv = await podmanService.getBrowserRuntimeEnv(containerName)
               // Agent-scoped HOME first — an explicit serverCfg.env.HOME still
               // wins, except a server's own home (mcp-server-home.ts), last.
               const transportEnv = { HOME: agentHome, ...connCfg.env, ...browserEnv, ...mcpContainerHomeEnv(connCfg, agentHome, connCfg.env) }
@@ -4742,16 +4657,6 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
         }
       }
 
-      // Render inbound state here; the canonical assembler is the sole owner
-      // of adapter-inbound trigger delivery.
-      adapterMgr.on('inbound', () => {
-        const win = getMainWindow()
-        if (win) {
-          win.webContents.send(IPC.INBOX_UPDATED, { inbox: inboxSnapshot(capturedWorkspace) })
-        }
-
-      })
-
       // Wire status changes to renderer
       adapterMgr.on('status-changed', (type, status, error) => {
         const win = getMainWindow()
@@ -4823,10 +4728,8 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
             // own id alone would leave those workers running.
             codeSandboxService.destroyForAgent(capturedFilePath)
             codeSandboxService.destroyForAgent(config.id)
-            if (config.compute?.enabled) {
-              podmanService.unregisterAgent(config.id)
-              await podmanService.stopIsolated(config.name, config.id).catch(() => {})
-            }
+            podmanService.unregisterAgent(config.id)
+            await podmanService.releaseIsolated(config.name, config.id).catch(() => {})
           },
         },
       ],
@@ -5368,69 +5271,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       return { models: [], error: `Provider "${args.provider}" not found in settings.` }
     }
 
-    if (cfg.type === 'chatgpt-subscription') {
-      const { CHATGPT_SUBSCRIPTION_MODELS } = await import('../providers/chatgpt-subscription')
-      return { models: CHATGPT_SUBSCRIPTION_MODELS }
-    }
-
-    if (cfg.type === 'grok-subscription') {
-      const { listGrokSubscriptionModels } = await import('../providers/grok-subscription')
-      const { getGrokAuthManager } = await import('../providers/grok-subscription/auth-manager')
-      return { models: await listGrokSubscriptionModels(getGrokAuthManager()) }
-    }
-
-    if (cfg.type === 'claude-subscription') {
-      const { listClaudeSubscriptionModels } = await import('../providers/claude-subscription')
-      return await listClaudeSubscriptionModels({ refresh: args.refresh })
-    }
-
-    if (cfg.type === 'anthropic') {
-      try {
-        if (!cfg.apiKey) {
-          return { models: [], error: 'Anthropic API key not configured.' }
-        }
-        const response = await fetch('https://api.anthropic.com/v1/models', {
-          headers: {
-            'x-api-key': cfg.apiKey,
-            'anthropic-version': '2023-06-01'
-          },
-          signal: AbortSignal.timeout(5000)
-        })
-        if (!response.ok) {
-          return { models: [], error: `Anthropic API returned ${response.status}` }
-        }
-        const json = await response.json() as { data?: { id: string; type: string }[] }
-        const models = (json.data ?? [])
-          .filter((m) => m.type === 'model')
-          .map((m) => m.id)
-        return { models }
-      } catch (error) {
-        return { models: [], error: String(error) }
-      }
-    }
-
-    // openai + openai-compatible + openrouter — all use Bearer auth and /models
-    try {
-      const baseUrl = cfg.type === 'openai'
-        ? 'https://api.openai.com/v1'
-        : cfg.type === 'openrouter'
-          ? (cfg.baseUrl || 'https://openrouter.ai/api/v1')
-          : cfg.baseUrl
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-      if (cfg.apiKey) {
-        headers['Authorization'] = `Bearer ${cfg.apiKey}`
-      }
-      const url = baseUrl.replace(/\/+$/, '') + '/models'
-      const response = await fetch(url, { headers, signal: AbortSignal.timeout(5000) })
-      if (!response.ok) {
-        return { models: [], error: `Server returned ${response.status}` }
-      }
-      const json = await response.json() as { data?: { id: string }[] }
-      const models = (json.data ?? []).map((m) => m.id)
-      return { models }
-    } catch (error) {
-      return { models: [], error: String(error) }
-    }
+    return listProviderModelCatalog(cfg, { refresh: args.refresh })
   })
 
   // --- Settings ---
@@ -5672,16 +5513,6 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
         }
       })
 
-      meshManager.on('inbox_updated', ({ filePath, workspace }: MeshInboxUpdate) => {
-        if (filePath === currentFilePath) {
-          const win = getMainWindow()
-          if (win) {
-            const messages = [...workspace.getInbox('unread'), ...workspace.getInbox('read')]
-            win.webContents.send(IPC.INBOX_UPDATED, { inbox: { version: 1, messages } })
-          }
-        }
-      })
-
       // Wire background agent config changes to mesh cache
       if (backgroundAgentManager) {
         const mm = meshManager
@@ -5850,7 +5681,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     getLiveMeshAgents: () => getLiveMeshAgents(),
     getTrackedDirectories: () => (settings.get('trackedDirectories') as string[]) ?? [],
     getMaxScanDepth: () => (settings.get('maxDirectoryScanDepth') as number) ?? 5,
-    listAdfFiles: (dir, maxDepth) => listAdfFiles(dir, maxDepth),
+    listAdfFiles: listAdfFilesCached,
     getContextGauge: (filePath) => {
       if (filePath === currentFilePath && agentExecutor) return agentExecutor.getContextGauge()
       return backgroundAgentManager?.getExecutor(filePath)?.getContextGauge()
@@ -6694,7 +6525,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   // Slice 4: readonly peek across tracked .adf files.
   ipcMain.handle(IPC.DASHBOARD_AGENT_STATS, async () =>
     buildAgentStats((settings.get('trackedDirectories') as string[]) ?? [], {
-      listAdfFiles: (dir, maxDepth) => listAdfFiles(dir, maxDepth),
+      listAdfFiles: listAdfFilesCached,
       peekMeta: (filePath) => peekAgentMetaCached(filePath),
     }))
 
@@ -6712,8 +6543,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     const actualProvider = provider || config?.model?.provider || 'anthropic'
     const actualModel = model || config?.model?.model_id || ''
 
-    // Process in chunks and yield to the event loop between them
-    // to avoid blocking the main process for seconds with tiktoken WASM
+    // Chunked: a batch of large texts can still take a while to tokenize.
     const CHUNK_SIZE = 10
     const counts: number[] = []
     for (let i = 0; i < texts.length; i += CHUNK_SIZE) {
@@ -7088,7 +6918,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
 
   ipcMain.handle(IPC.SANDBOX_CHECK_MISSING, async (_event, packages: Array<{ name: string; version: string }>) => {
     try {
-      const missing = sandboxPackagesService.checkMissing(packages)
+      const missing = await sandboxPackagesService.checkMissing(packages)
       return { success: true, missing }
     } catch (error) {
       return { success: false, error: String(error), missing: packages }
@@ -7841,7 +7671,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   ipcMain.handle(IPC.PROVIDER_AGENT_KEY_SOURCES, async (_event, rawArgs: unknown) => {
     const args = z.object({
       filePath: z.string(),
-      providers: z.array(z.object({ id: z.string(), type: z.enum(['anthropic', 'openrouter', 'openai', 'openai-compatible', 'chatgpt-subscription', 'grok-subscription', 'claude-subscription']), baseUrl: z.string() }))
+      providers: z.array(z.object({ id: z.string(), type: z.enum(PROVIDER_TYPE_IDS), baseUrl: z.string() }))
     }).parse(rawArgs)
     try {
       const workspace = args.filePath === currentFilePath ? currentWorkspace : AdfWorkspace.open(args.filePath)
@@ -8229,18 +8059,31 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     const stoppedAgents = (currentAssembledAgent ? 1 : 0) + (backgroundAgentManager?.getAgentCount() ?? 0)
     // Held until the teardown is done: no start, load or re-attach in between.
     const releaseKill = RuntimeGate.beginKill()
+    let stillRunning: string[]
     try {
       await teardownRuntime({ disposeMode: 'emergency' })
       // A foreground start that was building when the Kill began disposes
       // its agent when the build ends (AGENT_START's kill check): wait for it.
       const stillStarting = await foregroundStarts.settle(10_000)
       if (stillStarting > 0) console.warn(`[EmergencyStop] ${stillStarting} foreground start(s) still building; each disposes its agent when it finishes`)
+      // Tool calls still in flight (one that ignores its agent's stop, or made
+      // by a trigger lambda) are aborted and get a moment to return.
+      stillRunning = await stopToolCalls()
     } finally {
       releaseKill()
+    }
+    if (stillRunning.length > 0) {
+      const error = stopIncompleteError(stillRunning)
+      console.warn(`[EmergencyStop] All agents stopped, mesh disabled. ${error}`)
+      return { success: false, error, stoppedAgents, stillRunning }
     }
     console.log('[EmergencyStop] All agents stopped, mesh disabled.')
     return { success: true, stoppedAgents }
   })
+
+  // The tool calls the last Kill stopped that have not returned yet: an
+  // incomplete stop is complete once this is empty.
+  ipcMain.handle(IPC.EMERGENCY_STOP_STATUS, () => ({ stillRunning: stoppedToolCallsRunning() }))
 
   // =========================================================================
   // Compute environment
@@ -8325,8 +8168,12 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     getMainWindow()?.webContents.send(IPC.COMPUTE_CONTAINER_PHASE, payload)
   })
 
-  ipcMain.handle(IPC.COMPUTE_BROWSER_INFO, async (_event, args: { agentName: string; agentId: string }) =>
-    getComputeBrowserInfo(podmanService, args))
+  ipcMain.handle(IPC.COMPUTE_BROWSER_INFO, async (_event, args: { agentName: string; agentId: string }) => {
+    const live = currentAssembledAgent && currentWorkspace
+      ? { config: currentWorkspace.getAgentConfig(), filePath: currentFilePath }
+      : undefined
+    return getComputeBrowserInfo(podmanService, args, live)
+  })
 
   ipcMain.handle(IPC.COMPUTE_TEST_EXECUTION_TARGET, async (_event, target) => {
     return externalExecutionService.probe(target)

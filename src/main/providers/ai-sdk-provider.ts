@@ -1,13 +1,17 @@
-import { streamText, generateText, jsonSchema, type LanguageModel, type ToolSet } from 'ai'
+import type { generateText, LanguageModel, ToolSet } from 'ai'
 import { randomUUID } from 'node:crypto'
 import type { LLMProvider, CreateMessageOptions } from './provider.interface'
-import type { LLMResponse, ContentBlock, LLMMessage, ReasoningStyle, ReasoningEffort } from '../../shared/types/provider.types'
+import { parseToolInput } from './tool-input'
+import type { LLMResponse, ContentBlock, LLMMessage, ReasoningStyle } from '../../shared/types/provider.types'
 import type { ToolProviderFormat } from '../../shared/types/tool.types'
 import type { ProviderType } from '../../shared/constants/adf-defaults'
 import { getTokenCounterService } from '../services/token-counter.service'
 import { logger } from '../utils/logger'
 import { withPromptCacheBreakpoints, type PromptCacheProvider } from './prompt-cache'
 import { connectorMedia, type MediaSupport } from './media-capabilities'
+import { reasoningLevelHeaders } from './openai-reasoning-level'
+import { takesAdaptiveThinking } from './reasoning-levels'
+import { aiSdk } from './sdk'
 
 /** Extract a human-readable message from any thrown error shape. */
 function extractErrorMessage(error: unknown): string {
@@ -90,23 +94,39 @@ export function toProviderError(error: unknown): Error {
   return enriched
 }
 
+/**
+ * Levels are sent unchecked, so a rejection about one should say which level
+ * went out and where to change it. Applies to provider 4xx responses and to
+ * the AI SDK's own provider-option check, when either mentions reasoning/effort.
+ */
+export function noteReasoningLevel(error: Error, level: string | undefined): Error {
+  if (!level || error.message.includes('reasoning level "')) return error
+  const e = error as Error & { statusCode?: unknown; status?: unknown; cause?: unknown }
+  const status = typeof e.statusCode === 'number' ? e.statusCode : typeof e.status === 'number' ? e.status : 0
+  const rejected = (status >= 400 && status < 500) || e.name === 'AI_InvalidArgumentError'
+  const cause = e.cause instanceof Error ? e.cause.message : ''
+  if (!rejected || !/reasoning|effort/i.test(`${e.message} ${cause}`)) return error
+  e.message += ` (reasoning level "${level}" sent as stored; pick one of the model's own levels in the agent's Reasoning setting)`
+  return error
+}
+
 // ---------------------------------------------------------------------------
 // Reasoning normalization: map the provider-agnostic ReasoningConfig onto each
 // provider's native shape based on the configured reasoningStyle.
 // ---------------------------------------------------------------------------
 
-/** Fraction of max_tokens allocated to reasoning per effort level (OpenRouter convention). */
-const EFFORT_RATIO: Record<ReasoningEffort, number> = {
-  xhigh: 0.95, high: 0.8, medium: 0.5, low: 0.2, minimal: 0.1,
-}
+/** Fraction of the request's max tokens given to a budget nobody set. */
+const DEFAULT_BUDGET_RATIO = 0.5
 const ANTHROPIC_MIN_BUDGET = 1024
 const ANTHROPIC_MAX_BUDGET = 128_000
 
 interface ReasoningPlan {
   /** providerOptions fragment to merge into the request (namespaced by provider). */
   providerOptions?: Record<string, Record<string, unknown>>
-  /** Omit temperature/topP (Anthropic rejects them while extended thinking is on). */
-  omitTempParams: boolean
+  /** The stored reasoning level, when it went out as is (named in rejections). */
+  level?: string
+  /** Call headers the mapping needs (the OpenAI level carrier). */
+  headers?: Record<string, string>
 }
 
 /**
@@ -117,6 +137,7 @@ export function planReasoning(
   style: ReasoningStyle | undefined,
   options: CreateMessageOptions,
   requestMaxTokens?: number,
+  modelId = '',
 ): ReasoningPlan | null {
   const r = options.reasoning
   const legacyBudget = options.thinkingBudget && options.thinkingBudget > 0 ? options.thinkingBudget : undefined
@@ -133,7 +154,7 @@ export function planReasoning(
     // (No Secrets). Anthropic doesn't think unless enabled; OpenAI's effort:'none'
     // is only valid on select models — so we only send this for OpenRouter.
     if (style === 'openrouter') {
-      return { providerOptions: { openrouter: { reasoning: { enabled: false } } }, omitTempParams: false }
+      return { providerOptions: { openrouter: { reasoning: { enabled: false } } } }
     }
     return null
   }
@@ -141,14 +162,24 @@ export function planReasoning(
   const maxTokens = r?.max_tokens ?? legacyBudget
   const effort = r?.effort
   const exclude = r?.exclude
+  if (maxTokens != null && (style === 'openai' || style === 'xai')) {
+    throw new Error('This provider takes a reasoning level, not a token budget. Clear the reasoning budget in the agent\'s Reasoning setting and pick a level.')
+  }
 
   switch (style) {
     case 'anthropic': {
-      const budget = anthropicBudget(maxTokens, effort, requestMaxTokens)
-      return {
-        providerOptions: { anthropic: { thinking: { type: 'enabled', budgetTokens: budget } } },
-        omitTempParams: true,
+      // A level goes out as Anthropic's own effort. Adaptive thinking exists
+      // from Claude 4.6; older models think on a budget. A stored budget keeps
+      // budget thinking on any model.
+      const adaptive = takesAdaptiveThinking(modelId)
+      if (effort && maxTokens == null && adaptive) {
+        // Summarized: Opus 4.7+ otherwise return empty thinking text (No Secrets).
+        const thinking = { type: 'adaptive', display: exclude ? 'omitted' : 'summarized' }
+        return { providerOptions: { anthropic: { thinking, effort } }, level: effort }
       }
+      const thinking = { type: 'enabled', budgetTokens: anthropicBudget(maxTokens, requestMaxTokens) }
+      if (!effort) return { providerOptions: { anthropic: { thinking } } }
+      return { providerOptions: { anthropic: { thinking, effort } }, level: effort }
     }
     case 'openrouter': {
       const reasoning: Record<string, unknown> = {}
@@ -156,26 +187,29 @@ export function planReasoning(
       else if (effort) reasoning.effort = effort
       else reasoning.enabled = true
       if (exclude) reasoning.exclude = true
-      return { providerOptions: { openrouter: { reasoning } }, omitTempParams: false }
+      const level = maxTokens == null ? effort : undefined
+      return { providerOptions: { openrouter: { reasoning } }, ...(level ? { level } : {}) }
     }
     case 'xai': {
       // xAI chat completions take reasoning_effort only — no summary control.
       // The provider is an openai-compatible instance named 'xai', so options
-      // must land under providerOptions.xai. Clamp the app-wide effort scale to
-      // xAI's none/low/medium/high range: a budget-derived 'minimal'/'xhigh'
-      // would 400 on every Grok model.
-      const eff = effort ?? (maxTokens != null ? effortFromBudget(maxTokens, requestMaxTokens) : 'medium')
-      const clamped = eff === 'minimal' ? 'low' : eff === 'xhigh' ? 'high' : eff
-      return { providerOptions: { xai: { reasoningEffort: clamped } }, omitTempParams: false }
+      // must land under providerOptions.xai. Without a level the model uses
+      // its own default.
+      if (!effort) return null
+      return { providerOptions: { xai: { reasoningEffort: effort } }, level: effort }
     }
     case 'openai': {
-      // OpenAI takes an effort level; derive one from max_tokens if only a budget is given.
-      const eff = effort ?? (maxTokens != null ? effortFromBudget(maxTokens, requestMaxTokens) : 'medium')
-      // The Responses API only returns a visible reasoning trace when a summary is
-      // requested; default to 'auto' so reasoning isn't billed-but-invisible. The
-      // AI SDK maps reasoningEffort/reasoningSummary → request `reasoning: {effort, summary}`.
-      const openai: Record<string, unknown> = { reasoningEffort: eff, reasoningSummary: r?.summary ?? 'auto' }
-      return { providerOptions: { openai }, omitTempParams: false }
+      // Without a level the model uses its own default. The Responses API only returns a visible reasoning trace
+      // when a summary is requested; default to 'auto' so reasoning isn't
+      // billed-but-invisible. The AI SDK maps reasoningEffort/reasoningSummary →
+      // request `reasoning: {effort, summary}`.
+      // The AI SDK drops levels missing from its own model table, so the
+      // stored level also rides on a private header the provider's fetch
+      // writes into the body (see openai-reasoning-level.ts).
+      const openai: Record<string, unknown> = { reasoningSummary: r?.summary ?? 'auto' }
+      if (!effort) return { providerOptions: { openai } }
+      openai.reasoningEffort = effort
+      return { providerOptions: { openai }, level: effort, headers: reasoningLevelHeaders(effort) }
     }
     default:
       // 'none' / unknown: leave reasoning to the existing provider_params path.
@@ -183,26 +217,15 @@ export function planReasoning(
   }
 }
 
-function anthropicBudget(maxTokens?: number, effort?: ReasoningEffort, requestMaxTokens?: number): number {
+function anthropicBudget(maxTokens?: number, requestMaxTokens?: number): number {
   let budget: number
   if (maxTokens != null) {
     budget = maxTokens
   } else {
     const base = requestMaxTokens && requestMaxTokens > 0 ? requestMaxTokens : 16_000
-    budget = Math.floor(base * (effort ? EFFORT_RATIO[effort] : EFFORT_RATIO.medium))
+    budget = Math.floor(base * DEFAULT_BUDGET_RATIO)
   }
   return Math.max(Math.min(budget, ANTHROPIC_MAX_BUDGET), ANTHROPIC_MIN_BUDGET)
-}
-
-/** Pick the nearest effort level for a reasoning budget relative to the request max_tokens. */
-function effortFromBudget(maxTokens: number, requestMaxTokens?: number): ReasoningEffort {
-  const base = requestMaxTokens && requestMaxTokens > 0 ? requestMaxTokens : maxTokens / 0.5
-  const ratio = base > 0 ? maxTokens / base : 0.5
-  if (ratio >= 0.875) return 'xhigh'
-  if (ratio >= 0.65) return 'high'
-  if (ratio >= 0.35) return 'medium'
-  if (ratio >= 0.15) return 'low'
-  return 'minimal'
 }
 
 /**
@@ -292,11 +315,51 @@ export function createReasoningDeltaSanitizer(): { push: (delta: string) => stri
   }
 }
 
-/** Read OpenRouter's reasoning_details array off the merged provider metadata. */
-function extractOpenRouterReasoningDetails(providerMetadata?: Record<string, unknown>): unknown[] | undefined {
-  const or = providerMetadata?.openrouter as Record<string, unknown> | undefined
-  const details = or?.reasoning_details
-  return Array.isArray(details) && details.length > 0 ? details : undefined
+/**
+ * An encrypted reasoning item of a stateless (store:false) Responses reply,
+ * in OpenRouter's reasoning_details shape. Its own `format` keeps OpenRouter
+ * and other readers from taking it for theirs. `source` names the provider
+ * and model that made it: no other can decrypt it.
+ */
+interface EncryptedReasoningDetail {
+  type: 'reasoning.encrypted'
+  data: string
+  format: typeof STATELESS_REASONING_FORMAT
+  source: string
+}
+
+const STATELESS_REASONING_FORMAT = 'adf-openai-responses-v1'
+
+function isEncryptedReasoningDetail(detail: unknown): detail is EncryptedReasoningDetail {
+  return (detail as EncryptedReasoningDetail | null)?.format === STATELESS_REASONING_FORMAT
+}
+
+/**
+ * Reasoning to keep on the thinking block for the next request: OpenRouter's
+ * reasoning_details when the agent preserves reasoning, and always the
+ * encrypted items of a stateless (store:false) Responses reply. Without those
+ * the model reasons from scratch at every step of a tool loop.
+ */
+function responseReasoningDetails(
+  reasoning: ReasoningPart[] | undefined,
+  providerMetadata: Record<string, unknown> | undefined,
+  options: CreateMessageOptions,
+  source: string,
+): unknown[] {
+  const openrouter = (providerMetadata?.openrouter as Record<string, unknown> | undefined)?.reasoning_details
+  const details: unknown[] = options.reasoning?.preserve && Array.isArray(openrouter) ? [...openrouter] : []
+  // One item can stream as several summary parts; its last part carries the content.
+  const encrypted = new Map<string, string>()
+  for (const part of reasoning ?? []) {
+    const meta = part.providerMetadata?.openai as { itemId?: unknown; reasoningEncryptedContent?: unknown } | undefined
+    if (typeof meta?.itemId === 'string' && typeof meta.reasoningEncryptedContent === 'string') {
+      encrypted.set(meta.itemId, meta.reasoningEncryptedContent)
+    }
+  }
+  for (const data of encrypted.values()) {
+    details.push({ type: 'reasoning.encrypted', data, format: STATELESS_REASONING_FORMAT, source } satisfies EncryptedReasoningDetail)
+  }
+  return details
 }
 
 // ---------------------------------------------------------------------------
@@ -425,9 +488,10 @@ export interface AiSdkProviderOptions {
   promptCaching?: PromptCacheProvider
   /** The media this connector can carry (LLMProvider.media). Absent: all three. */
   media?: MediaSupport
-  /** providerOptions namespace that takes CreateMessageOptions.promptCacheKey
-   *  as `promptCacheKey` (OpenAI and ChatGPT Responses: `prompt_cache_key`). */
-  promptCacheKeyOption?: 'openai'
+  /** Where CreateMessageOptions.promptCacheKey goes: the `promptCacheKey`
+   *  option (OpenAI and ChatGPT Responses: `prompt_cache_key`), or xAI's
+   *  `x-grok-conv-id` header, which routes a conversation to one cache. */
+  promptCacheKeyOption?: 'openai' | 'xai'
   /** If set, merges CreateMessageOptions.providerParams into providerOptions[key] */
   forwardProviderParams?: string
   /** Called before each request with the system prompt — used by providers
@@ -467,6 +531,8 @@ export class AiSdkProvider implements LLMProvider {
   private model: LanguageModel
   private requestDelayMs: number
   private options?: AiSdkProviderOptions
+  /** Tags the encrypted reasoning this provider returns; only a provider with the same tag sends it back. */
+  private readonly reasoningSource: string
 
   constructor(model: LanguageModel, name: string, modelId: string, requestDelayMs = 0, options?: AiSdkProviderOptions) {
     this.model = model
@@ -477,12 +543,13 @@ export class AiSdkProvider implements LLMProvider {
     this.media = options?.media
     this.requestDelayMs = requestDelayMs
     this.options = options
+    this.reasoningSource = `${this.providerId}/${modelId}`
   }
 
   async createMessage(options: CreateMessageOptions): Promise<LLMResponse> {
     const cachedPrompt = withPromptCacheBreakpoints(
       options.system || undefined,
-      convertMessages(options.messages),
+      convertMessages(options.messages, this.reasoningSource),
       options.oneShot ? undefined : this.options?.promptCaching,
     )
     let messages = cachedPrompt.messages
@@ -494,7 +561,7 @@ export class AiSdkProvider implements LLMProvider {
     const tools = options.tools?.length ? convertTools(options.tools) : undefined
 
     // Normalize reasoning config to this provider's native shape.
-    const reasoningPlan = planReasoning(this.options?.reasoningStyle, options, options.maxTokens)
+    const reasoningPlan = planReasoning(this.options?.reasoningStyle, options, options.maxTokens, this.modelId)
 
     // Project video without mutating cached history or the shared model.
     const videoRequest = prepareVideoMessages(messages, this.model, connectorMedia(this))
@@ -518,12 +585,10 @@ export class AiSdkProvider implements LLMProvider {
     if (tools) callSettings.tools = tools
     if (options.signal) callSettings.abortSignal = options.signal
 
-    // Temperature / topP — omitted when extended thinking is enabled (Anthropic
-    // requirement) and when the provider is stream-only (reasoning models like gpt-5.4-mini)
-    if (!reasoningPlan?.omitTempParams && !this.options?.streamOnly) {
-      if (options.temperature !== undefined) callSettings.temperature = options.temperature
-      if (options.topP !== undefined) callSettings.topP = options.topP
-    }
+    // Sent as stored. Models that take no sampling parameters (thinking on,
+    // reasoning models) have them dropped by the AI SDK with a warning.
+    if (options.temperature !== undefined) callSettings.temperature = options.temperature
+    if (options.topP !== undefined) callSettings.topP = options.topP
 
     // Reasoning provider options (Anthropic thinking / OpenRouter reasoning / OpenAI effort)
     if (reasoningPlan?.providerOptions) {
@@ -554,11 +619,14 @@ export class AiSdkProvider implements LLMProvider {
 
     // Route the requests of one conversation to one prompt cache. Options set
     // above (provider_params) win over the default key.
+    const cacheKey = options.oneShot ? undefined : options.promptCacheKey
     const cacheKeyOption = this.options?.promptCacheKeyOption
-    if (cacheKeyOption && options.promptCacheKey && !options.oneShot) {
+    if (cacheKey && cacheKeyOption === 'openai') {
       const existing = (callSettings.providerOptions ?? {}) as Record<string, Record<string, unknown>>
-      existing[cacheKeyOption] = { promptCacheKey: options.promptCacheKey, ...(existing[cacheKeyOption] ?? {}) }
+      existing.openai = { promptCacheKey: cacheKey, ...(existing.openai ?? {}) }
       callSettings.providerOptions = existing
+    } else if (cacheKey && cacheKeyOption === 'xai') {
+      callSettings.headers = { ...(callSettings.headers as Record<string, string> | undefined), 'x-grok-conv-id': cacheKey }
     }
 
     // Tell the fetch wrapper (e.g. chatgpt-subscription) this request's system
@@ -570,6 +638,10 @@ export class AiSdkProvider implements LLMProvider {
       callSettings.headers = { ...(callSettings.headers as Record<string, string> | undefined), ...requestScope.headers }
     } else if (this.options?.onBeforeRequest) {
       this.options.onBeforeRequest(options.system)
+    }
+
+    if (reasoningPlan?.headers) {
+      callSettings.headers = { ...(callSettings.headers as Record<string, string> | undefined), ...reasoningPlan.headers }
     }
 
     // Stream-only providers (e.g. chatgpt-subscription) force `stream: true` in
@@ -585,7 +657,7 @@ export class AiSdkProvider implements LLMProvider {
       ? this.streamingRequest(callSettings, options, requestScope)
       : this.nonStreamingRequest(callSettings, options, requestScope)
     return run
-      .catch((err) => { throw toProviderError(err) })
+      .catch((err) => { throw noteReasoningLevel(toProviderError(err), reasoningPlan?.level) })
       // Release the request-scoped instructions only once the call is fully
       // done — the SDK's internal retries must still resolve them.
       .finally(() => requestScope?.release())
@@ -600,7 +672,7 @@ export class AiSdkProvider implements LLMProvider {
     logger.info(`[AiSdkProvider] validateConfig preflight START: provider=${this.name} model=${this.modelId} style=${this.options?.reasoningStyle ?? 'none'}`, { category: 'Provider' })
     const t0 = Date.now()
     try {
-      await generateText({
+      await aiSdk().generateText({
         model: this.model,
         prompt: 'hi',
         // OpenAI enforces max_output_tokens >= 16 on newer models; anything
@@ -673,6 +745,7 @@ export class AiSdkProvider implements LLMProvider {
       await new Promise((r) => setTimeout(r, this.requestDelayMs))
     }
     logger.info(`[AiSdkProvider] Starting streamText for ${this.modelId}`, { category: 'Provider' })
+    const { streamText } = aiSdk()
     const result = streamText(callSettings as Parameters<typeof streamText>[0])
 
     // Forward deltas as they arrive
@@ -723,17 +796,7 @@ export class AiSdkProvider implements LLMProvider {
       result.providerMetadata,
     ])
 
-    const reasoningDetails = extractOpenRouterReasoningDetails(providerMetadata as Record<string, unknown> | undefined)
-    const resp = buildResponse(
-      text, reasoning, toolCalls, finishReason, usage, options, this.name, reasoningDetails,
-      providerMetadata as Record<string, unknown> | undefined
-    )
-    resp.providerMetadata = mergeProviderMetadata(
-      resp.providerMetadata,
-      providerMetadata as Record<string, unknown> | undefined,
-      this.readResponseMeta(scope),
-    )
-    return resp
+    return this.toResponse({ text, reasoning, toolCalls, finishReason, usage, providerMetadata }, options, scope)
   }
 
   // --- Non-streaming ---
@@ -746,27 +809,30 @@ export class AiSdkProvider implements LLMProvider {
     if (this.requestDelayMs > 0) {
       await new Promise((r) => setTimeout(r, this.requestDelayMs))
     }
-    const result = await generateText(callSettings as Parameters<typeof generateText>[0])
+    const result = await aiSdk().generateText(callSettings as Parameters<typeof generateText>[0])
+    return this.toResponse(result, options, scope)
+  }
 
-    const reasoningDetails = extractOpenRouterReasoningDetails(result.providerMetadata as Record<string, unknown> | undefined)
+  private toResponse(result: SdkResult, options: CreateMessageOptions, scope?: RequestScope): LLMResponse {
+    const providerMetadata = result.providerMetadata as Record<string, unknown> | undefined
+    const reasoningDetails = responseReasoningDetails(result.reasoning, providerMetadata, options, this.reasoningSource)
     const resp = buildResponse(
-      result.text,
-      result.reasoning,
-      result.toolCalls,
-      result.finishReason,
-      result.usage,
-      options,
-      this.name,
-      reasoningDetails,
-      result.providerMetadata as Record<string, unknown> | undefined
+      result.text, result.reasoning, result.toolCalls, result.finishReason, result.usage,
+      options, this.name, reasoningDetails, providerMetadata
     )
-    resp.providerMetadata = mergeProviderMetadata(
-      resp.providerMetadata,
-      result.providerMetadata as Record<string, unknown> | undefined,
-      this.readResponseMeta(scope),
-    )
+    resp.providerMetadata = mergeProviderMetadata(resp.providerMetadata, providerMetadata, this.readResponseMeta(scope))
     return resp
   }
+}
+
+/** The fields of a streamText / generateText result a response is built from. */
+interface SdkResult {
+  text: string
+  reasoning: ReasoningPart[]
+  toolCalls: ToolCall[]
+  finishReason: string
+  usage: FlexibleUsage | undefined
+  providerMetadata: unknown
 }
 
 // ---------------------------------------------------------------------------
@@ -787,8 +853,14 @@ function formatUtcTimestamp(ms: number): string {
 }
 
 // Cache for converted messages — keyed by the messages array reference.
-// Auto-invalidates when the session's array is replaced (e.g. restoreMessages, pruneHistory).
-const convertedCacheMap = new WeakMap<LLMMessage[], { length: number; result: CoreMessage[]; toolNameMap: Map<string, string> }>()
+// Auto-invalidates when the session's array is replaced (e.g. restoreMessages, pruneHistory)
+// or a provider with another reasoning source converts it.
+const convertedCacheMap = new WeakMap<LLMMessage[], {
+  length: number
+  reasoningSource: string | undefined
+  result: CoreMessage[]
+  toolNameMap: Map<string, string>
+}>()
 
 /**
  * The AI SDK's OpenAI-compatible provider only allows audio/wav and audio/mpeg
@@ -831,7 +903,7 @@ export function messageTextPrefix(msg: LLMMessage): string {
   return ts && marker ? `${ts} ${marker}` : ts || marker
 }
 
-function convertSingleMessage(msg: LLMMessage, toolNameMap: Map<string, string>): CoreMessage | CoreMessage[] | null {
+function convertSingleMessage(msg: LLMMessage, toolNameMap: Map<string, string>, reasoningSource: string | undefined): CoreMessage | CoreMessage[] | null {
   // Provenance marker: injected ONLY at conversion time (never stored in
   // content_json) so the agent can cite loop rows / adf_audit blobs by seq.
   // Seqs are immutable → prompt-cache prefixes stay stable.
@@ -855,6 +927,7 @@ function convertSingleMessage(msg: LLMMessage, toolNameMap: Map<string, string>)
   if (msg.role === 'assistant') {
     const parts: unknown[] = []
     const reasoningDetails: unknown[] = []
+    let hasContent = false
     // Marker goes on the first text part only — the agent can cite its own
     // statements. Never inside tool_use/tool_result parts (schema-typed).
     let assistantMarkerPending = marker !== ''
@@ -863,6 +936,7 @@ function convertSingleMessage(msg: LLMMessage, toolNameMap: Map<string, string>)
         const text = assistantMarkerPending ? `${marker} ${block.text}` : block.text
         assistantMarkerPending = false
         parts.push({ type: 'text', text })
+        hasContent = true
       } else if (block.type === 'tool_use') {
         if (block.id && block.name) toolNameMap.set(block.id, block.name)
         parts.push({
@@ -871,16 +945,23 @@ function convertSingleMessage(msg: LLMMessage, toolNameMap: Map<string, string>)
           toolName: block.name,
           input: block.input ?? {}
         })
-      } else if (block.type === 'thinking' && Array.isArray(block.reasoning_details) && block.reasoning_details.length > 0) {
-        // Round-trip reasoning across tool-call turns. The OpenRouter provider reads
-        // assistant message-level providerOptions.openrouter.reasoning_details first,
-        // then signature-filters + dedups itself. Thinking blocks without details
-        // (e.g. legacy Anthropic) are dropped, preserving prior behavior.
-        // See [[project_openrouter_first_class]].
-        reasoningDetails.push(...block.reasoning_details)
+        hasContent = true
+      } else if (block.type === 'thinking' && Array.isArray(block.reasoning_details)) {
+        // Round-trip reasoning across tool-call turns. Encrypted Responses items
+        // go back, in place, only to the provider and model that made them,
+        // without an item id (the backend stores nothing to refer to). The
+        // OpenRouter provider reads assistant message-level
+        // providerOptions.openrouter.reasoning_details, then signature-filters
+        // and dedups itself. Thinking blocks without details are not sent.
+        for (const detail of block.reasoning_details) {
+          if (!isEncryptedReasoningDetail(detail)) reasoningDetails.push(detail)
+          else if (detail.source === reasoningSource) {
+            parts.push({ type: 'reasoning', text: '', providerOptions: { openai: { reasoningEncryptedContent: detail.data } } })
+          }
+        }
       }
     }
-    if (parts.length > 0) {
+    if (hasContent) {
       const assistantMsg: Record<string, unknown> = { role: 'assistant', content: parts }
       if (reasoningDetails.length > 0) {
         assistantMsg.providerOptions = { openrouter: { reasoning_details: reasoningDetails } }
@@ -950,44 +1031,18 @@ function convertSingleMessage(msg: LLMMessage, toolNameMap: Map<string, string>)
 
 // Exported for tests (marker injection / cache behavior); production entry is
 // AiSdkProvider.createMessage.
-export function convertMessages(messages: LLMMessage[]): CoreMessage[] {
-  // Check if we can reuse the cache (only new messages appended)
+export function convertMessages(messages: LLMMessage[], reasoningSource?: string): CoreMessage[] {
+  // Reuse the cache when only new messages were appended.
   const cached = convertedCacheMap.get(messages)
-  if (cached && cached.length <= messages.length) {
-    const result = [...cached.result]
-    const toolNameMap = new Map(cached.toolNameMap)
-
-    for (let i = cached.length; i < messages.length; i++) {
-      const converted = convertSingleMessage(messages[i], toolNameMap)
-      if (converted) {
-        if (Array.isArray(converted)) {
-          result.push(...converted)
-        } else {
-          result.push(converted)
-        }
-      }
-    }
-
-    convertedCacheMap.set(messages, { length: messages.length, result, toolNameMap })
-    return result
+  const reuse = cached && cached.length <= messages.length && cached.reasoningSource === reasoningSource
+  const result = reuse ? [...cached.result] : []
+  const toolNameMap = reuse ? new Map(cached.toolNameMap) : new Map<string, string>()
+  for (let i = reuse ? cached.length : 0; i < messages.length; i++) {
+    const converted = convertSingleMessage(messages[i], toolNameMap, reasoningSource)
+    if (Array.isArray(converted)) result.push(...converted)
+    else if (converted) result.push(converted)
   }
-
-  // Full conversion (first call or after session reset)
-  const result: CoreMessage[] = []
-  const toolNameMap = new Map<string, string>()
-
-  for (const msg of messages) {
-    const converted = convertSingleMessage(msg, toolNameMap)
-    if (converted) {
-      if (Array.isArray(converted)) {
-        result.push(...converted)
-      } else {
-        result.push(converted)
-      }
-    }
-  }
-
-  convertedCacheMap.set(messages, { length: messages.length, result, toolNameMap })
+  convertedCacheMap.set(messages, { length: messages.length, reasoningSource, result, toolNameMap })
   return result
 }
 
@@ -996,6 +1051,7 @@ export function convertMessages(messages: LLMMessage[]): CoreMessage[] {
 // ---------------------------------------------------------------------------
 
 function convertTools(tools: ToolProviderFormat[]): ToolSet {
+  const { jsonSchema } = aiSdk()
   const toolSet: ToolSet = {}
   for (const tool of tools) {
     // Use inputSchema (not parameters) — the AI SDK's prepareToolsAndToolChoice
@@ -1020,6 +1076,7 @@ interface ToolCall {
 
 interface ReasoningPart {
   text: string
+  providerMetadata?: Record<string, unknown>
 }
 
 function buildResponse(
@@ -1030,26 +1087,24 @@ function buildResponse(
   usage: FlexibleUsage | undefined,
   options: CreateMessageOptions,
   providerName: string,
-  reasoningDetails?: unknown[],
+  reasoningDetails: unknown[],
   rawProviderMetadata?: Record<string, unknown>
 ): LLMResponse {
   const content: ContentBlock[] = []
 
-  // Thinking block. Carries the visible reasoning text and, when preservation is
-  // enabled, the structured reasoning_details for round-tripping on the next
-  // tool-call turn. Encrypted-only turns have empty text but still need the block
-  // to carry the details — see [[project_openrouter_first_class]].
+  // Thinking block: the visible reasoning text plus the reasoning_details the
+  // next tool-call turn sends back. Encrypted-only turns have empty text but
+  // still need the block to carry the details.
   // Parts are distinct reasoning segments (e.g. codex summary sections) — join
   // with a blank line so headlines don't run together, and strip placeholders.
   const thinkingText = reasoning?.length
     ? reasoning.map((r) => sanitizeReasoningText(r.text)).filter(Boolean).join('\n\n')
     : ''
-  const preservedDetails = options.reasoning?.preserve ? reasoningDetails : undefined
-  if (thinkingText || (preservedDetails && preservedDetails.length > 0)) {
+  if (thinkingText || reasoningDetails.length > 0) {
     content.push({
       type: 'thinking',
       thinking: thinkingText,
-      ...(preservedDetails && preservedDetails.length > 0 ? { reasoning_details: preservedDetails } : {}),
+      ...(reasoningDetails.length > 0 ? { reasoning_details: reasoningDetails } : {}),
     })
   }
 
@@ -1060,27 +1115,10 @@ function buildResponse(
 
   // Tool calls
   for (const tc of toolCalls) {
-    let parsedInput: unknown = tc.input ?? {}
-    // tc.input is already parsed by AI SDK, but may be a string if parsing failed
-    if (typeof tc.input === 'string') {
-      try {
-        parsedInput = JSON.parse(tc.input)
-      } catch (err) {
-        const errMsg = String(err)
-        let parseErrorMsg: string
-        if (errMsg.includes('Unterminated') || errMsg.includes('Unexpected end')) {
-          parseErrorMsg = `Tool "${tc.toolName}" hit token limit. Increase max_tokens or use shorter content.`
-          logger.warn(parseErrorMsg, { category: 'Provider' })
-        } else {
-          parseErrorMsg = `Tool "${tc.toolName}" invalid JSON: ${errMsg}`
-          logger.error(parseErrorMsg, { category: 'Provider' })
-        }
-        parsedInput = {
-          _error: parseErrorMsg,
-          _raw_arguments: String(tc.input).slice(0, 200) + '...'
-        }
-      }
-    }
+    // tc.input is already parsed by AI SDK, but stays a string if parsing failed.
+    const parsedInput = typeof tc.input === 'string'
+      ? parseToolInput(tc.input)
+      : tc.input ?? {}
 
     content.push({
       type: 'tool_use',

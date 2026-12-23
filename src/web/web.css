@@ -22,6 +22,7 @@ body { display: flex; flex-direction: column; min-width: 360px; padding: env(saf
 
 /* Only the browser entry carries this class/attribute. Narrow touch devices
    get a compact shell without changing Electron or desktop browser layouts. */
+.adf-web[data-compact-web] { overscroll-behavior-x: none; }
 .adf-web[data-compact-web] body {
   position: fixed;
   top: var(--web-viewport-top, 0px);
@@ -39,7 +40,9 @@ body { display: flex; flex-direction: column; min-width: 360px; padding: env(saf
   top: var(--web-viewport-top, 0px);
   bottom: auto;
   height: var(--web-viewport-height, 100dvh);
-  padding: 20px max(16px, env(safe-area-inset-right)) 20px max(16px, env(safe-area-inset-left));
+  padding: calc(env(safe-area-inset-top) + 24px) max(22px, env(safe-area-inset-right)) calc(env(safe-area-inset-bottom) + 24px) max(22px, env(safe-area-inset-left));
+  align-items: safe center;
+  overscroll-behavior: contain;
 }
 
 /* A readable input font avoids Safari's focus zoom. Leave viewport pinch zoom
@@ -51,62 +54,56 @@ body { display: flex; flex-direction: column; min-width: 360px; padding: env(saf
   max-height: min(160px, 30dvh, calc(var(--web-viewport-height, 100dvh) * .3));
 }
 .adf-web[data-compact-web] {
-  --adf-ui-control-height: 40px;
-  --adf-ui-control-height-compact: 36px;
+  --adf-ui-control-height: 44px;
+  --adf-ui-control-height-compact: 40px;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
 }
 .adf-web[data-compact-web] :is(button[title="Attach files"], button[aria-label="Attach files"], button[aria-label="Send"], button[aria-label="Start agent"], button[aria-label="Queue message"], button[aria-label="Stop"]) {
   min-width: 44px;
   min-height: 44px;
 }
 
-/* Keep options above the actions: even a configured provider/model plus a
-   long folder name must never cover Send or push a control off the phone. */
-.adf-web[data-compact-web] .home-composer-actions {
-  display: grid;
-  grid-template-columns: 44px minmax(0, 1fr) 44px;
-  gap: 6px;
-  padding: 8px 10px;
-}
-.adf-web[data-compact-web] .home-composer-actions button[aria-label="Attach files"] { grid-area: 2 / 1; }
-.adf-web[data-compact-web] .home-composer-actions button[aria-label="Send"] { grid-area: 2 / 3; }
-.adf-web[data-compact-web] .home-composer-pickers {
-  position: relative;
-  grid-area: 1 / 1 / 2 / -1;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-width: 0;
-}
-.adf-web[data-compact-web] .home-composer-pickers > div { position: static; min-width: 0; max-width: min(200px, 100%); }
-.adf-web[data-compact-web] .home-composer-pickers button { min-height: 44px; max-width: min(200px, 100%); }
-/* Anchor shared picker menus to the whole options row, including a folder
-   chip at its right edge, instead of letting their desktop minimum overflow. */
-.adf-web[data-compact-web] .home-composer-pickers [role="menu"] {
-  left: 0;
-  right: 0;
-  min-width: 0;
-  max-width: 100%;
-  max-height: min(520px, calc(var(--web-viewport-height, 100dvh) * .55));
-  overflow-wrap: anywhere;
-}
-/* The visual viewport can shrink without changing media-query height (iOS
-   keyboard). Query the space the home screen actually has instead. */
-.adf-web[data-compact-web] [data-compact-home] {
-  container-type: size;
-  container-name: compact-home;
+/* Home keeps the draft and its actions in a single row. */
+[data-compact-home] {
+  container: compact-home / size;
   min-height: 0;
   overflow-y: auto;
 }
-@container compact-home (max-height: 500px) {
-  .adf-web[data-compact-web] [aria-label="Suggestions"] { display: none; }
-  .adf-web[data-compact-web] .home-composer-pickers [role="menu"] {
-    position: fixed;
-    top: calc(var(--web-viewport-top, 0px) + env(safe-area-inset-top) + 90px);
-    bottom: auto;
-    left: max(16px, env(safe-area-inset-left));
-    right: max(16px, env(safe-area-inset-right));
-    max-height: calc(var(--web-viewport-height, 100dvh) - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 150px);
-  }
+[data-compact-home] .home-composer {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 44px;
+  align-items: end;
+  gap: 6px;
+  padding: 7px;
+}
+[data-compact-home] .home-composer > div:not(.home-composer-actions) { grid-column: 1 / -1; }
+[data-compact-home] .home-composer-actions { display: contents; }
+[data-compact-home] .home-composer-input { grid-column: 2; order: 1; padding: 11px 2px; min-height: 44px; }
+[data-compact-home] .home-composer-actions button[aria-label="Send"] { grid-column: 3; order: 2; }
+.phone-suggestions { display: grid; gap: 8px; padding-inline: 16px; }
+.phone-suggestions button {
+  padding: 11px 14px;
+  border-radius: 14px;
+  background: var(--adf-ui-surface-hover);
+  color: var(--adf-ui-text-muted);
+  font-size: 14px;
+  text-align: left;
+  line-height: 1.4;
+}
+.phone-options-trigger { display: flex; gap: 6px; align-items: center; color: var(--adf-ui-accent); }
+.phone-options { padding: 12px 16px 24px; overflow: auto; overscroll-behavior: contain; }
+.phone-options h3 { margin: 18px 0 6px; font-size: 14px; font-weight: 550; }
+.phone-options button { min-height: 44px; font-size: 14px; }
+.phone-options > div > span, .phone-options button[aria-haspopup] {
+  display: flex; width: 100%; max-width: none; border-radius: 12px;
+}
+.phone-options [role=menu] {
+  position: static; min-width: 0; max-width: 100%; max-height: none;
+  box-shadow: none; margin-block: 6px; overflow-wrap: anywhere;
+}
+@container compact-home (max-height: 540px) {
+  .phone-suggestions { display: none; }
 }
 
 /* Shared settings controls already stack; constrain fixed desktop field widths
@@ -130,11 +127,45 @@ body { display: flex; flex-direction: column; min-width: 360px; padding: env(saf
 .adf-web[data-compact-web] .settings-compact-toolbar button { min-height: 44px; }
 .adf-web[data-compact-web] [data-compact-container-table] { overflow: auto; }
 .adf-web[data-compact-web] [data-compact-container-table] > .grid { min-width: 540px; }
-.adf-web[data-compact-web] nav[aria-label="Application navigation"] button { min-width: 36px; min-height: 36px; }
-/* Start, Stop and pending controls share a slot in both agent and folder rows.
-   Keep agent rows at a steady touch-target height when their state changes. */
-.adf-web[data-compact-web] [data-compact-sidebar] .sidebar-run-control { opacity: 1; width: 36px; height: 36px; min-width: 36px; min-height: 36px; }
-.adf-web[data-compact-web] [data-sidebar-agent-row] { min-height: 44px; padding-top: 0; padding-bottom: 0; }
+.adf-web[data-compact-web] [data-compact-sidebar] > div:first-child { height: 60px; gap: 6px; }
+.adf-web[data-compact-web] [data-compact-sidebar] input[aria-label="Search agents"] { height: 42px; padding-left: 30px; border-radius: 10px; }
+.adf-web[data-compact-web] [data-compact-sidebar] > div:first-child button { width: 44px; height: 44px; }
+.adf-web[data-compact-web] [data-compact-sidebar] > div:first-child button svg { width: 19px; height: 19px; }
+/* Running gets the full drawer. Keep the deferred row size in sync with the list. */
+.adf-web[data-compact-web] { --sidebar-agent-height: 58px; }
+.phone-row-menu, .phone-row-state { display: none; }
+[data-compact-sidebar] .phone-row-menu {
+  display: grid; place-items: center; flex: none; width: 44px; height: 44px;
+  color: var(--adf-ui-text-muted); border-radius: 50%;
+}
+[data-compact-sidebar] .sidebar-run-control { opacity: 1; width: 44px; height: 44px; }
+[data-compact-sidebar] [data-sidebar-agent-row] {
+  min-height: var(--sidebar-agent-height);
+  gap: 10px;
+  border-bottom: 1px solid var(--adf-ui-separator);
+}
+[data-compact-sidebar] [data-agent-name] { font-size: 16px; line-height: 22px; font-weight: 500; }
+[data-compact-sidebar] [data-agent-avatar] {
+  width: 34px; height: 34px; border-radius: 50%;
+  background: color-mix(in srgb, var(--adf-ui-accent) 8%, var(--adf-ui-canvas));
+}
+[data-compact-sidebar] [data-agent-avatar] > span:last-child { transform-origin: bottom right; }
+.phone-agent-filter {
+  display: flex; flex: none; margin: 0 12px 10px; padding: 3px; gap: 2px;
+  border-radius: 12px; background: var(--adf-ui-border);
+}
+.phone-agent-filter button { flex: 1; font-size: 14px; font-weight: 550; min-height: 38px; border-radius: 10px; }
+.phone-agent-filter button[aria-pressed=true] { background: var(--adf-ui-surface); box-shadow: 0 1px 4px #0001; }
+.phone-agent-filter span { margin-left: 4px; color: var(--adf-ui-text-muted); font-variant-numeric: tabular-nums; }
+.phone-running { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--adf-ui-canvas); }
+.phone-running > div { overscroll-behavior: contain; }
+.phone-running [data-agent-name] {
+  font-size: 17px; font-weight: 550; white-space: normal; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+}
+.phone-running .phone-row-state { display: block; font-size: 12px; color: var(--adf-ui-text-muted); max-width: 22vw; text-align: right; }
+.phone-running [data-agent-state=active] .phone-row-state { color: var(--adf-ui-accent); font-weight: 600; }
+.phone-running [data-agent-state=error] .phone-row-state { color: var(--adf-ui-danger); }
 .adf-web[data-compact-web] :is(pre, .tableWrapper) { max-width: 100%; overflow-x: auto; }
 
 /* Native <dialog> lives in the top layer, so it needs the visual viewport
@@ -151,3 +182,467 @@ body { display: flex; flex-direction: column; min-width: 360px; padding: env(saf
   overscroll-behavior: contain;
 }
 .adf-web[data-compact-web] dialog[data-studio-dialog] button[aria-label="Close"] { min-width: 40px; min-height: 40px; }
+
+/* The installed app and Safari share the same visual viewport. */
+.adf-web[data-compact-web] button { touch-action: manipulation; }
+.adf-web[data-compact-web] button:active:not(:disabled) { opacity: .72; }
+.adf-web[data-compact-web] .web-login-card { min-width: 0; gap: 10px; margin: auto; }
+.adf-web[data-compact-web] .web-login-card h1 { font-size: 28px; letter-spacing: -.035em; }
+.adf-web[data-compact-web] .web-login-host { overflow-wrap: anywhere; max-width: 100%; }
+.adf-web[data-compact-web] .web-login-card input { border-radius: 12px; min-height: 50px; }
+.adf-web[data-compact-web] #pairing-code { font-size: 23px !important; letter-spacing: .32em; text-align: center; font-variant-numeric: tabular-nums; }
+.adf-web[data-compact-web] .web-login-card label { margin-top: 4px; font-size: 14px; }
+.adf-web[data-compact-web] .web-login-card button { background: var(--adf-ui-accent); color: var(--adf-ui-on-accent); border-radius: 12px; margin-top: 10px; min-height: 50px; }
+.web-install { margin-top: 6px; padding: 14px 16px; background: var(--adf-ui-accent-subtle); border-radius: 14px; font-size: 14px; }
+.web-install p { margin-top: 4px; }
+
+[data-phone-header] {
+  display: flex; align-items: center; flex: none; min-width: 0; height: 56px; padding-inline: 6px;
+  border-bottom: 1px solid var(--adf-ui-border); background: var(--adf-ui-canvas);
+}
+.phone-icon { display: grid; place-items: center; flex: none; width: 44px; height: 44px; border-radius: 50%; }
+.phone-alert-dot {
+  position: absolute; top: 5px; right: 5px; min-width: 10px; min-height: 10px; padding-inline: 3px;
+  font-size: 11px; line-height: 16px; font-weight: 600; border-radius: 12px;
+  background: var(--adf-ui-accent); color: var(--adf-ui-on-accent);
+}
+.phone-wordmark { flex: 1; display: flex; gap: 8px; align-items: center; justify-content: center; font-size: 16px; }
+.phone-identity { flex: 1; min-width: 0; text-align: left; line-height: 1.25; padding-left: 8px; }
+.phone-identity > span { display: flex; align-items: center; gap: 6px; }
+.phone-identity strong { font-size: 18px; font-weight: 600; letter-spacing: -.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.phone-identity small { display: flex; align-items: center; gap: 5px; font-size: 12px; text-transform: capitalize; color: var(--adf-ui-text-muted); }
+.phone-identity small::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.phone-identity [data-state=idle]::before { background: var(--status-stable, #22b96c); }
+.phone-identity [data-state=active]::before { background: var(--adf-ui-accent); }
+.phone-identity [data-state=error]::before { background: var(--adf-ui-danger); }
+#compact-agent-list { box-shadow: 6px 0 24px rgb(0 0 0 / .15); }
+#compact-agent-details { box-shadow: -6px 0 24px rgb(0 0 0 / .15); }
+#compact-agent-list h2 { font-size: 23px; letter-spacing: -.035em; }
+#compact-agent-list .compact-web-overlay-header { padding-left: 16px; color: var(--adf-ui-text); }
+.compact-web-overlay-header button { color: var(--adf-ui-accent); font-size: 15px; }
+.phone-tabs {
+  flex: none;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  border-top: 1px solid var(--adf-ui-border);
+  background: var(--adf-ui-canvas);
+  color: var(--adf-ui-text-muted);
+  padding: 3px 6px 2px;
+}
+.phone-tabs > [data-page=Settings] { order: 1; }
+[data-compact-status] { padding-inline: 12px; gap: 0 8px; border-top: 1px solid var(--adf-ui-border); }
+[data-compact-status] [data-runtime-group] button { font-size: 13px; text-transform: none; letter-spacing: normal; font-weight: 500; }
+[data-compact-status] > button { color: var(--adf-ui-accent); }
+#compact-agent-details [data-compact-status] {
+  border: 1px solid var(--adf-ui-border);
+  border-radius: 16px;
+  background: var(--adf-ui-surface);
+}
+.phone-agent-status { flex: 0 0 100%; min-width: 0; color: var(--adf-ui-text); }
+.phone-status-heading, .phone-status-row, .phone-activity-links, .phone-activity-links button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 46px;
+}
+.phone-status-heading h3 { font-size: 17px; font-weight: 600; }
+.phone-status-heading span { font-size: 13px; color: var(--adf-ui-text-muted); overflow-wrap: anywhere; }
+.phone-status-heading > :last-child { margin-left: auto; flex: none; }
+.phone-status-heading button { min-height: 44px; color: var(--adf-ui-accent); font-weight: 500; }
+.phone-status-row {
+  width: 100%;
+  text-align: left;
+  border-top: 1px solid var(--adf-ui-separator);
+  font-size: 15px;
+}
+.phone-status-row::after {
+  content: "";
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-right: 3px;
+  border: solid var(--adf-ui-text-subtle);
+  border-width: 2px 2px 0 0;
+  transform: rotate(45deg);
+}
+.phone-status-row span { color: var(--adf-ui-text-muted); font-size: 14px; }
+.phone-model { text-align: right; overflow-wrap: anywhere; padding-block: 8px; margin-left: auto; }
+.phone-context-track { flex: 1; height: 6px; overflow: hidden; border-radius: 8px; background: var(--adf-ui-border); }
+.phone-context-track span { display: block; height: 100%; border-radius: inherit; }
+.phone-activity-links { padding: 4px 0 12px; border-bottom: 1px solid var(--adf-ui-separator); }
+.phone-activity-links button {
+  justify-content: center;
+  flex: 1;
+  border-radius: 12px;
+  background: var(--adf-ui-accent-subtle);
+  color: var(--adf-ui-accent);
+  font-size: 15px;
+  font-weight: 500;
+}
+.phone-agent-status button:active { opacity: .65; }
+.phone-activity { display: flex; flex: 1; min-height: 0; flex-direction: column; }
+.phone-activity > div > div:first-child {
+  flex-wrap: wrap;
+  max-height: 45%;
+  overflow-y: auto;
+  padding-block: 8px;
+  border-bottom: 1px solid var(--adf-ui-border);
+}
+.phone-activity :is(select, input) { min-height: 44px; min-width: 0; }
+.phone-activity button { min-height: 44px; min-width: 44px; font-size: 14px; }
+.phone-activity > div > div:first-child > div:empty { display: none; }
+.phone-activity > div > div:first-child > span:last-child { font-size: 13px; }
+.phone-activity select { flex: 1 1 40%; max-width: 100%; }
+.phone-activity input { flex: 1 1 45%; }
+.phone-activity .overflow-auto { overflow: hidden scroll; font-size: 12px; line-height: 1.55; }
+.phone-activity .overflow-auto .flex.gap-2 { flex-wrap: wrap; gap: 2px 8px; padding-block: 10px; border-bottom: 1px solid var(--adf-ui-separator); }
+.phone-activity .overflow-auto .flex.gap-2 > span { min-width: 0; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.phone-activity pre { margin-left: 0; font-size: 12px; overflow-wrap: anywhere; }
+.adf-web[data-compact-web] .phone-tabs button {
+  width: 100%;
+  min-height: 54px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11px;
+  font-weight: 550;
+  line-height: 1.25;
+  border-radius: 12px;
+}
+.phone-tabs button:is([aria-current], [aria-expanded=true]) { color: var(--adf-ui-accent); background: var(--adf-ui-accent-subtle); }
+.phone-tabs button svg { width: 21px; height: 21px; }
+.phone-tabs button > span { top: 2px; right: calc(50% - 21px); }
+.phone-notices { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 4px; }
+.phone-notices button, .adf-web[data-compact-web] .animate-bell-notice button { min-height: 40px; font-size: 13px; }
+.phone-notices .text-xs { font-size: 14px; }
+.adf-web[data-compact-web] .animate-bell-notice { width: min(360px, calc(100vw - 16px - env(safe-area-inset-left) - env(safe-area-inset-right))); }
+.adf-web[data-compact-web] .animate-bell-notice button[aria-label=Dismiss] { width: 40px; font-size: 20px; }
+.adf-web[data-compact-web] [data-settings-control] [role=switch] { width: 48px; height: 30px; }
+.adf-web[data-compact-web] [data-settings-control] [role=switch] > span { width: 24px; height: 24px; translate: 3px 0; }
+.adf-web[data-compact-web] [data-settings-control] [aria-checked=true] > span { translate: 21px 0; }
+.adf-web[data-compact-web] [data-settings-row]:has([role=switch]) > div:first-child { flex-direction: row; align-items: center; justify-content: space-between; gap: 12px; }
+.adf-web[data-compact-web] [data-settings-control]:has([role=switch]) { flex-shrink: 0; }
+.adf-web[data-compact-web] [data-settings-row] .text-\[13px\] { font-size: 15px; }
+.adf-web[data-compact-web] [data-settings-row] .text-\[12px\] { font-size: 13px; }
+.adf-web[data-compact-web] [data-dock-tabs] button { min-height: 44px; min-width: 44px; }
+.adf-web[data-compact-web] [data-dock-subtabs] { overflow-x: auto; }
+.adf-web[data-compact-web] [data-bottom-panel] { max-height: 50%; }
+.adf-web[data-compact-web] [data-tool-overlay=fixed] {
+  top: var(--web-viewport-top);
+  height: var(--web-viewport-height);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+.adf-web[data-compact-web] [data-tool-overlay] [role=dialog] { max-width: 96%; max-height: 96%; overflow: auto; }
+.adf-web[data-compact-web] [data-tool-overlay] [role=dialog] > :first-child > :first-child,
+.adf-web[data-compact-web] [data-tool-overlay] [role=dialog] > .border-t { flex-wrap: wrap; }
+.adf-web[data-compact-web] [data-tool-overlay] [role=dialog] span { max-width: 100%; overflow-wrap: anywhere; }
+.adf-web[data-compact-web] [data-tool-overlay] button { min-height: 38px; }
+.phone-map-info {
+  position: absolute;
+  inset: 54px 8px auto;
+  max-height: calc(100% - 64px);
+  background: var(--adf-ui-surface);
+  border: 1px solid var(--adf-ui-border);
+  padding: 8px;
+  box-shadow: 0 10px 30px #0002;
+  border-radius: 18px;
+  grid-template-columns: minmax(0, 1fr);
+  overflow: auto;
+  overscroll-behavior: contain;
+  z-index: 21;
+  display: grid;
+  gap: 8px;
+}
+.phone-map-info > div { position: static; width: 100%; }
+.adf-web[data-compact-web] .react-flow__controls { flex-direction: row; flex-wrap: wrap; max-width: calc(100% - 24px); }
+.adf-web[data-compact-web] .react-flow__controls button { width: 40px; height: 40px; }
+.adf-web[data-compact-web] [data-map-chrome] button { min-width: 40px; min-height: 40px; }
+
+[data-compact-home] > :first-child > div { padding-block: 10px; }
+[data-compact-home] [data-home-mesh] { display: none; }
+[data-home-stats] { justify-content: center; font-size: 13px; }
+[data-home-stats] button { min-height: 40px; }
+[data-compact-home] p:has([aria-label="Roll a new name"]) { font-size: 18px; }
+[data-compact-home] p > span:has([aria-label="Roll a new name"]) { max-width: 100%; }
+[data-compact-home] p > span > span:has([aria-label="Roll a new name"]) { height: 46px; font-size: 17px; max-width: 100%; }
+[data-compact-home] [aria-label="Roll a new name"] { width: 38px; height: 38px; }
+[data-compact-home] [aria-label^="Name:"] { height: 40px; align-items: center; }
+[data-compact-home] input[aria-label="Agent name"] { max-width: 52vw; }
+.phone-notices h3 { letter-spacing: -.02em; }
+.phone-notices .rounded-full > svg { width: 24px; height: 24px; }
+[data-compact-home] > :first-child > div > .items-center { gap: 24px; padding-block: 14px; }
+[data-compact-home] > :last-child { padding-block: 6px; }
+[data-compact-home] .home-composer { border-radius: 18px; }
+[data-compact-home] .home-composer-actions button[aria-label] { border-radius: 12px; }
+[data-compact-home] .home-composer-actions button:is([aria-label=Send], [aria-label="Attach files"]) svg { width: 20px; height: 20px; }
+[data-compact-home] .home-composer + div button { min-height: 44px; font-size: 13px; }
+[data-compact-home] .home-composer ~ div span { font-size: 12px; }
+.adf-web[data-compact-web] [data-editor-tabs] { height: 44px; }
+.adf-web[data-compact-web] [data-editor-tabs] button { font-size: 13px; }
+.adf-web[data-compact-web] [data-tab-path]:not([data-selected]) > span:last-child { display: none; }
+.adf-web[data-compact-web] [data-tab-path][data-selected] > span:last-child { width: 32px; height: 36px; }
+.adf-web[data-compact-web] .loop-composer { border-radius: 18px; }
+.adf-web[data-compact-web] .loop-composer button { border-radius: 12px; margin-bottom: 0; }
+.adf-web[data-compact-web] .loop-composer-input { padding-block: 12px; min-height: 44px; }
+.adf-web[data-compact-web] [data-compact-overlay] :is(input:not([type=checkbox],[type=radio],[type=range]), select) { min-height: 40px; }
+.adf-web[data-compact-web] [data-compact-overlay] :is([type=checkbox],[type=radio]) { width: 18px; height: 18px; }
+.adf-web[data-compact-web] [data-compact-overlay] .text-xs { font-size: 14px; }
+.adf-web[data-compact-web] [data-compact-overlay] .text-\[11px\] { font-size: 13px; }
+.adf-web[data-web-keyboard] .phone-tabs { display: none; }
+.adf-web[data-compact-web] [data-transcript] .text-xs { font-size: 14px; line-height: 1.45; }
+.adf-web[data-compact-web] [data-transcript] .text-sm { font-size: 16px; line-height: 1.5; }
+.adf-web[data-compact-web] [data-transcript] .font-mono { font-size: 13px; }
+.adf-web[data-compact-web] [data-transcript] {
+  overflow-x: hidden;
+  overscroll-behavior-y: contain;
+  touch-action: pan-y pinch-zoom;
+}
+.adf-web[data-compact-web] [data-transcript] .loop-markdown table {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+}
+.adf-web[data-compact-web] [data-transcript] :is(p, li) { overflow-wrap: anywhere; }
+.adf-web[data-web-keyboard] #root:has(.loop-composer-input:focus) .phone-workspace { display: none; }
+@media (max-height: 500px) {
+  .adf-web[data-compact-web] #root:has(.loop-composer-input:focus) .phone-workspace { display: none; }
+  .adf-web[data-compact-web] [data-compact-sidebar]:has(input:focus) .phone-agent-filter,
+  #compact-agent-list:has(input:focus) .phone-tabs { display: none; }
+  .adf-web[data-compact-web] .compact-web-overlay-header { min-height: 44px; padding-block: 0; }
+  .adf-web[data-compact-web] .phone-tabs button { flex-direction: row; min-height: 44px; }
+  .adf-web[data-compact-web] .phone-tabs button svg { display: none; }
+  .adf-web[data-compact-web] [data-compact-sidebar] > div:first-child { height: 48px; }
+  .adf-web[data-compact-web] .phone-agent-filter { margin-bottom: 4px; }
+}
+.adf-web[data-web-keyboard] :is(body, .compact-web-overlay) { padding-bottom: 0; }
+/* Allow for the composer's 4px focus outline above the keyboard toolbar. */
+.adf-web[data-web-keyboard] [data-mobile-loop] form:has(.loop-composer) { padding-bottom: 6px; }
+@container compact-home (max-height: 500px) {
+  .adf-web[data-compact-web] [data-compact-home] .home-composer ~ div { display: none; }
+  [data-compact-home] > :last-child { padding-block: 2px; }
+}
+@container compact-home (max-height: 370px) {
+  [data-compact-home] > :first-child > div > .items-center { padding-block: 2px; }
+  [data-compact-home] > :first-child > div > .items-center > div { flex-direction: row; justify-content: center; gap: 10px; }
+  [data-compact-home] .mb-3 { margin-bottom: 0; zoom: .65; }
+}
+@media (max-height: 460px) and (orientation: landscape) {
+  .adf-web[data-compact-web] .phone-tabs button { flex-direction: row; gap: 7px; min-height: 40px; font-size: 13px; }
+  [data-phone-header] { height: 48px; }
+}
+
+/* One workspace toolbar. Pickers list every item, including long paths. */
+.phone-workspace, .phone-files { display: flex; align-items: center; min-width: 0; }
+.phone-workspace {
+  height: 44px; flex: none; padding-inline: 8px; font-size: 14px; font-weight: 500;
+  background: var(--adf-ui-canvas); border-bottom: 1px solid var(--adf-ui-border);
+}
+.phone-workspace button {
+  min-height: 44px; min-width: 44px; padding-inline: 9px; color: var(--adf-ui-accent);
+}
+.phone-workspace > input { flex: 1; min-width: 0; }
+.phone-workspace > .phone-picker { flex: 1; justify-content: flex-start; color: var(--adf-ui-text); }
+.phone-picker { display: flex; align-items: center; gap: 6px; }
+.phone-picker span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.phone-files { flex: none; }
+
+/* Markdown documents share the file bar. Keep tables and source code
+   scrollable individually, with a stable page width for prose. */
+.phone-workspace .phone-doc-mode { font-weight: 600; }
+[data-mobile-markdown] { background: var(--paper); color: var(--ink); min-width: 0; }
+[data-mobile-markdown] .markdown-scroll { overflow-x: hidden; overscroll-behavior-y: contain; container-type: inline-size; }
+[data-mobile-markdown] .tiptap {
+  padding: 18px clamp(16px, 4.6vw, 32px) 36px;
+  max-width: 710px;
+  font-size: 16px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+[data-mobile-markdown] .tiptap p { line-height: 1.5; margin-block: .65em; }
+[data-mobile-markdown] .tiptap :is(h1,h2,h3,h4) {
+  line-height: 1.22;
+  letter-spacing: -.025em;
+  font-weight: 650;
+  margin-block: 1.2em .45em;
+  text-wrap: pretty;
+}
+[data-mobile-markdown] .tiptap h1 { font-size: clamp(24px, 6.3vw, 30px); }
+[data-mobile-markdown] .tiptap h2 { font-size: 21px; }
+[data-mobile-markdown] .tiptap h3 { font-size: 18px; }
+[data-mobile-markdown] .tiptap > :first-child { margin-top: 0; }
+[data-mobile-markdown] .tiptap li > p { margin-block: .28em; }
+[data-mobile-markdown] .tiptap blockquote { border-color: var(--adf-ui-accent); padding-left: 12px; }
+[data-mobile-markdown] .tiptap pre { padding: 12px; border-radius: 10px; white-space: pre; overflow-wrap: normal; }
+[data-mobile-markdown] .tiptap img { border-radius: 10px; }
+[data-mobile-markdown] .tiptap table {
+  display: block;
+  min-width: 0 !important;
+  width: 100% !important;
+  overflow-x: auto;
+  font-size: 14px;
+  border-block: 1px solid var(--rule-strong);
+}
+[data-mobile-markdown] .tiptap :is(td, th) { min-width: 78px; padding: 9px 8px; overflow-wrap: break-word; }
+[data-mobile-markdown=read] .tiptap table:not(:has(tr > :nth-child(4), [colspan], [rowspan])) {
+  display: table;
+  table-layout: fixed;
+}
+[data-mobile-markdown=read] .tiptap :is(td, th) { overflow-wrap: anywhere; }
+[data-mobile-markdown] .tiptap th { color: var(--ink-muted); background: var(--paper-sunken); border-bottom-color: var(--rule); }
+[data-mobile-markdown] .tiptap :is(td, th) p { margin: 0; line-height: 1.4; }
+[data-mobile-markdown] .markdown-toolbar { flex: none; background: var(--adf-ui-canvas); }
+[data-mobile-markdown] .markdown-toolbar > div {
+  overflow-x: auto;
+  padding: 0 6px;
+  gap: 0;
+  scrollbar-width: none;
+}
+[data-mobile-markdown] .markdown-toolbar > div > * { flex-shrink: 0; }
+[data-mobile-markdown] .markdown-toolbar button { min-width: 42px; min-height: 44px; white-space: nowrap; color: var(--ink); }
+[data-mobile-markdown] .markdown-toolbar button[title^="Delete"] { color: var(--adf-ui-danger); }
+
+/* Turn a regular wide row into a labelled group on narrow phones. The
+   actual header cells remain in the accessibility tree. */
+@container (max-width: 600px) {
+  [data-mobile-markdown=read] .tiptap .mobile-records {
+    border: 0;
+    overflow: visible;
+    font-size: 15px;
+    margin-block: 18px;
+  }
+  .mobile-records > colgroup { display: none; }
+  .mobile-records > tbody { display: grid; gap: 12px; }
+  .mobile-records > tbody > tr:first-child {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .mobile-records > tbody > tr:not(:first-child) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    border-radius: 14px;
+    border: 1px solid var(--rule);
+    background: var(--paper-sunken);
+    padding: 3px 14px 6px;
+  }
+  [data-mobile-markdown=read] .tiptap .mobile-records td {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(0, 35%) minmax(0, 1fr);
+    column-gap: 12px;
+    min-width: 0;
+    padding: 7px 0;
+    border-top: 1px solid var(--rule);
+    overflow-wrap: anywhere;
+  }
+  .mobile-records td::before {
+    content: attr(data-label);
+    color: var(--ink-muted);
+    font-size: 13px;
+    line-height: 21px;
+    font-weight: 500;
+  }
+  .mobile-records td > * { grid-column: 2; }
+  [data-mobile-markdown=read] .tiptap .mobile-records td:first-child,
+  [data-mobile-markdown=read] .tiptap .mobile-records.is-numbered td:nth-child(2) {
+    border: none;
+    padding-block: 10px;
+    font-size: 16px;
+    font-weight: 600;
+  }
+  [data-mobile-markdown=read] .tiptap .mobile-records.is-numbered td:first-child {
+    display: block;
+    grid-column: 1;
+    min-width: 26px;
+    max-width: 72px;
+    text-align: center;
+    margin-right: 10px;
+    padding: 4px 6px;
+    font-size: 13px;
+    border-radius: 8px;
+    color: var(--adf-ui-accent);
+    background: var(--adf-ui-accent-subtle);
+  }
+  [data-mobile-markdown=read] .tiptap .mobile-records.is-numbered td:nth-child(2) {
+    display: block;
+    grid-column: 2;
+  }
+  .mobile-records.is-numbered td:nth-child(-n+2)::before { content: none; }
+}
+.phone-sheet {
+  position: fixed; z-index: 1000; inset: var(--web-viewport-top, 0px) 0 auto;
+  height: var(--web-viewport-height, 100dvh);
+  padding: calc(env(safe-area-inset-top) + 12px) calc(env(safe-area-inset-right) + 10px)
+           calc(env(safe-area-inset-bottom) + 10px) calc(env(safe-area-inset-left) + 10px);
+  display: flex; align-items: end; justify-content: center;
+  background: rgb(0 0 0 / .28); overscroll-behavior: contain;
+}
+.phone-sheet > [role=menu] {
+  position: static; width: min(100%, 480px); min-width: 0; max-height: 100%;
+  border-radius: 20px; padding: 6px; overflow: auto; overscroll-behavior: contain;
+  overflow-wrap: anywhere; font-size: 16px; line-height: 1.4;
+}
+.phone-sheet-label {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  position: sticky; top: -6px; z-index: 1; padding: 0 0 0 12px;
+  background: var(--adf-ui-surface); border-bottom: 1px solid var(--adf-ui-separator);
+  font-size: 14px; font-weight: 600; color: var(--adf-ui-text-muted);
+}
+.phone-sheet-label > span {
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.phone-sheet-label button { flex: none; width: 48px; display: grid; place-items: center; }
+.phone-sheet [role=menuitem] { scroll-margin-top: 54px; min-height: 48px; border-radius: 12px; white-space: normal; }
+.phone-sheet [role=menuitem] + div { font-size: 13px; max-width: 100%; }
+@media (prefers-reduced-motion: no-preference) {
+  .phone-sheet > [role=menu] { animation: phone-present .16s ease-out; }
+  @keyframes phone-present { from { opacity: .5; transform: translateY(12px); } }
+}
+.adf-web[data-compact-web] :is(.phone-icon, .phone-workspace button, .phone-row-menu, .phone-sheet button, .phone-suggestions button):active {
+  background: var(--adf-ui-accent-subtle);
+}
+.adf-web[data-compact-web] [data-fleet-header] { padding-inline: 4px !important; height: 48px; }
+[data-fleet-header] > div { gap: 3px; }
+[data-fleet-header] .compact-web-navigation-button { padding-inline: 6px; white-space: nowrap; }
+[data-fleet-alerts], [data-fleet-alerts] > div { flex-wrap: wrap; min-width: 0; max-width: 100%; }
+[data-fleet-alerts] { padding: 4px; }
+[data-fleet-alerts] > .overflow-x-auto { flex-basis: 100%; overflow: visible; }
+[data-fleet-alerts] button { min-height: 40px; max-width: 100%; overflow-wrap: anywhere; }
+[data-fleet-alerts] .absolute { position: static; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+[data-fleet-alerts] .fixed { display: none; }
+[data-fleet-alerts] span { white-space: normal; }
+[data-fleet-header] .compact-web-navigation-button { min-width: 0; }
+
+.adf-web[data-compact-web] [data-fleet-commands] {
+  bottom: 8px; width: min(510px, calc(100% - 16px)); max-height: calc(100% - 64px);
+  overflow-y: auto; overscroll-behavior: contain; border-radius: 18px;
+}
+.adf-web[data-compact-web] [data-fleet-commands] > div { max-width: 100%; flex: none; }
+.adf-web[data-compact-web] [data-fleet-commands] :is(input, textarea) { min-width: 0; }
+.adf-web[data-compact-web] [data-command-strip] {
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px;
+  width: 100%; padding: 6px; border-radius: 18px; background: var(--adf-ui-surface);
+}
+.adf-web[data-compact-web] [data-command-strip] > span { display: none; }
+.adf-web[data-compact-web] [data-command-strip] > span:first-child {
+  display: block; grid-column: 1/-1; padding-inline: 6px; font-size: 12px;
+}
+.adf-web[data-compact-web] [data-command-strip] button {
+  min-height: 44px; min-width: 0; white-space: normal; overflow-wrap: anywhere;
+  font-size: 13px; font-weight: 500; padding: 5px; border-radius: 12px;
+}
+.adf-web[data-compact-web] [data-command-strip] > button:not([data-primary]) { grid-column: span 2; order: 1; }
+.adf-web[data-compact-web] [data-command-strip][data-expanded=false] > button:not([data-primary]) { display: none; }
+.adf-web[data-compact-web] [data-command-strip] > div { display: contents; }
+.adf-web[data-compact-web] [data-command-strip] .absolute {
+  position: static; grid-column: 1 / -1; order: 2; min-width: 0; translate: none; transform: none;
+  box-shadow: none; border: 0; margin: 0;
+}
+.adf-web[data-compact-web] [data-command-strip] .absolute button { align-items: center; }
+.adf-web[data-compact-web] [data-command-strip] .absolute button span { font-size: 13px; }
+.adf-web[data-compact-web] [data-command-strip] .absolute .absolute { padding-left: 12px; }

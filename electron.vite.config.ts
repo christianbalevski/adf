@@ -117,7 +117,10 @@ export default defineConfig(({ mode }): UserConfig => {
       plugins: [externalizeDepsPlugin()]
     },
     renderer: {
-      plugins: [react()]
+      plugins: [react()],
+      // electron-vite leaves the renderer unminified. Hidden source maps keep
+      // stack traces mappable without a sourceMappingURL in the shipped code.
+      build: { minify: 'esbuild', sourcemap: 'hidden' }
     }
   }
 })

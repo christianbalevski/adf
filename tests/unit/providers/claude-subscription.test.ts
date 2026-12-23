@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { buildTranscript, claudeToolAlias, fingerprint, fromClaudeToolName, toApiMessage, toClaudeToolName, toolAliasMap } from '../../../src/main/providers/claude-subscription/transcript'
-import { sessionConfig, splitForColdStart } from '../../../src/main/providers/claude-subscription/provider'
+import { evictionVictim, sessionConfig, splitForColdStart } from '../../../src/main/providers/claude-subscription/provider'
 import { claudePlanName, extractLoginUrl, stripAnsi } from '../../../src/main/providers/claude-subscription/auth-manager'
 import { compareVersions } from '../../../src/main/utils/version-compare'
 import type { LLMMessage } from '../../../src/shared/types/provider.types'
@@ -93,6 +93,16 @@ describe('claude-subscription session config', () => {
     expect(sessionConfig('m', { ...base }).thinking).toEqual({ type: 'disabled' })
     expect(sessionConfig('m', { ...base, thinkingBudget: 0 }).thinking).toEqual({ type: 'disabled' })
   })
+
+  it('sends the stored level as is, and fails plainly on one Claude Code would ignore', () => {
+    expect(sessionConfig('m', { ...base, reasoning: { effort: 'max' } }).effort).toBe('max')
+    // Claude Code drops unknown levels silently; minimal no longer becomes low either.
+    expect(() => sessionConfig('m', { ...base, reasoning: { effort: 'minimal' } }))
+      .toThrow('m has no reasoning level "minimal" on the Claude subscription. Pick one of low, medium, high, xhigh, max')
+    // Per model, from the Claude table: 4.6 has no xhigh; 4.5 Sonnet takes no level.
+    expect(() => sessionConfig('claude-sonnet-4-6', { ...base, reasoning: { effort: 'xhigh' } })).toThrow('Pick one of low, medium, high, max')
+    expect(() => sessionConfig('claude-sonnet-4-5', { ...base, reasoning: { effort: 'high' } })).toThrow('Set a reasoning budget or turn Reasoning off')
+  })
 })
 
 describe('claude-subscription cold start', () => {
@@ -143,5 +153,25 @@ describe('claudePlanName', () => {
     expect(claudePlanName({ subscriptionType: 'pro' })).toBe('pro')
     expect(claudePlanName({ subscriptionType: 'ultra', planTier: 'ultra' })).toBe('ultra')
     expect(claudePlanName({})).toBeUndefined()
+  })
+})
+
+describe('claude-subscription session pool', () => {
+  const session = (name: string, continuations: number, idleForMs: number, isAwaitingTools = false) =>
+    ({ name, continuations, idleForMs, isAwaitingTools })
+
+  it('evicts a session never continued before a conversation, however recent', () => {
+    const victim = evictionVictim([session('conversation', 3, 60_000), session('compaction', 0, 1_000)])
+    expect(victim?.name).toBe('compaction')
+  })
+
+  it('evicts the least recently used conversation, and one waiting on tools last', () => {
+    const victim = evictionVictim([
+      session('waiting', 2, 600_000, true),
+      session('recent', 2, 1_000),
+      session('stale', 2, 120_000),
+    ])
+    expect(victim?.name).toBe('stale')
+    expect(evictionVictim([session('waiting', 0, 600_000, true)])?.name).toBe('waiting')
   })
 })

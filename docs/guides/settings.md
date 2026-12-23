@@ -128,9 +128,9 @@ Notes:
 - Tokens are encrypted at rest via the system keychain (macOS Keychain, Windows DPAPI, etc.)
 - Token refresh is automatic; if your session expires, click **Sign In** again
 - The API key and Base URL fields are not used — authentication is handled entirely via OAuth
-- These models are reasoning models — temperature and topP settings are not supported and are automatically omitted
+- These models are reasoning models — a stored temperature or topP is left out (a `temperature` custom parameter is still sent)
 
-Available models: `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, `gpt-5.6-luna`
+The model picker lists `gpt-6.3-astra`, `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol`, `gpt-6-luna`, `gpt-5.6-sol`, `gpt-5.6-terra`, and `gpt-5.6-luna`.
 
 Note on gpt-5.6 reasoning traces: the codex backend ships reasoning summaries in an "experimental" headline-only format — each section is a bold headline whose body is an empty `<!-- -->` placeholder that is never filled server-side. adf strips the placeholders and shows the headlines; the full chain-of-thought is not available from the backend.
 
@@ -168,7 +168,7 @@ Notes:
 - Claude Code MUST be signed in with a Claude plan. A Claude Code session signed in with an Anthropic Console account is reported as signed out
 - `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN` and `ANTHROPIC_BASE_URL` are removed from Claude Code's environment, so usage is never billed to an API key by accident
 - adf stays the agent: tools, permissions and history are adf's. Claude Code's built-in tools are disabled; it relays the model's tool calls back to adf through an in-process MCP bridge
-- Differences from the **Anthropic** (API key) provider: temperature, top-p, Max tokens and Custom Parameters are ignored (Claude Code sizes each response to the model's own output limit, which also covers thinking); images in tool results are passed, audio and video are replaced by a one-line note
+- Differences from the **Anthropic** (API key) provider: temperature, top-p, output limit and custom parameters are ignored (Claude Code sizes each response to the model's own output limit, which also covers thinking); images in tool results are passed, audio and video are replaced by a one-line note
 - Claude Code adds model input of its own that adf cannot turn off: the system prompt prefix "You are a Claude agent, built on Anthropic's Claude Agent SDK.", and reminders with the environment (working directory, platform, shell), the model name and knowledge cutoff, **the signed-in Claude account's email address**, and the date. adf records each of these verbatim in the agent's loop, shown as an **Added by Claude Code** context entry. The entries are saved in the `.adf` file itself, so anyone with a copy of the file can read them: before sharing a file whose agent ran on this provider, assume it holds the signed-in account's email address and the working directory path, which can include your OS username. Agents that talk to third parties SHOULD NOT use this provider if the owner's email must stay private
 - adf turns off the rest: Claude Code's token-countdown reminder, CLAUDE.md and auto-memory loading, skills, plugins, hooks and user settings from `~/.claude`
 - Dynamic instructions are delivered when they change and stay in the conversation (other providers resend them on every request). During a tool loop Claude Code wraps them as `PostToolBatch hook additional context: …` in a system reminder
@@ -248,30 +248,30 @@ Use them for provider-specific features (sampling knobs, routing preferences) or
 
 Reasoning is configured once, provider-agnostically, in **Agent > Config > Model > Reasoning**:
 
-- **Effort** — `minimal` → `x-high` (or *Off*)
-- **Max tokens** — optional explicit reasoning budget (takes precedence over effort)
+- **Effort** — one of the model's own reasoning levels (e.g. `low`, `high`, `max`), or *Off*. The level is sent as stored: a level the model doesn't take fails with an error that names it.
+- **Reasoning budget** — optional explicit reasoning token budget, for models that take one (Anthropic, Claude Subscription, OpenRouter). OpenAI, ChatGPT and Grok take levels only and fail plainly when a budget is set.
 - **Exclude** — reason internally but don't return the trace
 - **Preserve** — carry reasoning across tool-call turns
 
-The app translates this to each provider's native format:
+The app sends this in each provider's native format:
 
 | Provider | Sent as | Notes |
 |----------|---------|-------|
-| **Anthropic** | `thinking: { type: 'enabled', budget_tokens }` | Budget = max tokens, or derived from effort (clamped 1024–128000). Temperature/top-p are omitted (Anthropic requirement). |
+| **Anthropic** | `thinking` + `output_config.effort` | An effort level goes out as `effort` with adaptive thinking (summarized trace) on Claude 4.6 and later; earlier models think on a budget, with the level as `effort`. A reasoning budget sends `thinking: { type: 'enabled', budget_tokens }` (clamped 1024–128000), with the level as `effort` when one is set. Temperature/top-p are omitted (Anthropic requirement). |
 | **OpenAI** | `reasoning: { effort, summary }` | `summary` defaults to `auto`. |
-| **ChatGPT Subscription** | `reasoning: { effort, summary }` | Same as OpenAI (Responses API backend). |
-| **Grok Subscription** | `reasoning_effort` | Effort is clamped to xAI's none/low/medium/high scale (`minimal`→`low`, `xhigh`→`high`). Only some Grok models accept an effort level (e.g. `grok-4.3`: none/low/medium/high; `grok-4.5`: low/medium/high) — others reject it; turn Reasoning off for those. Models that return `reasoning_content` traces have them displayed; the Grok 4 family keeps its chain-of-thought server-side. |
-| **Claude Subscription** | Agent SDK `thinking` / `effort` | Max tokens → fixed thinking budget; otherwise adaptive thinking at the chosen effort (`minimal`→`low`). Exclude hides the trace. Off disables thinking. Summarized traces are displayed. |
+| **ChatGPT Subscription** | `reasoning: { effort, summary }` | Same as OpenAI (Responses API backend). Levels come from the backend's model list. `persistent` (gpt-6.3-astra) is sent as `disabled` with the model's persistent-mode instructions and deadline as developer messages, as Codex does; the loop shows them as provider context. When the model list can't be read, the request fails instead of running without them. The backend keeps nothing between requests, so each reply's reasoning comes back encrypted, is kept on its thinking entry, and is sent back with the next request. Another provider or model drops it; when the backend cannot decrypt it (another account's), the request is sent again without it. |
+| **Grok Subscription** | `reasoning_effort` | Effort is sent as stored. Only some Grok models accept an effort level (e.g. `grok-4.3`: none/low/medium/high; `grok-4.5`: low/medium/high) — others reject it; turn Reasoning off for those. Models that return `reasoning_content` traces have them displayed; the Grok 4 family keeps its chain-of-thought server-side. |
+| **Claude Subscription** | Agent SDK `thinking` / `effort` | A reasoning budget → fixed thinking budget; otherwise adaptive thinking at the chosen effort. A level Claude Code doesn't list for the model fails with an error naming the ones it does (Claude Code would otherwise ignore it). Exclude hides the trace. Off disables thinking. Summarized traces are displayed. |
 | **OpenRouter** | `reasoning: { effort \| max_tokens, exclude }` | Returns full `reasoning_details`; **Preserve** round-trips them (including encrypted blocks) across tool calls. |
 | **OpenAI-compatible** | *(not auto-mapped)* | Reasoning support varies by server — set it via Custom Parameters. |
 
 Field support:
 
-- **effort** — all providers (converted to a token budget for Anthropic).
-- **max_tokens** — direct budget for Anthropic/OpenRouter; converted to an effort level for OpenAI. Wins over effort.
+- **effort** — all providers, sent as stored.
+- **max_tokens** — direct budget for Anthropic, Claude Subscription and OpenRouter; an error on OpenAI, ChatGPT and Grok, which take levels only.
 - **summary** (`auto`/`concise`/`detailed`) — **OpenAI / ChatGPT-subscription only**. This is what makes OpenAI reasoning *visible*; without it the model is billed for reasoning tokens but returns no trace.
 - **exclude** — **OpenRouter only**.
-- **preserve** — **OpenRouter only** (other providers manage reasoning continuity internally).
+- **preserve** — **OpenRouter only**. ChatGPT Subscription always sends its encrypted reasoning back; other providers manage reasoning continuity internally.
 
 Reasoning traces shown in the loop are provider-side **summaries**, not the full hidden reasoning. Encrypted reasoning blocks are surfaced but labeled as not human-readable (retained only for tool-call continuity).
 
@@ -478,6 +478,8 @@ Every agent gets the base prompt and the tool instructions before its own instru
 - Providing context that all agents should have
 
 Each prompt editor holds a draft: typing changes nothing until **Save**, and **Revert** puts the saved text back. Agents read the saved prompts when they start. **Reset** shows while the saved prompt differs from the default; it saves the default at once and offers **Undo**. **Reset all** does the same for every prompt on the page. **Auto-update** replaces every prompt with the new defaults whenever an update ships them; off, customized prompts are not overwritten when the default evolves.
+
+**Portability.** These prompts are runtime settings, not part of an agent's file. On another computer or runtime, the agent gets that runtime's prompts. To keep the prompt it has now, the agent runs the [`save-system-prompt`](../../skills/save-system-prompt/SKILL.md) skill: it copies the base prompt and tool guidance into `prompts/runtime.md`, and can put that copy into `instructions`.
 
 **Per-agent composition.** Each agent's Instructions section has a *System Prompt* select with three settings. Each option shows its approximate token count (measured with `{{path}}` placeholders resolved, the same figures as the status-bar context breakdown), and the label shows the size of the system prompt as currently sent:
 

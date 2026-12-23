@@ -92,7 +92,7 @@ const InputSchema = z.object({
     thinking_budget: z.number().nullable().optional(),
     reasoning: z.object({
       enabled: z.boolean().optional(),
-      effort: z.enum(['minimal', 'low', 'medium', 'high', 'xhigh']).optional(),
+      effort: z.string().min(1).optional().describe('The model\'s own reasoning level name, e.g. "low", "high", "max". Sent to the provider as is.'),
       max_tokens: z.number().optional(),
       exclude: z.boolean().optional(),
       preserve: z.boolean().optional(),

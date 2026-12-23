@@ -663,7 +663,7 @@ withSource('system:daemon', () => {
         podmanService.ensureRunning().then(() => {
           console.log('[Compute] Shared MCP container ready')
         }).catch((err) => {
-          console.warn('[Compute] Shared container failed to start (MCP servers will run on host):', err instanceof Error ? err.message : err)
+          console.warn('[Compute] Shared container failed to start (shared MCP servers need compute):', err instanceof Error ? err.message : err)
         })
       }, 5_000).unref?.()
 
