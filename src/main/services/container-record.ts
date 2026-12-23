@@ -29,6 +29,8 @@ export class ContainerRun {
   /** The display daemons, within that bring-up. */
   stackStarting?: Promise<void>
   stackStarted = false
+  /** Host loopback port for a VM's desktop; a container publishes its own. */
+  desktopTunnel?: { port: number | null; close(): void }
   /** Chromium's renderer passed the runtime probe. */
   browserVerified = false
   /** A browser process was present on the last poll. */
@@ -64,9 +66,14 @@ export class ContainerRecord {
   // Until the container stops.
   run = new ContainerRun()
 
+  endRun(): void {
+    this.run.desktopTunnel?.close()
+    this.run = new ContainerRun()
+  }
+
   /** The container is gone, and everything stored in it. */
   removed(): void {
-    this.run = new ContainerRun()
+    this.endRun()
     this.novncPort = undefined
     this.shimInstalled = false
     this.failure = undefined

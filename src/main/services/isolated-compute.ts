@@ -1,3 +1,4 @@
+import { ComputePool, type Spare } from './compute-pool'
 import { StartupQueue } from '../utils/concurrency'
 
 function setting(value: string | undefined, fallback: number, min: number, max: number): number {
@@ -18,6 +19,26 @@ export class IsolatedCompute {
   private readonly timers = new Map<string, NodeJS.Timeout>()
   private readonly stopping = new Map<string, Promise<void>>()
   private closed = false
+  readonly pool = new ComputePool()
+  private filling = false
+
+  /** Fill one slot at a time through the ordinary start queue. Reserve
+   * capacity before creation. A demand can take over an in-flight boot. */
+  async prewarm(recipe: string, create: (name: string) => Promise<void>): Promise<void> {
+    if (this.closed || this.filling || !this.pool.limit) return
+    this.filling = true
+    try {
+      while (!this.closed && this.pool.size < this.pool.limit) {
+        if (this.maxRunning && this.running.size + this.pool.size >= this.maxRunning) return
+        await this.starts.run(async () => {
+          if (this.closed || (this.maxRunning && this.running.size + this.pool.size >= this.maxRunning)) return
+          await this.pool.fill(recipe, create)
+        }, new AbortController().signal)
+      }
+    } finally {
+      this.filling = false
+    }
+  }
 
   constructor(
     private readonly idle: (name: string) => Promise<boolean>,
@@ -31,7 +52,7 @@ export class IsolatedCompute {
   }
 
   /** Caller coalesces concurrent requests for one name. */
-  async start(name: string, start: () => Promise<void>): Promise<void> {
+  async start(name: string, start: (takeSpare: (assignable: boolean) => Spare | undefined) => Promise<void>): Promise<void> {
     if (this.closed) throw new Error('Compute environment is shutting down')
     const controller = new AbortController()
     this.queued.set(name, controller)
@@ -43,8 +64,15 @@ export class IsolatedCompute {
           throw new Error('Isolated compute is at capacity. Stop an unused container in Settings → Compute or retry later.')
         }
         this.running.add(name)
+        // Transfer a reservation, including its place under the running cap.
+        // An agent that keeps its own disk leaves the pool alone, unless a
+        // spare must make room for it.
+        const takeSpare = (assignable: boolean) => {
+          const full = this.maxRunning > 0 && this.running.size + this.pool.size > this.maxRunning
+          return !existing && (assignable || full) ? this.pool.take() : undefined
+        }
         try {
-          await this.use(name, start)
+          await this.use(name, () => start(takeSpare))
         } catch (err) {
           // A failed pip install or compatibility step may have left a
           // running container. Keep it counted and eligible for idle stop.

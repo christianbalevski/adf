@@ -4050,7 +4050,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
             containerCredentialTarget(podmanService, containerName, serverHome),
           )
           if (podmanBin) {
-            const browserEnv = await podmanService.getBrowserRuntimeEnv()
+            const browserEnv = await podmanService.getBrowserRuntimeEnv(containerName)
             console.log(`[MCP] ${reason}: connecting "${serverName}" in container ${containerName}: ${containerCmd.command} ${containerCmd.args.join(' ')}`)
             connectOptions = {
               externalTransport: new PodmanStdioTransport({
@@ -4474,7 +4474,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
                 connCfg,
                 containerCredentialTarget(podmanService, containerName, serverHome),
               )
-              const browserEnv = await podmanService.getBrowserRuntimeEnv()
+              const browserEnv = await podmanService.getBrowserRuntimeEnv(containerName)
               // Agent-scoped HOME first — an explicit serverCfg.env.HOME still
               // wins, except a server's own home (mcp-server-home.ts), last.
               const transportEnv = { HOME: agentHome, ...connCfg.env, ...browserEnv, ...mcpContainerHomeEnv(connCfg, agentHome, connCfg.env) }

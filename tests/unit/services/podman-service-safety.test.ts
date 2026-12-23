@@ -524,7 +524,7 @@ describe('PodmanService lifecycle hardening', () => {
     const service = new PodmanService()
     vi.spyOn(service, 'findPodman').mockResolvedValue('/usr/bin/podman')
     const exec0 = vi.fn(async (_bin: string, args: string[]) => {
-      if (args[0] === 'inspect') return { code: 0, stdout: 'true', stderr: '' }
+      if (args[0] === 'inspect') return { code: 0, stdout: JSON.stringify({ 'io.adf.managed': 'true' }), stderr: '' }
       return { code: 0, stdout: '', stderr: '' }
     })
     ;(service as any).exec0 = exec0
@@ -840,7 +840,7 @@ describe('PodmanService lifecycle hardening', () => {
     const exec0 = vi.fn(async (_bin: string, args: string[]) => {
       if (args[0] === 'container' && args[1] === 'inspect') return { code: 1, stdout: '', stderr: 'no such container', timedOut: false }
       if (args[0] === 'exec' && args.some(arg => arg.includes('apt-get'))) return { code: 1, stdout: '', stderr: 'E: Unable to fetch some archives', timedOut: false }
-      if (args[0] === 'inspect') return { code: 0, stdout: 'true', stderr: '', timedOut: false }
+      if (args[0] === 'inspect') return { code: 0, stdout: JSON.stringify({ 'io.adf.managed': 'true' }), stderr: '', timedOut: false }
       return { code: 0, stdout: '', stderr: '', timedOut: false }
     })
     ;(service as any).exec0 = exec0

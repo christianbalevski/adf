@@ -1363,7 +1363,7 @@ export class BackgroundAgentManager extends EventEmitter {
           // Browser-dependent MCP servers need the container's browser
           // runtime env — parity with the Studio foreground connect path.
           let browserEnv: Record<string, string> = {}
-          try { browserEnv = await this.podmanService.getBrowserRuntimeEnv() } catch { /* best effort */ }
+          try { browserEnv = await this.podmanService.getBrowserRuntimeEnv(containerName) } catch { /* best effort */ }
           connectOptions = {
             externalTransport: new PodmanStdioTransport({
               podmanBin,

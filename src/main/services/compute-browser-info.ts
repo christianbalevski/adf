@@ -9,6 +9,7 @@
  */
 
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
+import { isFirecracker } from './firecracker'
 import { isolatedContainerName, type PodmanService } from './podman.service'
 
 export interface BrowserInfoPodman {
@@ -29,6 +30,8 @@ export async function getComputeBrowserInfo(
   if (config && config.id === args.agentId && config.name === args.agentName
     && config.compute?.enabled && config.compute.browser !== false) {
     podman.requestDesktop?.(config.name, config.id, config.compute.packages?.pip ?? [], live.filePath ?? undefined)
+  } else if (isFirecracker(containerName)) {
+    return { containerName, hostPort: null, phase: 'stopped', detail: 'No active desktop for this agent.' }
   }
   const { phase, detail } = await podman.containerPhase(containerName)
   if (phase !== 'ready') return { containerName, hostPort: null, phase, detail }
