@@ -49,6 +49,8 @@ export function registerComputeAdminRoutes(server: FastifyInstance, ctx: DaemonR
     if (!agentName || !agentId) return badRequest(reply, 'agentName and agentId are required')
     const service = compute()
     if (!service?.containerPhase || !service.browserReady || !service.getNovncHostPort) return unavailable(reply, 'Compute is not configured on this daemon.')
-    return getComputeBrowserInfo(service as BrowserInfoPodman, { agentName, agentId })
+    const ref = ctx.runtime.getAgent(agentId)
+    const live = ref && { config: ctx.runtime.getAgentConfig(ref.id).config, filePath: ref.filePath }
+    return getComputeBrowserInfo(service as BrowserInfoPodman, { agentName, agentId }, live)
   })
 }

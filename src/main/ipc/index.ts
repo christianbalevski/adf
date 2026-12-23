@@ -171,7 +171,7 @@ import { setManagedBrowserEnsurer } from '../services/managed-browser-hook'
 import { PodmanStdioTransport } from '../services/podman-stdio-transport'
 import { containerLinkedFileReader } from '../services/mcp-linked-files'
 import { shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, type ComputeSettings } from '../services/container-routing'
-import { prepareMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
+import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
 import { registerMcpConnector, mcpConnectorFor } from '../runtime/mcp-connectors'
 import { resolveContainerCommand } from '../services/container-command-resolver'
 import { ExternalExecutionService } from '../services/external-execution.service'
@@ -1940,7 +1940,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       await podmanService.ensureRunning()
       console.log('[Compute] Shared MCP container ready')
     }).catch((err) => {
-      console.warn('[Compute] Shared container failed to start (MCP servers will run on host):', err instanceof Error ? err.message : err)
+      console.warn('[Compute] Shared container failed to start (shared MCP servers need compute):', err instanceof Error ? err.message : err)
     })
   }, 5_000).unref?.()
 
@@ -4026,10 +4026,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
           location = isolated ? 'isolated container' : 'shared container'
           hostDenied = hostDenialReason(connCfg.name, connCfg, freshConfig, computeSettings) ?? undefined
 
-          const podmanBin = await prepareMcpContainer(podmanService, serverName, () => isolated
-            ? podmanService.ensureIsolatedRunning(freshConfig.name, freshConfig.id, freshConfig.compute?.packages?.pip)
-            : podmanService.ensureRunning(),
-          ).catch((err: unknown) => {
+          const podmanBin = await prepareAgentMcpContainer(podmanService, serverName, isolated, freshConfig, capturedFilePath).catch((err: unknown) => {
             if (err instanceof ComputeUnavailableError) currentMcpManager?.markFailed(serverCfg, err.message, 'needs_compute')
             throw err
           })
@@ -4045,7 +4042,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
             containerCredentialTarget(podmanService, containerName, serverHome),
           )
           if (podmanBin) {
-            const browserEnv = await podmanService.getBrowserRuntimeEnv()
+            const browserEnv = await podmanService.getBrowserRuntimeEnv(containerName)
             console.log(`[MCP] ${reason}: connecting "${serverName}" in container ${containerName}: ${containerCmd.command} ${containerCmd.args.join(' ')}`)
             connectOptions = {
               externalTransport: new PodmanStdioTransport({
@@ -4220,9 +4217,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
             const willContainerize = shouldContainerize(connCfg.name, connCfg, freshConfig, computeSettings)
             if (podmanService && willContainerize) {
               const isolated = shouldIsolate(freshConfig) && !isServerForceShared(connCfg)
-              const podmanBin = await prepareMcpContainer(podmanService, serverName, () => isolated
-                ? podmanService.ensureIsolatedRunning(freshConfig.name, freshConfig.id, freshConfig.compute?.packages?.pip)
-                : podmanService.ensureRunning()).catch((err: unknown) => {
+              const podmanBin = await prepareAgentMcpContainer(podmanService, serverName, isolated, freshConfig, capturedFilePath).catch((err: unknown) => {
             if (err instanceof ComputeUnavailableError) currentMcpManager?.markFailed(connCfg, err.message, 'needs_compute')
             throw err
           })
@@ -4285,15 +4280,6 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     const computeCaps = buildComputeCapabilities(config, computeInputs())
     // Live: a compute change the agent makes mid-run applies on its next call.
     const liveComputeCaps = liveComputeCapabilities(computeCaps, () => capturedWorkspace.getAgentConfig(), computeInputs, currentFilePath ?? undefined)
-
-    // Pre-create isolated container when compute.enabled
-    if (computeCaps.hasIsolated && podmanService) {
-      podmanService.ensureIsolatedRunning(config.name, config.id, config.compute?.packages?.pip, currentFilePath ?? undefined, config.compute?.browser !== false)
-        .then(() => podmanService.ensureWorkspace(computeCaps.isolatedContainerName!, '/workspace'))
-        .catch((err) => {
-          console.warn(`[Compute] Pre-create isolated container failed:`, err instanceof Error ? err.message : err)
-        })
-    }
 
     agentToolRegistry.register(new FsTransferTool(podmanService, liveComputeCaps))
     agentToolRegistry.register(new ComputeExecTool(podmanService, liveComputeCaps, liveExecutionTimeout(capturedWorkspace)))
@@ -4468,10 +4454,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
               // Container path: resolve commands for in-container execution
               const containerCmd = resolveContainerCommand(connCfg)
               const isolated = shouldIsolate(config) && !isServerForceShared(connCfg)
-              const podmanBin = await prepareMcpContainer(podmanService, connCfg.name, () => isolated
-                ? podmanService.ensureIsolatedRunning(config.name, config.id, config.compute?.packages?.pip)
-                : podmanService.ensureRunning(),
-              ).catch((err: unknown) => {
+              const podmanBin = await prepareAgentMcpContainer(podmanService, connCfg.name, isolated, config, capturedFilePath).catch((err: unknown) => {
                 if (err instanceof ComputeUnavailableError) mcpManager.markFailed(serverCfg, err.message, 'needs_compute')
                 throw err
               })
@@ -4485,7 +4468,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
                 connCfg,
                 containerCredentialTarget(podmanService, containerName, serverHome),
               )
-              const browserEnv = await podmanService.getBrowserRuntimeEnv()
+              const browserEnv = await podmanService.getBrowserRuntimeEnv(containerName)
               // Agent-scoped HOME first — an explicit serverCfg.env.HOME still
               // wins, except a server's own home (mcp-server-home.ts), last.
               const transportEnv = { HOME: agentHome, ...connCfg.env, ...browserEnv, ...mcpContainerHomeEnv(connCfg, agentHome, connCfg.env) }
@@ -4739,10 +4722,8 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
             // own id alone would leave those workers running.
             codeSandboxService.destroyForAgent(capturedFilePath)
             codeSandboxService.destroyForAgent(config.id)
-            if (config.compute?.enabled) {
-              podmanService.unregisterAgent(config.id)
-              await podmanService.stopIsolated(config.name, config.id).catch(() => {})
-            }
+            podmanService.unregisterAgent(config.id)
+            await podmanService.releaseIsolated(config.name, config.id).catch(() => {})
           },
         },
       ],
@@ -8181,8 +8162,12 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     getMainWindow()?.webContents.send(IPC.COMPUTE_CONTAINER_PHASE, payload)
   })
 
-  ipcMain.handle(IPC.COMPUTE_BROWSER_INFO, async (_event, args: { agentName: string; agentId: string }) =>
-    getComputeBrowserInfo(podmanService, args))
+  ipcMain.handle(IPC.COMPUTE_BROWSER_INFO, async (_event, args: { agentName: string; agentId: string }) => {
+    const live = currentAssembledAgent && currentWorkspace
+      ? { config: currentWorkspace.getAgentConfig(), filePath: currentFilePath }
+      : undefined
+    return getComputeBrowserInfo(podmanService, args, live)
+  })
 
   ipcMain.handle(IPC.COMPUTE_TEST_EXECUTION_TARGET, async (_event, target) => {
     return externalExecutionService.probe(target)

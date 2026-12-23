@@ -21,6 +21,7 @@ import type { Tool } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import type { PodmanService } from '../../services/podman.service'
+import { withIsolatedCompute } from './compute-capabilities'
 import type { ComputeCapabilities } from './compute-target'
 import { ensureHostWorkspace } from '../../services/host-exec.service'
 
@@ -53,10 +54,6 @@ export class FsTransferTool implements Tool {
     this.readCapabilities = typeof capabilities === 'function' ? capabilities : () => capabilities
   }
 
-  private get capabilities(): ComputeCapabilities {
-    return this.readCapabilities()
-  }
-
   async execute(input: unknown, workspace: AdfWorkspace): Promise<ToolResult> {
     const { from, to, path, save_as } = input as z.infer<typeof InputSchema>
     let sourcePath: string
@@ -72,16 +69,17 @@ export class FsTransferTool implements Tool {
       return { content: `'from' and 'to' must be different (both are '${from}').`, isError: true }
     }
 
-    const err = this.validateEndpoint(from) ?? this.validateEndpoint(to)
+    const caps = this.readCapabilities()
+    const err = this.validateEndpoint(from, caps) ?? this.validateEndpoint(to, caps)
     if (err) return { content: err, isError: true }
 
     try {
       const tmpDir = await mkdtemp(join(tmpdir(), 'adf-transfer-'))
       try {
         // Materialize source into tmpDir
-        await this.pull(from, sourcePath, tmpDir, workspace)
+        await this.pull(from, sourcePath, tmpDir, workspace, caps)
         // Push from tmpDir into destination
-        await this.push(to, destPath, tmpDir, workspace)
+        await this.push(to, destPath, tmpDir, workspace, caps)
 
         return {
           content: JSON.stringify({ from, to, path: sourcePath, dest_path: destPath }),
@@ -102,13 +100,13 @@ export class FsTransferTool implements Tool {
   // Validate that an endpoint is available given agent capabilities
   // ---------------------------------------------------------------------------
 
-  private validateEndpoint(ep: Endpoint): string | null {
+  private validateEndpoint(ep: Endpoint, caps: ComputeCapabilities): string | null {
     if (ep === 'vfs') return null
-    if (ep === 'isolated' && !this.capabilities.hasIsolated)
+    if (ep === 'isolated' && !caps.hasIsolated)
       return "Target 'isolated' is not available. Set compute.enabled to true."
-    if (ep === 'shared' && !this.capabilities.hasShared)
+    if (ep === 'shared' && !caps.hasShared)
       return "Target 'shared' is not available. Ensure Podman is running."
-    if (ep === 'host' && !this.capabilities.hasHost)
+    if (ep === 'host' && !caps.hasHost)
       return "Target 'host' is not available. Set compute.host_access to true."
     return null
   }
@@ -117,7 +115,7 @@ export class FsTransferTool implements Tool {
   // Pull: environment → tmpDir/payload  (file or directory)
   // ---------------------------------------------------------------------------
 
-  private async pull(ep: Endpoint, path: string, tmpDir: string, workspace: AdfWorkspace): Promise<void> {
+  private async pull(ep: Endpoint, path: string, tmpDir: string, workspace: AdfWorkspace, caps: ComputeCapabilities): Promise<void> {
     const staging = join(tmpDir, 'payload')
 
     if (ep === 'vfs') {
@@ -126,7 +124,7 @@ export class FsTransferTool implements Tool {
     }
 
     if (ep === 'host') {
-      const hostPath = containedHostPath(ensureHostWorkspace(this.capabilities.agentId), path)
+      const hostPath = containedHostPath(ensureHostWorkspace(caps.agentId), path)
       await cp(hostPath, staging, { recursive: true })
       return
     }
@@ -137,18 +135,18 @@ export class FsTransferTool implements Tool {
     // non-existent path exactly — a file becomes the file, a directory's
     // contents become the directory. Pre-creating it doubled the name
     // (e.g. screenshots/foo.png/foo.png) on every container → vfs transfer.
-    const containerName = this.containerName(ep)
-    const containerPath = posix.join(this.containerWorkspaceRoot(ep), path)
-    await this.podmanService!.copyFromContainer(
-      containerPath, staging, containerName
-    )
+    const containerName = this.containerName(ep, caps)
+    const containerPath = posix.join(this.containerWorkspaceRoot(ep, caps), path)
+    const copy = () => this.podmanService!.copyFromContainer(containerPath, staging, containerName)
+    if (ep === 'isolated') await withIsolatedCompute(this.podmanService!, caps, false, copy)
+    else await copy()
   }
 
   // ---------------------------------------------------------------------------
   // Push: tmpDir/payload → environment  (file or directory)
   // ---------------------------------------------------------------------------
 
-  private async push(ep: Endpoint, destPath: string, tmpDir: string, workspace: AdfWorkspace): Promise<void> {
+  private async push(ep: Endpoint, destPath: string, tmpDir: string, workspace: AdfWorkspace, caps: ComputeCapabilities): Promise<void> {
     const staging = join(tmpDir, 'payload')
 
     if (ep === 'vfs') {
@@ -157,7 +155,7 @@ export class FsTransferTool implements Tool {
     }
 
     if (ep === 'host') {
-      const hostDest = containedHostPath(ensureHostWorkspace(this.capabilities.agentId), destPath)
+      const hostDest = containedHostPath(ensureHostWorkspace(caps.agentId), destPath)
       await mkdir(dirname(hostDest), { recursive: true })
       await cp(staging, hostDest, { recursive: true })
       return
@@ -167,12 +165,12 @@ export class FsTransferTool implements Tool {
     // For directories copy `payload/.` (contents) so the tree lands at
     // containerDest whether or not it already exists; a bare `payload` would
     // nest as containerDest/payload/... when the destination directory exists.
-    const containerName = this.containerName(ep)
-    const containerDest = posix.join(this.containerWorkspaceRoot(ep), destPath)
+    const containerName = this.containerName(ep, caps)
+    const containerDest = posix.join(this.containerWorkspaceRoot(ep, caps), destPath)
     const source = (await stat(staging)).isDirectory() ? `${staging}${sep}.` : staging
-    await this.podmanService!.copyToContainer(
-      source, containerDest, containerName
-    )
+    const copy = () => this.podmanService!.copyToContainer(source, containerDest, containerName)
+    if (ep === 'isolated') await withIsolatedCompute(this.podmanService!, caps, false, copy)
+    else await copy()
   }
 
   // ---------------------------------------------------------------------------
@@ -243,12 +241,12 @@ export class FsTransferTool implements Tool {
   // Helpers
   // ---------------------------------------------------------------------------
 
-  private containerName(ep: 'isolated' | 'shared'): string {
-    return ep === 'isolated' ? this.capabilities.isolatedContainerName! : 'adf-mcp'
+  private containerName(ep: 'isolated' | 'shared', caps: ComputeCapabilities): string {
+    return ep === 'isolated' ? caps.isolatedContainerName! : 'adf-mcp'
   }
 
-  private containerWorkspaceRoot(ep: 'isolated' | 'shared'): string {
-    return ep === 'isolated' ? '/workspace' : `/workspace/${this.capabilities.agentId}`
+  private containerWorkspaceRoot(ep: 'isolated' | 'shared', caps: ComputeCapabilities): string {
+    return ep === 'isolated' ? '/workspace' : `/workspace/${caps.agentId}`
   }
 
   toProviderFormat(): ToolProviderFormat {
