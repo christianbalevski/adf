@@ -1,6 +1,6 @@
 // Run with npx tsx scripts/firecracker/smoke.ts against a local test engine.
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -153,15 +153,9 @@ async function smoke() {
         socket.terminate()
       })
     })
-    // The supervisor has no persistent log. Capture shutdown failures on
-    // native Linux without attaching stdin or forwarding any host signals.
-    const monitor = process.platform === 'linux' ? spawn(bin, [
-      'attach', '--no-stdin', '--sig-proxy=false', name,
-    ], { stdio: ['ignore', 'inherit', 'inherit'] }) : undefined
     // A program that saves its work while it shuts down.
     await run(`nohup sh -c 'trap "sleep 1; echo saved > /workspace/late; exit" TERM; while :; do sleep .2; done' >/dev/null 2>&1 &`)
     await service.stopIsolated('smoke', id)
-    monitor?.kill()
     const stopped = JSON.parse(execFileSync(bin, ['container', 'inspect', name, '--format', '{{json .State}}'], {
       windowsHide: true, encoding: 'utf8',
     }))
