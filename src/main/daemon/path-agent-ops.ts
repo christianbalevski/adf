@@ -249,8 +249,9 @@ export class PathAgentOps {
   private async detachLoaded(t: Target, next: (config: AgentConfig) => AgentConfig, prefix: string) {
     const id = t.loadedId!
     const { config } = this.runtime.getAgentConfig(id)
-    const result = await this.runtime.setAgentConfig(id, next(config))
+    // Keys before the save: the provider rebuild after it can throw.
     const deletedCredentials = deleteCredentialsExact(this.liveWorkspace(t), prefix)
+    const result = await this.runtime.setAgentConfig(id, next(config))
     return { agentId: id, deletedCredentials, config: result.config }
   }
 
