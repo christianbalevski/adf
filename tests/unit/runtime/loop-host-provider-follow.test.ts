@@ -52,6 +52,8 @@ function pin(modelId: string): Promise<unknown> {
 
 /** Every config the factory was handed, in order. */
 let configs: AgentConfig[]
+/** Models the factory refuses to build. */
+let unbuildable: Set<string>
 
 /**
  * An agent on model-old with one loop, 'inherits'. The host always hands
@@ -70,8 +72,10 @@ async function assemble(withFactory: boolean): Promise<void> {
   const provider = withModel('model-old')
   built = new Map()
   configs = []
+  unbuildable = new Set()
   const createProvider = (forConfig: AgentConfig): MockLLMProvider => {
     configs.push(forConfig)
+    if (unbuildable.has(forConfig.model.model_id)) throw new Error('no API key')
     const own = withModel(forConfig.model.model_id)
     built.set(forConfig.model.model_id, own)
     return own
@@ -146,6 +150,42 @@ for (const withFactory of [true, false]) {
     })
   })
 }
+
+describe('a model change whose provider failed to build, saved again once it builds', () => {
+  it('moves main and the inheriting loop to the new provider', () => {
+    unbuildable.add('model-new')
+    const config = workspace.getAgentConfig()
+    config.model = { ...config.model, model_id: 'model-new' }
+    workspace.setAgentConfig(config)
+    expect(agent.applyConfigChange(config, { notifyHost: false })).toBeInstanceOf(Error)
+    expect(loopProvider('inherits').modelId).toBe('model-old')
+    unbuildable.clear()
+    expect(agent.applyConfigChange(workspace.getAgentConfig(), { notifyHost: false })).toBeUndefined()
+    expect(agent.executor.getProvider()!.modelId).toBe('model-new')
+    expect(loopProvider('inherits')).toBe(agent.executor.getProvider())
+  })
+
+  it('a loop whose override is removed in the same save runs main\'s provider', async () => {
+    await pin('model-other')
+    const config = workspace.getAgentConfig()
+    config.model = { ...config.model, model_id: 'model-new' }
+    const loop = config.loops!.find(l => l.name === 'inherits')!
+    delete loop.model
+    workspace.setAgentConfig(config)
+    expect(agent.applyConfigChange(config, { notifyHost: false })).toBeUndefined()
+    expect(loopProvider('inherits')).toBe(agent.executor.getProvider())
+  })
+
+  it('a loop whose override is added in the same save runs its own provider', async () => {
+    const config = workspace.getAgentConfig()
+    config.model = { ...config.model, model_id: 'model-new' }
+    config.loops!.find(l => l.name === 'inherits')!.model = { provider: 'anthropic', model_id: 'model-other' } as AgentConfig['model']
+    workspace.setAgentConfig(config)
+    expect(agent.applyConfigChange(config, { notifyHost: false })).toBeUndefined()
+    expect(loopProvider('inherits').modelId).toBe('model-other')
+    expect(loopProvider('inherits')).not.toBe(agent.executor.getProvider())
+  })
+})
 
 describe('a pinned loop with a model factory', () => {
   it('keeps its own provider when main\'s changes', async () => {

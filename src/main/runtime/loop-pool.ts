@@ -1221,12 +1221,16 @@ export class LoopPool implements LoopPoolApi {
   private rederive(host: AgentConfig, runtime: LoopRuntime): void {
     try {
       const derived = deriveLoopConfig(host, runtime.config)
-      // Main's rule (providerSelectionChanged): a change of id, provider,
-      // params or provider entry needs a new provider, or the loop keeps
-      // calling with the old one while its config claims otherwise.
-      const modelChanged = providerSelectionChanged(runtime.derived, derived)
+      // No model override: the loop runs main's provider, whatever it held.
+      // An override (even main's own model): a new provider only on main's
+      // rule (providerSelectionChanged), so it keeps its instance when main moves.
+      if (!runtime.config.model) {
+        const hostProvider = this.deps.getProvider()
+        if (runtime.executor.getProvider() !== hostProvider) runtime.executor.updateProvider(hostProvider)
+      } else if (providerSelectionChanged(runtime.derived, derived)) {
+        runtime.executor.updateProvider(this.providerFor(derived, runtime.name))
+      }
       runtime.derived = derived
-      if (modelChanged) runtime.executor.updateProvider(this.providerFor(derived, runtime.name))
       // The DERIVED config, never the raw host config: handing a loop
       // executor the host config is total attenuation loss (review D6b).
       runtime.executor.updateConfig(derived)
