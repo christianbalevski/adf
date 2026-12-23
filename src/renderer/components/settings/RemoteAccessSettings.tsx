@@ -29,7 +29,9 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Button, Switch, TextInput } from '../ui'
+import { CopyButton } from '../common/CopyButton'
 import { DocsLink } from '../common/DocsLink'
+import { useNow } from '../../hooks/useNow'
 import { DOCS } from '../../../shared/constants/docs-links'
 import type { NetworkView, PairingWindowView, RemoteAccessStatus, RemoteDevice, RemoteUrl } from '../../../shared/types/remote-access.types'
 import type { RemoteAccessView, RemotePairState } from '../../../shared/types/remote-access-ipc.types'
@@ -220,25 +222,6 @@ function EncryptionBadge({ encrypted }: { encrypted: boolean }) {
   )
 }
 
-function copy(text: string): void {
-  void navigator.clipboard?.writeText(text).catch(() => {})
-}
-
-/** Copy, then "Copied" for a moment: the user sees that it worked. */
-function CopyButton({ text, label }: { text: string; label: string }) {
-  const [copied, setCopied] = useState(false)
-  useEffect(() => {
-    if (!copied) return
-    const timer = setTimeout(() => setCopied(false), 1500)
-    return () => clearTimeout(timer)
-  }, [copied])
-  return (
-    <Button size="compact" variant="ghost" onClick={() => { copy(text); setCopied(true) }} aria-label={label} className="w-16">
-      {copied ? 'Copied' : 'Copy'}
-    </Button>
-  )
-}
-
 function LearnMore({ href }: { href: string }) {
   return <DocsLink href={href} label="Learn more" className="ml-1.5 !text-[11px]" />
 }
@@ -265,7 +248,7 @@ export function AddressTable({ status }: { status: Pick<RemoteAccessStatus, 'url
                 <tr key={u.url} className="border-t border-[var(--adf-ui-separator)]" data-address={u.url}>
                   <td className="w-full break-all px-3 py-1.5 font-mono text-[12px] text-[var(--adf-ui-text)]">{u.url}</td>
                   <td className="px-2 py-1.5 text-right align-middle"><EncryptionBadge encrypted={u.encrypted} /></td>
-                  <td className="py-1 pr-1.5 text-right align-middle"><CopyButton text={u.url} label={`Copy ${u.url}`} /></td>
+                  <td className="py-1 pr-1.5 text-right align-middle"><CopyButton text={u.url} size="compact" variant="ghost" aria-label={`Copy ${u.url}`} className="w-16" /></td>
                 </tr>
               ))}
             </tbody>
@@ -320,7 +303,7 @@ export function NewTokenPanel({ label, token, onDone }: { label: string; token: 
       <div className="text-[12px] text-[var(--adf-ui-text)]">Token for {label}. Studio shows it only one time. It is as powerful as your seed phrase.</div>
       <div className="flex items-center gap-2">
         <code className="min-w-0 flex-1 break-all rounded border border-[var(--adf-ui-border)] bg-[var(--adf-ui-canvas)] px-2 py-1 text-[12px]">{token}</code>
-        <CopyButton text={token} label="Copy token" />
+        <CopyButton text={token} size="compact" variant="ghost" aria-label="Copy token" className="w-16" />
         <Button size="compact" variant="primary" onClick={onDone}>Done</Button>
       </div>
       <div className="text-[11px] text-[var(--adf-ui-text-subtle)]">On the other computer, click Add, then Connect, and enter the token.</div>
@@ -421,7 +404,7 @@ export function SharePanel({ runtime = null, onBack, onDone }: { runtime?: strin
   const [view, setView] = useState<RemoteAccessView | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [now, setNow] = useState(() => Date.now())
+  const now = useNow(1_000)
   const [label, setLabel] = useState('')
   const [created, setCreated] = useState<{ label: string; token: string } | null>(null)
   const [nameDraft, setNameDraft] = useState<string | null>(null)
@@ -445,7 +428,6 @@ export function SharePanel({ runtime = null, onBack, onDone }: { runtime?: strin
   if (status && before.current === null) before.current = new Set(status.devices.map((d) => d.id))
   const consent = status ? shareConsent(status, runtime) : null
   const approved = status && before.current ? addedDeviceLine(before.current, status.devices) : null
-  const pairing = status?.pairing ?? null
   const leave = shareLeave({ turnedOn, allowed, added: !!approved || !!created })
 
   // Leaving Share: the pairing window it opened closes unless a computer claimed it; remote access goes off again
@@ -464,11 +446,6 @@ export function SharePanel({ runtime = null, onBack, onDone }: { runtime?: strin
     if (!status || consent || approved || openedRef.current || !canAddDevice(status) || status.pairing) return
     openPairing()
   }, [status, consent, approved])
-  useEffect(() => {
-    if (!pairing) return
-    const timer = setInterval(() => setNow(Date.now()), 1_000)
-    return () => clearInterval(timer)
-  }, [pairing])
 
   async function act(fn: () => Promise<ActResult>): Promise<boolean> {
     setBusy(true)
@@ -659,12 +636,8 @@ export function SharePanelView({ view, runtime = null, busy, error, now, opened 
 
 // --- Studio → Connections → Devices -------------------------------------------------
 
-/**
- * Devices: the Remote access switch (turning it on asks in a native dialog,
- * remote-access.md §7) and the devices that can access the local server,
- * each with Revoke. Only in Local mode; otherwise the reason.
- */
-export function DevicesGroup({ runtime = null }: { runtime?: string | null }) {
+/** Devices and Browser Studio share one status feed and refresh timer. */
+export function useDeviceAccess() {
   const [view, setView] = useState<RemoteAccessView | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<{ kind: 'ok' | 'error'; text: string } | null>(null)
@@ -704,6 +677,11 @@ export function DevicesGroup({ runtime = null }: { runtime?: string | null }) {
     }
   }
 
+  return { view, setView, busy, message, now, act }
+}
+
+export function DevicesGroup({ runtime = null, access }: { runtime?: string | null; access: ReturnType<typeof useDeviceAccess> }) {
+  const { view, busy, message, now, act } = access
   return (
     <DevicesGroupView
       runtime={runtime}

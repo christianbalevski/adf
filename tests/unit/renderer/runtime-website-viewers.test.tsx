@@ -49,6 +49,19 @@ describe('runtime website links in ADF Markdown views', () => {
     expect(openWebsite).toHaveBeenCalledTimes(1)
   })
 
+  it('opens an agent file once on the first browser tap without handing it to the OS', () => {
+    vi.stubGlobal('window', { adfApi: { platform: 'web' } })
+    const handler = getEditorExtensions(openWebsite).find(e => e.name === 'adfLinkClickHandler')!
+    const [plugin] = handler.config.addProseMirrorPlugins!.call({ options: handler.options } as never)
+    const href = 'adf-file://reports/latest%20results.md'
+    const event = click(href)
+    expect(plugin.props.handleClick!.call(plugin, {} as never, 0, event as never)).toBe(true)
+    expect(event.preventDefault).toHaveBeenCalled()
+    expect(plugin.props.handleDoubleClick!.call(plugin, {} as never, 0, click(href, 2) as never)).toBe(true)
+    expect(openFile).toHaveBeenCalledExactlyOnceWith(href)
+    expect(openWebsite).not.toHaveBeenCalled()
+  })
+
   it('handles editor links ahead of the default opener and keeps Markdown relative after opening', () => {
     const extensions = getEditorExtensions(openWebsite)
     const handler = extensions.find((e) => e.name === 'adfLinkClickHandler')!

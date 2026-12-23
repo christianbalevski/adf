@@ -36,7 +36,7 @@ export function BottomPanel() {
   }
 
   return (
-    <div ref={panelRef} style={{ height: panelHeight }} className="flex flex-col border-t border-hairline bg-[var(--adf-ui-surface)] shrink-0">
+    <div data-bottom-panel ref={panelRef} style={{ height: panelHeight }} className="flex flex-col border-t border-hairline bg-[var(--adf-ui-surface)] shrink-0">
       {/* Resize handle */}
       <div
         onMouseDown={handleResizeMouseDown}

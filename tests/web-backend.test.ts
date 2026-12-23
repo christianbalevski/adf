@@ -7,6 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DaemonRequestGuard, daemonHostAllowList, type DeviceTokenAuthority } from '../src/main/daemon/request-guard'
 import { registerWebStudio, type WebStudioOptions } from '../src/main/daemon/web/routes'
 import type { WebTabOptions } from '../src/main/daemon/web/context'
+import type { NotificationsSnapshot } from '../src/shared/types/ipc.types'
+import { generateRequestDetails, generateVAPIDKeys } from 'web-push'
 
 const TOKEN = 'a'.repeat(43)
 const PROOF = 'p'.repeat(43)
@@ -95,6 +97,99 @@ function factory() {
 }
 
 describe('browser Studio authentication and transport', () => {
+  it('sends private alerts only to an opted-in, authorized browser, including after restart', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'adf-web-push-'))
+    dirs.push(dir)
+    let emit: (event: NotificationsSnapshot) => void = () => {}
+    let history: NotificationsSnapshot['history'] = []
+    let enabled = true
+    let revoked = false
+    const send = vi.fn<NonNullable<NonNullable<WebStudioOptions['push']>['send']>>(async () => {})
+    const device = 'adfd_' + 'b'.repeat(43)
+    const options = {
+      createTab: factory().createTab,
+      push: {
+        path: join(dir, 'push.json'), send,
+        enabled: () => enabled, deviceExpiry: (id: string) => id === 'device' && !revoked ? Date.now() + 60000 : null,
+        hub: {
+          fullSnapshot: () => ({ pending: [], history: [] }),
+          historySnapshot: () => history,
+          subscribe: (listener: typeof emit) => { emit = listener; return () => { emit = () => {} } },
+        },
+      },
+    }
+    const authority: DeviceTokenAuthority = {
+      enabled: () => true, computerName: () => 'Host',
+      check: token => token === device ? { kind: 'device', id: 'device', label: 'iPhone' } : { kind: 'unknown' },
+    }
+    const connect = async () => {
+      const { server, headers, login, scopeFor } = await start(options, authority)
+      const cookie = await login(device)
+      const origin = 'https://' + headers.host
+      const invoke = (args: unknown[], scope = scopeFor(cookie), source = origin) => server.inject({
+        method: 'POST', url: '/web/invoke', headers: { ...headers, origin: source, cookie },
+        payload: { channel: 'web:push', args, clientId: CLIENT, storageScope: scope },
+      })
+      return { server, invoke, origin, logout: () => server.inject({ method: 'DELETE', url: '/web/session', headers: { ...headers, cookie } }) }
+    }
+    const first = await connect()
+    const status = await first.invoke(['status'])
+    expect(status.json().result).toMatchObject({ enabled: false, publicKey: expect.any(String) })
+    expect(status.body).not.toContain('privateKey')
+    expect((await first.invoke(['status'], 'stale')).statusCode).toBe(401)
+    expect((await first.invoke(['status'], undefined, first.origin.replace('https:', 'http:'))).statusCode).toBe(403)
+    const keys = { p256dh: generateVAPIDKeys().publicKey, auth: 'a'.repeat(22) }
+    for (const endpoint of ['https://127.0.0.1/private', 'https://web.push.apple.com.example.org/Q', 'https://web.push.apple.com@localhost/Q']) {
+      expect((await first.invoke(['enable', { endpoint, keys }])).statusCode).toBe(400)
+    }
+    const subscription = { endpoint: 'https://web.push.apple.com/Qexample', keys }
+    const result = await first.invoke(['enable', subscription])
+    expect(result.json().result).toMatchObject({ enabled: true, previews: false })
+    const ask = { id: 'one', kind: 'ask' as const, agentName: 'Private agent', preview: 'Secret message', filePath: 'private.adf', requestId: 'ask_1', loop: 'main', requestedAt: Date.now() }
+    const snapshot = { pending: [ask], history: [] }
+    emit(snapshot)
+    emit(snapshot)
+    expect(send).toHaveBeenCalledTimes(1)
+    const [target, payload, vapid] = send.mock.calls[0]
+    expect(payload).not.toMatch(/Private agent|Secret message|private.adf/)
+    expect(JSON.parse(payload)).toMatchObject({ web_push: 8030, notification: { app_badge: '1', navigate: first.origin + '/studio/#notifications' } })
+    // Exercise the library's real request generation without contacting a push provider.
+    expect(generateRequestDetails(target, payload, { vapidDetails: { ...vapid, subject: 'https://example.org' } }).headers.Authorization).toBeTruthy()
+    await first.server.close()
+    const next = await connect()
+    expect((await next.invoke(['status'])).json().result).toMatchObject({ enabled: true, publicKey: status.json().result.publicKey })
+    // The test server restarts on a new port. Bind this subscription to its new origin.
+    await next.invoke(['enable', subscription])
+    await next.invoke(['previews', true])
+    const finish = (id: string) => {
+      history = [{ ...ask, id, kind: 'finished', resolvedAt: Date.now(), outcome: 'completed' }]
+      emit({ pending: [], history })
+    }
+    finish('turn')
+    expect(send).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(send.mock.calls[1])).toContain('Secret message')
+    const { navigate, data } = JSON.parse(send.mock.calls[1][1]).notification
+    expect(data.target).toMatch(/^finished_[\w-]{22}$/)
+    expect(navigate).toBe(next.origin + '/studio/#' + data.target)
+    expect(send.mock.calls[1][1]).not.toContain(ask.filePath)
+    // Even if the next turn replaces that agent's receipt, the first tap still opens it.
+    history = [{ ...history[0], id: 'later-turn' }]
+    expect((await next.invoke(['resolve', data.target])).json().result).toEqual({ filePath: ask.filePath })
+    expect((await next.invoke(['resolve', ask.filePath])).json().result).toBeNull()
+    history = []
+    expect((await next.invoke(['resolve', data.target])).json().result).toBeNull()
+    enabled = false
+    finish('paused')
+    enabled = true
+    revoked = true
+    finish('revoked')
+    expect(send).toHaveBeenCalledTimes(2)
+    revoked = false
+    await next.invoke(['enable', subscription])
+    await next.logout()
+    finish('signed-out')
+    expect(send).toHaveBeenCalledTimes(2)
+  })
   it('authenticates before parsing potentially large RPC attachment bodies', async () => {
     const { server, headers } = await start()
     const response = await server.inject({
@@ -593,16 +688,51 @@ describe('browser Studio authentication and transport', () => {
     expect(result.headers['x-content-type-options']).toBe('nosniff')
     expect(result.body).toBe('<svg/>')
   })
+  it.each(['cross-site', 'same-site'])('allows %s links only to the public Studio document', async site => {
+    const root = mkdtempSync(join(tmpdir(), 'adf-web-test-')); dirs.push(root)
+    writeFileSync(join(root, 'index.html'), '<div>Studio</div>')
+    writeFileSync(join(root, 'sw.js'), '// service worker')
+    const { server, headers: { host } } = await start({ root })
+    const headers = { host, 'sec-fetch-site': site, 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }
+    expect((await server.inject({ url: '/studio', headers })).headers.location).toBe('/studio/')
+    for (const url of ['/studio/', '/studio/?source=link', '/studio/index.html']) {
+      const page = await server.inject({ url, headers })
+      expect(page.statusCode).toBe(200)
+      expect(page.headers['set-cookie']).toBeUndefined()
+      expect(page.body).toBe('<div>Studio</div>')
+    }
+    const forwarded = { ...headers, 'sec-fetch-dest': 'empty' }
+    expect((await server.inject({ url: '/studio/', headers: forwarded })).statusCode).toBe(200)
+    expect((await server.inject({ url: '/studio/index.html', headers: forwarded })).statusCode).toBe(403)
+    for (const bad of [
+      { 'sec-fetch-dest': 'iframe' }, { 'sec-fetch-dest': '' }, { 'sec-fetch-mode': 'cors' },
+      { 'sec-fetch-mode': 'no-cors', 'sec-fetch-dest': 'empty' },
+      { 'sec-fetch-mode': '' }, { origin: 'https://attacker.test' }, { host: 'attacker.test' },
+    ]) {
+      expect((await server.inject({ url: '/studio/', headers: { ...headers, ...bad } })).statusCode).toBe(403)
+    }
+    for (const url of ['/studio/sw.js', '/web/session', '/web/events']) {
+      expect((await server.inject({ url, headers })).json().code).toBe('cross_origin')
+    }
+    expect((await server.inject({ method: 'POST', url: '/web/invoke', headers })).json().code).toBe('cross_origin')
+  })
+
   it('serves only compiled assets inside the static root, including symlink containment', async () => {
     const root = mkdtempSync(join(tmpdir(), 'adf-web-test-')); dirs.push(root)
     const publicDir = join(root, 'web'); mkdirSync(publicDir)
     writeFileSync(join(publicDir, 'index.html'), '<div>Studio</div>')
+    writeFileSync(join(publicDir, 'manifest.webmanifest'), '{}')
+    writeFileSync(join(publicDir, 'sw.js'), '// service worker')
     writeFileSync(join(root, 'secret.js'), 'secret')
     symlinkSync(join(root, 'secret.js'), join(publicDir, 'escape.js'))
     const { server, headers } = await start({ root: publicDir })
     const index = await server.inject({ url: '/studio/', headers })
     expect(index.statusCode).toBe(200)
     expect(index.headers['content-security-policy']).toContain("frame-ancestors 'none'")
+    expect((await server.inject({ url: '/studio/manifest.webmanifest', headers })).headers['content-type']).toContain('application/manifest+json')
+    const worker = await server.inject({ url: '/studio/sw.js', headers })
+    expect(worker.headers['content-type']).toContain('javascript')
+    expect(worker.headers['cache-control']).toBe('no-store')
     expect((await server.inject({ url: '/studio/escape.js', headers })).statusCode).toBe(404)
     expect((await server.inject({ url: '/studio/%2e%2e/secret.js', headers })).statusCode).toBe(404)
   })

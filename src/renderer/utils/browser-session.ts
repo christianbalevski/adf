@@ -1,8 +1,27 @@
 import { useSyncExternalStore } from 'react'
 
+export function isStandaloneBrowser(): boolean {
+  return !!globalThis.matchMedia?.('(display-mode: standalone)').matches ||
+    (globalThis.navigator as Navigator & { standalone?: boolean })?.standalone === true
+}
+
+/** Installed Studio leaves agent banners to the OS. Keep the shared preference intact. */
+export function supportsAgentToasts(): boolean {
+  return typeof window === 'undefined' || window.adfApi?.platform !== 'web' || !isStandaloneBrowser()
+}
+
+export interface BrowserPushStatus {
+  publicKey: string
+  enabled: boolean
+  previews: boolean
+}
+
 export interface BrowserSessionControls {
   busy: boolean
   signOut: () => Promise<void>
+  pushUnavailable?: string
+  push?: (action: 'status' | 'enable' | 'disable' | 'previews', value?: boolean) => Promise<BrowserPushStatus>
+  shareFile?: (filePath: string) => Promise<File>
 }
 
 // The browser bootstrap and Studio have separate React roots. Share only the

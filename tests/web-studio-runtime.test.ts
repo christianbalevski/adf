@@ -57,6 +57,7 @@ it('opens, reads and edits an agent through the shared Studio handlers without E
     expect(await invoke(IPC.APP_GET_VERSION)).toBe('0.0.0-test')
     expect(await invoke(IPC.FILE_OPEN, [{ filePath }])).toMatchObject({ success: true, filePath })
     expect(await invoke(IPC.FILE_GET_CURRENT)).toMatchObject({ filePath, agentRunning: false })
+    expect(await invoke(IPC.DOC_GET_INBOX, [null])).toMatchObject({ inbox: { counts: { unread: 0 } } })
     expect(await invoke(IPC.FILE_GET_CURRENT, [], 'browser-runtime-tab-2')).toMatchObject({ filePath: null })
     expect(await invoke(IPC.DOC_SET_DOCUMENT, [{ content: '# Edited in browser' }])).toMatchObject({ success: true })
     // The daemon must recognize the writer so it does not echo saves as
@@ -102,6 +103,9 @@ it('opens, reads and edits an agent through the shared Studio handlers without E
     await server.close()
     unwire()
     for (const agent of runtime.listAgents()) await runtime.unloadAgent(agent.id, { mode: 'immediate' }).catch(() => {})
+    // Stopping the agent can leave the document open for a disconnected
+    // browser. Release its SQLite handle before removing the fixture on Windows.
+    runtime.closeDocument(filePath, 'released')
     rmSync(directory, { recursive: true, force: true })
   }
 }, 30_000)

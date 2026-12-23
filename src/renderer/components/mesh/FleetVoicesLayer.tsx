@@ -1,3 +1,4 @@
+import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useStoreApi } from '@xyflow/react'
 import { useMeshStore } from '../../stores/mesh.store'
@@ -97,7 +98,8 @@ export const FleetVoicesLayer = memo(function FleetVoicesLayer({
 }: {
   terrains: VoiceTerrain[]
 }) {
-  const voicesOn = useFleetStore((s) => s.voicesOverride ?? s.lens === 'terrain')
+  const compact = useCompactWebLayout()
+  const voicesOn = useFleetStore((s) => s.voicesOverride ?? (!compact && s.lens === 'terrain'))
   // Off, nothing below is subscribed or computed.
   return voicesOn ? <VoiceChips terrains={terrains} /> : null
 })

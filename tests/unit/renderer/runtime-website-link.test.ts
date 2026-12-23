@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ConnectionsView, RuntimeView } from '../../../src/shared/types/connection.types'
-import { openRuntimeWebsiteLink, resolveRuntimeWebsiteLink } from '../../../src/renderer/utils/runtime-website-link'
+import { openRuntimeWebsiteLink, resolveRuntimeWebsiteLink, runtimeWebsiteUrl } from '../../../src/renderer/utils/runtime-website-link'
 
 const local: RuntimeView = { id: 'local', kind: 'local', name: 'Local', url: null, state: 'connected' }
 const remote: RuntimeView = { id: 'remote:one', kind: 'remote', name: 'One', url: 'https://one.example:7386', state: 'connected' }
@@ -24,6 +24,27 @@ beforeEach(() => {
   vi.stubGlobal('window', { adfApi: api, location: { href: 'https://browser-host.example:7386/studio/', search: '' }, open: vi.fn() })
 })
 afterEach(() => vi.unstubAllGlobals())
+
+describe('generated Studio website links', () => {
+  it.each(['127.0.0.1', '0.0.0.0', '192.168.1.20', '::1'])('uses the PWA connection for a mesh server bound to %s', async (host) => {
+    api.platform = 'web'
+    window.location.href = 'https://computer.tail-example.ts.net:9443/studio/?tab=other'
+    const server = { host, running: true, port: 7399 }
+    servers.local = server
+    const site = 'http://computer.tail-example.ts.net:7399'
+    const path = '/agents/my%20agent/'
+    expect(runtimeWebsiteUrl(server, path)).toBe(site + path)
+    expect(runtimeWebsiteUrl(server, '/agents')).toBe(site + '/agents')
+    expect(await resolveRuntimeWebsiteLink(path, 'local')).toBe(site + path)
+    expect(server.host).toBe(host)
+  })
+
+  it('keeps desktop and explicitly selected remote addresses independent of the PWA host', () => {
+    expect(runtimeWebsiteUrl(servers.local, href)).toBe(`http://127.0.0.1:7295${href}`)
+    api.platform = 'web'
+    expect(runtimeWebsiteUrl(servers[remote.id], href, remote.url)).toBe(`http://one.example:7297${href}`)
+  })
+})
 
 describe('runtime-relative website navigation', () => {
   it('uses the view’s runtime and its mesh port for both local and remote links', async () => {

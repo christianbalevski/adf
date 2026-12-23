@@ -3,6 +3,22 @@ import { isRuntimeWebsiteLink, meshWebsiteUrl, resolveRelativeWebsiteLink } from
 import { runtimesOf } from '../stores/runtimes.store'
 import { apiFor } from './runtime-api'
 
+function connectionHost(url: string): string {
+  const connection = new URL(url)
+  if (!['http:', 'https:'].includes(connection.protocol)) throw new Error('The runtime connection address is unavailable.')
+  return connection.hostname
+}
+
+/** A browser's local runtime lives on the Studio host. Use the host the
+ * browser actually reached (including over Tailscale), with the mesh
+ * server's own protocol and port. Explicit remote runtimes keep their URL. */
+export function runtimeWebsiteUrl(server: { host: string; port: number }, path: string, remoteUrl?: string | null): string {
+  if (!remoteUrl && typeof window !== 'undefined' && window.adfApi?.platform === 'web') {
+    return meshWebsiteUrl({ ...server, host: connectionHost(window.location.href) }, path)
+  }
+  return meshWebsiteUrl(server, path, remoteUrl)
+}
+
 /** Resolve against the view's explicit runtime, freshly at activation time. */
 export async function resolveRuntimeWebsiteLink(href: string, runtimeId: RuntimeId): Promise<string> {
   if (!isRuntimeWebsiteLink(href)) return href
@@ -14,19 +30,10 @@ export async function resolveRuntimeWebsiteLink(href: string, runtimeId: Runtime
   const runtime = runtimesOf(connections).find((r) => r.id === runtimeId)
   if (!runtime || runtime.state !== 'connected') throw new Error('Connect to this document’s runtime to open its website.')
   if (!server?.running) throw new Error('The runtime’s website server is off. Turn it on in Settings › Networking.')
-  if (runtime.kind === 'remote' && !runtime.url) throw new Error('The remote runtime address is unavailable.')
-  // Browser Studio's "local" runtime is local to its server, not necessarily
-  // to the browser. Reach that server using the browser's connection hostname.
-  const remoteUrl = runtime.kind === 'remote' ? runtime.url : window.adfApi.platform === 'web' ? window.location.href : null
-  let host = server.host
-  if (remoteUrl) {
-    const connection = new URL(remoteUrl)
-    if (!['http:', 'https:'].includes(connection.protocol)) throw new Error('The runtime connection address is unavailable.')
-    // A bind address can be a LAN IP even when this client connects over
-    // Tailscale. Relative references always follow this client's connection.
-    host = connection.hostname
-  }
-  return resolveRelativeWebsiteLink(href, meshWebsiteUrl({ ...server, host }, '/agents/'))
+  if (runtime.kind !== 'remote') return resolveRelativeWebsiteLink(href, runtimeWebsiteUrl(server, '/agents/'))
+  if (!runtime.url) throw new Error('The remote runtime address is unavailable.')
+  // Relative references always follow the connection even for a LAN bind.
+  return resolveRelativeWebsiteLink(href, meshWebsiteUrl({ ...server, host: connectionHost(runtime.url) }, '/agents/'))
 }
 
 /** Keep the browser's user gesture across the asynchronous runtime lookup. */

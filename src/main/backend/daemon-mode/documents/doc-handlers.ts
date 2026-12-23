@@ -303,7 +303,9 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
 
   // --- Inbox, outbox ------------------------------------------------------------------
 
-  [IPC.DOC_GET_INBOX]: (ctx, _event, { status, limit }: InboxQuery = {}) => onOpenFile(ctx, 'Reading the open agent\'s inbox', { inbox: null } as { inbox: Inbox | null }, async (client, id): Promise<{ inbox: Inbox }> => {
+  [IPC.DOC_GET_INBOX]: (ctx, _event, query?: InboxQuery | null) => onOpenFile(ctx, 'Reading the open agent\'s inbox', { inbox: null } as { inbox: Inbox | null }, async (client, id): Promise<{ inbox: Inbox }> => {
+    // An omitted filter in the web IPC argument array arrives as JSON null.
+    const { status, limit } = query ?? {}
     const path = `/agents/${enc(id)}/inbox`
     const count = (status?: InboxMessage['status']) => client.request<{ count: number; counts?: InboxCounts }>('GET', path, { query: { countOnly: 1, status } })
     const [total, page] = await Promise.all([

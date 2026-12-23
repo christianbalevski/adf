@@ -1,3 +1,4 @@
+import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import { useMeshGraphStore } from '../../stores/mesh-graph.store'
@@ -26,12 +27,13 @@ export const FleetAlertBar = memo(function FleetAlertBar({
   /** Recall a named group — select its members and fly to them */
   onSelectGroup: (filePaths: string[]) => void
 }) {
+  const compact = useCompactWebLayout()
   const namedGroups = useFleetStore((s) => s.namedGroups)
   const setNamedGroups = useFleetStore((s) => s.setNamedGroups)
   const lens = useFleetStore((s) => s.lens)
   const voicesOverride = useFleetStore((s) => s.voicesOverride)
   const setVoicesOverride = useFleetStore((s) => s.setVoicesOverride)
-  const voicesOn = voicesOverride ?? lens === 'terrain'
+  const voicesOn = voicesOverride ?? (!compact && lens === 'terrain')
 
   // Collapsed-chip popovers (groups / needs-you) — one open at a time
   const [openMenu, setOpenMenu] = useState<'groups' | 'needs' | null>(null)
@@ -146,7 +148,7 @@ export const FleetAlertBar = memo(function FleetAlertBar({
   }, [queue.length])
 
   return (
-    <div className="absolute top-10 left-0 right-0 z-20 flex items-center gap-2 px-4 py-1.5 pointer-events-none">
+    <div data-fleet-alerts={compact || undefined} className="absolute top-10 left-0 right-0 z-20 flex items-center gap-2 px-4 py-1.5 pointer-events-none">
       {/* LEFT zone — fleet state counts + consumption; never shrinks or wraps */}
       <div className="flex items-center gap-2 px-2.5 py-1 rounded-full bg-white/85 dark:bg-neutral-900/85 backdrop-blur-sm border border-neutral-200 dark:border-neutral-800 shadow-sm pointer-events-auto select-none shrink-0 whitespace-nowrap">
         <span className="flex items-center gap-1 text-[11px] text-neutral-600 dark:text-neutral-300" title="Active agents">
@@ -220,7 +222,7 @@ export const FleetAlertBar = memo(function FleetAlertBar({
 
       {/* Collapsed groups dropdown — lives outside the scroll strip so its
           popover can hang below without being clipped */}
-      {Object.keys(namedGroups).length > 3 && (
+      {Object.keys(namedGroups).length > (compact ? 0 : 3) && (
         <div className="relative shrink-0 pointer-events-auto">
           <button
             onClick={() => setOpenMenu(openMenu === 'groups' ? null : 'groups')}
@@ -270,7 +272,7 @@ export const FleetAlertBar = memo(function FleetAlertBar({
           voices, burn leader. Overflow scrolls instead of wrapping. */}
       <div className="flex-1 min-w-0 overflow-x-auto [scrollbar-width:thin] flex items-center gap-2">
       {/* Named groups — click to recall, × to forget */}
-      {Object.keys(namedGroups).length > 0 && Object.keys(namedGroups).length <= 3 && (
+      {!compact && Object.keys(namedGroups).length > 0 && Object.keys(namedGroups).length <= 3 && (
         <div className="flex items-center gap-1 shrink-0 pointer-events-auto">
           {Object.entries(namedGroups).map(([name, members]) => (
             <span
@@ -344,7 +346,7 @@ export const FleetAlertBar = memo(function FleetAlertBar({
           className="flex items-center gap-1.5 shrink-0 pointer-events-auto rounded-full"
           style={needsFlashKey > 0 ? { animation: 'needsYouFlash 800ms ease-out' } : undefined}
         >
-          {queue.length <= 2 ? (
+          {!compact && queue.length <= 2 ? (
             <>
               <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400 shrink-0 select-none whitespace-nowrap">
                 Needs you ({queue.length})

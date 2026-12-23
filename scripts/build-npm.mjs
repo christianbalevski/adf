@@ -24,6 +24,7 @@ const rootPkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf-8'))
 const RUNTIME_DEPS = [
   'better-sqlite3', // native
   '@napi-rs/keyring', // native (OS keychain)
+  'web-push', // lazy ESM import, keep the library and its MPL license together
   'sqlite-vec', // loadable SQLite extension, per-platform optional deps
   '@modelcontextprotocol/sdk', // transports required from the SDK's own dir
   'gpt-tokenizer', // lazy createRequire

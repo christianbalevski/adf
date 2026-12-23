@@ -3,6 +3,7 @@ import type { EditorTab } from '../../stores/editor-tabs.store'
 import { useAppStore } from '../../stores/app.store'
 import { Tooltip } from '../common/Tooltip'
 import { ContextMenu, type ContextMenuItem } from '../common/ContextMenu'
+import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
 import { useKeyboardContextMenu } from '../../hooks/useKeyboardContextMenu'
 
 /**
@@ -27,6 +28,7 @@ interface Props {
   onClose: (path: string) => void
   onReload?: (path: string) => void
   chatTab?: ChatTabProps
+  markdownActions?: (element: HTMLSpanElement | null) => void
   /** The tab's right-click menu. `rename` turns the tab's label into a path field. */
   menuItems?: (tab: EditorTab, rename: () => void) => ContextMenuItem[]
   /** Commit a rename from the tab's path field; false keeps the field open. */
@@ -102,7 +104,9 @@ function RenameField({ path, onCommit, onCancel }: { path: string; onCommit: (to
   )
 }
 
-export function TabBar({ tabs, activeTabPath, onSelect, onClose, onReload, chatTab, menuItems, onRename }: Props) {
+export function TabBar({ tabs, activeTabPath, onSelect, onClose, onReload, chatTab, menuItems, onRename, markdownActions }: Props) {
+  const compact = useCompactWebLayout()
+  const [picker, setPicker] = useState<{ x: number; y: number } | null>(null)
   const computerMatchTab = useAppStore((s) => s.computerMatchTab)
   const setComputerMatchTab = useAppStore((s) => s.setComputerMatchTab)
   const [menu, setMenu] = useState<{ tab: EditorTab; x: number; y: number } | null>(null)
@@ -122,9 +126,34 @@ export function TabBar({ tabs, activeTabPath, onSelect, onClose, onReload, chatT
     setMenu({ tab, x: byKey ? r.left + 12 : e.clientX, y: byKey ? r.bottom : e.clientY })
   }, [tabs, menuItems]))
   if (tabs.length === 0 && !chatTab) return null
+  if (compact && chatTab) {
+    const selected = tabs.find(tab => tab.path === activeTabPath)
+    const title = (tab: EditorTab) => tab.kind === 'browser' ? 'Computer' : tab.path
+    const actions = selected && menuItems ? menuItems(selected, () => setRenaming(selected.path)) : []
+    if (selected?.kind === 'browser') {
+      actions.unshift({ label: computerMatchTab ? 'Use original screen size' : 'Fit computer to tab', onSelect: () => setComputerMatchTab(!computerMatchTab) })
+      if (onReload) actions.unshift({ label: 'Reload computer', onSelect: () => onReload(selected.path) })
+    }
+    if (chatTab.active && !tabs.length) return null
+    return <div className={chatTab.active ? 'phone-files' : 'phone-workspace'}>
+      {!chatTab.active && <button type="button" onClick={chatTab.onSelect}>Loops{chatTab.unread ? ' •' : ''}</button>}
+      {renaming && onRename ? <RenameField path={renaming} onCommit={to => onRename(renaming, to)} onCancel={() => setRenaming(null)} />
+        : <button type="button" className="phone-picker" aria-haspopup="menu" aria-label="Open files" aria-expanded={!!picker}
+          onClick={e => setPicker({ x: e.clientX, y: e.clientY })}>
+          <span title={selected && title(selected)}>{selected ? title(selected).split('/').pop() : 'Files'}</span>⌄
+        </button>}
+      {markdownActions && !renaming && <span ref={markdownActions} />}
+      {selected && actions.length > 0 && <button type="button" aria-label="File actions" aria-haspopup="menu"
+        onClick={e => setMenu({ tab: selected, x: e.clientX, y: e.clientY })}>•••</button>}
+      <ContextMenu position={picker} label="Open files" onClose={() => setPicker(null)} items={tabs.map(tab => ({
+        label: title(tab), hint: tab === selected ? 'Selected' : undefined, onSelect: () => onSelect(tab.path),
+      }))} />
+      <ContextMenu position={menu} label={selected && title(selected)} onClose={closeMenu} items={actions} />
+    </div>
+  }
 
   return (
-    <div className="relative flex h-9 items-stretch bg-surface-0 shrink-0">
+    <div data-editor-tabs className="relative flex h-9 items-stretch bg-surface-0 shrink-0">
       <span aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 h-px bg-hairline" />
       {chatTab && (
         <>
@@ -188,6 +217,7 @@ export function TabBar({ tabs, activeTabPath, onSelect, onClose, onReload, chatT
             <Tab
               key={tab.path}
               data-tab-path={tab.path}
+              data-selected={isActive || undefined}
               onClick={() => onSelect(tab.path)}
               onMouseDown={(e) => {
                 // Middle-click closes tab

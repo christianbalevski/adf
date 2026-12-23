@@ -13,7 +13,7 @@
 //   POST   /remote-access/pairing                  open the window (new 6-digit code)
 //   DELETE /remote-access/pairing                  close it
 //   POST   /remote-access/pairing/claims/:claimId  {allow} the owner's answer to a claim
-//   POST   /remote-access/tailscale-serve          {enabled} run tailscale serve (the owner confirmed)
+//   POST   /remote-access/tailscale-serve          {enabled, httpsPort?} run tailscale serve (the owner confirmed)
 //
 // Unauthenticated (the Host / Origin checks still apply), 404 while remote
 // access is off:
@@ -27,6 +27,7 @@ import { requireLocalCaller } from '../identity-routes'
 import { requireLocalProof } from './identity-import-routes'
 import { cleanDisplayName } from '../remote-access/config'
 import { NETWORK_ID } from '../remote-access/network-key'
+import { validHttpsPort } from '../../../shared/utils/tailscale-serve'
 import { RemoteAccessError, type RemoteAccessService } from '../remote-access/service'
 import type { ClientSessionRegistry } from '../client-sessions'
 import type { RemoteAccessPatch } from '../../../shared/types/remote-access.types'
@@ -165,7 +166,11 @@ export function registerRemoteAccessRoutes(server: FastifyInstance, ctx: DaemonR
     if (!s) return reply
     const enabled = isRecord(request.body) ? request.body.enabled : undefined
     if (typeof enabled !== 'boolean') return badRequest(reply, 'enabled must be a boolean')
-    try { return await s.setTailscaleServe(enabled) } catch (err) { return sendError(reply, err) }
+    const httpsPort = isRecord(request.body) ? request.body.httpsPort : undefined
+    if (httpsPort !== undefined && (!enabled || !validHttpsPort(httpsPort))) {
+      return badRequest(reply, 'httpsPort requires enabled=true and an integer from 1 to 65535.')
+    }
+    try { return await s.setTailscaleServe(enabled, httpsPort) } catch (err) { return sendError(reply, err) }
   })
 
   // --- unauthenticated -----------------------------------------------------------

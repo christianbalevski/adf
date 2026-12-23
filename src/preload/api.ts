@@ -820,7 +820,7 @@ export interface AdfApi {
   openRemotePairing: () => Promise<RemoteAccessResult>
   closeRemotePairing: () => Promise<RemoteAccessResult>
   /** `tailscale serve` for the daemon port, confirmed first with the exact command. */
-  setRemoteTailscaleServe: (enabled: boolean) => Promise<RemoteAccessResult & { output?: string }>
+  setRemoteTailscaleServe: (enabled: boolean, httpsPort?: number) => Promise<RemoteAccessResult & { output?: string }>
   onRemoteAccessChanged: (callback: (change: RemoteAccessChange) => void) => () => void
   // Settings → Connections (settings-scopes.md §5). No token reaches the renderer.
   /** The runtimes this window can use, and the one it uses. */

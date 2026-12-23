@@ -371,7 +371,7 @@ export function registerRemoteAccessHandlers(deps: RemoteAccessIpcDeps): RemoteA
   ipcMain.handle(IPC.REMOTE_ACCESS_DEVICE_REMOVE, mainOnly(IPC.REMOTE_ACCESS_DEVICE_REMOVE, refused, (id: unknown) => host.removeDevice(id)))
   ipcMain.handle(IPC.REMOTE_ACCESS_PAIRING_OPEN, watching(mainOnly(IPC.REMOTE_ACCESS_PAIRING_OPEN, refused, () => host.openPairing())))
   ipcMain.handle(IPC.REMOTE_ACCESS_PAIRING_CLOSE, mainOnly(IPC.REMOTE_ACCESS_PAIRING_CLOSE, refused, () => host.closePairing()))
-  ipcMain.handle(IPC.REMOTE_ACCESS_TAILSCALE_SERVE, mainOnly(IPC.REMOTE_ACCESS_TAILSCALE_SERVE, refused, (enabled: unknown) => host.tailscaleServe(enabled)))
+  ipcMain.handle(IPC.REMOTE_ACCESS_TAILSCALE_SERVE, mainOnly(IPC.REMOTE_ACCESS_TAILSCALE_SERVE, refused, (enabled: unknown, httpsPort?: unknown) => host.tailscaleServe(enabled, httpsPort)))
 
   // --- Settings → Networking: the status card ---
   const reach = o.reach ?? new LanReach({ settingsDir: deps.settingsDir ?? null })

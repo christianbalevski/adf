@@ -223,7 +223,7 @@ import { useMcpRegistryStore } from '../../stores/mcp-registry.store'
 import { OpenAgentRuntimeProvider } from '../settings/settings-runtime'
 import { AgentProvidersList, ModelIdField, ProviderOptions, runtimeDefaultLabel } from './AgentProviders'
 import { useRuntime } from '../../stores/runtimes.store'
-import { meshWebsiteUrl } from '../../../shared/utils/agent-website-url'
+import { runtimeWebsiteUrl } from '../../utils/runtime-website-link'
 import { openApi, openSliceRuntime, useOpenRuntime } from '../../utils/runtime-api'
 
 // The config caches, one set per runtime (utils/config-caches.ts). Re-exported: SettingsPage busts them.
@@ -4201,7 +4201,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
           {/* URL preview */}
           {meshServerStatus.running && (() => {
             const derivedHandle = local.handle || (filePath ? filePath.replace(/.*[\\/]/, '').replace(/\.adf$/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') : 'agent')
-            const url = meshWebsiteUrl(meshServerStatus, `/agents/${encodeURIComponent(derivedHandle)}`, runtime?.kind === 'remote' ? runtime.url : null)
+            const url = runtimeWebsiteUrl(meshServerStatus, `/agents/${encodeURIComponent(derivedHandle)}`, runtime?.kind === 'remote' ? runtime.url : null)
             return (
               <div className="mt-1">
                 <label className="block text-xs text-neutral-500 dark:text-neutral-400 mb-0.5">Endpoint URL</label>

@@ -337,6 +337,26 @@ async function titleOf(): Promise<string> {
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
+describe('phone agent drawer', () => {
+  it.each([false, true])('lists each running agent once and prioritizes attention before work (approval pending: %s)', async pending => {
+    await page('local', pending ? { approvals: { panel: false } } : {})
+    const { useBackgroundAgentsStore } = await import('../../../src/renderer/stores/background-agents.store')
+    useBackgroundAgentsStore.getState().setAgents([
+      { filePath: AGENT_1.path, handle: 'agent-1', state: pending ? 'active' : 'idle' },
+      { filePath: AGENT_2.path, handle: 'agent-2', state: 'idle', activeLoops: pending ? 0 : 1 },
+    ])
+    const { Sidebar } = await import('../../../src/renderer/components/layout/Sidebar')
+    const html = renderToStaticMarkup(<Sidebar overlay />)
+    expect(html).toContain('All folders')
+    expect(html).toContain('phone-running')
+    expect(html.match(/data-sidebar-agent-row=/g)).toHaveLength(2)
+    expect(html).toContain('Actions for agent-1')
+    expect(html.indexOf('Actions for agent-2')).toBeGreaterThan(-1)
+    expect(html.indexOf('Actions for agent-2')).toBeLessThan(html.indexOf('Actions for agent-1'))
+    expect(html).not.toContain('aria-label="Stop agent"')
+  })
+})
+
 describe('This computer only: the pre-multi-runtime render (d00491a0)', () => {
   for (const surface of SURFACES) {
     const variants: Variant[] = WRITE ? ['none'] : ['none', 'local']

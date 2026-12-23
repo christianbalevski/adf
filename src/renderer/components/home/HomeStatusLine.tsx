@@ -1,4 +1,6 @@
 import { useMemo, useState } from 'react'
+import { useCompactNavigationStore } from '../../stores/compact-navigation.store'
+import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
 import { useAppStore } from '../../stores/app.store'
 import { useAgentStore } from '../../stores/agent.store'
 import { openAgentKey, useOpenAgentKey } from '../../utils/runtime-api'
@@ -34,6 +36,7 @@ type Detail = 'running' | 'failing'
  * there is nothing to count before.
  */
 export function HomeStatusLine({ data }: { data: DashboardData }) {
+  const compact = useCompactWebLayout()
   const { quick, providerTests, agentStats, loading } = data
   const openSettingsAt = useAppStore((s) => s.openSettingsAt)
   const setShowMeshGraph = useAppStore((s) => s.setShowMeshGraph)
@@ -84,7 +87,7 @@ export function HomeStatusLine({ data }: { data: DashboardData }) {
 
   return (
     <div>
-      <div className="flex flex-wrap items-center gap-x-1 gap-y-1 text-[12.5px] text-[var(--adf-ui-text-muted)]">
+      <div data-home-stats={compact || undefined} className="flex flex-wrap items-center gap-x-1 gap-y-1 text-[12.5px] text-[var(--adf-ui-text-muted)]">
         <Segment loading={loading.agentStats}>
           <Link onClick={() => setShowMeshGraph(true)} label="Open Mesh">
             <strong className="font-semibold text-[var(--adf-ui-text)]">{total}</strong> {total === 1 ? 'agent' : 'agents'}
@@ -95,7 +98,7 @@ export function HomeStatusLine({ data }: { data: DashboardData }) {
           {running === 0
             ? <><strong className="font-semibold text-[var(--adf-ui-text)]">0</strong> running</>
             : (
-              <Link onClick={() => toggle('running')} pressed={detail === 'running'} label="Show the running agents">
+              <Link onClick={() => compact ? useCompactNavigationStore.getState().setPanel('agents') : toggle('running')} pressed={compact ? undefined : detail === 'running'} label="Show the running agents">
                 <strong className="font-semibold text-[var(--adf-ui-text)]">{running}</strong> running
               </Link>
             )}
@@ -144,6 +147,7 @@ export function HomeStatusLine({ data }: { data: DashboardData }) {
         <span className="flex-1" />
         <button
           type="button"
+          data-home-mesh
           onClick={() => setShowMeshGraph(true)}
           className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[12px] text-[var(--adf-ui-text-muted)] transition-colors hover:bg-[var(--adf-ui-surface-hover)] hover:text-[var(--adf-ui-text)]"
         >

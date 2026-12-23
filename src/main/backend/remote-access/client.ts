@@ -102,8 +102,8 @@ export class RemoteAccessManagement {
     return this.call('POST', `/remote-access/pairing/claims/${enc(claimId)}`, { allow })
   }
 
-  tailscaleServe(enabled: boolean): Promise<{ tailscale: RemoteAccessStatus['tailscale']; output: string }> {
-    return this.call('POST', '/remote-access/tailscale-serve', { enabled }, undefined, 60_000)
+  tailscaleServe(enabled: boolean, httpsPort?: number): Promise<{ tailscale: RemoteAccessStatus['tailscale']; output: string }> {
+    return this.call('POST', '/remote-access/tailscale-serve', { enabled, httpsPort }, undefined, 60_000)
   }
 }
 
