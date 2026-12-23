@@ -17,13 +17,19 @@ import { createDispatch, createEvent } from '../../../src/shared/types/adf-event
  * stop, and retries streaming with the partial kept.
  * With its non-streaming fallback off, 2.1.309 also closes a partial without
  * the marker: it reports the API error, then a made-up content_block_stop,
- * message_delta with a null stop reason and an unmarked message_stop.
- * That attempt has no reply: ADF fails it as a transient provider error and
- * the executor's retry starts from ADF's own history.
+ * message_delta with a null stop reason and an unmarked message_stop, and the
+ * turn's result is an error.
  *
- * 2.1.248 sends no message_stop when it gives up (text-only: fallback only;
- * with a tool call ADF has not answered: the API error, then nothing), so
- * nothing here applies to it.
+ * 2.1.248 never marks a close. On a reset or early end it closes the partial
+ * with an unmarked message_stop (no API error first), then retries with a new
+ * message_start. On a stall it sends no message_stop (text-only: fallback only;
+ * with a tool call ADF has not answered: the API error, then nothing).
+ *
+ * A message_stop with neither a stop reason nor the marker is held until
+ * Claude Code's next move: a new message_start (retrying: fail), a clean
+ * result (kept: complete), or a call to a tool from it (kept, and waiting on
+ * ADF: complete). A failed attempt has no reply: ADF fails it as a transient
+ * provider error and the executor's retry starts from ADF's own history.
  */
 
 type Step = unknown | { type: '__do'; fn: (o: Options) => Promise<void> }
@@ -57,6 +63,8 @@ vi.mock('../../../src/main/providers/claude-subscription/claude-code', () => ({
 }))
 
 const { ClaudeSubscriptionProvider, closeAllClaudeSessions } = await import('../../../src/main/providers/claude-subscription/provider')
+const { ClaudeCodeSession } = await import('../../../src/main/providers/claude-subscription/session')
+const { logger } = await import('../../../src/main/utils/logger')
 
 const MODEL = 'claude-opus-5-5'
 const ev = (event: unknown, extra: Record<string, unknown> = {}) => ({ type: 'stream_event', parent_tool_use_id: null, event, ...extra })
@@ -136,8 +144,83 @@ const unmarkedCloseAfterError = (): Step[] => [
   ev({ type: 'content_block_stop', index: 0 }, { api_message_id: 'msg_stream' }),
   ev({ type: 'message_delta', delta: { stop_reason: null }, usage: { output_tokens: 1 } }, { api_message_id: 'msg_stream' }),
   ev({ type: 'message_stop' }, { api_message_id: 'msg_stream' }),
-  { type: 'result', subtype: 'success', is_error: false, result: 'API Error: boom' },
+  { type: 'result', subtype: 'success', is_error: true, result: 'API Error: boom' },
 ]
+
+/**
+ * 2.1.248 reset/early end (real binary, fake API). The partial is closed with an
+ * unmarked message_stop and no API error; then api_retry and the retry's own
+ * message_start, which ends the session here (ADF fails at it).
+ */
+function cutOff248(kind: 'text-open' | 'text-closed' | 'thinking' | 'tool-unfinished'): Step[] {
+  const start = ev({ type: 'message_start', message: { id: 'msg_cut', usage: { input_tokens: 5 } } })
+  const text = [
+    ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }),
+    ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'partial-' } }),
+    ev({ type: 'content_block_stop', index: 0 }),
+  ]
+  const body = kind === 'thinking' ? [
+    ev({ type: 'content_block_start', index: 0, content_block: { type: 'thinking', thinking: '' } }),
+    ev({ type: 'content_block_delta', index: 0, delta: { type: 'thinking_delta', thinking: 'partial-thought' } }),
+    ev({ type: 'content_block_stop', index: 0 }),
+  ] : kind === 'tool-unfinished' ? [
+    ...text,
+    ev({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'toolu_partial', name: 'mcp__adf__fs_read' } }),
+    ev({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"comm' } }),
+    ev({ type: 'content_block_stop', index: 1 }),
+    ev({ type: 'message_delta', delta: { stop_reason: null } }),
+  ] : kind === 'text-closed' ? [...text, ev({ type: 'message_delta', delta: { stop_reason: null } })] : text
+  return [
+    start, ...body,
+    ev({ type: 'message_stop' }),
+    { type: 'system', subtype: 'api_retry', attempt: 1, error: 'unknown' },
+    ...normal('msg_cc_retry', 'claude code retry reply'),
+    success,
+  ]
+}
+
+/**
+ * A clean reply with a complete tool call but no message_delta (2.1.248 and
+ * 2.1.309, real binaries): Claude Code calls the tool as its block ends, sends
+ * an unmarked message_stop, and then waits on ADF's answer. `callFirst: false`
+ * delivers the call after the stop instead.
+ */
+function cleanToolNoDelta(callFirst = true): Step[] {
+  let answered: Promise<unknown> = Promise.resolve()
+  const call = doStep(async (o) => { answered = callTool(o, 'toolu_nd', 'real.txt'); await new Promise((r) => setTimeout(r, 5)) })
+  return [
+    ev({ type: 'message_start', message: { id: 'msg_nd', usage: { input_tokens: 10 } } }),
+    ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }),
+    ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Reading. ' } }),
+    ev({ type: 'content_block_stop', index: 0 }),
+    ev({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'toolu_nd', name: 'mcp__adf__fs_read' } }),
+    ev({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"path":"real.txt"}' } }),
+    ev({ type: 'content_block_stop', index: 1 }),
+    ...(callFirst ? [call, ev({ type: 'message_stop' })] : [ev({ type: 'message_stop' }), call]),
+    doStep(async () => { await answered }),
+    ...normal('msg_after_nd', FULL),
+    success,
+  ]
+}
+
+/** A step that waits until the test releases it. */
+function gate(): { step: Step; release: () => void } {
+  let release = () => {}
+  const opened = new Promise<void>((r) => { release = r })
+  return { step: doStep(async () => { await opened }), release }
+}
+
+/** The session the provider starts next, to look at its hold. */
+function nextSession(): { held: () => unknown } {
+  let session: unknown
+  const start = ClaudeCodeSession.start.bind(ClaudeCodeSession)
+  vi.spyOn(ClaudeCodeSession, 'start').mockImplementationOnce(async (...args) => {
+    const s = await start(...args)
+    session = s
+    return s
+  })
+  return { held: () => (session as { held: unknown } | undefined)?.held }
+}
 
 /** A tool call ADF runs; once ADF answers it, the continuation (the turn's second request) is cut short. */
 const toolThenAbandon = (): Step[] => [
@@ -196,6 +279,7 @@ async function until(check: () => boolean, ms = 5000): Promise<void> {
 afterEach(() => {
   closeAllClaudeSessions()
   sdk.turns = []
+  vi.restoreAllMocks()
 })
 
 describe('claude-subscription abandoned stream', () => {
@@ -260,11 +344,100 @@ describe('claude-subscription abandoned stream', () => {
     }
   })
 
-  it('fails an unmarked close Claude Code reported an API error for (fallback off)', async () => {
+  it('fails an unmarked close whose turn ends in an error result (2.1.309, fallback off)', async () => {
     sdk.turns.push(unmarkedCloseAfterError())
     await expect(provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }] }))
-      .rejects.toMatchObject({ status: 500, message: expect.stringContaining('lost the response partway through') })
+      .rejects.toMatchObject({ status: 500, message: expect.stringContaining('API Error: boom') })
   })
+
+  for (const kind of ['text-open', 'text-closed', 'thinking', 'tool-unfinished'] as const) {
+    it(`fails a 2.1.248 ${kind} cut-off when Claude Code starts its retry`, async () => {
+      sdk.turns.push(cutOff248(kind))
+      await expect(provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }], tools: [fsRead] }))
+        .rejects.toMatchObject({ status: 500, message: expect.stringContaining('lost the response partway through') })
+    })
+  }
+
+  it('stores only the retry\'s reply after a 2.1.248 cut-off with an unfinished tool call, and runs no tool', async () => {
+    sdk.turns.push(cutOff248('tool-unfinished'), [...normal('msg_retry', FULL), success])
+    const { agent, events, assistantRows } = agentFor('cut-248-tool')
+    try {
+      await agent.executor.executeTurn(hi())
+      await until(() => assistantRows().length > 0)
+      expect(assistantRows()).toEqual([[{ type: 'text', text: FULL }]])
+      const loop = JSON.stringify(agent.workspace.getLoop())
+      expect(loop).not.toContain('partial-')
+      expect(loop).not.toContain('toolu_partial')
+      expect(events.filter((e) => e.type === 'tool_call_start')).toEqual([])
+    } finally {
+      await agent.disposeAsync({ mode: 'immediate' })
+    }
+  })
+
+  it('writes nothing from a held stop to the loop and runs none of its tools until Claude Code decides', async () => {
+    const g = gate()
+    const steps = cutOff248('tool-unfinished')
+    const stop = steps.findIndex((m) => (m as { event?: { type?: string } }).event?.type === 'message_stop')
+    sdk.turns.push([...steps.slice(0, stop + 1), g.step, ...steps.slice(stop + 1)], [...normal('msg_retry', FULL), success])
+    const { agent, events, assistantRows } = agentFor('held-quiet')
+    try {
+      const turn = agent.executor.executeTurn(hi())
+      await new Promise((r) => setTimeout(r, 50))
+      expect(assistantRows()).toEqual([])
+      expect(JSON.stringify(agent.workspace.getLoop())).not.toContain('partial-')
+      expect(events.filter((e) => e.type === 'tool_call_start')).toEqual([])
+      g.release()
+      await turn
+      await until(() => assistantRows().length > 0)
+      expect(assistantRows()).toEqual([[{ type: 'text', text: FULL }]])
+    } finally {
+      await agent.disposeAsync({ mode: 'immediate' })
+    }
+  })
+
+  it('ends a held stop at once on abort, leaving no hold behind', async () => {
+    const g = gate()
+    sdk.turns.push([...cutOff248('text-open').slice(0, 5), g.step, success])
+    const s = nextSession()
+    const abort = new AbortController()
+    const reply = provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }], signal: abort.signal })
+    await until(() => s.held() != null)
+    abort.abort()
+    // close() runs first in the abort handler, so the waiter gets its error.
+    await expect(reply).rejects.toThrow('Claude Code session closed.')
+    expect(s.held()).toBeNull()
+    g.release()
+  })
+
+  it('ends a held stop at once when the session closes, leaving no hold behind', async () => {
+    const g = gate()
+    sdk.turns.push([...cutOff248('text-open').slice(0, 5), g.step, success])
+    const s = nextSession()
+    const reply = provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }] })
+    await until(() => s.held() != null)
+    closeAllClaudeSessions()
+    await expect(reply).rejects.toThrow()
+    expect(s.held()).toBeNull()
+    g.release()
+  })
+
+  for (const callFirst of [true, false]) {
+    it(`keeps a clean reply with a tool call and no stop reason; the tool runs once (call ${callFirst ? 'before' : 'after'} the stop)`, async () => {
+      sdk.turns.push(cleanToolNoDelta(callFirst), [...normal('msg_next', FULL), success])
+      const { agent, events, assistantRows } = agentFor(`clean-tool-nodelta-${callFirst}`)
+      try {
+        await agent.executor.executeTurn(hi())
+        await until(() => assistantRows().some((c) => JSON.stringify(c).includes(FULL)))
+        expect(events.filter((e) => e.type === 'tool_call_start').map((e) => e.payload?.id)).toEqual(['toolu_nd'])
+        const blocks = agent.workspace.getLoop().flatMap((row) => row.content_json as Array<{ type: string; id?: string; tool_use_id?: string }>)
+        expect(blocks.filter((b) => b.type === 'tool_use' && b.id === 'toolu_nd')).toHaveLength(1)
+        expect(blocks.filter((b) => b.type === 'tool_result' && b.tool_use_id === 'toolu_nd')).toHaveLength(1)
+        expect(events.filter((e) => e.type === 'error')).toEqual([])
+      } finally {
+        await agent.disposeAsync({ mode: 'immediate' })
+      }
+    })
+  }
 
   it('retries a continuation cut short after a tool call from ADF\'s history: tool result once, reply once', async () => {
     sdk.turns.push(toolThenAbandon(), [...normal('msg_retry', FULL), success])
@@ -299,6 +472,15 @@ describe('claude-subscription abandoned stream', () => {
     sdk.turns.push([...normal('msg_nodelta', 'complete', null), success])
     const r = await provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }] })
     expect(r).toMatchObject({ id: 'msg_nodelta', stop_reason: 'end_turn', content: [{ type: 'text', text: 'complete' }] })
+  })
+
+  it('logs one line, without the reply text, when it keeps a reply that had no stop reason', async () => {
+    sdk.turns.push([...normal('msg_nodelta', 'secret reply text', null), success])
+    const info = vi.spyOn(logger, 'info')
+    await provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }] })
+    const lines = info.mock.calls.filter((c) => String(c[0]).includes('message_stop without a stop reason'))
+    expect(lines).toHaveLength(1)
+    expect(JSON.stringify(lines)).not.toContain('secret reply text')
   })
 
   it('keeps a clean finish without a stop reason after an API error Claude Code reported for an earlier request in the turn', async () => {
