@@ -112,7 +112,8 @@ const PEER_FIREWALL_SCRIPT = [
   `nft add rule inet adf input ip saddr "$ip" accept`,
   `nft add rule inet adf input ip saddr "$own" ct state new drop`,
 ].join('; ')
-const NOVNC_PORT_BASE = 36080
+// Must stay below the ephemeral range (Linux and the podman machine start at 32768).
+const NOVNC_PORT_BASE = 26580
 const NOVNC_CONTAINER_PORT = 6080
 /** Browser watcher cadence: a few fast polls right after start, then slow.
  *  Each poll is a `podman exec` round-trip into the VM (0.3-1.5s). */
@@ -2187,7 +2188,7 @@ export class PodmanService extends EventEmitter {
         // Visible browser: publish noVNC to host loopback (ports are fixed at
         // create time) and give every process a display to render on. Any
         // automation stack (MCP server, compute_exec script) inherits DISPLAY.
-        const hostPort = await this.allocateNovncPort()
+        const hostPort = await this.allocateNovncPort(record)
         runArgs.push('-p', `127.0.0.1:${hostPort}:${NOVNC_CONTAINER_PORT}`)
         runArgs.push('--label', `${NOVNC_PORT_LABEL}=${hostPort}`)
         runArgs.push('-e', 'DISPLAY=:99')
@@ -2196,7 +2197,6 @@ export class PodmanService extends EventEmitter {
         runArgs.push('-e', 'PUPPETEER_LAUNCH_OPTIONS={"headless":false,"defaultViewport":null,"args":["--no-sandbox","--test-type","--disable-dev-shm-usage","--start-maximized"]}')
         runArgs.push('-e', `PLAYWRIGHT_MCP_CDP_ENDPOINT=http://127.0.0.1:${BROWSER_CDP_PORT}`)
         runArgs.push('-e', 'ALLOW_DANGEROUS=true')
-        record.novncPort = hostPort
       }
       runArgs.push(prepared || image, 'sh', '-c', 'mkdir -p /workspace && exec sleep infinity')
       const createResult = await this.exec0(bin, runArgs)
@@ -2421,8 +2421,9 @@ export class PodmanService extends EventEmitter {
    * Allocate a free host loopback port for a new container's noVNC publish.
    * Skips ports reserved by any managed container's label (including stopped
    * containers, whose ports rebind on start) before probing bind-freeness.
+   * Claims the port on `record` with no await between the check and the claim.
    */
-  private async allocateNovncPort(): Promise<number> {
+  private async allocateNovncPort(record: ContainerRecord): Promise<number> {
     const reserved = new Set<number>()
     for (const { novncPort } of this._records.values()) {
       if (novncPort != null) reserved.add(novncPort)
@@ -2442,7 +2443,10 @@ export class PodmanService extends EventEmitter {
     }
     for (let p = NOVNC_PORT_BASE; p < NOVNC_PORT_BASE + 200; p++) {
       if (reserved.has(p)) continue
-      if (await isHostPortFree(p, '127.0.0.1')) return p
+      if (await isHostPortFree(p, '127.0.0.1') && ![...this._records.values()].some((r) => r.novncPort === p)) {
+        record.novncPort = p
+        return p
+      }
     }
     throw new Error('No free port available for the container browser display')
   }
