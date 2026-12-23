@@ -8,7 +8,7 @@
 //   POST   /files/clone                clone with selected tables + clone-fixup
 //   POST   /files/relocate             accept-relocate into the agents folder
 //   POST   /files/save-as              shareable copy to another path on this host
-//   GET    /files/snapshot             snapshot bytes: share (identity-free) or export (local proof)
+//   GET    /files/snapshot             snapshot bytes: share (identity-free, with or without history) or export (local proof)
 //   POST   /files/import               octet-stream upload of an .adf into a tracked folder
 //   GET    /agents/:id/export          consistent snapshot of an agent's file (SQLite backup API; local proof)
 //   GET    /agents/:id/files/meta      internal file metadata, no content
@@ -39,6 +39,10 @@ import type { DaemonRouteContext } from './index'
 import { resolveAgentWorkspace } from './agent-resolver'
 import { requireLocalCaller } from '../identity-routes'
 import { requireLocalProof } from './identity-import-routes'
+import type { ShareContents } from '../../../shared/types/ipc.types'
+import { shareLineageSigner, type SignShareLineage } from '../../adf/share-lineage'
+import { ShareOmitError } from '../../adf/share-tables'
+import { parseShareOmit } from '../../../shared/utils/share-tables'
 
 const MIB = 1024 * 1024
 const EXPORT_WHAT = 'A full export of an agent file (its identity and keys) can be downloaded'
@@ -171,16 +175,23 @@ export function registerFileRoutes(server: FastifyInstance, ctx: DaemonRouteCont
     try { return await files.relocate(request.body?.path) } catch (err) { return fail(reply, err) }
   })
 
+  const signLineage = shareLineageSigner(ctx.options.identity?.service)
+
   // Studio's "Save a copy…": the identity-free share snapshot only. A full
   // copy on this host would be a twin of the agent (same config.id and DID).
-  server.post<{ Body: { path?: unknown; destPath?: unknown; mode?: unknown; overwrite?: unknown } | undefined }>('/files/save-as', async (request, reply) => {
+  server.post<{ Body: { path?: unknown; destPath?: unknown; mode?: unknown; contents?: unknown; lineage?: unknown; omit?: unknown; overwrite?: unknown } | undefined }>('/files/save-as', async (request, reply) => {
     const body = request.body ?? {}
     if (body.mode !== undefined && body.mode !== 'share') {
       return reply.code(400).send({ error: 'save-as writes the shareable copy only (mode share); download a full copy with GET /agents/{id}/export', code: 'export_not_supported' })
     }
     if (body.overwrite !== undefined && typeof body.overwrite !== 'boolean') return badRequest(reply, 'overwrite must be a boolean')
+    const contents = parseShareContents(body.contents)
+    if (!contents) return badRequest(reply, SHARE_CONTENTS_REFUSAL)
+    if (body.lineage !== undefined && typeof body.lineage !== 'boolean') return badRequest(reply, 'lineage must be a boolean')
+    const omit = parseShareOmit(body.omit)
+    if (!omit) return badRequest(reply, SHARE_OMIT_REFUSAL)
     try {
-      return await files.saveAs(body.path, body.destPath, body.overwrite === true)
+      return await files.saveAs(body.path, body.destPath, body.overwrite === true, contents, body.lineage ? signLineage : undefined, omit)
     } catch (err) {
       return fail(reply, err)
     }
@@ -195,16 +206,25 @@ export function registerFileRoutes(server: FastifyInstance, ctx: DaemonRouteCont
     requireLocalCaller(request, reply, ctx.localAccess, EXPORT_WHAT)
     && requireLocalProof(request, reply, ctx.localAccess.localProof ?? null, EXPORT_PROOF_REFUSAL)
 
-  server.get<{ Querystring: { path?: string; mode?: string; includeSecrets?: string } }>('/files/snapshot', async (request, reply) => {
+  server.get<{ Querystring: { path?: string; mode?: string; contents?: string; lineage?: string; omit?: string; includeSecrets?: string } }>('/files/snapshot', async (request, reply) => {
     const mode = parseMode(request.query.mode, 'share')
     if (!mode) return badRequest(reply, 'mode must be share or export')
+    const contents = parseShareContents(request.query.contents)
+    if (!contents) return badRequest(reply, SHARE_CONTENTS_REFUSAL)
+    if (request.query.contents && mode !== 'share') return badRequest(reply, 'contents applies to mode share only')
+    const lineage = parseBool(request.query.lineage)
+    if (lineage === null) return badRequest(reply, 'lineage must be true or false')
+    if (lineage && mode !== 'share') return badRequest(reply, 'lineage applies to mode share only')
+    const omit = parseShareOmit(parseJson(request.query.omit))
+    if (!omit) return badRequest(reply, SHARE_OMIT_REFUSAL)
+    if (omit.length > 0 && mode !== 'share') return badRequest(reply, 'omit applies to mode share only')
     const includeSecrets = parseBool(request.query.includeSecrets)
     if (includeSecrets === null) return badRequest(reply, 'includeSecrets must be true or false')
     if (includeSecrets && mode !== 'export') return badRequest(reply, 'includeSecrets applies to mode export only')
     if (mode === 'export' && !exportAllowed(request, reply)) return reply
     try {
       const filePath = await files.adfPath(request.query.path)
-      return await sendSnapshot(reply, filePath, mode, includeSecrets)
+      return await sendSnapshot(reply, filePath, mode, { includeSecrets, contents, signLineage: lineage ? signLineage : undefined, omit })
     } catch (err) {
       return fail(reply, err)
     }
@@ -215,7 +235,7 @@ export function registerFileRoutes(server: FastifyInstance, ctx: DaemonRouteCont
     if (includeSecrets === null) return badRequest(reply, 'includeSecrets must be true or false')
     if (!exportAllowed(request, reply)) return reply
     try {
-      return await sendSnapshot(reply, await files.resolveAgentFile(request.params.id), 'export', includeSecrets)
+      return await sendSnapshot(reply, await files.resolveAgentFile(request.params.id), 'export', { includeSecrets })
     } catch (err) {
       return fail(reply, err)
     }
@@ -464,11 +484,17 @@ export function registerFileRoutes(server: FastifyInstance, ctx: DaemonRouteCont
   })
 }
 
-async function sendSnapshot(reply: FastifyReply, filePath: string, mode: SnapshotMode, includeSecrets = false): Promise<FastifyReply> {
-  const snapshot = await snapshotToTemp(filePath, mode, { includeSecrets })
+async function sendSnapshot(reply: FastifyReply, filePath: string, mode: SnapshotMode, opts: { includeSecrets?: boolean; contents?: ShareContents; signLineage?: SignShareLineage; omit?: string[] }): Promise<FastifyReply> {
+  const { includeSecrets = false, contents = 'full', signLineage, omit = [] } = opts
+  const snapshot = await snapshotToTemp(filePath, mode, { includeSecrets, contents, signLineage, omit })
   if (mode === 'export') {
     console.log(`[FileRoutes] Exported ${filePath} to a local caller ${includeSecrets ? 'with its plain secrets (includeSecrets)' : `without its plain secrets (${snapshot.secretsRemoved} row(s) left out)`}`)
     reply.header('X-ADF-Export-Secrets', includeSecrets ? 'included' : 'removed').header('Cache-Control', 'no-store')
+  } else {
+    // A client that asked for a copy without history checks this: a daemon
+    // from before `contents` ignores the parameter and sends no header.
+    reply.header('X-ADF-Share-Contents', contents).header('X-ADF-Share-Lineage', snapshot.lineage ? 'signed' : 'none')
+      .header('X-ADF-Share-Omitted', String(omit.length))
   }
   return reply
     .header('Content-Type', 'application/octet-stream')
@@ -485,6 +511,22 @@ function attachment(name: string): string {
 function parseMode(raw: unknown, fallback: SnapshotMode): SnapshotMode | null {
   if (raw === undefined || raw === null || raw === '') return fallback
   return raw === 'share' || raw === 'export' ? raw : null
+}
+
+const SHARE_OMIT_REFUSAL = 'omit must be a JSON array of table names'
+
+/** A JSON query value: undefined when absent, null when it does not parse. */
+function parseJson(raw: unknown): unknown {
+  if (raw === undefined || raw === '') return undefined
+  try { return JSON.parse(String(raw)) } catch { return null }
+}
+
+const SHARE_CONTENTS_REFUSAL = 'contents must be agent (no history) or full (with history)'
+
+/** Absent is `full`, what clients from before the parameter get; null for an unknown value. */
+function parseShareContents(raw: unknown): ShareContents | null {
+  if (raw === undefined || raw === '') return 'full'
+  return raw === 'agent' || raw === 'full' ? raw : null
 }
 
 /** 'true' / 'false' / absent (false); null for anything else. */
@@ -555,6 +597,7 @@ function tooLarge(request: FastifyRequest, reply: FastifyReply, maxBytes: number
 
 function sendError(reply: FastifyReply, err: unknown) {
   if (err instanceof FileOpError) return reply.code(err.statusCode).send({ ...(err.details ?? {}), error: err.message, code: err.code })
+  if (err instanceof ShareOmitError) return reply.code(err.statusCode).send({ error: err.message, code: err.code })
   if (err instanceof TrackedDirError) return reply.code(err.statusCode).send({ ...(err.details ?? {}), error: err.message })
   if (err instanceof RuntimeLoopError) {
     return reply.code(err.statusCode).send({ ...(err.details ?? {}), error: err.message, ...(err.code ? { code: err.code } : {}) })
