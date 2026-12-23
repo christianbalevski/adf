@@ -276,11 +276,12 @@ type State = 'running' | 'awaiting_tools' | 'idle' | 'closed'
  * While a session is 'running' (a request of ours is in flight), Claude Code
  * must send some SDK message at least this often, or the session fails with a
  * transient error the executor retries. Waiting on ADF ('awaiting_tools':
- * tools, owner approval) and idleness are never limited. On Claude Code 2.1.309
- * the longest healthy silence found is 630 s (a stream that sends headers and
- * then nothing: a silent stream retry at 300 s, then the fallback's first ping
- * at 630 s). On 2.1.248, which has no fallback heartbeat, the same case is
- * silent for 600 s plus the fallback's run time, up to 900 s.
+ * tools, owner approval) and idleness are never limited. The longest healthy
+ * silence found is a stream that sends headers and then nothing: a silent
+ * stream retry at 300 s, then the non-streaming fallback at 600 s. On Claude
+ * Code 2.1.309 the fallback's first ping comes at 630 s. Without that
+ * heartbeat (2.1.248, or 2.1.309 with CLAUDE_ENABLE_BYTE_WATCHDOG=0) the
+ * fallback is cut at 300 s and the first message comes at about 900 s.
  */
 export const SILENCE_LIMIT_MS = 20 * 60_000
 
