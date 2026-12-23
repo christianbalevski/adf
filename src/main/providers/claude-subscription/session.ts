@@ -569,7 +569,11 @@ export class ClaudeCodeSession {
   private handle(msg: SDKMessage): void {
     switch (msg.type) {
       case 'stream_event':
-        if (msg.parent_tool_use_id === null) this.handleStreamEvent(msg.event as unknown as StreamEvent)
+        if (msg.parent_tool_use_id === null) {
+          // Undeclared in the SDK types: Claude Code (2.1.309) sets it on the
+          // message_stop it makes up when it gives up on a stalled stream.
+          this.handleStreamEvent(msg.event as unknown as StreamEvent, 'abandoned_blocks' in msg)
+        }
         return
       case 'assistant': {
         if (msg.parent_tool_use_id !== null) return
@@ -633,7 +637,7 @@ export class ClaudeCodeSession {
     }
   }
 
-  private handleStreamEvent(e: StreamEvent): void {
+  private handleStreamEvent(e: StreamEvent, abandoned: boolean): void {
     const cb = this.waiter?.callbacks
     switch (e.type) {
       case 'message_start': {
@@ -684,12 +688,24 @@ export class ClaudeCodeSession {
           if (typeof e.usage.cache_creation_input_tokens === 'number') this.builder.usage.cacheWrite = e.usage.cache_creation_input_tokens
         }
         return
-      case 'message_stop':
-        if (!this.builder) return
-        this.streamedIds.add(this.builder.id)
-        this.complete(this.builder)
+      case 'message_stop': {
+        const message = this.builder
+        if (!message) return
         this.builder = null
+        // Claude Code gave up on a stalled stream and made this stop up (no
+        // stop reason). What streamed is a partial it may already have run
+        // tools from; this attempt has no reply, so fail it (closing answers
+        // the tool calls it waits on) and let the retry start from ADF's own
+        // history. A stream that ends cleanly without a stop reason is not
+        // marked and stays a reply, as Claude Code treats it.
+        if (abandoned) {
+          this.fail(new ClaudeProviderError('Claude Code abandoned a stalled response.', 500))
+          return
+        }
+        this.streamedIds.add(message.id)
+        this.complete(message)
         return
+      }
       default:
         return
     }

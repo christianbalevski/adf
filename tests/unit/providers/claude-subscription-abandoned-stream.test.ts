@@ -1,0 +1,260 @@
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { createHeadlessAgent } from '../../../src/main/runtime/headless'
+import { createDispatch, createEvent } from '../../../src/shared/types/adf-event.types'
+
+/**
+ * Claude Code gives up on a streaming request that stalls after some output
+ * (about 300 s). The sequences below are what the real binaries produced
+ * against a fake API; the SDK is mocked here.
+ *
+ * 2.1.309: a made-up content_block_stop + message_stop with no message_delta,
+ * the message_stop marked `abandoned_blocks`. Text-only partial: it then runs
+ * a non-streaming fallback. Partial with a tool call: it has already run the
+ * tool (calls are made as each block ends), reports the API error after the
+ * stop, and retries streaming with the partial kept.
+ * That attempt has no reply: ADF fails it as a transient provider error and
+ * the executor's retry starts from ADF's own history.
+ *
+ * 2.1.248 sends no message_stop when it gives up (text-only: fallback only;
+ * with a tool call ADF has not answered: the API error, then nothing), so
+ * nothing here applies to it.
+ */
+
+type Step = unknown | { type: '__do'; fn: (o: Options) => Promise<void> }
+type Options = { mcpServers: Record<string, { instance: McpServer }> }
+const sdk = vi.hoisted(() => ({ turns: [] as Array<Step[]> }))
+/** A step that ends the Claude Code process (the query iterator finishes). */
+const EXIT = { type: '__exit' }
+const doStep = (fn: (o: Options) => Promise<void>) => ({ type: '__do', fn })
+
+vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
+  query: ({ prompt, options }: { prompt: AsyncIterable<unknown>; options: Options }) => {
+    const gen = (async function* () {
+      const inputs = prompt[Symbol.asyncIterator]()
+      while (!(await inputs.next()).done) {
+        const turn = sdk.turns.shift()
+        if (!turn) return
+        for (const m of turn) {
+          if (m === EXIT) return
+          if ((m as { type?: string }).type === '__do') { await (m as { fn: (o: Options) => Promise<void> }).fn(options); continue }
+          yield m
+        }
+      }
+    })()
+    return Object.assign(gen, { close: () => { void gen.return(undefined) } })
+  },
+}))
+
+vi.mock('../../../src/main/providers/claude-subscription/claude-code', () => ({
+  requireClaudeCode: async () => ({ path: '/fake/claude', version: '2.1.309' }),
+  claudeCodeEnv: (extra?: Record<string, string>) => ({ ...extra }),
+}))
+
+const { ClaudeSubscriptionProvider, closeAllClaudeSessions } = await import('../../../src/main/providers/claude-subscription/provider')
+
+const MODEL = 'claude-opus-5-5'
+const ev = (event: unknown, extra: Record<string, unknown> = {}) => ({ type: 'stream_event', parent_tool_use_id: null, event, ...extra })
+const assistant = (message: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
+  ({ type: 'assistant', parent_tool_use_id: null, uuid: `u-${String(message.id)}`, session_id: 's', message, ...extra })
+const success = { type: 'result', subtype: 'success', is_error: false, result: '' }
+const FULL = 'full reply'
+const STALLED = 'API Error: The response stopped arriving. The response above may be incomplete.'
+/** Claude Code's report that the stream stalled (model `<synthetic>`, `error`). */
+const stalledError = assistant({ id: 'synth-stalled', role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: STALLED }], stop_reason: 'stop_sequence' }, { error: 'server_error' })
+
+/** Claude Code calls ADF's tool handler, as it does when a tool_use block ends. Resolves when ADF answers. */
+function callTool(o: Options, toolUseId: string, path: string): Promise<{ isError?: boolean; content: Array<{ text?: string }> }> {
+  return (async () => {
+    const [clientSide, serverSide] = InMemoryTransport.createLinkedPair()
+    await o.mcpServers.adf.instance.connect(serverSide)
+    const client = new Client({ name: 'claude-code', version: '0' })
+    await client.connect(clientSide)
+    return await client.callTool({ name: 'fs_read', arguments: { path }, _meta: { 'claudecode/toolUseId': toolUseId } }) as never
+  })()
+}
+
+/** The partial that streamed before the stall. */
+function partial(id: string, tool: boolean): unknown[] {
+  return [
+    ev({ type: 'message_start', message: { id, usage: { input_tokens: 5 } } }),
+    ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }),
+    ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'partial-' } }),
+    ...(tool ? [
+      ev({ type: 'content_block_stop', index: 0 }),
+      ev({ type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'toolu_partial', name: 'mcp__adf__fs_read' } }),
+      ev({ type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"path":"partial.txt"}' } }),
+      ev({ type: 'content_block_stop', index: 1 }),
+    ] : []),
+  ]
+}
+/** 2.1.309's made-up close of an abandoned stream. */
+const abandonStop309 = (id: string, from: number) => [
+  ...(from === 0 ? [ev({ type: 'content_block_stop', index: 0 })] : []),
+  ev({ type: 'message_stop' }, { api_message_id: id, abandoned_blocks: { api_message_id: id, from_block_index: from } }),
+]
+
+/** Text-only partial, 2.1.309: abandoned, then the non-streaming fallback's whole reply. */
+const abandonedText309 = (): Step[] => [
+  ...partial('msg_stream', false), ...abandonStop309('msg_stream', 0),
+  assistant({ id: 'msg_fb', type: 'message', role: 'assistant', model: MODEL, content: [{ type: 'text', text: 'fallback reply' }], stop_reason: 'end_turn' }),
+  success,
+]
+
+/** Partial with a tool call, 2.1.309: tool called as its block ends, then abandoned. */
+function abandonedTool309(onToolResult: (r: Awaited<ReturnType<typeof callTool>>) => void): Step[] {
+  return [
+    ...partial('msg_stream', true),
+    doStep(async (o) => { void callTool(o, 'toolu_partial', 'partial.txt').then(onToolResult) }),
+    ...abandonStop309('msg_stream', 2),
+    stalledError,
+  ]
+}
+
+/** A normal streamed reply. `stop: null` = no message_delta at all, otherwise a clean finish. */
+function normal(id: string, text: string, stop: string | null = 'end_turn'): unknown[] {
+  return [
+    ev({ type: 'message_start', message: { id, usage: { input_tokens: 10 } } }),
+    ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } }),
+    ev({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text } }),
+    ev({ type: 'content_block_stop', index: 0 }),
+    ...(stop ? [ev({ type: 'message_delta', delta: { stop_reason: stop }, usage: { output_tokens: 3 } })] : []),
+    ev({ type: 'message_stop' }, { api_message_id: id }),
+    assistant({ id, role: 'assistant', model: MODEL, content: [{ type: 'text', text }], stop_reason: null }),
+  ]
+}
+
+/** A normal tool call; Claude Code calls the handler and continues once ADF answers. */
+function normalTool(id: string, toolUseId: string): Step[] {
+  return [
+    ev({ type: 'message_start', message: { id, usage: { input_tokens: 10 } } }),
+    ev({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: toolUseId, name: 'mcp__adf__fs_read' } }),
+    ev({ type: 'content_block_delta', index: 0, delta: { type: 'input_json_delta', partial_json: '{"path":"real.txt"}' } }),
+    ev({ type: 'content_block_stop', index: 0 }),
+    ev({ type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 3 } }),
+    ev({ type: 'message_stop' }, { api_message_id: id }),
+    doStep(async (o) => { await callTool(o, toolUseId, 'real.txt') }),
+    ...normal('msg_after_tool', FULL),
+    success,
+  ]
+}
+
+const provider = () => new ClaudeSubscriptionProvider({ providerId: 'test', displayName: 'Claude', modelId: MODEL })
+const fsRead = { name: 'fs_read', description: 'read', input_schema: { type: 'object', properties: { path: { type: 'string' } } } }
+const hi = () => createDispatch(createEvent({ type: 'chat', source: 'test', data: { message: { seq: 0, role: 'user', content_json: [{ type: 'text', text: 'hi' }], created_at: 1 } } }), { scope: 'agent' })
+
+/** The real executor and loop over the provider, with recovery fast enough for a unit test. */
+function agentFor(name: string) {
+  const p = provider()
+  vi.spyOn(p, 'validateConfig').mockResolvedValue({ valid: true })
+  const agent = createHeadlessAgent({ name, provider: p, profile: 'benchmark' })
+  const config = agent.workspace.getAgentConfig()!
+  const fast = { ...config, recovery: { auto_retry: true, max_attempts: 5, base_delay_ms: 5, max_delay_ms: 20 } }
+  agent.workspace.setAgentConfig(fast)
+  agent.executor.updateConfig(fast)
+  const events: Array<{ type: string; payload?: Record<string, unknown> }> = []
+  agent.executor.on('event', (e) => events.push(e))
+  const assistantRows = () => agent.workspace.getLoop().filter((row) => row.role === 'assistant').map((row) => row.content_json)
+  return { agent, events, assistantRows }
+}
+
+async function until(check: () => boolean, ms = 5000): Promise<void> {
+  const end = Date.now() + ms
+  while (!check()) {
+    if (Date.now() > end) throw new Error('timed out waiting')
+    await new Promise((r) => setTimeout(r, 10))
+  }
+}
+
+afterEach(() => {
+  closeAllClaudeSessions()
+  sdk.turns = []
+})
+
+describe('claude-subscription abandoned stream', () => {
+  it('fails the attempt as a transient provider error instead of returning the partial', async () => {
+    sdk.turns.push(abandonedText309())
+    const deltas: string[] = []
+    await expect(provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }], onTextDelta: (d) => deltas.push(d) }))
+      .rejects.toMatchObject({ status: 500, message: expect.stringContaining('abandoned a stalled response') })
+    // The partial had already been streamed live.
+    expect(deltas).toEqual(['partial-'])
+  })
+
+  it('stores only the retry\'s full reply, once, with no partial row', async () => {
+    sdk.turns.push(abandonedText309(), [...normal('msg_retry', FULL), success])
+    const { agent, events, assistantRows } = agentFor('abandoned-text')
+    try {
+      await agent.executor.executeTurn(hi())
+      await until(() => assistantRows().length > 0)
+      expect(assistantRows()).toEqual([[{ type: 'text', text: FULL }]])
+      expect(JSON.stringify(agent.workspace.getLoop())).not.toContain('partial-')
+      expect(String(events.find((e) => e.type === 'error')?.payload?.error)).toContain('Auto-recovery: retry 1/5')
+    } finally {
+      await agent.disposeAsync({ mode: 'immediate' })
+    }
+  })
+
+  it('ends the turn when the abandon is followed by nothing at all', async () => {
+    sdk.turns.push([...partial('msg_stream', false), ...abandonStop309('msg_stream', 0)])
+    await expect(provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }] }))
+      .rejects.toMatchObject({ status: 500 })
+  })
+
+  it('ends the turn when Claude Code exits right after the abandon', async () => {
+    sdk.turns.push([...partial('msg_stream', false), ...abandonStop309('msg_stream', 0), EXIT])
+    await expect(provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }] }))
+      .rejects.toMatchObject({ status: 500 })
+  })
+
+  it('answers the tool call Claude Code made from an abandoned partial and never hands it to ADF', async () => {
+    let toolResult: Awaited<ReturnType<typeof callTool>> | undefined
+    sdk.turns.push(abandonedTool309((r) => { toolResult = r }))
+    await expect(provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }], tools: [fsRead] }))
+      .rejects.toMatchObject({ status: 500 })
+    await until(() => toolResult !== undefined)
+    expect(toolResult).toMatchObject({ isError: true, content: [{ text: 'Cancelled.' }] })
+  })
+
+  it('runs only the retry\'s own tool call, once, and stores nothing from the partial', async () => {
+    sdk.turns.push(abandonedTool309(() => {}), normalTool('msg_tool', 'toolu_real'))
+    const { agent, events, assistantRows } = agentFor('abandoned-tool')
+    try {
+      await agent.executor.executeTurn(hi())
+      await until(() => assistantRows().some((c) => JSON.stringify(c).includes(FULL)))
+      const calls = events.filter((e) => e.type === 'tool_call_start').map((e) => e.payload?.id)
+      expect(calls).toEqual(['toolu_real'])
+      const loop = JSON.stringify(agent.workspace.getLoop())
+      expect(loop).not.toContain('toolu_partial')
+      expect(loop).not.toContain('partial-')
+      expect(assistantRows().at(-1)).toEqual([{ type: 'text', text: FULL }])
+    } finally {
+      await agent.disposeAsync({ mode: 'immediate' })
+    }
+  })
+
+  it('keeps a normal streamed reply unchanged', async () => {
+    sdk.turns.push([...normal('msg_ok', 'hello'), success])
+    const deltas: string[] = []
+    const r = await provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }], onTextDelta: (d) => deltas.push(d) })
+
+    expect(r).toMatchObject({ id: 'msg_ok', stop_reason: 'end_turn', content: [{ type: 'text', text: 'hello' }], usage: { input_tokens: 10, output_tokens: 3 } })
+    expect(deltas).toEqual(['hello'])
+  })
+
+  it('keeps a reply that finished cleanly without a stop reason, as Claude Code does', async () => {
+    sdk.turns.push([...normal('msg_nodelta', 'complete', null), success])
+    const r = await provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }] })
+    expect(r).toMatchObject({ id: 'msg_nodelta', stop_reason: 'end_turn', content: [{ type: 'text', text: 'complete' }] })
+  })
+
+  it('keeps a refusal Claude Code also reports as an API error (2.1.248)', async () => {
+    const refusalError = assistant({ id: 'synth-refusal', role: 'assistant', model: '<synthetic>', content: [{ type: 'text', text: 'API Error: refused' }], stop_reason: 'refusal' }, { error: 'invalid_request' })
+    const stream = normal('msg_refusal', 'refused text', 'refusal')
+    sdk.turns.push([...stream.slice(0, 4), refusalError, ...stream.slice(4)])
+    const r = await provider().createMessage({ system: 's', messages: [{ role: 'user', content: 'hi' }] })
+    expect(r).toMatchObject({ id: 'msg_refusal', stop_reason: 'end_turn', content: [{ type: 'text', text: 'refused text' }] })
+  })
+})
