@@ -19,7 +19,7 @@ ADF-managed Podman is the recommended configuration because Studio owns setup, l
 
 ### Shared Container (`adf-mcp`)
 
-The shared container starts on app launch and is always available when Podman is running. **Every MCP server runs here by default** — the ones an agent installs with `mcp_install` and the ones you add yourself in Settings alike. Host is a deliberate per-server choice in either case (or, for every server, the owner's explicit **MCP servers on the host**; see [below](#mcp-server-execution-location)), and the few curated registry servers that cannot work containerized declare it up front (see the [MCP integration guide](mcp-integration.md#run-location)).
+The shared container starts on app launch and is always available when Podman is running. **This is the default installation environment for local MCP servers without agent isolation** — the ones an agent installs with `mcp_install` and the ones you add yourself in Settings alike. Host is a deliberate per-server choice in either case (or, for every server, the owner's explicit **MCP servers on the host**; see [below](#mcp-server-execution-location)), and the few curated registry servers that cannot work containerized declare it up front (see the [MCP integration guide](mcp-integration.md#run-location)).
 
 - **Scope:** All agents share one container
 - **Workspace:** `/workspace/{agentId}/` — each agent gets its own directory
@@ -29,7 +29,7 @@ The shared container starts on app launch and is always available when Podman is
 
 ### Isolated Container (`adf-{name}-{shortid}`)
 
-A dedicated container per agent, created when `compute.enabled` is set to `true` in the agent's config.
+Setting `compute.enabled` to `true` makes a dedicated container available on demand. The first isolated command, transfer, MCP connection or Computer tab request starts it. An isolated MCP server that connects at startup counts as immediate use. Servers pinned to `shared` still run in `adf-mcp`. Loading an agent or reading its tool descriptions alone does not start a container.
 
 - **Scope:** One container per agent
 - **Workspace:** `/workspace/` — the agent owns the entire workspace
@@ -37,7 +37,96 @@ A dedicated container per agent, created when `compute.enabled` is set to `true`
 - **Network:** Network-isolated from other agents' containers (new containers only — see [Security Considerations](#security-considerations))
 - **Risk level:** Low — fully isolated from other agents and the host
 - **Lifecycle:** Container persists across agent restarts (stopped, not removed). Rebuild for a clean slate: the container is deleted and a fresh one is provisioned right away. If provisioning fails, the container list keeps a "Setup failed" row with the error; Rebuild retries, Remove clears it.
-- **Not ready yet:** the Computer tab opens in every state and says what the container is doing (setting up, starting, stopped, setup failed) until the desktop is up. The agent's `compute_exec` gets the same state in plain words instead of a shell error; a missing or stopped container is brought back on the next command, a failed one waits for Rebuild.
+- **Not ready yet:** the Computer tab opens in every state and says what the container is doing (setting up, starting, stopped, setup failed) until the desktop is up. The agent's `compute_exec` gets the same state in plain words instead of a shell error; a missing or stopped container is brought back on the next command. A failed setup is retried after the agent is reloaded or when you choose Rebuild.
+
+### Scheduling and idle shutdown
+
+Each Studio runtime or daemon schedules its agents together. Two isolated containers can start at once by default. Other starts wait in order. The shared MCP container runs independently and is never stopped by the idle policy. External containers and host commands are unaffected.
+
+After 15 minutes without use, ADF stops an isolated container only if Podman reports just its init and keepalive processes and no other runtime claims it. Commands, transfers, MCP servers, background processes and a running desktop keep the container alive. Uncertain process or ownership information defers shutdown. A stop preserves the writable filesystem. The next request starts the same container. Use `compute.browser: false` for headless workers that should be able to sleep between commands.
+
+Set these optional environment variables on the runtime process before launch. They apply on macOS, Windows and Linux.
+
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `ADF_COMPUTE_MAX_STARTS` | 2 | Concurrent isolated starts, from 1 to 64 |
+| `ADF_COMPUTE_MAX_RUNNING` | 0 | Maximum isolated environments admitted by this runtime, including starts in progress. Zero disables the cap. When full, stop an unused container or retry after idle shutdown. |
+| `ADF_COMPUTE_IDLE_MINUTES` | 15 | Idle interval in whole minutes, up to 1440. Zero disables automatic stops. |
+
+### Local environment image
+
+On first creation, ADF builds a local Podman image with the configured system packages and uv. New shared and per-agent containers reuse that image. The build starts with the configured base image and never reads a running container, agent workspace, credentials or MCP installations. Agent-specific pip packages remain in that agent's container. A change to the local base image ID or installation recipe selects a new image. An image older than seven days is rebuilt before a new container uses it, and Rebuild always reinstalls current packages. If an expired image cannot be refreshed, for example offline, ADF uses it as it is. ADF removes its replaced and expired images once no container uses them. Existing containers keep their current contents. If the builder is unavailable ADF installs the same dependencies inside each new container.
+
+### Warm pool
+
+Set `ADF_COMPUTE_WARM` to a number from 1 to 8 on the Studio or daemon process to reserve that many **unused** environments. The default is 0. A first isolated start primes the pool in the background. Further starts can claim a matching spare by atomic rename. ADF never recycles an assigned disk, even after an agent is removed. The shared MCP container stays separate. Agents that have already used compute keep their original disks, and starting one leaves the spares for new agents unless the running cap needs the room.
+
+The same start queue and running cap cover the pool. For example, with a cap of 5 and a pool of 2, three active agents leave room for two spares. Five leave no room. An in-progress spare can still take time to finish. A change of backend, image or package settings can cause a cold start instead. Idle shutdown applies to assigned environments. Unused spares stay warm until consumed or normal runtime shutdown, costing memory, disk and, for desktop containers, a loopback port. Start with one spare and measure the first command on **new** agents.
+
+Podman labels cannot change after creation. To recover the owner of a renamed spare, ADF stores its random label, assigned name and agent identity under the local runtime lease directory in `compute/`. Keep that directory with the machine. After an abrupt crash, a container still named `adf.spare.<uuid>` is never adopted by another runtime. Once all runtimes are stopped, remove leftover spares by their exact names with `podman rm -f <name>`. A VM spare also leaves a disk, see below. Never remove an assigned environment to empty the pool.
+
+### Firecracker and QEMU virtual machines
+
+Select exact agent IDs on the machine that runs ADF. Each selected agent has a persistent Linux guest with its own workspace, package caches, credentials and browser profile. Podman runs the supervisor and stores the disk. Commands, file transfers, isolated stdio MCP, sign-in callbacks and the Computer tab use a private control connection. Firecracker uses [vsock](https://github.com/firecracker-microvm/firecracker/blob/main/docs/vsock.md). QEMU uses a dedicated TAP interface in the supervisor network namespace. Shared MCP stays in `adf-mcp`. Per-server shared pins, HTTP MCP, external targets and host grants keep their existing routing. Check those grants separately. A VM startup failure never grants another execution target.
+
+**Prerequisites**
+
+Use a local Linux Podman engine with cgroups and space for the build plus a 4 GiB writable disk per VM. On macOS and Windows, check inside the Linux machine with `podman machine ssh 'ls -l /dev/kvm /dev/net/tun'`. The ADF process and Podman CLI must use the same engine. Set `CONTAINER_HOST` to select a dedicated local engine if needed.
+
+Choose one monitor explicitly. ADF checks the local supervisor image before launch. There is no automatic switch if a device is missing.
+
+| `ADF_FIRECRACKER_VMM` | Build arguments after `build.mjs` | Linux engine requirements |
+| --- | --- | --- |
+| `firecracker` (default) | `/path/to/firecracker /path/to/kernel` | Usable group-readable and writable KVM device. Nested virtualization on desktop hosts. |
+| `jailer` | `/path/to/firecracker /path/to/kernel /path/to/jailer` | KVM and permission to create device nodes, mount and chroot. Use a dedicated engine. |
+| `qemu` | `--qemu /path/to/kernel` | TAP, nftables and network namespaces even offline. Software CPU emulation works without KVM. Allow extra CPU time and size the pool conservatively. |
+
+Follow [Firecracker's setup instructions](https://github.com/firecracker-microvm/firecracker/blob/main/docs/getting-started.md) for verified Linux binaries matching the engine architecture. Use a compatible uncompressed arm64 kernel or x86_64 ELF vmlinux with built-in virtio block, net, vsock, ext4 and devtmpfs. QEMU on x86_64 requires virtio PCI and a PVH entry point or a bootable bzImage. Use the repository's Node version and dependencies. The script builds a clean context with the default compute packages, desktop and Mesa. Test on a disposable engine first.
+
+```sh
+export ADF_FIRECRACKER_VMM=jailer
+node scripts/firecracker/build.mjs /path/to/firecracker /path/to/kernel /path/to/jailer
+export ADF_FIRECRACKER_IMAGE=$(podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local)
+export ADF_FIRECRACKER_NETWORK=none
+npx tsx scripts/firecracker/smoke.ts
+export ADF_FIRECRACKER_AGENTS='full-agent-id-one,full-agent-id-two'
+export ADF_COMPUTE_WARM=1
+```
+
+On Windows with a WSL2 Podman machine, this PowerShell example uses QEMU without nested KVM.
+
+```powershell
+$env:ADF_FIRECRACKER_VMM = 'qemu'
+node scripts/firecracker/build.mjs --qemu C:\vm\kernel
+$env:ADF_FIRECRACKER_IMAGE = podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local
+$env:ADF_FIRECRACKER_NETWORK = 'none'
+npx tsx scripts/firecracker/smoke.ts
+$env:ADF_FIRECRACKER_AGENTS = 'full-agent-id-one,full-agent-id-two'
+$env:ADF_COMPUTE_WARM = '1'
+```
+
+Launch the runtime from the configured shell. Enable isolated compute on the agent. Leave the browser enabled for the desktop or disable it for headless work. The smoke test uses a new temporary identity, checks repeated stdio MCP requests, binary transfers, Chromium, a screenshot, noVNC HTTP and WebSocket traffic, and disk persistence after a restart. Cold Chromium startup on nested virtualization can take minutes. Warm spares preboot the guest only. The managed browser uses Mesa llvmpipe for software WebGL. The smoke test checks WebGL 1 and 2 pixel readback. Rendering speed depends on the CPU.
+
+For an optional OAuth test, set `ADF_SMOKE_DEX` to a local directory containing a verified Linux `dex` binary and its `web` assets for the engine architecture. For example, copy `/usr/local/bin/dex` and `/srv/dex/web` from the official `ghcr.io/dexidp/dex:v2.44.0` image. The smoke test runs a local Dex issuer with a disposable test identity, follows the authorization redirect through the MCP tunnel, exchanges the code over TLS and checks that the private token file survives restart. It needs no personal account. Hosted providers still need their own registered redirects and consent.
+
+**Network and isolation**
+
+- `none` is the default. There is no external route. QEMU keeps a private control link with the supervisor. Transfer or bake in offline packages. ADF forwards the desktop and sign-in callbacks through local loopback sockets, with no published Podman ports. Local users with access to loopback can reach the desktop while it is open.
+- Set `ADF_FIRECRACKER_NETWORK=public` before creating an agent for online installs, sign-in and browsing. Run the same smoke test in this mode to exercise HTTPS, npm and pip. This requires bridge networking, TAP, nftables, IPv4 forwarding and an IPv4 resolver on the engine. The supervisor permits outbound public IPv4 TCP, UDP and ICMP, DNS to the engine resolver, and return traffic. It blocks direct access to private, link-local and reserved ranges. Public services can receive data from the guest. DNS can expose internal names. Keep sensitive networks and secrets separate.
+- Each guest gets one vCPU and up to 2 GiB RAM, reserving 128 MiB below a configured Podman memory cap at creation. A 4 GiB cap is recommended for desktop work. Each transfer supports up to 256 MiB and 10,000 entries of regular files and directories. The supervisor has no shared npm or host directory mount. Both monitors run without effective capabilities. Firecracker disables its control API and keeps its seccomp filters. QEMU enables its process sandbox.
+- The [upstream jailer](https://github.com/firecracker-microvm/firecracker/blob/main/docs/jailer.md) must match the Firecracker version. The jailed mode creates a fresh chroot on tmpfs for every boot and exposes the kernel, guest disk and control socket directory there. It grants the supervisor additional setup privileges including `SYS_ADMIN`, `MKNOD`, `SYS_CHROOT`, `CHOWN` and `DAC_OVERRIDE`. Only pin trusted supervisor images. Podman supplies the namespace and cgroup limits. The jailer cannot configure host patching, CPU mitigations or separation between tenants. Review [upstream host requirements](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md) before deploying untrusted workloads.
+
+**Stopping**
+
+A stop ends the guest's programs, flushes its disk and then powers it off. This normally takes a few seconds and may take up to 60. If the guest does not confirm the flush in time, ADF stops it anyway and logs a warning that recent writes may be missing.
+
+**Upgrades and rollback**
+
+Each VM's disk is a Podman volume named `adf-disk-<uuid>`, separate from the supervisor container. To upgrade, build a new image, set `ADF_FIRECRACKER_IMAGE` to its ID and restart ADF. Each VM moves to the new image on its next start and keeps its disk. If the new image cannot boot the disk, ADF puts the previous VM back and reports its image ID, so do not delete the old image until your VMs have started. An upgrade replaces the supervisor, monitor and kernel. Packages and the control program inside the guest stay as they are on the disk. **Rebuild** in Settings gives the agent a new, empty disk from the current image.
+
+An upgrade is refused while another ADF runtime uses the VM. Monitor and network mode are pinned at creation. To change those, export needed data with `fs_transfer` under the original settings and remove the VM. Images and VMs built before disks were separate cannot be upgraded: export the data under the original image, then build a new image and VM.
+
+Removing a VM in Settings also deletes its disk. Removing the container with `podman rm` does not. List disks with `podman volume ls --filter label=io.adf.managed=true`. Remove the ID from the list and restart ADF to return to the original Podman container. Disks and credentials are never migrated between the two.
 
 ### External Docker/Podman Container
 

@@ -31,12 +31,12 @@ const AGENT = isolatedContainerName('agent', AGENT_ID)
 const CAP_ARGS = ['--memory', '4096m', '--memory-swap', '4096m']
 const LIFT_ARGS = ['--memory', '4611686018427387904', '--memory-swap', '9223372036854771712']
 
-const computeUsers = {
+const computeUsers: ComputeUsers = {
   claim: async () => {},
   release: async () => {},
-  own: () => [],
+  own: () => new Set<string>(),
   others: async () => ({ claims: new Map(), unreadable: [] }),
-} as unknown as ComputeUsers
+}
 
 function setup(containerMemoryMb: unknown = 4096, controllers: string[] | null = ['cpu', 'memory', 'pids']) {
   const service = new PodmanService({ computeUsers })

@@ -4,7 +4,14 @@ import { describe, expect, it, vi } from 'vitest'
 import { FsTransferTool } from '../../../src/main/tools/built-in/fs-transfer.tool'
 import type { PodmanService } from '../../../src/main/services/podman.service'
 
+const ready = {
+  useIsolated: (_name: string, work: () => Promise<unknown>) => work(),
+  containerPhase: async () => ({ phase: 'ready' }),
+  isPrepared: () => true,
+}
+
 const caps = {
+  agentName: 'agent',
   hasIsolated: true,
   hasShared: true,
   hasHost: false,
@@ -27,7 +34,7 @@ function podmanCpFile(name: string, bytes = 'payload') {
 describe('fs_transfer containment', () => {
   it('uses /workspace directly for isolated containers', async () => {
     const copyFromContainer = podmanCpFile('result.txt')
-    const service = { copyFromContainer } as unknown as PodmanService
+    const service = { ...ready, copyFromContainer } as unknown as PodmanService
     const writeFileBuffer = vi.fn()
     const tool = new FsTransferTool(service, caps)
 
@@ -49,7 +56,7 @@ describe('fs_transfer containment', () => {
   it('does not double the file name on container → vfs (staging must not pre-exist)', async () => {
     // Regression: screenshots/foo.png arrived as screenshots/foo.png/foo.png.
     const copyFromContainer = podmanCpFile('foo.png')
-    const service = { copyFromContainer } as unknown as PodmanService
+    const service = { ...ready, copyFromContainer } as unknown as PodmanService
     const writeFileBuffer = vi.fn()
     const tool = new FsTransferTool(service, caps)
 
@@ -67,7 +74,7 @@ describe('fs_transfer containment', () => {
 
   it('copies directory contents (payload/.) when pushing a tree into a container', async () => {
     const copyToContainer = vi.fn(async () => {})
-    const service = { copyToContainer } as unknown as PodmanService
+    const service = { ...ready, copyToContainer } as unknown as PodmanService
     const tool = new FsTransferTool(service, caps)
     const workspace = {
       readFileBuffer: (p: string) => (p === 'shots/a.png' || p === 'shots/sub/b.png' ? Buffer.from('x') : null),
@@ -85,7 +92,7 @@ describe('fs_transfer containment', () => {
 
   it('pushes a single vfs file into a container without the /. suffix', async () => {
     const copyToContainer = vi.fn(async () => {})
-    const service = { copyToContainer } as unknown as PodmanService
+    const service = { ...ready, copyToContainer } as unknown as PodmanService
     const tool = new FsTransferTool(service, caps)
     const workspace = {
       readFileBuffer: (p: string) => (p === 'a.txt' ? Buffer.from('x') : null),

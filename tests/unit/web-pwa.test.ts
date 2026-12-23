@@ -24,7 +24,7 @@ function phone(standalone: boolean) {
   vi.stubGlobal('window', { isSecureContext: true, Notification, PushManager: {} })
   vi.stubGlobal('navigator', {
     userAgent: 'iPhone', standalone,
-    serviceWorker: { register: vi.fn(), ready: Promise.resolve({ pushManager }) },
+    serviceWorker: { register: vi.fn().mockResolvedValue({ active: {}, pushManager }) },
   })
   return { permission, pushManager, unsubscribe }
 }
@@ -89,6 +89,28 @@ it('asks for permission on the tap, subscribes with the daemon key and removes b
   expect((await configurePush(transport, 'disable')).enabled).toBe(false)
   expect(unsubscribe).toHaveBeenCalledOnce()
   expect(permission).toHaveBeenCalledOnce()
+})
+
+it('waits for the first service worker install and stops waiting when it fails', async () => {
+  for (const outcome of ['activating', 'redundant']) {
+    const { pushManager } = phone(true)
+    const installing = Object.assign(new EventTarget(), { state: 'installing' })
+    const registration = { installing, active: null as object | null, pushManager }
+    Object.assign(navigator.serviceWorker, { register: vi.fn().mockResolvedValue(registration) })
+    const { configurePush } = await import('../../src/web/pwa')
+    const invoke = vi.fn().mockResolvedValue({ publicKey: 'BA', enabled: false, previews: false })
+    const settled = vi.fn()
+    const status = configurePush({ invoke } as unknown as WebTransport, 'status').finally(settled)
+    status.catch(() => {})
+    await new Promise(resolve => setTimeout(resolve))
+    expect(settled).not.toHaveBeenCalled()
+    installing.state = outcome
+    if (outcome === 'activating') registration.active = installing
+    installing.dispatchEvent(new Event('statechange'))
+    if (outcome === 'activating') expect((await status).enabled).toBe(false)
+    else await expect(status).rejects.toThrow('could not start notifications')
+    vi.resetModules()
+  }
 })
 
 function serviceWorker() {
