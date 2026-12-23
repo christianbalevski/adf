@@ -131,7 +131,7 @@ export class SysLambdaTool implements Tool {
     const t0 = performance.now()
     emitUmbilicalEvent({
       event_type: 'lambda.started',
-      agentId: this.agentId,
+      agentId: workspace.ownAgentId(),
       source: `lambda:${filePath}:${functionName}`,
       payload: { lambda_path: filePath, function_name: functionName, kind: 'sys_lambda' }
     })
@@ -149,14 +149,14 @@ export class SysLambdaTool implements Tool {
     // Run as a task, the lambda gets a sandbox of its own so cancelling the
     // task can terminate it without killing the warm per-file worker.
     const taskId = context?.taskId
-    const result = await withSource(`lambda:${filePath}:${functionName}`, this.agentId, () => taskId
+    const result = await withSource(`lambda:${filePath}:${functionName}`, workspace.ownAgentId(), () => taskId
       ? this.codeSandboxService.executeIsolated(`${this.agentId}:task:${taskId}`, fileContent, timeout ?? this.maxTimeout, onAdfCall, toolConfig, { ...options, signal: context.signal })
       : this.codeSandboxService.execute(`${this.agentId}:fn:${filePath}`, fileContent, timeout ?? this.maxTimeout, onAdfCall, toolConfig, options)
     )
     const durationMs = +(performance.now() - t0).toFixed(2)
     emitUmbilicalEvent({
       event_type: result.error ? 'lambda.failed' : 'lambda.completed',
-      agentId: this.agentId,
+      agentId: workspace.ownAgentId(),
       source: `lambda:${filePath}:${functionName}`,
       payload: {
         lambda_path: filePath, function_name: functionName, kind: 'sys_lambda',

@@ -35,6 +35,7 @@ function makeHandler(
     isFileAuthorized: () => false,
     getAgentConfig: () => ({ limits: {} }),
     insertLog: () => {},
+    ownAgentId: () => 'config-id',
   } as unknown as AdfWorkspace
 
   const adfCallHandler = {

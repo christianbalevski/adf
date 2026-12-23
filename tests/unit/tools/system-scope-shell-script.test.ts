@@ -31,6 +31,7 @@ function makeHandler(vfs: Record<string, string>) {
     },
     readFile: (p: string) => vfs[p] ?? null,
     isFileAuthorized: () => false,
+    ownAgentId: () => 'agent-uuid-1',
   }
   const codeSandbox: any = { execute: vi.fn(async () => ({ result: 'ok' })), executeIsolated: vi.fn(async () => ({ result: 'ok' })), destroy: vi.fn() }
   const adfCallHandler: any = {

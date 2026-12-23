@@ -1212,10 +1212,11 @@ export class AdfWorkspace {
    * `withSource` async scope, so the async-local agent id is null there and the
    * event would be dropped by the per-agent bus. Reading config.id here stamps
    * it explicitly. Cached because the id is stable for a workspace instance;
-   * invalidated on setAgentConfig. Never throws (teardown-safe).
+   * invalidated on setAgentConfig. Never throws (teardown-safe). The id the
+   * agent's umbilical bus is keyed by; hosts' sandbox ids are a file path.
    */
   private _agentIdCache: string | null = null
-  private ownAgentId(): string | undefined {
+  ownAgentId(): string | undefined {
     if (this._agentIdCache) return this._agentIdCache
     try {
       const id = this.db.getConfig().id

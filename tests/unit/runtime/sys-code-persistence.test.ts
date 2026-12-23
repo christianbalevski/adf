@@ -101,7 +101,7 @@ describe('import rewrite (every caller)', () => {
 })
 
 describe('sys_code tool', () => {
-  const workspace = { insertLog: () => {} } as unknown as AdfWorkspace
+  const workspace = { insertLog: () => {}, ownAgentId: () => 'config-id' } as unknown as AdfWorkspace
 
   it('keeps what a default call declared for the clear_state: false call after it', async () => {
     const tool = new SysCodeTool(service, `tool-${++n}`)

@@ -130,7 +130,7 @@ export class SysCodeTool implements Tool {
     // gets the same lambda.* lifecycle under kind 'sys_code'.
     emitUmbilicalEvent({
       event_type: 'lambda.started',
-      agentId: this.agentId,
+      agentId: workspace.ownAgentId(),
       payload: { kind: 'sys_code' }
     })
     const t0 = performance.now()
@@ -148,7 +148,7 @@ export class SysCodeTool implements Tool {
     } catch (err) {
       emitUmbilicalEvent({
         event_type: 'lambda.failed',
-        agentId: this.agentId,
+        agentId: workspace.ownAgentId(),
         payload: {
           kind: 'sys_code',
           duration_ms: +(performance.now() - t0).toFixed(2),
@@ -160,7 +160,7 @@ export class SysCodeTool implements Tool {
     const durationMs = +(performance.now() - t0).toFixed(2)
     emitUmbilicalEvent({
       event_type: result.error ? 'lambda.failed' : 'lambda.completed',
-      agentId: this.agentId,
+      agentId: workspace.ownAgentId(),
       payload: {
         kind: 'sys_code',
         duration_ms: durationMs,

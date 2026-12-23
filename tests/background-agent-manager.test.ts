@@ -266,3 +266,57 @@ describe('BackgroundAgentManager adapter inbound', () => {
     expect(readInbox).not.toHaveBeenCalled()
   })
 })
+
+describe('BackgroundAgentManager lambda events', () => {
+  it('a system-scope lambda and a sys_lambda chain reach the agent bus with its config id', async () => {
+    const { CodeSandboxService } = await import('../src/main/runtime/code-sandbox')
+    const { getUmbilicalBus } = await import('../src/main/runtime/umbilical-bus')
+    const { createDispatch, createEvent } = await import('../src/shared/types/adf-event.types')
+    const dir = mkdtempSync(join(tmpdir(), 'adf-bam-bus-'))
+    const filePath = createAdfFile(dir, 'bus-agent')
+    const ws = AdfWorkspace.open(filePath)
+    const config = ws.getAgentConfig()
+    for (const name of ['sys_lambda', 'db_execute']) {
+      const tool = config.tools.find(t => t.name === name)
+      if (tool) Object.assign(tool, { enabled: true, visible: true, restricted: false })
+      else config.tools.push({ name, enabled: true, visible: true })
+    }
+    ws.setAgentConfig(config)
+    ws.writeFile('lib/outer.ts', "export async function run() { return await adf.sys_lambda({ source: 'lib/inner.ts:run' }) }")
+    ws.writeFile('lib/inner.ts', "export async function run() { await adf.db_execute({ sql: 'CREATE TABLE IF NOT EXISTS local_t (v INTEGER)' }); return 'ok' }")
+    const id = config.id
+    ws.close()
+
+    const manager = makeManager()
+    const sandbox = new CodeSandboxService()
+    manager.setCodeSandboxService(sandbox)
+    try {
+      expect(await manager.startAgent(filePath)).toBe(true)
+      const agent = manager.getAgent(filePath)!
+      const events: Array<{ type: string; agent_id: string | null; turn_id?: string }> = []
+      const unsubscribe = getUmbilicalBus(id)!.subscribe(e => {
+        if (e.event_type.startsWith('lambda.') || e.event_type === 'db.write') events.push({ type: e.event_type, agent_id: e.agent_id, turn_id: e.turn_id })
+      })
+      await agent.assembledAgent.dispatch(createDispatch(createEvent({ type: 'timer', source: 'test', data: {} as never }), { scope: 'system', lambda: 'lib/inner.ts:run' }))
+      let calls = 0
+      agent.executor.updateProvider({
+        name: 'script', modelId: 'script-v1',
+        createMessage: async () => (calls++ === 0
+          ? { id: 'a', content: [{ type: 'tool_use', id: 'tu1', name: 'sys_lambda', input: { source: 'lib/outer.ts:run' } }], stop_reason: 'tool_use', usage: { input_tokens: 1, output_tokens: 1 } }
+          : { id: 'b', content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }),
+        validateConfig: async () => ({ valid: true }),
+      } as never)
+      await agent.assembledAgent.dispatch(createDispatch(createEvent({ type: 'chat', source: 'test', data: { message: { seq: 0, role: 'user', content_json: [{ type: 'text', text: 'go' }], created_at: Date.now() } } }), { scope: 'agent' }))
+      unsubscribe()
+      expect(events.map(e => e.type)).toEqual([
+        'lambda.started', 'db.write', 'lambda.completed',
+        'lambda.started', 'lambda.started', 'db.write', 'lambda.completed', 'lambda.completed',
+      ])
+      expect(new Set(events.map(e => e.agent_id))).toEqual(new Set([id]))
+      expect(new Set(events.slice(3).map(e => e.turn_id)).size).toBe(1)
+      expect(events[3].turn_id).toEqual(expect.any(String))
+    } finally {
+      sandbox.destroyAll()
+    }
+  }, 60_000)
+})

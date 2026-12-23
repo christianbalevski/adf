@@ -25,6 +25,7 @@ export class SystemScopeHandler {
     private workspace: AdfWorkspace,
     private codeSandboxService: CodeSandboxService,
     private adfCallHandler: AdfCallHandler,
+    /** Host id that prefixes sandbox ids (a file path); events use the config id. */
     private agentId: string
   ) {}
 
@@ -142,7 +143,7 @@ export class SystemScopeHandler {
 
       emitUmbilicalEvent({
         event_type: 'lambda.started',
-        agentId: this.agentId,
+        agentId: this.workspace.ownAgentId(),
         source: `lambda:${filePath}:${fnName}`,
         payload: { lambda_path: filePath, function_name: fnName, kind: 'system_scope', trigger: triggerName }
       })
@@ -155,7 +156,7 @@ export class SystemScopeHandler {
         agent: this.agentId,
         call: { fn: fnName, arg: event, missing: `Lambda function "${fnName}" not found in "${filePath}"` },
       }
-      const result = await withSource(`lambda:${filePath}:${fnName}`, this.agentId, () => warm
+      const result = await withSource(`lambda:${filePath}:${fnName}`, this.workspace.ownAgentId(), () => warm
         ? this.codeSandboxService.execute(lambdaId, fileContent, timeout, onAdfCall, toolConfig, opts)
         : this.codeSandboxService.executeIsolated(lambdaId, fileContent, timeout, onAdfCall, toolConfig, { ...opts, ephemeral: true })
       )
@@ -163,7 +164,7 @@ export class SystemScopeHandler {
       const durationMs = +(performance.now() - startTime).toFixed(2)
       emitUmbilicalEvent({
         event_type: result.error ? 'lambda.failed' : 'lambda.completed',
-        agentId: this.agentId,
+        agentId: this.workspace.ownAgentId(),
         source: `lambda:${filePath}:${fnName}`,
         payload: {
           lambda_path: filePath, function_name: fnName, kind: 'system_scope', trigger: triggerName,
@@ -195,7 +196,7 @@ export class SystemScopeHandler {
       // would have no terminal counterpart.
       emitUmbilicalEvent({
         event_type: 'lambda.failed',
-        agentId: this.agentId,
+        agentId: this.workspace.ownAgentId(),
         source: `lambda:${filePath}:${fnName}`,
         payload: {
           lambda_path: filePath, function_name: fnName, kind: 'system_scope', trigger: triggerName,
