@@ -457,8 +457,8 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
     ipcRenderer.invoke(IPC.COMPUTE_STOP),
   computeDestroy: () =>
     ipcRenderer.invoke(IPC.COMPUTE_DESTROY),
-  computeListContainers: () =>
-    ipcRenderer.invoke(IPC.COMPUTE_LIST_CONTAINERS),
+  computeListContainers: (inventory?: boolean) =>
+    ipcRenderer.invoke(IPC.COMPUTE_LIST_CONTAINERS, inventory),
   computeStopContainer: (args: { name: string }) =>
     ipcRenderer.invoke(IPC.COMPUTE_STOP_CONTAINER, args),
   computeStartContainer: (args: { name: string }) =>
@@ -469,11 +469,11 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
     ipcRenderer.invoke(IPC.COMPUTE_REBUILD_CONTAINER, args),
   computeSetup: (args: { step: 'install' | 'machine_init' | 'machine_start' | 'check'; installCommand?: string }) =>
     ipcRenderer.invoke(IPC.COMPUTE_SETUP, args),
-  computeContainerDetail: (args: { name: string }) =>
+  computeContainerDetail: (args: { name: string; tab?: import('../shared/types/compute.types').ComputeTabName }) =>
     ipcRenderer.invoke(IPC.COMPUTE_CONTAINER_DETAIL, args),
   computeExecLog: (args: { name?: string }) =>
     ipcRenderer.invoke(IPC.COMPUTE_EXEC_LOG, args),
-  computeTestExecutionTarget: (target: import('../shared/types/compute.types').LocalContainerExecutionTarget) =>
+  computeTestExecutionTarget: (target: import('../shared/types/compute.types').ExecutionTarget) =>
     ipcRenderer.invoke(IPC.COMPUTE_TEST_EXECUTION_TARGET, target),
   onBrowserSession: (callback) => {
     const handler = (_event: unknown, data: SubscriptionPayload<AdfApi['onBrowserSession']>) => callback(data)

@@ -2,6 +2,7 @@
 // module). It runs first when this file runs from source (tsx keeps import
 // order); the bundle starts at ./entry.ts, which checks before loading this.
 import '../utils/brotli-runtime-check'
+import { loadComputePolicy } from '../services/compute-policy'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { RuntimeService, type RuntimeAgentLoadedEvent } from '../runtime/runtime-service'
@@ -245,6 +246,7 @@ codeSandboxService.setUserPackages(sandboxPackagesService.getBasePath(), () =>
   ((settings.get('sandboxPackages') as Array<{ name: string }> | undefined) ?? []).map((p) => p.name))
 const sandboxStdlibService = new SandboxStdlibService()
 // ADF_COMPUTE=fake (test seam, never in a packaged app): no podman/wsl at all.
+loadComputePolicy(settings.get('compute'))
 const podmanService = createComputeService()
 // Container MCP servers that attach over CDP ask for the managed browser before spawning.
 setManagedBrowserEnsurer((containerName) => podmanService.ensureManagedBrowserUp(containerName))

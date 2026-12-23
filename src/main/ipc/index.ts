@@ -1,3 +1,5 @@
+import { computeAgent, includeTrackedAgents } from '../services/compute-inventory'
+import { loadComputePolicy, activePolicy } from '../services/compute-policy'
 import { z } from 'zod'
 import { app, ipcMain, dialog, shell, BrowserWindow, Notification, nativeImage } from 'electron'
 import { readdirSync, readFileSync, statSync, existsSync, unlinkSync, renameSync, copyFileSync, writeFileSync, mkdirSync, rmSync, type Dirent } from 'fs'
@@ -1741,6 +1743,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   openFileHook = hooks.openFile ?? null
   autostartSkippedReason = hooks.skipBootAutostart ?? null
   settings = new SettingsService()
+  loadComputePolicy(settings.get('compute'))
   approvalHub.initializePersistence(join(getUserDataPath(), 'notification-history.embedded.json'))
   initApplicationMenu(settings)
 
@@ -8119,8 +8122,16 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   })
 
   // Rows carry `users` (other live runtimes using the container, W1-G), as in daemon mode: the Stop, Remove and Rebuild confirmations name them.
-  ipcMain.handle(IPC.COMPUTE_LIST_CONTAINERS, async () => {
-    return { containers: await podmanService.listContainersWithUsers() }
+  ipcMain.handle(IPC.COMPUTE_LIST_CONTAINERS, async (_event, inventory?: boolean) => {
+    const containers = await podmanService.listContainersWithUsers()
+    if (!inventory) return { containers }
+    const agents = []
+    if (currentWorkspace) agents.push(computeAgent(currentWorkspace.getAgentConfig(), currentFilePath))
+    for (const path of backgroundAgentManager?.getAllAgentFilePaths() ?? []) {
+      const agent = backgroundAgentManager?.getAgent(path)
+      if (agent && path !== currentFilePath) agents.push(computeAgent(agent.workspace.getAgentConfig(), path))
+    }
+    return { containers, agents: await includeTrackedAgents(agents, settings), policy: activePolicy() }
   })
 
   ipcMain.handle(IPC.COMPUTE_STOP_CONTAINER, async (_event, args: { name: string }) => {
@@ -8143,9 +8154,9 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     catch (err) { return { success: false, error: err instanceof Error ? err.message : String(err) } }
   })
 
-  ipcMain.handle(IPC.COMPUTE_CONTAINER_DETAIL, async (_event, args: { name: string }) => {
+  ipcMain.handle(IPC.COMPUTE_CONTAINER_DETAIL, async (_event, args: { name: string; tab?: string }) => {
     try {
-      const detail = await podmanService.getContainerDetail(args.name)
+      const detail = await podmanService.getContainerDetail(args.name, args.tab)
       return { success: true, ...detail }
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : String(err) }

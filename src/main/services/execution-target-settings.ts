@@ -1,6 +1,6 @@
-import type { ExecutionTarget, LocalContainerExecutionTarget } from '../../shared/types/compute.types'
+import type { ExecutionTarget } from '../../shared/types/compute.types'
 import type { ComputeConfig } from '../../shared/types/adf-v02.types'
-import { resolveExecutionTargetAliases } from '../../shared/utils/compute-targets'
+import { resolveExecutionTargetAliases, isExecutionTarget, assignedTargets } from '../../shared/utils/compute-targets'
 
 export function executionTargetsFromSettings(value: unknown): ExecutionTarget[] {
   const raw = value as { executionTargets?: unknown } | undefined
@@ -30,10 +30,12 @@ export function resolveAgentComputeTargetSelection(
   value: unknown,
   compute: ComputeConfig | undefined,
 ): AgentComputeTargetSelection {
-  const resolved = resolveExecutionTargetAliases(executionTargetsFromSettings(value))
+  const ids = compute?.allowed_targets ?? (compute?.target ? [compute.target] : [])
+  const resolved = resolveExecutionTargetAliases(assignedTargets(executionTargetsFromSettings(value), ids))
   const externalTargets = Object.fromEntries(resolved.map(({ alias, target }) => [alias, target]))
   const byId = new Map(resolved.map(({ alias, target }) => [target.id, alias]))
-  const mapKey = (key: string): string => byId.get(key) ?? key
+  // A removed ID must never bind to another endpoint's alias.
+  const mapKey = (key: string): string => byId.get(key) ?? (Object.hasOwn(externalTargets, key) ? 'missing:' + key : key)
 
   if (compute?.allowed_targets) {
     return {
@@ -55,18 +57,4 @@ export function resolveAgentComputeTargetSelection(
   }
 }
 
-export function isExecutionTarget(value: unknown): value is LocalContainerExecutionTarget {
-  const target = value as Partial<LocalContainerExecutionTarget> | null
-  return !!target
-    && target.kind === 'local-container'
-    && (target.engine === 'docker' || target.engine === 'podman')
-    && typeof target.id === 'string'
-    && target.id.length > 0
-    && typeof target.name === 'string'
-    && target.name.length > 0
-    && typeof target.containerRef === 'string'
-    && target.containerRef.length > 0
-    && typeof target.workdir === 'string'
-    && target.workdir.startsWith('/')
-    && (target.expectedContainerId === undefined || typeof target.expectedContainerId === 'string')
-}
+export { isExecutionTarget }

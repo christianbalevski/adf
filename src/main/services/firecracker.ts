@@ -1,9 +1,11 @@
+import { activePolicy } from './compute-policy'
+import { usesVm } from '../../shared/utils/compute-policy'
 import { createHash, randomUUID } from 'node:crypto'
 
 /** Owner policy only. Keep the ordinary Podman disk intact across opt-in
  * and rollback. The full ID also makes the VM independent of agent renames. */
 export function firecrackerName(agentId: string): string | undefined {
-  if (!agentId || !process.env.ADF_FIRECRACKER_AGENTS?.split(',').some(id => id.trim() === agentId)) return
+  if (!agentId || !usesVm(agentId, activePolicy())) return
   return 'adf-fc-' + createHash('sha256').update(agentId).digest('hex')
 }
 
@@ -12,7 +14,7 @@ export function isFirecracker(name: string): boolean {
 }
 
 export function firecrackerImage(): string {
-  const image = process.env.ADF_FIRECRACKER_IMAGE?.replace(/^sha256:/, '')
+  const image = activePolicy().vmImage.replace(/^sha256:/, '')
   if (!image || !/^[a-f0-9]{64}$/.test(image)) {
     throw new Error('VM compute requires ADF_FIRECRACKER_IMAGE with the full local supervisor image ID. Build the image on the configured Linux Podman engine.')
   }
@@ -20,7 +22,7 @@ export function firecrackerImage(): string {
 }
 
 export function vmMonitor(): 'firecracker' | 'jailer' | 'qemu' {
-  const mode = process.env.ADF_FIRECRACKER_VMM ?? 'firecracker'
+  const mode = activePolicy().vmMonitor
   if (mode !== 'firecracker' && mode !== 'jailer' && mode !== 'qemu') {
     throw new Error('Use firecracker, jailer or qemu for ADF_FIRECRACKER_VMM.')
   }
@@ -28,7 +30,7 @@ export function vmMonitor(): 'firecracker' | 'jailer' | 'qemu' {
 }
 
 export function vmNetwork(): 'public' | 'none' {
-  const mode = process.env.ADF_FIRECRACKER_NETWORK ?? 'none'
+  const mode = activePolicy().vmNetwork
   if (mode !== 'none' && mode !== 'public') throw new Error('Use public or none for ADF_FIRECRACKER_NETWORK.')
   return mode
 }

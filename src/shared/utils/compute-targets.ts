@@ -1,6 +1,5 @@
 import {
   BUILT_IN_COMPUTE_TARGETS,
-  type ContainerEngine,
   type ExecutionTarget,
 } from '../types/compute.types'
 
@@ -15,7 +14,7 @@ function slug(value: string): string {
     .slice(0, 40) || 'container'
 }
 
-export function baseExecutionTargetAlias(name: string, engine: ContainerEngine): string {
+export function baseExecutionTargetAlias(name: string, engine: ExecutionTarget['engine']): string {
   const nameSlug = slug(name)
   return nameSlug.startsWith(`${engine}-`) ? nameSlug : `${engine}-${nameSlug}`
 }
@@ -39,7 +38,7 @@ export function resolveExecutionTargetAliases(
 
 export function nextExecutionTargetAlias(
   name: string,
-  engine: ContainerEngine,
+  engine: ExecutionTarget['engine'],
   targets: ExecutionTarget[],
 ): string {
   const existing = new Set(resolveExecutionTargetAliases(targets).map(({ alias }) => alias))
@@ -48,4 +47,45 @@ export function nextExecutionTargetAlias(
   let suffix = 2
   while (existing.has(alias) || BUILT_INS.has(alias)) alias = `${base.slice(0, 44)}-${suffix++}`
   return alias
+}
+
+export function targetEndpoint(target: ExecutionTarget): string {
+  if (target.engine === 'ssh') return target.connection
+  return target.kind === 'remote-container' ? target.connection + '/' + target.containerRef : target.containerRef
+}
+
+/** Profile names only. No user-supplied connection flags, URLs or credentials. */
+export function isExecutionTarget(value: unknown): value is ExecutionTarget {
+  const t = value as Partial<ExecutionTarget> | null
+  if (!t || typeof t.id !== 'string' || !t.id.trim() || BUILT_INS.has(t.id)
+    || typeof t.name !== 'string' || !t.name.trim()
+    || (t.alias !== undefined && typeof t.alias !== 'string')
+    || typeof t.workdir !== 'string' || !t.workdir.startsWith('/') || /[\0\r\n]/.test(t.workdir)) return false
+  if (t.kind !== 'local-container' && (!('connection' in t) || typeof t.connection !== 'string'
+    || !/^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$/.test(t.connection))) return false
+  if (t.engine === 'ssh') return ['local-server', 'remote-server', 'local-vm', 'remote-vm'].includes(t.kind ?? '')
+  return (t.kind === 'local-container' || t.kind === 'remote-container')
+    && (t.engine === 'docker' || t.engine === 'podman')
+    && typeof t.containerRef === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(t.containerRef)
+    && (t.expectedContainerId === undefined || typeof t.expectedContainerId === 'string' && /^[a-f0-9]{12,64}$/.test(t.expectedContainerId))
+}
+
+/** Agent registrations are scoped to an existing assignment. The suffix
+ * selects a name and cwd, never a new engine, container, SSH user or profile. */
+export function targetRegistration(id: string) {
+  const match = /^([^#]+)#([a-z][a-z0-9-]{0,47}):(\/[^\0\r\n]{0,1023})$/.exec(id)
+  if (match && !BUILT_INS.has(match[2]) && !BUILT_INS.has(match[1])) {
+    return { base: match[1], alias: match[2], workdir: match[3] }
+  }
+}
+
+export function assignedTargets(targets: ExecutionTarget[], ids: string[]): ExecutionTarget[] {
+  const byId = new Map(targets.map(t => [t.id, t]))
+  const scoped: ExecutionTarget[] = []
+  for (const id of new Set(ids)) {
+    const reg = targetRegistration(id)
+    const base = reg && byId.get(reg.base)
+    if (reg && base) scoped.push({ ...base, id, alias: reg.alias, name: reg.alias, workdir: reg.workdir })
+  }
+  return [...targets, ...scoped]
 }

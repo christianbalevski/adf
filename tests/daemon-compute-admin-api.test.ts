@@ -58,3 +58,79 @@ describe('compute gap routes', () => {
     expect(probe).toHaveBeenCalledWith(target)
   })
 })
+
+describe('Studio and terminal inventory', () => {
+  it('keeps the legacy response, serves policy on request and forwards the inspector tab', async () => {
+    const getContainerDetail = vi.fn(async () => ({ processes: 'pid 1' }))
+    const server = setup({ computeService: { ...fakeCompute(), getContainerDetail } })
+    expect((await server.inject('/compute/containers')).json()).toEqual({ containers: [] })
+    expect((await server.inject('/compute/containers?inventory=1')).json()).toMatchObject({
+      containers: [], agents: [], policy: { workspace: 'shared', backend: 'podman' },
+    })
+    await server.inject('/compute/containers/adf-mcp?tab=processes')
+    expect(getContainerDetail).toHaveBeenCalledWith('adf-mcp', 'processes')
+  })
+
+  it('registers a remote container, requires confirmation for host grants and preserves sibling settings', async () => {
+    const { runCompute } = await import('../src/main/cli/compute')
+    const { mergeSettingsValue } = await import('../src/shared/utils/settings-migrations')
+    let compute: unknown = { hostApproved: ['mail'], executionTargets: [] }
+    const server = setup({
+      computeService: fakeCompute(),
+      settingsStore: { get: () => compute, set: (k, v) => { compute = mergeSettingsValue(compute, k, v) } },
+      routes: { gaps: { externalExecution: { probe: async () => ({ success: true, containerId: 'b'.repeat(64) }) } } },
+    })
+    const run = (...args: string[]) => runCompute(args, async (method, url, body) => {
+      const response = await server.inject({ method, url, ...(body !== undefined && { payload: body as object }) })
+      if (response.statusCode !== 200) throw new Error(response.body)
+      return response.json()
+    })
+    await expect(run('settings', 'hostAccessEnabled=on')).rejects.toThrow('--yes')
+    await run('settings', 'warm=2')
+    await run('add', 'Build', 'docker', 'builder', '/work', 'farm')
+    expect(compute).toMatchObject({
+      hostApproved: ['mail'], policy: { warm: 2 },
+      executionTargets: [{ kind: 'remote-container', connection: 'farm', expectedContainerId: 'b'.repeat(64) }],
+    })
+    await expect(run('list', 'Build')).resolves.toMatchObject([{ name: 'docker-build', managed: false }])
+    await expect(run('stop', 'docker-build', '--yes')).rejects.toThrow('managed')
+  })
+})
+
+it('round trips an agent assignment through the terminal and daemon config revision guard', async () => {
+  const { MockLLMProvider } = await import('../src/main/runtime/headless')
+  const { runCompute } = await import('../src/main/cli/compute')
+  const runtime = new RuntimeService({ enforceReviewGate: false })
+  const ref = runtime.createAgent({ name: 'research', provider: new MockLLMProvider() })
+  const server = createDaemonHttpApi(runtime, {
+    computeService: fakeCompute(),
+    settingsStore: { get: key => key === 'compute' ? { executionTargets: [
+      { kind: 'remote-vm', engine: 'ssh', connection: 'lab', workdir: '/tmp', name: 'Lab', id: 'target-stable' },
+    ] } : undefined },
+  })
+  cleanups.push(() => runtime.shutdownAll(), () => server.close())
+  const request = async (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, body?: unknown) => {
+    const response = await server.inject({ method, url, ...(body !== undefined && { payload: body as object }) })
+    if (response.statusCode !== 200) throw new Error(response.body)
+    return response.json()
+  }
+  await runCompute(['agent', ref.id, 'access=locked', 'targets=isolated,ssh-lab', 'default=ssh-lab'], request)
+  const { config } = runtime.getAgentConfig(ref.id)
+  expect(config.compute).toMatchObject({ enabled: true, allowed_targets: ['isolated', 'target-stable'], default_target: 'target-stable' })
+  expect(config.locked_fields).toContain('compute')
+  await expect(runCompute(['agents'], request)).resolves.toMatchObject([{ name: 'research', locked: true, state: 'absent' }])
+  await expect(runCompute(['agent', ref.id, 'host=on'], request)).rejects.toThrow('--yes')
+  await runCompute(['agent', ref.id, 'access=self-managed', 'desktop=off'], request)
+  expect(runtime.getAgentConfig(ref.id).config.compute?.browser).toBe(false)
+
+  // The private MCP workspace and a host grant can exist independently of command routing.
+  const prior = runtime.getAgentConfig(ref.id)
+  await runtime.setAgentConfig(ref.id, {
+    ...prior.config,
+    compute: { enabled: true, host_access: true, allowed_targets: ['shared', 'target-stable'], default_target: 'shared' },
+  }, { baseRevision: prior.revision })
+  await runCompute(['agent', ref.id, 'default=ssh-lab'], request)
+  expect(runtime.getAgentConfig(ref.id).config.compute).toMatchObject({
+    enabled: true, host_access: true, allowed_targets: ['shared', 'target-stable'], default_target: 'target-stable',
+  })
+})

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AdfApi } from '../../../preload/api'
 import type { AgentConfig, ComputeConfig } from '../../../shared/types/adf-v02.types'
 import type { ContainerPhaseEvent, ContainerSummary, ExecutionTarget, PodmanAvailability } from '../../../shared/types/compute.types'
-import { resolveExecutionTargetAliases } from '../../../shared/utils/compute-targets'
+import { POLICY_DEFAULTS, commandTargets, inheritsWorkspace, privateWorkspace, usesVm, withWorkspace } from '../../../shared/utils/compute-policy'
+import { assignedTargets, resolveExecutionTargetAliases, targetEndpoint } from '../../../shared/utils/compute-targets'
 import { HOST_ACCESS_CONFIRM, useConfirm } from '../common/ConfirmDialog'
 import { InfoHint } from '../common/DocsLink'
 import { writeSettings } from '../settings/settings-save'
@@ -22,6 +23,7 @@ interface Props {
 interface Snapshot {
   availability: PodmanAvailability
   containers: ContainerSummary[]
+  policy?: import('../../../shared/types/compute.types').ComputePolicy
   hostAllowed: boolean
 }
 
@@ -44,7 +46,7 @@ export function environmentStatus(id: string, allowed: boolean, agentId: string,
   const a = snapshot.availability
   if (!a.available) return { text: 'Podman unavailable', detail: a.error, action: 'settings', actionLabel: 'Set up Podman' }
   if (a.machineRequired && !a.machineRunning) return { text: a.machineExists ? 'Podman machine stopped' : 'Podman not set up', action: 'settings', actionLabel: 'Open setup' }
-  const container = snapshot.containers.find((c) => c.managed && (id === 'shared' ? c.scope === 'shared' : c.scope === 'dedicated' && c.agentId === agentId))
+  const container = snapshot.containers.find((c) => c.managed && (id !== 'isolated' || !snapshot.policy || c.name.startsWith('adf-fc-') === usesVm(agentId, snapshot.policy)) && (id === 'shared' ? c.scope === 'shared' : c.scope === 'dedicated' && c.agentId === agentId))
   if (phase?.phase === 'provisioning' || phase?.phase === 'starting') return { text: phase.phase === 'provisioning' ? 'Setting up' : 'Starting', detail: phase.detail }
   if (phase?.phase === 'failed' || container?.state === 'failed') return { text: 'Setup failed', detail: phase?.detail ?? container?.error, action: 'settings', actionLabel: 'Review in Settings' }
   if (phase?.phase === 'absent' || (!container && !phase)) return { text: 'Not created', detail: id === 'isolated' ? 'Created on first use.' : undefined, action: 'settings', actionLabel: 'Open Compute settings' }
@@ -80,12 +82,12 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
     setPhases({})
     try {
       const [setup, inventory, settings] = await Promise.all([
-        api.computeSetup({ step: 'check' }), api.computeListContainers(), api.getSettings(),
+        api.computeSetup({ step: 'check' }), api.computeListContainers(true), api.getSettings(),
       ])
       if (!alive.current) return
       if (!setup.availability) throw new Error(setup.error || 'Compute status is unavailable.')
       const hostAllowed = settings.compute?.hostAccessEnabled ?? false
-      setSnapshot({ availability: setup.availability, containers: inventory.containers, hostAllowed })
+      setSnapshot({ availability: setup.availability, containers: inventory.containers, policy: inventory.policy, hostAllowed })
       onHostRef.current(hostAllowed)
       setError(null)
     } catch (err) {
@@ -115,25 +117,31 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
     }
   }, [api, config.id, refresh, template])
 
-  const allowed = config.compute?.allowed_targets ?? (config.compute?.target ? [config.compute.target] : [
-    ...(config.compute?.enabled ? ['isolated'] : []), 'shared', ...(config.compute?.host_access ? ['host'] : []),
-  ])
-  const defaultTarget = config.compute?.default_target ?? config.compute?.target ?? (config.compute?.enabled ? 'isolated' : 'shared')
+  const policy = snapshot?.policy ?? POLICY_DEFAULTS
+  const allowed = commandTargets(config.compute, policy)
+  const isolated = privateWorkspace(config.compute, policy)
+  const vm = usesVm(config.id, policy)
+  const defaultTarget = config.compute?.default_target ?? config.compute?.target ?? allowed[0]
+  const workspace = inheritsWorkspace(config.compute) ? 'inherit' : isolated ? 'private' : 'shared'
+  const privateLabel = vm ? 'Private VM · ' + policy.vmMonitor : 'Private Podman container'
   const managed = [
     { id: 'shared', label: 'Shared Podman container', detail: 'ADF-managed MCP runtime' },
-    { id: 'isolated', label: 'Dedicated Podman container', detail: 'ADF-managed private environment' },
+    { id: 'isolated', label: privateLabel, detail: 'ADF-managed private environment' },
   ]
   const host = { id: 'host', label: 'Host machine', detail: `Direct access to ${machine}` }
-  const external = resolveExecutionTargetAliases(targets).map(({ target, alias }) => ({ id: target.id, label: target.name, detail: `${alias} · user-managed ${target.engine} · ${target.containerRef}` }))
+  const external = resolveExecutionTargetAliases(assignedTargets(targets, allowed)).map(({ target, alias }) => ({ id: target.id, label: target.name, detail: `${alias} · user-managed ${target.engine} · ${targetEndpoint(target)}` }))
   const options = [...managed, host, ...external]
   const missing = allowed.filter((id) => !options.some((o) => o.id === id))
 
   const updateAllowed = (next: string[]) => {
     if (!next.length) return
-    onChange(withAllowedEnvironments(config.compute, next, defaultTarget))
+    if (next.length > 20) { setError("Choose up to 20 targets."); return }
+    const changed = withAllowedEnvironments(config.compute, next, defaultTarget)
+    if (allowed.includes('host') === next.includes('host')) changed.host_access = config.compute?.host_access
+    onChange(changed)
   }
   const act = async (id: string, status: EnvironmentStatus) => {
-    if (status.action === 'agent') { updateAllowed(allowed); return }
+    if (status.action === 'agent') { onChange(withAllowedEnvironments(config.compute, allowed, defaultTarget)); return }
     if (status.action === 'settings') { onSettings(); return }
     if (!api || busy) return
     setBusy(id)
@@ -158,7 +166,10 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
   }
   const renderOption = (option: typeof host) => {
     const checked = allowed.includes(option.id)
-    const status = environmentStatus(option.id, checked, config.id, snapshot, phases[option.id], config.compute)
+    const localServer = targets.some(t => t.id === option.id && t.kind === 'local-server')
+    const status = localServer && (!config.compute?.host_access || !snapshot?.hostAllowed)
+      ? { text: 'Requires agent and runtime host access' } as EnvironmentStatus
+      : environmentStatus(option.id, checked, config.id, snapshot, phases[option.id], { ...config.compute, enabled: isolated })
     return <div key={option.id} className="rounded px-1 py-1 hover:bg-neutral-100 dark:hover:bg-neutral-800">
       <div className="flex items-start gap-2">
         <label className="flex min-w-0 flex-1 items-start gap-2">
@@ -184,23 +195,40 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
       <span>Runs on {machine}</span>
       <button type="button" disabled={loading || busy !== null} onClick={() => void refresh()} className="text-blue-600 hover:underline disabled:opacity-50 dark:text-blue-400">Refresh status</button>
     </div>}
-    <div>
-      <div className="mb-1.5 flex items-center gap-2"><span className="text-[10px] font-medium text-neutral-600 dark:text-neutral-400">Managed Podman environments</span><span className="rounded bg-green-50 px-1 py-0.5 text-[8px] font-medium uppercase tracking-wide text-green-700 dark:bg-green-950/40 dark:text-green-400">Recommended</span></div>
-      <div className="space-y-1 rounded-md border border-neutral-200 p-2 dark:border-neutral-700">{managed.map(renderOption)}</div>
-      <p className="mt-1 text-[9px] text-[var(--adf-ui-text-subtle)]">ADF manages lifecycle, assignment, workspaces, packages, and rebuilds.</p>
+    <div className="space-y-1">
+      <div className="flex items-center justify-between text-xs">
+        <span>Workspace</span>
+        <span className="text-[var(--adf-ui-text-muted)]">{config.locked_fields?.includes('compute') ? 'Locked' : 'Self-managed'}</span>
+      </div>
+      <select aria-label="Workspace" className="field-input text-xs" value={workspace}
+        onChange={e => {
+          try { onChange(withWorkspace(config.compute, e.target.value as typeof workspace)); setError(null) }
+          catch (err) { setError((err as Error).message) }
+        }}>
+        <option value="inherit">Runtime default · {policy.workspace === 'shared' ? 'Shared Podman' : privateLabel}</option>
+        <option value="shared">Shared Podman</option>
+        <option value="private">{privateLabel}</option>
+      </select>
+      <p className="text-[11px] text-[var(--adf-ui-text-muted)]">Shared MCP servers stay on adf-mcp. Private installations use this agent’s workspace. The section lock controls self-management through sys_update_config.</p>
     </div>
     <div className="rounded-md border border-neutral-200 p-2 dark:border-neutral-700">{renderOption(host)}<p className="ml-6 text-[11px] text-[var(--adf-ui-text-subtle)]">Host commands use your permissions and bypass container isolation.</p></div>
-    {external.length > 0 && <details className="rounded-md border border-neutral-200 dark:border-neutral-700">
-      <summary className="flex cursor-pointer list-none items-center justify-between px-2 py-2 text-[10px] font-medium text-neutral-600 dark:text-neutral-400"><span>Advanced · External containers</span><span className="font-normal text-[var(--adf-ui-text-subtle)]">{external.filter((o) => allowed.includes(o.id)).length} enabled</span></summary>
-      <div className="space-y-1 border-t border-neutral-200 p-2 dark:border-neutral-700">{external.map(renderOption)}<p className="px-1 text-[11px] text-[var(--adf-ui-text-subtle)]">External containers are registered in Settings &gt; Compute and remain user-managed.</p></div>
+    {template && <div>{managed.map(renderOption)}</div>}
+    {!template && <div className="space-y-1">{managed.filter(t => allowed.includes(t.id)).map(renderOption)}</div>}
+    {(external.length > 0 || !template) && <details className="rounded-md border border-neutral-200 dark:border-neutral-700">
+      <summary className="flex cursor-pointer list-none items-center justify-between px-2 py-2 text-[10px] font-medium text-neutral-600 dark:text-neutral-400"><span>{targets.every(t => t.engine !== 'ssh') && external.length > 0 ? 'Advanced · External containers' : 'Advanced · Command targets'}</span><span className="font-normal text-[var(--adf-ui-text-subtle)]">{external.filter((o) => allowed.includes(o.id)).length} enabled</span></summary>
+      <div className="space-y-1 border-t border-neutral-200 p-2 dark:border-neutral-700">{managed.filter(t => !template && !allowed.includes(t.id)).map(renderOption)}{external.map(renderOption)}<p className="px-1 text-[11px] text-[var(--adf-ui-text-subtle)]">External targets are registered in Settings &gt; Compute and remain user-managed.</p></div>
     </details>}
     <label className="block"><span className="mb-1 block text-[10px] font-medium text-neutral-600 dark:text-neutral-400">Default environment<InfoHint tip="compute_exec uses the default when no target is specified. With multiple environments, the agent may select only from this allowlist." /></span>
-      <select value={defaultTarget} onChange={(e) => { const { target: _legacyTarget, ...current } = config.compute ?? { enabled: false }; onChange({ ...current, allowed_targets: allowed, default_target: e.target.value }) }} className="field-input text-xs">
+      <select value={defaultTarget} onChange={e => onChange({
+        ...withAllowedEnvironments(config.compute, allowed, e.target.value),
+        enabled: isolated,
+        host_access: config.compute?.host_access,
+      })} className="field-input text-xs">
         {allowed.map((id) => <option key={id} value={id}>{options.find((o) => o.id === id)?.label ?? 'Unavailable target'}</option>)}
       </select>
     </label>
     {!config.tools.some((t) => t.name === 'compute_exec' && t.enabled && t.visible) && <p className="text-[11px] text-[var(--adf-ui-text-muted)]">{config.tools.some((t) => t.name === 'compute_exec' && t.enabled) ? 'Command tool is hidden from the agent.' : 'Command tool is off.'} <button type="button" onClick={onEnableCommands} className="text-blue-600 hover:underline dark:text-blue-400">Enable and show compute_exec</button></p>}
-    {missing.length > 0 && <p className="text-[11px] text-red-500">An allowed target was removed from Settings. Choose an available default.</p>}
+    {missing.map(id => <div key={id} className="break-all text-xs text-[var(--adf-ui-danger)]">Unavailable · {id} <button type="button" disabled={allowed.length === 1} className="underline" onClick={() => updateAllowed(allowed.filter(t => t !== id))}>Remove</button></div>)}
     {error && <p role="alert" className="break-words text-[11px] text-red-500">{error}</p>}
     {confirmation}
   </>

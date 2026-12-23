@@ -1,3 +1,4 @@
+import { activePolicy } from './compute-policy'
 import { startLoopbackTunnel } from './container-loopback'
 /**
  * Shared Podman container lifecycle manager for the ADF compute environment.
@@ -41,6 +42,7 @@ export type ComputeEnvStatus =
   | 'error'
 
 export interface ComputeEnvInfo {
+  privateByDefault?: boolean
   status: ComputeEnvStatus
   containerName: string
   activeAgents: string[]
@@ -710,6 +712,7 @@ const DEFAULT_SETTINGS: ComputeEnvSettings = {
 }
 
 export interface ContainerExecLogEntry {
+  agentId?: string
   timestamp: number
   containerName: string
   command: string
@@ -862,25 +865,29 @@ export interface PodmanServiceOptions {
 }
 
 export class PodmanService extends EventEmitter {
-  private readonly isolated = new IsolatedCompute(
-    name => this.isIdle(name),
-    name => this.stopContainer(name),
-    async name => {
-      if (!this._computeUsers?.own().has(name)) return false
-      if (this.record(name).phase?.phase === 'ready') return true
-      // A timeout does not prove the container is gone. Keep the claim
-      // until Podman confirms a stop or a missing container.
-      const bin = await this.findPodman()
-      if (!bin) return true
-      const result = await this.execStatus(bin, ['container', 'inspect', name, '--format', '{{.State.Running}}'])
-      const gone = result.code === 0
-        ? result.stdout.trim() === 'false'
-        : /no such container|no container with name or ID .* found/i.test(result.stderr)
-      if (!gone) return true
-      await this.computeUsers.release([name])
-      return false
-    },
-  )
+  // Embedded Studio attaches owner settings after constructing the service.
+  private admission?: IsolatedCompute
+  private get isolated(): IsolatedCompute {
+    return this.admission ??= new IsolatedCompute(
+      name => this.isIdle(name),
+      name => this.stopContainer(name),
+      async name => {
+        if (!this._computeUsers?.own().has(name)) return false
+        if (this.record(name).phase?.phase === 'ready') return true
+        // A timeout does not prove the container is gone. Keep the claim
+        // until Podman confirms a stop or a missing container.
+        const bin = await this.findPodman()
+        if (!bin) return true
+        const result = await this.execStatus(bin, ['container', 'inspect', name, '--format', '{{.State.Running}}'])
+        const gone = result.code === 0
+          ? result.stdout.trim() === 'false'
+          : /no such container|no container with name or ID .* found/i.test(result.stderr)
+        if (!gone) return true
+        await this.computeUsers.release([name])
+        return false
+      },
+    )
+  }
   private readonly images = new PodmanImages()
   /** Per container name: all this runtime remembers about it. */
   private readonly _records = new Map<string, ContainerRecord>()
@@ -959,6 +966,7 @@ export class PodmanService extends EventEmitter {
 
   getStatus(): ComputeEnvInfo {
     return {
+      ...(activePolicy().workspace === 'private' ? { privateByDefault: true } : {}),
       status: this.status,
       containerName: SHARED_CONTAINER,
       activeAgents: [...this.activeAgentIds],
@@ -1502,6 +1510,7 @@ export class PodmanService extends EventEmitter {
       const state = String(row?.State ?? '').trim() || 'unknown'
       return [{
         id: String(row?.Id ?? name).slice(0, 12),
+        ...(isFirecracker(name) && { vmMonitor: labels['io.adf.backend'], vmNetwork: labels['io.adf.network'] }),
         name,
         status: String(row?.Status ?? '').trim() || state,
         state,
@@ -2790,8 +2799,13 @@ export class PodmanService extends EventEmitter {
     const result = await this.exec0(bin, containerExec(containerName, ['sh', '-c', command], { cwd, timeout }), timeout)
     this.noteContainerExec(containerName, result)
 
-    // Log for the detail view
+    this.recordActivity(containerName, command, start, result, containerName === 'adf-mcp' ? cwd.split('/')[2] : undefined)
+    return result
+  }
+
+  recordActivity(containerName: string, command: string, start: number, result: { code: number; stdout: string; stderr: string }, agentId?: string): void {
     this._execLog.push({
+      agentId,
       timestamp: start,
       containerName,
       command,
@@ -2804,7 +2818,6 @@ export class PodmanService extends EventEmitter {
       this._execLog.splice(0, this._execLog.length - MAX_EXEC_LOG)
     }
 
-    return result
   }
 
   /** Get recent exec log entries, optionally filtered by container name. */
@@ -2814,7 +2827,7 @@ export class PodmanService extends EventEmitter {
   }
 
   /** Query live details about a container: processes, packages, workspace, etc. */
-  async getContainerDetail(containerName: string): Promise<{
+  async getContainerDetail(containerName: string, tab?: string): Promise<{
     overview: ContainerOverview | null
     processes: string
     packages: string
@@ -2825,16 +2838,22 @@ export class PodmanService extends EventEmitter {
     const bin = await this.findPodman()
     if (!bin) return { overview: null, processes: '', packages: '', workspace: '', logs: '', inspect: '' }
 
-    const [processes, packages, workspace, logs, inspectResult] = await Promise.all([
-      this.exec0(bin, containerExec(containerName, ['sh', '-c', 'ps aux --sort=-start_time 2>/dev/null || ps -ef 2>/dev/null || echo "ps not available"']), 10_000),
-      this.exec0(bin, containerExec(containerName, ['sh', '-c',
+    const read = (section: string, args: string[]) => !tab || tab === section || (tab === 'summary' && section === 'inspect')
+      ? this.exec0(bin, args, 10_000)
+      : Promise.resolve({ stdout: '', stderr: '' })
+    const [processes, packages, workspace, logs, inspectResult, guestLogs] = await Promise.all([
+      read('processes', containerExec(containerName, ['sh', '-c', 'ps aux --sort=-start_time 2>/dev/null || ps -ef 2>/dev/null || echo "ps not available"'])),
+      read('packages', containerExec(containerName, ['sh', '-c',
         'echo "=== apt ===" && dpkg -l 2>/dev/null | grep "^ii" | wc -l && echo "=== npm global ===" && (ls /root/.npm/_npx 2>/dev/null | head -20 || echo "none") && echo "=== uv tools ===" && (ls /root/.local/share/uv/tools 2>/dev/null | head -20 || echo "none") && echo "=== pip ===" && (pip list --format=columns 2>/dev/null | tail -20 || echo "none")'
-      ]), 10_000),
-      this.exec0(bin, containerExec(containerName, ['sh', '-c',
+      ])),
+      read('workspace', containerExec(containerName, ['sh', '-c',
         'echo "=== /workspace ===" && ls -la /workspace/ 2>/dev/null && for d in /workspace/*/; do echo "--- $d ---" && ls -la "$d" 2>/dev/null | head -10; done'
-      ]), 10_000),
-      this.exec0(bin, ['logs', '--tail', '200', '--timestamps', containerName], 10_000),
-      this.exec0(bin, ['inspect', containerName], 10_000),
+      ])),
+      read('logs', ['logs', '--tail', '200', '--timestamps', containerName]),
+      read('inspect', ['inspect', containerName]),
+      isFirecracker(containerName)
+        ? read('logs', containerExec(containerName, ['sh', '-c', 'tail -n 50 /tmp/adf-browser/*.log 2>/dev/null || true']))
+        : null,
     ])
 
     const inspect = inspectResult.stdout
@@ -2857,7 +2876,7 @@ export class PodmanService extends EventEmitter {
       processes: processes.stdout,
       packages: packages.stdout,
       workspace: workspace.stdout,
-      logs: [logs.stdout, logs.stderr].filter(Boolean).join('\n'),
+      logs: [guestLogs && 'Guest desktop', guestLogs?.stdout, guestLogs && 'VM supervisor', logs.stdout, logs.stderr].filter(Boolean).join('\n'),
       inspect: inspect ? redactedInspectJson(inspect) : '',
     }
   }

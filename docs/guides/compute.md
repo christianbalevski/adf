@@ -7,7 +7,7 @@ see_also:
 
 # Compute Environments
 
-ADF agents can execute commands in an authorized set of compute environments: the **shared container**, an **isolated container**, registered **external Docker/Podman containers**, and the **host machine**. Each agent has an allowlist and one default environment.
+ADF agents can execute commands in an authorized set of compute environments: the **shared container**, an **isolated container**, a **private VM**, registered **external containers, servers or VMs**, and the **host machine**. Each agent has an allowlist and one default environment.
 
 For a task-oriented workflow for visible GUI applications, file transfer, and screenshot validation, see [Desktop Applications with Isolated Compute](../knowledge/desktop-apps.md).
 
@@ -128,15 +128,35 @@ An upgrade is refused while another ADF runtime uses the VM. Monitor and network
 
 Removing a VM in Settings also deletes its disk. Removing the container with `podman rm` does not. List disks with `podman volume ls --filter label=io.adf.managed=true`. Remove the ID from the list and restart ADF to return to the original Podman container. Disks and credentials are never migrated between the two.
 
-### External Docker/Podman Container
+### Inventory and assignment
 
-A user-owned, already-running container registered in Settings > Compute. ADF may execute commands in it, but never starts, stops, rebuilds, provisions, or removes it.
+Open **Settings → Compute** on the runtime that owns the agents. **Environments** lists real containers, VM supervisors and registered endpoints. **Agents** lists open, loaded and readable tracked agents, including agents with no workspace yet. For a closed tracked agent use its exact ID. The CLI temporarily holds the document while editing and releases it afterwards. Select an environment from either view. Summary, Activity, Logs, Processes, Workspace, Packages and Inspect remain available for managed environments. External targets have Summary, recent ADF Activity, Inspect and a manual connection test. ADF leaves their lifecycle to the owner.
 
-- **Scope:** Explicitly granted per agent
-- **Workspace:** Configured when the target is registered
-- **Use case:** Existing development containers, specialized dependencies, or remote Docker contexts added in the future
-- **Agent-facing name:** A safe alias such as `docker-python-tools`; raw container IDs are not exposed
-- **Lifecycle:** Entirely user managed
+Use **Workspace defaults** to select shared or private workspaces, then the private backend. An agent with no explicit routing and isolation off follows the runtime default. Use **Agent → Config → Compute** to pin Shared Podman or Private, choose command targets and select a default. Advanced settings include exceptions by agent ID, container customization, pool size, host grants and the external registry. Restart the runtime after changing workspace defaults. Existing ADF_FIRECRACKER_* and ADF_COMPUTE_* environment variables take precedence over saved policy. The shared MCP base stays on Podman.
+
+The same commands work in the terminal app with /compute in place of adf compute. Use --json with the standalone CLI for structured output.
+
+    adf compute list --state running
+    adf compute agents researcher
+    adf compute show adf-mcp activity
+    adf compute settings
+    adf compute settings warm=2 maxStarts=2 idleMinutes=15
+    adf compute settings backend=vm vmMonitor=qemu vmImage=FULL_LOCAL_IMAGE_ID
+    adf compute agent AGENT_ID workspace=private access=locked
+    adf compute help
+
+### External containers, servers and VMs
+
+Under **Advanced → External targets**, use a local engine or a saved Docker context or Podman connection. For a server or existing VM use an SSH host profile with a trusted host key, non-interactive authentication, a POSIX shell and an absolute working directory. Local and remote describe the location relative to the runtime. A local server also requires the agent and runtime host grants. Credentials stay in its engine or SSH configuration. ADF pins the container ID unless you choose to follow the name. Changing the saved connection can redirect future commands. Grant only accounts, mounts and containers you trust. An account with administrative rights can have the same power as host access.
+
+    adf compute add Build docker builder /work farm
+    adf compute add Lab ssh lab-profile /work remote-vm
+    adf compute test ssh-lab
+    adf compute agent AGENT_ID targets=isolated,docker-build,ssh-lab default=docker-build
+    adf compute agent AGENT_ID access=self-managed
+    adf compute targets
+
+**Locked** uses the existing compute section lock. **Self-managed** permits changes through sys_update_config subject to its tool approvals and narrower field locks. An agent can register a named working directory within an assigned endpoint by appending ID#reports:/work/reports to compute.allowed_targets. Substitute the assigned target ID found in sys_get_config. This reuses the same account and container identity. A working directory provides no additional sandboxing. Adding a new endpoint or granting host access requires owner approval. Removing the underlying endpoint revokes all its registrations. Only managed workspaces provide MCP installation, desktop and fs_transfer integration.
 
 ### Host Machine
 
@@ -148,9 +168,7 @@ Direct execution on the host operating system. Requires both `compute.host_acces
 - **Risk level:** **High** — see [Security Considerations](#security-considerations)
 - **Two-level gate:** If either the agent or runtime setting is off, host is unavailable. ADF never silently falls back from an unavailable default.
 
-In **Agent → Config → Compute**, **Host machine** is directly below the managed
-containers; only external containers are folded under **Advanced**, which is hidden
-when none are registered. The panel names the runtime's machine, which may be a
+In **Agent → Config → Compute**, **Host machine** is directly below the workspace selector. Additional targets are under **Advanced**. The panel names the runtime's machine, which may be a
 remote server. Checkboxes control which environments the agent may use. Beside
 each environment, the panel shows only runtime status and blockers, including
 when unchecked. Starting a container or resolving a runtime blocker does not

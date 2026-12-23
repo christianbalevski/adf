@@ -1,3 +1,5 @@
+import { targetRegistration } from '../../../shared/utils/compute-targets'
+import { BUILT_IN_COMPUTE_TARGETS } from '../../../shared/types/compute.types'
 import { parseLambdaRef } from '../../../shared/utils/agent-commands'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
@@ -268,7 +270,7 @@ export class SysUpdateConfigTool implements Tool {
 
       // Lock check. We compute it even for authorized/override callers so a
       // bypass of a REAL lock can be audited + marked below (No Secrets).
-      const lockViolation = this.checkLocks(config, resolved)
+      let lockViolation = this.checkLocks(config, resolved)
       if (lockViolation && !isAuthorized && !isOverride) {
         return this.errProtected(lockViolation, this.lockDescription(path, value, action))
       }
@@ -301,6 +303,25 @@ export class SysUpdateConfigTool implements Tool {
           ? introduced.slice(0, 3).map((key) => issuesAfter.get(key)).join('; ')
           : [...issuesAfter.values()].slice(0, 3).join('; ')
         return this.err(`Change rejected — it would make the configuration invalid: ${detail}`)
+      }
+
+      // Check the resulting grant, including parent replacements and array
+      // operations. A tool approval is not an owner grant for a new endpoint.
+      if (segments[0] === 'compute') {
+        const bases = (c: AgentConfig['compute']) => (c?.allowed_targets ?? (c?.target ? [c.target] : []))
+          .map(id => targetRegistration(id)?.base ?? id)
+        const before = new Set<string>([...BUILT_IN_COMPUTE_TARGETS, ...bases(snapshot.compute)])
+        const added = bases(config.compute).find(id => !before.has(id))
+        const host = config.compute?.host_access && !snapshot.compute?.host_access
+        if (added || host) {
+          const target = host ? 'compute.host_access' : 'compute.allowed_targets'
+          const message = host ? 'Only the owner can grant host access.' : 'Ask the owner to assign this endpoint in Agent > Compute.'
+          lockViolation = { message, target, level: 'locked_fields' }
+          if (!isOverride) {
+            restoreConfig(config, snapshot)
+            return this.errProtected(lockViolation, host ? 'Allow commands and MCP servers on the runtime host' : 'Grant access to compute target ' + added)
+          }
+        }
       }
 
       workspace.setAgentConfig(config)

@@ -74,6 +74,7 @@ type TabFile = { content: string; binary?: boolean; mimeType?: string; revision?
 /** Everything an agent switch shows, read before any store changes. */
 export interface FileContents {
   batch: FileBatch
+  privateByDefault?: boolean
   /** Saved or default tab files by path; missing when the file is gone. */
   tabFiles: Map<string, TabFile>
 }
@@ -88,7 +89,7 @@ export async function fetchFileContents(agentFilePath: string | null, api: AdfAp
   const saved = agentFilePath ? loadOpenTabs(tabsKey(runtimeId, agentFilePath)) : null
   const paths = (saved ? saved.paths : [...DEFAULT_OPEN_TABS])
     .filter((p) => p !== 'README.md' && !p.startsWith('browser://'))
-  const [batch, files] = await Promise.all([
+  const [batch, files, status] = await Promise.all([
     api.getBatch() as Promise<FileBatch>,
     Promise.all(paths.map(async (path) => {
       try {
@@ -97,10 +98,11 @@ export async function fetchFileContents(agentFilePath: string | null, api: AdfAp
       } catch {
         return null // file gone since last session — skip
       }
-    }))
+    })),
+    saved?.paths.some(p => p.startsWith('browser://')) ? api.computeStatus?.().catch(() => undefined) : undefined,
   ])
   console.log(`[PERF:renderer] fetchFileContents: ${(performance.now() - t0).toFixed(1)}ms`)
-  return { batch, tabFiles: new Map(files.filter((f): f is readonly [string, TabFile] => f !== null)) }
+  return { batch, privateByDefault: status?.privateByDefault, tabFiles: new Map(files.filter((f): f is readonly [string, TabFile] => f !== null)) }
 }
 
 /**
@@ -274,7 +276,7 @@ export function useAdfFile() {
     const docPath = useDocumentStore.getState().filePath
     const computerTab = docPath ? `browser://${docPath}` : null
     const reopenComputerTab = (): boolean => {
-      const meta = docPath ? restoredComputerTab(docPath, batch.agentConfig) : null
+      const meta = docPath ? restoredComputerTab(docPath, batch.agentConfig, contents.privateByDefault) : null
       if (meta) tabStore.openBrowserTab(meta)
       return !!meta
     }

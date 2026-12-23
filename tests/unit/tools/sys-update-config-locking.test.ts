@@ -1168,3 +1168,25 @@ describe('sys_update_config (path-based)', () => {
     })
   })
 })
+
+describe('owner grants and self-managed compute', () => {
+  it('checks effective host and endpoint grants even on whole-section replacement', async () => {
+    const config = makeConfig({ compute: { enabled: false } })
+    const tool = new SysUpdateConfigTool()
+    for (const value of [{ enabled: false, host_access: true }, { enabled: false, allowed_targets: ['another-endpoint'] }, { enabled: true, target: 'other#work:/tmp' }]) {
+      const result = await tool.execute({ path: 'compute', value }, mockWorkspace(config))
+      expect(result.isError).toBe(true)
+      expect(result.protection?.kind).toBe('config_lock')
+      expect(config.compute).toEqual({ enabled: false })
+    }
+  })
+  it('allows registrations within an assigned connection only while compute is unlocked', async () => {
+    const config = makeConfig({ compute: { enabled: true, allowed_targets: ['isolated', 'lab'] } })
+    const tool = new SysUpdateConfigTool()
+    const op = { path: 'compute.allowed_targets', action: 'append', value: 'lab#reports:/data' }
+    expect((await tool.execute(op, mockWorkspace(config))).isError).toBe(false)
+    config.locked_fields = ['compute']
+    expect((await tool.execute({ ...op, value: 'lab#logs:/logs' }, mockWorkspace(config))).isError).toBe(true)
+    expect(config.compute?.allowed_targets).toEqual(['isolated', 'lab', 'lab#reports:/data'])
+  })
+})

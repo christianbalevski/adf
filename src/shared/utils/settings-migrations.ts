@@ -1,3 +1,4 @@
+import { POLICY_DEFAULTS, validatePolicy } from './compute-policy'
 /**
  * Settings store migrations, shared by SettingsService (Studio) and
  * FileSettingsStore (daemon). Electron-free — pure functions over the
@@ -138,6 +139,10 @@ function migrateUiFontSystemDefault(data: Record<string, unknown>): string[] {
  */
 export function mergeSettingsValue(current: unknown, key: string, value: unknown): unknown {
   if (key === 'compute' && value && typeof value === 'object' && !Array.isArray(value)) {
+    if ('policy' in value && value.policy && typeof value.policy === 'object') {
+      const error = validatePolicy({ ...POLICY_DEFAULTS, ...value.policy })
+      if (error) throw new Error(error)
+    }
     return {
       ...(current && typeof current === 'object' && !Array.isArray(current)
         ? (current as Record<string, unknown>)

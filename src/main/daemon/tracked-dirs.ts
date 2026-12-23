@@ -181,7 +181,7 @@ export function peekBootStatusCached(filePath: string): PeekResult {
   return result
 }
 
-async function peekBootStatusCachedAsync(filePath: string): Promise<PeekResult> {
+export async function peekBootStatusCachedAsync(filePath: string): Promise<PeekResult> {
   const stamp = async (path: string): Promise<string> => {
     try { const st = await fsStat(path); return `${st.mtimeMs}:${st.size}` } catch { return '-' }
   }

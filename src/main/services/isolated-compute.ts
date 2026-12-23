@@ -1,10 +1,6 @@
+import { activePolicy } from './compute-policy'
 import { ComputePool, type Spare } from './compute-pool'
 import { StartupQueue } from '../utils/concurrency'
-
-function setting(value: string | undefined, fallback: number, min: number, max: number): number {
-  const n = Number(value)
-  return value?.trim() && Number.isInteger(n) && n >= min && n <= max ? n : fallback
-}
 
 /** Runtime-wide admission for agent containers. Shared MCP never waits for
  * an isolated slot. A full resident budget must not deadlock MCP discovery:
@@ -19,7 +15,7 @@ export class IsolatedCompute {
   private readonly timers = new Map<string, NodeJS.Timeout>()
   private readonly stopping = new Map<string, Promise<void>>()
   private closed = false
-  readonly pool = new ComputePool()
+  readonly pool: ComputePool
   private filling = false
 
   /** Fill one slot at a time through the ordinary start queue. Reserve
@@ -46,9 +42,11 @@ export class IsolatedCompute {
     private readonly stillRunning: (name: string) => Promise<boolean>,
     env = process.env,
   ) {
-    this.starts = new StartupQueue(setting(env.ADF_COMPUTE_MAX_STARTS, 2, 1, 64))
-    this.maxRunning = setting(env.ADF_COMPUTE_MAX_RUNNING, 0, 0, 100_000)
-    this.idleMs = setting(env.ADF_COMPUTE_IDLE_MINUTES, 15, 0, 24 * 60) * 60_000
+    const policy = activePolicy(env)
+    this.pool = new ComputePool(policy.warm)
+    this.starts = new StartupQueue(policy.maxStarts)
+    this.maxRunning = policy.maxRunning
+    this.idleMs = policy.idleMinutes * 60_000
   }
 
   /** Caller coalesces concurrent requests for one name. */

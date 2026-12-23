@@ -1,3 +1,4 @@
+import { shouldIsolate } from '../../services/container-routing'
 /**
  * Live compute capabilities for compute_exec and fs_transfer.
  *
@@ -24,11 +25,11 @@ export interface ComputeCapabilityInputs {
 export function buildComputeCapabilities(config: AgentConfig, inputs: ComputeCapabilityInputs): ComputeCapabilities {
   const hostAllowed = !!config.compute?.host_access && inputs.runtimeHostAllowed
   return {
-    hasIsolated: !!(config.compute?.enabled && inputs.podmanService),
+    hasIsolated: !!(shouldIsolate(config) && inputs.podmanService),
     hasShared: !!inputs.podmanService,
     hasHost: hostAllowed,
     ...resolveAgentComputeTargetSelection(inputs.computeSettings, config.compute),
-    isolatedContainerName: config.compute?.enabled ? isolatedContainerName(config.name, config.id) : undefined,
+    isolatedContainerName: shouldIsolate(config) ? isolatedContainerName(config.name, config.id) : undefined,
     agentName: config.name,
     pipPackages: config.compute?.packages?.pip,
     browserDisplay: config.compute?.browser !== false,

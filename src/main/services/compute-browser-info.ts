@@ -1,3 +1,4 @@
+import { shouldIsolate } from '../services/container-routing'
 /**
  * The Computer tab's container lookup: the agent's isolated container, its
  * phase and, once ready, the noVNC host port (COMPUTE_BROWSER_INFO in Studio,
@@ -28,8 +29,8 @@ export async function getComputeBrowserInfo(
   // Never provision from caller-supplied identity or an unloaded file.
   const config = live?.config
   if (config && config.id === args.agentId && config.name === args.agentName
-    && config.compute?.enabled && config.compute.browser !== false) {
-    podman.requestDesktop?.(config.name, config.id, config.compute.packages?.pip ?? [], live.filePath ?? undefined)
+    && shouldIsolate(config) && config.compute?.browser !== false) {
+    podman.requestDesktop?.(config.name, config.id, config.compute?.packages?.pip ?? [], live.filePath ?? undefined)
   } else if (isFirecracker(containerName)) {
     return { containerName, hostPort: null, phase: 'stopped', detail: 'No active desktop for this agent.' }
   }

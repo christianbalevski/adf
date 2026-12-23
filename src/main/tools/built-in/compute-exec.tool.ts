@@ -92,9 +92,12 @@ export class ComputeExecTool implements Tool {
     const displayNote = showDisplay
       ? ' Your isolated container has a visible display at DISPLAY=:99 that the user can watch and interact with — launch browsers with headless:false (and --no-sandbox) to show them something. You set its size with `xrandr --fb 1440x900`; the user\'s view scales to fit.'
       : ''
+    const registration = targets.some(t => capabilities.externalTargets?.[t])
+      ? ' To register a working directory on an assigned endpoint, use sys_update_config to append ID#alias:/absolute/path to compute.allowed_targets. Get its base ID from sys_get_config. New endpoints require the owner.'
+      : ''
     this.presented = {
       key,
-      description: `${BASE_DESCRIPTION}${targetNote}${displayNote}${capabilities.hostInfo ? ` ${capabilities.hostInfo}` : ''}`,
+      description: `${BASE_DESCRIPTION}${targetNote}${registration}${displayNote}${capabilities.hostInfo ? ` ${capabilities.hostInfo}` : ''}`,
       inputSchema: z.object(shape),
     }
     return this.presented
@@ -159,11 +162,13 @@ export class ComputeExecTool implements Tool {
         default: {
           const externalTarget = capabilities.externalTargets?.[effectiveTarget]
           if (!externalTarget) return { content: `Execution target '${effectiveTarget}' is not configured.`, isError: true }
+          const start = Date.now()
           result = await this.externalExecutionService.execute(
             externalTarget,
             command,
             effectiveTimeout,
           )
+          this.podmanService?.recordActivity?.(externalTarget.id, command, start, result, capabilities.agentId)
           break
         }
         case 'host': {
@@ -180,7 +185,7 @@ export class ComputeExecTool implements Tool {
           target: effectiveTarget,
           ...(capabilities.externalTargets?.[effectiveTarget]
             ? {
-                kind: 'external-container',
+                kind: capabilities.externalTargets[effectiveTarget].engine === 'ssh' ? capabilities.externalTargets[effectiveTarget].kind : 'external-container',
                 engine: capabilities.externalTargets[effectiveTarget].engine,
                 target_name: capabilities.externalTargets[effectiveTarget].name,
               }

@@ -6,6 +6,7 @@ import { readFileSync } from 'fs'
 import { basename } from 'path'
 import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
+import { formatCompute, runCompute } from './compute'
 import { stdinPrompt, type LinePrompt } from './prompt'
 import { DEFAULT_DAEMON_URL, isLocalDaemonUrl, localProofHeaders, loopbackPort, resolveDaemonToken, resolveDaemonUrl, tunnelTokenHint } from './daemon-url'
 import {
@@ -262,6 +263,13 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
         return await printGet(io, options, '/runtime/auth', formatAuth)
       case 'settings':
         return await printGet(io, options, '/runtime/settings', formatJsonPretty)
+      case 'compute': {
+        const result = await runCompute(args, (method, path, body) => requestJson(io, options, path, {
+          method, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
+        }))
+        io.stdout((options.json ? JSON.stringify(result, null, 2) : formatCompute(result)) + '\n')
+        return 0
+      }
       case 'network':
         if (args[0]) return await networkAdmin(io, options, args)
         return await printGet(io, options, '/runtime/network', formatNetwork)
@@ -1627,6 +1635,7 @@ Commands:
                                   Clear a subscription provider's tokens
                                   (claude: signs Claude Code out on that host)
   settings                       Show sanitized daemon runtime settings
+  compute [help]                 Environments, agents, inspection, targets, policy and lifecycle
   network                        Show mesh and WebSocket diagnostics
   network mesh [enable|disable]  Control daemon mesh registration
   network server [start|stop|restart]
