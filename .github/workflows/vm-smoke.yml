@@ -71,9 +71,10 @@ jobs:
         run: |
           test -c /dev/kvm
           # Use a rootful engine on this disposable runner so the guest can use KVM.
-          sudo systemctl start podman.socket
-          sudo chown "$USER" /run/podman/podman.sock
-          echo "CONTAINER_HOST=unix:///run/podman/podman.sock" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/engine"
+          printf '%s\n' '#!/bin/sh' 'exec sudo -n /usr/bin/podman "$@"' > "$RUNNER_TEMP/engine/podman"
+          chmod 700 "$RUNNER_TEMP/engine/podman"
+          echo "$RUNNER_TEMP/engine" >> "$GITHUB_PATH"
           curl -fsSL --retry 3 -o firecracker.tgz https://github.com/firecracker-microvm/firecracker/releases/download/v1.19.0/firecracker-v1.19.0-x86_64.tgz
           curl -fsSL --retry 3 -o kernel https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261216-389b9d58e0cc-0/x86_64/vmlinux-6.18.65
           echo '400ed33374acad0ab938d0462bfcc4b86a972ea0ae36c8caaab2cf9dc9df5d4a  firecracker.tgz' | sha256sum -c -
