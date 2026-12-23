@@ -8,7 +8,7 @@
 //   POST /admin/mcp/interactions/:interactionId/continue
 //   POST /admin/mcp/interactions/:interactionId/cancel
 //   GET  /admin/mcp/logs/:serverName?agentId=          MCP_GET_SERVER_LOGS
-//   GET  /admin/mcp/oauth/status?name=&url=            MCP_OAUTH_STATUS (signed-in flag only; no url: an auth server)
+//   GET  /admin/mcp/oauth/status?name=&url=            MCP_OAUTH_STATUS (signed-in and client-stored flags only; no url: an auth server)
 //   POST /admin/mcp/oauth/signout                      MCP_OAUTH_SIGNOUT { url }
 //   POST /admin/mcp/python-runtime                     MCP_ENSURE_PYTHON_RUNTIME → 202 { jobId, job }
 //

@@ -52,9 +52,9 @@ describe('curated registry data integrity', () => {
     expect(offenders).toEqual([])
   })
 
-  it('auth / authArgs / credentialFiles never appear on url (remote) entries', () => {
+  it('auth / authArgs never appear on url (remote) entries; credentialFiles only on OAuth ones (the client file)', () => {
     const offenders = MCP_REGISTRY
-      .filter((e) => e.url && (e.auth || e.authArgs || e.credentialFiles))
+      .filter((e) => e.url && (e.auth || e.authArgs || (e.credentialFiles && !e.oauth)))
       .map((e) => e.name)
     expect(offenders).toEqual([])
   })

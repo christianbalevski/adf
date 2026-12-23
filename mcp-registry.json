@@ -713,7 +713,8 @@
       "repo": "https://github.com/xing5/mcp-google-sheets",
       "runLocation": "host",
       "verified": false,
-      "prerequisite": "Headless service-account mode: needs a Google Cloud service-account JSON key (Sheets + Drive APIs enabled) and a Drive folder shared with the service account's email. SERVICE_ACCOUNT_PATH points at the key file."
+      "prerequisite": "Headless service-account mode: needs a Google Cloud service-account JSON key (Sheets + Drive APIs enabled) and a Drive folder shared with the service account's email. SERVICE_ACCOUNT_PATH points at the key file.",
+      "advisory": "Google's Workspace AI Tools Addendum (from February 1, 2027) requires AI agents to reach Workspace data through Google's own MCP servers or command-line tool. This community server calls Google's APIs directly. Exception: internal use certified by a Google Workspace administrator. Terms: https://workspace.google.com/terms/ai-tools/"
     },
     {
       "name": "excel",
@@ -754,7 +755,8 @@
           "path": "~/.config/google-drive-mcp/tokens.json"
         }
       ],
-      "prerequisite": "Needs a Google OAuth client JSON (Desktop app) from console.cloud.google.com with the Drive, Docs, Sheets, and Slides APIs enabled."
+      "prerequisite": "Needs a Google OAuth client JSON (Desktop app) from console.cloud.google.com with the Drive, Docs, Sheets, and Slides APIs enabled.",
+      "advisory": "Google's Workspace AI Tools Addendum (from February 1, 2027) requires AI agents to reach Workspace data through Google's own MCP servers or command-line tool. This community server calls Google's APIs directly. Exception: internal use certified by a Google Workspace administrator. Terms: https://workspace.google.com/terms/ai-tools/"
     },
     {
       "name": "resend",
@@ -862,7 +864,8 @@
           "path": "~/.gmail-mcp/credentials.json"
         }
       ],
-      "prerequisite": "Needs a Google OAuth client JSON (Desktop app) from console.cloud.google.com with the Gmail API enabled, unless your ADF Studio build includes a built-in client. Community server; upstream repository archived in March 2026. See the Gmail setup Knowledge Base article for credential handling and tool permissions."
+      "prerequisite": "Needs a Google OAuth client JSON (Desktop app) from console.cloud.google.com with the Gmail API enabled, unless your ADF Studio build includes a built-in client. Community server; upstream repository archived in March 2026. See the Gmail setup Knowledge Base article for credential handling and tool permissions.",
+      "advisory": "Google's Workspace AI Tools Addendum (from February 1, 2027) requires AI agents to reach Workspace data through Google's own MCP servers or command-line tool. This community server calls Google's APIs directly. Exception: internal use certified by a Google Workspace administrator. Terms: https://workspace.google.com/terms/ai-tools/"
     },
     {
       "name": "teams",
@@ -1148,7 +1151,8 @@
           "path": "~/.config/google-calendar-mcp/tokens.json"
         }
       ],
-      "prerequisite": "Needs a Google OAuth client JSON (Desktop app) from console.cloud.google.com with the Google Calendar API enabled, unless your ADF Studio build includes a built-in client. ADF Studio sets GOOGLE_OAUTH_CREDENTIALS to the client file itself; leave it empty. Earlier ADF Studio versions need it set to the file's absolute path."
+      "prerequisite": "Needs a Google OAuth client JSON (Desktop app) from console.cloud.google.com with the Google Calendar API enabled, unless your ADF Studio build includes a built-in client. ADF Studio sets GOOGLE_OAUTH_CREDENTIALS to the client file itself; leave it empty. Earlier ADF Studio versions need it set to the file's absolute path.",
+      "advisory": "Google's Workspace AI Tools Addendum (from February 1, 2027) requires AI agents to reach Workspace data through Google's own MCP servers or command-line tool. This community server calls Google's APIs directly. Exception: internal use certified by a Google Workspace administrator. Terms: https://workspace.google.com/terms/ai-tools/"
     },
     {
       "name": "google-docs",
@@ -1173,7 +1177,8 @@
           "path": "~/.config/google-docs-mcp/token.json"
         }
       ],
-      "prerequisite": "Needs a Google OAuth client (ID + secret) from console.cloud.google.com with the Docs, Sheets, and Drive APIs enabled."
+      "prerequisite": "Needs a Google OAuth client (ID + secret) from console.cloud.google.com with the Docs, Sheets, and Drive APIs enabled.",
+      "advisory": "Google's Workspace AI Tools Addendum (from February 1, 2027) requires AI agents to reach Workspace data through Google's own MCP servers or command-line tool. This community server calls Google's APIs directly. Exception: internal use certified by a Google Workspace administrator. Terms: https://workspace.google.com/terms/ai-tools/"
     },
     {
       "name": "workspace",
@@ -1189,7 +1194,8 @@
       "repo": "https://github.com/taylorwilsdon/google_workspace_mcp",
       "runLocation": "host",
       "verified": false,
-      "prerequisite": "Needs a Google OAuth client from console.cloud.google.com with each Workspace API enabled. Browser sign-in happens in-flow on first use (port 8000) — host run recommended."
+      "prerequisite": "Needs a Google OAuth client from console.cloud.google.com with each Workspace API enabled. Browser sign-in happens in-flow on first use (port 8000) — host run recommended.",
+      "advisory": "Google's Workspace AI Tools Addendum (from February 1, 2027) requires AI agents to reach Workspace data through Google's own MCP servers or command-line tool. This community server calls Google's APIs directly. Exception: internal use certified by a Google Workspace administrator. Terms: https://workspace.google.com/terms/ai-tools/"
     },
     {
       "name": "raindrop",

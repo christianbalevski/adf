@@ -107,8 +107,9 @@ describe('rows asked whether they are signed in', () => {
     await probedHanging([
       { id: 'r', name: 'remote', type: 'http', url: 'https://mcp.example.test/mcp', oauth: true },
       { id: 'g', name: 'gmail', type: 'npm', npmPackage: '@gongrzhe/server-gmail-autoauth-mcp', auth: true },
-    ], { signedIn: true })
-    expect(applied).toEqual([{ r: true }])
+    ], { signedIn: true, hasClient: true })
+    // Signed in, and its client stored.
+    expect(applied).toEqual([{ r: true }, { r: true }])
   })
 
   it('an auth row that also has a url (written outside the form) is asked by name', async () => {

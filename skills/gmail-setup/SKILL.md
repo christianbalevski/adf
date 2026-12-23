@@ -11,6 +11,10 @@ handling, and tool permissions. Prefer direct Gmail when no provider is chosen;
 Composio is optional. Do not add agent fields, tools, or a new authentication
 service. Installing this skill grants no access.
 
+## Tell the owner about Google's terms first
+
+Before setup starts, tell the owner: Google's Workspace AI Tools Addendum takes effect February 1, 2027. It requires AI agents to reach Gmail and other Workspace data through Google's own MCP servers or command-line tool. Direct Gmail setup uses a community server that calls Google's APIs directly. The one exception is for internal use certified by a Google Workspace administrator. The terms also cover access through third-party connectors. Before choosing Composio, check whether its Gmail connector uses Google's MCP servers. Terms: https://workspace.google.com/terms/ai-tools/ (effective date: https://developers.google.com/workspace/guides/quota-usage-tiers). Then let the owner decide whether to continue.
+
 ## Establish what is already available
 
 Inspect the available tool schemas and the agent's existing MCP configuration

@@ -129,6 +129,36 @@ describe('runMcpRegistrationTest', () => {
     })
   })
 
+  it('remote http with OAuth: stores the owner client file in the OAuth store before the sign-in', async () => {
+    const saved: unknown[] = []
+    const store = { get: async () => undefined, save: async (_u: string, r: unknown) => { saved.push(r) }, invalidate: async () => {} }
+    const d = deps({ appOAuthStore: { forServer: () => store } as never })
+    const file = JSON.stringify({ installed: { client_id: 'owner-id', client_secret: 'owner-secret' } })
+    const result = await runMcpRegistrationTest({
+      registration: { name: 'g', type: 'http', url: 'https://mcp.example.test/mcp', oauth: true, credentialFiles: [{ path: 'client_secret.json', required: true }] },
+      credentialFiles: [{ path: 'client_secret.json', contentB64: Buffer.from(file).toString('base64') }],
+    }, d)
+    expect(saved).toEqual([expect.objectContaining({ clientInformation: { client_id: 'owner-id', client_secret: 'owner-secret' } })])
+    expect(h.oauthFlow).toHaveBeenCalledWith('https://mcp.example.test/mcp', store, d.oauthIO, { clientId: undefined, scopes: undefined, clientFile: 'client_secret.json' })
+    expect(result).toMatchObject({ success: true, notes: expect.arrayContaining(['Stored the OAuth client from client_secret.json.']) })
+  })
+
+  it('remote http with OAuth: Reconnect without the file still tells the sign-in which client file the server requires', async () => {
+    const registration = { name: 'g', type: 'http' as const, url: 'https://mcp.example.test/mcp', oauth: true, credentialFiles: [{ path: 'client.json', required: true }] }
+    const d = deps()
+    expect(await runMcpRegistrationTest({ registration }, d)).toMatchObject({ success: true })
+    expect(h.oauthFlow).toHaveBeenCalledWith('https://mcp.example.test/mcp', expect.anything(), d.oauthIO, expect.objectContaining({ clientFile: 'client.json' }))
+  })
+
+  it('remote http with OAuth: a client file that is not a client fails before the sign-in', async () => {
+    const result = await runMcpRegistrationTest({
+      registration: { name: 'g', type: 'http', url: 'https://mcp.example.test/mcp', oauth: true, credentialFiles: [{ path: 'client_secret.json', required: true }] },
+      credentialFiles: [{ path: 'client_secret.json', contentB64: Buffer.from('{}').toString('base64') }],
+    }, deps())
+    expect(result).toMatchObject({ success: false, error: 'client_secret.json: Not an OAuth client file: client_id is missing.' })
+    expect(h.oauthFlow).not.toHaveBeenCalled()
+  })
+
   it('remote http: a sign-in that does not complete fails with its error and no connect', async () => {
     h.oauthFlow.mockResolvedValueOnce({ authorized: false, error: 'denied' } as never)
     const result = await runMcpRegistrationTest({ registration: { name: 'r', type: 'http', url: 'https://mcp.example.test/mcp', oauth: true } }, deps())
