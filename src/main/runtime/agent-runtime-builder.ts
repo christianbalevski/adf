@@ -48,7 +48,7 @@ import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/m
 import { containerLinkedFileReader } from '../services/mcp-linked-files'
 import { shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, type ComputeSettings } from '../services/container-routing'
 import { resolveContainerCommand } from '../services/container-command-resolver'
-import { syncDiscoveredMcpTools, resyncServerTools, diffMcpServerNames, editedMcpServers, serialReconcile } from '../services/mcp-tool-sync'
+import { syncDiscoveredMcpTools, resyncServerTools, editedMcpServers, serialReconcile } from '../services/mcp-tool-sync'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
 import { oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
@@ -889,25 +889,18 @@ export class AgentRuntimeBuilder {
     }
 
     // --- Live MCP reconcile ----------------------------------------------------
-    // Connect servers newly added to the config and disconnect removed ones
-    // WITHOUT restarting the agent (Studio foreground reconcileMcpServers). The
-    // host's onConfigChanged drives it for both an agent's sys_update_config and
-    // the daemon's config writes. `previousReconciled` is the diff's "before"
-    // side: the workspace already holds the new config when either fires.
-    // An edited server reconnects through the same connect, which disconnects the old one first.
-    let previousReconciled: AgentConfig = config
+    // Without restarting the agent: connect each server with no record or
+    // whose record differs (an edit; the connect disconnects the old one),
+    // disconnect each record whose server left the config.
     const reconcileOnce = async (): Promise<void> => {
       if (signal.aborted) return
       // The config now, so two quick edits end on the second.
       const nextConfig = workspace.getAgentConfig()
-      const prev = previousReconciled
-      previousReconciled = nextConfig
-      const { added, removed } = diffMcpServerNames(prev, nextConfig)
+      const servers = nextConfig.mcp?.servers ?? []
+      const removed = [...lastAttempted.keys()].filter(name => !servers.some(s => s.name === name))
       for (const name of removed) { cancelInitial(name); lastAttempted.delete(name) }
       const registrations = this.getMcpRegistrations()
-      // A server tried with this entry already (mcp_install, mcp_restart and
-      // start-up connects record theirs) is not connected again.
-      const toConnect = [...added.filter(name => !lastAttempted.has(name)), ...editedMcpServers(nextConfig, lastAttempted, registrations)]
+      const toConnect = [...servers.filter(s => !lastAttempted.has(s.name)).map(s => s.name), ...editedMcpServers(nextConfig, lastAttempted, registrations)]
       if (toConnect.length === 0 && removed.length === 0) return
 
       const registeredNames = new Set(registrations.map(r => r.name))
@@ -1089,6 +1082,7 @@ export class AgentRuntimeBuilder {
     }))
     registry.register(new McpUninstallTool((serverName) => {
       cancelInitial(serverName)
+      lastAttempted.delete(serverName)
       manager.disconnect(serverName).catch(() => {})
     }))
 
@@ -1123,6 +1117,8 @@ export class AgentRuntimeBuilder {
       const connections = eligible.map(server => {
         const pending = new AbortController()
         initialConnections.set(server.name, pending)
+        // Recorded when queued, so a save during start-up does not connect it twice.
+        lastAttempted.set(server.name, structuredClone(server))
         const connect = async () => {
           if (pending.signal.aborted) return
           try {

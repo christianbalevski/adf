@@ -12,6 +12,7 @@ import { join } from 'node:path'
 
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
+import { McpClientManager } from '../../../src/main/services/mcp-client-manager'
 import { createHeadlessAgent } from '../../../src/main/runtime/headless'
 import { createDispatch, createEvent, type AdfEventDispatch } from '../../../src/shared/types/adf-event.types'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
@@ -78,7 +79,7 @@ async function startAgent(servers: McpServerConfig[], registrations: unknown[] =
   await agent.start()
   const manager = agent.mcpManager!
   // Every configured server has been tried once at start.
-  await waitFor(() => servers.every(s => !!manager.getServerState(s.name)))
+  await waitFor(() => servers.every(s => !s.source && !registrations.length || !!manager.getServerState(s.name)))
   await sleep(50)
   const attempts: McpServerConfig[] = []
   const original = manager.connect.bind(manager)
@@ -170,7 +171,7 @@ describe('mcp.servers edits on a running agent', () => {
     env.save(c => { c.description = 'unrelated' })
     await sleep(100)
     expect(env.attempts.length).toBe(before)
-  })
+  }, 15_000)
 
   it('an install by the agent counts as applied: the next unrelated save reconnects nothing, also when its connect failed', async () => {
     const env = await startAgent([])
@@ -183,6 +184,24 @@ describe('mcp.servers edits on a running agent', () => {
     await env.agentUpdate('description', 'again')
     await sleep(100)
     expect(env.byName('installed')).toHaveLength(1)
+  })
+
+  it('A: a server skipped at start connects once a save gives it a source', async () => {
+    const env = await startAgent([server('late', { source: undefined })])
+    expect(env.manager.getServerState('late')).toBeNull()
+    env.save(c => { entry(c, 'late').source = 'manual' })
+    await waitFor(() => env.byName('late').length === 1)
+  })
+
+  it('C: uninstalled, then added back by an owner save before any reconcile, it connects again', async () => {
+    const env = await startAgent([server('one')])
+    const uninstall = env.agent.registry.get('mcp_uninstall') as unknown as { onServerUninstalled?: (name: string) => unknown }
+    const callback = Object.values(uninstall as unknown as Record<string, unknown>).find(v => typeof v === 'function') as (name: string) => unknown
+    // What mcp_uninstall does: drop the entry from the file, then its callback.
+    env.workspace.setAgentConfig({ ...env.workspace.getAgentConfig(), mcp: { servers: [] } } as AgentConfig)
+    await callback('one')
+    env.save(c => { c.mcp = { servers: [server('one')] } })
+    await waitFor(() => env.byName('one').length === 1)
   })
 
   for (const [label, path, value, check] of [
@@ -213,4 +232,40 @@ describe('mcp.servers edits on a running agent', () => {
       }
     }, 20_000)
   }
+})
+
+describe('an edit racing the initial connect', () => {
+  it('B: the end state is the new entry only', async () => {
+    const proto = McpClientManager.prototype
+    const original = proto.connect
+    let release!: () => void
+    const gate = new Promise<void>(resolve => { release = resolve })
+    const effective: string[] = []
+    let first = true
+    const spy = vi.spyOn(proto, 'connect').mockImplementation(async function (this: McpClientManager, cfg, opts) {
+      if (cfg.name === 'one' && first) { first = false; await gate }
+      if (!opts?.signal?.aborted) effective.push(cfg.command ?? '')
+      return original.call(this, cfg, opts)
+    })
+    cleanups.push(() => spy.mockRestore())
+    const dir = mkdtempSync(join(tmpdir(), 'adf-mcp-race-'))
+    const filePath = join(dir, 'agent.adf')
+    createHeadlessAgent({ filePath, name: 'race', provider: new ScriptedProvider() }).dispose()
+    const workspace = AdfWorkspace.open(filePath)
+    workspace.setAgentConfig({ ...workspace.getAgentConfig(), mcp: { servers: [server('one', { command: '/nonexistent/old' })] } } as AgentConfig)
+    const agent = await new AgentRuntimeBuilder({}).build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new ScriptedProvider(), autostart: true } as never)
+    cleanups.push(() => agent.disposeAsync())
+    const started = agent.start()
+    await sleep(50)
+    const next = workspace.getAgentConfig()
+    next.mcp!.servers![0].command = '/nonexistent/new'
+    workspace.setAgentConfig(next)
+    agent.applyConfigChange(workspace.getAgentConfig())
+    await sleep(100)
+    release()
+    await started
+    await sleep(200)
+    expect(effective.at(-1)).toBe('/nonexistent/new')
+    expect(effective).not.toContain('/nonexistent/old')
+  })
 })

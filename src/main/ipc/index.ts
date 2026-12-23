@@ -178,7 +178,7 @@ import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/m
 import { registerMcpConnector, mcpConnectorFor } from '../runtime/mcp-connectors'
 import { resolveContainerCommand } from '../services/container-command-resolver'
 import { ExternalExecutionService } from '../services/external-execution.service'
-import { syncDiscoveredMcpTools, resyncServerTools, diffMcpServerNames, editedMcpServers, serialReconcile } from '../services/mcp-tool-sync'
+import { syncDiscoveredMcpTools, resyncServerTools, editedMcpServers, serialReconcile } from '../services/mcp-tool-sync'
 import { pickFresherConfig } from '../runtime/config-freshness'
 import { oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
@@ -4109,28 +4109,19 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     }
 
     // --- Live MCP reconcile ---------------------------------------------------
-    // Connect servers newly added to the config, and disconnect ones removed,
-    // WITHOUT restarting the agent. Two drivers call this: the Agents-screen
-    // edit (DOC_SET_AGENT_CONFIG) and an agent's own sys_update_config
-    // (foregroundHost.onConfigChanged). Before this, a user-added server was
-    // written to disk + executor config but never spawned — no tools loaded
-    // until a stop/restart.
-    //
-    // `previousReconciledMcpConfig` is the single source of truth for the diff's
-    // "before" side, shared across both drivers (the workspace already holds the
-    // NEW config by the time either driver fires, so it can't be read there).
-    let previousReconciledMcpConfig: AgentConfig = config
+    // Without restarting the agent, from the Agents-screen edit and the agent's
+    // own sys_update_config: connect each server with no record or whose record
+    // differs (an edit), disconnect each record whose server left the config.
     const reconcileMcpServersOnce = async (): Promise<void> => {
       // A save racing a file switch must not reconcile another agent's servers.
       if (currentFilePath !== capturedFilePath || !currentMcpManager) return
       // The config when this run starts: two quick edits end on the second.
       const nextConfig = capturedWorkspace.getAgentConfig()
-      const prev = previousReconciledMcpConfig
-      previousReconciledMcpConfig = nextConfig
-      const { added, removed } = diffMcpServerNames(prev, nextConfig)
+      const servers = nextConfig.mcp?.servers ?? []
+      const removed = [...lastAttemptedMcp.keys()].filter((name) => !servers.some((s) => s.name === name))
       for (const name of removed) lastAttemptedMcp.delete(name)
       const mcpRegistrations = (settings.get('mcpServers') as McpServerRegistration[] | undefined) ?? []
-      const toConnect = [...added.filter((name) => !lastAttemptedMcp.has(name)), ...editedMcpServers(nextConfig, lastAttemptedMcp, mcpRegistrations)]
+      const toConnect = [...servers.filter((s) => !lastAttemptedMcp.has(s.name)).map((s) => s.name), ...editedMcpServers(nextConfig, lastAttemptedMcp, mcpRegistrations)]
       if (toConnect.length === 0 && removed.length === 0) return
 
       const registeredNames = new Set(mcpRegistrations.map((r) => r.name))
@@ -4281,6 +4272,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     }))
     agentToolRegistry.register(new McpUninstallTool((serverName) => {
       console.log(`[MCP] Agent uninstalled server "${serverName}"`)
+      lastAttemptedMcp.delete(serverName)
       currentMcpManager?.disconnect(serverName).catch(() => {})
     }))
 
@@ -4889,9 +4881,12 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     currentSession = session
     currentAgentToolRegistry = agentToolRegistry
     currentMcpManager = newMcpManager
-    // Adopt any config writes from the startup window as the reconcile baseline,
-    // then expose the reconcile to the module-level DOC_SET_AGENT_CONFIG handler.
-    previousReconciledMcpConfig = finalConfig
+    // Start-up tried every server it could route (its own connect path), so
+    // each counts as attempted; then expose the reconcile to DOC_SET_AGENT_CONFIG.
+    const startRegistrations = new Set(((settings.get('mcpServers') as McpServerRegistration[] | undefined) ?? []).map((r) => r.name))
+    for (const server of finalConfig.mcp?.servers ?? []) {
+      if (startRegistrations.has(server.name) || server.source) lastAttemptedMcp.set(server.name, structuredClone(server))
+    }
     currentMcpReconcile = reconcileMcpServers
     currentAdapterManager = newAdapterManager
 
