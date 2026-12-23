@@ -1,6 +1,7 @@
 import { mkdtempSync, realpathSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import Database from 'better-sqlite3'
 import { afterEach, describe, expect, it } from 'vitest'
 import { AdfDatabase } from '../src/main/adf/adf-database'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
@@ -120,4 +121,73 @@ describe('removing the selected provider deletes its stored key', () => {
       expect(reopen(filePath).keys).toEqual(['provider:acme-2:apiKey', 'provider:other:apiKey'])
     })
   }
+})
+
+/** The seeded agent plus MCP servers fs / fs-2 and adapters chat / chat-2, each with a stored key. */
+function seedAll(): { root: string; filePath: string } {
+  const seeded = seed()
+  const ws = AdfWorkspace.open(seeded.filePath)
+  const config = ws.getAgentConfig()
+  config.mcp = { ...(config.mcp ?? {}), servers: ['fs', 'fs-2'].map(name => ({ name, transport: 'stdio' as const, command: 'node' })) }
+  config.adapters = { chat: { enabled: false }, 'chat-2': { enabled: false } }
+  ws.setAgentConfig(config)
+  for (const name of ['fs', 'fs-2']) ws.setIdentity(`mcp:${name}:KEY`, 'v')
+  for (const type of ['chat', 'chat-2']) ws.setIdentity(`adapter:${type}:KEY`, 'v')
+  ws.close()
+  return seeded
+}
+
+const rows = (filePath: string, prefix: string) => AdfDatabase.peekIdentityPurposes(filePath, prefix).sort()
+const config = (filePath: string) => {
+  const ws = AdfWorkspace.open(filePath)
+  try { return ws.getAgentConfig() } finally { ws.close() }
+}
+
+describe('/files/agent removal: closed file, MCP server, adapter, refused save', () => {
+  it('closed file: provider entry and its key gone, the others kept', async () => {
+    const { root, filePath } = seed()
+    const { server } = setup(root)
+    const res = await server.inject({ method: 'DELETE', url: `/files/agent/providers/acme?path=${encodeURIComponent(filePath)}` })
+    expect(res.json()).toMatchObject({ success: true, deletedCredentials: 1, loaded: false })
+    expect(reopen(filePath)).toEqual({ providers: ['acme-2', 'other'], keys: ['provider:acme-2:apiKey', 'provider:other:apiKey'] })
+  })
+
+  const cases = [
+    { kind: 'MCP server', url: 'mcp/servers/fs', prefix: 'mcp:', kept: ['mcp:fs-2:KEY'], nameField: 'serverName', left: (p: string) => config(p).mcp?.servers?.map(s => s.name), after: ['fs-2'] },
+    { kind: 'adapter', url: 'adapters/chat', prefix: 'adapter:', kept: ['adapter:chat-2:KEY'], nameField: 'adapterType', left: (p: string) => Object.keys(config(p).adapters ?? {}), after: ['chat-2'] },
+  ]
+  for (const c of cases) {
+    it(`running agent, ${c.kind}: entry and its key gone, the similarly named one kept`, async () => {
+      const { root, filePath } = seedAll()
+      const { runtime, server } = setup(root, [{ ...entry('acme'), apiKey: 'sk-app' }])
+      const ref = await runtime.loadAgent(filePath, { enforceReviewGate: false })
+      const res = await server.inject({ method: 'DELETE', url: `/files/agent/${c.url}?path=${encodeURIComponent(filePath)}` })
+      expect(res.statusCode).toBe(200)
+      expect(Object.keys(res.json()).sort()).toEqual(['agentId', 'config', 'deletedCredentials', 'filePath', 'loaded', c.nameField, 'success'].sort())
+      expect(res.json()).toMatchObject({ agentId: ref.id, success: true, deletedCredentials: 1, loaded: true, filePath })
+      await runtime.unloadAgent(ref.id, { mode: 'immediate' })
+      expect(c.left(filePath)).toEqual(c.after)
+      expect(rows(filePath, c.prefix)).toEqual(c.kept)
+    })
+  }
+
+  it('running agent, config save refused: error, entry still listed, key gone; the retry removes the entry', async () => {
+    const { root, filePath } = seed()
+    const { runtime, server } = setup(root, [{ ...entry('acme'), apiKey: 'sk-app' }])
+    const ref = await runtime.loadAgent(filePath, { enforceReviewGate: false })
+    const url = `/files/agent/providers/acme?path=${encodeURIComponent(filePath)}`
+    const db = new Database(filePath)
+    db.exec("CREATE TRIGGER refuse_config BEFORE INSERT ON adf_config BEGIN SELECT RAISE(ABORT, 'config save refused'); END")
+    const first = await server.inject({ method: 'DELETE', url })
+    expect(first.statusCode).toBeGreaterThanOrEqual(400)
+    expect(first.json().error).toMatch(/config save refused/)
+    db.exec('DROP TRIGGER refuse_config')
+    db.close()
+    expect(runtime.getAgentConfig(ref.id).config.providers?.map(p => p.id)).toContain('acme')
+    expect(rows(filePath, 'provider:acme:')).toEqual([])
+    const second = await server.inject({ method: 'DELETE', url })
+    expect(second.json()).toMatchObject({ success: true, deletedCredentials: 0, loaded: true })
+    await runtime.unloadAgent(ref.id, { mode: 'immediate' })
+    expect(reopen(filePath)).toEqual({ providers: ['acme-2', 'other'], keys: ['provider:acme-2:apiKey', 'provider:other:apiKey'] })
+  })
 })

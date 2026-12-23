@@ -3606,11 +3606,11 @@ export class RuntimeService extends EventEmitter {
   async detachAgentMcpServer(agentId: string, serverName: string): Promise<{ agentId: string; serverName: string; success: true; deletedCredentials: number; config: AgentConfig }> {
     const target = this.requireTarget(agentId)
     const servers = (target.config.mcp?.servers ?? []).filter(server => server.name !== serverName)
-    const deletedCredentials = target.workspace.deleteIdentityByPrefix(`mcp:${serverName}:`)
     const result = await this.setAgentConfig(target.id, {
       ...target.config,
       mcp: { ...(target.config.mcp ?? {}), servers },
     })
+    const deletedCredentials = target.workspace.deleteIdentityByPrefix(`mcp:${serverName}:`)
     removeMcpServerHome(serverName, { kind: 'agent', agentId: target.id })
     return { agentId: target.id, serverName, success: true, deletedCredentials, config: result.config }
   }
@@ -3655,8 +3655,8 @@ export class RuntimeService extends EventEmitter {
     delete adapters[adapterType]
     const nextConfig: AgentConfig = { ...target.config, adapters }
     if (Object.keys(adapters).length === 0) delete nextConfig.adapters
-    const deletedCredentials = target.workspace.deleteIdentityByPrefix(`adapter:${adapterType}:`)
     const result = await this.setAgentConfig(target.id, nextConfig)
+    const deletedCredentials = target.workspace.deleteIdentityByPrefix(`adapter:${adapterType}:`)
     return { agentId: target.id, adapterType, success: true, deletedCredentials, config: result.config }
   }
 
