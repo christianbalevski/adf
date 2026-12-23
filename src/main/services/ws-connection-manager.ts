@@ -11,6 +11,7 @@
  * - Connection registry: track all connections by agent
  */
 
+import { isDeepStrictEqual } from 'node:util'
 import WebSocket from 'ws'
 import { randomBytes } from 'crypto'
 import { nanoid } from 'nanoid'
@@ -211,7 +212,9 @@ export class WsConnectionManager {
   // ===========================================================================
 
   registerAgent(agentFilePath: string, configs: WsConnectionConfig[]): void {
-    this.agentState.set(agentFilePath, { configs })
+    // The manager's own copy: upsertConfig adds runtime entries (also
+    // persist: false ones) that must never appear in the caller's config.
+    this.agentState.set(agentFilePath, { configs: structuredClone(configs) })
     if (!this.agentConnections.has(agentFilePath)) {
       this.agentConnections.set(agentFilePath, new Set())
     }
@@ -240,6 +243,41 @@ export class WsConnectionManager {
     const idx = state.configs.findIndex(c => c.id === config.id)
     if (idx >= 0) state.configs[idx] = config
     else state.configs.push(config)
+  }
+
+  /**
+   * A saved ws_connections list changed from `previous` (the saved list last
+   * applied) to `next`. Diffed by id: a removed or disabled entry closes and
+   * its pending reconnect is cancelled; an added or enabled one connects; an
+   * edited one closes and connects with the new entry (a pending reconnect's
+   * timer holds the old entry, so it is cancelled too). Untouched entries and
+   * inbound connections are left alone.
+   */
+  applyConfigs(agentFilePath: string, previous: WsConnectionConfig[], next: WsConnectionConfig[]): void {
+    let state = this.agentState.get(agentFilePath)
+    if (!state) {
+      state = { configs: [] }
+      this.agentState.set(agentFilePath, state)
+      if (!this.agentConnections.has(agentFilePath)) this.agentConnections.set(agentFilePath, new Set())
+    }
+    const before = new Map(previous.map(c => [c.id, c]))
+    const after = new Map(next.map(c => [c.id, c]))
+    for (const [id, old] of before) {
+      const cur = after.get(id)
+      if (cur && isDeepStrictEqual(old, cur)) continue
+      this.disconnectByConfigId(agentFilePath, id, 1000, 'Config changed')
+      if (!cur) state.configs = state.configs.filter(c => c.id !== id)
+    }
+    for (const [id, cur] of after) {
+      const old = before.get(id)
+      if (old && isDeepStrictEqual(old, cur)) continue
+      this.upsertConfig(agentFilePath, structuredClone(cur))
+      if (cur.enabled) {
+        this.connectOutbound(agentFilePath, structuredClone(cur)).catch(err => {
+          console.error(`[WS] Failed to connect outbound ${cur.id} for ${agentFilePath}:`, err)
+        })
+      }
+    }
   }
 
   unregisterAgent(agentFilePath: string): void {

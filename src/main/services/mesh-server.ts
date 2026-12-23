@@ -399,11 +399,11 @@ export class MeshServer {
     }
   }
 
-  private getAgentCache(handle: string): ApiResponseCache {
-    let cache = this.agentCaches.get(handle)
+  private getAgentCache(filePath: string): ApiResponseCache {
+    let cache = this.agentCaches.get(filePath)
     if (!cache) {
       cache = new ApiResponseCache()
-      this.agentCaches.set(handle, cache)
+      this.agentCaches.set(filePath, cache)
     }
     return cache
   }
@@ -810,7 +810,8 @@ export class MeshServer {
     }
 
     const isCacheable = route.method === 'GET' && (route.cache_ttl_ms ?? 0) > 0
-    const cache = this.getAgentCache(agent.handle)
+    // Keyed by file: a handle can move to another agent after a save or a reload.
+    const cache = this.getAgentCache(agent.filePath)
     let cacheKey = ''
 
     if (isCacheable) {
