@@ -285,6 +285,53 @@ describe('exclude_own_origin and lambdas the tap calls', () => {
     expect(t.events.filter(e => e.event_type === 'lambda.completed' && e.source === 'lambda:lib/noop.ts:run')).toHaveLength(2)
   }, 30_000)
 
+  it('L1 calls L2, awaits it, then writes: the tap runs once', async () => {
+    const t = await tapAgent('tap-l1l2', [tap('n', 'lib/n.ts:on', ['db.write'])], {
+      'lib/n.ts': "export async function on() { return await adf.sys_lambda({ source: 'lib/l1.ts:run' }) }",
+      'lib/l1.ts': "export async function run() { await adf.sys_lambda({ source: 'lib/noop.ts:run' }); await adf.db_execute({ sql: 'INSERT INTO local_t (v) VALUES (21)' }); return 1 }",
+      'lib/noop.ts': 'export async function run() { return 1 }',
+    })
+    await t.agent.dispatch(createDispatch(chat('CASE:dbexec'), { scope: 'agent' }))
+    expect(await until(() => t.settled('lib/n.ts:on', 1))).toBe(true)
+    await quiet()
+    expect(t.events.some(e => e.event_type === 'db.write' && e.source === 'lambda:lib/l1.ts:run')).toBe(true)
+    expect(t.runs('lib/n.ts:on')).toBe(1)
+  }, 30_000)
+
+  it('L1 and L2 called at once, L1 ends first, then L2 writes: the tap runs once', async () => {
+    const t = await tapAgent('tap-par', [tap('p', 'lib/p.ts:on', ['db.write'])], {
+      'lib/p.ts': "export async function on() { return await Promise.all([adf.sys_lambda({ source: 'lib/fast.ts:run' }), adf.sys_lambda({ source: 'lib/slow.ts:run' })]) }",
+      'lib/fast.ts': 'export async function run() { return 1 }',
+      'lib/slow.ts': "export async function run() { await new Promise(r => setTimeout(r, 300)); await adf.db_execute({ sql: 'INSERT INTO local_t (v) VALUES (22)' }); return 1 }",
+    })
+    await t.agent.dispatch(createDispatch(chat('CASE:dbexec'), { scope: 'agent' }))
+    expect(await until(() => t.settled('lib/p.ts:on', 1))).toBe(true)
+    await quiet()
+    const order = t.events.map(e => `${e.event_type} ${e.source}`)
+    const fastDone = order.indexOf('lambda.completed lambda:lib/fast.ts:run')
+    const slowWrite = order.indexOf('db.write lambda:lib/slow.ts:run')
+    expect(fastDone).toBeGreaterThanOrEqual(0)
+    expect(slowWrite).toBeGreaterThan(fastDone)
+    expect(t.runs('lib/p.ts:on')).toBe(1)
+  }, 30_000)
+
+  for (const [label, body] of [
+    ['an un-awaited database write', "adf.db_execute({ sql: 'INSERT INTO local_t (v) VALUES (11)' })"],
+    ['an un-awaited file write', "adf.fs_write({ mode: 'write', path: 'late.md', content: String(Date.now()) })"],
+    ['several un-awaited database writes', "adf.db_execute({ sql: 'INSERT INTO local_t (v) VALUES (12)' }); adf.db_execute({ sql: 'INSERT INTO local_t (v) VALUES (13)' }); adf.db_execute({ sql: 'INSERT INTO local_t (v) VALUES (14)' })"],
+  ] as const) {
+    it(`a called lambda that returns before ${label} lands: the tap runs once`, async () => {
+      const t = await tapAgent(`tap-nowait-${label.length}`, [tap('nw', 'lib/nw.ts:on', ['db.write', 'file.written'])], {
+        'lib/nw.ts': "export async function on() { return await adf.sys_lambda({ source: 'lib/late.ts:run' }) }",
+        'lib/late.ts': `export async function run() { ${body} }`,
+      })
+      await t.agent.dispatch(createDispatch(chat('CASE:dbexec'), { scope: 'agent' }))
+      expect(await until(() => t.settled('lib/nw.ts:on', 1))).toBe(true)
+      await new Promise(r => setTimeout(r, 2500))
+      expect(t.runs('lib/nw.ts:on')).toBe(1)
+    }, 30_000)
+  }
+
   it('the same with a file write runs once', async () => {
     const t = await tapAgent('tap-file', [tap('ftap', 'lib/ftap.ts:on', ['file.written'])], {
       'lib/ftap.ts': "export async function on() { return await adf.sys_lambda({ source: 'lib/fw.ts:run' }) }",

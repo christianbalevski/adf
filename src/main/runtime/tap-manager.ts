@@ -25,7 +25,7 @@ import type { CodeSandboxService } from './code-sandbox'
 import type { AdfCallHandler } from './adf-call-handler'
 import type { UmbilicalTapConfig } from '../../shared/types/adf-v02.types'
 import type { UmbilicalBus, UmbilicalEvent } from './umbilical-bus'
-import { withSource, lambdaOrigins } from './execution-context'
+import { withSource, lambdaOrigins, currentSourceOrUnknown } from './execution-context'
 import { withAuthorization } from './authorization-context'
 import { loadLambdaSource } from './ts-transpiler'
 import { emitUmbilicalEvent } from './emit-umbilical'
@@ -142,7 +142,7 @@ export class TapManager {
       if (this.disposed) return
       // exclude_own_origin also covers lambdas this tap's lambda called; the
       // bus publishes in the emitter's async context.
-      if (cfg.exclude_own_origin && lambdaOrigins().includes(`lambda:${cfg.lambda}`)) return
+      if (cfg.exclude_own_origin && event.source === currentSourceOrUnknown() && lambdaOrigins().includes(`lambda:${cfg.lambda}`)) return
       const matches = tap.filter.test(event)
       if (process.env.ADF_UMBILICAL_TRACE === '1') {
         console.log(`[Umbilical:tap] agent=${this.agentId} tap=${tap.config.name} type=${event.event_type} matched=${matches}`)
