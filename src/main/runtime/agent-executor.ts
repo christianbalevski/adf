@@ -2901,11 +2901,12 @@ export class AgentExecutor extends EventEmitter {
         }, turnId ? { turn_id: turnId } : undefined)
         const callEnd = performance.now()
         this.inFlightOutput = null
-        // A reply that came whole, with no deltas (a provider's non-streaming
-        // fallback), still reaches live chat, which renders only delta batches.
-        if (!inFlight.text && !inFlight.thinking) {
+        // A reply that came whole (a provider's non-streaming fallback) still
+        // reaches live chat, which renders only delta batches. Each kind is
+        // queued only if none of it streamed in this call, so nothing repeats.
+        if (!inFlight.text) {
           for (const b of response.content) {
-            const text = b.type === 'text' ? b.text : b.type === 'thinking' ? b.thinking : undefined
+            const text = b.type === 'text' ? b.text : b.type === 'thinking' && !inFlight.thinking ? b.thinking : undefined
             if (text) this.deltaQueue.push({ type: b.type === 'text' ? 'text' : 'thinking', text })
           }
         }

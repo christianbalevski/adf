@@ -149,7 +149,8 @@ describe('AgentExecutor: a whole reply with no deltas reaches live chat', () => 
       const complete = events.findIndex(e => e.type === 'turn_complete')
       const before = events.slice(0, complete)
       expect(provider.calls).toBe(2)
-      expect(joined(before, 'text_delta_batch')).toContain('retry reply')
+      // The failed attempt's partial stays shown; the retry's reply follows once.
+      expect(joined(before, 'text_delta_batch')).toBe('partial retry reply')
     } finally { await agent.disposeAsync() }
   })
 
@@ -179,13 +180,38 @@ describe('AgentExecutor: a whole reply with no deltas reaches live chat', () => 
       await agent.executor.executeTurn(chatDispatch())
       await until(() => events.some(e => e.type === 'turn_complete'))
       expect(provider.calls).toBeGreaterThanOrEqual(2)
-      const batches = events.filter(isDeltaBatch)
-      for (const b of batches) {
-        const deltas = (b.payload as { deltas: string[] }).deltas
-        expect(deltas.length).toBeGreaterThan(0)
-        expect(deltas.every(d => d.length > 0)).toBe(true)
-      }
-      expect(batches).toEqual([])
+      expect(events.filter(isDeltaBatch)).toEqual([])
+    } finally { await agent.disposeAsync() }
+  })
+
+  it('(f) judges "nothing streamed" per call within one turn: a whole reply after a tool call is emitted', async () => {
+    const provider = new ScriptedProvider([
+      {
+        stream: [{ kind: 'text', text: 'checking ' }],
+        content: [{ type: 'text', text: 'checking ' }, { type: 'tool_use', id: 'call-1', name: 'sys_get_config', input: {} }],
+      },
+      { content: [{ type: 'text', text: 'final whole' }] },
+    ])
+    const { agent, events } = await buildAgent('multi-call', provider)
+    try {
+      await agent.executor.executeTurn(chatDispatch())
+      await until(() => events.some(e => e.type === 'turn_complete'))
+      const complete = events.findIndex(e => e.type === 'turn_complete')
+      expect(provider.calls).toBe(2)
+      expect(joined(events.slice(0, complete), 'text_delta_batch')).toBe('checking final whole')
+    } finally { await agent.disposeAsync() }
+  })
+
+  it('(g) after streamed thinking, the whole reply text is emitted and the thinking is not repeated', async () => {
+    const provider = new ScriptedProvider([{
+      stream: [{ kind: 'thinking', text: 'hmm' }],
+      content: [{ type: 'thinking', thinking: 'hmm full' }, { type: 'text', text: 'the answer' }],
+    }])
+    const { agent, events } = await buildAgent('thinking-then-whole', provider)
+    try {
+      await agent.executor.executeTurn(chatDispatch())
+      expect(joined(events, 'text_delta_batch')).toBe('the answer')
+      expect(joined(events, 'thinking_delta_batch')).toBe('hmm')
     } finally { await agent.disposeAsync() }
   })
 })
