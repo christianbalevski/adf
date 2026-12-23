@@ -1107,7 +1107,8 @@ export class RuntimeService extends EventEmitter {
       if (doc && doc.configWrites !== writesBefore) {
         const fresh = workspace.getAgentConfig() as AgentConfig
         console.log(`[RuntimeService] ${fresh.name}: adopting the config written while it was starting`)
-        built.applyConfigChange(fresh)
+        const providerError = built.applyConfigChange(fresh)
+        if (providerError) console.warn(`[RuntimeService] ${fresh.name}: ${providerError.message}`)
         config = fresh
       }
       const ref = this.registerAgent(built, canonicalPath, config, undefined, keyCell)

@@ -31,6 +31,7 @@ import { RuntimeService, type RuntimeDocumentEvent, type RuntimeServiceOptions }
 import { createHeadlessAgent, MockLLMProvider } from '../src/main/runtime/headless'
 import { AgentLeaseRegistry, processAgentLeases } from '../src/main/runtime/agent-lease'
 import { RuntimeGate } from '../src/main/runtime/runtime-gate'
+import { AgentRuntimeBuilder } from '../src/main/runtime/agent-runtime-builder'
 
 /** Client session ids (W2-B mints UUIDs; holders must be one). */
 const S1 = '00000000-0000-4000-8000-000000000001'
@@ -577,6 +578,61 @@ describe('open documents: config written while the agent starts (pickFresherConf
     expect((await starting).statusCode).toBe(200)
     expect(runtime.getAgentConfig(agentId).config.instructions).toBe('Written while starting.')
     expect(runtime.getLoadedAgent(agentId)!.agent.executor.getConfig().instructions).toBe('Written while starting.')
+  })
+})
+
+describe('open documents: a model change written while the agent starts', () => {
+  /** Start an agent whose start-time provider build is held open, write a model change through the document, then let the start finish. */
+  async function startWithModelWrite(unbuildable: string | null) {
+    const dir = tempDir()
+    const { filePath, agentId } = seedAgent(dir, 'agent-1')
+    let release!: () => void
+    const gate = new Promise<void>(r => { release = r })
+    let calls = 0
+    const withModel = (modelId: string): LLMProvider => {
+      const p = new MockLLMProvider()
+      Object.defineProperty(p, 'modelId', { value: modelId })
+      return p
+    }
+    const { runtime, server } = setup({
+      runtime: {
+        // The daemon's own host (daemon/index.ts): the AgentRuntimeBuilder.
+        agentRuntimeBuilder: new AgentRuntimeBuilder(),
+        providerFactory: (c: AgentConfig): LLMProvider | Promise<LLMProvider> => {
+          calls++
+          if (calls === 1) return gate.then(() => withModel(c.model.model_id)) // the start's provider: hold the build open
+          if (c.model.model_id === unbuildable) throw new Error(`Provider "${c.model.provider}" has no API key.`)
+          return withModel(c.model.model_id)
+        },
+      },
+    })
+    await runtime.openDocument(filePath, { holder: S1 })
+    const started = runtime.getAgentConfig(agentId).config.model.model_id
+    const starting = server.inject({ method: 'POST', url: `/agents/${agentId}/start` })
+    await waitFor(() => calls >= 1)
+    const config = runtime.getAgentConfig(agentId).config
+    const put = await server.inject({ method: 'PUT', url: `/agents/${agentId}/config`, payload: { ...config, model: { ...config.model, model_id: 'model-new' } } })
+    expect(put.statusCode).toBe(200)
+    const warn = vi.spyOn(console, 'warn')
+    release()
+    expect((await starting).statusCode).toBe(200)
+    const warned = warn.mock.calls.map(c => c.join(' '))
+    warn.mockRestore()
+    return { runtime, agentId, started, warned }
+  }
+
+  it('a provider that builds: the running agent requests the new model', async () => {
+    const { runtime, agentId, warned } = await startWithModelWrite(null)
+    expect(runtime.getLoadedAgent(agentId)!.agent.executor.getProvider()!.modelId).toBe('model-new')
+    expect(warned.filter(w => w.includes('could not be built'))).toEqual([])
+  })
+
+  it('a provider that cannot be built: the config is adopted, the start provider kept, and the error logged', async () => {
+    const { runtime, agentId, started, warned } = await startWithModelWrite('model-new')
+    const agent = runtime.getLoadedAgent(agentId)!.agent
+    expect(agent.executor.getConfig().model.model_id).toBe('model-new')
+    expect(agent.executor.getProvider()!.modelId).toBe(started)
+    expect(warned.some(w => w.includes('could not be built') && w.includes('has no API key'))).toBe(true)
   })
 })
 
