@@ -113,6 +113,9 @@ infinite loops:
 1. **`exclude_own_origin` (default `true`).** When the tap's own action
    produces an event, the bus suppresses redelivery to the same tap by
    comparing `event.source` to `"lambda:<this tap's lambda>"`.
+   Events from a lambda that the tap's lambda calls (through `sys_lambda`)
+   carry that lambda's source, so filter them with `when` if they match the
+   tap.
 2. **`max_rate_per_sec` token bucket.** Backstop for multi-hop loops
    (tap A fires tap B fires tap A) and for filter mistakes. Overruns are
    dropped and logged.
