@@ -145,9 +145,18 @@ export async function gateInteractiveOAuthSignIn(params: GateInteractiveOAuthSig
   }
   if (already) return true
   // No prompt for a sign-in that cannot start.
-  if (canSignIn && !(await canSignIn().catch(() => false))) {
-    log?.('warn', `The OAuth client file for "${server.name}" is not stored. Choose it again in ADF Studio Settings → MCP Servers.`)
-    return false
+  if (canSignIn) {
+    let ready: boolean
+    try {
+      ready = await canSignIn()
+    } catch {
+      log?.('warn', `Could not read the OAuth client for "${server.name}"; not asking to sign in.`)
+      return false
+    }
+    if (!ready) {
+      log?.('warn', `The OAuth client file for "${server.name}" is not stored. Choose it again in ADF Studio Settings → MCP Servers.`)
+      return false
+    }
   }
   // (3) Blocking human approval — synthetic approval, so no "Always approve".
   const approved = await executor.requestApproval(

@@ -74,6 +74,11 @@ function urlWithoutQuery(url: string | URL): string {
 /** The server's owner client is not stored or was rejected; only the owner can fix it. */
 export class OAuthClientMissingError extends Error {}
 
+/** Whether a sign-in can start without dynamic registration: true unless the owner's client file is required and `store` holds no client. */
+export async function ownerClientReady(store: McpOAuthStore, url: string, opts: { clientId?: string; clientFile?: string } | undefined): Promise<boolean> {
+  return !opts?.clientFile || !!opts.clientId || !!(await store.get(url))?.clientInformation
+}
+
 /**
  * `OAuthClientProvider` backed by an {@link McpOAuthStore}. Tokens, the
  * DCR-issued client registration, and the discovery cache persist through the

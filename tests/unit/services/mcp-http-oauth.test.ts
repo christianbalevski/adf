@@ -9,6 +9,7 @@ import {
   runMcpHttpOAuthFlow,
   parseOAuthClientFile,
   saveOwnerOAuthClient,
+  ownerClientReady,
   type McpHttpOAuthIO,
   type OwnerOAuthClient,
 } from '../../../src/main/services/mcp-http-oauth'
@@ -766,6 +767,22 @@ describe('owner-supplied OAuth client (authorization server without dynamic regi
     await saveOwnerOAuthClient(store, url, { client_id: 'b', client_secret: 's' })
     expect(store.map.get(url)?.tokens).toBeUndefined()
     expect(store.map.get(url)?.clientInformation).toEqual({ client_id: 'b', client_secret: 's' })
+  })
+})
+
+describe('ownerClientReady', () => {
+  const url = 'https://mcp.example.com/mcp'
+  it('is true without a client file, or with a client id, whatever the store holds', async () => {
+    const store = makeStore()
+    expect(await ownerClientReady(store, url, undefined)).toBe(true)
+    expect(await ownerClientReady(store, url, {})).toBe(true)
+    expect(await ownerClientReady(store, url, { clientId: 'id', clientFile: 'client.json' })).toBe(true)
+  })
+  it('with a client file, is true only when the store holds the client', async () => {
+    const store = makeStore()
+    expect(await ownerClientReady(store, url, { clientFile: 'client.json' })).toBe(false)
+    await saveOwnerOAuthClient(store, url, { client_id: 'a', client_secret: 's' })
+    expect(await ownerClientReady(store, url, { clientFile: 'client.json' })).toBe(true)
   })
 })
 

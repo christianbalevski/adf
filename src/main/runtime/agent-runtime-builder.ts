@@ -62,7 +62,7 @@ import { inheritableEnv } from '../utils/child-env'
 import { mcpContainerHomeEnv, mcpHostHomeEnv, mcpServerContainerHome, mcpServerCredentials, mcpServerHostHome } from '../services/mcp-server-home'
 import { AgentKeystoreOAuthStore, resolveOAuthStoreForConnect, type McpAppOAuthStore } from '../services/mcp-oauth-store'
 import { buildOAuthProviderFactory, gateInteractiveOAuthSignIn, MCP_OAUTH_AUTHORIZE_APPROVAL } from '../services/mcp-oauth-connect'
-import { runMcpHttpOAuthFlow, type McpHttpOAuthIO } from '../services/mcp-http-oauth'
+import { ownerClientReady, runMcpHttpOAuthFlow, type McpHttpOAuthIO } from '../services/mcp-http-oauth'
 import { canonicalizeServerUrl, type McpOAuthStore } from '../services/mcp-oauth.types'
 import { ensureCoreToolDeclarations } from './core-tool-declarations'
 import { emitAgentConfigChanged, emitAgentDerivedKeyChanged } from './agent-runtime-signals'
@@ -182,7 +182,7 @@ interface McpConnectOpts {
 }
 
 /** Whether an OAuth token is stored after prepareHttpOAuth. */
-type OAuthReadiness = 'signed_in' | 'no_token' | 'unknown'
+type OAuthReadiness = 'signed_in' | 'no_token' | 'no_client' | 'unknown'
 
 /** Input of an `mcp_oauth_authorize` request. */
 interface AuthorizeInput {
@@ -1211,7 +1211,7 @@ export class AgentRuntimeBuilder {
         server: { name: serverName, url },
         executor: gateExecutor,
         isAlreadySignedIn: async () => !!(await agentStore.get(url))?.tokens || params.signal.aborted,
-        ...(ownerClientFile(params.registration) ? { canSignIn: async () => !!(await (appStore ?? agentStore).get(url))?.clientInformation } : {}),
+        ...(ownerClientFile(params.registration) ? { canSignIn: () => ownerClientReady(appStore ?? agentStore, url, oauthClientOpts(params.registration)) } : {}),
         runInteractiveFlow: () => params.signal.aborted ? Promise.resolve(false) : this.runInteractiveOAuthFlow({
           serverName,
           url,
@@ -1230,7 +1230,9 @@ export class AgentRuntimeBuilder {
     }
     if (params.signal.aborted) return 'unknown'
     try {
-      return (await agentStore.get(url))?.tokens ? 'signed_in' : 'no_token'
+      if ((await agentStore.get(url))?.tokens) return 'signed_in'
+      // No owner client: the connect's "is not stored" error is final, no sign-in is pending.
+      return await ownerClientReady(agentStore, url, oauthClientOpts(params.registration)) ? 'no_token' : 'no_client'
     } catch {
       return 'unknown' // locked keystore: the connect reports it
     }

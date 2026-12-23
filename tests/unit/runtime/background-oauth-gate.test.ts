@@ -33,7 +33,9 @@ import type { McpOAuthProviderFactory } from '../../../src/main/services/mcp-cli
 import type { SettingsService } from '../../../src/main/services/settings.service'
 import type { McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 import type { AgentKeystoreOAuthStore } from '../../../src/main/services/mcp-oauth-store'
-import type { McpOAuthRecord } from '../../../src/main/services/mcp-oauth.types'
+import type { McpOAuthRecord, McpOAuthStore } from '../../../src/main/services/mcp-oauth.types'
+import { ownerClientReady } from '../../../src/main/services/mcp-http-oauth'
+import type { McpHttpOAuthClientOpts } from '../../../src/shared/utils/mcp-config'
 
 const HTTP_URL = 'https://mcp.example.com/sse'
 
@@ -50,17 +52,50 @@ function makeExecutor(approved: boolean) {
 describe('maybeGateBackgroundOAuthSignIn', () => {
   const httpOAuthBase = { serverName: 'remote-y', url: HTTP_URL, oauth: true, transport: 'http' as const }
 
-  it('approved gate runs the injected runner and passes the sign-in context through', async () => {
+  /** The runner ipc injects: its canSignIn reads the store the flow signs in with. */
+  function runnerWithFlowStore(flowStore: McpOAuthStore, canSignIn?: McpHttpOAuthSignInRunner['canSignIn']) {
+    const signIn = vi.fn<McpHttpOAuthSignInRunner>(async () => true)
+    return Object.assign(signIn, {
+      canSignIn: vi.fn(canSignIn ?? ((ctx: { url: string; oauth: McpHttpOAuthClientOpts }) => ownerClientReady(flowStore, ctx.url, ctx.oauth))),
+    })
+  }
+  const flowStore = (record?: McpOAuthRecord): McpOAuthStore => ({ get: async () => record, save: async () => {}, invalidate: async () => {} })
+
+  it('client file declared and no client in the flow\'s store → no approval and no runner', async () => {
+    const executor = makeExecutor(true)
+    const signIn = runnerWithFlowStore(flowStore(undefined))
+    const log = vi.fn()
+
+    await maybeGateBackgroundOAuthSignIn({
+      ...httpOAuthBase,
+      executor,
+      agentStore: makeAgentStore(async () => undefined),
+      signIn,
+      oauthClient: { scopes: ['read', 'write'], clientFile: 'client.json' },
+      log,
+    })
+
+    expect(signIn.canSignIn).toHaveBeenCalledWith({
+      serverName: 'remote-y',
+      url: HTTP_URL,
+      oauth: { scopes: ['read', 'write'], clientFile: 'client.json' },
+    })
+    expect(executor.requestApproval).not.toHaveBeenCalled()
+    expect(signIn).not.toHaveBeenCalled()
+    expect(log).toHaveBeenCalledWith('warn', expect.stringContaining('is not stored'))
+  })
+
+  it('approved gate runs the injected runner and passes the sign-in context through, when the flow\'s store holds the client', async () => {
     const executor = makeExecutor(true)
     const agentStore = makeAgentStore(async () => undefined)
-    const signIn = vi.fn<McpHttpOAuthSignInRunner>(async () => true)
+    const signIn = runnerWithFlowStore(flowStore({ clientInformation: { client_id: 'owner-client' } } as McpOAuthRecord))
 
     await maybeGateBackgroundOAuthSignIn({
       ...httpOAuthBase,
       executor,
       agentStore,
       signIn,
-      oauthClient: { clientId: 'client-123', scopes: ['read', 'write'], clientFile: 'client.json' },
+      oauthClient: { scopes: ['read', 'write'], clientFile: 'client.json' },
     })
 
     // Synthetic 'mcp_oauth_signin' approval → canAlwaysApprove:false (no
@@ -74,9 +109,28 @@ describe('maybeGateBackgroundOAuthSignIn', () => {
     expect(signIn).toHaveBeenCalledWith({
       serverName: 'remote-y',
       url: HTTP_URL,
-      oauth: { clientId: 'client-123', scopes: ['read', 'write'], clientFile: 'client.json' },
+      oauth: { scopes: ['read', 'write'], clientFile: 'client.json' },
       agentStore,
     })
+  })
+
+  it('the client check throws → no approval, and the log names the failed read', async () => {
+    const executor = makeExecutor(true)
+    const signIn = runnerWithFlowStore(flowStore(undefined), async () => { throw new Error('secret store unreadable') })
+    const log = vi.fn()
+
+    await maybeGateBackgroundOAuthSignIn({
+      ...httpOAuthBase,
+      executor,
+      agentStore: makeAgentStore(async () => undefined),
+      signIn,
+      oauthClient: { clientFile: 'client.json' },
+      log,
+    })
+
+    expect(executor.requestApproval).not.toHaveBeenCalled()
+    expect(signIn).not.toHaveBeenCalled()
+    expect(log).toHaveBeenCalledWith('warn', 'Could not read the OAuth client for "remote-y"; not asking to sign in.')
   })
 
   it('denied gate does NOT run the runner', async () => {

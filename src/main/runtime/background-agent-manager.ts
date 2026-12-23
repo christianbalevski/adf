@@ -128,7 +128,10 @@ export interface McpHttpOAuthSignInContext {
  * and fails plainly on an absent token — the Electron/browser/store wiring
  * lives entirely in the injected implementation.
  */
-export type McpHttpOAuthSignInRunner = (ctx: McpHttpOAuthSignInContext) => Promise<boolean>
+export type McpHttpOAuthSignInRunner = ((ctx: McpHttpOAuthSignInContext) => Promise<boolean>) & {
+  /** False when the sign-in cannot start (the owner client is not stored): no prompt. */
+  canSignIn?: (ctx: Omit<McpHttpOAuthSignInContext, 'agentStore'>) => Promise<boolean>
+}
 
 /**
  * HIL-gated interactive OAuth sign-in for a BACKGROUND agent connecting an
@@ -168,6 +171,9 @@ export async function maybeGateBackgroundOAuthSignIn(params: {
     server: { name: serverName, url },
     executor, // null ⇒ initial-startup connect: helper won't prompt/open a browser
     isAlreadySignedIn: async () => !!(await agentStore.get(url))?.tokens,
+    ...(params.oauthClient?.clientFile && signIn.canSignIn
+      ? { canSignIn: () => signIn.canSignIn!({ serverName, url, oauth: params.oauthClient! }) }
+      : {}),
     runInteractiveFlow: () => signIn({
       serverName,
       url,
