@@ -9,6 +9,8 @@ the [releases](https://github.com/christianbalevski/adf/releases).
   any agent or any of its loops, approve tool calls, edit files, schedule
   inner loops (side loops), watch live events.
 - `adf web`: **Browser Studio**, using the shared desktop renderer.
+- `adf connect <file.adf>`: use an agent in Claude Code, Codex, Cursor or another
+  app that supports MCP.
 - `adf <command>`: one-shot commands for scripts (`adf help`).
 - `adf daemon`: the background daemon that runs the agents. `adf` starts it
   for you; it keeps running after you quit.

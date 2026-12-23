@@ -993,8 +993,12 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
   // reads would be one step stale).
   const computeHostApprovedRef = useRef<string[]>([])
   const computeHostApprovedSourcesRef = useRef<Record<string, string>>({})
-  useEffect(() => { computeHostApprovedRef.current = computeHostApproved }, [computeHostApproved])
-  useEffect(() => { computeHostApprovedSourcesRef.current = computeHostApprovedSources }, [computeHostApprovedSources])
+  const setHostApprovals = (approved: string[], sources: Record<string, string>) => {
+    computeHostApprovedRef.current = approved
+    computeHostApprovedSourcesRef.current = sources
+    setComputeHostApproved(approved)
+    setComputeHostApprovedSources(sources)
+  }
   const [computeEnvStatus, setComputeEnvStatus] = useState<ComputeEnvView>({ status: 'stopped', activeAgents: [] })
   const [computeContainerPackages, setComputeContainerPackages] = useState('python3, python3-pip, git, curl')
   const [computeMachineCpus, setComputeMachineCpus] = useState(2)
@@ -1187,10 +1191,7 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
       if (compute) {
         setComputeHostAccessEnabled(!!compute.hostAccessEnabled)
         setComputeMcpOnHost(compute.mcpOnHost === true)
-        setComputeHostApproved(compute.hostApproved ?? [])
-        computeHostApprovedRef.current = compute.hostApproved ?? []
-        setComputeHostApprovedSources(compute.hostApprovedSources ?? {})
-        computeHostApprovedSourcesRef.current = compute.hostApprovedSources ?? {}
+        setHostApprovals(compute.hostApproved ?? [], compute.hostApprovedSources ?? {})
         if (compute.containerPackages) setComputeContainerPackages(compute.containerPackages.join(', '))
         if (compute.machineCpus) setComputeMachineCpus(compute.machineCpus)
         if (compute.machineMemoryMb) setComputeMachineMemoryMb(compute.machineMemoryMb)
@@ -1310,11 +1311,8 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
     const patch = allowHostPatch(reg.name, registrationSourceIdentity(reg), true, runtime)
     const prev = { enabled: computeHostAccessEnabled, approved: runtime.hostApproved, sources: runtime.hostApprovedSources }
     const set = (state: { enabled: boolean; approved: string[]; sources: Record<string, string> }) => {
-      computeHostApprovedRef.current = state.approved
-      computeHostApprovedSourcesRef.current = state.sources
       setComputeHostAccessEnabled(state.enabled)
-      setComputeHostApproved(state.approved)
-      setComputeHostApprovedSources(state.sources)
+      setHostApprovals(state.approved, state.sources)
     }
     set({ enabled: true, approved: patch.hostApproved ?? prev.approved, sources: patch.hostApprovedSources ?? prev.sources })
     invalidateConfigCaches()
@@ -1333,15 +1331,9 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
   /** Host approval changes: both lists in one write, the live refs kept in step. */
   const saveHostApproval = (approved: string[], sources: Record<string, string>) => {
     const prev = { approved: computeHostApprovedRef.current, sources: computeHostApprovedSourcesRef.current }
-    const set = (state: { approved: string[]; sources: Record<string, string> }) => {
-      computeHostApprovedRef.current = state.approved
-      computeHostApprovedSourcesRef.current = state.sources
-      setComputeHostApproved(state.approved)
-      setComputeHostApprovedSources(state.sources)
-    }
-    set({ approved, sources })
+    setHostApprovals(approved, sources)
     invalidateConfigCaches()
-    return commit({ compute: { hostApproved: approved, hostApprovedSources: sources } }, () => set(prev))
+    return commit({ compute: { hostApproved: approved, hostApprovedSources: sources } }, () => setHostApprovals(prev.approved, prev.sources))
   }
 
   const handleThemeChange = (newTheme: 'light' | 'dark' | 'system') => {

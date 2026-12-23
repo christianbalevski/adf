@@ -13422,7 +13422,7 @@
           "Agent files"
         ],
         "summary": "Download a snapshot of an agent file",
-        "description": "`share` (default): the identity-free copy Studio's Share and Save a copy… make. `export`: the whole file, which holds the agent's identity: local callers with this run's `X-ADF-Local-Proof` only, in every mode (403 `loopback_only` otherwise; see Local-only routes), and without its plain secrets (a legacy agent's plain `crypto:signing:private_key`, plain credential values; header `X-ADF-Export-Secrets: removed`) unless `includeSecrets=true` (`X-ADF-Export-Secrets: included`). Sealed rows, the public key, envelope descriptors and KDF parameters stay. Both are consistent while the agent runs (SQLite online backup) and travel as one file (rollback journal mode).",
+        "description": "`share` (default): the identity-free copy Studio's Share and Save a copy… make, without the agent's history when `contents=agent`. It is written from the rows it keeps: no deleted row stays readable in its free space. `export`: the whole file, which holds the agent's identity: local callers with this run's `X-ADF-Local-Proof` only, in every mode (403 `loopback_only` otherwise; see Local-only routes), and without its plain secrets (a legacy agent's plain `crypto:signing:private_key`, plain credential values; header `X-ADF-Export-Secrets: removed`) unless `includeSecrets=true` (`X-ADF-Export-Secrets: included`). Sealed rows, the public key, envelope descriptors and KDF parameters stay. Both are consistent while the agent runs (SQLite online backup) and travel as one file (rollback journal mode).",
         "operationId": "getAgentFileSnapshot",
         "parameters": [
           {
@@ -13447,6 +13447,40 @@
               ],
               "default": "share"
             }
+          },
+          {
+            "name": "contents",
+            "in": "query",
+            "required": false,
+            "description": "`mode=share` only: `agent` leaves out the agent's history (conversations of every loop, inbox, outbox, tasks, logs, audit, timer run counts); `full` keeps it. Files stay in both, message attachments included. 400 with `mode=export`.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "agent",
+                "full"
+              ],
+              "default": "full"
+            }
+          },
+          {
+            "name": "lineage",
+            "in": "query",
+            "required": false,
+            "description": "`mode=share` only: record in the copy which agent it was made from. The copy gets a DID of its own, `adf_parent_did` naming the agent, and a `clone` attestation signed by the agent's key. Without it, or when that key is locked or missing, the copy names no parent. 400 with `mode=export`.",
+            "schema": {
+              "type": "boolean",
+              "default": false
+            }
+          },
+          {
+            "name": "omit",
+            "in": "query",
+            "required": false,
+            "description": "`mode=share` only: a JSON array of tables to leave out of the copy, on top of what `contents` leaves out: `adf_loop` (chats), `adf_audit` (archive), `adf_inbox`, `adf_outbox`, `adf_tasks`, `adf_logs`, `adf_files`, `adf_timers`, `adf_peers`, or a table the agent made. Any other `adf_` table, and an agent table that is not there, is a 400 `share_table`. 400 with `mode=export`.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "[\"adf_inbox\",\"local_notes\"]"
           },
           {
             "name": "includeSecrets",
@@ -13484,6 +13518,32 @@
                 "description": "attachment; filename=\"<name>.adf\"",
                 "schema": {
                   "type": "string"
+                }
+              },
+              "X-ADF-Share-Omitted": {
+                "description": "Share copies only: how many tables `omit` left out. A daemon from before `omit` ignores the parameter and sends no such header, so a client that sent `omit` MUST refuse an answer without the same count.",
+                "schema": {
+                  "type": "integer"
+                }
+              },
+              "X-ADF-Share-Lineage": {
+                "description": "Share copies only: `signed` when the copy carries signed lineage, else `none`. A daemon from before `lineage` sends no such header.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "signed",
+                    "none"
+                  ]
+                }
+              },
+              "X-ADF-Share-Contents": {
+                "description": "What the copy carries: `agent` (no history) or `full`. Share copies only. A daemon from before `contents` ignores the parameter and sends no such header, so a client that asked for `agent` MUST refuse an answer that does not say `agent`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "agent",
+                    "full"
+                  ]
                 }
               }
             }
@@ -18436,6 +18496,16 @@
                 "schema": {
                   "type": "string"
                 }
+              },
+              "X-ADF-Share-Contents": {
+                "description": "What the copy carries, as GET /files/snapshot answered. Absent when the agent's runtime predates `contents`.",
+                "schema": {
+                  "type": "string",
+                  "enum": [
+                    "agent",
+                    "full"
+                  ]
+                }
               }
             }
           },
@@ -18540,6 +18610,20 @@
               "enum": [
                 "share"
               ]
+            }
+          },
+          {
+            "name": "contents",
+            "in": "query",
+            "required": false,
+            "description": "`agent` leaves out the agent's history (conversations of every loop, inbox, outbox, tasks, logs, audit, timer run counts); `full` keeps it. Files stay in both, message attachments included.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "agent",
+                "full"
+              ],
+              "default": "full"
             }
           }
         ]
@@ -31166,6 +31250,28 @@
             "default": "share",
             "description": "Only `share`: the identity-free copy (signing keys, attestations and DID removed; credentials kept only behind a share password). A full copy would keep the agent's config.id and DID and pass review as the original; download one with GET /agents/{id}/export instead."
           },
+          "contents": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "full"
+            ],
+            "default": "full",
+            "description": "`agent` leaves out the agent's history (conversations of every loop, inbox, outbox, tasks, logs, audit, timer run counts); `full` keeps it. Files stay in both, message attachments included."
+          },
+          "lineage": {
+            "type": "boolean",
+            "default": false,
+            "description": "Record in the copy which agent it was made from. The copy gets a DID of its own, `adf_parent_did` naming the agent, and a `clone` attestation signed by the agent's key. Without it, or when that key is locked or missing, the copy names no parent."
+          },
+          "omit": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "description": "Tables to leave out of the copy, on top of what `contents` leaves out: `adf_loop` (chats), `adf_audit` (archive), `adf_inbox`, `adf_outbox`, `adf_tasks`, `adf_logs`, `adf_files`, `adf_timers`, `adf_peers`, or a table the agent made. Any other `adf_` table, and an agent table that is not there, is a 400 `share_table`."
+          },
           "overwrite": {
             "type": "boolean",
             "default": false
@@ -31177,7 +31283,10 @@
         "required": [
           "success",
           "filePath",
-          "size"
+          "size",
+          "contents",
+          "lineage",
+          "omitted"
         ],
         "properties": {
           "success": {
@@ -31189,6 +31298,25 @@
           },
           "size": {
             "type": "integer"
+          },
+          "omitted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The tables `omit` left out"
+          },
+          "lineage": {
+            "type": "boolean",
+            "description": "Whether the copy carries signed lineage"
+          },
+          "contents": {
+            "type": "string",
+            "enum": [
+              "agent",
+              "full"
+            ],
+            "description": "What the copy carries"
           }
         }
       },

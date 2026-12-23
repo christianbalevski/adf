@@ -182,6 +182,7 @@ body { display: flex; flex-direction: column; min-width: 360px; padding: env(saf
   overscroll-behavior: contain;
 }
 .adf-web[data-compact-web] dialog[data-studio-dialog] button[aria-label="Close"] { min-width: 40px; min-height: 40px; }
+.adf-web[data-compact-web] dialog[data-studio-dialog] [role="radiogroup"] button { min-height: 40px; }
 
 /* The installed app and Safari share the same visual viewport. */
 .adf-web[data-compact-web] button { touch-action: manipulation; }

@@ -1,7 +1,7 @@
 import type { OwnerCommandResult } from '../shared/types/owner-command.types'
 import type { AskAnswer } from '../shared/utils/ask-form'
 import type { QueueHandoverEntry, AppUpdateState, AppUpdateCheckResult, SpellcheckDownloadResult, FileOperationResult, AgentStatusResult, AgentExecutionEvent, AppSettings, TrackedDirEntry, MeshStatusResult, MeshEvent, MeshDebugInfo, FleetPendingInteraction, NotificationsSnapshot, FleetStatusResult, FleetMessageResult, FleetStateResult, FleetSettableState, FleetBurnResult, BackgroundAgentStatus, RendererBackgroundAgentEvent, TokenUsageData, ContextBreakdown, McpServerStatusEvent, McpCredentialFileInfo, McpRegistrationTestResult, McpRegistryGetResult, AdapterStatusEvent, AdapterCredentialFileInfo, ProviderCredentialFileInfo, AgentProviderKeySource, AgentConfigSummary, DashboardQuickStats, DashboardProviderTests, DashboardContainers, DashboardAgentStats, AgentRegistryGetResult, AgentRegistryBringHomeResult,
-  QuickCreateResult, IdentityDraft, FileSharePrepareResult, NotificationHistoryPage,
+  QuickCreateResult, IdentityDraft, FileSharePrepareResult, ShareContents, NotificationHistoryPage,
   AgentTemplateListResult,
   AgentTemplateContents,
   ShippedTemplateId,
@@ -719,12 +719,13 @@ export interface AdfApi {
   setAgentModelForFile: (filePath: string, model: { provider: string; model_id: string }) => Promise<{ success: boolean; error?: string }>
 
   // Share by drag: prepare a consistent snapshot, then start the native drag with its token.
-  prepareShareFile: (filePath: string) => Promise<FileSharePrepareResult>
+  // `contents` absent means 'agent' (no history).
+  prepareShareFile: (filePath: string, contents?: ShareContents, lineage?: boolean, omit?: string[]) => Promise<FileSharePrepareResult>
   startShareDrag: (token: string) => void
   /** Drop a prepared snapshot now (drag ended / sheet dismissed) instead of waiting out its TTL. */
   discardShareFile: (token: string) => Promise<void>
   /** Save the same identity-free copy to a path the user picks (no drag). */
-  saveShareCopy: (filePath: string) => Promise<{ success: boolean; filePath?: string; error?: string }>
+  saveShareCopy: (filePath: string, contents?: ShareContents, lineage?: boolean, omit?: string[]) => Promise<{ success: boolean; filePath?: string; lineage?: boolean; error?: string }>
 
   // Agent review (file open flow)
   checkAgentReview: () => Promise<{ needsReview: boolean; configSummary?: AgentConfigSummary }>

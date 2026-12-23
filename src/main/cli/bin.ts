@@ -243,6 +243,7 @@ async function main(argv: string[]): Promise<number> {
     fetch: globalThis.fetch.bind(globalThis),
     stdout: text => process.stdout.write(text),
     stderr: text => process.stderr.write(text),
+    version: version(),
     // Loaded only by commands that need a local daemon running.
     ensureDaemon: async (url, env) => (await import('./daemon-control')).ensureDaemon(url, { disabled: noDaemon, env }),
   })

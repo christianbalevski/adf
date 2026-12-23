@@ -106,14 +106,20 @@ See [Creating and Configuring Agents](creating-agents.md) for full details.
 
 ## Sharing an Agent
 
-An agent is one file, so sending it is moving the file. Drag an agent row out of the sidebar onto your desktop, into a message, or onto another computer running ADF Studio. Right-click the row and choose **Share…** for a dialog with the same drag chips and a **Save copy…** button.
+Sharing and moving are different:
+
+- **Share** makes a copy for someone else. The copy never has the agent's identity keys, and the receiver claims it as a new agent.
+- **Move** is for your own agent. The `.adf` file holds everything: identity keys, credentials, history, memory and files. Stop the agent and close it in Studio first, and make sure that no `-wal` or `-shm` file is left beside it. On another computer, import your seed phrase there first (**Settings → Identity → Import identity**) so that the keys and credentials open. Provider keys and sign-ins kept in app settings do not move with the file.
+
+To share, drag an agent row out of the sidebar onto your desktop, into a message, or onto another computer running ADF Studio. Right-click the row and choose **Share…** for a dialog with the same drag chips, a **Save copy…** button, and a choice of contents: **Agent only** or **With history**, where **Copy contents** lets you untick single tables. A drag from the sidebar is **Agent only**. **Lineage** records which agent the copy came from, signed by that agent; turn it off in the dialog to leave that out.
 
 The copy the app hands over is a consistent snapshot, taken even while the agent runs, with the identity stripped.
 
-- **In the file:** config and agent instructions; README, memory and files; loop history; lambdas, skills and tool settings; provider names and base URLs (no keys).
+- **In the file:** config and agent instructions; README, memory (`mind.md`) and files; timers and local tables; lambdas, skills and tool settings; provider names and base URLs (no keys).
+- **With history only:** chats, including cleared chats kept in the archive; inbox and outbox messages; tasks and logs.
 - **Not in the file:** identity keys (the receiver claims a new identity); provider keys and sign-ins, which stay in app settings; credentials sealed to you — unless you set a share password, in which case they travel sealed and open only with it.
 
-Whoever opens the file gets the same review dialog you did.
+Read [Before you send an agent](security-and-identity.md#before-you-send-an-agent) first: memory and files are in both copies. Whoever opens the file gets the same review dialog you did.
 
 ## What's Next?
 

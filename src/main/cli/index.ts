@@ -57,6 +57,8 @@ export interface CliIo {
   onInterrupt?: (fn: () => void) => () => void
   /** Test seam: daemon discovery (adf pair without a host). */
   discover?: PairIo['discover']
+  /** The package version (bin.ts). */
+  version?: string
   /** Test seam: the environment adf reads (daemon URL, tokens, saved remotes). Default: process.env. */
   env?: NodeJS.ProcessEnv
 }
@@ -326,6 +328,19 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
         return await printGet(io, options, '/templates', formatTemplates)
       case 'new':
         return await newAgent(io, options, args)
+      case 'connect': {
+        const [{ daemonUrlArgs, runConnect }, { DaemonClient }] = await Promise.all([import('./connect'), import('../tui/api/client')])
+        return await runConnect(args, io, {
+          client: new DaemonClient({ baseUrl: options.daemonUrl, token: options.token, localToken: true, env: options.env, fetch: io.fetch }),
+          local: isLocalDaemonUrl(options.daemonUrl, options.env),
+          version: io.version ?? 'dev',
+          // Not ensureReady: it checks once, and the daemon can stop while an app keeps this running.
+          ensureDaemon: async () => { await io.ensureDaemon?.(options.daemonUrl) },
+          interactive: process.stdin.isTTY === true,
+          command: [process.execPath, ...process.execArgv, process.argv[1]],
+          extraArgs: daemonUrlArgs(options.daemonUrl, options.env),
+        })
+      }
       case 'pair': {
         // Loaded here and for remotes: it brings in mDNS discovery, which no other command needs.
         const { runPair } = await import('./pair')
@@ -1669,6 +1684,10 @@ Commands:
                                   print the accepted turn id. --attach uploads
                                   a file to the agent's loop-upload/ folder
                                   and attaches it
+  connect <file.adf|agent> [--add claude|codex]
+                                  Use an agent in Claude Code, Codex, Cursor or
+                                  another app that supports MCP: prints how to
+                                  add it, or adds it with --add
   identity                       Show the owner identity status
   identity new                   Create an owner identity; shows the 12-word
                                   seed phrase once — write it down
