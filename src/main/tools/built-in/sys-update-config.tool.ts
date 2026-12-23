@@ -321,7 +321,7 @@ export class SysUpdateConfigTool implements Tool {
       }
 
       if (applyError) {
-        return this.err(`Saved ${path}, but it did not take effect: ${applyError.message}${marker}`)
+        return this.err(`Saved ${path}. ${applyError.message}${marker}`)
       }
       if (action === 'append') {
         return { content: `Appended to ${path}.${marker}`, isError: false }

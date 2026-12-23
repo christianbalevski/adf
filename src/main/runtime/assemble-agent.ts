@@ -893,8 +893,8 @@ export function assembleAgent<P extends AgentProfileName>(
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
         const { provider: providerId, model_id: modelId } = updatedConfig.model
-        providerError = new Error(`The provider for ${providerId}/${modelId} could not be built: ${reason}. ` +
-          `Still running on ${mainProvider().modelId}.`)
+        providerError = new Error(`Requests still go to ${mainProvider().modelId}: ` +
+          `the provider for ${providerId}/${modelId} could not be built (${reason}).`)
       }
     }
     loopPool.reconcile(updatedConfig)

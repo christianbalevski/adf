@@ -15,6 +15,7 @@ import { join } from 'node:path'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
 import { CodeSandboxService } from '../../../src/main/runtime/code-sandbox'
+import { createProvider, resolveAgentProviderConfig } from '../../../src/main/providers/provider-factory'
 import { createHeadlessAgent } from '../../../src/main/runtime/headless'
 import { createDispatch, createEvent, type AdfEventDispatch } from '../../../src/shared/types/adf-event.types'
 import type { AgentConfig, ModelConfig } from '../../../src/shared/types/adf-v02.types'
@@ -34,6 +35,8 @@ let script: Step[] = []
 let built: string[] = []
 /** The factory fails for these model ids (a provider that cannot be built). */
 let unbuildable = new Set<string>()
+/** Replaces `factory` as the host's provider hook when set. */
+let hostFactory: ((config: AgentConfig, workspace: AdfWorkspace) => LLMProvider) | null = null
 
 const models = () => requests.map(r => r.model)
 
@@ -106,6 +109,7 @@ afterEach(async () => {
   script = []
   built = []
   unbuildable = new Set()
+  hostFactory = null
 })
 
 /** A daemon-built agent on anthropic/model-old whose host builds providers with `factory`. */
@@ -128,7 +132,7 @@ async function startAgent(edit: (config: AgentConfig) => void = () => {}) {
   }).build({
     workspace, filePath, config,
     provider: new RecordingProvider('anthropic', 'model-old'),
-    createProvider: (forConfig) => factory(forConfig.model),
+    createProvider: (forConfig) => (hostFactory ?? ((c: AgentConfig) => factory(c.model)))(forConfig, workspace),
   })
   const events: AgentExecutionEvent[] = []
   agent.executor.on('event', (e: AgentExecutionEvent) => events.push(e))
@@ -210,9 +214,30 @@ describe('a model change whose provider cannot be built', () => {
     expect(workspace.getAgentConfig().model.model_id).toBe('model-broken')
     const result = updateCalls(requests[1]).results[0]
     expect(result.is_error).toBe(true)
-    expect(result.content).toContain('Saved model.model_id, but it did not take effect')
-    expect(result.content).toContain('The provider for anthropic/model-broken could not be built: no API key is configured for anthropic')
-    expect(result.content).toContain('Still running on model-old')
+    expect(result.content).toContain('Saved model.model_id. Requests still go to model-old: ' +
+      'the provider for anthropic/model-broken could not be built (no API key is configured for anthropic).')
+  })
+})
+
+describe('a failed build result with keys set', () => {
+  it('names no key: the real provider factory, keys in the settings and in the file', async () => {
+    const appKey = 'sk-ant-app-key-must-not-leak-1234'
+    const fileKey = 'sk-ant-file-key-must-not-leak-5678'
+    const settings = { getProvider: (id: string) => (id === 'anthropic' ? { id, type: 'anthropic', name: 'Anthropic', baseUrl: '', apiKey: appKey } as never : undefined) }
+    // As the daemon's providerFactory (daemon/index.ts): the agent's entry and key, then the settings.
+    hostFactory = (c, ws) => createProvider(c, settings, resolveAgentProviderConfig(c, ws, null, settings))
+    const { workspace, turn } = await startAgent(c => {
+      c.providers = [{ id: 'anthropic', type: 'anthropic', name: 'Anthropic', baseUrl: '' }, { id: 'elsewhere', type: 'openai-compatible', name: 'Elsewhere', baseUrl: 'http://127.0.0.1:9/v1' }] as never
+    })
+    workspace.setIdentity('provider:anthropic:apiKey', fileKey)
+    workspace.setIdentity('provider:elsewhere:apiKey', fileKey)
+    script = [updateConfig('model.provider', 'nowhere'), text('noted')]
+    await turn('switch', 2)
+    const result = updateCalls(requests[1]).results[0]
+    expect(String(result.content)).toContain('could not be built (Provider "nowhere" not found')
+    expect(JSON.stringify(result)).not.toContain(appKey)
+    expect(JSON.stringify(result)).not.toContain(fileKey)
+    expect(JSON.stringify(result)).not.toMatch(/sk-ant-/)
   })
 })
 
@@ -264,7 +289,7 @@ describe('owner saves through the choke point', () => {
     unbuildable.add('model-broken')
     const { agent, ownerSave } = await startAgent()
     const error = ownerSave(c => { c.model = { ...c.model, model_id: 'model-broken' } })
-    expect(error?.message).toContain('could not be built: no API key is configured for anthropic')
+    expect(error?.message).toContain('could not be built (no API key is configured for anthropic)')
     expect(agent.executor.getProvider()!.modelId).toBe('model-old')
   })
 })
