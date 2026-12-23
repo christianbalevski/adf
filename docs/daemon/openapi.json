@@ -4,7 +4,7 @@
     "title": "ADF Daemon API",
     "version": "0.2.0",
     "summary": "HTTP API of the headless ADF runtime (adf daemon).",
-    "description": "The daemon is a headless ADF runtime: it loads agents from .adf files, runs them, streams their events and resolves human-in-the-loop requests. This document is the contract; docs/daemon/api-reference.md and api-reference.html are generated from it (`npm run docs:api`).\n\n**Authentication.** Ordinary daemon routes require `Authorization: Bearer <token>`. The liveness, remote hello/pairing and browser entry routes declare their exceptions below. Browser Studio uses its same-origin cookie session instead of a browser-supplied bearer. The bearer is the per-install token in `<settings dir>/daemon-token` (print it with `adf daemon token`) or `ADF_DAEMON_TOKEN`. Local adf clients send it automatically. Missing or wrong: 401 `unauthorized`.\n\n**Browser Studio.** `/studio/` serves the shared renderer. Native local clients obtain a 60-second single-use fragment link from `POST /web/launch`; the browser exchanges it at `POST /web/session`. Another device uses `POST /web/pair` and waits for host approval. Browser JSON responses never contain a daemon/device bearer token. A host-approved device credential may be retained only in an HttpOnly cookie for 30 days; active sessions last eight hours. `/web/invoke`, `/web/events`, `/web/desktop`, `/web/file` and `/web/snapshot` are version-coupled renderer transport, not replacements for the ordinary daemon REST API.\n\n**Request guard.** A Host header that does not name this daemon (403 `host_not_allowed`, DNS-rebinding protection) and browser cross-site requests — a foreign `Origin` or `Sec-Fetch-Site: cross-site|same-site` (403 `cross_origin`) — are refused on every route. No CORS headers are ever sent.\n\n**Errors** are JSON `{ \"error\": \"<message>\", \"code\": \"<code>\" }`. Every error body carries a stable machine-readable `code`: a specific one where the route defines it (listed per response), otherwise the status default: 400 `bad_request`, 401 `unauthorized`, 403 `forbidden`, 404 `not_found`, 405 `not_supported`, 409 `conflict`, 500 `internal_error`, 502 `upstream_error`, 503 `unavailable`. Branch on `code`, not on the message. A body Fastify cannot parse — malformed JSON, or an empty body sent with `Content-Type: application/json` — is refused before the route with 400 in Fastify's shape `{ \"statusCode\": 400, \"code\": \"FST_ERR_CTP_EMPTY_JSON_BODY\", \"error\": \"Bad Request\", \"message\": \"…\" }`: send no Content-Type (or `{}`) on bodiless POSTs.\n\n**Local-only routes.** Owner identity secrets (`POST /identity/create|restore|unlock|lock|confirm-backup|import`), the stored-value reveal routes (`POST /agents/{id}/identity/reveal`, `POST /files/agent/identity/reveal`) and `POST /daemon/shutdown` answer callers on the daemon's own machine only (403 `loopback_only`). A request carrying a proxy header (`Forwarded`, `X-Forwarded-For|Host|Proto`, `X-Real-IP`, `Via`) is never local, whatever its peer address: forwarded headers can only take \"local\" away, never grant it. Behind a same-host reverse proxy set `ADF_DAEMON_BEHIND_PROXY=1`: these routes then also need `X-ADF-Local-Proof`, a secret the daemon writes at every start to `<settings dir>/daemon-local-proof` (readable by the daemon's user only: mode 0600, on Windows an explicit ACL with inheritance removed), which the adf CLI and terminal app on that host send automatically to their own daemon. Run these commands on the daemon host, against its loopback port, not through the proxy. `POST /identity/import`, the stored-value reveal routes (`POST /agents/{id}/identity/reveal`, `POST /files/agent/identity/reveal`) and full exports (`GET /agents/{id}/export`, `GET /files/snapshot?mode=export`) need `X-ADF-Local-Proof` in every mode, not only behind a proxy: the token alone, forwarded to the loopback port (`ssh -L`, socat), does not pass.\n\n**The token is as powerful as the owner phrase.** A token holder can run code as the daemon (an agent's stdio MCP server or adapter, `POST /agents/{id}/start`), and code running as the daemon can read the owner phrase from the OS keychain or the unlocked identity file. Keep the token as you keep the 12 words: never paste it into a chat, a ticket or a shared shell history, and give a remote client a machine you trust.\n\n**Secrets.** Credential and identity reads return metadata only; key material never leaves the daemon. The one exception is the stored-value reveal routes (tag `Client (internal)`): they return stored values, never key material, to a local caller that presents this run's local proof, so Studio on the same machine can show what the owner asks to see. The owner seed phrase appears in exactly one response (`POST /identity/create`).\n\n**Agents** are addressed by id, handle or name (`{id}`). Loop-aware routes take `loop` (absent = `main`).",
+    "description": "The daemon is a headless ADF runtime: it loads agents from .adf files, runs them, streams their events and resolves human-in-the-loop requests. This document is the contract; docs/daemon/api-reference.md and api-reference.html are generated from it (`npm run docs:api`).\n\n**Authentication.** Ordinary daemon routes require `Authorization: Bearer <token>`. The liveness, remote hello/pairing and browser entry routes declare their exceptions below. Browser Studio uses its same-origin cookie session instead of a browser-supplied bearer. The bearer is the per-install token in `<settings dir>/daemon-token` (print it with `adf daemon token`) or `ADF_DAEMON_TOKEN`. Local adf clients send it automatically. Missing or wrong: 401 `unauthorized`.\n\n**Browser Studio.** `/studio/` serves the shared renderer. Native local clients obtain a 60-second single-use fragment link from `POST /web/launch`; the browser exchanges it at `POST /web/session`. Another device uses `POST /web/pair` and waits for host approval. Browser JSON responses never contain a daemon/device bearer token. A host-approved device credential may be retained only in an HttpOnly cookie for 30 days; active sessions last eight hours. `/web/invoke`, `/web/events`, `/web/desktop`, `/web/file` and `/web/snapshot` are version-coupled renderer transport, not replacements for the ordinary daemon REST API.\n\n**Request guard.** The daemon refuses an unrecognized Host (403 `host_not_allowed`, DNS rebinding protection) or a foreign Origin (403 `cross_origin`). It also refuses `Sec-Fetch-Site: cross-site|same-site` (403 `cross_origin`) except for top-level navigation to the public Studio page. Every API route keeps the full checks. The daemon sends no CORS headers.\n\n**Errors** are JSON `{ \"error\": \"<message>\", \"code\": \"<code>\" }`. Every error body carries a stable machine-readable `code`: a specific one where the route defines it (listed per response), otherwise the status default: 400 `bad_request`, 401 `unauthorized`, 403 `forbidden`, 404 `not_found`, 405 `not_supported`, 409 `conflict`, 500 `internal_error`, 502 `upstream_error`, 503 `unavailable`. Branch on `code`, not on the message. A body Fastify cannot parse — malformed JSON, or an empty body sent with `Content-Type: application/json` — is refused before the route with 400 in Fastify's shape `{ \"statusCode\": 400, \"code\": \"FST_ERR_CTP_EMPTY_JSON_BODY\", \"error\": \"Bad Request\", \"message\": \"…\" }`: send no Content-Type (or `{}`) on bodiless POSTs.\n\n**Local-only routes.** Owner identity secrets (`POST /identity/create|restore|unlock|lock|confirm-backup|import`), the stored-value reveal routes (`POST /agents/{id}/identity/reveal`, `POST /files/agent/identity/reveal`) and `POST /daemon/shutdown` answer callers on the daemon's own machine only (403 `loopback_only`). A request carrying a proxy header (`Forwarded`, `X-Forwarded-For|Host|Proto`, `X-Real-IP`, `Via`) is never local, whatever its peer address: forwarded headers can only take \"local\" away, never grant it. Behind a same-host reverse proxy set `ADF_DAEMON_BEHIND_PROXY=1`: these routes then also need `X-ADF-Local-Proof`, a secret the daemon writes at every start to `<settings dir>/daemon-local-proof` (readable by the daemon's user only: mode 0600, on Windows an explicit ACL with inheritance removed), which the adf CLI and terminal app on that host send automatically to their own daemon. Run these commands on the daemon host, against its loopback port, not through the proxy. `POST /identity/import`, the stored-value reveal routes (`POST /agents/{id}/identity/reveal`, `POST /files/agent/identity/reveal`) and full exports (`GET /agents/{id}/export`, `GET /files/snapshot?mode=export`) need `X-ADF-Local-Proof` in every mode, not only behind a proxy: the token alone, forwarded to the loopback port (`ssh -L`, socat), does not pass.\n\n**The token is as powerful as the owner phrase.** A token holder can run code as the daemon (an agent's stdio MCP server or adapter, `POST /agents/{id}/start`), and code running as the daemon can read the owner phrase from the OS keychain or the unlocked identity file. Keep the token as you keep the 12 words: never paste it into a chat, a ticket or a shared shell history, and give a remote client a machine you trust.\n\n**Secrets.** Credential and identity reads return metadata only; key material never leaves the daemon. The one exception is the stored-value reveal routes (tag `Client (internal)`): they return stored values, never key material, to a local caller that presents this run's local proof, so Studio on the same machine can show what the owner asks to see. The owner seed phrase appears in exactly one response (`POST /identity/create`).\n\n**Agents** are addressed by id, handle or name (`{id}`). Loop-aware routes take `loop` (absent = `main`).",
     "license": {
       "name": "MIT",
       "identifier": "MIT"
@@ -419,16 +419,43 @@
         ],
         "summary": "List loaded agents",
         "operationId": "listAgents",
+        "parameters": [
+          {
+            "name": "include",
+            "in": "query",
+            "required": false,
+            "description": "`status`: each agent as GET /agents/{id}/status answers it, in one request. Other values answer 400.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "status"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
-            "description": "Loaded agents",
+            "description": "Loaded agents; with `include=status`, their statuses",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/AgentList"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/AgentList"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/AgentStatus"
+                      }
+                    }
+                  ]
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
           },
           "401": {
             "$ref": "#/components/responses/Unauthorized"
@@ -2629,6 +2656,31 @@
                 "false"
               ]
             }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Only the newest this many messages. Omitted: every message.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "includeOriginal",
+            "in": "query",
+            "required": false,
+            "description": "Include each message's `original_message` (the raw platform payload, often large). Default 1; 0 or false leaves it out, and `GET /agents/{id}/inbox/{messageId}` reads it for one message.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1",
+                "0",
+                "true",
+                "false"
+              ]
+            }
           }
         ],
         "responses": {
@@ -2697,6 +2749,51 @@
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
+          }
+        }
+      }
+    },
+    "/agents/{id}/inbox/{messageId}": {
+      "get": {
+        "tags": [
+          "Chat"
+        ],
+        "summary": "Read one inbox message",
+        "description": "With its `original_message`.",
+        "operationId": "getAgentInboxMessage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentIdPath"
+          },
+          {
+            "name": "messageId",
+            "in": "path",
+            "required": true,
+            "description": "The message's `id`",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The message",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InboxMessageResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }
@@ -5828,7 +5925,7 @@
             "name": "refresh",
             "in": "query",
             "required": false,
-            "description": "`true` skips the runtime's cached list (Claude Code's, kept 10 minutes) and asks the provider again",
+            "description": "`true` skips the runtime's cached list (Claude Code's and the ChatGPT subscription's, each kept 10 minutes) and asks the provider again",
             "schema": {
               "type": "string",
               "enum": [
@@ -11548,12 +11645,38 @@
       }
     },
     "/runtime/emergency-stop": {
+      "get": {
+        "tags": [
+          "Runtime"
+        ],
+        "summary": "Emergency stop status",
+        "description": "The tool calls the last emergency stop aborted that have still not returned, each as `tool (agent.adf)`. An emergency stop that answered `stillRunning` is complete once this list is empty.",
+        "operationId": "getEmergencyStopStatus",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmergencyStopStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
       "post": {
         "tags": [
           "Runtime"
         ],
         "summary": "Emergency stop",
-        "description": "Closes the runtime gate (resumable: the next deliberate start reopens it), disables the mesh without persisting it, unloads every agent at once, stops WS connections, the mesh server, tracked child processes, host execs and sandbox workers, then the compute containers. Files stay reopenable. Any part left running or failed makes the answer `success: false` naming it.",
+        "description": "Closes the runtime gate (resumable: the next deliberate start reopens it), disables the mesh without persisting it, unloads every agent at once, stops WS connections, the mesh server, tracked child processes, host execs and sandbox workers, then the compute containers. Files stay reopenable. Last, every tool call still in flight is aborted and given 5 s to return. Any part left running or failed makes the answer `success: false` naming it, and so does a tool call still running (`stillRunning`); GET /runtime/emergency-stop says when those have returned.",
         "operationId": "emergencyStop",
         "responses": {
           "200": {
@@ -16297,7 +16420,7 @@
           "Remote access"
         ],
         "summary": "Remote access status",
-        "description": "The toggle, addresses (with the network category), URLs, Tailscale, mDNS, firewall, devices and the open pairing window (with its code). `refresh=1` re-reads the network, Tailscale and the firewall first.",
+        "description": "The toggle, addresses (with the network category), URLs, Tailscale, mDNS, firewall, devices and the open pairing window (with its code). `refresh=1` re-reads the network, Tailscale and the firewall first. `refresh=0` uses the last network list (possibly empty) and still reports live device connections.",
         "operationId": "getRemoteAccess",
         "x-adf-stability": "experimental",
         "responses": {
@@ -16351,6 +16474,7 @@
             "schema": {
               "type": "string",
               "enum": [
+                "0",
                 "1",
                 "true"
               ]
@@ -16970,7 +17094,7 @@
           "Remote access"
         ],
         "summary": "Turn https through tailscale serve on or off",
-        "description": "Runs `tailscale serve --bg <port>` (on) or removes the https:443 entry when it forwards to this daemon (off). Clients call it only after the owner confirmed the command.",
+        "description": "Enable a private Tailscale Serve HTTPS link to this daemon, move it to a free HTTPS port or remove its dedicated route. New links default to port 9443. Omitting httpsPort keeps an existing link. Clients call this after the owner confirms the change.",
         "operationId": "setTailscaleServe",
         "x-adf-stability": "experimental",
         "responses": {
@@ -16985,7 +17109,7 @@
             }
           },
           "400": {
-            "description": "`enabled` is not a boolean",
+            "description": "Invalid enabled flag or HTTPS port",
             "content": {
               "application/json": {
                 "schema": {
@@ -20203,11 +20327,15 @@
           },
           "type": {
             "type": "string",
+            "description": "A subscription type holds settings only: it signs in through the runtime's own sign-in and has no credential.",
             "enum": [
               "anthropic",
               "openai",
               "openai-compatible",
-              "openrouter"
+              "openrouter",
+              "chatgpt-subscription",
+              "grok-subscription",
+              "claude-subscription"
             ]
           },
           "name": {
@@ -23419,7 +23547,8 @@
         "type": "object",
         "required": [
           "agentId",
-          "count"
+          "count",
+          "counts"
         ],
         "properties": {
           "agentId": {
@@ -23430,6 +23559,46 @@
           "count": {
             "type": "integer",
             "minimum": 0
+          },
+          "counts": {
+            "type": "object",
+            "description": "The whole inbox by status, whatever `status` asked for",
+            "required": [
+              "unread",
+              "read",
+              "archived"
+            ],
+            "properties": {
+              "unread": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "read": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "archived": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        }
+      },
+      "InboxMessageResponse": {
+        "type": "object",
+        "required": [
+          "agentId",
+          "message"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "description": "Agent id",
+            "example": "Xk3v9QpLm2"
+          },
+          "message": {
+            "$ref": "#/components/schemas/InboxMessage"
           }
         }
       },
@@ -24946,6 +25115,13 @@
               "type": "string"
             }
           },
+          "reasoning": {
+            "type": "object",
+            "description": "Reasoning levels keyed by model id; a model missing here has unknown levels (any level may be typed)",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/ReasoningLevels"
+            }
+          },
           "error": {
             "type": "string",
             "description": "Listing failed (the call itself still answers 200)"
@@ -24957,6 +25133,30 @@
             "claude-sonnet-4-5",
             "claude-opus-4-1"
           ]
+        }
+      },
+      "ReasoningLevels": {
+        "type": "object",
+        "description": "The reasoning levels one model accepts, as its provider lists them",
+        "required": [
+          "levels"
+        ],
+        "properties": {
+          "levels": {
+            "type": "array",
+            "description": "Level names exactly as the provider takes them, lowest to highest",
+            "items": {
+              "type": "string"
+            }
+          },
+          "default": {
+            "type": "string",
+            "description": "The level the model uses when none is sent, when the provider says"
+          },
+          "budget": {
+            "type": "boolean",
+            "description": "True when the model also takes a reasoning token budget"
+          }
         }
       },
       "NetworkDiagnostics": {
@@ -25256,6 +25456,7 @@
       },
       "ProviderAttachBody": {
         "type": "object",
+        "description": "Attach adds a provider copy that takes a per-agent API key. Subscription types sign in through the runtime and need no per-agent copy.",
         "required": [
           "provider"
         ],
@@ -30550,7 +30751,11 @@
         "properties": {
           "success": {
             "type": "boolean",
-            "description": "False when any part was not wired on this daemon or failed to stop"
+            "description": "False when any part was not wired on this daemon or failed to stop, or a tool call is still running"
+          },
+          "stoppedAgents": {
+            "type": "integer",
+            "description": "How many agents the stop ended"
           },
           "error": {
             "type": "string"
@@ -30568,6 +30773,13 @@
               "type": "string"
             },
             "description": "Parts whose stop threw"
+          },
+          "stillRunning": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tool calls the stop aborted that had not returned when it answered, each as `tool (agent.adf)`"
           }
         },
         "example": {
@@ -30575,6 +30787,26 @@
           "error": "Emergency stop was partial — not wired on this daemon, left running: mesh server.",
           "skipped": [
             "mesh server"
+          ]
+        }
+      },
+      "EmergencyStopStatus": {
+        "type": "object",
+        "required": [
+          "stillRunning"
+        ],
+        "properties": {
+          "stillRunning": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Tool calls the last emergency stop aborted that have not returned"
+          }
+        },
+        "example": {
+          "stillRunning": [
+            "sys_fetch (research.adf)"
           ]
         }
       },
@@ -31694,6 +31926,10 @@
           "size": {
             "type": "integer",
             "description": "Serialized size of the oversized frame"
+          },
+          "agentId": {
+            "type": "string",
+            "description": "The agent the oversized frame was about, when it was about one: reload that agent's views only"
           }
         }
       },
@@ -33063,6 +33299,12 @@
         "properties": {
           "enabled": {
             "type": "boolean"
+          },
+          "httpsPort": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "Optional HTTPS listener port when enabling or moving the link. Defaults to the current port or 9443 for a new link."
           }
         }
       },

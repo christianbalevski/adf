@@ -10,6 +10,7 @@ import { noticeKey } from '../../shared/runtime-tag'
 import { newFinished, seedFinished } from '../../shared/utils/finished-notices'
 import { agentKey } from '../../shared/types/agent-ref'
 import { apiFor } from '../utils/runtime-api'
+import { supportsAgentToasts } from '../utils/browser-session'
 
 /** The open agent as a ref key (agentKey), compared with each request's: refs of two runtimes never match. */
 function openRefKey(): string | null {
@@ -117,6 +118,7 @@ export function useApprovalEvents() {
 
     // Home leaves the agent open but off screen. Publish the final visibility
     // once after synchronous navigation updates to both stores.
+    const web = typeof window !== 'undefined' && window.adfApi?.platform === 'web'
     let active = true
     let queued = false
     const syncVisibility = () => {
@@ -127,18 +129,22 @@ export function useApprovalEvents() {
         if (!active) return
         const { filePath, runtimeId } = useDocumentStore.getState()
         if (!filePath) return
-        void apiFor(runtimeId)?.setFileVisible?.(!useAppStore.getState().showHome)?.catch(() => { /* runtime unreachable */ })
+        const { showHome, showSettings, showMeshGraph } = useAppStore.getState()
+        const visible = !showHome && !(web && (document.hidden || showSettings || showMeshGraph))
+        void apiFor(runtimeId)?.setFileVisible?.(visible)?.catch(() => { /* runtime unreachable */ })
       })
     }
     const offHome = useAppStore.subscribe((state, prev) => {
-      if (state.showHome !== prev.showHome) syncVisibility()
+      if (state.showHome !== prev.showHome || (web && (state.showSettings !== prev.showSettings || state.showMeshGraph !== prev.showMeshGraph))) syncVisibility()
     })
     const offDocument = useDocumentStore.subscribe((state, prev) => {
       if (state.filePath !== prev.filePath || state.runtimeId !== prev.runtimeId) syncVisibility()
     })
+    if (web) document.addEventListener('visibilitychange', syncVisibility)
     syncVisibility()
     return () => {
       active = false
+      if (web) document.removeEventListener('visibilitychange', syncVisibility)
       offBadge()
       offHome()
       offDocument()
@@ -148,6 +154,7 @@ export function useApprovalEvents() {
   useEffect(() => {
     const api = approvalsBridge()
     if (!api?.onPendingNotificationsChanged) return
+    const announce = supportsAgentToasts()
 
     // Captured for the unmount cleanup — refs are stable, .current is not.
     const pendingTimers = timers.current
@@ -177,6 +184,9 @@ export function useApprovalEvents() {
 
     const apply = (snapshot: NotificationsSnapshot): void => {
       hasAppliedPush.current = true
+      // The installed PWA still needs the bell, history and badges, without
+      // queuing a second banner or scheduling its dismissal.
+      if (!announce) return commit(snapshot)
       const store = useApprovalsStore.getState()
       const app = useAppStore.getState()
       const openKey = app.showHome ? null : openRefKey()

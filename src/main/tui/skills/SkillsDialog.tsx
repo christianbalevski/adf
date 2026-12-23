@@ -28,7 +28,6 @@ import { cjs } from '../interop'
 import { loadCatalogSources, readCatalogSources } from './catalog'
 import {
   EMPTY_VIEW_STATE,
-  SKILLS_OVERLAY,
   buildInstalled,
   exactEntry,
   initialStep,
@@ -39,10 +38,10 @@ import {
   tokenLabel,
   type InstalledSkill,
   type SkillPackage,
-  type SkillsOverlayProps,
   type SkillsStep,
   type SkillsViewState,
 } from './model'
+import { SKILLS_OVERLAY, type SkillsOverlayProps } from './open'
 import { installPackage, loadInstalled, loadPackage, readSkillFile, removeSkill, setSkillMuted, type InstalledData, type OccupiedPlan } from './ops'
 
 const { buildCatalogCards, catalogSourceLabel, filterCatalogCards, unindexedHint, MAX_SKILL_FILE_BYTES } = cjs(panelNs)

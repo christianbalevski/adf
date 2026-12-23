@@ -15,3 +15,7 @@ c831bc1fe56f64798d421482cbeae099f2fc3ba9:docs/daemon/api-reference.html:generic-
 # A tailnet address in a settings placeholder, removed from the tree long ago.
 # Kept in history; excluded so the tailnet-address rule guards new commits.
 b6a3acc49d47019574fb285f01b0823e2598fe9e:src/renderer/components/settings/SettingsPage.tsx:tailnet-address:808
+
+# The v2 envelope password slot's public algorithm name on a separate branch.
+# Only the historical declaration of PASSWORD_SLOT_ALG_V2 is excluded.
+e899ffa0c0bb7984a9cd16ffd807002b0bddbfd7:src/main/crypto/envelope-crypto.ts:generic-api-key:271

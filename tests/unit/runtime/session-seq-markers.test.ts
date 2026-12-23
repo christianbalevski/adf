@@ -23,6 +23,22 @@ afterEach(() => {
 })
 
 describe('session seq capture', () => {
+  it('restores only the bound stream, including a late summary in its original position', () => {
+    ws.appendToLoop('user', [{ type: 'text', text: 'other stream' }])
+    const side = ws.forLoop('notes')
+    const first = side.appendToLoop('user', [{ type: 'text', text: 'first' }], undefined, undefined, 100)
+    const last = side.appendToLoop('assistant', [{ type: 'text', text: 'last' }], 'model', { input: 100 }, 200)
+    const summary = ws.getDatabase().appendLoopEntry('notes', 'user', [{ type: 'text', text: 'summary' }],
+      undefined, undefined, 300, { ord: first })
+    const restored = new AgentSession(side)
+    restored.restoreFromLoop()
+    expect(restored.getMessages()).toEqual([
+      { role: 'user', content: [{ type: 'text', text: 'first' }], created_at: 100, seq: first },
+      { role: 'user', content: [{ type: 'text', text: 'summary' }], created_at: 300, seq: summary },
+      { role: 'assistant', content: [{ type: 'text', text: 'last' }], created_at: 200, seq: last },
+    ])
+  })
+
   it('addMessage stamps msg.seq from the loop insert, without touching stored content', () => {
     const msg: LLMMessage = { role: 'user', content: [{ type: 'text', text: 'hello world' }] }
     session.addMessage(msg)
@@ -42,7 +58,7 @@ describe('session seq capture', () => {
 
     // Restore drops context entries exactly as before seq markers existed.
     const restored = new AgentSession(ws)
-    restored.restoreMessages(loop.map(e => ({ role: e.role, content: e.content_json, created_at: e.created_at, seq: e.seq })))
+    restored.restoreFromLoop()
     expect(restored.getMessages()).toHaveLength(0)
   })
 })

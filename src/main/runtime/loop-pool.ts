@@ -286,17 +286,7 @@ export class LoopRuntime {
     if (this.condemned) return Promise.reject(new Error(`Loop "${this.name}" is ${this.condemned}`))
     this.lastActivityAt = Date.now()
     const operation = (async () => {
-      if (value.scope !== 'system' && this.session.getMessages().length === 0) {
-        const existing = this.workspace.getLoop()
-        if (existing.length > 0) {
-          this.session.restoreMessages(existing.map(entry => ({
-            role: entry.role,
-            content: entry.content_json,
-            created_at: entry.created_at,
-            seq: entry.seq,
-          })))
-        }
-      }
+      if (value.scope !== 'system' && this.session.getMessages().length === 0) this.session.restoreFromLoop()
       await this.executor.executeTurn(value)
     })()
     this.inFlight.add(operation)
@@ -1265,6 +1255,7 @@ export class LoopPool implements LoopPoolApi {
       // CONSTRUCTION are rebound below; sharing those would hand the loop
       // main's stream and main's authority.
       const registry = new ToolRegistry()
+      registry.initialDiscovery = this.deps.registry.initialDiscovery
       for (const tool of this.deps.registry.getAll()) registry.register(tool)
 
       const callHandler = this.deps.adfCallHandler?.forLoop(workspace, derived, registry) ?? null
@@ -1461,8 +1452,8 @@ export class LoopPool implements LoopPoolApi {
       )
       // Approvals park on THIS loop's executor, so they show in this loop's
       // tab. Interactive shell approvals have no auto-deny, as on main.
-      shell.onApprovalRequired = async (toolName, command) =>
-        !runtime.closed && runtime.executor.requestApproval(toolName, { command })
+      shell.onApprovalRequired = async (toolName, command, input) =>
+        !runtime.closed && runtime.executor.requestApproval(toolName, { ...input, command })
       shell.onProtectionBlocked = async (toolName, input, protection) =>
         runtime.closed ? LOOP_STOPPED_DENIAL : runtime.executor.requestProtectionApproval(toolName, input, protection, { timeoutMs: null })
       runtime.registry.register(shell)
@@ -1503,7 +1494,6 @@ export class LoopPool implements LoopPoolApi {
       if (!runtime.registry.get(tool.name)) runtime.registry.register(tool)
     }
     this.rebindBoundTools(runtime)
-    runtime.registry.clearCache()
   }
 
   private disposeRuntime(name: string): void {

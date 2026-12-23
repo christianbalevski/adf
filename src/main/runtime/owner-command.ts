@@ -53,14 +53,13 @@ export async function runOwnerCommand(host: OwnerCommandHost, req: OwnerCommandR
     const args = splitArgv(req.args).join(' ')
     const invocation: AgentCommandInvocation = { command: req.name, args, argv: splitArgv(args), invoker: 'owner', loop, authorized, id }
     const missing = `Function "${fn}" not found in "${file}". Declare it at the top level, or fix commands[].lambda for /${req.name}.`
-    const wrapped = `${source}\nif (typeof ${fn} === 'function') { return await ${fn}(${JSON.stringify(invocation)}); }\nthrow new Error(${JSON.stringify(missing)});`
     const payload = { lambda_path: file, function_name: fn, kind: 'owner_command', command: req.name, loop, authorized }
     emitUmbilicalEvent({ event_type: 'lambda.started', agentId: config.id, source: `lambda:${file}:${fn}`, payload })
     try {
-      const run = () => sandbox.executeIsolated(`${config.id}:cmd:${file}:${id}`, wrapped, config.limits.execution_timeout_ms,
+      const run = () => sandbox.executeIsolated(`${config.id}:cmd:${file}:${id}`, source, config.limits.execution_timeout_ms,
         (method, callArgs) => withAuthorization(authorized, () => handler.handleCall(method, callArgs)),
         { enabledTools: handler.getEnabledToolNames(), hilTools: handler.getHilToolNames(), isAuthorized: authorized },
-        { handlerAuthorized: authorized, agent: config.id, ephemeral: true })
+        { handlerAuthorized: authorized, agent: config.id, ephemeral: true, call: { fn, arg: invocation, missing } })
       const result = await withSource(`lambda:${file}:${fn}`, config.id, () => withLoop(loop, run))
       status = result.error ? (['REQUIRES_AUTHORIZED_CODE', 'REQUIRES_AUTHORIZED_CALLER', 'PROTECTION_DENIED'].includes(result.errorCode ?? '') ? 'denied' : 'error') : 'ok'
       body = result.error ?? result.result ?? '(no return value)'

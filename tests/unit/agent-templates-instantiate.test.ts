@@ -352,6 +352,40 @@ describe('AgentTemplatesService', () => {
     expect(chosen.get('childTemplateId')).toBe('full-access')
   })
 
+  it('clears the old default temperature from shipped templates, once', () => {
+    const settings = new Map<string, unknown>()
+    const { folder } = makeService(settings)
+    const fresh = () => new AgentTemplatesService({
+      settings: {
+        get: (key) => settings.get(key),
+        set: (key, value) => { settings.set(key, value) },
+        delete: (key) => { settings.delete(key) }
+      },
+      getOwnerDid: () => '',
+      notifyChanged: () => { /* no renderer here */ }
+    })
+    fresh().list()
+    // A fresh install writes no temperature and marks the repair done.
+    expect(settings.get('shippedTemplatesTemperatureCleared')).toBe(true)
+    const standard = join(folder, 'standard.adf')
+    const sandboxed = join(folder, 'sandboxed.adf')
+    expect(readConfig(standard).model.temperature).toBeUndefined()
+
+    // An install from before: the old default in one file, an owner's value in another.
+    setTemperature(standard, 0.7)
+    setTemperature(sandboxed, 0.5)
+    settings.delete('shippedTemplatesTemperatureCleared')
+    fresh().list()
+    expect(readConfig(standard).model.temperature).toBeUndefined()
+    expect(readConfig(sandboxed).model.temperature).toBe(0.5)
+    expect(settings.get('shippedTemplatesTemperatureCleared')).toBe(true)
+
+    // Once only: a 0.7 the owner sets afterwards stays.
+    setTemperature(standard, 0.7)
+    fresh().list()
+    expect(readConfig(standard).model.temperature).toBe(0.7)
+  })
+
   it('resets a shipped template in place, over the file that is already there', () => {
     const { service, folder } = makeService(new Map<string, unknown>())
     service.list()
@@ -392,6 +426,18 @@ function setConfigProvider(path: string, providerId: string, modelId: string): v
     const row = db.prepare('SELECT config_json FROM adf_config WHERE id = 1').get() as { config_json: string }
     const config = JSON.parse(row.config_json)
     config.model = { ...config.model, provider: providerId, model_id: modelId }
+    db.prepare('UPDATE adf_config SET config_json = ? WHERE id = 1').run(JSON.stringify(config))
+  } finally {
+    db.close()
+  }
+}
+
+function setTemperature(path: string, temperature: number): void {
+  const db = new BetterSqlite3(path)
+  try {
+    const row = db.prepare('SELECT config_json FROM adf_config WHERE id = 1').get() as { config_json: string }
+    const config = JSON.parse(row.config_json)
+    config.model = { ...config.model, temperature }
     db.prepare('UPDATE adf_config SET config_json = ? WHERE id = 1').run(JSON.stringify(config))
   } finally {
     db.close()

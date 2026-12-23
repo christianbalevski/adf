@@ -57,9 +57,10 @@ async function scenario(sched: fc.Scheduler, ops: Op[]): Promise<void> {
   // Leases and asynchronous filesystem scans have their own integration
   // tests. Here the scheduler controls when each scan and load can proceed.
   const runtime = new RuntimeService({ settings, agentLeases: null, enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+  const scan = runtime.scanAdfFilesAsync.bind(runtime)
   vi.spyOn(runtime, 'scanAdfFilesAsync').mockImplementation(async (dirs, maxDepth) => {
     await sched.schedule(Promise.resolve(), 'autostart scan')
-    return runtime.scanAdfFiles(dirs, maxDepth)
+    return scan(dirs, maxDepth)
   })
   const server = createDaemonHttpApi(runtime, { settingsStore: settings })
 

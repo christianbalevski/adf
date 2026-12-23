@@ -62,8 +62,8 @@ export class RemoteAccessError extends Error {
 export interface TailscaleLike {
   self(): Promise<TailscaleSelf>
   serveStatus(port: number): Promise<TailscaleServe>
-  setServe(port: number, enabled: boolean): Promise<string>
-  serveCommand(port: number, enabled: boolean): string[]
+  setServe(port: number, enabled: boolean, httpsPort?: number): Promise<string>
+  serveCommand(port: number, enabled: boolean, currentUrl?: string | null, httpsPort?: number): string[]
   whois(address: string): Promise<string | null>
   readonly command: string | null
 }
@@ -212,7 +212,6 @@ export class RemoteAccessService {
       readGateways: (ifaces, interfaces) => this.readGateways(ifaces, interfaces),
       readWifiNames: opts.wifiNames ?? ((ifaces) => readWifiNames(ifaces, { platform: this.platform })),
       readOsCategories: opts.osCategories ?? ((ifaces) => readOsCategories(ifaces, { platform: this.platform })),
-      slowCheckMs: opts.slowCheckMs ?? SLOW_CHECK_MS,
       now: () => this.now(),
       log: (line) => this.log(`[remote-access] ${line}`),
     })
@@ -444,7 +443,7 @@ export class RemoteAccessService {
       await this.apply({})
       return this.networks
     }
-    if (this.tailscaleAt === 0) {
+    if (this.tailscaleAt === 0 || this.now() - this.tailscaleAt >= this.slowCheckMs) {
       this.tailscaleSelf = await this.tailscale.self()
       this.tailscaleAt = this.now()
     }
@@ -577,8 +576,12 @@ export class RemoteAccessService {
     if (opts.refresh && this.enabled) {
       await this.apply({ force: true })
       await this.refreshFirewall()
+    } else if (opts.refresh) {
+      this.tailscaleAt = 0
     }
-    const networks = this.enabled ? this.networks : await this.currentNetworks().catch(() => [])
+    // Studio's quit check only needs live devices. A normal Settings read
+    // still identifies the current networks for consent while sharing is off.
+    const networks = this.enabled || opts.refresh === false ? this.networks : await this.currentNetworks().catch(() => [])
     const listening = new Set(this.listeners?.addresses() ?? [])
     const addresses: RemoteAddress[] = this.enabled
       ? this.candidates.map(c => ({
@@ -833,12 +836,12 @@ export class RemoteAccessService {
     return this.candidates.map(c => ({ address: c.address, family: c.family, kind: c.kind, iface: c.iface, networkId: c.networkId, allowed: c.refusal === null, listening: listening.has(c.address), problem: null }))
   }
 
-  async setTailscaleServe(enabled: boolean): Promise<{ tailscale: RemoteAccessStatus['tailscale']; output: string }> {
-    const command = `tailscale ${this.tailscale.serveCommand(this.port, enabled).join(' ')}`
+  async setTailscaleServe(enabled: boolean, httpsPort?: number): Promise<{ tailscale: RemoteAccessStatus['tailscale']; output: string }> {
+    const command = `tailscale ${this.tailscale.serveCommand(this.port, enabled, this.tailscaleServe.httpsUrl, httpsPort).join(' ')}`
     let output: string
     try {
       this.log(`[remote-access] running ${command} (confirmed by the owner)`)
-      output = await this.tailscale.setServe(this.port, enabled)
+      output = await this.tailscale.setServe(this.port, enabled, httpsPort)
     } catch (err) {
       const text = err instanceof Error ? err.message : String(err)
       this.log(`[remote-access] ${command} failed: ${text}`)

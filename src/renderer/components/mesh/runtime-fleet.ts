@@ -116,6 +116,19 @@ export function selectMapAgents(s: MeshState): FleetAgentStatus[] {
   return lastMerged
 }
 
+const byPathOf = new WeakMap<FleetAgentStatus[], Map<string, FleetAgentStatus>>()
+
+/** The map's agents by map key, built once per roster (selectors per territory share it). */
+export function selectMapAgentsByPath(s: MeshState): Map<string, FleetAgentStatus> {
+  const agents = selectMapAgents(s)
+  let byPath = byPathOf.get(agents)
+  if (!byPath) {
+    byPath = new Map(agents.map((a) => [a.filePath, a]))
+    byPathOf.set(agents, byPath)
+  }
+  return byPath
+}
+
 /** The runtime, path and surface a map key stands for. */
 export function mapTarget(key: string): { runtimeId: RuntimeId; filePath: string; api: AdfApi } {
   if (!isRemoteAgentKey(key)) return { runtimeId: LOCAL_RUNTIME, filePath: key, api: window.adfApi }

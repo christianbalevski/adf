@@ -55,7 +55,7 @@ export function createFakePodmanServiceClass(log: ComputeLog): new () => EventEm
     unregisterAgent(_agentId: string) {}
     async stop() {}
     async stopAll() {}
-    async stopIsolated(_name: string, _id: string) {}
+    async releaseIsolated(_name: string, _id: string) {}
     async stopContainer(_name: string) { return false }
     async startContainer(_name: string) { return false }
     async destroyContainer(_name: string) { return false }

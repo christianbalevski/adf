@@ -113,3 +113,41 @@ export class MovableDeadline {
     this.timer.unref?.()
   }
 }
+
+/** Limit initial connections across overlapping builds. Removing a queued
+ * agent releases its captures even if an earlier handshake is stuck. */
+export class StartupQueue {
+  private active = 0
+  private readonly waiting = new Set<() => void>()
+
+  constructor(private readonly limit: number) {}
+
+  async run(start: () => Promise<void>, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return
+    if (this.active >= this.limit) {
+      const granted = await new Promise<boolean>(resolve => {
+        const cancel = () => {
+          this.waiting.delete(grant)
+          resolve(false)
+        }
+        const grant = () => {
+          this.waiting.delete(grant)
+          signal.removeEventListener('abort', cancel)
+          resolve(true)
+        }
+        this.waiting.add(grant)
+        signal.addEventListener('abort', cancel, { once: true })
+      })
+      if (!granted) return
+    } else {
+      this.active++
+    }
+    try {
+      if (!signal.aborted) await start()
+    } finally {
+      const next = this.waiting.values().next().value
+      if (next) next()
+      else this.active--
+    }
+  }
+}

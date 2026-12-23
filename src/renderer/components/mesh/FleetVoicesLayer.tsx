@@ -1,3 +1,4 @@
+import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useStoreApi } from '@xyflow/react'
 import { useMeshStore } from '../../stores/mesh.store'
@@ -97,15 +98,19 @@ export const FleetVoicesLayer = memo(function FleetVoicesLayer({
 }: {
   terrains: VoiceTerrain[]
 }) {
+  const compact = useCompactWebLayout()
+  const voicesOn = useFleetStore((s) => s.voicesOverride ?? (!compact && s.lens === 'terrain'))
+  // Off, nothing below is subscribed or computed.
+  return voicesOn ? <VoiceChips terrains={terrains} /> : null
+})
+
+function VoiceChips({ terrains }: { terrains: VoiceTerrain[] }) {
   const storeApi = useStoreApi()
   const agents = useMeshStore((s) => selectMapAgents(s))
   const lastActivityAt = useMeshGraphStore((s) => s.lastActivityAt)
   const pendingInteractions = useMeshGraphStore((s) => s.pendingInteractions)
   const stewards = useFleetStore((s) => s.stewards)
-  const lens = useFleetStore((s) => s.lens)
-  const voicesOverride = useFleetStore((s) => s.voicesOverride)
   const dark = isDarkMode()
-  const voicesOn = voicesOverride ?? lens === 'terrain'
 
   // Bumped (debounced) when a zoom gesture settles on a new level — the only
   // viewport-driven re-render this layer ever does
@@ -281,7 +286,7 @@ export const FleetVoicesLayer = memo(function FleetVoicesLayer({
   useLayoutEffect(() => {
     laidOutRef.current = laidOut
     applyViewport(true)
-  }, [laidOut, voicesOn, applyViewport])
+  }, [laidOut, applyViewport])
 
   useEffect(() => {
     const unsub = storeApi.subscribe((s, prev) => {
@@ -292,8 +297,6 @@ export const FleetVoicesLayer = memo(function FleetVoicesLayer({
       if (settleTimerRef.current) clearTimeout(settleTimerRef.current)
     }
   }, [storeApi, applyViewport])
-
-  if (!voicesOn) return null
 
   // Chips live above the React Flow pane but OUTSIDE its DOM tree, so wheel
   // gestures over a chip (two-finger pan, pinch = ctrl+wheel) never reach
@@ -380,4 +383,4 @@ export const FleetVoicesLayer = memo(function FleetVoicesLayer({
       </div>
     </div>
   )
-})
+}

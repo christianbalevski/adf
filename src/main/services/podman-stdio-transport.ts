@@ -1,3 +1,4 @@
+import { containerEnvFile, containerExec } from './firecracker'
 /**
  * MCP transport that routes stdio through `podman exec`.
  *
@@ -13,21 +14,15 @@
 
 import { execFile, spawn, type ChildProcess } from 'child_process'
 import { PassThrough, type Stream } from 'stream'
-import { createRequire } from 'module'
+import { mcpFraming } from './mcp-sdk'
+import type { ReadBuffer } from '@modelcontextprotocol/sdk/shared/stdio.js'
 import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
-import { dirname, join } from 'path'
+import { join } from 'path'
 import type { Transport, TransportSendOptions } from '@modelcontextprotocol/sdk/shared/transport.js'
 import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js'
 import { NPM_CACHE_MOUNT } from './podman.service'
 import { ensureManagedBrowserForSpawn } from './managed-browser-hook'
-
-// The SDK's subpath exports break CJS require().  Resolve from the working
-// /client entry and navigate to ../shared/ — same workaround as mcp-client-manager.ts.
-const _require = createRequire(import.meta.url)
-const clientDir = dirname(_require.resolve('@modelcontextprotocol/sdk/client'))
-const sharedDir = join(clientDir, '..', 'shared')
-const { ReadBuffer, serializeMessage } = _require(join(sharedDir, 'stdio.js')) as typeof import('@modelcontextprotocol/sdk/shared/stdio.js')
 
 /** Sentinel printed to stderr by the in-container `sh` wrapper before it execs
  *  the MCP server. `exec` keeps the PID, so parsing this once gives us the
@@ -85,7 +80,7 @@ function attachesToManagedBrowser(args: string[] | undefined): boolean {
 
 export class PodmanStdioTransport implements Transport {
   private _process?: ChildProcess
-  private _readBuffer: InstanceType<typeof ReadBuffer>
+  private _readBuffer: ReadBuffer
   private _stderrStream: PassThrough
   private _opts: PodmanStdioTransportOptions
   /** PID of the MCP server inside the container (captured from the sentinel). */
@@ -121,6 +116,7 @@ export class PodmanStdioTransport implements Transport {
 
   constructor(opts: PodmanStdioTransportOptions) {
     this._opts = opts
+    const { ReadBuffer } = mcpFraming()
     this._readBuffer = new ReadBuffer()
     // Create stderr PassThrough immediately so callers can attach listeners
     // before start() — prevents loss of early error output.
@@ -251,7 +247,7 @@ export class PodmanStdioTransport implements Transport {
       throw new Error('Not connected')
     }
 
-    const json = serializeMessage(message)
+    const json = mcpFraming().serializeMessage(message)
 
     // Retain early messages so a shell-missing fallback respawn can replay
     // them; released once the server sends anything back.
@@ -338,7 +334,7 @@ export class PodmanStdioTransport implements Transport {
     if (entries.length === 0) return null
     const dir = mkdtempSync(join(tmpdir(), 'adf-mcp-env-'))
     const path = join(dir, 'env')
-    const body = entries.map(([key, value]) => `${key}=${value}`).join('\n') + '\n'
+    const body = containerEnvFile(this._opts.containerName, entries)
     writeFileSync(path, body, { mode: 0o600 })
     this._envFileDir = dir
     this._envFilePath = path
@@ -357,33 +353,7 @@ export class PodmanStdioTransport implements Transport {
 
   /** Build the argument array for `podman exec`. */
   private buildExecArgs(): string[] {
-    const args: string[] = ['exec', '-i']
-
-    // Working directory inside the container
-    if (this._opts.cwd) {
-      args.push('-w', this._opts.cwd)
-    }
-
-    // Environment variables via a 0600 --env-file rather than -e KEY=value
-    // flags: this._opts.env carries identity-resolved MCP credentials (API
-    // keys, OAuth secrets), and the host podman client's argv is world-readable
-    // (/proc/<pid>/cmdline on Linux, `ps` on macOS) for this LONG-LIVED server
-    // transport's whole lifetime. The file is created once and reused across
-    // the distroless respawn. podman reads it line by line and later lines win,
-    // so Object.entries order preserves the same precedence the -e flags had.
-    const envFilePath = this.ensureEnvFile()
-    if (envFilePath) {
-      args.push('--env-file', envFilePath)
-    }
-
-    // Container name, then a small sh wrapper that (1) picks up the shared npm
-    // cache volume when mounted (containers created pre-feature lack it),
-    // (2) prints its PID once to stderr so close() can signal the real server,
-    // then (3) execs the server with an identical argv ("$@" preserves args,
-    // exec preserves the PID). When the container has no `sh` (distroless),
-    // _useWrapper is cleared and the command is spawned directly — no
-    // sentinel, and close() skips the in-container kill.
-    args.push(this._opts.containerName)
+    const args: string[] = []
     if (this._useWrapper) {
       // `mkdir -p "$HOME"`: MCP servers run with an agent-scoped HOME (see
       // containerAgentHome) that may not exist yet on a fresh container.
@@ -398,7 +368,9 @@ export class PodmanStdioTransport implements Transport {
       args.push(...this._opts.args)
     }
 
-    return args
+    return containerExec(this._opts.containerName, args, {
+      cwd: this._opts.cwd, interactive: true, envFile: this.ensureEnvFile() ?? undefined,
+    })
   }
 
   /**
@@ -431,7 +403,7 @@ export class PodmanStdioTransport implements Transport {
     return new Promise((resolve) => {
       execFile(
         this._opts.podmanBin,
-        ['exec', this._opts.containerName, 'sh', '-c', `kill -${signal} ${pid} 2>/dev/null`],
+        containerExec(this._opts.containerName, ['sh', '-c', `kill -${signal} ${pid} 2>/dev/null`]),
         { timeout: 7_000, windowsHide: true },
         () => resolve(),
       )

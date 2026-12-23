@@ -105,7 +105,7 @@ Consent:
 - Studio, when remote access or the mesh's LAN mode is on and this computer is on a network not allowed, shows a non-modal strip in the window, never a dialog (consent review 3): "<Service> paused on <network label>.", where the service is the one that waits: "Remote access", "Agent sharing" (the mesh only) or "Remote access and agent sharing" (owner decision 2026-10-21: never "Remote access" when only the mesh waits), with **Allow** and **Dismiss** (an unidentified network: **Networking** instead of Allow). On a LAN the OS reports Public, or does not report (macOS, Linux), one more line: "Public network. The token is sent unencrypted." when remote access waits, else "Public network. Anyone on it can reach the agents you share." It shows once per network identity per Studio session: Wi-Fi that drops and comes back never shows it again; the status card keeps showing the state. Allow, Dismiss or leaving the network takes the strip away. Settings → Networking lists **Networks** with **Remove**; Settings → Connections → Add → Share asks the same consent inline.
 - The CLI shows the networks in `adf daemon remote status` and changes consent with `adf daemon remote allow-network [<id|label>]` and `forget-network <id|label>`.
 
-Windows' category (`Get-NetConnectionProfile`, no elevation, re-read every 60 s and on a network change) is read only for the warning line (`NetworkView.osCategory`).
+Windows' category (`Get-NetConnectionProfile`, no elevation, read when an interface appears or its network changes, else every 5 minutes) is read only for the warning line (`NetworkView.osCategory`).
 
 An unidentified network's view carries the step that failed (`NetworkView.problem`, set only when `id` is null): `route_read` (the route table could not be read), `no_gateway` (no default route on the interface), `arp_read` (the ARP table could not be read), `no_answer` (no MAC after the probes) or `no_subnet`, with the technical detail (the command and its error). Studio shows one sentence per step ("Studio cannot identify this network. The router does not answer.") on the status card, under **Networks**, in Share and in the strip, with a link to the guide. The daemon and Studio log each change of an interface's step once (`network on en0 cannot be identified (no_answer): …`, then `network on en0 identified`). On macOS the tools run by absolute path (`/usr/sbin/netstat`, `/usr/sbin/arp`, `/usr/sbin/ipconfig`), with the bare name only when that path is missing: an app started from the Finder or by launchd, or a login shell whose PATH leaves out `/usr/sbin`, cannot find them by name, and every failure there made the network unidentified with no reason.
 
@@ -578,7 +578,7 @@ Master token, local caller (`requireLocalCaller`), local proof in every mode (`r
 
 | Method, path | Body | 2xx answer |
 |---|---|---|
-| `GET /remote-access[?refresh=1]` | — | 200 `RemoteAccessStatus` (`refresh` re-runs the firewall and Tailscale probes) |
+| `GET /remote-access[?refresh=1]` | — | 200 `RemoteAccessStatus` (`refresh=1` re-runs the firewall and Tailscale probes. `refresh=0` uses the last network list and live device connections for the quit prompt.) |
 | `PUT /remote-access` | `{enabled?: boolean, name?: string}` (at least one) | 200 `RemoteAccessStatus` |
 | `POST /remote-access/networks` | `{id: string}` (a current `networks[].id`) | 200 `RemoteAccessStatus` |
 | `DELETE /remote-access/networks/:id` | — | 200 `RemoteAccessStatus` |

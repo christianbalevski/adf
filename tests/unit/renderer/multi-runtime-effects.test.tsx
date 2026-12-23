@@ -203,8 +203,8 @@ describe('C1: a reloaded main window', () => {
       readInternalFile: async () => null,
       checkAgentReview: async () => ({ needsReview: false }),
     }
-    const reload = async (session: Record<string, unknown>) => {
-      const { local, remote } = await page([LOCAL, REMOTE], { match: /getCurrentFile/, local: { ...files, getCurrentFile: async () => session }, remote: files })
+    const reload = async (session: Record<string, unknown>, pending: { filePath: string | null } = { filePath: null }) => {
+      const { local, remote } = await page([LOCAL, REMOTE], { match: /getCurrentFile/, local: { ...files, getPendingOpenFile: async () => pending, getCurrentFile: async () => session }, remote: files })
       const { default: App } = await import('../../../src/renderer/App')
       renderToStaticMarkup(<App />)
       for (let i = 0; i < 5; i++) await flush()
@@ -219,6 +219,11 @@ describe('C1: a reloaded main window', () => {
     expect(localOpen.local).toContain('openFile')
     expect(localOpen.remote).toEqual([])
     expect(localOpen.doc).toMatchObject({ filePath: '/agents/agent-2.adf', runtimeId: 'local' })
+    const queued = await reload({ filePath: PATH, runtimeId: HOST_1 }, { filePath: '/agents/queued.adf' })
+    expect(queued.remote).toEqual([])
+    expect(queued.local).not.toContain('getCurrentFile')
+    expect(queued.local.filter(name => name === 'openFile')).toHaveLength(1)
+    expect(queued.doc).toMatchObject({ filePath: '/agents/queued.adf', runtimeId: 'local' })
   }, 60_000)
 })
 

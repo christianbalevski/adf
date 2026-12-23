@@ -62,6 +62,8 @@ const DEFAULT_FAILURE_TTL_MS = 60 * 1000
  */
 export class GroupMetaCache {
   private entries = new Map<string, { value: GroupMeta | null; fetchedAt: number }>()
+  /** Fetches in flight, so a burst of messages from one chat makes one platform call. */
+  private pending = new Map<string, Promise<GroupMeta | null>>()
   /** Entry count past which an insert of a NEW key sweeps expired entries first. */
   private static readonly SWEEP_THRESHOLD = 64
 
@@ -118,11 +120,20 @@ export class GroupMetaCache {
    * cache the result. A fetch failure (throw or null) returns null and is
    * negative-cached with the shorter failure TTL, so repeated failures back
    * off instead of retrying per message — enrichment must never drop the
-   * message.
+   * message. Calls for a chat whose fetch is in flight share it.
    */
   async getOrFetch(chatId: string, fetch: () => Promise<GroupMeta | null>): Promise<GroupMeta | null> {
     const cached = this.lookup(chatId)
     if (cached) return cached.value
+    let inFlight = this.pending.get(chatId)
+    if (!inFlight) {
+      inFlight = this.fetchAndStore(chatId, fetch).finally(() => this.pending.delete(chatId))
+      this.pending.set(chatId, inFlight)
+    }
+    return inFlight
+  }
+
+  private async fetchAndStore(chatId: string, fetch: () => Promise<GroupMeta | null>): Promise<GroupMeta | null> {
     try {
       const fresh = await fetch()
       this.store(chatId, fresh)

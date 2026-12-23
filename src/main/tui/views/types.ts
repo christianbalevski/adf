@@ -3,7 +3,7 @@
 // view's `component` in the main pane (and its `sidebar`, if any, in place of
 // the default fleet/loop tree).
 
-import type { ComponentType } from 'react'
+import { lazy, type ComponentType } from 'react'
 import type { CommandContext, CommandScope, PaletteAction, SlashCommand } from '../commands/types'
 import type { KeyHintSpec } from '../ui/KeyHint'
 import type { Overlay } from '../state/types'
@@ -60,6 +60,11 @@ export interface ViewDefinition {
    * Keys are the full kind, prefixed with the view id (e.g. 'loops.new').
    */
   overlays?: Record<string, ComponentType<OverlayProps>>
+}
+
+/** A dialog whose module loads when it first opens, keeping its dependencies off startup. */
+export function lazyOverlay(load: () => Promise<ComponentType<OverlayProps>>): ComponentType<OverlayProps> {
+  return lazy(() => load().then(component => ({ default: component })))
 }
 
 export interface HelpKeySection {

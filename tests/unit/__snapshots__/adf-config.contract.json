@@ -138,8 +138,7 @@
             {
               "type": "null"
             }
-          ],
-          "default": 0.7
+          ]
         },
         "max_tokens": {
           "anyOf": [
@@ -183,13 +182,7 @@
             },
             "effort": {
               "type": "string",
-              "enum": [
-                "minimal",
-                "low",
-                "medium",
-                "high",
-                "xhigh"
-              ]
+              "minLength": 1
             },
             "max_tokens": {
               "type": "integer",
@@ -341,8 +334,7 @@
                     {
                       "type": "null"
                     }
-                  ],
-                  "default": 0.7
+                  ]
                 },
                 "max_tokens": {
                   "anyOf": [
@@ -386,13 +378,7 @@
                     },
                     "effort": {
                       "type": "string",
-                      "enum": [
-                        "minimal",
-                        "low",
-                        "medium",
-                        "high",
-                        "xhigh"
-                      ]
+                      "minLength": 1
                     },
                     "max_tokens": {
                       "type": "integer",
@@ -3268,7 +3254,10 @@
               "anthropic",
               "openai",
               "openai-compatible",
-              "openrouter"
+              "openrouter",
+              "chatgpt-subscription",
+              "grok-subscription",
+              "claude-subscription"
             ]
           },
           "name": {
@@ -3361,8 +3350,7 @@
                   {
                     "type": "null"
                   }
-                ],
-                "default": 0.7
+                ]
               },
               "max_tokens": {
                 "anyOf": [
@@ -3406,13 +3394,7 @@
                   },
                   "effort": {
                     "type": "string",
-                    "enum": [
-                      "minimal",
-                      "low",
-                      "medium",
-                      "high",
-                      "xhigh"
-                    ]
+                    "minLength": 1
                   },
                   "max_tokens": {
                     "type": "integer",

@@ -44,8 +44,7 @@ function makeWorkspace(existingIds: string[] = []): AdfWorkspace {
   return {
     addToInbox: vi.fn(() => `inbox-${++seq}`),
     hasInboxMessage: vi.fn((_source: string, messageId: string) => existingIds.includes(messageId)),
-    findOutboxByMetaValue: vi.fn(() => null),
-    findOutboxByMetaArrayValue: vi.fn(() => null)
+    findOutboxByPlatformMessageId: vi.fn(() => null)
   } as unknown as AdfWorkspace
 }
 

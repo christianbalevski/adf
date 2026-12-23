@@ -578,7 +578,12 @@ describe('daemon HTTP API', () => {
       })
       servers.push(server)
       const models = await server.inject({ method: 'GET', url: '/runtime/models?provider=claude-sub' })
-      expect(models.json()).toEqual({ provider: 'claude-sub', models: ['claude-opus-5-5', 'claude-sonnet-5-5'] })
+      const levels = { levels: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      expect(models.json()).toEqual({
+        provider: 'claude-sub',
+        models: ['claude-opus-5-5', 'claude-sonnet-5-5'],
+        reasoning: { 'claude-opus-5-5': levels, 'claude-sonnet-5-5': levels },
+      })
       const add = await server.inject({ method: 'POST', url: '/runtime/providers', payload: { type: 'claude-subscription', name: 'Claude', apiKey: 'x' } })
       expect(add.statusCode).toBe(400)
       expect(add.json().code).toBe('subscription_type')
@@ -643,6 +648,9 @@ describe('daemon HTTP API', () => {
       runtimeState: 'idle',
       loopCount: expect.any(Number),
     }))
+    // Every status in one request, each as /agents/:id/status answers it.
+    expect((await server.inject({ method: 'GET', url: '/agents?include=status' })).json()).toEqual([status.json()])
+    expect((await server.inject({ method: 'GET', url: '/agents?include=config' })).statusCode).toBe(400)
 
     const loop = await server.inject({ method: 'GET', url: `/agents/${ref.id}/loop?limit=10` })
     expect(loop.statusCode).toBe(200)
@@ -1280,6 +1288,7 @@ describe('daemon HTTP API', () => {
       received_at: Date.now(),
       status: 'unread',
       source: 'telegram',
+      original_message: '{"update_id":1}',
     })
     seeded.workspace.addToInbox({
       from: 'telegram:user',
@@ -1364,10 +1373,22 @@ describe('daemon HTTP API', () => {
     }))
     const unreadCount = await server.inject({ method: 'GET', url: '/agents/resource-agent/inbox?status=unread&countOnly=1' })
     expect(unreadCount.statusCode).toBe(200)
-    expect(unreadCount.json()).toEqual({ agentId: ref.id, count: 1 })
+    expect(unreadCount.json()).toEqual({ agentId: ref.id, count: 1, counts: { unread: 1, read: 1, archived: 0 } })
     const inboxCount = await server.inject({ method: 'GET', url: '/agents/resource-agent/inbox?countOnly=true' })
-    expect(inboxCount.json()).toEqual({ agentId: ref.id, count: 2 })
+    expect(inboxCount.json()).toEqual({ agentId: ref.id, count: 2, counts: { unread: 1, read: 1, archived: 0 } })
     expect((await server.inject({ method: 'GET', url: '/agents/resource-agent/inbox?countOnly=yes' })).statusCode).toBe(400)
+    // A page without the raw platform payloads; one message reads it.
+    const page = (await server.inject({ method: 'GET', url: '/agents/resource-agent/inbox?limit=1&includeOriginal=0' })).json() as { messages: Array<Record<string, unknown>> }
+    expect(page.messages).toHaveLength(1)
+    expect(page.messages[0]).not.toHaveProperty('original_message')
+    const unreadId = (inbox.json() as { messages: Array<{ id: string }> }).messages[0].id
+    expect((inbox.json() as { messages: Array<Record<string, unknown>> }).messages[0].original_message).toBe('{"update_id":1}')
+    const one = await server.inject({ method: 'GET', url: `/agents/resource-agent/inbox/${unreadId}` })
+    expect(one.json()).toEqual({ agentId: ref.id, message: expect.objectContaining({ id: unreadId, original_message: '{"update_id":1}' }) })
+    expect((await server.inject({ method: 'GET', url: '/agents/resource-agent/inbox/missing' })).statusCode).toBe(404)
+    for (const query of ['limit=0', 'limit=x', 'includeOriginal=no']) {
+      expect((await server.inject({ method: 'GET', url: `/agents/resource-agent/inbox?${query}` })).statusCode).toBe(400)
+    }
 
     const fullHistory = vi.spyOn(runtime.getAgentWorkspace(ref.id)!.workspace, 'getLoop')
     const persistedUsage = await server.inject({ method: 'GET', url: '/agents/resource-agent/usage' })
@@ -1820,7 +1841,7 @@ describe('daemon HTTP API', () => {
     const identityOf = (ownerDid: string) => ({
       getOwnerDid: () => ownerDid,
       getRuntimeDid: () => 'did:key:z6MkRuntime',
-      getOwnerEncPrivateKey: () => null,
+      hasOwnerKey: () => false,
     })
     const reviewVia = async (opts: { identity?: ReturnType<typeof identityOf>; settings?: ConstructorParameters<typeof RuntimeService>[0]['settings'] }) => {
       const server = createDaemonHttpApi(

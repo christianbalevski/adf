@@ -10,6 +10,7 @@ import { FORM_CONTENT_TYPE } from '../../../shared/types/form-hints.types'
 import { HTML_CONTENT_TYPE, htmlToPlainText } from '../shared/html-content'
 import { withSetupGuide } from '../shared/error-hints'
 import { describeEmailError } from './email-errors'
+import { backoffDelay } from '../../utils/backoff'
 import { resolveCatchUpConfig } from '../../../shared/types/channel-adapter.types'
 import type {
   ChannelAdapter,
@@ -901,9 +902,9 @@ export class EmailAdapter implements ChannelAdapter {
       return
     }
 
-    const delay = Math.min(5000 * Math.pow(2, this.reconnectAttempts), 60000)
+    const delay = backoffDelay(this.reconnectAttempts, 5000, 60000)
     this.reconnectAttempts++
-    this.ctx?.log('info', `Reconnecting in ${delay / 1000}s (attempt ${this.reconnectAttempts}/${this.MAX_RECONNECT_ATTEMPTS})`)
+    this.ctx?.log('info', `Reconnecting in ${Math.round(delay / 1000)}s (attempt ${this.reconnectAttempts}/${this.MAX_RECONNECT_ATTEMPTS})`)
 
     this.reconnectTimer = setTimeout(async () => {
       this.reconnectTimer = null

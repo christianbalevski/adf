@@ -29,7 +29,7 @@ import { EXECUTOR_WORK_STATES, gateStateOf, scopeFires, timerFire, type GateFact
 
 const TIMER_POLL_INTERVAL_MS = 5000
 
-/** Max product of line counts before we skip diff computation to avoid perf issues. */
+/** Max product of the changed region's line counts (the LCS table) before we skip the diff. */
 const DIFF_MAX_COMPLEXITY = 1_000_000
 // Also bound one-sided edits whose line product may still be small.
 const DIFF_MAX_LINES = 10_000
@@ -44,33 +44,43 @@ function computeUnifiedDiff(filePath: string, before: string, after: string): st
   const oldLines = before.split('\n', DIFF_MAX_LINES + 1)
   const newLines = after.split('\n', DIFF_MAX_LINES + 1)
 
-  if (oldLines.length + newLines.length > DIFF_MAX_LINES ||
-      oldLines.length * newLines.length > DIFF_MAX_COMPLEXITY) return null
+  if (oldLines.length + newLines.length > DIFF_MAX_LINES) return null
+
+  // The common suffix and prefix are context: only the lines between them go
+  // through the LCS. Where several minimal diffs exist (repeated lines), the
+  // one chosen can differ from a full-table LCS; each is a valid diff.
+  let oldEnd = oldLines.length, newEnd = newLines.length
+  while (oldEnd > 0 && newEnd > 0 && oldLines[oldEnd - 1] === newLines[newEnd - 1]) { oldEnd--; newEnd-- }
+  let head = 0
+  while (head < oldEnd && head < newEnd && oldLines[head] === newLines[head]) head++
+  const m = oldEnd - head, n = newEnd - head
+  if (m * n > DIFF_MAX_COMPLEXITY) return null
 
   // LCS via DP
-  const m = oldLines.length, n = newLines.length
   const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0))
   for (let i = 1; i <= m; i++)
     for (let j = 1; j <= n; j++)
-      dp[i][j] = oldLines[i - 1] === newLines[j - 1]
+      dp[i][j] = oldLines[head + i - 1] === newLines[head + j - 1]
         ? dp[i - 1][j - 1] + 1
         : Math.max(dp[i - 1][j], dp[i][j - 1])
 
-  // Backtrack to produce edit script
+  // Backtrack to produce edit script, built back to front
   const ops: Array<[' ' | '+' | '-', string]> = []
+  for (let k = oldLines.length - 1; k >= oldEnd; k--) ops.push([' ', oldLines[k]])
   let i = m, j = n
   while (i > 0 || j > 0) {
-    if (i > 0 && j > 0 && oldLines[i - 1] === newLines[j - 1]) {
-      ops.push([' ', oldLines[i - 1]])
+    if (i > 0 && j > 0 && oldLines[head + i - 1] === newLines[head + j - 1]) {
+      ops.push([' ', oldLines[head + i - 1]])
       i--; j--
     } else if (j > 0 && (i === 0 || dp[i][j - 1] >= dp[i - 1][j])) {
-      ops.push(['+', newLines[j - 1]])
+      ops.push(['+', newLines[head + j - 1]])
       j--
     } else {
-      ops.push(['-', oldLines[i - 1]])
+      ops.push(['-', oldLines[head + i - 1]])
       i--
     }
   }
+  for (let k = head - 1; k >= 0; k--) ops.push([' ', oldLines[k]])
   ops.reverse()
 
   // Find indices of changed lines

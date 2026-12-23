@@ -1,5 +1,4 @@
 // Imported, not read from disk: bundles (the npm package) carry it inline.
-import openApiSpec from '../../../docs/daemon/openapi.json'
 import { CHAT_BODY_LIMIT_BYTES } from '../../shared/constants/chat-limits'
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify'
 import { nanoid } from 'nanoid'
@@ -27,6 +26,7 @@ import { getGrokAuthManager } from '../providers/grok-subscription/auth-manager'
 import { getClaudeAuthManager } from '../providers/claude-subscription/auth-manager'
 import type { ClaudeAuthStatus } from '../providers/claude-subscription/types'
 import { MIN_CLAUDE_CODE_VERSION } from '../providers/claude-subscription/claude-code'
+import { listProviderModelCatalog } from '../providers/model-catalog'
 import { getTokenCounterService } from '../services/token-counter.service'
 import { getTokenUsageService } from '../services/token-usage.service'
 import type { ComputeEnvInfo } from '../services/podman.service'
@@ -34,7 +34,7 @@ import type { DaemonEventBus } from './event-bus'
 import { streamDaemonEvents } from './event-stream'
 import type { AgentConfig, AdfProviderConfig, CodeExecutionPackage, FileProtectionLevel, McpInstalledPackage, McpServerConfig, MetaProtectionLevel, TaskStatus, WsConnectionInfo } from '../../shared/types/adf-v02.types'
 import type { McpServerRegistration, ProviderConfig } from '../../shared/types/ipc.types'
-import type { ContentBlock } from '../../shared/types/provider.types'
+import type { ContentBlock, ProviderModelCatalog } from '../../shared/types/provider.types'
 import type { AdapterInstanceConfig, AdapterRegistration } from '../../shared/types/channel-adapter.types'
 import { withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
 import { getLanAddresses } from '../utils/network'
@@ -195,7 +195,7 @@ export interface DaemonSandboxPackageEntry {
 export interface DaemonSandboxPackageService {
   install(name: string, version?: string, onProgress?: (message: string) => void, agentName?: string): Promise<{ name: string; version: string; size_mb: number; already_installed: boolean }>
   uninstall(name: string): boolean
-  checkMissing(packages: CodeExecutionPackage[]): CodeExecutionPackage[]
+  checkMissing(packages: CodeExecutionPackage[]): Promise<CodeExecutionPackage[]>
   getInstalledModules(): string[]
   getInstalledPackages(): DaemonSandboxPackageEntry[]
   getBasePath(): string
@@ -615,10 +615,6 @@ interface ReviewAcceptBody {
   model?: { provider?: unknown; model_id?: unknown }
 }
 
-function getOpenApiSpec(): unknown {
-  return openApiSpec
-}
-
 // Key material must never leave the process over HTTP — same deny-list as
 // SettingsService.getAll() (settings.service.ts): SETTINGS_SECRET_KEYS and
 // every `ownerMnemonicSuperseded:<did>` (isSecretSettingsKey).
@@ -797,7 +793,8 @@ export function createDaemonHttpApi(
 
   registerOpenDocumentGuards(server, runtime, opts)
 
-  server.get('/openapi.json', async () => getOpenApiSpec())
+  // Keep the API reference out of the startup bundle until someone requests it.
+  server.get('/openapi.json', async () => (await import('../../../docs/daemon/openapi.json')).default)
 
   // `pid` lets a local client check, before it sends the token, that the
   // process answering is the one its pid file names (daemon-process.ts).
@@ -1154,7 +1151,7 @@ export function createDaemonHttpApi(
     if (!packages.every(packageEntry => isRecord(packageEntry) && typeof packageEntry.name === 'string' && typeof packageEntry.version === 'string')) {
       return badRequest(reply, 'packages entries must include name and version strings')
     }
-    return { success: true, missing: opts.sandboxPackageService.checkMissing(packages) }
+    return { success: true, missing: await opts.sandboxPackageService.checkMissing(packages) }
   })
 
   server.get('/diagnostics', async () => {
@@ -1536,7 +1533,13 @@ export function createDaemonHttpApi(
     }
   })
 
-  server.get('/agents', async () => runtime.listAgents())
+  // `include=status`: every agent as GET /agents/:id/status answers it, in one request.
+  server.get<{ Querystring: { include?: string } }>('/agents', async (request, reply) => {
+    const { include } = request.query
+    if (include === undefined) return runtime.listAgents()
+    if (include !== 'status') return badRequest(reply, 'include must be "status"')
+    return runtime.listAgents().flatMap((agent) => runtime.getAgentOrDocumentStatus(agent.id) ?? [])
+  })
 
   // The /agents/:id resource routes reach running agents and open documents
   // (design D4): an .adf a client session holds open without running it.
@@ -1918,7 +1921,7 @@ export function createDaemonHttpApi(
     }
   })
 
-  server.get<{ Params: AgentIdParams; Querystring: ResourceStatusQuery & { countOnly?: string } }>('/agents/:id/inbox', async (request, reply) => {
+  server.get<{ Params: AgentIdParams; Querystring: ResourceStatusQuery & { countOnly?: string; limit?: string; includeOriginal?: string } }>('/agents/:id/inbox', async (request, reply) => {
     if (!runtime.getAgentOrDocument(request.params.id)) return notFound(reply, `Unknown agent "${request.params.id}"`)
     const status = request.query.status
     if (status !== undefined && !isInboxStatus(status)) {
@@ -1929,7 +1932,19 @@ export function createDaemonHttpApi(
       return badRequest(reply, 'countOnly must be 1, 0, true or false')
     }
     if (countOnly === '1' || countOnly === 'true') return runtime.getAgentInboxCount(request.params.id, status)
-    return runtime.getAgentInbox(request.params.id, status)
+    const limit = parseOptionalInteger(request.query.limit)
+    if (request.query.limit !== undefined && !(limit! > 0)) return badRequest(reply, 'limit must be a positive integer')
+    const includeOriginal = request.query.includeOriginal
+    if (includeOriginal !== undefined && !['1', '0', 'true', 'false'].includes(includeOriginal)) {
+      return badRequest(reply, 'includeOriginal must be 1, 0, true or false')
+    }
+    return runtime.getAgentInbox(request.params.id, status, { limit, includeOriginal: includeOriginal !== '0' && includeOriginal !== 'false' })
+  })
+
+  server.get<{ Params: AgentIdParams & { messageId: string } }>('/agents/:id/inbox/:messageId', async (request, reply) => {
+    if (!runtime.getAgentOrDocument(request.params.id)) return notFound(reply, `Unknown agent "${request.params.id}"`)
+    return runtime.getAgentInboxMessage(request.params.id, request.params.messageId)
+      ?? notFound(reply, `Unknown inbox message "${request.params.messageId}"`)
   })
 
   server.delete<{ Params: AgentIdParams }>('/agents/:id/inbox', async (request, reply) => {
@@ -3053,65 +3068,10 @@ async function listProviderModels(
   agentId?: string,
   filePath?: string,
   refresh = false,
-): Promise<{ provider: string; models: string[]; error?: string }> {
+): Promise<{ provider: string } & ProviderModelCatalog> {
   const cfg = resolveModelListProviderConfig(runtime, settingsStore, providerId, agentId, filePath)
   if (!cfg) return { provider: providerId, models: [], error: `Provider "${providerId}" not found.` }
-
-  if (cfg.type === 'chatgpt-subscription') {
-    const { CHATGPT_SUBSCRIPTION_MODELS } = await import('../providers/chatgpt-subscription')
-    return { provider: providerId, models: [...CHATGPT_SUBSCRIPTION_MODELS] }
-  }
-
-  if (cfg.type === 'grok-subscription') {
-    const { listGrokSubscriptionModels } = await import('../providers/grok-subscription')
-    return { provider: providerId, models: await listGrokSubscriptionModels(getGrokAuthManager()) }
-  }
-
-  if (cfg.type === 'claude-subscription') {
-    const { listClaudeSubscriptionModels } = await import('../providers/claude-subscription')
-    return { provider: providerId, ...await listClaudeSubscriptionModels({ refresh }) }
-  }
-
-  if (cfg.type === 'anthropic') {
-    if (!cfg.apiKey) return { provider: providerId, models: [], error: 'Anthropic API key not configured.' }
-    try {
-      const response = await fetch('https://api.anthropic.com/v1/models', {
-        headers: {
-          'x-api-key': cfg.apiKey,
-          'anthropic-version': '2023-06-01',
-        },
-        signal: AbortSignal.timeout(5000),
-      })
-      if (!response.ok) return { provider: providerId, models: [], error: `Anthropic API returned ${response.status}` }
-      const json = await response.json() as { data?: { id: string; type?: string }[] }
-      return {
-        provider: providerId,
-        models: (json.data ?? []).filter(model => !model.type || model.type === 'model').map(model => model.id),
-      }
-    } catch (err) {
-      return { provider: providerId, models: [], error: err instanceof Error ? err.message : String(err) }
-    }
-  }
-
-  try {
-    const baseUrl = cfg.type === 'openai'
-      ? 'https://api.openai.com/v1'
-      : cfg.type === 'openrouter'
-        ? (cfg.baseUrl || 'https://openrouter.ai/api/v1')
-        : cfg.baseUrl
-    if (!baseUrl) return { provider: providerId, models: [], error: 'Provider baseUrl is not configured.' }
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' }
-    if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`
-    const response = await fetch(`${baseUrl.replace(/\/+$/, '')}/models`, {
-      headers,
-      signal: AbortSignal.timeout(5000),
-    })
-    if (!response.ok) return { provider: providerId, models: [], error: `Server returned ${response.status}` }
-    const json = await response.json() as { data?: { id: string }[] }
-    return { provider: providerId, models: (json.data ?? []).map(model => model.id) }
-  } catch (err) {
-    return { provider: providerId, models: [], error: err instanceof Error ? err.message : String(err) }
-  }
+  return { provider: providerId, ...await listProviderModelCatalog(cfg, { refresh }) }
 }
 
 function resolveModelListProviderConfig(

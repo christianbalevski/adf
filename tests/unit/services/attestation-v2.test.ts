@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import type { AlfAttestation } from '../../../src/shared/types/adf-v02.types'
 import {
   ATTESTATION_CLAIMS_MAX_BYTES,
@@ -160,7 +160,7 @@ describe('upgradeOwnAttestations', () => {
       v1({ issuer: peer.did, subject: agent.did, role: 'member', issued_at: base.issued_at, scope: 'group:x' }, peer.privateKey),
       v1({ issuer: owner.did, subject: agent.did, role: 'clone', issued_at: base.issued_at, scope: 'did:key:old', expires_at: expired }, owner.privateKey),
     ])
-    const signers = [{ did: owner.did, privateKey: owner.privateKey }, { did: runtime.did, privateKey: runtime.privateKey }]
+    const signers = [{ did: owner.did, privateKey: () => owner.privateKey }, { did: runtime.did, privateKey: () => runtime.privateKey }]
     expect(upgradeOwnAttestations(ws, signers)).toBe(3)
     const after = readAdfAttestations(ws)
     expect(after.map((a) => [a.role, a.v])).toEqual([['owner', 2], ['operator', 2], ['member', undefined], ['clone', 2]])
@@ -175,20 +175,27 @@ describe('upgradeOwnAttestations', () => {
     const ws = fakeWorkspace(agent.did, [v1(base, owner.privateKey)])
     const late = v1({ issuer: peer.did, subject: agent.did, role: 'member', issued_at: base.issued_at }, peer.privateKey)
     ws.beforeWrite = () => { ws.rows.push(late) }
-    expect(upgradeOwnAttestations(ws, [{ did: owner.did, privateKey: owner.privateKey }])).toBe(1)
+    expect(upgradeOwnAttestations(ws, [{ did: owner.did, privateKey: () => owner.privateKey }])).toBe(1)
     expect(readAdfAttestations(ws).map((a) => [a.role, a.v])).toEqual([['owner', 2], ['member', undefined]])
   })
 
   it('never re-signs a broken cert into a valid one', () => {
     const forged = { ...v1(base, owner.privateKey), role: 'operator' }
     const ws = fakeWorkspace(agent.did, [forged])
-    expect(upgradeOwnAttestations(ws, [{ did: owner.did, privateKey: owner.privateKey }])).toBe(0)
+    expect(upgradeOwnAttestations(ws, [{ did: owner.did, privateKey: () => owner.privateKey }])).toBe(0)
     expect(verifyAttestation(readAdfAttestations(ws)[0])).toBe(false)
+  })
+
+  it('reads a key only when one of its certs needs re-signing', () => {
+    const ws = fakeWorkspace(agent.did, [v1({ issuer: peer.did, subject: agent.did, role: 'member', issued_at: base.issued_at }, peer.privateKey)])
+    const ownerKey = vi.fn(() => owner.privateKey)
+    expect(upgradeOwnAttestations(ws, [{ did: owner.did, privateKey: ownerKey }])).toBe(0)
+    expect(ownerKey).not.toHaveBeenCalled()
   })
 
   it('does nothing without a key', () => {
     const ws = fakeWorkspace(agent.did, [v1(base, owner.privateKey)])
-    expect(upgradeOwnAttestations(ws, [{ did: owner.did, privateKey: null }])).toBe(0)
+    expect(upgradeOwnAttestations(ws, [{ did: owner.did, privateKey: () => null }])).toBe(0)
     expect(ws.replaced).toBe(0)
   })
 })

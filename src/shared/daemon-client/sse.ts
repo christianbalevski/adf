@@ -50,6 +50,8 @@ export interface StreamGap {
   latestCursor?: number
   /** Frames lost, when the daemon counted them (client sessions). */
   dropped?: number
+  /** Client sessions, reason `oversized`: the agent the lost frame was about. */
+  agentId?: string
 }
 
 /** What every stream frame may carry: the resume cursor. */

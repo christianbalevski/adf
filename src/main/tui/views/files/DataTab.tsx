@@ -1,14 +1,15 @@
 // Read-only agent data next to the files: mesh inbox / outbox and meta.
 // List on the left, the selected record in the viewer on the right.
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { Box, Text } from 'ink'
 import { useTheme, type Theme } from '../../app/theme'
-import { useClient, useTuiSelector } from '../../state/store'
+import { useClient } from '../../state/store'
+import { useCoalesced, useDaemonEvents } from '../../state/hooks'
 import { List } from '../../ui/List'
 import { displayWidth, formatAgo, oneLine, truncate } from '../../ui/text'
-import type { InboxMessage, MetaEntry, OutboxMessage, UmbilicalEvent } from '../../api/types'
-import type { FilesPane } from './state'
+import type { InboxMessage, MetaEntry, OutboxMessage } from '../../api/types'
+import { LIVE_RELOAD_MS, type FilesPane } from './state'
 import { Viewer } from './Viewer'
 
 export type DataKind = 'inbox' | 'outbox' | 'meta'
@@ -172,16 +173,10 @@ export function DataTab({ kind, width, height, focused, agentId, agentLabel, pan
     void reload()
   }, [reload])
 
-  const lastEvents = useTuiSelector(s => s.lastEvents)
-  const seen = useRef<UmbilicalEvent | undefined>(lastEvents[lastEvents.length - 1])
-  useEffect(() => {
-    let hit = false
-    for (let i = lastEvents.length - 1; i >= 0 && lastEvents[i] !== seen.current; i--) {
-      if (lastEvents[i].agent_id === agentId && LIVE_EVENTS[kind].includes(lastEvents[i].event_type)) hit = true
-    }
-    seen.current = lastEvents[lastEvents.length - 1]
-    if (hit) void reload()
-  }, [lastEvents])
+  const reloadSoon = useCoalesced(() => { void reload() }, LIVE_RELOAD_MS)
+  useDaemonEvents(events => {
+    if (events.some(e => e.agent_id === agentId && LIVE_EVENTS[kind].includes(e.event_type))) reloadSoon()
+  })
 
   const items = records ?? []
   const index = Math.max(0, items.findIndex(r => r.key === cursor))

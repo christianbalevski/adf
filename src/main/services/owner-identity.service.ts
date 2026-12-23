@@ -21,7 +21,7 @@ import { AdfWorkspace, type EnvelopeRecipients } from '../adf/adf-workspace'
 import { AdfDatabase, ADF_LATEST_SCHEMA_VERSION } from '../adf/adf-database'
 import { generateEd25519KeyPair, extractRawPublicKey, publicKeyToDid } from '../crypto/identity-crypto'
 import { generateMnemonic, validateMnemonic, deriveOwnerIdentity, deriveOwnerEncryptionKey } from '../crypto/mnemonic-identity'
-import { generateX25519KeyPair, extractRawX25519PublicKey, openKeySlot, type KeySlotRecord } from '../crypto/envelope-crypto'
+import { envelopeForPurpose, generateX25519KeyPair, extractRawX25519PublicKey, openKeySlot, type KeySlotRecord } from '../crypto/envelope-crypto'
 import { daemonEncKeyLabel } from '../daemon/daemon-enc-key'
 import { appendAdfAttestation, createAttestation, issueOwnerAttestation, readAdfAttestations, upgradeOwnAttestations, verifyAttestation } from './attestation.service'
 import { getReviewedIds } from './agent-review'
@@ -484,8 +484,8 @@ export class OwnerIdentityService {
     try {
       // A file another connection is writing is not waited on: the next open retries.
       const upgraded = upgradeOwnAttestations(workspace, [
-        { did: this.getOwnerDid(), privateKey: this.getOwnerSigningKey() },
-        { did: this.getRuntimeDid(), privateKey: this.getRuntimeSigningKey() },
+        { did: this.getOwnerDid(), privateKey: () => this.getOwnerSigningKey() },
+        { did: this.getRuntimeDid(), privateKey: () => this.getRuntimeSigningKey() },
       ], PROVISION_BUSY_TIMEOUT_MS)
       if (upgraded > 0) console.log(`[OwnerIdentity] Re-signed ${upgraded} attestation(s) as v2 in ${workspace.getFilePath()}`)
     } catch (err) {
@@ -555,6 +555,11 @@ export class OwnerIdentityService {
   getOwnerEncPublicKey(): Buffer | null {
     const b64 = this.settings.get('ownerEncPublicKey') as string | undefined
     return b64 ? Buffer.from(b64, 'base64') : null
+  }
+
+  /** Whether the owner's seed phrase, which the owner keys derive from, is stored and readable here. Derives nothing. */
+  hasOwnerKey(): boolean {
+    return this.settings.secretStatus('ownerMnemonic') === 'ok'
   }
 
   /** Derive the owner X25519 private key from the mnemonic. Recovery path only; never cached. */
@@ -975,8 +980,8 @@ export class OwnerIdentityService {
   /**
    * Boot sweep (§8): provision/seal every tracked .adf, mirroring
    * restampLocalAdfs. Idempotent — files already fully migrated are detected
-   * cheaply and skipped before any key material is touched. Failures are
-   * reported and retried next launch / lazy open.
+   * read-only and never opened. Failures are reported and retried next
+   * launch / lazy open.
    *
    * Unreviewed files are left untouched: a file someone dropped into a
    * tracked directory must go through review + claim before we stamp
@@ -1040,6 +1045,7 @@ export class OwnerIdentityService {
           result.needUpgradeOrReview.push(filePath)
           continue
         }
+        if (identityProvisioned(status.identity)) continue
         // Another connection is writing it: opening would block in the open's
         // own writes for up to 5 s. A named failure, retried at the next boot
         // or open.
@@ -1049,14 +1055,6 @@ export class OwnerIdentityService {
         }
         const workspace = AdfWorkspace.open(filePath)
         try {
-          if (workspace.isPasswordProtected()) continue
-          // Fast path: envelopes present, keys present, nothing plain to seal
-          if (
-            workspace.hasEnvelopes() &&
-            workspace.getIdentityRow('crypto:signing:private_key') !== null &&
-            !workspace.hasUnsealedSecrets()
-          ) continue
-          if (!reviewedIds.has(workspace.getAgentConfig().id)) continue
           const busy = { busyTimeoutMs: SWEEP_BUSY_TIMEOUT_MS }
           const { keysGenerated, sealed } = opts.provision ? opts.provision(workspace, busy) : this.ensureWorkspaceIdentity(workspace, busy)
           if (keysGenerated) result.provisioned++
@@ -1161,6 +1159,18 @@ export class OwnerIdentityService {
     }
     return { restamped, attested }
   }
+}
+
+/**
+ * Nothing for the sweep to do, judged from a file's identity rows: password-
+ * protected (converted on unlock), or envelopes and a signing key present
+ * with no plain row left for an envelope to seal.
+ */
+function identityProvisioned(rows: Array<{ purpose: string; encryption_algo: string }>): boolean {
+  const has = (purpose: string) => rows.some((row) => row.purpose === purpose)
+  return rows.some((row) => row.encryption_algo !== 'plain' && !row.encryption_algo.startsWith('env:')) ||
+    (has('crypto:envelope:identity') && has('crypto:signing:private_key') &&
+      !rows.some((row) => row.encryption_algo === 'plain' && envelopeForPurpose(row.purpose) !== null))
 }
 
 /** True when `mnemonic` derives `ownerDid`. False for an unreadable phrase or an empty DID. */

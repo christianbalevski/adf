@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { mnemonicToSeedSync } from '@scure/bip39'
 import { createPrivateKey, createPublicKey } from 'crypto'
 import {
   generateMnemonic,
@@ -77,6 +78,15 @@ describe('mnemonic generation + validation', () => {
 })
 
 describe('mnemonicToSeed', () => {
+  it.each([12, 15, 18, 21, 24])('preserves the previous seed for a %i-word phrase', (count) => {
+    const phrase = Array(count).fill('ÉCOLE').join('\u3000')
+    expect(mnemonicToSeed(`  ${phrase}  `)).toEqual(Buffer.from(mnemonicToSeedSync(phrase.toLowerCase())))
+  })
+
+  it('rejects unsupported word counts before deriving a seed', () => {
+    expect(() => mnemonicToSeed('abandon '.repeat(13))).toThrow('Invalid mnemonic')
+  })
+
   it('matches the BIP-39 reference vector (abandon x11 + about)', () => {
     const seed = mnemonicToSeed('abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about')
     expect(seed.toString('hex')).toBe(

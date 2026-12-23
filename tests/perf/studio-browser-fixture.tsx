@@ -4,6 +4,7 @@ import { flushSync } from 'react-dom'
 import { MarkdownEntry } from '@studio/entry'
 import { renderMarkdownToSafeHtml } from '@studio/markdown'
 import '@studio/styles'
+import { renderAgentRows } from '../../src/renderer/components/layout/sidebar-rows'
 
 declare const STUDIO_BASELINE: boolean
 const delay = (ms = 0) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -171,7 +172,48 @@ async function highlighting(bytes: number) {
   return { bytes, ...stats(samples) }
 }
 
+async function sidebarRows() {
+  const host = document.createElement('div')
+  host.className = 'scrollbar-autohide'
+  host.style.cssText = 'height:160px;overflow:auto'
+  document.body.append(host)
+  const root = createRoot(host)
+  const rows = Array.from({ length: 1000 }, (_, i) => i)
+  const render = (id: number) => <button key={id} style={{ display: 'block', height: 22 }}>{id}</button>
+  try {
+    flushSync(() => root.render(renderAgentRows(rows, render)))
+    const buttons = () => host.querySelectorAll('button')
+    check(buttons().length < rows.length && host.scrollHeight === 22000, 'sidebar should defer rows without shortening the list')
+    // Tab onto an unmounted section before the first observer notification.
+    const first = buttons().length
+    buttons()[first - 1].focus()
+    host.querySelector<HTMLElement>('[tabindex="0"]')!.focus()
+    check(document.activeElement === buttons()[first], 'sidebar skipped the next agent on Tab')
+    const focused = buttons()[first]
+    flushSync(() => root.render(renderAgentRows(rows.slice(1), render)))
+    check(document.activeElement === focused && focused.isConnected, 'stopping an earlier agent remounted the focused row')
+    // Give the focus-induced scroll and the list change their own frame
+    // before simulating a separate jump to the end.
+    await new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+    host.scrollTop = host.scrollHeight
+    for (let i = 0; i < 100 && host.lastElementChild?.textContent?.endsWith('999') !== true; i++) await delay(20)
+    const last = buttons()[buttons().length - 1]
+    check(last.textContent === '999' && host.scrollHeight === 999 * 22,
+      `last sidebar agent unreachable after a scroll jump (last=${last.textContent}, top=${host.scrollTop}, height=${host.scrollHeight})`)
+    last.focus()
+    const next = host.querySelector<HTMLElement>('[tabindex="0"]')!
+    next.focus()
+    check(document.activeElement === next.querySelector('button:last-child'), 'sidebar skipped an agent on Shift+Tab')
+    flushSync(() => root.render(renderAgentRows([999], render)))
+    check(host.textContent === '999' && buttons().length === 1, 'stale rows after filtering')
+  } finally {
+    root.unmount()
+    host.remove()
+  }
+}
+
 Object.assign(window, { runStudioBench: async () => {
+  if (!STUDIO_BASELINE) await sidebarRows()
   const checks = await correctness()
   await stream(documentOfSize(2000))
   const streams = []

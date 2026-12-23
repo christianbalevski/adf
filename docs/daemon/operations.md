@@ -111,9 +111,11 @@ when malformed; delete it and restart the daemon to rotate the token.
 | Use a device token from another machine | Pair with `adf pair`, or pass an issued device token with `adf --url http://host:7385 --token <token> …` / `ADF_DAEMON_TOKEN`; remote listeners refuse the install token |
 | Scripts / curl | `curl -H "Authorization: Bearer $(adf daemon token 2>/dev/null)" http://127.0.0.1:7385/agents` |
 
-Cross-origin browser requests are refused: a foreign `Origin` or
+The daemon refuses cross-origin browser requests to the API. A foreign `Origin` or
 `Sec-Fetch-Site: cross-site|same-site` gets `403 cross_origin`, a `Host` outside the allow-list gets
 `403 host_not_allowed` (DNS rebinding), and the daemon sends no CORS headers.
+Links from other sites can open the public Studio page at `/studio/` in a
+top-level tab. The same-origin checks still apply to every `/web/*` request.
 An older `adf` without token support gets a `401` that says to update it or
 use `adf daemon token`.
 

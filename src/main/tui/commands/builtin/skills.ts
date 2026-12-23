@@ -4,11 +4,13 @@
 import * as panelNs from '../../../../shared/utils/skills-panel'
 import type { CommandContext, CommandScope, PaletteAction, SlashCommand } from '../types'
 import { cjs } from '../../interop'
-import { CATALOG_SOURCES_SETTING, readCatalogSources } from '../../skills/catalog'
-import { parseAddTarget } from '../../skills/model'
-import { cachedSkillNames, openSkills, removeSkill, setSkillMuted } from '../../skills/ops'
+import { cachedSkillNames, openSkills } from '../../skills/open'
 
 const { addCatalogSource } = cjs(panelNs)
+
+// The rest of skills/ loads on first use: the catalog brings a YAML parser
+// and the guarded fetch stack, which startup does not need.
+const loadOps = () => import('../../skills/ops')
 
 const hasAgent = (scope: CommandScope) => !!scope.agentId
 const VERBS = ['add', 'mute', 'unmute', 'remove', 'sources']
@@ -22,7 +24,7 @@ async function mute(ctx: CommandContext, name: string | undefined, enabled: bool
   const verb = enabled ? 'unmute' : 'mute'
   if (!ctx.agentId) { ctx.print('Select an agent first', 'warn'); return }
   if (!name) { ctx.print(`Usage: /skills ${verb} <name>`, 'warn'); return }
-  const error = await setSkillMuted(ctx.client, ctx.agentId, name, enabled)
+  const error = await (await loadOps()).setSkillMuted(ctx.client, ctx.agentId, name, enabled)
   if (error) { ctx.print(error, 'error'); return }
   ctx.print(enabled ? `${name} unmuted` : `${name} muted: its description left ${agentLabel(ctx, ctx.agentId)}'s prompt`, 'success')
 }
@@ -39,6 +41,7 @@ async function remove(ctx: CommandContext, name: string | undefined): Promise<vo
     danger: true,
   })
   if (!ok) return
+  const { removeSkill } = await loadOps()
   const outcome = await ctx.actions.run(`Remove ${name}`, c => removeSkill(c, agentId, name))
   if (!outcome) return
   if (outcome.deleted === 0 && outcome.failed.length === 0) { ctx.print(`${who} has no skills/${name}/`, 'warn'); return }
@@ -49,6 +52,7 @@ async function remove(ctx: CommandContext, name: string | undefined): Promise<vo
 async function sources(ctx: CommandContext): Promise<void> {
   const verb = ctx.args[1]?.toLowerCase()
   const url = ctx.args[2]
+  const { CATALOG_SOURCES_SETTING, readCatalogSources } = await import('../../skills/catalog')
   const current = await readCatalogSources(ctx.client)
   if (!verb || verb === 'list') {
     ctx.print(current.sources.length ? `Catalog sources: ${current.sources.join(' , ')}` : 'No catalog sources. /skills sources add <https-url>', current.note ? 'warn' : 'info')
@@ -89,7 +93,7 @@ export const skillsCommand: SlashCommand = {
     if (!verb || verb === 'list') { openSkills(ctx.store, {}); return }
     if (verb === 'add' || verb === 'install') {
       const arg = ctx.rest.trim().replace(/^\S+\s*/, '')
-      const target = parseAddTarget(arg)
+      const target = (await import('../../skills/model')).parseAddTarget(arg)
       if (target.kind === 'invalid') { ctx.print(target.error, 'warn'); return }
       openSkills(ctx.store, { add: arg })
       return

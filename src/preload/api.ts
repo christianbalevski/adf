@@ -5,13 +5,15 @@ import type { QueueHandoverEntry, AppUpdateState, AppUpdateCheckResult, Spellche
   AgentTemplateListResult,
   AgentTemplateContents,
   ShippedTemplateId,
-  WorkspaceDataScope
+  WorkspaceDataScope,
+  EmergencyStopResult,
+  EmergencyStopStatus
 } from '../shared/types/ipc.types'
 import type { SubscriptionUsageHistoryRequest, SubscriptionUsageSample, SubscriptionUsageState } from '../shared/types/subscription-usage.types'
 import type { AgentConfig, AdfLogEntry, McpToolInfo, McpServerState, McpInstalledPackage, McpInstallProgress, McpServerLogEntry, LoopTokenUsage, ContextBaseline } from '../shared/types/adf-v02.types'
 import type { AdapterState, AdapterAgentStatus, AdapterLogEntry, AdapterInstallProgress, AdapterStatus } from '../shared/types/channel-adapter.types'
-import type { ChatHistory, ChatHistoryEntry, Inbox, RendererOutboxMessage } from '../shared/types/adf.types'
-import type { ContentBlock } from '../shared/types/provider.types'
+import type { ChatHistory, ChatHistoryEntry, Inbox, InboxMessage, InboxQuery, RendererOutboxMessage } from '../shared/types/adf.types'
+import type { ContentBlock, ProviderModelCatalog } from '../shared/types/provider.types'
 import type { ResourceConflict, ResourceWriter } from '../shared/types/resource-revision.types'
 import type { BrowserSessionEvent, BrowserSessionInfo, ComputeSetupResult, ContainerPhaseEvent, ContainerSummary, ExecutionTargetProbeResult, LocalContainerExecutionTarget } from '../shared/types/compute.types'
 import type { DiscoveredSkillSource, SkillCatalogEntry } from '../shared/schemas/skills-catalog.schema'
@@ -106,7 +108,9 @@ export interface AdfApi {
   getChatArchived: (cursor: string | null, loop?: string, peek?: boolean) => Promise<{ uiLog: ChatHistoryEntry[]; cursor: string | null; hasMore: boolean; unreadable: number; error?: string }>
   setChat: (chatHistory: ChatHistory) => Promise<{ success: boolean }>
   clearChat: (loop?: string) => Promise<{ success: boolean }>
-  getInbox: () => Promise<{ inbox: Inbox | null }>
+  getInbox: (query?: InboxQuery) => Promise<{ inbox: Inbox | null }>
+  /** One message with its `original_message`; null when it is gone. */
+  getInboxMessage: (id: string) => Promise<{ message: InboxMessage | null }>
   clearInbox: () => Promise<{ success: boolean }>
   getOutbox: () => Promise<{ outbox: { messages: RendererOutboxMessage[] } | null }>
   getBatch: () => Promise<{
@@ -188,7 +192,7 @@ export interface AdfApi {
   getPendingApprovalReveal: () => Promise<{ filePath?: string; notificationId?: string } | null>
 
   // Models
-  listModels: (provider: string, filePath?: string, opts?: { refresh?: boolean }) => Promise<{ models: string[]; error?: string }>
+  listModels: (provider: string, filePath?: string, opts?: { refresh?: boolean }) => Promise<ProviderModelCatalog>
 
   // Events
   onAgentEvent: (callback: (event: AgentExecutionEvent) => void) => () => void
@@ -430,7 +434,7 @@ export interface AdfApi {
 
   // Internal files
   getInternalFiles: () => Promise<{ files: Array<{ path: string; size: number; mime_type?: string; protection: 'read_only' | 'no_delete' | 'none'; authorized: boolean; created_at: string; updated_at: string }> }>
-  uploadFile: (path: string, data: number[], mimeType?: string, options?: { unique?: boolean }) => Promise<{ success: boolean; path?: string }>
+  uploadFile: (path: string, data: Uint8Array, mimeType?: string, options?: { unique?: boolean }) => Promise<{ success: boolean; path?: string }>
   importPaths: (hostPaths: string[]) => Promise<{ success: boolean; count: number }>
   pickAndImport: () => Promise<{ success: boolean; count: number }>
   deleteInternalFile: (path: string) => Promise<{ success: boolean }>
@@ -484,9 +488,6 @@ export interface AdfApi {
 
   // Tasks
   getTasks: (limit?: number) => Promise<{ tasks: import('../shared/types/adf-v02.types').TaskEntry[] }>
-
-  // Inbox push updates (main -> renderer)
-  onInboxUpdated: (callback: (data: { inbox: import('../shared/types/adf.types').Inbox }) => void) => () => void
 
   // Workspace data-change push (main -> renderer): see WorkspaceDataScope
   onWorkspaceDataChanged: (callback: (data: { scope: WorkspaceDataScope }) => void) => () => void
@@ -784,8 +785,9 @@ export interface AdfApi {
   orbitalCachePut: (req: OrbitalCacheRequest, bytes: Uint8Array) => Promise<boolean>
 
   // Emergency stop
-  /** `stoppedAgents`: how many agents the stop ended (the Kill button reports it). */
-  emergencyStop: () => Promise<{ success: boolean; error?: string; stoppedAgents?: number }>
+  emergencyStop: () => Promise<EmergencyStopResult>
+  /** The tool calls the last Kill stopped that have still not returned. */
+  emergencyStopStatus: () => Promise<EmergencyStopStatus>
 
   // Settings → Connections (studio-backend.json; applies at next launch)
   /** The view never contains the remote token, only whether one is saved. */
@@ -818,7 +820,7 @@ export interface AdfApi {
   openRemotePairing: () => Promise<RemoteAccessResult>
   closeRemotePairing: () => Promise<RemoteAccessResult>
   /** `tailscale serve` for the daemon port, confirmed first with the exact command. */
-  setRemoteTailscaleServe: (enabled: boolean) => Promise<RemoteAccessResult & { output?: string }>
+  setRemoteTailscaleServe: (enabled: boolean, httpsPort?: number) => Promise<RemoteAccessResult & { output?: string }>
   onRemoteAccessChanged: (callback: (change: RemoteAccessChange) => void) => () => void
   // Settings → Connections (settings-scopes.md §5). No token reaches the renderer.
   /** The runtimes this window can use, and the one it uses. */

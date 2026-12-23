@@ -1,8 +1,9 @@
 import { EventEmitter } from 'events'
 import { createHash } from 'node:crypto'
 import type { CreateMessageOptions, LLMProvider } from '../providers/provider.interface'
+import { toolInputRefusal } from '../providers/tool-input'
 import type { ToolRegistry } from '../tools/tool-registry'
-import { currentToolSignal, stripInternalToolFlags } from '../tools/tool-registry'
+import { currentToolSignal, outsideToolCall, stripInternalToolFlags } from '../tools/tool-registry'
 import { RECOVERY_DEFAULTS, type AgentConfig, type LoopTokenUsage, type ModelConfig } from '../../shared/types/adf-v02.types'
 import type { AgentSession } from './agent-session'
 import { projectMessageMedia, type MediaOmissions } from './message-media-projection'
@@ -12,7 +13,7 @@ import { DEFAULT_MEDIA_SIZE_LIMITS, ingestMessageMedia, makeFileRef, mediaPayloa
 import { attachmentsOf, fileRefKind, fileRefText, isFileRefBlock, mediaKindOfMime } from '../../shared/utils/file-ref'
 import type { FileRefRegistry } from '../adf/file-ref-registry'
 import type { ContentBlock, LLMMessage } from '../../shared/types/provider.types'
-import type { AgentExecutionEvent, ApprovalEndedBy, ApprovalMeta, ContextBreakdown, ContextBreakdownFileEntry, ContextBreakdownToolGroup, SystemPromptParts, ToolCallResultTargets } from '../../shared/types/ipc.types'
+import type { AgentExecutionEvent, ApprovalEndedBy, ApprovalMeta, ContextBreakdown, ContextBreakdownFileEntry, SystemPromptParts, ToolCallResultTargets } from '../../shared/types/ipc.types'
 import { deriveToolTargetPaths } from '../../shared/utils/document-target'
 import type { ToolProviderFormat, ToolResult, ProtectionDenial } from '../../shared/types/tool.types'
 import type { SystemScopeHandler } from './system-scope-handler'
@@ -56,6 +57,7 @@ import { isTextMime, isVisionMime, isAudioInputMime, isVideoInputMime, formatSiz
 import { McpTool } from '../tools/mcp-tool'
 import { AskInputSchema } from '../tools/built-in/ask.tool'
 import { LOOP_RESET_TOOLS, loopResetRefusal, offersAsync } from '../tools/built-in/loop-reset-tools'
+import { authorizedCodeIn } from './authorized-code-binding'
 import { runTask, type TaskCompletedFn } from './task-run'
 import { formatAskAnswers, normalizeAskAnswers, summarizeAsk, type AskAnswer, type AskQuestion } from '../../shared/utils/ask-form'
 import {
@@ -258,11 +260,9 @@ function formatTimestamp(value: unknown): string {
 interface CachedToolSnapshot {
   updatedAt: string | undefined
   snapshot: ToolSnapshot
-  /** Schema token cost grouped built-in vs per MCP server, measured over the
-   *  FINAL schemas (after the _reason/_async augmentation) at rebuild time —
-   *  real tokenizers over an MCP-heavy payload are too expensive per turn. */
-  toolGroups: ContextBreakdownToolGroup[]
-  toolsTotalTokens: number
+  schemaHash: string
+  gptBytes: number | undefined
+  measurement: ReturnType<typeof measureToolSchemas> | (() => ReturnType<typeof measureToolSchemas>)
 }
 
 /**
@@ -808,7 +808,9 @@ export class AgentExecutor extends EventEmitter {
     /** Tokenized size of the full prompt as sent. Tokenizer choice
      *  follows the provider at rebuild — a provider swap without a config
      *  change keeps the old figure, which is an acceptable approximation. */
-    promptTokens: number
+    readonly promptTokens: number
+    promptHash: string
+    gptBytes: number | undefined
     /** Measured on the first diagnostic read of this prompt snapshot. */
     diagnostics: SystemPromptDiagnostics | (() => SystemPromptDiagnostics)
   } | null = null
@@ -849,6 +851,8 @@ export class AgentExecutor extends EventEmitter {
   // Instance-scoped so the hash survives across executeTurn() calls.
   private lastSystemPromptHash: string | undefined
   private lastDynamicInstructions: string | undefined
+  /** Provider input re-sent with every request (`adf.standingContext`) that this loop already shows. */
+  private recordedStandingContext = new Set<string>()
   /** What the CURRENT turn actually sends as dynamic instructions (set
    *  unconditionally each turn, unlike the dedup field above). */
   private currentDynamicInstructions: string | undefined
@@ -946,7 +950,7 @@ export class AgentExecutor extends EventEmitter {
    * tool-heavy agent and make the post-compaction gauge lie small.
    */
   private estimateSessionRequestTokens(): number {
-    return this.estimateRequestMessageTokens() + this.getFixedOverheadTokens()
+    return this.estimateRequestMessageTokens() + this.getRequestOverheadTokens()
   }
 
   private estimateRequestMessageTokens(): number {
@@ -957,21 +961,16 @@ export class AgentExecutor extends EventEmitter {
   }
 
   /**
-   * What the breakdown's fixed parts measure: provider, model, system prompt
-   * (cache keys + size) and tool schemas (per-tool size). Null while either
-   * cache is cold. Cheap: no re-serialization.
+   * Match the actual fixed parts even before their first token measurement.
    */
   private fixedPartsFingerprint(): string | null {
     const prompt = this.systemPromptCache
     const tools = this.toolSnapshotCache
     if (!prompt || !tools) return null
-    const toolSig = tools.toolGroups
-      .map((g) => `${g.source}:${g.tools.map((t) => `${t.name}=${t.tokens}`).join(',')}`)
-      .join(';')
     return createHash('sha1')
       .update([
         this.provider?.providerId ?? '', this.provider?.providerType ?? '', this.provider?.modelId ?? '',
-        prompt.configHash, prompt.injectedFilesHash, String(prompt.promptTokens), toolSig,
+        prompt.configHash, prompt.injectedFilesHash, prompt.promptHash, tools.schemaHash,
       ].join('\n'))
       .digest('hex')
   }
@@ -995,7 +994,8 @@ export class AgentExecutor extends EventEmitter {
       this.buildSystemPrompt()
       this.buildToolSnapshot()
       const prompt = this.systemPromptCache
-      if (!prompt || !this.toolSnapshotCache) return null
+      const tools = this.measureTools()
+      if (!prompt || !tools) return null
       if (typeof prompt.diagnostics === 'function') prompt.diagnostics = prompt.diagnostics()
       const tc = getTokenCounterService()
       const workspace = this.session.getWorkspace()
@@ -1008,6 +1008,8 @@ export class AgentExecutor extends EventEmitter {
           if (row.tokens.reasoning) reasoningBySeq.set(row.seq, row.tokens.reasoning)
         }
       }
+      // A cold agent can be inspected before it receives its first message.
+      if (!this.isTurnActive()) this.restoreSessionFromLoop()
       const messages = this.session.getMessages()
       const fingerprint = this.fixedPartsFingerprint()
       const lastCall = findLastCall(
@@ -1028,8 +1030,8 @@ export class AgentExecutor extends EventEmitter {
         systemPromptTokens: prompt.promptTokens,
         systemPromptParts: prompt.diagnostics.promptParts,
         injectedFiles: prompt.diagnostics.injectedFiles,
-        toolGroups: this.toolSnapshotCache.toolGroups,
-        toolsTotalTokens: this.toolSnapshotCache.toolsTotalTokens,
+        toolGroups: tools.groups,
+        toolsTotalTokens: tools.totalTokens,
         dynamicInstructionsTokens: this.countDynamicInstructionTokens(this.currentDynamicInstructions),
         messagesTokens: prior.estimated + prior.reported + since.estimated + since.reported,
       })
@@ -1349,9 +1351,10 @@ export class AgentExecutor extends EventEmitter {
    * Why an approval prompt is shown and whether "Always approve" is allowed.
    * Always-approve persists {enabled, restricted:false} on the declaration, so
    * it is refused when the declaration is locked or when the approval is a
-   * protection override (the lock lives on the target, not the tool).
+   * protection override (the lock lives on the target, not the tool), or
+   * when the call runs authorized code (the next such call asks regardless).
    */
-  private buildApprovalMeta(name: string, protection?: ProtectionDenial): ApprovalMeta {
+  private buildApprovalMeta(name: string, protection?: ProtectionDenial, input?: unknown): ApprovalMeta {
     if (protection) {
       return {
         reason: 'protection',
@@ -1360,10 +1363,39 @@ export class AgentExecutor extends EventEmitter {
         alwaysApproveBlockedReason: `Target is locked (${protection.level})`
       }
     }
+    if (authorizedCodeIn(name, input, this.session.getWorkspace()) !== null) {
+      return { reason: 'restricted', canAlwaysApprove: false, alwaysApproveBlockedReason: 'Runs authorized code' }
+    }
     if (this.config.tools.find(t => t.name === name)?.locked === true) {
       return { reason: 'restricted', canAlwaysApprove: false, alwaysApproveBlockedReason: 'Tool declaration is locked' }
     }
     return { reason: 'restricted', canAlwaysApprove: true }
+  }
+
+  /**
+   * Model input a provider added on its own, recorded so the loop shows
+   * everything the model received. `contextInjections` are events (Claude
+   * Code's reminders: environment, date, account), each recorded.
+   * `standingContext` is re-sent with every request (ChatGPT persistent mode):
+   * recorded once per loop, again after resetContextState().
+   */
+  private recordProviderContext(meta: unknown): void {
+    const adfMeta = meta as { contextInjections?: unknown; standingContext?: unknown; contextSource?: unknown } | undefined
+    const addedBy = typeof adfMeta?.contextSource === 'string' && adfMeta.contextSource ? adfMeta.contextSource : (this.provider?.name ?? 'provider')
+    const standing = Array.isArray(adfMeta?.standingContext)
+      ? adfMeta.standingContext.filter((content): content is string => typeof content === 'string' && !this.recordedStandingContext.has(content))
+      : []
+    for (const content of standing) this.recordedStandingContext.add(content)
+    const events = Array.isArray(adfMeta?.contextInjections) ? adfMeta.contextInjections : []
+    for (const content of [...events, ...standing]) {
+      if (typeof content !== 'string' || !content) continue
+      const pcSeq = this.session.appendContextEntry(providerContextCategory(addedBy), content)
+      this.emitEvent({
+        type: 'context_injected',
+        payload: { category: 'provider_context', addedBy, content, ...(pcSeq !== undefined ? { seq: pcSeq } : {}) },
+        timestamp: Date.now()
+      })
+    }
   }
 
   /** Reset context-injection state after a loop clear. Re-snapshots injected
@@ -1378,6 +1410,7 @@ export class AgentExecutor extends EventEmitter {
     this.toolObservationEpoch++
     this.lastSystemPromptHash = undefined
     this.lastDynamicInstructions = undefined
+    this.recordedStandingContext.clear()
     this.currentDynamicInstructions = undefined
     this.dynamicTokenMemo = null
     // A rebuilt context must receive the current topology again, including
@@ -1410,8 +1443,6 @@ export class AgentExecutor extends EventEmitter {
     // Invalidate system prompt cache when config changes
     this.systemPromptCache = null
     this.toolSnapshotCache = null
-    // Invalidate tool cache so tool availability is recalculated
-    this.toolRegistry.clearCache()
     // Turning recovery off applies to an already-armed retry, not just the
     // next failure — the toggle means "stop retrying", now.
     if (config.recovery?.auto_retry === false) this.cancelScheduledRecovery('disabled')
@@ -1556,12 +1587,13 @@ export class AgentExecutor extends EventEmitter {
     // absorption token-savings (e.g. small-context/local models), toggle the
     // shell-absorbable tools' `visible` flag off — see isAbsorbedByShell for the
     // canonical set. Shell can still call them by name regardless of visibility.
+    const declarations = new Map(activeDeclarations.map(d => [d.name, d]))
     const tools = this.toolRegistry.getToolsForAgent(activeDeclarations)
     const schemas = tools.map(t => {
       const schema = t.toProviderFormat()
       const props = (schema.input_schema.properties ?? {}) as Record<string, unknown>
       props._reason = { type: 'string', description: 'Why you are calling this tool in ~10 words or less.' }
-      const decl = activeDeclarations.find(d => d.name === t.name)
+      const decl = declarations.get(t.name)
       const restricted = decl ? !!(decl.enabled && decl.restricted) : this.mcpServerIsRestricted(t.name)
       if (offersAsync(t.name, { mcp: t instanceof McpTool, restricted })) {
         props._async = { type: 'boolean', default: false, description: 'Run in background as a task. Returns a task_id immediately.' }
@@ -1578,15 +1610,23 @@ export class AgentExecutor extends EventEmitter {
       // guard set from the full enabled declaration list instead.
       schemas,
       enabledNames: new Set(activeDeclarations.filter(d => d.enabled).map(d => d.name)),
-      declarations: new Map(activeDeclarations.map(d => [d.name, d])),
+      declarations,
     }
-    // Measure the schemas exactly as returned (post _reason/_async mutation) —
-    // that serialized JSON is what ships with every request. Rebuild-only cost.
-    const { groups: toolGroups, totalTokens: toolsTotalTokens } = measureToolSchemas(
-      schemas.map((schema, i) => ({ schema, tool: tools[i] })),
-      (text) => this.countPromptTokens(text)
-    )
-    this.toolSnapshotCache = { updatedAt, snapshot, toolGroups, toolsTotalTokens }
+    // Include the final _reason/_async fields. The enclosing array only
+    // increases the byte bound. Never cache a second copy of the payload.
+    const counter = getTokenCounterService()
+    const provider = this.tokenizerProviderId()
+    const tokenizer = counter.resolveTokenizer(provider)
+    const json = JSON.stringify(schemas)
+    this.toolSnapshotCache = {
+      updatedAt, snapshot,
+      schemaHash: createHash('sha256').update(json).digest('hex'),
+      gptBytes: tokenizer === 'gpt' ? Buffer.byteLength(json) : undefined,
+      measurement: () => measureToolSchemas(
+        schemas.map((schema, i) => ({ schema, tool: tools[i] })),
+        text => counter.countToolSchemaTokens(text, provider, tokenizer)
+      ),
+    }
     return snapshot
   }
 
@@ -1595,10 +1635,6 @@ export class AgentExecutor extends EventEmitter {
   private tokenizerProviderId(): string {
     // Prefer the factory type (exact tokenizer family); the settings key is opaque.
     return this.provider?.providerType || this.provider?.providerId || this.config.model?.provider || 'unknown'
-  }
-
-  private countPromptTokens(text: string): number {
-    return getTokenCounterService().countTokens(text, this.tokenizerProviderId())
   }
 
   private countDynamicInstructionTokens(text: string | undefined): number {
@@ -1650,7 +1686,7 @@ export class AgentExecutor extends EventEmitter {
     const originLabel = this.config.id
       ? `hil:${this.config.name}:${this.config.id}`
       : `hil:${this.config.name}`
-    const approvalMeta = meta ?? this.buildApprovalMeta(name)
+    const approvalMeta = meta ?? this.buildApprovalMeta(name, undefined, input)
 
     // Create task: requires_authorization + executor_managed + pending_approval.
     // Persist the durable approval metadata (reason + protection, which carries
@@ -2091,7 +2127,9 @@ export class AgentExecutor extends EventEmitter {
       // `turn_id` on this turn's events: the API request's id when the
       // dispatch carries one (it survives an interrupt replay), else ours.
       const correlated = () => withTurn(dispatch.turnId ?? turnId, () => loop ? withLoop(loop, run) : run())
-      return await withSource(`agent:${turnId}`, this.config.id, correlated)
+      // Outside the tool call that set the turn off, if any: interrupting
+      // the agent that made it must not stop this turn's calls.
+      return await outsideToolCall(() => withSource(`agent:${turnId}`, this.config.id, correlated))
     } finally {
       this.activeTurnCount--
       if (dispatch.scope !== 'system') {
@@ -2167,15 +2205,7 @@ export class AgentExecutor extends EventEmitter {
    *  session still holds messages, or when the loop itself is empty. */
   private restoreSessionFromLoop(): boolean {
     if (this.session.getMessages().length > 0) return true
-    const loop = this.session.getWorkspace().getLoop()
-    if (loop.length === 0) return false
-    this.session.restoreMessages(loop.map(entry => ({
-      role: entry.role,
-      content: entry.content_json,
-      created_at: entry.created_at,
-      seq: entry.seq,
-    })))
-    return true
+    return this.session.restoreFromLoop() > 0
   }
 
   /**
@@ -2547,6 +2577,20 @@ export class AgentExecutor extends EventEmitter {
         this.deliverQueuedChatsAtTurnStart()
       }
 
+      // Claim the turn and persist its input before waiting for boot-time
+      // discovery. A Stop must still release this turn immediately.
+      const discovery = this.toolRegistry.initialDiscovery
+      if (discovery) {
+        const signal = this.abortController.signal
+        if (!signal.aborted) {
+          let release!: () => void
+          const stopped = new Promise<void>(resolve => { release = resolve })
+          signal.addEventListener('abort', release, { once: true })
+          try { await Promise.race([discovery, stopped]) }
+          finally { signal.removeEventListener('abort', release) }
+        }
+      }
+
       // Seed from the persisted context baseline (API-reported input+output of
       // the last call, or the post-compaction/clear estimate — see
       // ContextBaseline); fall back to a cheap char-based estimate when no
@@ -2712,7 +2756,7 @@ export class AgentExecutor extends EventEmitter {
         // in one step. Estimate the size of what is ABOUT to be sent and compact
         // *before* the call, instead of letting the provider 400 on it.
         {
-          const preflightTokens = this.estimatePreflightTokens(chatTokens, dynamicInstructions)
+          const preflightTokens = this.estimatePreflightTokens(chatTokens, dynamicInstructions, compactThreshold)
           // Surface the pre-flight estimate so the status bar reflects the
           // request that is about to go out — visible even if that request then
           // fails with a context_length error (the post-call response_metadata
@@ -2878,7 +2922,7 @@ export class AgentExecutor extends EventEmitter {
         if (response.stop_reason === 'max_tokens' && !response.content.some(b => (b.type === 'text' && b.text?.trim()) || b.type === 'tool_use')) {
           const limit = request.options.maxTokens
           const notice = `[System] The model reached the output limit${limit ? ` (${limit} tokens)` : ''} before replying — ` +
-            `its reasoning used it up. Raise Max tokens in the agent's model settings, or lower the reasoning effort.`
+            `its reasoning or an unfinished tool call used it up. Raise the output limit in the agent's model settings, or lower the reasoning effort.`
           try {
             this.session.getWorkspace().insertLog('warn', 'executor', 'output_limit_reached', null, notice.slice(0, 300))
           } catch { /* observability is never fatal */ }
@@ -2890,23 +2934,7 @@ export class AgentExecutor extends EventEmitter {
           })
         }
 
-        // Model input a provider added on its own (Claude Code's reminders:
-        // environment, date, account) — recorded so the loop shows everything
-        // the model received.
-        const adfMeta = response.providerMetadata?.adf as { contextInjections?: unknown; contextSource?: unknown } | undefined
-        const providerContext = adfMeta?.contextInjections
-        if (Array.isArray(providerContext)) {
-          const addedBy = typeof adfMeta?.contextSource === 'string' && adfMeta.contextSource ? adfMeta.contextSource : (this.provider?.name ?? 'provider')
-          for (const content of providerContext) {
-            if (typeof content !== 'string' || !content) continue
-            const pcSeq = this.session.appendContextEntry(providerContextCategory(addedBy), content)
-            this.emitEvent({
-              type: 'context_injected',
-              payload: { category: 'provider_context', addedBy, content, ...(pcSeq !== undefined ? { seq: pcSeq } : {}) },
-              timestamp: Date.now()
-            })
-          }
-        }
+        this.recordProviderContext(response.providerMetadata?.adf)
 
         // Record token usage
         const tokenUsageService = getTokenUsageService()
@@ -2944,7 +2972,9 @@ export class AgentExecutor extends EventEmitter {
         chatTokens = llmMetadata.input_tokens + llmMetadata.output_tokens
         this.writeContextBaseline(chatTokens, false)
 
-        // Emit response metadata so the renderer can patch streaming entries immediately.
+        // The renderer patches the entries just streamed. A fast final chunk
+        // can still be waiting for the batch timer when the provider finishes.
+        this.flushDeltaBuffer()
         // Full breakdown (cache read/write, reasoning) feeds the status-bar tooltip.
         this.emitEvent({
           type: 'response_metadata',
@@ -2984,9 +3014,6 @@ export class AgentExecutor extends EventEmitter {
           )
           this.noteCallFingerprint(assistantMsg.seq, callFingerprint)
           const assistantSeq = assistantMsg.seq
-          // Everything this response streamed reaches the renderer before its
-          // first tool call does; otherwise the last batch lands after the call.
-          this.flushDeltaBuffer()
 
           const toolResults: ContentBlock[] = []
           // Calls the renderer saw start, and calls still running in the
@@ -2998,8 +3025,15 @@ export class AgentExecutor extends EventEmitter {
           let ownerAnswered = false
           let needsCompaction = false
           let compactionInstructions: string | undefined
+          // Answer a call that never reaches the registry, so its tool.* pair is written here.
+          const refuse = (tb: typeof toolUseBlocks[number], content: string) => {
+            const result = { content, isError: true }
+            toolResults.push({ type: 'tool_result', tool_use_id: tb.id, content, is_error: true })
+            this.emitEvent({ type: 'tool_call_result', payload: { name: tb.name, id: tb.id, result }, timestamp: Date.now() })
+            this.emitSyntheticToolEvents(tb.name, tb.id, tb.input, result)
+          }
           for (const toolBlock of toolUseBlocks) {
-            if (this._interruptRestart || this._ownerStateTransitionRequested) break
+            if (this._interruptRestart || this._ownerStateTransitionRequested || this.getState() === 'stopped') break
 
             startedToolIds.add(toolBlock.id)
             this.emitEvent({
@@ -3013,71 +3047,18 @@ export class AgentExecutor extends EventEmitter {
               timestamp: Date.now()
             })
 
-            // Guard: reject tool calls not in the enabled set. Runs before the
-            // `ask` intercept so a disabled ask is refused like any other tool.
+            // Guard: reject tool calls not in the enabled set.
             if (!toolSnapshot.enabledNames.has(toolBlock.name)) {
-              toolResults.push({
-                type: 'tool_result',
-                tool_use_id: toolBlock.id,
-                content: `Tool "${toolBlock.name}" is not enabled. Check your agent configuration to enable it.`,
-                is_error: true
-              })
-              this.emitEvent({
-                type: 'tool_call_result',
-                payload: { name: toolBlock.name, id: toolBlock.id, result: { content: `Tool "${toolBlock.name}" is not enabled.`, isError: true } },
-                timestamp: Date.now()
-              })
-              this.emitSyntheticToolEvents(toolBlock.name!, toolBlock.id, toolBlock.input, {
-                content: `Tool "${toolBlock.name}" is not enabled.`, isError: true
-              })
+              refuse(toolBlock, `Tool "${toolBlock.name}" is not enabled. Check your agent configuration to enable it.`)
               continue
             }
 
-            // Ask tool: intercept and block until human responds
-            if (toolBlock.name === 'ask') {
-              const parsed = AskInputSchema.safeParse(toolBlock.input)
-              if (!parsed.success) {
-                const content = `Invalid ask input: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')}`
-                toolResults.push({ type: 'tool_result', tool_use_id: toolBlock.id, content, is_error: true })
-                this.emitEvent({
-                  type: 'tool_call_result',
-                  payload: { name: 'ask', id: toolBlock.id, result: { content, isError: true } },
-                  timestamp: Date.now()
-                })
-                this.emitSyntheticToolEvents('ask', toolBlock.id, toolBlock.input, { content, isError: true })
-                continue
-              }
-              const { questions } = parsed.data
-              const ask = this.requestAsk(questions)
-              const answers = await ask.answers
-              // The owner ended the turn while it asked: no answer came.
-              if (this._interruptRestart || this._ownerStateTransitionRequested) break
-              // Restore state after human responds
-              this.setState('tool_use')
-              // Answers are owner input awaiting a reply, like a chat; a form
-              // skipped entirely is not. Applied after this response is folded
-              // into the guard (below), since the answers came after it.
-              if (answers.some(a => a !== null)) ownerAnswered = true
-
-              const content = formatAskAnswers(questions, answers)
-              toolResults.push({
-                type: 'tool_result',
-                tool_use_id: toolBlock.id,
-                content,
-                is_error: false
-              })
-              this.emitEvent({
-                type: 'ask_response',
-                payload: { requestId: ask.requestId, result: content },
-                timestamp: Date.now()
-              })
-              this.emitEvent({
-                type: 'tool_call_result',
-                payload: { name: 'ask', id: toolBlock.id, result: { content, isError: false } },
-                timestamp: Date.now()
-              })
-              // `ask` is intercepted before the registry, so emit its tool.* pair here.
-              this.emitSyntheticToolEvents('ask', toolBlock.id, toolBlock.input, { content, isError: false })
+            // Arguments that never fully arrived: say so before anything asks the
+            // owner to approve the call. The output limit only cuts off the last block.
+            const inputRefusal = toolInputRefusal(toolBlock.name, toolBlock.input,
+              response.stop_reason === 'max_tokens' && toolBlock === response.content.at(-1))
+            if (inputRefusal) {
+              refuse(toolBlock, inputRefusal)
               continue
             }
 
@@ -3094,24 +3075,10 @@ export class AgentExecutor extends EventEmitter {
             // Determine restriction status
             const toolDecl = toolSnapshot.declarations.get(toolBlock.name)
             const mcpRestricted = !toolDecl && this.mcpServerIsRestricted(toolBlock.name)
-            let isRestricted = (toolDecl?.enabled && toolDecl?.restricted) || mcpRestricted
-
-            // sys_lambda targeting an authorized file requires HIL approval —
-            // authorized code has elevated privilege, so the user must approve it
-            if (toolBlock.name === 'sys_lambda' && !isRestricted) {
-              const lambdaInput = toolBlock.input as { source?: string } | undefined
-              if (lambdaInput?.source) {
-                const colonIdx = lambdaInput.source.lastIndexOf(':')
-                const afterColon = colonIdx > 0 && colonIdx < lambdaInput.source.length - 1
-                  ? lambdaInput.source.substring(colonIdx + 1) : null
-                const filePath = afterColon && /^[a-zA-Z_$][a-zA-Z0-9_$]*$/.test(afterColon)
-                  ? lambdaInput.source.substring(0, colonIdx) : lambdaInput.source
-                const workspace = this.session.getWorkspace()
-                if (workspace.isFileAuthorized(filePath)) {
-                  isRestricted = true
-                }
-              }
-            }
+            // Running or scheduling authorized code (sys_lambda, a timer's or a
+            // WebSocket's lambda) is the owner's call, like a restricted tool.
+            const runsAuthorizedCode = authorizedCodeIn(toolBlock.name, toolBlock.input, this.session.getWorkspace()) !== null
+            const isRestricted = (toolDecl?.enabled && toolDecl?.restricted) || mcpRestricted || runsAuthorizedCode
 
             // _async check BEFORE HIL — async restricted tools create a pending_approval task
             // and return immediately instead of blocking the loop
@@ -3122,13 +3089,7 @@ export class AgentExecutor extends EventEmitter {
             // reset that never happens.
             if (wantsAsync && LOOP_RESET_TOOLS.has(toolBlock.name)) {
               const refusal = loopResetRefusal(toolBlock.name, '_async')
-              toolResults.push({ type: 'tool_result', tool_use_id: toolBlock.id, content: refusal, is_error: true })
-              this.emitEvent({
-                type: 'tool_call_result',
-                payload: { name: toolBlock.name, id: toolBlock.id, result: { content: refusal, isError: true } },
-                timestamp: Date.now()
-              })
-              this.emitSyntheticToolEvents(toolBlock.name!, toolBlock.id, toolBlock.input, { content: refusal, isError: true })
+              refuse(toolBlock, refusal)
               continue
             }
             // Honored only where it is offered (offersAsync). Elsewhere the call
@@ -3155,7 +3116,7 @@ export class AgentExecutor extends EventEmitter {
               if (asyncTask) this.onTaskCreated?.(asyncTask)
 
               // When approved, execute the tool asynchronously
-              const asyncMeta = this.buildApprovalMeta(toolBlock.name!)
+              const asyncMeta = this.buildApprovalMeta(toolBlock.name!, undefined, cleanInput)
               const asyncToolUseId = toolBlock.id
               // It waits on the owner without holding the agent, like an
               // approval raised beside the turn: a chat that ends another
@@ -3227,7 +3188,7 @@ export class AgentExecutor extends EventEmitter {
             if (isRestricted) {
               const hilResult = await this.requestHilApproval(toolBlock.name, toolBlock.input)
               hilTaskId = hilResult.taskId
-              if (!hilResult.approved && (this._interruptRestart || this._ownerStateTransitionRequested)) {
+              if (!hilResult.approved && (this._interruptRestart || this._ownerStateTransitionRequested || this.getState() === 'stopped')) {
                 // Nobody rejected it: the owner ended the turn. The call gets
                 // the interrupted result below, and its task says why.
                 this.session.getWorkspace().updateTaskStatus(hilTaskId, 'denied', undefined, 'Turn interrupted')
@@ -3246,21 +3207,7 @@ export class AgentExecutor extends EventEmitter {
                   // on_task_complete triggers are only needed for async tools where the agent doesn't have inline context.
                 }
                 // User/lambda rejected — push an error result and skip execution
-                toolResults.push({
-                  type: 'tool_result',
-                  tool_use_id: toolBlock.id,
-                  content: rejectionMsg,
-                  is_error: true
-                })
-                this.emitEvent({
-                  type: 'tool_call_result',
-                  payload: { name: toolBlock.name, id: toolBlock.id, result: { content: rejectionMsg, isError: true } },
-                  timestamp: Date.now()
-                })
-                // Denied before execution — the registry never saw this call.
-                this.emitSyntheticToolEvents(toolBlock.name!, toolBlock.id, toolBlock.input, {
-                  content: rejectionMsg, isError: true
-                })
+                refuse(toolBlock, rejectionMsg)
                 // on_tool_call: notify observers of the denial
                 if (this.matchesToolCallTrigger(toolBlock.name)) {
                   const argsStr = JSON.stringify(toolBlock.input ?? {})
@@ -3310,14 +3257,22 @@ export class AgentExecutor extends EventEmitter {
             // Snapshot file content before tool execution for diff computation
             const preWriteContent = this.snapshotBeforeWrite(toolBlock.name, toolBlock.input)
 
-            let rawResult: ToolResult
+            let rawResult: ToolResult | null
             try {
-              const ran = await this.runTurnTool(toolBlock.name!, toolBlock.input, this.session.getWorkspace(), toolBlock.id)
-              if (!ran) {
-                abandonedToolIds.add(toolBlock.id)
-                break
+              if (toolBlock.name === 'ask') {
+                // `ask` passes every gate above like any tool; only its run
+                // differs: it blocks on the owner instead of the registry.
+                const asked = await this.runAsk(toolBlock.id, toolBlock.input)
+                // Answers are owner input awaiting a reply, like a chat; a form
+                // skipped entirely is not. Applied after this response is folded
+                // into the guard (below), since the answers came after it.
+                if (asked?.answered) ownerAnswered = true
+                rawResult = asked?.result ?? null
+              } else {
+                rawResult = await this.runTurnTool(toolBlock.name!, toolBlock.input, this.session.getWorkspace(), toolBlock.id)
+                // Still running in the registry, which reports its own end.
+                if (!rawResult) abandonedToolIds.add(toolBlock.id)
               }
-              rawResult = ran
             } catch (toolError) {
               // Abort/quit mid-batch: persist the results already computed
               // before propagating. Discarding them leaves the assistant
@@ -3326,6 +3281,12 @@ export class AgentExecutor extends EventEmitter {
               // effects) as having an unknown outcome.
               this.commitPartialToolResults(toolUseBlocks, toolResults)
               throw toolError
+            }
+            // The turn ended (interrupt, stop, owner state change) before the
+            // call did. An approved call's task ends with it.
+            if (!rawResult) {
+              if (hilTaskId) this.session.getWorkspace().updateTaskStatus(hilTaskId, 'failed', undefined, 'Turn interrupted')
+              break
             }
 
             // Protection denial → HIL override approval. On approve the exact
@@ -3476,7 +3437,7 @@ export class AgentExecutor extends EventEmitter {
 
           // On interrupt restart, an owner state transition or a stop that cut a call off: add placeholder results for unexecuted
           // tool_use blocks (API requires every tool_use to have a corresponding tool_result)
-          if (this._interruptRestart || this._ownerStateTransitionRequested || abandonedToolIds.size > 0) {
+          if (this._interruptRestart || this._ownerStateTransitionRequested || this.getState() === 'stopped' || abandonedToolIds.size > 0) {
             const executedIds = new Set(
               toolResults
                 .filter((r): r is ContentBlock & { type: 'tool_result' } => r.type === 'tool_result')
@@ -4171,6 +4132,8 @@ export class AgentExecutor extends EventEmitter {
     try {
       checkpoint = JSON.parse(raw) as TurnCheckpointRecord
     } catch {
+      // A notice would make an otherwise cold session look hydrated.
+      this.restoreSessionFromLoop()
       workspace.setMeta(this.turnCheckpointKey(), JSON.stringify({
         id: nanoid(10),
         status: 'interrupted',
@@ -4202,6 +4165,8 @@ export class AgentExecutor extends EventEmitter {
 
     if (checkpoint.status !== 'in_progress') return null
 
+    // Restore before appending the recovery notice, as for a corrupt record.
+    this.restoreSessionFromLoop()
     const recovered: TurnCheckpointRecord = {
       ...checkpoint,
       status: 'interrupted',
@@ -4261,6 +4226,9 @@ export class AgentExecutor extends EventEmitter {
     const counts = { running: 0, awaitingApproval: 0, reopened: 0 }
     try {
       for (const task of workspace.getTasksByStatus('running')) {
+        // Still tracked: a run from before a restart in this process, aborted
+        // and not returned yet. It writes its own row when it returns.
+        if (workspace.hasTaskRun(task.id)) continue
         workspace.updateTaskStatus(
           task.id, 'failed', undefined,
           'Orphaned: the runtime restarted before this task reported. Outcome unknown.',
@@ -4339,7 +4307,7 @@ export class AgentExecutor extends EventEmitter {
     const protection = task.approval_meta?.reason === 'protection'
     const meta = protection
       ? this.buildApprovalMeta(task.tool, task.approval_meta?.protection as ProtectionDenial | undefined)
-      : this.buildApprovalMeta(task.tool)
+      : this.buildApprovalMeta(task.tool, undefined, input)
     this.besideTurnHilTasks.add(task.id)
     this.trackPendingHilTask(task.id, {
       resolve: (r) => {
@@ -5157,6 +5125,8 @@ export class AgentExecutor extends EventEmitter {
    * (`_async`) — a task keeps the shaped text; it has no place for mediaBlocks.
    */
   private shapeToolResult(toolName: string, rawResult: ToolResult): { result: ToolResult; mediaBlocks: ContentBlock[]; eventImageUrl?: string } {
+    // Ask answers are the owner's words, uncapped like a chat message.
+    if (toolName === 'ask') return { result: rawResult, mediaBlocks: [] }
     // Extract multimodal blocks — from fs_read binary content or MCP media responses.
     // Every extractor and filter below reads the same JSON body, so it is
     // parsed once here and handed over (a 5 MB base64 payload used to be
@@ -5677,7 +5647,7 @@ export class AgentExecutor extends EventEmitter {
    * (huge) input count, which would falsely re-trigger compaction and destroy
    * the turn it just preserved.
    */
-  private estimatePreflightTokens(baselineTokens: number, dynamicInstructions?: string): number {
+  private estimatePreflightTokens(baselineTokens: number, dynamicInstructions?: string, threshold = 0): number {
     const estimated = this.estimateRequestMessageTokens()
     // Fixed overhead (system prompt + tool schemas + this turn's dynamic
     // instructions) goes on the char-estimate side ONLY: baselineTokens is the
@@ -5685,24 +5655,35 @@ export class AgentExecutor extends EventEmitter {
     // adding it there would double-count. This makes big-toolset agents compact
     // earlier than the old message-only estimate did, which is correct: the
     // real request was always that big (~40k larger for MCP-heavy agents).
-    const overhead = this.getFixedOverheadTokens() +
-      this.countDynamicInstructionTokens(dynamicInstructions)
-    return Math.max(baselineTokens, estimated + overhead)
+    const headroom = baselineTokens < threshold ? threshold - estimated : 0
+    return Math.max(baselineTokens, estimated + this.getRequestOverheadTokens(dynamicInstructions, headroom))
   }
 
-  /**
-   * Cached fixed per-request overhead: system prompt + tool schema tokens.
-   * Warms both caches when cold (the first preflight of a session runs before
-   * buildToolSnapshot); on warm caches this is two field reads. Measurement
-   * must never break the turn, so builder failures degrade to 0.
-   */
-  private getFixedOverheadTokens(): number {
+  private measureTools() {
+    const cache = this.toolSnapshotCache
+    if (!cache) return undefined
+    if (typeof cache.measurement === 'function') cache.measurement = cache.measurement()
+    return cache.measurement
+  }
+
+  private getRequestOverheadTokens(dynamicInstructions?: string, headroom = 0): number {
     try {
       this.buildSystemPrompt()
       this.buildToolSnapshot()
     } catch { /* overhead measurement must never break the loop */ }
-    return (this.systemPromptCache?.promptTokens ?? 0) +
-      (this.toolSnapshotCache?.toolsTotalTokens ?? 0)
+    const prompt = this.systemPromptCache
+    const tools = this.toolSnapshotCache
+    // GPT BPE starts with at most one token per UTF-8 byte. Skip loading the
+    // vocabulary only when even that upper bound cannot trigger compaction.
+    // The smaller estimate is for the provisional status event alone.
+    if (prompt?.gptBytes !== undefined && tools?.gptBytes !== undefined &&
+        typeof tools.measurement === 'function' && headroom > 0 &&
+        getTokenCounterService().resolveTokenizer(this.tokenizerProviderId()) === 'gpt') {
+      const bytes = prompt.gptBytes + tools.gptBytes + Buffer.byteLength(dynamicInstructions ?? '')
+      if (bytes < headroom) return Math.ceil(bytes / 4)
+    }
+    return (prompt?.promptTokens ?? 0) + (this.measureTools()?.totalTokens ?? 0) +
+      this.countDynamicInstructionTokens(dynamicInstructions)
   }
 
   /** adf_loop seq of the interrupted output the current turn saved, until its turn_complete names it. */
@@ -5731,6 +5712,35 @@ export class AgentExecutor extends EventEmitter {
       // A closing workspace (stop) must not turn the save into a turn error.
       return undefined
     }
+  }
+
+  /**
+   * Run an `ask` call: show the form and wait for the owner. Null when the
+   * turn ended (interrupt, stop) instead of an answer arriving. The registry never sees an
+   * ask, so its tool.* pair is emitted here.
+   */
+  private async runAsk(toolUseId: string, input: unknown): Promise<{ result: ToolResult; answered: boolean } | null> {
+    const parsed = AskInputSchema.safeParse(input)
+    if (!parsed.success) {
+      const content = `Invalid ask input: ${parsed.error.issues.map((i) => `${i.path.join('.') || 'input'}: ${i.message}`).join('; ')}`
+      this.emitSyntheticToolEvents('ask', toolUseId, input, { content, isError: true })
+      return { result: { content, isError: true }, answered: false }
+    }
+    const { questions } = parsed.data
+    const ask = this.requestAsk(questions)
+    const answers = await ask.answers
+    // A Stop drains the form with no answers: it ends the call, as an
+    // interrupt does, and must not be overwritten by the state below.
+    if (this._interruptRestart || this._ownerStateTransitionRequested || this.getState() === 'stopped') return null
+    this.setState('tool_use')
+    const content = formatAskAnswers(questions, answers)
+    this.emitEvent({
+      type: 'ask_response',
+      payload: { requestId: ask.requestId, result: content },
+      timestamp: Date.now()
+    })
+    this.emitSyntheticToolEvents('ask', toolUseId, input, { content, isError: false })
+    return { result: { content, isError: false }, answered: answers.some(a => a !== null) }
   }
 
   /**
@@ -5891,6 +5901,15 @@ export class AgentExecutor extends EventEmitter {
       const transcript = fitted.transcript
       compactionTranscriptChars = transcript.length
       compactionInputTokens = fitted.inputTokens
+      // The log row is the file's record of the compaction prompt text sent
+      // (spec §1.5) and of the loop range it summarized.
+      let seqFirst: number | undefined
+      let seqLast: number | undefined
+      for (const m of sourceMessages) {
+        if (m.seq == null) continue
+        seqFirst = Math.min(seqFirst ?? m.seq, m.seq)
+        seqLast = Math.max(seqLast ?? m.seq, m.seq)
+      }
       try {
         workspace.insertLog('info', 'runtime', 'compaction_input', summarizer.modelId,
           `Prepared ${compactionInputTokens} input tokens; omitted ${fitted.omittedCharacters} transcript characters`, {
@@ -5900,6 +5919,9 @@ export class AgentExecutor extends EventEmitter {
             transcript_chars: compactionTranscriptChars,
             omitted_characters: fitted.omittedCharacters,
             max_output_tokens: compactionMaxTokens,
+            system_prompt: this.compactionPrompt,
+            ...(opts?.instructions ? { instructions: opts.instructions } : {}),
+            ...(seqFirst != null ? { seq_first: seqFirst, seq_last: seqLast } : {}),
           })
       } catch { /* observability is never fatal */ }
 
@@ -5910,7 +5932,6 @@ export class AgentExecutor extends EventEmitter {
           content: buildCompactionUserMessage(transcript, entryCount, opts?.instructions)
         }],
         maxTokens: compactionMaxTokens,
-        temperature: 0.3,
         signal: this.abortController?.signal,
         oneShot: true
       }, undefined, summarizer)
@@ -6543,7 +6564,6 @@ export class AgentExecutor extends EventEmitter {
       const identityLines = [`Your name is "${this.config.name}".`]
       if (this.config.model?.provider) identityLines.push(`Provider: ${this.config.model.provider}.`)
       if (this.config.model?.model_id) identityLines.push(`Model: ${this.config.model.model_id}.`)
-      if (this.config.id) identityLines.push(`DID: ${this.config.id}.`)
       runtimeBlocks.push(`## Your Identity\n\n${identityLines.join(' ')}`)
 
       // Inner loops — main only. A side loop gets its own preamble through
@@ -6596,17 +6616,19 @@ export class AgentExecutor extends EventEmitter {
       const autonomousSuffix = this.autonomousSuffix()
       cachedPrompt = this.resolveFilePlaceholders(parts.join(SEP)) + (bare ? '' : autonomousSuffix)
 
-      // Token measurement rides the rebuild — real tokenizers are too costly
-      // per turn.
-      const countTokens = getTokenCounterService().bindTokenizer(this.tokenizerProviderId())
-      const promptTokens = countTokens(cachedPrompt)
+      const counter = getTokenCounterService()
+      const provider = this.tokenizerProviderId()
+      const countTokens = counter.bindTokenizer(provider)
+      let promptTokens: number | undefined
       const snapshot = this.injectedFileSnapshots ?? new Map<string, string>()
 
       this.systemPromptCache = {
         injectedFilesHash,
         configHash,
         cachedPrompt,
-        promptTokens,
+        gptBytes: counter.resolveTokenizer(provider) === 'gpt' ? Buffer.byteLength(cachedPrompt) : undefined,
+        promptHash: createHash('sha256').update(cachedPrompt).digest('hex'),
+        get promptTokens() { return promptTokens ??= countTokens(cachedPrompt) },
         diagnostics: () => {
           const workspace = this.session.getWorkspace()
           // Price every layer in its rendered form. Off-mode placeholder
@@ -6681,18 +6703,18 @@ export class AgentExecutor extends EventEmitter {
     // 'none' → 'soft' (15k before threshold) → 'imminent' (5k before threshold).
     if (di?.context_warning !== false && this.toolRegistry.get('loop_compact')) {
       const tokensUntilThreshold = compactThreshold - chatTokens
-      const warningVars = {
+      const warningVars = () => ({
         chat_tokens: chatTokens.toLocaleString(),
         threshold: compactThreshold.toLocaleString(),
         tokens_until: tokensUntilThreshold.toLocaleString(),
-      }
+      })
       if (tokensUntilThreshold <= 5000 && tokensUntilThreshold > 0 && this.compactionWarningTier !== 'imminent') {
         this.compactionWarningTier = 'imminent'
-        const warning = this.dynamicPrompt('dyn_context_warning_imminent', warningVars)
+        const warning = this.dynamicPrompt('dyn_context_warning_imminent', warningVars())
         if (warning) parts.push(warning)
       } else if (tokensUntilThreshold <= 15000 && tokensUntilThreshold > 5000 && this.compactionWarningTier === 'none') {
         this.compactionWarningTier = 'soft'
-        const warning = this.dynamicPrompt('dyn_context_warning_soft', warningVars)
+        const warning = this.dynamicPrompt('dyn_context_warning_soft', warningVars())
         if (warning) parts.push(warning)
       }
     }

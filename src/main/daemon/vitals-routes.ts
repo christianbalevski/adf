@@ -15,6 +15,7 @@ import { overlayLiveStates } from '../services/agent-vitals'
 import { toDisplayState } from '../../shared/utils/display-state'
 import type { RuntimeAgentRef, RuntimeLiveAgent } from '../runtime/runtime-service'
 import { canonicalizePath } from '../utils/tracked-paths'
+import { listAdfFilesCached, scanAdfFiles } from '../utils/adf-file-scan'
 import type { MeshAgentStatus } from '../../shared/types/ipc.types'
 import { maxDepthOf, storedDirs, type TrackedDirsSettings } from './tracked-dirs'
 
@@ -30,7 +31,6 @@ export interface VitalsRuntime {
   /** A running agent or an open document (D4); vitals read either from its file. */
   getAgentOrDocument?(agentId: string): RuntimeAgentRef | undefined
   listLiveAgents(): RuntimeLiveAgent[]
-  scanAdfFilesAsync(dirs: string[], maxDepth?: number): Promise<string[]>
 }
 
 export interface DaemonVitalsSources {
@@ -54,13 +54,18 @@ export function createDaemonVitalsDeps(src: DaemonVitalsSources): AgentVitalsDep
     agents.map((a) => ({ filePath: a.filePath, state: toDisplayState(a.executorState) }))
   const meshAgents = (states: ReturnType<typeof liveStates>) =>
     src.mesh?.isEnabled() ? overlayLiveStates(src.mesh.getAgentStatuses(), states) : []
-  const workspaces = (agents = live()) => agents.map((a) => ({ filePath: a.filePath, workspace: a.workspace }))
+  const workspaces = (agents = live()) => agents.map((a) => ({
+      filePath: a.filePath,
+      workspace: a.workspace,
+      getConfig: a.getConfig,
+      changeStamp: () => a.workspace.getDatabase().changeStamp(),
+    }))
   return {
     isMeshRunning: () => !!src.mesh?.isEnabled(),
     getLiveMeshAgents: () => src.mesh?.isEnabled() ? meshAgents(liveStates()) : [],
     getTrackedDirectories: () => (src.settings ? storedDirs(src.settings) : []),
     getMaxScanDepth: () => (src.settings ? maxDepthOf(src.settings) : 5),
-    listAdfFiles: (dir, maxDepth) => src.runtime.scanAdfFilesAsync([dir], maxDepth),
+    listAdfFiles: listAdfFilesCached,
     getContextGauge: (filePath) => {
       const key = canon(filePath)
       return live().find((a) => canon(a.filePath) === key)?.getContextGauge()
@@ -72,11 +77,14 @@ export function createDaemonVitalsDeps(src: DaemonVitalsSources): AgentVitalsDep
       const agents = live()
       const states = liveStates(agents)
       const byPath = new Map<string, RuntimeLiveAgent>()
+      const canonicalPaths = new Map<string, string>()
       for (const agent of agents) {
         const path = canon(agent.filePath)
+        canonicalPaths.set(agent.filePath, path)
         if (!byPath.has(path)) byPath.set(path, agent)
       }
       return {
+        canonicalPaths,
         meshAgents: meshAgents(states),
         liveExecStates: states,
         openWorkspaces: workspaces(agents),
@@ -100,10 +108,9 @@ async function resolveVitalsFile(
   const loaded = runtime.getAgentOrDocument?.(id) ?? runtime.getAgent(id)
   if (loaded) return { filePath: loaded.filePath }
   if (!settings) return undefined
-  const files = await runtime.scanAdfFilesAsync(storedDirs(settings), maxDepthOf(settings))
   let byHandle: string | undefined
-  for (const filePath of files) {
-    const meta = vitals.peekFleetMetaCached(filePath)
+  for (const filePath of await scanAdfFiles(storedDirs(settings), maxDepthOf(settings))) {
+    const meta = await vitals.peekFleetMetaCached(filePath)
     if (!meta) continue
     if (meta.agentId === id) return { filePath }
     if (!byHandle && meta.handle === id) byHandle = filePath

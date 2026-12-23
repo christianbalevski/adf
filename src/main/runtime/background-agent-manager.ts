@@ -12,6 +12,7 @@ import { findApprovalHolder } from './approval-holder'
 import { MAIN_LOOP } from '../adf/derive-loop-config'
 import { unlockWorkspaceEnvelopes } from './identity-provisioner'
 import { AdfDatabase } from '../adf/adf-database'
+import { scanAdfFiles } from '../utils/adf-file-scan'
 import { isConfigReviewed } from '../services/agent-review'
 import { ToolRegistry } from '../tools/tool-registry'
 import { SysCodeTool, SysLambdaTool, NpmInstallTool, NpmUninstallTool, SysGetConfigTool, SysFetchTool, FsTransferTool, ComputeExecTool, StreamBindTool, StreamUnbindTool, StreamBindingsTool, McpInstallTool, McpRestartTool, McpUninstallTool, buildToolDiscovery, type McpConnectOutcome } from '../tools/built-in'
@@ -46,7 +47,7 @@ import { buildOAuthProviderFactory, gateInteractiveOAuthSignIn } from '../servic
 import { PodmanStdioTransport } from '../services/podman-stdio-transport'
 import { containerLinkedFileReader } from '../services/mcp-linked-files'
 import { shouldContainerize, shouldIsolate, isServerForceShared, type ComputeSettings } from '../services/container-routing'
-import { prepareMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
+import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
 import { syncDiscoveredMcpTools } from '../services/mcp-tool-sync'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations, withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
 import { adapterCredentialsLocked, createLockedCredentialsAdapter, describeHostEnv, detectLockedEnvelopes } from './agent-runtime-builder'
@@ -62,7 +63,6 @@ import { mapWithConcurrency, withDeadline } from '../utils/concurrency'
 import { toDisplayState } from '../../shared/utils/display-state'
 import { AGENT_LEASED_CODE, processAgentLeases } from './agent-lease'
 import { applyBackgroundEvent, countActiveLoops, type BackgroundMappedEvent } from './background-event-mapping'
-import { inboxSnapshot } from './inbox-snapshot'
 import { liveExecutionTimeout } from './live-execution-timeout'
 
 /** Max agents starting concurrently during the boot autostart scan. */
@@ -596,10 +596,7 @@ export class BackgroundAgentManager extends EventEmitter {
       }
 
       const session = new AgentSession(workspace)
-      const existingLoop = workspace.getLoop()
-      if (existingLoop.length > 0) {
-        session.restoreMessages(existingLoop.map(e => ({ role: e.role, content: e.content_json, created_at: e.created_at, seq: e.seq })))
-      }
+      session.restoreFromLoop()
 
       await this.setupManagedAgent(filePath, config as AgentConfig, workspace, session, derivedKey, lockedEnvelopes.length > 0)
 
@@ -886,52 +883,17 @@ export class BackgroundAgentManager extends EventEmitter {
    */
   async autostartFromDirectories(trackedDirs: string[], maxDepth = 5): Promise<void> {
     RuntimeGate.resume()
-    const { readdirSync, realpathSync } = await import('fs')
-
-    const collectAdfFiles = (dir: string, depth: number): string[] => {
-      if (depth > maxDepth) return []
-      const results: string[] = []
-      try {
-        const entries = readdirSync(dir, { withFileTypes: true })
-        for (const entry of entries) {
-          const full = join(dir, entry.name)
-          if (entry.isFile() && entry.name.endsWith('.adf')) {
-            results.push(full)
-          } else if (entry.isDirectory() && !entry.name.startsWith('.') && entry.name !== 'node_modules') {
-            results.push(...collectAdfFiles(full, depth + 1))
-          }
-        }
-      } catch { /* skip unreadable dirs */ }
-      return results
-    }
-
-    // Deduplicate by resolved path — tracked directories may overlap
-    const seen = new Set<string>()
-    const uniqueFiles: string[] = []
-    for (const dir of trackedDirs) {
-      for (const file of collectAdfFiles(dir, 0)) {
-        let resolved: string
-        try { resolved = realpathSync.native(file) } catch { resolved = file }
-        if (!seen.has(resolved)) {
-          seen.add(resolved)
-          uniqueFiles.push(file)
-        }
-      }
-    }
+    // Real paths, so these events pair with the started/failed events the
+    // start path emits (which uses canonical paths throughout).
+    const files = await scanAdfFiles(trackedDirs, maxDepth)
 
     // Announce every autostart candidate up front: even with bounded-parallel
     // starts each agent can take a while, and the sidebar should show which
-    // agents are queued to start from the moment the app boots. Candidate keys
-    // are canonicalized so these events pair with the started/failed events
-    // the start path emits (which uses canonical paths throughout).
-    const candidates = new Set(
-      uniqueFiles
-        .map((filePath) => this.canonicalPath(filePath))
-        .filter((filePath) => {
-          const peek = AdfDatabase.peekBootStatus(filePath)
-          return !!peek && peek.autostart && !peek.hasEncryptedIdentity
-        })
-    )
+    // agents are queued to start from the moment the app boots.
+    const candidates = new Set(files.filter((filePath) => {
+      const peek = AdfDatabase.peekBootStatus(filePath)
+      return !!peek && peek.autostart && !peek.hasEncryptedIdentity
+    }))
     for (const filePath of candidates) {
       this.emitEvent({ type: 'agent_starting', payload: { filePath }, timestamp: Date.now() })
     }
@@ -939,13 +901,12 @@ export class BackgroundAgentManager extends EventEmitter {
     // Bounded parallel start — the strictly serial loop multiplied per-agent
     // I/O into ~30s boots. tryAutostart never throws and dedups via the
     // agents map, so settled results need no extra handling here.
-    await mapWithConcurrency(uniqueFiles, AUTOSTART_CONCURRENCY, async (filePath) => {
-      const canonical = this.canonicalPath(filePath)
-      const started = await this.tryAutostart(canonical)
+    await mapWithConcurrency(files, AUTOSTART_CONCURRENCY, async (filePath) => {
+      const started = await this.tryAutostart(filePath)
       // Clear the queued spinner for candidates that were skipped (review
       // gate, already running) — startAgent's own failure path covers errors.
-      if (!started && candidates.has(canonical)) {
-        this.emitEvent({ type: 'agent_start_failed', payload: { filePath: canonical }, timestamp: Date.now() })
+      if (!started && candidates.has(filePath)) {
+        this.emitEvent({ type: 'agent_start_failed', payload: { filePath }, timestamp: Date.now() })
       }
     })
   }
@@ -1228,14 +1189,6 @@ export class BackgroundAgentManager extends EventEmitter {
       // Live: a compute change the agent makes mid-run applies on its next call.
       const liveComputeCaps = liveComputeCapabilities(bgComputeCaps, () => workspace.getAgentConfig(), computeInputs, filePath)
 
-      if (bgComputeCaps.hasIsolated && this.podmanService) {
-        this.podmanService.ensureIsolatedRunning(config.name, config.id, config.compute?.packages?.pip, filePath, config.compute?.browser !== false)
-          .then(() => this.podmanService!.ensureWorkspace(bgComputeCaps.isolatedContainerName!, '/workspace'))
-          .catch((err) => {
-            console.warn(`[Compute] Isolated container for ${config.name} is not ready:`, err instanceof Error ? err.message : err)
-          })
-      }
-
       agentToolRegistry.register(new FsTransferTool(this.podmanService ?? null, liveComputeCaps))
       agentToolRegistry.register(new ComputeExecTool(this.podmanService ?? null, liveComputeCaps, liveExecutionTimeout(workspace)))
 
@@ -1391,21 +1344,16 @@ export class BackgroundAgentManager extends EventEmitter {
         // Fail plainly — never silently fall back to host execution when
         // routing decided this server must be containerized.
         const podman = this.podmanService
-        const podmanBin = await prepareMcpContainer(podman, connCfg.name, () => isolated
-          ? podman.ensureIsolatedRunning(freshConfig.name, freshConfig.id, freshConfig.compute?.packages?.pip)
-          : podman.ensureRunning(),
-        ).catch((err: unknown) => {
+        const podmanBin = await prepareAgentMcpContainer(podman, connCfg.name, isolated, freshConfig, filePath).catch((err: unknown) => {
           if (err instanceof ComputeUnavailableError) mgr.markFailed(serverCfg, err.message, 'needs_compute')
           throw err
         })
         const { isolatedContainerName } = await import('../services/podman.service')
         const containerName = isolated ? isolatedContainerName(freshConfig.name, freshConfig.id) : 'adf-mcp'
-        try { await this.podmanService.ensureWorkspace(containerName, containerWorkspacePath(isolated, freshConfig.id)) } catch { /* ignore */ }
-        try { await this.podmanService.ensureWorkspace(containerName, containerAgentHome(isolated, freshConfig.id)) } catch { /* ignore */ }
         // Materialize stored credential files into the server's home before spawn.
         const agentHome = containerAgentHome(isolated, freshConfig.id)
         const serverHome = mcpServerContainerHome(connCfg, agentHome)
-        if (serverHome !== agentHome) { try { await this.podmanService.ensureWorkspace(containerName, serverHome) } catch { /* ignore */ } }
+        try { await this.podmanService.ensureWorkspace(containerName, serverHome) } catch { /* best effort */ }
         await materializeCredentialFiles(
           credFiles,
           connCfg,
@@ -1415,7 +1363,7 @@ export class BackgroundAgentManager extends EventEmitter {
           // Browser-dependent MCP servers need the container's browser
           // runtime env — parity with the Studio foreground connect path.
           let browserEnv: Record<string, string> = {}
-          try { browserEnv = await this.podmanService.getBrowserRuntimeEnv() } catch { /* best effort */ }
+          try { browserEnv = await this.podmanService.getBrowserRuntimeEnv(containerName) } catch { /* best effort */ }
           connectOptions = {
             externalTransport: new PodmanStdioTransport({
               podmanBin,
@@ -1521,9 +1469,7 @@ export class BackgroundAgentManager extends EventEmitter {
         if (this.podmanService && willContainerize) {
           const isolated = shouldIsolate(freshConfig) && !isServerForceShared(cfg)
           const podman = this.podmanService
-          const podmanBin = await prepareMcpContainer(podman, cfg.name, () => isolated
-            ? podman.ensureIsolatedRunning(freshConfig.name, freshConfig.id, freshConfig.compute?.packages?.pip)
-            : podman.ensureRunning()).catch((err: unknown) => {
+          const podmanBin = await prepareAgentMcpContainer(podman, cfg.name, isolated, freshConfig, filePath).catch((err: unknown) => {
             if (err instanceof ComputeUnavailableError) mgr.markFailed(cfg, err.message, 'needs_compute')
             throw err
           })
@@ -1757,9 +1703,9 @@ export class BackgroundAgentManager extends EventEmitter {
       {
         name: 'compute-registration',
         stop: async () => {
-          if (!this.podmanService || !config.compute?.enabled) return
+          if (!this.podmanService) return
           this.podmanService.unregisterAgent(config.id)
-          await this.podmanService.stopIsolated(config.name, config.id).catch(() => {})
+          await this.podmanService.releaseIsolated(config.name, config.id).catch(() => {})
         },
       },
       {
@@ -1894,10 +1840,7 @@ export class BackgroundAgentManager extends EventEmitter {
         this.reconcileAgentAdapters(adapterManager, updatedConfig, workspace, derivedKey)
       },
       onAutostartChild: async (childPath) => this.startAgent(childPath),
-      onAdapterInbound: (adapterType) => {
-        this.emit('adapter_inbound', { filePath, type: adapterType })
-        this.emit('inbox_updated', { filePath, inbox: inboxSnapshot(workspace) })
-      },
+      onAdapterInbound: (adapterType) => this.emit('adapter_inbound', { filePath, type: adapterType }),
       onEvent: (event) => {
         if (!this.agents.has(filePath)) return
         // Same mapping as the adopt path above.
@@ -2047,9 +1990,7 @@ export class BackgroundAgentManager extends EventEmitter {
    *  reset. No-op unless the session is empty while the loop has history. */
   private rehydrateSessionIfEmpty(managed: BackgroundManagedAgent): void {
     if (managed.session.getMessages().length > 0) return
-    const loop = managed.workspace.getLoop()
-    if (loop.length === 0) return
-    managed.session.restoreMessages(loop.map(e => ({ role: e.role, content: e.content_json, created_at: e.created_at, seq: e.seq })))
+    managed.session.restoreFromLoop()
   }
 
   /** Emit a mapped executor/host event, `adf_file_created` included (ipc/index.ts refreshes tracked directories from it). */

@@ -29,7 +29,7 @@
 import type { CommandHandler, CommandContext, CommandResult } from './types'
 import type { ArgumentNode } from '../parser/ast'
 import { ok, err } from './types'
-import { LOOP_RESET_TOOLS, loopResetRefusal } from '../../built-in/loop-reset-tools'
+import { LOOP_RESET_TOOLS, TURN_ONLY_TOOLS, loopResetRefusal } from '../../built-in/loop-reset-tools'
 
 /** Static string value of an arg node, or null when it depends on runtime
  *  state (variables / substitutions). Quoted args made only of literal parts
@@ -59,6 +59,8 @@ const adfHandler: CommandHandler = {
     '- adf_shell cannot be invoked through adf (recursion) — run the command directly.',
     '- loop_compact / loop_clear cannot be invoked through adf — they only take effect',
     '  as direct tool calls; call them as tools instead.',
+    '- say / ask cannot be invoked through adf — they belong to your own turn; call them',
+    '  as tools instead.',
   ].join('\n'),
   category: 'general',
   resolvedTools: [],
@@ -98,6 +100,11 @@ const adfHandler: CommandHandler = {
     // Loop-reset signals are inert through this door (see loop-reset-tools.ts).
     if (LOOP_RESET_TOOLS.has(tool)) {
       return err(`adf: ${loopResetRefusal(tool, 'adf_shell')}`)
+    }
+    // say and ask belong to the model's own turn: through this door nothing
+    // would reach the owner (code refuses them the same way).
+    if (TURN_ONLY_TOOLS.has(tool)) {
+      return err(`adf: ${tool} cannot be invoked through adf — it belongs to your own turn. Call the ${tool} tool directly instead.`)
     }
 
     const raw = ctx.args[1] ?? '{}'

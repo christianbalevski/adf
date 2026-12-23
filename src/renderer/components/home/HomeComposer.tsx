@@ -8,7 +8,8 @@ import { runtimeName } from '../../stores/runtimes.store'
 import { apiFor } from '../../utils/runtime-api'
 import { LOCAL_RUNTIME, type RuntimeId } from '../../../shared/runtime-tag'
 import { SuggestionRows } from './SuggestionRows'
-import { insertSuggestion } from './suggestions'
+import { CompactOverlay } from '../layout/CompactOverlay'
+import { insertSuggestion, pickSuggestions } from './suggestions'
 import { FolderPickerChip, ProviderPickerChip, TemplatePickerChip } from './HomePickers'
 import { useHomeProviders } from './HomeProviders'
 import { selectTemplates, useTemplatesStore } from '../../hooks/useTemplates'
@@ -131,6 +132,8 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
     if (next.length > 0) setFiles([...files, ...next])
   }
   const removeFile = (i: number) => setFiles(files.filter((_, j) => j !== i))
+  const [options, setOptions] = useState(false)
+  const [prompts] = useState(() => pickSuggestions(2))
   const [suggestionsOn, setSuggestionsOn] = useState(loadSuggestionsOn)
   const toggleSuggestions = () => {
     const next = !suggestionsOn
@@ -152,7 +155,7 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
 
   useEffect(() => {
     const el = textareaRef.current
-    if (!el) return
+    if (!el || compact) return
     el.focus()
     el.setSelectionRange(el.value.length, el.value.length)
   }, [])
@@ -240,7 +243,7 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
   sendRef.current = send
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && (!compact || e.metaKey || e.ctrlKey)) {
       e.preventDefault()
       void send()
     }
@@ -269,7 +272,9 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
     <div className="space-y-4">
       {/* Three rows of suggestions, one fading to new ones every few
           seconds. Full width; hover holds them so a chip can be clicked. */}
-      {suggestionsOn && <SuggestionRows rowCount={SUGGESTION_ROWS} perRow={CHIPS_PER_ROW} onPick={fill} disabled={busy} />}
+      {suggestionsOn && (compact ? <div aria-label="Suggestions" className="phone-suggestions">
+        {prompts.map(prompt => <button type="button" key={prompt} disabled={busy} onClick={() => fill(prompt)}>{prompt}</button>)}
+      </div> : <SuggestionRows rowCount={SUGGESTION_ROWS} perRow={CHIPS_PER_ROW} onPick={fill} disabled={busy} />)}
 
       <div className="mx-auto w-full max-w-3xl px-4">
       <div
@@ -330,7 +335,13 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
             {/* Bad characters: the chip shakes on its own and keeps the old
                 name; only the reason goes red below. Taken names go red too. */}
             {name && nameSlot && createPortal(<NameChip name={name} onChange={onNameChange} onSpin={reroll} onInvalid={setError} refused={refused} />, nameSlot)}
-            {compact ? <div className="home-composer-pickers">{pickers}</div> : pickers}
+            {compact ? <CompactOverlay title="Agent options" open={options} onClose={() => setOptions(false)}>
+              <div className="phone-options">
+                <h3>Template</h3><TemplatePickerChip runtime={runtime} />
+                <h3>Provider and model</h3><ProviderPickerChip runtime={runtime} />
+                <h3>Save to</h3><FolderPickerChip runtime={runtime} />
+              </div>
+            </CompactOverlay> : pickers}
           </div>
           <button
             type="button"
@@ -363,9 +374,13 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
         >
           {suggestionsOn ? 'Hide suggestions' : 'Show suggestions'}
         </button>
-        <span className="text-[10.5px] text-[var(--adf-ui-text-subtle)]">
+        {compact && !busy ? <button type="button" className="phone-options-trigger" aria-haspopup="dialog" onClick={() => setOptions(true)}>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
+            <path d="M3 7h4m5 0h9M3 17h9m5 0h4" /><circle cx="9.5" cy="7" r="2.5"/><circle cx="14.5" cy="17" r="2.5"/>
+          </svg> Agent options
+        </button> : <span className="text-[10.5px] text-[var(--adf-ui-text-subtle)]">
           {busy ? `Creating ${name || 'the agent'}…` : 'Create a new agent'}
-        </span>
+        </span>}
       </div>
       </div>
     </div>

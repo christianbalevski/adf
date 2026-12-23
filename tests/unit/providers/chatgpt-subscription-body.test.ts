@@ -93,6 +93,17 @@ describe('patchCodexRequestBody', () => {
     expect('max_output_tokens' in body).toBe(false)
   })
 
+  it('sends no sampling parameters unless a raw param sets one', () => {
+    const body = sdkBody({ temperature: 0.7, top_p: 0.9 })
+    patchCodexRequestBody(body, SYSTEM)
+    expect('temperature' in body).toBe(false)
+    expect('top_p' in body).toBe(false)
+
+    const raw = sdkBody({ temperature: 0.7 })
+    patchCodexRequestBody(raw, SYSTEM, { temperature: 0.2 })
+    expect(raw.temperature).toBe(0.2)
+  })
+
   it('falls back to a default instructions string when nothing is provided', () => {
     const body = sdkBody({ input: [{ role: 'user', content: [{ type: 'input_text', text: 'hi' }] }] })
     patchCodexRequestBody(body, undefined)

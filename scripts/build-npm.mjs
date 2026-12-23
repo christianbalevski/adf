@@ -24,12 +24,15 @@ const rootPkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf-8'))
 const RUNTIME_DEPS = [
   'better-sqlite3', // native
   '@napi-rs/keyring', // native (OS keychain)
+  'web-push', // lazy ESM import, keep the library and its MPL license together
   'sqlite-vec', // loadable SQLite extension, per-platform optional deps
   '@modelcontextprotocol/sdk', // transports required from the SDK's own dir
   'gpt-tokenizer', // lazy createRequire
   '@anthropic-ai/tokenizer', // lazy createRequire
   'jq-wasm', // worker requires its CJS entry + .wasm by path
   '@bjorn3/browser_wasi_shim', // worker requires it by path
+  '@scure/bip39', // lazy createRequire
+  '@noble/curves', // lazy createRequire
 ]
 // Never shipped: Studio-only (required inside try/catch) or dev-only.
 const NEVER = ['electron', 'react-devtools-core']
@@ -142,6 +145,11 @@ for (const file of Object.keys(result.metafile.outputs)) {
   const code = readFileSync(resolve(root, file), 'utf-8')
   if (/from\s*["']electron["']|import\(["']electron["']\)/.test(code)) {
     throw new Error(`build-npm: ${file} imports electron statically — a Studio-only module leaked into the daemon/CLI graph`)
+  }
+  // esbuild cannot follow lazyRequire(id): the package must ship as a dependency.
+  for (const [, id] of code.matchAll(/lazyRequire\(["']([^"']+)["']\)/g)) {
+    const pkg = id.match(/^(?:@[^/]+\/)?[^/]+/)[0]
+    if (!RUNTIME_DEPS.includes(pkg)) throw new Error(`build-npm: ${file} lazy-requires ${id}; add ${pkg} to RUNTIME_DEPS`)
   }
 }
 console.log(`[build-npm] @agentdocumentformat/cli@${rootPkg.version} -> ${out}`)

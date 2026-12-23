@@ -1,5 +1,8 @@
 import { useState, useEffect, useRef } from 'react'
+import { useCompactNavigationStore } from '../../stores/compact-navigation.store'
 import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
+import { openConfigLoop, openConfigSection } from '../../utils/open-config-section'
+import { CompactActivity } from './CompactActivity'
 import { create } from 'zustand'
 import { MAIN_LOOP, selectLoopSlice, useAgentStore, type TokenUsage } from '../../stores/agent.store'
 import { useDocumentStore } from '../../stores/document.store'
@@ -19,7 +22,7 @@ import { LOCAL_LABEL } from '../../../shared/runtime-name'
 import { loopColor } from '../../utils/loop-color'
 import { ContextBreakdownModal, formatTokens, resolveLoopThreshold } from './ContextBreakdownModal'
 import { SubscriptionPill } from './SubscriptionPill'
-import type { AppUpdateState, GenerationTiming } from '../../../shared/types/ipc.types'
+import { onlyToolCallsLeft, type AppUpdateState, type EmergencyStopResult, type GenerationTiming } from '../../../shared/types/ipc.types'
 import { CONNECTION_STATE_LABELS, type ConnectionCurrent, type RuntimeView } from '../../../shared/types/connection.types'
 import { runtimeIndicator, useCurrentConnection } from '../../stores/connection.store'
 import { runtimeHeader, useRuntimes } from '../../stores/runtimes.store'
@@ -29,6 +32,7 @@ import { requestSettingsRuntime } from '../../stores/settings-runtime.store'
 import { apiFor, openApi } from '../../utils/runtime-api'
 import { isAgentWindow, windowRuntime } from '../../utils/window-kind'
 import { LOCAL_RUNTIME, type RuntimeId } from '../../../shared/runtime-tag'
+import type { AgentConfig } from '../../../shared/types/adf-v02.types'
 
 function contextGaugeTooltip(u: TokenUsage, estimate: number | null, threshold: number): string {
   // The full breakdown lives in the click-through modal — keep the hover terse.
@@ -37,11 +41,51 @@ function contextGaugeTooltip(u: TokenUsage, estimate: number | null, threshold: 
 }
 
 /** What Kill reports once it has stopped everything, so the action is never silent. */
-export function killResultLabel(result: { success: boolean; stoppedAgents?: number } | null | undefined): string {
+export function killResultLabel(result: EmergencyStopResult | null | undefined): string {
+  if (result && onlyToolCallsLeft(result)) return stopIncompleteLabel(result.stillRunning!.length)
   if (result && result.success === false) return 'Partial stop'
   const n = result?.stoppedAgents
   const agents = n === undefined ? 'Stopped all agents' : `Stopped ${n} agent${n === 1 ? '' : 's'}`
   return `${agents} · Mesh off`
+}
+
+function stopIncompleteLabel(toolCalls: number): string {
+  return `Stop incomplete · ${toolCalls} tool call${toolCalls === 1 ? '' : 's'} still running`
+}
+
+/** The agents stopped: the whole stop held, or only tool calls are still running. */
+function agentsStopped(result: EmergencyStopResult | null | undefined): boolean {
+  return !result || result.success !== false || onlyToolCallsLeft(result)
+}
+
+type StatusApi = Pick<ReturnType<typeof stopApi>, 'emergencyStopStatus'>
+
+/** What an incomplete stop's line waits for: the runtimes with tool calls still running, and the line once they have returned. */
+interface KillPending { apis: StatusApi[]; done: string }
+
+/** The pending part of one runtime's Kill result, when only tool calls are left. */
+function pendingOf(api: StatusApi, result: EmergencyStopResult | null | undefined): KillPending | undefined {
+  return result && onlyToolCallsLeft(result)
+    ? { apis: [api], done: killResultLabel({ success: true, stoppedAgents: result.stoppedAgents }) }
+    : undefined
+}
+
+/**
+ * Asks each runtime once a second until the tool calls its last Kill left
+ * running have returned: then `done`; "Runtime not reachable" when one stops
+ * answering; null as soon as `current()` says a newer Kill took the line.
+ */
+async function whenToolCallsReturn({ apis, done }: KillPending, current: () => boolean): Promise<string | null> {
+  let waiting = apis
+  while (waiting.length > 0) {
+    await new Promise((resolve) => setTimeout(resolve, 1000))
+    if (!current()) return null
+    const returned = await Promise.all(waiting.map((api) =>
+      api.emergencyStopStatus().then((status) => status.stillRunning.length === 0, () => null)))
+    if (returned.includes(null)) return 'Stop incomplete · Runtime not reachable'
+    waiting = waiting.filter((_, i) => !returned[i])
+  }
+  return done
 }
 
 /** Kill's tooltip; it names the runtime it acts on only while runtime names show (more than one runtime). */
@@ -60,16 +104,36 @@ export const KILL_ALL_TIP = 'Stops all agents and the mesh on every server'
 interface KillResultsState { results: Record<string, string> }
 export const useKillResultsStore = create<KillResultsState>(() => ({ results: {} }))
 const killTimers = new Map<string, ReturnType<typeof setTimeout>>()
-export function showKillResult(key: string, text: string): void {
+/** Each key's latest Kill: only it may change the key's line. */
+const killRuns = new Map<string, number>()
+
+/** Set `key`'s line; `expires`: it goes after a few seconds. */
+function setKillLine(key: string, text: string, expires: boolean): void {
   useKillResultsStore.setState((s) => ({ results: { ...s.results, [key]: text } }))
-  const previous = killTimers.get(key)
-  if (previous) clearTimeout(previous)
+  clearTimeout(killTimers.get(key))
+  killTimers.delete(key)
+  if (!expires) return
   killTimers.set(key, setTimeout(() => {
     killTimers.delete(key)
     useKillResultsStore.setState((s) => { const { [key]: _gone, ...rest } = s.results; return { results: rest } })
   }, 6000))
 }
+
+/**
+ * Show a Kill's line under `key` for a few seconds. With `pending` (tool calls
+ * still running) "Stop incomplete" stays until they have returned, then shows
+ * the completed stop, unless a newer Kill on `key` took the line first.
+ */
+function showKill(key: string, text: string, pending?: KillPending): void {
+  const run = (killRuns.get(key) ?? 0) + 1
+  killRuns.set(key, run)
+  const current = () => killRuns.get(key) === run
+  setKillLine(key, text, !pending)
+  if (pending) void whenToolCallsReturn(pending, current).then((line) => { if (line !== null && current()) setKillLine(key, line, true) })
+}
 const useKillResult = (key: string): string | null => useKillResultsStore((s) => s.results[key] ?? null)
+/** The key of the window's own Kill (the status bar's button). */
+const WINDOW_KILL = 'window'
 
 /** A runtime's slice key in this window's stores; undefined: the window's own (This computer, or an agent window's runtime). */
 function sliceOf(runtime: Pick<RuntimeView, 'id'>): RuntimeId | undefined {
@@ -94,9 +158,10 @@ function clearStopped(runtime: Pick<RuntimeView, 'id'>): void {
  * Kill all (§6.2): emergencyStop on every connected runtime at once. The
  * result says what happened: what was stopped; "Partial stop" when a
  * runtime stopped only part; the runtimes not reached (down, or the call
- * failed) by name.
+ * failed) by name; "Stop incomplete" while tool calls a runtime stopped are
+ * still running (`pending`: shown until they have all returned).
  */
-export async function killAll(runtimes: readonly RuntimeView[]): Promise<string> {
+export async function killAll(runtimes: readonly RuntimeView[]): Promise<{ text: string; pending?: KillPending }> {
   const reachable = runtimes.filter((r) => r.state === 'connected')
   const missed = runtimes.filter((r) => r.state !== 'connected').map((r) => r.name)
   const settled = await Promise.allSettled(reachable.map((r) => stopApi(r).emergencyStop()))
@@ -105,6 +170,8 @@ export async function killAll(runtimes: readonly RuntimeView[]): Promise<string>
   let partial = false
   let reached = 0
   let firstError: string | null = null
+  let toolCalls = 0
+  const waiting: StatusApi[] = []
   settled.forEach((outcome, i) => {
     const runtime = reachable[i]
     if (outcome.status === 'rejected') {
@@ -115,14 +182,20 @@ export async function killAll(runtimes: readonly RuntimeView[]): Promise<string>
     }
     reached++
     const result = outcome.value
-    if (result && result.success === false) { partial = true; return }
+    if (!agentsStopped(result)) { partial = true; return }
+    if (result && onlyToolCallsLeft(result)) {
+      toolCalls += result.stillRunning!.length
+      waiting.push(stopApi(runtime))
+    }
     if (result?.stoppedAgents === undefined) counted = false
     else stopped += result.stoppedAgents
     clearStopped(runtime)
   })
-  if (reached === 0 && firstError) return `Not stopped: ${firstError}`
-  if (missed.length > 0) return `Partial stop · Not reached: ${missed.join(', ')}`
-  return killResultLabel({ success: !partial, stoppedAgents: counted ? stopped : undefined })
+  if (reached === 0 && firstError) return { text: `Not stopped: ${firstError}` }
+  if (missed.length > 0) return { text: `Partial stop · Not reached: ${missed.join(', ')}` }
+  if (partial) return { text: killResultLabel({ success: false }) }
+  const done = killResultLabel({ success: true, stoppedAgents: counted ? stopped : undefined })
+  return toolCalls === 0 ? { text: done } : { text: stopIncompleteLabel(toolCalls), pending: { apis: waiting, done } }
 }
 
 /*
@@ -162,12 +235,20 @@ function MeshIcon() {
   )
 }
 
-export function StatusBar() {
+/**
+ * The model of the loop on screen: an inner loop may think with its own, and
+ * inherits the host's when it declares none.
+ */
+function viewedModelOf(s: { config: AgentConfig | null; viewedLoop: string }): AgentConfig['model'] | undefined {
+  return (s.viewedLoop !== MAIN_LOOP && s.config?.loops?.find((l) => l.name === s.viewedLoop)?.model) || s.config?.model
+}
+
+export function StatusBar({ studioOnly = false, onNavigate }: { studioOnly?: boolean; onNavigate?: () => void } = {}) {
   const compact = useCompactWebLayout()
+  const awake = useCompactNavigationStore(s => s.awake)
   const moreRef = useRef<HTMLButtonElement>(null)
   const [moreAt, setMoreAt] = useState<{ x: number; y: number } | null>(null)
   useEffect(() => { if (!compact) setMoreAt(null) }, [compact])
-  const config = useAgentStore((s) => s.config)
   // The gauge is about ONE context window, and each loop has its own — so it
   // follows the loop tab the user is looking at. `viewedLoop` is `main` until
   // the loops panel says otherwise, which is exactly the old behaviour.
@@ -179,13 +260,8 @@ export function StatusBar() {
   // The open agent's runtime: its subscriptions are the ones its calls draw on.
   const openRuntimeId = useDocumentStore((s) => (isAgentWindow ? windowRuntime : s.runtimeId || LOCAL_RUNTIME))
   const [breakdownOpen, setBreakdownOpen] = useState(false)
-  // Kill's result line, shown beside it for a few seconds.
-  const [killResult, setKillResult] = useState<string | null>(null)
-  useEffect(() => {
-    if (!killResult) return
-    const timer = setTimeout(() => setKillResult(null), 6000)
-    return () => clearTimeout(timer)
-  }, [killResult])
+  // Kill's result line, shown beside it for a few seconds (an incomplete stop: until it completes).
+  const killResult = useKillResult(WINDOW_KILL)
   const [appVersion, setAppVersion] = useState('')
   useEffect(() => {
     window.adfApi?.getAppVersion().then(setAppVersion).catch(() => {})
@@ -212,12 +288,12 @@ export function StatusBar() {
   // Same resolution order as the executor's pre-flight guard. The host figure
   // is passed to the modal as its baseline; the gauge itself scales against
   // whichever loop is on screen (an inner loop may compact at its own point).
-  const compactThreshold = resolveLoopThreshold(config, MAIN_LOOP)
-  const viewedThreshold = resolveLoopThreshold(config, viewedLoop)
-  // Same follow-the-tab rule for the model: an inner loop may think with its
-  // own, and inherits the host's when it declares none.
-  const viewedModel =
-    (viewedLoop !== MAIN_LOOP && config?.loops?.find((l) => l.name === viewedLoop)?.model) || config?.model
+  // Each is a primitive selected from the config, not the config itself:
+  // AgentConfig replaces that on every keystroke.
+  const compactThreshold = useAgentStore((s) => resolveLoopThreshold(s.config, MAIN_LOOP))
+  const viewedThreshold = useAgentStore((s) => resolveLoopThreshold(s.config, s.viewedLoop))
+  const viewedModelId = useAgentStore((s) => viewedModelOf(s)?.model_id)
+  const viewedProvider = useAgentStore((s) => viewedModelOf(s)?.provider)
 
   const handleSave = async () => {
     // The open agent's runtime: in the main window, the agent it has open.
@@ -230,9 +306,9 @@ export function StatusBar() {
   const handleEmergencyStop = async () => {
     try {
       const result = await window.adfApi.emergencyStop()
-      setKillResult(killResultLabel(result))
+      showKill(WINDOW_KILL, killResultLabel(result), pendingOf(window.adfApi, result))
       // A partial stop (daemon mode) may leave agents running: their own state events say which.
-      if (result && result.success === false) return
+      if (!agentsStopped(result)) return
     } catch (err) {
       // The stop did not happen (daemon mode: not reached); main shows why. Keep what the window shows.
       console.error('[StatusBar] Emergency stop failed:', err)
@@ -241,6 +317,11 @@ export function StatusBar() {
     useAgentStore.getState().setState('off')
     useMeshStore.getState().reset()
     useBackgroundAgentsStore.getState().reset()
+  }
+
+  const openSettings = (tab: 'connection' | 'networking') => {
+    onNavigate?.()
+    useAppStore.getState().openSettingsAt(tab)
   }
 
   const togglePanel = (tab: 'logs' | 'tasks') => {
@@ -252,34 +333,38 @@ export function StatusBar() {
   }
 
   return (
-    <div data-compact-status={compact || undefined} className={compact ? 'relative min-w-0 h-11 shrink-0 px-1 gap-1 bg-surface-0 border-t border-hairline flex items-center text-xs text-[var(--adf-ui-text-subtle)]' : '@container h-7 bg-surface-0 border-t border-hairline flex items-center px-3 gap-4 text-xs text-[var(--adf-ui-text-subtle)]'}>
+    <div data-compact-status={compact || undefined} className={compact ? 'relative flex flex-wrap items-center shrink-0 min-w-0 text-sm text-[var(--adf-ui-text-subtle)]' : '@container h-7 bg-surface-0 border-t border-hairline flex items-center px-3 gap-4 text-xs text-[var(--adf-ui-text-subtle)]'}>
       {/* Everything left of the version describes the open agent's session; its
           name and state live in the titlebar. Home has no agent, so the group
           is absent there rather than a row of blank labels. */}
-      {filePath && !onHome && (
-        // Clips when even the icons do not fit, so what is right of it (Kill) never does.
-        <div className={compact ? 'contents' : 'flex min-w-0 items-center gap-4 overflow-hidden'}>
-      <button
+      {!studioOnly && filePath && !onHome ? (
+        // On desktop the session readouts yield space to the runtime controls.
+        <div className={compact ? 'phone-agent-status' : 'flex min-w-0 items-center gap-4 overflow-hidden'}>
+      {compact ? <div className="phone-status-heading">
+        <h3>Status</h3>
+        {viewedLoop !== MAIN_LOOP && <span>{viewedLoop}</span>}
+        {isDirty ? <button type="button" aria-label="Save unsaved changes" onClick={handleSave}>Save changes</button> : <span>Saved</span>}
+      </div> : <button
         onClick={handleSave}
-        className={`${compact ? 'min-h-11 min-w-11 shrink-0 px-1 ' : 'shrink-0 whitespace-nowrap '}hover:text-[var(--adf-ui-text)]`}
-        aria-label={compact ? isDirty ? 'Save unsaved changes' : 'Save' : isDirty ? 'Unsaved changes' : 'Saved'}
+        className="shrink-0 whitespace-nowrap hover:text-[var(--adf-ui-text)]"
+        aria-label={isDirty ? 'Unsaved changes' : 'Saved'}
         title="Save"
       >
-        {compact ? isDirty ? 'Unsaved' : 'Saved' : <>
-          <SaveStateIcon dirty={isDirty} />
-          <span className={NARROW_HIDE}>{isDirty ? 'Unsaved changes' : 'Saved'}</span>
-        </>}
-      </button>
+        <SaveStateIcon dirty={isDirty} />
+        <span className={NARROW_HIDE}>{isDirty ? 'Unsaved changes' : 'Saved'}</span>
+      </button>}
       {!compact && <div className={`w-px h-3.5 shrink-0 bg-[var(--adf-ui-border)] ${TIGHT_HIDE}`} />}
       {/* The model sits beside the gauge: the percentage is of its window. */}
       {compact
-        ? <span className="min-w-0 flex-1 truncate" title={viewedModel?.model_id}>{viewedModel?.model_id ?? 'No model'}</span>
+        ? <button type="button" className="phone-status-row" onClick={() => viewedLoop === MAIN_LOOP ? openConfigSection('Model') : openConfigLoop(viewedLoop)}>
+            Model <span className="phone-model">{viewedModelId ?? 'Choose model'}</span>
+          </button>
         : generationTiming
-          ? <ModelWithSpeed model={viewedModel?.model_id ?? 'No model'} timing={generationTiming} />
-          : <MiddleTruncate text={viewedModel?.model_id ?? 'No model'} className={`max-w-[240px] ${TIGHT_HIDE}`} />}
+          ? <ModelWithSpeed model={viewedModelId ?? 'No model'} timing={generationTiming} />
+          : <MiddleTruncate text={viewedModelId ?? 'No model'} className={`max-w-[240px] ${TIGHT_HIDE}`} />}
       <ContextGauge
         compact={compact}
-        model={viewedModel?.model_id}
+        model={viewedModelId}
         tokenUsage={tokenUsage}
         tokenEstimate={tokenEstimate}
         threshold={viewedThreshold}
@@ -287,7 +372,7 @@ export function StatusBar() {
         onOpenBreakdown={() => setBreakdownOpen(true)}
       />
       {/* The subscription the model draws on, when it is one: its tightest quota window. */}
-      {!compact && <SubscriptionPill providerId={viewedModel?.provider} runtimeId={openRuntimeId} api={isAgentWindow ? window.adfApi : apiFor(openRuntimeId)} />}
+      {!compact && <SubscriptionPill providerId={viewedProvider} runtimeId={openRuntimeId} api={isAgentWindow ? window.adfApi : apiFor(openRuntimeId)} />}
       <ContextBreakdownModal
         open={breakdownOpen}
         onClose={() => setBreakdownOpen(false)}
@@ -295,7 +380,7 @@ export function StatusBar() {
         threshold={compactThreshold}
         initialLoop={viewedLoop}
       />
-      {!compact && <>
+      {compact ? <CompactActivity /> : <>
       <div className="w-px h-3.5 shrink-0 bg-[var(--adf-ui-border)]" />
       <button
         onClick={() => togglePanel('logs')}
@@ -323,7 +408,8 @@ export function StatusBar() {
       </button>
       </>}
         </div>
-      )}
+      ) : null}
+      {compact && <strong>Studio</strong>}
       <span className="ml-auto" />
       {!compact && <>
       <UpdateBadge />
@@ -358,7 +444,9 @@ export function StatusBar() {
       )}
       <Tooltip tip={isAnythingRunning ? killTooltip(connection, false) : 'Nothing running'} className="flex">
       <button
-        onClick={isAnythingRunning ? handleEmergencyStop : undefined}
+        onClick={isAnythingRunning ? () => {
+          if (!compact || window.confirm('Stop all agents and the mesh on this server?')) return handleEmergencyStop()
+        } : undefined}
         disabled={!isAnythingRunning}
         aria-label={isAnythingRunning ? killTooltip(connection, false) : 'Kill: nothing running'}
         className={`${compact ? 'min-h-11 min-w-11 justify-center ' : ''}flex items-center gap-1.5 rounded px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider transition-colors ${
@@ -370,7 +458,7 @@ export function StatusBar() {
         <svg width="9" height="9" viewBox="0 0 10 10" fill="none" aria-hidden="true">
           <rect x="1" y="1" width="8" height="8" rx="1" fill="currentColor" />
         </svg>
-        Kill
+        {compact ? 'Stop all' : 'Kill'}
       </button>
       </Tooltip>
       </div>
@@ -395,12 +483,12 @@ export function StatusBar() {
           placement={{ x: 'end', y: 'above' }}
           anchor={moreRef}
           items={[
-            ...(filePath && !onHome ? [
-              { label: 'Logs', onSelect: () => togglePanel('logs') },
-              { label: 'Tasks', onSelect: () => togglePanel('tasks') }
-            ] : []),
-            { label: 'Connections', hint: connection ? `${connection.name}: ${CONNECTION_STATE_LABELS[connection.state]}` : undefined, onSelect: () => useAppStore.getState().openSettingsAt('connection') },
-            ...(!multi ? [{ label: 'Networking', hint: meshEnabled ? `Mesh on, ${activeAgentCount} participating agents` : 'Mesh off', onSelect: () => useAppStore.getState().openSettingsAt('networking') }] : []),
+            ...(navigator.wakeLock ? [{
+              label: awake ? 'Allow screen to sleep' : 'Keep screen awake',
+              onSelect: () => useCompactNavigationStore.getState().setAwake(!awake),
+            }] : []),
+            { label: 'Connections', hint: connection ? `${connection.name}: ${CONNECTION_STATE_LABELS[connection.state]}` : undefined, onSelect: () => openSettings('connection') },
+            ...(!multi ? [{ label: 'Networking', hint: meshEnabled ? `Mesh on, ${activeAgentCount} participating agents` : 'Mesh off', onSelect: () => openSettings('networking') }] : []),
             { label: `ADF Studio${appVersion ? ` v${appVersion}` : ''}${import.meta.env.DEV ? ' (dev)' : ''}`, disabled: true, onSelect: () => {} }
           ]}
         />
@@ -538,7 +626,7 @@ function KillAllRow({ runtimes }: { runtimes: RuntimeView[] }) {
         armed={armed}
         tip={armed ? KILL_ALL_TIP : 'Nothing running'}
         label={armed ? KILL_ALL_TIP : 'Kill all: nothing running'}
-        onClick={() => { void killAll(runtimes).then((text) => showKillResult('all', text)) }}
+        onClick={() => { void killAll(runtimes).then(({ text, pending }) => showKill('all', text, pending)) }}
       >
         Kill all
       </PopoverKill>
@@ -593,14 +681,15 @@ function useRuntimeKill(runtime: RuntimeView) {
   const armed = running && !down
   const kill = async () => {
     try {
-      const outcome = await stopApi(runtime).emergencyStop()
-      showKillResult(runtime.id, killResultLabel(outcome))
+      const api = stopApi(runtime)
+      const outcome = await api.emergencyStop()
+      showKill(runtime.id, killResultLabel(outcome), pendingOf(api, outcome))
       // A partial stop may leave agents running: their own state events say which.
-      if (outcome && outcome.success === false) return
+      if (!agentsStopped(outcome)) return
     } catch (err) {
       // The stop did not happen (the runtime was not reached); keep what the window shows.
       console.error(`[StatusBar] Emergency stop on ${runtime.name} failed:`, err)
-      showKillResult(runtime.id, `Not stopped: ${err instanceof Error ? err.message : String(err)}`)
+      showKill(runtime.id, `Not stopped: ${err instanceof Error ? err.message : String(err)}`)
       return
     }
     clearStopped(runtime)
@@ -872,6 +961,16 @@ function ContextGauge({
   const pct = hasData ? (used / threshold) * 100 : 0
   const fillColor = pct >= 90 ? 'bg-red-500' : pct >= 70 ? 'bg-amber-500' : 'bg-green-500'
   const isMain = !loop || loop === MAIN_LOOP
+  const label = `${isMain ? '' : `${loop}: `}Context ${hasData ? `${tokenEstimate != null ? 'approximately ' : ''}${Math.round(pct)} percent` : 'usage unavailable'}. Open context details`
+  if (compact) return (
+    <button type="button" className="phone-status-row" aria-label={label} aria-haspopup="dialog" onClick={onOpenBreakdown}>
+      Context
+      <span className="phone-context-track">
+        <span className={fillColor} style={{ width: `${Math.min(pct, 100)}%` }} />
+      </span>
+      <span className="tabular-nums">{hasData ? `${tokenEstimate != null ? '~' : ''}${Math.round(pct)}%` : 'Details'}</span>
+    </button>
+  )
 
   return (
     <Tooltip
@@ -888,23 +987,23 @@ function ContextGauge({
             onOpenBreakdown()
           }
         }}
-        aria-label={`${isMain ? '' : `${loop}: `}Context ${hasData ? `${tokenEstimate != null ? 'approximately ' : ''}${Math.round(pct)} percent` : 'usage unavailable'}. Open context details`}
-        className={compact ? 'flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center' : 'flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap'}
+        aria-label={label}
+        className="flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap"
       >
-        {!compact && !isMain && (
+        {!isMain && (
           <span className={`max-w-20 truncate text-[10px] font-medium ${loopColor(loop).label}`}>{loop}</span>
         )}
-        {!compact && <span className="relative w-16 h-1.5 rounded-full @max-[640px]:hidden bg-neutral-300 dark:bg-neutral-600 overflow-hidden">
+        <span className="relative w-16 h-1.5 rounded-full @max-[640px]:hidden bg-neutral-300 dark:bg-neutral-600 overflow-hidden">
           <span
             className={`absolute inset-y-0 left-0 rounded-full transition-[width] duration-300 ${fillColor}`}
             style={{ width: `${Math.min(pct, 100)}%` }}
           />
-        </span>}
-        <span className={`tabular-nums ${compact ? '' : '@max-[640px]:hidden'}`}>
+        </span>
+        <span className="tabular-nums @max-[640px]:hidden">
           {hasData ? `${tokenEstimate != null ? '~' : ''}${Math.round(pct)}%` : '–%'}
         </span>
         {/* Tight: a pill whose fill is the window used, the percent inside it. */}
-        {!compact && <span className="hidden items-center @max-[640px]:flex" aria-hidden="true">
+        <span className="hidden items-center @max-[640px]:flex" aria-hidden="true">
           <span className="relative flex h-3.5 w-8 items-center justify-center overflow-hidden rounded-full bg-neutral-300 dark:bg-neutral-500">
             <span
               className={`absolute inset-y-0 left-0 transition-[width] duration-300 ${fillColor}`}
@@ -914,7 +1013,7 @@ function ContextGauge({
               {hasData ? Math.min(Math.round(pct), 999) : '–'}
             </span>
           </span>
-        </span>}
+        </span>
       </span>
     </Tooltip>
   )
