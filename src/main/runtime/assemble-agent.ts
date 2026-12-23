@@ -860,6 +860,7 @@ export function assembleAgent<P extends AgentProfileName>(
     // a declaration added on a running agent registers its tool here.
     registry.syncDeclared(updatedConfig.tools ?? [])
     loopPool.reconcile(updatedConfig)
+    streamBindingManager?.applyConfig(updatedConfig.stream_bind, updatedConfig.stream_bindings ?? [])
     refreshEffectiveRuntime()
     if (configOptions?.notifyHost === false) return
     for (const bindings of hostBindings()) void bindings.onConfigChanged?.(updatedConfig)

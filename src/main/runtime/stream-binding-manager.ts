@@ -1,4 +1,5 @@
 import net from 'node:net'
+import { isDeepStrictEqual } from 'node:util'
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { nanoid } from 'nanoid'
 import type {
@@ -94,6 +95,7 @@ interface PendingDeclarativeBinding {
   last_error?: string
   attempts: number
   retryTimer?: ReturnType<typeof setTimeout>
+  connecting?: boolean
   pendingEmitted: boolean
 }
 
@@ -123,12 +125,13 @@ export class StreamBindingManager {
   private bindings = new Map<string, ActiveBinding>()
   private pendingDeclarations = new Map<string, PendingDeclarativeBinding>()
   private declarations = new Map<string, StreamBindingDeclaration>()
+  private stopped = false
 
   constructor(
     private readonly agentId: string,
     private readonly agentName: string,
     private readonly agentFilePath: string,
-    private readonly config: StreamBindConfig | undefined,
+    private config: StreamBindConfig | undefined,
     private readonly wsConnectionManager: WsConnectionManager | null,
     private readonly podmanService: PodmanService | null = null,
     private readonly workspace: AdfWorkspace | null = null,
@@ -157,6 +160,7 @@ export class StreamBindingManager {
 
     const drops: DropCounter = { count: 0 }
     const context: EndpointContext = { binding_id, drops }
+    const declaration = input.declaration_id ? this.declarations.get(input.declaration_id) : undefined
 
     const a = await this.createEndpoint(input.a, 'a', context)
     let b: StreamEndpointRuntime | null = null
@@ -166,6 +170,14 @@ export class StreamBindingManager {
       if (!b.writable) throw new Error('endpoint b is not writable')
       if (bidirectional && (!b.readable || !a.writable)) {
         throw new Error('bidirectional bindings require both endpoints to be readable and writable')
+      }
+      // Opening is async: a config save or stopAll may have landed meanwhile.
+      const denied = this.permissionError(input.a) ?? this.permissionError(input.b)
+      if (denied) throw new Error(denied)
+      if (this.stopped) throw new Error('Stream binding manager is stopped')
+      if (this.bindings.has(binding_id)) throw new Error(`Binding already exists: ${binding_id}`)
+      if (input.declaration_id && this.declarations.get(input.declaration_id) !== declaration) {
+        throw new Error('Declaration changed while connecting')
       }
 
       const binding: ActiveBinding = {
@@ -285,7 +297,48 @@ export class StreamBindingManager {
     }
   }
 
+  /**
+   * Apply a saved config. A stream stays open only while the new config would
+   * let it be opened again; a declaration equal in meaning is left untouched.
+   */
+  applyConfig(streamBind: StreamBindConfig | undefined, declarations: StreamBindingDeclaration[]): void {
+    if (this.stopped) return
+    const permissionChanged = !isDeepStrictEqual(normalizeConfig(this.config), normalizeConfig(streamBind))
+    this.config = streamBind
+    const next = declarations.map(d => {
+      const current = this.declarations.get(d.id)
+      return current && isDeepStrictEqual(normalizeDeclaration(current), normalizeDeclaration(d)) ? current : d
+    })
+    const byId = new Map(next.map(d => [d.id, d]))
+    const denials = new Map<string, string>()
+    for (const binding of Array.from(this.bindings.values())) {
+      const id = binding.declaration_id
+      const declared = id ? byId.get(id) : undefined
+      if (id && declared && declared !== this.declarations.get(id)) {
+        this.terminate(binding, 'declaration_changed')
+        continue
+      }
+      const denied = this.permissionError(binding.aConfig) ?? this.permissionError(binding.bConfig)
+      if (!denied) continue
+      this.terminate(binding, 'permission_revoked')
+      if (id) denials.set(id, denied)
+      const container = [binding.aConfig, binding.bConfig].some(e => e.kind === 'process' && e.isolation !== 'host')
+      if (container) this.workspace?.insertLog('warn', 'stream_bind', 'binding.permission_revoked', binding.binding_id, 'Stream closed because its permission was removed; the process inside the container may still be running.', { binding_id: binding.binding_id })
+    }
+    for (const [id, pending] of this.pendingDeclarations) {
+      if (!permissionChanged && byId.get(id) === this.declarations.get(id)) continue
+      if (pending.retryTimer) clearTimeout(pending.retryTimer)
+      pending.retryTimer = undefined
+    }
+    this.loadDeclarations(next)
+    for (const [id, denied] of denials) {
+      const pending = this.pendingDeclarations.get(id)
+      if (pending) pending.last_error = denied
+    }
+  }
+
   stopAll(reason = 'agent_stopped'): void {
+    this.stopped = true
     for (const pending of this.pendingDeclarations.values()) {
       if (pending.retryTimer) clearTimeout(pending.retryTimer)
     }
@@ -464,6 +517,9 @@ export class StreamBindingManager {
       && reason !== 'manual'
       && reason !== 'agent_stopped'
       && reason !== 'declaration_removed'
+      && reason !== 'declaration_changed'
+      && reason !== 'permission_revoked'
+      && !this.stopped
     ) {
       const declaration = this.declarations.get(binding.declaration_id)
       if (declaration?.reconnect) {
@@ -536,13 +592,18 @@ export class StreamBindingManager {
 
   private scheduleMaterialization(declaration: StreamBindingDeclaration, delayMs: number, reconnecting: boolean): void {
     const pending = this.ensurePending(declaration, !reconnecting)
-    if (pending.retryTimer) return
+    if (pending.retryTimer || pending.connecting) return
     pending.retryTimer = setTimeout(() => {
       pending.retryTimer = undefined
       if (this.bindings.has(declaration.id)) {
         this.pendingDeclarations.delete(declaration.id)
         return
       }
+      // An edit since this retry was scheduled replaced the declaration.
+      const current = this.declarations.get(declaration.id)
+      if (this.stopped || !current) return
+      if (current !== declaration) return this.scheduleMaterialization(current, 0, reconnecting)
+      pending.connecting = true
       this.bind({
         a: declaration.a,
         b: declaration.b,
@@ -551,10 +612,13 @@ export class StreamBindingManager {
         origin: 'declarative',
         declaration_id: declaration.id,
         binding_id: declaration.id,
-      }).catch((err) => {
+      }).finally(() => { pending.connecting = false }).catch((err) => {
         // Exponential backoff — a permanently unreachable target (bad host,
         // podman down) used to be retried once a second for the agent's whole
         // lifetime, logging an error every time.
+        const current = this.declarations.get(declaration.id)
+        if (this.stopped || !current || this.bindings.has(declaration.id)) return
+        if (current !== declaration) return this.scheduleMaterialization(current, 0, reconnecting)
         const next = this.ensurePending(declaration, !reconnecting)
         next.attempts += 1
         next.last_error = String(err instanceof Error ? err.message : err)
@@ -568,6 +632,8 @@ export class StreamBindingManager {
     label: 'a' | 'b',
     context: EndpointContext,
   ): Promise<StreamEndpointRuntime> {
+    const denied = this.permissionError(endpoint)
+    if (denied) throw new Error(denied)
     switch (endpoint.kind) {
       case 'ws':
         return this.createWsEndpoint(endpoint.connection_id)
@@ -618,8 +684,6 @@ export class StreamBindingManager {
   }
 
   private async createTcpEndpoint(host: string, port: number): Promise<StreamEndpointRuntime> {
-    this.assertTcpAllowed(host, port)
-
     const socket = net.createConnection({ host, port })
     await new Promise<void>((resolve, reject) => {
       const onConnect = () => { cleanup(); resolve() }
@@ -664,7 +728,6 @@ export class StreamBindingManager {
     let child: ChildProcess | ChildProcessWithoutNullStreams
     let summaryCwd = endpoint.cwd
     if (endpoint.isolation === 'host') {
-      if (!this.config?.host_process_bind) throw new Error('Host process stream binding is not enabled for this agent')
       child = spawn(endpoint.command[0], endpoint.command.slice(1), {
         cwd: endpoint.cwd,
         env: endpoint.env ? { ...process.env, ...endpoint.env } : process.env,
@@ -672,7 +735,6 @@ export class StreamBindingManager {
         windowsHide: true,
       })
     } else if (endpoint.isolation === 'container_shared') {
-      if (!this.config?.container_shared_bind) throw new Error('Shared-container process stream binding is not enabled for this agent')
       if (!this.podmanService) throw new Error('Podman is unavailable in this runtime')
       await this.podmanService.ensureRunning()
       await this.podmanService.registerAgent(this.agentId)
@@ -685,7 +747,6 @@ export class StreamBindingManager {
         summaryCwd,
       )
     } else {
-      if (!this.config?.container_isolated_bind) throw new Error('Isolated-container process stream binding is not enabled for this agent')
       if (!endpoint.image) throw new Error('container_isolated process bindings require image')
       if (!this.podmanService) throw new Error('Podman is unavailable in this runtime')
       summaryCwd = endpoint.cwd ?? '/workspace'
@@ -856,15 +917,20 @@ export class StreamBindingManager {
    * An explicit allowlist is now mandatory; `host: '*'` still expresses
    * allow-all, but you have to write it down.
    */
-  private assertTcpAllowed(host: string, port: number): void {
-    if (!this.config?.allow_tcp_bind) throw new Error('TCP stream binding is not enabled for this agent')
+  private permissionError(endpoint: StreamBindEndpoint): string | null {
+    if (endpoint.kind === 'process') {
+      if (endpoint.isolation === 'host') return this.config?.host_process_bind ? null : 'Host process stream binding is not enabled for this agent'
+      if (endpoint.isolation === 'container_shared') return this.config?.container_shared_bind ? null : 'Shared-container process stream binding is not enabled for this agent'
+      return this.config?.container_isolated_bind ? null : 'Isolated-container process stream binding is not enabled for this agent'
+    }
+    if (endpoint.kind !== 'tcp') return null
+    const { host, port } = endpoint
+    if (!this.config?.allow_tcp_bind) return 'TCP stream binding is not enabled for this agent'
     const rules = this.config.tcp_allowlist
     if (!rules || rules.length === 0) {
-      throw new Error(
-        'TCP stream binding requires an explicit stream_bind.tcp_allowlist; '
+      return 'TCP stream binding requires an explicit stream_bind.tcp_allowlist; '
         + 'allow_tcp_bind on its own denies every target. '
-        + `Add a rule for ${host}:${port} (use host "*" to allow every host).`,
-      )
+        + `Add a rule for ${host}:${port} (use host "*" to allow every host).`
     }
     const allowed = rules.some(rule => {
       if (rule.host !== host && rule.host !== '*') return false
@@ -877,7 +943,7 @@ export class StreamBindingManager {
       }
       return true
     })
-    if (!allowed) throw new Error(`TCP binding target is not allow-listed: ${host}:${port}`)
+    return allowed ? null : `TCP binding target is not allow-listed: ${host}:${port}`
   }
 
   private emit(event_type: string, payload: Record<string, unknown>): void {
@@ -962,6 +1028,15 @@ function writeToNodeStream(stream: NodeJS.WritableStream, data: Buffer): Promise
       stream.once('drain', onDrain)
     }
   })
+}
+
+/** Meaning, not spelling: defaults written out compare equal to absent ones. */
+function normalizeConfig(config: StreamBindConfig | undefined): unknown {
+  return { ...config, host_process_bind: !!config?.host_process_bind, container_shared_bind: !!config?.container_shared_bind, container_isolated_bind: !!config?.container_isolated_bind, allow_tcp_bind: !!config?.allow_tcp_bind, tcp_allowlist: config?.tcp_allowlist ?? [] }
+}
+
+function normalizeDeclaration(d: StreamBindingDeclaration): unknown {
+  return { ...d, bidirectional: d.bidirectional === true, reconnect: d.reconnect === true, options: { ...DEFAULT_OPTIONS, ...d.options } }
 }
 
 function backoffDelayMs(attempts: number): number {

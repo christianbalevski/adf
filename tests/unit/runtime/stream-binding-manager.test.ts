@@ -281,6 +281,9 @@ function stubEndpoints(
   }
 }
 
+/** Stubbed endpoints still pass the manager's permission re-check. */
+const STUB_TCP = { allow_tcp_bind: true, tcp_allowlist: [{ host: '*' }] }
+
 function queuedBytes(manager: StreamBindingManager, bindingId: string): number {
   const bindings = (manager as unknown as {
     bindings: Map<string, { aToB: { queuedBytes: number } }>
@@ -691,6 +694,28 @@ describe('StreamBindingManager', () => {
     }
   })
 
+  it('logs that the container process may still run when its permission is removed by a config save', async () => {
+    const sink = await createTcpSink('never-matched')
+    try {
+      ensureUmbilicalBus('00000000-0000-0000-0000-000000000001')
+      const rows: Array<{ level: string; event: string; message: string }> = []
+      const workspace = { insertLog: (level: string, _origin: string, event: string, _target: unknown, message: string) => { rows.push({ level, event, message }) } }
+      const allow = { allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port: sink.port }] }
+      const manager = createManager({ container_shared_bind: true, ...allow }, null, createFakePodman().service, workspace as never)
+      const { binding_id } = await manager.bind({
+        a: { kind: 'process', isolation: 'container_shared', command: [process.execPath, '-e', 'setInterval(() => {}, 1000)'] },
+        b: { kind: 'tcp', host: sink.host, port: sink.port },
+      })
+      manager.applyConfig(allow, [])
+      expect(manager.bindingsSummary().some(b => b.binding_id === binding_id)).toBe(false)
+      const warnings = rows.filter(r => r.level === 'warn' && /may still be running/.test(r.message))
+      expect(warnings).toHaveLength(1)
+      manager.stopAll('agent_stopped')
+    } finally {
+      await sink.close()
+    }
+  })
+
   it('binds an isolated image process source through the Podman pipe surface', async () => {
     const sink = await createTcpSink('isolated')
     try {
@@ -761,7 +786,7 @@ describe('StreamBindingManager', () => {
 
   it('pauses a fast source at the high-water mark and resumes it at the low-water mark', async () => {
     ensureUmbilicalBus('00000000-0000-0000-0000-000000000001')
-    const manager = createManager({})
+    const manager = createManager(STUB_TCP)
     const source = createFakeSource()
     const sink = createGatedSink()
     stubEndpoints(manager, { a: source.runtime, b: sink.runtime })
@@ -808,7 +833,7 @@ describe('StreamBindingManager', () => {
 
   it('resumes a backpressure-paused source on manual unbind so its socket is not left dead', async () => {
     ensureUmbilicalBus('00000000-0000-0000-0000-000000000001')
-    const manager = createManager({})
+    const manager = createManager(STUB_TCP)
     const source = createFakeSource()
     const sink = createGatedSink()
     stubEndpoints(manager, { a: source.runtime, b: sink.runtime })
@@ -835,7 +860,7 @@ describe('StreamBindingManager', () => {
 
   it('resumes a backpressure-paused source on stopAll(agent_stopped)', async () => {
     ensureUmbilicalBus('00000000-0000-0000-0000-000000000001')
-    const manager = createManager({})
+    const manager = createManager(STUB_TCP)
     const source = createFakeSource()
     const sink = createGatedSink()
     stubEndpoints(manager, { a: source.runtime, b: sink.runtime })
@@ -857,7 +882,7 @@ describe('StreamBindingManager', () => {
 
   it('does not spuriously resume a source that was never paused on teardown', async () => {
     ensureUmbilicalBus('00000000-0000-0000-0000-000000000001')
-    const manager = createManager({})
+    const manager = createManager(STUB_TCP)
     const source = createFakeSource()
     const sink = createCollectingSink()
     stubEndpoints(manager, { a: source.runtime, b: sink.runtime })
@@ -880,7 +905,7 @@ describe('StreamBindingManager', () => {
 
   it('drops umbilical frames instead of buffering when the sink falls behind', async () => {
     const bus = ensureUmbilicalBus('00000000-0000-0000-0000-000000000001')
-    const manager = createManager({})
+    const manager = createManager(STUB_TCP)
     const sink = createGatedSink()
     stubEndpoints(manager, { b: sink.runtime })
 
@@ -911,7 +936,7 @@ describe('StreamBindingManager', () => {
 
   it('counts rate-limited umbilical frames as drops', async () => {
     const bus = ensureUmbilicalBus('00000000-0000-0000-0000-000000000001')
-    const manager = createManager({})
+    const manager = createManager(STUB_TCP)
     const sink = createCollectingSink()
     stubEndpoints(manager, { b: sink.runtime })
 
@@ -933,7 +958,7 @@ describe('StreamBindingManager', () => {
 
   it('never feeds a binding its own binding.* events back into itself', async () => {
     const bus = ensureUmbilicalBus('00000000-0000-0000-0000-000000000001')
-    const manager = createManager({})
+    const manager = createManager(STUB_TCP)
     const sink = createCollectingSink()
     stubEndpoints(manager, { b: sink.runtime })
 
