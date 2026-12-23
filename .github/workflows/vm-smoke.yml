@@ -12,6 +12,8 @@ on:
       - src/main/cli/compute.ts
       - src/main/tools/built-in/compute-*.ts
       - src/shared/utils/compute-*.ts
+      - src/renderer/components/settings/Compute*.tsx
+      - src/renderer/components/settings/SettingsPage.tsx
   workflow_dispatch:
 
 permissions:
@@ -46,6 +48,9 @@ jobs:
       - run: podman machine init --rootful --now
       - run: podman info
       - run: npm ci --ignore-scripts
+      - run: node node_modules/electron/install.js
+      - run: npm run build
+        id: build
       - name: Build the local supervisor and boot a disposable guest
         shell: pwsh
         run: |
@@ -57,7 +62,17 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npx tsx scripts/firecracker/smoke.ts
 
+      - name: Drive Studio against a real Podman container
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        run: node scripts/firecracker/studio.mjs
+
   linux-vm:
+    strategy:
+      fail-fast: false
+      matrix:
+        monitor: [firecracker, jailer]
+    env:
+      ADF_FIRECRACKER_VMM: ${{ matrix.monitor }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -74,13 +89,21 @@ jobs:
           curl -fsSL --retry 3 -o kernel https://s3.amazonaws.com/spec.ccfc.min/firecracker-ci/20261216-389b9d58e0cc-0/x86_64/vmlinux-6.18.65
           echo '400ed33374acad0ab938d0462bfcc4b86a972ea0ae36c8caaab2cf9dc9df5d4a  firecracker.tgz' | sha256sum -c -
           echo '7f8ba4d0787cdd4167530c686a041943b999afc1157eaf558240541a679f1030  kernel' | sha256sum -c -
-          tar xzf firecracker.tgz --strip-components=1 release-v1.19.0-x86_64/firecracker-v1.19.0-x86_64
+          tar xzf firecracker.tgz --strip-components=1 release-v1.19.0-x86_64/firecracker-v1.19.0-x86_64 release-v1.19.0-x86_64/jailer-v1.19.0-x86_64
       - name: Run real target and Firecracker guest tests
         run: |
           # KVM needs the rootful engine on this disposable runner. Keep the test
           # and native Podman under the same UID so private podman cp files stay readable.
           sudo -n podman info
-          sudo -n "$(command -v node)" scripts/firecracker/build.mjs "$RUNNER_TEMP/firecracker-v1.19.0-x86_64" "$RUNNER_TEMP/kernel"
+          args=("$RUNNER_TEMP/firecracker-v1.19.0-x86_64" "$RUNNER_TEMP/kernel")
+          if [[ "$ADF_FIRECRACKER_VMM" == jailer ]]; then args+=("$RUNNER_TEMP/jailer-v1.19.0-x86_64"); fi
+          sudo -n "$(command -v node)" scripts/firecracker/build.mjs "${args[@]}"
           image=$(sudo -n podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local)
-          sudo -n ADF_FIRECRACKER_IMAGE="$image" "$(command -v node)" --import tsx scripts/firecracker/targets.ts --vm
-          sudo -n ADF_FIRECRACKER_IMAGE="$image" "$(command -v node)" --import tsx scripts/firecracker/smoke.ts
+          sudo -n ADF_FIRECRACKER_VMM="$ADF_FIRECRACKER_VMM" ADF_FIRECRACKER_IMAGE="$image" "$(command -v node)" --import tsx scripts/firecracker/targets.ts --vm
+          sudo -n ADF_FIRECRACKER_VMM="$ADF_FIRECRACKER_VMM" ADF_FIRECRACKER_IMAGE="$image" "$(command -v node)" --import tsx scripts/firecracker/smoke.ts
+      - name: Drive Studio against a real rootless Podman container
+        if: ${{ !cancelled() && matrix.monitor == 'firecracker' }}
+        run: |
+          node node_modules/electron/install.js
+          npm run build
+          xvfb-run -a node scripts/firecracker/studio.mjs
