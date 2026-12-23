@@ -109,7 +109,7 @@ import { assembleAgent, type AgentHostBindings, type AssembledAgent, type HostAt
 import type { AgentProfileName } from '../runtime/agent-capability-profiles'
 import { KILL_IN_PROGRESS_ERROR, RuntimeGate } from '../runtime/runtime-gate'
 import { MeshManager } from '../runtime/mesh-manager'
-import { BackgroundAgentManager, toDisplayState } from '../runtime/background-agent-manager'
+import { BackgroundAgentManager, toDisplayState, type McpHttpOAuthSignInContext } from '../runtime/background-agent-manager'
 import { LeasedStartTracker, openHereOrLeasedElsewhere, processAgentLeases } from '../runtime/agent-lease'
 import { appendOwnerMessageUnderLease } from '../runtime/owner-message-append'
 import { agentFileBusy, describeEnvelopeSweep } from '../services/owner-identity.service'
@@ -156,7 +156,7 @@ import { mcpContainerHomeEnv, mcpHostHomeEnv, mcpServerContainerHome, mcpServerC
 import { inheritableEnv } from '../utils/child-env'
 import { AppSettingsOAuthStore, AgentKeystoreOAuthStore, resolveOAuthStoreForConnect, captureOAuthToAgent } from '../services/mcp-oauth-store'
 import { buildOAuthProviderFactory, gateInteractiveOAuthSignIn } from '../services/mcp-oauth-connect'
-import { runMcpHttpOAuthFlow, type McpHttpOAuthIO } from '../services/mcp-http-oauth'
+import { ownerClientReady, runMcpHttpOAuthFlow, type McpHttpOAuthIO } from '../services/mcp-http-oauth'
 import { mapWithConcurrency, withDeadline } from '../utils/concurrency'
 import { readComputeSettings } from '../../shared/constants/compute-defaults'
 import { killAllHostExecs } from '../services/host-exec.service'
@@ -177,7 +177,7 @@ import { resolveContainerCommand } from '../services/container-command-resolver'
 import { ExternalExecutionService } from '../services/external-execution.service'
 import { syncDiscoveredMcpTools, resyncServerTools, diffMcpServerNames } from '../services/mcp-tool-sync'
 import { pickFresherConfig } from '../runtime/config-freshness'
-import { pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
+import { oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
 import type { AdapterAgentStatus } from '../../shared/types/channel-adapter.types'
 import { WsConnectionManager } from '../services/ws-connection-manager'
@@ -1907,12 +1907,9 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   // exactly as in foreground. The manager raises the blocking HIL approval;
   // this runner only performs the browser flow + keystore seal once approved
   // (mirrors setMcpAuthPreflight injection — Electron wiring stays in ipc).
-  backgroundAgentManager.setMcpHttpOAuthSignIn(async (ctx) => {
+  backgroundAgentManager.setMcpHttpOAuthSignIn(Object.assign(async (ctx: McpHttpOAuthSignInContext) => {
     const appStore = getAppOAuthStore().forServer(ctx.serverName)
-    const flow = await runMcpHttpOAuthFlow(ctx.url, appStore, studioOAuthIO, {
-      clientId: ctx.oauthClientId,
-      scopes: ctx.oauthScopes,
-    })
+    const flow = await runMcpHttpOAuthFlow(ctx.url, appStore, studioOAuthIO, ctx.oauth)
     if (!flow.authorized) {
       console.warn(`[MCP] Background OAuth sign-in for "${ctx.serverName}" did not complete: ${flow.error ?? 'unknown'}`)
       return false
@@ -1921,7 +1918,10 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     // connect factory finds it (and it travels with the .adf).
     await captureOAuthToAgent(appStore, ctx.agentStore, ctx.url)
     return true
-  })
+  }, {
+    // Answered from the store the flow signs in with.
+    canSignIn: (ctx: Omit<McpHttpOAuthSignInContext, 'agentStore'>) => ownerClientReady(getAppOAuthStore().forServer(ctx.serverName), ctx.url, ctx.oauth),
+  }))
   backgroundAgentManager.onAgentOff = handleAgentOff
   // A2: the foreground agent lives outside the manager's agents map, so its
   // side-loop sessions were never idle-swept. Hand the manager's sweep a live
@@ -3838,9 +3838,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       try {
         if (getMainWindow()) {
           const regs = (settings.get('mcpServers') as McpServerRegistration[] | undefined) ?? []
-          const reg = regs.find((r) => r.name === cfg.name) as
-            | { oauthClientId?: string; oauthScopes?: string[] }
-            | undefined
+          const reg = regs.find((r) => r.name === cfg.name)
           const url = cfg.url
           await gateInteractiveOAuthSignIn({
             server: { name: cfg.name, url },
@@ -3848,12 +3846,10 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
             // hot mcp_restart/mcp_install call, null during initial-startup connect).
             executor: agentExecutor,
             isAlreadySignedIn: async () => !!(await appStore.get(url))?.tokens,
+            ...(ownerClientFile(reg) ? { canSignIn: () => ownerClientReady(appStore, url, oauthClientOpts(reg)) } : {}),
             runInteractiveFlow: async () => {
               console.log(`[MCP] OAuth sign-in approved for "${cfg.name}" — opening browser for authorization.`)
-              const flow = await runMcpHttpOAuthFlow(url, appStore, studioOAuthIO, {
-                clientId: reg?.oauthClientId,
-                scopes: reg?.oauthScopes,
-              })
+              const flow = await runMcpHttpOAuthFlow(url, appStore, studioOAuthIO, oauthClientOpts(reg))
               if (!flow.authorized) {
                 console.warn(`[MCP] OAuth sign-in for "${cfg.name}" did not complete: ${flow.error ?? 'unknown'}`)
                 return false
@@ -4330,6 +4326,8 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
         agentStore: new AgentKeystoreOAuthStore(capturedWorkspace, cfg.name, capturedDerivedKey),
         appStore: getAppOAuthStore().forServer(cfg.name),
       }),
+      undefined,
+      ownerClientResolver(getMcpRegistrationsForAttach),
     )
     const mcpManager = new McpClientManager(newScratchDir, mcpOAuthProviderFactory)
     // The owner's restart takes the agent's own reconnect path, so a server

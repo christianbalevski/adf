@@ -50,7 +50,7 @@ import { shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReaso
 import { resolveContainerCommand } from '../services/container-command-resolver'
 import { syncDiscoveredMcpTools, resyncServerTools, diffMcpServerNames } from '../services/mcp-tool-sync'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
-import { pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
+import { oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
 import type { AdapterRegistration, ChannelAdapter, CreateAdapterFn } from '../../shared/types/channel-adapter.types'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations, withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
@@ -62,7 +62,7 @@ import { inheritableEnv } from '../utils/child-env'
 import { mcpContainerHomeEnv, mcpHostHomeEnv, mcpServerContainerHome, mcpServerCredentials, mcpServerHostHome } from '../services/mcp-server-home'
 import { AgentKeystoreOAuthStore, resolveOAuthStoreForConnect, type McpAppOAuthStore } from '../services/mcp-oauth-store'
 import { buildOAuthProviderFactory, gateInteractiveOAuthSignIn, MCP_OAUTH_AUTHORIZE_APPROVAL } from '../services/mcp-oauth-connect'
-import { runMcpHttpOAuthFlow, type McpHttpOAuthIO } from '../services/mcp-http-oauth'
+import { ownerClientReady, runMcpHttpOAuthFlow, type McpHttpOAuthIO } from '../services/mcp-http-oauth'
 import { canonicalizeServerUrl, type McpOAuthStore } from '../services/mcp-oauth.types'
 import { ensureCoreToolDeclarations } from './core-tool-declarations'
 import { emitAgentConfigChanged, emitAgentDerivedKeyChanged } from './agent-runtime-signals'
@@ -182,7 +182,7 @@ interface McpConnectOpts {
 }
 
 /** Whether an OAuth token is stored after prepareHttpOAuth. */
-type OAuthReadiness = 'signed_in' | 'no_token' | 'unknown'
+type OAuthReadiness = 'signed_in' | 'no_token' | 'no_client' | 'unknown'
 
 /** Input of an `mcp_oauth_authorize` request. */
 interface AuthorizeInput {
@@ -642,6 +642,8 @@ export class AgentRuntimeBuilder {
     // (prepareHttpOAuth). Reads use the agent's current derived key.
     const oauthProviderFactory = buildOAuthProviderFactory((cfg) =>
       resolveOAuthStoreForConnect({ agentStore: new AgentKeystoreOAuthStore(workspace, cfg.name, keyRef.current) }),
+    undefined,
+    ownerClientResolver(() => this.getMcpRegistrations()),
     )
     const manager = new McpClientManager(scratchDir, oauthProviderFactory)
     const initialConnections = new Map<string, AbortController>()
@@ -1201,7 +1203,6 @@ export class AgentRuntimeBuilder {
     }
 
     if (params.signal.aborted) return 'unknown'
-    const reg = params.registration as { oauthClientId?: string; oauthScopes?: string[] } | undefined
     const gateExecutor = executor && params.restoreState
       ? { requestApproval: (n: string, i: unknown, o?: { canAlwaysApprove?: boolean }) => executor.requestApproval(n, i, { ...o, restoreState: true }) }
       : executor
@@ -1210,11 +1211,11 @@ export class AgentRuntimeBuilder {
         server: { name: serverName, url },
         executor: gateExecutor,
         isAlreadySignedIn: async () => !!(await agentStore.get(url))?.tokens || params.signal.aborted,
+        ...(ownerClientFile(params.registration) ? { canSignIn: () => ownerClientReady(appStore ?? agentStore, url, oauthClientOpts(params.registration)) } : {}),
         runInteractiveFlow: () => params.signal.aborted ? Promise.resolve(false) : this.runInteractiveOAuthFlow({
           serverName,
           url,
-          clientId: reg?.oauthClientId,
-          scopes: reg?.oauthScopes,
+          oauth: oauthClientOpts(params.registration),
           executor: executor!,
           agentStore,
           appStore,
@@ -1229,7 +1230,9 @@ export class AgentRuntimeBuilder {
     }
     if (params.signal.aborted) return 'unknown'
     try {
-      return (await agentStore.get(url))?.tokens ? 'signed_in' : 'no_token'
+      if ((await agentStore.get(url))?.tokens) return 'signed_in'
+      // No owner client: the connect's "is not stored" error is final, no sign-in is pending.
+      return await ownerClientReady(appStore ?? agentStore, url, oauthClientOpts(params.registration)) ? 'no_token' : 'no_client'
     } catch {
       return 'unknown' // locked keystore: the connect reports it
     }
@@ -1238,8 +1241,7 @@ export class AgentRuntimeBuilder {
   private async runInteractiveOAuthFlow(params: {
     serverName: string
     url: string
-    clientId?: string
-    scopes?: string[]
+    oauth: McpHttpOAuthClientOpts
     executor: AgentExecutor
     agentStore: AgentKeystoreOAuthStore
     appStore: McpOAuthStore | null
@@ -1294,8 +1296,7 @@ export class AgentRuntimeBuilder {
     let flow: { authorized: boolean; error?: string }
     try {
       flow = await this.mcpHttpOAuthFlow(url, appStore ?? agentStore, io, {
-        clientId: params.clientId,
-        scopes: params.scopes,
+        ...params.oauth,
         signal: controller.signal,
       })
     } catch (err) {
