@@ -69,6 +69,16 @@ export default tseslint.config(
     },
   },
   {
+    // Main and preload bundles (electron.vite.config.ts) leave require() of a relative path unresolved.
+    files: ['src/main/**/*.{ts,tsx}', 'src/preload/**/*.ts', 'src/shared/**/*.ts'],
+    rules: {
+      'no-restricted-syntax': ['error', {
+        selector: "CallExpression[callee.name='require']:matches([arguments.0.type='Literal'][arguments.0.value=/^\\./], [arguments.0.type='TemplateLiteral'][arguments.0.expressions.length=0][arguments.0.quasis.0.value.raw=/^\\./])",
+        message: 'The bundler leaves require() of a relative path unresolved, so it throws "Cannot find module" in the built app. Use an import (static, or await import()).',
+      }],
+    },
+  },
+  {
     // React code. Hooks named use* are React hooks; plain functions are not.
     files: ['src/renderer/**/*.{ts,tsx}', 'src/web/**/*.{ts,tsx}', 'src/main/tui/**/*.{ts,tsx}'],
     rules: {
