@@ -11,6 +11,7 @@ import { orbitalSeedFor } from '../orbital/orbital-seed'
 import { useShareDrag } from '../../hooks/useShareDrag'
 import { Button, SegmentedControl, Switch } from '../ui'
 import type { ShareContents, TrackedDirEntry } from '../../../shared/types/ipc.types'
+import { ShareTableList } from './ShareTableList'
 
 function flatten(entries: TrackedDirEntry[], out: TrackedDirEntry[] = []): TrackedDirEntry[] {
   for (const e of entries) {
@@ -28,7 +29,7 @@ function stem(file: TrackedDirEntry): string {
  * Share = send someone a copy of the file, the way you would a PDF. The
  * dialog shows the file to grab, a drawing of where it can go, and a save
  * button for the keyboard. History is left out unless the user picks it for
- * this copy. The full contents are behind a disclosure: the app enforces them,
+ * this copy, and then single tables can be left out. The full contents are behind a disclosure: the app enforces them,
  * so most people never need to read it.
  */
 export function ShareAgentDialog() {
@@ -52,6 +53,9 @@ const LINEAGE = 'The DID and signature of the agent it came from'
 function ShareAgentBody({ target }: { target: string }) {
   const [contents, setContents] = useState<ShareContents>('agent')
   const [lineage, setLineage] = useState(true)
+  /** Tables unticked under "With history"; kept, but not applied, while "Agent only" is on. */
+  const [unticked, setUnticked] = useState<string[]>([])
+  const omit = contents === 'full' ? unticked : []
   /** The last copy was asked to carry lineage and does not. */
   const [unsigned, setUnsigned] = useState(false)
   const filesByDir = useTrackedDirsStore((s) => s.filesByDir)
@@ -82,6 +86,10 @@ function ShareAgentBody({ target }: { target: string }) {
     dropCopy()
     setLineage(next)
   }
+  const chooseTables = (next: string[]) => {
+    dropCopy()
+    setUnticked(next)
+  }
   const noteLineage = (signed: boolean) => setUnsigned(lineage && !signed)
   // Preparing a large snapshot can outlast iOS user activation. Offer the
   // actual share sheet on a fresh tap, and discard the copy on dismissal.
@@ -96,7 +104,7 @@ function ShareAgentBody({ target }: { target: string }) {
         await navigator.share({ files: [prepared] })
         if (current()) setPrepared(null)
       } else {
-        const copy = await shareFile(path, contents, lineage)
+        const copy = await shareFile(path, contents, lineage, omit)
         if (current()) { setPrepared(copy.file); noteLineage(copy.lineage) }
       }
     } catch (error) {
@@ -109,13 +117,16 @@ function ShareAgentBody({ target }: { target: string }) {
   const featured = useMemo(() => agents.find((a) => a.filePath === target) ?? null, [agents, target])
   const others = useMemo(() => (featured ? agents.filter((a) => a.filePath !== featured.filePath) : agents), [agents, featured])
 
+  // The list is this agent's. Another agent has the same built-in tables, not the same tables of its own.
+  const omitFor = (filePath: string) => (filePath === target ? omit : omit.filter((table) => table.startsWith('adf_')))
+
   const saveCopy = async (filePath: string) => {
     setSaving(true)
     setSaved(null)
     setSaveError(null)
     setUnsigned(false)
     try {
-      const r = await window.adfApi.saveShareCopy(filePath, contents, lineage)
+      const r = await window.adfApi.saveShareCopy(filePath, contents, lineage, omitFor(filePath))
       if (r.success) {
         setSaved(r.filePath || (window.adfApi?.platform === 'web' ? 'your browser downloads' : 'a copy'))
         noteLineage(r.lineage === true)
@@ -166,7 +177,7 @@ function ShareAgentBody({ target }: { target: string }) {
 
       {featured ? (
         <div className={compact ? 'flex flex-col items-stretch gap-3' : 'flex items-center gap-3'}>
-          <FileTile file={featured} contents={contents} lineage={lineage} onPrepared={noteLineage} seed={seed} icon={icon} />
+          <FileTile file={featured} contents={contents} lineage={lineage} omit={omit} onPrepared={noteLineage} seed={seed} icon={icon} />
           {shareFile ? <Button variant="primary" loading={busy} onClick={() => void share(featured.filePath)}>
             {prepared ? 'Share copy…' : 'Prepare to share'}
           </Button> : <div className="min-w-0 flex-1 text-[12px] text-[var(--adf-ui-text-subtle)]">
@@ -187,7 +198,7 @@ function ShareAgentBody({ target }: { target: string }) {
           )}
           <div className="flex flex-wrap gap-2">
             {others.map((a) => (
-              <SmallChip key={a.filePath} file={a} contents={contents} lineage={lineage} onPrepared={noteLineage} disabled={busy} onSave={() => saveCopy(a.filePath)} />
+              <SmallChip key={a.filePath} file={a} contents={contents} lineage={lineage} omit={omitFor(a.filePath)} onPrepared={noteLineage} disabled={busy} onSave={() => saveCopy(a.filePath)} />
             ))}
           </div>
         </div>
@@ -202,19 +213,21 @@ function ShareAgentBody({ target }: { target: string }) {
 
       <details className="group text-[12px]">
         <summary className="cursor-pointer select-none text-[var(--adf-ui-text-subtle)] hover:text-[var(--adf-ui-text)]">
-          Copy contents
+          Copy contents{omit.length > 0 && ` · ${omit.length} left out`}
         </summary>
+        {full && <ShareTableList filePath={target} unticked={unticked} onChange={chooseTables} disabled={saving} />}
         <div className="mt-2 grid grid-cols-1 gap-3 sm:grid-cols-2">
           <TravelColumn
             title="Included"
             tone="ok"
             items={[
               'Config and agent instructions',
-              'README, memory (mind.md) and files, including saved attachments',
-              'Timers and local tables',
-              'Lambdas, skills and tool settings',
+              ...(full ? ['The tables ticked above'] : [
+                'README, memory (mind.md) and files, including saved attachments',
+                'Timers and local tables',
+              ]),
+              full ? 'Tool settings' : 'Lambdas, skills and tool settings',
               'Provider names and base URLs (no keys)',
-              ...(full ? HISTORY : []),
               ...(lineage ? [LINEAGE] : []),
             ]}
           />
@@ -223,6 +236,7 @@ function ShareAgentBody({ target }: { target: string }) {
             tone="muted"
             items={[
               ...(full ? [] : HISTORY),
+              ...(omit.length > 0 ? ['The tables not ticked above'] : []),
               ...(lineage ? [] : [LINEAGE]),
               'Identity keys. The receiver claims a new identity',
               'Provider keys and sign-ins kept in app settings',
@@ -236,8 +250,8 @@ function ShareAgentBody({ target }: { target: string }) {
 }
 
 /** The draggable file, drawn like a document so it reads as "a file", not a button. */
-function FileTile({ file, contents, lineage, onPrepared, seed, icon }: { file: TrackedDirEntry; contents: ShareContents; lineage: boolean; onPrepared: (lineage: boolean) => void; seed: string | null; icon: string | null }) {
-  const drag = useShareDrag(file.filePath, contents, lineage, onPrepared)
+function FileTile({ file, contents, lineage, omit, onPrepared, seed, icon }: { file: TrackedDirEntry; contents: ShareContents; lineage: boolean; omit: string[]; onPrepared: (lineage: boolean) => void; seed: string | null; icon: string | null }) {
+  const drag = useShareDrag(file.filePath, contents, lineage, omit, onPrepared)
   return (
     <div
       {...drag}
@@ -252,8 +266,8 @@ function FileTile({ file, contents, lineage, onPrepared, seed, icon }: { file: T
   )
 }
 
-function SmallChip({ file, contents, lineage, onPrepared, disabled, onSave }: { file: TrackedDirEntry; contents: ShareContents; lineage: boolean; onPrepared: (lineage: boolean) => void; disabled: boolean; onSave: () => void }) {
-  const drag = useShareDrag(file.filePath, contents, lineage, onPrepared)
+function SmallChip({ file, contents, lineage, omit, onPrepared, disabled, onSave }: { file: TrackedDirEntry; contents: ShareContents; lineage: boolean; omit: string[]; onPrepared: (lineage: boolean) => void; disabled: boolean; onSave: () => void }) {
+  const drag = useShareDrag(file.filePath, contents, lineage, omit, onPrepared)
   return (
     <div
       {...drag}

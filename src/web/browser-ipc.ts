@@ -39,11 +39,14 @@ async function fetchRemote(endpoint: string, query: Record<string, string>, chec
  * daemon states that it left history out. `lineage` in the answer is whether
  * the daemon signed it.
  */
-export async function fetchShareCopy(transport: Pick<WebTransport, 'clientId' | 'storageScope'>, filePath: string, contents: ShareContents, lineage: boolean): Promise<{ blob: Blob; lineage: boolean }> {
+export async function fetchShareCopy(transport: Pick<WebTransport, 'clientId' | 'storageScope'>, filePath: string, contents: ShareContents, lineage: boolean, omit: string[] = []): Promise<{ blob: Blob; lineage: boolean }> {
   let signed = false
-  const blob = await fetchRemote('/web/snapshot', { clientId: transport.clientId, storageScope: transport.storageScope, path: filePath, runtime: 'local', mode: 'share', contents, ...(lineage ? { lineage: 'true' } : {}) }, (response) => {
+  const blob = await fetchRemote('/web/snapshot', { clientId: transport.clientId, storageScope: transport.storageScope, path: filePath, runtime: 'local', mode: 'share', contents, ...(lineage ? { lineage: 'true' } : {}), ...(omit.length > 0 ? { omit: JSON.stringify(omit) } : {}) }, (response) => {
     if (contents === 'agent' && response.headers.get('X-ADF-Share-Contents') !== 'agent') {
       throw new Error('This server cannot leave history out of a copy. Update the ADF server, or choose With history.')
+    }
+    if (omit.length > 0 && response.headers.get('X-ADF-Share-Omitted') !== String(omit.length)) {
+      throw new Error('This ADF server is too old to leave out single tables. Update the ADF server, or include everything.')
     }
     signed = response.headers.get('X-ADF-Share-Lineage') === 'signed'
   })
@@ -201,8 +204,8 @@ export function browserIpc(transport: WebTransport, storageScope: string, recove
           return { success: true }
         }
         case IPC.FILE_SHARE_SAVE_AS: {
-          const { filePath, contents = 'agent', lineage = false } = args[0] as { filePath: string; contents?: ShareContents; lineage?: boolean }
-          const copy = await fetchShareCopy(transport, filePath, contents, lineage)
+          const { filePath, contents = 'agent', lineage = false, omit = [] } = args[0] as { filePath: string; contents?: ShareContents; lineage?: boolean; omit?: string[] }
+          const copy = await fetchShareCopy(transport, filePath, contents, lineage, omit)
           downloadBlob(filePath.split(/[\\/]/).pop() || 'agent.adf', copy.blob)
           return { success: true, lineage: copy.lineage }
         }

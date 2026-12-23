@@ -8,6 +8,7 @@ import { AdfDatabase } from '../../src/main/adf/adf-database'
 import { AdfWorkspace, CONTEXT_BASELINE_META_KEY } from '../../src/main/adf/adf-workspace'
 import { HISTORY_TABLES } from '../../src/main/adf/agent-history'
 import { EFFECTIVE_RUNTIME_META_KEY } from '../../src/main/runtime/effective-runtime'
+import { ShareOmitError } from '../../src/main/adf/share-tables'
 import type { ShareContents } from '../../src/shared/types/ipc.types'
 
 /**
@@ -87,14 +88,14 @@ describe('AdfDatabase.snapshotForSend: contents', () => {
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
 
-  async function share(contents: ShareContents): Promise<{ dest: string; bytes: Buffer }> {
+  async function share(contents: ShareContents, omit?: string[]): Promise<{ dest: string; bytes: Buffer }> {
     const dir = mkdtempSync(join(tmpdir(), 'adf-share-copy-'))
     dirs.push(dir)
     const source = join(dir, 'agent-1.adf')
     const dest = join(dir, 'copy.adf')
     seed(source)
     const before = sha(source)
-    await AdfDatabase.snapshotForSend(source, dest, contents)
+    await AdfDatabase.snapshotForSend(source, dest, contents, undefined, omit)
     expect(sha(source)).toBe(before)
     // One file: no sidecar, journal or half-stripped working copy beside it.
     expect(readdirSync(dir).sort()).toEqual(['agent-1.adf', 'copy.adf'])
@@ -105,6 +106,28 @@ describe('AdfDatabase.snapshotForSend: contents', () => {
     const { bytes } = await share(contents)
     const found = [KEY, OLD_KEY, CLEARED].filter((marker) => bytes.includes(marker))
     expect(found).toEqual([])
+  })
+
+  it('leaves out single tables, in rows and in bytes, and keeps the rest', async () => {
+    const { dest, bytes } = await share('full', ['adf_loop', 'adf_inbox', 'adf_files', 'local_facts_vec', 'local_facts_fts'])
+    const has = (marker: string) => bytes.includes(marker)
+    expect([HISTORY.loop, HISTORY.innerLoop, HISTORY.inbox, HISTORY.checkpoint, HISTORY.status, 'skill body'].filter(has)).toEqual([])
+    expect([HISTORY.outbox, HISTORY.task, HISTORY.log].filter((m) => !has(m))).toEqual([])
+    const db = new BetterSqlite3(dest, { readonly: true })
+    try {
+      expect(db.pragma('integrity_check', { simple: true })).toBe('ok')
+      const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name)
+      expect(tables.filter((t) => t.startsWith('local_'))).toEqual(['local_facts'])
+      expect(tables).toContain('adf_loop')
+      expect(db.prepare('SELECT COUNT(*) AS n FROM local_facts').get()).toEqual({ n: 2 })
+      expect(db.prepare('SELECT COUNT(*) AS n FROM adf_audit').get()).toEqual({ n: 1 })
+    } finally { db.close() }
+    AdfDatabase.open(dest).close()
+  })
+
+  it.each(['adf_config', 'adf_meta', 'adf_identity', 'adf_attestations', 'sqlite_sequence', 'local_missing', 'local_facts_fts_data'])('refuses to leave out %s, and writes no copy', async (table) => {
+    await expect(share('full', [table])).rejects.toThrow(ShareOmitError)
+    expect(readdirSync(dirs.at(-1)!)).toEqual(['agent-1.adf'])
   })
 
   it.each(['agent', 'full'] as const)('%s: a sound database with the agent intact, its local indexes included', async (contents) => {

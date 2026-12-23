@@ -91,6 +91,7 @@ import { setChildTrustRegistrar } from '../runtime/child-trust'
 import { openSharedMnemonicStore } from '../services/owner-secret-store'
 import { AdfDatabase } from '../adf/adf-database'
 import { shareLineageSigner } from '../adf/share-lineage'
+import { shareOmit } from '../adf/share-tables'
 import { AgentVitalsService, overlayLiveStates } from '../services/agent-vitals'
 import type { AgentActivity, AgentVitals } from '../../shared/types/agent-vitals.types'
 import { resolveDefaultProvider } from '../adf/apply-default-provider'
@@ -6801,7 +6802,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   // drag threshold is crossed) and sends the token on dragstart. Two calls
   // because the snapshot is async and a native drag must start inside the
   // OS drag session the renderer's dragstart opened.
-  ipcMain.handle(IPC.FILE_SHARE_PREPARE, async (_event, args: { filePath: string; contents?: ShareContents; lineage?: boolean }) => {
+  ipcMain.handle(IPC.FILE_SHARE_PREPARE, async (_event, args: { filePath: string; contents?: ShareContents; lineage?: boolean; omit?: string[] }) => {
     const fp = args?.filePath
     if (typeof fp !== 'string' || !fp.toLowerCase().endsWith('.adf') || !existsSync(fp)) {
       return { success: false, error: 'Not an .adf file' }
@@ -6819,7 +6820,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       const snapshot = join(dir, basename(fp))
       // Identity-free copy: see AdfDatabase.snapshotForSend for exactly what
       // is stripped. The Share dialog states the same lists to the user.
-      const { lineage } = await AdfDatabase.snapshotForSend(fp, snapshot, shareContents(args.contents), args.lineage === true ? shareLineageSigner(settings.getOwnerIdentity()) : undefined)
+      const { lineage } = await AdfDatabase.snapshotForSend(fp, snapshot, shareContents(args.contents), args.lineage === true ? shareLineageSigner(settings.getOwnerIdentity()) : undefined, shareOmit(args.omit))
       let icon: Electron.NativeImage
       try {
         icon = await app.getFileIcon(snapshot, { size: 'normal' })
@@ -6860,7 +6861,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   // "Save a copy…": the same identity-free snapshot, written straight to a
   // path the user picks. Built on a .partial so a failure or a cancelled
   // write never leaves a half-copied .adf where the user asked for an agent.
-  ipcMain.handle(IPC.FILE_SHARE_SAVE_AS, async (_event, args: { filePath: string; contents?: ShareContents; lineage?: boolean }) => {
+  ipcMain.handle(IPC.FILE_SHARE_SAVE_AS, async (_event, args: { filePath: string; contents?: ShareContents; lineage?: boolean; omit?: string[] }) => {
     const fp = args?.filePath
     if (typeof fp !== 'string' || !fp.toLowerCase().endsWith('.adf') || !existsSync(fp)) {
       return { success: false, error: 'Not an .adf file' }
@@ -6881,7 +6882,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       for (const suffix of ['', '-wal', '-shm']) {
         try { unlinkSync(`${partial}${suffix}`) } catch { /* none */ }
       }
-      const { lineage } = await AdfDatabase.snapshotForSend(fp, partial, shareContents(args.contents), args.lineage === true ? shareLineageSigner(settings.getOwnerIdentity()) : undefined)
+      const { lineage } = await AdfDatabase.snapshotForSend(fp, partial, shareContents(args.contents), args.lineage === true ? shareLineageSigner(settings.getOwnerIdentity()) : undefined, shareOmit(args.omit))
       if (existsSync(dest)) unlinkSync(dest)
       renameSync(partial, dest)
       return { success: true, filePath: dest, lineage }

@@ -20,6 +20,7 @@ import { basename, dirname, join, resolve, sep } from 'path'
 import type { ContentBlock, LLMMessage } from '../../shared/types/provider.types'
 import type { ShareContents } from '../../shared/types/ipc.types'
 import { stripHistory } from './agent-history'
+import { omitShareTables } from './share-tables'
 import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
 import type {
@@ -2803,6 +2804,8 @@ export class AdfDatabase {
    * the source signs. Without it, or when the source cannot sign, the copy
    * names no parent at all. Returns whether lineage was signed.
    *
+   * `omit` names tables to leave out as well (share-tables.ts).
+   *
    * The rows are removed from a working copy, and `destPath` (which must not
    * exist) is written from the rows that are left, so it holds live rows only.
    * VACUUM INTO, not VACUUM: the latter renumbers the rowids of a table
@@ -2814,7 +2817,7 @@ export class AdfDatabase {
    * the backup found it — a missing marker only makes the receiver run
    * integrity_check on open.
    */
-  static async snapshotForSend(filePath: string, destPath: string, contents: ShareContents, signLineage?: SignShareLineage): Promise<{ lineage: boolean }> {
+  static async snapshotForSend(filePath: string, destPath: string, contents: ShareContents, signLineage?: SignShareLineage, omit: string[] = []): Promise<{ lineage: boolean }> {
     // Named for sweepStaleSnapshots (daemon boot), which removes one left by a crash.
     const dir = mkdtempSync(join(tmpdir(), 'adf-snapshot-work-'))
     const working = join(dir, 'working.adf')
@@ -2840,6 +2843,7 @@ export class AdfDatabase {
           db.prepare('DELETE FROM adf_identity').run()
         }
         if (contents === 'agent') stripHistory(db)
+        omitShareTables(db, omit)
         db.prepare('VACUUM INTO ?').run(destPath)
         return { lineage: lineage !== null }
       } finally {

@@ -40,18 +40,21 @@ export function stripHistory(db: Database.Database): void {
   for (const table of HISTORY_TABLES) {
     if (hasTable(table)) db.prepare(`DELETE FROM "${table}"`).run()
   }
-  if (hasTable('adf_meta')) {
-    for (const prefix of HISTORY_META_PREFIXES) {
-      db.prepare('DELETE FROM adf_meta WHERE key = ? OR key LIKE ?').run(prefix, `${prefix}:%`)
-    }
-    db.prepare("UPDATE adf_meta SET value = '' WHERE key = 'status'").run()
-  }
+  if (hasTable('adf_meta')) stripRunMeta(db)
   if (hasTable('adf_timers')) resetTimers(db)
   // The live `state` of an agent that has run is not a setting. A fresh one
   // starts where its config says a new agent starts.
   db.prepare(
     "UPDATE adf_config SET config_json = json_set(config_json, '$.state', COALESCE(json_extract(config_json, '$.start_in_state'), ?)) WHERE id = 1"
   ).run(AGENT_DEFAULTS.state)
+}
+
+/** The meta keys and status line that describe the last run: they go with the chats. */
+export function stripRunMeta(db: Database.Database): void {
+  for (const prefix of HISTORY_META_PREFIXES) {
+    db.prepare('DELETE FROM adf_meta WHERE key = ? OR key LIKE ?').run(prefix, `${prefix}:%`)
+  }
+  db.prepare("UPDATE adf_meta SET value = '' WHERE key = 'status'").run()
 }
 
 /**

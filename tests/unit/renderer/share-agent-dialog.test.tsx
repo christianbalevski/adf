@@ -39,6 +39,7 @@ const api = {
   platform: 'linux',
   saveShareCopy: vi.fn(),
   prepareShareFile: vi.fn(),
+  listTables: vi.fn(),
   startShareDrag: vi.fn(),
   discardShareFile: vi.fn(),
   getSettings: vi.fn(async () => ({ onboardingSharedAt: 1 })),
@@ -83,6 +84,7 @@ beforeEach(() => {
   api.saveShareCopy.mockResolvedValue({ success: true, filePath: '/copies/agent-1.adf', lineage: true })
   api.prepareShareFile.mockResolvedValue({ success: true, token: 'token', lineage: true })
   api.discardShareFile.mockResolvedValue(undefined)
+  api.listTables.mockResolvedValue({ tables: ['adf_audit', 'adf_config', 'adf_identity', 'adf_inbox', 'adf_loop', 'adf_meta', 'local_notes'].map((name) => ({ name, row_count: 3 })) })
   vi.stubGlobal('window', {
     adfApi: api, dispatchEvent: () => true, addEventListener() {}, removeEventListener() {},
     matchMedia: () => ({ matches: true, addEventListener() {}, removeEventListener() {} }),
@@ -123,7 +125,7 @@ describe('the contents choice', () => {
     await click('With history')
     await click('Save copy…')
     await click('Save…')
-    expect(api.saveShareCopy.mock.calls).toEqual([[FILE_1, 'agent', true], [FILE_2, 'agent', true], [FILE_1, 'full', true], [FILE_2, 'full', true]])
+    expect(api.saveShareCopy.mock.calls).toEqual([[FILE_1, 'agent', true, []], [FILE_2, 'agent', true, []], [FILE_1, 'full', true, []], [FILE_2, 'full', true, []]])
   })
 
   it('cannot change while a save runs', async () => {
@@ -144,9 +146,61 @@ describe('the contents choice', () => {
     expect(column('Included')).not.toEqual(expect.arrayContaining([history[0]]))
     expect(column('Left out')).toEqual(expect.arrayContaining(history))
     await click('With history')
-    expect(column('Included').some((item) => item.startsWith('README, memory (mind.md) and files'))).toBe(true)
-    expect(column('Included')).toEqual(expect.arrayContaining(history))
+    expect(column('Included')).toContain('The tables ticked above')
     for (const item of history) expect(column('Left out')).not.toContain(item)
+  })
+})
+
+describe('the tables of a With history copy', () => {
+  const boxes = () => view.find((n) => n.type === 'input' && n.props.type === 'checkbox')
+  const labels = () => boxes().map((n) => textOf(n.parent!))
+  const flip = (index: number) => act(() => (boxes()[index].props.onChange as () => void)())
+
+  it('are listed under With history only, never config, meta or identity', async () => {
+    mount()
+    expect(boxes()).toHaveLength(0)
+    expect(api.listTables).not.toHaveBeenCalled()
+    await click('With history')
+    expect(labels().map((l) => l.replace(/3$/, ''))).toEqual(['Chats', 'ArchiveCleared chats, old messages and deleted files', 'Inbox', 'local_notes'])
+    expect(boxes().every((n) => n.props.checked === true)).toBe(true)
+  })
+
+  it('reach save and drag; another agent gets the built-in ones; Agent only sends none', async () => {
+    mount()
+    await click('With history')
+    flip(2)
+    flip(3)
+    expect(view.text()).toContain('Copy contents · 2 left out')
+    await click('Save copy…')
+    await click('Save…')
+    await dragStart(tiles()[0])
+    const all = ['adf_inbox', 'local_notes']
+    expect(api.saveShareCopy.mock.calls).toEqual([[FILE_1, 'full', true, all], [FILE_2, 'full', true, ['adf_inbox']]])
+    expect(api.prepareShareFile).toHaveBeenCalledWith(FILE_1, 'full', true, all)
+    await click('Agent only')
+    await click('Save copy…')
+    expect(api.saveShareCopy).toHaveBeenLastCalledWith(FILE_1, 'agent', true, [])
+    await click('With history')
+    expect(boxes().map((n) => n.props.checked)).toEqual([true, true, false, false])
+  })
+
+  it('drop a prepared copy when they change', async () => {
+    const shareFile = vi.fn(async (_path: string, contents: ShareContents) => file(contents))
+    phone(shareFile)
+    mount()
+    await click('With history')
+    await click('Prepare to share')
+    button('Share copy…')
+    flip(0)
+    await click('Prepare to share')
+    expect(shareFile).toHaveBeenLastCalledWith(FILE_1, 'full', true, ['adf_loop'])
+  })
+
+  it('say so when they cannot be listed', async () => {
+    api.listTables.mockResolvedValue({ tables: [], error: 'locked' })
+    mount()
+    await click('With history')
+    expect(view.text()).toContain('Could not list the tables, so the copy has all of them. locked')
   })
 })
 
@@ -165,8 +219,8 @@ describe('the lineage choice', () => {
     api.saveShareCopy.mockResolvedValue({ success: true, filePath: '/copies/agent-1.adf', lineage: false })
     await click('Save copy…')
     await dragStart(tiles()[0])
-    expect(api.saveShareCopy).toHaveBeenCalledWith(FILE_1, 'agent', false)
-    expect(api.prepareShareFile).toHaveBeenCalledWith(FILE_1, 'agent', false)
+    expect(api.saveShareCopy).toHaveBeenCalledWith(FILE_1, 'agent', false, [])
+    expect(api.prepareShareFile).toHaveBeenCalledWith(FILE_1, 'agent', false, [])
     expect(view.text()).not.toContain(NOTE)
     open(null)
     open()
@@ -210,7 +264,7 @@ describe('dragging', () => {
     for (const tile of tiles()) await dragStart(tile)
     await click('With history')
     for (const tile of tiles()) await dragStart(tile)
-    expect(api.prepareShareFile.mock.calls).toEqual([[FILE_1, 'agent', true], [FILE_2, 'agent', true], [FILE_1, 'full', true], [FILE_2, 'full', true]])
+    expect(api.prepareShareFile.mock.calls).toEqual([[FILE_1, 'agent', true, []], [FILE_2, 'agent', true, []], [FILE_1, 'full', true, []], [FILE_2, 'full', true, []]])
     expect(api.startShareDrag).toHaveBeenCalledTimes(4)
   })
 
@@ -230,7 +284,7 @@ describe('dragging', () => {
     const Row = () => <div {...useShareDrag(FILE_1)} />
     mount(<Row />)
     await dragStart(tiles()[0])
-    expect(api.prepareShareFile).toHaveBeenCalledWith(FILE_1, 'agent', true)
+    expect(api.prepareShareFile).toHaveBeenCalledWith(FILE_1, 'agent', true, [])
   })
 })
 
@@ -242,7 +296,7 @@ describe('Prepare to share on a phone', () => {
     expect(view.text()).toContain('Prepare a copy to send with another app, or download it to Files.')
     expect(view.text()).not.toContain('The copy includes agent files and history')
     await click('Prepare to share')
-    expect(shareFile).toHaveBeenCalledWith(FILE_1, 'agent', true)
+    expect(shareFile).toHaveBeenCalledWith(FILE_1, 'agent', true, [])
     await click('Share copy…')
     expect(share).toHaveBeenCalledWith({ files: [{ name: 'agent' }] })
   })

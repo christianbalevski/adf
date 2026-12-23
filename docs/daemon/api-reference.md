@@ -15837,6 +15837,7 @@ Operation `saveAgentFileAs` · bearer token
 | `mode` | `"share"` |  | Only `share`: the identity-free copy (signing keys, attestations and DID removed; credentials kept only behind a share password). A full copy would keep the agent's config.id and DID and pass review as the original; download one with GET /agents/{id}/export instead. Default `"share"`. |
 | `contents` | `"agent"` \| `"full"` |  | `agent` leaves out the agent's history (conversations of every loop, inbox, outbox, tasks, logs, audit, timer run counts); `full` keeps it. Files stay in both, message attachments included. Default `"full"`. |
 | `lineage` | boolean |  | Record in the copy which agent it was made from. The copy gets a DID of its own, `adf_parent_did` naming the agent, and a `clone` attestation signed by the agent's key. Without it, or when that key is locked or missing, the copy names no parent. Default `false`. |
+| `omit` | string[] |  | Tables to leave out of the copy, on top of what `contents` leaves out: `adf_loop` (chats), `adf_audit` (archive), `adf_inbox`, `adf_outbox`, `adf_tasks`, `adf_logs`, `adf_files`, `adf_timers`, `adf_peers`, or a table the agent made. Any other `adf_` table, and an agent table that is not there, is a 400 `share_table`. Default `[]`. |
 | `overwrite` | boolean |  | Default `false`. |
 
 ```json
@@ -15846,6 +15847,7 @@ Operation `saveAgentFileAs` · bearer token
   "mode": "share",
   "contents": "full",
   "lineage": false,
+  "omit": [],
   "overwrite": false
 }
 ```
@@ -15869,6 +15871,9 @@ Example 200 (`application/json`):
   "success": true,
   "filePath": "string",
   "size": 0,
+  "omitted": [
+    "string"
+  ],
   "lineage": true,
   "contents": "agent"
 }
@@ -15892,6 +15897,7 @@ Operation `getAgentFileSnapshot` · bearer token
 | `mode` | query | `"share"` \| `"export"` |  |  |
 | `contents` | query | `"agent"` \| `"full"` |  | `mode=share` only: `agent` leaves out the agent's history (conversations of every loop, inbox, outbox, tasks, logs, audit, timer run counts); `full` keeps it. Files stay in both, message attachments included. 400 with `mode=export`. |
 | `lineage` | query | boolean |  | `mode=share` only: record in the copy which agent it was made from. The copy gets a DID of its own, `adf_parent_did` naming the agent, and a `clone` attestation signed by the agent's key. Without it, or when that key is locked or missing, the copy names no parent. 400 with `mode=export`. |
+| `omit` | query | string |  | `mode=share` only: a JSON array of tables to leave out of the copy, on top of what `contents` leaves out: `adf_loop` (chats), `adf_audit` (archive), `adf_inbox`, `adf_outbox`, `adf_tasks`, `adf_logs`, `adf_files`, `adf_timers`, `adf_peers`, or a table the agent made. Any other `adf_` table, and an agent table that is not there, is a 400 `share_table`. 400 with `mode=export`. |
 | `includeSecrets` | query | boolean |  | `mode=export` only: keep the plain secrets (a legacy agent's plain signing key, plain credential values) in the copy. 400 with `mode=share`. |
 | `X-ADF-Local-Proof` | header | string |  | Required for `mode=export`, in every mode: the contents of `<settings dir>/daemon-local-proof` on the daemon host. |
 
@@ -23583,6 +23589,7 @@ The path → id rule. `loaded`: the /agents/{id} routes take `agentId` now. Not 
 | `mode` | `"share"` |  | Only `share`: the identity-free copy (signing keys, attestations and DID removed; credentials kept only behind a share password). A full copy would keep the agent's config.id and DID and pass review as the original; download one with GET /agents/{id}/export instead. Default `"share"`. |
 | `contents` | `"agent"` \| `"full"` |  | `agent` leaves out the agent's history (conversations of every loop, inbox, outbox, tasks, logs, audit, timer run counts); `full` keeps it. Files stay in both, message attachments included. Default `"full"`. |
 | `lineage` | boolean |  | Record in the copy which agent it was made from. The copy gets a DID of its own, `adf_parent_did` naming the agent, and a `clone` attestation signed by the agent's key. Without it, or when that key is locked or missing, the copy names no parent. Default `false`. |
+| `omit` | string[] |  | Tables to leave out of the copy, on top of what `contents` leaves out: `adf_loop` (chats), `adf_audit` (archive), `adf_inbox`, `adf_outbox`, `adf_tasks`, `adf_logs`, `adf_files`, `adf_timers`, `adf_peers`, or a table the agent made. Any other `adf_` table, and an agent table that is not there, is a 400 `share_table`. Default `[]`. |
 | `overwrite` | boolean |  | Default `false`. |
 
 <a id="schema-agentfilesaveasresult"></a>
@@ -23594,6 +23601,7 @@ The path → id rule. `loaded`: the /agents/{id} routes take `agentId` now. Not 
 | `success` | `true` | yes |  |
 | `filePath` | string | yes |  |
 | `size` | integer | yes |  |
+| `omitted` | string[] | yes | The tables `omit` left out |
 | `lineage` | boolean | yes | Whether the copy carries signed lineage |
 | `contents` | `"agent"` \| `"full"` | yes | What the copy carries |
 

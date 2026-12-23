@@ -720,12 +720,12 @@ export interface AdfApi {
 
   // Share by drag: prepare a consistent snapshot, then start the native drag with its token.
   // `contents` absent means 'agent' (no history).
-  prepareShareFile: (filePath: string, contents?: ShareContents, lineage?: boolean) => Promise<FileSharePrepareResult>
+  prepareShareFile: (filePath: string, contents?: ShareContents, lineage?: boolean, omit?: string[]) => Promise<FileSharePrepareResult>
   startShareDrag: (token: string) => void
   /** Drop a prepared snapshot now (drag ended / sheet dismissed) instead of waiting out its TTL. */
   discardShareFile: (token: string) => Promise<void>
   /** Save the same identity-free copy to a path the user picks (no drag). */
-  saveShareCopy: (filePath: string, contents?: ShareContents, lineage?: boolean) => Promise<{ success: boolean; filePath?: string; lineage?: boolean; error?: string }>
+  saveShareCopy: (filePath: string, contents?: ShareContents, lineage?: boolean, omit?: string[]) => Promise<{ success: boolean; filePath?: string; lineage?: boolean; error?: string }>
 
   // Agent review (file open flow)
   checkAgentReview: () => Promise<{ needsReview: boolean; configSummary?: AgentConfigSummary }>

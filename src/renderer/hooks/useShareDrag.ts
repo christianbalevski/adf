@@ -38,11 +38,12 @@ async function markSharedOnce(): Promise<void> {
  * file once the drag has started and tolerates an unknown token.
  *
  * The copy leaves history out unless the caller passes 'full', and carries
- * signed lineage unless it passes false. `onPrepared` hears whether it does.
+ * signed lineage unless it passes false. `omit` names tables to leave out too. `onPrepared` hears whether it does.
  */
-export function useShareDrag(filePath: string | null, contents: ShareContents = 'agent', lineage = true, onPrepared?: (lineage: boolean) => void) {
+export function useShareDrag(filePath: string | null, contents: ShareContents = 'agent', lineage = true, omit: string[] = [], onPrepared?: (lineage: boolean) => void) {
   // A copy still being prepared when a choice changes is not dragged.
-  const choice = `${contents}:${lineage}`
+  const omitKey = JSON.stringify(omit)
+  const choice = `${contents}:${lineage}:${omitKey}`
   const chosen = useRef(choice)
   chosen.current = choice
   const prepared = useRef(onPrepared)
@@ -56,7 +57,7 @@ export function useShareDrag(filePath: string | null, contents: ShareContents = 
   const onDragStart = useCallback((e: React.DragEvent) => {
     if (!filePath || window.adfApi?.platform === 'web') { e.preventDefault(); return }
     e.preventDefault()
-    const token = window.adfApi.prepareShareFile(filePath, contents, lineage)
+    const token = window.adfApi.prepareShareFile(filePath, contents, lineage, JSON.parse(omitKey) as string[])
       .then((r) => {
         if (!r.success || !r.token) return null
         if (chosen.current === choice) prepared.current?.(r.lineage === true)
@@ -70,7 +71,7 @@ export function useShareDrag(filePath: string | null, contents: ShareContents = 
       window.adfApi.startShareDrag(t)
       void markSharedOnce()
     })
-  }, [filePath, contents, lineage, choice])
+  }, [filePath, contents, lineage, omitKey, choice])
 
   const onDragEnd = useCallback(() => {
     const pending = issued.current

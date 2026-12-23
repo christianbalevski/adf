@@ -43,6 +43,9 @@ it('passes contents through and forwards X-ADF-Share-Contents; an unknown value 
       expect(res.rawPayload.includes('MARK-HISTORY')).toBe(contents === 'full')
     }
     expect((await get({ lineage: 'true' })).headers['x-adf-share-lineage']).toBe('none') // agent-1 here has no signing key
+    const some = await get({ contents: 'full', omit: '["adf_loop"]' })
+    expect([some.headers['x-adf-share-omitted'], some.rawPayload.includes('MARK-HISTORY')]).toEqual(['1', false])
+    expect((await get({ omit: 'adf_loop' })).statusCode).toBe(400)
     expect((await get({ lineage: 'maybe' })).statusCode).toBe(400)
     const refused = await get({ contents: 'everything' })
     expect(refused.statusCode).toBe(400)

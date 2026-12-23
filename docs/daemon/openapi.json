@@ -13473,6 +13473,16 @@
             }
           },
           {
+            "name": "omit",
+            "in": "query",
+            "required": false,
+            "description": "`mode=share` only: a JSON array of tables to leave out of the copy, on top of what `contents` leaves out: `adf_loop` (chats), `adf_audit` (archive), `adf_inbox`, `adf_outbox`, `adf_tasks`, `adf_logs`, `adf_files`, `adf_timers`, `adf_peers`, or a table the agent made. Any other `adf_` table, and an agent table that is not there, is a 400 `share_table`. 400 with `mode=export`.",
+            "schema": {
+              "type": "string"
+            },
+            "example": "[\"adf_inbox\",\"local_notes\"]"
+          },
+          {
             "name": "includeSecrets",
             "in": "query",
             "required": false,
@@ -13508,6 +13518,12 @@
                 "description": "attachment; filename=\"<name>.adf\"",
                 "schema": {
                   "type": "string"
+                }
+              },
+              "X-ADF-Share-Omitted": {
+                "description": "Share copies only: how many tables `omit` left out. A daemon from before `omit` ignores the parameter and sends no such header, so a client that sent `omit` MUST refuse an answer without the same count.",
+                "schema": {
+                  "type": "integer"
                 }
               },
               "X-ADF-Share-Lineage": {
@@ -31248,6 +31264,14 @@
             "default": false,
             "description": "Record in the copy which agent it was made from. The copy gets a DID of its own, `adf_parent_did` naming the agent, and a `clone` attestation signed by the agent's key. Without it, or when that key is locked or missing, the copy names no parent."
           },
+          "omit": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [],
+            "description": "Tables to leave out of the copy, on top of what `contents` leaves out: `adf_loop` (chats), `adf_audit` (archive), `adf_inbox`, `adf_outbox`, `adf_tasks`, `adf_logs`, `adf_files`, `adf_timers`, `adf_peers`, or a table the agent made. Any other `adf_` table, and an agent table that is not there, is a 400 `share_table`."
+          },
           "overwrite": {
             "type": "boolean",
             "default": false
@@ -31261,7 +31285,8 @@
           "filePath",
           "size",
           "contents",
-          "lineage"
+          "lineage",
+          "omitted"
         ],
         "properties": {
           "success": {
@@ -31273,6 +31298,13 @@
           },
           "size": {
             "type": "integer"
+          },
+          "omitted": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The tables `omit` left out"
           },
           "lineage": {
             "type": "boolean",

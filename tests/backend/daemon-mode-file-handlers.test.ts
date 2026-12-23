@@ -334,6 +334,26 @@ describe('share by drag and save a copy', () => {
       .toEqual(['full', 'full', 'agent', 'agent', 'agent', 'agent', 'agent', 'agent'])
   })
 
+  it('passes on the tables to leave out, and refuses a copy whose daemon does not confirm them', async () => {
+    const source = join(dir, 'agent-1.adf')
+    writeFileSync(source, 'x')
+    const dest = join(dir, 'some-tables.adf')
+    native.saveDialog = { canceled: false, filePath: dest }
+    const args = { filePath: source, contents: 'full', omit: ['adf_inbox', 'local_a,b'] }
+    const refused = { success: false, error: 'This ADF server is too old to leave out single tables. Update the ADF server, or include everything.' }
+    for (const headers of [{}, { 'X-ADF-Share-Omitted': '0' }, { 'X-ADF-Share-Omitted': '1' }]) {
+      daemon.routes.set('GET /files/snapshot', () => ({ status: 200, raw: 'EVERYTHING', headers }))
+      expect(await call(IPC.FILE_SHARE_SAVE_AS, args)).toEqual(refused)
+      expect(await call(IPC.FILE_SHARE_PREPARE, args)).toEqual(refused)
+      expect(existsSync(dest) || existsSync(`${dest}.partial`)).toBe(false)
+    }
+    daemon.routes.set('GET /files/snapshot', () => ({ status: 200, raw: 'COPY', headers: { 'X-ADF-Share-Omitted': '2' } }))
+    expect(await call(IPC.FILE_SHARE_SAVE_AS, args)).toMatchObject({ success: true })
+    expect(JSON.parse(String(daemon.requests.filter((r) => r.path === '/files/snapshot').at(-1)!.query.omit))).toEqual(args.omit)
+    // A list that is not one never becomes a copy with everything.
+    expect(await call(IPC.FILE_SHARE_SAVE_AS, { ...args, omit: 'adf_inbox' })).toMatchObject({ success: false })
+  })
+
   it('asks for lineage only when the caller does, and says whether the daemon signed it', async () => {
     const source = join(dir, 'agent-1.adf')
     writeFileSync(source, 'x')

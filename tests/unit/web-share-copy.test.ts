@@ -8,10 +8,10 @@ const transport = { clientId: 'browser-tab-1', storageScope: 'scope-of-this-sess
 const FILE = '/agents/agent-1.adf'
 const REFUSED = 'This server cannot leave history out of a copy. Update the ADF server, or choose With history.'
 
-function setup(header: string | null, lineage?: string) {
+function setup(header: string | null, lineage?: string, omitted?: string) {
   const cancelled = vi.fn()
   const response = new Response(new ReadableStream({ start(c) { c.enqueue(new TextEncoder().encode('copy')); if (header === 'agent') c.close() }, cancel: cancelled }),
-    { headers: { ...(header ? { 'X-ADF-Share-Contents': header } : {}), ...(lineage ? { 'X-ADF-Share-Lineage': lineage } : {}) } })
+    { headers: { ...(header ? { 'X-ADF-Share-Contents': header } : {}), ...(lineage ? { 'X-ADF-Share-Lineage': lineage } : {}), ...(omitted ? { 'X-ADF-Share-Omitted': omitted } : {}) } })
   const blob = vi.spyOn(response, 'blob').mockResolvedValue(new Blob(['copy']))
   const fetch = vi.fn<(url: string) => Promise<Response>>(async () => response)
   const link = { href: '', download: '', click: vi.fn() }
@@ -54,6 +54,19 @@ describe('browser share copy', () => {
     expect(query().get('mode')).toBe('share')
     expect(query().get('path')).toBe(FILE)
     expect(link.download).toBe('agent-1.adf')
+    expect(link.click).toHaveBeenCalledOnce()
+  })
+
+  it('passes on the tables to leave out, and refuses a copy that does not confirm them', async () => {
+    const args = { filePath: FILE, contents: 'full', omit: ['adf_inbox', 'adf_logs'] }
+    for (const omitted of [undefined, '1']) {
+      const { link } = setup('full', undefined, omitted)
+      await expect(save(args)).rejects.toThrow('This ADF server is too old to leave out single tables. Update the ADF server, or include everything.')
+      expect(link.click).not.toHaveBeenCalled()
+    }
+    const { link, query } = setup('full', undefined, '2')
+    await expect(save(args)).resolves.toMatchObject({ success: true })
+    expect(JSON.parse(query().get('omit')!)).toEqual(args.omit)
     expect(link.click).toHaveBeenCalledOnce()
   })
 

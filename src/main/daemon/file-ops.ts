@@ -563,7 +563,7 @@ export function stripPlainSecrets(file: string): number {
  * (AdfDatabase.snapshotForSend), without its history when `contents` is 'agent'
  * and with signed lineage when `signLineage` is given and can sign.
  */
-export async function snapshotToTemp(filePath: string, mode: SnapshotMode, opts: { includeSecrets?: boolean; contents?: ShareContents; signLineage?: SignShareLineage } = {}): Promise<TempSnapshot & { secretsRemoved: number; lineage: boolean }> {
+export async function snapshotToTemp(filePath: string, mode: SnapshotMode, opts: { includeSecrets?: boolean; contents?: ShareContents; signLineage?: SignShareLineage; omit?: string[] } = {}): Promise<TempSnapshot & { secretsRemoved: number; lineage: boolean }> {
   const dir = await mkdtemp(join(tmpdir(), 'adf-snapshot-'))
   const file = join(dir, basename(filePath))
   const cleanup = async () => {
@@ -575,7 +575,7 @@ export async function snapshotToTemp(filePath: string, mode: SnapshotMode, opts:
   try {
     let secretsRemoved = 0
     let lineage = false
-    if (mode === 'share') ({ lineage } = await AdfDatabase.snapshotForSend(filePath, file, opts.contents ?? 'full', opts.signLineage))
+    if (mode === 'share') ({ lineage } = await AdfDatabase.snapshotForSend(filePath, file, opts.contents ?? 'full', opts.signLineage, opts.omit))
     else {
       await AdfDatabase.snapshotTo(filePath, file)
       if (!opts.includeSecrets) secretsRemoved = stripPlainSecrets(file)
@@ -1104,7 +1104,7 @@ export class AgentFileOps {
    * without `overwrite` an existing destination is never replaced, even one
    * that appears while the copy is written.
    */
-  async saveAs(input: unknown, destInput: unknown, overwrite: boolean, contents: ShareContents = 'full', signLineage?: SignShareLineage): Promise<{ success: true; filePath: string; size: number; contents: ShareContents; lineage: boolean }> {
+  async saveAs(input: unknown, destInput: unknown, overwrite: boolean, contents: ShareContents = 'full', signLineage?: SignShareLineage, omit: string[] = []): Promise<{ success: true; filePath: string; size: number; contents: ShareContents; lineage: boolean; omitted: string[] }> {
     const filePath = await this.adfPath(input)
     const dest = await this.adfPath(destInput, { mustExist: false, field: 'destPath', destructive: true })
     if (await sameFile(dest, filePath)) {
@@ -1127,7 +1127,7 @@ export class AgentFileOps {
     this.deps.events.expectFile(dest)
     let lineage = false
     try {
-      ({ lineage } = await AdfDatabase.snapshotForSend(filePath, partial, contents, signLineage))
+      ({ lineage } = await AdfDatabase.snapshotForSend(filePath, partial, contents, signLineage, omit))
       if (overwrite) {
         for (const side of ['-wal', '-shm']) { try { await unlink(`${dest}${side}`) } catch { /* none */ } }
         await rename(partial, dest)
@@ -1142,7 +1142,7 @@ export class AgentFileOps {
     }
     console.log(`[FileOps] Saved a shareable copy of ${filePath} to ${dest}`)
     this.deps.events.notifyPathChanged(dest)
-    return { success: true, filePath: dest, size: (await stat(dest)).size, contents, lineage }
+    return { success: true, filePath: dest, size: (await stat(dest)).size, contents, lineage, omitted: omit }
   }
 
   /** GET /agents/:id/export: the file of a loaded agent, else of a tracked file with that config id (async scan). */

@@ -137,6 +137,12 @@ The **Share** dialog makes one of two copies. It starts at **Agent only** each t
 | Tasks and logs | No | Yes |
 | Audit archive | No | Yes |
 
+**With history** starts with everything. Open **Copy contents** to untick single tables: chats, the archive, inbox, outbox, tasks, logs, files, timers, peers and each table the agent made. Three to note:
+
+- **Archive** can hold cleared chats and old messages. Untick it as well when you untick **Chats** or **Inbox**.
+- **Files** holds the README, memory, skills and lambdas. Without them the copy keeps only its config and instructions.
+- The choice applies to the agent the dialog was opened for. Copies of the other agents listed there leave out the same built-in tables, but keep the tables those agents made.
+
 **Agent only** does not make the rest of the copy private. Anything the agent wrote to its memory, files, timers or tables during a chat is in both copies, and so are message attachments saved as files. Review them before you send the copy.
 
 Clearing a chat does not remove it from a **With history** copy when the chat was archived. Whether a clear archives its rows depends on the agent's [loop audit setting](memory-management.md#audit), and existing archives remain in the `.adf` file. The archive can also hold messages and deleted files.
