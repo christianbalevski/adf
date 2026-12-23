@@ -4811,9 +4811,9 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       ? workspaceConfigAtInstall
       : pickFresherConfig(config, workspaceConfigAtInstall)
     if (finalConfig !== config) {
-      newExecutor.updateConfig(finalConfig)
-      newTriggerEvaluator.updateConfig(finalConfig)
-      adfCallHandler?.updateConfig(finalConfig)
+      // The choke point, as a save on the running agent: executor, evaluator,
+      // call handler, loops, and main's provider when the selection changed.
+      assembled.applyConfigChange(finalConfig, { notifyHost: false })
       lastAgentName = finalConfig.name
     }
 
