@@ -248,6 +248,8 @@ export class BackgroundAgentManager extends EventEmitter {
   private toolPrompts: Record<string, string>
   private compactionPrompt: string | undefined
   private codeSandboxService: CodeSandboxService | null = null
+  /** The host's current key for a workspace it has open, or undefined (setOpenFileKey). */
+  private openFileKey: ((workspace: AdfWorkspace) => Buffer | null | undefined) | null = null
   private sandboxPackagesService: SandboxPackagesService | null = null
   private mcpPackageResolver = new PackageResolver('mcp-servers')
   private uvxPackageResolver: UvxPackageResolver | null = null
@@ -325,6 +327,14 @@ export class BackgroundAgentManager extends EventEmitter {
     // Periodically check for idle agents when we have many agents running
     this.idleSweepTimer = setInterval(() => this.sweepIdleAgents(), 60_000)
     this.unregisterLeaseProbe = this.agentLeases.addHostedPathsProbe(() => [...this.agents.keys(), ...this.inFlightStarts.keys()])
+  }
+
+  /**
+   * Provider key rule, as Studio's foreground host: the open file's current
+   * key while this agent's workspace is the open one, else the key it started with.
+   */
+  setOpenFileKey(keyFor: (workspace: AdfWorkspace) => Buffer | null | undefined): void {
+    this.openFileKey = keyFor
   }
 
   setCodeSandboxService(service: CodeSandboxService): void {
@@ -1143,8 +1153,11 @@ export class BackgroundAgentManager extends EventEmitter {
     const needsAdfHandler = !!this.codeSandboxService
     // A provider for a config: model_invoke's, and main's after a config
     // change selects another provider (applyConfigChange).
-    const providerFor = (forConfig: AgentConfig): LLMProvider =>
-      createProvider(forConfig, this.settings, this.resolveAdfProvider(forConfig, workspace, derivedKey ?? null))
+    const providerFor = (forConfig: AgentConfig): LLMProvider => {
+      const openKey = this.openFileKey?.(workspace)
+      const key = openKey !== undefined ? openKey : derivedKey ?? null
+      return createProvider(forConfig, this.settings, this.resolveAdfProvider(forConfig, workspace, key))
+    }
     let adfCallHandler: AdfCallHandler | null = null
     if (needsAdfHandler) {
       adfCallHandler = new AdfCallHandler({

@@ -1894,6 +1894,8 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   const bgCompactionPrompt = (settings.get('compactionPrompt') as string | undefined) ?? undefined
   backgroundAgentManager = new BackgroundAgentManager(settings, basePrompt, toolPrompts, bgCompactionPrompt)
   backgroundAgentManager.setCodeSandboxService(codeSandboxService)
+  // A background agent Studio has taken over keys its providers as the foreground host does.
+  backgroundAgentManager.setOpenFileKey((workspace) => (workspace === currentWorkspace ? currentDerivedKey : undefined))
   backgroundAgentManager.setSandboxPackagesService(sandboxPackagesService)
   backgroundAgentManager.setPodmanService(podmanService)
   backgroundAgentManager.setWsConnectionManager(wsConnectionManager)
@@ -3933,8 +3935,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     // The provider for a config: main's after a config change selects
     // another provider (applyConfigChange), model_invoke's and loop
     // overrides'. One key rule for all: the open file's current key while
-    // this agent's file is the open one (as the save handler used), else the
-    // key it started with.
+    // this agent's file is the open one, else the key it started with.
     const providerFor = (forConfig: AgentConfig): LLMProvider => {
       const key = currentWorkspace === capturedWorkspace ? currentDerivedKey : capturedDerivedKey
       return createProvider(forConfig, settings, resolveProviderConfig(forConfig, capturedWorkspace, key))
