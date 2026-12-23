@@ -1,0 +1,55 @@
+# Use an agent in another app
+
+`adf connect` makes an agent available in Claude Code, Codex, Cursor and other
+apps that support MCP. The app's own model works with the agent's
+instructions, memory and files. What it saves goes into the `.adf` file, so
+the next app knows it too.
+
+No ADF provider or API key is needed: the app uses its own model and plan.
+
+## Set up
+
+In a terminal, give the agent's file:
+
+```bash
+adf connect ~/agents/ava.adf
+```
+
+This checks the agent and prints how to add it to each app. Paste the line for
+your app. Then start a new chat there and say "Work with ava".
+
+`adf connect ava` also works while ava is running. The path works at any time.
+
+An agent that you have not reviewed on this computer is refused: its
+instructions would reach a model that may run commands here. Review it in ADF
+Studio or the terminal app first.
+
+## What the app can do
+
+| Tool | Does |
+|---|---|
+| `load_agent` | Gives the app the agent's instructions, memory (`mind.md`) and file list |
+| `list_files`, `read_file` | Read the agent's own files, skills included |
+| `write_file` | Save to the agent's own files |
+| `read_history` | Read the agent's chats in ADF |
+
+The app cannot read the agent's keys or credentials, change its settings, or
+use its tools, accounts and channels. Read-only files stay read-only. If you
+turned `fs_read` or `fs_write` off for the agent, or made it ask you first,
+the app cannot use it either.
+
+## Limits
+
+- The agent remembers only what the app saves to its files. A chat in another
+  app is not added to the agent's history.
+- The app keeps its own rules. The agent's instructions come after them, so it
+  can behave differently than in ADF.
+- Timers and triggers run only when the agent runs in ADF.
+- The app's model provider receives what the app reads from the agent.
+- The connection uses the ADF daemon, which it starts when needed. Several
+  apps, and ADF itself, can use one agent at the same time.
+
+## Remove
+
+Remove the server in the app, for example `claude mcp remove --scope user ava`.
+The agent file is not changed.

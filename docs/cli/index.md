@@ -126,6 +126,7 @@ Switch Studio to Local mode or quit it first. See
 - [Models and providers](models-and-providers.md): API keys, Claude, ChatGPT and Grok sign-in, per-loop models
 - [Channels](channels.md): Telegram, Discord, Slack, email, WhatsApp
 - [MCP servers](mcp.md)
+- [Use an agent in another app](connect.md): Claude Code, Codex, Cursor
 - [Agent settings](agent-settings.md): instructions, tools, compaction, model, config
 - [Templates and skills](templates-and-skills.md)
 - [Files](files.md): the agent's document, mind and files
