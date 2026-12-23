@@ -147,7 +147,7 @@ afterEach(() => {
 
 describe('claude-subscription silence limit', () => {
   it('fails a turn whose Claude Code process never sends anything, at the limit and not before', async () => {
-    expect(SILENCE_LIMIT_MS).toBe(10 * 60_000)
+    expect(SILENCE_LIMIT_MS).toBe(20 * 60_000)
     const turn = track(provider().createMessage({ system: 's', messages: hi }))
     await until(() => sdk.processes.length === 1)
     await sdk.processes[0].inputCount(1)
@@ -157,9 +157,48 @@ describe('claude-subscription silence limit', () => {
     await advance(1)
     expect(turn.settled).toBe(true)
     expect(turn.error).toMatchObject({ name: 'ClaudeProviderError', status: 504 })
-    expect((turn.error as Error).message).toContain('Claude Code sent nothing for 10 minutes.')
+    expect((turn.error as Error).message).toContain(`Claude Code sent nothing for ${SILENCE_LIMIT_MS / 60_000} minutes.`)
     // The session was closed: its Claude Code process was told to stop.
     expect(sdk.processes[0].closed).toBe(true)
+  })
+
+  it('lets the longest healthy silence through: 630 s, then the fallback ping and the reply', async () => {
+    // A stream that sends headers and then nothing: Claude Code retries it
+    // silently at 300 s, and its non-streaming fallback's first ping on the
+    // SDK stream comes at 630 s.
+    const turn = track(provider().createMessage({ system: 's', messages: hi }))
+    await until(() => sdk.processes.length === 1)
+    const p = sdk.processes[0]
+    await p.inputCount(1)
+
+    await advance(630_000)
+    expect(turn.settled).toBe(false)
+    p.push(ev({ type: 'ping' }), ...streamed('msg_slow', 'Late but fine.'), success)
+    await advance(0)
+    expect(turn.error).toBeUndefined()
+    expect(turn.value?.content).toEqual([{ type: 'text', text: 'Late but fine.' }])
+    expect(p.closed).toBe(false)
+  })
+
+  it('lets 2.1.248\'s longest healthy silence through: 900.1 s, then an api_retry and the reply', async () => {
+    // The same headers-then-nothing stream on Claude Code 2.1.248, which has no
+    // fallback heartbeat: silent stream retry at 300 s, fallback from 600 s,
+    // cut at 300 s, and the first SDK message, an api_retry, at 900.1 s.
+    const turn = track(provider().createMessage({ system: 's', messages: hi }))
+    await until(() => sdk.processes.length === 1)
+    const p = sdk.processes[0]
+    await p.inputCount(1)
+
+    await advance(900_100)
+    expect(turn.settled).toBe(false)
+    p.push({ type: 'system', subtype: 'api_retry', attempt: 1, max_retries: 10, retry_delay_ms: 500, error_status: null, error: 'unknown', session_id: 's', uuid: 'u' })
+    await advance(500)
+    expect(turn.settled).toBe(false)
+    p.push(...streamed('msg_retry', 'Retried and fine.'), success)
+    await advance(0)
+    expect(turn.error).toBeUndefined()
+    expect(turn.value?.content).toEqual([{ type: 'text', text: 'Retried and fine.' }])
+    expect(p.closed).toBe(false)
   })
 
   it.each([
@@ -285,7 +324,9 @@ describe('claude-subscription silence limit', () => {
     await advance(0)
     expect(first.value?.stop_reason).toBe('end_turn')
 
-    // Idle (not limited) for most of the limit, under the idle TTL.
+    // Idle (not limited) for 9 minutes, under the provider's 10-minute idle
+    // TTL; with the full limit below, that is well past a limit since the
+    // last message.
     const history: LLMMessage[] = [...hi, { role: 'assistant', content: first.value!.content }]
     let messages: LLMMessage[] = [...history, { role: 'user', content: 'two' }]
     const second = track(prov.createMessage({ system: 's', messages }))
@@ -293,7 +334,7 @@ describe('claude-subscription silence limit', () => {
     p.push(...streamed('msg_2', 'Two.'), success)
     await advance(0)
     expect(second.value?.stop_reason).toBe('end_turn')
-    await advance(SILENCE_LIMIT_MS - 60_000)
+    await advance(9 * 60_000)
 
     messages = [...messages, { role: 'assistant', content: second.value!.content }, { role: 'user', content: 'three' }]
     const third = track(prov.createMessage({ system: 's', messages }))

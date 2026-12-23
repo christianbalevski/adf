@@ -276,9 +276,13 @@ type State = 'running' | 'awaiting_tools' | 'idle' | 'closed'
  * While a session is 'running' (a request of ours is in flight), Claude Code
  * must send some SDK message at least this often, or the session fails with a
  * transient error the executor retries. Waiting on ADF ('awaiting_tools':
- * tools, owner approval) and idleness are never limited.
+ * tools, owner approval) and idleness are never limited. On Claude Code 2.1.309
+ * the longest healthy silence found is 630 s (a stream that sends headers and
+ * then nothing: a silent stream retry at 300 s, then the fallback's first ping
+ * at 630 s). On 2.1.248, which has no fallback heartbeat, the same case is
+ * silent for 600 s plus the fallback's run time, up to 900 s.
  */
-export const SILENCE_LIMIT_MS = 10 * 60_000
+export const SILENCE_LIMIT_MS = 20 * 60_000
 
 /**
  * Why a session closed, as logged. A fixed set: failures are named by their
@@ -409,7 +413,7 @@ export class ClaudeCodeSession {
       },
     })
     this.silence = setTimeout(() => {
-      if (this.state === 'running') this.fail(new ClaudeProviderError('Claude Code sent nothing for 10 minutes.', 504), 'silent')
+      if (this.state === 'running') this.fail(new ClaudeProviderError(`Claude Code sent nothing for ${SILENCE_LIMIT_MS / 60_000} minutes.`, 504), 'silent')
     }, SILENCE_LIMIT_MS)
     this.silence.unref?.()
     void this.pump()

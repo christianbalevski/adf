@@ -162,7 +162,7 @@ class ClaudeSilentOnceProvider implements LLMProvider {
           usage: { input_tokens: 1, output_tokens: 1 },
         }
       case 2:
-        throw toProviderError(new ClaudeProviderError('Claude Code sent nothing for 10 minutes.', 504))
+        throw toProviderError(new ClaudeProviderError('Claude Code sent nothing for 20 minutes.', 504))
       default:
         return { id: `step-${this.calls.length}`, content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn', usage: { input_tokens: 1, output_tokens: 1 } }
     }
