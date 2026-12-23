@@ -2984,6 +2984,7 @@ function ContainerDetailPanel({ container, onClose }: { container: Environment; 
 
           {tab === 'summary' && <div className="mb-3 space-y-1 break-words text-xs">
             <p>{container.kind} · {container.assigned.map(a => a.name).join(', ') || 'Unassigned'}</p>
+            <p><strong>Network · {container.network.label}</strong> — {container.network.description}</p>
             {container.error && <p role="alert">{container.error}</p>}
             {external && <p>{targetEndpoint(external)} · {external.workdir} · Managed outside ADF. Test the connection from the inventory.</p>}
             {container.kind.startsWith('VM') && <p>Overview and Inspect describe the supervisor. Processes, packages and workspace are read inside the guest.</p>}
@@ -3002,7 +3003,7 @@ function ContainerDetailPanel({ container, onClose }: { container: Environment; 
                   <dt className="text-[var(--adf-ui-text-muted)]">State</dt><dd>{overview?.state ?? container.state}</dd>
                   <dt className="text-[var(--adf-ui-text-muted)]">Created</dt><dd>{formatContainerDate(overview?.createdAt ?? container.createdAt)}</dd>
                   <dt className="text-[var(--adf-ui-text-muted)]">Started</dt><dd>{formatContainerDate(overview?.startedAt)}</dd>
-                  <dt className="text-[var(--adf-ui-text-muted)]">Network</dt><dd className="font-mono">{overview?.ipAddress || '—'}</dd>
+                  <dt className="text-[var(--adf-ui-text-muted)]">IP address</dt><dd className="font-mono">{overview?.ipAddress || '—'}</dd>
                   <dt className="text-[var(--adf-ui-text-muted)]">PID</dt><dd>{overview?.pid || '—'}</dd>
                   <dt className="text-[var(--adf-ui-text-muted)]">Container ID</dt><dd className="truncate font-mono">{overview?.id || container.id}</dd>
                 </dl>

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AdfApi } from '../../../preload/api'
 import type { AgentConfig, ComputeConfig } from '../../../shared/types/adf-v02.types'
 import type { ContainerPhaseEvent, ContainerSummary, ExecutionTarget, PodmanAvailability } from '../../../shared/types/compute.types'
+import { externalNetwork, guestNetwork, podmanNetwork } from '../../../shared/utils/compute-inventory'
 import { POLICY_DEFAULTS, commandTargets, inheritsWorkspace, privateWorkspace, usesVm, withWorkspace } from '../../../shared/utils/compute-policy'
 import { assignedTargets, resolveExecutionTargetAliases, targetEndpoint } from '../../../shared/utils/compute-targets'
 import { HOST_ACCESS_CONFIRM, useConfirm } from '../common/ConfirmDialog'
@@ -124,12 +125,16 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
   const defaultTarget = config.compute?.default_target ?? config.compute?.target ?? allowed[0]
   const workspace = inheritsWorkspace(config.compute) ? 'inherit' : isolated ? 'private' : 'shared'
   const privateLabel = vm ? 'Private VM · ' + policy.vmMonitor : 'Private Podman container'
+  const existingVm = snapshot?.containers.find(c => c.managed && c.agentId === config.id && c.name.startsWith('adf-fc-'))
+  const privateNetwork = !snapshot?.policy ? 'Runtime policy' : vm
+    ? guestNetwork(existingVm ? existingVm.vmNetwork : policy.vmNetwork).label
+    : podmanNetwork.label
   const managed = [
-    { id: 'shared', label: 'Shared Podman container', detail: 'ADF-managed MCP runtime' },
-    { id: 'isolated', label: privateLabel, detail: 'ADF-managed private environment' },
+    { id: 'shared', label: 'Shared Podman container', detail: 'Shared MCP · Network · ' + podmanNetwork.label },
+    { id: 'isolated', label: privateLabel, detail: 'Network · ' + privateNetwork },
   ]
-  const host = { id: 'host', label: 'Host machine', detail: `Direct access to ${machine}` }
-  const external = resolveExecutionTargetAliases(assignedTargets(targets, allowed)).map(({ target, alias }) => ({ id: target.id, label: target.name, detail: `${alias} · user-managed ${target.engine} · ${targetEndpoint(target)}` }))
+  const host = { id: 'host', label: 'Host machine', detail: `Direct access to ${machine} · Host network` }
+  const external = resolveExecutionTargetAliases(assignedTargets(targets, allowed)).map(({ target, alias }) => ({ id: target.id, label: target.name, detail: `${alias} · user-managed ${target.engine} · ${targetEndpoint(target)} · Network · ${externalNetwork.label}` }))
   const options = [...managed, host, ...external]
   const missing = allowed.filter((id) => !options.some((o) => o.id === id))
 
@@ -211,6 +216,10 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
       </select>
       <p className="text-[11px] text-[var(--adf-ui-text-muted)]">Shared MCP servers stay on adf-mcp. Private installations use this agent’s workspace. The section lock controls self-management through sys_update_config.</p>
     </div>
+    {vm && allowed.includes('isolated') && <p className="text-[11px] text-[var(--adf-ui-text-muted)]">
+      Guest networking applies only to the private VM. Other enabled targets and shared MCP can still have internet access.{' '}
+      <button type="button" className="underline" onClick={onSettings}>Review network access</button>
+    </p>}
     <div className="rounded-md border border-neutral-200 p-2 dark:border-neutral-700">{renderOption(host)}<p className="ml-6 text-[11px] text-[var(--adf-ui-text-subtle)]">Host commands use your permissions and bypass container isolation.</p></div>
     {template && <div>{managed.map(renderOption)}</div>}
     {!template && <div className="space-y-1">{managed.filter(t => allowed.includes(t.id)).map(renderOption)}</div>}

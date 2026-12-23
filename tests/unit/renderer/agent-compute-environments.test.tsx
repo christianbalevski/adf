@@ -55,11 +55,13 @@ describe('Existing compute form', () => {
     if (registered) {
       expect(html.indexOf('Host machine')).toBeLessThan(html.indexOf('<details'))
       expect(html).toContain('Advanced · External containers')
+      expect(html).toContain('Network · Target managed')
     } else {
       expect(html).not.toContain('<details')
       expect(html).not.toContain('Advanced · External containers')
     }
-    expect(html).toContain('Direct access to Home server')
+    expect(html).toContain('Direct access to Home server · Host network')
+    expect(html).toContain('Shared MCP · Network · Bridge')
     expect(html).toContain('Default environment')
     expect(html).not.toContain('Refresh status')
     expect(html).not.toContain('Status unavailable')

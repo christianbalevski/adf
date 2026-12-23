@@ -7,7 +7,7 @@ import { resolveAgentComputeTargetSelection } from '../../../src/main/services/e
 import { connectionArgs, sshArgs, validateTarget } from '../../../src/main/services/external-execution.service'
 import { resolveTarget } from '../../../src/main/tools/built-in/compute-target'
 import { buildComputeCapabilities } from '../../../src/main/tools/built-in/compute-capabilities'
-import { environmentRows, matchesInventory } from '../../../src/shared/utils/compute-inventory'
+import { environmentRows, environmentSearch, matchesInventory } from '../../../src/shared/utils/compute-inventory'
 import { withWorkspace } from '../../../src/shared/utils/compute-policy'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import type { ContainerSummary } from '../../../src/shared/types/compute.types'
@@ -48,6 +48,23 @@ describe('runtime compute policy', () => {
     expect(rows[1]).toMatchObject({ assigned: [], managed: false, state: 'unknown' })
     expect(matchesInventory('Researcher', 'exited', 'search', 'stopped')).toBe(true)
     expect(matchesInventory('Researcher', 'failed', '', 'stopped')).toBe(false)
+  })
+
+  it('shows each environment’s own network even when the runtime policy differs', () => {
+    const containers = [
+      { name: 'adf-fc-1', managed: true, vmMonitor: 'jailer', vmNetwork: 'public' },
+      { name: 'adf-fc-2', managed: true, vmMonitor: 'qemu', vmNetwork: 'none' },
+      { name: 'adf-fc-3', managed: true },
+      { name: 'adf-mcp', managed: true },
+      { name: 'adf-agent-a', managed: true, outdated: true },
+      { name: 'legacy', managed: false },
+    ] as ContainerSummary[]
+    const rows = environmentRows({ containers, policy: { ...activePolicy(), vmNetwork: 'none' } }, [target])
+    expect(rows.map(r => r.network.label)).toEqual([
+      'Public internet', 'Offline', 'Unknown', 'Bridge', 'Bridge · legacy', 'Unknown', 'Target managed',
+    ])
+    expect(environmentSearch(rows[0])).toContain('Public internet')
+    expect(environmentSearch(rows[1])).toContain('Offline')
   })
 
   it('reads only the requested inspector tab and never starts a stopped workspace', async () => {

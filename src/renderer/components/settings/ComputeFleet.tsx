@@ -123,7 +123,7 @@ export function ComputeFleet({ rows, agents, active, refresh, inspect, destroy, 
             onChange={e => setChecked(e.target.checked ? [...checked, r.id] : checked.filter(id => id !== r.id))} />
           <button className="min-w-32 flex-1 text-left" onClick={() => inspect(r.id)}>
             <strong className="block truncate font-medium">{r.external?.name ?? r.name}</strong>
-            <span className={muted} title={r.image}>{r.kind} · {r.image}</span>
+            <span className={muted} title={r.network.description + ' · ' + r.image}>{r.kind} · Network · {r.network.label} · {r.image}</span>
           </button>
           <div className="w-24">{status(r)}{r.outdated && <span className={muted} title={advisory}>Rebuild available</span>}</div>
           <div className="w-32 min-w-0">

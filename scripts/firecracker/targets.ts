@@ -96,6 +96,17 @@ async function smoke(dir: string) {
       assert.equal(await command('isolated', 'cat proof'), marker)
       console.log(process.platform, monitor, 'saved policy, private workspace, stop and persistent restart passed')
     }
+  } catch (error) {
+    // Production supervisors disable persistent logs. On a failed first boot
+    // of this disposable guest, attach once to show the jailer's startup error.
+    if (vm && process.env.CI && !process.env.ADF_SMOKE_LIVE_OAUTH) {
+      try {
+        if (podman('inspect', '--format', '{{.State.Status}}', vm) === 'exited') {
+          execFileSync('podman', ['start', '--attach', vm], { stdio: 'inherit', timeout: 15000 })
+        }
+      } catch { /* preserve the original failure */ }
+    }
+    throw error
   } finally {
     await server.close()
     await runtime.shutdownAll()

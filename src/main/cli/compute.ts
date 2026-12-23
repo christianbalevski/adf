@@ -243,7 +243,7 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
 export function formatCompute(result: unknown): string {
   if (typeof result === 'string') return result
   if (Array.isArray(result) && result.length && result.every(row => row?.state)) {
-    return result.map(row => [row.name, row.state, row.kind ?? row.workspace,
+    return result.map(row => [row.name, row.state, row.kind ?? row.workspace, ...(row.network ? [row.network.label] : []),
       row.assigned?.map((a: { name: string }) => a.name).join(', ') ?? row.targets.join(', ')].join('  ')).join('\n')
   }
   return JSON.stringify(result, null, 2)

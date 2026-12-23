@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import type { ComputePolicy } from '../../../shared/types/compute.types'
+import { guestNetwork } from '../../../shared/utils/compute-inventory'
 import { POOL_LIMITS, validatePolicy } from '../../../shared/utils/compute-policy'
 import { Button, Select, SettingsGroup, SettingsRow, TextInput } from '../ui'
 import { useSettingsSave } from './settings-save'
@@ -53,13 +54,15 @@ export function ComputeDefaults({ active, advanced, saved, onSaved }: {
       <SettingsRow label="Supervisor image">
         <TextInput aria-label="VM image ID" className="font-mono" placeholder="64-character local image ID" value={draft.vmImage} onChange={e => change({ vmImage: e.target.value.trim() })} />
       </SettingsRow>
-      <SettingsRow label="Guest network">
+      <p className="px-4 py-2 text-xs text-[var(--adf-ui-text-muted)]">VMs use a separate disk on the Linux Podman engine. Build the matching supervisor first. Export important files before rebuilding.</p>
+    </>}
+    <SettingsRow separator label="Network access" description="Shared and private Podman containers allow outbound traffic through the bridge. ADF tries to block new inbound connections from sibling containers." />
+    <SettingsRow label="Guest network" description={<>All managed VMs on this runtime. {guestNetwork(draft.vmNetwork).description}</>}
+      help={<>Active policy · {guestNetwork(active?.vmNetwork).label}. Changing the network requires a restart and rebuilding affected VMs. Back up their files first. Other command targets and shared MCP keep their own access.</>}>
         <Select aria-label="Guest network" value={draft.vmNetwork} onChange={e => change({ vmNetwork: e.target.value as ComputePolicy['vmNetwork'] })}>
           <option value="none">Offline</option><option value="public">Public internet</option>
         </Select>
-      </SettingsRow>
-      <p className="px-4 py-2 text-xs text-[var(--adf-ui-text-muted)]">VMs use a separate disk on the Linux Podman engine. Build the matching supervisor first. A monitor or network change may require a rebuild. Export important files before rebuilding.</p>
-    </>}
+    </SettingsRow>
     {advanced && <>
       {(['vmAgents', 'containerAgents'] as const).map(key => <SettingsRow key={key} separator label={key === 'vmAgents' ? 'Always VM' : 'Always Podman'}>
         <TextInput aria-label={key} placeholder="Agent IDs, comma separated" value={draft[key].join(',')} onChange={e => change({ [key]: e.target.value ? e.target.value.split(',').map(s => s.trim()) : [] })} />

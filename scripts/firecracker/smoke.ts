@@ -94,16 +94,62 @@ async function smoke() {
     console.log(await run('uname -a'))
     // getent ahostsv4 ignores loopback-only machines (AI_ADDRCONFIG).
     assert.equal(await run(`python3 -c 'import socket; print(socket.gethostbyname("localhost"))'`), '127.0.0.1')
+    const bin = await service.findPodman()
+    assert.ok(bin)
     if (online) {
       await run('curl -fsS --max-time 12 https://example.com >/dev/null && npm view is-number version --fetch-retries=0 --fetch-timeout=12000 && python3 -c "import six"')
       await run('! curl --connect-timeout 2 -s http://192.0.2.1/')
+      // A refused connection alone could mean there is no listener. Check
+      // the supervisor's drop counter with a datagram to a documentation address.
+      const drops = () => {
+        const rules = execFileSync(bin, ['exec', name, 'nft', 'list', 'chain', 'inet', 'adf', 'outbound'], {
+          encoding: 'utf8', timeout: 15000, windowsHide: true,
+        })
+        return Number(/counter packets (\d+) bytes \d+ drop/.exec(rules)?.[1])
+      }
+      const before = drops()
+      await run(`python3 -c 'import socket; socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"test", ("192.0.2.99", 9999))'`)
+      assert.ok(drops() > before, 'The supervisor must block reserved destinations')
+      console.log('Public HTTPS and DNS passed, reserved traffic dropped by the supervisor')
     } else {
       await run('test -z "$(ip route show default)"')
     }
-    const bin = await service.findPodman()
-    assert.ok(bin)
     checkIsolation(bin, name)
     await checkStdio(bin, name)
+    if (process.env.ADF_SMOKE_LIVE_OAUTH === '1') {
+      assert.ok(online, 'Live OAuth requires a public guest network')
+      await service.copyToContainer(join(__dirname, 'check-live-oauth.mjs'), '/workspace/auth.mjs', name)
+      const command = 'node'
+      const args = ['/workspace/auth.mjs']
+      const { chromium } = await import('playwright-core')
+      const browser = await chromium.launch({ channel: 'chrome' })
+      let callbackOrigin: string | undefined
+      try {
+        const page = await browser.newPage()
+        await runMcpAuthPreflight({ name: 'duende', transport: 'stdio', command, args }, {
+          container: { podmanBin: bin, containerName: name, command, args, home: '/workspace' },
+        }, {
+          log: () => {},
+          waitForExitTimeoutMs: 120000,
+          openUrl: async url => {
+            const auth = new URL(url)
+            const callback = new URL(auth.searchParams.get('redirect_uri')!)
+            assert.equal(auth.origin, 'https://demo.duendesoftware.com')
+            assert.equal(callback.hostname, '127.0.0.1')
+            callbackOrigin = callback.origin
+            await page.goto(url)
+            assert.equal(new URL(page.url()).origin, auth.origin)
+            // The public demo identity documented by Duende, in a fresh browser profile.
+            await page.getByPlaceholder('Username').fill('alice')
+            await page.getByPlaceholder('Password').fill('alice')
+            await page.locator('button[value=login]').click()
+          },
+        })
+        await page.getByText('Callback received').waitFor()
+        assert.equal(new URL(page.url()).origin, callbackOrigin)
+        console.log('Duende OAuth PKCE, browser callback through ADF and authenticated UserInfo passed')
+      } finally { await browser.close() }
+    }
     if (process.env.ADF_SMOKE_DEX) {
       await service.copyToContainer(process.env.ADF_SMOKE_DEX, '/workspace/issuer', name)
       await service.copyToContainer(join(__dirname, 'check-oauth.py'), '/workspace/oauth.py', name)

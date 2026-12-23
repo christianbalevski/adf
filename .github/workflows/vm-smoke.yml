@@ -14,7 +14,13 @@ on:
       - src/shared/utils/compute-*.ts
       - src/renderer/components/settings/Compute*.tsx
       - src/renderer/components/settings/SettingsPage.tsx
+      - src/renderer/components/agent/AgentComputeEnvironments.tsx
   workflow_dispatch:
+    inputs:
+      live_oauth:
+        description: Run the online jailer smoke with Duende’s hosted demo account
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -25,6 +31,7 @@ concurrency:
 
 jobs:
   windows-vm:
+    if: ${{ !inputs.live_oauth }}
     # The 2025 runner includes WSL2. The guest runs under TCG, without KVM.
     runs-on: windows-2025
     timeout-minutes: 35
@@ -48,10 +55,15 @@ jobs:
       - run: podman machine init --rootful --now
       - run: podman info
       - run: npm ci --ignore-scripts
+        id: install
       - run: node node_modules/electron/install.js
-      - run: npm run build
-        id: build
+      - name: Drive Studio against a real Podman container
+        run: |
+          npm run build
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          node scripts/firecracker/studio.mjs
       - name: Build the local supervisor and boot a disposable guest
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         shell: pwsh
         run: |
           node scripts/firecracker/build.mjs --qemu "$env:RUNNER_TEMP\kernel"
@@ -62,15 +74,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npx tsx scripts/firecracker/smoke.ts
 
-      - name: Drive Studio against a real Podman container
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: node scripts/firecracker/studio.mjs
-
   linux-vm:
     strategy:
       fail-fast: false
       matrix:
-        monitor: [firecracker, jailer]
+        monitor: ${{ fromJSON(inputs.live_oauth && '["jailer"]' || '["firecracker","jailer"]') }}
     env:
       ADF_FIRECRACKER_VMM: ${{ matrix.monitor }}
     runs-on: ubuntu-24.04
@@ -95,15 +103,25 @@ jobs:
           # KVM needs the rootful engine on this disposable runner. Keep the test
           # and native Podman under the same UID so private podman cp files stay readable.
           sudo -n podman info
+          if [[ "$ADF_FIRECRACKER_VMM" == jailer ]]; then
+            sudo -n apparmor_parser -r scripts/firecracker/adf-firecracker-jailer.apparmor
+            trap 'sudo -n dmesg | grep -F adf-firecracker-jailer | tail -20 || true' ERR
+          fi
           args=("$RUNNER_TEMP/firecracker-v1.19.0-x86_64" "$RUNNER_TEMP/kernel")
           if [[ "$ADF_FIRECRACKER_VMM" == jailer ]]; then args+=("$RUNNER_TEMP/jailer-v1.19.0-x86_64"); fi
           sudo -n "$(command -v node)" scripts/firecracker/build.mjs "${args[@]}"
           image=$(sudo -n podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local)
-          sudo -n ADF_FIRECRACKER_VMM="$ADF_FIRECRACKER_VMM" ADF_FIRECRACKER_IMAGE="$image" "$(command -v node)" --import tsx scripts/firecracker/targets.ts --vm
-          sudo -n ADF_FIRECRACKER_VMM="$ADF_FIRECRACKER_VMM" ADF_FIRECRACKER_IMAGE="$image" "$(command -v node)" --import tsx scripts/firecracker/smoke.ts
+          sudo -n CI=true ADF_FIRECRACKER_VMM="$ADF_FIRECRACKER_VMM" ADF_FIRECRACKER_IMAGE="$image" "$(command -v node)" --import tsx scripts/firecracker/targets.ts --vm
+          online=()
+          if [[ "${{ inputs.live_oauth }}" == true ]]; then
+            online=(ADF_FIRECRACKER_NETWORK=public ADF_SMOKE_LIVE_OAUTH=1)
+          fi
+          sudo -n ADF_FIRECRACKER_VMM="$ADF_FIRECRACKER_VMM" ADF_FIRECRACKER_IMAGE="$image" "${online[@]}" "$(command -v node)" --import tsx scripts/firecracker/smoke.ts
       - name: Drive Studio against a real rootless Podman container
         if: ${{ !cancelled() && matrix.monitor == 'firecracker' }}
         run: |
           node node_modules/electron/install.js
           npm run build
+          # Keep rootless crun state separate from the rootful VM engine.
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
           xvfb-run -a node scripts/firecracker/studio.mjs

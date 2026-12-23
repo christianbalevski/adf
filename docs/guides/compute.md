@@ -113,11 +113,16 @@ Launch the runtime from the configured shell. Enable isolated compute on the age
 
 For an optional OAuth test, set `ADF_SMOKE_DEX` to a local directory containing a verified Linux `dex` binary and its `web` assets for the engine architecture. For example, copy `/usr/local/bin/dex` and `/srv/dex/web` from the official `ghcr.io/dexidp/dex:v2.44.0` image. The smoke test runs a local Dex issuer with a disposable test identity, follows the authorization redirect through the MCP tunnel, exchanges the code over TLS and checks that the private token file survives restart. It needs no personal account. Hosted providers still need their own registered redirects and consent.
 
+For a live OAuth test, install Chrome on the host and run the smoke test with `ADF_FIRECRACKER_NETWORK=public` and `ADF_SMOKE_LIVE_OAUTH=1`. This contacts [Duende’s hosted demo](https://demo.duendesoftware.com/) in a fresh browser profile using its public test identity. The guest checks OAuth state, exchanges the code using PKCE and calls UserInfo. No personal credentials are needed. The manual **Compute VM smoke** workflow supports the same test with the jailer via **live_oauth**. Regular PR jobs run offline guests.
+
+To exercise Studio, run `npm run build` and `node scripts/firecracker/studio.mjs` with a disposable Podman engine. Use `xvfb-run -a node scripts/firecracker/studio.mjs` on headless Linux. The test uses a fresh Studio profile, checks network policy confirmation, registers and inspects a real container and verifies the stopped state.
+
 **Network and isolation**
 
 - `none` is the default. There is no external route. QEMU keeps a private control link with the supervisor. Transfer or bake in offline packages. ADF forwards the desktop and sign-in callbacks through local loopback sockets, with no published Podman ports. Local users with access to loopback can reach the desktop while it is open.
 - Set `ADF_FIRECRACKER_NETWORK=public` before creating an agent for online installs, sign-in and browsing. Run the same smoke test in this mode to exercise HTTPS, npm and pip. This requires bridge networking, TAP, nftables, IPv4 forwarding and an IPv4 resolver on the engine. The supervisor permits outbound public IPv4 TCP, UDP and ICMP, DNS to the engine resolver, and return traffic. It blocks direct access to private, link-local and reserved ranges. Public services can receive data from the guest. DNS can expose internal names. Keep sensitive networks and secrets separate.
 - Each guest gets one vCPU and up to 2 GiB RAM, reserving 128 MiB below a configured Podman memory cap at creation. A 4 GiB cap is recommended for desktop work. Each transfer supports up to 256 MiB and 10,000 entries of regular files and directories. The supervisor has no shared npm or host directory mount. Both monitors run without effective capabilities. Firecracker disables its control API and keeps its seccomp filters. QEMU enables its process sandbox.
+- On AppArmor engines, have the engine administrator review and load the dedicated profile with `sudo apparmor_parser -r scripts/firecracker/adf-firecracker-jailer.apparmor` before starting a jailed VM. Install it under `/etc/apparmor.d/` to persist it across engine restarts. ADF requests this profile only for the jailer and refuses to fall back to an unconfined container.
 - The [upstream jailer](https://github.com/firecracker-microvm/firecracker/blob/main/docs/jailer.md) must match the Firecracker version. The jailed mode creates a fresh chroot on tmpfs for every boot and exposes the kernel, guest disk and control socket directory there. It grants the supervisor additional setup privileges including `SYS_ADMIN`, `MKNOD`, `SYS_CHROOT`, `CHOWN` and `DAC_OVERRIDE`. Only pin trusted supervisor images. Podman supplies the namespace and cgroup limits. The jailer cannot configure host patching, CPU mitigations or separation between tenants. Review [upstream host requirements](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md) before deploying untrusted workloads.
 
 **Stopping**
@@ -138,6 +143,17 @@ Open **Settings → Compute** on the runtime that owns the agents. **Environment
 
 Use **Workspace defaults** to select shared or private workspaces, then the private backend. An agent with no explicit routing and isolation off follows the runtime default. Use **Agent → Config → Compute** to pin Shared Podman or Private, choose command targets and select a default. Advanced settings include exceptions by agent ID, container customization, pool size, host grants and the external registry. Restart the runtime after changing workspace defaults. Existing ADF_FIRECRACKER_* and ADF_COMPUTE_* environment variables take precedence over saved policy. The shared MCP base stays on Podman.
 
+Open **Settings → Compute → Workspace defaults → Guest network** to choose Offline or Public internet for all managed VMs. The active runtime policy is shown beside the saved choice. Back up existing VMs before changing their network. Stop them, restart the runtime and rebuild affected VMs. Rebuilding deletes the guest disk. Inspect **Environments → select a row → Summary** or run `adf compute show NAME` to check an environment’s own policy. Search for “Offline” or “Public internet” in the inventory.
+
+| Target | Network access |
+| --- | --- |
+| Managed Firecracker, jailer or QEMU guest | Offline by default. Public mode enables filtered IPv4 and DNS as described above. |
+| Shared MCP or private Podman | Bridge outbound access. New containers attempt to filter inbound traffic from sibling containers. Firewall setup can fail and is not an outbound restriction. |
+| Registered container, VM or server | Its engine, firewall and network administrator control connectivity. Registration leaves them unchanged. |
+| Host | Commands use the runtime host’s network permissions. |
+
+**Offline applies to that VM only.** Review other allowed command targets in **Agent → Config → Compute**, shared MCP installations and any other tools that can access the network.
+
 The same commands work in the terminal app with /compute in place of adf compute. Use --json with the standalone CLI for structured output.
 
     adf compute list --state running
@@ -145,6 +161,8 @@ The same commands work in the terminal app with /compute in place of adf compute
     adf compute show adf-mcp activity
     adf compute settings
     adf compute settings warm=2 maxStarts=2 idleMinutes=15
+    adf compute settings vmNetwork=none
+    adf compute settings vmNetwork=public --yes
     adf compute settings backend=vm vmMonitor=qemu vmImage=FULL_LOCAL_IMAGE_ID
     adf compute agent AGENT_ID workspace=private access=locked
     adf compute help
