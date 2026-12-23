@@ -174,11 +174,8 @@ export class StreamBindingManager {
       // Opening is async: a config save or stopAll may have landed meanwhile.
       const denied = this.permissionError(input.a) ?? this.permissionError(input.b)
       if (denied) throw new Error(denied)
-      if (this.stopped) throw new Error('Stream binding manager is stopped')
-      if (this.bindings.has(binding_id)) throw new Error(`Binding already exists: ${binding_id}`)
-      if (input.declaration_id && this.declarations.get(input.declaration_id) !== declaration) {
-        throw new Error('Declaration changed while connecting')
-      }
+      const superseded = input.declaration_id !== undefined && this.declarations.get(input.declaration_id) !== declaration
+      if (this.stopped || superseded) throw new Error('Stream binding was closed while connecting')
 
       const binding: ActiveBinding = {
         binding_id,
@@ -303,38 +300,41 @@ export class StreamBindingManager {
    */
   applyConfig(streamBind: StreamBindConfig | undefined, declarations: StreamBindingDeclaration[]): void {
     if (this.stopped) return
-    const permissionChanged = !isDeepStrictEqual(normalizeConfig(this.config), normalizeConfig(streamBind))
+    const permissionChanged = !isDeepStrictEqual(this.config, streamBind)
     this.config = streamBind
+    // Keep the current object for a declaration equal in meaning: identity is
+    // what marks a stream or a pending attempt as belonging to this version.
     const next = declarations.map(d => {
       const current = this.declarations.get(d.id)
       return current && isDeepStrictEqual(normalizeDeclaration(current), normalizeDeclaration(d)) ? current : d
     })
-    const byId = new Map(next.map(d => [d.id, d]))
-    const denials = new Map<string, string>()
-    for (const binding of Array.from(this.bindings.values())) {
-      const id = binding.declaration_id
-      const declared = id ? byId.get(id) : undefined
-      if (id && declared && declared !== this.declarations.get(id)) {
-        this.terminate(binding, 'declaration_changed')
-        continue
-      }
-      const denied = this.permissionError(binding.aConfig) ?? this.permissionError(binding.bConfig)
-      if (!denied) continue
-      this.terminate(binding, 'permission_revoked')
-      if (id) denials.set(id, denied)
-      const container = [binding.aConfig, binding.bConfig].some(e => e.kind === 'process' && e.isolation !== 'host')
-      if (container) this.workspace?.insertLog('warn', 'stream_bind', 'binding.permission_revoked', binding.binding_id, 'Stream closed because its permission was removed; the process inside the container may still be running.', { binding_id: binding.binding_id })
+    const edited = (id: string): boolean => {
+      const declared = next.find(d => d.id === id)
+      return declared !== undefined && declared !== this.declarations.get(id)
     }
+
+    for (const binding of Array.from(this.bindings.values())) {
+      if (this.permissionError(binding.aConfig) ?? this.permissionError(binding.bConfig)) {
+        this.terminate(binding, 'permission_revoked')
+        if ([binding.aConfig, binding.bConfig].some(e => e.kind === 'process' && e.isolation !== 'host')) {
+          this.workspace?.insertLog('warn', 'stream_bind', 'binding.permission_revoked', binding.binding_id,
+            'Stream closed because its permission was removed; the process inside the container may still be running.',
+            { binding_id: binding.binding_id })
+        }
+      } else if (binding.declaration_id && edited(binding.declaration_id)) {
+        this.terminate(binding, 'declaration_changed')
+      }
+    }
+
+    // A pending record belongs to one version of its declaration. An attempt
+    // in flight for an unchanged declaration is left alone, so a save never
+    // starts a second copy of it; it re-checks permission when it connects.
     for (const [id, pending] of this.pendingDeclarations) {
-      if (!permissionChanged && byId.get(id) === this.declarations.get(id)) continue
+      if (!edited(id) && (pending.connecting || !permissionChanged)) continue
       if (pending.retryTimer) clearTimeout(pending.retryTimer)
-      pending.retryTimer = undefined
+      this.pendingDeclarations.delete(id)
     }
     this.loadDeclarations(next)
-    for (const [id, denied] of denials) {
-      const pending = this.pendingDeclarations.get(id)
-      if (pending) pending.last_error = denied
-    }
   }
 
   stopAll(reason = 'agent_stopped'): void {
@@ -519,7 +519,6 @@ export class StreamBindingManager {
       && reason !== 'declaration_removed'
       && reason !== 'declaration_changed'
       && reason !== 'permission_revoked'
-      && !this.stopped
     ) {
       const declaration = this.declarations.get(binding.declaration_id)
       if (declaration?.reconnect) {
@@ -595,14 +594,12 @@ export class StreamBindingManager {
     if (pending.retryTimer || pending.connecting) return
     pending.retryTimer = setTimeout(() => {
       pending.retryTimer = undefined
+      // A save that edited or removed the declaration, or stopAll, dropped this record.
+      if (this.pendingDeclarations.get(declaration.id) !== pending) return
       if (this.bindings.has(declaration.id)) {
         this.pendingDeclarations.delete(declaration.id)
         return
       }
-      // An edit since this retry was scheduled replaced the declaration.
-      const current = this.declarations.get(declaration.id)
-      if (this.stopped || !current) return
-      if (current !== declaration) return this.scheduleMaterialization(current, 0, reconnecting)
       pending.connecting = true
       this.bind({
         a: declaration.a,
@@ -616,9 +613,7 @@ export class StreamBindingManager {
         // Exponential backoff — a permanently unreachable target (bad host,
         // podman down) used to be retried once a second for the agent's whole
         // lifetime, logging an error every time.
-        const current = this.declarations.get(declaration.id)
-        if (this.stopped || !current || this.bindings.has(declaration.id)) return
-        if (current !== declaration) return this.scheduleMaterialization(current, 0, reconnecting)
+        if (this.pendingDeclarations.get(declaration.id) !== pending) return
         const next = this.ensurePending(declaration, !reconnecting)
         next.attempts += 1
         next.last_error = String(err instanceof Error ? err.message : err)
@@ -1031,10 +1026,6 @@ function writeToNodeStream(stream: NodeJS.WritableStream, data: Buffer): Promise
 }
 
 /** Meaning, not spelling: defaults written out compare equal to absent ones. */
-function normalizeConfig(config: StreamBindConfig | undefined): unknown {
-  return { ...config, host_process_bind: !!config?.host_process_bind, container_shared_bind: !!config?.container_shared_bind, container_isolated_bind: !!config?.container_isolated_bind, allow_tcp_bind: !!config?.allow_tcp_bind, tcp_allowlist: config?.tcp_allowlist ?? [] }
-}
-
 function normalizeDeclaration(d: StreamBindingDeclaration): unknown {
   return { ...d, bidirectional: d.bidirectional === true, reconnect: d.reconnect === true, options: { ...DEFAULT_OPTIONS, ...d.options } }
 }

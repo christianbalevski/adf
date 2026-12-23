@@ -567,11 +567,10 @@ Notes:
   (from a runtime `stream_bind` call). Only declarative bindings emit
   `binding.materialized`, `binding.pending`, and `binding.reconnecting`.
 - `reason` on `binding.terminated` includes `manual` (`stream_unbind`),
-  `agent_stopped`, `declaration_removed` and `declaration_changed` (a config
-  save removed or edited the declaration), `permission_revoked` (a config save
-  removed the `stream_bind` permission the stream needs), and
-  `threshold_exceeded:*`. None of these reconnect; a declared stream closed for
-  `permission_revoked` stays pending until the permission is back.
+  `agent_stopped`, `declaration_removed`, `declaration_changed` and
+  `permission_revoked` (a config save removed or edited the declaration, or
+  removed the `stream_bind` permission it needs), and `threshold_exceeded:*`.
+  None of these reconnect.
 - `binding.error` carries `endpoint: 'a' | 'b'` for endpoint-level failures and
   `direction: 'a_to_b' | 'b_to_a'` for copy failures — never both.
 - `threshold` on `binding.threshold_exceeded` names which limit tripped

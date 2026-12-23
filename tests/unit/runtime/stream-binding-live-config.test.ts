@@ -1,5 +1,5 @@
 import net from 'node:net'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import WebSocket, { WebSocketServer } from 'ws'
@@ -108,6 +108,44 @@ function alive(pid: number): boolean {
   try { process.kill(pid, 0); return true } catch { return false }
 }
 
+/**
+ * Hold the first open of endpoint b until the test releases it; later opens
+ * return at once. Endpoint a stays real, so a host process is really spawned.
+ */
+function holdFirstB(manager: unknown) {
+  const target = manager as { createEndpoint: (e: unknown, label: 'a' | 'b', c: unknown) => Promise<unknown> }
+  const original = target.createEndpoint.bind(manager)
+  const held: Array<() => void> = []
+  let calls = 0
+  target.createEndpoint = async (endpoint, label, context) => {
+    if (label === 'a') return original(endpoint, label, context)
+    calls += 1
+    if (calls === 1) await new Promise<void>(resolve => held.push(resolve))
+    return {
+      summary: { kind: 'ws', connection_id: 'held' },
+      readable: false,
+      writable: true,
+      onData: () => {},
+      onClose: () => {},
+      onError: () => {},
+      write: async () => {},
+      close: () => {},
+      dispose: () => {},
+    }
+  }
+  return { calls: () => calls, release: () => held.shift()?.() }
+}
+
+/** A declared host process that appends its pid to `file`, then stays up. */
+function pidProc(id: string, file: string): StreamBindingDeclaration {
+  return {
+    id,
+    a: { kind: 'process', isolation: 'host', command: [process.execPath, '-e', `require('fs').appendFileSync(${JSON.stringify(file)}, process.pid + '\\n'); setInterval(() => {}, 1000)`] },
+    b: { kind: 'ws', connection_id: 'held' },
+  }
+}
+const pids = (file: string) => existsSync(file) ? readFileSync(file, 'utf-8').trim().split('\n').filter(Boolean).map(Number) : []
+
 describe('stream bindings follow config saves', () => {
   it('a save that does not change a stream leaves it open and loses no bytes', async () => {
     const ws = wsManager()
@@ -165,7 +203,8 @@ describe('stream bindings follow config saves', () => {
 
     env.save({ stream_bind: { allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port: sink.port }] } })
     expect(env.binding('proc')?.status).toBe('pending')
-    expect(env.binding('proc')?.last_error).toMatch(/Host process stream binding is not enabled/)
+    // The 0 ms retry fails on the permission check and records why.
+    await waitFor(() => /Host process stream binding is not enabled/.test(env.binding('proc')?.last_error ?? ''))
     await waitFor(() => !alive(pid))
 
     // Let a failed retry push the backoff out, then grant again: it reopens at once.
@@ -194,7 +233,8 @@ describe('stream bindings follow config saves', () => {
     })
     expect(result.isError).toBeFalsy()
     expect(env.binding('one')?.status).toBe('pending')
-    expect(env.binding('one')?.last_error).toMatch(/not allow-listed/)
+    // The 0 ms retry fails on the permission check and records why.
+    await waitFor(() => /not allow-listed/.test(env.binding('one')?.last_error ?? ''))
     expect(env.binding('two')?.status).toBe('active')
     expect(env.binding('two')?.created_at).toBe(twoCreated)
     await waitFor(() => one.sockets[0].destroyed || one.sockets[0].readableEnded)
@@ -299,5 +339,46 @@ describe('stream bindings follow config saves', () => {
     await sleep(100)
     expect(env.manager.bindingsSummary()).toEqual([])
     expect(sink.sockets).toHaveLength(0)
+  })
+
+  it('a save while a declared host process is still connecting starts it once', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'adf-stream-pid-')), 'pids')
+    const env = await startAgent({ stream_bind: { host_process_bind: true } })
+    const held = holdFirstB(env.manager)
+    env.save({ stream_bindings: [pidProc('d', file)] })
+    await waitFor(() => held.calls() === 1 && pids(file).length === 1)
+
+    env.save({ description: 'unrelated change' })
+    // stream_bind changes but still allows the stream: the attempt in flight stands.
+    env.save({ stream_bind: { host_process_bind: true, container_shared_bind: false } })
+    await sleep(300)
+    expect(held.calls()).toBe(1)
+    expect(pids(file)).toHaveLength(1)
+
+    held.release()
+    await waitFor(() => env.binding('d')?.status === 'active')
+    expect(pids(file)).toHaveLength(1)
+  })
+
+  it('a pending declaration edited while its old attempt is connecting opens only the new version', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'adf-stream-pid-'))
+    const oldFile = join(dir, 'old')
+    const newFile = join(dir, 'new')
+    const env = await startAgent({ stream_bind: { host_process_bind: true } })
+    const held = holdFirstB(env.manager)
+    env.save({ stream_bindings: [pidProc('d', oldFile)] })
+    await waitFor(() => held.calls() === 1 && pids(oldFile).length === 1)
+    const [oldPid] = pids(oldFile)
+
+    env.save({ stream_bindings: [pidProc('d', newFile)] })
+    await waitFor(() => env.binding('d')?.status === 'active')
+    held.release()
+    await waitFor(() => !alive(oldPid))
+
+    const live = env.manager.bindingsSummary()
+    expect(live).toHaveLength(1)
+    expect(live[0]).toMatchObject({ binding_id: 'd', status: 'active' })
+    expect(JSON.stringify(live[0].a)).toContain(newFile)
+    expect(pids(newFile).every(alive)).toBe(true)
   })
 })
