@@ -187,6 +187,8 @@ export class MeshServer {
   private port = 7295
   private host = '127.0.0.1'
   private bindMode: MeshBindMode = 'loopback'
+  /** syncBindMode runs one switch at a time. */
+  private bindModeSync: Promise<void> = Promise.resolve()
   private running = false
   private starting: Promise<void> | null = null
   private stopping: Promise<void> | null = null
@@ -261,12 +263,7 @@ export class MeshServer {
       this.host = envHost
       this.bindMode = 'env'
     } else {
-      const meshLan = !!this.settings.get('meshLan')
-      // A public agent needs other computers too, and so the same consent per network (never 0.0.0.0).
-      const sharedAgent = (this.meshManager?.hasAgentOfTier('lan') ?? false) || (this.meshManager?.hasAgentOfTier('public') ?? false)
-      // LAN mode follows remote access's rule (remote-access.md §3.3): private networks and Tailscale only.
-      this.bindMode = meshLan || sharedAgent ? 'lan' : 'loopback'
-      this.host = this.bindMode === 'loopback' ? '127.0.0.1' : '0.0.0.0'
+      this.setBindMode(this.wantedBindMode())
     }
     const listenHost = this.bindMode === 'lan' ? '127.0.0.1' : this.host
 
@@ -314,6 +311,59 @@ export class MeshServer {
       console.error(`[MeshServer] Failed to start on port ${this.port}:`, err)
       this.server = null
     }
+  }
+
+  /** loopback or lan from the meshLan setting and the agents' tiers (MESH_HOST is handled by the caller). */
+  private wantedBindMode(): 'lan' | 'loopback' {
+    const meshLan = !!this.settings.get('meshLan')
+    // A public agent needs other computers too, and so the same consent per network (never 0.0.0.0).
+    const sharedAgent = (this.meshManager?.hasAgentOfTier('lan') ?? false) || (this.meshManager?.hasAgentOfTier('public') ?? false)
+    // LAN mode follows remote access's rule (remote-access.md §3.3): private networks and Tailscale only.
+    return meshLan || sharedAgent ? 'lan' : 'loopback'
+  }
+
+  /** The one place bindMode and the host it reports change together. */
+  private setBindMode(mode: 'lan' | 'loopback'): void {
+    this.bindMode = mode
+    this.host = mode === 'loopback' ? '127.0.0.1' : '0.0.0.0'
+    // No setMeshServerAddress here: both modes serve loopback and the manager
+    // maps 0.0.0.0 to 127.0.0.1, so the address agents name does not change.
+  }
+
+  /**
+   * Switch a running server between loopback and lan when the agents' tiers
+   * or the meshLan setting ask for the other one. The loopback listener
+   * always stays (LAN mode listens on loopback too), so only the LAN
+   * listeners open or close and loopback connections are not touched.
+   * MESH_HOST ('env' mode) never switches.
+   */
+  syncBindMode(): Promise<void> {
+    const next = this.bindModeSync.then(async () => {
+      if (!this.running || !this.server || this.stopping || this.bindMode === 'env') return
+      const wanted = this.meshManager && !this.meshManager.hasAnyReachableAgent() ? 'loopback' : this.wantedBindMode()
+      if (wanted === this.bindMode) return
+      if (wanted === 'lan') {
+        this.setBindMode('lan')
+        await this.startLan()
+        console.log('[MeshServer] LAN mode on: private networks and Tailscale only')
+      } else {
+        await this.stopLan()
+        this.setBindMode('loopback')
+        console.log('[MeshServer] LAN mode off: loopback only')
+      }
+    })
+    this.bindModeSync = next.catch(err => console.error('[MeshServer] Bind mode switch failed:', err))
+    return next
+  }
+
+  private async stopLan(): Promise<void> {
+    if (this.lanTimer) clearInterval(this.lanTimer)
+    this.lanTimer = null
+    const lan = this.lanListeners
+    this.lanListeners = null
+    this.lanSnapshot = null
+    this.warned = false
+    if (lan) await lan.closeAll().catch(() => {})
   }
 
   private async startLan(): Promise<void> {
@@ -379,13 +429,8 @@ export class MeshServer {
     // A stop during the imports must not leave a listener behind. The start
     // caller handles its error, and we still close any partially built server.
     if (this.starting) await this.starting.catch(() => {})
-    if (this.lanTimer) clearInterval(this.lanTimer)
-    this.lanTimer = null
-    const lan = this.lanListeners
-    this.lanListeners = null
-    this.lanSnapshot = null
-    this.warned = false
-    if (lan) await lan.closeAll().catch(() => {})
+    await this.bindModeSync
+    await this.stopLan()
     if (this.server) {
       try {
         await this.server.close()

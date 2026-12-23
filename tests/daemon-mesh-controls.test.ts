@@ -117,8 +117,14 @@ describe('mesh server binder', () => {
       getHost: () => state.host,
       start: async () => { state.running = true; state.host = state.lan ? '0.0.0.0' : '127.0.0.1'; calls.push(`start ${state.host}`) },
       stop: async () => { state.running = false; calls.push('stop') },
+      syncBindMode: async () => {
+        const host = state.lan ? '0.0.0.0' : '127.0.0.1'
+        if (host !== state.host) { state.host = host; calls.push(`switch ${host}`) }
+      },
     }
+    let bound = 0
     const b = createMeshServerBinder({
+      onBound: () => { bound++ },
       settings: { get: (key) => (key === 'meshServerEnabled' ? state.enabled : undefined) },
       mesh: { hasAnyReachableAgent: () => state.reachable, hasAgentOfTier: (tier) => tier === 'lan' && state.lan },
       server,
@@ -135,7 +141,7 @@ describe('mesh server binder', () => {
       onServerSwitch: (s) => b.serverSwitched(s),
       log: { log: () => {} },
     })
-    return { calls, state, b, controls }
+    return { calls, state, b, controls, bound: () => bound }
   }
   const settle = () => new Promise(r => setTimeout(r, 60))
 
@@ -184,6 +190,21 @@ describe('mesh server binder', () => {
     await controls.startServer({ persist: false })
     expect(b.stoppedOnRequest).toBe(false)
     expect(calls).toEqual(['start 127.0.0.1', 'stop', 'start 127.0.0.1'])
+    b.dispose()
+  })
+
+  it('a tier change switches the running server between loopback and LAN without a stop, and re-runs discovery', async () => {
+    const { calls, state, b, bound } = binder()
+    b.ensure()
+    await settle()
+    state.lan = true
+    b.ensure()
+    await settle()
+    state.lan = false
+    b.ensure()
+    await settle()
+    expect(calls).toEqual(['start 127.0.0.1', 'switch 0.0.0.0', 'switch 127.0.0.1'])
+    expect(bound()).toBeGreaterThanOrEqual(3)
     b.dispose()
   })
 })

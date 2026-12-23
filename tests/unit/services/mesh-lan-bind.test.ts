@@ -379,3 +379,69 @@ describe('re-review 2: the mesh closes its LAN listener when the network changes
     }
   })
 })
+
+describe('a saved messaging.visibility switches LAN reach on the running server', () => {
+  it.skipIf(process.platform === 'darwin')('localhost to lan opens the LAN listeners, back closes them; a second lan agent keeps them; loopback connections survive', async () => {
+    const port = await freePort()
+    const server = meshServer(port, false)
+    const tiers = new Map<string, string>([['a', 'localhost']])
+    server.setMeshManager({
+      hasAnyReachableAgent: () => true,
+      hasAgentOfTier: (t: string) => Array.from(tiers.values()).includes(t),
+      setMeshServerAddress: () => {},
+      getServableAgents: () => [],
+    } as never)
+    server.setLanReach(reach({ listenable: ['127.0.0.2'] }))
+    const { connect } = await import('node:net')
+    try {
+      await server.start()
+      expect(server.getBindMode()).toBe('loopback')
+      expect(await health('127.0.0.2', port)).toBe(0)
+      // A loopback connection held open across both switches.
+      const socket = connect(port, '127.0.0.1')
+      let closed = false
+      socket.on('close', () => { closed = true })
+      socket.on('error', () => {})
+      await new Promise<void>((r) => socket.once('connect', () => r()))
+
+      tiers.set('a', 'lan')
+      await server.syncBindMode()
+      expect(server.getBindMode()).toBe('lan')
+      expect(server.getHost()).toBe('0.0.0.0')
+      expect(server.isLanMode()).toBe(true)
+      expect(await health('127.0.0.2', port)).toBe(200)
+
+      // A second lan agent: one going back to localhost keeps LAN listening.
+      tiers.set('b', 'lan')
+      tiers.set('a', 'localhost')
+      await server.syncBindMode()
+      expect(await health('127.0.0.2', port)).toBe(200)
+
+      tiers.set('b', 'localhost')
+      await server.syncBindMode()
+      expect(server.getBindMode()).toBe('loopback')
+      expect(server.getHost()).toBe('127.0.0.1')
+      expect(await health('127.0.0.2', port)).toBe(0)
+      expect(await health('127.0.0.1', port)).toBe(200)
+      expect(closed).toBe(false)
+      socket.destroy()
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('MESH_HOST never switches', async () => {
+    const port = await freePort()
+    vi.stubEnv('MESH_HOST', '127.0.0.1')
+    const server = withAgent(meshServer(port, false), 'lan')
+    try {
+      await server.start()
+      expect(server.getBindMode()).toBe('env')
+      await server.syncBindMode()
+      expect(server.getBindMode()).toBe('env')
+    } finally {
+      vi.unstubAllEnvs()
+      await server.stop()
+    }
+  })
+})

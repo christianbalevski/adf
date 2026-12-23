@@ -145,7 +145,7 @@ export const CONFIG_APPLIES: Record<string, Row> = {
   'pre_llm_hook.timeout_ms': live,
   'messaging.receive': live,
   'messaging.mode': reapplied('messaging.mode: msg_send follows a saved mode'),
-  'messaging.visibility': live,
+  'messaging.visibility': reapplied('messaging.visibility: a tier change asks the daemon to switch LAN reach'),
   'messaging.inbox_mode': live,
   'messaging.allow_list': live,
   'messaging.block_list': live,
@@ -403,6 +403,23 @@ describe('messaging.mode', () => {
     expect(contextOf()).toBe('proactive')
     env.save(c => ({ ...c, messaging: { ...c.messaging!, mode: 'listen_only' } }))
     await waitFor(() => contextOf() === 'listen_only')
+  })
+})
+
+describe('messaging.visibility', () => {
+  caseIt('messaging.visibility: a tier change asks the daemon to switch LAN reach', async () => {
+    // The daemon answers the event with MeshServer.syncBindMode and a discovery
+    // refresh (tests/unit/services/mesh-lan-bind.test.ts, tests/daemon-mesh-controls.test.ts).
+    const m = mesh()
+    const changes: string[] = []
+    m.on('agent-visibility-changed', (e: { visibility: string }) => changes.push(e.visibility))
+    const env = await startAgent({ messaging: { receive: true, mode: 'proactive', visibility: 'localhost' } as AgentConfig['messaging'] }, { mesh: m })
+    env.save(c => ({ ...c, messaging: { ...c.messaging!, visibility: 'lan' } }))
+    await waitFor(() => changes.length === 1)
+    env.save({ description: 'unrelated' })
+    await env.agentUpdate('messaging.visibility', 'localhost')
+    await waitFor(() => changes.length === 2)
+    expect(changes).toEqual(['lan', 'localhost'])
   })
 })
 

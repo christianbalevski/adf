@@ -271,7 +271,17 @@ meshServer.setLanReach(new LanReach({ settingsDir: dirname(settingsPath) }))
 // A public agent with no allowed network to listen on: in the server status (adf daemon status, Studio's status card).
 const serverWarning = (): { warning?: string } => { const warning = meshServer.getWarning(); return warning ? { warning } : {} }
 // When the mesh server binds, and a stop on request that holds (mesh-controls.ts).
-const meshServerBinder = createMeshServerBinder({ settings, mesh: meshManager, server: meshServer })
+const meshServerBinder = createMeshServerBinder({
+  settings,
+  mesh: meshManager,
+  server: meshServer,
+  // Publish or withdraw the mDNS announcement for the new bind mode.
+  onBound: () => { void runtimeDiscovery.refresh() },
+})
+// A saved messaging.visibility (owner save or sys_update_config) opens or
+// closes LAN reach at once; so does a LAN/public agent leaving.
+meshManager.on('agent-visibility-changed', () => meshServerBinder.ensure())
+meshManager.on('mesh_event', (event: { type?: string }) => { if (event.type === 'agent_left') meshServerBinder.ensure() })
 meshServer.setMeshManager(meshManager)
 meshServer.setWsConnectionManager(wsConnectionManager)
 if (settings.get('meshEnabled') !== false) {
