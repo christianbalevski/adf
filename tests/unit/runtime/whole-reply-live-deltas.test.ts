@@ -1,0 +1,191 @@
+import { describe, expect, it, beforeEach } from 'vitest'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
+import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
+import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
+import { clearAllUmbilicalBuses } from '../../../src/main/runtime/umbilical-bus'
+import { createDispatch, createEvent } from '../../../src/shared/types/adf-event.types'
+import type { CreateMessageOptions, LLMProvider } from '../../../src/main/providers/provider.interface'
+import type { ContentBlock, LLMResponse } from '../../../src/shared/types/provider.types'
+import type { AgentExecutionEvent } from '../../../src/shared/types/ipc.types'
+
+// A whole reply with no deltas (a provider's non-streaming fallback) must still
+// reach live chat, which renders only text/thinking delta batches.
+
+type Step = {
+  /** Deltas the provider streams before it returns or throws. */
+  stream?: Array<{ kind: 'text' | 'thinking', text: string }>
+  /** Throw a transient error after streaming. */
+  fail?: boolean
+  content?: ContentBlock[]
+}
+
+class ScriptedProvider implements LLMProvider {
+  readonly name = 'scripted-provider'
+  readonly modelId = 'scripted-model-v1'
+  calls = 0
+  constructor(private script: Step[]) {}
+
+  async createMessage(opts: CreateMessageOptions): Promise<LLMResponse> {
+    const step = this.script[Math.min(this.calls, this.script.length - 1)]
+    this.calls++
+    for (const d of step.stream ?? []) {
+      if (d.kind === 'text') opts.onTextDelta?.(d.text)
+      else opts.onThinkingDelta?.(d.text)
+    }
+    if (step.fail) {
+      const err = new Error('Overloaded') as Error & { statusCode: number }
+      err.statusCode = 529
+      throw err
+    }
+    const content = step.content ?? []
+    return {
+      id: `reply-${this.calls}`,
+      content,
+      stop_reason: content.some(b => b.type === 'tool_use') ? 'tool_use' : 'end_turn',
+      usage: { input_tokens: 1, output_tokens: 1 },
+    }
+  }
+
+  async validateConfig(): Promise<{ valid: boolean; error?: string }> {
+    return { valid: true }
+  }
+}
+
+function makeWorkspace(name: string) {
+  const dir = mkdtempSync(join(tmpdir(), `adf-whole-reply-${name}-`))
+  const filePath = join(dir, `${name}.adf`)
+  createHeadlessAgent({ filePath, name, provider: new MockLLMProvider() }).dispose()
+  return { filePath, workspace: AdfWorkspace.open(filePath) }
+}
+
+async function buildAgent(name: string, provider: LLMProvider, recovery = false) {
+  const { filePath, workspace } = makeWorkspace(name)
+  const config = workspace.getAgentConfig()
+  const agent = await new AgentRuntimeBuilder().build({
+    workspace,
+    filePath,
+    config: recovery
+      ? { ...config, recovery: { auto_retry: true, max_attempts: 3, base_delay_ms: 20, max_delay_ms: 40 } }
+      : config,
+    provider,
+  })
+  const events: AgentExecutionEvent[] = []
+  agent.executor.on('event', (event: AgentExecutionEvent) => events.push(event))
+  return { agent, events, workspace }
+}
+
+function chatDispatch(text = 'hello') {
+  return createDispatch(
+    createEvent({
+      type: 'chat',
+      source: 'test',
+      data: { message: { seq: 0, role: 'user', content_json: [{ type: 'text', text }], created_at: Date.now() } },
+    }),
+    { scope: 'agent' },
+  )
+}
+
+async function until(cond: () => boolean, timeoutMs = 3000): Promise<void> {
+  const start = Date.now()
+  while (!cond()) {
+    if (Date.now() - start > timeoutMs) throw new Error('timed out waiting for condition')
+    await new Promise(r => setTimeout(r, 10))
+  }
+}
+
+const isDeltaBatch = (e: AgentExecutionEvent) => e.type === 'text_delta_batch' || e.type === 'thinking_delta_batch'
+const joined = (events: AgentExecutionEvent[], type: string) =>
+  events.filter(e => e.type === type).map(e => (e.payload as { deltas: string[] }).deltas.join('')).join('')
+
+describe('AgentExecutor: a whole reply with no deltas reaches live chat', () => {
+  beforeEach(() => clearAllUmbilicalBuses())
+
+  it('(a) emits the reply text and thinking as delta batches before turn_complete', async () => {
+    const provider = new ScriptedProvider([{
+      content: [{ type: 'thinking', thinking: 'pondering' }, { type: 'text', text: 'whole reply' }],
+    }])
+    const { agent, events } = await buildAgent('whole', provider)
+    try {
+      await agent.executor.executeTurn(chatDispatch())
+      const types = events.map(e => e.type)
+      const complete = types.indexOf('turn_complete')
+      const thinkingAt = types.indexOf('thinking_delta_batch')
+      const textAt = types.indexOf('text_delta_batch')
+      expect(complete).toBeGreaterThan(-1)
+      expect(thinkingAt).toBeGreaterThan(-1)
+      expect(textAt).toBeGreaterThan(thinkingAt)
+      expect(textAt).toBeLessThan(complete)
+      expect(joined(events, 'text_delta_batch')).toBe('whole reply')
+      expect(joined(events, 'thinking_delta_batch')).toBe('pondering')
+    } finally { await agent.disposeAsync() }
+  })
+
+  it('(b) a streamed reply is emitted exactly once', async () => {
+    const provider = new ScriptedProvider([{
+      stream: [{ kind: 'thinking', text: 'pondering' }, { kind: 'text', text: 'streamed reply' }],
+      content: [{ type: 'thinking', thinking: 'pondering' }, { type: 'text', text: 'streamed reply' }],
+    }])
+    const { agent, events } = await buildAgent('streamed', provider)
+    try {
+      await agent.executor.executeTurn(chatDispatch())
+      expect(joined(events, 'text_delta_batch')).toBe('streamed reply')
+      expect(joined(events, 'thinking_delta_batch')).toBe('pondering')
+    } finally { await agent.disposeAsync() }
+  })
+
+  it('(c) judges "nothing streamed" per call: a retry that returns a whole message is emitted', async () => {
+    const provider = new ScriptedProvider([
+      { stream: [{ kind: 'text', text: 'partial ' }], fail: true },
+      { content: [{ type: 'text', text: 'retry reply' }] },
+    ])
+    const { agent, events } = await buildAgent('retry', provider, true)
+    try {
+      await agent.executor.executeTurn(chatDispatch())
+      await until(() => provider.calls >= 2 && events.some(e => e.type === 'turn_complete'))
+      const complete = events.findIndex(e => e.type === 'turn_complete')
+      const before = events.slice(0, complete)
+      expect(provider.calls).toBe(2)
+      expect(joined(before, 'text_delta_batch')).toContain('retry reply')
+    } finally { await agent.disposeAsync() }
+  })
+
+  it('(d) adf_loop stores the whole reply exactly once', async () => {
+    const provider = new ScriptedProvider([{ content: [{ type: 'text', text: 'stored once' }] }])
+    const { agent, workspace } = await buildAgent('stored', provider)
+    try {
+      await agent.executor.executeTurn(chatDispatch())
+      const stored = JSON.stringify(workspace.getLoopMessages())
+      expect(stored.split('stored once').length - 1).toBe(1)
+    } finally { await agent.disposeAsync() }
+  })
+
+  it('(e) a tool-only reply, or an empty thinking block, emits no empty delta batch', async () => {
+    const provider = new ScriptedProvider([
+      {
+        content: [
+          { type: 'thinking', thinking: '' },
+          { type: 'thinking' },
+          { type: 'tool_use', id: 'call-1', name: 'sys_get_config', input: {} },
+        ],
+      },
+      { content: [{ type: 'text', text: '' }] },
+    ])
+    const { agent, events } = await buildAgent('tool-only', provider)
+    try {
+      await agent.executor.executeTurn(chatDispatch())
+      await until(() => events.some(e => e.type === 'turn_complete'))
+      expect(provider.calls).toBeGreaterThanOrEqual(2)
+      const batches = events.filter(isDeltaBatch)
+      for (const b of batches) {
+        const deltas = (b.payload as { deltas: string[] }).deltas
+        expect(deltas.length).toBeGreaterThan(0)
+        expect(deltas.every(d => d.length > 0)).toBe(true)
+      }
+      expect(batches).toEqual([])
+    } finally { await agent.disposeAsync() }
+  })
+})
