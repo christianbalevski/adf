@@ -4,6 +4,7 @@ import { sameContent } from '../../utils/list-rebase'
 import React, { useState, useEffect, useRef, useCallback } from 'react'
 import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
 import { BrowserNotifications } from './BrowserNotifications'
+import { CopyButton } from '../common/CopyButton'
 import { supportsAgentToasts } from '../../utils/browser-session'
 import { StatusBar } from '../layout/StatusBar'
 import { CompactOverlay } from '../layout/CompactOverlay'
@@ -199,22 +200,13 @@ export function SecretStorageGroup({ view, remoteName = null, onUseKeyring, onCh
 }
 
 /** A copyable monospace DID or URL, as the control of a SettingsRow on the Identity page. */
-function DidValue({ copyKey, value, copied, onCopy }: {
-  copyKey: string
-  value?: string
-  copied: string | null
-  onCopy: (key: string, value?: string) => void
-}) {
+function DidValue({ value }: { value?: string }) {
   return (
     <div className="flex min-w-0 items-center gap-2">
       <span className="min-w-0 flex-1 break-all rounded-[var(--adf-ui-control-radius)] bg-[var(--adf-ui-canvas)] px-2 py-1.5 font-mono text-[12px] text-[var(--adf-ui-text)]">
         {value ?? 'Not generated yet'}
       </span>
-      {value && (
-        <Button onClick={() => onCopy(copyKey, value)} variant="ghost" size="compact">
-          {copied === copyKey ? 'Copied' : 'Copy'}
-        </Button>
-      )}
+      {value && <CopyButton text={value} variant="ghost" size="compact" />}
     </div>
   )
 }
@@ -240,7 +232,6 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
   const runtime = useRuntime(useSettingsRuntimeId())
   const [status, setStatus] = useState<OwnerIdentityStatusView | null>(null)
   const [meshServer, setMeshServer] = useState<{ running: boolean; port: number; host: string } | null>(null)
-  const [copied, setCopied] = useState<string | null>(null)
   const [backupOpen, setBackupOpen] = useState(false)
   const [mnemonic, setMnemonic] = useState<string | null>(null)
   /** Why no phrase is shown (a remote daemon never sends it). */
@@ -284,13 +275,6 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
   }, [])
 
   useEffect(() => { refresh() }, [refresh])
-
-  const handleCopy = (label: string, value?: string) => {
-    if (!value) return
-    void navigator.clipboard.writeText(value)
-    setCopied(label)
-    setTimeout(() => setCopied(null), 1500)
-  }
 
   const openBackup = async () => {
     const r = await api?.revealOwnerMnemonic()
@@ -377,7 +361,7 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
           stacked
           help={status && status.legacyOwnerDids.length > 0 ? <>Previous: <span className="font-mono break-all">{status.legacyOwnerDids.join(', ')}</span></> : undefined}
         >
-          <DidValue copyKey="owner" value={status?.ownerDid} copied={copied} onCopy={handleCopy} />
+          <DidValue value={status?.ownerDid} />
         </SettingsRow>
 
         {/* Owner alias — a friendly name for you, keyed to the DID. Display
@@ -436,7 +420,7 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
             {status && status.legacyRuntimeDids.length > 0 && <>Previous: <span className="font-mono break-all">{status.legacyRuntimeDids.join(', ')}</span></>}
           </> : undefined}
         >
-          <DidValue copyKey="runtime" value={status?.runtimeDid} copied={copied} onCopy={handleCopy} />
+          <DidValue value={status?.runtimeDid} />
         </SettingsRow>
 
         {/* Runtime alias — the name this install shows as on the mesh map,
@@ -465,7 +449,7 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
             label={<>Directory<InfoHint tip="Lists the agent cards that this server serves. Each requester sees only what its visibility scope allows. Other servers fetch it to find your agents." /></>}
             help={meshServer?.running ? undefined : 'The mesh server is not running; start it in Networking to serve agent cards.'}
           >
-            <DidValue copyKey="directory" value={directoryUrl} copied={copied} onCopy={handleCopy} />
+            <DidValue value={directoryUrl} />
           </SettingsRow>
         )}
       </SettingsGroup>
@@ -500,13 +484,7 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
           <p className="text-sm text-[var(--adf-ui-danger)] mb-4">{mnemonicReason ?? 'No seed phrase available.'}</p>
         )}
         <div className="flex items-center justify-between gap-2">
-          <Button
-            onClick={() => handleCopy('mnemonic', mnemonic ?? undefined)}
-            disabled={!mnemonic}
-            variant="ghost"
-          >
-            {copied === 'mnemonic' ? 'Copied' : 'Copy phrase'}
-          </Button>
+          <CopyButton text={mnemonic ?? ''} disabled={!mnemonic} variant="ghost">Copy phrase</CopyButton>
           <div className="flex gap-2">
             <Button onClick={() => { setBackupOpen(false); setMnemonic(null) }}>
               Cancel
