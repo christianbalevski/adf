@@ -112,8 +112,13 @@ infinite loops:
 
 1. **`exclude_own_origin` (default `true`).** An event the tap's own lambda
    produces is not delivered back to that tap, and neither is one that a
-   lambda it calls through `sys_lambda` (at any depth) sends while that call
-   runs. A socket or timer the called lambda leaves behind is new work. Only that tap is
+   lambda it calls through `sys_lambda` (at any depth) sends itself,
+   including later ones from work it left running, such as a write in a
+   `setTimeout`. WebSocket events for a connection it opened, and that
+   connection's handler lambda, do reach the tap. Limit: an event the
+   runtime sends on such a connection's behalf without a source of its own
+   (`message.received` when a connection without a handler lambda delivers
+   a message to the inbox) counts as the called lambda's and does not. Only that tap is
    affected: other taps and stream bindings still get the event. Only
    `sys_lambda` carries the exclusion; any other lambda starts new work, and
    its events reach the tap: a turn the tap wakes, a timer or a trigger,
