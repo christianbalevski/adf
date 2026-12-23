@@ -1152,7 +1152,7 @@ export class BackgroundAgentManager extends EventEmitter {
         workspace,
         config,
         provider,
-        createProviderForModel: (model) => providerFor({ ...config, model }),
+        createProvider: providerFor,
         // ONLY reads from adf_identity — code_access + spec-D13 key-material guard.
         resolveIdentity: (purpose: string) => workspace.getIdentityForCode(purpose, derivedKey ?? null),
         getSigningKey: () => workspace.getSigningKeys(derivedKey ?? null)?.privateKey ?? null

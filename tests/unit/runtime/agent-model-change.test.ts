@@ -128,7 +128,6 @@ async function startAgent(edit: (config: AgentConfig) => void = () => {}) {
   }).build({
     workspace, filePath, config,
     provider: new RecordingProvider('anthropic', 'model-old'),
-    createProviderForModel: factory,
     createProvider: (forConfig) => factory(forConfig.model),
   })
   const events: AgentExecutionEvent[] = []

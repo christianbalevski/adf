@@ -483,8 +483,9 @@ describe('derived key (password-protected agent)', () => {
     await waitFor(() => contexts.length === 2)
     expect(contexts[1]?.equals(key)).toBe(true) // provider rebuilt with the key
     // model_invoke providers are built with the key held now.
-    const createProviderForModel = (build.mock.calls[0][0] as BuildAgentRuntimeOptions).createProviderForModel!
-    createProviderForModel({ provider: 'mock', model_id: 'other' } as AgentConfig['model'])
+    const createProvider = (build.mock.calls[0][0] as BuildAgentRuntimeOptions).createProvider!
+    const started = build.mock.calls[0][0] as BuildAgentRuntimeOptions
+    createProvider({ ...started.config, model: { provider: 'mock', model_id: 'other' } as AgentConfig['model'] })
     expect(contexts.at(-1)?.equals(key)).toBe(true)
 
     // The running telegram adapter holds the key in its context: removing

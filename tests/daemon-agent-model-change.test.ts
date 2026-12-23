@@ -28,6 +28,7 @@ vi.mock('electron', () => {
 import { createDaemonHttpApi } from '../src/main/daemon/http-api'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
 import { AgentRuntimeBuilder } from '../src/main/runtime/agent-runtime-builder'
+import { CodeSandboxService } from '../src/main/runtime/code-sandbox'
 import { createHeadlessAgent, MockLLMProvider } from '../src/main/runtime/headless'
 import { clearAllUmbilicalBuses } from '../src/main/runtime/umbilical-bus'
 import type { AgentConfig } from '../src/shared/types/adf-v02.types'
@@ -40,6 +41,8 @@ let script: LLMResponse[] = []
 /** Models the daemon's providerFactory built. */
 let built: string[] = []
 let unbuildable = new Set<string>()
+/** Every config the daemon's providerFactory was handed. */
+let configs: AgentConfig[] = []
 
 /** The headless mock, reporting its model and answering from `script`. */
 class ModelMock extends MockLLMProvider {
@@ -76,6 +79,7 @@ afterEach(async () => {
   script = []
   built = []
   unbuildable = new Set()
+  configs = []
 })
 
 async function daemon() {
@@ -92,10 +96,11 @@ async function daemon() {
     settings: { get: (k: string) => (k === 'reviewedAgents' ? [config.id] : undefined) },
     providerFactory: (c: AgentConfig) => {
       built.push(c.model.model_id)
+      configs.push(c)
       if (unbuildable.has(c.model.model_id)) throw new Error(`Provider "${c.model.provider}" has no API key. Configure it in Settings → Providers.`)
       return new ModelMock(c.model.model_id)
     },
-    agentRuntimeBuilder: new AgentRuntimeBuilder(),
+    agentRuntimeBuilder: new AgentRuntimeBuilder({ codeSandboxService: new CodeSandboxService(), sandboxPackagesService: {} as never }),
   })
   cleanups.push(async () => { for (const agent of runtime.listAgents()) await runtime.unloadAgent(agent.id, { mode: 'immediate' }).catch(() => {}) })
   const server = createDaemonHttpApi(runtime, {})
@@ -114,7 +119,7 @@ async function daemon() {
       payload: { ...current.config, model: { ...current.config.model, model_id: modelId } },
     })
   }
-  return { runtime, ref, executor, chat, putModel }
+  return { runtime, ref, server, executor, chat, putModel }
 }
 
 describe('daemon: model changes on a running agent', () => {
@@ -144,5 +149,32 @@ describe('daemon: model changes on a running agent', () => {
     expect(JSON.stringify(res.json())).toContain('has no API key')
     expect(runtime.getAgentConfig(ref.id).config.model.model_id).toBe('model-broken')
     expect(executor.getProvider()!.modelId).toBe('model-old')
+  })
+
+  it('the same unbuildable save made again is tried again and fails again', async () => {
+    unbuildable.add('model-broken')
+    const { executor, putModel } = await daemon()
+    expect((await putModel('model-broken')).statusCode).toBeGreaterThanOrEqual(400)
+    const again = await putModel('model-broken')
+    expect(again.statusCode).toBeGreaterThanOrEqual(400)
+    expect(JSON.stringify(again.json())).toContain('has no API key')
+    expect(built).toEqual(['model-broken', 'model-broken'])
+    expect(executor.getProvider()!.modelId).toBe('model-old')
+  })
+
+  it("an owner edit of the provider's entry reaches a model_invoke override", async () => {
+    const { runtime, ref, server } = await daemon()
+    const current = runtime.getAgentConfig(ref.id).config
+    const entry = { id: 'anthropic', type: 'anthropic', name: 'Anthropic', baseUrl: 'https://edited.invalid' }
+    const res = await server.inject({
+      method: 'PUT', url: `/agents/${ref.id}/config`,
+      payload: { ...current, providers: [entry] },
+    })
+    expect(res.statusCode).toBe(200)
+    configs = []
+    const handler = runtime.getLoadedAgent(ref.id)!.agent.adfCallHandler!
+    await handler.handleCall('model_invoke', { model: 'model-x', messages: [{ role: 'user', content: 'hi' }] })
+    expect(configs.map(c => c.model.model_id)).toEqual(['model-x'])
+    expect(configs[0].providers?.find(p => p.id === 'anthropic')?.baseUrl).toBe('https://edited.invalid')
   })
 })

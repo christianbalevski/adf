@@ -1,9 +1,8 @@
 /**
- * A side loop with no model override runs on main's provider. When the owner
- * changes the agent's model, the Studio and runtime-service save paths apply
- * the config first (applyConfigChange re-derives the loops) and build main's
- * new provider after it. An inheriting loop must end up on the provider main ends up on,
- * not on the one main held while the loops were re-derived.
+ * A side loop with no model override runs on main's provider. A model change
+ * goes through applyConfigChange, which builds main's new provider before the
+ * loops are re-derived: an inheriting loop ends up on main's new provider, a
+ * pinned loop keeps its pinned model.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
@@ -34,15 +33,13 @@ function withModel(modelId: string): MockLLMProvider {
   return p
 }
 
-/** What the runtime service and Studio's save do on a model change: apply the config, then rebuild main's provider. */
-function switchAgentModel(modelId: string): MockLLMProvider {
+/** An owner save or the agent's own change: persist, then the choke point. Returns main's provider after it. */
+function switchAgentModel(modelId: string, provider = 'anthropic'): MockLLMProvider {
   const config = workspace.getAgentConfig()
-  config.model = { ...config.model, model_id: modelId }
+  config.model = { ...config.model, provider, model_id: modelId }
   workspace.setAgentConfig(config)
-  agent.applyConfigChange(config, { notifyHost: false })
-  const next = withModel(modelId)
-  agent.executor.updateProvider(next)
-  return next
+  expect(agent.applyConfigChange(config, { notifyHost: false })).toBeUndefined()
+  return agent.executor.getProvider() as MockLLMProvider
 }
 
 function loopProvider(name: string): MockLLMProvider {
@@ -53,8 +50,16 @@ function pin(modelId: string): Promise<unknown> {
   return agent.loopPool.updateLoop('inherits', { model: { provider: 'anthropic', model_id: modelId } as AgentConfig['model'] })
 }
 
-/** An agent on model-old with one loop, 'inherits'. Without a model factory the handler cannot build a loop its own provider. */
-async function assemble(withFactory: boolean, hostFactory = false): Promise<void> {
+/** Every config the factory was handed, in order. */
+let configs: AgentConfig[]
+
+/**
+ * An agent on model-old with one loop, 'inherits'. The host always hands
+ * assembleAgent its factory, so applyConfigChange rebuilds main itself; the
+ * call handler gets the same factory only when `withFactory` (without it a
+ * loop cannot be built a provider of its own).
+ */
+async function assemble(withFactory: boolean): Promise<void> {
   dir = mkdtempSync(join(tmpdir(), 'adf-loop-host-provider-'))
   workspace = AdfWorkspace.create(join(dir, 'agent.adf'), { name: 'follow', start_in_state: 'idle' })
   const initial = workspace.getAgentConfig()
@@ -64,9 +69,11 @@ async function assemble(withFactory: boolean, hostFactory = false): Promise<void
   registerBuiltInTools(registry)
   const provider = withModel('model-old')
   built = new Map()
-  const createProviderForModel = (model: AgentConfig['model']): MockLLMProvider => {
-    const own = withModel(model.model_id)
-    built.set(model.model_id, own)
+  configs = []
+  const createProvider = (forConfig: AgentConfig): MockLLMProvider => {
+    configs.push(forConfig)
+    const own = withModel(forConfig.model.model_id)
+    built.set(forConfig.model.model_id, own)
     return own
   }
   const adfCallHandler = handler = new AdfCallHandler({
@@ -74,7 +81,7 @@ async function assemble(withFactory: boolean, hostFactory = false): Promise<void
     config: workspace.getAgentConfig(),
     toolRegistry: registry,
     provider,
-    ...(withFactory ? { createProviderForModel } : {}),
+    ...(withFactory ? { createProvider } : {}),
   })
   agent = assembleAgent({
     profile: 'headlessLive',
@@ -83,8 +90,7 @@ async function assemble(withFactory: boolean, hostFactory = false): Promise<void
     provider,
     registry,
     adfCallHandler,
-    // A host that hands assembleAgent its factory: applyConfigChange rebuilds main itself.
-    ...(hostFactory ? { createProvider: (forConfig: AgentConfig) => createProviderForModel(forConfig.model) } : {}),
+    createProvider,
   })
   await agent.loopPool.createLoop({ name: 'inherits', goal: 'Follow main.', enabled: true, tools: [] })
 }
@@ -99,11 +105,11 @@ beforeEach(() => assemble(true))
 afterEach(teardown)
 
 describe('an inheriting loop follows main\'s provider', () => {
-  it('after the agent model changes, the loop runs main\'s new model', () => {
+  it('after the agent model changes, the loop runs main\'s new provider', () => {
     expect(loopProvider('inherits').modelId).toBe('model-old')
-    switchAgentModel('model-new')
-    expect(agent.executor.getProvider()!.modelId).toBe('model-new')
-    expect(loopProvider('inherits').modelId).toBe('model-new')
+    const next = switchAgentModel('model-new')
+    expect(next.modelId).toBe('model-new')
+    expect(loopProvider('inherits')).toBe(next)
   })
 
   it('a loop pinned to the model main already switched to runs that model', async () => {
@@ -112,29 +118,56 @@ describe('an inheriting loop follows main\'s provider', () => {
     expect(agent.loopPool.getRuntime('inherits')!.derived.model.model_id).toBe('model-new')
     expect(loopProvider('inherits').modelId).toBe('model-new')
   })
+})
 
-  it('main\'s provider rebuilt without a config change (e.g. after an unlock) reaches the loop', () => {
-    const next = withModel('model-old')
-    agent.executor.updateProvider(next)
-    expect(loopProvider('inherits')).toBe(next)
+for (const withFactory of [true, false]) {
+  describe(`a pinned loop keeps its pinned model (${withFactory ? 'with' : 'without'} a model factory)`, () => {
+    beforeEach(async () => {
+      teardown()
+      await assemble(withFactory)
+    })
+
+    it('when main leaves the pinned model', async () => {
+      await pin('model-old')
+      const pinned = loopProvider('inherits')
+      expect(pinned).toBe(agent.executor.getProvider())
+      switchAgentModel('model-new')
+      expect(loopProvider('inherits')).toBe(pinned)
+      expect(loopProvider('inherits').modelId).toBe('model-old')
+      expect(workspace.getLogs().filter(l => l.event === 'loop_model_override_ignored')).toHaveLength(0)
+    })
+
+    it('when main moves to another provider', async () => {
+      await pin('model-old')
+      const pinned = loopProvider('inherits')
+      switchAgentModel('model-new', 'openai')
+      expect(loopProvider('inherits')).toBe(pinned)
+      expect(loopProvider('inherits').modelId).toBe('model-old')
+    })
   })
+}
 
-  it('a loop with its own model override keeps its own provider when main\'s changes', async () => {
+describe('a pinned loop with a model factory', () => {
+  it('keeps its own provider when main\'s changes', async () => {
     await pin('model-other')
     const own = built.get('model-other')
     expect(own).toBeDefined()
     expect(loopProvider('inherits')).toBe(own)
     switchAgentModel('model-new')
     expect(loopProvider('inherits')).toBe(own)
-    expect(loopProvider('inherits').modelId).toBe('model-other')
   })
 
-  it('a loop pinned to the model main is leaving keeps running that model', async () => {
-    // Pinned to the host's current model, so it shares main's provider until main moves.
-    await pin('model-old')
-    expect(loopProvider('inherits')).toBe(agent.executor.getProvider())
-    switchAgentModel('model-new')
-    expect(loopProvider('inherits').modelId).toBe('model-old')
+  it('an owner edit of its provider\'s entry reaches the loop', async () => {
+    await pin('model-other')
+    const before = loopProvider('inherits')
+    const config = workspace.getAgentConfig()
+    config.providers = [{ id: 'anthropic', type: 'anthropic', name: 'Anthropic', baseUrl: 'https://edited.invalid' } as never]
+    workspace.setAgentConfig(config)
+    configs = []
+    expect(agent.applyConfigChange(config, { notifyHost: false })).toBeUndefined()
+    expect(loopProvider('inherits')).not.toBe(before)
+    const forLoop = configs.find(c => c.model.model_id === 'model-other')
+    expect(forLoop?.providers?.[0]?.baseUrl).toBe('https://edited.invalid')
   })
 })
 
@@ -144,35 +177,13 @@ describe('a pinned loop whose model cannot be built', () => {
     await assemble(false)
   })
 
-  it('runs main\'s model when main leaves the pinned model, and logs that the override was ignored', async () => {
-    await pin('model-old')
-    switchAgentModel('model-new')
-    expect(loopProvider('inherits').modelId).toBe('model-new')
+  it('runs main\'s model, and logs once that the override was ignored', async () => {
+    await pin('model-x')
+    expect(loopProvider('inherits')).toBe(agent.executor.getProvider())
+    await pin('model-y')
     const ignored = workspace.getLogs().filter(l => l.event === 'loop_model_override_ignored' && l.target === 'inherits')
     expect(ignored).toHaveLength(1)
     expect(ignored[0].level).toBe('warn')
-  })
-
-  it('warns again when the loop falls back from a different model than the one it was warned about', async () => {
-    await pin('model-x')
-    await pin('model-old')
-    switchAgentModel('model-new')
-    expect(loopProvider('inherits').modelId).toBe('model-new')
-    const ignored = workspace.getLogs().filter(l => l.event === 'loop_model_override_ignored' && l.target === 'inherits')
-    expect(ignored.some(l => l.level === 'warn' && l.message.includes('"model-old"'))).toBe(true)
-  })
-
-  it('keeps the replaced provider, and logs why, when main moves to another provider', async () => {
-    await pin('model-old')
-    const config = workspace.getAgentConfig()
-    config.model = { ...config.model, provider: 'openai', model_id: 'model-new' }
-    workspace.setAgentConfig(config)
-    agent.applyConfigChange(config, { notifyHost: false })
-    agent.executor.updateProvider(withModel('model-new'))
-    expect(loopProvider('inherits').modelId).toBe('model-old')
-    const kept = workspace.getLogs().filter(l => l.event === 'loop_provider_kept' && l.target === 'inherits')
-    expect(kept).toHaveLength(1)
-    expect(kept[0].level).toBe('warn')
   })
 })
 
@@ -200,19 +211,6 @@ describe('model_invoke runs on the provider of the executor it serves', () => {
     await invoke(runtime.callHandler!)
     expect(onOwn).toHaveBeenCalledTimes(1)
     expect(onMain).not.toHaveBeenCalled()
-  })
-})
-
-describe('a model change through the choke point alone', () => {
-  it('rebuilds main and moves the inheriting loop with it, as an owner save did', async () => {
-    teardown()
-    await assemble(true, true)
-    const config = workspace.getAgentConfig()
-    config.model = { ...config.model, model_id: 'model-new' }
-    workspace.setAgentConfig(config)
-    expect(agent.applyConfigChange(config, { notifyHost: false })).toBeUndefined()
-    expect(agent.executor.getProvider()!.modelId).toBe('model-new')
-    expect(loopProvider('inherits')).toBe(agent.executor.getProvider())
   })
 })
 

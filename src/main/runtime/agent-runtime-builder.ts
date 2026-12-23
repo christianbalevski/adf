@@ -34,7 +34,7 @@ import type { SandboxPackagesService } from '../services/sandbox-packages.servic
 import type { LLMProvider } from '../providers/provider.interface'
 import type { AgentExecutor } from './agent-executor'
 import type { AdfWorkspace } from '../adf/adf-workspace'
-import type { AgentConfig, McpServerConfig, ModelConfig } from '../../shared/types/adf-v02.types'
+import type { AgentConfig, McpServerConfig } from '../../shared/types/adf-v02.types'
 import { buildComputeCapabilities, liveComputeCapabilities, type ComputeCapabilityInputs } from '../tools/built-in/compute-capabilities'
 import type { RuntimeSettingsStore } from './runtime-service'
 import { McpClientManager } from '../services/mcp-client-manager'
@@ -121,8 +121,7 @@ export interface BuildAgentRuntimeOptions {
   restoreLoop?: boolean
   /** Register the runtime while its initial tool connections warm up. */
   autostart?: boolean
-  createProviderForModel?: (model: ModelConfig) => LLMProvider
-  /** Main's provider for a config, as the host's owner save builds it (applyConfigChange rebuilds with it). */
+  /** The host's provider for a config, as its owner save builds it: main's after a config change selects another provider, model_invoke's and loop overrides'. */
   createProvider?: (config: AgentConfig) => LLMProvider
   /**
    * Legacy-password derived key when the host already holds one (an agent
@@ -296,7 +295,7 @@ export class AgentRuntimeBuilder {
       config,
       provider,
       registry,
-      createProviderForModel: opts.createProviderForModel,
+      createProvider: opts.createProvider,
       keyRef,
     })
 
@@ -535,7 +534,7 @@ export class AgentRuntimeBuilder {
     config: AgentConfig
     provider: LLMProvider
     registry: ToolRegistry
-    createProviderForModel?: (model: ModelConfig) => LLMProvider
+    createProvider?: (config: AgentConfig) => LLMProvider
     keyRef: DerivedKeyRef
   }): AdfCallHandler | null {
     if (!this.codeSandboxService) return null
@@ -551,7 +550,7 @@ export class AgentRuntimeBuilder {
       workspace: opts.workspace,
       config,
       provider: opts.provider,
-      createProviderForModel: opts.createProviderForModel,
+      createProvider: opts.createProvider,
       // ONLY reads from adf_identity — code_access + spec-D13 key-material guard.
       resolveIdentity: (purpose: string) => opts.workspace.getIdentityForCode(purpose, opts.keyRef.current),
       getSigningKey: () => opts.workspace.getSigningKeys(opts.keyRef.current)?.privateKey ?? null,

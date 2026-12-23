@@ -50,7 +50,6 @@ import type {
   TaskStatus,
   TimerSchedule,
   TriggerConfig,
-  ModelConfig,
 } from '../../shared/types/adf-v02.types'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
 import type { AdapterInstanceConfig, AdapterState } from '../../shared/types/channel-adapter.types'
@@ -4654,9 +4653,8 @@ export class RuntimeService extends EventEmitter {
       }
       return resolved
     }
-    const createProviderForModel = (model: ModelConfig): LLMProvider =>
-      this.providerFactory ? providerFor({ ...config, model }) : provider
-    const createProvider = this.providerFactory ? providerFor : undefined
+    // No factory (a caller-supplied provider): that provider for every config, as model_invoke had.
+    const createProvider = this.providerFactory ? providerFor : (): LLMProvider => provider
     if (this.agentRuntimeBuilder) {
       return await this.agentRuntimeBuilder.build({
         workspace,
@@ -4669,7 +4667,6 @@ export class RuntimeService extends EventEmitter {
         restoreLoop: !autostart || resolveStartInState(config) === 'active',
         derivedKey: keyCell.current,
         prompts,
-        createProviderForModel,
         createProvider,
       })
     }

@@ -428,8 +428,8 @@ export class LoopPool implements LoopPoolApi {
   private runtimes = new Map<string, LoopRuntime>()
   private deps: LoopPoolDeps
   private disposed = false
-  /** Loop -> the override model id it was last warned about: warn once per (loop, model). */
-  private modelFallbackWarned = new Map<string, string>()
+  /** Loops already warned about an unhonourable model override — once each. */
+  private modelFallbackWarned = new Set<string>()
   /**
    * The loop names the LAST reconcile saw declared. A loop dropped from the
    * config must have its timers dropped too, and a loop that was disabled (so
@@ -1218,26 +1218,6 @@ export class LoopPool implements LoopPoolApi {
     }
   }
 
-  /**
-   * Main's provider was replaced. The follow rule: a loop running on main's
-   * provider follows main, a loop pinned to a model keeps that model. Each
-   * loop still holding the replaced instance asks `providerFor` again; a loop
-   * on its own provider is untouched. If that throws (an override on a
-   * provider this agent can no longer build), the loop keeps the replaced
-   * instance, which still runs its pinned model.
-   */
-  hostProviderChanged(previous: LLMProvider): void {
-    for (const runtime of this.runtimes.values()) {
-      if (runtime.executor.getProvider() !== previous) continue
-      try {
-        runtime.executor.updateProvider(this.providerFor(runtime.derived, runtime.name))
-      } catch (error) {
-        this.logLoop('warn', 'loop_provider_kept', runtime.name,
-          `Loop "${runtime.name}" keeps its previous provider: ${error instanceof Error ? error.message : String(error)}`)
-      }
-    }
-  }
-
   private rederive(host: AgentConfig, runtime: LoopRuntime): void {
     try {
       const derived = deriveLoopConfig(host, runtime.config)
@@ -1367,7 +1347,7 @@ export class LoopPool implements LoopPoolApi {
    * one (sys_code/sys_lambda enabled) gets per-loop models. A host that did NOT
    * falls back to main's provider — the loop still runs, but on the agent's
    * model while its system prompt claims the override, so the fallback is
-   * logged once per loop and model instead of happening silently (review M4a/M4b).
+   * logged once per loop instead of happening silently (review M4a/M4b).
    *
    * A cross-provider override is honoured: the factory resolves credentials
    * by the override's provider id (app settings or the ADF's own providers
@@ -1377,8 +1357,8 @@ export class LoopPool implements LoopPoolApi {
    * is not supported when using Codex with a ChatGPT account"), so those
    * failures throw and the loop does not start.
    *
-   * `getProvider()` is read on every call, never captured; loops already
-   * running are moved by `hostProviderChanged`.
+   * `getProvider()` is read on every call, never captured: a host model change
+   * must reach every non-overriding loop (review M4d).
    */
   private providerFor(derived: AgentConfig, loopName: string): LLMProvider {
     const hostProvider = this.deps.getProvider()
@@ -1400,8 +1380,8 @@ export class LoopPool implements LoopPoolApi {
       reason = error instanceof Error ? error.message : String(error)
     }
     if (crossProvider) throw new Error(`Loop "${loopName}" cannot use provider "${providerId}": ${reason}`)
-    if (this.modelFallbackWarned.get(loopName) !== modelId) {
-      this.modelFallbackWarned.set(loopName, modelId)
+    if (!this.modelFallbackWarned.has(loopName)) {
+      this.modelFallbackWarned.add(loopName)
       this.logLoop('warn', 'loop_model_override_ignored', loopName,
         `Loop "${loopName}" declares model "${modelId}" and runs on the agent's model instead: ${reason}`)
     }

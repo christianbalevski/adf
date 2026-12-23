@@ -3930,13 +3930,15 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     // be added after Studio assembled the agent, without exposing sys_lambda or
     // relaxing any code_execution/tool declaration gate.
     const needsAdfHandler = true
-    const providerFor = (forConfig: AgentConfig, key: Buffer | null): LLMProvider =>
-      createProvider(forConfig, settings, resolveProviderConfig(forConfig, capturedWorkspace, key))
-    // Main's provider after a config change selects another provider
-    // (applyConfigChange), with the key the save handler used: the open
-    // file's current one, while this agent's file is the open one.
-    const createMainProvider = (forConfig: AgentConfig): LLMProvider =>
-      providerFor(forConfig, currentWorkspace === capturedWorkspace ? currentDerivedKey : capturedDerivedKey)
+    // The provider for a config: main's after a config change selects
+    // another provider (applyConfigChange), model_invoke's and loop
+    // overrides'. One key rule for all: the open file's current key while
+    // this agent's file is the open one (as the save handler used), else the
+    // key it started with.
+    const providerFor = (forConfig: AgentConfig): LLMProvider => {
+      const key = currentWorkspace === capturedWorkspace ? currentDerivedKey : capturedDerivedKey
+      return createProvider(forConfig, settings, resolveProviderConfig(forConfig, capturedWorkspace, key))
+    }
     let adfCallHandler: AdfCallHandler | null = null
     if (needsAdfHandler) {
       adfCallHandler = new AdfCallHandler({
@@ -3944,7 +3946,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
         workspace: capturedWorkspace,
         config,
         provider,
-        createProviderForModel: (model) => providerFor({ ...config, model }, capturedDerivedKey),
+        createProvider: providerFor,
         // ONLY reads from adf_identity — code_access + spec-D13 key-material guard.
         resolveIdentity: (purpose: string) => capturedWorkspace.getIdentityForCode(purpose, capturedDerivedKey),
         getSigningKey: () => capturedWorkspace.getSigningKeys(capturedDerivedKey)?.privateKey ?? null
@@ -4688,7 +4690,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       toolPrompts,
       compactionPrompt,
       adfCallHandler,
-      createProvider: createMainProvider,
+      createProvider: providerFor,
       systemScopeHandler: adfCallHandler
         ? new SystemScopeHandler(capturedWorkspace, codeSandboxService, adfCallHandler, capturedFilePath)
         : null,

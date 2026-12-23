@@ -384,6 +384,7 @@ export function assembleAgent<P extends AgentProfileName>(
     }))
   }
   refreshEffectiveRuntime()
+  if (options.effectiveRuntime) executor.setProviderChangeListener(() => refreshEffectiveRuntime())
   if (options.systemScopeHandler) executor.setSystemScopeHandler(options.systemScopeHandler)
 
   const triggerEvaluator = new TriggerEvaluator(config)
@@ -741,10 +742,16 @@ export function assembleAgent<P extends AgentProfileName>(
   //
   // The pool reads the RAW host config, never main's executor copy.
   let rawConfig: AgentConfig = config
+  /** The config main's current provider was built for. A failed build leaves
+   *  it as it was, so the same change is tried (and reported) again. No caller
+   *  edits a config's model or providers after handing it over. */
+  let providerBuiltFor: AgentConfig = config
   const loopPool = new LoopPool({
     workspace,
     registry,
-    // Live, not captured; see LoopPool.hostProviderChanged.
+    // Live, not captured: a host model change (Studio save, runtime service)
+    // swaps main's provider on the executor, and every loop without its own
+    // model override must follow it.
     getProvider: mainProvider,
     basePrompt: options.basePrompt ?? '',
     basePromptSource: options.basePromptSource,
@@ -786,15 +793,6 @@ export function assembleAgent<P extends AgentProfileName>(
   // equivalent inside `createRuntime`; main's executor lives out here, so it is
   // wired here. Nothing else sets main's `onTurnSettled`.
   executor.onTurnSettled = () => loopPool.consumeMainWake()
-
-  // Main's provider swap (a host model change, a key unlock) reaches every
-  // loop running on main's provider. The host save paths that swap it reconcile
-  // the pool first, so a loop re-derived in that reconcile captured the
-  // provider being replaced.
-  executor.setProviderChangeListener((_next, previous) => {
-    refreshEffectiveRuntime()
-    if (previous) loopPool.hostProviderChanged(previous)
-  })
 
   // A due timer's agent part: received once its payload is written into the
   // target loop's stream. The conditional claim and that write are one
@@ -874,7 +872,6 @@ export function assembleAgent<P extends AgentProfileName>(
     // and pushes the DERIVED config to each loop's executor and call handler.
     // Handing a side loop this object would be total attenuation loss (D6b).
     stripLoopNameMarker(updatedConfig)
-    const previousConfig = rawConfig
     rawConfig = updatedConfig
     snapshotConfig = updatedConfig
     executor.updateConfig(updatedConfig)
@@ -886,11 +883,13 @@ export function assembleAgent<P extends AgentProfileName>(
     // Host tools registered while declared (sys_code, sys_lambda, npm_*):
     // a declaration added on a running agent registers its tool here.
     registry.syncDeclared(updatedConfig.tools ?? [])
-    loopPool.reconcile(updatedConfig)
+    // Main's provider before the pool re-derives: an inheriting loop then
+    // takes main's new provider, a pinned loop keeps its own.
     let providerError: Error | undefined
-    if (options.createProvider && providerSelectionChanged(previousConfig, updatedConfig)) {
+    if (options.createProvider && providerSelectionChanged(providerBuiltFor, updatedConfig)) {
       try {
         executor.updateProvider(options.createProvider(updatedConfig))
+        providerBuiltFor = updatedConfig
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
         const { provider: providerId, model_id: modelId } = updatedConfig.model
@@ -898,6 +897,7 @@ export function assembleAgent<P extends AgentProfileName>(
           `Still running on ${mainProvider().modelId}.`)
       }
     }
+    loopPool.reconcile(updatedConfig)
     refreshEffectiveRuntime()
     if (configOptions?.notifyHost !== false) {
       for (const bindings of hostBindings()) void bindings.onConfigChanged?.(updatedConfig)
