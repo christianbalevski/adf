@@ -300,7 +300,7 @@ export function setupText(agentName: string, agent: string, command: string[], e
   const args = [...command.slice(1), 'connect', agent, ...extra]
   // PowerShell drops a bare -- before a script such as claude.ps1, and the app's own parser then reads our options.
   const sep = extra.length ? '"--"' : '--'
-  const line = [command[0], ...args].map((arg) => (/^[\w./:\\@=-]+$/.test(arg) ? arg : `"${arg}"`)).join(' ')
+  const line = [command[0], ...args].map((arg) => (/^[\w./:@=-]+$/.test(arg) ? arg : `"${arg}"`)).join(' ')
   const json = JSON.stringify({ mcpServers: { [name]: { type: 'stdio', command: command[0], args } } }, null, 2)
   return `${agentName} is ready. Add it to an app:
 
@@ -313,12 +313,12 @@ Codex (or --add codex)
 Cursor (~/.cursor/mcp.json) and other apps with an MCP settings file
 ${json.split('\n').map((l) => `  ${l}`).join('\n')}
 
-${nextStep(agentName, 'there')}`
+${nextStep(agentName, agent, 'there')}`
 }
 
-const nextStep = (agentName: string, where: string): string => `Then start a new chat ${where} and say: Work with ${agentName}.
+const nextStep = (agentName: string, agent: string, where: string): string => `Then start a new chat ${where} and say: Work with ${agentName}.
 The app's model provider receives what it reads from ${agentName}: its instructions, memory, files and chats.
-`
+` + (isPath(agent) ? '' : `Added by name, ${agentName} works in the app only while it runs in ADF. To use it at any time, add it by the path of its file.\n`)
 
 /** --url for the app's copy of this command, when it would not find `daemonUrl` itself: it gets no --remote and not this terminal's variables. */
 export function daemonUrlArgs(daemonUrl: string, env: NodeJS.ProcessEnv = process.env): string[] {
@@ -377,7 +377,7 @@ export async function runConnect(args: string[], io: ConnectIo, deps: ConnectDep
   if (app !== null) {
     const name = await withAgent(options, async (open) => open.name)
     await addToApp(app, slug(name), [...deps.command, 'connect', agent, ...(deps.extraArgs ?? [])], deps.apps)
-    io.stdout(`Added ${name} to ${APP_NAMES[app]}.\n${nextStep(name, 'in it')}`)
+    io.stdout(`Added ${name} to ${APP_NAMES[app]}.\n${nextStep(name, agent, 'in it')}`)
     return 0
   }
 
