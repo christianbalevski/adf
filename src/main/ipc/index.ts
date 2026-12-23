@@ -175,7 +175,7 @@ import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/m
 import { registerMcpConnector, mcpConnectorFor } from '../runtime/mcp-connectors'
 import { resolveContainerCommand } from '../services/container-command-resolver'
 import { ExternalExecutionService } from '../services/external-execution.service'
-import { syncDiscoveredMcpTools, resyncServerTools, diffMcpServerNames } from '../services/mcp-tool-sync'
+import { syncDiscoveredMcpTools, resyncServerTools, diffMcpServerNames, editedMcpServers, serialReconcile } from '../services/mcp-tool-sync'
 import { pickFresherConfig } from '../runtime/config-freshness'
 import { oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
@@ -194,7 +194,7 @@ import { MAX_INLINE_BINARY_BYTES } from '../../shared/utils/image-files'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations, withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
 import { createEvent, createDispatch } from '../../shared/types/adf-event.types'
 import type { MeshEvent, BackgroundAgentEvent, McpServerRegistration, AdapterRegistration, ProviderConfig, AgentConfigSummary } from '../../shared/types/ipc.types'
-import type { AgentConfig, LoopEntry, McpServerLogEntry, MetaProtectionLevel } from '../../shared/types/adf-v02.types'
+import type { AgentConfig, LoopEntry, McpServerConfig, McpServerLogEntry, MetaProtectionLevel } from '../../shared/types/adf-v02.types'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
 import type { Inbox, InboxQuery } from '../../shared/types/adf.types'
 import type { ContentBlock } from '../../shared/types/provider.types'
@@ -3971,6 +3971,9 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     agentToolRegistry.provideDeclared('npm_install', () => new NpmInstallTool(sandboxPackagesService), config.tools)
     agentToolRegistry.provideDeclared('npm_uninstall', () => new NpmUninstallTool(), config.tools)
 
+    // The entry each server was last connected or tried with (a copy), for
+    // the reconcile's edit check (mcp-tool-sync editedMcpServers).
+    const lastAttemptedMcp = new Map<string, McpServerConfig>()
     const connectConfiguredMcpServer = async (
       freshConfig: AgentConfig,
       serverName: string,
@@ -3978,6 +3981,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     ): Promise<McpConnectOutcome> => {
       const serverCfg = freshConfig.mcp?.servers?.find((server) => server.name === serverName)
       if (!serverCfg) throw new Error(`Server "${serverName}" not found.`)
+      lastAttemptedMcp.set(serverName, structuredClone(serverCfg))
       if (!currentMcpManager) throw new Error('No MCP manager active.')
 
       const mcpRegistrations = (settings.get('mcpServers') as McpServerRegistration[] | undefined) ?? []
@@ -4113,18 +4117,22 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     // "before" side, shared across both drivers (the workspace already holds the
     // NEW config by the time either driver fires, so it can't be read there).
     let previousReconciledMcpConfig: AgentConfig = config
-    const reconcileMcpServers = async (nextConfig: AgentConfig): Promise<void> => {
+    const reconcileMcpServersOnce = async (): Promise<void> => {
       // A save racing a file switch must not reconcile another agent's servers.
       if (currentFilePath !== capturedFilePath || !currentMcpManager) return
+      // The config when this run starts: two quick edits end on the second.
+      const nextConfig = capturedWorkspace.getAgentConfig()
       const prev = previousReconciledMcpConfig
       previousReconciledMcpConfig = nextConfig
       const { added, removed } = diffMcpServerNames(prev, nextConfig)
-      if (added.length === 0 && removed.length === 0) return
-
+      for (const name of removed) lastAttemptedMcp.delete(name)
       const mcpRegistrations = (settings.get('mcpServers') as McpServerRegistration[] | undefined) ?? []
+      const edited = editedMcpServers(nextConfig, lastAttemptedMcp, mcpRegistrations).filter((name) => !added.includes(name))
+      if (added.length === 0 && removed.length === 0 && edited.length === 0) return
+
       const registeredNames = new Set(mcpRegistrations.map((r) => r.name))
 
-      for (const name of added) {
+      for (const name of [...added, ...edited]) {
         const serverCfg = nextConfig.mcp?.servers?.find((s) => s.name === name)
         if (!serverCfg) continue
         // Same skip rule as the start-up connect loop: never try to spawn a
@@ -4167,6 +4175,8 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
         }
       }
     }
+    const reconcileMcpServersQueued = serialReconcile(reconcileMcpServersOnce)
+    const reconcileMcpServers = (_nextConfig: AgentConfig): Promise<void> => reconcileMcpServersQueued()
 
     // Register MCP management tools unconditionally — declared/enabled gating
     // happens per-call in AdfCallHandler, and gating registration on the

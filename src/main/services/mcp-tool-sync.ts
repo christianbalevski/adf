@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { AgentConfig, McpServerConfig, McpToolInfo, ToolDeclaration } from '../../shared/types/adf-v02.types'
+import type { McpServerRegistration } from '../../shared/types/ipc.types'
+import { pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
 import { McpTool } from '../tools/mcp-tool'
 import type { ToolRegistry } from '../tools/tool-registry'
 import type { McpClientManager } from './mcp-client-manager'
@@ -29,6 +31,52 @@ export function diffMcpServerNames(
   const added = [...nextNames].filter((name) => !prevNames.has(name))
   const removed = [...prevNames].filter((name) => !nextNames.has(name))
   return { added, removed }
+}
+
+/**
+ * Fields of a server entry that do not decide how it connects: the runtime
+ * writes available_tools and env_schema after discovery, env_keys and
+ * restricted gate tools and credentials. A changed credential value lives in
+ * the keystore and still needs mcp_restart.
+ */
+const NOT_CONNECTION_FIELDS = ['available_tools', 'env_schema', 'env_keys', 'restricted'] as const
+
+/** What a connect uses from `entry`: pinned to the Settings registration when there is one. */
+function connectionView(entry: McpServerConfig, registration: McpServerRegistration | undefined): Record<string, unknown> {
+  const used = { ...(registration ? pinServerConfigToRegistration(entry, registration) : entry) } as Record<string, unknown>
+  for (const field of NOT_CONNECTION_FIELDS) delete used[field]
+  for (const key of Object.keys(used)) if (used[key] === undefined) delete used[key]
+  return used
+}
+
+/**
+ * Configured servers whose entry, as a connect would use it, differs from the
+ * copy it was last connected (or tried) with. A server never tried has no copy
+ * and is not edited (it is added, or skipped as the add path skips it).
+ */
+export function editedMcpServers(
+  next: AgentConfig,
+  lastAttempted: ReadonlyMap<string, McpServerConfig>,
+  registrations: readonly McpServerRegistration[],
+): string[] {
+  const edited: string[] = []
+  for (const entry of next.mcp?.servers ?? []) {
+    const attempted = lastAttempted.get(entry.name)
+    if (!attempted) continue
+    const registration = registrations.find(r => r.name === entry.name)
+    if (!isDeepStrictEqual(connectionView(attempted, registration), connectionView(entry, registration))) edited.push(entry.name)
+  }
+  return edited
+}
+
+/** Runs one reconcile at a time; each run reads the config when it starts. */
+export function serialReconcile(run: () => Promise<void>): () => Promise<void> {
+  let queue: Promise<void> = Promise.resolve()
+  return () => {
+    const next = queue.then(run)
+    queue = next.catch(() => {})
+    return next
+  }
 }
 
 export function hashMcpToolInfo(tool: McpToolInfo): string {

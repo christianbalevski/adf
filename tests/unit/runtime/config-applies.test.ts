@@ -195,7 +195,8 @@ export const CONFIG_APPLIES: Record<string, Row> = {
   'umbilical.log': reapplied('umbilical.log: on, max_events, off'),
   providers: reapplied('tests/unit/runtime/agent-model-change.test.ts :: names no key: the real provider factory, keys in the settings and in the file'),
   loops: reapplied('tests/unit/runtime/loop-config-fanout.test.ts :: does not let the next loop_manage write revert the save'),
-  'mcp.servers': reapplied('mcp.servers: a save reconciles the MCP servers with the new section'),
+  // Add and remove: the case below. An edit: mcp-server-edit.test.ts.
+  'mcp.servers': reapplied('tests/unit/runtime/mcp-server-edit.test.ts :: only the edited server reconnects, with the new entry'),
   'mcp.new_tools_restricted': live,
   'metadata.created_at': METADATA,
   'metadata.updated_at': METADATA,
