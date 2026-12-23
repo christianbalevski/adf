@@ -3881,13 +3881,21 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     triggerEvaluator = null
     currentAdapterManager = null
 
+    // The provider for a config: main's at start and after a config change
+    // selects another provider (applyConfigChange), model_invoke's and loop
+    // overrides'. One key rule for all: the open file's current key while
+    // this agent's file is the open one, else the key it started with.
+    const providerFor = (forConfig: AgentConfig): LLMProvider => {
+      const key = currentWorkspace === capturedWorkspace ? currentDerivedKey : capturedDerivedKey
+      return createProvider(forConfig, settings, resolveProviderConfig(forConfig, capturedWorkspace, key))
+    }
     // Set up provider. A model that names no provider this install has is
     // not a crash: the renderer gets a coded failure and offers to connect
     // one right there, then retries the start.
     const resolved = resolveProviderConfig(config, capturedWorkspace, capturedDerivedKey)
     let provider: ReturnType<typeof createProvider>
     try {
-      provider = createProvider(config, settings, resolved)
+      provider = providerFor(config)
     } catch (err) {
       startingFilePaths.delete(capturedFilePath)
       return { success: false, error: err instanceof Error ? err.message : String(err), code: 'provider_missing' }
@@ -3932,14 +3940,6 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     // be added after Studio assembled the agent, without exposing sys_lambda or
     // relaxing any code_execution/tool declaration gate.
     const needsAdfHandler = true
-    // The provider for a config: main's after a config change selects
-    // another provider (applyConfigChange), model_invoke's and loop
-    // overrides'. One key rule for all: the open file's current key while
-    // this agent's file is the open one, else the key it started with.
-    const providerFor = (forConfig: AgentConfig): LLMProvider => {
-      const key = currentWorkspace === capturedWorkspace ? currentDerivedKey : capturedDerivedKey
-      return createProvider(forConfig, settings, resolveProviderConfig(forConfig, capturedWorkspace, key))
-    }
     let adfCallHandler: AdfCallHandler | null = null
     if (needsAdfHandler) {
       adfCallHandler = new AdfCallHandler({

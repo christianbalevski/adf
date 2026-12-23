@@ -1123,13 +1123,20 @@ export class BackgroundAgentManager extends EventEmitter {
     const agentToolRegistry = new ToolRegistry()
     registerBuiltInTools(agentToolRegistry)
 
+    // A provider for a config: main's at start and after a config change
+    // selects another provider (applyConfigChange), model_invoke's.
+    const providerFor = (forConfig: AgentConfig): LLMProvider => {
+      const openKey = this.openFileKey?.(workspace)
+      const key = openKey !== undefined ? openKey : derivedKey ?? null
+      return createProvider(forConfig, this.settings, this.resolveAdfProvider(forConfig, workspace, key))
+    }
     // Create provider + executor (check ADF-stored providers first)
     const resolvedProvider = this.resolveAdfProvider(config, workspace, derivedKey ?? null)
     // A provider this install does not have, or one with no usable key, is a
     // start failure the renderer can fix — not an anonymous "failed to start".
     let provider: ReturnType<typeof createProvider>
     try {
-      provider = createProvider(config, this.settings, resolvedProvider)
+      provider = providerFor(config)
     } catch (err) {
       throw new BackgroundStartError(err instanceof Error ? err.message : String(err), 'provider_missing')
     }
@@ -1151,13 +1158,6 @@ export class BackgroundAgentManager extends EventEmitter {
     // Studio background agent. The bridge alone grants neither a tool nor code
     // execution; normal per-call config gates remain authoritative.
     const needsAdfHandler = !!this.codeSandboxService
-    // A provider for a config: model_invoke's, and main's after a config
-    // change selects another provider (applyConfigChange).
-    const providerFor = (forConfig: AgentConfig): LLMProvider => {
-      const openKey = this.openFileKey?.(workspace)
-      const key = openKey !== undefined ? openKey : derivedKey ?? null
-      return createProvider(forConfig, this.settings, this.resolveAdfProvider(forConfig, workspace, key))
-    }
     let adfCallHandler: AdfCallHandler | null = null
     if (needsAdfHandler) {
       adfCallHandler = new AdfCallHandler({
