@@ -2901,9 +2901,10 @@ export class AgentExecutor extends EventEmitter {
         }, turnId ? { turn_id: turnId } : undefined)
         const callEnd = performance.now()
         this.inFlightOutput = null
-        // A reply that came whole (a provider's non-streaming fallback) still
-        // reaches live chat, which renders only delta batches. Each kind is
-        // queued only if none of it streamed in this call, so nothing repeats.
+        // A whole reply (a provider's non-streaming fallback) still reaches live
+        // chat, which renders only delta batches. Nothing is queued if any text
+        // streamed in this call. Whole thinking is queued only if no thinking
+        // streamed either: it would otherwise land below the streamed reply.
         if (!inFlight.text) {
           for (const b of response.content) {
             const text = b.type === 'text' ? b.text : b.type === 'thinking' && !inFlight.thinking ? b.thinking : undefined

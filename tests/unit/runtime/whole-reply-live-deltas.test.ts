@@ -214,4 +214,17 @@ describe('AgentExecutor: a whole reply with no deltas reaches live chat', () => 
       expect(joined(events, 'thinking_delta_batch')).toBe('hmm')
     } finally { await agent.disposeAsync() }
   })
+
+  it('(h) after streamed text, whole thinking is not queued and the text is emitted once', async () => {
+    const provider = new ScriptedProvider([{
+      stream: [{ kind: 'text', text: 'answer' }],
+      content: [{ type: 'thinking', thinking: 'whole thinking' }, { type: 'text', text: 'answer' }],
+    }])
+    const { agent, events } = await buildAgent('text-then-whole', provider)
+    try {
+      await agent.executor.executeTurn(chatDispatch())
+      expect(events.filter(e => e.type === 'thinking_delta_batch')).toEqual([])
+      expect(joined(events, 'text_delta_batch')).toBe('answer')
+    } finally { await agent.disposeAsync() }
+  })
 })
