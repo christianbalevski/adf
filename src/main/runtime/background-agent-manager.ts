@@ -47,7 +47,7 @@ import { buildOAuthProviderFactory, gateInteractiveOAuthSignIn } from '../servic
 import { PodmanStdioTransport } from '../services/podman-stdio-transport'
 import { containerLinkedFileReader } from '../services/mcp-linked-files'
 import { shouldContainerize, shouldIsolate, isServerForceShared, type ComputeSettings } from '../services/container-routing'
-import { prepareMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
+import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
 import { syncDiscoveredMcpTools } from '../services/mcp-tool-sync'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations, withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
 import { adapterCredentialsLocked, createLockedCredentialsAdapter, describeHostEnv, detectLockedEnvelopes } from './agent-runtime-builder'
@@ -56,7 +56,7 @@ import type { SettingsService } from '../services/settings.service'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
 import type { AgentState, BackgroundAgentStatus, BackgroundAgentEvent, McpServerRegistration, AdapterRegistration, ProviderConfig } from '../../shared/types/ipc.types'
-import { pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
+import { oauthClientOpts, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import type { CreateAdapterFn } from '../../shared/types/channel-adapter.types'
 import { loadBuiltInAdapter } from '../adapters/built-in-loaders'
 import { mapWithConcurrency, withDeadline } from '../utils/concurrency'
@@ -113,8 +113,8 @@ export interface BackgroundManagedAgent {
 export interface McpHttpOAuthSignInContext {
   serverName: string
   url: string
-  oauthClientId?: string
-  oauthScopes?: string[]
+  /** The server's client options (oauthClientOpts). */
+  oauth: McpHttpOAuthClientOpts
   /** The agent-sealed store the runner seals the freshly-signed-in token into. */
   agentStore: AgentKeystoreOAuthStore
 }
@@ -128,7 +128,10 @@ export interface McpHttpOAuthSignInContext {
  * and fails plainly on an absent token — the Electron/browser/store wiring
  * lives entirely in the injected implementation.
  */
-export type McpHttpOAuthSignInRunner = (ctx: McpHttpOAuthSignInContext) => Promise<boolean>
+export type McpHttpOAuthSignInRunner = ((ctx: McpHttpOAuthSignInContext) => Promise<boolean>) & {
+  /** False when the sign-in cannot start (the owner client is not stored): no prompt. */
+  canSignIn?: (ctx: Omit<McpHttpOAuthSignInContext, 'agentStore'>) => Promise<boolean>
+}
 
 /**
  * HIL-gated interactive OAuth sign-in for a BACKGROUND agent connecting an
@@ -155,8 +158,7 @@ export async function maybeGateBackgroundOAuthSignIn(params: {
   agentStore: AgentKeystoreOAuthStore
   /** undefined in a headless host → stay silent. */
   signIn?: McpHttpOAuthSignInRunner
-  oauthClientId?: string
-  oauthScopes?: string[]
+  oauthClient?: McpHttpOAuthClientOpts
   log?: (level: 'info' | 'warn', message: string) => void
 }): Promise<void> {
   const { serverName, url, executor, agentStore, signIn } = params
@@ -169,11 +171,13 @@ export async function maybeGateBackgroundOAuthSignIn(params: {
     server: { name: serverName, url },
     executor, // null ⇒ initial-startup connect: helper won't prompt/open a browser
     isAlreadySignedIn: async () => !!(await agentStore.get(url))?.tokens,
+    ...(params.oauthClient?.clientFile && signIn.canSignIn
+      ? { canSignIn: () => signIn.canSignIn!({ serverName, url, oauth: params.oauthClient! }) }
+      : {}),
     runInteractiveFlow: () => signIn({
       serverName,
       url,
-      oauthClientId: params.oauthClientId,
-      oauthScopes: params.oauthScopes,
+      oauth: params.oauthClient ?? {},
       agentStore,
     }),
     log: params.log,
@@ -1189,14 +1193,6 @@ export class BackgroundAgentManager extends EventEmitter {
       // Live: a compute change the agent makes mid-run applies on its next call.
       const liveComputeCaps = liveComputeCapabilities(bgComputeCaps, () => workspace.getAgentConfig(), computeInputs, filePath)
 
-      if (bgComputeCaps.hasIsolated && this.podmanService) {
-        this.podmanService.ensureIsolatedRunning(config.name, config.id, config.compute?.packages?.pip, filePath, config.compute?.browser !== false)
-          .then(() => this.podmanService!.ensureWorkspace(bgComputeCaps.isolatedContainerName!, '/workspace'))
-          .catch((err) => {
-            console.warn(`[Compute] Isolated container for ${config.name} is not ready:`, err instanceof Error ? err.message : err)
-          })
-      }
-
       agentToolRegistry.register(new FsTransferTool(this.podmanService ?? null, liveComputeCaps))
       agentToolRegistry.register(new ComputeExecTool(this.podmanService ?? null, liveComputeCaps, liveExecutionTimeout(workspace)))
 
@@ -1233,6 +1229,8 @@ export class BackgroundAgentManager extends EventEmitter {
     // matching resolveMcpEnvVars/materializeCredentialFiles below.
     const oauthProviderFactory = buildOAuthProviderFactory((cfg) =>
       resolveOAuthStoreForConnect({ agentStore: new AgentKeystoreOAuthStore(workspace, cfg.name, derivedKey ?? null) }),
+    undefined,
+    ownerClientResolver(() => (this.settings.get('mcpServers') as McpServerRegistration[] | undefined) ?? []),
     )
     const mgr = new McpClientManager(scratchDir, oauthProviderFactory)
     const mcpManager: McpClientManager | null = mgr
@@ -1323,7 +1321,6 @@ export class BackgroundAgentManager extends EventEmitter {
         if (connCfg.oauth && connCfg.url) {
           const live = liveManaged
           const executor = live && this.agents.get(filePath) === live ? live.executor : null
-          const oauthReg = reg as { oauthClientId?: string; oauthScopes?: string[] } | undefined
           await maybeGateBackgroundOAuthSignIn({
             serverName: connCfg.name,
             url: connCfg.url,
@@ -1332,8 +1329,7 @@ export class BackgroundAgentManager extends EventEmitter {
             executor,
             agentStore: new AgentKeystoreOAuthStore(workspace, connCfg.name, derivedKey ?? null),
             signIn: this.mcpHttpOAuthSignIn,
-            oauthClientId: oauthReg?.oauthClientId,
-            oauthScopes: oauthReg?.oauthScopes,
+            oauthClient: oauthClientOpts(reg),
             log: (level, message) => {
               console.log(`[BackgroundAgent][MCP] ${message}`)
               try { workspace.insertLog(level, 'mcp', 'oauth_signin', connCfg.name, message) } catch { /* non-fatal */ }
@@ -1352,10 +1348,7 @@ export class BackgroundAgentManager extends EventEmitter {
         // Fail plainly — never silently fall back to host execution when
         // routing decided this server must be containerized.
         const podman = this.podmanService
-        const podmanBin = await prepareMcpContainer(podman, connCfg.name, () => isolated
-          ? podman.ensureIsolatedRunning(freshConfig.name, freshConfig.id, freshConfig.compute?.packages?.pip)
-          : podman.ensureRunning(),
-        ).catch((err: unknown) => {
+        const podmanBin = await prepareAgentMcpContainer(podman, connCfg.name, isolated, freshConfig, filePath).catch((err: unknown) => {
           if (err instanceof ComputeUnavailableError) mgr.markFailed(serverCfg, err.message, 'needs_compute')
           throw err
         })
@@ -1374,7 +1367,7 @@ export class BackgroundAgentManager extends EventEmitter {
           // Browser-dependent MCP servers need the container's browser
           // runtime env — parity with the Studio foreground connect path.
           let browserEnv: Record<string, string> = {}
-          try { browserEnv = await this.podmanService.getBrowserRuntimeEnv() } catch { /* best effort */ }
+          try { browserEnv = await this.podmanService.getBrowserRuntimeEnv(containerName) } catch { /* best effort */ }
           connectOptions = {
             externalTransport: new PodmanStdioTransport({
               podmanBin,
@@ -1480,9 +1473,7 @@ export class BackgroundAgentManager extends EventEmitter {
         if (this.podmanService && willContainerize) {
           const isolated = shouldIsolate(freshConfig) && !isServerForceShared(cfg)
           const podman = this.podmanService
-          const podmanBin = await prepareMcpContainer(podman, cfg.name, () => isolated
-            ? podman.ensureIsolatedRunning(freshConfig.name, freshConfig.id, freshConfig.compute?.packages?.pip)
-            : podman.ensureRunning()).catch((err: unknown) => {
+          const podmanBin = await prepareAgentMcpContainer(podman, cfg.name, isolated, freshConfig, filePath).catch((err: unknown) => {
             if (err instanceof ComputeUnavailableError) mgr.markFailed(cfg, err.message, 'needs_compute')
             throw err
           })
@@ -1716,9 +1707,9 @@ export class BackgroundAgentManager extends EventEmitter {
       {
         name: 'compute-registration',
         stop: async () => {
-          if (!this.podmanService || !config.compute?.enabled) return
+          if (!this.podmanService) return
           this.podmanService.unregisterAgent(config.id)
-          await this.podmanService.stopIsolated(config.name, config.id).catch(() => {})
+          await this.podmanService.releaseIsolated(config.name, config.id).catch(() => {})
         },
       },
       {

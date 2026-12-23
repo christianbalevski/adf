@@ -1,7 +1,7 @@
 import { preserveBrowserEdits, preserveBrowserQueues } from './recovery'
 import { installWebViewport } from './viewport'
 import { appleMobile, installed, clearPush, configurePush, connectNotificationLinks, connectPwa, pushAvailability, reloadStudio, watchTouchIcon } from './pwa'
-import { COMPACT_WEB_QUERY } from '../renderer/hooks/useCompactWebLayout'
+import { useCompactSignIn } from '../renderer/hooks/useCompactWebLayout'
 import { takeLaunchTicket, readBrowserSession, redeemLaunchTicket, startBrowserPairing, pollBrowserPairing, type BrowserSession, type BrowserPairing, BrowserSessionRenewal } from './login'
 import { browserMediaUrl } from './media-url'
 import { claimBrowserClient, readStored } from './browser-storage'
@@ -102,13 +102,7 @@ async function mountStudio(storageScope: string, recoveryScope: string, onState:
 }
 
 function WebSession() {
-  const [compact, setCompact] = useState(() => matchMedia(COMPACT_WEB_QUERY).matches)
-  useEffect(() => {
-    const media = matchMedia(COMPACT_WEB_QUERY)
-    const update = () => setCompact(media.matches)
-    media.addEventListener('change', update)
-    return () => media.removeEventListener('change', update)
-  }, [])
+  const compact = useCompactSignIn()
   const [checking, setChecking] = useState(true)
   const [authenticated, setAuthenticated] = useState(false)
   const [busy, setBusy] = useState(false)

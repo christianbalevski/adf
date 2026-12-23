@@ -272,6 +272,27 @@ function toCallToolResult(outcome: ToolOutcome): CallToolResult {
 
 type State = 'running' | 'awaiting_tools' | 'idle' | 'closed'
 
+/**
+ * While a session is 'running' (a request of ours is in flight), Claude Code
+ * must send some SDK message at least this often, or the session fails with a
+ * transient error the executor retries. Waiting on ADF ('awaiting_tools':
+ * tools, owner approval) and idleness are never limited. The longest healthy
+ * silence found is a stream that sends headers and then nothing: a silent
+ * stream retry at 300 s, then the non-streaming fallback at 600 s. On Claude
+ * Code 2.1.309 the fallback's first ping comes at 630 s. Without that
+ * heartbeat (2.1.248, or 2.1.309 with CLAUDE_ENABLE_BYTE_WATCHDOG=0) the
+ * fallback is cut at 300 s and the first message comes at about 900 s.
+ */
+export const SILENCE_LIMIT_MS = 20 * 60_000
+
+/**
+ * Why a session closed, as logged. A fixed set: failures are named by their
+ * status, never their message (it can carry provider detail).
+ */
+export type CloseReason =
+  | 'idle timeout' | 'evicted' | 'superseded' | 'aborted' | 'silent'
+  | `failed (status ${number})` | 'exited' | 'crashed' | 'truncated or refused' | 'shutdown'
+
 export class ClaudeCodeSession {
   /** Fingerprints of the ADF messages this session's conversation contains. */
   readonly fingerprints: string[] = []
@@ -297,6 +318,8 @@ export class ClaudeCodeSession {
   private pendingContext: string | undefined
   private lastCallContext: string | undefined
   private lastUsed = Date.now()
+  /** Restarted by every request and every SDK message; see SILENCE_LIMIT_MS. */
+  private silence!: ReturnType<typeof setTimeout>
   private injections: string[] = []
   private syntheticNoted = new Set<string>()
   private prefixNoted = false
@@ -390,6 +413,10 @@ export class ClaudeCodeSession {
         stderr: (data) => logger.debug(`[ClaudeCode] ${data.trim()}`, { category: 'Provider' }),
       },
     })
+    this.silence = setTimeout(() => {
+      if (this.state === 'running') this.fail(new ClaudeProviderError(`Claude Code sent nothing for ${SILENCE_LIMIT_MS / 60_000} minutes.`, 504), 'silent')
+    }, SILENCE_LIMIT_MS)
+    this.silence.unref?.()
     void this.pump()
   }
 
@@ -538,9 +565,10 @@ export class ClaudeCodeSession {
   private awaitTurn(callbacks: TurnCallbacks, signal?: AbortSignal): Promise<TurnResult> {
     if (this.failure) return Promise.reject(this.failure)
     this.lastUsed = Date.now()
+    this.silence.refresh()
     return new Promise<TurnResult>((resolve, reject) => {
       const onAbort = () => {
-        this.close()
+        this.close('aborted')
         reject(Object.assign(new Error('Request aborted'), { name: 'AbortError' }))
       }
       const done = () => signal?.removeEventListener('abort', onAbort)
@@ -558,10 +586,13 @@ export class ClaudeCodeSession {
 
   private async pump(): Promise<void> {
     try {
-      for await (const msg of this.query) this.handle(msg)
-      this.fail(new ClaudeProviderError('Claude Code exited unexpectedly.', 500))
+      for await (const msg of this.query) {
+        this.silence.refresh()
+        this.handle(msg)
+      }
+      this.fail(new ClaudeProviderError('Claude Code exited unexpectedly.', 500), 'exited')
     } catch (err) {
-      this.fail(new ClaudeProviderError(`Claude Code failed: ${err instanceof Error ? err.message : String(err)}`, 500))
+      this.fail(new ClaudeProviderError(`Claude Code failed: ${err instanceof Error ? err.message : String(err)}`, 500), 'crashed')
     }
     void this.cleanup()
   }
@@ -726,7 +757,7 @@ export class ClaudeCodeSession {
     })
     // A truncated or refused response makes Claude Code act on its own
     // (continue, retry, fall back); the session can no longer mirror ADF.
-    if (stop === 'max_tokens' || stop === 'model_context_window_exceeded' || stop === 'refusal') this.close()
+    if (stop === 'max_tokens' || stop === 'model_context_window_exceeded' || stop === 'refusal') this.close('truncated or refused')
   }
 
   private toError(raw: string): ClaudeProviderError {
@@ -760,15 +791,18 @@ export class ClaudeCodeSession {
     }
   }
 
-  private fail(err: Error): void {
+  private fail(err: ClaudeProviderError, reason: CloseReason = `failed (status ${err.status ?? 500})`): void {
     if (this.state === 'closed') return
     this.failure = err
-    this.close()
+    this.close(reason)
   }
 
-  close(): void {
+  close(reason: CloseReason): void {
     if (this.state === 'closed') return
+    const was = this.state
     this.state = 'closed'
+    logger.info(`[ClaudeSubscription] Claude Code session closed: ${reason} (was ${was})`, { category: 'Provider' })
+    clearTimeout(this.silence)
     this.failure ??= new ClaudeProviderError('Claude Code session closed.')
     for (const resolve of this.parked.values()) {
       resolve({ content: [{ type: 'text', text: 'Cancelled.' }], isError: true })

@@ -11,6 +11,7 @@ import {
   type OAuthKeystoreHandle,
 } from '../../../src/main/services/mcp-oauth-store'
 import type { McpOAuthRecord } from '../../../src/main/services/mcp-oauth.types'
+import { isReservedMcpRuntimePurpose } from '../../../src/shared/utils/mcp-config'
 
 const URL_A = 'https://mcp.linear.app/sse'
 const URL_B = 'https://mcp.notion.com/sse'
@@ -258,6 +259,18 @@ describe('captureOAuthToAgent', () => {
     const captured = await captureOAuthToAgent(app, agent, URL_A)
     expect(captured).toBe(true)
     expect((await agent.get(URL_A))?.tokens?.access_token).toBe('at')
+  })
+
+  it("seals an owner's client secret with the tokens: same reserved row, never code-readable", async () => {
+    const app = new AppSettingsOAuthStore(memSettings()).forServer('gmail-google')
+    await app.save(URL_A, { ...record(), clientInformation: { client_id: 'owner-id', client_secret: 'owner-secret' } as never })
+    const ks = memKeystore()
+    expect(await captureOAuthToAgent(app, new AgentKeystoreOAuthStore(ks, 'gmail-google'), URL_A)).toBe(true)
+    expect([...ks.rows.keys()]).toEqual(['mcp:gmail-google:oauth'])
+    expect(JSON.parse(ks.rows.get('mcp:gmail-google:oauth')!).clientInformation).toEqual({ client_id: 'owner-id', client_secret: 'owner-secret' })
+    expect(ks.codeAccess.get('mcp:gmail-google:oauth')).toBe(false)
+    // get_identity refuses this purpose whatever its code_access flag (adf-workspace.ts getIdentityForCode).
+    expect(isReservedMcpRuntimePurpose('mcp:gmail-google:oauth')).toBe(true)
   })
 
   it('no-ops and returns false when the app store has nothing for the server', async () => {

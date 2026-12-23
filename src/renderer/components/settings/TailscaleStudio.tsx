@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import type { RemoteAccessStatus } from '../../../shared/types/remote-access.types'
 import type { RemoteAccessResult } from '../../../shared/types/remote-access-ipc.types'
+import { CopyButton } from '../common/CopyButton'
 import { Dialog } from '../common/Dialog'
+import { useNow } from '../../hooks/useNow'
 import { Button, TextInput } from '../ui'
 import { DEFAULT_STUDIO_HTTPS_PORT, httpsPortOf, parseHttpsPort, supportsPrivateServe } from '../../../shared/utils/tailscale-serve'
 import { PairingCodePanel, type useDeviceAccess } from './RemoteAccessSettings'
@@ -25,22 +27,17 @@ export function TailscaleStudio({ access }: { access: Access }) {
   const { view, setView } = access
   const [pending, setPending] = useState(false)
   const [error, setError] = useState('')
-  const [copied, setCopied] = useState('')
   const [showPhone, setShowPhone] = useState(false)
-  const [draft, setDraft] = useState<string | null>(null)
-  useEffect(() => { setDraft(null) }, [view?.status?.tailscale.httpsUrl])
-  useEffect(() => {
-    if (!copied) return
-    const timer = setTimeout(() => setCopied(''), 1800)
-    return () => clearTimeout(timer)
-  }, [copied])
+  // The port being typed belongs to the address it would replace: a new address drops it.
+  const [draft, setDraft] = useState<{ httpsUrl: string | null; port: string } | null>(null)
   const status = view?.status
   if (!view?.available || !status || status.tailscale.state === 'absent') return null
   const ts = status.tailscale
   const network = status.networks.find(n => n.kind === 'tailnet')
   const url = studioLink(status)
-  const portText = draft ?? String(url ? httpsPortOf(url) : DEFAULT_STUDIO_HTTPS_PORT)
+  const portText = draft?.httpsUrl === ts.httpsUrl ? draft.port : String(url ? httpsPortOf(url) : DEFAULT_STUDIO_HTTPS_PORT)
   const port = parseHttpsPort(portText)
+  const editPort = (next: string) => setDraft({ httpsUrl: ts.httpsUrl, port: next })
   const busy = pending || access.busy
   const run = async (action: () => Promise<RemoteAccessResult>, requestedPort?: number) => {
     if (busy) return
@@ -50,6 +47,7 @@ export function TailscaleStudio({ access }: { access: Access }) {
       const result = await action()
       if (result.ok) {
         setView(result.view)
+        if (result.view.status?.tailscale.httpsUrl !== ts.httpsUrl) setDraft(null)
         const next = result.view.status && studioLink(result.view.status)
         if (requestedPort && (!next || httpsPortOf(next) !== requestedPort)) {
           setError('Studio could not verify the private link. Check Tailscale Serve and refresh.')
@@ -59,12 +57,6 @@ export function TailscaleStudio({ access }: { access: Access }) {
     finally { setPending(false) }
   }
   const refresh = async (): Promise<RemoteAccessResult> => ({ ok: true, view: await window.adfApi.getRemoteAccess({ refresh: true }) })
-  const copy = async () => {
-    if (!url) return
-    setError('')
-    try { await navigator.clipboard.writeText(url); setCopied(url) }
-    catch { setError('Select the link to copy it manually.') }
-  }
 
   let help = 'Use a private HTTPS link on devices connected to your tailnet. Pairing is required.'
   let label = 'Refresh'
@@ -102,7 +94,7 @@ export function TailscaleStudio({ access }: { access: Access }) {
           : <p className="mt-1 text-[var(--adf-ui-text-muted)]">{help}</p>}
       </div>
       {url ? <div className="flex flex-wrap gap-2">
-        <Button size="compact" onClick={() => void copy()}>{copied === url ? 'Copied' : 'Copy link'}</Button>
+        <CopyButton key={url} text={url} size="compact" onResult={copied => setError(copied ? '' : 'Select the link to copy it manually.')}>Copy link</CopyButton>
         <Button size="compact" variant="primary" onClick={() => setShowPhone(true)}>Pair phone</Button>
       </div> : <Button size="compact" disabled={busy || (canEnable && !port)} onClick={() => void (canEnable ? enable() : action())}>{pending ? 'Checking…' : label}</Button>}
     </div>
@@ -111,10 +103,10 @@ export function TailscaleStudio({ access }: { access: Access }) {
       <div className="mt-2 flex flex-wrap items-center gap-2">
         <label className="flex items-center gap-2">HTTPS port
           <TextInput className="w-24" inputMode="numeric" value={portText} disabled={busy}
-            aria-invalid={!port} onChange={e => setDraft(e.target.value)} />
+            aria-invalid={!port} onChange={e => editPort(e.target.value)} />
         </label>
         <Button size="compact" variant="ghost" disabled={busy || port === DEFAULT_STUDIO_HTTPS_PORT}
-          onClick={() => setDraft(String(DEFAULT_STUDIO_HTTPS_PORT))}>Use default ({DEFAULT_STUDIO_HTTPS_PORT})</Button>
+          onClick={() => editPort(String(DEFAULT_STUDIO_HTTPS_PORT))}>Use default ({DEFAULT_STUDIO_HTTPS_PORT})</Button>
         {url && <Button size="compact" disabled={busy || !port || port === httpsPortOf(url)} onClick={() => void enable()}>Apply port</Button>}
       </div>
       {!port && <p role="alert" className="mt-1 text-[var(--adf-ui-danger)]">Enter a port from 1 to 65535.</p>}
@@ -131,7 +123,7 @@ export function TailscaleStudio({ access }: { access: Access }) {
 
 function PhoneSetup({ url, status, access, onClose }: { url: string; status: RemoteAccessStatus; access: Access; onClose: () => void }) {
   const [qr, setQr] = useState('')
-  const [now, setNow] = useState(Date.now)
+  const now = useNow(1_000)
   const opened = useRef(false)
   const before = useRef(new Set(status.devices.map(device => device.id)))
   const paired = status.devices.find(device => device.origin === 'paired' && !before.current.has(device.id))
@@ -145,11 +137,6 @@ function PhoneSetup({ url, status, access, onClose }: { url: string; status: Rem
       if (opened.current) void window.adfApi.leaveRemoteShare().catch(() => {})
     }
   }, [url])
-  useEffect(() => {
-    if (!pairing) return
-    const timer = setInterval(() => setNow(Date.now()), 1000)
-    return () => clearInterval(timer)
-  }, [pairing])
   return <Dialog open title="Pair phone" onClose={onClose}>
     <div className="space-y-3 text-center text-[13px]">
       {paired ? <p role="status">{paired.label} is paired. In Studio, open Alerts → Notification settings to enable push notifications.</p> : <>

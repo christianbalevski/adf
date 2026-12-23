@@ -1,7 +1,5 @@
-import { useEffect } from 'react'
 import { useAppStore } from '../../stores/app.store'
 import { unreadFinished, useApprovalsStore } from '../../stores/approvals.store'
-import { reportFailure } from '../../stores/failure-notices.store'
 import { useCompactNavigationStore } from '../../stores/compact-navigation.store'
 import { ApprovalsMenu } from './ApprovalsMenu'
 
@@ -29,23 +27,10 @@ export function AlertsButton() {
   </button>
 }
 
+// Only the compact layout can turn the screen lock off, so it ends with that layout.
+const endScreenLockOnUnmount = () => () => useCompactNavigationStore.getState().setAwake(false)
+
 export function CompactNavigation() {
-  // Keep an explicit wake lock alive while navigating away from agent details.
-  const awake = useCompactNavigationStore(s => s.awake)
-  useEffect(() => {
-    if (!awake) return
-    let disposed = false
-    let lock: WakeLockSentinel | undefined
-    const reset = () => useCompactNavigationStore.setState({ awake: false })
-    void navigator.wakeLock.request('screen').then(value => {
-      if (disposed) { void value.release(); return }
-      lock = value
-      value.addEventListener('release', () => { if (!disposed) reset() }, { once: true })
-    }).catch(error => {
-      if (!disposed) { reset(); reportFailure('Could not keep the screen awake', error) }
-    })
-    return () => { disposed = true; void lock?.release(); reset() }
-  }, [awake])
   const settings = useAppStore(s => s.showSettings)
   const mesh = useAppStore(s => s.showMeshGraph)
   const home = useAppStore(s => s.showHome)
@@ -59,7 +44,7 @@ export function CompactNavigation() {
     } },
     { name: 'Settings', path: 'M4 7h4m4 0h8M4 17h8m4 0h4M12 7a2 2 0 1 1-4 0 2 2 0 1 1 4 0Zm4 10a2 2 0 1 1-4 0 2 2 0 1 1 4 0Z', open: () => app.setShowSettings(true) },
   ]
-  return <nav aria-label="Application navigation" className="phone-tabs">
+  return <nav ref={endScreenLockOnUnmount} aria-label="Application navigation" className="phone-tabs">
     {tabs.map(tab => <button key={tab.name} type="button" data-page={tab.name} aria-current={active === tab.name ? 'page' : undefined}
       onClick={() => { useCompactNavigationStore.getState().setPanel(null); tab.open() }}>
       <svg aria-hidden="true" width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinejoin="round" strokeLinecap="round"><path d={tab.path} /></svg>
