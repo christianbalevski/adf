@@ -313,7 +313,6 @@ export class MeshServer {
     }
   }
 
-  /** loopback or lan from the meshLan setting and the agents' tiers (MESH_HOST is handled by the caller). */
   private wantedBindMode(): 'lan' | 'loopback' {
     const meshLan = !!this.settings.get('meshLan')
     // A public agent needs other computers too, and so the same consent per network (never 0.0.0.0).
@@ -322,25 +321,21 @@ export class MeshServer {
     return meshLan || sharedAgent ? 'lan' : 'loopback'
   }
 
-  /** The one place bindMode and the host it reports change together. */
   private setBindMode(mode: 'lan' | 'loopback'): void {
     this.bindMode = mode
     this.host = mode === 'loopback' ? '127.0.0.1' : '0.0.0.0'
-    // No setMeshServerAddress here: both modes serve loopback and the manager
-    // maps 0.0.0.0 to 127.0.0.1, so the address agents name does not change.
+    // The address agents name stays 127.0.0.1 in both modes (setMeshServerAddress).
   }
 
   /**
-   * Switch a running server between loopback and lan when the agents' tiers
-   * or the meshLan setting ask for the other one. The loopback listener
-   * always stays (LAN mode listens on loopback too), so only the LAN
-   * listeners open or close and loopback connections are not touched.
+   * Switch a running server between loopback and lan by opening or closing
+   * only the LAN listeners; the loopback listener and its connections stay.
    * MESH_HOST ('env' mode) never switches.
    */
   syncBindMode(): Promise<void> {
     const next = this.bindModeSync.then(async () => {
       if (!this.running || !this.server || this.stopping || this.bindMode === 'env') return
-      const wanted = this.meshManager && !this.meshManager.hasAnyReachableAgent() ? 'loopback' : this.wantedBindMode()
+      const wanted = this.wantedBindMode()
       if (wanted === this.bindMode) return
       if (wanted === 'lan') {
         this.setBindMode('lan')

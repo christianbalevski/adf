@@ -82,12 +82,7 @@ export interface LifecycleResource {
   start?: () => void | Promise<void>
   stop?: () => void | Promise<void>
   disposeSync?: () => void
-  /**
-   * A saved config, from applyConfigChange. The resource compares its own
-   * section with the one it last applied and re-applies it with its start
-   * code; an equal section does nothing. A throw or rejection is logged as
-   * config_apply_failed and does not fail the save.
-   */
+  /** A saved config: re-apply the resource's own section if it changed (see config-apply.ts). */
   applyConfig?: (config: AgentConfig) => void | Promise<void>
 }
 

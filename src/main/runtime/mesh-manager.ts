@@ -542,7 +542,7 @@ export class MeshManager extends EventEmitter {
     const tier = config.messaging?.visibility ?? 'localhost'
     if (tier !== previousTier) {
       void applyConfigSection(reg.workspace, 'messaging.visibility', () => {
-        this.emit('agent-visibility-changed', { filePath, previous: previousTier, visibility: tier })
+        this.emit('agent-visibility-changed', { filePath, visibility: tier })
       })
     }
   }
@@ -2289,9 +2289,7 @@ export class MeshManager extends EventEmitter {
       const updated = { ...fresh, ws_connections: list }
       reg.workspace.setAgentConfig(updated)
       // Keep the cached registration in step so a later reconcile does not
-      // resurrect the pre-write ws_connections. The entry is already
-      // connected, so it also counts as applied: the next save must not
-      // reconnect it.
+      // resurrect the pre-write ws_connections; already connected, so applied.
       reg.config = updated
       reg.appliedWsConnections = structuredClone(list)
     } catch (err) {

@@ -246,20 +246,14 @@ export class WsConnectionManager {
   }
 
   /**
-   * A saved ws_connections list changed from `previous` (the saved list last
-   * applied) to `next`. Diffed by id: a removed or disabled entry closes and
-   * its pending reconnect is cancelled; an added or enabled one connects; an
-   * edited one closes and connects with the new entry (a pending reconnect's
-   * timer holds the old entry, so it is cancelled too). Untouched entries and
-   * inbound connections are left alone.
+   * The saved list changed from `previous` (last applied) to `next`, by id: a
+   * removed, disabled or edited entry closes (also an attempt in flight) and
+   * loses its pending reconnect; an added, enabled or edited one connects.
+   * Untouched entries and inbound connections are left alone.
    */
   applyConfigs(agentFilePath: string, previous: WsConnectionConfig[], next: WsConnectionConfig[]): void {
     let state = this.agentState.get(agentFilePath)
-    if (!state) {
-      state = { configs: [] }
-      this.agentState.set(agentFilePath, state)
-      if (!this.agentConnections.has(agentFilePath)) this.agentConnections.set(agentFilePath, new Set())
-    }
+    if (!state) this.agentState.set(agentFilePath, state = { configs: [] })
     const before = new Map(previous.map(c => [c.id, c]))
     const after = new Map(next.map(c => [c.id, c]))
     for (const [id, old] of before) {
@@ -271,9 +265,10 @@ export class WsConnectionManager {
     for (const [id, cur] of after) {
       const old = before.get(id)
       if (old && isDeepStrictEqual(old, cur)) continue
-      this.upsertConfig(agentFilePath, structuredClone(cur))
-      if (cur.enabled) {
-        this.connectOutbound(agentFilePath, structuredClone(cur)).catch(err => {
+      const entry = structuredClone(cur)
+      this.upsertConfig(agentFilePath, entry)
+      if (entry.enabled) {
+        this.connectOutbound(agentFilePath, entry).catch(err => {
           console.error(`[WS] Failed to connect outbound ${cur.id} for ${agentFilePath}:`, err)
         })
       }

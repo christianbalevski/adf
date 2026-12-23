@@ -894,14 +894,11 @@ export class AgentRuntimeBuilder {
     // host's onConfigChanged drives it for both an agent's sys_update_config and
     // the daemon's config writes. `previousReconciled` is the diff's "before"
     // side: the workspace already holds the new config when either fires.
-    // An edited server (its entry, as a connect uses it, differs from the
-    // copy it was last tried with) reconnects through the same connect;
-    // McpClientManager.connect disconnects the old one first.
+    // An edited server reconnects through the same connect, which disconnects the old one first.
     let previousReconciled: AgentConfig = config
     const reconcileOnce = async (): Promise<void> => {
       if (signal.aborted) return
-      // The config now, not the one this run was queued with: two quick
-      // edits end on the second.
+      // The config now, so two quick edits end on the second.
       const nextConfig = workspace.getAgentConfig()
       const prev = previousReconciled
       previousReconciled = nextConfig
