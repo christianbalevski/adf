@@ -27,15 +27,12 @@ import {
 import { basename, extname, join } from 'path'
 import Database from 'better-sqlite3'
 import { nanoid } from 'nanoid'
-import { CronExpressionParser } from 'cron-parser'
 import { watch as watchPaths, type FSWatcher } from 'chokidar'
 import type {
   AgentConfig,
   AgentTemplate,
-  ModelConfig,
-  TimerSchedule
+  ModelConfig
 } from '../../shared/types/adf-v02.types'
-import { AGENT_DEFAULTS } from '../../shared/types/adf-v02.types'
 import type {
   AgentTemplateContents,
   AgentTemplateListResult,
@@ -63,16 +60,11 @@ import { getUserDataPath } from '../utils/user-data-path'
 import { AdfDatabase } from './adf-database'
 import { AgentConfigSchema } from './adf-schema'
 import { AdfWorkspace } from './adf-workspace'
+import { stripHistory } from './agent-history'
 import { agentTemplateFilesDir } from './agent-template-files'
 import { applyDefaultProviderToOptions, resolveDefaultProvider } from './apply-default-provider'
 import { deriveReviewIdentity, isConfigReviewed, markConfigReviewed } from '../services/agent-review'
 import { ensureWorkspaceIdentity } from '../runtime/identity-provisioner'
-
-/** History tables an instance never inherits. */
-const HISTORY_TABLES = ['adf_loop', 'adf_inbox', 'adf_outbox', 'adf_tasks', 'adf_logs', 'adf_audit'] as const
-
-/** adf_meta keys that describe a PAST run, not a configuration. */
-const HISTORY_META_PREFIXES = ['context_baseline_tokens'] as const
 
 /**
  * adf_meta keys that describe the TEMPLATE rather than the agent: the shipped
@@ -205,16 +197,7 @@ export async function instantiateTemplateFile(args: InstantiateFileArgs): Promis
     const db = new Database(partial, { fileMustExist: true })
     try {
       db.pragma('busy_timeout = 5000')
-      const hasTable = (table: string): boolean =>
-        !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(table)
-
-      for (const table of HISTORY_TABLES) {
-        if (hasTable(table)) db.prepare(`DELETE FROM "${table}"`).run()
-      }
-      for (const prefix of HISTORY_META_PREFIXES) {
-        db.prepare('DELETE FROM adf_meta WHERE key = ? OR key LIKE ?').run(prefix, `${prefix}:%`)
-      }
-      if (hasTable('adf_timers')) resetTimers(db)
+      stripHistory(db)
 
       // --- config ---
       const configRow = db.prepare('SELECT config_json FROM adf_config WHERE id = 1').get() as
@@ -230,9 +213,6 @@ export async function instantiateTemplateFile(args: InstantiateFileArgs): Promis
       // handle (one a duplicated template picked up from its name) would give
       // every instance the same one.
       config.handle = deriveHandle(destPath)
-      // The live `state` of a template that has run is not a setting. An
-      // instance always starts where its config says a new agent starts.
-      config.state = config.start_in_state ?? AGENT_DEFAULTS.state
       config.metadata = { ...config.metadata, created_at: nowIso, updated_at: nowIso }
       applyInstanceModel(config, args)
       db.prepare('UPDATE adf_config SET config_json = ? WHERE id = 1').run(JSON.stringify(config))
@@ -268,67 +248,6 @@ export async function instantiateTemplateFile(args: InstantiateFileArgs): Promis
       try { if (existsSync(`${partial}${suffix}`)) unlinkSync(`${partial}${suffix}`) } catch { /* none */ }
     }
     throw error
-  }
-}
-
-/**
- * Timers carry, their history does not. Run counts reset to zero and every
- * wake time is recomputed from NOW, so a template that sat on disk for a week
- * cannot hand its instance a backlog of past-due rows that all fire on the
- * first tick (`getDueTimers` selects `next_wake_at <= now`).
- *
- * Rows that can no longer mean anything are dropped rather than carried as
- * dead history: already-expired rows, one-shots whose moment has passed, and
- * cron rows whose expression no longer parses.
- */
-function resetTimers(db: Database.Database): void {
-  const now = Date.now()
-  db.prepare('DELETE FROM adf_timers WHERE expired = 1').run()
-  const rows = db.prepare('SELECT id, schedule_json FROM adf_timers').all() as Array<{
-    id: number
-    schedule_json: string
-  }>
-  const drop = db.prepare('DELETE FROM adf_timers WHERE id = ?')
-  const reset = db.prepare(
-    'UPDATE adf_timers SET next_wake_at = ?, run_count = 0, last_fired_at = NULL, created_at = ?, expired = 0 WHERE id = ?'
-  )
-  for (const row of rows) {
-    let schedule: TimerSchedule
-    try {
-      schedule = JSON.parse(row.schedule_json) as TimerSchedule
-    } catch {
-      drop.run(row.id)
-      continue
-    }
-    const next = nextWakeFromNow(schedule, now)
-    if (next === null) drop.run(row.id)
-    else reset.run(next, now, row.id)
-  }
-}
-
-/** First wake time an instance should have for `schedule`, or null when it can never fire. */
-function nextWakeFromNow(schedule: TimerSchedule, now: number): number | null {
-  switch (schedule.mode) {
-    case 'once':
-      return schedule.at > now ? schedule.at : null
-    case 'interval': {
-      const next = now + schedule.every_ms
-      if (schedule.end_at !== undefined && next > schedule.end_at) return null
-      return next
-    }
-    case 'cron': {
-      try {
-        const next = CronExpressionParser.parse(schedule.cron, { currentDate: new Date(now) })
-          .next()
-          .getTime()
-        if (schedule.end_at !== undefined && next > schedule.end_at) return null
-        return next
-      } catch {
-        return null
-      }
-    }
-    default:
-      return null
   }
 }
 

@@ -99,7 +99,8 @@ interface WsLambdaEvent {
   type: 'open' | 'message' | 'close' | 'error'
   connection_id: string
   remote_did?: string
-  data?: string          // on 'message'
+  data?: string | object // on 'message'; a binary frame arrives as an object, see Binary frames
+  binary?: boolean       // on 'message'; true for a binary frame
   code?: number          // on 'close'
   reason?: string        // on 'close' / 'error'
   error?: string         // on 'error'
@@ -122,7 +123,7 @@ export async function onEvent(event: WsLambdaEvent) {
 }
 ```
 
-The lambda sandbox is persistent (warm) for the lifetime of the agent — module-level state is shared across all WS events. **Isolation hazard:** because the sandbox stays warm across the agent's whole lifetime, module-level (top-of-file) state is shared across **all connections**, not scoped per-connection. Two concurrent clients hitting the same WS route execute in the same module scope — a module-level variable set for one connection is visible to every other. Key any per-connection state by `connection_id` (e.g. a `Map<connection_id, state>`) rather than storing it in a bare module-level variable.
+The sandbox worker stays warm between WS events, but the lambda file runs again for each event, so top-level variables start fresh every time. Values stored on `globalThis` can carry over. They are shared by all of the agent's WS connections, so key them by `connection_id` and delete a connection's entry on its `close` event. They are lost when the worker is removed, which can happen after 5 idle minutes, when the runtime needs the slot, or on restart. Keep anything that must last in a `local_*` table. Events can run in parallel, so do not rely on one finishing before the next starts.
 
 ### Cold Path (Inbox)
 
@@ -201,12 +202,12 @@ From direct LLM tool calls (no `Uint8Array` support in JSON), pass base64 with `
 }
 ```
 
-Inbound frames reach the handler lambda with a `binary: boolean` flag:
+Inbound frames reach the handler lambda with a `binary: boolean` flag. The bytes of a binary frame arrive as a plain object with numbered keys (`{"0": 1, "1": 2}`), not as a `Uint8Array`, so convert them first:
 
 ```typescript
 export async function onEvent(event) {
   if (event.binary) {
-    const bytes = event.data as Uint8Array  // raw binary
+    const bytes = Uint8Array.from(Object.values(event.data))
     // ...
   } else {
     const text = event.data as string       // text frame

@@ -2889,6 +2889,16 @@ export class AgentExecutor extends EventEmitter {
         }, turnId ? { turn_id: turnId } : undefined)
         const callEnd = performance.now()
         this.inFlightOutput = null
+        // A whole reply (a provider's non-streaming fallback) still reaches live
+        // chat, which renders only delta batches. Nothing is queued if any text
+        // streamed in this call. Whole thinking is queued only if no thinking
+        // streamed either: it would otherwise land below the streamed reply.
+        if (!inFlight.text) {
+          for (const b of response.content) {
+            const text = b.type === 'text' ? b.text : b.type === 'thinking' && !inFlight.thinking ? b.thinking : undefined
+            if (text) this.deltaQueue.push({ type: b.type === 'text' ? 'text' : 'thinking', text })
+          }
+        }
 
         // A successful provider call ends the current outage: the recovery
         // counter tracks CONSECUTIVE failures, so it resets here rather than

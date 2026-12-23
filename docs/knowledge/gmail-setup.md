@@ -8,6 +8,8 @@ see_also:
 
 # Connect Gmail to an agent
 
+> **Google Workspace terms.** Google's [Workspace AI Tools Addendum](https://workspace.google.com/terms/ai-tools/) takes effect February 1, 2027 ([dates](https://developers.google.com/workspace/guides/quota-usage-tiers)). It requires AI agents to reach Gmail and other Workspace data through Google's own MCP servers or command-line tool. The direct Gmail setup below uses a community server that calls Google's APIs directly. The one exception is for internal use certified by a Google Workspace administrator. The terms also cover access through third-party connectors. Before choosing Composio, check whether its Gmail connector uses Google's MCP servers.
+
 Use Gmail MCP when you want an agent to search or manage a mailbox. This uses
 ADF's existing MCP installation, credential storage, and per-tool permissions.
 The optional [gmail-setup skill](../../skills/gmail-setup/SKILL.md) lets an agent

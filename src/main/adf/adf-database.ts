@@ -11,12 +11,17 @@ import { nanoid as _nanoid } from 'nanoid'
 
 /** Short 10-char IDs — sufficient for per-agent uniqueness */
 const nanoid = () => _nanoid(10)
-import { existsSync, unlinkSync, renameSync, copyFileSync, readdirSync, readFileSync, openSync, closeSync, lstatSync, fstatSync, fsyncSync, statSync, promises as fsp } from 'fs'
+import { existsSync, unlinkSync, renameSync, copyFileSync, readdirSync, readFileSync, openSync, closeSync, lstatSync, fstatSync, fsyncSync, statSync, mkdtempSync, rmSync, promises as fsp } from 'fs'
+import { tmpdir } from 'os'
 import { createHash } from 'crypto'
 import { brotliDecompressSync } from 'zlib'
 import { assertSafeBrotliRuntime } from '../utils/brotli-runtime-guard'
 import { basename, dirname, join, resolve, sep } from 'path'
 import type { ContentBlock, LLMMessage } from '../../shared/types/provider.types'
+import type { ShareContents } from '../../shared/types/ipc.types'
+import { stripHistory } from './agent-history'
+import { omitShareTables } from './share-tables'
+import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
 import type {
   AdfProviderConfig,
@@ -2791,23 +2796,62 @@ export class AdfDatabase {
    * rows are unusable to a receiver (and cleared on claim anyway), and plain
    * rows must never leave this machine.
    *
-   * The copy is in rollback-journal mode (snapshotTo), so the edit leaves no
-   * -wal/-shm sidecar beside it. adf_clean_close is left as the backup found
-   * it — a missing marker only makes the receiver run integrity_check on open.
+   * `contents` 'agent' also leaves out the agent's history (stripHistory);
+   * 'full' keeps it.
+   *
+   * With `signLineage` the copy also records the agent it was made from
+   * (share-lineage.ts): a DID of its own, `adf_parent_did` and a `clone` cert
+   * the source signs. Without it, or when the source cannot sign, the copy
+   * names no parent at all. Returns whether lineage was signed.
+   *
+   * `omit` names tables to leave out as well (share-tables.ts).
+   *
+   * The rows are removed from a working copy, and `destPath` (which must not
+   * exist) is written from the rows that are left, so it holds live rows only.
+   * VACUUM INTO, not VACUUM: the latter renumbers the rowids of a table
+   * without an index, which breaks a local FTS or vector table that points at
+   * them. The working copy is kept in a private temp folder and never beside
+   * `destPath`, which may be synced.
+   *
+   * The copy is one file in rollback-journal mode. adf_clean_close is left as
+   * the backup found it — a missing marker only makes the receiver run
+   * integrity_check on open.
    */
-  static async snapshotForSend(filePath: string, destPath: string): Promise<void> {
-    await AdfDatabase.snapshotTo(filePath, destPath)
-    const db = new Database(destPath, { fileMustExist: true })
+  static async snapshotForSend(filePath: string, destPath: string, contents: ShareContents, signLineage?: SignShareLineage, omit: string[] = []): Promise<{ lineage: boolean }> {
+    // Named for sweepStaleSnapshots (daemon boot), which removes one left by a crash.
+    const dir = mkdtempSync(join(tmpdir(), 'adf-snapshot-work-'))
+    const working = join(dir, 'working.adf')
     try {
-      db.pragma('busy_timeout = 5000')
-      AdfDatabase.stripIdentityRows(db)
-      if (!AdfDatabase.hasSharePasswordSlot(db)) {
-        db.prepare('DELETE FROM adf_identity').run()
+      await AdfDatabase.snapshotTo(filePath, working)
+      const db = new Database(working, { fileMustExist: true })
+      try {
+        const lineage = signLineage?.(db) ?? null
+        AdfDatabase.stripIdentityRows(db)
+        // The strip keeps this one, which names the source's own parent.
+        if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'adf_meta'").get()) {
+          db.prepare("DELETE FROM adf_meta WHERE key = 'adf_parent_did'").run()
+        }
+        if (lineage) {
+          const setMeta = db.prepare("INSERT OR REPLACE INTO adf_meta (key, value, protection) VALUES (?, ?, 'readonly')")
+          setMeta.run('adf_did', lineage.copyDid)
+          setMeta.run('adf_parent_did', lineage.sourceDid)
+          const att = lineage.attestation
+          db.prepare('INSERT INTO adf_attestations (issuer, subject, role, issued_at, scope, signature, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            .run(att.issuer, att.subject, att.role, att.issued_at, att.scope, att.signature, JSON.stringify(att))
+        }
+        if (!AdfDatabase.hasSharePasswordSlot(db)) {
+          db.prepare('DELETE FROM adf_identity').run()
+        }
+        if (contents === 'agent') stripHistory(db)
+        omitShareTables(db, omit)
+        db.prepare('VACUUM INTO ?').run(destPath)
+        return { lineage: lineage !== null }
+      } finally {
+        try { db.close() } catch { /* ignore */ }
       }
     } finally {
-      try { db.close() } catch { /* ignore */ }
+      try { rmSync(dir, { recursive: true, force: true }) } catch { /* best-effort */ }
     }
-    AdfDatabase.makeSelfContained(destPath)
   }
 
   /**

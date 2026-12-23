@@ -3597,8 +3597,10 @@ export class RuntimeService extends EventEmitter {
     const providers = (target.config.providers ?? []).filter(provider => provider.id !== providerId)
     const nextConfig: AgentConfig = { ...target.config, providers }
     if (providers.length === 0) delete nextConfig.providers
-    const result = await this.setAgentConfig(target.id, nextConfig)
+    // Keys first: the rebuild after the save can throw (no provider of that id
+    // here), and the removed entry's key must not outlive it in the file.
     const deletedCredentials = target.workspace.deleteIdentityByPrefix(`provider:${providerId}:`)
+    const result = await this.setAgentConfig(target.id, nextConfig)
     return { agentId: target.id, providerId, success: true, deletedCredentials, config: result.config }
   }
 

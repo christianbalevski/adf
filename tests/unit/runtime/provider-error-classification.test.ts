@@ -15,6 +15,8 @@ describe('isTransientProviderError', () => {
     expect(isTransientProviderError(err({ statusCode: 529 }), 'x')).toBe(true)
     expect(isTransientProviderError(err({ statusCode: 408 }), 'x')).toBe(true)
     expect(isTransientProviderError(err({ status: 503 }), 'x')).toBe(true)
+    // The Claude subscription provider's silence failure.
+    expect(isTransientProviderError(err({ status: 504 }), 'x')).toBe(true)
   })
 
   it('a known non-transient status is authoritative — message keywords cannot override it', () => {

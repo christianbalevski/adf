@@ -16,6 +16,8 @@ The state of an agent stays in a file that the owner holds, so another harness c
 
 This guide shows how a harness can read and write an `.adf` file. The supplied Python example records a turn with a stub model, then you inspect that turn in ADF Studio. A real-model run needs a model command that you supply. The SDK sections describe integration points; they were not run. The guide applies to ADF commit `d664ea22` and `adf_schema_version` 32.
 
+To use an agent in an app that supports MCP, such as Claude Code, no harness is necessary: see [Use an agent in another app](../cli/connect.md).
+
 You need Python 3 and a terminal. This guide is for a developer who writes a harness. It is not a procedure to move an agent between Studio windows.
 
 A harness that writes the file is a runtime that implements a subset of the runtime surfaces. [§2](../../ADF_SPEC_v0.2.md#2-the-adf-stack) lets a runtime do this if it keeps the file semantics that the spec defines. This guide links to the requirements. Each step also tells you the action and the warning that apply at that point.

@@ -25,7 +25,7 @@ export interface McpOAuthRecord {
   /**
    * Canonical (query/fragment-stripped, host-lowercased) URL the grant was
    * MINTED for. Stamped at mint (runMcpHttpOAuthFlow → provider writes) and at
-   * capture (captureOAuthToAgent). The stores REFUSE to hand a record back for
+   * capture into an agent (AgentRuntimeBuilder). The stores REFUSE to hand a record back for
    * a different endpoint (see AgentKeystoreOAuthStore.get / DaemonAppOAuthStore),
    * so a tampered `.adf` that keeps the server name but swaps the URL cannot
    * redirect a sealed token to an attacker origin. Absent on legacy records

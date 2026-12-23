@@ -64,6 +64,7 @@ Studio and the CLI share the same settings file and owner identity (OS keychain)
 
 - **One file per agent.** Copy or move the file to copy or move the agent ([what's inside](ADF_SPEC_v0.2.md#13-one-file-one-agent)).
 - **ADF Studio:** a shared desktop and browser interface for agents. Author them, follow their turns, configure their tools and approve restricted tool calls.
+- **Use an agent in other apps:** `adf connect` opens it in Claude Code, Codex, Cursor and other MCP apps, with the same instructions, memory and files ([guide](docs/cli/connect.md)).
 - **Mesh view:** an RTS-style command surface. Every agent is a tile on a hex map; select, message, hold and command whole groups with hotkeys.
 - **Model providers:** Anthropic, OpenAI, OpenRouter, any OpenAI-compatible endpoint (Ollama, LM Studio and others), a ChatGPT or Grok subscription via OAuth, or a Claude Pro/Max plan through your installed Claude Code. Local servers and their selected models need tool calling for agent tools; vision is needed only when the model must understand images or screenshots. See [local model requirements](docs/cli/models-and-providers.md#local-model-requirements).
 - **Built-in tools and services:** sandboxed code execution, lambdas, timers, triggers, skills, MCP servers, container-backed compute, HTTP serving and WebSockets.

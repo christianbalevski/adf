@@ -6,6 +6,7 @@ import {
   type OAuthKeystoreHandle,
 } from '../../../src/main/services/mcp-oauth-store'
 import type { McpOAuthRecord } from '../../../src/main/services/mcp-oauth.types'
+import { isReservedMcpRuntimePurpose } from '../../../src/shared/utils/mcp-config'
 
 const URL_A = 'https://mcp.linear.app/sse'
 const URL_B = 'https://mcp.notion.com/sse'

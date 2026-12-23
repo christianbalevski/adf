@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import type { ShareContents } from '../../shared/types/ipc.types'
 
 export function isStandaloneBrowser(): boolean {
   return !!globalThis.matchMedia?.('(display-mode: standalone)').matches ||
@@ -21,7 +22,7 @@ export interface BrowserSessionControls {
   signOut: () => Promise<void>
   pushUnavailable?: string
   push?: (action: 'status' | 'enable' | 'disable' | 'previews', value?: boolean) => Promise<BrowserPushStatus>
-  shareFile?: (filePath: string) => Promise<File>
+  shareFile?: (filePath: string, contents: ShareContents, lineage: boolean, omit: string[]) => Promise<{ file: File; lineage: boolean }>
 }
 
 // The browser bootstrap and Studio have separate React roots. Share only the

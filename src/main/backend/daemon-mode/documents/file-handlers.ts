@@ -10,6 +10,9 @@ import type { ReadableStream as WebReadableStream } from 'node:stream/web'
 import { recentFilesKey } from '../../../../shared/constants/client-settings-keys'
 import { IPC } from '../../../../shared/constants/ipc-channels'
 import type { DaemonClient } from '../../../../shared/daemon-client'
+import { shareContents } from '../../../../shared/utils/share-contents'
+import type { ShareContents } from '../../../../shared/types/ipc.types'
+import { parseShareOmit } from '../../../../shared/utils/share-tables'
 import { scratchRootPath } from '../../../utils/scratch-dir'
 import { containsPath, dedupeTrackedDirectories } from '../../../utils/tracked-paths'
 import { CHANNEL_MAP } from '../../channel-map'
@@ -70,17 +73,34 @@ function remotePicker(ctx: DaemonModeContext, what: string): void {
   if (ctx.mode === 'remote') throw new DaemonModeUnavailableError(what, 'the native dialog picks a path on this computer')
 }
 
-/** Download a daemon octet-stream answer to `dest` without buffering it in memory. */
-async function download(ctx: DaemonModeContext, path: string, query: Record<string, string>, dest: string): Promise<void> {
-  const res = await ctx.raw(path, query)
+/**
+ * Download a share copy (GET /files/snapshot) to `dest` without buffering it
+ * in memory. A daemon from before `contents` ignores it and sends the
+ * history: a copy asked for without it is refused before a byte is written
+ * unless the answer says it has none. Returns whether the copy has signed
+ * lineage (never, from a daemon that predates it).
+ */
+async function downloadShare(ctx: DaemonModeContext, source: string, contents: ShareContents, lineage: boolean, rawOmit: unknown, dest: string): Promise<boolean> {
+  const omit = parseShareOmit(rawOmit)
+  if (!omit) throw new Error('The tables to leave out are not a list of names.')
+  const res = await ctx.raw('/files/snapshot', { path: source, mode: 'share', contents, ...(lineage ? { lineage: 'true' } : {}), ...(omit.length > 0 ? { omit: JSON.stringify(omit) } : {}) })
   if (!res.ok) {
     let body: { error?: unknown; code?: unknown } | null
     try { body = await res.json() as { error?: unknown; code?: unknown } | null } catch { body = null }
     const message = typeof body?.error === 'string' ? body.error : `The ADF daemon answered ${res.status}`
     throw Object.assign(new Error(message), { status: res.status, code: typeof body?.code === 'string' ? body.code : undefined })
   }
+  if (contents === 'agent' && res.headers.get('x-adf-share-contents') !== 'agent') {
+    await res.body?.cancel()
+    throw new Error('This ADF server is too old to leave the history out. Update the ADF server, or choose With history.')
+  }
+  if (omit.length > 0 && res.headers.get('x-adf-share-omitted') !== String(omit.length)) {
+    await res.body?.cancel()
+    throw new Error('This ADF server is too old to leave out single tables. Update the ADF server, or include everything.')
+  }
   if (!res.body) throw new Error('The ADF daemon sent no snapshot')
   await pipeline(Readable.fromWeb(res.body as unknown as WebReadableStream), createWriteStream(dest, { mode: 0o600 }))
+  return res.headers.get('x-adf-share-lineage') === 'signed'
 }
 
 async function removeSidecars(base: string): Promise<void> {
@@ -97,7 +117,8 @@ async function shareable(ctx: DaemonModeContext, fp: unknown): Promise<boolean> 
 
 /** A snapshot the daemon refused because the file is not there, or is not an .adf. */
 function notAnAdf(err: unknown): boolean {
-  const status = (err as { status?: number }).status
+  const { status, code } = err as { status?: number; code?: string }
+  if (code === 'share_table') return false
   return status === 404 || status === 400
 }
 
@@ -378,7 +399,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
 
   // --- share by drag and "Save a copy…" (identity-free snapshot, GET /files/snapshot) ---
 
-  [IPC.FILE_SHARE_PREPARE]: async (ctx, _event, args: { filePath: string }) => {
+  [IPC.FILE_SHARE_PREPARE]: async (ctx, _event, args: { filePath: string; contents?: ShareContents; lineage?: boolean; omit?: string[] }) => {
     const fp = args?.filePath
     if (!(await shareable(ctx, fp))) return { success: false, error: 'Not an .adf file' }
     const source = fp as string
@@ -392,7 +413,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     try {
       await mkdir(dir, { recursive: true, mode: 0o700 })
       const snapshot = join(dir, basename(source))
-      await download(ctx, '/files/snapshot', { path: source, mode: 'share' }, snapshot)
+      const lineage = await downloadShare(ctx, source, shareContents(args.contents), args.lineage === true, args.omit, snapshot)
       let icon: Electron.NativeImage
       try {
         icon = await app.getFileIcon(snapshot, { size: 'normal' })
@@ -404,7 +425,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
       timer.unref?.()
       shareSnapshots.set(token, { path: snapshot, dir, icon, timer, used: false })
       armQuitCleanup()
-      return { success: true, token }
+      return { success: true, token, lineage }
     } catch (error) {
       try { await rm(dir, { recursive: true, force: true }) } catch { /* best-effort */ }
       if (notAnAdf(error)) return { success: false, error: 'Not an .adf file' }
@@ -417,7 +438,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
   },
 
   // The save dialog and the write stay here: in remote mode the copy lands on this machine.
-  [IPC.FILE_SHARE_SAVE_AS]: async (ctx, _event, args: { filePath: string }) => {
+  [IPC.FILE_SHARE_SAVE_AS]: async (ctx, _event, args: { filePath: string; contents?: ShareContents; lineage?: boolean; omit?: string[] }) => {
     const fp = args?.filePath
     if (!(await shareable(ctx, fp))) return { success: false, error: 'Not an .adf file' }
     const source = fp as string
@@ -434,10 +455,10 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     const partial = `${dest}.partial`
     try {
       await removeSidecars(partial)
-      await download(ctx, '/files/snapshot', { path: source, mode: 'share' }, partial)
+      const lineage = await downloadShare(ctx, source, shareContents(args.contents), args.lineage === true, args.omit, partial)
       if (await exists(dest)) await unlink(dest)
       await rename(partial, dest)
-      return { success: true, filePath: dest }
+      return { success: true, filePath: dest, lineage }
     } catch (error) {
       await removeSidecars(partial)
       if (notAnAdf(error)) return { success: false, error: 'Not an .adf file' }

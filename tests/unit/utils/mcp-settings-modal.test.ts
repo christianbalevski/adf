@@ -13,7 +13,7 @@ import { AgentConfigSchema } from '../../../src/main/adf/adf-schema'
 import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
 import { matchBundledMcpServer } from '../../../src/main/services/bundled-mcp-servers'
 import { buildMcpServerConfigFromRegistration } from '../../../src/shared/utils/mcp-config'
-import { availableRegistryEntries, nextFreeServerName, blankDraft, bundledServerFor, draftSignedIn, filterRegistryEntries, hasEmptyRequiredKeys, isDualModeOAuthEntry, isOAuthEntry, mcpTokenConfigured, oauthNeedsSignIn, pendingCredentialFiles, placeholderLabel, registrationSourceLine, setupChecklist } from '../../../src/renderer/components/mcp/McpAddServerModal'
+import { availableRegistryEntries, nextFreeServerName, blankDraft, bundledServerFor, credentialFilesStored, draftSignedIn, filterRegistryEntries, hasEmptyRequiredKeys, isDualModeOAuthEntry, isOAuthEntry, mcpTokenConfigured, oauthNeedsSignIn, pendingCredentialFiles, placeholderLabel, registrationSourceLine, setupChecklist } from '../../../src/renderer/components/mcp/McpAddServerModal'
 
 function reg(partial: Partial<McpServerRegistration>): McpServerRegistration {
   return { id: `mcp:${partial.name ?? 'x'}`, name: 'x', ...partial }
@@ -75,6 +75,22 @@ describe('registrationFromRegistryEntry (args + HTTP entries)', () => {
     requiredEnvKeys: [],
     verified: true,
   }
+
+  it("HTTP OAuth entry carries its client file declaration to the registration, never into the agent's server config", () => {
+    const files = [{ path: 'client_secret.json', required: true }]
+    const registration = registrationFromRegistryEntry({ ...base, url: 'https://mcp.example.test/mcp', oauth: true, credentialFiles: files }, 'mcp:t')
+    expect(registration.credentialFiles).toEqual(files)
+    expect(buildMcpServerConfigFromRegistration(registration).credential_files).toBeUndefined()
+    // Without OAuth a remote entry has no use for a client file.
+    expect(registrationFromRegistryEntry({ ...base, url: 'https://mcp.example.test/mcp', credentialFiles: files }, 'mcp:t').credentialFiles).toBeUndefined()
+  })
+
+  it('HTTP OAuth entry carries its scopes to the registration; without OAuth it has none', () => {
+    const url = 'https://mcp.example.test/mcp'
+    expect(registrationFromRegistryEntry({ ...base, url, oauth: true, oauthScopes: ['a', 'b'] }, 'mcp:t').oauthScopes).toEqual(['a', 'b'])
+    expect(registrationFromRegistryEntry({ ...base, url, oauthScopes: ['a'] }, 'mcp:t').oauthScopes).toBeUndefined()
+    expect('oauthScopes' in registrationFromRegistryEntry({ ...base, url, oauth: true }, 'mcp:t')).toBe(false)
+  })
 
   it('stdio entry carries args verbatim, placeholders included', () => {
     const registration = registrationFromRegistryEntry(
@@ -564,6 +580,21 @@ describe('setupChecklist (Add MCP Server steps)', () => {
     expect(before.placeholderArgs).toEqual([])
     expect(before.inputsDone).toBe(false)
     expect(setupChecklist(draft, gmail, { '~/.gmail-mcp/gcp-oauth.keys.json': payload }).inputsDone).toBe(true)
+  })
+
+  it("a verified OAuth server's client file reads as stored while its client is, signed in or not", () => {
+    const files = [{ path: 'client.json', required: true }]
+    const entry = { name: 't', description: 'd', category: 'tools' as const, requiredEnvKeys: [], url: 'https://mcp.example.test/mcp', oauth: true, credentialFiles: files }
+    const draft = { ...registrationFromRegistryEntry(entry, 'mcp:t'), lastVerifiedAt: 1 }
+    expect(credentialFilesStored(draft, true)).toBe(true)
+    expect(credentialFilesStored(draft, undefined)).toBe(true)
+    expect(credentialFilesStored(draft, false)).toBe(false)
+    // Tokens dropped (refresh rejected, 401 self-heal), client kept: Stored.
+    expect(setupChecklist(draft, entry, {}, new Set(), false, true).inputsDone).toBe(true)
+    // Sign out removed the client: not stored.
+    expect(setupChecklist(draft, entry, {}, new Set(), false, false).inputsDone).toBe(false)
+    // A stdio server's files stay in its folder whatever its sign-in state.
+    expect(credentialFilesStored({ lastVerifiedAt: 1 }, false)).toBe(true)
   })
 
   it('a verified server signed out of its auth command is not connected; signed in or unknown, it is', () => {

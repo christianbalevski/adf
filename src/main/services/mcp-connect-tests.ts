@@ -25,14 +25,14 @@ import { inheritableEnv } from '../utils/child-env'
 import { writeBundledClientIfAbsent } from './google-bundled-client'
 import { resolveBundledMcpSpawn } from './bundled-mcp-servers'
 import { buildOAuthProviderFactory } from './mcp-oauth-connect'
-import { runMcpHttpOAuthFlow, type McpHttpOAuthIO } from './mcp-http-oauth'
+import { parseOAuthClientFile, runMcpHttpOAuthFlow, saveOwnerOAuthClient, type McpHttpOAuthIO } from './mcp-http-oauth'
 import type { McpAppOAuthStore } from './mcp-oauth-store'
 import { PodmanStdioTransport } from './podman-stdio-transport'
 import { prepareMcpContainer, ComputeUnavailableError } from './mcp-container-ready'
 import type { ComputeSettings } from './container-routing'
 import type { PodmanAvailability } from '../../shared/types/compute.types'
 import { resolveContainerCommand } from './container-command-resolver'
-import { buildMcpServerConfigFromRegistration, deriveRegistrationTestPlan } from '../../shared/utils/mcp-config'
+import { buildMcpServerConfigFromRegistration, deriveRegistrationTestPlan, oauthClientOpts, ownerClientResolver } from '../../shared/utils/mcp-config'
 import type { McpServerLogEntry } from '../../shared/types/adf-v02.types'
 import type { McpRegistrationTestResult, McpServerRegistration } from '../../shared/types/ipc.types'
 
@@ -256,6 +256,8 @@ export async function runMcpRegistrationTest(rawArgs: unknown, deps: McpRegistra
   const appOAuthStore = deps.appOAuthStore?.forServer(reg.name) ?? null
   const tempManager = new McpClientManager(undefined, buildOAuthProviderFactory(
     () => appOAuthStore ?? undefined,
+    undefined,
+    ownerClientResolver(() => [reg]),
   ))
   tempManager.on('log', (name, entry) => deps.onLog(name, entry))
   // Each awaited step races the cancel signal (no signal: the step as is).
@@ -290,16 +292,25 @@ export async function runMcpRegistrationTest(rawArgs: unknown, deps: McpRegistra
       // "signed-in" source of truth; the connect factory built above then
       // attaches the freshly-stored token to the transport.
       if (reg.oauth && serverCfg.url) {
-        const oauthReg = reg as { oauthClientId?: string; oauthScopes?: string[] }
+        const oauth = oauthClientOpts(reg)
         oauthRan = true
         if (!appOAuthStore) {
           return finish({ success: false, tools: [], error: 'MCP OAuth sign-in is not available on this host: it has no app-level OAuth token store.' })
         }
-        const flow = await step(runMcpHttpOAuthFlow(serverCfg.url, appOAuthStore, deps.oauthIO, {
-          clientId: oauthReg.oauthClientId,
-          scopes: oauthReg.oauthScopes,
-          ...(signal ? { signal } : {}),
-        }))
+        // The endpoint's own OAuth client, for providers without dynamic
+        // client registration: the owner's client file, sealed with the tokens.
+        const clientFile = oauth.clientFile ? credentialFiles?.find((f) => f.path === oauth.clientFile) : undefined
+        if (clientFile) {
+          const content = decodeCredentialFile(clientFile)
+          if (typeof content === 'string') return finish({ success: false, tools: [], error: content })
+          try {
+            await saveOwnerOAuthClient(appOAuthStore, serverCfg.url, parseOAuthClientFile(content.toString('utf8')))
+          } catch (err) {
+            return finish({ success: false, tools: [], error: `${clientFile.path}: ${err instanceof Error ? err.message : String(err)}` })
+          }
+          notes.push(`Stored the OAuth client from ${clientFile.path}.`)
+        }
+        const flow = await step(runMcpHttpOAuthFlow(serverCfg.url, appOAuthStore, deps.oauthIO, { ...oauth, ...(signal ? { signal } : {}) }))
         if (!flow.authorized) {
           return finish({ success: false, tools: [], error: flow.error ?? 'OAuth sign-in did not complete.' })
         }
@@ -321,10 +332,8 @@ export async function runMcpRegistrationTest(rawArgs: unknown, deps: McpRegistra
       for (const f of credentialFiles ?? []) {
         const dest = expandCredentialPath(f.path, hostTarget)
         if (existsSync(dest)) { notes.push(`${f.path} already exists — kept the existing file.`); continue }
-        const content = Buffer.from(f.contentB64, 'base64')
-        if (content.length > CREDENTIAL_FILE_MAX_BYTES) {
-          return finish({ success: false, tools: [], error: `Credential file ${f.path} exceeds the ${Math.round(CREDENTIAL_FILE_MAX_BYTES / 1024)}KiB cap.` })
-        }
+        const content = decodeCredentialFile(f)
+        if (typeof content === 'string') return finish({ success: false, tools: [], error: content })
         mkdirSync(dirname(dest), { recursive: true })
         writeFileSync(dest, content, { mode: 0o600 })
         notes.push(`Wrote ${f.path}.`)
@@ -484,7 +493,7 @@ export async function mcpOAuthStatus(
   store: McpAppOAuthStore | null | undefined,
   rawArgs: unknown,
   settings: { get(key: string): unknown } | undefined,
-): Promise<{ signedIn?: boolean; byName?: true }> {
+): Promise<{ signedIn?: boolean; hasClient?: boolean; byName?: true }> {
   const { name, url } = (rawArgs ?? {}) as { name?: unknown; url?: unknown }
   if (typeof name === 'string' && name && url === undefined) {
     const reg = (settings?.get('mcpServers') as McpServerRegistration[] | undefined)?.find((r) => r.name === name)
@@ -494,10 +503,18 @@ export async function mcpOAuthStatus(
   if (!store || typeof name !== 'string' || !name || typeof url !== 'string' || !url) return { signedIn: false }
   try {
     const record = await store.forServer(name).get(url)
-    return { signedIn: !!record?.tokens }
+    return { signedIn: !!record?.tokens, hasClient: !!record?.clientInformation }
   } catch {
     return { signedIn: false }
   }
+}
+
+/** A provided credential file's bytes, or the error when it is over the cap. */
+function decodeCredentialFile(f: { path: string; contentB64: string }): Buffer | string {
+  const content = Buffer.from(f.contentB64, 'base64')
+  return content.length > CREDENTIAL_FILE_MAX_BYTES
+    ? `Credential file ${f.path} exceeds the ${Math.round(CREDENTIAL_FILE_MAX_BYTES / 1024)}KiB cap.`
+    : content
 }
 
 /**

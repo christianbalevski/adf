@@ -479,6 +479,87 @@ describe('daemon file routes: snapshots, export, save-as, import', () => {
     expect((await server.inject({ method: 'POST', url: '/files/save-as', payload: { path: a.filePath, destPath: dest } })).json().code).toBe('name_taken')
   })
 
+  it('a share copy carries history only as asked, and says which: header on the snapshot, field on save-as', async () => {
+    const root = tempDir('adf-files-')
+    const a = seedAgent(root, 'agent-1')
+    const ws = AdfWorkspace.open(a.filePath)
+    try { ws.getDatabase().appendLoopEntry('main', 'user', [{ type: 'text', text: 'MARK-HISTORY' }]) } finally { ws.close() }
+    const { server } = setup({ trackedDirectories: [root] })
+    const get = (query: string) => server.inject({ method: 'GET', url: `/files/snapshot?path=${q(a.filePath)}${query}` })
+
+    // Absent is what clients from before the parameter get: history included.
+    for (const [query, contents] of [['&mode=share&contents=agent', 'agent'], ['&contents=full', 'full'], ['&mode=share', 'full']]) {
+      const res = await get(query)
+      expect(res.statusCode, query).toBe(200)
+      expect(res.headers['x-adf-share-contents'], query).toBe(contents)
+      expect(res.rawPayload.includes('MARK-HISTORY'), query).toBe(contents === 'full')
+    }
+    expect((await get('&mode=share&contents=everything')).statusCode).toBe(400)
+    expect((await get('&mode=export&contents=agent')).statusCode).toBe(400)
+
+    const out = tempDir('adf-saveas-')
+    const saveAs = (name: string, contents?: unknown) =>
+      server.inject({ method: 'POST', url: '/files/save-as', payload: { path: a.filePath, destPath: join(out, name), contents } })
+    expect((await saveAs('clean.adf', 'agent')).json()).toMatchObject({ success: true, contents: 'agent' })
+    expect(readFileSync(join(out, 'clean.adf')).includes('MARK-HISTORY')).toBe(false)
+    expect((await saveAs('full.adf')).json()).toMatchObject({ success: true, contents: 'full' })
+    expect(readFileSync(join(out, 'full.adf')).includes('MARK-HISTORY')).toBe(true)
+    expect((await saveAs('other.adf', 'everything')).statusCode).toBe(400)
+    expect(existsSync(join(out, 'other.adf'))).toBe(false)
+  })
+
+  it('a share copy leaves out the tables named in omit, and says how many', async () => {
+    const root = tempDir('adf-files-')
+    const a = seedAgent(root, 'agent-1')
+    const ws = AdfWorkspace.open(a.filePath)
+    try { ws.getDatabase().appendLoopEntry('main', 'user', [{ type: 'text', text: 'MARK-HISTORY' }]) } finally { ws.close() }
+    const { server } = setup({ trackedDirectories: [root] })
+    const get = (omit: string, more = '') => server.inject({ method: 'GET', url: `/files/snapshot?path=${q(a.filePath)}&omit=${q(omit)}${more}` })
+    const res = await get('["adf_loop"]')
+    expect(res.headers['x-adf-share-omitted']).toBe('1')
+    expect(res.rawPayload.includes('MARK-HISTORY')).toBe(false)
+    for (const bad of ['adf_loop', '"adf_loop"', '[1]', 'null']) expect((await get(bad)).statusCode, bad).toBe(400)
+    const refused = await get('["adf_identity"]')
+    expect([refused.statusCode, refused.json().code]).toEqual([400, 'share_table'])
+    expect((await get('["adf_loop"]', '&mode=export')).statusCode).toBe(400)
+
+    const out = tempDir('adf-saveas-')
+    const saveAs = (name: string, omit: unknown) =>
+      server.inject({ method: 'POST', url: '/files/save-as', payload: { path: a.filePath, destPath: join(out, name), omit } })
+    expect((await saveAs('some.adf', ['adf_loop'])).json()).toMatchObject({ success: true, omitted: ['adf_loop'] })
+    expect(readFileSync(join(out, 'some.adf')).includes('MARK-HISTORY')).toBe(false)
+    expect((await saveAs('bad.adf', 'adf_loop')).statusCode).toBe(400)
+    expect((await saveAs('bad.adf', ['local_missing'])).statusCode).toBe(400)
+    expect(readdirSync(out)).toEqual(['some.adf'])
+  })
+
+  it('a share copy carries lineage only when asked, signed by the agent, and says so', async () => {
+    const root = tempDir('adf-files-')
+    const a = seedAgent(root, 'agent-1')
+    const ws = AdfWorkspace.open(a.filePath)
+    let did: string
+    try { did = ws.getDid() ?? ws.generateIdentityKeys(null).did } finally { ws.close() }
+    const { server } = setup({ trackedDirectories: [root] })
+    const get = (query: string) => server.inject({ method: 'GET', url: `/files/snapshot?path=${q(a.filePath)}${query}` })
+    expect((await get('')).headers['x-adf-share-lineage']).toBe('none')
+    expect((await get('&lineage=true')).headers['x-adf-share-lineage']).toBe('signed')
+    expect((await get('&lineage=maybe')).statusCode).toBe(400)
+    expect((await get('&mode=export&lineage=true')).statusCode).toBe(400)
+
+    const out = tempDir('adf-saveas-')
+    const saveAs = (name: string, lineage?: unknown) =>
+      server.inject({ method: 'POST', url: '/files/save-as', payload: { path: a.filePath, destPath: join(out, name), lineage } })
+    expect((await saveAs('signed.adf', true)).json()).toMatchObject({ success: true, lineage: true })
+    expect((await saveAs('plain.adf')).json()).toMatchObject({ success: true, lineage: false })
+    expect((await saveAs('other.adf', 'yes')).statusCode).toBe(400)
+    const parent = (name: string) => {
+      const db = new Database(join(out, name), { readonly: true })
+      try { return db.prepare("SELECT value FROM adf_meta WHERE key = 'adf_parent_did'").get() } finally { db.close() }
+    }
+    expect(parent('signed.adf')).toEqual({ value: did })
+    expect(parent('plain.adf')).toBeUndefined()
+  })
+
   it('save-as with overwrite refuses a destination open here as a document (409 document_open), leaving it as it was', async () => {
     const root = tempDir('adf-files-')
     const a = seedAgent(root, 'agent-1')

@@ -7,6 +7,7 @@
       name: "fake-oauth"
       url: "http://127.0.0.1:<FAKE_MCP_PORT>/oauth-mcp"
   result:
+    hasClient: false
     signedIn: false
 2. invoke adf:mcp:registration-test  [pushes 0→0]
   args:
@@ -40,6 +41,7 @@
       name: "fake-oauth"
       url: "http://127.0.0.1:<FAKE_MCP_PORT>/oauth-mcp"
   result:
+    hasClient: true
     signedIn: true
 4. invoke adf:mcp:oauth-signout  [pushes 0→0]
   args:
@@ -53,6 +55,7 @@
       name: "fake-oauth"
       url: "http://127.0.0.1:<FAKE_MCP_PORT>/oauth-mcp"
   result:
+    hasClient: false
     signedIn: false
 6. shutdown  [pushes 0→0]
 

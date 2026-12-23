@@ -72,15 +72,18 @@ describe('python runtime and MCP OAuth status', () => {
     expect(await ensurePythonRuntime(uv)).toEqual({ success: false, error: 'Error: offline', uvAvailable: false, pythonAvailable: false })
   })
 
-  it('status is a signed-in flag only; sign-out clears the whole record (by server name)', async () => {
+  it('status is a signed-in and client-stored flag only; sign-out clears the whole record (by server name)', async () => {
     const SECRET = 'at-SECRET-1'
     const view = { get: vi.fn(async () => ({ tokens: { access_token: SECRET, token_type: 'bearer' }, updatedAt: 1 })), save: vi.fn(), invalidate: vi.fn(async () => {}) }
     const store = { forServer: vi.fn(() => view) }
     const status = await mcpOAuthStatus(store, { name: 'remote', url: 'https://mcp.example.test/mcp' })
-    expect(status).toEqual({ signedIn: true })
+    expect(status).toEqual({ signedIn: true, hasClient: false })
     expect(store.forServer).toHaveBeenCalledWith('remote')
     expect(view.get).toHaveBeenCalledWith('https://mcp.example.test/mcp')
     expect(JSON.stringify(status)).not.toContain(SECRET)
+    // Tokens dropped, the owner's client kept: not signed in, client still stored.
+    view.get.mockResolvedValueOnce({ clientInformation: { client_id: 'c', client_secret: SECRET }, updatedAt: 1 } as never)
+    expect(await mcpOAuthStatus(store, { name: 'remote', url: 'https://mcp.example.test/mcp' })).toEqual({ signedIn: false, hasClient: true })
     expect(await mcpOAuthStatus(store, {})).toEqual({ signedIn: false })
     expect(await mcpOAuthStatus(store, { url: 'https://mcp.example.test/mcp' })).toEqual({ signedIn: false })
     view.get.mockRejectedValueOnce(new Error('locked'))

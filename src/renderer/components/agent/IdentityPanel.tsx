@@ -90,6 +90,7 @@ const ROLE_SUBTITLES: Record<string, string> = {
   operator: 'Signed by runtime key',
   clone: 'Replaced a previous identity on claim',
 }
+const SHARED_COPY_TIP = 'Signed by the agent this one was copied from when it was shared. Permanent.'
 const PEER_ROLE_TIP =
   'Peer attestation: another agent signed this statement about this agent. The role’s meaning is defined by the issuing peer, not the runtime.'
 
@@ -466,12 +467,15 @@ export function IdentityPanel() {
           <div className="space-y-1">
             {attestations.map((att, i) => {
               const expired = !!att.expires_at && Date.parse(att.expires_at) <= Date.now()
-              const stale = did !== null && att.subject !== did
+              // A shared copy's cert is about the DID the copy had before it was claimed.
+              const beforeClaim = att.role === 'clone' && attestations.some((a) => a.role === 'clone' && a.subject === did && a.scope === att.subject)
+              const stale = did !== null && att.subject !== did && !beforeClaim
+              const shared = att.role === 'clone' && att.issuer === att.scope
               const isLineage = att.role === 'clone' || att.role === 'rotation'
               return (
                 <div key={i} className="px-2 py-1.5 rounded bg-neutral-50 dark:bg-neutral-800">
                   <div className="flex items-center gap-2">
-                    <Tooltip tip={ROLE_TIPS[att.role] ?? PEER_ROLE_TIP}>
+                    <Tooltip tip={shared ? SHARED_COPY_TIP : ROLE_TIPS[att.role] ?? PEER_ROLE_TIP}>
                       <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 font-medium cursor-help">
                         {att.role}
                       </span>
@@ -494,7 +498,7 @@ export function IdentityPanel() {
                   </div>
                   {ROLE_SUBTITLES[att.role] && (
                     <div className="text-[10px] text-[var(--adf-ui-text-subtle)] mt-0.5">
-                      {ROLE_SUBTITLES[att.role]}
+                      {shared ? 'Copied from another agent, which signed this' : ROLE_SUBTITLES[att.role]}
                     </div>
                   )}
                   <Tooltip tip="Issuer — the identity that signed this attestation" className="block">
@@ -504,7 +508,7 @@ export function IdentityPanel() {
                     </div>
                   </Tooltip>
                   {isLineage && att.scope && (
-                    <Tooltip tip="The previous DID this identity replaced" className="block">
+                    <Tooltip tip={shared ? 'The agent this copy was made from' : 'The previous DID this identity replaced'} className="block">
                       <div className="text-[10px] font-mono text-neutral-500 dark:text-neutral-400 break-all mt-0.5">
                         <span className="font-sans text-[var(--adf-ui-text-subtle)] select-none">over </span>
                         {att.scope}

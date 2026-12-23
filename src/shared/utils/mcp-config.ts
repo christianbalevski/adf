@@ -3,6 +3,34 @@ import type { McpServerRegistration } from '../types/ipc.types'
 
 type McpCredentialSource = Pick<McpServerConfig, 'name'>
 
+/** How a remote OAuth server's client is chosen at sign-in. */
+export interface McpHttpOAuthClientOpts {
+  /** Pre-registered client id (skips dynamic registration). */
+  clientId?: string
+  /** Scopes to request; absent = the SDK's default. */
+  scopes?: string[]
+  /** The owner's client file this server requires: its only client source. */
+  clientFile?: string
+}
+
+/**
+ * The declared file that holds a remote OAuth server's client (servers
+ * without dynamic client registration), or undefined.
+ */
+export function ownerClientFile(reg: Pick<McpServerRegistration, 'credentialFiles'> | undefined): string | undefined {
+  return reg?.credentialFiles?.find((f) => f.required)?.path
+}
+
+/** A connect factory's client options: the owner client file of the registration named like the server. */
+export function ownerClientResolver(getRegs: () => McpServerRegistration[]): (cfg: Pick<McpServerConfig, 'name'>) => McpHttpOAuthClientOpts {
+  return (cfg) => ({ clientFile: ownerClientFile(getRegs().find((r) => r.name === cfg.name)) })
+}
+
+/** The sign-in's client options, from the server's registration. */
+export function oauthClientOpts(reg: Pick<McpServerRegistration, 'oauthClientId' | 'oauthScopes' | 'credentialFiles'> | undefined): McpHttpOAuthClientOpts {
+  return { clientId: reg?.oauthClientId, scopes: reg?.oauthScopes, clientFile: ownerClientFile(reg) }
+}
+
 /**
  * Why `name` cannot name a new MCP server, or null when it can. A server's
  * name is its identity: its credentials and home folder are keyed by it, so
@@ -143,7 +171,7 @@ export function buildMcpServerConfigFromRegistration(registration: McpServerRegi
   // Credential-file declarations travel to the agent config so materialization
   // and write-back work for attached servers (content stays out of settings —
   // it is captured per-agent into the identity keystore at auth/attach time).
-  if (registration.credentialFiles?.length) {
+  if (!isHttp && registration.credentialFiles?.length) {
     serverCfg.credential_files = registration.credentialFiles.map((f) => ({
       path: f.path,
       ...(f.required !== undefined ? { required: f.required } : {}),
