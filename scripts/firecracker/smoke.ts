@@ -199,8 +199,14 @@ async function smoke() {
         socket.terminate()
       })
     })
-    // A program that saves its work while it shuts down.
-    await run(`nohup sh -c 'trap "sleep 1; echo saved > /workspace/late; exit" TERM; while :; do sleep .2; done' >/dev/null 2>&1 &`)
+    // Don't race shutdown against the background shell installing its handler.
+    await run(`nohup sh -c 'trap "sleep 1; echo saved > /workspace/late; exit" TERM; touch /tmp/handler-ready; while :; do sleep .2; done' </dev/null >/dev/null 2>&1 &
+      for i in $(seq 1 200); do
+        test -e /tmp/handler-ready && exit 0
+        sleep .05
+      done
+      echo "Guest shutdown handler never became ready" >&2
+      exit 1`)
     await service.stopIsolated('smoke', id)
     const stopped = JSON.parse(execFileSync(bin, ['container', 'inspect', name, '--format', '{{json .State}}'], {
       windowsHide: true, encoding: 'utf8',

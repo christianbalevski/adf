@@ -115,7 +115,7 @@ For an optional OAuth test, set `ADF_SMOKE_DEX` to a local directory containing 
 
 For a live OAuth test, install Chrome on the host and run the smoke test with `ADF_FIRECRACKER_NETWORK=public` and `ADF_SMOKE_LIVE_OAUTH=1`. This contacts [Duende’s hosted demo](https://demo.duendesoftware.com/) in a fresh browser profile using its public test identity. The guest checks OAuth state, exchanges the code using PKCE and calls UserInfo. No personal credentials are needed. The manual **Compute VM smoke** workflow supports the same test with the jailer via **live_oauth**. Regular PR jobs run offline guests.
 
-To exercise Studio, run `npm run build` and `node scripts/firecracker/studio.mjs` with a disposable Podman engine. Use `xvfb-run -a node scripts/firecracker/studio.mjs` on headless Linux. The test uses a fresh Studio profile, checks network policy confirmation, registers and inspects a real container and verifies the stopped state.
+To exercise Studio, run `npm run build` and `node scripts/firecracker/studio.mjs` with a disposable Podman engine. Use `xvfb-run -a node scripts/firecracker/studio.mjs` on headless Linux. The test uses a fresh Studio profile and a test keyring on headless Linux. It checks network policy confirmation, registers and inspects a real container and verifies the stopped state.
 
 **Network and isolation**
 

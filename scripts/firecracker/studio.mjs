@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import electron from 'electron'
@@ -17,6 +17,14 @@ let app, container
 try {
   container = podman('run', '-d', '--network=none', '--name', name, 'docker.io/library/debian:bookworm-slim', 'sleep', '600')
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(ADF_|ELECTRON_|NODE_OPTIONS)/i.test(key)))
+  // Xvfb has no desktop keyring. Use Studio's test-only storage in the
+  // disposable profile so the native first-launch dialog doesn't block CI.
+  // ADF_COMPUTE stays unset. The target and all probes use real Podman.
+  if (process.platform === 'linux') {
+    const keyring = join(dir, 'test-keyring')
+    await writeFile(keyring, 'available')
+    Object.assign(env, { ADF_TEST_SEAMS: '1', ADF_TEST_MOCK_SAFE_STORAGE: keyring })
+  }
   app = await _electron.launch({
     executablePath: electron,
     // Match the existing Xvfb benchmark on disposable Ubuntu CI runners only.
@@ -30,7 +38,10 @@ try {
   const page = await app.firstWindow()
   page.setDefaultTimeout(30000)
   const exact = text => page.getByText(text, { exact: true }).first()
-  await page.waitForSelector('#root > *')
+  await page.waitForSelector('#root > *').catch(error => {
+    console.error('Studio startup failed', app.windows().map(w => new URL(w.url()).protocol))
+    throw error
+  })
   await page.keyboard.press('ControlOrMeta+,')
   await exact('Compute').click()
   const network = page.getByLabel('Guest network')
