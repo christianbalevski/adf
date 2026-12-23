@@ -158,6 +158,24 @@ describe('gateInteractiveOAuthSignIn (shared foreground+background consent gate)
     expect(runInteractiveFlow).not.toHaveBeenCalled()
   })
 
+  it('no owner client stored (canSignIn false) → no prompt, no flow, and says so', async () => {
+    const executor = makeExecutor(true)
+    const runInteractiveFlow = vi.fn(async () => true)
+    const log = vi.fn()
+    const stored = await gateInteractiveOAuthSignIn({
+      server,
+      executor,
+      isAlreadySignedIn: async () => false,
+      canSignIn: async () => false,
+      runInteractiveFlow,
+      log,
+    })
+    expect(stored).toBe(false)
+    expect(executor.requestApproval).not.toHaveBeenCalled()
+    expect(runInteractiveFlow).not.toHaveBeenCalled()
+    expect(log).toHaveBeenCalledWith('warn', 'The OAuth client file for "linear" is not stored. Choose it again in ADF Studio Settings → MCP Servers.')
+  })
+
   it('locked/unreadable store (isAlreadySignedIn throws) → skips without prompting', async () => {
     const executor = makeExecutor(true)
     const runInteractiveFlow = vi.fn(async () => true)

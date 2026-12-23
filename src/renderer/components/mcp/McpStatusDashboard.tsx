@@ -102,6 +102,8 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
    * → render nothing rather than a wrong state.
    */
   const [oauthSignedIn, setOauthSignedIn] = useState<Record<string, boolean>>({})
+  /** Whether an OAuth row's client is stored, per server id (missing = unknown). */
+  const [oauthHasClient, setOauthHasClient] = useState<Record<string, boolean>>({})
   /**
    * Monotonic generation for OAuth-status refreshes. Each refreshOAuthStatus
    * call claims the next number; only answers whose generation is still
@@ -129,8 +131,11 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
       const byUrl = httpOAuthRow(s)
       const saved = byUrl || await flushed
       let signedIn: boolean | undefined
+      let hasClient: boolean | undefined
       try {
-        if (saved) signedIn = signedInAnswer(byUrl, await api?.mcpOAuthStatus(byUrl ? { name: s.name, url: s.url! } : { name: s.name }))
+        const answer = saved ? await api?.mcpOAuthStatus(byUrl ? { name: s.name, url: s.url! } : { name: s.name }) : undefined
+        signedIn = saved ? signedInAnswer(byUrl, answer) : undefined
+        hasClient = byUrl ? answer?.hasClient : undefined
       } catch { /* unknown */ }
       // Each answer is applied as it lands, unless a newer refresh (e.g. the one
       // handleOAuthSignOut fires after invalidating the token) superseded it.
@@ -139,6 +144,12 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
         const next = { ...prev }
         if (signedIn === undefined) delete next[s.id]
         else next[s.id] = signedIn
+        return next
+      })
+      setOauthHasClient((prev) => {
+        const next = { ...prev }
+        if (hasClient === undefined) delete next[s.id]
+        else next[s.id] = hasClient
         return next
       })
     }))
@@ -366,6 +377,7 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
         onRemove={handleRemove}
         onOAuthChanged={refreshOAuthStatus}
         signedIn={editingServer ? oauthSignedIn[editingServer.id] : undefined}
+        hasClient={editingServer ? oauthHasClient[editingServer.id] : undefined}
         onComputeNeeded={(name, actions) => setComputeSheet({ name, pinnedToContainer: actions.pinnedToContainer, retry: actions.retry, runOnHost: actions.runOnHost })}
         onEnableHostAccessNow={onEnableHostAccessNow ? () => afterComputeChange(onEnableHostAccessNow) : undefined}
         mcpOnHost={mcpOnHost}

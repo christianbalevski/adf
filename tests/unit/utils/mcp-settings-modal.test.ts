@@ -582,14 +582,17 @@ describe('setupChecklist (Add MCP Server steps)', () => {
     expect(setupChecklist(draft, gmail, { '~/.gmail-mcp/gcp-oauth.keys.json': payload }).inputsDone).toBe(true)
   })
 
-  it("a verified OAuth server's client file reads as stored until Sign out removes it", () => {
+  it("a verified OAuth server's client file reads as stored while its client is, signed in or not", () => {
     const files = [{ path: 'client.json', required: true }]
     const entry = { name: 't', description: 'd', category: 'tools' as const, requiredEnvKeys: [], url: 'https://mcp.example.test/mcp', oauth: true, credentialFiles: files }
     const draft = { ...registrationFromRegistryEntry(entry, 'mcp:t'), lastVerifiedAt: 1 }
     expect(credentialFilesStored(draft, true)).toBe(true)
     expect(credentialFilesStored(draft, undefined)).toBe(true)
     expect(credentialFilesStored(draft, false)).toBe(false)
-    expect(setupChecklist(draft, entry, {}, new Set(), false).inputsDone).toBe(false)
+    // Tokens dropped (refresh rejected, 401 self-heal), client kept: Stored.
+    expect(setupChecklist(draft, entry, {}, new Set(), false, true).inputsDone).toBe(true)
+    // Sign out removed the client: not stored.
+    expect(setupChecklist(draft, entry, {}, new Set(), false, false).inputsDone).toBe(false)
     // A stdio server's files stay in its folder whatever its sign-in state.
     expect(credentialFilesStored({ lastVerifiedAt: 1 }, false)).toBe(true)
   })

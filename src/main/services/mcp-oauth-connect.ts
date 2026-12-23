@@ -102,6 +102,8 @@ export interface GateInteractiveOAuthSignInParams {
   executor: OAuthApprovalGate | null
   /** True iff a token is already stored (idempotent skip — no prompt). May throw on a locked envelope. */
   isAlreadySignedIn: () => Promise<boolean>
+  /** False when sign-in cannot start (the server's owner client file is not stored): no prompt. */
+  canSignIn?: () => Promise<boolean>
   /** Browser consent flow + token seal; returns true iff a token is now stored. Runs ONLY after approval. */
   runInteractiveFlow: () => Promise<boolean>
   log?: (level: 'info' | 'warn', message: string) => void
@@ -130,7 +132,7 @@ export interface GateInteractiveOAuthSignInParams {
  * re-asks). Never logs token/code values.
  */
 export async function gateInteractiveOAuthSignIn(params: GateInteractiveOAuthSignInParams): Promise<boolean> {
-  const { server, executor, isAlreadySignedIn, runInteractiveFlow, log } = params
+  const { server, executor, isAlreadySignedIn, canSignIn, runInteractiveFlow, log } = params
   // (1) No live executor — an initial-startup connect, never a loop call. Do not
   // prompt, do not open a browser, do not even consult the store.
   if (!executor) return false
@@ -142,6 +144,11 @@ export async function gateInteractiveOAuthSignIn(params: GateInteractiveOAuthSig
     return false
   }
   if (already) return true
+  // No prompt for a sign-in that cannot start.
+  if (canSignIn && !(await canSignIn().catch(() => false))) {
+    log?.('warn', `The OAuth client file for "${server.name}" is not stored. Choose it again in ADF Studio Settings → MCP Servers.`)
+    return false
+  }
   // (3) Blocking human approval — synthetic approval, so no "Always approve".
   const approved = await executor.requestApproval(
     MCP_OAUTH_SIGNIN_APPROVAL,

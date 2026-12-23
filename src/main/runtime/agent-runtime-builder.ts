@@ -50,7 +50,7 @@ import { shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReaso
 import { resolveContainerCommand } from '../services/container-command-resolver'
 import { syncDiscoveredMcpTools, resyncServerTools, diffMcpServerNames } from '../services/mcp-tool-sync'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
-import { oauthClientOpts, ownerClientFile, pinServerConfigToRegistration, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
+import { oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
 import type { AdapterRegistration, ChannelAdapter, CreateAdapterFn } from '../../shared/types/channel-adapter.types'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations, withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
@@ -643,7 +643,7 @@ export class AgentRuntimeBuilder {
     const oauthProviderFactory = buildOAuthProviderFactory((cfg) =>
       resolveOAuthStoreForConnect({ agentStore: new AgentKeystoreOAuthStore(workspace, cfg.name, keyRef.current) }),
     undefined,
-    (cfg) => ({ clientFile: ownerClientFile(this.getMcpRegistrations().find(r => r.name === cfg.name)) }),
+    ownerClientResolver(() => this.getMcpRegistrations()),
     )
     const manager = new McpClientManager(scratchDir, oauthProviderFactory)
     const initialConnections = new Map<string, AbortController>()
@@ -1211,6 +1211,7 @@ export class AgentRuntimeBuilder {
         server: { name: serverName, url },
         executor: gateExecutor,
         isAlreadySignedIn: async () => !!(await agentStore.get(url))?.tokens || params.signal.aborted,
+        ...(ownerClientFile(params.registration) ? { canSignIn: async () => !!(await (appStore ?? agentStore).get(url))?.clientInformation } : {}),
         runInteractiveFlow: () => params.signal.aborted ? Promise.resolve(false) : this.runInteractiveOAuthFlow({
           serverName,
           url,

@@ -1,4 +1,5 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
@@ -22,9 +23,15 @@ vi.mock('electron', () => {
 })
 
 import {
+  BackgroundAgentManager,
   maybeGateBackgroundOAuthSignIn,
   type McpHttpOAuthSignInRunner,
 } from '../../../src/main/runtime/background-agent-manager'
+import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
+import { RuntimeGate } from '../../../src/main/runtime/runtime-gate'
+import type { McpOAuthProviderFactory } from '../../../src/main/services/mcp-client-manager'
+import type { SettingsService } from '../../../src/main/services/settings.service'
+import type { McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 import type { AgentKeystoreOAuthStore } from '../../../src/main/services/mcp-oauth-store'
 import type { McpOAuthRecord } from '../../../src/main/services/mcp-oauth.types'
 
@@ -165,5 +172,35 @@ describe('maybeGateBackgroundOAuthSignIn', () => {
 
     expect(executor.requestApproval).not.toHaveBeenCalled()
     expect(signIn).not.toHaveBeenCalled()
+  })
+})
+
+describe('BackgroundAgentManager OAuth connect provider', () => {
+  const managers: BackgroundAgentManager[] = []
+  afterEach(async () => {
+    for (const manager of managers.splice(0)) {
+      try { await manager.stopAll() } catch { /* best effort */ }
+      manager.dispose()
+    }
+    RuntimeGate._resetForTests()
+  })
+
+  it('gives the provider the registration\'s client file, so a missing client fails instead of registering one', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'adf-bg-oauth-client-'))
+    const filePath = join(dir, 'bg-oauth.adf')
+    createHeadlessAgent({ filePath, name: 'bg-oauth', provider: new MockLLMProvider(), createOptions: { start_in_state: 'hibernate' } }).dispose()
+    const reg = { id: 'r', name: 'remote', type: 'http', url: HTTP_URL, oauth: true, credentialFiles: [{ path: 'client.json', required: true }] }
+    const settings = {
+      get: (key: string) => (key === 'mcpServers' ? [reg] : undefined),
+      getProvider: (id: string) => ({ id: id || 'mock', type: 'anthropic', name: 'mock-provider', apiKey: 'test-key' }),
+    } as unknown as SettingsService
+    const manager = new BackgroundAgentManager(settings, '', {})
+    managers.push(manager)
+    expect(await manager.startAgent(filePath)).toBe(true)
+
+    const mcpManager = manager.getAgent(filePath)!.assembledAgent.mcpManager
+    const factory = (mcpManager as unknown as { oauthProviderFactory: McpOAuthProviderFactory }).oauthProviderFactory
+    const provider = factory({ name: 'remote', transport: 'http', url: HTTP_URL, oauth: true } as McpServerConfig)!
+    await expect(provider.clientInformation()).rejects.toThrow('client.json is not stored. Choose it again in ADF Studio Settings → MCP Servers.')
   })
 })

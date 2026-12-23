@@ -56,7 +56,7 @@ import type { SettingsService } from '../services/settings.service'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
 import type { AgentState, BackgroundAgentStatus, BackgroundAgentEvent, McpServerRegistration, AdapterRegistration, ProviderConfig } from '../../shared/types/ipc.types'
-import { oauthClientOpts, ownerClientFile, pinServerConfigToRegistration, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
+import { oauthClientOpts, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import type { CreateAdapterFn } from '../../shared/types/channel-adapter.types'
 import { loadBuiltInAdapter } from '../adapters/built-in-loaders'
 import { mapWithConcurrency, withDeadline } from '../utils/concurrency'
@@ -1224,7 +1224,7 @@ export class BackgroundAgentManager extends EventEmitter {
     const oauthProviderFactory = buildOAuthProviderFactory((cfg) =>
       resolveOAuthStoreForConnect({ agentStore: new AgentKeystoreOAuthStore(workspace, cfg.name, derivedKey ?? null) }),
     undefined,
-    (cfg) => ({ clientFile: ownerClientFile(((this.settings.get('mcpServers') as McpServerRegistration[] | undefined) ?? []).find(r => r.name === cfg.name)) }),
+    ownerClientResolver(() => (this.settings.get('mcpServers') as McpServerRegistration[] | undefined) ?? []),
     )
     const mgr = new McpClientManager(scratchDir, oauthProviderFactory)
     const mcpManager: McpClientManager | null = mgr

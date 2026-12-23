@@ -10,11 +10,13 @@ import {
   parseOAuthClientFile,
   saveOwnerOAuthClient,
   type McpHttpOAuthIO,
+  type OwnerOAuthClient,
 } from '../../../src/main/services/mcp-http-oauth'
 import {
   buildOAuthProviderFactory,
   SILENT_OAUTH_REDIRECT_PLACEHOLDER,
 } from '../../../src/main/services/mcp-oauth-connect'
+import { McpClientManager } from '../../../src/main/services/mcp-client-manager'
 import type { McpOAuthStore, McpOAuthRecord, McpOAuthInvalidateScope } from '../../../src/main/services/mcp-oauth.types'
 import { canonicalizeServerUrl } from '../../../src/main/services/mcp-oauth.types'
 
@@ -647,11 +649,56 @@ describe('owner-supplied OAuth client (authorization server without dynamic regi
     expect(as.hits.token).toBe(0)
   })
 
+  /** A manager whose http transport runs the SDK's auth() on start, as the real transport does on a 401. */
+  class AuthOnStartManager extends McpClientManager {
+    attempts = 0
+    protected override createHttpTransport(url: URL, opts: { authProvider?: AdfOAuthClientProvider } | undefined): never {
+      this.attempts++
+      return {
+        async start() {
+          await auth(opts!.authProvider!, { serverUrl: url.origin })
+          throw new Error('unexpected: auth() did not throw')
+        },
+        async send() {},
+        async close() {},
+      } as never
+    }
+  }
+
+  it('a connect whose stored client the server rejects fails once with the rejection, not retried into "is not stored"', async () => {
+    const as = await startSecretAS(client, { rejectClient: true })
+    toClose.push(as)
+    const store = makeStore()
+    await saveOwnerOAuthClient(store, as.origin, { client_id: client.id, client_secret: 'reset-secret' })
+    store.map.set(as.origin, { ...store.map.get(as.origin)!, tokens: { access_token: 'old', token_type: 'Bearer', refresh_token: 'r' } })
+    const mgr = new AuthOnStartManager(undefined, buildOAuthProviderFactory(() => store, undefined, () => ({ clientFile: 'client.json' })))
+    toClose.push({ close: () => mgr.disconnect('srv') })
+
+    expect(await mgr.connect({ name: 'srv', transport: 'http', url: as.origin, oauth: true } as never)).toBeNull()
+    expect(mgr.attempts).toBe(1)
+    expect(mgr.getServerState('srv')).toMatchObject({
+      status: 'error',
+      error: 'The authorization server rejected the OAuth client in client.json. Choose a current client file in ADF Studio Settings → MCP Servers.',
+    })
+  })
+
+  it('a connect with no owner client stored fails once with "is not stored"', async () => {
+    const as = await startSecretAS(client)
+    toClose.push(as)
+    const mgr = new AuthOnStartManager(undefined, buildOAuthProviderFactory(() => makeStore(), undefined, () => ({ clientFile: 'client.json' })))
+    toClose.push({ close: () => mgr.disconnect('srv') })
+
+    expect(await mgr.connect({ name: 'srv', transport: 'http', url: as.origin, oauth: true } as never)).toBeNull()
+    expect(mgr.attempts).toBe(1)
+    expect(mgr.getServerState('srv')).toMatchObject({ status: 'error', error: 'client.json is not stored. Choose it again in ADF Studio Settings → MCP Servers.' })
+    expect(as.hits.token).toBe(0)
+  })
+
   it('first exchange: a client without its secret is rejected by the token endpoint and stores no token', async () => {
     const as = await startSecretAS(client)
     toClose.push(as)
     const store = makeStore()
-    await saveOwnerOAuthClient(store, as.origin, { client_id: client.id })
+    await saveOwnerOAuthClient(store, as.origin, { client_id: client.id } as OwnerOAuthClient)
 
     const result = await runMcpHttpOAuthFlow(as.origin, store, browserIO())
     expect(result.authorized).toBe(false)
@@ -726,7 +773,18 @@ describe('parseOAuthClientFile', () => {
   it("reads Google's Desktop (installed) client JSON and a flat client", () => {
     expect(parseOAuthClientFile(JSON.stringify({ installed: { client_id: 'id', client_secret: 'sec', redirect_uris: ['http://localhost'] } })))
       .toEqual({ client_id: 'id', client_secret: 'sec' })
-    expect(parseOAuthClientFile(JSON.stringify({ client_id: 'id' }))).toEqual({ client_id: 'id' })
+    expect(parseOAuthClientFile(JSON.stringify({ client_id: 'id', client_secret: 'sec' }))).toEqual({ client_id: 'id', client_secret: 'sec' })
+  })
+
+  it('rejects a client without its secret, before any browser sign-in', () => {
+    for (const file of [{ client_id: 'id' }, { client_id: 'id', client_secret: '' }, { installed: { client_id: 'id' } }]) {
+      expect(() => parseOAuthClientFile(JSON.stringify(file))).toThrow('Not an OAuth client file: client_secret is missing.')
+    }
+  })
+
+  it('reads a Desktop client saved with a UTF-8 byte order mark (Windows editors)', () => {
+    const bom = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(JSON.stringify({ installed: { client_id: 'id', client_secret: 'sec' } }))])
+    expect(parseOAuthClientFile(bom.toString('utf8'))).toEqual({ client_id: 'id', client_secret: 'sec' })
   })
 
   it('rejects a Web application client and asks for a Desktop client', () => {

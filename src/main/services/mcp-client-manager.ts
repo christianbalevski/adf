@@ -20,7 +20,7 @@ import { withDeadline } from '../utils/concurrency'
 import { egressFetch, MCP_HTTP_EGRESS } from '../utils/guarded-fetch'
 import { mcpAuth, mcpClient, mcpHttp, mcpStdio } from './mcp-sdk'
 import type { StreamableHTTPClientTransport, StreamableHTTPClientTransportOptions } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import type { AdfOAuthClientProvider } from './mcp-http-oauth'
+import { OAuthClientMissingError, type AdfOAuthClientProvider } from './mcp-http-oauth'
 
 /**
  * Connect-time OAuth provider factory. Given an http server config with
@@ -54,6 +54,14 @@ const CONNECTION_TIMEOUT_MS = (() => {
 function connectTimeoutForAttempt(retryIndex: number): number {
   const escalated = retryIndex >= 2 ? 120_000 : retryIndex === 1 ? 60_000 : CONNECTION_TIMEOUT_MS
   return Math.max(escalated, CONNECTION_TIMEOUT_MS)
+}
+
+/** The OAuthClientMissingError a connect failed with, also when an SDK error wraps it. */
+function oauthClientMissing(error: unknown): OAuthClientMissingError | undefined {
+  for (let e = error, depth = 0; e instanceof Error && depth < 5; e = e.cause, depth++) {
+    if (e instanceof OAuthClientMissingError) return e
+  }
+  return undefined
 }
 const HEALTH_CHECK_INTERVAL_MS = 60_000
 const TOOL_CALL_TIMEOUT_MS = 60_000
@@ -430,6 +438,21 @@ export class McpClientManager extends EventEmitter {
       // the background backoff, and the onclose auto-restart; a manual
       // mcp_restart re-arms after the user signs in.
       const isOAuthHttp = managed.config.transport === 'http' && managed.config.oauth === true
+      // The owner's OAuth client is not stored or was rejected: no retry
+      // fixes that, and the tokens are not what failed.
+      const clientMissing = isOAuthHttp ? oauthClientMissing(error) : undefined
+      if (clientMissing) {
+        managed.autoRestart = false
+        this.clearRetryTimer(managed)
+        managed.status = 'error'
+        managed.error = clientMissing.message
+        managed.client = null
+        managed.transport = null
+        managed.serverVersion = undefined
+        this.addLog(managed, 'system', clientMissing.message)
+        this.emitStatusChange(managed)
+        return null
+      }
       if (isOAuthHttp && (error instanceof mcpAuth().UnauthorizedError ||
         (error instanceof Error && /\bunauthorized\b|\b401\b/i.test(error.message)))) {
         managed.autoRestart = false

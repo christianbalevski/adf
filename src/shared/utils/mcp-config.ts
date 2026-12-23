@@ -21,6 +21,11 @@ export function ownerClientFile(reg: Pick<McpServerRegistration, 'credentialFile
   return reg?.credentialFiles?.find((f) => f.required)?.path
 }
 
+/** A connect factory's client options: the owner client file of the registration named like the server. */
+export function ownerClientResolver(getRegs: () => McpServerRegistration[]): (cfg: Pick<McpServerConfig, 'name'>) => McpHttpOAuthClientOpts {
+  return (cfg) => ({ clientFile: ownerClientFile(getRegs().find((r) => r.name === cfg.name)) })
+}
+
 /** The sign-in's client options, from the server's registration. */
 export function oauthClientOpts(reg: Pick<McpServerRegistration, 'oauthClientId' | 'oauthScopes' | 'credentialFiles'> | undefined): McpHttpOAuthClientOpts {
   return { clientId: reg?.oauthClientId, scopes: reg?.oauthScopes, clientFile: ownerClientFile(reg) }

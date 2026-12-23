@@ -32,7 +32,7 @@ import { prepareMcpContainer, ComputeUnavailableError } from './mcp-container-re
 import type { ComputeSettings } from './container-routing'
 import type { PodmanAvailability } from '../../shared/types/compute.types'
 import { resolveContainerCommand } from './container-command-resolver'
-import { buildMcpServerConfigFromRegistration, deriveRegistrationTestPlan, oauthClientOpts, ownerClientFile } from '../../shared/utils/mcp-config'
+import { buildMcpServerConfigFromRegistration, deriveRegistrationTestPlan, oauthClientOpts, ownerClientResolver } from '../../shared/utils/mcp-config'
 import type { McpServerLogEntry } from '../../shared/types/adf-v02.types'
 import type { McpRegistrationTestResult, McpServerRegistration } from '../../shared/types/ipc.types'
 
@@ -257,7 +257,7 @@ export async function runMcpRegistrationTest(rawArgs: unknown, deps: McpRegistra
   const tempManager = new McpClientManager(undefined, buildOAuthProviderFactory(
     () => appOAuthStore ?? undefined,
     undefined,
-    () => ({ clientFile: ownerClientFile(reg) }),
+    ownerClientResolver(() => [reg]),
   ))
   tempManager.on('log', (name, entry) => deps.onLog(name, entry))
   // Each awaited step races the cancel signal (no signal: the step as is).
@@ -493,7 +493,7 @@ export async function mcpOAuthStatus(
   store: McpAppOAuthStore | null | undefined,
   rawArgs: unknown,
   settings: { get(key: string): unknown } | undefined,
-): Promise<{ signedIn?: boolean; byName?: true }> {
+): Promise<{ signedIn?: boolean; hasClient?: boolean; byName?: true }> {
   const { name, url } = (rawArgs ?? {}) as { name?: unknown; url?: unknown }
   if (typeof name === 'string' && name && url === undefined) {
     const reg = (settings?.get('mcpServers') as McpServerRegistration[] | undefined)?.find((r) => r.name === name)
@@ -503,7 +503,7 @@ export async function mcpOAuthStatus(
   if (!store || typeof name !== 'string' || !name || typeof url !== 'string' || !url) return { signedIn: false }
   try {
     const record = await store.forServer(name).get(url)
-    return { signedIn: !!record?.tokens }
+    return { signedIn: !!record?.tokens, hasClient: !!record?.clientInformation }
   } catch {
     return { signedIn: false }
   }

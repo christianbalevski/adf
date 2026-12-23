@@ -177,7 +177,7 @@ import { resolveContainerCommand } from '../services/container-command-resolver'
 import { ExternalExecutionService } from '../services/external-execution.service'
 import { syncDiscoveredMcpTools, resyncServerTools, diffMcpServerNames } from '../services/mcp-tool-sync'
 import { pickFresherConfig } from '../runtime/config-freshness'
-import { oauthClientOpts, ownerClientFile, pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
+import { oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
 import type { AdapterAgentStatus } from '../../shared/types/channel-adapter.types'
 import { WsConnectionManager } from '../services/ws-connection-manager'
@@ -3843,6 +3843,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
             // hot mcp_restart/mcp_install call, null during initial-startup connect).
             executor: agentExecutor,
             isAlreadySignedIn: async () => !!(await appStore.get(url))?.tokens,
+            ...(ownerClientFile(reg) ? { canSignIn: async () => !!(await appStore.get(url))?.clientInformation } : {}),
             runInteractiveFlow: async () => {
               console.log(`[MCP] OAuth sign-in approved for "${cfg.name}" — opening browser for authorization.`)
               const flow = await runMcpHttpOAuthFlow(url, appStore, studioOAuthIO, oauthClientOpts(reg))
@@ -4323,7 +4324,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
         appStore: getAppOAuthStore().forServer(cfg.name),
       }),
       undefined,
-      (cfg) => ({ clientFile: ownerClientFile(getMcpRegistrationsForAttach().find((r) => r.name === cfg.name)) }),
+      ownerClientResolver(getMcpRegistrationsForAttach),
     )
     const mcpManager = new McpClientManager(newScratchDir, mcpOAuthProviderFactory)
     // The owner's restart takes the agent's own reconnect path, so a server

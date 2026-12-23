@@ -71,6 +71,9 @@ function urlWithoutQuery(url: string | URL): string {
   }
 }
 
+/** The server's owner client is not stored or was rejected; only the owner can fix it. */
+export class OAuthClientMissingError extends Error {}
+
 /**
  * `OAuthClientProvider` backed by an {@link McpOAuthStore}. Tokens, the
  * DCR-issued client registration, and the discovery cache persist through the
@@ -128,7 +131,7 @@ export class AdfOAuthClientProvider implements OAuthClientProvider {
     // such a server doesn't offer. Sign out removes it, and so does the SDK
     // when the server rejects it (invalid_client) before it retries.
     if (!info && this.opts.clientFile) {
-      throw new Error(this._clientRejected
+      throw new OAuthClientMissingError(this._clientRejected
         ? `The authorization server rejected the OAuth client in ${this.opts.clientFile}. Choose a current client file in ADF Studio Settings → MCP Servers.`
         : `${this.opts.clientFile} is not stored. Choose it again in ADF Studio Settings → MCP Servers.`)
     }
@@ -479,7 +482,7 @@ function errorPage(detail: string): string {
 /** An OAuth client the owner registered with the provider themselves. */
 export interface OwnerOAuthClient {
   client_id: string
-  client_secret?: string
+  client_secret: string
 }
 
 /**
@@ -493,7 +496,8 @@ export function parseOAuthClientFile(content: string): OwnerOAuthClient {
     throw new Error(`Not an OAuth client file: ${why}.`)
   }
   let doc: unknown
-  try { doc = JSON.parse(content) } catch { return fail('it is not valid JSON') }
+  // Windows editors may save the file with a UTF-8 byte order mark.
+  try { doc = JSON.parse(content.replace(/^\uFEFF/, '')) } catch { return fail('it is not valid JSON') }
   const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v)
   if (!isObject(doc)) return fail('expected a JSON object')
   // A Web application client fails on the random loopback port and gets no refresh token.
@@ -503,8 +507,8 @@ export function parseOAuthClientFile(content: string): OwnerOAuthClient {
   // A Google service-account key or gcloud credentials file names its type; an OAuth client file doesn't.
   if (client.type !== undefined) return fail('it is a service account or gcloud credentials file, not an OAuth client')
   if (typeof client.client_id !== 'string' || client.client_id === '') return fail('client_id is missing')
-  if (client.client_secret !== undefined && typeof client.client_secret !== 'string') return fail('client_secret is not a string')
-  return { client_id: client.client_id, ...(client.client_secret ? { client_secret: client.client_secret } : {}) }
+  if (typeof client.client_secret !== 'string' || client.client_secret === '') return fail('client_secret is missing')
+  return { client_id: client.client_id, client_secret: client.client_secret }
 }
 
 /**
