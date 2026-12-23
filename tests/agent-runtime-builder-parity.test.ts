@@ -894,8 +894,8 @@ describe('AgentRuntimeBuilder parity: owner OAuth client file', () => {
       : undefined,
   }
 
-  function fakeAgentStore(): void {
-    const records = new Map<string, McpOAuthRecord>()
+  function fakeAgentStore(record?: McpOAuthRecord): void {
+    const records = new Map<string, McpOAuthRecord>(record ? [[URL_, record]] : [])
     vi.spyOn(AgentKeystoreOAuthStore.prototype, 'get').mockImplementation(async (url: string) => records.get(url))
     vi.spyOn(AgentKeystoreOAuthStore.prototype, 'save').mockImplementation(async (url: string, record: McpOAuthRecord) => { records.set(url, record) })
   }
@@ -972,6 +972,69 @@ describe('AgentRuntimeBuilder parity: owner OAuth client file', () => {
       const state = agent.mcpManager?.getServerState('remote')
       expect(state?.status).not.toBe('needs_sign_in')
       expect(state?.error).toContain('is not stored')
+    } finally {
+      await agent.disposeAsync()
+    }
+  })
+
+  it('after Settings Sign out, an agent keeping its sealed client but no tokens is not told to call mcp_restart', async () => {
+    // Sign out cleared the app record; a 401 then dropped the agent's tokens and kept its client.
+    fakeAgentStore({ clientInformation: { client_id: 'c', client_secret: 's' } as never, updatedAt: Date.now() })
+    // The real connect provider still finds the agent's client and no tokens, so the SDK asks to
+    // redirect and the manager reports its UnauthorizedError message.
+    const connect = vi.spyOn(McpClientManager.prototype, 'connect').mockImplementation(async function (this: McpClientManager, cfg: McpServerConfig) {
+      this.markFailed(cfg, 'Authorization required — sign in from Settings')
+      return null
+    })
+    const flow = vi.fn<typeof runMcpHttpOAuthFlow>()
+    const { filePath, workspace } = makeAgentFile('agent-1')
+    const agent = await new AgentRuntimeBuilder({ settings, mcpOAuthAppStore: appStore(), mcpHttpOAuthFlow: flow })
+      .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
+    try {
+      const next = { ...workspace.getAgentConfig(), mcp: { servers: [server] } }
+      workspace.setAgentConfig(next)
+      agent.applyConfigChange(next)
+      await waitFor(() => connect.mock.calls.length === 1)
+      await new Promise(resolve => setTimeout(resolve, 20))
+      const state = agent.mcpManager?.getServerState('remote')
+      expect(state?.status).not.toBe('needs_sign_in')
+      expect(state?.error).toBe('Authorization required — sign in from Settings')
+
+      const result = agent.registry.get('mcp_restart')!.execute({ name: 'remote' }, workspace)
+      const outcome = await Promise.race([result.then(() => 'done'), new Promise(resolve => setTimeout(() => resolve('waiting'), 1000))])
+      expect(outcome).toBe('done')
+      expect(agent.executor.getPendingApprovals()).toEqual([])
+      expect(flow).not.toHaveBeenCalled()
+    } finally {
+      await agent.disposeAsync()
+    }
+  })
+
+  it('with the client and tokens only in the agent store (a moved file), the connect uses them and asks nothing', async () => {
+    const tokens = { access_token: 'at', token_type: 'Bearer' }
+    fakeAgentStore({ clientInformation: { client_id: 'c', client_secret: 's' } as never, tokens: tokens as never, updatedAt: Date.now() })
+    let connectTokens: unknown
+    const connect = vi.spyOn(McpClientManager.prototype, 'connect').mockImplementation(async function (this: McpClientManager, cfg: McpServerConfig) {
+      const factory = (this as unknown as { oauthProviderFactory: McpOAuthProviderFactory }).oauthProviderFactory
+      connectTokens = await factory(cfg)!.tokens()
+      return [PING_TOOL]
+    })
+    const flow = vi.fn<typeof runMcpHttpOAuthFlow>()
+    const { filePath, workspace } = makeAgentFile('agent-1')
+    const agent = await new AgentRuntimeBuilder({ settings, mcpOAuthAppStore: appStore(), mcpHttpOAuthFlow: flow })
+      .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
+    try {
+      const next = { ...workspace.getAgentConfig(), mcp: { servers: [server] } }
+      workspace.setAgentConfig(next)
+      agent.applyConfigChange(next)
+      await waitFor(() => connect.mock.calls.length === 1)
+      await new Promise(resolve => setTimeout(resolve, 20))
+      expect(await connect.mock.results[0].value).toEqual([PING_TOOL])
+      expect(connectTokens).toEqual(tokens)
+      expect(agent.mcpManager?.getServerState('remote')?.status).not.toBe('needs_sign_in')
+      expect(JSON.stringify(workspace.getLogs())).not.toContain('oauth_signin_pending')
+      expect(agent.executor.getPendingApprovals()).toEqual([])
+      expect(flow).not.toHaveBeenCalled()
     } finally {
       await agent.disposeAsync()
     }

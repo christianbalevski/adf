@@ -1232,7 +1232,7 @@ export class AgentRuntimeBuilder {
     try {
       if ((await agentStore.get(url))?.tokens) return 'signed_in'
       // No owner client: the connect's "is not stored" error is final, no sign-in is pending.
-      return await ownerClientReady(agentStore, url, oauthClientOpts(params.registration)) ? 'no_token' : 'no_client'
+      return await ownerClientReady(appStore ?? agentStore, url, oauthClientOpts(params.registration)) ? 'no_token' : 'no_client'
     } catch {
       return 'unknown' // locked keystore: the connect reports it
     }
