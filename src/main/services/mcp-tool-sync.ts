@@ -30,23 +30,20 @@ function connectionView(entry: McpServerConfig, registration: McpServerRegistrat
 }
 
 /**
- * Configured servers whose entry, as a connect would use it, differs from the
- * copy it was last connected (or tried) with. A server never tried has no copy
- * and is not edited (it is added, or skipped as the add path skips it).
+ * Configured servers a save has to connect: never tried, or tried with an
+ * entry that differs from this one as a connect would use it.
  */
-export function editedMcpServers(
-  next: AgentConfig,
+export function mcpServersToConnect(
+  config: AgentConfig,
   lastAttempted: ReadonlyMap<string, McpServerConfig>,
   registrations: readonly McpServerRegistration[],
 ): string[] {
-  const edited: string[] = []
-  for (const entry of next.mcp?.servers ?? []) {
+  return (config.mcp?.servers ?? []).filter(entry => {
     const attempted = lastAttempted.get(entry.name)
-    if (!attempted) continue
+    if (!attempted) return true
     const registration = registrations.find(r => r.name === entry.name)
-    if (!isDeepStrictEqual(connectionView(attempted, registration), connectionView(entry, registration))) edited.push(entry.name)
-  }
-  return edited
+    return !isDeepStrictEqual(connectionView(attempted, registration), connectionView(entry, registration))
+  }).map(entry => entry.name)
 }
 
 /** Runs one reconcile at a time; each run reads the config when it starts. */

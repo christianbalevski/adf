@@ -92,7 +92,7 @@ Who can set each state:
 
 The daemon exposes `POST /agents/:id/state` with a body of `{ "state": "idle" | "hibernate" | "off" | ... }` as the dedicated surface for moving a running agent's live (fleet-map) state. This is the supported external way to set state.
 
-Note that editing the config's `state` field through `PUT /agents/:id/config` does **not** move a running agent — config edits carry fleet-map semantics but do not drive the live state machine. Use `POST /agents/:id/state` for that, `sys_set_state` from the agent, or Start and Stop in Studio. This is on purpose: a save carries the whole config, so applying `state` from it could wake or stop the agent from an old copy. Every other saved field applies to the running agent (see `tests/unit/runtime/config-applies.test.ts` for each field and the exceptions).
+Note that editing the config's `state` field through `PUT /agents/:id/config` does **not** move a running agent — config edits carry fleet-map semantics but do not drive the live state machine. Use `POST /agents/:id/state` for that, `sys_set_state` from the agent, or Start and Stop in Studio. This is on purpose: a save carries the whole config, so applying `state` from it could wake or stop the agent from an old copy. Other saved settings apply to the running agent without a restart, except `compute` (read when the compute environment starts), `start_in_state` and `autostart` (read at a start), and the fields that only describe the file (`id`, `metadata`).
 
 ### Wake and Return
 

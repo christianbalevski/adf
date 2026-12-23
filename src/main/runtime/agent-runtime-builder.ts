@@ -48,7 +48,7 @@ import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/m
 import { containerLinkedFileReader } from '../services/mcp-linked-files'
 import { shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, type ComputeSettings } from '../services/container-routing'
 import { resolveContainerCommand } from '../services/container-command-resolver'
-import { syncDiscoveredMcpTools, resyncServerTools, editedMcpServers, serialReconcile } from '../services/mcp-tool-sync'
+import { syncDiscoveredMcpTools, resyncServerTools, mcpServersToConnect, serialReconcile } from '../services/mcp-tool-sync'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
 import { oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
@@ -900,7 +900,7 @@ export class AgentRuntimeBuilder {
       const removed = [...lastAttempted.keys()].filter(name => !servers.some(s => s.name === name))
       for (const name of removed) { cancelInitial(name); lastAttempted.delete(name) }
       const registrations = this.getMcpRegistrations()
-      const toConnect = [...servers.filter(s => !lastAttempted.has(s.name)).map(s => s.name), ...editedMcpServers(nextConfig, lastAttempted, registrations)]
+      const toConnect = mcpServersToConnect(nextConfig, lastAttempted, registrations)
       if (toConnect.length === 0 && removed.length === 0) return
 
       const registeredNames = new Set(registrations.map(r => r.name))

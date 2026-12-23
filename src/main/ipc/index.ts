@@ -178,7 +178,7 @@ import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/m
 import { registerMcpConnector, mcpConnectorFor } from '../runtime/mcp-connectors'
 import { resolveContainerCommand } from '../services/container-command-resolver'
 import { ExternalExecutionService } from '../services/external-execution.service'
-import { syncDiscoveredMcpTools, resyncServerTools, editedMcpServers, serialReconcile } from '../services/mcp-tool-sync'
+import { syncDiscoveredMcpTools, resyncServerTools, mcpServersToConnect, serialReconcile } from '../services/mcp-tool-sync'
 import { pickFresherConfig } from '../runtime/config-freshness'
 import { oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
@@ -3975,7 +3975,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     agentToolRegistry.provideDeclared('npm_uninstall', () => new NpmUninstallTool(), config.tools)
 
     // The entry each server was last connected or tried with (a copy), for
-    // the reconcile's edit check (mcp-tool-sync editedMcpServers).
+    // the reconcile's edit check (mcp-tool-sync mcpServersToConnect).
     const lastAttemptedMcp = new Map<string, McpServerConfig>()
     const connectConfiguredMcpServer = async (
       freshConfig: AgentConfig,
@@ -4121,7 +4121,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       const removed = [...lastAttemptedMcp.keys()].filter((name) => !servers.some((s) => s.name === name))
       for (const name of removed) lastAttemptedMcp.delete(name)
       const mcpRegistrations = (settings.get('mcpServers') as McpServerRegistration[] | undefined) ?? []
-      const toConnect = [...servers.filter((s) => !lastAttemptedMcp.has(s.name)).map((s) => s.name), ...editedMcpServers(nextConfig, lastAttemptedMcp, mcpRegistrations)]
+      const toConnect = mcpServersToConnect(nextConfig, lastAttemptedMcp, mcpRegistrations)
       if (toConnect.length === 0 && removed.length === 0) return
 
       const registeredNames = new Set(mcpRegistrations.map((r) => r.name))
