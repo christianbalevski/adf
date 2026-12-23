@@ -8,7 +8,7 @@ import { hexCorners, hexBoundaryPath, isUnder, HEX_SIZE, type TerrainNodeData } 
 import { resolveLineage } from '../../../shared/utils/lineage'
 import type { AgentState, FleetAgentStatus } from '../../../shared/types/ipc.types'
 import { formatTokenCount } from '../../utils/token-estimate'
-import { selectMapAgents } from './runtime-fleet'
+import { selectMapAgents, selectMapAgentsByPath } from './runtime-fleet'
 
 /**
  * Territory land — a contiguous cluster of hex cells claimed by one tracked
@@ -233,6 +233,57 @@ function cellFill(
   }
 }
 
+const lineageCache = new WeakMap<FleetAgentStatus[], Map<string, LineageInfo>>()
+
+/**
+ * Dynasty index of the whole roster (families cross territories), built once
+ * per roster and shared by every territory. Parent references resolve through
+ * the SPEC cascade (current DID → DID history → legacy config.id) via the
+ * shared resolveLineage, then walk to the founding root. A parent that
+ * rotated its DID keeps its family: children recorded the spawn-time DID, and
+ * the cascade matches it against history. Works identically for ghosts (DIDs
+ * come from adf_meta, not executors).
+ */
+function fleetLineage(agents: FleetAgentStatus[]): Map<string, LineageInfo> {
+  const cached = lineageCache.get(agents)
+  if (cached) return cached
+  const resolved = resolveLineage(agents)
+  const orphanSet = new Set(resolved.orphaned)
+  // Every file involved in a shared DID — the first-seen one the tree
+  // resolves to as much as the copies that lost the tie.
+  const duplicateSet = new Set([...resolved.duplicateDids.values()].flat())
+  const roots = new Map<string, { rootPath: string; depth: number }>()
+  const rootCounts = new Map<string, number>()
+  for (const a of agents) {
+    let cur = a.filePath
+    let depth = 0
+    const seen = new Set<string>()
+    while (depth < 32) {
+      const parent = resolved.parents.get(cur)
+      if (!parent || seen.has(parent)) break
+      seen.add(cur)
+      cur = parent
+      depth++
+    }
+    roots.set(a.filePath, { rootPath: cur, depth })
+    rootCounts.set(cur, (rootCounts.get(cur) ?? 0) + 1)
+  }
+  const info = new Map<string, LineageInfo>()
+  for (const [filePath, { rootPath, depth }] of roots) {
+    info.set(filePath, {
+      hue: hueFromPath(rootPath),
+      depth,
+      familySize: rootCounts.get(rootPath) ?? 1,
+      // broken marks the break POINT: a parent reference nobody matched.
+      // Its descendants still form a family rooted at the orphan.
+      broken: orphanSet.has(filePath),
+      duplicate: duplicateSet.has(filePath)
+    })
+  }
+  lineageCache.set(agents, info)
+  return info
+}
+
 /** A down runtime's region: greyed and dimmed. */
 export const MUTED_REGION: React.CSSProperties = { filter: 'grayscale(1)', opacity: 0.45 }
 
@@ -256,11 +307,11 @@ function FleetTerrainNodeFull({ data }: NodeProps) {
   const dark = isDarkMode()
 
   // Per-member selection (the MeshGraphNode pattern): this territory only
-  // re-renders when ITS members' rows change — fleet-wide churn elsewhere
-  // keeps every element identity below stable, so useShallow bails.
+  // re-renders when ITS members' rows or flags change — fleet-wide churn
+  // elsewhere keeps every element identity below stable, so useShallow bails.
   const memberAgents = useMeshStore(
     useShallow((s) => {
-      const byPath = new Map(selectMapAgents(s).map((a) => [a.filePath, a]))
+      const byPath = selectMapAgentsByPath(s)
       return members.map((m) => byPath.get(m.filePath))
     })
   )
@@ -270,15 +321,24 @@ function FleetTerrainNodeFull({ data }: NodeProps) {
   const memberPending = useMeshGraphStore(
     useShallow((s) => members.map((m) => !!s.pendingInteractions[m.filePath]))
   )
-  const focusedFilePath = useMeshGraphStore((s) => s.focusedFilePath)
-  const selection = useFleetStore((s) => s.selection)
+  const memberSelected = useFleetStore(
+    useShallow((s) => members.map((m) => s.selection.includes(m.filePath)))
+  )
+  const memberStarting = useFleetStore(
+    useShallow((s) => members.map((m) => !!s.starting[m.filePath]))
+  )
+  const focusedFilePath = useMeshGraphStore((s) =>
+    members.some((m) => m.filePath === s.focusedFilePath) ? s.focusedFilePath : null)
   const lens = useFleetStore((s) => s.lens)
-  const burn = useFleetStore((s) => s.burn)
-  const startingMap = useFleetStore((s) => s.starting)
-  const hoverDir = useFleetStore((s) => s.hoverDir)
-  // Lineage needs the whole roster (families cross territories) — only
-  // subscribe to it while that lens is up
-  const lineageAgents = useMeshStore((s) => (lens === 'lineage' ? selectMapAgents(s) : null))
+  // Lens inputs only while their lens is up: burn ticks and roster churn
+  // would otherwise re-render every territory under the default lens.
+  const burn = useFleetStore((s) => (s.lens === 'burn' ? s.burn : null))
+  const lineage = useMeshStore((s) => (lens === 'lineage' ? fleetLineage(selectMapAgents(s)) : null))
+  // Voice-chip hover: the whole territory (banner chip) or one district
+  // (district chip) gets its border lifted into focus with the chip
+  const territoryHovered = useFleetStore((s) => s.hoverDir === dirPath)
+  const hoveredDistrict = useFleetStore((s) =>
+    s.hoverDir && isUnder(s.hoverDir, dirPath) ? s.hoverDir.slice(dirPath.length + 1) : null)
 
   // Burn lens normalization — log-scaled against the fleet's hottest agent so
   // a 10x spread still reads as a gradient, not one red hex and a cold map
@@ -295,66 +355,15 @@ function FleetTerrainNodeFull({ data }: NodeProps) {
     }
   }, [burn])
 
-  // Dynasty index — parent references resolved through the SPEC cascade
-  // (current DID → DID history → legacy config.id) via the shared
-  // resolveLineage, then walked to the founding root. A parent that rotated
-  // its DID keeps its family: children recorded the spawn-time DID, and the
-  // cascade matches it against history. Computed only while the lens is up;
-  // works identically for ghosts (DIDs come from adf_meta, not executors).
-  const lineageIndex = useMemo(() => {
-    if (lens !== 'lineage' || !lineageAgents) return null
-    const resolved = resolveLineage(lineageAgents)
-    const orphanSet = new Set(resolved.orphaned)
-    // Every file involved in a shared DID — the first-seen one the tree
-    // resolves to as much as the copies that lost the tie.
-    const duplicateSet = new Set([...resolved.duplicateDids.values()].flat())
-    const info = new Map<string, { rootPath: string; depth: number; broken: boolean; duplicate: boolean }>()
-    const rootCounts = new Map<string, number>()
-    for (const a of lineageAgents) {
-      let cur = a.filePath
-      let depth = 0
-      const seen = new Set<string>()
-      while (depth < 32) {
-        const parent = resolved.parents.get(cur)
-        if (!parent || seen.has(parent)) break
-        seen.add(cur)
-        cur = parent
-        depth++
-      }
-      // broken marks the break POINT: a parent reference nobody matched.
-      // Its descendants still form a family rooted at the orphan.
-      info.set(a.filePath, {
-        rootPath: cur,
-        depth,
-        broken: orphanSet.has(a.filePath),
-        duplicate: duplicateSet.has(a.filePath)
-      })
-      rootCounts.set(cur, (rootCounts.get(cur) ?? 0) + 1)
-    }
-    return { info, rootCounts }
-  }, [lens, lineageAgents])
-
-  const lineageOf = (filePath: string): LineageInfo | null => {
-    if (!lineageIndex) return null
-    const li = lineageIndex.info.get(filePath)
-    if (!li) return null
-    return {
-      hue: hueFromPath(li.rootPath),
-      depth: li.depth,
-      familySize: lineageIndex.rootCounts.get(li.rootPath) ?? 1,
-      broken: li.broken,
-      duplicate: li.duplicate
-    }
-  }
-
   const memberIndex = useMemo(() => new Map(members.map((m, i) => [m.filePath, i])), [members])
   const own = useMemo(
     () => new Map(memberAgents.filter((a): a is FleetAgentStatus => !!a).map((a) => [a.filePath, a])),
     [memberAgents]
   )
-  const selectedSet = useMemo(() => new Set(selection), [selection])
   const districtIndex = useMemo(() => new Map(districts.map((d, i) => [d, i])), [districts])
 
+  const memberFlag = (flags: boolean[], filePath: string | undefined): boolean =>
+    filePath != null && (flags[memberIndex.get(filePath) ?? -1] ?? false)
   const lastActivity = (filePath: string): number =>
     memberLastActivity[memberIndex.get(filePath) ?? -1] ?? 0
 
@@ -363,12 +372,6 @@ function FleetTerrainNodeFull({ data }: NodeProps) {
   // cluster reads as one settlement, not a pile of tiles
   const boundaryPath = useMemo(() => hexBoundaryPath(cells, HEX_SIZE - 2), [cells])
 
-  // Voice-chip hover: the whole territory (banner chip) or one district
-  // (district chip) gets its border lifted into focus with the chip
-  const territoryHovered = hoverDir === dirPath
-  const hoveredDistrict = hoverDir && isUnder(hoverDir, dirPath)
-    ? hoverDir.slice(dirPath.length + 1)
-    : null
   const districtBoundaryPath = useMemo(() => {
     if (!hoveredDistrict) return null
     const owned = cells.filter((c) => c.district === hoveredDistrict)
@@ -381,9 +384,7 @@ function FleetTerrainNodeFull({ data }: NodeProps) {
         {/* Land */}
         {cells.map((cell) => {
           const agent = cell.filePath ? own.get(cell.filePath) : undefined
-          const pending = cell.filePath
-            ? memberPending[memberIndex.get(cell.filePath) ?? -1] ?? false
-            : false
+          const pending = memberFlag(memberPending, cell.filePath)
           // HIL-gated beats every lens: folder-hue terrain made the amber
           // ring invisible, so the whole tile goes amber while it waits
           const style = pending
@@ -394,13 +395,13 @@ function FleetTerrainNodeFull({ data }: NodeProps) {
                   cell.filePath ? lastActivity(cell.filePath) : 0,
                   cell.district ? districtIndex.get(cell.district) ?? -1 : -1
                 )
-              : lensFill(lens, dark, agent, cell.filePath ? burnHeatOf(cell.filePath) : 0, !!pending,
-                  cell.filePath ? lineageOf(cell.filePath) : null)
+              : lensFill(lens, dark, agent, cell.filePath ? burnHeatOf(cell.filePath) : 0, pending,
+                  cell.filePath ? lineage?.get(cell.filePath) : null)
           const isFocused = cell.filePath != null && cell.filePath === focusedFilePath
-          const isSelected = cell.filePath != null && selectedSet.has(cell.filePath)
+          const isSelected = memberFlag(memberSelected, cell.filePath)
           // Booting: start commanded, executor not registered yet — the tile
           // must react to the click instantly, not when the poll catches up
-          const isStarting = cell.filePath != null && !!startingMap[cell.filePath] && agent?.online === false
+          const isStarting = memberFlag(memberStarting, cell.filePath) && agent?.online === false
           return (
             <g key={`${cell.q},${cell.r}`}>
               <polygon

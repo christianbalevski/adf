@@ -4,17 +4,16 @@
  * Packaged builds have no stdout: every console line the main process emits
  * (quit reasons, exit codes, cleanup progress, crash-dump paths) vanishes,
  * which is why a silent exit of the installed app has been undiagnosable.
- * This mirrors console output to <userData>/logs/main.log with size-based
- * rotation. Writes are buffered and flushed asynchronously so the hot path
- * never blocks on disk; the buffer is drained synchronously on process exit
- * so the final lines (the ones that explain an exit) always land.
+ * This mirrors console output to <userData>/logs/main.log, rotated by size
+ * (log-rotation.ts). Writes are buffered and flushed asynchronously so the
+ * hot path never blocks on disk; the buffer is drained synchronously on
+ * process exit so the final lines (the ones that explain an exit) always land.
  */
-import { appendFile, appendFileSync, existsSync, mkdirSync, renameSync, rmSync, statSync } from 'fs'
+import { appendFile, appendFileSync, mkdirSync } from 'fs'
 import { join } from 'path'
 import { format } from 'util'
+import { rotateLogFile } from './log-rotation'
 
-const MAX_BYTES = 5 * 1024 * 1024
-const KEEP_ROTATED = 2
 const FLUSH_MS = 250
 const MAX_BUFFER_BYTES = 256 * 1024
 
@@ -27,32 +26,19 @@ let flushTimer: NodeJS.Timeout | null = null
 let flushing = false
 let writtenSinceStat = 0
 
-function rotateIfNeeded(): void {
-  if (!logPath) return
-  try {
-    const size = existsSync(logPath) ? statSync(logPath).size : 0
-    if (size < MAX_BYTES) return
-    for (let i = KEEP_ROTATED; i >= 1; i--) {
-      const from = i === 1 ? logPath : `${logPath}.${i - 1}`
-      const to = `${logPath}.${i}`
-      if (existsSync(to)) rmSync(to, { force: true })
-      if (existsSync(from)) renameSync(from, to)
-    }
-  } catch { /* rotation is best-effort */ }
-}
-
 function flushAsync(): void {
   flushTimer = null
-  if (!logPath || flushing || buffer.length === 0) return
+  const path = logPath
+  if (!path || flushing || buffer.length === 0) return
   const chunk = buffer.join('')
   buffer = []
   bufferBytes = 0
   flushing = true
-  appendFile(logPath, chunk, (err) => {
+  appendFile(path, chunk, (err) => {
     flushing = false
     if (!err) {
       writtenSinceStat += chunk.length
-      if (writtenSinceStat > 512 * 1024) { writtenSinceStat = 0; rotateIfNeeded() }
+      if (writtenSinceStat > 512 * 1024) { writtenSinceStat = 0; rotateLogFile(path) }
     }
     if (buffer.length > 0) scheduleFlush()
   })
@@ -104,7 +90,7 @@ export function installMainLogFile(dir: string): string | null {
     return null
   }
   logPath = join(dir, 'main.log')
-  rotateIfNeeded()
+  rotateLogFile(logPath)
 
   const levels: Array<['log' | 'info' | 'warn' | 'error' | 'debug', string]> = [
     ['log', 'INFO'], ['info', 'INFO'], ['warn', 'WARN'], ['error', 'ERROR'], ['debug', 'DEBUG']

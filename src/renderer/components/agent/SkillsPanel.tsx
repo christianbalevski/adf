@@ -20,7 +20,7 @@ import {
 } from '../../../shared/utils/skills-panel'
 import { type AdfCompat } from '../../../shared/utils/skill-import'
 import { slotOf } from '../../../shared/utils/skill-install-plan'
-import { createDebouncedRefresh, isFileUpdatedEvent } from '../../utils/agent-files'
+import { createBatchedRefresh, isFileUpdatedEvent } from '../../utils/agent-files'
 import { setSkillMuted, syncOpenTab } from '../../utils/skills-state'
 import { apiFor, openApi, useOpenRuntime } from '../../utils/runtime-api'
 import { captureAgentView, isCurrentAgentView } from '../../utils/agent-view'
@@ -177,7 +177,7 @@ export function SkillsPanel() {
    */
   const runtime = useOpenRuntime()
   useEffect(() => {
-    const live = createDebouncedRefresh(() => void refresh(), 150)
+    const live = createBatchedRefresh(() => void refresh(), 150)
     const offEvent = openApi()?.onAgentEvent?.((event: AgentExecutionEvent) => {
       if (isFileUpdatedEvent(event)) live.trigger()
     })

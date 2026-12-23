@@ -5,6 +5,7 @@ import { memo } from 'react'
 import { Box, Text } from 'ink'
 import { useTheme, type Theme } from '../../app/theme'
 import { Markdown } from '../../ui/Markdown'
+import type { MarkdownViewport } from '../../ui/markdown-window'
 import { Spinner } from '../../ui/Spinner'
 import { oneLine, previewJson, truncate } from '../../ui/text'
 import { askQuestions } from '../../state/transcript'
@@ -41,6 +42,11 @@ export interface ItemViewProps {
 
 function lineCount(text: string): number {
   return text ? text.split('\n').length : 0
+}
+
+/** The window of a long body `width` wide, with `below` rows of its item under it. */
+function bodyViewport(width: number, viewportHeight: number | undefined, clipBottom: number, below: number): MarkdownViewport | undefined {
+  return viewportHeight === undefined ? undefined : { width, height: viewportHeight + 2, clipBottom: Math.max(0, clipBottom - below) }
 }
 
 /** An ask's questions, each followed by its answer once answered (skipped dimmed). Heights: `askFormHeight`. */
@@ -123,7 +129,7 @@ function ToolBody({ item, w, expanded, viewportHeight, clipBottom = 0 }: { item:
         <Box flexDirection="row" width={w}>
           <Text color={item.status === 'running' ? theme.color.live : theme.color.assistant}>{g.dot} </Text>
           <Box width={w - 2} flexDirection="column">
-            <Markdown text={sayText(item) || ' '} color={theme.color.assistant} viewport={viewportHeight === undefined ? undefined : { width: w - 2, height: viewportHeight + 2, clipBottom: Math.max(0, clipBottom - 1 - (failed ? 1 : 0)) }} />
+            <Markdown text={sayText(item) || ' '} color={theme.color.assistant} viewport={bodyViewport(w - 2, viewportHeight, clipBottom, 1 + (failed ? 1 : 0))} />
             {failed ? (
               <Text wrap="truncate-end" color={theme.color.error}>
                 {g.cross} say failed: {truncate(oneLine(item.result ?? '') || '(no detail)', Math.max(4, w - 20))}<Text color={theme.color.dim}> (Enter)</Text>
@@ -239,7 +245,7 @@ function ItemBody({ item, width, expanded, showThinking, queued, viewportHeight,
         <Box flexDirection="row" width={w}>
           <Text color={item.streaming ? theme.color.live : theme.color.assistant}>{g.dot} </Text>
           <Box width={w - 2} flexDirection="column">
-            {item.text ? <Markdown text={item.text} color={theme.color.assistant} viewport={viewportHeight === undefined ? undefined : { width: w - 2, height: viewportHeight + 2, clipBottom: Math.max(0, clipBottom - 1 - (item.interrupted ? 1 : 0)) }} /> : <Text> </Text>}
+            {item.text ? <Markdown text={item.text} color={theme.color.assistant} viewport={bodyViewport(w - 2, viewportHeight, clipBottom, 1 + (item.interrupted ? 1 : 0))} /> : <Text> </Text>}
             {item.interrupted ? <Text color={theme.color.dim}>[interrupted]</Text> : null}
           </Box>
         </Box>
@@ -254,7 +260,7 @@ function ItemBody({ item, width, expanded, showThinking, queued, viewportHeight,
             <Text> thinking</Text>
             {!open ? <Text color={theme.color.dim}> {g.sep} {lines} line{lines === 1 ? '' : 's'}{item.streaming ? `  ${truncate(oneLine(item.text.slice(-200)), Math.max(0, w - 30))}` : ''}</Text> : null}
           </Text>
-          {open ? <Box paddingLeft={2}><Text wrap="wrap" italic color={theme.color.thinking}>{item.text || ' '}</Text></Box> : null}
+          {open ? <Box paddingLeft={2} flexDirection="column"><Markdown raw italic text={item.text || ' '} color={theme.color.thinking} viewport={bodyViewport(w - 2, viewportHeight, clipBottom, 1)} /></Box> : null}
         </Box>
       )
     }

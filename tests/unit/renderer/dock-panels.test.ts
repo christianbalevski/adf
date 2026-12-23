@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { clearDockState, dockStateKey, elementAtPath, elementPath, readDockState, writeDockState } from '../../../src/renderer/stores/dock-panel-state'
 import { appendLogs, filterLogs, showingLabel } from '../../../src/renderer/components/logs/logs-model'
-import { createDebouncedRefresh, isFileUpdatedEvent, sortByRecent } from '../../../src/renderer/utils/agent-files'
+import { buildFileTree, createBatchedRefresh, flattenFileTree, isFileUpdatedEvent, sortByRecent } from '../../../src/renderer/utils/agent-files'
 import { ageInSeconds, relativeTime, toEpochMs } from '../../../src/renderer/utils/relative-time'
 import { matchesInboxSearch, matchesOutboxSearch } from '../../../src/renderer/components/inbox/inbox-search'
 import type { AdfLogEntry } from '../../../src/shared/types/adf-v02.types'
@@ -108,24 +108,37 @@ describe('files', () => {
     expect(isFileUpdatedEvent(undefined)).toBe(false)
   })
 
-  it('a burst of signals costs one refetch', () => {
+  it('a burst of signals costs one refetch, and a steady stream still refreshes', () => {
     vi.useFakeTimers()
     try {
       const refresh = vi.fn()
-      const d = createDebouncedRefresh(refresh, 300)
+      const d = createBatchedRefresh(refresh, 300)
       d.trigger(); d.trigger()
       vi.advanceTimersByTime(250)
       d.trigger() // the files scope, 250 ms after file_updated
-      vi.advanceTimersByTime(299)
+      vi.advanceTimersByTime(49)
       expect(refresh).not.toHaveBeenCalled()
       vi.advanceTimersByTime(1)
       expect(refresh).toHaveBeenCalledTimes(1)
+      // A signal every 100 ms never lets a debounce fire; a batch does.
+      for (let i = 0; i < 9; i++) { d.trigger(); vi.advanceTimersByTime(100) }
+      expect(refresh).toHaveBeenCalledTimes(4)
       d.trigger(); d.cancel()
       vi.advanceTimersByTime(1000)
-      expect(refresh).toHaveBeenCalledTimes(1)
+      expect(refresh).toHaveBeenCalledTimes(4)
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('builds the tree with folder file counts and flattens only open folders', () => {
+    const tree = buildFileTree([{ path: 'b.md' }, { path: 'docs/a.md' }, { path: 'docs/deep/x.md' }, { path: 'docs/deep/y.md' }, { path: 'a.md' }])
+    expect(tree.map((n) => [n.path, n.fileCount])).toEqual([['docs', 3], ['a.md', 1], ['b.md', 1]])
+    expect(tree[0].children.map((n) => [n.path, n.fileCount])).toEqual([['docs/deep', 2], ['docs/a.md', 1]])
+    const rows = (open: string[]) => flattenFileTree(tree, (p) => open.includes(p)).map((r) => `${r.depth}:${r.node.path}`)
+    expect(rows([])).toEqual(['0:docs', '0:a.md', '0:b.md'])
+    expect(rows(['docs'])).toEqual(['0:docs', '1:docs/deep', '1:docs/a.md', '0:a.md', '0:b.md'])
+    expect(rows(['docs', 'docs/deep'])).toContain('2:docs/deep/y.md')
   })
 })
 

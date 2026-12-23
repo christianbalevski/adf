@@ -1,1 +1,3 @@
 registry/*.adf binary
+scripts/firecracker/init text eol=lf
+scripts/firecracker/network.sh text eol=lf

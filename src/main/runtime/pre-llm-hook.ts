@@ -78,15 +78,6 @@ function isJsonValue(value: unknown, seen = new Set<unknown>()): boolean {
   return valid
 }
 
-/** JSON clone before code execution makes request transformation non-persistent. */
-export function clonePreLlmHookJson<T>(value: T): T {
-  try {
-    return JSON.parse(JSON.stringify(value)) as T
-  } catch (error) {
-    throw new PreLlmHookError(`could not serialize request as JSON (${error instanceof Error ? error.message : String(error)})`)
-  }
-}
-
 function validateHookConfig(hook: PreLlmHookConfig): Required<Pick<PreLlmHookConfig, 'source' | 'scope'>> & PreLlmHookConfig {
   if (typeof hook.source !== 'string' || hook.source.trim().length === 0) {
     throw new PreLlmHookError('config source must be a non-empty string')
@@ -398,24 +389,7 @@ export class PreLlmHookRunner {
     }
     const onAdfCall = (method: string, args: unknown) =>
       withAuthorization(fileAuthorized, () => hookHandler.handleCall(method, args))
-    let input: PreLlmHookInput
-    try {
-      input = clonePreLlmHookJson({
-        request,
-        loop: { name: this.workspace.getLoopName() },
-      })
-    } catch (error) {
-      if (error instanceof PreLlmHookError) throw error
-      throw new PreLlmHookError(`could not assemble hook input (${error instanceof Error ? error.message : String(error)})`)
-    }
-    const code = `
-${source}
-
-if (typeof ${functionName} === 'function') {
-  return await ${functionName}(${JSON.stringify(input)});
-}
-throw new Error('Function "${functionName}" not found in "${filePath}".');
-`
+    const input: PreLlmHookInput = { request, loop: { name: this.workspace.getLoopName() } }
 
     const timeout = effectiveTimeout(config, hook)
     const started = performance.now()
@@ -434,11 +408,15 @@ throw new Error('Function "${functionName}" not found in "${filePath}".');
         return await withSource(`lambda:${filePath}:${functionName}`, this.agentId, () =>
           this.codeSandboxService.executeIsolated(
             `${this.agentId}:pre_llm_hook`,
-            code,
+            source,
             timeout,
             onAdfCall,
             toolConfig,
-            { handlerAuthorized: fileAuthorized, agent: this.agentId, signal, ephemeral: true },
+            {
+              handlerAuthorized: fileAuthorized, agent: this.agentId, signal, ephemeral: true,
+              // The input crosses as JSON, so the hook never holds the live request.
+              call: { fn: functionName, arg: input, missing: `Function "${functionName}" not found in "${filePath}".` },
+            },
           )
         )
       } catch (error) {
@@ -468,7 +446,6 @@ throw new Error('Function "${functionName}" not found in "${filePath}".');
     try {
       this.workspace.insertLog('info', 'pre_llm_hook', 'result', hook.source, `${functionName}() → ok (${durationMs}ms)`, { duration_ms: durationMs })
     } catch { /* no-op */ }
-    // One more clone protects callers from any reference held by validation.
-    return clonePreLlmHookJson(transformed)
+    return transformed
   }
 }

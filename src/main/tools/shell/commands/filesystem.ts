@@ -228,7 +228,8 @@ const mvHandler: CommandHandler = {
     '',
     'A rename preserves content, so mv needs fs_read + fs_write — not the',
     'destructive fs_delete. Protected sources (read_only/no_delete) still',
-    'require a HIL override before the old path is released.',
+    'require a HIL override before the old path is released. Moving an',
+    'authorized file deauthorizes it; the owner re-authorizes it.',
   ].join('\n'),
   category: 'filesystem',
   // A rename preserves content — the honest capability set is read-the-source

@@ -1,8 +1,11 @@
-import { useState, useEffect, useMemo, useCallback, useRef, memo } from 'react'
+import { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef, memo } from 'react'
+import { renderAgentRows } from './sidebar-rows'
 import { useAppStore } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
 import { useMessageQueueStore } from '../../stores/message-queue.store'
+import { useShallow } from 'zustand/react/shallow'
 import { useAgentStore } from '../../stores/agent.store'
+import type { AgentConfig } from '../../../shared/types/adf-v02.types'
 import { useAdfFile } from '../../hooks/useAdfFile'
 import { useTrackedDirs, useAutoRefresh } from '../../hooks/useTrackedDirs'
 import { useTrackedDirsStore } from '../../stores/tracked-dirs.store'
@@ -49,6 +52,19 @@ type RowRuntime = RuntimeId | undefined
 /** The key of an agent of `runtimeId` in the spinner sets, queues and maps: its path on This computer. */
 const rowKey = (runtimeId: RowRuntime, filePath: string): string => agentKey({ runtimeId, filePath })
 
+/**
+ * The open agent's config fields a row shows, compared one by one
+ * (useShallow): AgentConfig replaces the config object on every keystroke,
+ * and a row selecting it re-rendered on each.
+ */
+const selectRowConfig = (s: { config: AgentConfig | null }) => ({
+  autonomous: s.config?.autonomous,
+  icon: s.config?.icon,
+  id: s.config?.id,
+  receive: s.config?.messaging?.receive,
+  sendMode: s.config?.messaging?.mode,
+})
+
 /** Why another runtime's row does not drag out (multi-runtime.md §8.3): a drag-out is a file of this computer. */
 export const REMOTE_DRAG_TIP = 'Drag out: Local only'
 
@@ -90,7 +106,11 @@ async function startAgentsSequentially(
   const toStart = files.filter((f) =>
     f.filePath === currentFilePath ? !foregroundRunning : !backgroundAgentMap.has(f.filePath)
   )
-  for (const file of toStart) app.addStartingFilePath(rowKey(runtimeId, file.filePath))
+  if (toStart.length > 0) {
+    const startingFilePaths = new Set(app.startingFilePaths)
+    for (const file of toStart) startingFilePaths.add(rowKey(runtimeId, file.filePath))
+    useAppStore.setState({ startingFilePaths })
+  }
   try {
     // One failure is shown and the rest still start.
     for (const file of toStart) {
@@ -135,7 +155,11 @@ async function stopAgentsSequentially(
   const toStop = files.filter((f) =>
     f.filePath === currentFilePath || backgroundAgentMap.has(f.filePath)
   )
-  for (const file of toStop) app.addStoppingFilePath(rowKey(runtimeId, file.filePath))
+  if (toStop.length > 0) {
+    const stoppingFilePaths = new Set(app.stoppingFilePaths)
+    for (const file of toStop) stoppingFilePaths.add(rowKey(runtimeId, file.filePath))
+    useAppStore.setState({ stoppingFilePaths })
+  }
   try {
     for (const file of toStop) {
       try {
@@ -395,6 +419,7 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
   const backgroundByRuntime = useBackgroundAgentsStore((s) => s.byRuntime)
   const meshByRuntime = useMeshStore((s) => s.byRuntime)
 
+  const [folders, setFolders] = useState(false)
   const [agentSearch, setAgentSearch] = useState('')
   const searchQuery = agentSearch.trim().toLowerCase()
   const searching = searchQuery.length > 0
@@ -464,6 +489,7 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
     [collapsed, runningRows, directories, filesByDir, filePath]
   )
 
+  const runningOnly = overlay && !folders && !searching && runningRows.length > 0
   const handleOpenFile = useCallback((fp: string, runtimeId?: RowRuntime) => {
     // Selection is navigation even when this is already the open agent.
     onNavigate?.()
@@ -484,13 +510,13 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
 
   const handleCreateFile = useCallback(async () => {
     const result = await createFile('Untitled')
-    if (result?.success) setShowMeshGraph(false)
-  }, [createFile, setShowMeshGraph])
+    if (result?.success) { setShowMeshGraph(false); onNavigate?.() }
+  }, [createFile, setShowMeshGraph, onNavigate])
 
   const handleOpenFromPicker = useCallback(async () => {
     const result = await openFile()
-    if (result?.success) setShowMeshGraph(false)
-  }, [openFile, setShowMeshGraph])
+    if (result?.success) { setShowMeshGraph(false); onNavigate?.() }
+  }, [openFile, setShowMeshGraph, onNavigate])
 
   // The folder button: open one agent file, or track a whole folder. A
   // small menu under the button; the File menu carries the same two.
@@ -620,6 +646,7 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
     return [
       {
         label: isRunning ? 'Stop' : 'Start',
+        danger: overlay && isRunning,
         disabled: busy,
         onSelect: async () => {
           if (!isRunning && await needsReviewBeforeStart(isActive)) return
@@ -627,7 +654,7 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
         }
       },
       // Daemon mode: the agent in its own window (agent-windows.md).
-      ...(agentWindowsAvailable ? [{ label: 'Open in new window', onSelect: () => openAgentWindow({ filePath: fp, agentId: file.agentId ?? null, ...(file.agentName ? { name: file.agentName } : {}), ...(runtimeId ? { runtimeId } : {}) }) }] : []),
+      ...(agentWindowsAvailable && !overlay ? [{ label: 'Open in new window', onSelect: () => openAgentWindow({ filePath: fp, agentId: file.agentId ?? null, ...(file.agentName ? { name: file.agentName } : {}), ...(runtimeId ? { runtimeId } : {}) }) }] : []),
       { label: 'Rename…', onSelect: () => setRenameTarget({ file, dirPath, runtimeId }) },
       { label: 'Clone…', onSelect: () => setCloneTarget({ file, dirPath, runtimeId }) },
       // Share copies This computer's file: a path of another runtime never reaches a local file call (§8.3).
@@ -643,7 +670,7 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
         onSelect: () => setDeleteTarget({ file, dirPath, runtimeId })
       }
     ]
-  }, [menu, openPath, openRuntime, foregroundAgentState, backgroundAgentMap, backgroundByRuntime, startingFilePaths, stoppingFilePaths])
+  }, [menu, openPath, openRuntime, foregroundAgentState, backgroundAgentMap, backgroundByRuntime, startingFilePaths, stoppingFilePaths, overlay])
 
   /** Track Folder from a runtime's group header: on that runtime (§5.4). */
   const trackOn = useCallback((runtimeId: RuntimeId) => {
@@ -664,6 +691,7 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
   const overlays = (
     <>
         <ContextMenu
+          label={overlay && menu ? menu.file.agentName ?? menu.file.fileName : undefined}
           position={menu ? { x: menu.x, y: menu.y } : null}
           items={menuItems}
           onClose={closeMenu}
@@ -745,6 +773,7 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
   }
 
   return (
+    <CompactRows.Provider value={!!overlay}>
     <div data-compact-sidebar={overlay || undefined} className="w-full bg-surface-2 border-r border-hairline flex flex-col overflow-hidden">
       {/* Single header row: search · new · open · collapse. The search box
           doubles as the panel's title, so there is no separate label. */}
@@ -765,6 +794,7 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
             <line x1="21" y1="21" x2="16.65" y2="16.65" />
           </svg>
           <input
+            type={overlay ? 'search' : undefined}
             value={agentSearch}
             onChange={(e) => setAgentSearch(e.target.value)}
             onKeyDown={(e) => {
@@ -814,8 +844,16 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
         </Tooltip>}
       </div>
 
-      {!searching && runningRows.length > 0 && (
+      {overlay && !searching && runningRows.length > 0 && (
+        <div role="group" aria-label="Agent list" className="phone-agent-filter">
+          <button type="button" aria-pressed={!folders} onClick={() => setFolders(false)}>Running <span>{runningRows.length}</span></button>
+          <button type="button" aria-pressed={folders} onClick={() => setFolders(true)}>All folders</button>
+        </div>
+      )}
+      {!searching && runningRows.length > 0 && (!overlay || runningOnly) && (
+
         <RunningSection
+          fullHeight={overlay}
           rows={runningRows}
           currentFilePath={openKey}
           agentStatusMap={runningStatusMap}
@@ -829,7 +867,7 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
       {/* Only the agent tree scrolls; the title and actions remain visible.
           The min height is what a short window leaves it: the Running list
           above gives up its rows first. */}
-      <div
+      {!runningOnly && <div
         ref={dirScrollRef}
         style={{ minHeight: TREE_MIN_HEIGHT }}
         className="scrollbar-autohide flex-1 overflow-y-auto"
@@ -911,10 +949,11 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
             </p>
           </div>
         )}
-      </div>
+      </div>}
 
       {overlays}
     </div>
+    </CompactRows.Provider>
   )
 }
 
@@ -1094,6 +1133,8 @@ function PlayIcon() {
   )
 }
 
+const CompactRows = createContext(false)
+
 /**
  * Pinned above the directory tree: a flat list of every running agent, so
  * finding what is on never depends on which folders happen to be open. Rows
@@ -1102,6 +1143,7 @@ function PlayIcon() {
  * (about six rows by default), then scrolls on its own.
  */
 const RunningSection = memo(function RunningSection({
+  fullHeight,
   rows,
   currentFilePath,
   agentStatusMap,
@@ -1110,6 +1152,7 @@ const RunningSection = memo(function RunningSection({
   onFileContextMenu,
   treeRef
 }: {
+  fullHeight?: boolean
   rows: RunningAgentRow[]
   currentFilePath: string | null
   agentStatusMap: Map<string, MeshAgentStatus>
@@ -1119,6 +1162,30 @@ const RunningSection = memo(function RunningSection({
   /** The agent tree below, which the drag must leave TREE_MIN_HEIGHT of. */
   treeRef: React.RefObject<HTMLDivElement | null>
 }) {
+  // Snapshot priorities on opening. A state change during a tap must never
+  // move another agent under the user's finger.
+  const [priority] = useState(() => {
+    const ranks = new Map<string, number>()
+    if (!fullHeight) return ranks
+    for (const row of rows) {
+      const key = rowKey(row.runtimeId, row.file.filePath)
+      const background = backgroundAgentMap.get(key)
+      const foreground = key === currentFilePath ? useAgentStore.getState() : undefined
+      const working = foreground
+        ? foreground.state === 'active' || Object.values(foreground.sideLoops).some(loop => loop.state === 'active')
+        : background && (toDisplayState(background.state) === 'active' || background.activeLoops)
+      if (working) ranks.set(key, 1)
+    }
+    for (const notice of useApprovalsStore.getState().approvals) {
+      if (blockingKind(notice.kind)) ranks.set(rowKey(notice.runtimeId, notice.filePath), 0)
+    }
+    return ranks
+  })
+  const ordered = useMemo(() => {
+    if (!priority.size) return rows
+    const rank = (row: RunningAgentRow) => priority.get(rowKey(row.runtimeId, row.file.filePath)) ?? 2
+    return [...rows].sort((a, b) => rank(a) - rank(b))
+  }, [rows, priority])
   const [collapsed, setCollapsed] = useState(loadRunningCollapsed)
   const [cap, setCap] = useState(() =>
     loadStoredSize(SIDEBAR_RUNNING_CAP_KEY, RUNNING_CAP_DEFAULT, RUNNING_ROW_FALLBACK, RUNNING_CAP_STORED_MAX)
@@ -1179,8 +1246,8 @@ const RunningSection = memo(function RunningSection({
   }, [])
 
   return (
-    <div className="relative min-h-0 flex flex-col border-b border-hairline pb-1">
-      <div
+    <div className={fullHeight ? 'phone-running' : 'relative min-h-0 flex flex-col border-b border-hairline pb-1'}>
+      {!fullHeight && <div
         role="button"
         tabIndex={0}
         aria-expanded={!collapsed}
@@ -1194,10 +1261,10 @@ const RunningSection = memo(function RunningSection({
         </span>
         <span className="font-medium flex-1 truncate">Running</span>
         <span className="text-[10px] tabular-nums text-[var(--adf-ui-text-subtle)]">{rows.length}</span>
-      </div>
-      {!collapsed && (
-        <div ref={listRef} style={{ maxHeight: cap }} className="scrollbar-autohide min-h-0 overflow-y-auto">
-          {rows.map(({ file, dirPath, folderHint, runtimeId }) => (
+      </div>}
+      {(fullHeight || !collapsed) && (
+        <div ref={listRef} style={fullHeight ? undefined : { maxHeight: cap }} className="scrollbar-autohide min-h-0 overflow-y-auto">
+          {renderAgentRows(ordered, ({ file, dirPath, folderHint, runtimeId }) => (
             // Keys, the open agent and the maps are by agent key: the path on This computer.
             <AgentFileRow
               key={rowKey(runtimeId, file.filePath)}
@@ -1216,7 +1283,7 @@ const RunningSection = memo(function RunningSection({
         </div>
       )}
       {/* Straddles the bottom border rather than adding a row of its own. */}
-      {!collapsed && (
+      {!fullHeight && !collapsed && (
         <div
           onMouseDown={handleResizeMouseDown}
           onDoubleClick={resetCap}
@@ -1362,7 +1429,7 @@ const DirectorySection = memo(function DirectorySection({
               No agents
             </div>
           )}
-          {files.map((entry) => (
+          {renderAgentRows(files, (entry) => (
             <TreeNode
               key={entry.filePath}
               entry={entry}
@@ -1377,7 +1444,7 @@ const DirectorySection = memo(function DirectorySection({
               forceExpanded={forceExpanded}
               runtimeId={runtimeId}
             />
-          ))}
+          ), (entry) => !!entry.isDirectory)}
         </div>
       )}
     </div>
@@ -1504,7 +1571,7 @@ const TreeNode = memo(function TreeNode({
           // Guide on the container, at the centre of this folder's chevron box.
           <div className="tree-children">
             <span className="tree-guide" aria-hidden="true" style={{ left: `${18 + depth * 16}px` }} />
-            {entry.children.map((child) => (
+            {renderAgentRows(entry.children, (child) => (
               <TreeNode
                 key={child.filePath}
                 entry={child}
@@ -1519,7 +1586,7 @@ const TreeNode = memo(function TreeNode({
                 forceExpanded={forceExpanded}
                 runtimeId={runtimeId}
               />
-            ))}
+            ), (entry) => !!entry.isDirectory)}
           </div>
         )}
       </div>
@@ -1576,6 +1643,7 @@ const AgentFileRow = memo(function AgentFileRow({
   const [toggling, setToggling] = useState(false)
   const key = rowKey(runtimeId, file.filePath)
   const handleOpen = useCallback(() => onOpenFile(file.filePath, runtimeId), [onOpenFile, file.filePath, runtimeId])
+  const compact = useContext(CompactRows)
   const handleContextMenu = useCallback(
     (e: React.MouseEvent) => onFileContextMenu(e, file, dirPath, runtimeId),
     [onFileContextMenu, file, dirPath, runtimeId]
@@ -1590,7 +1658,7 @@ const AgentFileRow = memo(function AgentFileRow({
   )
   const isStarting = useAppStore((s) => s.startingFilePaths.has(key))
   const isStopping = useAppStore((s) => s.stoppingFilePaths.has(key))
-  const agentConfig = useAgentStore((s) => isActive ? s.config : null)
+  const agentConfig = useAgentStore(useShallow((s) => (isActive ? selectRowConfig(s) : null)))
   // Same as the rail: the request the agent is blocked on, oldest first (on this row's runtime).
   const waiting = useApprovalsStore((s) => blockingKind(s.approvals.find((n) => n.filePath === file.filePath && n.runtimeId === runtimeId)?.kind))
   const inWindow = useInAgentWindow(file.filePath, file.agentId, runtimeId)
@@ -1620,10 +1688,10 @@ const AgentFileRow = memo(function AgentFileRow({
   const iconSeed = isActive ? (agentConfig?.id || file.filePath) : (file.agentId || file.filePath)
 
   const canReceive = isActive
-    ? (agentConfig?.messaging?.receive ?? false)
+    ? (agentConfig?.receive ?? false)
     : (status?.canReceive ?? file.canReceive ?? false)
   const sendMode = isActive
-    ? agentConfig?.messaging?.mode
+    ? agentConfig?.sendMode
     : (status?.sendMode ?? file.sendMode)
 
   // Drag the row out of the app: a consistent snapshot of the .adf lands
@@ -1674,6 +1742,7 @@ const AgentFileRow = memo(function AgentFileRow({
       onKeyDown={rowMenu.onKeyDown}
       data-active={isActive || undefined}
       data-sidebar-agent-row=""
+      data-agent-state={compact ? dotState : undefined}
       className={`group flex items-center relative gap-1.5 py-[3px] text-[11px] leading-4 cursor-pointer transition-colors ${
         isActive
           ? 'bg-[var(--adf-ui-selection)] text-[var(--adf-ui-text)] [--row-bg:var(--adf-ui-selection)]'
@@ -1683,6 +1752,7 @@ const AgentFileRow = memo(function AgentFileRow({
     >
       {isActive && <span aria-hidden className="absolute inset-y-0 left-0 w-0.5 bg-[var(--adf-ui-accent)]" />}
       <AgentAvatar
+        name={file.agentName ?? agentNameOf(file.filePath)}
         seed={seed}
         icon={icon}
         iconSeed={iconSeed}
@@ -1700,7 +1770,7 @@ const AgentFileRow = memo(function AgentFileRow({
       <Tooltip tip={runtimeId ? `${file.filePath} · ${REMOTE_DRAG_TIP}` : file.filePath} delay={1000} className="flex min-w-0 shrink">
         {/* No handler of its own: the click bubbles to the row. It stays a
             button so the row is reachable and openable from the keyboard. */}
-        <button aria-current={isActive || undefined} className={`block w-full min-w-0 text-left truncate ${isActive ? 'font-medium' : ''}`}>
+        <button data-agent-name={compact || undefined} aria-current={isActive || undefined} className={`block w-full min-w-0 text-left truncate ${isActive ? 'font-medium' : ''}`}>
           {/* Always the file's name on disk, selected or not. The open
               agent's config.name is deliberately not used: it can run ahead
               of the file while a rename waits for the agent to stop. */}
@@ -1770,7 +1840,16 @@ const AgentFileRow = memo(function AgentFileRow({
           </Tooltip>
         )}
 
-        {busy ? (
+        {compact && <span className="phone-row-state">
+          {waitingLabel(waiting) ?? (isStarting ? 'Starting' : isStopping ? 'Stopping' : activeLoops ? 'Working' : RAIL_STATE_LABEL[dotState])}
+        </span>}
+        {compact && <button type="button" className="phone-row-menu" aria-label={`Actions for ${file.agentName ?? file.fileName}`}
+          aria-haspopup="menu" onClick={event => { event.stopPropagation(); handleContextMenu(event) }}>
+          <svg width="20" height="20" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <circle cx="4" cy="10" r="1.5" /><circle cx="10" cy="10" r="1.5" /><circle cx="16" cy="10" r="1.5" />
+          </svg>
+        </button>}
+        {compact ? null : busy ? (
           // Swallows the click: a second press on Start lands here once the
           // button has stepped aside, and must not open the agent instead.
           <RunControlPlaceholder />
@@ -1836,7 +1915,7 @@ const RailAvatar = memo(function RailAvatar({
   const foregroundActiveLoops = useAgentStore((s) =>
     isActive ? Object.values(s.sideLoops).filter((l) => l.state === 'active').length : 0
   )
-  const agentConfig = useAgentStore((s) => isActive ? s.config : null)
+  const agentConfig = useAgentStore(useShallow((s) => (isActive ? selectRowConfig(s) : null)))
   const isStarting = useAppStore((s) => s.startingFilePaths.has(rowKey(runtimeId, file.filePath)))
   const isStopping = useAppStore((s) => s.stoppingFilePaths.has(rowKey(runtimeId, file.filePath)))
   // Oldest first, like the snapshot: the request the agent is blocked on.
@@ -1916,6 +1995,7 @@ function waitingLabel(kind: 'approval' | 'ask' | null): string | null {
 }
 
 const AgentAvatar = memo(function AgentAvatar({
+  name,
   seed,
   icon,
   iconSeed,
@@ -1926,6 +2006,7 @@ const AgentAvatar = memo(function AgentAvatar({
   waiting = null,
   needsReview = false
 }: {
+  name: string
   seed: string | null
   icon?: string
   iconSeed: string
@@ -1944,10 +2025,11 @@ const AgentAvatar = memo(function AgentAvatar({
   const quiet = emoji
     ? `transition-[filter,opacity] ${running || busy ? '' : 'grayscale opacity-70'}`
     : `transition-opacity ${running || busy ? '' : 'opacity-70'}`
+  const compact = useContext(CompactRows)
   const waitingTip = waitingLabel(waiting)
   const tip = [needsReview ? 'Not reviewed' : null, waitingTip].filter(Boolean).join(' · ')
   const avatar = (
-    <span className="relative shrink-0 w-4 h-4 flex items-center justify-center">
+    <span data-agent-avatar={compact || undefined} className="relative shrink-0 w-4 h-4 flex items-center justify-center">
       {waitingTip && (
         <span className="absolute -inset-0.5 rounded-full ring-2 ring-amber-400 dark:ring-amber-400 animate-pulse" aria-hidden />
       )}
@@ -1960,9 +2042,13 @@ const AgentAvatar = memo(function AgentAvatar({
             <line x1="12" y1="16" x2="12.01" y2="16" />
           </svg>
         </span>
+      ) : compact && !emoji && (!seed || typeof OffscreenCanvas === 'undefined') ? (
+        <span aria-hidden className="text-[13px] font-semibold text-[var(--adf-ui-accent)]">
+          {name.split(/[\s_-]+/).filter(Boolean).slice(0, 2).map(word => Array.from(word)[0]).join('').toUpperCase()}
+        </span>
       ) : (
         <span className={`flex ${quiet}`}>
-          <OrbitalAvatar seed={seed} icon={icon} iconSeed={iconSeed} size={16} emojiSize={12} animated={state === 'active'} />
+          <OrbitalAvatar seed={seed} icon={icon} iconSeed={iconSeed} size={compact ? 30 : 16} emojiSize={compact ? 22 : 12} animated={!compact && state === 'active'} />
         </span>
       )}
       {showBadge && (

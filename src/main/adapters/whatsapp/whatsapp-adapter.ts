@@ -14,6 +14,7 @@ import { resolveOutboundText } from '../form-render'
 import { buildGroupMeta, GroupMetaCache } from '../group-meta'
 import type { GroupMeta } from '../group-meta'
 import { resolveCatchUpConfig } from '../../../shared/types/channel-adapter.types'
+import { backoffDelay } from '../../utils/backoff'
 import type {
   ChannelAdapter,
   AdapterContext,
@@ -210,7 +211,7 @@ export class WhatsAppAdapter implements ChannelAdapter {
     if (this.reconnectTimer) return
     const ctx = this.ctx
     if (!ctx) return
-    const delay = Math.min(RECONNECT_BASE_MS * 2 ** this.reconnectAttempts, RECONNECT_MAX_MS)
+    const delay = backoffDelay(this.reconnectAttempts, RECONNECT_BASE_MS, RECONNECT_MAX_MS)
     this.reconnectAttempts++
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null

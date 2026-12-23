@@ -8,9 +8,20 @@ import { openIdentity } from '../identity/Onboarding'
 import { CHANNELS_OVERLAY, type ChannelsOverlayProps } from './channels'
 import { PROVIDER_OVERLAY } from './provider'
 import { WELCOME_OVERLAY } from './welcome'
-import { MCP_OVERLAY, type McpOverlayProps } from './mcp'
 
 type Store = Pick<TuiStore, 'actions' | 'getState'>
+
+// Here, not in mcp.ts, so opening the dialog does not load the MCP registry.
+export const MCP_OVERLAY = 'mcp'
+
+export interface McpOverlayProps {
+  agentId?: string
+  /** Open the add wizard: `npm:<pkg>`, `python:<pkg>`, a URL, a catalog name, or '' for the source list. */
+  add?: string
+  /** Open this server's details (`view`) or its logs. */
+  server?: string
+  view?: 'detail' | 'logs'
+}
 
 /** Whether channel credentials can be sealed now (identity ready, or a daemon without identity routes). */
 export function channelsIdentityReady(store: Store): boolean {

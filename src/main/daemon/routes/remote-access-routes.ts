@@ -4,7 +4,7 @@
 // without proxy headers, and the local proof in every mode; a device token
 // is refused by the request guard before it gets here):
 //
-//   GET    /remote-access[?refresh=1]              status
+//   GET    /remote-access[?refresh=0|1]            status
 //   PUT    /remote-access                          {enabled?, name?}
 //   POST   /remote-access/networks                 {id}: allow a network this computer is on now
 //   DELETE /remote-access/networks/:id             remove an allowed network; its listeners close
@@ -13,7 +13,7 @@
 //   POST   /remote-access/pairing                  open the window (new 6-digit code)
 //   DELETE /remote-access/pairing                  close it
 //   POST   /remote-access/pairing/claims/:claimId  {allow} the owner's answer to a claim
-//   POST   /remote-access/tailscale-serve          {enabled} run tailscale serve (the owner confirmed)
+//   POST   /remote-access/tailscale-serve          {enabled, httpsPort?} run tailscale serve (the owner confirmed)
 //
 // Unauthenticated (the Host / Origin checks still apply), 404 while remote
 // access is off:
@@ -27,6 +27,7 @@ import { requireLocalCaller } from '../identity-routes'
 import { requireLocalProof } from './identity-import-routes'
 import { cleanDisplayName } from '../remote-access/config'
 import { NETWORK_ID } from '../remote-access/network-key'
+import { validHttpsPort } from '../../../shared/utils/tailscale-serve'
 import { RemoteAccessError, type RemoteAccessService } from '../remote-access/service'
 import type { ClientSessionRegistry } from '../client-sessions'
 import type { RemoteAccessPatch } from '../../../shared/types/remote-access.types'
@@ -77,7 +78,12 @@ export function registerRemoteAccessRoutes(server: FastifyInstance, ctx: DaemonR
     const s = manage(request, reply)
     if (!s) return reply
     void reply.header('Cache-Control', 'no-store')
-    try { return await s.status({ refresh: request.query.refresh === '1' || request.query.refresh === 'true' }) } catch (err) { return sendError(reply, err) }
+    const { refresh } = request.query
+    try {
+      if (refresh === '0') return await s.status({ refresh: false })
+      if (refresh === '1' || refresh === 'true') return await s.status({ refresh: true })
+      return await s.status()
+    } catch (err) { return sendError(reply, err) }
   })
 
   server.put<{ Body: unknown }>('/remote-access', async (request, reply) => {
@@ -160,7 +166,11 @@ export function registerRemoteAccessRoutes(server: FastifyInstance, ctx: DaemonR
     if (!s) return reply
     const enabled = isRecord(request.body) ? request.body.enabled : undefined
     if (typeof enabled !== 'boolean') return badRequest(reply, 'enabled must be a boolean')
-    try { return await s.setTailscaleServe(enabled) } catch (err) { return sendError(reply, err) }
+    const httpsPort = isRecord(request.body) ? request.body.httpsPort : undefined
+    if (httpsPort !== undefined && (!enabled || !validHttpsPort(httpsPort))) {
+      return badRequest(reply, 'httpsPort requires enabled=true and an integer from 1 to 65535.')
+    }
+    try { return await s.setTailscaleServe(enabled, httpsPort) } catch (err) { return sendError(reply, err) }
   })
 
   // --- unauthenticated -----------------------------------------------------------

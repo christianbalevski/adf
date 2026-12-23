@@ -129,25 +129,114 @@ and include its hostname in the daemon's host allow-list. See
 [remote daemon access](../cli/remote-daemon.md) for daemon and proxy
 configuration.
 
+## Get a private HTTPS link with Tailscale
+
+Connect both devices to the same tailnet. In desktop Studio, open
+**Settings → Studio → Connections → Browser Studio**. If prompted, turn on
+remote access and allow your tailnet. Choose **Enable HTTPS** and confirm
+the Tailscale Serve command. The tailnet must allow HTTPS certificates and
+connections to the selected port.
+
+Studio reuses an existing private HTTPS origin dedicated to the daemon.
+For a new link it defaults to port 9443 and leaves other routes alone. The link
+looks like `https://machine.tailnet.ts.net:9443/studio/`. **Copy link**
+copies just that address. **Pair phone** shows a QR code for the same link.
+Open it on your phone, install Studio, then select **Show pairing code** on
+the computer. Enter the code in the app and approve the named device.
+
+To move a link, choose **Change HTTPS port**, enter a free port, then
+**Apply port**. **Use default (9443)** restores the default in the field.
+You can also run `adf daemon remote serve on --https-port 9444`. Omitting
+`--https-port` keeps an active link or uses 9443 for a new one. The local
+daemon port stays the same. After moving, install from the new address,
+pair again and enable notifications there.
+
+Tailscale Serve forwards the ADF server, including its authenticated API.
+The route persists across restarts. Use **Disable HTTPS** to remove it and
+**Devices** to revoke individual devices. Keep the host running for access.
+
+## Install on iPhone
+
+1. Open the host's HTTPS `/studio/` URL in Safari. Tap **Share → Add to Home
+   Screen**, keep **Open as Web App** on if offered, then tap **Add**.
+2. Launch **ADF Studio** from the Home Screen and pair inside the app using the
+   steps above. Safari and the installed app can have separate sign-ins.
+3. On iOS 16.4 or newer, tap **Alerts → Notification settings → Enable
+   notifications** and allow the system prompt. If you previously declined,
+   allow notifications for ADF Studio in iPhone Settings and reopen Studio.
+
+Studio selects the light or dark ADF icon to match Safari's appearance when
+you add it. To choose explicitly, open `/studio/?icon=dark`
+or `/studio/?icon=light` on the same host before using **Add to Home Screen**.
+iOS may keep the original icon until you add Studio again. Check pairing and
+notifications in the new copy before removing the old one.
+
+The installed app leaves agent banners to the phone. The bell still shows
+pending requests and notification history. The **In-app notices** preference
+continues to apply in regular browser tabs and desktop Studio.
+
+The daemon can send approvals, questions and optional finished-turn alerts
+while the app is closed. It needs remote access enabled and outbound HTTPS
+access to Apple's push service. Tap a finished-turn alert to open that agent's
+conversation. Grouped alerts and alerts whose history was cleared open the
+notification list. The Home Screen badge counts pending requests and refreshes
+on delivery and when the app connects. Agent names and message previews stay hidden unless you enable
+**Lock screen previews**.
+
+Turn off alerts in Notification settings or sign out to remove the subscription.
+An expired or revoked pairing stops delivery. After pairing again, enable alerts
+again. The host stores private signing keys and browser subscriptions in
+`browser-push.json` alongside its device registry. Keep this file private.
+
+Studio needs a connection to the daemon to work with agents. If the host is
+unreachable, the installed app can show a retry screen. The service worker
+caches only that public screen.
+
 ## Phones and narrow touch screens
 
-On touch browsers up to 1024 CSS pixels wide, **Agents** and **Agent details**
-open the existing list and configuration panels as full-screen overlays.
-**Close** returns to the workspace without closing the agent or discarding its
-chat draft. Settings has a **Sections** button that opens its navigation; choosing
-a section closes the navigation and gives that page the full width.
+On touch browsers up to 1024 CSS pixels wide, swipe right from the left edge
+or tap the top-left menu to open **Agents**. Swipe left from the right edge to
+close the list. Agents awaiting an answer or approval come first, followed by
+agents doing work. The order stays stable while you use the list.
+Choose **All folders** to browse the tree or search across folders. The buttons
+below the list open Home, Mesh, Alerts and Settings.
 
-Chat uses the center stage in this layout. These presentation choices do not
-change the saved desktop sidebar widths, collapsed state or chat placement.
-Electron and desktop browsers keep their existing layout. The compact footer
-keeps save status and context usage visible, with secondary actions under
-**More**. Inputs use a larger font and the app follows the visible viewport
-when the software keyboard opens; pinch zoom remains available. Home composer
-options wrap above the attachment and send buttons, and picker menus stay within
-the composer width. Suggestions automatically hide when the available height is
-limited, including while the keyboard is open. Touch taps do not leave hover
-tooltips covering the workspace; mouse hover and keyboard focus hints remain
-available.
+From a conversation or file, swipe left from the right edge to open
+**Agent details → Overview**. You can also tap the agent's name in the header.
+Swipe right from the left edge of Agent details to return to the same conversation or file.
+Tap an `adf-file://` link in a conversation or rich text file to open it in
+Studio. Files without a viewer download instead.
+Use the loop picker to change conversations or **Files** to switch to an open
+file. **Close** returns from a panel without discarding your draft. Tap the
+bell for notifications. On Home, **Agent options** contains the template,
+provider, model and destination folder. On Mesh, **Map info** shows fleet
+activity and the map legend. Select an agent and tap **More** for commands.
+
+Chat fills the workspace. These choices leave desktop layout preferences
+intact. Inputs follow the visible viewport as the keyboard opens. Pinch zoom
+remains available. Return inserts a new line in chat. Tap Send to submit.
+
+Markdown files open in reading mode. On narrow screens, wide tables with
+column headings appear as labeled cards. Tap **Edit** to see the formatting
+tools and the original table layout. Tap **Done** to return to reading mode.
+
+In **Agent details → Overview**, the **Status** section shows save state and the
+current loop's model and context usage. Tap **Model** to open configuration or
+**Context** for a breakdown. **Logs** and **Tasks** open full-screen. Close either
+to return to Overview.
+
+For agents with a homepage, **Website** opens the agent's mesh site. Studio
+uses the host you connected to and the mesh server's port. If you use Tailscale,
+the phone also needs to be able to reach that port on your tailnet.
+
+**Studio** controls are available in Overview and in **Settings → Sections**.
+**Stop all** affects every agent and the mesh on the selected server. On
+supported devices, choose **More → Keep screen awake** while watching an agent
+or the mesh.
+
+To share an agent, open its menu in **Agents**, choose **Share**,
+tap **Prepare to share**, then **Share copy**. Check the recipient carefully
+because the copy includes agent files and history. You can also download a copy.
 
 In all browser layouts, sign out through **Settings → Connections → Browser
 session → Sign out**. The connection banner appears only while reconnecting

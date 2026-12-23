@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 // Each query() answers supportedModels() with the next queued result.
-const answers: Array<() => Promise<Array<{ value: string; resolvedModel?: string }>>> = []
+const answers: Array<() => Promise<Array<{ value: string; resolvedModel?: string; supportedEffortLevels?: string[] }>>> = []
 let probes = 0
 
 vi.mock('@anthropic-ai/claude-agent-sdk', () => ({
@@ -32,10 +32,10 @@ describe('Claude Code model list', () => {
 
   it('caches the list and asks again on refresh', async () => {
     answers.push(ok('claude-a'), ok('claude-a', 'claude-b'))
-    expect(await listClaudeSubscriptionModels()).toEqual({ models: ['claude-a'] })
-    expect(await listClaudeSubscriptionModels()).toEqual({ models: ['claude-a'] })
+    expect(await listClaudeSubscriptionModels()).toEqual({ models: ['claude-a'], reasoning: {} })
+    expect(await listClaudeSubscriptionModels()).toEqual({ models: ['claude-a'], reasoning: {} })
     expect(probes).toBe(1)
-    expect(await listClaudeSubscriptionModels({ refresh: true })).toEqual({ models: ['claude-a', 'claude-b'] })
+    expect(await listClaudeSubscriptionModels({ refresh: true })).toEqual({ models: ['claude-a', 'claude-b'], reasoning: {} })
     expect(probes).toBe(2)
   })
 
@@ -47,7 +47,7 @@ describe('Claude Code model list', () => {
       listClaudeSubscriptionModels({ refresh: true }),
     ])
     expect(probes).toBe(1)
-    expect([a, b, c]).toEqual([{ models: ['claude-a'] }, { models: ['claude-a'] }, { models: ['claude-a'] }])
+    expect([a, b, c]).toEqual([{ models: ['claude-a'], reasoning: {} }, { models: ['claude-a'], reasoning: {} }, { models: ['claude-a'], reasoning: {} }])
   })
 
   it('keeps the last list when a refresh fails, and says so', async () => {
@@ -57,7 +57,18 @@ describe('Claude Code model list', () => {
     expect(refreshed.models).toEqual(['claude-a', 'claude-b'])
     expect(refreshed.error).toBe('Claude Code could not list models: Claude Code did not list models in time. Showing the last list.')
     // The failed probe did not replace the cache.
-    expect(await listClaudeSubscriptionModels()).toEqual({ models: ['claude-a', 'claude-b'] })
+    expect(await listClaudeSubscriptionModels()).toEqual({ models: ['claude-a', 'claude-b'], reasoning: {} })
+  })
+
+  it('carries the reasoning levels Claude Code reports per model', async () => {
+    answers.push(() => Promise.resolve([
+      { value: 'opus', resolvedModel: 'claude-opus-5-5', supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] },
+      { value: 'claude-haiku-4-5' },
+    ]))
+    expect(await listClaudeSubscriptionModels()).toEqual({
+      models: ['claude-opus-5-5', 'claude-haiku-4-5'],
+      reasoning: { 'claude-opus-5-5': { levels: ['low', 'medium', 'high', 'xhigh', 'max'] } },
+    })
   })
 
   it('falls back to the built-in list with an error when Claude Code never answered', async () => {

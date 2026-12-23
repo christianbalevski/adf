@@ -10,6 +10,7 @@ import { readDaemonToken } from '../daemon/daemon-token'
 import { readLocalProof } from '../daemon/local-access'
 import { DEFAULT_DAEMON_PORT, loopbackPort } from './daemon-url'
 import { PUBLIC_WARNING, unidentifiedText } from '../../shared/utils/network-consent-text'
+import { DEFAULT_STUDIO_HTTPS_PORT, parseHttpsPort, supportsPrivateServe } from '../../shared/utils/tailscale-serve'
 
 export interface HostCliIo {
   fetch: typeof fetch
@@ -30,7 +31,8 @@ export interface HostTarget {
 export const REMOTE_USAGE = `Usage: adf daemon remote on [--name <name>] | off | status [--json]
        adf daemon remote allow-network [<id|label>]   Allow on this network (default: the one network not allowed)
        adf daemon remote forget-network <id|label>    Remove an allowed network; its listeners close now
-       adf daemon remote serve on | off      https through tailscale serve
+       adf daemon remote serve on [--https-port <n>] | off
+          Private Tailscale HTTPS. New links default to ${DEFAULT_STUDIO_HTTPS_PORT}. Set --https-port to move a link.
        adf daemon devices [list] [--json]
        adf daemon devices add <label>        Print a new device token (shown once)
        adf daemon devices revoke <id|label>  Disconnect that computer and void its token
@@ -116,6 +118,9 @@ export function formatRemoteStatus(s: RemoteAccessStatus): string {
   if (s.enabled) {
     if (s.tailscale.state === 'running') {
       lines.push(`Tailscale: https through tailscale serve is ${s.tailscale.serve}${s.tailscale.httpsUrl ? ` at ${s.tailscale.httpsUrl}` : s.tailscale.serve === 'off' ? ' (turn on: adf daemon remote serve on)' : ''}`)
+      if (s.tailscale.serve === 'on' && s.tailscale.httpsUrl && supportsPrivateServe(s.tailscale.serveCommand)) {
+        lines.push(`Browser Studio: ${s.tailscale.httpsUrl}/studio/`)
+      }
     }
     lines.push(`mDNS: ${s.mdns.announcing ? 'announcing' : `not announcing${s.mdns.problem ? ` (${s.mdns.problem})` : ''}`}`)
     lines.push(`Firewall: ${s.firewall.message}`)
@@ -173,11 +178,26 @@ async function remoteCommand(args: string[], io: HostCliIo, target: HostTarget):
     return 0
   }
   if (action === 'serve') {
-    const mode = rest[0]
-    if (mode !== 'on' && mode !== 'off') { io.stderr(`${REMOTE_USAGE}\n`); return 2 }
-    const out = await call<{ tailscale: RemoteAccessStatus['tailscale']; output: string }>(io, target, 'POST', '/remote-access/tailscale-serve', { enabled: mode === 'on' })
+    const [mode, ...options] = rest.filter(arg => arg !== '--json')
+    if ((mode !== 'on' && mode !== 'off') || (mode === 'off' && options.length)) { io.stderr(`${REMOTE_USAGE}\n`); return 2 }
+    let httpsPort: number | undefined
+    if (options.length) {
+      const text = options.length === 2 && options[0] === '--https-port' ? options[1]
+        : options.length === 1 && options[0].startsWith('--https-port=') ? options[0].slice('--https-port='.length) : ''
+      httpsPort = parseHttpsPort(text)
+      if (!httpsPort) { io.stderr('Expected --https-port with an integer from 1 to 65535.\n'); return 2 }
+    }
+    const status = await call<RemoteAccessStatus>(io, target, 'GET', '/remote-access?refresh=1')
+    if (status.tailscale.state !== 'running') { io.stderr('Connect this computer to Tailscale first.\n'); return 1 }
+    if (!supportsPrivateServe(status.tailscale.serveCommand)) {
+      io.stderr('Update and restart the local daemon before changing the private HTTPS route.\n')
+      return 1
+    }
+    const out = await call<{ tailscale: RemoteAccessStatus['tailscale']; output: string }>(io, target, 'POST', '/remote-access/tailscale-serve', { enabled: mode === 'on', httpsPort })
+    if (json) { io.stdout(`${JSON.stringify(out, null, 2)}\n`); return 0 }
     if (out.output) io.stderr(`${out.output}\n`)
     io.stdout(`tailscale serve is ${out.tailscale.serve}${out.tailscale.httpsUrl ? ` at ${out.tailscale.httpsUrl}` : ''}\n`)
+    if (out.tailscale.httpsUrl && mode === 'on') io.stdout(`Browser Studio: ${out.tailscale.httpsUrl}/studio/\n`)
     return 0
   }
   io.stderr(`${REMOTE_USAGE}\n`)

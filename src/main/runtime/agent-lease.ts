@@ -789,25 +789,39 @@ export class AgentLeaseRegistry {
     return conflict
   }
 
-  /** Release every held lease no probe lists. Never throws. */
-  async reconcile(): Promise<void> {
+  /** Release unhosted leases, optionally just the file that stopped. Never throws. */
+  async reconcile(stoppedPath?: string | null): Promise<void> {
     if (this.held.size === 0) return
     try {
       // Every probe and every lease generation in one synchronous snapshot:
       // awaiting between probes could miss an agent handed from one host to
       // another in between.
-      const paths: string[] = []
+      const unused = new Map<string, number>()
+      // A normal stop knows exactly which lease may have become idle.
+      // A missing target (e.g. an unresolved path) still gets a full sweep.
+      const stopped = stoppedPath && this.targetCache.get(stoppedPath)
+      if (stopped) {
+        const lease = this.held.get(stopped.key)
+        if (!lease) return
+        unused.set(stopped.key, lease.generation)
+      } else {
+        for (const [key, lease] of this.held) unused.set(key, lease.generation)
+      }
+      const unresolved: string[] = []
       for (const probe of [...this.probes]) {
-        try { for (const p of probe()) paths.push(p) } catch (err) {
+        try {
+          for (const path of probe()) {
+            const target = this.targetCache.get(path)
+            if (target) unused.delete(target.key)
+            else unresolved.push(path)
+          }
+        } catch (err) {
           console.error('[AgentLease] Hosted-paths probe failed; nothing released:', err)
           return
         }
       }
-      const generations = new Map([...this.held].map(([key, h]) => [key, h.generation]))
-      const hosted = new Set<string>()
-      for (const p of paths) hosted.add((await this.target(p)).key)
-      for (const [key, generation] of generations) {
-        if (hosted.has(key)) continue
+      for (const path of unresolved) unused.delete((await this.target(path)).key)
+      for (const [key, generation] of unused) {
         await this.withKey(key, async () => {
           // Acquired again since the snapshot (a new start): still in use.
           if (this.held.get(key)?.generation !== generation) return
@@ -1052,6 +1066,21 @@ export class AgentLeaseRegistry {
     }
   }
 
+  private pendingScan?: Promise<string[]>
+
+  // Concurrent starts may share a directory listing only if every participant
+  // has already published its agent id *before* readdir starts. A caller
+  // arriving during the read must get a fresh scan to see competing copies.
+  private foreignLeaseFiles(): Promise<string[]> {
+    return this.pendingScan ??= new Promise<void>(resolve => setImmediate(resolve)).then(async () => {
+      this.pendingScan = undefined
+      const names = await fsp.readdir(this.dir)
+      return names.filter(name => {
+        return !this.held.has(name.slice(0, 64)) && /^[0-9a-f]{64}\.json$/.test(name)
+      })
+    })
+  }
+
   /**
    * The lease is keyed by path, so a copied or restored `.adf` (same agent
    * id, another file) got its own lease, and two runtimes, or one runtime
@@ -1068,10 +1097,8 @@ export class AgentLeaseRegistry {
       }
     }
     let names: string[]
-    try { names = await fsp.readdir(this.dir) } catch { return null }
+    try { names = await this.foreignLeaseFiles() } catch { return null }
     for (const name of names) {
-      const m = /^([0-9a-f]{64})\.json$/.exec(name)
-      if (!m || m[1] === target.key || this.held.has(m[1])) continue
       const file = join(this.dir, name)
       let record: AgentLeaseRecord | null = null
       try { record = (await readLease(file))?.record ?? null } catch { continue }

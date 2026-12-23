@@ -80,10 +80,36 @@ describe('inbox count APIs', () => {
   })
 
   it('counts follow a status change', () => {
-    ws.updateInboxStatus(ids[0], 'read')
+    ws.updateInboxStatus([ids[0]], 'read')
     expect(ws.getInboxCounts()).toEqual({ unread: 2, read: 2, archived: 1, total: 5 })
     expect(ws.getUnreadInboxSummary().bySender).toEqual({ 'agent-1': 1, 'agent-2': 1 })
-    ws.updateInboxStatus(ids[0], 'unread')
+    ws.updateInboxStatus([ids[0]], 'unread')
+  })
+
+  it('readInbox pages every status, newest first, without original_message', () => {
+    const withOriginal = ws.addToInbox({ from: 'agent-3', status: 'archived', content: 'f', received_at: 2000, original_message: '{"raw":1}' })
+    try {
+      const page = ws.readInbox(undefined, 3, false)
+      expect(page.map(m => m.id)).toEqual([withOriginal, ids[4], ids[3]])
+      expect(page[0].original_message).toBeUndefined()
+      expect(ws.readInbox(undefined, 1, true)[0].original_message).toBe('{"raw":1}')
+    } finally {
+      ws.deleteInboxMessage(withOriginal)
+    }
+  })
+
+  it('a batch status change is one data-change signal', () => {
+    const scopes: string[] = []
+    ws.setOnDataChangeCallback(scope => scopes.push(scope))
+    try {
+      ws.updateInboxStatus(ids.slice(0, 3), 'read')
+      ws.updateInboxStatus([], 'read')
+      expect(ws.getInboxCounts()).toEqual({ unread: 0, read: 4, archived: 1, total: 5 })
+      expect(scopes).toEqual(['inbox'])
+      ws.updateInboxStatus(ids.slice(0, 3), 'unread')
+    } finally {
+      ws.setOnDataChangeCallback(null)
+    }
   })
 })
 

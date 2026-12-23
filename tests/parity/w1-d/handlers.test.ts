@@ -59,13 +59,13 @@ const providerAndLists: ParityScenario = {
     // The open file comes first, then the tracked folder; values never.
     const sources = { knownFiles: [agent1.filePath], trackedDirs: [ctx.env.agentsDir] }
     const mcp = await ctx.invoke<Res>(IPC.MCP_CREDENTIAL_LIST_FILES, { serverName: 'acme' })
-    expect(mcp).toEqual(listMcpCredentialFiles({ serverName: 'acme' }, sources))
+    expect(mcp).toEqual(await listMcpCredentialFiles({ serverName: 'acme' }, sources))
     expect(mcp.files).toEqual([{ filePath: agent2.filePath, fileName: 'agent-2.adf', hasCredentials: true, populatedKeys: ['API_KEY'] }])
     const adapters = await ctx.invoke<Res>(IPC.ADAPTER_CREDENTIAL_LIST_FILES, { adapterType: 'telegram' })
-    expect(adapters).toEqual(listAdapterCredentialFiles('telegram', sources))
+    expect(adapters).toEqual(await listAdapterCredentialFiles('telegram', sources))
     expect((adapters.files as unknown[]).length).toBe(1)
     const providers = await ctx.invoke<Res>(IPC.PROVIDER_CREDENTIAL_LIST_FILES, { providerId: MOCK_PROVIDER_ID })
-    expect(providers).toEqual(listProviderCredentialFiles(MOCK_PROVIDER_ID, sources))
+    expect(providers).toEqual(await listProviderCredentialFiles(MOCK_PROVIDER_ID, sources))
     expect((providers.files as Array<{ fileName: string }>).map((f) => f.fileName).sort()).toEqual(['agent-2.adf'])
     expect(JSON.stringify([mcp, adapters, providers])).not.toMatch(/secret/)
     expect(await ctx.invoke<Res>(IPC.MCP_CREDENTIAL_LIST_FILES, { serverName: '' })).toEqual({ files: [] })

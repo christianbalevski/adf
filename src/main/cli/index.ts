@@ -4,7 +4,7 @@
 import { createInterface } from 'readline'
 import { readFileSync } from 'fs'
 import { basename } from 'path'
-import { runPair, runRemotes, type PairIo } from './pair'
+import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
 import { stdinPrompt, type LinePrompt } from './prompt'
 import { DEFAULT_DAEMON_URL, isLocalDaemonUrl, localProofHeaders, loopbackPort, resolveDaemonToken, resolveDaemonUrl, tunnelTokenHint } from './daemon-url'
@@ -319,6 +319,8 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
       case 'new':
         return await newAgent(io, options, args)
       case 'pair': {
+        // Loaded here and for remotes: it brings in mDNS discovery, which no other command needs.
+        const { runPair } = await import('./pair')
         const prompt = io.prompt ? null : stdinPrompt()
         try {
           return await runPair(args, { fetch: io.fetch, stdout: io.stdout, stderr: io.stderr, prompt: io.prompt ? ((q) => (io.prompt as NonNullable<CliIo['prompt']>)(q)) : ((q) => (prompt as LinePrompt).ask(q)), ...(io.discover ? { discover: io.discover } : {}), ...(io.sleep ? { sleep: io.sleep } : {}), ...(io.env ? { env: io.env } : {}) })
@@ -327,7 +329,7 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
         }
       }
       case 'remotes':
-        return await runRemotes(args, { stdout: io.stdout, stderr: io.stderr, ...(io.env ? { env: io.env } : {}) }, options.json)
+        return await (await import('./pair')).runRemotes(args, { stdout: io.stdout, stderr: io.stderr, ...(io.env ? { env: io.env } : {}) }, options.json)
       default:
         io.stderr(`Unknown command: ${command}\n\n${usage()}\n`)
         return 2
@@ -1707,7 +1709,7 @@ Daemon:
                                   (this machine only; other computers get a
                                   device token: daemon devices add / pair)
   daemon remote on|off|status    Remote access (live, no restart); also
-                                  trust|untrust, serve on|off
+                                  trust|untrust, serve on [--https-port <n>]|off
   daemon devices [list|add <label>|revoke <id|label>]
                                   Computers with a device token
   daemon pair                    Open a pairing window and show its code

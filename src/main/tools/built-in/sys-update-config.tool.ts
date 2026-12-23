@@ -479,12 +479,6 @@ export class SysUpdateConfigTool implements Tool {
       }
     }
 
-    if (path === 'model.temperature') {
-      if (typeof value !== 'number' || value < 0 || value > 2) {
-        return 'model.temperature must be a number between 0 and 2'
-      }
-    }
-
     if (path === 'logging.default_level') {
       const valid = ['debug', 'info', 'warn', 'error']
       if (typeof value !== 'string' || !valid.includes(value)) {

@@ -11,7 +11,7 @@
  * in through AgentVitalsDeps so the module is testable without Electron.
  */
 
-import { promises as fsp, statSync } from 'fs'
+import { promises as fsp } from 'fs'
 import { AdfDatabase } from '../adf/adf-database'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { canonicalizePath, containsPath } from '../utils/tracked-paths'
@@ -63,6 +63,7 @@ export interface AgentVitalsDeps {
   getLiveMeshAgents(): MeshAgentStatus[]
   getTrackedDirectories(): string[]
   getMaxScanDepth(): number
+  /** The .adf files under one tracked root, as canonical paths (scanAdfFiles). */
   listAdfFiles(dir: string, maxDepth: number): Promise<string[]>
   /** Live executor's context gauge, undefined when the agent is not running. */
   getContextGauge(filePath: string): { tokens: number; threshold: number } | undefined
@@ -71,12 +72,19 @@ export interface AgentVitalsDeps {
   /** Running executors' display states. Later entries win (foreground last). */
   getLiveExecStates(): Array<{ filePath: string; state: AgentState }>
   /** Workspaces already open in this process. Later entries win (foreground last). */
-  getOpenWorkspaces(): Array<{ filePath: string; workspace: VitalsWorkspace }>
+  getOpenWorkspaces(): Array<{
+    filePath: string
+    workspace: VitalsWorkspace
+    getConfig?: VitalsWorkspace['getAgentConfig']
+    changeStamp?(): string | null
+  }>
   getFleetLiveSnapshot?(): FleetLiveSnapshot
   now?(): number
 }
 
 export interface FleetLiveSnapshot {
+  /** Reuse the realpaths already resolved for this poll's context gauges. */
+  canonicalPaths?: Map<string, string>
   meshAgents: MeshAgentStatus[]
   liveExecStates: ReturnType<AgentVitalsDeps['getLiveExecStates']>
   openWorkspaces: ReturnType<AgentVitalsDeps['getOpenWorkspaces']>
@@ -125,9 +133,13 @@ function parseDidHistory(raw: string | null): string[] {
  * one and every poll paid for a fresh readonly open (two opens plus a
  * TRUNCATE checkpoint) of a database already held in memory.
  */
-export function liveFleetMeta(workspace: Pick<VitalsWorkspace, 'getAgentConfig' | 'getMeta'>): FleetMeta | null {
+export function liveFleetMeta(
+  workspace: Pick<VitalsWorkspace, 'getAgentConfig' | 'getMeta'>,
+  getConfig?: VitalsWorkspace['getAgentConfig'],
+): FleetMeta | null {
   try {
-    const config = workspace.getAgentConfig()
+    // Config changes rarely, but status and identity metadata change independently.
+    const config = getConfig ? getConfig() : workspace.getAgentConfig()
     return {
       handle: workspace.getMeta('adf_handle') || config?.handle || null,
       name: workspace.getMeta('adf_name') || config?.name || null,
@@ -736,6 +748,26 @@ const DAY_SCAN_CHUNK = 2_000
 export const FORCE_MIN_INTERVAL_MS = 2_000
 
 export class AgentVitalsService {
+  // Open files can change through either this connection or another writer.
+  // A missing stamp (including during a transaction) always forces a read.
+  private readonly liveMeta = new WeakMap<VitalsWorkspace, { stamp: string; meta: FleetMeta }>()
+
+  private readLiveMeta(agent: FleetLiveSnapshot['openWorkspaces'][number]): FleetMeta | null {
+    const { workspace, getConfig } = agent
+    try {
+      const stamp = agent.changeStamp?.()
+      if (stamp == null) return liveFleetMeta(workspace, getConfig)
+      const cached = this.liveMeta.get(workspace)
+      if (cached?.stamp === stamp) return cached.meta
+      const meta = liveFleetMeta(workspace, getConfig)
+      if (meta) this.liveMeta.set(workspace, { stamp, meta })
+      return meta
+    } catch {
+      // A workspace can close during an asynchronous directory scan.
+      return liveFleetMeta(workspace, getConfig)
+    }
+  }
+
   // Ghost metadata cache, keyed by file path. Two jobs:
   // 1. Perf — the 5s fleet poll would otherwise open every offline agent's
   //    SQLite each cycle; unchanged mtime serves from memory.
@@ -770,10 +802,10 @@ export class AgentVitalsService {
     return this.deps.now ? this.deps.now() : Date.now()
   }
 
-  peekFleetMetaCached(filePath: string): FleetMeta | null {
+  async peekFleetMetaCached(filePath: string): Promise<FleetMeta | null> {
     let mtimeMs: number
     try {
-      mtimeMs = statSync(filePath).mtimeMs
+      mtimeMs = (await fsp.stat(filePath)).mtimeMs
     } catch {
       this.fleetMetaCache.delete(filePath) // file gone — genuine removal
       return null
@@ -795,7 +827,7 @@ export class AgentVitalsService {
   async getFleetStatus(liveSnapshot = this.deps.getFleetLiveSnapshot?.()): Promise<FleetStatusResult> {
     const deps = this.deps
     const running = deps.isMeshRunning()
-    const paths = new Map<string, string>()
+    const paths = liveSnapshot?.canonicalPaths ?? new Map<string, string>()
     const canonical = (filePath: string): string => {
       const cached = paths.get(filePath)
       if (cached !== undefined) return cached
@@ -850,19 +882,19 @@ export class AgentVitalsService {
     // file whose mtime is changing under it anyway.
     const liveExecStates = new Map<string, AgentState>()
     for (const s of liveSnapshot?.liveExecStates ?? deps.getLiveExecStates()) liveExecStates.set(canonical(s.filePath), s.state)
-    const liveWorkspaces = new Map<string, VitalsWorkspace>()
-    for (const w of liveSnapshot?.openWorkspaces ?? deps.getOpenWorkspaces()) liveWorkspaces.set(canonical(w.filePath), w.workspace)
+    const liveWorkspaces = new Map<string, FleetLiveSnapshot['openWorkspaces'][number]>()
+    for (const w of liveSnapshot?.openWorkspaces ?? deps.getOpenWorkspaces()) liveWorkspaces.set(canonical(w.filePath), w)
 
     for (const { dir } of trackedDirs) {
-      const filePaths = await deps.listAdfFiles(dir, maxDepth)
-      for (const filePath of filePaths) {
-        const canon = canonical(filePath)
-        if (seen.has(canon)) continue
-        seen.add(canon)
-        const openWorkspace = liveWorkspaces.get(canon)
-        const meta = (openWorkspace ? liveFleetMeta(openWorkspace) : null) ?? this.peekFleetMetaCached(filePath)
+      // Listed paths are canonical already.
+      for (const filePath of await deps.listAdfFiles(dir, maxDepth)) {
+        paths.set(filePath, filePath)
+        if (seen.has(filePath)) continue
+        seen.add(filePath)
+        const liveAgent = liveWorkspaces.get(filePath)
+        const meta = (liveAgent ? this.readLiveMeta(liveAgent) : null) ?? await this.peekFleetMetaCached(filePath)
         if (!meta) continue
-        const live = liveExecStates.get(canon)
+        const live = liveExecStates.get(filePath)
         const isLive = live !== undefined && live !== 'off'
         const ctx = isLive ? contextGauge(filePath) : undefined
         agents.push({
@@ -876,7 +908,7 @@ export class AgentVitalsService {
           state: isLive ? live : 'off',
           status: meta.status ?? undefined,
           model: meta.model ?? undefined,
-          trackedDirRoot: findGhostTrackedDirRoot(canon),
+          trackedDirRoot: findGhostTrackedDirRoot(filePath),
           createdAt: meta.createdAt ?? undefined,
           participating: false,
           online: isLive,
@@ -885,22 +917,24 @@ export class AgentVitalsService {
         })
       }
     }
+    // Files that left the tracked folders.
+    for (const filePath of this.fleetMetaCache.keys()) if (!seen.has(filePath)) this.fleetMetaCache.delete(filePath)
 
     // Status age — when the current status line was first observed. adf_meta
     // has no timestamps, so this is poll-observation memory: good enough for
     // the "now / 4m / 1h" chip, resets on app restart.
     const now = this.now()
+    const withStatus = new Set<string>()
     for (const a of agents) {
-      if (!a.status) {
-        this.statusSinceMap.delete(a.filePath)
-        continue
-      }
+      if (!a.status) continue
+      withStatus.add(a.filePath)
       const prev = this.statusSinceMap.get(a.filePath)
       if (!prev || prev.value !== a.status) {
         this.statusSinceMap.set(a.filePath, { value: a.status, since: now })
       }
       a.statusSince = this.statusSinceMap.get(a.filePath)!.since
     }
+    for (const filePath of this.statusSinceMap.keys()) if (!withStatus.has(filePath)) this.statusSinceMap.delete(filePath)
 
     this.lastFleet = agents
     this.lastFleetAt = now

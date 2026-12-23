@@ -3,6 +3,7 @@ import { requestSettingsRuntime } from '../../stores/settings-runtime.store'
 import { AgentCommandsSection } from './AgentCommandsSection'
 import { AGENT_COMMANDS_SECTION_LOCK, agentCommandsSaveError } from './agent-commands-config'
 import { useState, useEffect, useCallback, useRef, createContext, useContext } from 'react'
+import { shallow } from 'zustand/shallow'
 import { useAgentStore } from '../../stores/agent.store'
 import { useComputeSetupStore } from '../../stores/compute-setup.store'
 import { useAppStore } from '../../stores/app.store'
@@ -12,7 +13,8 @@ import { useTrackedDirsStore } from '../../stores/tracked-dirs.store'
 import { useRowKeys, useRowKeysGroup } from '../../hooks/useRowKeys'
 import { START_IN_STATES, MESSAGING_MODES, VISIBILITY_VALUES, LOG_LEVELS, CODE_EXECUTION_DEFAULTS, META_PROTECTION_LEVELS, TABLE_PROTECTION_LEVELS, RECOVERY_DEFAULTS, BUILT_IN_TOOLS, hasLoopGoal } from '../../../shared/types/adf-v02.types'
 import type { AgentConfig as AgentConfigType, AdfProviderConfig, StartInState, ToolDeclaration, McpServerStatus, McpServerLogEntry, TriggerTypeV3, TriggerConfig, TriggerTarget, TriggerFilter, TriggersConfigV3, TriggerScopeV3, ServingApiRoute, WsConnectionConfig, UmbilicalTapConfig, CodeExecutionConfig, CodeExecutionPackage, MetaProtectionLevel, TableProtectionLevel, StreamBindingDeclaration, StreamBindTcpAllowRule, LoopConfig, ModelConfig } from '../../../shared/types/adf-v02.types'
-import type { ReasoningEffort } from '../../../shared/types/provider.types'
+import { ReasoningLevelSelect, takesReasoningBudget } from './ReasoningLevelSelect'
+import { useProviderModels } from '../../hooks/useProviderModels'
 import { buildMcpServerConfigFromRegistration } from '../../../shared/utils/mcp-config'
 import { agentServerPlacement, allowHostPatch, allowHostTip, serverSourceIdentity, type McpLocation, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
 import { HOST_ACCESS_CONFIRM, useConfirm } from '../common/ConfirmDialog'
@@ -21,6 +23,7 @@ import { Dialog } from '../common/Dialog'
 import { ContextMenu, type ContextMenuItem } from '../common/ContextMenu'
 import { IconPicker } from '../common/IconPicker'
 import { Tooltip } from '../common/Tooltip'
+import { createBatchedRefresh } from '../../utils/agent-files'
 import { pickAgentIcon } from '../../../shared/constants/agent-icons'
 import { loopColor } from '../../utils/loop-color'
 import { grantableLoopTools, newLoop, newLoopBlocker } from '../../utils/new-loop'
@@ -220,7 +223,7 @@ import { useMcpRegistryStore } from '../../stores/mcp-registry.store'
 import { OpenAgentRuntimeProvider } from '../settings/settings-runtime'
 import { AgentProvidersList, ModelIdField, ProviderOptions, runtimeDefaultLabel } from './AgentProviders'
 import { useRuntime } from '../../stores/runtimes.store'
-import { meshWebsiteUrl } from '../../../shared/utils/agent-website-url'
+import { runtimeWebsiteUrl } from '../../utils/runtime-website-link'
 import { openApi, openSliceRuntime, useOpenRuntime } from '../../utils/runtime-api'
 
 // The config caches, one set per runtime (utils/config-caches.ts). Re-exported: SettingsPage busts them.
@@ -730,7 +733,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
   const [newMetaKey, setNewMetaKey] = useState('')
   const [newMetaValue, setNewMetaValue] = useState('')
   const [newMetaProtection, setNewMetaProtection] = useState<MetaProtectionLevel>('none')
-  const [localTables, setLocalTables] = useState<Array<{ name: string; row_count: number }>>([])
+  const [localTableNames, setLocalTableNames] = useState<string[]>([])
   const [newProtectedTable, setNewProtectedTable] = useState('')
   const [newTableProtection, setNewTableProtection] = useState<TableProtectionLevel>('append_only')
   const [missingPackages, setMissingPackages] = useState<CodeExecutionPackage[]>([])
@@ -868,15 +871,21 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
     if (template) return
     const fetchLocalTables = () => {
       openApi()?.listLocalTables().then((res) => {
-        setLocalTables((res?.tables ?? []).filter((table) => table.name.startsWith('local_')))
+        const names = (res?.tables ?? []).map((table) => table.name).filter((name) => name.startsWith('local_'))
+        // Every db_execute signals 'tables'; only a created or dropped table changes the picker.
+        setLocalTableNames((prev) => (shallow(prev, names) ? prev : names))
       })
     }
     fetchLocalTables()
     // Live refresh when the agent creates/drops tables while this panel is open
+    const refresh = createBatchedRefresh(fetchLocalTables, 300)
     const unsubscribe = openApi()?.onWorkspaceDataChanged?.(({ scope }) => {
-      if (scope === 'tables') fetchLocalTables()
+      if (scope === 'tables') refresh.trigger()
     })
-    return () => unsubscribe?.()
+    return () => {
+      refresh.cancel()
+      unsubscribe?.()
+    }
   }, [filePath, openRuntime])
 
   // Fetch known agents from the mesh for the allow/block list DID picker
@@ -1336,7 +1345,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
     .filter(([, protection]) => protection && protection !== 'none')
     .sort(([a], [b]) => a.localeCompare(b)) as Array<[string, Exclude<TableProtectionLevel, 'none'>]>
   const protectedTableNames = new Set(tableProtectionEntries.map(([table]) => table))
-  const availableTablesForProtection = localTables.filter((table) => !protectedTableNames.has(table.name))
+  const availableTablesForProtection = localTableNames.filter((name) => !protectedTableNames.has(name))
 
   return (
     <TemplateModeContext.Provider value={!!template}>
@@ -1610,72 +1619,14 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
           </Field>
           <Field
             label="Reasoning"
-            hint={'Thinking effort, mapped per provider (Anthropic token budget; OpenRouter/OpenAI effort). Displayed traces are provider-side summaries, not full reasoning.\n\nSome models always produce reasoning tokens and can’t have it disabled — when set to Off, their reasoning is still captured and shown (never hidden).'}
+            hint={'Levels are the selected model’s own, as its provider lists them, and are sent as stored. A level the model does not list stays selected and is marked. When the model’s levels are unknown, type any level. Displayed traces are provider-side summaries, not full reasoning.\n\nSome models always produce reasoning tokens and can’t have it disabled — when set to Off, their reasoning is still captured and shown (never hidden).'}
           >
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-center gap-2">
-                <select
-                  value={local.model.reasoning?.effort ?? (local.model.reasoning ? 'medium' : '')}
-                  onChange={(e) => {
-                    const v = e.target.value
-                    const next = v
-                      ? { ...local.model.reasoning, enabled: true, effort: v as ReasoningEffort }
-                      : undefined
-                    save({ ...local, model: { ...local.model, thinking_budget: undefined, reasoning: next } })
-                  }}
-                  className="field-input"
-                >
-                  <option value="">Off</option>
-                  <option value="minimal">Minimal</option>
-                  <option value="low">Low</option>
-                  <option value="medium">Medium</option>
-                  <option value="high">High</option>
-                  <option value="xhigh">X-High</option>
-                </select>
-                <span className="text-[10px] text-[var(--adf-ui-text-subtle)]">effort</span>
-              </div>
-              {local.model.reasoning && (
-                <>
-                  <div className="flex items-center gap-2">
-                    <NumberInput
-                      min={0}
-                      step={1024}
-                      value={local.model.reasoning.max_tokens ?? 0}
-                      onChange={(v) =>
-                        save({
-                          ...local,
-                          model: { ...local.model, reasoning: { ...local.model.reasoning, enabled: true, max_tokens: v > 0 ? v : undefined } }
-                        })
-                      }
-                      className="field-input w-24"
-                    />
-                    <span className="text-[10px] text-[var(--adf-ui-text-subtle)]">max tokens (0 = derive from effort)</span>
-                  </div>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={local.model.reasoning.exclude ?? false}
-                      onChange={(e) =>
-                        save({ ...local, model: { ...local.model, reasoning: { ...local.model.reasoning, exclude: e.target.checked } } })
-                      }
-                      className="accent-blue-500"
-                    />
-                    <span className="text-[10px] text-neutral-500 dark:text-neutral-400">Exclude reasoning from response</span>
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={local.model.reasoning.preserve ?? false}
-                      onChange={(e) =>
-                        save({ ...local, model: { ...local.model, reasoning: { ...local.model.reasoning, preserve: e.target.checked } } })
-                      }
-                      className="accent-blue-500"
-                    />
-                    <span className="text-[10px] text-neutral-500 dark:text-neutral-400">Preserve reasoning across tool calls (OpenRouter)</span>
-                  </label>
-                </>
-              )}
-            </div>
+            <ReasoningField
+              model={local.model}
+              providerType={((local.providers ?? []).find((p) => p.id === local.model.provider) ?? providers.find((p) => p.id === local.model.provider))?.type}
+              filePath={carriedFilePath(local.model.provider)}
+              onChange={(model) => save({ ...local, model })}
+            />
           </Field>
           <Field
             label="Multimodal"
@@ -1709,14 +1660,20 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
             </div>
           </Field>
           {(() => {
-            const temperature = local.model.temperature ?? 0.7
+            // Temperature is not an app default: the input shows only when the
+            // file stores one (sent as stored), so it can be changed or removed.
+            const temperature = local.model.temperature ?? null
             const maxTokens = local.model.max_tokens ?? 0
             const paramCount = (local.model.params ?? []).length
-            // Opens by itself when anything differs from the defaults, so a
-            // changed value is never hidden behind the fold.
-            const nonDefault = temperature !== 0.7 || maxTokens !== 0 || paramCount > 0
+            // Opens by itself when anything is set, so a stored value is never
+            // hidden behind the fold.
+            const nonDefault = temperature != null || maxTokens !== 0 || paramCount > 0
             const open = advancedOpen?.file === filePath ? advancedOpen.open : nonDefault
-            const summary = [`temp ${temperature}`, `max ${maxTokens === 0 ? 'model default' : maxTokens.toLocaleString()}`, `${paramCount} param${paramCount === 1 ? '' : 's'}`].join(' · ')
+            const summary = [
+              ...(temperature != null ? [`temp ${temperature}`] : []),
+              `output limit ${maxTokens === 0 ? 'none' : maxTokens.toLocaleString()}`,
+              `${paramCount} param${paramCount === 1 ? '' : 's'}`,
+            ].join(' · ')
             return (
           <div>
             <button
@@ -1732,20 +1689,30 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
             {open && (
             <div className="mt-1.5 space-y-2 pl-4">
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[11px] text-neutral-500 dark:text-neutral-400">
+                {temperature != null && (
+                  <label className="flex items-center gap-1.5 whitespace-nowrap">
+                    Temperature
+                    <NumberInput
+                      float
+                      min={0}
+                      max={2}
+                      step={0.1}
+                      value={temperature}
+                      onChange={(v) => save({ ...local, model: { ...local.model, temperature: v } })}
+                      className="field-input !h-6 !px-1.5 !text-[11px] !w-14"
+                    />
+                    <button
+                      type="button"
+                      aria-label="Remove temperature"
+                      onClick={() => save({ ...local, model: { ...local.model, temperature: undefined } })}
+                      className="text-xs text-red-400 hover:text-red-600 px-0.5"
+                    >
+                      &times;
+                    </button>
+                  </label>
+                )}
                 <label className="flex items-center gap-1.5 whitespace-nowrap">
-                  Temperature
-                  <NumberInput
-                    float
-                    min={0}
-                    max={2}
-                    step={0.1}
-                    value={temperature}
-                    onChange={(v) => save({ ...local, model: { ...local.model, temperature: v } })}
-                    className="field-input !h-6 !px-1.5 !text-[11px] !w-14"
-                  />
-                </label>
-                <label className="flex items-center gap-1.5 whitespace-nowrap">
-                  Max tokens
+                  Output limit
                   <NumberInput
                     min={0}
                     step={256}
@@ -3640,10 +3607,8 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                   className="min-w-0 w-full px-2 py-1 text-xs border border-neutral-300 dark:border-neutral-600 dark:bg-neutral-700 dark:text-neutral-100 rounded-md focus:outline-none focus:border-blue-400"
                 >
                   <option value="">Select local table</option>
-                  {availableTablesForProtection.map((table) => (
-                    <option key={table.name} value={table.name}>
-                      {table.name} ({table.row_count})
-                    </option>
+                  {availableTablesForProtection.map((name) => (
+                    <option key={name} value={name}>{name}</option>
                   ))}
                 </select>
                 <select
@@ -4236,7 +4201,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
           {/* URL preview */}
           {meshServerStatus.running && (() => {
             const derivedHandle = local.handle || (filePath ? filePath.replace(/.*[\\/]/, '').replace(/\.adf$/, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') : 'agent')
-            const url = meshWebsiteUrl(meshServerStatus, `/agents/${encodeURIComponent(derivedHandle)}`, runtime?.kind === 'remote' ? runtime.url : null)
+            const url = runtimeWebsiteUrl(meshServerStatus, `/agents/${encodeURIComponent(derivedHandle)}`, runtime?.kind === 'remote' ? runtime.url : null)
             return (
               <div className="mt-1">
                 <label className="block text-xs text-neutral-500 dark:text-neutral-400 mb-0.5">Endpoint URL</label>
@@ -6049,6 +6014,76 @@ function Section({
         // Locked means the agent's own config edits are refused here; the
         // owner still edits. The header badge says so — nothing is disabled.
         <div className="space-y-2 mt-2">{children}</div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * The Reasoning field: the selected model's own levels (ReasoningLevelSelect),
+ * the token budget when the model may take one (or one is stored, so it can be
+ * cleared), and the exclude/preserve switches.
+ */
+function ReasoningField({ model, providerType, filePath, onChange }: {
+  model: ModelConfig
+  /** The provider's type, when known: level-only types get no budget input. */
+  providerType?: string
+  /** The agent file, when the provider is stored on it. */
+  filePath?: string
+  onChange: (model: ModelConfig) => void
+}) {
+  const { reasoning: levelsByModel } = useProviderModels(model.provider || undefined, filePath)
+  const levels = levelsByModel?.[model.model_id]
+  const reasoning = model.reasoning
+  const setReasoning = (next: ModelConfig['reasoning']) => onChange({ ...model, thinking_budget: undefined, reasoning: next })
+  return (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex items-center gap-2">
+        <ReasoningLevelSelect
+          levels={levels}
+          value={reasoning?.effort}
+          enabled={!!reasoning}
+          onChange={(level) => {
+            // '' = on with no level: the provider's default, or a token budget alone.
+            setReasoning(level === null ? undefined : { ...reasoning, enabled: true, effort: level || undefined })
+          }}
+        />
+        <span className="text-[10px] text-[var(--adf-ui-text-subtle)]">level</span>
+      </div>
+      {reasoning && (
+        <>
+          {/* A stored budget stays visible so it can be cleared after a model switch. */}
+          {(takesReasoningBudget(levels, providerType) || reasoning.max_tokens != null) && (
+            <div className="flex items-center gap-2">
+              <NumberInput
+                min={0}
+                step={1024}
+                value={reasoning.max_tokens ?? 0}
+                onChange={(v) => setReasoning({ ...reasoning, enabled: true, max_tokens: v > 0 ? v : undefined })}
+                className="field-input w-24"
+              />
+              <span className="text-[10px] text-[var(--adf-ui-text-subtle)]">reasoning budget, tokens (0 = not set)</span>
+            </div>
+          )}
+          <label className="flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={reasoning.exclude ?? false}
+              onChange={(e) => setReasoning({ ...reasoning, exclude: e.target.checked })}
+              className="accent-blue-500"
+            />
+            <span className="text-[10px] text-neutral-500 dark:text-neutral-400">Exclude reasoning from response</span>
+          </label>
+          <label className="flex items-center gap-1.5 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={reasoning.preserve ?? false}
+              onChange={(e) => setReasoning({ ...reasoning, preserve: e.target.checked })}
+              className="accent-blue-500"
+            />
+            <span className="text-[10px] text-neutral-500 dark:text-neutral-400">Preserve reasoning across tool calls (OpenRouter)</span>
+          </label>
+        </>
       )}
     </div>
   )

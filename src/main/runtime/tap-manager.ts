@@ -31,6 +31,7 @@ import { loadLambdaSource } from './ts-transpiler'
 import { emitUmbilicalEvent } from './emit-umbilical'
 import { compileUmbilicalFilter, type UmbilicalEventFilter } from './umbilical-filter'
 import { MAX_QUEUE_DEPTH } from './system-dispatch-limits'
+import { liveExecutionTimeout } from './live-execution-timeout'
 
 interface ActiveTap {
   config: UmbilicalTapConfig
@@ -198,13 +199,6 @@ export class TapManager {
     if (this.disposed) return
     const sandboxId = `${this.agentId}:tap:${tap.config.name}`
     const lambdaSource = `lambda:${tap.config.lambda}`
-    const wrappedCode = `${tap.code}
-
-if (typeof ${tap.fnName} === "function") {
-  return await ${tap.fnName}(${JSON.stringify(event)});
-} else {
-  throw new Error("Tap lambda function ${tap.fnName} not found in ${tap.filePath}");
-}`
     // Authorization is bound to the tap's source file for every call this
     // dispatch makes — without this the tap would inherit whatever auth flag
     // some other entry point happened to leave on the shared handler.
@@ -217,13 +211,14 @@ if (typeof ${tap.fnName} === "function") {
       isAuthorized: fileAuthorized
     }
 
-    const timeout = this.workspace.getAgentConfig().limits?.execution_timeout_ms
-
     const start = performance.now()
     emitTapLifecycle('lambda.started', this.agentId, lambdaSource, tap)
     const result = await withSource(lambdaSource, this.agentId, () =>
-      this.codeSandboxService.execute(sandboxId, wrappedCode, timeout, onAdfCall, toolConfig,
-        { handlerAuthorized: fileAuthorized, agent: this.agentId })
+      this.codeSandboxService.execute(sandboxId, tap.code, liveExecutionTimeout(this.workspace)(), onAdfCall, toolConfig, {
+        handlerAuthorized: fileAuthorized,
+        agent: this.agentId,
+        call: { fn: tap.fnName, arg: event, missing: `Tap lambda function ${tap.fnName} not found in ${tap.filePath}` },
+      })
     )
     const durationMs = +(performance.now() - start).toFixed(2)
     if (result.error) {

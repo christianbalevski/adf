@@ -59,7 +59,7 @@ const ResizableImage = Image.extend({
   }
 })
 
-/** Intercept double-clicks on <a> tags: adf-file:// opens in editor tab, http(s) opens externally. */
+/** Browser Studio owns file links. Never hand its custom scheme to the device. */
 const LinkClickHandler = Extension.create<{ openWebsite: (href: string) => void }>({
   name: 'adfLinkClickHandler',
   // Handle runtime-relative links before StarterKit's browser-origin opener.
@@ -71,7 +71,13 @@ const LinkClickHandler = Extension.create<{ openWebsite: (href: string) => void 
         props: {
           handleClick: (_view, _pos, event) => {
             const href = (event.target as HTMLElement).closest('a[href]')?.getAttribute('href')
-            if (!href || !isRuntimeWebsiteLink(href)) return false
+            if (!href) return false
+            if (isAdfFileUrl(href) && window.adfApi?.platform === 'web') {
+              event.preventDefault()
+              if (event.detail <= 1) void openAdfFileLink(href)
+              return true
+            }
+            if (!isRuntimeWebsiteLink(href)) return false
             event.preventDefault()
             if (event.detail <= 1) this.options.openWebsite(href)
             return true
@@ -88,7 +94,7 @@ const LinkClickHandler = Extension.create<{ openWebsite: (href: string) => void 
 
             if (isAdfFileUrl(href)) {
               event.preventDefault()
-              openAdfFileLink(href)
+              if (window.adfApi?.platform !== 'web') void openAdfFileLink(href)
               return true
             }
 

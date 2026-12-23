@@ -1,4 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createProvider } from '../../../src/main/providers/provider-factory'
+import { createGrokSubscriptionProvider } from '../../../src/main/providers/grok-subscription'
+import type { ProviderConfig } from '../../../src/shared/types/ipc.types'
+import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 
 /**
  * openai-compatible backends (llama.cpp, LM Studio, vLLM, proxies, xAI) only
@@ -6,21 +10,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
  * every streaming turn reports zero usage and the runtime falls back to a
  * char-based estimate — which blinds the auto-compact gate.
  */
-
-const captured: Array<Record<string, unknown>> = []
-
-vi.mock('@ai-sdk/openai-compatible', () => ({
-  createOpenAICompatible: (options: Record<string, unknown>) => {
-    captured.push(options)
-    const provider = (modelId: string) => ({ modelId, specificationVersion: 'v3' })
-    return provider
-  }
-}))
-
-import { createProvider } from '../../../src/main/providers/provider-factory'
-import { createGrokSubscriptionProvider } from '../../../src/main/providers/grok-subscription'
-import type { ProviderConfig } from '../../../src/shared/types/ipc.types'
-import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 
 function agent(params?: Array<{ key: string; value: string }>): AgentConfig {
   return {
@@ -39,64 +28,47 @@ const localProvider: ProviderConfig = {
 
 const settings = { getProvider: (id: string) => (id === 'local' ? localProvider : undefined) }
 
+let bodies: Array<Record<string, unknown>>
+
 beforeEach(() => {
-  captured.length = 0
+  bodies = []
+  // A 400 is final (no SDK retry): each call sends exactly one request.
+  vi.stubGlobal('fetch', vi.fn(async (_input: unknown, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)))
+    return new Response(JSON.stringify({ error: { message: 'captured' } }), {
+      status: 400, headers: { 'content-type': 'application/json' },
+    })
+  }))
 })
 
 afterEach(() => {
-  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
 })
+
+const streamTurn = { messages: [{ role: 'user' as const, content: 'hi' }], onTextDelta: () => {} }
 
 describe('openai-compatible providers request streaming usage', () => {
-  it('sets includeUsage on the pooled custom provider', () => {
-    createProvider(agent(), settings)
-    expect(captured.length).toBeGreaterThan(0)
-    expect(captured[captured.length - 1].includeUsage).toBe(true)
+  it('sets include_usage on the pooled custom provider', async () => {
+    await expect(createProvider(agent(), settings).createMessage(streamTurn)).rejects.toThrow()
+    expect(bodies[0].stream).toBe(true)
+    expect(bodies[0].stream_options).toEqual({ include_usage: true })
   })
 
-  it('sets includeUsage on the param-injected custom provider', () => {
-    createProvider(agent([{ key: 'top_k', value: '40' }, { key: 'seed', value: 'null' }]), settings)
-    const opts = captured[captured.length - 1]
-    expect(opts.includeUsage).toBe(true)
-    const transform = opts.transformRequestBody as (body: Record<string, unknown>) => Record<string, unknown>
-    expect(transform({ seed: 0, top_k: 30, stream: true })).toEqual({ top_k: 40, stream: true })
+  it('sets include_usage on the param-injected custom provider, and applies the params', async () => {
+    const provider = createProvider(agent([{ key: 'top_k', value: '40' }, { key: 'seed', value: '' }]), settings)
+    await expect(provider.createMessage(streamTurn)).rejects.toThrow()
+    expect(bodies[0].stream_options).toEqual({ include_usage: true })
+    expect(bodies[0].top_k).toBe(40)
+    expect(bodies[0]).not.toHaveProperty('seed')
   })
 
-  it('sets includeUsage on the grok subscription provider', () => {
-    createGrokSubscriptionProvider({ getValidAccessToken: async () => 'token' }, { reasoning_effort: 'high' })
-    const opts = captured[captured.length - 1]
-    expect(opts.includeUsage).toBe(true)
-    const transform = opts.transformRequestBody as (body: Record<string, unknown>) => Record<string, unknown>
-    expect(transform({ reasoning_effort: 'low', stream: true })).toEqual({ reasoning_effort: 'high', stream: true })
-  })
-})
-
-describe('include_usage reaches the wire', () => {
-  it('emits stream_options.include_usage in the request body', async () => {
-    vi.resetModules()
-    vi.doUnmock('@ai-sdk/openai-compatible')
-    const { createOpenAICompatible } = await vi.importActual<
-      typeof import('@ai-sdk/openai-compatible')
-    >('@ai-sdk/openai-compatible')
-
-    let body: Record<string, unknown> | undefined
-    const provider = createOpenAICompatible({
-      name: 'probe',
-      baseURL: 'http://127.0.0.1:9/v1',
-      includeUsage: true,
-      fetch: (async (_input, init) => {
-        body = JSON.parse(String(init?.body))
-        throw new Error('captured')
-      }) as typeof globalThis.fetch
-    })
-
-    await expect(
-      provider('m').doStream({
-        prompt: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }]
-      } as never)
-    ).rejects.toThrow()
-
-    expect(body?.stream).toBe(true)
-    expect(body?.stream_options).toEqual({ include_usage: true })
+  it('sets include_usage on the grok subscription provider, and applies the params', async () => {
+    const { provider } = createGrokSubscriptionProvider({ getValidAccessToken: async () => 'token' }, { reasoning_effort: 'high' })
+    await expect(provider('grok-4.5').doStream({
+      prompt: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+      providerOptions: { xai: { reasoningEffort: 'low' } },
+    } as never)).rejects.toThrow()
+    expect(bodies[0].stream_options).toEqual({ include_usage: true })
+    expect(bodies[0].reasoning_effort).toBe('high')
   })
 })

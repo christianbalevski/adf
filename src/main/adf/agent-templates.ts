@@ -96,6 +96,9 @@ const TEMPLATE_META_KEYS = [
 const SEED_PATHS: readonly string[] = [...RESERVED_SEED_FILE_PATHS, 'skills-registry.json']
 
 /** Template note written on the migrated legacy snapshot ("My defaults"). */
+/** Settings flag: the shipped templates' old default temperature was cleared (once). */
+const SHIPPED_TEMPERATURE_CLEARED_KEY = 'shippedTemplatesTemperatureCleared'
+
 const MIGRATED_TEMPLATE_NOTE = 'Your previous Settings agent template, saved as a template file.'
 
 export type { ShippedTemplateId }
@@ -428,11 +431,15 @@ export class AgentTemplatesService {
    */
   ensureShipped(): void {
     mkdirSync(templatesDir(), { recursive: true })
+    const existing: string[] = []
     for (const shipped of SHIPPED_TEMPLATES) {
       const direct = templateFilePath(shipped.id)
       if (existsSync(direct)) {
         // A same-named file that is not ours stays untouched.
-        if (this.shippedMarker(direct) === shipped.id) this.repairShippedNotes(shipped.id, direct)
+        if (this.shippedMarker(direct) === shipped.id) {
+          this.repairShippedNotes(shipped.id, direct)
+          existing.push(direct)
+        }
         continue
       }
       // The stem being free does not mean the template is gone: a renamed one
@@ -441,6 +448,7 @@ export class AgentTemplatesService {
       const marked = this.findShipped(shipped.id)
       if (marked) {
         this.repairShippedNotes(shipped.id, marked)
+        existing.push(marked)
         continue
       }
       try {
@@ -449,7 +457,37 @@ export class AgentTemplatesService {
         console.warn(`[Templates] Could not create shipped template "${shipped.id}":`, err)
       }
     }
+    if (!this.deps.settings.get(SHIPPED_TEMPERATURE_CLEARED_KEY)) {
+      // Not short-circuited: each file gets its try; the flag waits for all.
+      const cleared = existing.map((path) => this.clearOldTemperature(path))
+      if (cleared.every(Boolean)) this.deps.settings.set(SHIPPED_TEMPERATURE_CLEARED_KEY, true)
+    }
     this.shippedEnsured = true
+  }
+
+  /**
+   * Shipped files written while 0.7 was the app's default temperature carry
+   * it, and every agent made from them inherited it. Drop it once (the caller
+   * gates on a settings flag): only an exact 0.7 goes, so a value the owner
+   * chose stays; a 0.7 chosen on purpose cannot be told apart and goes too.
+   */
+  private clearOldTemperature(path: string): boolean {
+    try {
+      const workspace = AdfWorkspace.open(path)
+      try {
+        const config = workspace.getAgentConfig()
+        if (config.model.temperature === 0.7) {
+          delete config.model.temperature
+          workspace.setAgentConfig(config)
+        }
+      } finally {
+        workspace.close()
+      }
+      return true
+    } catch (err) {
+      console.warn(`[Templates] Could not clear the old default temperature from ${path}:`, err)
+      return false
+    }
   }
 
   /**

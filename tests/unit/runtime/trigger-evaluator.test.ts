@@ -2035,6 +2035,24 @@ describe('file-change diff work', () => {
     expect(events[0]).toMatchObject({ event: { data: { diff: null } } })
   })
 
+  it('diffs a large file with a small edit: only the changed lines go through the LCS', () => {
+    const evaluator = new TriggerEvaluator(makeConfig({
+      on_file_change: makeTriggerConfig([makeTarget('system')]),
+    }))
+    const events = collectEvents(evaluator)
+    // 1500 x 1500 lines is over the LCS bound; the changed region is 1 x 1.
+    const before = Array.from({ length: 1500 }, (_, i) => `l${i}`)
+    const after = before.slice()
+    after[700] = 'changed'
+
+    evaluator.onFileChange('big.txt', 'modified', after.join('\n'), before.join('\n'))
+
+    expect((events[0] as AdfEventDispatch).event.data).toMatchObject({ diff: [
+      '--- a/big.txt', '+++ b/big.txt', '@@ -698,7 +698,7 @@',
+      ' l697', ' l698', ' l699', '-l700', '+changed', ' l701', ' l702', ' l703',
+    ].join('\n') })
+  })
+
   it('skips workspace reads when file-change triggers are disabled', () => {
     const evaluator = new TriggerEvaluator(makeConfig())
     const getFileMeta = vi.fn()

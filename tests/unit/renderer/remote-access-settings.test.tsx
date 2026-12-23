@@ -11,6 +11,7 @@
 import { describe, expect, it } from 'vitest'
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { studioLink, TailscaleStudio } from '../../../src/renderer/components/settings/TailscaleStudio'
 import {
   canAddDevice,
   changeOn,
@@ -83,6 +84,40 @@ const status = (over: Partial<RemoteAccessStatus> = {}): RemoteAccessStatus => (
 const device = (over: Partial<RemoteDevice> = {}): RemoteDevice => ({
   id: 'k3j9q2m7xa', label: 'agent-2 laptop', origin: 'paired', createdAt: '2026-10-18T09:12:03Z', createdBy: 'studio',
   lastSeenAt: null, lastSeenAddress: null, connected: false, connections: 0, sessions: 0, ...over,
+})
+
+describe('Browser Studio over Tailscale', () => {
+  const host = 'studio.example.ts.net'
+  const httpsUrl = 'https://' + host + ':9443'
+  const ready = status({
+    hostNames: [host],
+    networks: [{ kind: 'tailnet', id: 'test', allowed: true, label: 'Tailnet', osCategory: 'private', ifaces: [], addresses: [] }],
+    tailscale: { state: 'running', serve: 'on', httpsUrl, serveCommand: 'tailscale serve --bg --https=9443 7385' },
+  })
+  const render = (s: RemoteAccessStatus) => renderToStaticMarkup(<TailscaleStudio access={{
+    view: { available: true, status: s, error: null, unavailableReason: null, stopsWithStudio: false },
+    setView: () => {}, busy: false, message: null, now: 0, act: async () => {},
+  }} />)
+  it('shows a stable, credential-free link and offers pairing only on the host network', () => {
+    expect(studioLink(ready)).toBe(httpsUrl + '/studio/')
+    expect(render(ready)).toContain('Copy link')
+    expect(render(ready)).toContain('Pair phone')
+    expect(render(ready)).toContain('Change HTTPS port')
+    expect(render(ready)).toContain('Use default (9443)')
+    expect(render({ ...ready, tailscale: { ...ready.tailscale, httpsUrl: 'https://' + host + ':10443' } })).toContain('value="10443"')
+    expect(render({ ...ready, enabled: false })).toContain('Turn on remote access')
+    expect(render({ ...ready, networks: [{ ...ready.networks[0], allowed: false }] })).toContain('Allow tailnet')
+    expect(render({ ...ready, tailscale: { ...ready.tailscale, serve: 'off', httpsUrl: null } })).toContain('Enable HTTPS')
+    expect(render({ ...ready, tailscale: { ...ready.tailscale, state: 'absent' } })).toBe('')
+  })
+  it('rejects unverified servers, credentials, paths, tickets and stale links', () => {
+    for (const value of [httpsUrl + '/other', httpsUrl + '#ticket=abc', httpsUrl + '?token=abc', 'https://elsewhere.example.ts.net', 'https://user@' + host, 'http://' + host]) {
+      expect(studioLink({ ...ready, tailscale: { ...ready.tailscale, httpsUrl: value } })).toBeNull()
+    }
+    expect(studioLink({ ...ready, tailscale: { ...ready.tailscale, serveCommand: 'tailscale serve --bg 7385' } })).toBeNull()
+    expect(studioLink({ ...ready, state: 'paused' })).toBeNull()
+    expect(studioLink({ ...ready, networks: [] })).toBeNull()
+  })
 })
 
 describe('Share: the pairing window', () => {

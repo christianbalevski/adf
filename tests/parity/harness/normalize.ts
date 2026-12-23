@@ -20,9 +20,10 @@ import { localDateKey } from '../../../src/shared/utils/date-key'
  * key counts, so `{x: undefined}` and `{}` differ for it). Object key order
  * is not compared (the formatter sorts keys; no consumer depends on it).
  *
- * Rules exist only for values observed to vary. Duration rules (R21, R24)
- * are keyed by the lambda log or owner-command record, not a
- * pattern over all numbers; add any other the same way.
+ * Rules exist only for values observed to vary. Duration rules (R21, R24, R25)
+ * are keyed by a specific record (the lambda log, the owner-command record,
+ * a response_metadata payload), not a pattern over all numbers; add any
+ * other the same way.
  *
  * Two layers:
  * - `normalizeRecording` (R1-R13): every comparison, including embedded vs
@@ -311,6 +312,15 @@ export function normalizeRecording(recording: ComparableRecording, ctx: Normaliz
     // estimate is nondeterministic once command records enter the request.
     if (hasOwnerCommandHistory && row.estimated === true && typeof row.model === 'string' && row.usage && typeof row.usage === 'object') {
       return { ...row, usage: { ...row.usage as Record<string, unknown>, input: '<command-history-estimate>' } }
+    }
+    // Rule R25 — a call's generation timing on response_metadata
+    // (GenerationTiming: ttft_ms, total_ms, output_tps), wall-clock times and
+    // a rate that vary every run. Which keys are present, the model and usage are
+    // still compared. Hides: the three numbers only.
+    if (typeof row.model === 'string' && row.usage && typeof row.usage === 'object' && row.timing && typeof row.timing === 'object' && !Array.isArray(row.timing)) {
+      const timing = Object.fromEntries(Object.entries(row.timing as Record<string, unknown>).map(([k, v]) =>
+        [k, ['ttft_ms', 'total_ms', 'output_tps'].includes(k) && typeof v === 'number' ? '<duration>' : v]))
+      return { ...row, timing }
     }
     // R24: the same duration in display headers and transport replies.
     if (typeof row.id === 'string' && typeof row.authorized === 'boolean' && ['ok', 'error', 'denied'].includes(String(row.status))) {

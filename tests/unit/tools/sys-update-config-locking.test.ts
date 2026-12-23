@@ -665,12 +665,22 @@ describe('sys_update_config (path-based)', () => {
       expect(config.state).toBe('idle')
     })
 
-    it('validates model.temperature range', async () => {
+    it('validates model.temperature range through the config schema', async () => {
       const config = makeConfig()
       const ws = mockWorkspace(config)
       const result = await tool.execute({ path: 'model.temperature', value: 5 }, ws)
       expect(result.isError).toBe(true)
-      expect(result.content).toContain('model.temperature must be a number between 0 and 2')
+      expect(result.content).toContain('model.temperature')
+      expect(result.content).toContain('less than or equal to 2')
+    })
+
+    it('sets model.temperature to null (not sent)', async () => {
+      const config = makeConfig()
+      config.model.temperature = 0.7
+      const ws = mockWorkspace(config)
+      const result = await tool.execute({ path: 'model.temperature', value: null }, ws)
+      expect(result.isError).toBe(false)
+      expect(config.model.temperature).toBeNull()
     })
 
     it('validates route path format', async () => {

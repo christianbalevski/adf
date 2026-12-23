@@ -80,7 +80,7 @@ interface ViewDefinition {
   prompt?: PromptConfig | false                     // shell prompt config; false hides it
   keyHints?: KeyHintSpec[] | ((scope: CommandScope) => KeyHintSpec[])  // status bar
   commands?: SlashCommand[]; actions?: PaletteAction[]
-  overlays?: Record<string, ComponentType<OverlayProps>>  // kind '<id>.<name>'
+  overlays?: Record<string, ComponentType<OverlayProps>>  // kind '<id>.<name>'; lazyOverlay(() => import(...)) keeps a heavy dialog off startup
 }
 interface ViewProps { width: number; height: number; focused: boolean }   // focused = main zone (false while the tab bar has focus)
 interface SidebarProps { width: number; height: number; focused: boolean }
@@ -125,7 +125,7 @@ interface OverlayProps { overlay: Overlay; close(): void; width: number; height:
   templates, `src/main/tui/templates/`; props `{ id? }` opens one's details;
   `openTemplates(store, props)` routes through the identity dialog when it is
   not ready); `skills` (`openSkills(store, {agentId?, add?, skill?})` from
-  `src/main/tui/skills/ops.ts`: installed skills; `add: ''` browses the
+  `src/main/tui/skills/open.ts`: installed skills; `add: ''` browses the
   catalog, a name searches it, an https SKILL.md URL or a local path previews
   that package; file-backed like Studio: install = resources then
   `skills/<name>/SKILL.md`, remove = SKILL.md first, mute = merge
@@ -198,10 +198,12 @@ Hooks (`state/hooks.ts`): `useConnection() · useAgents() · useAgent(id) ·
 useSelectedAgentId() · useSelectedAgent() · useSelectedLoop(agentId?) ·
 useSelectedLoops() · useLoops(agentId) · useLoop(agentId, loop) ·
 useTranscript(agentId, loop) · useActiveView() · useFocus() · useToasts() ·
-useOverlays() · useTopOverlay() · useActivity() · usePendingHilCount() ·
+useOverlays() · useTopOverlay() · usePendingHilCount() ·
 useIdentity() ·
 useViewState(viewId, initial) · useThrottledSelector(selector, ms)` (re-renders
-at most every `ms`: firehose views like the event tail); plus `useTuiSelector(selector, isEqual?)`,
+at most every `ms`: firehose views like the event tail) · `useDaemonEvents(onEvents)`
+(each batch of new events, without re-rendering: views that refetch on events) ·
+`useCoalesced(fn, ms)` (runs `fn` at once, then at most once per `ms`: a burst refetches at its start and once after); plus `useTuiSelector(selector, isEqual?)`,
 `shallowEqual`, `useStore()`, `useActions()`, `useClient()` from
 `state/store.tsx`.
 

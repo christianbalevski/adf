@@ -61,7 +61,7 @@ vi.mock('fs', async (importOriginal) => {
   }
 })
 
-import { writeJsonAtomic, writeJsonAtomicAsync, readJsonOrQuarantine } from '../../../src/main/utils/atomic-json'
+import { writeJsonAtomic, writeJsonAtomicAsync, readJsonOrQuarantine, replaceFileStrictAsync } from '../../../src/main/utils/atomic-json'
 
 let dir: string
 let file: string
@@ -253,5 +253,29 @@ describe('readJsonOrQuarantine', () => {
     const result = readJsonOrQuarantine(file)
     expect(result).toEqual({ data: null, quarantinedTo: null, corruptUnpreserved: true })
     expect(readFileSync(file, 'utf-8')).toBe('not json {{')
+  })
+})
+
+describe('replaceFileStrictAsync', () => {
+  it('replaces the file and leaves no temp file', async () => {
+    writeFileSync(file, 'old', 'utf-8')
+    await replaceFileStrictAsync(file, 'new')
+    expect(readFileSync(file, 'utf-8')).toBe('new')
+    expect(tmpFilesIn(dir)).toEqual([])
+  })
+
+  it('leaves the file untouched when another writer changed it meanwhile', async () => {
+    writeFileSync(file, 'old', 'utf-8')
+    await expect(replaceFileStrictAsync(file, 'new', { unchanged: () => false })).rejects.toMatchObject({ reason: 'changed' })
+    expect(readFileSync(file, 'utf-8')).toBe('old')
+    expect(tmpFilesIn(dir)).toEqual([])
+  })
+
+  it('never overwrites in place when the destination stays locked', async () => {
+    writeFileSync(file, 'old', 'utf-8')
+    ctl.renameFailAlways = 'EPERM'
+    await expect(replaceFileStrictAsync(file, 'new')).rejects.toMatchObject({ reason: 'locked' })
+    expect(readFileSync(file, 'utf-8')).toBe('old')
+    expect(tmpFilesIn(dir)).toEqual([])
   })
 })

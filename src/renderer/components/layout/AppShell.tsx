@@ -1,4 +1,5 @@
 import { TitleBar } from './TitleBar'
+import { CompactNavigation } from './CompactNavigation'
 import { Sidebar } from './Sidebar'
 import { SidebarFrame } from './SidebarFrame'
 import { StatusBar } from './StatusBar'
@@ -16,14 +17,12 @@ import { RecoveredEditsNotice } from '../common/RecoveredEditsNotice'
 import { IdentityRestoreBanner } from '../common/IdentityRestoreBanner'
 import { NetworkNoticeBanner } from '../common/NetworkNoticeBanner'
 import { ShutdownOverlay } from '../common/ShutdownOverlay'
-import { BottomPanel } from './BottomPanel'
 import { ApprovalToasts } from './ApprovalsMenu'
 import { FailureNotices } from '../common/FailureNotices'
 import { useAppStore } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
 import { useInboxStore } from '../../stores/inbox.store'
 import { openApi, useOpenRuntime } from '../../utils/runtime-api'
-import type { Inbox } from '../../../shared/types/adf.types'
 import { useMeshStore } from '../../stores/mesh.store'
 import { useDragResize } from '../../hooks/useDragResize'
 import { RIGHT_PANEL_WIDTH_KEY, loadStoredSize, saveStoredSize } from '../../utils/stored-size'
@@ -42,10 +41,7 @@ const RIGHT_PANEL_STORED_MAX = 2400
 const RIGHT_PANEL_DEFAULT = 320
 const rightPanelMax = (): number => Math.max(RIGHT_PANEL_MIN, Math.round(window.innerWidth * RIGHT_PANEL_MAX_VW / 100))
 
-// The three heavy main-content views are split out of the startup chunk. None
-// of them is on the first-paint path — a cold start has no file open, so the
-// Home screen renders first — and all three are warmed on idle below, so the
-// fallback only ever shows if a view is opened before its chunk lands.
+// Home renders first on a cold start. Load the other views on demand.
 const SettingsPage = lazy(() =>
   import('../settings/SettingsPage').then((m) => ({ default: m.SettingsPage }))
 )
@@ -55,6 +51,8 @@ const MeshGraphView = lazy(() =>
 const EditorPanel = lazy(() =>
   import('../editor/EditorPanel').then((m) => ({ default: m.EditorPanel }))
 )
+
+const BottomPanel = lazy(() => import('./BottomPanel').then((m) => ({ default: m.BottomPanel })))
 
 /** The app's spinner, centred in whatever area the pending view will fill. */
 function ViewFallback() {
@@ -82,6 +80,8 @@ export function AppShell() {
   const compact = useCompactWebLayout()
   const compactPanel = useCompactNavigationStore(s => s.panel)
   const setCompactPanel = useCompactNavigationStore(s => s.setPanel)
+  const openAgentList = useCallback(() => setCompactPanel('agents'), [setCompactPanel])
+  const openAgentOverview = useCallback(() => useCompactNavigationStore.setState({ panel: 'details', rightPanel: 'overview' }), [])
   const closeCompactPanel = useCallback(() => setCompactPanel(null), [setCompactPanel])
   const rightPanelCollapsed = useAppStore((s) => s.rightPanelCollapsed)
   // An agent window (agent-windows.md) shows its agent only: no Settings, no fleet map, no sidebar.
@@ -120,79 +120,57 @@ export function AppShell() {
     saveStoredSize(RIGHT_PANEL_WIDTH_KEY, RIGHT_PANEL_DEFAULT)
   }, [])
 
-  // Inbox + outbox updates: event-driven push + fallback poll
-  const setInboxData = useInboxStore((s) => s.setInboxData)
-  const clearInboxMessages = useInboxStore((s) => s.clearMessages)
+  // The inbox counts (the unread badge) and the outbox, read on file open and
+  // on every data-change push.
+  const setInboxCounts = useInboxStore((s) => s.setCounts)
+  const clearInbox = useInboxStore((s) => s.clear)
   const setOutboxMessages = useInboxStore((s) => s.setOutboxMessages)
-
-  // Helper to apply inbox data to stores (store derives the unread count)
-  const applyInboxData = useCallback((inboxData: Inbox | null | undefined) => {
-    if (inboxData) {
-      setInboxData(inboxData)
-    } else {
-      clearInboxMessages()
-    }
-  }, [setInboxData, clearInboxMessages])
 
   // The open agent's runtime: its inbox and data pushes come from there (multi-runtime.md §4.1).
   const openRuntime = useOpenRuntime()
 
-  // Subscribe to push-based inbox updates from main process
-  useEffect(() => {
-    if (!filePath) return
-    const unsubscribe = openApi()?.onInboxUpdated?.((data) => {
-      applyInboxData(data.inbox)
-    })
-    return () => unsubscribe?.()
-  }, [filePath, openRuntime, applyInboxData])
+  const fetchInboxCounts = useCallback(() => {
+    openApi()?.getInbox().then((result) => setInboxCounts(result?.inbox?.counts ?? null))
+      .catch(() => { /* Keep existing counts during a disconnect. */ })
+  }, [setInboxCounts])
 
   const fetchOutbox = useCallback(() => {
     openApi()?.getOutbox?.().then((result) => {
       if (result?.outbox?.messages) {
         setOutboxMessages(result.outbox.messages)
       }
-    })
+    }).catch(() => { /* Keep the last outbox during a disconnect. */ })
   }, [setOutboxMessages])
 
-  // Initial fetch on file open (push events handle subsequent updates)
   useEffect(() => {
     if (!filePath) {
-      clearInboxMessages()
+      clearInbox()
       return
     }
-    openApi()?.getInbox().then((result) => {
-      applyInboxData(result?.inbox)
-    })
+    fetchInboxCounts()
     fetchOutbox()
-  }, [filePath, openRuntime, clearInboxMessages, applyInboxData, fetchOutbox])
+  }, [filePath, openRuntime, clearInbox, fetchInboxCounts, fetchOutbox])
 
   // Workspace data-change push: any inbox/outbox mutation of the open file
-  // (agent tools, mesh delivery, adapters, lambdas) triggers a refetch, so the
-  // panels stay live without switching agents.
+  // (agent tools, mesh delivery, adapters, lambdas).
   useEffect(() => {
     if (!filePath) return
     const unsubscribe = openApi()?.onWorkspaceDataChanged?.(({ scope }) => {
-      if (scope === 'inbox') {
-        openApi()?.getInbox().then((result) => {
-          applyInboxData(result?.inbox)
-        })
-      } else if (scope === 'outbox') {
-        fetchOutbox()
-      }
+      if (scope === 'inbox') fetchInboxCounts()
+      else if (scope === 'outbox') fetchOutbox()
     })
     return () => unsubscribe?.()
-  }, [filePath, openRuntime, applyInboxData, fetchOutbox])
+  }, [filePath, openRuntime, fetchInboxCounts, fetchOutbox])
 
   const meshEnabled = useMeshStore((s) => s.enabled)
   const showLogsPanel = useAppStore((s) => s.showLogsPanel)
 
-  // Warm the split chunks once the first paint is done, so opening a file,
-  // Settings or the fleet map looks exactly as instant as it did before.
+  // Reserve idle time for the first agent. Fetching every settings and dock
+  // panel here competes with the editor and chat in each new window.
   useEffect(() => {
     const warm = () => {
       void import('../editor/EditorPanel')
-      void import('../mesh/MeshGraphView')
-      void import('../settings/SettingsPage')
+      void import('../agent/overview/AgentOverview')
     }
     const ric = (window as unknown as {
       requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number
@@ -215,18 +193,7 @@ export function AppShell() {
     <div className="h-full flex flex-col">
       {/* The fleet map brings its own top bar (nav + drag region), so the
           app titlebar would just double up. */}
-      {!showMeshGraph && <TitleBar />}
-
-      {compact && !showSettings && <nav aria-label="Workspace navigation" className="flex shrink-0 items-center justify-between border-b border-hairline bg-surface-1 px-2">
-        {!isAgentWindow && <button type="button" className="compact-web-navigation-button" aria-haspopup="dialog" aria-controls="compact-agent-list" aria-expanded={compactPanel === 'agents'} onClick={() => setCompactPanel('agents')}>
-          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
-          Agents
-        </button>}
-        {agentOnStage && <button type="button" className="compact-web-navigation-button ml-auto" aria-haspopup="dialog" aria-controls="compact-agent-details" aria-expanded={compactPanel === 'details'} onClick={() => setCompactPanel('details')}>
-          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M4 4h16v16H4zM14 4v16" /></svg>
-          Agent details
-        </button>}
-      </nav>}
+      {!showMeshGraph && !(compact && showSettings) && <TitleBar />}
 
       {/* Unreviewed-agent banner — main content area, right below the title
           bar. Hidden in Settings and on the fleet map (both replace the main
@@ -259,7 +226,7 @@ export function AppShell() {
                 </div>
                 {/* Same Logs/Tasks drawer the editor gets — the status-bar
                     toggles otherwise point at a panel the map paints over */}
-                {showLogsPanel && filePath && <BottomPanel />}
+                {showLogsPanel && filePath && <Suspense fallback={null}><BottomPanel /></Suspense>}
               </div>
             ) : (
               <div className="flex-1 flex flex-col overflow-hidden bg-surface-1">
@@ -276,7 +243,7 @@ export function AppShell() {
                     )}
                   </Suspense>
                 </div>
-                {showLogsPanel && agentOnStage && !showSettings && <BottomPanel />}
+                {showLogsPanel && agentOnStage && !showSettings && <Suspense fallback={null}><BottomPanel /></Suspense>}
               </div>
             )}
 
@@ -305,16 +272,33 @@ export function AppShell() {
             )}
           </div>
 
-          {meshEnabled && !showSettings && !isAgentWindow && <MeshTrafficBar />}
-          {!showSettings && <StatusBar />}
+          {meshEnabled && !compact && !showSettings && !isAgentWindow && <MeshTrafficBar />}
+          {!showSettings && !compact && <StatusBar />}
         </div>
       </div>
 
-      {compact && <CompactOverlay id="compact-agent-list" open={compactPanel === 'agents' && !showSettings && !isAgentWindow} title="Agents" onClose={closeCompactPanel}>
+      {compact && <CompactOverlay
+        id="compact-agent-list"
+        title="Agents"
+        open={compactPanel === 'agents' && !showSettings && !isAgentWindow}
+        onSwipeOpen={!compactPanel && !showSettings && !isAgentWindow ? openAgentList : undefined}
+        swipeDismiss
+        onClose={closeCompactPanel}
+        keepMounted={false}
+        footer={<CompactNavigation />}
+      >
         <Sidebar overlay onNavigate={closeCompactPanel} />
       </CompactOverlay>}
-      {compact && <CompactOverlay id="compact-agent-details" open={compactPanel === 'details' && agentOnStage && !showSettings} title="Agent details" onClose={closeCompactPanel}>
-        <RightDock compact />
+      {compact && <CompactOverlay
+        id="compact-agent-details"
+        title="Agent details"
+        open={compactPanel === 'details' && agentOnStage && !showSettings}
+        onSwipeOpen={!compactPanel && agentOnStage && !showSettings && !showMeshGraph ? openAgentOverview : undefined}
+        swipeFrom="right"
+        swipeDismiss
+        onClose={closeCompactPanel}
+      >
+        {preview => <RightDock compact previewOverview={preview} />}
       </CompactOverlay>}
 
       {/* Outside the view switch: an off-screen agent's approval must announce

@@ -17,14 +17,13 @@
 // opt-out, an explicit Test (force) always probes. The same opt-out covers an
 // automatic subscription-usage refresh ({ auto: true }).
 
-import { readdir, stat } from 'fs/promises'
-import type { Dirent } from 'fs'
-import { join } from 'path'
+import { stat } from 'fs/promises'
 import type { FastifyInstance } from 'fastify'
 import { AdfDatabase } from '../../adf/adf-database'
 import { CodeSandboxService } from '../../runtime/code-sandbox'
 import { buildAgentStats, buildQuickStats, runDashboardProviderTests, testProviderById, type AgentMetaPeek } from '../../services/dashboard-stats'
 import { ProviderChecks } from '../../services/provider-checks'
+import { listAdfFilesCached } from '../../utils/adf-file-scan'
 import type { SandboxPackagesService } from '../../services/sandbox-packages.service'
 import { getTokenUsageService } from '../../services/token-usage.service'
 import { getSubscriptionUsageService } from '../../providers/subscription-usage'
@@ -35,29 +34,6 @@ import type { ProviderConfig } from '../../../shared/types/ipc.types'
 import { gapDeps } from './gap-deps'
 import type { DaemonRouteContext } from './index'
 import { flagParam, badRequest } from './route-helpers'
-
-
-/** Async walk of one tracked directory for .adf files (dot folders and node_modules skipped), as Studio's listAdfFiles. */
-async function listAdfFiles(root: string, maxDepth: number): Promise<string[]> {
-  const files: string[] = []
-  const walk = async (dir: string, depth: number): Promise<void> => {
-    if (depth > maxDepth) return
-    let entries: Dirent[]
-    try {
-      entries = await readdir(dir, { withFileTypes: true })
-    } catch {
-      return
-    }
-    const subdirs: string[] = []
-    for (const e of entries) {
-      if (e.isFile() && e.name.endsWith('.adf')) files.push(join(dir, e.name))
-      else if (e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules') subdirs.push(join(dir, e.name))
-    }
-    for (const sub of subdirs) await walk(sub, depth + 1)
-  }
-  await walk(root, 0)
-  return files
-}
 
 export function registerDashboardRoutes(server: FastifyInstance, ctx: DaemonRouteContext): void {
   const settings = ctx.options.settingsStore
@@ -97,7 +73,7 @@ export function registerDashboardRoutes(server: FastifyInstance, ctx: DaemonRout
   server.get('/dashboard/provider-tests', async () => runDashboardProviderTests(providers(), checks))
 
   server.get('/dashboard/agent-stats', async () =>
-    buildAgentStats((settings?.get('trackedDirectories') as string[] | undefined) ?? [], { listAdfFiles, peekMeta }))
+    buildAgentStats((settings?.get('trackedDirectories') as string[] | undefined) ?? [], { listAdfFiles: listAdfFilesCached, peekMeta }))
 
   server.post<{ Params: { id: string }; Body: { force?: unknown } }>('/runtime/providers/:id/test', async (request, reply) => {
     const force = flagParam(request.body?.force)

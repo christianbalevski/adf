@@ -43,7 +43,9 @@ beforeEach(() => {
     invoke: async (channel, ...args) => {
       if (channel === IPC.DOC_GET_FILES) return { files: ws.listFiles() }
       if (channel !== IPC.DOC_UPLOAD_FILE) throw new Error(`Unexpected channel ${channel}`)
-      const { path, data, mimeType, unique } = args[0] as { path: string; data: number[]; mimeType?: string; unique?: boolean }
+      const { path, data, mimeType, unique } = args[0] as { path: string; data: Uint8Array; mimeType?: string; unique?: boolean }
+      // Bytes cross IPC as a typed array, never as a number per byte.
+      expect(data).toBeInstanceOf(Uint8Array)
       const bytes = Buffer.from(data)
       if (unique) return { success: true, path: ws.writeFileBufferUnique(path, bytes, mimeType) }
       ws.writeFileBuffer(path, bytes, mimeType)

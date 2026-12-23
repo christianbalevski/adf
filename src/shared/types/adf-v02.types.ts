@@ -8,6 +8,7 @@
 
 import type { ContentBlock, ReasoningConfig } from './provider.types'
 import type { AdaptersConfig } from './channel-adapter.types'
+import type { ProviderType } from '../constants/adf-defaults'
 
 // =============================================================================
 // Agent Configuration
@@ -117,6 +118,7 @@ export type UpdatableState = (typeof UPDATABLE_STATES)[number]
 export interface ModelConfig {
   provider: string
   model_id: string
+  /** Sampling temperature. Unset or null: not sent; the model or provider decides. */
   temperature?: number | null
   /** Output cap per response. Unset, null or 0: no cap — the model's own limit applies. */
   max_tokens?: number | null
@@ -733,7 +735,7 @@ export interface CreateAgentOptions {
 
 export interface AdfProviderConfig {
   id: string                    // 'anthropic' or 'custom:xxxxx'
-  type: 'anthropic' | 'openai' | 'openai-compatible' | 'openrouter'
+  type: ProviderType
   name: string
   baseUrl: string
   preset?: string               // provider catalog key (logo + label in the UI)
@@ -1367,6 +1369,9 @@ export interface EgressContext {
 
 export type InboxStatus = 'unread' | 'read' | 'archived'
 
+/** How many messages the inbox holds, by status. */
+export type InboxCounts = Record<InboxStatus, number>
+
 export interface InboxMessage {
   id: string
   from: string
@@ -1720,7 +1725,6 @@ export const AGENT_DEFAULTS = {
   model: {
     provider: '',
     model_id: '',
-    temperature: 0.7,
     vision: false
   },
   context: {

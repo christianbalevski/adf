@@ -62,6 +62,24 @@ function meshServer(port: number, lan: boolean): MeshServer {
 }
 
 describe('mesh server bind', () => {
+  it('stops a pending start and can then bind the same port again', async () => {
+    const port = await freePort()
+    const server = meshServer(port, false)
+    try {
+      // Studio starts peer discovery if the boot callback sees a live server.
+      const boot = server.start().then(() => server.isRunning())
+      const [advertise] = await Promise.all([boot, server.start(), server.stop()])
+      expect(advertise).toBe(false)
+      expect(server.isRunning()).toBe(false)
+      expect(await health('127.0.0.1', port)).toBe(0)
+      await server.start()
+      expect(server.getPort()).toBe(port)
+      expect(await health('127.0.0.1', port)).toBe(200)
+    } finally {
+      await server.stop()
+    }
+  })
+
   it('meshLan off: loopback only', async () => {
     const port = await freePort()
     const server = meshServer(port, false)

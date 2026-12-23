@@ -5,11 +5,13 @@ import { randomUUID } from 'node:crypto'
 import type {
   Options, Query, SDKMessage, SDKUserMessage, SDKRateLimitInfo, SessionStore, HookCallbackMatcher,
 } from '@anthropic-ai/claude-agent-sdk'
-import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import { CallToolRequestSchema, ListToolsRequestSchema, type CallToolResult } from '@modelcontextprotocol/sdk/types.js'
+import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { ToolProviderFormat } from '../../../shared/types/tool.types'
-import type { ContentBlock } from '../../../shared/types/provider.types'
+import type { ContentBlock, ReasoningLevels } from '../../../shared/types/provider.types'
+import { parseToolInput } from '../tool-input'
 import { logger } from '../../utils/logger'
+import { lazyRequire } from '../../utils/lazy-require'
 import { requireClaudeCode, claudeCodeEnv } from './claude-code'
 import { recordSubscriptionUsage } from '../subscription-usage'
 import { fromClaudeRateLimit } from '../subscription-usage/adapters'
@@ -34,6 +36,9 @@ type Sdk = typeof import('@anthropic-ai/claude-agent-sdk')
 let sdkPromise: Promise<Sdk> | null = null
 // ESM-only package; loaded lazily so ADF starts without it being touched.
 const loadSdk = (): Promise<Sdk> => (sdkPromise ??= import('@anthropic-ai/claude-agent-sdk'))
+// The MCP server half of the SDK is slow to load and needed only once a session starts.
+const mcpTypes = lazyRequire<typeof import('@modelcontextprotocol/sdk/types.js')>('@modelcontextprotocol/sdk/types.js')
+const mcpServerModule = lazyRequire<typeof import('@modelcontextprotocol/sdk/server/mcp.js')>('@modelcontextprotocol/sdk/server/mcp.js')
 
 export interface SessionConfig {
   model: string
@@ -142,7 +147,7 @@ class MessageBuilder {
       else if (b.type === 'text' && b.text) out.push({ type: 'text', text: b.text })
       else if (b.type === 'tool_use' && b.id && b.name) {
         const name = fromClaudeToolName(b.name, aliases)
-        out.push({ type: 'tool_use', id: b.id, name, input: b.input ?? parseToolInput(name, b.json) })
+        out.push({ type: 'tool_use', id: b.id, name, input: b.input ?? parseToolInput(b.json || '{}') })
       }
     }
     return out
@@ -197,21 +202,6 @@ function syntheticAssistant(message: unknown): SyntheticAssistant | null {
   }
 }
 
-/** Parse streamed tool input; a broken payload is reported, not run as `{}`. */
-function parseToolInput(name: string, json: string): unknown {
-  if (!json) return {}
-  try {
-    return JSON.parse(json)
-  } catch (err) {
-    const msg = String(err)
-    const error = msg.includes('Unterminated') || msg.includes('Unexpected end')
-      ? `Tool "${name}" hit token limit. Increase max_tokens or use shorter content.`
-      : `Tool "${name}" invalid JSON: ${msg}`
-    logger.warn(`[ClaudeSubscription] ${error}`, { category: 'Provider' })
-    return { _error: error, _raw_arguments: json.slice(0, 200) + '...' }
-  }
-}
-
 const SESSION_ROOT = join(tmpdir(), 'adf-claude-code')
 const STALE_MS = 24 * 60 * 60_000
 const projectsDir = () => join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude'), 'projects')
@@ -248,6 +238,8 @@ function contextHook(get: () => string | undefined): Partial<Record<'PostToolBat
 }
 
 function toolsServer(tools: ToolProviderFormat[], onCall: (toolUseId: string) => Promise<CallToolResult>): McpServer {
+  const { McpServer } = mcpServerModule()
+  const { CallToolRequestSchema, ListToolsRequestSchema } = mcpTypes()
   const server = new McpServer({ name: MCP_SERVER_NAME, version: '1.0.0' }, { capabilities: { tools: {} } })
   server.server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: tools.map((t) => ({
@@ -826,31 +818,38 @@ interface RawUsage {
 
 const MODELS_TTL_MS = 10 * 60_000
 /** The last list Claude Code gave; a failed probe leaves it in place. */
-let modelsCache: { at: number; models: string[] } | null = null
-let modelsProbe: Promise<string[]> | null = null
+let modelsCache: { at: number; list: SupportedModels } | null = null
+let modelsProbe: Promise<SupportedModels> | null = null
+
+/** Plan model ids, with the reasoning levels Claude Code reports for each. */
+export interface SupportedModels {
+  models: string[]
+  /** Only models Claude Code gave levels for. */
+  reasoning: Record<string, ReasoningLevels>
+}
 
 /**
  * Models the signed-in plan offers, per Claude Code. Cached for
  * MODELS_TTL_MS unless `refresh`; a probe in flight is shared, refresh or not.
  */
-export function listSupportedModels(opts: { refresh?: boolean } = {}): Promise<string[]> {
+export function listSupportedModels(opts: { refresh?: boolean } = {}): Promise<SupportedModels> {
   if (modelsProbe) return modelsProbe
-  if (!opts.refresh && modelsCache && Date.now() - modelsCache.at < MODELS_TTL_MS) return Promise.resolve(modelsCache.models)
+  if (!opts.refresh && modelsCache && Date.now() - modelsCache.at < MODELS_TTL_MS) return Promise.resolve(modelsCache.list)
   const probe = fetchSupportedModels()
   modelsProbe = probe
   probe.then(
-    (models) => { if (modelsProbe === probe) modelsCache = { at: Date.now(), models } },
+    (list) => { if (modelsProbe === probe) modelsCache = { at: Date.now(), list } },
     () => {},
   ).finally(() => { if (modelsProbe === probe) modelsProbe = null })
   return probe
 }
 
 /** The last list Claude Code gave this process, however old. */
-export function lastSupportedModels(): string[] | undefined {
-  return modelsCache?.models
+export function lastSupportedModels(): SupportedModels | undefined {
+  return modelsCache?.list
 }
 
-async function fetchSupportedModels(): Promise<string[]> {
+async function fetchSupportedModels(): Promise<SupportedModels> {
   const [{ query }, install] = await Promise.all([loadSdk(), requireClaudeCode()])
   const input = new InputQueue()
   const cwd = join(SESSION_ROOT, randomUUID())
@@ -876,7 +875,14 @@ async function fetchSupportedModels(): Promise<string[]> {
       q.supportedModels(),
       new Promise<never>((_, reject) => setTimeout(() => reject(new Error('Claude Code did not list models in time.')), 30_000)),
     ])
-    return [...new Set(models.map((m) => m.resolvedModel ?? m.value).filter((id) => id.startsWith('claude-')))]
+    const list: SupportedModels = { models: [], reasoning: {} }
+    for (const m of models) {
+      const id = m.resolvedModel ?? m.value
+      if (!id.startsWith('claude-') || list.models.includes(id)) continue
+      list.models.push(id)
+      if (m.supportedEffortLevels) list.reasoning[id] = { levels: [...m.supportedEffortLevels] }
+    }
+    return list
   } finally {
     input.end()
     q.close()
