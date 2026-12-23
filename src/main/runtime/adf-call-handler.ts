@@ -920,8 +920,6 @@ export class AdfCallHandler {
       }
     }
     const payload = (input.payload && typeof input.payload === 'object') ? input.payload as Record<string, unknown> : {}
-    // Lazy import to avoid circular dep (emit-umbilical has no deps on this file but the other way around is noisy).
-    const { emitUmbilicalEvent } = require('./emit-umbilical') as typeof import('./emit-umbilical')
     emitUmbilicalEvent({
       event_type: input.event_type,
       payload

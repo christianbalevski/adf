@@ -16,7 +16,7 @@ import { RUNTIME_PUSH_CHANNELS } from '../shared/constants/runtime-push-channels
 import { STUDIO_CALL_CHANNELS } from '../shared/constants/studio-call-channels'
 import type { AdfApi } from '../preload/api'
 import { WebTransport, type WebConnectionState } from './transport'
-import { browserIpc } from './browser-ipc'
+import { browserIpc, fetchShareCopy } from './browser-ipc'
 import { Wordmark } from '../renderer/components/common/Wordmark'
 import { installBrowserSessionControls } from '../renderer/utils/browser-session'
 import '@fontsource-variable/inter-tight/wght.css'
@@ -238,13 +238,11 @@ function WebSession() {
     return installBrowserSessionControls({
       busy, signOut: logout, pushUnavailable: pushAvailability(),
       push: (action, value) => configurePush(client, action, value),
-      shareFile: typeof navigator.share === 'function' && typeof navigator.canShare === 'function' ? async filePath => {
-        const query = new URLSearchParams({ clientId: client.clientId, storageScope: client.storageScope, path: filePath, runtime: 'local', mode: 'share' })
-        const response = await fetch('/web/snapshot?' + query)
-        if (!response.ok) throw new Error('Could not prepare this copy. Try again.')
-        const file = new File([await response.blob()], filePath.split(/[\\/]/).pop() || 'agent.adf', { type: 'application/octet-stream' })
+      shareFile: typeof navigator.share === 'function' && typeof navigator.canShare === 'function' ? async (filePath, contents, wantLineage, omit) => {
+        const { blob, lineage } = await fetchShareCopy(client, filePath, contents, wantLineage, omit)
+        const file = new File([blob], filePath.split(/[\\/]/).pop() || 'agent.adf', { type: 'application/octet-stream' })
         if (!navigator.canShare({ files: [file] })) throw new Error('This device cannot share ADF files directly. Download the copy instead.')
-        return file
+        return { file, lineage }
       } : undefined,
     })
   }, [authenticated, busy, logout])

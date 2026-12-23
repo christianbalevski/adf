@@ -560,14 +560,24 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     const session = authorize(request, reply, true)
     if (!session) return reply
     if (!takeRequest(session, reply)) return reply
-    const query = request.query as { clientId?: unknown; path?: unknown; runtime?: unknown; mode?: unknown }
+    const query = request.query as { clientId?: unknown; path?: unknown; runtime?: unknown; mode?: unknown; contents?: unknown; lineage?: unknown; omit?: unknown }
     if ((query.path !== undefined && (typeof query.path !== 'string' || !query.path || query.path.length > 16384)) || (query.runtime !== undefined && query.runtime !== 'local') || (query.mode !== undefined && query.mode !== 'share')) return reject(reply, 400, 'A share snapshot path is required.', 'invalid_snapshot')
+    if (query.contents !== undefined && query.contents !== 'agent' && query.contents !== 'full') return reject(reply, 400, 'contents must be agent or full.', 'invalid_snapshot')
+    if (query.lineage !== undefined && query.lineage !== 'true' && query.lineage !== 'false') return reject(reply, 400, 'lineage must be true or false.', 'invalid_snapshot')
+    if (query.omit !== undefined && (typeof query.omit !== 'string' || query.omit.length > 16384)) return reject(reply, 400, 'omit must be a JSON array of table names.', 'invalid_snapshot')
     const entry = getTab(session, query.clientId, reply)
     if (!entry) return reply
     try {
-      const response = await (await readyTab(entry)).snapshot(query.path as string | undefined)
+      const response = await (await readyTab(entry)).snapshot(query.path as string | undefined, query.contents, query.lineage, query.omit)
       if (!response.ok) { await response.body?.cancel(); return reject(reply, response.status, 'The shared copy could not be created.', 'web_snapshot_failed') }
       reply.type('application/octet-stream').header('Content-Disposition', 'attachment; filename="agent.adf"').header('Content-Security-Policy', "sandbox; default-src 'none'")
+      // The browser refuses a copy that does not state what it was asked for.
+      const contents = response.headers.get('x-adf-share-contents')
+      if (contents) reply.header('X-ADF-Share-Contents', contents)
+      const lineage = response.headers.get('x-adf-share-lineage')
+      if (lineage) reply.header('X-ADF-Share-Lineage', lineage)
+      const omitted = response.headers.get('x-adf-share-omitted')
+      if (omitted) reply.header('X-ADF-Share-Omitted', omitted)
       return reply.send(response.body ?? undefined)
     } catch (error) { return reject(reply, 400, error instanceof Error ? error.message : 'The shared copy could not be created.', 'web_snapshot_failed') }
   })

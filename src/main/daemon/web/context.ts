@@ -4,6 +4,7 @@ import { IPC } from '../../../shared/constants/ipc-channels'
 import { CLIENT_SETTINGS_KEYS } from '../../../shared/constants/client-settings-keys'
 import { splitRuntimeTag } from '../../../shared/runtime-tag'
 import type { DaemonClient } from '../../../shared/daemon-client'
+import type { ShareContents } from '../../../shared/types/ipc.types'
 import { DaemonConnection } from '../../backend/daemon-mode/connection'
 import { followConnectionTurns } from '../../backend/daemon-mode/connection-turns'
 import { DaemonModeSession } from '../../backend/daemon-mode/session'
@@ -21,7 +22,7 @@ import { BackgroundEventBatcher } from '../../ipc/background-event-batch'
 export interface WebTab {
   invoke(channel: string, args: unknown[]): Promise<unknown>
   readFile(path: string, filePath?: string): Promise<Response>
-  snapshot(path?: string): Promise<Response>
+  snapshot(path?: string, contents?: ShareContents, lineage?: 'true' | 'false', omit?: string): Promise<Response>
   setConnected?(connected: boolean): void
   resync(): Promise<void>
   close(): Promise<void>
@@ -179,11 +180,11 @@ export async function createWebTab(options: WebTabOptions): Promise<WebTab> {
       if (!session.agentId) throw new Error('No agent is open in this tab.')
       return ctx.raw(`/agents/${encodeURIComponent(session.agentId)}/files/raw`, { path })
     },
-    async snapshot(path) {
+    async snapshot(path, contents, lineage, omit) {
       if (closed) throw new Error('This browser tab has disconnected. Reload Studio.')
       const target = path ?? session.filePath
       if (!target) throw new Error('No agent is open in this tab.')
-      return ctx.raw('/files/snapshot', { path: target, mode: 'share' })
+      return ctx.raw('/files/snapshot', { path: target, mode: 'share', ...(contents ? { contents } : {}), ...(lineage ? { lineage } : {}), ...(omit ? { omit } : {}) })
     },
     setConnected: connected => { if (!closed) session.setWindowOpen(connected) },
     resync: () => closed ? Promise.resolve() : bridge.resync(),
