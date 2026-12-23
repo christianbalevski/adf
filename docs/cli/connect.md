@@ -9,14 +9,17 @@ No ADF provider or API key is needed: the app uses its own model and plan.
 
 ## Set up
 
-In a terminal, give the agent's file:
+In a terminal, give the agent's file and the app:
 
 ```bash
-adf connect ~/agents/ava.adf
+adf connect ~/agents/ava.adf --add claude    # or: --add codex
 ```
 
-This checks the agent and prints how to add it to each app. Paste the line for
-your app. Then start a new chat there and say "Work with ava".
+This checks the agent and adds it to the app for all your projects. Then start
+a new chat there and say "Work with ava".
+
+For Cursor and other apps, leave `--add` out. The command then prints the
+settings to paste.
 
 `adf connect ava` also works while ava is running. The path works at any time.
 

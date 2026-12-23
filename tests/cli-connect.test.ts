@@ -2,7 +2,7 @@
  * `adf connect`: an agent as an MCP server for other apps. Real MCP clients
  * talk to real servers over one real daemon (RuntimeService + HTTP API).
  */
-import { mkdtempSync, readFileSync, realpathSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, utimesSync, writeFileSync } from 'node:fs'
 import type { AddressInfo } from 'node:net'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -22,6 +22,7 @@ vi.mock('electron', () => {
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { createConnectServer, daemonUrlArgs, historyLine, runConnect, setupText } from '../src/main/cli/connect'
+import { addToApp, findCodex, type AppIo } from '../src/main/cli/connect-apps'
 import { createDaemonHttpApi } from '../src/main/daemon/http-api'
 import { createHeadlessAgent, MockLLMProvider } from '../src/main/runtime/headless'
 import { RuntimeGate } from '../src/main/runtime/runtime-gate'
@@ -214,10 +215,10 @@ describe('adf connect', () => {
 })
 
 describe('adf connect in a terminal', () => {
-  const run = async (args: string[], client: DaemonClient, local = true) => {
+  const run = async (args: string[], client: DaemonClient, local = true, apps?: AppIo) => {
     let out = '', err = ''
     const code = await runConnect(args, { stdout: (t) => { out += t }, stderr: (t) => { err += t } },
-      { client, local, version: '0', interactive: true, command: ['C:\\Program Files\\nodejs\\node.exe', '/x/adf.js'] })
+      { client, local, apps, version: '0', interactive: true, command: ['C:\\Program Files\\nodejs\\node.exe', '/x/adf.js'] })
       .catch((e: Error) => { err += e.message; return 1 })
     return { code, out, err }
   }
@@ -232,6 +233,58 @@ describe('adf connect in a terminal', () => {
     expect(await run([other.filePath], other.client)).toMatchObject({ code: 1, out: '', err: expect.stringContaining('has not been reviewed') })
     expect((await run([], client)).code).toBe(2)
     expect((await run(['a.adf'], client, false)).code).toBe(2)
+  })
+
+  /** An app that records what it was asked to run. */
+  const fakeApp = (answer: (args: string[]) => number = () => 0, found = true) => {
+    const calls: string[][] = []
+    const apps: AppIo = {
+      find: async (app) => (found ? [app] : null),
+      run: async (command, args) => { calls.push([...command, ...args]); const code = answer(args); return { code, output: code ? 'MCP server agent-1 already exists in user config' : '' } },
+    }
+    return { apps, calls }
+  }
+
+  it('--add runs the app’s own command, and only for a reviewed agent', async () => {
+    const { client, filePath } = await setup()
+    const server = ['C:\\Program Files\\nodejs\\node.exe', '/x/adf.js', 'connect', filePath]
+    const claude = fakeApp()
+    expect(await run([filePath, '--add', 'claude'], client, true, claude.apps)).toMatchObject({ code: 0, out: expect.stringContaining('Added agent-1 to Claude Code.') })
+    expect(claude.calls).toEqual([['claude', 'mcp', 'add', '--scope', 'user', 'agent-1', '--', ...server]])
+    const codex = fakeApp((args) => (args[1] === 'get' ? 1 : 0))
+    expect((await run(['--add=codex', filePath], client, true, codex.apps)).code).toBe(0)
+    expect(codex.calls.at(-1)).toEqual(['codex', 'mcp', 'add', 'agent-1', '--', ...server])
+
+    const other = await setup({ reviewed: false })
+    const none = fakeApp()
+    expect((await run([other.filePath, '--add', 'claude'], other.client, true, none.apps)).err).toContain('has not been reviewed')
+    for (const args of [[filePath, '--add', 'cursor'], [filePath, '--add'], ['--add', 'claude']]) expect((await run(args, client, true, none.apps)).code, args.join(' ')).toBe(2)
+    expect(none.calls).toEqual([])
+  })
+
+  it('--add never replaces a server that is already there, and says what to do', async () => {
+    const claude = fakeApp(() => 1)
+    await expect(addToApp('claude', 'agent-1', ['x'], claude.apps)).rejects.toThrow('claude mcp remove --scope user agent-1')
+    const codex = fakeApp(() => 0)
+    await expect(addToApp('codex', 'agent-1', ['x'], codex.apps)).rejects.toThrow('codex mcp remove agent-1')
+    expect(codex.calls).toEqual([['codex', 'mcp', 'get', 'agent-1']])
+    await expect(addToApp('codex', 'agent-1', ['x'], fakeApp(undefined, false).apps)).rejects.toThrow('Codex was not found')
+  })
+
+  it('finds Codex on PATH first, then the newest copy of its Windows app', () => {
+    const root = mkdtempSync(join(process.env.ADF_USER_DATA_DIR!, 'codex-'))
+    const put = (...parts: string[]) => { const file = join(root, ...parts); mkdirSync(join(file, '..'), { recursive: true }); writeFileSync(file, ''); return file }
+    const env = { PATH: join(root, 'path'), LOCALAPPDATA: root }
+    expect(findCodex(env, 'win32')).toBeNull()
+    const old = put('OpenAI', 'Codex', 'bin', 'a', 'codex.exe')
+    utimesSync(old, 1, 1)
+    const newest = put('OpenAI', 'Codex', 'bin', 'b', 'codex.exe')
+    expect(findCodex(env, 'win32')).toEqual([newest])
+    const script = put('path', 'node_modules', '@openai', 'codex', 'bin', 'codex.js')
+    expect(findCodex(env, 'win32')).toEqual([process.execPath, script])
+    const exe = put('path', 'codex.exe')
+    expect(findCodex(env, 'win32')).toEqual([exe])
+    expect(findCodex(env, 'linux')).toBeNull()
   })
 
   it('prints settings JSON an app can read', () => {

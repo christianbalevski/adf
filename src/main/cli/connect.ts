@@ -19,6 +19,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { skillsRegistryRefusal } from '../adf/skill-indexer'
 import { collectInjectedFiles, resolveInjectedFiles } from '../runtime/prompt-file-injection'
+import { addToApp, APP_NAMES, CONNECT_APPS, isConnectApp, type AppIo } from './connect-apps'
 import { resolveDaemonUrl } from './daemon-url'
 import type { DaemonClient } from '../../shared/daemon-client/client'
 import { DaemonError } from '../../shared/daemon-client/types'
@@ -303,19 +304,21 @@ export function setupText(agentName: string, agent: string, command: string[], e
   const json = JSON.stringify({ mcpServers: { [name]: { type: 'stdio', command: command[0], args } } }, null, 2)
   return `${agentName} is ready. Add it to an app:
 
-Claude Code
+Claude Code (or run this command again with --add claude)
   claude mcp add --scope user ${name} ${sep} ${line}
 
-Codex
+Codex (or --add codex)
   codex mcp add ${name} ${sep} ${line}
 
 Cursor (~/.cursor/mcp.json) and other apps with an MCP settings file
 ${json.split('\n').map((l) => `  ${l}`).join('\n')}
 
-Then start a new chat there and say: Work with ${agentName}.
+${nextStep(agentName, 'there')}`
+}
+
+const nextStep = (agentName: string, where: string): string => `Then start a new chat ${where} and say: Work with ${agentName}.
 The app's model provider receives what it reads from ${agentName}: its instructions, memory, files and chats.
 `
-}
 
 /** --url for the app's copy of this command, when it would not find `daemonUrl` itself: it gets no --remote and not this terminal's variables. */
 export function daemonUrlArgs(daemonUrl: string, env: NodeJS.ProcessEnv = process.env): string[] {
@@ -324,10 +327,11 @@ export function daemonUrlArgs(daemonUrl: string, env: NodeJS.ProcessEnv = proces
   return found === daemonUrl ? [] : ['--url', daemonUrl]
 }
 
-export const CONNECT_USAGE = `Usage: adf connect <file.adf | running agent>
+export const CONNECT_USAGE = `Usage: adf connect <file.adf | running agent> [--add claude|codex]
 
 Use an agent in Claude Code, Codex, Cursor or another app that supports MCP.
 In a terminal, this checks the agent and prints how to add it to each app.
+--add adds it to that app for you, for all your projects.
 The app then starts the same command itself, as an MCP server.
 `
 
@@ -348,12 +352,19 @@ export interface ConnectDeps {
   command: string[]
   /** Options the app must pass too (daemonUrlArgs). */
   extraArgs?: string[]
+  /** Test seam: finds and runs the apps. */
+  apps?: AppIo
 }
 
 export async function runConnect(args: string[], io: ConnectIo, deps: ConnectDeps): Promise<number> {
   if (args.includes('--help') || args.includes('-h')) { io.stdout(CONNECT_USAGE); return 0 }
-  if (args.length !== 1 || args[0].startsWith('-')) { io.stderr(CONNECT_USAGE); return 2 }
-  let agent = args[0]
+  const at = args.findIndex((arg) => arg === '--add' || arg.startsWith('--add='))
+  const inline = at >= 0 && args[at] !== '--add'
+  const app = at < 0 ? null : inline ? args[at].slice('--add='.length) : args[at + 1] ?? ''
+  const rest = at < 0 ? args : [...args.slice(0, at), ...args.slice(at + (inline ? 1 : 2))]
+  if (rest.length !== 1 || rest[0].startsWith('-')) { io.stderr(CONNECT_USAGE); return 2 }
+  if (app !== null && !isConnectApp(app)) { io.stderr(`--add takes one of: ${CONNECT_APPS.join(', ')}. For another app, run adf connect without it.\n`); return 2 }
+  let agent = rest[0]
   if (isPath(agent)) {
     if (!deps.local && !isAbsolute(agent)) {
       io.stderr('The daemon runs on another computer: give the full path of the file there, or the name of a running agent.\n')
@@ -362,6 +373,13 @@ export async function runConnect(args: string[], io: ConnectIo, deps: ConnectDep
     if (deps.local) agent = resolve(agent)
   }
   const options: ConnectOptions = { agent, client: deps.client, version: deps.version, ensureDaemon: deps.ensureDaemon }
+
+  if (app !== null) {
+    const name = await withAgent(options, async (open) => open.name)
+    await addToApp(app, slug(name), [...deps.command, 'connect', agent, ...(deps.extraArgs ?? [])], deps.apps)
+    io.stdout(`Added ${name} to ${APP_NAMES[app]}.\n${nextStep(name, 'in it')}`)
+    return 0
+  }
 
   if (deps.interactive) {
     const name = await withAgent(options, async (open) => open.name)
