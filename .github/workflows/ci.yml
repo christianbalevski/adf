@@ -116,7 +116,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2022, ubuntu-latest, macos-15]
-    runs-on: ${{ matrix.os }}
+    # PRs exercise Intel macOS while hosted Apple Silicon runners are capacity
+    # constrained. Pushes to main and release packaging still use Apple Silicon.
+    runs-on: ${{ matrix.os == 'macos-15' && github.event_name == 'pull_request' && 'macos-15-intel' || matrix.os }}
     timeout-minutes: 45
 
     steps:
@@ -135,7 +137,7 @@ jobs:
             ~/AppData/Local/electron/Cache
             ~/.cache/electron
             ~/Library/Caches/electron
-          key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         id: install
