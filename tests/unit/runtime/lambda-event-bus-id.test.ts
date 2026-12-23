@@ -316,11 +316,31 @@ describe('exclude_own_origin and lambdas the tap calls', () => {
   }, 30_000)
 
   for (const [label, body] of [
+    ['database', "adf.db_execute({ sql: 'INSERT INTO local_t (v) VALUES (31)' })"],
+    ['file', "adf.fs_write({ mode: 'write', path: 'later.md', content: String(Date.now()) })"],
+  ] as const) {
+    it(`a ${label} write the called lambda leaves to run after it returns: the tap runs once`, async () => {
+      const t = await tapAgent(`tap-later-${label}`, [tap('lw', 'lib/lw.ts:on', ['db.write', 'file.written'], { max_rate_per_sec: 100 })], {
+        'lib/lw.ts': "export async function on() { return await adf.sys_lambda({ source: 'lib/later.ts:run' }) }",
+        'lib/later.ts': `export async function run() { setTimeout(() => { ${body} }, 600); return 1 }`,
+      })
+      await t.agent.dispatch(createDispatch(chat('CASE:dbexec'), { scope: 'agent' }))
+      const type = label === 'database' ? 'db.write' : 'file.written'
+      const order = () => t.events.map(e => `${e.event_type} ${e.source}`)
+      expect(await until(() => order().includes(`${type} lambda:lib/later.ts:run`))).toBe(true)
+      await new Promise(r => setTimeout(r, 1000))
+      expect(order().indexOf(`${type} lambda:lib/later.ts:run`)).toBeGreaterThan(order().indexOf('lambda.completed lambda:lib/later.ts:run'))
+      expect(order().indexOf('lambda.completed lambda:lib/later.ts:run')).toBeGreaterThanOrEqual(0)
+      expect(t.runs('lib/lw.ts:on')).toBe(1)
+    }, 30_000)
+  }
+
+  for (const [label, body] of [
     ['an un-awaited database write', "adf.db_execute({ sql: 'INSERT INTO local_t (v) VALUES (11)' })"],
     ['an un-awaited file write', "adf.fs_write({ mode: 'write', path: 'late.md', content: String(Date.now()) })"],
     ['several un-awaited database writes', "adf.db_execute({ sql: 'INSERT INTO local_t (v) VALUES (12)' }); adf.db_execute({ sql: 'INSERT INTO local_t (v) VALUES (13)' }); adf.db_execute({ sql: 'INSERT INTO local_t (v) VALUES (14)' })"],
   ] as const) {
-    it(`a called lambda that returns before ${label} lands: the tap runs once`, async () => {
+    it(`a called lambda with ${label} it does not await: the tap runs once`, async () => {
       const t = await tapAgent(`tap-nowait-${label.length}`, [tap('nw', 'lib/nw.ts:on', ['db.write', 'file.written'])], {
         'lib/nw.ts': "export async function on() { return await adf.sys_lambda({ source: 'lib/late.ts:run' }) }",
         'lib/late.ts': `export async function run() { ${body} }`,

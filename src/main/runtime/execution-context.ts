@@ -60,14 +60,10 @@ export function withTurn<T>(turnId: string, fn: () => T): T {
 }
 
 /** withSource for sys_lambda only: the callee keeps the calling lambda, and its callers, as origins. */
-export async function withCalledLambda<T>(source: string, agentId: string | undefined, fn: () => Promise<T>): Promise<T> {
+export function withCalledLambda<T>(source: string, agentId: string | undefined, fn: () => T): T {
   const parent = store.getStore()
   const origins = parent?.source.startsWith('lambda:') && parent.agentId === agentId ? [...(parent.origins ?? []), parent.source] : undefined
-  try {
-    return await withSource(source, agentId, () => origins ? store.run({ ...store.getStore()!, origins }, fn) : fn())
-  } finally {
-    if (origins) origins.length = 0 // a socket or timer opened during the call keeps this context
-  }
+  return withSource(source, agentId, () => origins ? store.run({ ...store.getStore()!, origins }, fn) : fn())
 }
 
 /** The lambda sources that called the current one through sys_lambda. */

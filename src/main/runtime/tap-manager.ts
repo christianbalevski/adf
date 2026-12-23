@@ -141,7 +141,8 @@ export class TapManager {
     tap.unsubscribe = this.bus.subscribe((event) => {
       if (this.disposed) return
       // exclude_own_origin also covers lambdas this tap's lambda called; the
-      // bus publishes in the emitter's async context.
+      // bus publishes in the emitter's async context. Only events sent with
+      // that context's own source: a socket's events and handler set theirs.
       if (cfg.exclude_own_origin && event.source === currentSourceOrUnknown() && lambdaOrigins().includes(`lambda:${cfg.lambda}`)) return
       const matches = tap.filter.test(event)
       if (process.env.ADF_UMBILICAL_TRACE === '1') {
