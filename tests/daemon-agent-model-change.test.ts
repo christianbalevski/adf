@@ -29,6 +29,7 @@ import { createDaemonHttpApi } from '../src/main/daemon/http-api'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
 import { AgentRuntimeBuilder } from '../src/main/runtime/agent-runtime-builder'
 import { CodeSandboxService } from '../src/main/runtime/code-sandbox'
+import { FsWriteTool } from '../src/main/tools/built-in/fs-write.tool'
 import { createHeadlessAgent, MockLLMProvider } from '../src/main/runtime/headless'
 import { clearAllUmbilicalBuses } from '../src/main/runtime/umbilical-bus'
 import type { AgentConfig } from '../src/shared/types/adf-v02.types'
@@ -41,6 +42,8 @@ let script: LLMResponse[] = []
 /** Models the daemon's providerFactory built. */
 let built: string[] = []
 let unbuildable = new Set<string>()
+/** The tool results in each request's history, in order. */
+let toolResults: Array<{ content: unknown; is_error?: boolean }> = []
 /** Every config the daemon's providerFactory was handed. */
 let configs: AgentConfig[] = []
 
@@ -52,6 +55,8 @@ class ModelMock extends MockLLMProvider {
   }
   override async createMessage(options: CreateMessageOptions): Promise<LLMResponse> {
     requests.push(this.model)
+    toolResults = options.messages.flatMap(m => (Array.isArray(m.content) ? m.content : []))
+      .filter((b): b is { type: 'tool_result'; content: unknown; is_error?: boolean } & typeof b => b.type === 'tool_result') as never
     return script.shift() ?? super.createMessage(options)
   }
 }
@@ -82,7 +87,7 @@ afterEach(async () => {
   configs = []
 })
 
-async function daemon() {
+async function daemon(edit: (config: AgentConfig) => void = () => {}) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-model-change-'))
   const filePath = join(dir, 'agent.adf')
   const seed = createHeadlessAgent({ filePath, name: 'model-change', provider: new MockLLMProvider() })
@@ -90,6 +95,7 @@ async function daemon() {
   config.model = { ...config.model, provider: 'anthropic', model_id: 'model-old' }
   config.recovery = { ...(config.recovery ?? {}), auto_retry: false }
   for (const t of config.tools) if (t.name === 'sys_update_config') Object.assign(t, { enabled: true, visible: true, restricted: false })
+  edit(config)
   seed.workspace.setAgentConfig(config)
   seed.dispose()
   const runtime = new RuntimeService({
@@ -151,15 +157,27 @@ describe('daemon: model changes on a running agent', () => {
     expect(executor.getProvider()!.modelId).toBe('model-old')
   })
 
-  it('the same unbuildable save made again is tried again and fails again', async () => {
+  it('the same unbuildable save made again builds again, keeps the old provider and succeeds, as on main', async () => {
     unbuildable.add('model-broken')
     const { executor, putModel } = await daemon()
     expect((await putModel('model-broken')).statusCode).toBeGreaterThanOrEqual(400)
     const again = await putModel('model-broken')
-    expect(again.statusCode).toBeGreaterThanOrEqual(400)
-    expect(JSON.stringify(again.json())).toContain('has no API key')
+    expect(again.statusCode).toBe(200)
     expect(built).toEqual(['model-broken', 'model-broken'])
     expect(executor.getProvider()!.modelId).toBe('model-old')
+  })
+
+  it('once the provider builds, the next save of any field moves requests to the new model', async () => {
+    unbuildable.add('model-broken')
+    const { runtime, ref, server, executor, putModel, chat } = await daemon()
+    expect((await putModel('model-broken')).statusCode).toBeGreaterThanOrEqual(400)
+    unbuildable.clear()
+    const current = runtime.getAgentConfig(ref.id).config
+    const res = await server.inject({ method: 'PUT', url: `/agents/${ref.id}/config`, payload: { ...current, instructions: 'Any field.' } })
+    expect(res.statusCode).toBe(200)
+    expect(executor.getProvider()!.modelId).toBe('model-broken')
+    await chat('hello', 1)
+    expect(requests).toEqual(['model-broken'])
   })
 
   it("an owner edit of the provider's entry reaches a model_invoke override", async () => {
@@ -176,5 +194,61 @@ describe('daemon: model changes on a running agent', () => {
     await handler.handleCall('model_invoke', { model: 'model-x', messages: [{ role: 'user', content: 'hi' }] })
     expect(configs.map(c => c.model.model_id)).toEqual(['model-x'])
     expect(configs[0].providers?.find(p => p.id === 'anthropic')?.baseUrl).toBe('https://edited.invalid')
+  })
+})
+
+describe('daemon: owner saves while the agent\'s own model cannot be built', () => {
+  /** The agent switches itself to a model whose provider cannot be built. */
+  async function brokenByAgent(edit?: (config: AgentConfig) => void) {
+    unbuildable.add('model-broken')
+    const d = await daemon(edit)
+    script = [toolUse('sys_update_config', { path: 'model.model_id', value: 'model-broken' })]
+    await d.chat('switch', 2)
+    expect(d.runtime.getAgentConfig(d.ref.id).config.model.model_id).toBe('model-broken')
+    expect(d.executor.getProvider()!.modelId).toBe('model-old')
+    return d
+  }
+  const put = (d: Awaited<ReturnType<typeof daemon>>, edit: (c: AgentConfig) => AgentConfig) =>
+    d.server.inject({ method: 'PUT', url: `/agents/${d.ref.id}/config`, payload: edit(d.runtime.getAgentConfig(d.ref.id).config) })
+
+  it("the agent's own change of an unrelated field reports that requests still go to model-old", async () => {
+    const d = await brokenByAgent()
+    script = [toolUse('sys_update_config', { path: 'instructions', value: 'Own edit.' })]
+    await d.chat('edit', 4)
+    expect(d.runtime.getAgentConfig(d.ref.id).config.instructions).toBe('Own edit.')
+    const last = toolResults.at(-1)!
+    expect(last.is_error).toBe(true)
+    expect(String(last.content)).toContain('Saved instructions. Requests still go to model-old: the provider for anthropic/model-broken could not be built')
+  })
+
+  it('a save of an unrelated field succeeds and is saved', async () => {
+    const d = await brokenByAgent()
+    const res = await put(d, c => ({ ...c, instructions: 'Unrelated edit.' }))
+    expect(res.statusCode).toBe(200)
+    expect(d.runtime.getAgentConfig(d.ref.id).config.instructions).toBe('Unrelated edit.')
+    expect(d.executor.getProvider()!.modelId).toBe('model-old')
+  })
+
+  it('always-approve of a pending restricted call approves it and the tool runs once', async () => {
+    const d = await brokenByAgent(c => {
+      for (const t of c.tools) if (t.name === 'fs_write') Object.assign(t, { enabled: true, visible: true, restricted: true })
+    })
+    script = [toolUse('fs_write', { mode: 'write', path: 'note.md', content: 'written once' })]
+    const runs = vi.spyOn(FsWriteTool.prototype, 'execute')
+    // Not awaited: the turn waits on the approval.
+    const writing = d.runtime.sendChat(d.ref.id, 'write')
+    let taskId = ''
+    await waitFor(() => {
+      const tasks = d.runtime.getLoadedAgent(d.ref.id)!.agent.executor.getPendingApprovals()
+      taskId = tasks[0]?.requestId ?? ''
+      return !!taskId
+    })
+    const res = await d.server.inject({ method: 'POST', url: `/agents/${d.ref.id}/tasks/${taskId}/always-approve` })
+    expect(res.statusCode).toBe(200)
+    await writing
+    await waitFor(() => requests.length >= 4 && !d.executor.isTurnActive())
+    expect(d.runtime.getLoadedAgent(d.ref.id)!.agent.workspace.readFile('note.md')).toBe('written once')
+    expect(runs).toHaveBeenCalledTimes(1)
+    runs.mockRestore()
   })
 })

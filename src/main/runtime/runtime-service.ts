@@ -52,6 +52,7 @@ import type {
   TriggerConfig,
 } from '../../shared/types/adf-v02.types'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
+import { providerSelectionChanged } from '../providers/provider-selection'
 import type { AdapterInstanceConfig, AdapterState } from '../../shared/types/channel-adapter.types'
 import type { AgentConfigSummary, AgentExecutionEvent, AgentState as DisplayAgentState, ProviderConfig } from '../../shared/types/ipc.types'
 import type { AgentState } from './agent-executor'
@@ -2716,6 +2717,9 @@ export class RuntimeService extends EventEmitter {
     // Derived-config-only marker: strip before the save, so an imported .adf
     // cannot persist one that binds main's executor to a side loop's guards.
     stripLoopNameMarker(config)
+    // The agent's config before this save, its own latest change included
+    // (the host's onConfigChanged keeps managed.config current).
+    const before = managed.config
     managed.agent.workspace.setAgentConfig(config)
     managed.config = config
     // The assembled agent's single config-change choke point — re-derives every
@@ -2727,9 +2731,14 @@ export class RuntimeService extends EventEmitter {
     // Taken before the change fans out, so its config_changed frame names this write's writer.
     const revision = configRevision(managed.agent.workspace, currentResourceWriter()).revision
     // A change of model or provider rebuilds main's provider in there too.
-    // The save is kept when that fails, and the call rejects with the reason.
+    // The save is kept when that fails. Only a save that itself changed the
+    // selection rejects with the reason; any other save that retried a
+    // failing build succeeds and logs it.
     const providerError = managed.agent.applyConfigChange(config)
-    if (providerError) throw providerError
+    if (providerError) {
+      if (providerSelectionChanged(before, config)) throw providerError
+      console.warn(`[RuntimeService] ${config.name}: ${providerError.message}`)
+    }
 
     return { agentId: managed.id, success: true, config, revision }
   }
