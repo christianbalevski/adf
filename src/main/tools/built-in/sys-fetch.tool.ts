@@ -8,7 +8,7 @@ import type { CodeSandboxService } from '../../runtime/code-sandbox'
 import type { AdfCallHandler } from '../../runtime/adf-call-handler'
 import { executeMiddlewareChain } from '../../services/middleware-executor'
 import { checkFetchTarget, type FetchGuardOptions } from '../../utils/ssrf-guard'
-import { egressFetch } from '../../utils/guarded-fetch'
+import { dropCrossOriginCredentials, egressFetch } from '../../utils/guarded-fetch'
 
 const MAX_BODY_BYTES = 25 * 1024 * 1024 // 25 MB response body limit
 const MAX_REDIRECTS = 5
@@ -196,7 +196,7 @@ export class SysFetchTool implements Tool {
       // stopped here even under allow_local_fetch.
       let currentUrl = params.url
       let reqMethod: z.infer<typeof InputSchema>['method'] = params.method
-      let reqHeaders = params.headers
+      const reqHeaders = new Headers(params.headers)
       let reqBody = params.body
       let hops = 0
       let response: Response
@@ -230,12 +230,9 @@ export class SysFetchTool implements Tool {
         if (response.status === 303 || ((response.status === 301 || response.status === 302) && reqMethod !== 'HEAD')) {
           reqMethod = 'GET'
           reqBody = undefined
-          if (reqHeaders) {
-            reqHeaders = Object.fromEntries(
-              Object.entries(reqHeaders).filter(([k]) => !/^content-(type|length)$/i.test(k))
-            )
-          }
+          for (const name of ['content-type', 'content-length']) reqHeaders.delete(name)
         }
+        dropCrossOriginCredentials(reqHeaders, currentUrl, next)
         currentUrl = next
       }
 

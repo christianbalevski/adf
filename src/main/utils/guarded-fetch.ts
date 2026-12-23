@@ -110,6 +110,12 @@ function pinnedGet(url: string, signal: AbortSignal, guard: FetchGuardOptions, h
 
 // --- pinnedFetch ----------------------------------------------------------------
 
+/** As fetch: credentials stay with the origin they were given for. Call for every redirect hop. */
+export function dropCrossOriginCredentials(headers: Headers, from: string | URL, to: string | URL): void {
+  if (new URL(from).origin === new URL(to).origin) return
+  for (const name of ['authorization', 'proxy-authorization', 'cookie']) headers.delete(name)
+}
+
 /** Statuses a fetch with `redirect: 'follow'` follows. */
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 /** fetch's own redirect limit. */
@@ -269,8 +275,7 @@ export function pinnedFetch(guard: FetchGuardOptions | (() => FetchGuardOptions)
         body = null
         for (const name of ['content-type', 'content-length', 'content-encoding', 'content-language', 'content-location']) headers.delete(name)
       }
-      // As fetch: credentials stay with the origin they were given for.
-      if (next.origin !== url.origin) for (const name of ['authorization', 'proxy-authorization', 'cookie']) headers.delete(name)
+      dropCrossOriginCredentials(headers, url, next)
       url = next
     }
   }) as typeof fetch
