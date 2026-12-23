@@ -526,7 +526,11 @@ Transfer files between the VFS (`adf_files`) and a compute environment.
 - `from` and `to` select different endpoints from `vfs`, `isolated`, `shared`, and `host`
 - external execution targets are not file-transfer endpoints in this release
 
-For container targets, files are placed at `/workspace/{agentId}/{path}`. For host, files go to `~/.adf-studio/workspaces/{agentId}/{path}`.
+`fs_transfer` puts the file in the agent's workspace folder on the target. `compute_exec` starts in that folder, so the returned `dest_path` works as is in the next command on the same target. Use that relative path, not `~/`. The folders are:
+
+- `isolated`: `/workspace`
+- `shared`: `/workspace/{agentId}`
+- `host`: `workspaces/{agentId}` inside ADF Studio's app-data folder, which is `%APPDATA%\ADF Studio` on Windows, `~/Library/Application Support/ADF Studio` on macOS and `~/.config/ADF Studio` on Linux. Development builds use `adf-studio` instead of `ADF Studio`.
 
 The `save_as` parameter allows a different destination path than the source.
 
