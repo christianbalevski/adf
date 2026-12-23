@@ -278,8 +278,13 @@ async function waitFor(predicate: () => boolean, ms = 3000): Promise<void> {
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 
 interface Peer { url: string; connections: WebSocket[]; close(): Promise<void> }
-async function wsPeer(): Promise<Peer> {
-  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+/** `handshakeDelayMs` holds each upgrade, so a connect attempt stays in flight that long. */
+async function wsPeer(handshakeDelayMs = 0): Promise<Peer> {
+  const server = new WebSocketServer({
+    host: '127.0.0.1',
+    port: 0,
+    ...(handshakeDelayMs > 0 && { verifyClient: (_info: unknown, done: (ok: boolean) => void) => { setTimeout(() => done(true), handshakeDelayMs) } }),
+  })
   const connections: WebSocket[] = []
   server.on('connection', ws => { connections.push(ws) })
   await new Promise<void>(resolve => server.once('listening', () => resolve()))
@@ -497,6 +502,24 @@ describe('ws_connections', () => {
     expect(byConfig(ws, env.filePath, 'a')[0].connection_id).toBe(aId)
     expect(b.connections.every(c => c.readyState !== 1)).toBe(true)
   })
+
+  for (const change of ['edit', 'remove'] as const) {
+    it(`ws_connections: ${change === "edit" ? "an edit" : "a removal"} while a connect attempt is in flight never leaves the old entry open`, async () => {
+      const ws = wsManager()
+      const m = mesh()
+      m.setWsConnectionManager(ws)
+      const slow = await wsPeer(300)
+      const fresh = await wsPeer()
+      const env = await startAgent({ ws_connections: [outbound('a', slow.url)] }, { ws, mesh: m })
+      await waitFor(() => byConfig(ws, env.filePath, 'a').length === 1)
+      env.save({ ws_connections: change === 'edit' ? [outbound('a', fresh.url)] : [] })
+      if (change === 'edit') await waitFor(() => fresh.connections.length === 1)
+      await sleep(500)
+      // The held handshake completed on the server side, but the agent holds no socket to it.
+      expect(slow.connections.every(c => c.readyState !== 1)).toBe(true)
+      expect(byConfig(ws, env.filePath, 'a')).toHaveLength(change === 'edit' ? 1 : 0)
+    })
+  }
 
   it('ws_connections: an edit while a reconnect is pending connects with the new entry', async () => {
     const ws = wsManager()

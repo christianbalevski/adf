@@ -527,10 +527,8 @@ export class MeshManager extends EventEmitter {
       const wanted = config.handle || deriveHandle(filePath)
       if (wanted === reg.wantedHandle) return
       if (this.handleToFilePath.get(reg.handle) === filePath) this.handleToFilePath.delete(reg.handle)
-      const previous = reg.handle
       reg.handle = this.claimHandle(wanted, filePath)
       reg.wantedHandle = wanted
-      this.emit('agent-handle-changed', { filePath, previous, handle: reg.handle })
     })
 
     void applyConfigSection(reg.workspace, 'ws_connections', () => {
