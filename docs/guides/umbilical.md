@@ -66,7 +66,7 @@ Fields:
 | `filter.event_types` | No | `["*"]` | Exact match or prefix (`"tool.*"`). `"*"` and bare prefixes require `allow_wildcard: true` |
 | `filter.when` | No | — | Expression over `event`; same semantics as trigger `when` |
 | `filter.allow_wildcard` | No | `false` | Explicit opt-in for wildcard filters |
-| `exclude_own_origin` | No | `true` | Suppress dispatch when `event.source` equals `"lambda:<this tap's lambda>"` |
+| `exclude_own_origin` | No | `true` | Suppress events from this tap's lambda and the lambdas it calls through `sys_lambda` (see Loop protection) |
 | `max_rate_per_sec` | No | `100` | Token-bucket cap; overruns drop and log |
 
 Taps are **warm**. The lambda sandbox persists for the agent's lifetime and
@@ -110,14 +110,15 @@ interface UmbilicalEvent {
 Taps that act on events generate new events. Three layered mechanisms stop
 infinite loops:
 
-1. **`exclude_own_origin` (default `true`).** When the tap's own action
-   produces an event, the bus suppresses redelivery to the same tap by
-   comparing `event.source` to `"lambda:<this tap's lambda>"`.
-   Events from a lambda that the tap's lambda calls (through `sys_lambda`)
-   carry that lambda's source, so filter them with `when` if they match the
-   tap.
+1. **`exclude_own_origin` (default `true`).** An event the tap's own lambda
+   produces is not delivered back to that tap, and neither is one from a
+   lambda it calls through `sys_lambda`, at any depth. Only that tap is
+   affected: other taps and stream bindings still get the event. The
+   exclusion ends where new work starts: a turn the tap wakes, a timer or a
+   trigger, and another tap's dispatch.
 2. **`max_rate_per_sec` token bucket.** Backstop for multi-hop loops
-   (tap A fires tap B fires tap A) and for filter mistakes. Overruns are
+   (tap A fires tap B fires tap A, or a turn the tap wakes) and for filter
+   mistakes. Overruns are
    dropped and logged.
 3. **Wildcard opt-in.** `"*"` or bare-prefix filters (`"tool.*"`) require
    `allow_wildcard: true` explicitly. This is a code-review signal, not a
@@ -127,9 +128,10 @@ infinite loops:
 
 A tap subscribed to `"*"` or `"lambda.*"` matches its own invocation because
 tap invocations produce `lambda.started/completed/failed` events.
-`exclude_own_origin` catches the direct case — but if the tap does something
-that causes another lambda to run, that lambda's events pass the filter and
-fan back through the rate limiter.
+`exclude_own_origin` covers the tap's lambda and the lambdas it calls
+through `sys_lambda` — but if the tap starts other work (wakes a turn, sets
+off a trigger or another tap), the lambdas that work runs pass the filter
+and fan back through the rate limiter.
 
 The safe pattern is to exclude `lambda.*` explicitly in your `when` clause:
 
