@@ -4130,12 +4130,12 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       const { added, removed } = diffMcpServerNames(prev, nextConfig)
       for (const name of removed) lastAttemptedMcp.delete(name)
       const mcpRegistrations = (settings.get('mcpServers') as McpServerRegistration[] | undefined) ?? []
-      const edited = editedMcpServers(nextConfig, lastAttemptedMcp, mcpRegistrations).filter((name) => !added.includes(name))
-      if (added.length === 0 && removed.length === 0 && edited.length === 0) return
+      const toConnect = [...added.filter((name) => !lastAttemptedMcp.has(name)), ...editedMcpServers(nextConfig, lastAttemptedMcp, mcpRegistrations)]
+      if (toConnect.length === 0 && removed.length === 0) return
 
       const registeredNames = new Set(mcpRegistrations.map((r) => r.name))
 
-      for (const name of [...added, ...edited]) {
+      for (const name of toConnect) {
         const serverCfg = nextConfig.mcp?.servers?.find((s) => s.name === name)
         if (!serverCfg) continue
         // Same skip rule as the start-up connect loop: never try to spawn a

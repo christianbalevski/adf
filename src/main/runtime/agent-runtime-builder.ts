@@ -908,13 +908,14 @@ export class AgentRuntimeBuilder {
       const { added, removed } = diffMcpServerNames(prev, nextConfig)
       for (const name of removed) { cancelInitial(name); lastAttempted.delete(name) }
       const registrations = this.getMcpRegistrations()
-      const edited = editedMcpServers(nextConfig, lastAttempted, registrations).filter(name => !added.includes(name))
-      if (added.length === 0 && removed.length === 0 && edited.length === 0) return
+      // A server tried with this entry already (mcp_install, mcp_restart and
+      // start-up connects record theirs) is not connected again.
+      const toConnect = [...added.filter(name => !lastAttempted.has(name)), ...editedMcpServers(nextConfig, lastAttempted, registrations)]
+      if (toConnect.length === 0 && removed.length === 0) return
 
       const registeredNames = new Set(registrations.map(r => r.name))
-      for (const name of [...added, ...edited]) {
+      for (const name of toConnect) {
         if (signal.aborted) return
-        const isEdit = edited.includes(name)
         const serverCfg = nextConfig.mcp?.servers?.find(s => s.name === name)
         if (!serverCfg) continue
         // Same skip rule as the start-up connect loop.
@@ -922,17 +923,12 @@ export class AgentRuntimeBuilder {
           console.log(`[AgentRuntimeBuilder][MCP] Reconcile: skipping "${name}" — not registered in Settings`)
           continue
         }
-        // mcp_install writes the server into the file and connects it itself;
-        // the next config change then lists it as added. Reconnecting a live
-        // server would only drop its tools for the length of a restart.
-        const live = manager.getServerState(name)?.status
-        if (!isEdit && (live === 'connected' || live === 'connecting')) continue
         try {
           // Interactive only while a turn runs (the agent's own
           // sys_update_config). A daemon config write to an idle or off agent
           // must not leave it in awaiting_approval with no turn to resume.
           const interactive = getAssembled()?.executor.isTurnActive() ?? false
-          const result = await connectOneServer(nextConfig, name, isEdit ? 'Edited' : 'Attached', { interactive, deferSignIn: !interactive })
+          const result = await connectOneServer(nextConfig, name, 'Attached', { interactive, deferSignIn: !interactive })
           if (signal.aborted) return
           if (result.toolsDiscovered > 0) {
             console.log(`[AgentRuntimeBuilder][MCP] Reconcile: connected "${name}" — ${result.toolsDiscovered} tools now available to agent`)

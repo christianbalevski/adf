@@ -172,6 +172,19 @@ describe('mcp.servers edits on a running agent', () => {
     expect(env.attempts.length).toBe(before)
   })
 
+  it('an install by the agent counts as applied: the next unrelated save reconnects nothing, also when its connect failed', async () => {
+    const env = await startAgent([])
+    // What mcp_install does: write the server into the file, then connect it.
+    env.workspace.setAgentConfig({ ...env.workspace.getAgentConfig(), mcp: { servers: [server('installed')] } } as AgentConfig)
+    const install = env.agent.registry.get('mcp_install') as unknown as { onServerInstalled: (name: string) => Promise<unknown> }
+    await install.onServerInstalled('installed')
+    expect(env.byName('installed')).toHaveLength(1)
+    env.save(c => { c.description = 'unrelated' })
+    await env.agentUpdate('description', 'again')
+    await sleep(100)
+    expect(env.byName('installed')).toHaveLength(1)
+  })
+
   for (const [label, path, value, check] of [
     ['command', 'mcp.servers.one.command', '/nonexistent/approved', (s: McpServerConfig) => s.command === '/nonexistent/approved'],
     ['args', 'mcp.servers.one.args', ['--approved'], (s: McpServerConfig) => s.args?.[0] === '--approved'],
