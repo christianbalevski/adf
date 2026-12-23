@@ -381,4 +381,69 @@ describe('stream bindings follow config saves', () => {
     expect(JSON.stringify(live[0].a)).toContain(newFile)
     expect(pids(newFile).every(alive)).toBe(true)
   })
+
+  describe('a declared stream that has ended stays ended across saves', () => {
+    const lines = (file: string) => existsSync(file) ? readFileSync(file, 'utf-8').trim().split('\n').filter(Boolean).length : 0
+    const allow = (port: number, extra: Record<string, unknown> = {}) => ({
+      stream_bind: { host_process_bind: true, allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port }], ...extra },
+    })
+    const oneShot = (file: string, port: number, tag = 'v1'): StreamBindingDeclaration => ({
+      id: 'once',
+      a: { kind: 'process', isolation: 'host', command: [process.execPath, '-e', `require('fs').appendFileSync(${JSON.stringify(file)}, '${tag}\\n')`] },
+      b: { kind: 'tcp', host: '127.0.0.1', port },
+    })
+
+    it('a one-shot host command that finished is not rerun by saves, only by an edit', async () => {
+      const file = join(mkdtempSync(join(tmpdir(), 'adf-stream-once-')), 'runs')
+      const sink = await tcpSink()
+      const env = await startAgent({ ...allow(sink.port), stream_bindings: [oneShot(file, sink.port)] })
+      await waitFor(() => lines(file) === 1 && env.binding('once') === undefined)
+
+      env.save({ description: 'unrelated change' })
+      env.save(allow(sink.port, { container_shared_bind: false }))
+      await sleep(300)
+      expect(lines(file)).toBe(1)
+
+      // Nothing was open to revoke: removing and granting the permission again leaves it ended.
+      env.save({ stream_bind: { allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port: sink.port }] } })
+      env.save(allow(sink.port))
+      await sleep(300)
+      expect(lines(file)).toBe(1)
+      expect(env.binding('once')).toBeUndefined()
+
+      env.save({ stream_bindings: [oneShot(file, sink.port, 'v2')] })
+      await waitFor(() => lines(file) === 2)
+      await sleep(300)
+      expect(lines(file)).toBe(2)
+    })
+
+    it('a declared stream closed with stream_unbind stays closed after a save', async () => {
+      const file = join(mkdtempSync(join(tmpdir(), 'adf-stream-once-')), 'pids')
+      const sink = await tcpSink()
+      const declaration = { ...pidProc('d', file), b: { kind: 'tcp', host: '127.0.0.1', port: sink.port } } as StreamBindingDeclaration
+      const env = await startAgent({ ...allow(sink.port), stream_bindings: [declaration] })
+      await waitFor(() => env.binding('d')?.status === 'active' && pids(file).length === 1)
+      await env.manager.unbind('d')
+
+      env.save({ description: 'unrelated change' })
+      await sleep(300)
+      expect(env.binding('d')).toBeUndefined()
+      expect(pids(file)).toHaveLength(1)
+    })
+
+    it('a declared stream closed by max_bytes stays closed after a save', async () => {
+      const sink = await tcpSink()
+      const declaration: StreamBindingDeclaration = {
+        ...hostProc('d', sink.port, 'process.stdout.write("x".repeat(100)); setInterval(() => {}, 1000)'),
+        options: { max_bytes: 10, flow_summary_interval_ms: 100 },
+      }
+      const env = await startAgent({ ...allow(sink.port), stream_bindings: [declaration] })
+      await waitFor(() => sink.sockets.length === 1 && env.binding('d') === undefined)
+
+      env.save({ description: 'unrelated change' })
+      await sleep(300)
+      expect(env.binding('d')).toBeUndefined()
+      expect(sink.sockets).toHaveLength(1)
+    })
+  })
 })

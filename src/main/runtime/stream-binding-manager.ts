@@ -287,6 +287,8 @@ export class StreamBindingManager {
     }
 
     for (const declaration of declarations) {
+      // The version already held is open, pending, or has ended: a save leaves it.
+      if (this.declarations.get(declaration.id) === declaration) continue
       this.declarations.set(declaration.id, declaration)
       if (this.bindings.has(declaration.id)) continue
       this.ensurePending(declaration)
@@ -313,9 +315,23 @@ export class StreamBindingManager {
       return declared !== undefined && declared !== this.declarations.get(id)
     }
 
+    // A pending record belongs to one version of its declaration: an edit
+    // drops it; a permission change retries it now. scheduleMaterialization
+    // leaves an attempt in flight alone, so a save never starts a second copy.
+    for (const [id, pending] of this.pendingDeclarations) {
+      if (!edited(id) && !permissionChanged) continue
+      if (pending.retryTimer) clearTimeout(pending.retryTimer)
+      pending.retryTimer = undefined
+      if (edited(id)) this.pendingDeclarations.delete(id)
+      else this.scheduleMaterialization(pending.declaration, 0, false)
+    }
+
     for (const binding of Array.from(this.bindings.values())) {
       if (this.permissionError(binding.aConfig) ?? this.permissionError(binding.bConfig)) {
         this.terminate(binding, 'permission_revoked')
+        // Still declared: pending with the reason until the permission is back.
+        const declared = next.find(d => d.id === binding.declaration_id)
+        if (declared) this.scheduleMaterialization(declared, 0, false)
         if ([binding.aConfig, binding.bConfig].some(e => e.kind === 'process' && e.isolation !== 'host')) {
           this.workspace?.insertLog('warn', 'stream_bind', 'binding.permission_revoked', binding.binding_id,
             'Stream closed because its permission was removed; the process inside the container may still be running.',
@@ -326,14 +342,6 @@ export class StreamBindingManager {
       }
     }
 
-    // A pending record belongs to one version of its declaration. An attempt
-    // in flight for an unchanged declaration is left alone, so a save never
-    // starts a second copy of it; it re-checks permission when it connects.
-    for (const [id, pending] of this.pendingDeclarations) {
-      if (!edited(id) && (pending.connecting || !permissionChanged)) continue
-      if (pending.retryTimer) clearTimeout(pending.retryTimer)
-      this.pendingDeclarations.delete(id)
-    }
     this.loadDeclarations(next)
   }
 
