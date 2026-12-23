@@ -293,6 +293,87 @@ describe('a stored key that is not there', () => {
   })
 })
 
+describe('a stored key that cannot be read', () => {
+  const OLD = 'https://llm.example.com/v1'
+  const NEW = 'https://other.example.com/v1'
+  const entry = (patch: Partial<ProviderConfig> = {}): ProviderConfig =>
+    ({ id: 'custom:1', type: 'openai-compatible', name: 'agent-1 LLM', baseUrl: OLD, apiKey: '', apiKeyStorage: 'secret-store', ...patch }) as ProviderConfig
+
+  /** A keychain holding the provider's key; `refuse` makes it stop answering reads. */
+  function keychain(fallback = false) {
+    const rows = new Map<string, string>()
+    const state = { refuse: false }
+    const vault = new SecretBackendProviderKeyVault({
+      kind: 'keychain' as const, isUnlocked: () => true,
+      get: (a: string) => { if (state.refuse) throw new Error('denied'); return rows.get(a) ?? null },
+      set: (a: string, v: string) => { rows.set(a, v) },
+      delete: (a: string) => { rows.delete(a) },
+    }, 'abc123', () => fallback)
+    const dir = mkdtempSync(join(tmpdir(), 'adf-provider-keys-'))
+    dirs.push(dir)
+    const settings = new FileSettingsStore(join(dir, 'adf-settings.json'))
+    settings.set('providers', [entry()])
+    settings.setProviderKeyVault(vault)
+    if (!fallback) rows.set('provider-api-key:abc123:custom:1', KEY)
+    return { settings, rows, state, stored: () => (settings.get('providers') as ProviderConfig[]) }
+  }
+
+  it('refuses an address, type or storage change, and never sends the old key to a new address', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { settings, rows, state, stored } = keychain()
+      state.refuse = true
+      for (const patch of [{ baseUrl: NEW }, { type: 'openai' as const }, { apiKeyStorage: undefined }]) {
+        expect(() => settings.update({ providers: [entry(patch)] })).toThrow(/cannot be read/)
+      }
+      state.refuse = false
+      expect(stored()[0]).toMatchObject({ baseUrl: OLD, apiKey: KEY })
+      expect(rows.size).toBe(1)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('a refused value removes no other provider\'s key', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { settings, rows, state } = keychain()
+      settings.set('providers', [entry({ id: 'custom:2', apiKey: 'second-key' }), entry()])
+      state.refuse = true
+      expect(() => settings.update({ providers: [entry({ baseUrl: NEW })] })).toThrow(/cannot be read/)
+      expect(rows.get('provider-api-key:abc123:custom:2')).toBe('second-key')
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('allows other edits, a new key with the new address, and removal, which deletes the key', () => {
+    const { settings, rows, state, stored } = keychain()
+    state.refuse = true
+    settings.update({ providers: [entry({ name: 'Renamed' })] })
+    expect(stored()[0].name).toBe('Renamed')
+    settings.update({ providers: [entry({ baseUrl: NEW, apiKey: 'new-key' })] })
+    expect([...rows.values()]).toEqual(['new-key'])
+    const removed = keychain()
+    removed.state.refuse = true
+    removed.settings.update({ providers: [] })
+    expect(removed.rows.size).toBe(0)
+  })
+
+  it('on the file that stands in for the keychain, a new key does not allow a new address', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { settings } = keychain(true)
+      expect(() => settings.update({ providers: [entry({ baseUrl: NEW, apiKey: 'new-key' })] })).toThrow(/cannot be read/)
+      settings.update({ providers: [entry({ apiKey: 'new-key' })] })
+      expect(() => settings.update({ providers: [entry({ baseUrl: NEW })] })).toThrow(/cannot be read/)
+      settings.update({ providers: [] })
+    } finally {
+      warn.mockRestore()
+    }
+  })
+})
+
 describe('SecretBackendProviderKeyVault', () => {
   it('tells a missing key from one the keychain refuses to read, and reads a refused one once per get', () => {
     let refuse = true

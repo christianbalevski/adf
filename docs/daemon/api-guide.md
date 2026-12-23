@@ -723,7 +723,9 @@ name?, apiKey, defaultModel?, baseUrl?, preset?}` with `type` `anthropic`,
 `openai`, `openrouter` or `openai-compatible` (`baseUrl` required, key
 optional). The key goes to the daemon's secret store (OS keychain, or the
 owner's passphrase file), never to the settings file, and is never returned;
-`409 secret_store_locked` until the owner identity is set up or unlocked. A new
+`409 secret_store_locked` until the owner identity is set up or unlocked. A settings
+write that changes a provider's address, type or key storage gets the same `409`
+while its stored key cannot be read, as the old key could not be removed. A new
 provider becomes the default (`defaultProviderId`) when there is none. `GET /runtime/providers` lists them
 (`hasApiKey`, no key; `apiKeyStatus` is `missing` or `unavailable` when a
 stored key is gone or cannot be read) and which provider each loaded agent resolves;

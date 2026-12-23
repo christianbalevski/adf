@@ -22,6 +22,8 @@ export interface ProviderKeyVault {
   get(providerId: string): string | null
   /** Why `get` answers no key; null when it answers one. */
   status(providerId: string): ProviderKeyStatus | null
+  /** True while this store stands in for a keychain that could not be read: a key may be in that keychain, out of reach of `delete` and `set`. */
+  standsIn(): boolean
   set(providerId: string, value: string): void
   delete(providerId: string): void
 }
@@ -81,6 +83,10 @@ export class SecretBackendProviderKeyVault implements ProviderKeyVault {
     return this.unreadable.has(providerId) || this.fallback() ? 'unavailable' : 'missing'
   }
 
+  standsIn(): boolean {
+    return this.fallback()
+  }
+
   set(providerId: string, value: string): void {
     if (!this.backend.isUnlocked()) throw new ProviderKeyVaultLockedError()
     this.backend.set(this.account(providerId), value)
@@ -107,6 +113,7 @@ export class MemoryProviderKeyVault implements ProviderKeyVault {
     if (!this.unlocked) return 'unavailable'
     return this.values.get(providerId) ? null : 'missing'
   }
+  standsIn(): boolean { return false }
   set(providerId: string, value: string): void {
     if (!this.unlocked) throw new ProviderKeyVaultLockedError()
     this.values.set(providerId, value)

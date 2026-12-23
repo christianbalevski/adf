@@ -194,7 +194,9 @@ export class FileSettingsStore implements ProviderSettingsStore {
    * when the entry is removed. While the vault is locked a key can be neither
    * read, saved nor removed, so any of those changes, and a new key for a
    * secret-store entry, is refused (ProviderKeyVaultLockedError) and nothing
-   * is written. An entry with no stored key can still be set up.
+   * is written. An entry with no stored key can still be set up. The same goes
+   * for a stored key that cannot be read, and so may not be removable: see
+   * refuseUnread.
    * `apiKeyStatus` (added to reads) is dropped when a client echoes it back.
    */
   private sealProviderKeys(value: unknown): unknown {
@@ -218,9 +220,21 @@ export class FileSettingsStore implements ProviderSettingsStore {
       }
       for (const next of after.values()) if (sealed(next) && next.apiKey) this.refuseLocked(next)
     } else if (keys) {
+      // Every refusal first: a refused value removes no key.
+      for (const old of before.values()) {
+        const next = after.get(old.id)
+        if (!next || !sealed(old)) continue
+        const moved = !sealed(next) || (old.baseUrl ?? '') !== (next.baseUrl ?? '') || (old.type ?? '') !== (next.type ?? '')
+        if (moved && (keys.standsIn() || (unbound(old) && keys.status(old.id) === 'unavailable'))) this.refuseUnread(next)
+      }
       for (const old of before.values()) {
         const why = sealed(old) ? unbound(old) : null
-        if (why && keys.get(old.id) !== null) {
+        if (why && keys.status(old.id) === 'unavailable') {
+          // The entry was removed, so nothing sends this key; it may still be in the keychain.
+          try { keys.delete(old.id) } catch (err) {
+            console.warn(`[FileSettingsStore] Provider "${old.id}" was removed, but its stored key could not be: ${err instanceof Error ? err.message : String(err)}`)
+          }
+        } else if (why && keys.get(old.id) !== null) {
           keys.delete(old.id)
           console.warn(`[FileSettingsStore] Provider "${old.id}" ${why}: its stored key was removed, so it is never sent to another endpoint. Enter the key again.`)
         }
@@ -234,6 +248,17 @@ export class FileSettingsStore implements ProviderSettingsStore {
       else if (keys.get(provider.id) !== provider.apiKey) keys.set(provider.id, provider.apiKey)
       return { ...provider, apiKey: '' }
     })
+  }
+
+  /**
+   * The keychain did not answer for this provider's key, so an old key may
+   * still be there: it would be filled in for the new address once the keychain
+   * is readable. On a store that stands in for the keychain a new key does not
+   * help either, as it does not replace the one in the keychain.
+   */
+  private refuseUnread(provider: ProviderConfig): never {
+    console.warn(`[FileSettingsStore] Provider "${provider.id}": a change to its address, type or key storage was refused while its stored key cannot be read.`)
+    throw new ProviderKeyVaultLockedError(`The stored key of provider "${provider.name || provider.id}" cannot be read, so its address, type and key storage cannot change now: the old key could later be sent to the new address. Unlock or fix the keychain and restart the daemon, or remove this provider and add it again.`)
   }
 
   private refuseLocked(provider: ProviderConfig): never {
