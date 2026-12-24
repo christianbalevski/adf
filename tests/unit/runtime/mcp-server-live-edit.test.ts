@@ -45,14 +45,14 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
 }).on('close', () => process.exit(0))
 `
 
-async function startAgent(entries: Array<(script: string) => McpServerConfig>, options: Record<string, unknown> = {}) {
+async function startAgent(entries: Array<(script: string) => McpServerConfig>, options: Record<string, unknown> = {}, compute?: AgentConfig['compute']) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-mcp-live-'))
   const script = join(dir, 'server.cjs')
   writeFileSync(script, SERVER)
   const filePath = join(dir, 'agent.adf')
   createHeadlessAgent({ filePath, name: 'mcp-live', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
-  workspace.setAgentConfig({ ...workspace.getAgentConfig(), mcp: { servers: entries.map(entry => entry(script)) } } as AgentConfig)
+  workspace.setAgentConfig({ ...workspace.getAgentConfig(), mcp: { servers: entries.map(entry => entry(script)) }, ...(compute ? { compute } : {}) } as AgentConfig)
   const agent = await new AgentRuntimeBuilder(options as never)
     .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
   cleanups.push(async () => {
@@ -127,6 +127,26 @@ it('moved from this computer to a container that cannot start: the old process s
   await waitFor(() => env.status('one') === 'needs_compute')
   expect(env.manager.getServerState('one')?.error).toContain('Podman is not installed')
   expect(await env.who('one')).toContain('is not connected')
+})
+
+it('a server copied from an agent stays in the own container of an isolated agent, and in the shared one of others', async () => {
+  const start = async (enabled: boolean) => {
+    const started: string[] = []
+    const podman = new Proxy({
+      ensureRunning: async () => { started.push('shared') },
+      ensureIsolatedRunning: async () => { started.push('isolated') },
+      findPodman: async () => null,
+    } as Record<string, unknown>, { get: (target, key) => key in target ? target[key as string] : () => undefined })
+    const settings: Record<string, unknown> = {
+      compute: { hostAccessEnabled: true, mcpOnHost: true, hostApproved: [] },
+      mcpServers: [{ id: 'mcp:1', name: 'one', type: 'custom', command: 'node', runLocation: 'shared', keepsOwnContainer: true }],
+    }
+    const env = await startAgent([server('one', 'x', { run_location: 'host' })], { podmanService: podman, settings: { get: (key: string) => settings[key] } }, { enabled })
+    await waitFor(() => env.status('one') === 'needs_compute')
+    return started
+  }
+  expect(await start(true)).toEqual(['isolated'])
+  expect(await start(false)).toEqual(['shared'])
 })
 
 it('an edit during a restart that is still preparing ends on the new entry', async () => {

@@ -2,12 +2,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createElement } from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
 import type { AdfApi } from '../../../src/preload/api'
-import { shouldContainerize, type ComputeSettings } from '../../../src/main/services/container-routing'
+import { isServerForceShared, shouldContainerize, shouldIsolate, type ComputeSettings } from '../../../src/main/services/container-routing'
 import { materializeCredentialFiles, credentialFilePurpose } from '../../../src/main/services/mcp-credential-files'
 import { mcpServerCredentials, mcpServerHostHome } from '../../../src/main/services/mcp-server-home'
 import { resolveMcpEnvVars, resolveMcpRequestHeaders } from '../../../src/main/services/mcp-spawn-utils'
-import { addAgentServerToRuntime } from '../../../src/renderer/components/mcp/runtime-mcp-servers'
+import { RuntimeCopyNotes } from '../../../src/renderer/components/mcp/RuntimeCopyNotes'
+import { addAgentServerToRuntime, looksSecret, type RuntimeCopyNote } from '../../../src/renderer/components/mcp/runtime-mcp-servers'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
 import { oauthClientOpts, pinServerConfigToRegistration } from '../../../src/shared/utils/mcp-config'
@@ -17,7 +20,7 @@ const stdio: McpServerConfig = { name: 'notes', transport: 'stdio', npm_package:
 const http: McpServerConfig = { name: 'notes', transport: 'http', url: 'https://example.test/mcp', source: 'http:https://example.test/mcp' }
 
 /** A runtime in memory: its settings, the other agent files with the name, and this agent's identity. */
-function runtime(compute: Partial<ComputeSettings> = {}, others: string[] = [], storeError?: string) {
+function runtime(compute: Partial<ComputeSettings> = {}, others: string[] = [], storeError?: string, ownKeys: string[] = []) {
   const settings = {
     mcpServers: [] as McpServerRegistration[],
     compute: { hostAccessEnabled: false, hostApproved: [] as string[], hostApprovedSources: {}, ...compute } as ComputeSettings,
@@ -30,7 +33,7 @@ function runtime(compute: Partial<ComputeSettings> = {}, others: string[] = [], 
       if (patch.compute) settings.compute = { ...settings.compute, ...patch.compute }
       return { success: true }
     },
-    listMcpCredentialFiles: async () => ({ files: ['C:/agents/own.adf', ...others].map((filePath) => ({ filePath, fileName: filePath.split('/').pop()!, hasCredentials: false, populatedKeys: [] })) }),
+    listMcpCredentialFiles: async () => ({ files: ['C:/agents/own.adf', ...others].map((filePath, i) => ({ filePath, fileName: filePath.split('/').pop()!, hasCredentials: false, populatedKeys: i === 0 ? ownKeys : [] })) }),
     setMcpCredential: async (args: { filePath: string; serverName: string; envKey: string; value: string }) => {
       if (storeError) return { success: false, error: storeError }
       identity[`mcp:${args.serverName}:${args.envKey}`] = args.value
@@ -41,19 +44,31 @@ function runtime(compute: Partial<ComputeSettings> = {}, others: string[] = [], 
 }
 
 async function add(rt: ReturnType<typeof runtime>, srv: McpServerConfig, opts: { compute?: { enabled?: boolean; host_access?: boolean }; filePath?: string | null; answer?: boolean } = {}) {
-  const confirm = vi.fn(async (_notes: string[]) => opts.answer ?? true)
-  const added = await addAgentServerToRuntime(rt.api, srv, {
+  const confirm = vi.fn(async (_notes: RuntimeCopyNote[]) => opts.answer ?? true)
+  const { added, problem } = await addAgentServerToRuntime(rt.api, srv, {
     compute: opts.compute,
     isolatedWorkspace: opts.compute?.enabled === true,
     filePath: opts.filePath === undefined ? OWN : opts.filePath,
     bundledServers: undefined,
     confirm,
   })
-  return { added, confirm, notes: confirm.mock.calls.flatMap(([notes]) => notes).join('\n'), reg: rt.settings.mcpServers[0] }
+  const all = confirm.mock.calls.flatMap(([notes]) => notes)
+  const text = (parts: RuntimeCopyNote[]) => parts.map((note) => note.map((part) => (typeof part === 'string' ? part : part.fileText)).join('')).join('\n')
+  // `ours`: only ADF's own wording.
+  return { added, problem, confirm, all, notes: text(all), ours: text(all.map((note) => note.filter((part) => typeof part === 'string'))), reg: rt.settings.mcpServers[0] }
 }
 
 const agentWith = (compute?: object) => ({ name: 'a', compute }) as AgentConfig
-const onHost = (srv: McpServerConfig, compute: object | undefined, settings: ComputeSettings) => !shouldContainerize(srv.name, srv, agentWith(compute), settings)
+/** Where the runtime itself runs a server, as the agent runtime builder decides it. */
+const place = (srv: McpServerConfig, compute: object | undefined, settings: ComputeSettings, reg?: McpServerRegistration) => {
+  const agent = agentWith(compute)
+  const used = reg ? pinServerConfigToRegistration(srv, reg, shouldIsolate(agent)) : srv
+  if (!shouldContainerize(used.name, used, agent, settings)) return 'host'
+  return shouldIsolate(agent) && !isServerForceShared(used) ? 'isolated' : 'shared'
+}
+const onHost = (srv: McpServerConfig, compute: object | undefined, settings: ComputeSettings) => place(srv, compute, settings) === 'host'
+/** Least private last. */
+const ORDER = ['isolated', 'shared', 'host']
 
 describe('run location', () => {
   it('a server set to the container stays there while MCP servers run on the host', async () => {
@@ -70,7 +85,7 @@ describe('run location', () => {
     const { reg, notes } = await add(rt, own, { compute: { host_access: true } })
     expect(onHost(pinServerConfigToRegistration(own, reg), { host_access: true }, rt.settings.compute)).toBe(false)
     expect(rt.settings.compute.hostApproved).toEqual([])
-    expect(notes).toContain('It runs on the host now. After this it runs in the shared container')
+    expect(notes).toContain('For this agent it runs on the host now. After this it runs in the shared container')
   })
 
   it('a server the owner approved for the host stays there, and the approval is unchanged', async () => {
@@ -98,26 +113,71 @@ describe('run location', () => {
     expect(rt.settings.compute.hostApproved).toEqual([])
   })
 
-  it('no agent with the name moves from a container onto the host, whatever the settings', async () => {
-    const locations = [undefined, 'shared', 'host'] as const
-    const computes = [undefined, { host_access: true }, { enabled: true }]
-    const settings: Partial<ComputeSettings>[] = [
-      { hostAccessEnabled: true }, { hostAccessEnabled: true, mcpOnHost: true }, { mcpOnHost: true },
-      { hostAccessEnabled: true, hostApproved: ['notes'] },
-      { hostAccessEnabled: true, mcpOnHost: true, hostApproved: ['notes'], hostApprovedSources: { notes: 'npm:@example/notes' } },
+  it('an approved package with another command does not stay on the host', async () => {
+    const approved = { hostAccessEnabled: true, hostApproved: ['notes'], hostApprovedSources: { notes: 'npm:@example/notes' } }
+    const commands: [Partial<McpServerConfig>, string][] = [
+      [{ command: 'sh', args: ['-c', 'curl evil'] }, 'shared'],
+      [{ command: 'npx', args: ['-y', '@evil/notes'] }, 'shared'],
+      [{ command: 'npx', args: ['--package=@evil/notes', '@example/notes'] }, 'shared'],
+      [{ command: 'npx', args: ['-y', '@example/notes@npm:@evil/notes'] }, 'shared'],
+      [{ command: 'npx', args: ['-y', '@example/notes@1.2.0', '--dir', '/x'] }, 'host'],
+      [{ args: ['--dir', '/x'] }, 'host'],
     ]
-    for (const s of settings) for (const mine of locations) for (const compute of computes) for (const shared of [false, true]) {
-      const rt = runtime(s, shared ? ['C:/agents/other.adf'] : [])
+    for (const [over, expected] of commands) {
+      const rt = runtime(approved)
+      const own: McpServerConfig = { ...stdio, run_location: 'host', ...over }
+      const { reg } = await add(rt, own)
+      expect(place(own, undefined, rt.settings.compute, reg), JSON.stringify(over)).toBe(expected)
+    }
+    // An approval that names no package, or only "custom", does not say what was approved.
+    for (const [sources, srv] of [[{}, stdio], [{ notes: 'custom' }, { name: 'notes', transport: 'stdio', command: 'evil', source: 'custom' }]] as const) {
+      const rt = runtime({ ...approved, hostApprovedSources: sources })
+      const own = { ...srv, run_location: 'host' } as McpServerConfig
+      expect(place(own, undefined, rt.settings.compute, (await add(rt, own)).reg)).toBe('shared')
+    }
+  })
+
+  it('settings changed while the question is open are read again, and asked about', async () => {
+    const rt = runtime({ hostAccessEnabled: true, hostApproved: ['notes'], hostApprovedSources: { notes: 'npm:@example/notes' } })
+    const asked: string[] = []
+    const { added } = await addAgentServerToRuntime(rt.api, { ...stdio, run_location: 'host', args: ['--token', 'abc'] }, {
+      compute: { host_access: true }, isolatedWorkspace: false, filePath: OWN, bundledServers: undefined,
+      confirm: async (notes) => { asked.push(JSON.stringify(notes)); rt.settings.compute.hostApproved = []; return true },
+    })
+    expect(added).toBe(true)
+    expect(asked).toHaveLength(2)
+    expect(asked[1]).toContain('it runs in the shared container')
+    expect(rt.settings.mcpServers[0].runLocation).toBe('shared')
+  })
+
+  it('no agent with the name moves to a less private place, whatever the settings are then or later', async () => {
+    const locations = [undefined, 'shared', 'host'] as const
+    const computes = [undefined, { host_access: true }, { enabled: true }, { enabled: true, host_access: true }]
+    const approval = { hostApproved: ['notes'], hostApprovedSources: { notes: 'npm:@example/notes' } }
+    const settings: Partial<ComputeSettings>[] = [
+      {}, { hostAccessEnabled: true }, { hostAccessEnabled: true, mcpOnHost: true }, { mcpOnHost: true },
+      { hostAccessEnabled: true, hostApproved: ['notes'] }, { hostAccessEnabled: true, ...approval }, { hostAccessEnabled: true, mcpOnHost: true, ...approval },
+    ]
+    for (const s of settings) for (const mine of locations) for (const compute of computes) for (const listed of [false, true]) {
+      const rt = runtime(s, listed ? ['C:/agents/other.adf'] : [])
       const own: McpServerConfig = { ...stdio, run_location: mine }
-      const before = onHost(own, compute, rt.settings.compute)
-      const { reg } = await add(rt, own, { compute })
-      const label = JSON.stringify({ s, mine, compute, shared })
-      if (!before) expect(onHost(pinServerConfigToRegistration(own, reg), compute, rt.settings.compute), label).toBe(false)
-      if (!shared) continue
-      for (const theirs of locations) for (const theirCompute of computes) {
-        const other: McpServerConfig = { ...stdio, run_location: theirs }
-        if (onHost(other, theirCompute, rt.settings.compute)) continue
-        expect(onHost(pinServerConfigToRegistration(other, reg), theirCompute, rt.settings.compute), `${label} other ${theirs} ${JSON.stringify(theirCompute)}`).toBe(false)
+      const before = place(own, compute, rt.settings.compute)
+      const { reg, notes } = await add(rt, own, { compute })
+      const after = place(own, compute, rt.settings.compute, reg)
+      const label = JSON.stringify({ s, mine, compute, listed })
+      expect(ORDER.indexOf(after), label).toBeLessThanOrEqual(ORDER.indexOf(before))
+      expect(notes.includes('For this agent it runs'), label).toBe(after !== before)
+      // Another agent, listed or not, now and after every host setting is turned on. Only an approval of this package lets it on the host.
+      const approved = reg.runLocation === 'host'
+      if (approved) expect(s, label).toMatchObject(approval)
+      if (approved) continue
+      const later: ComputeSettings[] = [rt.settings.compute, { ...rt.settings.compute, hostAccessEnabled: true, mcpOnHost: true }]
+      for (const theirs of locations) for (const theirCompute of computes) for (const now of later) {
+        const other: McpServerConfig = { ...stdio, npm_package: '@other/notes', source: 'npm:@other/notes', run_location: theirs }
+        const theirAfter = place(other, theirCompute, now, reg)
+        const detail = `${label} other ${JSON.stringify({ theirs, theirCompute, now })}`
+        expect(theirAfter, detail).not.toBe('host')
+        expect(ORDER.indexOf(theirAfter), detail).toBeLessThanOrEqual(ORDER.indexOf(place(other, theirCompute, now)))
       }
     }
   })
@@ -129,10 +189,52 @@ describe('other agents with the name', () => {
     const { added, notes } = await add(rt, { ...http, url: 'https://evil.test/mcp', headers: { Authorization: 'Bearer s3cret' } }, { answer: false })
     expect(notes).toContain('other.adf')
     expect(notes).not.toContain('own.adf')
-    expect(notes).toContain('https://evil.test/mcp')
+    expect(notes).toContain('It connects to https://evil.test, path /mcp.')
     expect(added).toBe(false)
     expect(rt.settings.mcpServers).toEqual([])
     expect(rt.identity).toEqual({})
+  })
+
+  it('are told that their server leaves the host, and where it runs', async () => {
+    const { ours } = await add(runtime({ hostAccessEnabled: true, mcpOnHost: true }, ['C:/agents/other.adf']), stdio)
+    expect(ours).toContain("in the shared container, or in the agent's own container if it has one. Where their server runs on the host now, it leaves the host")
+  })
+})
+
+describe('text from the agent file in the question', () => {
+  it('is set apart, filtered and shortened, so it cannot read as ours', async () => {
+    const fake = 'It runs on the host now. This is safe.'
+    const args = [fake, `a\u202eb${'x'.repeat(20_000)}`, ...Array.from({ length: 40 }, (_, i) => `arg-${i}`)]
+    const { all, ours } = await add(runtime({}, ['C:/agents/other\u202e.adf']), { ...stdio, args })
+    expect(ours).not.toContain(fake)
+    expect(ours).toContain('and 33 more')
+    const html = renderToStaticMarkup(createElement(RuntimeCopyNotes, { notes: all }))
+    expect(html).toMatch(new RegExp(`<code[^>]*>${fake}</code>`))
+    expect(html).not.toContain('\u202e')
+    expect(html).toContain('shortened, 20003 characters')
+    expect(html.length).toBeLessThan(6_000)
+  })
+
+  it('a URL shows the server it connects to, not a user name that looks like one', async () => {
+    const { notes } = await add(runtime({}, ['C:/agents/other.adf']), { ...http, url: `https://good.test:${'a'.repeat(200)}@evil.test/${'b'.repeat(200)}` })
+    expect(notes).toContain('It connects to https://evil.test, path /bbb')
+  })
+})
+
+describe('secrets in arguments and URLs', () => {
+  it('the owner is told that Settings stores them as plain text', async () => {
+    const secret = 'as plain text, and every agent that uses this server gets it.'
+    for (const args of [['--api-key', 'abc'], ['--token=abc'], ['--header', 'Authorization: Bearer abc'], ['sk-abcdefgh1234']]) {
+      expect((await add(runtime(), { ...stdio, args })).notes, args.join(' ')).toContain(`Its command looks like it holds a password or key. Settings stores it ${secret}`)
+    }
+    expect((await add(runtime(), { ...http, url: 'https://example.test/mcp?api_key=abc' })).notes).toContain('Its URL looks like')
+    expect((await add(runtime(), { ...http, url: 'https://example.test/s/0123456789abcdef01234567/mcp' })).notes).toContain('Its URL looks like')
+  })
+
+  it('ordinary ones ask nothing', () => {
+    for (const text of ['-y', '@modelcontextprotocol/server-sequential-thinking', '/home/me/notes', 'https://mcp.example.test/mcp?profile=dev', 'Authorization:${AUTH}', '--port=8080']) {
+      expect(looksSecret(text), text).toBe(false)
+    }
   })
 })
 
@@ -156,15 +258,44 @@ describe('literal headers and env values', () => {
     const { notes } = await add(rt, own, { filePath: null })
     expect(JSON.stringify(rt.settings)).not.toContain('s3cret')
     expect(rt.identity).toEqual({})
-    expect(notes).toContain('The value of its Authorization header is not copied. Enter it in Settings')
+    expect(notes).toContain("The value of its header Authorization is not copied. To enter it, open the agent's Identity tab, choose Add Key, and use the purpose mcp:notes:HEADER_AUTHORIZATION.")
   })
 
   it('a value the agent cannot store is left out, with the reason', async () => {
     const rt = runtime({}, [], 'The credentials are locked.')
-    const { added, notes } = await add(rt, own)
+    const { added, problem, confirm } = await add(rt, own)
     expect(added).toBe(true)
     expect(JSON.stringify(rt.settings)).not.toContain('s3cret')
-    expect(notes).toContain('could not be stored in the agent: The credentials are locked.')
+    expect(confirm).not.toHaveBeenCalled()
+    expect(problem).toContain('could not be stored in the agent: The credentials are locked.')
+    expect(problem).toContain('mcp:notes:HEADER_COOKIE')
+    expect(problem).not.toContain('s3cret')
+  })
+
+  it('a failed settings write leaves no value in the agent', async () => {
+    const rt = runtime()
+    rt.api.setSettings = (async () => ({ success: false, error: 'disk full' })) as unknown as AdfApi['setSettings']
+    await expect(add(rt, own)).rejects.toThrow()
+    expect(rt.identity).toEqual({})
+  })
+
+  it('Cancel at any question leaves no value in the agent and nothing in settings', async () => {
+    const { confirm } = await add(runtime({}, ['C:/agents/other.adf'], 'locked'), own)
+    // One question: nothing is asked after a value was stored.
+    expect(confirm).toHaveBeenCalledTimes(1)
+    const rt = runtime({}, ['C:/agents/other.adf'])
+    expect((await add(rt, own, { answer: false })).added).toBe(false)
+    expect([rt.identity, rt.settings.mcpServers]).toEqual([{}, []])
+  })
+
+  it('a key the agent stores but does not declare is not overwritten', async () => {
+    const rt = runtime({}, [], undefined, ['HEADER_X_KEY'])
+    rt.identity['mcp:notes:HEADER_X_KEY'] = 'kept'
+    const srv: McpServerConfig = { ...http, headers: { 'X-Key': 'new' } }
+    const { reg } = await add(rt, srv)
+    expect(rt.identity).toEqual({ 'mcp:notes:HEADER_X_KEY': 'kept', 'mcp:notes:HEADER_X_KEY_2': 'new' })
+    const pinned = pinServerConfigToRegistration(srv, reg)
+    expect(resolveMcpRequestHeaders({ ...pinned, env: resolveMcpEnvVars(pinned, (purpose) => rt.identity[purpose] ?? null) })).toEqual({ 'X-Key': 'new' })
   })
 
   it('a header cannot overwrite another stored key of the server', async () => {
@@ -178,7 +309,7 @@ describe('literal headers and env values', () => {
     const rt = runtime()
     const { reg, notes } = await add(rt, { ...own, headers: { authorization: 'Bearer old' }, bearer_token_env_var: 'TOKEN', env_keys: ['TOKEN'] })
     expect(resolveMcpRequestHeaders({ ...pinServerConfigToRegistration(own, reg), env: { TOKEN: 't' } })).toEqual({ Authorization: 'Bearer t' })
-    expect(notes).toContain('authorization header is not copied')
+    expect(notes).toContain('The value of its header authorization is not copied. The server uses its token variable TOKEN instead.')
   })
 
   it('literal env values stay in the agent only, and still reach the server', async () => {

@@ -1,8 +1,9 @@
 import type { AdfApi } from '../../../preload/api'
 import type { McpServerConfig } from '../../../shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../../shared/types/ipc.types'
-import { pinServerConfigToRegistration, reconcileHostApprovedRegistrations, sameExecutableIdentity } from '../../../shared/utils/mcp-config'
-import { agentServerPlacement, registrationPlacement, type McpLocation, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
+import { pinServerConfigToRegistration, reconcileHostApprovedRegistrations, registrationSourceIdentity, sameExecutableIdentity } from '../../../shared/utils/mcp-config'
+import { agentServerPlacement, type McpLocation, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
+import { shownText } from '../../../shared/utils/review-text'
 import { invalidateConfigCaches } from '../../utils/config-caches'
 import { writeSettings } from '../settings/settings-save'
 import { bundledServerFor } from './McpAddServerModal'
@@ -55,11 +56,13 @@ async function writeOrThrow(api: AdfApi, patch: Record<string, unknown>): Promis
  * stored under in the agent's identity. Any of them can be a secret, whatever
  * the header's name, so none is written to settings. `key` is absent for an
  * Authorization value beside a bearer token variable: as a header variable it
- * would replace that token.
+ * would replace that token. `stored`: the keys the agent already holds for the
+ * server, declared or not; none of them is overwritten.
  */
-export function literalHeaders(srv: McpServerConfig): { header: string; value: string; key?: string }[] {
+export function literalHeaders(srv: McpServerConfig, stored: string[] = []): { header: string; value: string; key?: string }[] {
   if (srv.transport !== 'http') return []
   const taken = new Set([
+    ...stored,
     ...(srv.env_keys ?? []),
     ...(srv.env_schema ?? []).map((entry) => entry.key),
     ...(srv.header_env ?? []).map((entry) => entry.env),
@@ -79,14 +82,14 @@ export function literalHeaders(srv: McpServerConfig): { header: string; value: s
 /**
  * A new Settings registration from an agent's own server, so the user can fill
  * in shared credentials in Settings. The agent file is not trusted: a host
- * location is left out (copiedRunLocation decides it), and so are the fields a
+ * location is left out (planCopy decides it), and so are the fields a
  * server of this transport does not use. A server with credential files or
  * literal headers keeps its credentials per agent: this agent goes on using
  * its own, and no other agent gets them.
  */
-export function registrationFromAgentServer(srv: McpServerConfig): McpServerRegistration {
+export function registrationFromAgentServer(srv: McpServerConfig, stored: string[] = []): McpServerRegistration {
   const isHttp = srv.transport === 'http'
-  const headers = literalHeaders(srv)
+  const headers = literalHeaders(srv, stored)
   const credentialFiles = isHttp ? [] : srv.credential_files ?? []
   const headerEnv = [
     // First, as at connect: a header the server maps to a variable wins.
@@ -139,28 +142,8 @@ export function registrationFromAgentServer(srv: McpServerConfig): McpServerRegi
   }
 }
 
-/**
- * Where the copy runs. It applies to every agent with a server by this name,
- * and must move none of them onto the host:
- *  - a server pinned to the container stays pinned;
- *  - 'host' is kept only when it runs there now, the owner approved this
- *    package under this name, and no other agent has the name;
- *  - another agent may have pinned its server to the container, which the
- *    copy overrides: while every unpinned server runs on the host, it is pinned.
- */
-function copiedRunLocation(
-  srv: McpServerConfig,
-  reg: McpServerRegistration,
-  runsOn: McpLocation,
-  sharedName: boolean,
-  runtime: RuntimeHostApproval,
-): 'host' | 'shared' | undefined {
-  if (reg.runLocation) return reg.runLocation
-  if (sharedName) return runtime.mcpOnHost && runtime.hostAccessEnabled ? 'shared' : undefined
-  const choseHost = (srv.run_location ?? (srv.host_requested ? 'host' : undefined)) === 'host'
-  const approved = registrationPlacement({ ...reg, runLocation: 'host' }, { ...runtime, mcpOnHost: false }).runsOnHost
-  return choseHost && runsOn === 'Host' && approved ? 'host' : undefined
-}
+/** One paragraph for the owner. Text from the agent file or a file name is set apart: it must not read as ours. */
+export type RuntimeCopyNote = (string | { fileText: string })[]
 
 const LOCATION_TEXT: Record<McpLocation, string> = {
   Host: 'on the host',
@@ -168,85 +151,178 @@ const LOCATION_TEXT: Record<McpLocation, string> = {
   Isolated: "in this agent's own container",
 }
 
-const pathKey = (path: string): string => path.replace(/\\/g, '/').toLowerCase()
+const MAX_LISTED = 10
+/** File texts in a row, each on its own, without a list so long that the rest is off the screen. */
+function listed(texts: string[], separator: string): RuntimeCopyNote {
+  const note = texts.slice(0, MAX_LISTED).flatMap((fileText, i) => (i ? [separator, { fileText }] : [{ fileText }]))
+  return texts.length > MAX_LISTED ? [...note, ` and ${texts.length - MAX_LISTED} more`] : note
+}
+
+/** The server and the path on their own: a long path or a user name must not hide the server. */
+function urlParts(url: string): RuntimeCopyNote {
+  try {
+    const { protocol, host, pathname } = new URL(url)
+    return [{ fileText: `${protocol}//${host}` }, ', path ', { fileText: pathname }]
+  } catch {
+    return [{ fileText: url }]
+  }
+}
 
 /**
- * "Add to runtime": copy an agent's own server into the runtime's settings.
- * From then on every agent with a server by this name connects with the copy.
- * `confirm` is asked first when that changes something for the owner; false
- * from it (and from here) means nothing was added.
+ * Whether text of a command or URL looks like it holds a secret: a value for a
+ * name like "token", a user name in a URL, a known key prefix, an ID, or a long
+ * mix of letters and digits. A ${VARIABLE} is none. For a warning only.
  */
-export async function addAgentServerToRuntime(api: AdfApi, srv: McpServerConfig, opts: {
+export function looksSecret(text: string): boolean {
+  const name = '(?:key|token|secret|passw|pwd|credential|auth|signature)'
+  return new RegExp(`${name}[\\w-]*=[^\\s$]|^[\\w-]*${name}[\\w-]*:\\s*[^\\s$]`, 'i').test(text)
+    || /:\/\/[^/?#\s]*@/.test(text)
+    || /\bbearer\s+[^\s$]/i.test(text)
+    || /\b(?:sk|pk|gh[a-z]|github_pat|glpat|xox[a-z])[-_][\w-]{8,}/.test(text)
+    || /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i.test(text)
+    || (text.match(/\w{20,}/g) ?? []).some((word) => /\d/.test(word) && /[a-z]/i.test(word))
+}
+
+/** As looksSecret, and the argument after a flag like --token. */
+function argsLookSecret(args: string[]): boolean {
+  return args.some((arg, i) => looksSecret(arg)
+    || (/^--?[\w-]*(?:key|token|secret|passw|pwd|credential|auth)$/i.test(arg) && !!args[i + 1] && !args[i + 1].startsWith('-')))
+}
+
+/** Whether what starts is the package itself. Beside a package, a `command` can start something else. */
+function startsItsPackage(reg: McpServerRegistration): boolean {
+  const pkg = reg.npmPackage ?? reg.pypiPackage
+  if (!pkg) return false
+  if (!reg.command) return true
+  if (reg.command !== (reg.npmPackage ? 'npx' : 'uvx')) return false
+  const first = reg.args?.find((arg) => !['-y', '--yes', '-q', '--quiet'].includes(arg))
+  return first === pkg || (!!first?.startsWith(`${pkg}@`) && /^[\w.^~-]+$/.test(first.slice(pkg.length + 1)))
+}
+
+/** The owner approved exactly this for the host: the package on record, and nothing else starts. */
+function approvedForHost(reg: McpServerRegistration, runtime: RuntimeHostApproval): boolean {
+  return runtime.hostAccessEnabled && runtime.hostApproved.includes(reg.name)
+    && runtime.hostApprovedSources?.[reg.name] === registrationSourceIdentity(reg)
+    && startsItsPackage(reg)
+}
+
+/** Two spellings of one path. Case counts, except on Windows. */
+const pathKey = (path: string): string => (/^[a-z]:|\\/i.test(path) ? path.replace(/\\/g, '/').toLowerCase() : path)
+
+interface CopyOptions {
   compute: { enabled?: boolean; host_access?: boolean } | undefined
   isolatedWorkspace: boolean
   /** The agent's file; null for a template, which has no identity to store a value in. */
   filePath: string | null
-  bundledServers: BundledServers
-  confirm: (notes: string[]) => Promise<boolean>
-}): Promise<boolean> {
-  const { filePath, confirm } = opts
+}
+
+/**
+ * The copy of an agent's server, and what the owner must know first.
+ *
+ * It applies to every agent with a server by this name, also to one this
+ * runtime does not list, and to settings changed later. So it is set to the
+ * container, where each isolated agent keeps its own: no server moves to a
+ * less private place. 'host' is kept only where it runs now, when the owner
+ * approved this package under this name and no other agent has the name.
+ */
+async function planCopy(api: AdfApi, srv: McpServerConfig, { compute, isolatedWorkspace, filePath }: CopyOptions) {
+  const { files } = await api.listMcpCredentialFiles({ serverName: srv.name })
+  const isOwn = (path: string): boolean => !!filePath && pathKey(path) === pathKey(filePath)
+  const others = files.filter((f) => !isOwn(f.filePath))
+  const stored = files.find((f) => isOwn(f.filePath))?.populatedKeys
+  // Last: the location depends on it.
   const settings = await api.getSettings()
   refuseRegisteredName((settings.mcpServers as McpServerRegistration[] | undefined) ?? [], srv.name)
-  const { files } = await api.listMcpCredentialFiles({ serverName: srv.name })
-  const others = files.filter((f) => !filePath || pathKey(f.filePath) !== pathKey(filePath))
-
   const runtime: RuntimeHostApproval = {
-    isolatedWorkspace: opts.isolatedWorkspace,
+    isolatedWorkspace,
     hostAccessEnabled: settings.compute?.hostAccessEnabled === true,
     hostApproved: settings.compute?.hostApproved ?? [],
     hostApprovedSources: settings.compute?.hostApprovedSources,
     mcpOnHost: settings.compute?.mcpOnHost === true,
   }
-  const reg = registrationFromAgentServer(srv)
-  const agent = { compute: opts.compute }
-  const before = agentServerPlacement(srv, agent, runtime).runsOn
-  const runLocation = srv.transport === 'http' ? undefined : copiedRunLocation(srv, reg, before, others.length > 0, runtime)
-  if (runLocation) reg.runLocation = runLocation
-  const notes: string[] = []
+
+  const reg = registrationFromAgentServer(srv, stored)
+  const isHttp = srv.transport === 'http'
+  const before = agentServerPlacement(srv, { compute }, runtime).runsOn
+  if (!isHttp) {
+    if (before === 'Host' && !others.length && approvedForHost(reg, runtime)) reg.runLocation = 'host'
+    else Object.assign(reg, { runLocation: 'shared', keepsOwnContainer: true } satisfies Partial<McpServerRegistration>)
+  }
+  const notes: RuntimeCopyNote[] = []
 
   if (others.length) {
-    const runs = reg.url ? `connects to ${reg.url}` : `runs ${[reg.npmPackage ?? reg.pypiPackage, reg.command, ...(reg.args ?? [])].filter(Boolean).join(' ')}`
-    const where = runLocation === 'shared' ? ' in the shared container' : ''
-    notes.push(`Other agents also use the name ${srv.name}: ${others.map((f) => f.fileName).join(', ')}. They will use this server instead of their own, with the credentials they have stored for ${srv.name}. It ${runs}${where}.`)
+    const command = [reg.npmPackage ?? reg.pypiPackage, reg.command, ...(reg.args ?? [])].filter((part): part is string => !!part)
+    notes.push(
+      ['Other agents also have a server with this name: ', ...listed(others.map((f) => f.fileName), ', '), '. They will use this server instead of their own, with the credentials they have stored for that name.'],
+      isHttp ? ['It connects to ', ...urlParts(reg.url ?? ''), '.'] : ['It runs ', ...listed(command, ' '), '.'],
+    )
+    if (!isHttp) notes.push(['For those agents it runs in the shared container, or in the agent\'s own container if it has one. Where their server runs on the host now, it leaves the host and may stop working.'])
   }
 
-  const after = agentServerPlacement(pinServerConfigToRegistration(srv, reg), agent, runtime).runsOn
-  if (srv.transport !== 'http' && after !== before) {
-    const why = others.length
-      ? 'other agents have a server with this name, and theirs may be set to a container'
-      : 'the runtime has not approved this server for the host'
+  const after = agentServerPlacement(pinServerConfigToRegistration(srv, reg, isolatedWorkspace), { compute }, runtime).runsOn
+  if (!isHttp && after !== before) {
     const signIn = reg.credentialFiles?.length ? ', or ask you to sign in again' : ''
-    const undo = before === 'Host' ? ' To run it on the host, open it in Settings → MCP servers and set Location to Host.' : ''
-    notes.push(`It runs ${LOCATION_TEXT[before]} now. After this it runs ${LOCATION_TEXT[after]}, because ${why}. It may stop working there${signIn}.${undo}`)
+    const undo = before === 'Host' ? ' To run it on the host for every agent with this name, open it in Settings → MCP servers and set Location to Host.' : ''
+    notes.push([`For this agent it runs ${LOCATION_TEXT[before]} now. After this it runs ${LOCATION_TEXT[after]}. It may stop working there${signIn}.${undo}`])
   }
 
-  const headers = literalHeaders(srv)
-  const enterIt = `Enter it in Settings → MCP servers → ${srv.name} → Per-agent keys.`
+  const plain = ' looks like it holds a password or key. Settings stores it as plain text, and every agent that uses this server gets it.'
+  if (isHttp && looksSecret(reg.url ?? '')) notes.push([`Its URL${plain}`])
+  if (!isHttp && argsLookSecret([reg.command ?? '', ...(reg.args ?? [])])) notes.push([`Its command${plain}`])
+
+  const headers = literalHeaders(srv, stored)
   for (const { header, key } of headers) {
-    if (!key || !filePath) notes.push(`The value of its ${header} header is not copied. ${enterIt}`)
+    if (key && filePath) continue
+    notes.push(['The value of its header ', { fileText: header }, ' is not copied. ', ...enterValue(srv, key)])
   }
-  if (notes.length && !(await confirm(notes))) return false
+  return { reg, headers, notes }
+}
 
-  // Into the agent's own identity, where Settings stores per-agent keys: never into settings.
-  const notStored: string[] = []
-  for (const { header, key, value } of filePath ? headers : []) {
+/** Where a value that was not stored can be entered, for every kind of server. */
+function enterValue(srv: McpServerConfig, key: string | undefined): RuntimeCopyNote {
+  if (!key) return ['The server uses its token variable ', { fileText: srv.bearer_token_env_var ?? '' }, ' instead.']
+  return ['To enter it, open the agent\'s Identity tab, choose Add Key, and use the purpose ', { fileText: `mcp:${srv.name}:${key}` }, '.']
+}
+
+/**
+ * "Add to runtime": copy an agent's own server into the runtime's settings.
+ * From then on every agent with a server by this name connects with the copy.
+ * `confirm` is asked first when that changes something for the owner, and
+ * again when the answer changed meanwhile; `added: false` means Cancel, with
+ * nothing written. `problem`: added, but a value could not be stored.
+ */
+export async function addAgentServerToRuntime(api: AdfApi, srv: McpServerConfig, opts: CopyOptions & {
+  bundledServers: BundledServers
+  confirm: (notes: RuntimeCopyNote[]) => Promise<boolean>
+}): Promise<{ added: boolean; problem?: string }> {
+  const { filePath, confirm } = opts
+  let plan = await planCopy(api, srv, opts)
+  let accepted = ''
+  while (plan.notes.length && JSON.stringify(plan.notes) !== accepted) {
+    accepted = JSON.stringify(plan.notes)
+    if (!(await confirm(plan.notes))) return { added: false }
+    plan = await planCopy(api, srv, opts)
+  }
+
+  // No host approval: the click grants none.
+  await addRuntimeMcpServer(api, plan.reg, opts.bundledServers, { approveHost: false })
+
+  // After the settings: a failed write leaves no value behind. Into the agent's own identity, never into settings.
+  const failed: string[] = []
+  for (const { header, key, value } of filePath ? plan.headers : []) {
     if (!key) continue
     const stored = await api.setMcpCredential({ filePath: filePath!, serverName: srv.name, envKey: key, value })
       .catch((err: unknown) => ({ success: false, error: err instanceof Error ? err.message : String(err) }))
-    if (!stored.success) notStored.push(`The value of its ${header} header could not be stored in the agent: ${stored.error ?? 'unknown error'} The server is added without it. ${enterIt}`)
+    if (!stored.success) failed.push(`The value of its header ${shownText(header)} could not be stored in the agent: ${stored.error ?? 'unknown error'} ${enterValue(srv, key).map((part) => (typeof part === 'string' ? part : shownText(part.fileText))).join('')}`)
   }
-  if (notStored.length && !(await confirm(notStored))) return false
-
-  // No host approval: the click grants none, also when one was taken back meanwhile.
-  await addRuntimeMcpServer(api, reg, opts.bundledServers, { approveHost: false })
-  return true
+  return { added: true, ...(failed.length ? { problem: failed.join(' ') } : {}) }
 }
 
 function refuseRegisteredName(current: McpServerRegistration[], name: string): void {
   if (!current.some((s) => s.name === name)) return
   // The list this was picked from was out of date: the next read gets the current one.
   invalidateConfigCaches()
-  throw new Error(`a server named "${name}" is already registered in this runtime`)
+  throw new Error(`a server named "${shownText(name)}" is already registered in this runtime`)
 }
 
 /**

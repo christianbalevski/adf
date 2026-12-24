@@ -177,7 +177,7 @@ Many MCP servers require API keys or other secrets. ADF Studio provides two leve
 
 ### App-Wide Credentials
 
-Credentials stored at the application level (in Settings) are available to any agent that uses the server. These are stored encrypted on disk.
+Credentials stored at the application level (in Settings) are available to any agent that uses the server. They are stored as **plain text** in `adf-settings.json`, as are passwords or keys in a server's arguments, URL or static headers. Browser sign-ins (OAuth) are not: they follow the runtime's secret storage setting. To keep a value out of that file, store it per agent.
 
 ### Per-Agent (ADF) Credentials
 
@@ -229,11 +229,12 @@ When credentials are saved for an agent, the MCP server configuration is automat
 
 ### Add an agent's server to the runtime
 
-**Add to runtime**, in a server's menu on the agent's **MCP Servers** section, copies the agent's own server into Settings. From then on every agent with a server by that name connects with the copy. Studio asks first when that changes something:
+**Add to runtime**, in a server's menu on the agent's **MCP Servers** section, copies the agent's own server into Settings. From then on every agent with a server by that name connects with the copy. Studio asks first when that changes something, and shows text from the agent file set apart from its own.
 
-- **Location.** A server set to the container stays there. The click approves nothing for the host: a server that runs on the host only through its agent's own host access moves to a container. Set its **Location** to **Host** in Settings to move it back.
-- **Other agents with a server by that name.** The question names them and shows what the copy runs or connects to. While **MCP servers on the host** is on, the copy is set to the container, since theirs may be.
-- **Credentials.** Values written into the server's headers are stored in the agent's own identity as per-agent keys (`mcp:<name>:HEADER_<NAME>`), never in Settings. A template has no identity, so its values are left out: enter them under **Per-agent keys**. Credential files stay with the agent, which stays signed in; other agents use their own.
+- **Location.** The copy is set to the container: the shared one, or the agent's own if it has one. No agent's server moves onto the host or out of its own container, also when **MCP servers on the host** is turned on later. A server that runs on the host now leaves it. It stays only when you approved this package under this name, its command starts that package, and no other listed agent has a server by that name. To run it on the host, set its **Location** to **Host** in Settings.
+- **Other agents with a server by that name.** The question names them and shows what the copy runs or connects to.
+- **Credentials.** Values written into the server's headers are stored in the agent's own identity as `mcp:<name>:HEADER_<NAME>`, never in Settings. A template has no identity, so its values are left out: enter them in an agent's **Identity** tab with **Add Key**. Credential files stay with the agent, which stays signed in; other agents use their own.
+- **Arguments and URL.** They are copied as they are, in plain text. Studio says so when one looks like it holds a password or key.
 
 ### Credential Security
 
