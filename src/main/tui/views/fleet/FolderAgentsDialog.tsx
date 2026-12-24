@@ -40,7 +40,9 @@ export function reviewLines(info: ReviewInfo): string[] {
     : s.identity?.scenario === 'foreign' ? 'someone else’s' : 'no owner (unclaimed)'
   lines.push(`Owner: ${owner}${s.identity?.needsClaim ? '; accepting claims it for you' : ''}`)
   lines.push(`Autostart: ${s.autostart ? 'yes, loads at every daemon start' : 'no'}`)
-  lines.push(`Compute: ${s.computeTier === 'host' ? 'host access (runs commands on this machine)' : s.computeTier === 'isolated' ? 'isolated container' : 'shared sandbox'}`)
+  if (s.computeTargets?.length) for (const t of s.computeTargets) lines.push(`Compute: ${t.name}: ${t.detail}`)
+  else if (s.computeTargets) lines.push('Compute: no target')
+  else lines.push(`Compute: ${s.computeTier === 'host' ? 'host access (runs commands on this machine)' : s.computeTier === 'isolated' ? 'isolated container' : 'shared sandbox'}`)
   const notable = s.tools.filter(t => t.enabled && t.notable).map(t => t.name)
   if (notable.length) lines.push(`Powerful tools on: ${notable.join(', ')}`)
   if (s.codeExecution) lines.push('Runs code (sys_code / lambdas)')

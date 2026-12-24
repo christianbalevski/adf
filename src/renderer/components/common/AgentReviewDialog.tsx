@@ -108,9 +108,10 @@ function useConfiguredProviders(): PickerProvider[] | null {
   return providers
 }
 
-function ReviewContent({ summary }: { summary: AgentConfigSummary }) {
+export function ReviewContent({ summary }: { summary: AgentConfigSummary }) {
   const providers = useConfiguredProviders()
   const tier = TIER_STYLES[summary.computeTier]
+  const computeTargets = summary.computeTargets
   const identity = summary.identity
   const scenario = SCENARIO_STYLES[identity.scenario]
 
@@ -233,20 +234,39 @@ function ReviewContent({ summary }: { summary: AgentConfigSummary }) {
         </p>
       )}
 
-      {/* Compute tier */}
-      <div className="rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-canvas)] p-3">
-        <div className="flex items-center gap-2 mb-1">
-          <span className={`inline-flex items-center px-2 py-0.5 text-[10px] font-medium rounded-full ${tier.badge}`}>
-            {tier.label}
-          </span>
-          <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-            Compute Environment
-          </span>
+      {/* Compute targets; the tier badge is for a daemon that does not list them */}
+      {computeTargets ? (
+        <div>
+          <h4 className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wide mb-1">
+            Compute
+          </h4>
+          <ul className="rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-canvas)] px-3 py-2 space-y-1.5">
+            {computeTargets.length === 0 && <li className="text-[11px] text-neutral-500 dark:text-neutral-400">No compute target</li>}
+            {computeTargets.map((target, i) => {
+              const amber = target.kind === 'host' || (target.kind === 'external' && (target.status === 'available' || target.status === 'unchecked'))
+              return (
+                <li key={i} className={`text-[11px] break-words ${amber ? 'text-amber-700 dark:text-amber-400' : 'text-neutral-600 dark:text-neutral-400'}`}>
+                  <span className="font-mono break-all">{target.name}</span>: {target.detail}
+                </li>
+              )
+            })}
+          </ul>
         </div>
-        <p className="text-[11px] text-neutral-600 dark:text-neutral-400">
-          {tier.description}
-        </p>
-      </div>
+      ) : (
+        <div className="rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-canvas)] p-3">
+          <div className="flex items-center gap-2 mb-1">
+            <span className={`inline-flex items-center px-2 py-0.5 text-[10px] font-medium rounded-full ${tier.badge}`}>
+              {tier.label}
+            </span>
+            <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
+              Compute Environment
+            </span>
+          </div>
+          <p className="text-[11px] text-neutral-600 dark:text-neutral-400">
+            {tier.description}
+          </p>
+        </div>
+      )}
 
       {/* Capabilities */}
       <div>

@@ -1,0 +1,32 @@
+import React from 'react'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { describe, expect, it } from 'vitest'
+import { ReviewContent } from '../../../src/renderer/components/common/AgentReviewDialog'
+import type { AgentConfigSummary } from '../../../src/shared/types/ipc.types'
+
+;(globalThis as { React?: typeof React }).React = React
+
+const summary: AgentConfigSummary = {
+  name: 'agent-1', description: '', computeTier: 'host', autostart: false,
+  identity: { agentDid: null, fileOwnerDid: null, ownerIsYou: true, scenario: 'mine', needsClaim: false, sharePasswordSet: false, credentialsLocked: false, filePasswordProtected: false, seedUnavailable: false },
+  tools: [], mcpServers: [], triggers: [], codeExecution: false, messaging: { mode: 'proactive' },
+  network: { wsConnections: [], serving: null, adapters: [] }, security: { tableProtections: [] },
+}
+const html = (patch: Partial<AgentConfigSummary>) => renderToStaticMarkup(<ReviewContent summary={{ ...summary, ...patch }} />)
+
+describe('compute targets in the review dialog', () => {
+  it('lists each target and escapes text from the file', () => {
+    const out = html({ computeTargets: [
+      { name: 'docker-build', kind: 'external', status: 'available', detail: 'External target set up on this computer' },
+      { name: '<b>gone</b>', kind: 'external', status: 'missing', detail: 'Not usable' },
+    ] })
+    expect(out).toContain('docker-build')
+    expect(out).toContain('&lt;b&gt;gone&lt;/b&gt;')
+    expect(out).not.toContain('Host Access')
+  })
+
+  it('says when there is none, and shows the tier for a daemon that sends no list', () => {
+    expect(html({ computeTargets: [] })).toContain('No compute target')
+    expect(html({})).toContain('Host Access')
+  })
+})

@@ -195,8 +195,17 @@ export function reviewLines(summary: AgentConfigSummary, width: number): Line[] 
     wrap('This file is yours, but its keys can\'t be unlocked here: restore your seed phrase (/identity) to use it on this machine.', w).forEach(l => lines.push([seg(l, 'warn')]))
   }
   lines.push([])
-  const tier = TIER[summary.computeTier]
-  lines.push([seg('Compute    ', 'muted'), seg(tier.label, summary.computeTier === 'host' ? 'warn' : 'text', true), seg(`  ${tier.description}`, 'muted')])
+  if (summary.computeTargets) {
+    lines.push([seg('Compute', 'heading', true)])
+    if (summary.computeTargets.length === 0) lines.push([seg('  No compute target', 'muted')])
+    for (const target of summary.computeTargets) {
+      const amber = target.kind === 'host' || (target.kind === 'external' && (target.status === 'available' || target.status === 'unchecked'))
+      wrap(`${target.name}: ${target.detail}`, w - 2).forEach((l, i) => lines.push([seg(`${amber && i === 0 ? '! ' : '  '}${l}`, amber ? 'warn' : 'text')]))
+    }
+  } else {
+    const tier = TIER[summary.computeTier]
+    lines.push([seg('Compute    ', 'muted'), seg(tier.label, summary.computeTier === 'host' ? 'warn' : 'text', true), seg(`  ${tier.description}`, 'muted')])
+  }
   lines.push([])
   lines.push([seg('Capabilities', 'heading', true)])
   const cap = (label: string, value: string, amber = false) => {

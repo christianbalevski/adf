@@ -281,9 +281,19 @@ describe('Access', () => {
     expect(host.factors.map((f) => f.id)).toEqual(expect.arrayContaining(['compute:enabled', 'compute:host_access']))
     const target = scoreAccess(inputs({
       ...withTool('compute_exec', { enabled: true, restricted: true }),
-      compute: { enabled: true, allowed_targets: ['isolated', 'host'] }
+      compute: { enabled: true, host_access: true, allowed_targets: ['isolated', 'host'] }
     }))
     expect(target.factors.find((f) => f.id === 'compute:host_target')).toMatchObject({ gated: true })
+  })
+
+  it('the host target counts when the runtime would accept it, for either compute tool', () => {
+    const factor = (tool: string, compute: AgentConfig['compute']) =>
+      scoreAccess(inputs({ ...withTool(tool, { enabled: true, restricted: false }), compute })).factors.find((f) => f.id === 'compute:host_target')
+    expect(factor('compute_exec', { enabled: false, host_access: true })?.label).toBe('Runs commands on the host machine')
+    expect(factor('fs_transfer', { enabled: false, host_access: true })).toMatchObject({ label: 'Copies files to and from its host workspace', points: 1.5, gated: false })
+    expect(factor('compute_exec', { enabled: true, allowed_targets: ['host'] })).toBeUndefined()
+    expect(factor('fs_transfer', { enabled: true, host_access: true, allowed_targets: ['isolated'] })).toBeUndefined()
+    expect(factor('fs_read', { enabled: true, host_access: true })).toBeUndefined()
   })
 
   it('MCP servers: one factor each, gated when restricted, extra for credentials', () => {

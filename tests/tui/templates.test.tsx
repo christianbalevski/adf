@@ -7,6 +7,7 @@ import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
 import { BUILTIN_COMMANDS } from '../../src/main/tui/commands/builtin'
 import { copyName, detailLines, nameProblem, reviewLines, sortTemplates, templateTags, type TemplateDetail } from '../../src/main/tui/templates/model'
 import { editTemplateConfig, editTemplateInstructions, editTemplateSeedFile } from '../../src/main/tui/templates/ops'
+import { reviewLines as folderReviewLines } from '../../src/main/tui/views/fleet/FolderAgentsDialog'
 import { startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { createIdentityFetch, type IdentityMockOptions } from './fixtures/identity-daemon'
 import { validConfig } from './fixtures/inspect-daemon'
@@ -81,6 +82,25 @@ describe('templates model', () => {
     expect(text).toContain('! Channels  telegram')
     expect(text).toContain('Yes, connects on boot')
     expect(text).toContain('Claiming gives this template a fresh identity')
+  })
+
+  it('review lines list the compute targets when the daemon sends them', () => {
+    const summary = {
+      name: 'a', description: '', computeTier: 'host', autostart: false,
+      identity: { agentDid: null, fileOwnerDid: null, ownerIsYou: false, scenario: 'mine', needsClaim: false, sharePasswordSet: false, credentialsLocked: false, filePasswordProtected: false, seedUnavailable: false },
+      computeTargets: [
+        { name: 'shared', kind: 'shared', status: 'available', detail: 'Container shared with other agents' },
+        { name: 'docker-build', kind: 'external', status: 'available', detail: 'External target set up on this computer' },
+        { name: 'gone', kind: 'external', status: 'missing', detail: 'Not usable' },
+      ],
+      tools: [], mcpServers: [], triggers: [], codeExecution: false, messaging: { mode: 'proactive' },
+      network: { wsConnections: [], serving: null, adapters: [] }, security: { tableProtections: [] },
+    } satisfies Parameters<typeof reviewLines>[0]
+    const render = (s: Parameters<typeof reviewLines>[0]) => reviewLines(s, 200).map(l => l.map(x => x.text).join(''))
+    expect(render(summary)).toEqual(expect.arrayContaining(['Compute', '  shared: Container shared with other agents', '! docker-build: External target set up on this computer', '  gone: Not usable']))
+    expect(render(summary).join('\n')).not.toContain('Host Access')
+    expect(render({ ...summary, computeTargets: [] })).toContain('  No compute target')
+    expect(folderReviewLines({ summary } as unknown as Parameters<typeof folderReviewLines>[0])).toContain('Compute: docker-build: External target set up on this computer')
   })
 
   it('detail lines: notes, model, tools, instructions, files', () => {

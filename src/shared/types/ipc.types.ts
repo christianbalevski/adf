@@ -1183,6 +1183,25 @@ export interface ReviewIdentitySummary {
   seedUnavailable: boolean
 }
 
+/**
+ * One compute target the agent may use, as the review shows it. Names and
+ * paths can come from an untrusted file: show them as text only. Nothing
+ * about how a target is connected is included.
+ */
+export interface ReviewComputeTarget {
+  /** Built-in name, the name tools use for an external target, or the ID in the file when it did not resolve. */
+  name: string
+  kind: 'isolated' | 'shared' | 'host' | 'external'
+  /**
+   * 'missing' = no such target on this computer; 'unassigned' = a working
+   * directory whose own target is not assigned; 'needs_host_access' = blocked
+   * until host access is granted; 'unchecked' = the runtime had no settings to check against.
+   */
+  status: 'available' | 'needs_host_access' | 'missing' | 'unassigned' | 'unchecked'
+  /** What it is and whether it works here, in plain words. */
+  detail: string
+}
+
 export interface AgentConfigSummary {
   name: string
   description: string
@@ -1190,6 +1209,8 @@ export interface AgentConfigSummary {
   icon?: string
   identity: ReviewIdentitySummary
   computeTier: 'shared' | 'isolated' | 'host'
+  /** What the agent can reach. Absent from an older daemon; show computeTier then. */
+  computeTargets?: ReviewComputeTarget[]
   autostart: boolean
   tools: { name: string; enabled: boolean; notable: boolean }[]
   mcpServers: { name: string; npmPackage?: string; pypiPackage?: string; transport?: 'stdio' | 'http'; runLocation?: 'host' | 'shared' }[]

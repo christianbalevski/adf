@@ -1,9 +1,15 @@
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import type {
   AgentConfigSummary,
+  ReviewComputeTarget,
   ReviewEnvelopeState,
   ReviewIdentitySummary,
 } from '../../shared/types/ipc.types'
+import { activeTargetIds, targetRegistration } from '../../shared/utils/compute-targets'
+import { UNSAFE_DISPLAY_CHARS } from '../daemon/remote-access/config'
+import { buildComputeCapabilities } from '../tools/built-in/compute-capabilities'
+import { availableTargets } from '../tools/built-in/compute-target'
+import type { PodmanService } from './podman.service'
 
 type ReviewedAgentMap = Record<string, string>
 
@@ -107,22 +113,92 @@ const NOTABLE_TOOLS = new Set([
   'sys_create_adf', 'adf_shell',
 ])
 
+const UNSAFE_TEXT = new RegExp(UNSAFE_DISPLAY_CHARS.source, 'gu')
+const MAX_ID_CHARS = 200
+
+/** Text from the file, without characters that could disguise it or move the cursor of a terminal. */
+function fileText(value: string): string {
+  return value.replace(UNSAFE_TEXT, '\uFFFD')
+}
+
+/** An ID that resolved to nothing. */
+function unresolvedName(id: string): string {
+  return id.length > MAX_ID_CHARS ? `${fileText(id.slice(0, MAX_ID_CHARS))}… (${id.length} characters)` : fileText(id)
+}
+
+/**
+ * The targets compute_exec and fs_transfer would accept from this agent, from
+ * the runtime's own resolver, plus the assigned ones it would refuse.
+ * Podman is assumed to run: whether it does is not a property of the file.
+ */
+function reviewCompute(config: AgentConfig, computeSettings: unknown): Pick<AgentConfigSummary, 'computeTier' | 'computeTargets'> {
+  const checked = computeSettings !== undefined
+  const capabilities = (runtimeHostAllowed: boolean) => buildComputeCapabilities(config, {
+    podmanService: {} as PodmanService, computeSettings, runtimeHostAllowed,
+  })
+  const caps = capabilities(true)
+  const granted = new Set(availableTargets(caps))
+  const runtimeHost = (computeSettings as { hostAccessEnabled?: unknown } | null | undefined)?.hostAccessEnabled === true
+  const usable = runtimeHost ? granted : new Set(availableTargets(capabilities(false)))
+  const targets: ReviewComputeTarget[] = []
+
+  if (granted.has('isolated')) targets.push({ name: 'isolated', kind: 'isolated', status: 'available', detail: 'Its own container' })
+  if (granted.has('shared')) targets.push({ name: 'shared', kind: 'shared', status: 'available', detail: 'Container shared with other agents' })
+  if (caps.hasHost) {
+    const what = granted.has('host') ? 'This computer, with your user account' : 'This computer, for MCP servers only'
+    targets.push({
+      name: 'host',
+      kind: 'host',
+      ...(!checked ? { status: 'unchecked', detail: `${what}. Not checked whether host access is on` }
+        : runtimeHost ? { status: 'available', detail: what }
+          : { status: 'needs_host_access', detail: `${what}. Blocked while host access is off in Settings > Compute` }),
+    })
+  }
+
+  const external = caps.externalTargets ?? {}
+  const aliasOf = new Map(Object.entries(external).map(([alias, target]) => [target.id, alias]))
+  const ids = config.compute?.allowed_targets ?? (config.compute?.target ? [config.compute.target] : [])
+  const active = new Set(activeTargetIds(ids))
+  for (const id of new Set(ids)) {
+    if (id === 'isolated' || id === 'shared' || id === 'host') continue
+    const registration = targetRegistration(id)
+    const alias = aliasOf.get(id)
+    if (!active.has(id)) {
+      targets.push({ name: unresolvedName(id), kind: 'external', status: 'unassigned', detail: 'Not usable: the target it belongs to is not assigned' })
+    } else if (!checked) {
+      targets.push({ name: unresolvedName(id), kind: 'external', status: 'unchecked', detail: 'External target. Not checked whether it exists on this computer' })
+    } else if (alias === undefined) {
+      targets.push({ name: unresolvedName(id), kind: 'external', status: 'missing', detail: 'Not usable: no target with this ID on this computer' })
+    } else {
+      const what = registration
+        ? `Folder ${fileText(registration.workdir)} on external target ${aliasOf.get(registration.base)}`
+        : 'External target set up on this computer'
+      targets.push({
+        name: alias,
+        kind: 'external',
+        ...(usable.has(alias) ? { status: 'available', detail: what }
+          : { status: 'needs_host_access', detail: `${what}. Blocked without host access for both the agent and this runtime` }),
+      })
+    }
+  }
+
+  return { computeTier: caps.hasHost ? 'host' : caps.hasIsolated ? 'isolated' : 'shared', computeTargets: targets }
+}
+
 /**
  * Build a flattened, presentation-oriented summary of an agent config
  * for the review dialog. The `provider` section is attached by the
  * FILE_CHECK_REVIEW handler — probing provider credentials is async and
  * needs app settings, which this pure builder deliberately has no access to.
+ *
+ * `computeSettings` is the runtime's `compute` settings. Pass undefined only
+ * when there are no runtime settings at all: targets are then "not checked".
  */
 export function buildConfigSummary(
   config: AgentConfig,
-  identity: ReviewIdentitySummary
+  identity: ReviewIdentitySummary,
+  computeSettings: unknown,
 ): Omit<AgentConfigSummary, 'provider'> {
-  // Determine compute tier
-  let computeTier: AgentConfigSummary['computeTier'] = 'shared'
-  if (config.compute?.enabled) {
-    computeTier = config.compute.host_access ? 'host' : 'isolated'
-  }
-
   // Tools
   const tools = (config.tools ?? []).map((t) => ({
     name: t.name,
@@ -182,7 +258,7 @@ export function buildConfigSummary(
     description: config.description,
     icon: config.icon,
     identity,
-    computeTier,
+    ...reviewCompute(config, computeSettings),
     autostart: config.autostart ?? false,
     tools,
     mcpServers,

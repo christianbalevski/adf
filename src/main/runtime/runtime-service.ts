@@ -1883,7 +1883,7 @@ export class RuntimeService extends EventEmitter {
       sharePasswordSet: (workspace.readEnvelopeSlots('credentials') ?? []).some((slot) => slot.type === 'password'),
       filePasswordProtected: workspace.isPasswordProtected(),
       ownerKeyAvailable: owner?.hasOwnerKey?.() ?? false,
-    }))
+    }), this.settings ? this.settings.get('compute') ?? {} : undefined)
   }
 
   getReviewInfo(filePath: string): RuntimeReviewInfo {
