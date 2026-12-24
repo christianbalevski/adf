@@ -63,6 +63,8 @@ interface DropCounter {
 interface EndpointContext {
   binding_id: string
   drops: DropCounter
+  /** Throws when this bind may no longer open. Call it after a wait, before starting a process. */
+  assertMayOpen: () => void
 }
 
 interface ActiveBinding {
@@ -89,11 +91,11 @@ interface ActiveBinding {
   bToA: PumpQueue
 }
 
-/** A bind whose endpoint `a` is open while `b` is still opening. */
+/** A bind in progress; `a` is set once that endpoint is open. */
 interface OpeningBinding {
   aConfig: StreamBindEndpoint
   bConfig: StreamBindEndpoint
-  a: StreamEndpointRuntime
+  a?: StreamEndpointRuntime
   declaration_id?: string
   /** The version being opened. */
   declaration?: StreamBindingDeclaration
@@ -172,15 +174,14 @@ export class StreamBindingManager {
     options.drain_timeout_ms = Math.max(0, options.drain_timeout_ms)
 
     const drops: DropCounter = { count: 0 }
-    const context: EndpointContext = { binding_id, drops }
     const declaration = input.declaration_id ? this.declarations.get(input.declaration_id) : undefined
+    const opening: OpeningBinding = { aConfig: input.a, bConfig: input.b, declaration_id: input.declaration_id, declaration }
+    const context: EndpointContext = { binding_id, drops, assertMayOpen: () => this.assertMayOpen(opening) }
 
-    const a = await this.createEndpoint(input.a, 'a', context)
+    const a = opening.a = await this.createEndpoint(input.a, 'a', context)
     let b: StreamEndpointRuntime | null = null
-    const opening: OpeningBinding = { aConfig: input.a, bConfig: input.b, a, declaration_id: input.declaration_id, declaration }
     this.opening.add(opening)
     try {
-      this.assertMayOpen(opening)
       b = await this.createEndpoint(input.b, 'b', context)
       if (!a.readable) throw new Error('endpoint a is not readable')
       if (!b.writable) throw new Error('endpoint b is not writable')
@@ -261,7 +262,7 @@ export class StreamBindingManager {
       } catch {
         opening.closed = true
         try {
-          opening.a.dispose()
+          opening.a?.dispose()
         } catch (err) {
           this.logEvent('binding.dispose_failed', { error: String(err instanceof Error ? err.message : err) }, 'warn')
         }
@@ -691,8 +692,7 @@ export class StreamBindingManager {
     label: 'a' | 'b',
     context: EndpointContext,
   ): Promise<StreamEndpointRuntime> {
-    const denied = this.permissionError(endpoint)
-    if (denied) throw new Error(denied)
+    context.assertMayOpen()
     switch (endpoint.kind) {
       case 'ws':
         return this.createWsEndpoint(endpoint.connection_id)
@@ -797,6 +797,7 @@ export class StreamBindingManager {
       if (!this.podmanService) throw new Error('Podman is unavailable in this runtime')
       await this.podmanService.ensureRunning()
       await this.podmanService.registerAgent(this.agentId)
+      context.assertMayOpen()
       summaryCwd = endpoint.cwd ?? containerWorkspacePath(false, this.agentId)
       child = this.podmanService.spawnExec(
         this.agentId,
