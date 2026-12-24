@@ -769,6 +769,8 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
   const setConfigConflict = useAgentStore((s) => s.setConfigConflict)
   /** Header save line. A refused save keeps the draft and offers Retry. */
   const [saveStatus, setSaveStatus] = useState<ConfigSaveStatus>({ kind: 'idle' })
+  // "Requests still go to the old model" is about this run: the next start builds the saved model.
+  if (!agentRunning && saveStatus.kind === 'saved' && saveStatus.notInEffect) setSaveStatus({ kind: 'idle' })
   /** The refused save Retry sends again; a later edit takes over its base. */
   const failedSaveRef = useRef<{ config: AgentConfigType; owner: string | null; baseRevision?: number; baseConfig: AgentConfigType | null } | null>(null)
   /** Write order: a later write carries the whole config, so an older refusal it outran is moot. */
@@ -1025,8 +1027,8 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
             setConfigConflict(null)
             lastSavedSeqRef.current = Math.max(lastSavedSeqRef.current, seq)
             failedSaveRef.current = null
-            // Still "Saving…" while a later edit waits for its own write.
-            if (!pendingSaveRef.current) setSaveStatus(outcome)
+            // Still "Saving…" while a later edit waits for its own write; an older answer arriving late says nothing.
+            if (!pendingSaveRef.current && seq === lastSavedSeqRef.current) setSaveStatus(outcome)
           }
           if (refused) failSave(res)
         })
