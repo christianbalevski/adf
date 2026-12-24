@@ -84,7 +84,7 @@ function start(declarations: StreamBindingDeclaration[], opts: {
   const revoke = (id = 'pipe') => grants.revoke(who, id)
   const status = (id = 'pipe') => manager.bindingsSummary().find(b => b.declaration_id === id)
   manager.loadDeclarations(declarations)
-  return { manager, settings, grants, who, config, logs, allow, revoke, status, contentOf }
+  return { manager, settings, grants, who, config, logs, allow, revoke, status, contentOf, workspace }
 }
 
 describe('a declared host binding', () => {
@@ -92,15 +92,19 @@ describe('a declared host binding', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     loadNetworks({ networks: { 'agent-1': { mode: 'allowlist', domains: ['*.example.org'] } } })
     try {
-      const agent = start([declared()])
+      const ws = [{ id: 'out', url: 'wss://api.example.org', enabled: false } as WsConnectionConfig]
+      const binding = { ...declared(), b: { kind: 'ws', connection_id: 'out' } } as const
+      const agent = start([binding], { ws })
       expect(agent.status()).toMatchObject({ last_error: expect.stringContaining('Network policy'), attempts: 0 })
       expect(agent.logs.some(l => l.startsWith('binding.waiting_for_owner'))).toBe(false)
+      // A retry can race workspace teardown. Keep using the manager's stable identity.
+      vi.spyOn(agent.workspace, 'getAgentConfig').mockImplementation(() => { throw new Error('The database connection is not open') })
       agent.allow()
       expect(agent.status()?.last_error).toContain('Network policy')
       await expect(agent.manager.bind(declared())).rejects.toThrow('Network policy')
       const original = agent.contentOf('pipe')
       agent.manager.stopAll()
-      const again = start([declared('pipe', marker('other'))], { settings: agent.settings })
+      const again = start([{ ...binding, a: declared('pipe', marker('other')).a }], { settings: agent.settings, ws })
       expect(again.grants.state(again.who, 'pipe', original)).toBe('changed')
       expect(ran() || ran(marker('other'))).toBe(false)
     } finally {

@@ -203,11 +203,13 @@ export class StreamBindingManager {
     /** The owner's switches; without them no declared host process starts. */
     private readonly hostGate: HostBindingGate | null = null,
   ) {
-    this.hostContext = hostBindingContext({ agentId, filePath: agentFilePath }, id => resolveStreamWs(
-      id,
-      wsConnectionManager?.describeConnection(agentFilePath, id),
-      workspace?.getAgentConfig().ws_connections,
-    ))
+    this.hostContext = hostBindingContext({ agentId, filePath: agentFilePath }, id => {
+      // A pending grant check can race workspace shutdown. An unreadable
+      // WebSocket destination cannot authorize a host process.
+      let configured
+      try { configured = workspace?.getAgentConfig().ws_connections } catch { return null }
+      return resolveStreamWs(id, wsConnectionManager?.describeConnection(agentFilePath, id), configured)
+    })
     this.detachGate = hostGate?.attach({
       switched: (bindingId, on) => this.hostSwitched(bindingId, on),
       bindings: () => this.bindingsSummary(),
@@ -1243,7 +1245,7 @@ export class StreamBindingManager {
   }
 
   private networkRefusal(): string | null {
-    return agentNetwork(this.workspace?.getAgentConfig?.().id ?? this.agentId) ? 'Network policy blocks stream bindings.' : null
+    return agentNetwork(this.agentId) ? 'Network policy blocks stream bindings.' : null
   }
 
   private refusal(a: StreamBindEndpoint, b: StreamBindEndpoint): string | null {
