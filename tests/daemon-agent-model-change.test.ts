@@ -29,6 +29,7 @@ import { createDaemonHttpApi } from '../src/main/daemon/http-api'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
 import { AgentRuntimeBuilder } from '../src/main/runtime/agent-runtime-builder'
 import { CodeSandboxService } from '../src/main/runtime/code-sandbox'
+import { AdfWorkspace } from '../src/main/adf/adf-workspace'
 import { FsWriteTool } from '../src/main/tools/built-in/fs-write.tool'
 import { createHeadlessAgent, MockLLMProvider } from '../src/main/runtime/headless'
 import { clearAllUmbilicalBuses } from '../src/main/runtime/umbilical-bus'
@@ -335,5 +336,71 @@ describe('daemon: a loop pinned to the model main could not switch to', () => {
     expect((await putModel('model-broken')).statusCode).toBe(200)
     expect(executor.getProvider()!.modelId).toBe('model-broken')
     expect(loop.executor.getProvider()!.modelId).toBe('model-broken')
+  })
+})
+
+describe('daemon: provider keys locked by the file password', () => {
+  /** Lock the file with a password; `own`'s key is stored under it. */
+  function lock(workspace: { setIdentity(p: string, v: string): unknown; generateIdentityKeys(k: null): unknown; setPassword(p: string): unknown }): void {
+    workspace.setIdentity('provider:own:apiKey', 'own-key')
+    workspace.generateIdentityKeys(null)
+    workspace.setPassword('pw-1')
+  }
+  const onReal = (provider: unknown, model: string): boolean => provider instanceof ModelMock && provider.modelId === model
+
+  it('switching main to a locked provider fails requests plainly; the unlock moves main and its loop to the real one', async () => {
+    const { runtime, ref, executor, chat } = await daemon(c => { c.loops = [innerLoop()] })
+    const agent = runtime.getLoadedAgent(ref.id)!.agent
+    lock(agent.workspace)
+    const { config } = runtime.getAgentConfig(ref.id)
+    await runtime.setAgentConfig(ref.id, { ...config, providers: [ownEntry], model: { ...config.model, provider: 'own', model_id: 'own-model' } })
+    const loop = agent.loopPool.getRuntime('inner')!
+    await expect(executor.getProvider()!.createMessage({} as never)).rejects.toMatchObject({ code: 'credentials_locked' })
+    expect(loop.executor.getProvider()).toBe(executor.getProvider())
+    expect(built).toEqual([])
+
+    runtime.unlockAgentIdentityPassword(ref.id, 'pw-1')
+    await waitFor(() => onReal(executor.getProvider(), 'own-model'))
+    await waitFor(() => loop.executor.getProvider() === executor.getProvider())
+    await chat('hello', 1)
+    expect(requests).toEqual(['own-model'])
+  })
+
+  it('an agent started locked: the unlock reaches a loop on main\'s provider and a loop with its own', async () => {
+    const { runtime, ref } = await daemon()
+    const filePath = ref.filePath!
+    await runtime.unloadAgent(ref.id, { mode: 'immediate' })
+    const ws = AdfWorkspace.open(filePath)
+    const config = ws.getAgentConfig()
+    config.providers = [ownEntry]
+    config.model = { ...config.model, provider: 'own', model_id: 'own-model' }
+    config.loops = [innerLoop(), innerLoop({ name: 'pinned', model: { provider: 'own', model_id: 'loop-model' } })]
+    ws.setAgentConfig(config)
+    lock(ws)
+    ws.close()
+
+    const again = await runtime.loadAgent(filePath)
+    const agent = runtime.getLoadedAgent(again.id)!.agent
+    const loopProvider = (name: string) => agent.loopPool.getRuntime(name)!.executor.getProvider()!
+    for (const name of ['inner', 'pinned']) {
+      await expect(loopProvider(name).createMessage({} as never)).rejects.toMatchObject({ code: 'credentials_locked' })
+    }
+    runtime.unlockAgentIdentityPassword(again.id, 'pw-1')
+    await waitFor(() => onReal(agent.executor.getProvider(), 'own-model'))
+    await waitFor(() => loopProvider('inner') === agent.executor.getProvider())
+    await waitFor(() => onReal(loopProvider('pinned'), 'loop-model'))
+  })
+
+  it('after a failed switch that the unlock completed, switching back moves requests back', async () => {
+    unbuildable.add('model-broken')
+    const { runtime, ref, executor, putModel, chat } = await daemon()
+    lock(runtime.getLoadedAgent(ref.id)!.agent.workspace)
+    expect((await putModel('model-broken')).statusCode).toBeGreaterThanOrEqual(400)
+    unbuildable.clear()
+    runtime.unlockAgentIdentityPassword(ref.id, 'pw-1')
+    await waitFor(() => executor.getProvider()!.modelId === 'model-broken')
+    expect((await putModel('model-old')).statusCode).toBe(200)
+    await chat('hello', 1)
+    expect(requests).toEqual(['model-old'])
   })
 })

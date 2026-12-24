@@ -1279,6 +1279,20 @@ export class LoopPool implements LoopPoolApi {
     }
   }
 
+  /**
+   * Main's provider was replaced outside a config change (its key was
+   * unlocked): inheriting loops take the new one, and a loop with its own
+   * provider gets a new one when `stale` says its current one is unusable.
+   */
+  refreshProviders(stale: (provider: LLMProvider) => boolean): void {
+    if (this.disposed) return
+    for (const runtime of this.runtimes.values()) {
+      const current = runtime.executor.getProvider()
+      if (current && stale(current)) runtime.providerBuiltFor = null
+      this.syncProvider(runtime, runtime.derived)
+    }
+  }
+
   private createRuntime(host: AgentConfig, loop: LoopConfig): LoopRuntime | null {
     try {
       const derived = deriveLoopConfig(host, loop)
