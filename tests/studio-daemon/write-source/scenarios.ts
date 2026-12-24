@@ -41,7 +41,7 @@ export const studioWriteSourceScenario: Scenario = {
   },
   check(run) {
     // The lambda's own write, once; Studio is not told of the writes it made itself.
-    expect(agentEvents(run)).toEqual(['file seen/by-studio.txt'])
+    expect(agentEvents(run)).toEqual(['file seen/by-studio.txt "notes/a.md from system:studio"'])
     expect(storedFiles(run, 'agent-1')).toMatchObject({ 'notes/a.md': hashOf('from Studio'), 'seen/by-studio.txt': hashOf('notes/a.md from system:studio') })
   },
 }

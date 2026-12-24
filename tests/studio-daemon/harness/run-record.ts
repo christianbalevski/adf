@@ -1,6 +1,7 @@
 import { IPC } from '../../../src/shared/constants/ipc-channels'
 import type { LocalCallRecord, PushRecord } from './electron-fake'
 import type { LlmRequestView, StreamTiming } from './mock-llm'
+import type { RunSecrets } from './secrets'
 import type { PersistedState } from './state-dump'
 
 /**
@@ -33,6 +34,8 @@ export interface RunRecord {
   local: LocalCallRecord[]
   llm: LlmRequestView[]
   state: PersistedState
+  /** What Studio may not get to see (secrets.ts). */
+  secrets: RunSecrets
   /** When each streamed slice was written (the streaming check). */
   streams: StreamTiming[]
 }

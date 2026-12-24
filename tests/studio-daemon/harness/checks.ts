@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto'
 import { basename } from 'node:path'
 import { expect } from 'vitest'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
-import type { RunRecord } from './run-record'
 import type { Scenario, ScenarioContext } from './scenario'
+import { shownSecrets } from './secrets'
 import { verifySignatures } from './signatures'
-import { APP_API_KEY } from './fixtures'
+import { isCoalescedHint, type RunRecord } from './run-record'
 
 /**
  * Short forms of a run for assertions, and the checks every scenario gets
@@ -29,15 +29,16 @@ function line(event: Event): string | null {
     case 'trigger_message': return 'trigger'
     case 'response_metadata': return p.estimated === true ? 'usage estimate' : 'usage'
     case 'tool_call_start': return `call ${p.name}`
+    // Its text is compared with the stored one (storedRowProblems).
     case 'tool_call_result': return `result ${p.name}${(p.result as { isError?: boolean } | undefined)?.isError ? ' error' : ''}`
     case 'tool_approval_request': return `approval asked ${p.name}`
     // `settled`: the runtime closed its own request (an authorization page that was signed in to).
     case 'tool_approval_resolved': return `approval ${p.settled ? 'settled' : p.approved ? 'given' : 'refused'}`
-    case 'file_updated': return `file ${p.path}`
-    case 'document_updated': return 'document'
+    case 'file_updated': return `file ${p.path} ${JSON.stringify(p.content)}`
+    case 'document_updated': return `document ${JSON.stringify(p.content)}`
     case 'turn_complete': return `${p.interrupted === true ? 'interrupted' : 'turn'} ${JSON.stringify(textOf(p.content))}`
     case 'error': return `error ${JSON.stringify(p)}`
-    case 'agent_started': return `started ${p.state}`
+    case 'agent_started': return `started ${p.state}${Object.entries(p.loopStates ?? {}).map(([loop, state]) => `, ${loop} ${state}`).join('')}`
     case 'agent_state_changed': return `state ${p.state}`
     case 'agent_loop_state_changed': return `${p.loop}: state ${p.state}`
     case 'agent_loops_changed': return `busy loops ${p.activeLoops}`
@@ -146,6 +147,38 @@ export function helpMenu(run: RunRecord): MenuItem[] {
   return menu.find((m) => m.label === 'Help' || m.role === 'help')!.submenu!
 }
 
+/**
+ * Tool results as the open agent's window got them against the stored chat:
+ * each has the stored text, and the `loop_seq` after it names its stored row
+ * (the chat's Rewind and Fork go by that number).
+ */
+function toolResultProblems(run: RunRecord): string[] {
+  type Result = { id: string; result?: { content?: unknown; isError?: boolean } }
+  type Block = { type: string; tool_use_id?: string; content?: unknown; is_error?: boolean }
+  const stored = new Map<string, { seq: number; block: Block }>()
+  for (const file of Object.keys(run.state.adf)) {
+    if (!run.state.adf[file].tables.adf_loop) continue
+    for (const row of rows<{ seq: number; content_json: string }>(run, agentName(file), 'adf_loop')) {
+      for (const block of JSON.parse(row.content_json) as Block[]) if (block.type === 'tool_result') stored.set(block.tool_use_id!, { seq: row.seq, block })
+    }
+  }
+  const out: string[] = []
+  const events = pushed<Event>(run, IPC.AGENT_EVENT)
+  events.forEach((event, i) => {
+    if (event.type !== 'tool_call_result') return
+    const { id, result } = event.payload as Result
+    const row = stored.get(id)
+    if (!row) return void out.push(`the tool result ${id} is not in the stored chat`)
+    if (!textOf(result?.content)) out.push(`the tool result ${id} is empty`)
+    if (JSON.stringify(result?.content) !== JSON.stringify(row.block.content) || !!result?.isError !== !!row.block.is_error) {
+      out.push(`the tool result ${id} is ${JSON.stringify(result)?.slice(0, 200)}, stored as ${JSON.stringify(row.block).slice(0, 200)}`)
+    }
+    const seqs = events.slice(i).filter((e) => e.type === 'loop_seq' && (e.payload?.toolUseIds as string[]).includes(id)).map((e) => e.payload!.seq)
+    if (seqs.length !== 1 || seqs[0] !== row.seq) out.push(`the tool result ${id} is row ${row.seq}, its loop_seq says ${JSON.stringify(seqs)}`)
+  })
+  return out
+}
+
 /** A call answered with a refusal or an error instead of what was asked. */
 function refusalOf(result: unknown): string | null {
   if (!result || typeof result !== 'object') return null
@@ -162,11 +195,16 @@ function refusalOf(result: unknown): string | null {
  * - no `error` event, and no warning or error in an agent's log but the
  *   scenario's `warnings`;
  * - no dialog, notification or browser page but the scenario's `shows`;
- * - no event reaches the window twice, and each loop's messages keep their order;
+ * - no event or other push reaches the window twice (but the scenario's
+ *   `repeats`), and each loop's messages keep their order;
+ * - a tool result shows the stored text and gets its stored row's number;
+ * - Studio's own config save is not pushed back to it;
+ * - only the scenario's `held` agents are still held at the end;
  * - every attestation, pushed, answered or stored, is signed by its issuer;
  * - with one runtime no push carries a runtime tag;
  * - what every flow does differently on a remote daemon: the log item of the
- *   Help menu, the recent files, Studio's client record, no stored key in an answer.
+ *   Help menu, the recent files, Studio's client record;
+ * - no private key is shown, and by a remote daemon no stored secret at all.
  */
 export function expectCleanRun(scenario: Scenario, run: RunRecord, ctx: ScenarioContext): void {
   const problems: string[] = []
@@ -182,7 +220,14 @@ export function expectCleanRun(scenario: Scenario, run: RunRecord, ctx: Scenario
   for (const push of run.pushes) {
     const text = JSON.stringify(push.args)
     if (text.includes('"$runtime"') || text.includes('"runtimeId"')) problems.push(`push ${push.seq} ${push.channel} carries a runtime tag`)
-    if (push.channel !== IPC.AGENT_EVENT && push.channel !== IPC.BACKGROUND_AGENT_EVENT_BATCH) continue
+    if (push.channel !== IPC.AGENT_EVENT && push.channel !== IPC.BACKGROUND_AGENT_EVENT_BATCH) {
+      // An equal hint only makes the renderer read again.
+      if (isCoalescedHint(push.channel) || scenario.repeats?.includes(push.channel)) continue
+      const key = `${push.channel} ${text}`
+      if (seen.has(key)) problems.push(`push ${push.seq} repeats ${key.slice(0, 200)}`)
+      seen.add(key)
+      continue
+    }
     for (const event of [push.args[0]].flat() as Event[]) {
       if (event.type === 'error') problems.push(`push ${push.seq} is an error event: ${JSON.stringify(event).slice(0, 300)}`)
       // The runtime stamps each event, so an equal one is the same event sent again.
@@ -196,6 +241,13 @@ export function expectCleanRun(scenario: Scenario, run: RunRecord, ctx: Scenario
       lastSeq.set(loop, seq)
     }
   }
+  problems.push(...toolResultProblems(run))
+  const saves = run.steps.flatMap((s) => (s.kind === 'invoke' && s.channel === IPC.DOC_SET_AGENT_CONFIG ? [(s.result as { revision?: number }).revision] : []))
+  for (const push of pushed<{ revision?: number }>(run, IPC.DOC_AGENT_CONFIG_CHANGED)) {
+    if (saves.includes(push.revision)) problems.push(`Studio's own config save ${push.revision} was pushed back to it`)
+  }
+  const received = JSON.stringify([run.steps.map((s) => (s.kind === 'invoke' ? s.result : s.kind === 'invoke-error' ? s.error : null)), run.pushes])
+  problems.push(...shownSecrets(received, run.secrets, run.steps, ctx.remote).map((secret) => `Studio was sent the secret ${secret}`))
   for (const [signature, valid] of verifySignatures(run)) if (!valid) problems.push(`an attestation is not signed by its issuer: ${signature}`)
   for (const file of run.state.tree) if (/\.(bak|tmp)$|-journal$/.test(file)) problems.push(`left on disk: ${file}`)
   expect(problems, scenario.name).toEqual([])
@@ -208,6 +260,8 @@ export function expectCleanRun(scenario: Scenario, run: RunRecord, ctx: Scenario
 
   // The daemon's log is on the other computer.
   expect(helpMenu(run).find((item) => item.label === 'Open Daemon Log')).toMatchObject({ enabled: !ctx.remote })
+  const held = Object.values(run.state.leases).map((lease) => (lease as { path?: string }).path).filter((path) => path?.endsWith('.adf')).map(agentName)
+  expect(held.sort(), 'agents still held at the end').toEqual(scenario.held ?? [])
   const client = Object.entries(run.state.leases).find(([file]) => file.startsWith('clients/'))?.[1]
   expect(client).toMatchObject({ kind: 'studio-client', mode: ctx.remote ? 'remote' : 'local', ...(ctx.remote ? { controlUrl: `http://${ctx.remoteAddress}` } : {}) })
 
@@ -220,8 +274,6 @@ export function expectCleanRun(scenario: Scenario, run: RunRecord, ctx: Scenario
     expect(osRecents).toEqual([])
     expect(settings.recentFiles ?? []).toEqual([])
     expect(settings.remoteRecentFiles ?? []).toEqual(expect.arrayContaining(left))
-    const received = JSON.stringify([run.steps.map((s) => ('result' in s ? s.result : null)), run.pushes])
-    expect(received.includes(APP_API_KEY), 'a remote daemon sent the app\'s provider key').toBe(false)
   } else {
     expect(osRecents).toEqual(expect.arrayContaining(opened))
     expect(settings.recentFiles ?? []).toEqual(expect.arrayContaining(left))

@@ -1,3 +1,4 @@
+import { join } from 'node:path'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
 import type { NotificationsSnapshot } from '../../../src/shared/types/ipc.types'
 import type { BootedBackend, Backend } from './backend'
@@ -6,6 +7,7 @@ import { createTestEnv, writeSettingsFile, type TestEnv } from './env'
 import { baseSettings, createFixtureAgents, type FixtureAgent, type FixtureName, type FixtureSpec } from './fixtures'
 import { defaultScript, startMockLlm, type LlmRequestView, type LlmScript, type MockLlm, type StreamTiming } from './mock-llm'
 import { isCoalescedHint, type RunRecord, type StepRecord } from './run-record'
+import { fixtureSecrets, storedSecrets } from './secrets'
 import { dumpPersistedState } from './state-dump'
 
 /**
@@ -52,6 +54,10 @@ export interface Scenario {
   warnings?: readonly string[]
   /** The dialogs, notifications and browser pages the owner sees, by API name in order; default none (checks.ts). */
   shows?: (remote: boolean) => readonly string[]
+  /** The agents still held at the end, by name: running, or held by another app; default none (checks.ts). */
+  held?: readonly string[]
+  /** Channels on which an equal push may come again, e.g. a second connect; default none (checks.ts). Assert how often. */
+  repeats?: readonly string[]
   run(ctx: ScenarioContext): Promise<void>
   /** Asserts on the finished run; `ctx` is for its paths and `remote` only. */
   check?(run: RunRecord, ctx: ScenarioContext): void
@@ -236,6 +242,7 @@ export async function runScenario(scenario: Scenario, backend: Backend, opts: Ru
     // Token usage is flushed on a 5 s debounce: the dump waits for that flush.
     await booted.usageOnDisk()
     const state = dumpPersistedState(env, fixtureFiles)
+    const secrets = [fixtureSecrets(scenario.fixtures), storedSecrets(Object.keys(state.adf).map((file) => join(env.root, file)))]
 
     // Teardown with the window open, as on quit: its pushes are part of the run.
     const before = electron.pushes.length
@@ -265,6 +272,7 @@ export async function runScenario(scenario: Scenario, backend: Backend, opts: Ru
       local: [...electron.localCalls],
       llm: [...llm.requests],
       state,
+      secrets: { keys: secrets.flatMap((s) => s.keys), values: secrets.flatMap((s) => s.values) },
       streams: [...llm.streams],
     }
     scenario.check?.(run, ctx)

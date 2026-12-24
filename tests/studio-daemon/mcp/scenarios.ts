@@ -230,6 +230,9 @@ export function agentOAuthSignInScenario(serverUrl: () => string): Scenario {
       return { toolCalls: [{ name: 'mcp_restart', arguments: { name: 'docs' } }] }
     },
     quietMs: 1000,
+    held: ['agent-1'],
+    // It connects twice, the first time signed out; `check` has the exact list.
+    repeats: [IPC.MCP_SERVER_STATUS_CHANGED],
     shows: oauthShows,
     async run(ctx) {
       const { filePath } = ctx.agent('agent-1')
@@ -257,7 +260,8 @@ export function agentOAuthSignInScenario(serverUrl: () => string): Scenario {
       const snapshots = pushed<Snapshot>(run, IPC.APPROVALS_CHANGED)
       expect(snapshots.some((s) => asks('mcp_oauth_authorize')(s))).toBe(true)
       expect(snapshots.at(-1)!.pending).toEqual([])
-      expect(pushed(run, IPC.MCP_SERVER_STATUS_CHANGED).at(-1)).toMatchObject({ name: 'docs', status: 'connected', toolCount: 1 })
+      // The first connect is refused for want of a sign-in, the second follows it.
+      expect(pushed(run, IPC.MCP_SERVER_STATUS_CHANGED)).toMatchObject(['connecting', 'connecting', 'connected'].map((status) => ({ name: 'docs', status, toolCount: status === 'connected' ? 1 : 0 })))
       expect(JSON.parse(run.llm.at(-1)!.last!.text)).toMatchObject({ success: true, name: 'docs', tools_discovered: 1 })
       expect(storedChat(run, 'agent-1').at(-1)).toBe('assistant "Reconnected."')
     },

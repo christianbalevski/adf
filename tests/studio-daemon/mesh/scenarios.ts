@@ -51,6 +51,7 @@ export const fleetMapScenario: Scenario = {
   fixtures: THREE,
   settings: MESH_SETTINGS,
   quietMs: 1000,
+  held: ['agent-1', 'agent-2'],
   async run(ctx) {
     await twoRunningOneStopped(ctx)
     const a1 = ctx.agent('agent-1').filePath
@@ -134,6 +135,7 @@ export const meshMessageTurnScenario: Scenario = {
   // agent-2's reply streams to a background agent: no deltas to measure.
   shownStream: fromAgent1,
   quietMs: 1000,
+  held: ['agent-1', 'agent-2'],
   async run(ctx) {
     const a2 = ctx.agent('agent-2').filePath
     await openAndStart(ctx, a2)

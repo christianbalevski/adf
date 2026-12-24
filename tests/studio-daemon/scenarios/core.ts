@@ -67,6 +67,7 @@ export const chatToolCallScenario: Scenario = {
     'Start agent-1 idle, send one chat message; the model calls fs_write, then answers. Read back the chat and the written file.',
   fixtures: [{ name: 'agent-1' }],
   quietMs: 1000,
+  held: ['agent-1'],
   llm: (req) => {
     if (req.isPreflight) return { text: 'ok' }
     if (req.last?.role === 'tool') return { text: 'Wrote note.md.' }
@@ -90,7 +91,7 @@ export const chatToolCallScenario: Scenario = {
   check(run) {
     expect(agentEvents(run)).toEqual([
       'context system_prompt', 'state thinking', 'usage estimate', 'usage',
-      'state tool_use', 'call fs_write', 'file note.md', 'result fs_write',
+      'state tool_use', 'call fs_write', 'file note.md "hello from agent-1"', 'result fs_write',
       'state thinking', 'usage estimate', 'text "Wrote note.md."', 'usage', 'turn "Wrote note.md."', 'state idle',
     ])
     expect(backgroundEvents(run)).toEqual([])

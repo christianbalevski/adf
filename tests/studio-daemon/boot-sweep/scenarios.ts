@@ -51,6 +51,7 @@ export const bootEnvelopeSweepScenario: Scenario = {
     }
   },
   quietMs: 500,
+  held: ['agent-3'],
   // The sweep ran at boot; `check` reads what it left.
   async run(ctx) {
     for (const { filePath, sha256: before } of oldFiles.get(ctx.env.root) ?? []) {

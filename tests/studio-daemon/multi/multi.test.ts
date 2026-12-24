@@ -1,11 +1,13 @@
 import { existsSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
-import { DAEMON_BUNDLE } from '../harness/daemon-backend'
+import { agentEvents, backgroundEvents, shown, storedChat, storedFiles } from '../harness/checks'
+import { DAEMON_BUNDLE, daemonBackend } from '../harness/daemon-backend'
 import { multiDaemonBackend, type BootedMultiBackend, type MultiDaemonOptions, type MultiBackend } from '../harness/multi-daemon-backend'
 import { runScenario, type Scenario, type ScenarioContext } from '../harness/scenario'
 import type { PushRecord } from '../harness/electron-fake'
 import type { LlmRequestView } from '../harness/mock-llm'
+import { isCoalescedHint, type RunRecord } from '../harness/run-record'
 import { chatToolCallScenario } from '../scenarios/core'
 
 /**
@@ -66,6 +68,25 @@ async function chat(ctx: ScenarioContext, b: BootedMultiBackend, remote: boolean
 /** The model answers each runtime's chat with its own sentence. */
 const echo = (req: LlmRequestView) => (req.isPreflight ? { text: 'ok' } : { text: localOnly(req) ? 'Reply to This computer.' : 'Reply to host-1.' })
 const localOnly = (req: LlmRequestView) => req.messages.some((m) => m.role === 'user' && m.text.includes('local'))
+
+/** The form of a value: its fields and their types; short words (a state, an event type) as they are. */
+function form(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(form)
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)).map(([key, v]) => [key, form(v)]))
+  return typeof value === 'string' && /^[a-z_]{1,24}$/.test(value) ? value : typeof value
+}
+
+/** What a run on two runtimes must have in common with one on a single runtime: no answer, push or field more or less. */
+const inCommon = (run: RunRecord) => ({
+  answers: run.steps.filter((s) => s.kind === 'invoke').map((s) => [s.channel, form(s.result)]),
+  // Sorted: the channels race each other, and how text is cut into batches is timing.
+  pushes: run.pushes.filter((p) => !isCoalescedHint(p.channel) && (p.args[0] as AgentEvent)?.type !== 'text_delta_batch').map((p) => `${p.channel} ${JSON.stringify(form(p.args))}`).sort(),
+  events: [agentEvents(run), backgroundEvents(run)],
+  requests: run.llm.map((r) => [r.model, r.last?.role, r.tools]),
+  chat: storedChat(run, 'agent-1'),
+  files: Object.keys(storedFiles(run, 'agent-1')),
+  shown: shown(run),
+})
 
 describe('studio-daemon: multi-daemon availability', () => {
   it.runIf(process.env.STUDIO_DAEMON_REQUIRE_BUNDLE === '1')('the daemon bundle exists (STUDIO_DAEMON_REQUIRE_BUNDLE=1)', () => {
@@ -170,6 +191,8 @@ describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
       },
     }
     const { run: result } = await runScenario(scenario, t.backend)
+    const { run: alone } = await runScenario(chatToolCallScenario, daemonBackend())
+    expect(inCommon(result)).toEqual(inCommon(alone))
     // chatToolCallScenario's own check ran on This computer's pushes: the backend left the
     // remote's tagged ones out as they came, and anything else tagged would be a leak.
     const booted = t.booted()

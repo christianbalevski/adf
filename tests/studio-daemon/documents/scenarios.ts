@@ -3,7 +3,7 @@ import { expect } from 'vitest'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
 import { agentEvents, backgroundEvents, hashOf, pushed, pushedDuring, rows, storedChat, storedConfig, storedFiles, storedKeys } from '../harness/checks'
 import { IDENTITY } from '../harness/fixtures'
-import { inBatch, openAgent, readChat } from '../harness/renderer'
+import { chatLines, inBatch, openAgent, readChat } from '../harness/renderer'
 import { waitForFinishedNotice, type Scenario } from '../harness/scenario'
 
 /**
@@ -28,14 +28,19 @@ export const switchWithBackgroundScenario: Scenario = {
     await openAgent(ctx, agent1)
     await ctx.waitForPush(IPC.BACKGROUND_AGENT_EVENT_BATCH, 'agent-2 listed in the background', inBatch('agent_started', agent2))
     expect(await ctx.invoke(IPC.BACKGROUND_AGENT_STATUS)).toMatchObject({ agents: [{ filePath: agent2, handle: 'agent-2', state: 'idle', activeLoops: 0 }], starting: [] })
+    // The open agent's status, not that of the one running in the background.
+    expect(await ctx.invoke(IPC.AGENT_STATUS)).toMatchObject({ running: false, state: 'stopped' })
     expect(await ctx.invoke(IPC.FILE_CHECK_REVIEW)).toMatchObject({ needsReview: false })
     await ctx.invoke(IPC.AGENT_INVOKE, { userMessage: 'Hello from the fleet bar.', filePath: agent2 })
     await ctx.waitForPush(IPC.BACKGROUND_AGENT_EVENT_BATCH, 'agent-2 turn complete', inBatch('turn_complete', agent2))
     await waitForFinishedNotice(ctx, agent2, 'Background reply.')
-    expect((await openAgent(ctx, agent2)).agentWasRunning).toBe(true)
+    const chat = [['user', 'Hello from the fleet bar.'], ['context', 'system_prompt'], ['text', 'Background reply.']]
+    const reopened = await openAgent(ctx, agent2)
+    expect(reopened.agentWasRunning).toBe(true)
+    expect(chatLines(reopened.batch!.chat.uiLog)).toEqual(chat)
     // The same running agent, not a new start.
     expect(await ctx.invoke(IPC.AGENT_START)).toMatchObject({ sessionId: started.sessionId, agentState: 'idle', loopStates: {}, pendingApprovals: [], pendingAsks: [] })
-    expect(await readChat(ctx)).toEqual([['user', 'Hello from the fleet bar.'], ['context', 'system_prompt'], ['text', 'Background reply.']])
+    expect(await readChat(ctx)).toEqual(chat)
     expect(await ctx.invoke(IPC.AGENT_STATUS)).toMatchObject({ running: true, state: 'idle' })
     await ctx.invoke(IPC.AGENT_STOP)
     expect(await ctx.invoke(IPC.BACKGROUND_AGENT_STATUS)).toMatchObject({ agents: [], starting: [] })
@@ -119,6 +124,7 @@ export const reviewAcceptForeignScenario: Scenario = {
   check(run, ctx) {
     const { filePath } = ctx.agent('agent-2')
     expect(pushed(run, IPC.FILE_RENAMED)).toMatchObject([{ oldPath: filePath, newPath: join(dirname(filePath), 'agent-2 (2).adf') }])
+    expect(pushed(run, IPC.TRACKED_DIRS_CHANGED)).toMatchObject([{ dirPath: dirname(filePath) }])
     // Refused first, then moved while the second accept ran.
     expect(pushedDuring(run, IPC.FILE_REVIEW_ACCEPT, IPC.FILE_RENAMED)).toEqual([false, true])
     expect(run.state.adf['agents/agent-2.adf'].missing).toBe(true)

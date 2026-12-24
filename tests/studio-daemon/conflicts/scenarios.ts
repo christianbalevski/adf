@@ -80,7 +80,7 @@ export const writeConflictsScenario: Scenario = {
   },
   check(run) {
     // The open editors hear of each write the agent made, once.
-    expect(agentEvents(run).filter((l) => /^(file|document|result)/.test(l))).toEqual(['file note.md', 'result fs_write', 'result fs_write', 'document'])
+    expect(agentEvents(run).filter((l) => /^(file|document|result)/.test(l))).toEqual(['file note.md "from agent-1"', 'result fs_write', 'result fs_write', 'document "# Rewritten by agent-1"'])
     expect(storedFiles(run, 'agent-1')).toMatchObject({ 'note.md': hashOf('edited in Studio'), 'README.md': hashOf('# Saved without a base') })
     expect(storedConfig(run, 'agent-1')).toMatchObject({ description: 'First edit.' })
   },

@@ -32,6 +32,9 @@ export const FIXTURE_IDS: Record<FixtureName, string> = {
 export const MOCK_PROVIDER_ID = 'mock-llm'
 /** The key of that provider in the app settings. */
 export const APP_API_KEY = 'app-api-key'
+/** The value under a legacy file password, and the provider key in locked credentials. */
+export const LEGACY_SECRET = 'legacy-secret'
+export const SEALED_KEY = 'sealed-old'
 
 /** The fixed owner/runtime identity seeded into every run's settings. */
 export const IDENTITY: { ownerDid: string; runtimeDid: string; runtimeId: string } & Record<string, unknown> = identityFixture
@@ -113,11 +116,11 @@ export function createFixtureAgents(env: TestEnv, specs: readonly FixtureSpec[])
       if (spec.lockedCredentials) {
         const encKey = () => extractRawX25519PublicKey(generateX25519KeyPair().publicKey)
         workspace.provisionEnvelopes({ ownerDid: 'did:key:z6MkTestForeignOwner', ownerEncPublicKey: encKey(), runtimeDid: 'did:key:z6MkTestForeignRuntime', runtimeEncPublicKey: encKey() })
-        workspace.setIdentity(`provider:${MOCK_PROVIDER_ID}:apiKey`, 'sealed-old')
+        workspace.setIdentity(`provider:${MOCK_PROVIDER_ID}:apiKey`, SEALED_KEY)
         workspace.addEnvelopePasswordSlot('credentials', spec.lockedCredentials.sharePassword)
       }
       if (spec.legacyPassword) {
-        workspace.setIdentity('app:token', 'legacy-secret')
+        workspace.setIdentity('app:token', LEGACY_SECRET)
         workspace.setPassword(spec.legacyPassword)
       }
     } finally {

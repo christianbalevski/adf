@@ -6,7 +6,7 @@ import { deliverSettledBackgroundQueues, deliverSettledQueues, queueOwnerMessage
 import { foldAgentStatuses } from '../../../src/renderer/utils/background-agent-statuses'
 import { agentEvents, backgroundEvents, storedChat } from '../harness/checks'
 import type { LlmReply, LlmRequestView } from '../harness/mock-llm'
-import { inBatch, isEvent, isState, openAgent, readChat } from '../harness/renderer'
+import { chatLines, inBatch, isEvent, isState, openAgent, readChat } from '../harness/renderer'
 import { waitForFinishedNotice, type Scenario, type ScenarioContext } from '../harness/scenario'
 
 /**
@@ -141,13 +141,16 @@ export const queuedAcrossSwitchScenario: Scenario = {
 
       // Back to agent-2: the re-attach answers main's state and every inner
       // loop's; the renderer's re-attach delivery finds nothing left.
-      expect((await openAgent(ctx, agent2.filePath)).agentWasRunning).toBe(true)
+      const reopened = await openAgent(ctx, agent2.filePath)
+      expect(reopened.agentWasRunning).toBe(true)
       const started = await ctx.invoke<{ agentState: string; loopStates: Record<string, string> }>(IPC.AGENT_START)
       expect(started).toMatchObject({ agentState: 'idle', loopStates: { critic: 'idle' } })
       from = renderer.sends.length
       deliverSettledQueues(agent2.filePath, { main: started.agentState, ...started.loopStates }, started.agentState)
       expect(renderer.sends, 'sent again on the re-attach').toHaveLength(from)
-      expect(await readChat(ctx)).toEqual([['user', 'Long main task.'], ['context', 'system_prompt'], ['text', 'Main task done.'], ['user', 'Queued for main.'], ['text', 'Main got the queued note.']])
+      const chat = [['user', 'Long main task.'], ['context', 'system_prompt'], ['text', 'Main task done.'], ['user', 'Queued for main.'], ['text', 'Main got the queued note.']]
+      expect(chatLines(reopened.batch!.chat.uiLog)).toEqual(chat)
+      expect(await readChat(ctx)).toEqual(chat)
       expect(await readChat(ctx, { loop: 'critic' })).toEqual([['user', 'Long critic task.'], ['context', 'system_prompt'], ['text', 'Critic task done.'], ['user', 'Queued for critic.'], ['text', 'Critic got the queued note.']])
       await ctx.invoke(IPC.AGENT_STOP)
     } finally {
@@ -165,7 +168,7 @@ export const queuedAcrossSwitchScenario: Scenario = {
       'critic: context system_prompt', 'critic: state thinking', 'critic: usage estimate',
     ])
     expect(backgroundEvents(run)).toEqual([
-      'agent-2 started active', 'agent-2 busy loops 1',
+      'agent-2 started active, critic active', 'agent-2 busy loops 1',
       'agent-2 usage', 'agent-2 turn "Main task done."', 'agent-2 state idle',
       'agent-2 state active', 'agent-2 usage estimate', 'agent-2 usage', 'agent-2 turn "Main got the queued note."', 'agent-2 state idle',
       'agent-2 critic: state idle', 'agent-2 busy loops 0',

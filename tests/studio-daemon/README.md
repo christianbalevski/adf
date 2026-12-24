@@ -38,9 +38,9 @@ Write a `Scenario` in `<domain>/scenarios.ts` and run it with `scenarioTests('<d
 
 - `run(ctx)` makes the renderer's calls. Assert each answer that matters where it is made. `ctx.refused` is a call that must be refused. `ctx.remote` says which daemon the run is on: assert what differs. Wait with `ctx.waitForPush` for every push the flow produces, and set `quietMs`.
 - `check(run)` asserts what the run left: `agentEvents` and `backgroundEvents` (the events in order), `pushed`, `storedChat`, `storedFiles`, `storedConfig`, `rows` (`harness/checks.ts`).
-- `warnings` and `shows` declare the warnings agents log and the dialogs and pages Studio opens.
+- `warnings`, `shows` and `held` declare the warnings agents log, the dialogs and pages Studio opens, and the agents still running at the end; `repeats` the channels on which an equal push may come again (`check` then asserts the list).
 
-Assert the behaviour the scenario exists for, with `toMatchObject`, so that a new field breaks nothing. `expectCleanRun` runs after every scenario and fails on anything undeclared: a refused call, an error event, a repeated event, a warning or error in an agent's log, a dialog, an opened page, a runtime tag, an invalid attestation signature, leftover files, a stored key that a remote daemon sent to Studio.
+Assert the behaviour the scenario exists for, with `toMatchObject`, so that a new field breaks nothing. The exception is an answer a secret could leak through (the keystore list): compare that exactly. `expectCleanRun` runs after every scenario and fails on anything undeclared: a refused call, an error event, a repeated event or push, a tool result that differs from the stored one or lacks its row number, Studio's own config save pushed back to it, an agent file still held, a warning or error in an agent's log, a dialog, an opened page, a runtime tag, an invalid attestation signature, leftover files, a private key sent to Studio, and any stored secret that a remote daemon sent (`harness/secrets.ts`).
 
 A machine that needs setting up before the backend boots (a loopback server whose port the child's fence must allow) wraps the backend with the `backend` option, as `mcp/mcp.test.ts` does.
 

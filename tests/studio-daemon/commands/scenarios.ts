@@ -48,6 +48,7 @@ export async function cfg() { return await adf.sys_update_config({ path: 'descri
       ['context', 'owner_command'], ['context', 'owner_command'], ['context', 'owner_command'],
       ['user', 'What happened? /echo !authorize is just chat text.'], ['context', 'system_prompt'], ['text', 'I can see all three command outcomes.'],
     ])
+    await ctx.invoke(IPC.DOC_GET_BATCH)
     await ctx.invoke(IPC.AGENT_STOP)
   },
   check(run, ctx) {
@@ -56,8 +57,10 @@ export async function cfg() { return await adf.sys_update_config({ path: 'descri
       'context system_prompt', 'state thinking', 'usage estimate', 'text "I can see all three command outcomes."', 'usage',
       'turn "I can see all three command outcomes."', 'state idle',
     ])
+    const reread = run.steps.flatMap((s) => (s.kind === 'invoke' && s.channel === IPC.DOC_GET_BATCH ? [s.result as { configRevision?: number }] : [])).at(-1)!
     // Only the authorized command changed the config, and the open agent hears of it once.
-    expect(pushed(run, IPC.DOC_AGENT_CONFIG_CHANGED)).toMatchObject([{ filePath: ctx.agent('agent-1').filePath, config: { description: 'Command updated description' } }])
+    expect(pushed(run, IPC.DOC_AGENT_CONFIG_CHANGED)).toMatchObject([{ filePath: ctx.agent('agent-1').filePath, config: { description: 'Command updated description' }, revision: reread.configRevision }])
+    expect(reread.configRevision).toEqual(expect.any(Number))
     expect(storedConfig(run, 'agent-1')).toMatchObject({ description: 'Command updated description' })
     expect(storedChat(run, 'agent-1')).toHaveLength(6)
     expect(rows<{ origin: string; message: string }>(run, 'agent-1', 'adf_logs').map((r) => `${r.origin} ${r.message.split(' ')[0]}`)).toEqual(['command ok', 'command denied', 'command ok'])

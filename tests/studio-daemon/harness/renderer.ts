@@ -15,11 +15,13 @@ export const isState = (state: string, loop?: string) => (p: unknown): boolean =
 export const inBatch = (type: string, filePath: string, match: (payload: { state?: string; loop?: string }) => boolean = () => true) => (p: unknown): boolean =>
   Array.isArray(p) && (p as AgentEvent[]).some((e) => e?.type === type && e.payload?.filePath === filePath && match(e.payload))
 
+type UiLog = Array<{ type: string; content: unknown; metadata?: { category?: string } }>
+
 export interface OpenedAgent {
   success?: boolean
   agentWasRunning?: boolean
   needsPassword?: boolean
-  batch?: { agentConfig: { name: string } & Record<string, unknown>; document: string; configRevision?: number }
+  batch?: { agentConfig: { name: string } & Record<string, unknown>; document: string; configRevision?: number; chat: { uiLog: UiLog } }
 }
 
 /** useAdfFile.openFile: FILE_OPEN, then fetchFileContents (batch + default editor tabs), all of the opened file. */
@@ -38,6 +40,11 @@ export async function openAgent(ctx: ScenarioContext, filePath: string): Promise
 
 /** DOC_GET_CHAT as the chat shows it: `[type, text]` per entry, a context entry by its category. */
 export async function readChat(ctx: ScenarioContext, args: { loop?: string } = {}): Promise<Array<[string, string]>> {
-  const { chatHistory } = await ctx.invoke<{ chatHistory: { uiLog: Array<{ type: string; content: unknown; metadata?: { category?: string } }> } }>(IPC.DOC_GET_CHAT, args)
-  return chatHistory.uiLog.map((e) => [e.type, e.type === 'context' ? e.metadata?.category ?? '' : String(e.content)])
+  const { chatHistory } = await ctx.invoke<{ chatHistory: { uiLog: UiLog } }>(IPC.DOC_GET_CHAT, args)
+  return chatLines(chatHistory.uiLog)
+}
+
+/** A chat log, from DOC_GET_CHAT or the `chat` of an opened agent's batch, as readChat gives it. */
+export function chatLines(uiLog: UiLog): Array<[string, string]> {
+  return uiLog.map((e) => [e.type, e.type === 'context' ? e.metadata?.category ?? '' : String(e.content)])
 }
