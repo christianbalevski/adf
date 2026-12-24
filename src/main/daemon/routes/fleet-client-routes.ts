@@ -10,7 +10,7 @@
 //   POST /compute/shared/stop               COMPUTE_STOP: the shared container only
 //   GET  /compute/users?names=              other runtimes using each container (W1-G)
 //
-// Bodies are Studio's (ipc/index.ts). /agents/:id/vitals stays for the CLI
+// Bodies are Studio's. /agents/:id/vitals stays for the CLI
 // and the terminal app: it resolves an id, and a file that is neither loaded
 // nor in a tracked folder has none.
 

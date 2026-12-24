@@ -11,6 +11,7 @@ import { SuggestionRows } from './SuggestionRows'
 import { CompactOverlay } from '../layout/CompactOverlay'
 import { insertSuggestion, pickSuggestions } from './suggestions'
 import { FolderPickerChip, ProviderPickerChip, TemplatePickerChip } from './HomePickers'
+import { keyProblemText } from '../providers/provider-ready'
 import { useHomeProviders } from './HomeProviders'
 import { selectTemplates, useTemplatesStore } from '../../hooks/useTemplates'
 import { NameChip } from './NameChip'
@@ -63,7 +64,7 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
   // The provider the chip shows: an explicit pick, else the app default.
   // The create call gets exactly that, so what the user sees is what the
   // agent starts on (the settings template's provider never wins silently).
-  const { selectedId: providerId, selectedReady, loaded: providersLoaded, openPicker: connectProvider } = useHomeProviders()
+  const { selectedId: providerId, selectedReady, selectedKeyProblem, loaded: providersLoaded, openPicker: connectProvider } = useHomeProviders()
   // The template the agent is built from, and the model the chip settled on.
   // Both go to main as chosen here; main resolves a null template to the
   // default one itself.
@@ -173,11 +174,13 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
     let startOn = { providerId: providerId ?? undefined, modelId: homeModelId ?? undefined }
     if (providersLoaded && !selectedReady && runtime !== LOCAL_RUNTIME) {
       // The provider sheet sets up This computer's providers; another runtime's are set up in its Settings.
-      setError(`Not sent: no provider is set up on ${runtimeName(runtime)}. Set one up in Settings → Providers for that server.`)
+      setError(selectedKeyProblem
+        ? `Not sent: ${keyProblemText(selectedKeyProblem)} Providers are set up in Settings → Providers for ${runtimeName(runtime)}.`
+        : `Not sent: no provider is set up on ${runtimeName(runtime)}. Set one up in Settings → Providers for that server.`)
       return
     }
     if (providersLoaded && !selectedReady) {
-      const connected = await connectProvider()
+      const connected = await connectProvider({ repair: true })
       if (!connected) { setError('Not sent: no provider connected.'); return }
       startOn = { providerId: connected, modelId: undefined }
     }
@@ -239,7 +242,7 @@ export function HomeComposer({ runtime, identity, nameSlot, onReroll, onCreated,
     } finally {
       setBusy(false)
     }
-  }, [busy, runtime, connectProvider, createQuickAgent, defaultTemplateId, files, homeFolder, homeModelId, homeName, homeTemplateId, currentIdentity, onCreated, openTemplateReview, providerId, providersLoaded, refuseName, renewIdentity, selectedReady, setCenterChatTabActive, setChatPlacement, setFiles, setHomeName, setHomeTemplateId, setShowMeshGraph, setText, text])
+  }, [busy, runtime, connectProvider, createQuickAgent, defaultTemplateId, files, homeFolder, homeModelId, homeName, homeTemplateId, currentIdentity, onCreated, openTemplateReview, providerId, providersLoaded, refuseName, renewIdentity, selectedKeyProblem, selectedReady, setCenterChatTabActive, setChatPlacement, setFiles, setHomeName, setHomeTemplateId, setShowMeshGraph, setText, text])
   sendRef.current = send
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {

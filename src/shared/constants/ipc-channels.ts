@@ -136,7 +136,6 @@ export const IPC = {
   MESH_DISABLE: 'adf:mesh:disable',
   MESH_STATUS: 'adf:mesh:status',
   MESH_EVENT: 'adf:mesh:event',
-  MESH_DEBUG: 'adf:mesh:debug',
   MESH_GET_RECENT_TOOLS: 'adf:mesh:get-recent-tools',
   MESH_PENDING_INTERACTIONS: 'adf:mesh:pending-interactions',
   MESH_FLEET_STATUS: 'adf:mesh:fleet-status',
@@ -441,13 +440,13 @@ export const IPC = {
   REMOTE_PICKER_RESPOND: 'adf:remote:picker-respond',
   REMOTE_FS_BROWSE: 'adf:remote:fs-browse',
   REMOTE_FS_MKDIR: 'adf:remote:fs-mkdir',
-  // Restart Studio so a saved connection applies. Registered in every mode.
+  // Restart Studio after its daemon connection failed.
   BACKEND_RESTART_STUDIO: 'adf:backend:restart-studio',
 
-  // Settings → Connections (studio-backend.json). Registered in every backend
-  // mode. GET never returns the remote token; SET may carry a new one.
+  // Settings → Connections (studio-backend.json). GET never returns the
+  // remote token; SET may carry a new one.
   BACKEND_SETTINGS_GET: 'adf:backend:settings-get',
-  // Studio's own secret storage (secret-storage-policy.ts), in every mode
+  // Studio's own secret storage (secret-storage-policy.ts)
   STUDIO_SECRET_STORAGE_GET: 'adf:studio:secret-storage:get',
   STUDIO_OPEN_BROWSER: 'adf:studio:open-browser',
   STUDIO_SECRET_STORAGE_USE_KEYRING: 'adf:studio:secret-storage:use-keyring',
@@ -456,8 +455,7 @@ export const IPC = {
   // Remote access (docs/design/remote-access.md §9.1).
   // Host side: Settings → Connections (Add → Share, Devices), local mode, proxied to
   // the daemon's /remote-access routes. Client side: Settings → Connections,
-  // discovery and pairing in Studio main. Registered in every mode
-  // (backend/remote-access-ipc.ts).
+  // discovery and pairing in Studio main (backend/remote-access-ipc.ts).
   REMOTE_ACCESS_GET: 'adf:remote-access:get',
   REMOTE_ACCESS_SET: 'adf:remote-access:set',
   REMOTE_ACCESS_SHARE: 'adf:remote-access:share',
@@ -476,10 +474,9 @@ export const IPC = {
   REMOTE_PAIR_CANCEL: 'adf:remote-pair:cancel',
   REMOTE_PAIR_STATE: 'adf:remote-pair:state',
   // Settings → Connections (docs/design/settings-scopes.md §5.4): the runtimes
-  // this window can use, Connect, Add connection with a token, Remove. Every
-  // mode (backend/connections-ipc.ts).
+  // this window can use, Add connection with a token, Remove
+  // (backend/connections-ipc.ts).
   CONNECTION_LIST: 'adf:connection:list',
-  CONNECTION_USE: 'adf:connection:use',
   CONNECTION_ADD: 'adf:connection:add',
   CONNECTION_REMOVE: 'adf:connection:remove',
   CONNECTION_CHANGED: 'adf:connection:changed',

@@ -11,7 +11,7 @@ import { withSource, withLoop } from './execution-context'
 import { emitUmbilicalEvent } from './emit-umbilical'
 
 export type OwnerCommandHost = Pick<AssembledAgent<AgentProfileName>, 'workspace' | 'executor' | 'adfCallHandler' | 'codeSandboxService' | 'loopPool'>
-export interface OwnerCommandRequest { name: string; args: string; loop?: string; authorize: boolean; requestId?: string }
+interface OwnerCommandRequest { name: string; args: string; loop?: string; authorize: boolean; requestId?: string }
 import type { OwnerCommandResult } from '../../shared/types/owner-command.types'
 export type { OwnerCommandResult } from '../../shared/types/owner-command.types'
 export class OwnerCommandRefusedError extends Error {

@@ -4,8 +4,8 @@
  * EmergencyStop sets `stopped=true` before tearing anything down. Every code
  * path that can fire an agent turn or a timer consults the gate first and
  * no-ops when stopped, so in-flight microtasks queued before dispose can't
- * leak past the kill switch. Any deliberate start action (user click, IPC
- * AGENT_START, autostart on boot) calls `resume()` to unfreeze.
+ * leak past the kill switch. Any deliberate start action (a client's start,
+ * autostart on boot) calls `resume()` to unfreeze.
  *
  * `beginKill()` holds the gate closed for the whole of a Kill: until its
  * release runs, `resume()` refuses and every start path refuses with
@@ -13,8 +13,7 @@
  * message, a load) can reopen the gate while agents are still being stopped.
  *
  * `beginTeardown()` is the terminal form used by process shutdown paths
- * (teardownRuntime/stopAll with finalTeardown, daemon stopOnce,
- * RuntimeService.shutdownAll): once called, `resume()`
+ * (daemon stopOnce, RuntimeService.shutdownAll): once called, `resume()`
  * becomes a no-op and the gate stays closed until process exit, so an agent
  * whose start completes mid-shutdown can never re-open the gate behind the
  * teardown's back.
@@ -26,8 +25,6 @@ class RuntimeGateImpl {
   private _teardown = false
   private _kills = 0
   private _killEpoch = 0
-  private _killSettled: Promise<void> = Promise.resolve()
-  private _settleKill: (() => void) | null = null
 
   get stopped(): boolean {
     return this._stopped
@@ -72,21 +69,13 @@ class RuntimeGateImpl {
   beginKill(): () => void {
     this.stop()
     this._killEpoch++
-    if (this._kills++ === 0) this._killSettled = new Promise((resolve) => { this._settleKill = resolve })
+    this._kills++
     let released = false
     return () => {
       if (released) return
       released = true
-      if (--this._kills === 0) {
-        this._settleKill?.()
-        this._settleKill = null
-      }
+      this._kills--
     }
-  }
-
-  /** Resolves once no Kill is running (at once when none is). */
-  whenKillSettled(): Promise<void> {
-    return this._killSettled
   }
 
   /**
@@ -122,9 +111,6 @@ class RuntimeGateImpl {
     this._teardown = false
     this._kills = 0
     this._killEpoch = 0
-    this._settleKill?.()
-    this._settleKill = null
-    this._killSettled = Promise.resolve()
   }
 }
 

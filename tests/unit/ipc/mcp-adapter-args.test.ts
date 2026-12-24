@@ -1,14 +1,14 @@
 /**
- * Characterization of the MCP and adapter IPC argument schemas (Studio's
- * ipc/index.ts, before the E1 extraction into ipc/mcp-adapter-args.ts): what
- * each accepts, what it strips, and the refusal each gives.
+ * Characterization of the MCP and adapter IPC argument schemas
+ * (backend/daemon-mode/mcp/mcp-adapter-args.ts): what each accepts, what it
+ * strips, and the refusal each gives.
  */
 import { describe, expect, it } from 'vitest'
 import {
   AdapterAttachArgs, AdapterCredentialGetArgs, AdapterCredentialSetArgs, AdapterDetachArgs, AdapterListFilesArgs,
   AdapterPackageArgs, AdapterTypeArgs, McpAttachArgs, McpCredentialGetArgs, McpCredentialListArgs, McpCredentialSetArgs,
   McpDetachArgs, McpNameArgs, McpPackageArgs, McpUninstallArgs, validateMcpArgs,
-} from '../../../src/main/ipc/mcp-adapter-args'
+} from '../../../src/main/backend/daemon-mode/mcp/mcp-adapter-args'
 
 const FILE = '/agents/agent-1.adf'
 

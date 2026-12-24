@@ -6,7 +6,7 @@ import { checkRemoteDaemonUrl, remoteUrlOrigin } from '../../shared/utils/remote
 import type { BackendDaemonStatus } from '../../shared/types/backend.types'
 import type { ConnectionAddRequest, ConnectionResult, ConnectionsView, RuntimeView, RuntimesMoved } from '../../shared/types/connection.types'
 import type { RemoteDiscoveryUpdate } from '../../shared/types/remote-access-ipc.types'
-import type { BackendSettingsStore, BootBackend } from './backend-config'
+import type { BackendSettingsStore } from './backend-config'
 import { buildConnectionsView, forgetConnection, SavedConnectionsCache, saveConnection } from './connections'
 import { KEYCHAIN_FILE_COPY } from '../cli/remotes'
 import { remoteHandshake } from './daemon-mode/remote/connector'
@@ -14,9 +14,8 @@ import { fetchHello, helloRefusal, verifyHello } from '../services/remote-hello'
 
 /**
  * Settings → Connections in Studio main (docs/design/settings-scopes.md §5,
- * docs/design/multi-runtime.md §6.5): the list, Add with a token, Remove,
- * and the choice of This computer or Inside Studio (legacy), saved for the
- * next launch. Pairing with a code is REMOTE_PAIR_* (remote-access-ipc.ts).
+ * docs/design/multi-runtime.md §6.5): the list, Add with a token and
+ * Remove. Pairing with a code is REMOTE_PAIR_* (remote-access-ipc.ts).
  * Saving a connection connects it; Remove disconnects and forgets it. There
  * is no switch and no restart.
  *
@@ -27,7 +26,6 @@ const TOKEN_PATTERN = /^[\x21-\x7e]+$/
 const MAX_TOKEN_LENGTH = 4096
 
 export interface ConnectionsDeps {
-  boot: Pick<BootBackend, 'mode' | 'config'>
   backend: BackendSettingsStore
   /** remotesEnv(): where cli-remotes.json and the keychain fallback are. */
   env: NodeJS.ProcessEnv
@@ -61,7 +59,6 @@ export interface ConnectionsDeps {
 
 export interface Connections {
   view(): ConnectionsView
-  use(id: unknown): Promise<ConnectionResult>
   add(request: unknown): Promise<ConnectionResult>
   remove(id: unknown): Promise<ConnectionResult>
   /** Something the list shows changed: push it. */
@@ -82,21 +79,16 @@ export function createConnections(deps: ConnectionsDeps): Connections {
   // The list and every push read the cache; an action reads the file again first (async), and after it writes.
   const saved = () => cache.get()
   const fresh = () => cache.refresh().catch(() => cache.get())
-  /** This computer's launch: saved connections are runtimes of the set (multi-runtime.md §3.1); Inside Studio has none (§7.2). */
-  const runtimeSet = deps.boot.mode === 'local'
   const view = (): ConnectionsView => {
     const runtimes = deps.runtimes?.() ?? []
     const built = buildConnectionsView({
-      active: { mode: deps.boot.mode },
       configured: deps.backend.config(),
       daemon: deps.daemonStatus(),
       saved: saved(),
       discovery: deps.discovery(),
       ...(deps.localName ? { localName: deps.localName() } : {}),
-      ...(runtimeSet ? {
-        runtimeStates: Object.fromEntries(runtimes.map((r) => [r.id, r.state])),
-        runtimeVersions: Object.fromEntries(runtimes.flatMap((r) => (r.version ? [[r.id, r.version]] : []))),
-      } : {}),
+      runtimeStates: Object.fromEntries(runtimes.map((r) => [r.id, r.state])),
+      runtimeVersions: Object.fromEntries(runtimes.flatMap((r) => (r.version ? [[r.id, r.version]] : []))),
     })
     // One runtime: the view is the one sent before (multi-runtime.md §4.6).
     return runtimes.length > 1 ? { ...built, runtimes } : built
@@ -107,19 +99,6 @@ export function createConnections(deps: ConnectionsDeps): Connections {
     return n > 0 ? `\nCloses ${n} agent window${n === 1 ? '' : 's'}.` : ''
   }
   const changed = () => deps.push(view())
-
-  /** §4.5: `local` or `embedded` is saved as the mode of the next launch; Studio does not restart (§7.2). */
-  const use = async (id: unknown): Promise<ConnectionResult> => {
-    if (typeof id !== 'string' || !id) return fail('invalid', 'No connection given.')
-    if (id !== 'local' && id !== 'embedded') {
-      if (id.startsWith('found:')) return fail('not_paired', 'Add it first.')
-      return fail('not_found', id === 'remote' || id.startsWith('remote:') ? 'Already connected.' : 'That connection is not saved.')
-    }
-    log.log(`[Connection] ${id === 'local' ? 'Local' : 'Inside Studio (legacy)'} chosen for the next launch`)
-    const result = await deps.backend.set({ mode: id })
-    changed()
-    return result.ok ? { ok: true, view: view(), notices: result.notices } : fail(result.code, result.error)
-  }
 
   const add = async (request: unknown): Promise<ConnectionResult> => {
     const r = (request && typeof request === 'object' ? request : {}) as Partial<ConnectionAddRequest>
@@ -257,7 +236,7 @@ export function createConnections(deps: ConnectionsDeps): Connections {
     return { ok: true, view: view(), notices: [`Removed ${name}.`] }
   }
 
-  return { view, use, add, remove, changed }
+  return { view, add, remove, changed }
 }
 
 /**
@@ -286,7 +265,6 @@ export function pushConnections(view: ConnectionsView): void {
 /** The `local`-class channels of Settings → Connections (channel-map.ts). */
 export function registerConnectionHandlers(connections: Connections): void {
   ipcMain.handle(IPC.CONNECTION_LIST, () => connections.view())
-  ipcMain.handle(IPC.CONNECTION_USE, (_event, id: unknown) => connections.use(id))
   ipcMain.handle(IPC.CONNECTION_ADD, (_event, request: unknown) => connections.add(request))
   ipcMain.handle(IPC.CONNECTION_REMOVE, (_event, id: unknown) => connections.remove(id))
 }

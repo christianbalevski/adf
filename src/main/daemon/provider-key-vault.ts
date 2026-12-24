@@ -9,6 +9,7 @@
  * provider. Values are never logged.
  */
 
+import type { ProviderKeyStatus } from '../../shared/types/ipc.types'
 import type { SecretBackend } from '../services/owner-secret-store'
 import { providerKeyAccount } from '../services/provider-key-store'
 
@@ -19,13 +20,17 @@ export interface ProviderKeyVault {
   /** False while the store is locked (a passphrase file not unlocked yet, or none created). */
   available(): boolean
   get(providerId: string): string | null
+  /** Why `get` answers no key; null when it answers one. */
+  status(providerId: string): ProviderKeyStatus | null
+  /** True while this store stands in for a keychain that could not be read: a key may be in that keychain, out of reach of `delete` and `set`. */
+  standsIn(): boolean
   set(providerId: string, value: string): void
   delete(providerId: string): void
 }
 
+/** A provider write refused to keep a stored key with its provider (409 over HTTP). */
 export class ProviderKeyVaultLockedError extends Error {
-  readonly code = 'secret_store_locked'
-  constructor(message = 'The daemon secret store is locked: set up or unlock the owner identity first (it holds provider keys on machines without an OS keychain).') {
+  constructor(message = 'The daemon secret store is locked: set up or unlock the owner identity first (it holds provider keys on machines without an OS keychain).', readonly code = 'secret_store_locked') {
     super(message)
     this.name = 'ProviderKeyVaultLockedError'
   }
@@ -38,8 +43,14 @@ export class ProviderKeyVaultLockedError extends Error {
  */
 export class SecretBackendProviderKeyVault implements ProviderKeyVault {
   private readonly cache = new Map<string, string | null>()
+  /** Providers whose last read failed (a locked or unreachable keychain). */
+  private readonly unreadable = new Set<string>()
 
-  constructor(private readonly backend: SecretBackend, private readonly scope: string) {}
+  /**
+   * `fallback`: true while the backend stands in for a keychain that could not
+   * be read, so a key it does not hold may still be in that keychain.
+   */
+  constructor(private readonly backend: SecretBackend, private readonly scope: string, private readonly fallback: () => boolean = () => false) {}
 
   private account(providerId: string): string {
     return providerKeyAccount(this.scope, providerId)
@@ -56,20 +67,36 @@ export class SecretBackendProviderKeyVault implements ProviderKeyVault {
     try {
       value = this.backend.get(this.account(providerId))
     } catch {
+      this.unreadable.add(providerId)
       return null
     }
+    this.unreadable.delete(providerId)
     this.cache.set(providerId, value)
     return value
+  }
+
+  /** After a `get` this reads nothing again: a refused keychain read may prompt the user each time. */
+  status(providerId: string): ProviderKeyStatus | null {
+    if (!this.backend.isUnlocked()) return 'unavailable'
+    if (!this.cache.has(providerId) && !this.unreadable.has(providerId)) this.get(providerId)
+    if (this.cache.get(providerId)) return null
+    return this.unreadable.has(providerId) || this.fallback() ? 'unavailable' : 'missing'
+  }
+
+  standsIn(): boolean {
+    return this.fallback()
   }
 
   set(providerId: string, value: string): void {
     if (!this.backend.isUnlocked()) throw new ProviderKeyVaultLockedError()
     this.backend.set(this.account(providerId), value)
+    this.unreadable.delete(providerId)
     this.cache.set(providerId, value)
   }
 
   delete(providerId: string): void {
     this.cache.delete(providerId)
+    this.unreadable.delete(providerId)
     if (!this.backend.isUnlocked()) return
     this.backend.delete(this.account(providerId))
   }
@@ -82,6 +109,11 @@ export class MemoryProviderKeyVault implements ProviderKeyVault {
   setUnlocked(on: boolean): void { this.unlocked = on }
   available(): boolean { return this.unlocked }
   get(providerId: string): string | null { return this.unlocked ? this.values.get(providerId) ?? null : null }
+  status(providerId: string): ProviderKeyStatus | null {
+    if (!this.unlocked) return 'unavailable'
+    return this.values.get(providerId) ? null : 'missing'
+  }
+  standsIn(): boolean { return false }
   set(providerId: string, value: string): void {
     if (!this.unlocked) throw new ProviderKeyVaultLockedError()
     this.values.set(providerId, value)

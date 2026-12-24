@@ -23,8 +23,7 @@ vi.mock('electron', () => ({
   dialog: {}
 }))
 
-import { SettingsService } from '../../../src/main/services/settings.service'
-import { ownerMnemonicSupersededKey } from '../../../src/main/services/owner-identity.service'
+import { LegacyStudioSettings } from '../../helpers/legacy-studio-settings'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { appendAdfAttestation, createAttestation, readAdfAttestations, verifyAttestation } from '../../../src/main/services/attestation.service'
 import { extractRawPublicKey, generateEd25519KeyPair, publicKeyToDid } from '../../../src/main/crypto/identity-crypto'
@@ -63,6 +62,8 @@ function readMeta(filePath: string, key: string): string | null {
   }
 }
 
+const legacyOwners = (settings: LegacyStudioSettings) => settings.get('legacyOwnerDids') ?? []
+
 beforeEach(() => {
   h.encryptionAvailable = true
   h.decryptThrows = false
@@ -81,7 +82,7 @@ afterEach(() => {
 
 describe('OwnerIdentityService.ensureIdentity', () => {
   it('fresh install: mints mnemonic-backed owner + runtime identity with delegation', () => {
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     const { ownerDid, runtimeDid, migrated } = settings.getOwnerIdentity().ensureIdentity()
 
     expect(migrated).toBe(false)
@@ -89,10 +90,8 @@ describe('OwnerIdentityService.ensureIdentity', () => {
     expect(runtimeDid.startsWith('did:key:z')).toBe(true)
     expect(ownerDid).not.toBe(runtimeDid)
 
-    const status = settings.getOwnerIdentity().getStatus()
-    expect(status.hasMnemonic).toBe(true)
-    expect(status.backupConfirmed).toBe(false)
-    expect(status.legacyOwnerDids).toEqual([])
+    expect(settings.get('ownerSeedBackupConfirmed')).toBe(false)
+    expect(legacyOwners(settings)).toEqual([])
 
     // Runtime delegation verifies: owner attests the runtime key
     const delegation = settings.getOwnerIdentity().getRuntimeDelegation()
@@ -102,7 +101,7 @@ describe('OwnerIdentityService.ensureIdentity', () => {
     expect(verifyAttestation(delegation!, { expectedSubject: runtimeDid })).toBe(true)
 
     // Mnemonic re-derives the same owner DID
-    const mnemonic = settings.getOwnerIdentity().revealMnemonic()
+    const mnemonic = settings.getSecret('ownerMnemonic')
     expect(deriveOwnerIdentity(mnemonic!).did).toBe(ownerDid)
   })
 
@@ -112,12 +111,12 @@ describe('OwnerIdentityService.ensureIdentity', () => {
     const foreign = makeAdf('foreign', { ownerDid: 'did:key:zSomeoneElse', withKeys: true })
     const unstamped = makeAdf('unstamped', { withKeys: true })
 
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     const { ownerDid, runtimeDid, migrated } = settings.getOwnerIdentity().ensureIdentity()
 
     expect(migrated).toBe(true)
     expect(ownerDid).not.toBe(LEGACY_OWNER)
-    expect(settings.getOwnerIdentity().getStatus().legacyOwnerDids).toEqual([LEGACY_OWNER])
+    expect(legacyOwners(settings)).toEqual([LEGACY_OWNER])
 
     // Owner-matched file: restamped + attested
     expect(readMeta(mine, 'adf_owner_did')).toBe(ownerDid)
@@ -142,7 +141,7 @@ describe('OwnerIdentityService.ensureIdentity', () => {
     seedSettings({ ownerDid: LEGACY_OWNER, trackedDirectories: [trackedDir] })
     const locked = makeAdf('locked', { ownerDid: LEGACY_OWNER, withKeys: true, password: 'hunter2' })
 
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     const { ownerDid } = settings.getOwnerIdentity().ensureIdentity()
 
     expect(readMeta(locked, 'adf_owner_did')).toBe(ownerDid)
@@ -157,15 +156,15 @@ describe('OwnerIdentityService.ensureIdentity', () => {
 
   it('is idempotent: second launch changes nothing', () => {
     seedSettings({ ownerDid: LEGACY_OWNER, trackedDirectories: [trackedDir] })
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     const first = settings.getOwnerIdentity().ensureIdentity()
 
-    const settings2 = new SettingsService()
+    const settings2 = new LegacyStudioSettings()
     const second = settings2.getOwnerIdentity().ensureIdentity()
     expect(second.migrated).toBe(false)
     expect(second.ownerDid).toBe(first.ownerDid)
     expect(second.runtimeDid).toBe(first.runtimeDid)
-    expect(settings2.getOwnerIdentity().getStatus().legacyOwnerDids).toEqual([LEGACY_OWNER])
+    expect(legacyOwners(settings2)).toEqual([LEGACY_OWNER])
   })
 })
 
@@ -204,7 +203,7 @@ describe('OwnerIdentityService.ensureIdentity with a locked mnemonic', () => {
     return JSON.parse(readFileSync(join(h.userDataDir, 'adf-settings.json'), 'utf-8'))
   }
 
-  function expectNothingRotated(settings: SettingsService): void {
+  function expectNothingRotated(settings: LegacyStudioSettings): void {
     const raw = readSettingsFile()
     expect(raw.ownerMnemonic).toBe(LOCKED_MNEMONIC)
     expect(raw.ownerDid).toBe(EXISTING_OWNER)
@@ -212,11 +211,9 @@ describe('OwnerIdentityService.ensureIdentity with a locked mnemonic', () => {
     expect(raw.runtimePrivateKey).toBe(LOCKED_RUNTIME_KEY)
     expect(raw.runtimeEncPrivateKey).toBe(LOCKED_ENC_KEY)
 
-    const status = settings.getOwnerIdentity().getStatus()
-    expect(status.mnemonicLocked).toBe(true)
-    expect(status.hasMnemonic).toBe(false)
-    expect(status.legacyOwnerDids).toEqual([])
-    expect(status.legacyRuntimeDids).toEqual([])
+    expect(settings.secretStatus('ownerMnemonic')).toBe('locked')
+    expect(legacyOwners(settings)).toEqual([])
+    expect(settings.get('legacyRuntimeDids') ?? []).toEqual([])
   }
 
   it('refuses to re-mint when the blob is present but decryption fails', () => {
@@ -224,7 +221,7 @@ describe('OwnerIdentityService.ensureIdentity with a locked mnemonic', () => {
     h.decryptThrows = true
     seedLockedIdentity()
 
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     const result = settings.getOwnerIdentity().ensureIdentity()
 
     expect(result).toEqual({ ownerDid: EXISTING_OWNER, runtimeDid: EXISTING_RUNTIME, migrated: false })
@@ -235,7 +232,7 @@ describe('OwnerIdentityService.ensureIdentity with a locked mnemonic', () => {
     h.encryptionAvailable = false
     seedLockedIdentity()
 
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     const result = settings.getOwnerIdentity().ensureIdentity()
 
     expect(result).toEqual({ ownerDid: EXISTING_OWNER, runtimeDid: EXISTING_RUNTIME, migrated: false })
@@ -257,7 +254,7 @@ describe('OwnerIdentityService.ensureIdentity with a locked mnemonic', () => {
       runtimeEncPublicKey: 'stale-public-half'
     })
 
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     settings.getOwnerIdentity().ensureIdentity()
 
     const raw = readSettingsFile()
@@ -266,22 +263,20 @@ describe('OwnerIdentityService.ensureIdentity with a locked mnemonic', () => {
   })
 
   it('a genuinely absent mnemonic still mints (fresh install unchanged)', () => {
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     const { ownerDid, runtimeDid } = settings.getOwnerIdentity().ensureIdentity()
 
     expect(ownerDid.startsWith('did:key:z')).toBe(true)
     expect(runtimeDid.startsWith('did:key:z')).toBe(true)
 
-    const status = settings.getOwnerIdentity().getStatus()
-    expect(status.mnemonicLocked).toBe(false)
-    expect(status.hasMnemonic).toBe(true)
+    expect(settings.secretStatus('ownerMnemonic')).toBe('ok')
   })
 })
 
 describe('OwnerIdentityService.importMnemonic', () => {
   it('converges to the imported identity and restamps local files', () => {
     seedSettings({ trackedDirectories: [trackedDir] })
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     const before = settings.getOwnerIdentity().ensureIdentity()
 
     const mine = makeAdf('mine', { ownerDid: before.ownerDid, withKeys: true })
@@ -295,9 +290,8 @@ describe('OwnerIdentityService.importMnemonic', () => {
     expect(result.restamped).toBe(1)
     expect(readMeta(mine, 'adf_owner_did')).toBe(expected.did)
 
-    const status = settings.getOwnerIdentity().getStatus()
-    expect(status.legacyOwnerDids).toContain(before.ownerDid)
-    expect(status.backupConfirmed).toBe(true)
+    expect(legacyOwners(settings)).toContain(before.ownerDid)
+    expect(settings.get('ownerSeedBackupConfirmed')).toBe(true)
 
     // Runtime delegation re-signed under the imported owner
     const delegation = settings.getOwnerIdentity().getRuntimeDelegation()
@@ -306,7 +300,7 @@ describe('OwnerIdentityService.importMnemonic', () => {
   })
 
   it('rejects invalid phrases', () => {
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     settings.getOwnerIdentity().ensureIdentity()
     expect(() => settings.getOwnerIdentity().importMnemonic('twelve garbage words that are not a bip39 phrase at all')).toThrow(/Invalid mnemonic/)
   })
@@ -314,7 +308,7 @@ describe('OwnerIdentityService.importMnemonic', () => {
 
 describe('secret redaction', () => {
   it('getAll never exposes the mnemonic or runtime private key', () => {
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     settings.getOwnerIdentity().ensureIdentity()
     const all = settings.getAll()
     expect(all.ownerMnemonic).toBeUndefined()
@@ -325,63 +319,30 @@ describe('secret redaction', () => {
   })
 })
 
-// Rule E3 (daemon-backend W1-C review): the owner switched outside Studio
-// (`adf identity import` rewrites ownerDid and the shared keychain phrase).
-describe('owner switched outside Studio', () => {
-  function switchedOutside(keychainPhrase: string, opts: { recordSwitch?: boolean } = {}) {
-    h.encryptionAvailable = true
+describe('OwnerIdentityService with a phrase of another owner than the settings name', () => {
+  it('never signs with it, and keeps it', () => {
     const old = generateMnemonic()
-    const next = generateMnemonic()
-    const first = new SettingsService().getOwnerIdentity()
-    first.importMnemonic(old)
-    first.ensureIdentity()
-    const runtimeDid = first.getRuntimeDid()
-    // What the daemon's import writes into the shared settings file.
+    new LegacyStudioSettings().getOwnerIdentity().importMnemonic(old)
     const path = join(h.userDataDir, 'adf-settings.json')
     const disk = JSON.parse(readFileSync(path, 'utf-8'))
-    disk.ownerDid = deriveOwnerIdentity(next).did
-    // A genuine switch records the previous owner (importMnemonic); a hand edit does not.
-    if (opts.recordSwitch !== false) disk.legacyOwnerDids = [deriveOwnerIdentity(old).did]
-    writeFileSync(path, JSON.stringify(disk), 'utf-8')
-    let keychain = keychainPhrase === 'next' ? next : keychainPhrase
-    const shared = { read: () => keychain, write: (m: string) => { keychain = m } }
-    const svc = new SettingsService().getOwnerIdentity()
-    svc.setSharedMnemonicStore(shared)
-    return { svc, old, next, runtimeDid, keychain: () => keychain }
-  }
+    const next = deriveOwnerIdentity(generateMnemonic()).did
+    writeFileSync(path, JSON.stringify({ ...disk, ownerDid: next }), 'utf-8')
 
-  it('takes the keychain phrase of the owner on record over its own stale copy, keeps the stale one, re-signs its delegation', () => {
-    const { svc, old, next, runtimeDid, keychain } = switchedOutside('next')
-    svc.ensureIdentity()
-    expect(svc.revealMnemonic()).toBe(next)
-    expect(keychain()).toBe(next)
-    // The previous owner's phrase is kept, encrypted like ownerMnemonic, and never shown.
-    const key = ownerMnemonicSupersededKey(deriveOwnerIdentity(old).did)
-    const settings = new SettingsService()
-    expect(settings.getSecret(key)).toBe(old)
-    const raw = JSON.parse(readFileSync(join(h.userDataDir, 'adf-settings.json'), 'utf-8'))[key] as string
-    expect(raw.startsWith('safe:')).toBe(true)
-    expect(raw).not.toContain(old)
-    expect(settings.getAll()).not.toHaveProperty(key)
-    expect(svc.getRuntimeDid()).toBe(runtimeDid)
-    const status = svc.getStatus()
-    expect(status.runtimeDelegation?.issuer).toBe(deriveOwnerIdentity(next).did)
-    expect(status.runtimeDelegationValid).toBe(true)
-  })
-
-  it('a wrong ownerDid (hand edit, copied settings) with that owner phrase in the keychain: keeps its own phrase', () => {
-    const { svc, old, next, keychain } = switchedOutside('next', { recordSwitch: false })
+    const settings = new LegacyStudioSettings()
+    const svc = settings.getOwnerIdentity()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    svc.ensureIdentity()
-    expect(svc.revealMnemonic()).toBe(old)
-    expect(keychain()).toBe(next) // and its own phrase is not mirrored over it either
-    expect(warn.mock.calls.some((c) => String(c[0]).includes('no owner switch from it is recorded'))).toBe(true)
+    expect(svc.ensureIdentity()).toMatchObject({ ownerDid: next, migrated: false })
+    expect(warn.mock.calls.some((c) => String(c[0]).includes('does not match mnemonic-derived'))).toBe(true)
     warn.mockRestore()
+    expect(settings.getSecret('ownerMnemonic')).toBe(old)
+    expect(svc.getOwnerSigningKey()).toBeNull()
   })
+})
 
-  it('restamp: a file with no runtime stamp still gets an operator attestation from this runtime', () => {
+describe('OwnerIdentityService.restampAndAttest', () => {
+  it('a file with no runtime stamp still gets an operator attestation from this runtime', () => {
     h.encryptionAvailable = true
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     const svc = settings.getOwnerIdentity()
     svc.ensureIdentity()
     settings.set('legacyOwnerDids', [LEGACY_OWNER])
@@ -397,18 +358,9 @@ describe('owner switched outside Studio', () => {
     }
   })
 
-  it('without a matching keychain phrase: never mirrors the stale copy and never signs with it', () => {
-    const third = generateMnemonic()
-    const { svc, old, keychain } = switchedOutside(third)
-    svc.ensureIdentity()
-    expect(svc.revealMnemonic()).toBe(old)
-    expect(keychain()).toBe(third) // not overwritten with the previous owner's phrase
-    expect(svc.getOwnerSigningKey()).toBeNull()
-  })
-
-  it('a restamp keeps the operator attestations of a file stamped by another runtime', () => {
+  it('keeps the operator attestations of a file stamped by another runtime', () => {
     h.encryptionAvailable = true
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     const svc = settings.getOwnerIdentity()
     svc.ensureIdentity()
     settings.set('legacyOwnerDids', [LEGACY_OWNER])
@@ -428,35 +380,5 @@ describe('owner switched outside Studio', () => {
     } finally {
       ws.close()
     }
-  })
-})
-
-describe('owner switched on disk while Studio runs (adf identity import)', () => {
-  it('ensureIdentity mirrors the phrase only for the owner the settings file names now', () => {
-    h.encryptionAvailable = true
-    const settings = new SettingsService()
-    const svc = settings.getOwnerIdentity()
-    let keychain: string | null = null
-    svc.setSharedMnemonicStore({ read: () => keychain, write: (m) => { keychain = m } })
-    svc.ensureIdentity()
-    const mine = svc.revealMnemonic()!
-    expect(keychain).toBe(mine)
-
-    // The daemon's switch: the new phrase in the keychain, the new owner in the settings file.
-    const next = generateMnemonic()
-    keychain = next
-    const path = join(h.userDataDir, 'adf-settings.json')
-    const disk = JSON.parse(readFileSync(path, 'utf-8'))
-    disk.ownerDid = deriveOwnerIdentity(next).did
-    disk.legacyOwnerDids = [deriveOwnerIdentity(mine).did]
-    writeFileSync(path, JSON.stringify(disk), 'utf-8')
-
-    // A later ensureIdentity in the same Studio run (IPC handlers call it).
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    svc.ensureIdentity()
-    // W5-D1 (E3): the owner on disk is re-read first; the new owner's phrase is left in place.
-    expect(keychain).toBe(next)
-    expect(warn.mock.calls.some((c) => String(c[0]).includes(`the settings file now names the owner ${deriveOwnerIdentity(next).did}`))).toBe(true)
-    warn.mockRestore()
   })
 })

@@ -4,11 +4,11 @@ import { ipcMain } from './studio-ipc'
 import { IPC } from '../../shared/constants/ipc-channels'
 import type { BackendDaemonStatus, BackendSettingsPatch } from '../../shared/types/backend.types'
 import { createBackendSettingsStore, type BackendSettingsStore, type BootBackend, type SecretCodec } from './backend-config'
-import { isObfuscationOnly, relaunchEmbeddedForSession, relaunchStudio } from './boot-handover'
+import { isObfuscationOnly, relaunchStudio } from './boot-handover'
 
 const SAFE_PREFIX = 'safe:'
 
-/** Electron safeStorage as the `safe:` codec, the format SettingsService uses. */
+/** Electron safeStorage as the `safe:` codec. */
 export const safeStorageCodec: SecretCodec = {
   available: () => safeStorage.isEncryptionAvailable() && !isObfuscationOnly(),
   unavailableReason: () => isObfuscationOnly()
@@ -27,8 +27,7 @@ export const safeStorageCodec: SecretCodec = {
 }
 
 /**
- * Settings → Connections channels. `local` class (design D2): registered in every
- * mode, outside `registerAllIpcHandlers`, so both backends share them.
+ * Settings → Connections channels (`local` class, design D2).
  * The patch may carry a new token; it is never logged and never returned.
  */
 export function registerBackendSettingsHandlers(boot: BootBackend, hooks: {
@@ -39,22 +38,10 @@ export function registerBackendSettingsHandlers(boot: BootBackend, hooks: {
   ipcMain.handle(IPC.BACKEND_SETTINGS_GET, () => store.get())
   ipcMain.handle(IPC.BACKEND_SETTINGS_SET, (_event, patch: BackendSettingsPatch) =>
     store.set(patch && typeof patch === 'object' ? patch : {}))
-  // Restart now (Settings → Connections, once a mode is saved for the next launch), dropping a session-only
-  // override (boot-handover.ts). `kind` (daemon mode): the window kept its unsaved editor text as recovery copies and
-  // restarts for Reconnect or Run Inside Studio for This Session after This computer's daemon connection failed
-  // (runtime-connection.ts restartKeepingEdits).
-  ipcMain.handle(IPC.BACKEND_RESTART_STUDIO, (_event, kind?: unknown) => {
-    if (kind === 'reconnect') relaunchStudio('Reconnect after a failed connection to the ADF daemon (unsaved editor text kept as recovery copies)')
-    else if (kind === 'embedded-session' && boot.mode === 'local') relaunchEmbeddedForSession('no usable ADF daemon (unsaved editor text kept as recovery copies)')
-    else relaunchStudio('Restart Studio in Settings → Connections, so the saved backend applies')
+  // The window kept its unsaved editor text as recovery copies and restarts for Reconnect, after This computer's
+  // daemon connection failed (runtime-connection.ts restartKeepingEdits).
+  ipcMain.handle(IPC.BACKEND_RESTART_STUDIO, () => {
+    relaunchStudio('Reconnect after a failed connection to the ADF daemon (unsaved editor text kept as recovery copies)')
   })
-  // The daemon-side picker exists in daemon mode only (daemon-mode/remote/,
-  // registered with the other daemon-mode channels). Embedded Studio never
-  // asks for a pick; a stray call gets an answer, not "no handler".
-  if (boot.mode === 'embedded') {
-    ipcMain.handle(IPC.REMOTE_PICKER_RESPOND, () => false)
-    ipcMain.handle(IPC.REMOTE_FS_BROWSE, () => ({ error: 'Browsing a daemon\'s folders needs Studio in daemon mode (Settings → Connections).', code: 'not_daemon_mode' }))
-    ipcMain.handle(IPC.REMOTE_FS_MKDIR, () => ({ error: 'Creating a folder on a daemon\'s host needs Studio in daemon mode (Settings → Connections).', code: 'not_daemon_mode' }))
-  }
   return store
 }

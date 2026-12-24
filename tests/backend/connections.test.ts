@@ -1,7 +1,7 @@
 /**
  * Settings → Connections (docs/design/settings-scopes.md §5): the saved
  * connections Studio shares with `adf` (cli-remotes.json and the keychain,
- * here a test keychain file), the rows of the page, Connect, Add connection
+ * here a test keychain file), the rows of the page, Add connection
  * with a token, Remove, and the remote connector on a saved connection.
  */
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -102,7 +102,7 @@ describe('one list for Studio and adf (cli-remotes.json and the keychain)', () =
     // What adf pair writes (pair.ts): the list entry and the keychain account.
     saveRemotes({ v: 1, default: 'desk', remotes: { desk: { url: HUB, fingerprint: 'DESK-2345', deviceId: 'dev9', label: 'laptop', pairedAt: '2026-10-18T10:00:00Z', hostName: 'desk' } } }, env)
     await storeRemoteToken('DESK-2345', TOKEN, env)
-    const view = buildConnectionsView({ active: { mode: 'local' }, configured: defaultBackendConfig(), daemon: daemonStatus('connected'), saved: savedConnections(env), discovery: null, runtimeStates: { local: 'connected', 'remote:desk': 'connected' } })
+    const view = buildConnectionsView({ configured: defaultBackendConfig(), daemon: daemonStatus('connected'), saved: savedConnections(env), discovery: null, runtimeStates: { local: 'connected', 'remote:desk': 'connected' } })
     expect(view.rows.find((r) => r.id === 'remote:desk')).toMatchObject({ name: 'desk', state: 'connected', action: null, fingerprint: 'DESK-2345', encrypted: true, removable: true })
     expect((await savedConnectionTarget(defaultBackendConfig(), 'desk', env)).token).toBe(TOKEN)
   })
@@ -182,14 +182,13 @@ describe('the rows of the Connection page', () => {
   const entry = (over: Partial<RemoteDiscoveryEntry> = {}): RemoteDiscoveryEntry => ({ fingerprint: 'ABCD-EFGH', name: 'box-1', url: HUB, address: '100.101.102.103', kind: 'tailnet', encrypted: true, pairingOpen: false, alreadyPaired: true, ...over })
   /** This computer's launch: the runtime set's states (none connected yet: connecting). */
   const local = (over: Partial<Parameters<typeof buildConnectionsView>[0]> = {}) => buildConnectionsView({
-    active: { mode: 'local' }, configured: defaultBackendConfig(), daemon: daemonStatus('connected'), saved, discovery: null, runtimeStates: { local: 'connected' }, ...over,
+    configured: defaultBackendConfig(), daemon: daemonStatus('connected'), saved, discovery: null, runtimeStates: { local: 'connected' }, ...over,
   })
 
-  it('This computer in use: Connected, no action; a saved remote: its runtime state, no action; no Inside Studio row', async () => {
+  it('This computer in use: Connected, no action; a saved remote: its runtime state, no action', async () => {
     const view = local()
     expect(view.current).toEqual({ id: 'local', kind: 'local', name: 'Local', url: null, state: 'connected' })
     expect(view.rows.map((r) => [r.id, r.state, r.action])).toEqual([['local', 'connected', null], ['remote:box-1', 'connecting', null]])
-    expect(view.next).toBeNull()
   })
 
   it('a paired computer found on the network is its saved row, never a second row with Pair; one not paired is Not paired with Pair', async () => {
@@ -213,7 +212,7 @@ describe('the rows of the Connection page', () => {
     expect(local({ configured: slot, runtimeStates: { local: 'connected', remote: 'retrying' } }).rows.find((r) => r.id === 'remote')).toMatchObject({ name: 'office', state: 'retrying', action: null, address: 'adf.example.com', removable: true })
     const twin: StudioBackendConfig = { ...slot, remote: { ...slot.remote, paired: { ...slot.remote.paired!, fingerprint: 'ABCD-EFGH' } } }
     expect(local({ configured: twin }).rows.map((r) => r.id)).toEqual(['local', 'remote:box-1'])
-    expect(currentConnection({ active: { mode: 'local' }, daemon: null })).toMatchObject({ id: 'local', state: 'connecting' })
+    expect(currentConnection({ daemon: null })).toMatchObject({ id: 'local', state: 'connecting' })
   })
 
   it('a connected saved runtime carries the ADF version its daemon reported; not connected, none', () => {
@@ -222,28 +221,15 @@ describe('the rows of the Connection page', () => {
     expect(local({ runtimeStates: { local: 'connected', 'remote:box-1': 'retrying' }, runtimeVersions: versions }).rows.find((r) => r.id === 'remote:box-1')).not.toHaveProperty('version')
   })
 
-  it('the mode saved for the next launch is `next`; a remote is never the next one (multi-runtime.md §7.2)', () => {
-    expect(local({ configured: { ...defaultBackendConfig(), mode: 'embedded' } }).next).toEqual({ id: 'embedded', name: 'Inside Studio (legacy)' })
-    expect(buildConnectionsView({ active: { mode: 'embedded' }, configured: defaultBackendConfig(), daemon: null, saved, discovery: null }).next).toEqual({ id: 'local', name: 'Local' })
-    // An older remote-mode file not migrated yet (a launch Inside Studio): the next launch runs This computer.
-    const legacy: StudioBackendConfig = { ...defaultBackendConfig(), mode: 'remote', remote: { url: null, token: null, allowInsecureHttp: false, name: 'box-1' } }
-    expect(buildConnectionsView({ active: { mode: 'embedded' }, configured: legacy, daemon: null, saved, discovery: null }).next).toEqual({ id: 'local', name: 'Local' })
-  })
-
-  it('the local runtime is `<name> (Local)` where its name is known: the current connection, its row and the next launch', () => {
+  it('the local runtime is `<name> (Local)` where its name is known: the current connection and its row', () => {
     const named = local({ localName: 'host-0 (Local)' })
     expect(named.current.name).toBe('host-0 (Local)')
     expect(named.rows.map((r) => r.name)).toEqual(['host-0 (Local)', 'box-1'])
-    expect(buildConnectionsView({ active: { mode: 'embedded' }, configured: defaultBackendConfig(), daemon: null, saved, discovery: null, localName: 'host-0 (Local)' }).next).toEqual({ id: 'local', name: 'host-0 (Local)' })
   })
 
-  it('Inside Studio (legacy) is a row only while it runs or is saved; there, saved connections have no state (§7.2)', async () => {
-    const view = buildConnectionsView({ active: { mode: 'embedded' }, configured: { ...defaultBackendConfig(), mode: 'embedded' }, daemon: null, saved, discovery: null })
-    expect(view.rows.map((r) => [r.id, r.state, r.action, r.removable])).toEqual([['local', null, 'connect', false], ['embedded', 'connected', null, false], ['remote:box-1', null, null, true]])
-  })
 })
 
-describe('Connect, Add connection and Remove (Studio main)', () => {
+describe('Add connection and Remove (Studio main)', () => {
   function setup(opts: { daemon?: ReturnType<typeof fakeDaemon>; confirm?: boolean; studioBackend?: Record<string, unknown>; agentWindowsOn?: (id: string) => number; slotChanged?: () => void; forgetRuntimeKeys?: (id: string) => void } = {}) {
     const dir = tempDir()
     const env = sharedEnv(dir)
@@ -255,7 +241,7 @@ describe('Connect, Add connection and Remove (Studio main)', () => {
     const pushes: unknown[] = []
     const daemon = opts.daemon ?? fakeDaemon()
     const connections = createConnections({
-      boot, backend: store, env,
+      backend: store, env,
       daemonStatus: () => daemonStatus('connected'),
       discovery: () => null,
       confirm: async (p) => { confirms.push(p); return opts.confirm ?? true },
@@ -268,31 +254,6 @@ describe('Connect, Add connection and Remove (Studio main)', () => {
     })
     return { env, path, store, connections, confirms, pushes, daemon }
   }
-
-  it('a saved connection is connected while saved; Connect to it is refused, here and Inside Studio (multi-runtime.md §4.5)', async () => {
-    for (const mode of ['local', 'embedded'] as const) {
-      const s = setup({ studioBackend: { v: 1, mode } })
-      await saveConnection(s.env, { url: HUB, token: TOKEN, fingerprint: 'ABCD-EFGH', hostName: 'box-1', deviceId: '', label: '' })
-      expect(await s.connections.use('remote:box-1')).toEqual({ ok: false, code: 'not_found', error: 'Already connected.' })
-      expect(await s.connections.use('remote')).toMatchObject({ ok: false, code: 'not_found' })
-      expect(JSON.parse(readFileSync(s.path, 'utf8')).mode).toBe(mode)
-    }
-  })
-
-  it('Connect refuses a computer not saved and an unknown id; This computer or Inside Studio is saved for the next launch, with no restart (§7.2)', async () => {
-    const s = setup()
-    expect(await s.connections.use(`found:NEWW-2345@${LAN}`)).toEqual({ ok: false, code: 'not_paired', error: 'Add it first.' })
-    expect(await s.connections.use('remote:nobody')).toMatchObject({ ok: false, code: 'not_found' })
-    expect(await s.connections.use(42)).toMatchObject({ ok: false, code: 'invalid' })
-    expect(await s.connections.use('local')).toMatchObject({ ok: true, notices: [] })
-    const legacy = await s.connections.use('embedded')
-    expect(legacy).toMatchObject({ ok: true, notices: [] })
-    expect(legacy.ok && legacy.view.next).toEqual({ id: 'embedded', name: 'Inside Studio (legacy)' })
-    expect(JSON.parse(readFileSync(s.path, 'utf8')).mode).toBe('embedded')
-    const back = await s.connections.use('local')
-    expect(back).toMatchObject({ ok: true, notices: ['Saved.'] })
-    expect(back.ok && back.view.next).toBeNull()
-  })
 
   it('Add connection with a token: hello pins the fingerprint before the token is sent; saved like a pairing; plain LAN http is recorded for that origin', async () => {
     const s = setup()
@@ -347,7 +308,7 @@ describe('Connect, Add connection and Remove (Studio main)', () => {
     const prompts: Array<{ title?: string; message: string; detail: string; ok: string }> = []
     const boot = resolveBootBackend(s.path, {}, quiet)
     const store = createBackendSettingsStore({ boot, codec, log: quiet })
-    const connections = createConnections({ boot, backend: store, env, daemonStatus: () => null, discovery: () => null, confirm: async (p) => { prompts.push(p); return false }, push: () => {}, fetch: s.daemon.fetch, log: quiet })
+    const connections = createConnections({ backend: store, env, daemonStatus: () => null, discovery: () => null, confirm: async (p) => { prompts.push(p); return false }, push: () => {}, fetch: s.daemon.fetch, log: quiet })
     expect(await connections.add({ url: HUB, token: TOKEN })).toMatchObject({ ok: false, code: 'not_saved' })
     expect(prompts).toEqual([{ title: 'Keychain unavailable', message: 'The token can be saved in a file only you can read.', detail: 'the OS keychain is turned off (ADF_KEYCHAIN=0)', ok: 'Save to file' }])
   })
@@ -487,19 +448,18 @@ describe('the runtime set on the Connection page (multi-runtime.md §6.5)', () =
       'alpha-hub': { url: 'https://alpha.example.com', fingerprint: 'AAAA-2345', deviceId: 'd', label: 'l', pairedAt: '2026-10-02T10:00:00Z' },
     }
     const configured: StudioBackendConfig = { ...defaultBackendConfig(), remote: { url: 'https://adf.example.com', token: 'safe:x', allowInsecureHttp: false }, runtimeOrder: ['remote', 'remote:zeta-hub', 'remote:alpha-hub'] }
-    const view = buildConnectionsView({ active: { mode: 'local' }, configured, daemon: null, saved, discovery: null })
+    const view = buildConnectionsView({ configured, daemon: null, saved, discovery: null, runtimeStates: {} })
     expect(view.rows.map((r) => r.id)).toEqual(['local', 'remote', 'remote:zeta-hub', 'remote:alpha-hub'])
     // No order saved yet: in the order paired, as the runtime set (runtimeOrder()).
-    const fresh = buildConnectionsView({ active: { mode: 'local' }, configured: { ...defaultBackendConfig() }, daemon: null, saved, discovery: null })
+    const fresh = buildConnectionsView({ configured: { ...defaultBackendConfig() }, daemon: null, saved, discovery: null, runtimeStates: {} })
     expect(fresh.rows.map((r) => r.id)).toEqual(['local', 'remote:zeta-hub', 'remote:alpha-hub'])
   })
-
 
   const saved = { 'box-1': { url: HUB, fingerprint: 'ABCD-EFGH', deviceId: 'd', label: 'l', pairedAt: '' } }
   it('local mode: a saved connection shows its runtime state and no Connect; one not in the set yet is connecting', () => {
     const config = defaultBackendConfig()
     const view = buildConnectionsView({
-      active: { mode: 'local' }, configured: config, daemon: daemonStatus('connected'),
+      configured: config, daemon: daemonStatus('connected'),
       saved: { ...saved, desk: { url: 'https://desk.example.com', fingerprint: 'DESK-2345', deviceId: 'd', label: 'l', pairedAt: '' } },
       discovery: null,
       runtimeStates: { local: 'connected', 'remote:box-1': 'retrying' },

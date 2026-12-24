@@ -1,13 +1,12 @@
 /**
  * Owner identity for the headless daemon (CLI/TUI users who never run Studio).
  *
- * The daemon runs Studio's own OwnerIdentityService — same derivation, same
- * workspace provisioning, same attestations — over DaemonIdentitySettings, an
+ * The daemon runs OwnerIdentityService over DaemonIdentitySettings, an
  * adapter that decides where each value lives:
  *
- *  - owner phrase: the OS keychain entry `ADF / owner-mnemonic`, which Studio
- *    on the same machine mirrors into and imports from, or (no keychain) a
- *    passphrase-encrypted file next to the daemon settings;
+ *  - owner phrase: the OS keychain entry `ADF / owner-mnemonic`, shared with
+ *    Studio on the same machine, or (no keychain) a passphrase-encrypted file
+ *    next to the daemon settings;
  *  - daemon runtime signing key: the same secret backend, under an account
  *    namespaced by the settings path;
  *  - daemon runtime encryption key: the existing `runtime-enc-key` file
@@ -38,7 +37,7 @@ import { dirname, join } from 'path'
 import type { AlfAttestation } from '../../shared/types/adf-v02.types'
 import { AdfWorkspace } from '../adf/adf-workspace'
 import { deriveOwnerIdentity, validateMnemonic } from '../crypto/mnemonic-identity'
-import { OWNER_SEED_DERIVED_KEY, OwnerIdentityService, ownerMnemonicSupersededKey, type OwnerIdentitySettings, type RestampResult, type EnvelopeSweepResult } from '../services/owner-identity.service'
+import { OWNER_SEED_DERIVED_KEY, OwnerIdentityService, ownerMnemonicSupersededKey, type OwnerIdentitySettings, type SecretStatus, type RestampResult, type EnvelopeSweepResult } from '../services/owner-identity.service'
 import { DaemonAppOAuthStore, daemonAppOAuthAccount } from '../services/mcp-oauth-store'
 import { settingsScope } from '../services/provider-key-store'
 import type { WorkspaceIdentityHooks } from '../runtime/identity-provisioner'
@@ -55,7 +54,6 @@ import {
   type SecretBackend,
 } from '../services/owner-secret-store'
 import { SecretBackendProviderKeyVault, type ProviderKeyVault } from './provider-key-vault'
-import type { SecretStatus } from '../services/settings.service'
 import { readRevokedDaemonKeyLabels, rotateDaemonEncKey, type DaemonEncKey } from './daemon-enc-key'
 import {
   canonicalSettingsPath,
@@ -76,8 +74,8 @@ export type DaemonIdentityState = 'none' | 'locked' | 'restore-needed' | 'ready'
  *  - `rejected`: an entry exists but failed verification (`reason`);
  *  - `unavailable`: no usable OS keychain here (or file storage forced).
  * In every state but `adopted` the daemon runs as its own runtime, and the
- * credentials of Studio-made agents unlock through the trusted-daemon slot
- * for `daemonEncPublicKey` (Studio's `trustedDaemonEncKeys`).
+ * credentials of Studio-made agents unlock through the owner key, which adds
+ * a slot for the daemon's own key.
  */
 export type DaemonRuntimeAdoptionState = 'adopted' | 'absent' | 'rejected' | 'unavailable'
 
@@ -89,16 +87,16 @@ export interface DaemonRuntimeAdoption {
   reason: StudioRuntimeRejectReason | null
   /** The daemon's own runtime DID (it stamped the files it created before adoption). */
   daemonRuntimeDid: string | null
-  /** Public half of the daemon's own runtime-enc-key: what Studio enrolls as a trusted daemon key. */
+  /** Public half of the daemon's own runtime-enc-key: what its credentials slots are wrapped to. */
   daemonEncPublicKey: string | null
   /** One sentence for the UI (switch dialog, Settings → Identity). */
   message: string
 }
 
 /**
- * K12: whether the owner trusts this daemon's key (`trustedDaemonEncKeys`),
- * so ADF Studio wraps agent credentials to it. `not-applicable`: the daemon
- * reads the OS keychain and shares Studio's runtime identity instead.
+ * K12: whether the owner trusts this daemon's key (`trustedDaemonEncKeys`).
+ * Trust opens no agent by itself: see trustDaemon. `not-applicable`: the
+ * daemon reads the OS keychain and needs no trusted key.
  */
 export interface DaemonTrustStatus {
   state: 'trusted' | 'not-trusted' | 'not-applicable'
@@ -242,7 +240,7 @@ export class DaemonIdentitySettings implements OwnerIdentitySettings {
 
   set(key: string, value: unknown): void {
     if (this.adopted && ADOPTED_SETTINGS_KEYS.has(key)) {
-      // Writing these would change embedded Studio's identity in the shared
+      // Writing these would change the identity of an older Studio on the same
       // settings file. The adopted entry is already certified by the owner on
       // record. During an owner import, the new owner's re-signed delegation
       // of Studio's runtime replaces the adopted one in memory, and
@@ -311,10 +309,6 @@ export class DaemonIdentitySettings implements OwnerIdentitySettings {
     } catch {
       return 'locked'
     }
-  }
-
-  isSafeStorageAvailable(): boolean {
-    return this.backend.isUnlocked()
   }
 }
 
@@ -404,11 +398,11 @@ export class DaemonIdentity {
     this.canonicalSettingsPath = canonicalSettingsPath(opts.settingsPath)
     this.studioRuntimeAccount = studioRuntimeAccount(studioRuntimeScope(opts.settingsPath))
     this.legacyStudioRuntimeAccount = studioRuntimeAccount(scope)
-    this.providerKeys = new SecretBackendProviderKeyVault(this.backend, scope)
+    this.providerKeys = new SecretBackendProviderKeyVault(this.backend, scope, () => this.keychainError !== null)
     // Canonical scope, as the studio-runtime entry: Studio's handover writes here for every spelling of the path.
     this.mcpOAuth = new DaemonAppOAuthStore(this.backend, daemonAppOAuthAccount(studioRuntimeScope(opts.settingsPath)))
     this.identitySettings = new DaemonIdentitySettings(this.store, this.backend, this.encKey, runtimeAccount)
-    this.service = new OwnerIdentityService(this.identitySettings, { manageTrustedDaemonSlots: false })
+    this.service = new OwnerIdentityService(this.identitySettings)
 
     if (this.backend instanceof FileSecretBackend && this.backend.exists() && this.bootPassphrase) {
       try {
@@ -617,7 +611,7 @@ export class DaemonIdentity {
           if (this.backend.get(this.legacyStudioRuntimeAccount) !== null) {
             state = 'rejected'
             reason = 'scope_mismatch'
-            detail = `it was stored for the settings path as typed, not its canonical form ${this.canonicalSettingsPath} (${this.studioRuntimeAccount}); switch ADF Studio to local mode again to rewrite it`
+            detail = `it was stored for the settings path as typed, not its canonical form ${this.canonicalSettingsPath} (${this.studioRuntimeAccount}); ADF Studio rewrites it at its next start`
           }
         } catch { /* reported by the main read */ }
       }
@@ -707,9 +701,9 @@ export class DaemonIdentity {
    * no keychain, an unlocked credentials envelope gets a working slot. The
    * daemon never adds its key to the list by itself. Slots under a label the
    * owner revoked (untrustDaemon rotated that key away) come off every agent
-   * it opens; a slot of the current key is never removed here, because a
-   * daemon on its own settings file does not see the list Studio enrolled it
-   * in (Phase C). True when the file changed.
+   * it opens; a slot of the current key is never removed here, because an
+   * older Studio may have added it from the list in another settings file
+   * (Phase C). True when the file changed.
    */
   private reconcileTrustedSlot(workspace: AdfWorkspace): boolean {
     if (!workspace.hasEnvelopes()) return false
@@ -761,28 +755,31 @@ export class DaemonIdentity {
     const label = this.encKey?.label ?? null
     if (this.backend.kind === 'keychain') {
       return this.isTrusted()
-        ? { state: 'trusted', label, message: 'This daemon\'s key is in trustedDaemonEncKeys although the daemon reads the OS keychain, where it shares ADF Studio\'s runtime identity. Remove it: adf identity untrust-daemon.' }
-        : { state: 'not-applicable', label, message: 'The daemon reads the OS keychain, so it shares ADF Studio\'s runtime identity instead of a trusted key.' }
+        ? { state: 'trusted', label, message: 'This daemon\'s key is in trustedDaemonEncKeys although the daemon reads the OS keychain and needs no trusted key. Remove it: adf identity untrust-daemon.' }
+        : { state: 'not-applicable', label, message: 'The daemon reads the OS keychain, so it needs no trusted key.' }
     }
     if (this.isTrusted()) {
-      return { state: 'trusted', label, message: `The owner trusts this daemon's key ${label}: ADF Studio wraps each agent's credentials to it, so they unlock here without the owner passphrase. Revoke: adf identity untrust-daemon.` }
+      return { state: 'trusted', label, message: `The owner trusts this daemon's key ${label}: each agent opened here with the owner key gets a credentials slot for it. ${OPEN_ONCE_HINT} Revoke: adf identity untrust-daemon.` }
     }
-    return { state: 'not-trusted', label, message: 'No OS keychain here: agents made in ADF Studio unlock only through the owner key (adf identity unlock). adf identity trust-daemon lets them unlock without it.' }
+    return { state: 'not-trusted', label, message: `No OS keychain here. ${OPEN_ONCE_HINT} Trusting the daemon's key (adf identity trust-daemon) does not open an agent that was never opened that way.` }
   }
 
   /**
    * Owner action (`adf identity trust-daemon`, POST /identity/trust-daemon):
-   * add this daemon's key to `trustedDaemonEncKeys`, so embedded Studio wraps
-   * every agent's credentials to it (Phase C) and they unlock here without
-   * the owner passphrase. Refused with a keychain (Studio's runtime identity
-   * is shared there; trusting the key file would let a plain file unlock what
-   * the keychain protects) and without the owner key. The grant is an
-   * unsigned settings entry.
+   * add this daemon's key to `trustedDaemonEncKeys`. This daemon then keeps a
+   * `daemon:<fingerprint>` slot on each agent whose credentials it unlocks
+   * (reconcileTrustedSlot). That opens nothing more here: opening an agent
+   * with the owner key already adds a runtime slot for the same key. Only an
+   * older Studio (0.8.x) on the same settings file wraps agents this daemon
+   * never opened to the listed keys (Phase C). Refused with a keychain
+   * (trusting the key file would let a plain file unlock what the keychain
+   * protects) and without the owner key. The grant is an unsigned settings
+   * entry.
    */
   trustDaemon(): DaemonTrustStatus {
     this.refuseOnKeychainFallback('Trusting the daemon key (adf identity trust-daemon)')
     if (this.backend.kind === 'keychain') {
-      throw new DaemonIdentityError('keychain_available', 'This daemon reads the OS keychain, where it shares ADF Studio\'s runtime identity (switch Studio to local mode). Trusting its key file would let a plain file unlock what the keychain protects, so it is refused.', 409)
+      throw new DaemonIdentityError('keychain_available', 'This daemon reads the OS keychain and needs no trusted key. Trusting its key file would let a plain file unlock what the keychain protects, so it is refused.', 409)
     }
     const key = this.encKey
     if (!key) throw new DaemonIdentityError('not_ready', 'The daemon runtime encryption key (runtime-enc-key) is unreadable; fix or remove it and restart the daemon.', 409)
@@ -791,7 +788,7 @@ export class DaemonIdentity {
     }
     if (!this.isTrusted()) {
       this.store.set('trustedDaemonEncKeys', [...this.trustedKeys(), key.publicKeyB64])
-      console.log(`[ADF Daemon] The owner trusted this daemon's key ${key.label} (trustedDaemonEncKeys): ADF Studio wraps agent credentials to it from now on`)
+      console.log(`[ADF Daemon] The owner trusted this daemon's key ${key.label} (trustedDaemonEncKeys): agents opened with the owner key get a credentials slot for it`)
     }
     return this.trustStatus()
   }
@@ -803,8 +800,7 @@ export class DaemonIdentity {
    * longer used, so slots wrapped to it stop opening here. The old label is
    * recorded as revoked: its slots come off each agent this daemon opens
    * (reconcileTrustedSlot), the loaded ones and the tracked ones
-   * (sweepRevokedSlots, run by the route), and embedded Studio drops them at
-   * its next unlock (Phase C revocation). The daemon never adds a key back.
+   * (sweepRevokedSlots, run by the route). The daemon never adds a key back.
    * Slots of the daemon's own runtime that were wrapped to the old key open
    * again after the next owner-key unlock, which re-wraps them to the new key.
    */
@@ -818,7 +814,7 @@ export class DaemonIdentity {
     this.encKey = next
     this.identitySettings.setEncKey(next)
     this.revokedLabelCache = null
-    console.log(`[ADF Daemon] The owner revoked this daemon's key ${retiredLabel} (trustedDaemonEncKeys): the key is rotated (now ${next.label}), and its slots come off each agent this daemon or ADF Studio opens`)
+    console.log(`[ADF Daemon] The owner revoked this daemon's key ${retiredLabel} (trustedDaemonEncKeys): the key is rotated (now ${next.label}), and its slots come off each agent this daemon opens`)
     return { ...this.trustStatus(), retiredLabel }
   }
 
@@ -1068,16 +1064,16 @@ export class DaemonIdentity {
    * switch the new owner re-signs that runtime's delegation (importMnemonic),
    * and the daemon rewrites the `studio-runtime:<scope>` keychain entry with
    * it (serializeStudioRuntimeEntry; the keys are unchanged), so adoption
-   * still verifies and Studio-made agents keep unlocking with no Studio
-   * running. Studio's own settings (`runtimeDelegation`) are not written:
-   * Studio re-signs its copy at its next start (ensureRuntimeKey). Without
-   * a keychain write the daemon falls back to its own runtime, as before.
+   * still verifies and Studio-made agents keep unlocking. The
+   * `runtimeDelegation` in the settings file is not written: an older Studio
+   * re-signs it at its next start. Without a keychain write the daemon falls
+   * back to its own runtime.
    *
    * On a switch, ADF Studio's own copy of the previous phrase (`ownerMnemonic`
    * in the shared settings file) is moved, still encrypted, to
-   * `ownerMnemonicSuperseded:<previous owner DID>`, so embedded Studio takes the new phrase from the
-   * keychain at its next start instead of mirroring the old one back over it,
-   * and the old phrase stays recoverable.
+   * `ownerMnemonicSuperseded:<previous owner DID>`, so an older Studio takes
+   * the new phrase from the keychain at its next start instead of mirroring
+   * the old one back over it, and the old phrase stays recoverable.
    */
   importOwner(opts: DaemonOwnerImportOptions, restampOpts: { leasedElsewhere?: Iterable<string> } = {}): DaemonOwnerImportResult {
     const { ownerDid, previousOwnerDid } = this.checkImport(opts)
@@ -1097,15 +1093,15 @@ export class DaemonIdentity {
     if (switched && studioCopy !== undefined) {
       const key = ownerMnemonicSupersededKey(previousOwnerDid!)
       if (this.store.get(key) !== undefined) {
-        // Never overwrite a kept phrase. Studio moves its copy itself at its
-        // next start (it can decrypt it and knows its real owner).
-        console.warn(`[ADF Daemon] Owner switch: ${key} already exists; left ADF Studio's stored phrase in place for Studio to move at its next start`)
+        // Never overwrite a kept phrase. An older Studio moves its copy itself
+        // at its next start (it can decrypt it and knows its real owner).
+        console.warn(`[ADF Daemon] Owner switch: ${key} already exists; left ADF Studio's stored phrase in place`)
       } else if (this.store.delete) {
         // The value is Studio's `safe:` ciphertext (or plain text, if the user chose that),
         // moved verbatim: the daemon never decrypts it.
         this.store.set(key, studioCopy)
         this.store.delete('ownerMnemonic')
-        console.log(`[ADF Daemon] Owner switch: moved ADF Studio's stored phrase for ${previousOwnerDid} to ${key} in the settings file; Studio takes the phrase for ${ownerDid} from the OS keychain at its next start`)
+        console.log(`[ADF Daemon] Owner switch: moved ADF Studio's stored phrase for ${previousOwnerDid} to ${key} in the settings file`)
       } else {
         console.warn(`[ADF Daemon] Owner switch: ADF Studio's stored phrase for ${previousOwnerDid} is still in the settings file (this store cannot delete keys)`)
       }
@@ -1188,14 +1184,17 @@ export class DaemonIdentity {
   }
 }
 
+/** How agents unlock without the owner key, for trustStatus. */
+const OPEN_ONCE_HINT = 'An agent opened here once with the owner key unlocked (adf identity unlock) opens without the owner passphrase afterwards.'
+
 function adoptionMessage(state: DaemonRuntimeAdoptionState, adoptedDid: string | null, detail: string, daemonEncPublicKey: string | null): string {
-  const fallback = 'Agents made in ADF Studio show as "recognized" here, and their credentials unlock through this ' +
-    `daemon's trusted key${daemonEncPublicKey ? ` (${daemonEncPublicKey})` : ''} once Studio trusts it.`
+  const fallback = 'Agents made in ADF Studio show as "recognized" here, and their credentials unlock through the owner key; ' +
+    `once opened with it, also through this daemon's own key${daemonEncPublicKey ? ` (${daemonEncPublicKey})` : ''}.`
   switch (state) {
     case 'adopted':
       return `Using ADF Studio's runtime identity ${adoptedDid} from the OS keychain, so agents open and unlock as they do in Studio.`
     case 'absent':
-      return `Using the daemon's own runtime identity: ${detail || 'ADF Studio has not shared its runtime identity for this settings file'} (ADF Studio writes it when it switches to local mode on this settings file). ${fallback}`
+      return `Using the daemon's own runtime identity: ${detail || 'ADF Studio has not shared its runtime identity for this settings file'} (ADF Studio writes it when it starts on this settings file). ${fallback}`
     case 'rejected':
       return `Using the daemon's own runtime identity: ADF Studio's runtime entry in the OS keychain was not used because ${detail}. ${fallback}`
     case 'unavailable':

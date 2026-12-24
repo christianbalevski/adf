@@ -1,9 +1,7 @@
 // Characterization of the credential "list files" scans behind Studio's
 // MCP_CREDENTIAL_LIST_FILES, ADAPTER_CREDENTIAL_LIST_FILES and
-// PROVIDER_CREDENTIAL_LIST_FILES handlers (ipc/index.ts), written against the
-// handlers' behaviour before the scan moved into
-// src/main/services/credential-list-files.ts (rule E1). Studio and the daemon
-// route both call the module, so these cases pin the shared shape.
+// PROVIDER_CREDENTIAL_LIST_FILES (src/main/services/credential-list-files.ts).
+// The daemon's credential routes call the module.
 //
 // Rules pinned here: known files (foreground, background) first, then each
 // tracked directory walked depth 0..3; dot folders and node_modules skipped;

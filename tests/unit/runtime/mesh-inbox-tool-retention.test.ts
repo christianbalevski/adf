@@ -49,16 +49,13 @@ function register(
   filePath: string,
   config: AgentConfig,
   registry: ToolRegistry,
-  isForeground = true,
 ): void {
   mesh.registerAgent(
     filePath,
     config,
     registry,
     { _cardBuilder: undefined } as never, // workspace: only _cardBuilder is assigned here
-    {} as never,                          // session
     {} as never,                          // triggerEvaluator
-    isForeground,
     null,
     null,
     null,
@@ -83,10 +80,8 @@ describe('mesh unregister keeps non-mesh inbox tools registered', () => {
 
     mesh.unregisterAgent(filePath)
 
-    // Regression: these are plain built-ins the mesh never provided. Studio
-    // unregisters + re-registers the mesh on every foreground/background
-    // transition against the SAME registry, and a tool_use landing in that
-    // window used to fail with "Unknown tool: msg_read".
+    // Regression: these are plain built-ins the mesh never provided, so an
+    // agent that keeps running off the mesh keeps them.
     expect(registry.get('msg_read')).toBeDefined()
     expect(registry.get('msg_list')).toBeDefined()
     expect(registry.get('msg_update')).toBeDefined()
@@ -96,74 +91,39 @@ describe('mesh unregister keeps non-mesh inbox tools registered', () => {
     expect(registry.get('agent_discover')).toBeUndefined()
   })
 
-  it('keeps mesh-bound tools across a handover unregister and rebinds msg_send on re-register', () => {
+  it('unregister removes the ws_* tools and connections; a re-register binds fresh instances', () => {
     const registry = new ToolRegistry()
     registerBuiltInTools(registry)
 
     const mesh = new MeshManager([])
     // An empty stub is enough: the ws_* tools only touch the manager inside
-    // their callbacks, and the handover path must not call unregisterAgent.
+    // their callbacks.
     const wsUnregister = vi.fn()
     mesh.setWsConnectionManager({ unregisterAgent: wsUnregister, registerAgent: vi.fn() } as never)
     mesh.enableMesh()
 
     const fp = join(tmpdir(), 'adf-mesh-inbox', 'agent-3.adf')
-    register(mesh, fp, makeConfig(), registry, true)
-
-    const sendBefore = registry.get('msg_send')
-    const discoverBefore = registry.get('agent_discover')
-    const wsBefore = registry.get('ws_connect')
-    expect(sendBefore).toBeDefined()
-    expect(discoverBefore).toBeDefined()
-    expect(wsBefore).toBeDefined()
-
-    // Foreground -> background: the SAME registry comes back moments later, so
-    // nothing may disappear from it in between.
-    mesh.unregisterAgent(fp, { keepWsConnections: true })
-    expect(wsUnregister).not.toHaveBeenCalled()
-    expect(registry.get('msg_send')).toBe(sendBefore)
-    expect(registry.get('agent_discover')).toBe(discoverBefore)
-    expect(registry.get('ws_connect')).toBe(wsBefore)
-    expect(registry.get('ws_send')).toBeDefined()
-
-    // Re-registration under the background host.
-    register(mesh, fp, makeConfig(), registry, false)
-
-    const names = registry.getAll().map(t => t.name)
-    expect(names.filter(n => n === 'msg_send')).toHaveLength(1)
-    expect(names.filter(n => n === 'agent_discover')).toHaveLength(1)
-    // msg_send closes over the per-registration config + isMessageTriggeredFn
-    // and ws_connect over the WsConnectionManager instance, so both must be
-    // fresh instances; agent_discover has no such state and is reused.
-    expect(registry.get('msg_send')).not.toBe(sendBefore)
-    expect(registry.get('ws_connect')).not.toBe(wsBefore)
-    expect(names.filter(n => n === 'ws_connect')).toHaveLength(1)
-    expect(registry.get('agent_discover')).toBe(discoverBefore)
-
-    // A real teardown still removes them.
-    mesh.unregisterAgent(fp)
-    expect(wsUnregister).toHaveBeenCalledTimes(1)
-    expect(registry.get('msg_send')).toBeUndefined()
-    expect(registry.get('agent_discover')).toBeUndefined()
-    expect(registry.get('ws_connect')).toBeUndefined()
-    expect(registry.get('msg_read')).toBeDefined()
-  })
-
-  it('drops orphaned ws_* tools on a handover when there is no WS manager', () => {
-    const registry = new ToolRegistry()
-    registerBuiltInTools(registry)
-
-    const mesh = new MeshManager([])
-    mesh.enableMesh()
-    const fp = join(tmpdir(), 'adf-mesh-inbox', 'agent-4.adf')
     register(mesh, fp, makeConfig(), registry)
 
-    // No WS manager ⇒ the ws_* tools were never registered and a survivor would
-    // never be refreshed, so the handover must not leave one behind.
-    expect(registry.get('ws_connect')).toBeUndefined()
-    mesh.unregisterAgent(fp, { keepWsConnections: true })
-    expect(registry.get('ws_connect')).toBeUndefined()
+    const sendBefore = registry.get('msg_send')
+    const wsBefore = registry.get('ws_connect')
+    expect(sendBefore).toBeDefined()
+    expect(wsBefore).toBeDefined()
+
+    mesh.unregisterAgent(fp)
+    expect(wsUnregister).toHaveBeenCalledTimes(1)
+    for (const name of ['msg_send', 'agent_discover', 'ws_connect', 'ws_disconnect', 'ws_connections', 'ws_send']) {
+      expect(registry.get(name)).toBeUndefined()
+    }
+    expect(registry.get('msg_read')).toBeDefined()
+
+    register(mesh, fp, makeConfig(), registry)
+    // msg_send closes over the per-registration config + isMessageTriggeredFn
+    // and ws_connect over the WsConnectionManager instance.
     expect(registry.get('msg_send')).toBeDefined()
+    expect(registry.get('msg_send')).not.toBe(sendBefore)
+    expect(registry.get('ws_connect')).toBeDefined()
+    expect(registry.get('ws_connect')).not.toBe(wsBefore)
   })
 
   it('survives a disableMesh() sweep', () => {

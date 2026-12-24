@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module'
 import { lazyRequire } from '../utils/lazy-require'
 
-// The SDK builds its schemas on import. Keep it off daemon and embedded boot,
+// The SDK builds its schemas on import. Keep it off daemon boot,
 // and use one CJS copy so OAuth errors share their constructor with the transport.
 export const mcpClient = lazyRequire<typeof import('@modelcontextprotocol/sdk/client')>('@modelcontextprotocol/sdk/client')
 export const mcpHttp = lazyRequire<typeof import('@modelcontextprotocol/sdk/client/streamableHttp.js')>('@modelcontextprotocol/sdk/client/streamableHttp.js')

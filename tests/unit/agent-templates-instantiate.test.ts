@@ -296,7 +296,8 @@ describe('AgentTemplatesService', () => {
         delete: (key) => { settings.delete(key) }
       },
       getOwnerDid: () => '',
-      notifyChanged: () => { /* no renderer here */ }
+      notifyChanged: () => { /* no renderer here */ },
+      trashItem: async () => { throw new Error('not used') }
     })
     return { service, folder: join(dir, 'templates') }
   }
@@ -362,7 +363,8 @@ describe('AgentTemplatesService', () => {
         delete: (key) => { settings.delete(key) }
       },
       getOwnerDid: () => '',
-      notifyChanged: () => { /* no renderer here */ }
+      notifyChanged: () => { /* no renderer here */ },
+      trashItem: async () => { throw new Error('not used') }
     })
     fresh().list()
     // A fresh install writes no temperature and marks the repair done.

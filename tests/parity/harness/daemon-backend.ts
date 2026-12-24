@@ -82,10 +82,9 @@ export const paritySafeStorage: StudioSecretCodec = {
 }
 
 /**
- * The embedded side runs with the sandbox standard library "already
- * installed" (a module stub, backend.ts); module stubs do not reach the
- * child, and its real service would `npm install` from the registry (the
- * fence refuses that). The child gets the same answer from a manifest that
+ * The child runs with the sandbox standard library "already installed":
+ * module stubs do not reach it, and its real service would `npm install` from the registry (the
+ * fence refuses that). It gets that answer from a manifest that
  * names every pinned package at its version; the manifest is removed again
  * once the daemon logged that it read it, so the run's state is the
  * daemon's own.
@@ -125,7 +124,7 @@ export async function switchToLocalMode(env: ParityEnv, keychainFile: string): P
   const { ADF_SECRET_STORE: _store, ADF_KEYCHAIN: _keychain, ...childLike } = process.env
   const secrets = openDaemonSecrets({ ...childLike, ADF_TEST_SEAMS: '1', ADF_TEST_KEYCHAIN_FILE: keychainFile })
   if (!secrets.backend) throw new Error(`parity harness: the test keychain is not available to the handover (${secrets.unavailable})`)
-  const report = await runHandover('local', {
+  const report = await runHandover({
     userDataDir: env.userDataDir,
     settingsPath: join(env.userDataDir, 'adf-settings.json'),
     studioSecrets: paritySafeStorage,
@@ -167,7 +166,7 @@ export async function killTree(child: ChildProcess, exited: () => number | null)
 /**
  * The renderer's daemon-side picker, as the harness answers it: the
  * scenario's native dialog script decides (what the user would pick there),
- * so one scenario drives both a native dialog (local, embedded) and the
+ * so one scenario drives both a native dialog (local) and the
  * picker (remote). Answered with REMOTE_PICKER_RESPOND, as the renderer does.
  */
 function answerRemotePicker(electron: FakeElectron): void {

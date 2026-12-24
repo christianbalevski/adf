@@ -4,8 +4,8 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 /**
- * Settings → Identity → Secret storage with agents on the ADF daemon (Local
- * or remote): Studio's own copies in its settings file stay visible with the
+ * Settings → Identity → Secret storage (agents run in the ADF daemon):
+ * Studio's own copies in its settings file stay visible with the
  * plain-text warning and the switch back, which changes only Studio's file,
  * never the daemon's secrets. Fake safeStorage, never the real keychain.
  */
@@ -24,7 +24,7 @@ vi.mock('../../../src/main/backend/studio-ipc', () => ({
   ipcMain: { handle: (channel: string, fn: (...args: unknown[]) => unknown) => { h.handlers.set(channel, fn) } },
 }))
 
-import { registerSecretStorageHandlers, type StudioSecretAccess } from '../../../src/main/backend/secret-storage-ipc'
+import { registerSecretStorageHandlers } from '../../../src/main/backend/secret-storage-ipc'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
 import { CHANNEL_MAP } from '../../../src/main/backend/channel-map'
 import { STUDIO_CALL_CHANNELS } from '../../../src/shared/constants/studio-call-channels'
@@ -45,16 +45,16 @@ afterEach(() => rmSync(dir, { recursive: true, force: true }))
 const call = (channel: string) => h.handlers.get(channel)!({})
 const disk = () => JSON.parse(readFileSync(settingsPath, 'utf-8')) as Record<string, unknown>
 
-describe('Studio secret storage with agents on the daemon (Local mode)', () => {
-  beforeEach(() => registerSecretStorageHandlers({ settingsPath, embedded: () => null }))
+describe('Studio secret storage', () => {
+  beforeEach(() => registerSecretStorageHandlers({ settingsPath }))
 
   it('shows a remembered plain-text choice and Studio\'s retained copies, with a working switch back', async () => {
-    // Studio's own copies kept from Inside Studio, the plain-text choice made at launch, daemon keys elsewhere.
+    // Studio's own copies kept from when it ran the agents, the plain-text choice made at launch, daemon keys elsewhere.
     writeFileSync(settingsPath, JSON.stringify({ secretStoragePolicy: 'plaintext', ownerDid: 'did:key:zO', runtimeDid: 'did:key:zR', ownerMnemonic: PHRASE, runtimePrivateKey: 'cnVu', providers: [{ id: 'p', apiKey: 'sk-raw' }] }))
     const daemonFiles = { 'owner-secrets.json': '{"sealed":"daemon"}', 'runtime-enc-key': 'daemon-enc-key', 'daemon-token': 'tok' }
     for (const [name, text] of Object.entries(daemonFiles)) writeFileSync(join(dir, 'userData', name), text)
 
-    expect(await call(IPC.STUDIO_SECRET_STORAGE_GET)).toEqual({ policy: 'plaintext', keyringAvailable: true, plaintextSecrets: 2, writesBlocked: false, storedSecrets: 2, scope: 'studio-copies' })
+    expect(await call(IPC.STUDIO_SECRET_STORAGE_GET)).toEqual({ policy: 'plaintext', keyringAvailable: true, plaintextSecrets: 2, storedSecrets: 2 })
     expect(await call(IPC.STUDIO_SECRET_STORAGE_USE_KEYRING)).toEqual({ success: true, encrypted: 2 })
 
     const after = disk()
@@ -78,18 +78,6 @@ describe('Studio secret storage with agents on the daemon (Local mode)', () => {
   it('nothing to show when Studio holds no secrets and no plain-text choice', async () => {
     writeFileSync(settingsPath, JSON.stringify({ ownerDid: 'did:key:zO' }))
     expect(await call(IPC.STUDIO_SECRET_STORAGE_GET)).toBeNull()
-  })
-})
-
-describe('Inside Studio', () => {
-  it('goes through the settings store, never the file directly', async () => {
-    const access: StudioSecretAccess = {
-      status: () => ({ policy: 'keyring', keyringAvailable: true, plaintextSecrets: 0, writesBlocked: false, storedSecrets: 3, scope: 'inside-studio' }),
-      useKeyring: () => ({ ok: false, error: 'from the store' }),
-    }
-    registerSecretStorageHandlers({ settingsPath, embedded: () => access })
-    expect(await call(IPC.STUDIO_SECRET_STORAGE_GET)).toMatchObject({ scope: 'inside-studio' })
-    expect(await call(IPC.STUDIO_SECRET_STORAGE_USE_KEYRING)).toEqual({ success: false, error: 'from the store' })
   })
 })
 

@@ -22,54 +22,31 @@ import { AdfDatabase, ADF_LATEST_SCHEMA_VERSION } from '../adf/adf-database'
 import { generateEd25519KeyPair, extractRawPublicKey, publicKeyToDid } from '../crypto/identity-crypto'
 import { generateMnemonic, validateMnemonic, deriveOwnerIdentity, deriveOwnerEncryptionKey } from '../crypto/mnemonic-identity'
 import { envelopeForPurpose, generateX25519KeyPair, extractRawX25519PublicKey, openKeySlot, type KeySlotRecord } from '../crypto/envelope-crypto'
-import { daemonEncKeyLabel } from '../daemon/daemon-enc-key'
 import { appendAdfAttestation, createAttestation, issueOwnerAttestation, readAdfAttestations, upgradeOwnAttestations, verifyAttestation } from './attestation.service'
 import { getReviewedIds } from './agent-review'
-import type { SettingsService } from './settings.service'
-import type { SharedMnemonicStore } from './owner-secret-store'
-import { SecretStorageRefusedError } from './secret-storage-policy'
 
-/**
- * The slice of settings the identity service needs. SettingsService (Studio,
- * safeStorage-backed) and the daemon's DaemonIdentitySettings (keychain or
- * passphrase file) both provide it.
- */
-export type OwnerIdentitySettings = Pick<
-  SettingsService,
-  'get' | 'set' | 'getSecret' | 'setSecret' | 'secretStatus' | 'isSafeStorageAvailable'
-> & Partial<Pick<SettingsService, 'secretWriteRefusal'>>
+/** `locked`: a value is stored but cannot be decrypted here (keychain denied or changed). */
+export type SecretStatus = 'absent' | 'ok' | 'locked'
 
-export interface OwnerIdentityStatus {
-  ownerDid: string
-  runtimeDid: string
-  hasMnemonic: boolean
-  /** A mnemonic blob exists but cannot be decrypted (keychain denied/changed). */
-  mnemonicLocked: boolean
-  /**
-   * The owner DID on record comes from a seed phrase this install cannot read
-   * (e.g. created by the headless daemon into its passphrase file). Nothing is
-   * minted; the user restores it with the same 12 words.
-   */
-  restoreRequired: boolean
-  backupConfirmed: boolean
-  legacyOwnerDids: string[]
-  legacyRuntimeDids: string[]
-  safeStorageAvailable: boolean
-  /** Owner-signed delegation cert for the runtime key, with its verification result. */
-  runtimeDelegation: AlfAttestation | null
-  runtimeDelegationValid: boolean
+/** The settings the identity service needs; the daemon's DaemonIdentitySettings (keychain or passphrase file) provides them. */
+export interface OwnerIdentitySettings {
+  get(key: string): unknown
+  set(key: string, value: unknown): void
+  getSecret(key: string): string | null
+  setSecret(key: string, value: string): void
+  secretStatus(key: string): SecretStatus
 }
 
 /**
- * Settings flag: `ownerDid` was derived from a BIP-39 phrase (set by Studio
- * and the daemon whenever they mint, import or adopt one). Legacy label-only
- * DIDs never carry it; see OwnerIdentityService.ownerIsSeedDerived.
+ * Settings flag: `ownerDid` was derived from a BIP-39 phrase (set whenever one
+ * is minted, imported or adopted). Legacy label-only DIDs never carry it; see
+ * OwnerIdentityService.ownerIsSeedDerived.
  */
 export const OWNER_SEED_DERIVED_KEY = 'ownerDidSeedDerived'
 
 /**
- * Secret settings key holding a previous owner's phrase after an owner switch
- * made outside this install: `ownerMnemonicSuperseded:<that owner's DID>`,
+ * Secret settings key holding the phrase an older ADF Studio stored for a
+ * previous owner, after an owner switch: `ownerMnemonicSuperseded:<that owner's DID>`,
  * same `safe:` encoding as `ownerMnemonic`, one key per owner so a later
  * switch never overwrites it. Kept so the phrase stays recoverable; never
  * shown, never used to sign.
@@ -134,7 +111,7 @@ export interface EnvelopeSweepResult {
   ownerNotReady?: true
 }
 
-/** The sweep's log line, the same in both modes; null when it did nothing. Failures are named with their paths. */
+/** The sweep's log line; null when it did nothing. Failures are named with their paths. */
 export function describeEnvelopeSweep(sweep: EnvelopeSweepResult, ms: number): string | null {
   if (sweep.ownerNotReady) return '[OwnerIdentity] Envelope sweep skipped: the owner identity is not ready, so no tracked agent was provisioned'
   if (!sweep.provisioned && !sweep.sealed && !sweep.failures.length && !sweep.skipped.length && !sweep.needUpgradeOrReview.length) return null
@@ -145,116 +122,7 @@ export function describeEnvelopeSweep(sweep: EnvelopeSweepResult, ms: number): s
 }
 
 export class OwnerIdentityService {
-  private sharedMnemonic: SharedMnemonicStore | null = null
-  private readonly manageTrustedDaemonSlots: boolean
-  private readonly ownerDidOnDisk: (() => unknown) | null
-
-  constructor(
-    private settings: OwnerIdentitySettings,
-    opts: {
-      /**
-       * Enroll/revoke `daemon:*` credentials slots from `trustedDaemonEncKeys`.
-       * Studio only: it owns that list. A daemon reading a different settings
-       * file would otherwise strip slots Studio added.
-       */
-      manageTrustedDaemonSlots?: boolean
-      /**
-       * `ownerDid` as the settings file on disk holds it now (Studio: another
-       * writer, the daemon's owner import, may have changed it since this
-       * process read it). Checked before the phrase is mirrored.
-       */
-      ownerDidOnDisk?: () => unknown
-    } = {}
-  ) {
-    this.manageTrustedDaemonSlots = opts.manageTrustedDaemonSlots ?? true
-    this.ownerDidOnDisk = opts.ownerDidOnDisk ?? null
-  }
-
-  /**
-   * Studio: the OS-keychain entry the daemon reads the owner phrase from.
-   * Studio mirrors its phrase into it, and imports from it when it has an
-   * owner DID but cannot read its own copy (same machine, identity created or
-   * restored in the CLI/daemon). Never set in the daemon, whose settings
-   * adapter already reads that entry directly.
-   */
-  setSharedMnemonicStore(store: SharedMnemonicStore | null): void {
-    this.sharedMnemonic = store
-  }
-
-  /**
-   * Copy the phrase into the shared keychain entry when it differs. Never
-   * throws. A phrase that does not derive the owner DID on record is never
-   * mirrored: after an owner switch made outside this app (adf identity
-   * import) it would overwrite the new owner's phrase, the only copy on this
-   * machine. The owner on record is re-read from disk first: a switch made
-   * while this process runs is not in its copy of the settings yet.
-   */
-  private mirrorToSharedStore(mnemonic: string): void {
-    if (!this.sharedMnemonic) return
-    let onDisk: unknown
-    try { onDisk = this.ownerDidOnDisk?.() } catch { onDisk = undefined }
-    if (typeof onDisk === 'string' && onDisk !== '' && onDisk !== this.getOwnerDid()) {
-      console.warn(`[OwnerIdentity] Not mirroring this install's owner phrase into the OS keychain: the settings file now names the owner ${onDisk}, not ${this.getOwnerDid()} (switched outside this app, e.g. adf identity import). Restart ADF Studio to follow the switch.`)
-      return
-    }
-    if (!phraseDerives(mnemonic, this.getOwnerDid())) {
-      console.warn(`[OwnerIdentity] Not mirroring this install's owner phrase into the OS keychain: it does not belong to this machine's owner ${this.getOwnerDid()}`)
-      return
-    }
-    try {
-      if (this.sharedMnemonic.read() !== mnemonic) this.sharedMnemonic.write(mnemonic)
-    } catch (err) {
-      console.warn('[OwnerIdentity] Could not mirror the owner phrase into the OS keychain:', err instanceof Error ? err.message : err)
-    }
-  }
-
-  /**
-   * Take the owner phrase from the shared keychain entry when this install
-   * cannot read its own. Only a phrase that derives the owner DID already on
-   * record is taken (or any valid phrase on a fresh install with no owner
-   * DID yet). Returns the adopted phrase, or null.
-   */
-  private importFromSharedStore(currentOwnerDid: string | undefined, opts: { replacingStale?: string } = {}): string | null {
-    if (!this.sharedMnemonic) return null
-    // Without safeStorage, setSecret would write the phrase to the settings
-    // file in plaintext. Keep Studio's previous behavior instead.
-    if (!this.settings.isSafeStorageAvailable()) return null
-    let phrase: string | null
-    try {
-      phrase = this.sharedMnemonic.read()
-    } catch {
-      return null
-    }
-    if (!phrase || !validateMnemonic(phrase)) return null
-    const owner = deriveOwnerIdentity(phrase)
-    if (currentOwnerDid && owner.did !== currentOwnerDid) {
-      console.warn(`[OwnerIdentity] The OS keychain holds the phrase for ${owner.did}, not this install's owner ${currentOwnerDid} — not importing it.`)
-      return null
-    }
-    const staleOwner = opts.replacingStale ? derivedDid(opts.replacingStale) : null
-    if (opts.replacingStale && staleOwner) {
-      // Never destroyed: the previous owner's phrase stays recoverable.
-      const key = ownerMnemonicSupersededKey(staleOwner)
-      this.settings.setSecret(key, opts.replacingStale)
-      console.log(`[OwnerIdentity] Kept this install's phrase of the previous owner ${staleOwner} as ${key}`)
-    }
-    this.settings.setSecret('ownerMnemonic', phrase)
-    if (!currentOwnerDid) {
-      this.settings.set('ownerDid', owner.did)
-      this.settings.set('ownerSeedBackupConfirmed', false)
-    }
-    this.markSeedDerived()
-    console.log(opts.replacingStale
-      ? `[OwnerIdentity] The owner is now ${owner.did} (switched outside this app, e.g. adf identity import): replaced this install's phrase of the previous owner with the one in the OS keychain`
-      : `[OwnerIdentity] Imported owner phrase for ${owner.did} from the OS keychain`)
-    return phrase
-  }
-
-  /** Throws when secrets cannot be saved right now (Studio's secret-storage choice), before any write. */
-  private assertSecretsWritable(): void {
-    const refusal = this.settings.secretWriteRefusal?.() ?? null
-    if (refusal) throw new SecretStorageRefusedError(refusal)
-  }
+  constructor(private settings: OwnerIdentitySettings) {}
 
   // =========================================================================
   // Identity bootstrap + migration
@@ -272,28 +140,7 @@ export class OwnerIdentityService {
    */
   ensureIdentity(): { ownerDid: string; runtimeDid: string; migrated: boolean } {
     const existingOwnerDid = this.settings.get('ownerDid') as string | undefined
-    // Own copy first; else the phrase the CLI/daemon put in the OS keychain
-    // (same owner DID only — see importFromSharedStore).
-    let mnemonic = this.settings.getSecret('ownerMnemonic')
-    // Own copy of ANOTHER owner. Taken over only for a recorded switch made
-    // outside this app (the daemon's import puts the previous owner into
-    // legacyOwnerDids and the new phrase into the keychain): an ownerDid that
-    // is merely wrong (hand edit, settings copied from elsewhere) must never
-    // cost this install its own phrase. ensureRuntimeKey below then re-signs
-    // this runtime's delegation under the new owner.
-    if (mnemonic && existingOwnerDid && !phraseDerives(mnemonic, existingOwnerDid)) {
-      const staleOwner = derivedDid(mnemonic)
-      const legacy = (this.settings.get('legacyOwnerDids') as string[] | undefined) ?? []
-      if (staleOwner && legacy.includes(staleOwner)) {
-        mnemonic = this.importFromSharedStore(existingOwnerDid, { replacingStale: mnemonic }) ?? mnemonic
-      } else {
-        console.warn(
-          `[OwnerIdentity] This install's phrase belongs to ${staleOwner ?? '(unreadable)'}, but the settings name the owner ${existingOwnerDid}, ` +
-          'and no owner switch from it is recorded (legacyOwnerDids). Keeping this install\'s phrase; check ownerDid in the settings file.'
-        )
-      }
-    }
-    mnemonic = mnemonic ?? this.importFromSharedStore(existingOwnerDid)
+    const mnemonic = this.settings.getSecret('ownerMnemonic')
 
     if (mnemonic) {
       // Already migrated. Sanity-check determinism; never crash the app over it.
@@ -313,7 +160,6 @@ export class OwnerIdentityService {
       // Backfill only: a phrase adopted from the keychain on a fresh install
       // arrives without a runtime key of this install's own.
       this.ensureRuntimeKey()
-      this.mirrorToSharedStore(mnemonic)
       const runtimeDid = this.settings.get('runtimeDid') as string
       return { ownerDid, runtimeDid, migrated: false }
     }
@@ -341,8 +187,7 @@ export class OwnerIdentityService {
     // the headless daemon/CLI into its passphrase file, or settings carried
     // over from another machine) is NOT a legacy label-only DID. Minting here
     // would silently replace the owner and restamp every local agent. Leave it
-    // alone; getStatus() reports restoreRequired and the UI asks for the
-    // 12 words (Settings → Identity → Restore).
+    // alone; the owner restores it with the 12 words.
     if (existingOwnerDid && this.ownerIsSeedDerived()) {
       console.warn(
         `[OwnerIdentity] Owner ${existingOwnerDid} comes from a seed phrase this install cannot read ` +
@@ -355,10 +200,6 @@ export class OwnerIdentityService {
         migrated: false
       }
     }
-
-    // Minting saves secrets: when they cannot be saved, refuse before the
-    // legacy lists below are touched, so nothing is half done.
-    this.assertSecretsWritable()
 
     const isUpgrade = !!existingOwnerDid
     if (isUpgrade) {
@@ -384,7 +225,6 @@ export class OwnerIdentityService {
 
     const runtimeDid = this.mintRuntimeKey(owner.privateKeyPkcs8, owner.did)
     this.ensureEncryptionKeys()
-    this.mirrorToSharedStore(newMnemonic)
 
     console.log(`[OwnerIdentity] ${isUpgrade ? 'Migrated to' : 'Created'} key-backed identity — owner ${owner.did}, runtime ${runtimeDid}`)
 
@@ -402,7 +242,7 @@ export class OwnerIdentityService {
    * ensureIdentity() so installs migrated before envelopes existed pick
    * them up. Owner: public half derived from the mnemonic and cached in
    * settings (private half re-derived only on the recovery path).
-   * Runtime: fresh keypair, private half in safeStorage.
+   * Runtime: fresh keypair, private half in the secret store.
    */
   private ensureEncryptionKeys(): void {
     const mnemonic = this.settings.getSecret('ownerMnemonic')
@@ -589,29 +429,6 @@ export class OwnerIdentityService {
   // Backup / import
   // =========================================================================
 
-  getStatus(): OwnerIdentityStatus {
-    const runtimeDelegation = this.getRuntimeDelegation()
-    const hasMnemonic = !!this.settings.getSecret('ownerMnemonic')
-    const mnemonicLocked = this.settings.secretStatus('ownerMnemonic') === 'locked'
-    return {
-      ownerDid: this.getOwnerDid(),
-      runtimeDid: this.getRuntimeDid(),
-      hasMnemonic,
-      mnemonicLocked,
-      restoreRequired: !hasMnemonic && !mnemonicLocked && !!this.getOwnerDid() && this.ownerIsSeedDerived(),
-      backupConfirmed: !!this.settings.get('ownerSeedBackupConfirmed'),
-      legacyOwnerDids: (this.settings.get('legacyOwnerDids') as string[] | undefined) ?? [],
-      legacyRuntimeDids: (this.settings.get('legacyRuntimeDids') as string[] | undefined) ?? [],
-      safeStorageAvailable: this.settings.isSafeStorageAvailable(),
-      runtimeDelegation,
-      runtimeDelegationValid: !!runtimeDelegation && verifyAttestation(runtimeDelegation, { expectedSubject: this.getRuntimeDid() })
-    }
-  }
-
-  revealMnemonic(): string | null {
-    return this.settings.getSecret('ownerMnemonic')
-  }
-
   confirmBackup(): void {
     this.settings.set('ownerSeedBackupConfirmed', true)
   }
@@ -621,7 +438,7 @@ export class OwnerIdentityService {
    * The current owner DID joins the legacy list so local files converge to the
    * imported identity via restamp. Runtime delegation is re-signed.
    */
-  importMnemonic(mnemonic: string, opts: { expectedOwnerDid?: string; skipRestamp?: (filePath: string) => boolean } = {}): { ownerDid: string } & RestampResult {
+  importMnemonic(mnemonic: string, opts: { skipRestamp?: (filePath: string) => boolean } = {}): { ownerDid: string } & RestampResult {
     const normalized = mnemonic.trim().toLowerCase().replace(/\s+/g, ' ')
     if (!validateMnemonic(normalized)) {
       throw new Error('Invalid mnemonic phrase')
@@ -629,12 +446,6 @@ export class OwnerIdentityService {
 
     const currentOwnerDid = this.getOwnerDid()
     const owner = deriveOwnerIdentity(normalized)
-    // Restore (not switch): only the phrase of the owner on record is taken.
-    if (opts.expectedOwnerDid && owner.did !== opts.expectedOwnerDid) {
-      throw new Error(`That phrase belongs to ${owner.did}, not this machine's owner ${opts.expectedOwnerDid}. Check the words, or use Import identity to switch owners.`)
-    }
-    // Before legacyOwnerDids changes: a refused phrase write must leave nothing behind.
-    this.assertSecretsWritable()
 
     if (currentOwnerDid && currentOwnerDid !== owner.did) {
       const legacy = (this.settings.get('legacyOwnerDids') as string[] | undefined) ?? []
@@ -647,7 +458,6 @@ export class OwnerIdentityService {
     this.settings.set('ownerDid', owner.did)
     this.settings.set(OWNER_SEED_DERIVED_KEY, true)
     this.settings.set('ownerSeedBackupConfirmed', true) // imported = user has the phrase
-    this.mirrorToSharedStore(normalized)
 
     // New owner → new encryption key; overwrite unconditionally (runtime enc key is kept).
     try {
@@ -707,75 +517,13 @@ export class OwnerIdentityService {
           reWrapRuntime: runtimeEncPub ? { did: this.getRuntimeDid(), encPublicKey: runtimeEncPub } : undefined
         })
       }
-      // No owner key: fall through anyway — the credentials envelope may
-      // still have unlocked via the runtime slot, and trusted-daemon slot
-      // reconciliation must run whenever it did (it no-ops otherwise).
-    }
-    this.ensureTrustedDaemonSlots(workspace)
-  }
-
-  /**
-   * Phase C (mcp-credential-identity): wrap the CREDENTIALS envelope DEK to
-   * every trusted daemon key (settings `trustedDaemonEncKeys`, base64 raw
-   * X25519 public keys) that does not have a slot yet. Runs on every
-   * unlock/provision — idempotent per file, keyed by the stable
-   * `daemon:<fingerprint>` label. The identity envelope never gets daemon
-   * slots (enforced again in AdfWorkspace.addEnvelopeKeySlot). Never throws:
-   * a malformed trusted key must not break envelope unlock.
-   */
-  private ensureTrustedDaemonSlots(workspace: AdfWorkspace): void {
-    if (!this.manageTrustedDaemonSlots) return
-    try {
-      const trusted = (this.settings.get('trustedDaemonEncKeys') as string[] | undefined) ?? []
-      if (workspace.getEnvelopeState('credentials') !== 'unlocked') return
-
-      const wantedLabels = new Map<string, Buffer>()
-      for (const b64 of trusted) {
-        const pub = Buffer.from(b64, 'base64')
-        if (pub.length !== 32) {
-          console.warn(`[OwnerIdentity] Ignoring trusted daemon key that is not a raw 32-byte X25519 public key: ${b64.slice(0, 12)}…`)
-          continue
-        }
-        wantedLabels.set(daemonEncKeyLabel(pub), pub)
-      }
-
-      const logSlotChange = (action: 'added' | 'removed', label: string) => {
-        const msg = `Trusted-daemon credentials slot ${action}: ${label}`
-        console.log(`[OwnerIdentity] ${msg} (${workspace.getFilePath() ?? 'unknown file'})`)
-        try { workspace.insertLog('info', 'identity', 'daemon_slot', null, msg) } catch { /* non-fatal */ }
-      }
-
-      // Revocation: drop daemon:* key slots whose fingerprint is no longer
-      // trusted. Only labels with the daemon prefix are touched — owner,
-      // runtime, and password slots are never candidates.
-      const slots = workspace.readEnvelopeSlots('credentials') ?? []
-      for (const slot of slots) {
-        if (slot.type === 'password') continue
-        const did = (slot as KeySlotRecord).recipient_did
-        if (!did?.startsWith('daemon:') || wantedLabels.has(did)) continue
-        if (workspace.removeEnvelopeKeySlot('credentials', did)) logSlotChange('removed', did)
-      }
-
-      // Enrollment: re-wrap unconditionally (addEnvelopeKeySlot replaces by
-      // recipient_did) — skipping on an existing label would let a
-      // pre-planted junk slot with a trusted daemon's label permanently block
-      // that daemon from ever unlocking this file (label squat).
-      const existingLabels = new Set(
-        slots.filter((s) => s.type !== 'password').map((s) => (s as KeySlotRecord).recipient_did)
-      )
-      for (const [label, pub] of wantedLabels) {
-        workspace.addEnvelopeKeySlot('credentials', 'runtime', label, pub)
-        if (!existingLabels.has(label)) logSlotChange('added', label)
-      }
-    } catch (err) {
-      console.warn('[OwnerIdentity] Trusted-daemon slot provisioning failed:', err)
     }
   }
 
   /**
    * K12 (design daemon-backend.md §5.3 "Fallback"): make sure the unlocked
-   * CREDENTIALS envelope has a working trusted-daemon slot for one daemon key
-   * (the daemon enrolling itself). A slot with the key's label that this key
+   * CREDENTIALS envelope has a working trusted-daemon slot for the daemon's
+   * own key, which the owner trusts. A slot with the key's label that this key
    * opens is left alone, so the common case writes nothing; a missing or junk
    * one (label squat) is (re)wrapped. Never the identity envelope. Returns
    * what happened; never throws.
@@ -855,9 +603,6 @@ export class OwnerIdentityService {
         if (workspace.getEnvelopeState('identity') === 'unlocked' && workspace.dropDeadCredentialsEnvelope()) {
           workspace.provisionEnvelopes(recipients)
         }
-        // Fresh-provision path caches the DEK without going through
-        // unlockWorkspaceEnvelopes — daemon slots still need ensuring.
-        this.ensureTrustedDaemonSlots(workspace)
       } else {
         console.warn('[OwnerIdentity] Envelope keys unavailable — provisioning identity without envelopes')
       }
@@ -962,8 +707,8 @@ export class OwnerIdentityService {
    * slot is PRESERVED (multi-route: the file opens silently via local keys
    * and the same password keeps working for re-sharing). No-op when the
    * envelope is locked/absent, recipients are unavailable, or the key slots
-   * are already ours. adoptEnvelope wipes daemon slots, so they are
-   * re-ensured after a rewrite.
+   * are already ours. adoptEnvelope wipes trusted-daemon slots too; the daemon
+   * adds its own again when it next opens the file.
    */
   private adoptCredentialsEnvelope(workspace: AdfWorkspace): void {
     const recipients = this.getEnvelopeRecipients()
@@ -974,7 +719,6 @@ export class OwnerIdentityService {
       slots.some((s) => s.type === 'runtime' && (s as KeySlotRecord).recipient_did === recipients.runtimeDid)
     if (alreadyOurs) return
     workspace.adoptEnvelope('credentials', recipients)
-    this.ensureTrustedDaemonSlots(workspace)
   }
 
   /**
@@ -990,8 +734,7 @@ export class OwnerIdentityService {
    * the user opens it. Both are decided read-only (peekSweepStatus) before
    * the file is opened, and counted in one summary (`needUpgradeOrReview`).
    *
-   * One sweep for both modes (embedded Studio and the daemon run it 2 s
-   * after boot). The folder walk is async and the sweep yields after every
+   * The daemon runs it 2 s after boot. The folder walk is async and the sweep yields after every
    * file, so a large tracked tree does not block the event loop. Files
    * `skip` names (open or running in this process, which provisioned them
    * on open; or run by another runtime, the one writer of the file) are not
@@ -1171,19 +914,6 @@ function identityProvisioned(rows: Array<{ purpose: string; encryption_algo: str
   return rows.some((row) => row.encryption_algo !== 'plain' && !row.encryption_algo.startsWith('env:')) ||
     (has('crypto:envelope:identity') && has('crypto:signing:private_key') &&
       !rows.some((row) => row.encryption_algo === 'plain' && envelopeForPurpose(row.purpose) !== null))
-}
-
-/** True when `mnemonic` derives `ownerDid`. False for an unreadable phrase or an empty DID. */
-function phraseDerives(mnemonic: string, ownerDid: string | undefined): boolean {
-  return !!ownerDid && derivedDid(mnemonic) === ownerDid
-}
-
-function derivedDid(mnemonic: string): string | null {
-  try {
-    return deriveOwnerIdentity(mnemonic).did
-  } catch {
-    return null
-  }
 }
 
 /** collectAdfFiles, reading directories asynchronously (the boot envelope sweep). */

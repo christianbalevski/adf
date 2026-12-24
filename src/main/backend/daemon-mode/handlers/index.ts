@@ -10,9 +10,9 @@ import { REGISTRY_HANDLERS } from './registries'
 import { REMOTE_PICKER_HANDLERS } from '../remote/picker-handlers'
 
 /**
- * Every implemented daemon-mode invoke handler. Wave 3 workstreams add their
- * domain tables here (one spread line each); a channel with no entry gets the
- * visible "not available in daemon mode yet" handler from pending.ts.
+ * Every daemon-mode invoke handler, one domain table per line. A channel
+ * with no entry is not registered
+ * (tests/backend/daemon-mode-handlers.test.ts fails on it).
  */
 export const DAEMON_MODE_HANDLERS: DaemonHandlerTable = {
   ...APP_HANDLERS,
@@ -24,7 +24,7 @@ export const DAEMON_MODE_HANDLERS: DaemonHandlerTable = {
   ...REMOTE_PICKER_HANDLERS,
 }
 
-/** Every implemented daemon-mode `send` handler (renderer `ipcRenderer.send`); the rest log "not available yet". */
+/** Every daemon-mode `send` handler (renderer `ipcRenderer.send`). */
 export const DAEMON_MODE_SEND_HANDLERS: DaemonSendHandlerTable = {
   ...DOCUMENT_SEND_HANDLERS,
 }

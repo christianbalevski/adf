@@ -1,15 +1,16 @@
 /**
- * Mode-switch handover (design daemon-backend.md §11, §11.1, §4.3, §5.3).
+ * The boot handover into the ADF daemon (design daemon-backend.md §11, §11.1,
+ * §4.3, §5.3).
  *
- * Switching between embedded and local daemon mode MOVES the state the two
- * runtimes cannot share, so exactly one live copy exists at any time:
+ * Studio 0.7.x, and 0.8.x while it ran agents itself, kept state the daemon
+ * cannot read. At boot Studio MOVES it, so exactly one live copy exists:
  *
- * | Item              | → local daemon                                        | → embedded                         |
- * |-------------------|-------------------------------------------------------|------------------------------------|
- * | Client settings   | adf-settings.json → studio-client-settings.json       | back                               |
- * | ChatGPT / Grok    | `<provider>/auth.json` (safeStorage) → `auth.daemon.json` (credential-cipher) | back           |
- * | App MCP OAuth     | `mcpOauthCredentials` (safeStorage) → the daemon's secret backend (DaemonAppOAuthStore) | back |
- * | Runtime identity  | keychain `studio-runtime:<scope>` written (Studio keeps its own copy) | the entry is deleted |
+ * | Item              | From → to                                             |
+ * |-------------------|-------------------------------------------------------|
+ * | Client settings   | adf-settings.json → studio-client-settings.json       |
+ * | ChatGPT / Grok    | `<provider>/auth.json` (safeStorage) → `auth.daemon.json` (credential-cipher) |
+ * | App MCP OAuth     | `mcpOauthCredentials` (safeStorage) → the daemon's secret backend (DaemonAppOAuthStore) |
+ * | Runtime identity  | keychain `studio-runtime:<scope>` written (Studio keeps its own copy) |
  *
  * Refresh tokens rotate: a copy left behind is invalidated the first time
  * the other side refreshes, which is why these are moves and not copies.
@@ -17,27 +18,24 @@
  * Every move is idempotent and resumable: write the destination, verify it,
  * then delete the source. A crash at any point leaves at least one complete
  * copy, and the next run finishes the move. The handover runs at Studio's
- * boot in the new mode, before any backend handler or daemon is started.
+ * boot, before any backend handler or daemon is started. Once everything
+ * moved it finds nothing to do.
  *
- * `<userData>/studio-handover.json` (HandoverMarker) records which side holds
- * the credentials, what the switch to local moved, and which sign-ins the
- * daemon had of its own before it. Moving back takes what Studio moved plus
- * what was signed in while Studio ran in local mode, never the daemon's own
- * earlier sign-ins (`adf auth login` on a CLI daemon). The marker flips back
- * to `studio` only when every item moved, or was found absent in a store
- * that was actually read; a store that cannot be read, a locked one, or a
- * daemon still running on these settings leaves it at `daemon`, and the next
- * start retries. A corrupt marker moves no credential at all.
+ * `<userData>/studio-handover.json` (HandoverMarker) records what moved, and
+ * which sign-ins the daemon had of its own before it. Studio 0.8.x reads the
+ * same file to move the sign-ins back when the user downgrades and chooses
+ * Inside Studio, so its format must not change. A corrupt marker moves no
+ * credential at all.
  *
  * Electron-free: Studio main injects safeStorage (`studioSecrets`), the
- * keychain the daemon reads (`daemonSecrets`), the running-daemon check and
- * the account-conflict dialog. Never logs a secret value.
+ * keychain the daemon reads (`daemonSecrets`) and the account-conflict
+ * dialog. Never logs a secret value.
  */
 
 import { promises as fsp } from 'node:fs'
 import { isDeepStrictEqual } from 'node:util'
 import { dirname, join } from 'node:path'
-import { CLIENT_FILE_ONLY_KEYS, CLIENT_SETTINGS_KEYS } from '../../shared/constants/client-settings-keys'
+import { CLIENT_SETTINGS_KEYS } from '../../shared/constants/client-settings-keys'
 import type { AlfAttestation } from '../../shared/types/adf-v02.types'
 import { deriveOwnerIdentity } from '../crypto/mnemonic-identity'
 import { createAttestation, verifyAttestation } from '../services/attestation.service'
@@ -56,7 +54,7 @@ import {
   type StudioRuntimeEntryInput,
 } from '../daemon/studio-runtime-entry'
 
-export const HANDOVER_MARKER_FILE = 'studio-handover.json'
+const HANDOVER_MARKER_FILE = 'studio-handover.json'
 const CLIENT_FILE = 'studio-client-settings.json'
 const STUDIO_TOKEN_FILE = 'auth.json'
 export const DAEMON_TOKEN_FILE = 'auth.daemon.json'
@@ -99,8 +97,6 @@ async function replacedTokenPath(dir: string, dropped: SessionTokens, decrypt: (
 const SAFE_PREFIX = 'safe:'
 const AES_GCM_PREFIX = 'aesgcm:'
 
-export type HandoverTarget = 'embedded' | 'local' | 'remote'
-
 export type HandoverItemId = 'client-settings' | 'chatgpt' | 'grok' | 'mcp-oauth' | 'runtime-identity' | 'owner-phrase' | 'handover-record'
 
 export type HandoverOutcome =
@@ -108,8 +104,6 @@ export type HandoverOutcome =
   | 'moved'
   /** Written (runtime identity entry, owner phrase mirror). */
   | 'written'
-  /** Removed (the runtime identity entry on the way back to embedded). */
-  | 'deleted'
   /** Nothing to do: already where it belongs, or absent from a store that was read. */
   | 'unchanged'
   /** Left where it is; `pending` says whether a later start retries. */
@@ -123,14 +117,18 @@ export interface HandoverItemResult {
   outcome: HandoverOutcome
   /** One sentence for the log and the summary dialog. Never contains a secret. */
   detail: string
-  /** Not done: the credentials stay with the daemon's role (marker unchanged) and the next start retries. */
+  /** Not done: the source is kept and the next start retries. */
   pending?: boolean
+  /**
+   * The source cannot be decrypted now (a locked or refused keychain, or one of another computer). Every start tries
+   * again, but only the first-launch notice says so: it may never succeed, so it is no warning at each start.
+   */
+  unreadable?: boolean
 }
 
 export interface HandoverReport {
-  target: HandoverTarget
   items: HandoverItemResult[]
-  /** True when anything was written or deleted (the daemon then reloads its stores). */
+  /** True when anything was written (the daemon then reloads its stores). */
   changed: boolean
   /** True when an item failed or is pending: the summary dialog shows it as a warning. */
   failed: boolean
@@ -139,13 +137,6 @@ export interface HandoverReport {
 /** The `safe:` format of Studio's settings secrets and auth.json (Electron safeStorage). */
 export interface StudioSecretCodec {
   available(): boolean
-  /**
-   * Set where safeStorage only obfuscates (Linux `basic_text`): a sentence
-   * saying so and what fixes it; null or absent where it really encrypts.
-   */
-  obfuscationOnly?(): string | null
-  /** `safe:<base64>`. Throws when encryption is unavailable. */
-  encrypt(plain: string): string
   /** Null when this value cannot be decrypted here. */
   decrypt(stored: string): string | null
 }
@@ -190,27 +181,11 @@ export interface HandoverDeps {
   daemonSecrets: Pick<SecretBackend, 'get' | 'set' | 'delete' | 'isUnlocked'> | null
   /** Why `daemonSecrets` is null, for the dialog and the log. */
   daemonSecretsUnavailable?: string
-  /**
-   * A daemon running on these settings (it could refresh a token while it
-   * moves): a sentence naming it, or null. Checked before the moves back to
-   * embedded.
-   */
-  daemonRunning?: () => Promise<string | null>
-  /** Which session to keep when both sides hold one for different accounts. Default: the source side's. */
+  /** Which session to keep when both sides hold one for different accounts. Default: Studio's. */
   chooseSession?: (conflict: SessionConflict) => Promise<'studio' | 'daemon'>
   log?: (line: string) => void
   /** Tests: runs after a destination was written and verified, before its source is deleted. */
   beforeSourceDelete?: (id: HandoverItemId) => void | Promise<void>
-}
-
-export interface HandoverOptions {
-  /**
-   * This launch's mode is an override for one session (ADF_STUDIO_BACKEND,
-   * or "embedded for this session" after a version mismatch): only client
-   * keys move; credentials stay where the configured mode keeps them, and
-   * the marker is not touched (§8.2).
-   */
-  sessionOnly?: boolean
 }
 
 type Json = Record<string, unknown>
@@ -221,9 +196,6 @@ const SUBSCRIPTIONS = [
 ] as const
 
 const CLIENT_KEYS: ReadonlySet<string> = new Set(CLIENT_SETTINGS_KEYS)
-/** Client keys that never move into adf-settings.json (remote mode's recent files): they stay in the client file. */
-const KEPT_CLIENT_KEYS: ReadonlySet<string> = new Set(CLIENT_FILE_ONLY_KEYS)
-const movesToEmbedded = (key: string): boolean => CLIENT_KEYS.has(key) && !KEPT_CLIENT_KEYS.has(key)
 
 // --- files --------------------------------------------------------------------
 
@@ -304,21 +276,20 @@ export interface HandoverMarker {
   v: 2
   holder: CredentialHolder
   updatedAt: string
-  /** Studio wrote into the daemon's keychain at the switch to local (false: there was none it could share). */
+  /** Studio wrote into the daemon's keychain (false: there was none it could share). */
   keychainUsed: boolean
-  /** What the switch to local moved into the daemon's stores. */
+  /** What Studio moved into the daemon's stores. */
   moved: SignIns
-  /** The daemon's own sign-ins before the first switch: they never move to Studio. */
+  /** The daemon's own sign-ins before the first move. */
   daemonOwn: SignIns
   /**
    * The daemon's MCP store could not be read when `daemonOwn` was recorded
    * (no keychain opened, or locked) while a daemon had already run on these
-   * settings: its own MCP sign-ins are unknown, so only what Studio moved
-   * (`moved.mcpServers`) moves back. Without such a daemon the store cannot
+   * settings: its own MCP sign-ins are unknown. Without such a daemon the store cannot
    * exist, and its own sign-ins are known to be none.
    */
   daemonOwnMcpUnknown?: boolean
-  /** Set when the marker was missing and Studio's runtime entry was found: what was moved is unknown. */
+  /** Written by Studio 0.8.x when the marker was missing and Studio's runtime entry was found: what was moved is unknown. */
   reconstructed?: boolean
 }
 
@@ -347,15 +318,7 @@ async function daemonRanOnSettings(settingsPath: string): Promise<boolean> {
   }
 }
 
-/** The daemon's MCP sign-ins that move back to Studio: what Studio moved, and, when the daemon's own are known, every other one. */
-function mcpUrlsToStudio(urls: string[], marker: HandoverMarker | null): string[] {
-  const own = new Set(marker?.daemonOwn.mcpServers ?? [])
-  const movedBefore = new Set(marker?.moved.mcpServers ?? [])
-  const unknown = daemonOwnMcpUnknown(marker)
-  return urls.filter((url) => movedBefore.has(url) || (!unknown && !own.has(url)))
-}
-
-export function handoverMarkerPath(userDataDir: string): string {
+function handoverMarkerPath(userDataDir: string): string {
   return join(userDataDir, HANDOVER_MARKER_FILE)
 }
 
@@ -398,12 +361,6 @@ async function writeMarker(userDataDir: string, marker: HandoverMarker): Promise
   await writeJsonAtomicAsync(handoverMarkerPath(userDataDir), { ...marker, updatedAt: new Date().toISOString() })
 }
 
-/** Which side holds the moved credentials (`daemon` for a corrupt marker: nothing is assumed moved back). */
-export async function readCredentialHolder(userDataDir: string): Promise<CredentialHolder> {
-  const read = await readHandoverMarker(userDataDir)
-  return read.state === 'ok' ? read.marker.holder : read.state === 'corrupt' ? 'daemon' : 'studio'
-}
-
 // --- helpers --------------------------------------------------------------------
 
 function errorText(err: unknown): string {
@@ -428,7 +385,7 @@ function parseTokens(text: string | null): SessionTokens | null {
 }
 
 /** The account a session belongs to, for the conflict dialog: the e-mail in the access token when there is one, else the account id. */
-export function sessionAccountLabel(tokens: SessionTokens): string {
+function sessionAccountLabel(tokens: SessionTokens): string {
   try {
     const payload = JSON.parse(Buffer.from(tokens.access_token.split('.')[1] ?? '', 'base64url').toString('utf-8')) as Record<string, unknown>
     const profile = payload['https://api.openai.com/profile'] as { email?: unknown } | undefined
@@ -458,17 +415,6 @@ function decryptStudioToken(deps: HandoverDeps, raw: string): string | null {
   return raw.startsWith(AES_GCM_PREFIX) ? deps.daemonCipher.decrypt(raw) : raw
 }
 
-/** Whether a moved-back session is written with the key-file cipher instead of safeStorage. */
-function studioTokenUsesKeyFile(deps: HandoverDeps): boolean {
-  return !deps.studioSecrets.available() || !!deps.studioSecrets.obfuscationOnly?.()
-}
-
-function encryptStudioToken(deps: HandoverDeps, plain: string): string {
-  // safeStorage, else the key-file cipher (subscription-token-store reads both).
-  // Under basic_text the key-file cipher is used, which encrypts where basic_text only obfuscates.
-  return studioTokenUsesKeyFile(deps) ? deps.daemonCipher.encrypt(plain) : deps.studioSecrets.encrypt(plain)
-}
-
 async function readDaemonTokens(deps: HandoverDeps, sub: (typeof SUBSCRIPTIONS)[number]): Promise<{ raw: string | null; tokens: SessionTokens | null }> {
   const raw = await readText(join(deps.userDataDir, sub.dir, DAEMON_TOKEN_FILE))
   return { raw, tokens: raw === null ? null : parseTokens(deps.daemonCipher.decrypt(raw)) }
@@ -476,46 +422,18 @@ async function readDaemonTokens(deps: HandoverDeps, sub: (typeof SUBSCRIPTIONS)[
 
 // --- client settings --------------------------------------------------------------
 
-async function moveClientSettings(target: HandoverTarget, deps: HandoverDeps): Promise<HandoverItemResult> {
+async function moveClientSettings(deps: HandoverDeps): Promise<HandoverItemResult> {
   const label = 'Client settings'
   const clientPath = join(deps.userDataDir, CLIENT_FILE)
   const result = (outcome: HandoverOutcome, detail: string): HandoverItemResult => ({ id: 'client-settings', label, outcome, detail })
-  if (target === 'embedded') {
-    const client = await readJsonObject(clientPath)
-    const moving = Object.fromEntries(Object.entries(client ?? {}).filter(([key]) => movesToEmbedded(key)))
-    const keys = Object.keys(moving)
-    if (client === null) return result('unchanged', `no ${CLIENT_FILE}`)
-    // Remote mode's recent files are paths on another machine: embedded never
-    // gets them (it opens and sweeps its recent paths). They stay in the
-    // client file for the next remote session.
-    const kept = Object.fromEntries(Object.entries(client).filter(([key]) => KEPT_CLIENT_KEYS.has(key)))
-    if (keys.length > 0) {
-      await updateJsonFile(deps.settingsPath, (data) => {
-        let changed = false
-        for (const key of keys) if (!isDeepStrictEqual(data[key], moving[key])) { data[key] = moving[key]; changed = true }
-        return changed
-      })
-      const written = (await readJsonObject(deps.settingsPath)) ?? {}
-      const wrong = keys.filter((key) => !isDeepStrictEqual(written[key], moving[key]))
-      if (wrong.length > 0) return result('failed', `${deps.settingsPath} does not hold ${wrong.join(', ')} after the write; ${CLIENT_FILE} kept`)
-    }
-    await deps.beforeSourceDelete?.('client-settings')
-    const keptKeys = Object.keys(kept)
-    if (keptKeys.length > 0) await writeJsonAtomicAsync(clientPath, kept)
-    else await unlinkIfExists(clientPath)
-    const keptNote = keptKeys.length > 0 ? `; ${keptKeys.join(', ')} (remote mode only) kept in ${CLIENT_FILE}` : ''
-    return result(keys.length > 0 ? 'moved' : 'unchanged', keys.length > 0
-      ? `${keys.length} keys moved from ${CLIENT_FILE} into ${deps.settingsPath}${keptNote}`
-      : keptKeys.length > 0 ? `${CLIENT_FILE} held no client keys to move${keptNote}` : `${CLIENT_FILE} held no client keys; removed`)
-  }
 
   const settings = (await readJsonObject(deps.settingsPath)) ?? {}
   const moving = Object.fromEntries(Object.entries(settings).filter(([key]) => CLIENT_KEYS.has(key)))
   const keys = Object.keys(moving)
   if (keys.length === 0) return result('unchanged', `no client keys in ${deps.settingsPath}`)
   const client = (await readJsonObject(clientPath)) ?? {}
-  // adf-settings.json holds the newer value of every key it has (embedded
-  // Studio wrote it last). A client file left by an earlier build's one-time
+  // adf-settings.json holds the newer value of every key it has (a Studio
+  // that ran agents itself wrote it last). A client file left by an earlier build's one-time
   // seed only contributes keys the settings file does not hold.
   const stale = keys.filter((key) => key in client && !isDeepStrictEqual(client[key], moving[key]))
   const merged = { ...client, ...moving }
@@ -537,13 +455,12 @@ async function moveClientSettings(target: HandoverTarget, deps: HandoverDeps): P
 
 interface SessionMove {
   item: HandoverItemResult
-  /** The account now on the destination side, when one moved there. */
+  /** Studio's account, when it moved to the daemon. */
   movedAccount?: string
 }
 
 async function moveSubscription(
   sub: (typeof SUBSCRIPTIONS)[number],
-  toDaemon: boolean,
   deps: HandoverDeps,
   marker: HandoverMarker | null,
 ): Promise<SessionMove> {
@@ -551,45 +468,37 @@ async function moveSubscription(
   const studioPath = join(dir, STUDIO_TOKEN_FILE)
   const daemonPath = join(dir, DAEMON_TOKEN_FILE)
   const result = (outcome: HandoverOutcome, detail: string, pending = false): SessionMove => ({ item: { id: sub.id, label: sub.label, outcome, detail, ...(pending ? { pending } : {}) } })
-  const sourcePath = toDaemon ? studioPath : daemonPath
-  const destPath = toDaemon ? daemonPath : studioPath
-  const sourceRaw = await readText(sourcePath)
-  if (sourceRaw === null) return result('unchanged', 'no session to move')
-  const source = parseTokens(toDaemon ? decryptStudioToken(deps, sourceRaw) : deps.daemonCipher.decrypt(sourceRaw))
-  if (!source) {
-    return result('kept', `${sourcePath} cannot be read here; left in place. Sign out there (or delete it) if it is no longer needed.`, !toDaemon)
+  const studioRaw = await readText(studioPath)
+  if (studioRaw === null) return result('unchanged', 'no session to move')
+  const studio = parseTokens(decryptStudioToken(deps, studioRaw))
+  if (!studio && studioRaw.startsWith(SAFE_PREFIX)) {
+    const { item } = result('kept', `${studioPath} cannot be decrypted (is the OS keychain locked?); left in place. Unlock the keychain and restart Studio, or sign in again in Settings → Providers`)
+    return { item: { ...item, unreadable: true } }
   }
-  if (!toDaemon && marker) {
-    // The daemon's own sign-in from before the switch stays with it.
-    const own = marker.daemonOwn.sessions[sub.id]
-    if (own && own === source.account_id && marker.moved.sessions[sub.id] !== source.account_id) {
-      return result('unchanged', `${sessionAccountLabel(source)} is the daemon's own session (signed in before the switch); it stays with the daemon`)
-    }
+  if (!studio) {
+    return result('kept', `${studioPath} cannot be read here; left in place. Sign out there (or delete it) if it is no longer needed.`)
   }
-  const destRaw = await readText(destPath)
-  const dest = destRaw === null ? null : parseTokens(toDaemon ? deps.daemonCipher.decrypt(destRaw) : decryptStudioToken(deps, destRaw))
+  const { tokens: daemon } = await readDaemonTokens(deps, sub)
 
-  let keep: SessionTokens = source
+  let keep: SessionTokens = studio
   let note = ''
-  if (dest && dest.refresh_token !== source.refresh_token) {
-    if (dest.account_id && dest.account_id === source.account_id) {
-      if (toDaemon && marker?.daemonOwn.sessions[sub.id] === dest.account_id) {
-        // The daemon signed in to this account itself before the switch: two
-        // independent logins, two refresh-token families, both valid. Each
-        // side keeps its own; Studio's stays with Studio for the way back.
-        return result('kept', `Studio and the daemon are each signed in to ${sessionAccountLabel(source)} on their own; the daemon uses its session, Studio's stays with Studio for the switch back`)
+  if (daemon && daemon.refresh_token !== studio.refresh_token) {
+    if (daemon.account_id && daemon.account_id === studio.account_id) {
+      if (marker?.daemonOwn.sessions[sub.id] === daemon.account_id) {
+        // The daemon signed in to this account itself before the first move:
+        // two independent logins, two refresh-token families, both valid. The
+        // daemon uses its own; Studio's file stays where it is.
+        return result('kept', `Studio and the daemon are each signed in to ${sessionAccountLabel(studio)} on their own; the daemon uses its session, and Studio's stays in ${studioPath}`)
       }
       // One account, two token sets of one family (a move resumed after the
       // other side refreshed): the more recently refreshed one is current.
       // The other is saved once anyway, in case it was a separate login.
-      keep = dest.expires_at > source.expires_at ? dest : source
-      const dropped = keep === source ? dest : source
+      keep = daemon.expires_at > studio.expires_at ? daemon : studio
+      const dropped = keep === studio ? daemon : studio
       const replacedPath = await replacedTokenPath(dir, dropped, (stored) => deps.daemonCipher.decrypt(stored))
       await writeTokenFile(replacedPath, deps.daemonCipher.encrypt(JSON.stringify(dropped)))
-      note = `; both sides held ${sessionAccountLabel(source)}, the more recently refreshed session kept (the other saved encrypted in ${replacedPath})`
+      note = `; both sides held ${sessionAccountLabel(studio)}, the more recently refreshed session kept (the other saved encrypted in ${replacedPath})`
     } else {
-      const studio = toDaemon ? source : dest
-      const daemon = toDaemon ? dest : source
       const [studioAccount, daemonAccount] = conflictAccountLabels(studio, daemon)
       const conflict: SessionConflict = {
         provider: sub.id,
@@ -598,9 +507,9 @@ async function moveSubscription(
         daemon: { account: daemonAccount, expiresAt: daemon.expires_at },
         replacedDir: dir,
       }
-      const choice = deps.chooseSession ? await deps.chooseSession(conflict) : (toDaemon ? 'studio' : 'daemon')
+      const choice = deps.chooseSession ? await deps.chooseSession(conflict) : 'studio'
       keep = choice === 'studio' ? studio : daemon
-      const dropped = keep === source ? dest : source
+      const dropped = keep === studio ? daemon : studio
       // The account not kept is saved, encrypted with the daemon's cipher (the format of auth.daemon.json), once per account.
       const replacedPath = await replacedTokenPath(dir, dropped, (stored) => deps.daemonCipher.decrypt(stored))
       await writeTokenFile(replacedPath, deps.daemonCipher.encrypt(JSON.stringify(dropped)))
@@ -608,26 +517,17 @@ async function moveSubscription(
     }
   }
 
-  if (!dest || dest.refresh_token !== keep.refresh_token) {
-    const plain = JSON.stringify(keep)
-    const encrypted = toDaemon ? deps.daemonCipher.encrypt(plain) : encryptStudioToken(deps, plain)
-    await writeTokenFile(destPath, encrypted)
-    const check = await readText(destPath)
-    const back = parseTokens(check === null ? null : toDaemon ? deps.daemonCipher.decrypt(check) : decryptStudioToken(deps, check))
+  if (!daemon || daemon.refresh_token !== keep.refresh_token) {
+    await writeTokenFile(daemonPath, deps.daemonCipher.encrypt(JSON.stringify(keep)))
+    const { tokens: back } = await readDaemonTokens(deps, sub)
     if (!back || back.refresh_token !== keep.refresh_token) {
-      return result('failed', `${destPath} did not read back after the write; ${sourcePath} kept`, true)
+      return result('failed', `${daemonPath} did not read back after the write; ${studioPath} kept`, true)
     }
   }
   await deps.beforeSourceDelete?.(sub.id)
-  await unlinkIfExists(sourcePath)
-  // Without safeStorage, or with Linux basic_text, the moved-back session is written with the key-file cipher.
-  // (Embedded Studio itself writes basic_text when that is all it has; its next token refresh does so again.)
-  if (!toDaemon && studioTokenUsesKeyFile(deps)) {
-    const why = deps.studioSecrets.obfuscationOnly?.() ?? 'OS secure storage is not available'
-    note += `; encrypted with the key-file cipher (${why.replace(/\.$/, '')})`
-  }
+  await unlinkIfExists(studioPath)
   // Recorded as moved only when Studio's own session went over (a conflict won by the daemon's session leaves it the daemon's).
-  return { item: { id: sub.id, label: sub.label, outcome: 'moved', detail: `${sessionAccountLabel(keep)} moved from ${sourcePath} to ${destPath}${note}` }, ...(keep === source ? { movedAccount: keep.account_id } : {}) }
+  return { item: { id: sub.id, label: sub.label, outcome: 'moved', detail: `${sessionAccountLabel(keep)} moved from ${studioPath} to ${daemonPath}${note}` }, ...(keep === studio ? { movedAccount: keep.account_id } : {}) }
 }
 
 // --- app-level MCP OAuth --------------------------------------------------------------
@@ -651,9 +551,9 @@ interface McpMove {
   movedUrls?: string[]
 }
 
-async function moveMcpOAuth(toDaemon: boolean, deps: HandoverDeps, marker: HandoverMarker | null): Promise<McpMove> {
+async function moveMcpOAuth(deps: HandoverDeps): Promise<McpMove> {
   const label = 'MCP sign-ins'
-  const result = (outcome: HandoverOutcome, detail: string, pending = false): McpMove => ({ item: { id: 'mcp-oauth', label, outcome, detail, ...(pending ? { pending } : {}) } })
+  const result = (outcome: HandoverOutcome, detail: string): McpMove => ({ item: { id: 'mcp-oauth', label, outcome, detail } })
   const store = daemonOAuthStore(deps)
   const settings = (await readJsonObject(deps.settingsPath)) ?? {}
   const rawStudio = settings[MCP_OAUTH_SETTINGS_KEY]
@@ -662,61 +562,26 @@ async function moveMcpOAuth(toDaemon: boolean, deps: HandoverDeps, marker: Hando
   if (studioText) {
     try { studioBlob = JSON.parse(studioText) as Record<string, McpOAuthRecord> } catch { studioBlob = {} }
   }
-  if (toDaemon) {
-    if (rawStudio === undefined) return result('unchanged', 'no app-level MCP sign-ins in Studio')
-    if (studioText === null) return result('kept', `${MCP_OAUTH_SETTINGS_KEY} cannot be decrypted here; left in Studio's settings`)
-    if (!store) return result('kept', `left in Studio: ${deps.daemonSecretsUnavailable ?? 'the daemon has no keychain Studio can write'}; agents keep their own sealed copies`)
-    if (!store.available()) return result('kept', 'left in Studio: the daemon\'s secret store is locked')
-    const existing = store.exportBlob()
-    const urls = Object.keys(studioBlob)
-    for (const url of urls) {
-      const winner = newerRecord(studioBlob[url], existing[url])
-      if (winner && !isDeepStrictEqual(winner, existing[url])) store.importBlob({ [url]: winner })
-    }
-    const after = store.exportBlob()
-    const missing = urls.filter((url) => !after[url])
-    if (missing.length > 0) return result('failed', `the daemon's store does not hold ${missing.length} of ${urls.length} servers after the write; Studio's copy kept`)
-    await deps.beforeSourceDelete?.('mcp-oauth')
-    await updateJsonFile(deps.settingsPath, (data) => {
-      if (!(MCP_OAUTH_SETTINGS_KEY in data)) return false
-      delete data[MCP_OAUTH_SETTINGS_KEY]
-      return true
-    })
-    return { item: { id: 'mcp-oauth', label, outcome: urls.length > 0 ? 'moved' : 'unchanged', detail: `${urls.length} server sign-in(s) moved into the daemon's secret store` }, movedUrls: urls }
+  if (rawStudio === undefined) return result('unchanged', 'no app-level MCP sign-ins in Studio')
+  if (studioText === null) return result('kept', `${MCP_OAUTH_SETTINGS_KEY} cannot be decrypted here; left in Studio's settings`)
+  if (!store) return result('kept', `left in Studio: ${deps.daemonSecretsUnavailable ?? 'the daemon has no keychain Studio can write'}; agents keep their own sealed copies`)
+  if (!store.available()) return result('kept', 'left in Studio: the daemon\'s secret store is locked')
+  const existing = store.exportBlob()
+  const urls = Object.keys(studioBlob)
+  for (const url of urls) {
+    const winner = newerRecord(studioBlob[url], existing[url])
+    if (winner && !isDeepStrictEqual(winner, existing[url])) store.importBlob({ [url]: winner })
   }
-
-  if (!store) {
-    // Studio wrote nothing there at the switch: nothing of its own can be in a store it cannot read.
-    if (marker && !marker.keychainUsed) return result('unchanged', `Studio moved no sign-in into the daemon's store (${deps.daemonSecretsUnavailable ?? 'no keychain'})`)
-    return result('kept', `the keychain the daemon uses cannot be opened here (${deps.daemonSecretsUnavailable ?? 'no keychain'}); MCP sign-ins stay with the daemon and Studio retries at the next start`, true)
-  }
-  if (!store.available()) return result('kept', 'the daemon\'s secret store is locked; MCP sign-ins stay with the daemon and Studio retries at the next start', true)
-  const daemonBlob = store.exportBlob()
-  // What Studio moved, and what was signed in while it ran in local mode; never the daemon's own earlier sign-ins.
-  // When those are unknown (recorded without the daemon's store), only what Studio moved.
-  const urls = mcpUrlsToStudio(Object.keys(daemonBlob), marker)
-  const ownKept = Object.keys(daemonBlob).length - urls.length
-  const ownNote = ownKept === 0 ? ''
-    : daemonOwnMcpUnknown(marker) ? `; ${ownKept} sign-in(s) Studio did not move stay with the daemon (the switch to local could not read the daemon's store, so Studio cannot tell its own sign-ins from the daemon's; sign in again in Studio where needed)`
-    : `; ${ownKept} sign-in(s) the daemon had before the switch stay with it`
-  if (urls.length === 0) return result('unchanged', `no app-level MCP sign-ins of Studio's in the daemon${ownNote}`)
-  if (!deps.studioSecrets.available()) return result('kept', 'OS secure storage is not available to Studio, and MCP tokens are never stored unencrypted; they stay with the daemon', true)
-  // basic_text: moved back as embedded Studio stores them (mcp-oauth-store), with a note; tracker §6 has the store-wide fix.
-  const weak = deps.studioSecrets.obfuscationOnly?.() ?? null
-  if (studioText === null && rawStudio !== undefined) return result('kept', `Studio's ${MCP_OAUTH_SETTINGS_KEY} cannot be decrypted here; nothing moved`, true)
-  const merged: Record<string, McpOAuthRecord> = { ...studioBlob }
-  for (const url of urls) merged[url] = newerRecord(merged[url], daemonBlob[url])!
+  const after = store.exportBlob()
+  const missing = urls.filter((url) => !after[url])
+  if (missing.length > 0) return result('failed', `the daemon's store does not hold ${missing.length} of ${urls.length} servers after the write; Studio's copy kept`)
+  await deps.beforeSourceDelete?.('mcp-oauth')
   await updateJsonFile(deps.settingsPath, (data) => {
-    data[MCP_OAUTH_SETTINGS_KEY] = deps.studioSecrets.encrypt(JSON.stringify(merged))
+    if (!(MCP_OAUTH_SETTINGS_KEY in data)) return false
+    delete data[MCP_OAUTH_SETTINGS_KEY]
     return true
   })
-  const reread = studioSecret(deps, (await readJsonObject(deps.settingsPath)) ?? {}, MCP_OAUTH_SETTINGS_KEY)
-  let back: Record<string, McpOAuthRecord> = {}
-  try { back = reread ? JSON.parse(reread) as Record<string, McpOAuthRecord> : {} } catch { back = {} }
-  if (urls.some((url) => !back[url])) return result('failed', 'Studio\'s settings do not hold every server after the write; the daemon\'s copy kept', true)
-  await deps.beforeSourceDelete?.('mcp-oauth')
-  for (const url of urls) store.writeRecord(url, undefined)
-  return { item: { id: 'mcp-oauth', label, outcome: 'moved', detail: `${urls.length} server sign-in(s) moved back into Studio's settings${ownNote}${weak ? `; stored with safeStorage's basic_text obfuscation, as Studio stores them on this machine (${weak.replace(/\.$/, '')})` : ''}` }, movedUrls: urls }
+  return { item: { id: 'mcp-oauth', label, outcome: urls.length > 0 ? 'moved' : 'unchanged', detail: `${urls.length} server sign-in(s) moved into the daemon's secret store` }, movedUrls: urls }
 }
 
 // --- runtime identity -----------------------------------------------------------------
@@ -731,8 +596,8 @@ export interface RuntimeEntrySync {
  * Studio's settings (§5.3.1), with `serializeStudioRuntimeEntry` and nothing
  * else. When the stored delegation is not signed by the current owner (an
  * owner switch, a restore), it is re-signed with the owner phrase when one is
- * at hand, as embedded Studio's ensureRuntimeKey does. Unchanged values are
- * not rewritten. Also used after an owner import in daemon mode.
+ * at hand. Unchanged values are
+ * not rewritten. Also used after an owner import.
  */
 export async function syncStudioRuntimeEntry(deps: HandoverDeps, opts: { ownerPhrase?: string | null } = {}): Promise<RuntimeEntrySync> {
   if (!deps.daemonSecrets) return { outcome: 'skipped', detail: deps.daemonSecretsUnavailable ?? 'no keychain the daemon can read' }
@@ -750,9 +615,8 @@ export async function syncStudioRuntimeEntry(deps: HandoverDeps, opts: { ownerPh
   let delegation = settings.runtimeDelegation as AlfAttestation | undefined
   const valid = !!delegation && delegation.issuer === ownerDid && verifyAttestation(delegation, { expectedSubject: runtimeDid })
   if (!valid && current) {
-    // A delegation re-signed earlier (Studio's settings keep the old one
-    // until embedded Studio re-signs it): keep the entry while it verifies
-    // and carries Studio's current keys.
+    // A delegation re-signed earlier (Studio's settings keep the old one):
+    // keep the entry while it verifies and carries Studio's current keys.
     const existing = verifyStudioRuntimeEntry(current, { ownerDid, runtimeDid, runtimeEncPublicKey })
     if (existing.ok && existing.runtime.runtimePrivateKeyB64 === runtimePrivateKey && existing.runtime.runtimeEncPrivateKeyB64 === runtimeEncPrivateKey) {
       return { outcome: 'unchanged', detail: `keychain entry ${account} is current` }
@@ -785,21 +649,7 @@ export async function syncStudioRuntimeEntry(deps: HandoverDeps, opts: { ownerPh
   return { outcome: 'written', detail: `keychain entry ${account} written${valid ? '' : ' with a delegation re-signed by the current owner'}` }
 }
 
-/** Remove `studio-runtime:<scope>` (switch back to embedded: no copy of Studio's runtime keys outlives local mode). */
-function deleteStudioRuntimeEntry(deps: HandoverDeps, marker: HandoverMarker | null): HandoverItemResult {
-  const result = (outcome: HandoverOutcome, detail: string, pending = false): HandoverItemResult => ({ id: 'runtime-identity', label: 'Runtime identity', outcome, detail, ...(pending ? { pending } : {}) })
-  if (!deps.daemonSecrets) {
-    if (marker && !marker.keychainUsed) return result('unchanged', 'Studio wrote no runtime entry at the switch (no keychain the daemon could read)')
-    return result('kept', `the keychain cannot be opened here (${deps.daemonSecretsUnavailable ?? 'no keychain'}), so the copy of Studio's runtime key in it is not deleted yet; Studio retries at the next start`, true)
-  }
-  const account = studioRuntimeAccount(studioRuntimeScope(deps.settingsPath))
-  if (deps.daemonSecrets.get(account) === null) return result('unchanged', `no keychain entry ${account}`)
-  deps.daemonSecrets.delete(account)
-  if (deps.daemonSecrets.get(account) !== null) return result('failed', `keychain entry ${account} could not be deleted`, true)
-  return result('deleted', `keychain entry ${account} deleted`)
-}
-
-/** Embedded Studio mirrors the owner phrase into the keychain when one exists; the daemon reads it there. */
+/** The daemon reads the owner phrase from the keychain. */
 async function mirrorOwnerPhrase(deps: HandoverDeps): Promise<HandoverItemResult> {
   const result = (outcome: HandoverOutcome, detail: string): HandoverItemResult => ({ id: 'owner-phrase', label: 'Owner phrase', outcome, detail })
   if (!deps.daemonSecrets) return result('kept', deps.daemonSecretsUnavailable ?? 'no keychain the daemon can read')
@@ -813,30 +663,22 @@ async function mirrorOwnerPhrase(deps: HandoverDeps): Promise<HandoverItemResult
     return result('kept', 'Studio\'s owner phrase is not valid; not mirrored')
   }
   deps.daemonSecrets.set(OWNER_MNEMONIC_ACCOUNT, phrase)
-  return result('written', 'mirrored into the keychain entry ADF / owner-mnemonic, as embedded Studio does')
+  return result('written', 'mirrored into the keychain entry ADF / owner-mnemonic')
 }
 
 // --- run ----------------------------------------------------------------------
 
 /**
- * Whether a handover to `target` can touch the keychain the daemon reads, so
- * Studio opens it only then: to local when Studio holds an owner phrase, a
- * runtime key or MCP sign-ins; back to embedded while the daemon holds the
- * credentials, or when the record is gone but Studio has a runtime identity
- * (its entry may be in the keychain).
+ * Whether the handover can touch the keychain the daemon reads, so Studio
+ * opens it only then: when Studio holds an owner phrase, a runtime key or MCP
+ * sign-ins.
  */
-export async function handoverNeedsKeychain(target: HandoverTarget, userDataDir: string, opts: HandoverOptions = {}): Promise<boolean> {
-  if (target === 'remote' || opts.sessionOnly) return false
+export async function handoverNeedsKeychain(userDataDir: string): Promise<boolean> {
   const settings = await readJsonObject(join(userDataDir, 'adf-settings.json')).catch(() => null)
-  if (target === 'embedded') {
-    const read = await readHandoverMarker(userDataDir)
-    if (read.state === 'ok') return read.marker.holder === 'daemon'
-    return read.state === 'absent' && typeof settings?.runtimeDid === 'string'
-  }
   return !!settings && ['ownerMnemonic', 'runtimePrivateKey', MCP_OAUTH_SETTINGS_KEY].some((key) => settings[key] !== undefined)
 }
 
-/** The daemon's sign-ins now, read before the first switch moves anything (they stay the daemon's); MCP ones unknown without its store. */
+/** The daemon's sign-ins now, read before the first move (they stay the daemon's); MCP ones unknown without its store. */
 async function daemonSignIns(deps: HandoverDeps): Promise<Pick<HandoverMarker, 'daemonOwn' | 'daemonOwnMcpUnknown'>> {
   const own = emptySignIns()
   for (const sub of SUBSCRIPTIONS) {
@@ -850,21 +692,16 @@ async function daemonSignIns(deps: HandoverDeps): Promise<Pick<HandoverMarker, '
   }
   // Not readable here: unknown only when a daemon may have written it (a fresh install has no daemon store).
   if (!await daemonRanOnSettings(deps.settingsPath)) return { daemonOwn: own }
-  deps.log?.(`[Handover] The daemon's MCP sign-ins cannot be read now (${store ? 'its secret store is locked' : deps.daemonSecretsUnavailable ?? 'no keychain'}) and a daemon has run on these settings: on the way back only the MCP sign-ins Studio moves now go back to Studio`)
+  deps.log?.(`[Handover] The daemon's MCP sign-ins cannot be read now (${store ? 'its secret store is locked' : deps.daemonSecretsUnavailable ?? 'no keychain'}) and a daemon has run on these settings: which of them are its own is recorded as unknown`)
   return { daemonOwn: own, daemonOwnMcpUnknown: true }
 }
 
-/**
- * Move everything that belongs to the side of `target` there (see the module
- * comment). Never throws: each item's failure is reported, its source kept,
- * and the next start retries.
- */
 /**
  * Delete each set-aside session (REPLACED_TOKEN_PATTERN) older than
  * REPLACED_TOKEN_MAX_AGE_DAYS (by its write time). Logged per file; never
  * throws. Returns the deleted paths.
  */
-export async function sweepReplacedSessions(userDataDir: string, opts: { now?: number; log?: (line: string) => void } = {}): Promise<string[]> {
+async function sweepReplacedSessions(userDataDir: string, opts: { now?: number; log?: (line: string) => void } = {}): Promise<string[]> {
   const log = opts.log ?? ((line: string) => console.log(line))
   const cutoff = (opts.now ?? Date.now()) - REPLACED_TOKEN_MAX_AGE_DAYS * 24 * 60 * 60 * 1000
   const deleted: string[] = []
@@ -893,7 +730,12 @@ export async function sweepReplacedSessions(userDataDir: string, opts: { now?: n
   return deleted
 }
 
-export async function runHandover(target: HandoverTarget, deps: HandoverDeps, opts: HandoverOptions = {}): Promise<HandoverReport> {
+/**
+ * Move everything that belongs to the daemon there (see the module comment).
+ * Never throws: each item's failure is reported, its source kept, and the
+ * next start retries.
+ */
+export async function runHandover(deps: HandoverDeps): Promise<HandoverReport> {
   const log = deps.log ?? ((line: string) => console.log(line))
   await sweepReplacedSessions(deps.userDataDir, { log })
   const items: HandoverItemResult[] = []
@@ -915,37 +757,25 @@ export async function runHandover(target: HandoverTarget, deps: HandoverDeps, op
   }
   const wrap = (item: Promise<HandoverItemResult>) => item.then((i) => ({ item: i }))
 
-  await run('client-settings', 'Client settings', () => wrap(moveClientSettings(target, deps)))
+  await run('client-settings', 'Client settings', () => wrap(moveClientSettings(deps)))
 
-  if (opts.sessionOnly) {
-    log(`[Handover] ${target} for this session only: client keys follow it; ChatGPT, Grok and MCP sign-ins and the runtime identity stay where the configured mode keeps them`)
-  } else if (target !== 'remote') {
-    const read = await readHandoverMarker(deps.userDataDir)
-    const settings = await readJsonObject(deps.settingsPath).catch(() => null)
-    if (read.state === 'corrupt') {
-      record({ id: 'handover-record', label: 'Sign-ins', outcome: 'kept', detail: `not moved: ${read.detail}. Fix or delete it, then restart Studio; until then ChatGPT, Grok and MCP sign-ins stay where they are`, pending: true })
-    } else if (target === 'local') {
-      await toLocal(deps, read.state === 'ok' ? read.marker : null, run)
-    } else {
-      let marker = read.state === 'ok' ? read.marker : null
-      if (!marker && deps.daemonSecrets && typeof settings?.runtimeDid === 'string' && deps.daemonSecrets.get(studioRuntimeAccount(studioRuntimeScope(deps.settingsPath))) !== null) {
-        // The record is gone, but Studio's runtime entry shows a switch to local happened.
-        marker = { v: 2, holder: 'daemon', updatedAt: '', keychainUsed: true, moved: emptySignIns(), daemonOwn: emptySignIns(), reconstructed: true }
-      }
-      if (marker?.holder === 'daemon') await toEmbedded(deps, marker, run, record)
-    }
+  const read = await readHandoverMarker(deps.userDataDir)
+  if (read.state === 'corrupt') {
+    record({ id: 'handover-record', label: 'Sign-ins', outcome: 'kept', detail: `not moved: ${read.detail}. Fix or delete it, then restart Studio; until then ChatGPT, Grok and MCP sign-ins stay where they are`, pending: true })
+  } else {
+    await toDaemon(deps, read.state === 'ok' ? read.marker : null, run)
   }
 
-  const changed = items.some((i) => i.outcome === 'moved' || i.outcome === 'written' || i.outcome === 'deleted')
+  const changed = items.some((i) => i.outcome === 'moved' || i.outcome === 'written')
   const failed = items.some((i) => i.outcome === 'failed' || i.pending === true)
-  if (changed || failed) log(`[Handover] Switch to ${target}: ${items.filter((i) => i.outcome !== 'unchanged').map((i) => `${i.label} ${i.outcome}`).join(', ')}`)
-  return { target, items, changed, failed }
+  if (changed || failed) log(`[Handover] ${items.filter((i) => i.outcome !== 'unchanged').map((i) => `${i.label} ${i.outcome}`).join(', ')}`)
+  return { items, changed, failed }
 }
 
 type Runner = <T extends { item: HandoverItemResult }>(id: HandoverItemId, label: string, step: () => Promise<T>) => Promise<T | null>
 
-async function toLocal(deps: HandoverDeps, existing: HandoverMarker | null, run: Runner): Promise<void> {
-  // Recorded first, with the daemon's own sign-ins as they are before anything moves: a crash from here on resumes in either direction.
+async function toDaemon(deps: HandoverDeps, existing: HandoverMarker | null, run: Runner): Promise<void> {
+  // Recorded first, with the daemon's own sign-ins as they are before anything moves: a crash from here on resumes at the next start.
   // A record kept from a launch without a keychain keeps its daemonOwn unknown (the flag survives keychainUsed turning true).
   let marker: HandoverMarker = existing?.holder === 'daemon'
     ? { ...existing, keychainUsed: existing.keychainUsed || !!deps.daemonSecrets, ...(daemonOwnMcpUnknown(existing) ? { daemonOwnMcpUnknown: true } : {}) }
@@ -957,32 +787,10 @@ async function toLocal(deps: HandoverDeps, existing: HandoverMarker | null, run:
     return { item: { id: 'runtime-identity' as const, label: 'Runtime identity', outcome: sync.outcome === 'skipped' ? 'kept' as const : sync.outcome, detail: sync.detail } }
   })
   for (const sub of SUBSCRIPTIONS) {
-    const out = await run(sub.id, sub.label, () => moveSubscription(sub, true, deps, marker))
+    const out = await run(sub.id, sub.label, () => moveSubscription(sub, deps, marker))
     if (out?.movedAccount) marker = { ...marker, moved: { ...marker.moved, sessions: { ...marker.moved.sessions, [sub.id]: out.movedAccount } } }
   }
-  const mcp = await run('mcp-oauth', 'MCP sign-ins', () => moveMcpOAuth(true, deps, marker))
+  const mcp = await run('mcp-oauth', 'MCP sign-ins', () => moveMcpOAuth(deps))
   if (mcp?.movedUrls?.length) marker = { ...marker, moved: { ...marker.moved, mcpServers: [...new Set([...marker.moved.mcpServers, ...mcp.movedUrls])] } }
   await writeMarker(deps.userDataDir, marker)
-}
-
-async function toEmbedded(deps: HandoverDeps, marker: HandoverMarker, run: Runner, record: (item: HandoverItemResult) => void): Promise<void> {
-  // A daemon still running on these settings could refresh a token after it moved, invalidating Studio's copy.
-  const running = deps.daemonRunning ? await deps.daemonRunning().catch(() => null) : null
-  if (running) {
-    record({ id: 'handover-record', label: 'Sign-ins', outcome: 'kept', pending: true, detail: `not moved back: ${running} and could refresh a token while Studio moves it. Stop it (adf daemon stop) and restart Studio; until then ChatGPT, Grok and MCP sign-ins stay with the daemon` })
-    return
-  }
-  const pending: boolean[] = []
-  const note = (out: { item: HandoverItemResult } | null) => pending.push(!out || out.item.pending === true || out.item.outcome === 'failed')
-  if (marker.reconstructed) {
-    // Without the record Studio cannot tell its sign-ins from the daemon's own: they stay with the daemon (said once).
-    record({ id: 'handover-record', label: 'Sign-ins', outcome: 'kept', detail: `${HANDOVER_MARKER_FILE} is missing, so Studio cannot tell its sign-ins from the daemon's own; ChatGPT, Grok and MCP sign-ins stay with the daemon. Sign in again in Studio where needed` })
-  } else {
-    for (const sub of SUBSCRIPTIONS) note(await run(sub.id, sub.label, () => moveSubscription(sub, false, deps, marker)))
-    note(await run('mcp-oauth', 'MCP sign-ins', () => moveMcpOAuth(false, deps, marker)))
-  }
-  note(await run('runtime-identity', 'Runtime identity', async () => ({ item: deleteStudioRuntimeEntry(deps, marker) })))
-  if (!pending.some(Boolean)) {
-    await writeMarker(deps.userDataDir, { v: 2, holder: 'studio', updatedAt: '', keychainUsed: false, moved: emptySignIns(), daemonOwn: emptySignIns() })
-  }
 }

@@ -15,7 +15,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import {
   AddBar, AddChoice, CODE_DIGITS_HELP, ConnectForm, codeReady, helloRefusal, progressText, ConnectionRows, ConnectionsPage, CONNECT_FIELDS_HELP, CONNECT_HELP, LocalServerSection, REMOTES_HELP, RemoteServersSection, SHARE_HELP,
-  connectMethod, connectionDetail, daemonDetails, daemonLine, defaultSwitchDetails, defaultSwitchLine, emptyDiscoveryLine, keepRunningText, nextLaunchLine, overrideLine, serverCount, shareHelp, splitRows,
+  connectMethod, connectionDetail, daemonDetails, daemonLine, defaultSwitchDetails, defaultSwitchLine, emptyDiscoveryLine, keepRunningText, serverCount, shareHelp, splitRows,
 } from '../../../src/renderer/components/settings/ConnectionSettings'
 import { RUNTIME_NAV_ITEMS, STUDIO_NAV_ITEMS, settingsNavGroups, settingsTabFor } from '../../../src/renderer/components/settings/settings-nav'
 import { remoteConnectionsSaved } from '../../../src/renderer/stores/connection.store'
@@ -37,9 +37,9 @@ vi.mock('react-dom', async (importOriginal) => {
 const SOURCE = readFileSync(join(__dirname, '../../../src/renderer/components/settings/ConnectionSettings.tsx'), 'utf8')
 
 const row = (over: Partial<ConnectionRow>): ConnectionRow => ({
-  id: 'local', kind: 'local', name: 'host-0 (Local)', state: null, action: 'connect', url: null, address: null, fingerprint: null, encrypted: true, pairingOpen: false, removable: false, ...over,
+  id: 'local', kind: 'local', name: 'host-0 (Local)', state: 'not-connected', action: null, url: null, address: null, fingerprint: null, encrypted: true, pairingOpen: false, removable: false, ...over,
 })
-const LOCAL = row({ state: 'connected', action: null })
+const LOCAL = row({ state: 'connected' })
 const SAVED = row({ id: 'remote:box-1', kind: 'saved', name: 'box-1', state: 'retrying', action: null, url: 'http://100.101.102.103:7385', address: '100.101.102.103', fingerprint: 'ABCD-EFGH', removable: true })
 const FOUND = row({ id: 'found:NEWW-2345@http://192.168.1.44:7385', kind: 'found', name: 'laptop-1', state: 'not-paired', action: 'pair', url: 'http://192.168.1.44:7385', address: '192.168.1.44', fingerprint: 'NEWW-2345', encrypted: false, pairingOpen: true })
 
@@ -48,23 +48,23 @@ const daemon: BackendDaemonStatus = {
   startedBy: 'studio', how: 'spawned', localProof: { available: true, problem: null }, trust: null, keychainProblem: null, logFile: null,
 }
 const backend = (over: Partial<BackendSettingsView> = {}, keep = false): BackendSettingsView => ({
-  active: { mode: 'local', source: 'file', notices: [] }, remoteUrlProblem: null,
-  configured: { mode: 'local', keepDaemonRunning: keep, remoteUrl: null, remoteTokenSaved: false, allowInsecureHttp: false },
+  active: { notices: [] }, remoteUrlProblem: null,
+  configured: { keepDaemonRunning: keep, remoteUrl: null, remoteTokenSaved: false, allowInsecureHttp: false },
   encryptionAvailable: true, encryptionUnavailableReason: null, daemon, ...over,
 })
 const noop = () => {}
-const remoteRows = (list: ConnectionRow[]) => renderToStaticMarkup(<ConnectionRows rows={list} busy={false} onConnect={noop} onRemove={noop} />)
-const localSection = (list: ConnectionRow[], b = backend()) => renderToStaticMarkup(<LocalServerSection rows={list} backend={b} busy={false} onConnect={noop} onKeepRunning={noop} />)
+const remoteRows = (list: ConnectionRow[]) => renderToStaticMarkup(<ConnectionRows rows={list} busy={false} onRemove={noop} />)
+const localSection = (list: ConnectionRow[], b = backend()) => renderToStaticMarkup(<LocalServerSection rows={list} backend={b} busy={false} onKeepRunning={noop} />)
 const page = (rows: ConnectionRow[], b = backend()) => {
-  const view: ConnectionsView = { current: { id: 'local', kind: 'local', name: 'host-0 (Local)', url: null, state: 'connected' }, next: null, rows, discovery: null }
-  return renderToStaticMarkup(<ConnectionsPage view={view} backend={b} busy={false} message={null} onAdd={noop} onConnect={noop} onRemove={noop} onKeepRunning={noop} onRestart={noop} devices={<section data-section="devices">devices</section>} />)
+  const view: ConnectionsView = { current: { id: 'local', kind: 'local', name: 'host-0 (Local)', url: null, state: 'connected' }, rows, discovery: null }
+  return renderToStaticMarkup(<ConnectionsPage view={view} backend={b} busy={false} message={null} onAdd={noop} onRemove={noop} onKeepRunning={noop} devices={<section data-section="devices">devices</section>} />)
 }
 
 describe('the page: Add, Local server, Remote servers, Devices, in that order', () => {
   it('offers a native browser launch only when the desktop supplies the action', () => {
     expect(page([LOCAL])).not.toContain('Open in browser')
-    const view: ConnectionsView = { current: { id: 'local', kind: 'local', name: 'host-0 (Local)', url: null, state: 'connected' }, next: null, rows: [LOCAL], discovery: null }
-    const html = renderToStaticMarkup(<ConnectionsPage view={view} backend={backend()} busy={false} message={null} onAdd={noop} onConnect={noop} onRemove={noop} onKeepRunning={noop} onRestart={noop} onOpenBrowser={noop} devices={null} />)
+    const view: ConnectionsView = { current: { id: 'local', kind: 'local', name: 'host-0 (Local)', url: null, state: 'connected' }, rows: [LOCAL], discovery: null }
+    const html = renderToStaticMarkup(<ConnectionsPage view={view} backend={backend()} busy={false} message={null} onAdd={noop} onRemove={noop} onKeepRunning={noop} onOpenBrowser={noop} devices={null} />)
     expect(html).toContain('Open in browser')
     expect(html).toContain('already signed in')
     expect(html).not.toContain('ticket=')
@@ -83,8 +83,8 @@ describe('the page: Add, Local server, Remote servers, Devices, in that order', 
   })
 
   it('the local server is never under Remote servers; a found server is on neither list', () => {
-    const { local, remote } = splitRows([LOCAL, SAVED, FOUND, row({ id: 'embedded', kind: 'embedded', name: 'Inside Studio (legacy)', state: null })])
-    expect(local.map((r) => r.id)).toEqual(['local', 'embedded'])
+    const { local, remote } = splitRows([LOCAL, SAVED, FOUND])
+    expect(local.map((r) => r.id)).toEqual(['local'])
     expect(remote.map((r) => r.id)).toEqual(['remote:box-1'])
     const html = page([LOCAL, SAVED, FOUND])
     const remoteSection = html.slice(html.indexOf('data-section="remote"'), html.indexOf('data-section="devices"'))
@@ -97,14 +97,14 @@ describe('the page: Add, Local server, Remote servers, Devices, in that order', 
   })
 
   it('local only: Remote servers is collapsed to its heading, which says None; nothing is hidden outright', () => {
-    const html = renderToStaticMarkup(<RemoteServersSection rows={[LOCAL]} busy={false} onConnect={noop} onRemove={noop} />)
+    const html = renderToStaticMarkup(<RemoteServersSection rows={[LOCAL]} busy={false} onRemove={noop} />)
     expect(html).toContain('<details class="group">')
     expect(html).not.toContain('<details class="group" open')
     expect(html).toContain('>None<')
     expect(html).toContain('None. To add a server, click Add, then Connect.')
     expect(html).toContain(REMOTES_HELP)
     // Saved servers: open, with the count.
-    const open = renderToStaticMarkup(<RemoteServersSection rows={[LOCAL, SAVED]} busy={false} onConnect={noop} onRemove={noop} />)
+    const open = renderToStaticMarkup(<RemoteServersSection rows={[LOCAL, SAVED]} busy={false} onRemove={noop} />)
     expect(open).toContain('<details class="group" open="">')
     expect(open).toContain('>1 server<')
     expect([serverCount(0), serverCount(1), serverCount(2)]).toEqual(['None', '1 server', '2 servers'])
@@ -128,7 +128,7 @@ describe('Local server', () => {
     const untrusted = { ...daemon, how: 'attached' as const, startedBy: 'cli' as const, trust: { state: 'not-trusted' as const, label: null, message: '' } }
     expect(daemonLine(untrusted)).toBe('Connected · Key not trusted')
     expect(daemonDetails(untrusted)).toContain('Started by: the ADF CLI')
-    expect(daemonDetails(untrusted)).toContain('Key: not trusted. To trust it, run adf identity trust-daemon.')
+    expect(daemonDetails(untrusted)).toContain('Key: not trusted. Agents opened here once with the owner identity available unlock without it.')
     const trusted = { ...daemon, trust: { state: 'trusted' as const, label: null, message: '' } }
     expect(daemonLine(trusted)).not.toMatch(/trusted/)
     expect(daemonDetails(trusted)).toContain('Key: trusted by the owner')
@@ -165,11 +165,6 @@ describe('Local server', () => {
     expect(SOURCE).not.toContain('keepDaemonRunning: true')
   })
 
-  it('Inside Studio (legacy) is in the local row\'s More menu; with its own row there, no menu', () => {
-    expect(localSection([LOCAL])).toContain('aria-label="More"')
-    expect(localSection([LOCAL, row({ id: 'embedded', kind: 'embedded', name: 'Inside Studio (legacy)', state: 'connected', action: null })], backend({ active: { mode: 'embedded', source: 'file', notices: [] }, daemon: null }))).not.toContain('aria-label="More"')
-  })
-
   it('"Default changed": the date and the version in one line; what moved and what was not done are separate', () => {
     const record = { at: 'not a date', version: '0.8.0', moved: ['Client settings', 'ChatGPT session'], notDone: ['MCP sign-ins: the daemon\'s secret store is locked.'] }
     expect(defaultSwitchLine(record)).toBe('On not a date, Studio 0.8.0 moved agents from inside Studio to the local server.')
@@ -197,7 +192,7 @@ describe('Remote servers: the rows', () => {
 
   it('the detail line: address, fingerprint, and Pairing open only on a row that can be paired', () => {
     expect(connectionDetail(row({}))).toBeNull()
-    expect(connectionDetail(row({ address: 'a', fingerprint: 'F', pairingOpen: true, action: 'connect' }))).toBe('a · F')
+    expect(connectionDetail(row({ address: 'a', fingerprint: 'F', pairingOpen: true }))).toBe('a · F')
     expect(connectionDetail(row({ address: 'a', fingerprint: 'F', pairingOpen: true, action: 'pair' }))).toBe('a · F · Pairing open')
     expect(connectionDetail(row({ address: 'a', fingerprint: 'F', version: '0.8.0' }))).toBe('a · F · v0.8.0')
   })
@@ -224,23 +219,6 @@ describe('Remote servers: the rows', () => {
   })
 })
 
-describe('the next-launch notices', () => {
-  it('a launch that runs another connection than the saved one says why, once', () => {
-    const view = (active: Partial<BackendSettingsView['active']>): BackendSettingsView => backend({ active: { mode: 'embedded', source: 'file', notices: [], ...active } })
-    expect(overrideLine(view({ source: 'env' }))).toBe('Inside Studio (legacy) because ADF_STUDIO_BACKEND is set.')
-    expect(overrideLine(view({ source: 'session', sessionReason: 'the daemon is older.' }))).toBe('Inside Studio (legacy) for this session only: the daemon is older.')
-    expect(overrideLine(view({ source: 'file' }))).toBeNull()
-  })
-
-  it('a mode saved for the next launch says so in one line; nothing for a one-launch override (multi-runtime.md §7.2)', () => {
-    const b = (source: BackendSettingsView['active']['source']) => backend({ active: { mode: 'local', source, notices: [] } })
-    const next = { id: 'embedded', name: 'Inside Studio (legacy)' }
-    expect(nextLaunchLine(b('file'), next)).toBe('Next launch: Inside Studio (legacy).')
-    expect(nextLaunchLine(b('file'), null)).toBeNull()
-    expect(nextLaunchLine(b('env'), next)).toBeNull()
-  })
-})
-
 describe('the Add dialog', () => {
   it('two choice cards side by side, each with its icon: Connect ("Connect to a remote agent server.") and Share ("Share this server.")', () => {
     expect(CONNECT_HELP).toBe('Connect to a remote agent server.')
@@ -255,8 +233,8 @@ describe('the Add dialog', () => {
     expect(html).toContain('>Share<')
     expect(html).toContain(SHARE_HELP)
     expect(html).not.toContain('disabled=""')
-    // Inside Studio (legacy): Share needs the local server.
-    expect(renderToStaticMarkup(<AddChoice share={{ available: false, reason: 'Remote access needs Local as the connection (Settings → Connections).' }} onConnect={noop} onShare={noop} />)).toContain('disabled=""')
+    // Share needs the local server.
+    expect(renderToStaticMarkup(<AddChoice share={{ available: false, reason: 'Studio is not connected to the local server yet.' }} onConnect={noop} onShare={noop} />)).toContain('disabled=""')
     expect(renderToStaticMarkup(<AddBar busy={false} message={null} onAdd={noop} />).match(/>Add</g)).toHaveLength(1)
   })
 

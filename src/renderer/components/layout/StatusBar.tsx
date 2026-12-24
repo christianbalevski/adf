@@ -310,7 +310,7 @@ export function StatusBar({ studioOnly = false, onNavigate }: { studioOnly?: boo
       // A partial stop (daemon mode) may leave agents running: their own state events say which.
       if (!agentsStopped(result)) return
     } catch (err) {
-      // The stop did not happen (daemon mode: not reached); main shows why. Keep what the window shows.
+      // The stop did not happen (the daemon was not reached); main shows why. Keep what the window shows.
       console.error('[StatusBar] Emergency stop failed:', err)
       return
     }

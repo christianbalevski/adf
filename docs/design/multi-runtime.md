@@ -2,9 +2,11 @@
 
 Status: implemented. Step 2 of [#149](https://github.com/christianbalevski/adf/issues/149) (phase 1 of [#148](https://github.com/christianbalevski/adf/issues/148)). Phases 1 to 4 (§10) are built; §13, §14, §15 and §16 record how they meet the code. Step 1 is [agent-windows.md](agent-windows.md).
 
+**Update 2026-12-23**: Inside Studio (legacy) is removed. `ConnectionsView.next`, the "Next launch" line, `CONNECTION_USE`, Run Inside Studio for This Session, `SESSION_BACKEND_ARG` and `relaunchEmbeddedForSession` are gone with it; `mode` in `studio-backend.json` is always written as `local`. The embedded side of the parity harness and `tests/parity/remote/` are gone too; each scenario's remote run is compared with its local run (`tests/parity/harness/parity-cases.ts`). §7.2 is a record.
+
 The key words MUST, MUST NOT, SHOULD, SHOULD NOT and MAY are used as in RFC 2119.
 
-Read with: [agent-windows.md](agent-windows.md) (window and session map, `ctxFor`), [settings-scopes.md](settings-scopes.md) (Connections page, runtime indicator, remote-mode rules), [remote-access.md](remote-access.md) (device tokens, pinning), [studio-backend.md](../guides/studio-backend.md) (the switch this design removes), [daemon-backend.md](daemon-backend.md) D5 (client sessions).
+Read with: [agent-windows.md](agent-windows.md) (window and session map, `ctxFor`), [settings-scopes.md](settings-scopes.md) (Connections page, runtime indicator, remote-mode rules), [remote-access.md](remote-access.md) (device tokens, pinning), [studio-backend.md](../guides/studio-backend.md) (user guide), [daemon-backend.md](daemon-backend.md) D5 (client sessions).
 
 ## 1. Scope
 
@@ -20,7 +22,7 @@ Read with: [agent-windows.md](agent-windows.md) (window and session map, `ctxFor
 - Per-agent sharing, access grants, client DIDs, the ledger ([#148](https://github.com/christianbalevski/adf/issues/148)). §11 says how this design leaves room for them.
 - Studio relaying messages between runtimes. Agents on different runtimes reach each other through their runtimes' mesh, as today (#148 open question 2).
 - Moving or copying an agent from one runtime to another.
-- Inside Studio (legacy) in the runtime set. It stays a whole-Studio mode (§7.2).
+- Inside Studio (legacy) in the runtime set. It stays a whole-Studio mode (§7.2). Removed 2026-12-23.
 - Any change to `adf` or the terminal app. Each `adf` command still targets one runtime (`--remote`, `ADF_REMOTE`, the `default` in `cli-remotes.json`). Nothing in this design requires Studio.
 
 ### 1.3 Terms
@@ -113,7 +115,7 @@ An owner who never adds another computer sees no change.
 - Each runtime keeps today's loops, with its own timers: the remote connector (2 s doubling to 30 s, `remote/connector.ts`), the client stream (`sse.ts`), the pinned-address check before the token (1 s, `verifyListenerLoop`).
 - `powerMonitor` `resume` runs each runtime's `onSystemResume`.
 - **Reconnect** on a `failed` runtime disposes its `RuntimeConnection` and creates a new one. Studio MUST NOT restart for it. Before the dispose, that runtime's windows keep their unsaved editor text as recovery copies (`stash-edits`, as `restartKeepingEdits` does today).
-- Run Inside Studio for This Session stays offered for `local` only, and restarts Studio (legacy, §7.2).
+- Run Inside Studio for This Session stays offered for `local` only, and restarts Studio (legacy, §7.2). Removed 2026-12-23.
 
 ### 3.5 Auth and token storage
 
@@ -165,7 +167,7 @@ A `local` channel that reads a runtime's state (a `local` entry with `reads`) is
 | Any | a runtime not in the set | Refused: "<id> is not connected." |
 
 - The handler is chosen per call: `(kind === 'remote' ? REMOTE_MODE_HANDLERS[ch] : undefined) ?? DAEMON_MODE_HANDLERS[ch]`, with `kind` from `RuntimeManager`. `ctx.mode` is that kind.
-- Pending (`DaemonModeUnavailableError`) handlers are unchanged.
+- Pending (`DaemonModeUnavailableError`) handlers are unchanged. (2026-12-23: there are no pending handlers any more; the error stays for steps a runtime cannot do, such as a native dialog for a remote runtime.)
 - The main window opens one agent at a time. Main records the runtime of the main window's open file (`mainOpenRuntime`). Opening an agent on another runtime first closes the open file on the previous runtime (`FILE_CLOSE`, tagged), as `useAdfFile.openFile` does within one runtime today.
 
 ### 4.4 `adf-file://`
@@ -178,7 +180,7 @@ A `local` channel that reads a runtime's state (a `local` entry with `reads`) is
 |---|---|
 | `CONNECTION_LIST` / `CONNECTION_CHANGED` | `ConnectionsView` gains `runtimes: RuntimeView[]` (`{id, kind, name, url, state}`, in the order of §3.1). `current` stays: the sender's runtime (agent window), else `local`. `next` names only a saved mode that differs from the running one (§7.2). |
 | `CONNECTION_ADD`, `REMOTE_PAIR_SUBMIT_CODE` | On success the connection is saved and connects (§3.3) |
-| `CONNECTION_USE {id}` | `local` or `embedded` only: saves the mode for the next launch (§7.2). Any other id: `not_found` |
+| `CONNECTION_USE {id}` | Removed 2026-12-23. `local` or `embedded` only: saves the mode for the next launch (§7.2). Any other id: `not_found` |
 | `CONNECTION_REMOVE {id}` | Disconnects and forgets (§3.3); no switch |
 | `RUNTIMES_MOVED` (new, `studio` push) | `{moves, replaced}`: ids that are the same computer under another id now, and ids that are another computer. Sent before the `CONNECTION_CHANGED` that follows (§17 item 10) |
 | `SETTINGS_SET` | `runtimeFleet` is merged per runtime and per field into what main holds (§17 item 10) |
@@ -308,6 +310,8 @@ Phase 4 deletes the switch-and-restart flow for every target, and `mode-switch.t
 
 ### 7.2 Inside Studio (legacy)
 
+Removed 2026-12-23 ([daemon-backend-tracker.md](daemon-backend-tracker.md#embedded-removal-pr-2)). As built in phase 4:
+
 - It stays where #171 put it: under Details in SimpleConnections, and in the Local row's More menu.
 - It is a whole-Studio mode. The embedded backend code stays; its removal is a later PR.
 - Choosing it (or the Local row while it runs) saves `mode`; the page shows "Next launch: <name>." with Restart (`ConnectionsView.next`). Studio does not restart and shows no switch dialog. The boot handover (`runBootHandover`) moves the credentials at the next launch, as it does today. Running agents are not carried across.
@@ -321,8 +325,8 @@ Phase 4 deletes the switch-and-restart flow for every target, and `mode-switch.t
 | `mode: local`, saved connections | `runtimeOrder` written (§3.1). Every saved connection connects, including ones paired with `adf pair` and never used by Studio |
 | `mode: remote`, `remote.name: X` | `mode: local`, `remote.name` removed, `runtimeOrder` written |
 | `mode: remote`, the `remote` slot | `mode: local`, `runtimeOrder` written |
-| `mode: embedded` | Unchanged |
-| `ADF_STUDIO_BACKEND=remote` | Read as `local` with the saved set; logged |
+| `mode: embedded` | Unchanged. Since 2026-12-23: the handover runs, then `mode: local` |
+| `ADF_STUDIO_BACKEND=remote` | Read as `local` with the saved set; logged. Since 2026-12-23 any value of the variable is ignored, with a log line |
 
 - The migration runs once, at the first launch of this version, before any connector, and writes atomically: `studio-client-settings.json` (§7.4, §7.5) first, then `studio-backend.json`.
 - On the first launch after migrating from `mode: remote`, This computer's daemon starts, with its agents set to start automatically, as on any launch.
@@ -429,7 +433,7 @@ Owner answers, 2026-10-20:
 
 1. **Upgrade autostart.** No hold. The first launch after migrating from `mode: remote` starts This computer's daemon and its autostart agents as on any launch (§7.3). No new daemon start option.
 2. **Adding connects.** A connection saved by Studio's **Add** or by `adf pair` joins the runtime set and connects at once. **Remove** disconnects and forgets it. There is no Paired state and no Connect button (§3.1, §6.5).
-3. **Embedded.** Phase 4 deletes the switch-and-restart flow and `mode-switch.ts` (§7.1). The Inside Studio (legacy) backend code stays until a later PR (§7.2).
+3. **Embedded.** Phase 4 deletes the switch-and-restart flow and `mode-switch.ts` (§7.1). The Inside Studio (legacy) backend code stays until a later PR (§7.2; done 2026-12-23).
 4. **Kill** is per runtime only (§6.2).
 5. **Order** is fixed: This computer first, then the remotes in the order added (§3.1).
 
@@ -441,7 +445,7 @@ Choices made where this design met the code. Each is the simplest option consist
 2. **Flag.** `ADF_MULTI_RUNTIME=1` puts every connection in `cli-remotes.json` into the runtime set, in local mode only. Without it the set is the primary runtime only. Phase 3 removes the flag.
 3. **Order.** Kept in memory for the launch: the primary first, then remotes in the order first seen, those seen together by `pairedAt`, then name (`runtimeOrder`, runtime-manager.ts). `studio-backend.json` is not written in phase 1; `runtimeOrder` is written from phase 3.
 4. **Scopes.** `REMOTE_PICKER_REQUEST` and `REMOTE_PICKER_RESPOND` are `runtime`: the request is tagged (§4.5) and the answer settles that runtime's picker. The reviewed `local` entries with `reads` and `MESH_FIREWALL_CHECK`, which reads This computer's firewall, stay `studio`. Counts: `runtime` 234 invoke and 17 push; `studio` 59 invoke, 11 push and 1 send; `aggregate` 4 push.
-5. **Studio calls outside the registrar.** The `studio` channels that main/index.ts, the Connections, remote-access, recovery, updater, spellcheck and orbital-cache code register go through `studio-ipc.ts`, which refuses a tag. `channel-map.test.ts` checks this. The embedded backend (ipc/index.ts) reads no tag; it never runs with a runtime set (§7.2).
+5. **Studio calls outside the registrar.** The `studio` channels that main/index.ts, the Connections, remote-access, recovery, updater, spellcheck and orbital-cache code register go through `studio-ipc.ts`, which refuses a tag. `channel-map.test.ts` checks this. The embedded backend (ipc/index.ts, removed 2026-12-23) reads no tag; it never runs with a runtime set (§7.2).
 6. **Preload.** A surface bound to a runtime other than `local` delivers its own tagged pushes and every untagged `studio` or `aggregate` push. It tells them apart with `RUNTIME_PUSH_CHANNELS` (src/shared/constants), which `channel-map.test.ts` keeps equal to the map. An agent window of This computer gets no `runtime=` in its page query, so it loads the URL it loaded before.
 7. **Notices.** `NoticeOwners` keys a notice by `<runtime id>
 <id>`, the plain id for the primary runtime. The `notify` list of `APPROVALS_CHANGED` holds these keys.

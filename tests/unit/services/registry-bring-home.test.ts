@@ -1,6 +1,5 @@
-// Characterization of Studio's AGENT_REGISTRY_BRING_HOME body (ipc/index.ts),
-// written against it before it moved into services/registry-bring-home.ts
-// (rule E1): copy the registry file into the agents folder under the first
+// Characterization of Studio's AGENT_REGISTRY_BRING_HOME
+// (services/registry-bring-home.ts): copy the registry file into the agents folder under the first
 // free name, strip identity, fresh config.id, config.name from the file name,
 // the app default provider when the model names none; built on a .partial,
 // nothing left behind on failure.

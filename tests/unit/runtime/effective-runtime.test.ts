@@ -113,7 +113,7 @@ describe('buildEffectiveRuntime', () => {
     const s = settings(baseSettings)
     const cfg = config({ include_base_prompt: false } as Partial<AgentConfig>)
     const snap = buildEffectiveRuntime({
-      host: 'studioForeground',
+      host: 'daemon',
       config: cfg,
       provider: createProvider(cfg, s, own),
       basePrompt: 'custom base',
@@ -128,7 +128,7 @@ describe('buildEffectiveRuntime', () => {
 
     // A key-less agent copy is filled with the app key by the host: borrowed.
     const borrowed = buildEffectiveRuntime({
-      host: 'studioBackground',
+      host: 'daemon',
       config: config(),
       provider: createProvider(config(), s, { ...own, apiKey: 'app-secret' }),
       basePrompt: DEFAULT_BASE_PROMPT,

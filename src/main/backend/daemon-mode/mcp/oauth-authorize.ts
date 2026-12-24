@@ -1,13 +1,11 @@
-import type { StudioBackendMode } from '../../../../shared/types/backend.types'
 import type { NotificationsSnapshot, PendingNotification } from '../../../../shared/types/ipc.types'
 
 /**
  * Interactive MCP OAuth sign-in for agents running in the daemon (design §6.1,
  * W1-B): after the owner approves `mcp_oauth_signin`, the daemon cannot open
  * a browser, so it raises an `mcp_oauth_authorize` request whose input
- * carries `authorize_url`. Embedded Studio opens the browser itself at that
- * point; so does Studio in daemon mode, without a click, the first time the
- * request shows up in an approvals snapshot (the snapshot carries no inputs:
+ * carries `authorize_url`. Studio opens the browser, without a click, the
+ * first time the request shows up in an approvals snapshot (the snapshot carries no inputs:
  * the URL is read from GET /approvals/input). The request stays listed until
  * the runtime settles it (the callback landed, or the flow ended), so the
  * page can be opened again from it.
@@ -21,12 +19,12 @@ import type { NotificationsSnapshot, PendingNotification } from '../../../../sha
  * only, the callback taken on this computer and handed to the daemon.
  */
 
-export const MCP_OAUTH_AUTHORIZE = 'mcp_oauth_authorize'
+const MCP_OAUTH_AUTHORIZE = 'mcp_oauth_authorize'
 /** Request ids and authorize URLs remembered. */
 const KEPT = 200
 
 export interface McpOAuthAuthorizeDeps {
-  mode: Exclude<StudioBackendMode, 'embedded'>
+  mode: 'local' | 'remote'
   /**
    * The request's raw input (GET /approvals/input): the broadcast snapshot
    * carries no inputs (approval-hub.ts B8).

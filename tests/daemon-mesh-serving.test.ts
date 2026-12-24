@@ -25,7 +25,6 @@ describe('daemon mesh serving', () => {
         agent.workspace.getAgentConfig(),
         agent.registry,
         agent.workspace,
-        agent.session,
         agent.executor,
       )
 

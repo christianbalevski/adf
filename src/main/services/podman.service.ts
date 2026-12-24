@@ -976,26 +976,6 @@ export class PodmanService extends EventEmitter {
     return (await this.computeUsers.others()).claims.get(name) ?? []
   }
 
-  /**
-   * Embedded Settings → Compute (IPC COMPUTE_LIST_CONTAINERS): listContainers()
-   * with `users`, the other live runtimes using each container, on the rows
-   * one claims, as the daemon-mode list has them (GET /compute/users). The
-   * Stop, Remove and Rebuild confirmations name them. A registry that cannot
-   * be read leaves the rows without `users` (logged).
-   */
-  async listContainersWithUsers(): Promise<ContainerSummary[]> {
-    const containers = await this.listContainers()
-    if (containers.length === 0) return containers
-    let claims: Map<string, string[]>
-    try {
-      claims = (await this.computeUsers.others()).claims
-    } catch (err) {
-      console.warn('[Compute] Could not read which other runtimes use the containers:', err instanceof Error ? err.message : err)
-      return containers
-    }
-    return containers.map((c) => (claims.get(c.name)?.length ? { ...c, users: claims.get(c.name)! } : c))
-  }
-
   isRunning(): boolean {
     return this.status === 'running'
   }
@@ -1170,11 +1150,6 @@ export class PodmanService extends EventEmitter {
   }
 
   /**
-   * Lifecycle phase of a managed container. In-flight bring-ups and recorded
-   * failures answer from memory; otherwise one inspect settles it and the
-   * answer is cached until an exec or lifecycle call observes a change.
-   */
-  /**
    * Whether the shared container was provisioned before (running or stopped).
    * Starting it then is local; creating it may download a machine image, a
    * base image and apt packages, which only first use should trigger.
@@ -1184,6 +1159,11 @@ export class PodmanService extends EventEmitter {
     return phase !== 'absent' && phase !== 'failed'
   }
 
+  /**
+   * Lifecycle phase of a managed container. In-flight bring-ups and recorded
+   * failures answer from memory; otherwise one inspect settles it and the
+   * answer is cached until an exec or lifecycle call observes a change.
+   */
   async containerPhase(name: string): Promise<ContainerPhaseInfo> {
     // Memory answers for every phase the service itself drove; only an
     // unknown or absent name pays for an inspect (absent is cheap to be wrong

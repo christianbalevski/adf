@@ -13,7 +13,6 @@ import { mcpEnvCredentialsOnly } from '../../shared/utils/mcp-config'
 import { removeMcpServerHome } from '../services/mcp-server-home'
 import { teardownRemovedLoopsOffline } from '../adf/loop-teardown'
 import { resolveDefaultProvider } from '../adf/apply-default-provider'
-import { templateFilePath } from '../adf/agent-templates'
 import { canProvisionWorkspaceIdentity, ensureWorkspaceIdentity, unlockWorkspaceEnvelopes } from './identity-provisioner'
 import { encrypt } from '../crypto/identity-crypto'
 import { envelopeFromAlgo } from '../crypto/envelope-crypto'
@@ -24,6 +23,7 @@ import type { LLMProvider } from '../providers/provider.interface'
 import { providerSelectionChanged } from '../providers/provider-selection'
 import {
   agentProviderKeySource,
+  lacksStoredAppKey,
   providerNeedsApiKey,
   resolveAgentProviderConfig,
   resolveEffectiveProviderConfig,
@@ -150,7 +150,7 @@ export interface RuntimeAuthRecovery {
 export interface RuntimeSettingsStore {
   get(key: string): unknown
   set?(key: string, value: unknown): void
-  /** Present on the full SettingsService; headless/daemon stores may omit it. */
+  /** Headless stores may omit it. */
   getOwnerIdentity?(): {
     getOwnerDid(): string
     getRuntimeDid(): string
@@ -181,7 +181,7 @@ export interface RuntimeServiceOptions {
   providerFactory?: RuntimeProviderFactory
   /**
    * Fallback prompts. Each start reads `globalSystemPrompt`, `toolPrompts`
-   * and `compactionPrompt` from `settings` (as Studio does at AGENT_START);
+   * and `compactionPrompt` from `settings`;
    * these apply only while the store has no value for the key.
    */
   basePrompt?: string
@@ -234,8 +234,8 @@ export interface RuntimeDocumentHoldOptions {
 }
 
 /**
- * An open document (design D4) as clients see it: Studio's FILE_OPEN answer.
- * `running` is embedded's `agentWasRunning`.
+ * An open document (design D4) as clients see it: Studio's FILE_OPEN answer
+ * (`running` is its `agentWasRunning`).
  */
 export interface RuntimeOpenDocumentInfo {
   agentId: string
@@ -302,8 +302,7 @@ export interface RuntimeTargetStatus extends RuntimeAgentStatus {
   sessionId?: string
   /**
    * A running agent's side loops and their display states (LoopPool.sideLoopStates):
-   * what embedded's re-attach answers, and what a client that starts
-   * watching mid-stream needs before each loop's next `state_changed`.
+   * what a client that starts watching mid-stream needs before each loop's next `state_changed`.
    */
   loopStates?: Record<string, DisplayAgentState>
   /**
@@ -348,9 +347,8 @@ export interface RuntimeAgentArchivedChatPage extends ArchivedChatPage {
 
 /**
  * Host lifecycle events, emitted as `'agent-lifecycle'` beside the raw
- * executor events (`'agent-event'`). Names and payloads are the background
- * agent manager's (BackgroundAgentEvent), so a client maps both hosts the
- * same way (design D5 `host` frames).
+ * executor events (`'agent-event'`). Names and payloads are those of
+ * BackgroundAgentEvent (design D5 `host` frames).
  *
  * - `agent_starting` → `agent_started` | `agent_start_failed`: one load.
  *   Concurrent loads of one file share one build and one pair of events.
@@ -361,7 +359,7 @@ export interface RuntimeAgentArchivedChatPage extends ArchivedChatPage {
  * - `agent_state_changed`: main's display state; `agent_loops_changed`: the
  *   number of inner loops mid-turn (background-event-mapping.ts).
  * - `trigger_error`: a trigger- or timer-dispatched turn failed. It follows an
- *   `error` agent event and `agent_state_changed` `error` (Studio's two hosts).
+ *   `error` agent event and `agent_state_changed` `error`.
  * - `startup_failed`: the startup turn (startAgent) failed.
  */
 export type RuntimeLifecycleEventType =
@@ -845,6 +843,10 @@ export class RuntimeReviewRequiredError extends Error {
 /** Echo origins kept for chats whose turn has not started yet. */
 const ECHO_ORIGINS_KEPT = 256
 
+/** How often loaded agents are checked for idle sessions, and how long a session is idle before its messages leave memory. */
+const IDLE_SWEEP_INTERVAL_MS = 60_000
+const IDLE_MEMORY_THRESHOLD_MS = 5 * 60_000
+
 export class RuntimeService extends EventEmitter {
   private readonly settings?: RuntimeSettingsStore
   private readonly providerFactory?: RuntimeProviderFactory
@@ -863,7 +865,7 @@ export class RuntimeService extends EventEmitter {
    */
   private readonly inFlightLoads = new Map<string, PendingRuntimeLoad>()
   private readonly agentLeases: AgentLeaseRegistry | null
-  /** Agents whose self-off teardown is running (re-entrancy guard, as Studio's handleAgentOff). */
+  /** Agents whose self-off teardown is running (re-entrancy guard of handleAgentOff). */
   private readonly offInProgress = new Set<string>()
   /** Renames waiting for the agent at that (canonical) path to unload: path → new name. */
   private readonly pendingRenames = new Map<string, string>()
@@ -880,7 +882,10 @@ export class RuntimeService extends EventEmitter {
   /** holder → when it last held a document (the TTL of holders without a session check). */
   private readonly holderSeen = new Map<string, number>()
   private holderSweep: ReturnType<typeof setInterval> | null = null
+  /** Runs while an agent is loaded. */
+  private idleSweep: ReturnType<typeof setInterval> | null = null
   private readonly documentHoldTtlMs: number
+  private childTemplatePath: (() => string | undefined) | null = null
 
   constructor(opts: RuntimeServiceOptions = {}) {
     super()
@@ -992,7 +997,7 @@ export class RuntimeService extends EventEmitter {
     const shouldEnforceReview = opts.enforceReviewGate ?? this.enforceReviewGate
     this.assertReviewGate(canonicalPath, shouldEnforceReview)
 
-    // Background-agent-manager parity: announced before the lease, so every
+    // Announced before the lease, so every
     // load the review gate admitted ends in agent_started or agent_start_failed.
     this.emitLifecycle(null, canonicalPath, 'agent_starting', {})
     const progress: { agentId: string | null } = { agentId: null }
@@ -1021,7 +1026,7 @@ export class RuntimeService extends EventEmitter {
 
     // A start on an open document assembles on its workspace and key cell
     // (D4): one handle on the file, and the key unlocked before the start
-    // reaches every consumer from the first connect, as Studio's captured key.
+    // reaches every consumer from the first connect.
     const doc = this.documents.get(canonicalPath) ?? null
     const workspace = doc ? doc.workspace : AdfWorkspace.open(canonicalPath)
     const writesBefore = doc?.configWrites ?? 0
@@ -1031,7 +1036,7 @@ export class RuntimeService extends EventEmitter {
       // Before any step writes the file: a second file with a loaded agent's
       // id would otherwise start its MCP servers and adapters only to be
       // refused. The lease was taken before the file was read: it names the
-      // agent now, as Studio's start does, and a copy of an agent another
+      // agent now, and a copy of an agent another
       // runtime runs (same id, another file) is refused (W5-D3).
       const fileConfig = workspace.getAgentConfig() as AgentConfig
       progress.agentId = fileConfig.id
@@ -1102,7 +1107,7 @@ export class RuntimeService extends EventEmitter {
       if (this.documents.get(canonicalPath) === doc && doc) built.setWorkspaceOwnership(false)
       assertSameProvider?.()
       if (checkedProvider) built.executor.confirmProviderValidation(checkedProvider)
-      // Studio's pickFresherConfig at install (config-freshness.ts): a config
+      // A config
       // write through the document while the build awaited reached the file
       // but no executor. The running agent adopts the file's config.
       if (doc && doc.configWrites !== writesBefore) {
@@ -1226,9 +1231,8 @@ export class RuntimeService extends EventEmitter {
   }
 
   /**
-   * Studio parity (FILE_OPEN, background start): an agent is named after its
-   * file, exactly as Studio does it. A rename waiting for this file is the
-   * one exception (Studio's FILE_OPEN keeps the pending name). Returns the
+   * An agent is named after its file, on open and on start. A rename waiting
+   * for this file is the one exception (it keeps the pending name). Returns the
    * name it replaced, or null. Logged to the console and the agent's adf_logs.
    */
   private adoptFileName(workspace: AdfWorkspace, config: AgentConfig, filePath: string): string | null {
@@ -1304,6 +1308,7 @@ export class RuntimeService extends EventEmitter {
       console.error(`[RuntimeService] Stopping ${managed.filePath ?? managed.id} failed; it is unloaded anyway:`, err)
     }
     this.agents.delete(managed.id)
+    if (this.agents.size === 0) this.stopIdleSweep()
     if (managed.filePath) this.filePathToAgentId.delete(managed.filePath)
     // Stop keeps a held document open on the same workspace (D4).
     const doc = this.documents.get(managed.filePath)
@@ -1341,6 +1346,7 @@ export class RuntimeService extends EventEmitter {
    */
   async shutdownAll(opts: { mode?: 'graceful' | 'immediate'; agentTimeoutMs?: number } = {}): Promise<void> {
     RuntimeGate.beginTeardown()
+    this.stopIdleSweep()
     // Never let a slow startup prevent existing agents, compute and host
     // processes from reaching teardown. Late builds still see the terminal
     // gate in registerAgent and dispose themselves when they eventually finish.
@@ -1415,8 +1421,8 @@ export class RuntimeService extends EventEmitter {
       // A provider built while its sealed key was locked is the stub: build the real one.
       if (lockedKeyProviders.has(managed.agent.executor.getProvider() as LLMProvider)) this.rebuildProviderAfterUnlock(managed)
       // Values the owner stored (or replaced) while locked were written
-      // plain: seal them now that the envelope is open (Studio parity with
-      // ensureWorkspaceIdentity's migration pass).
+      // plain: seal them now that the envelope is open (as
+      // ensureWorkspaceIdentity's migration pass does).
       try {
         const sealed = workspace.sealPlainRowsIntoEnvelopes()
         if (sealed > 0) console.log(`[RuntimeService] Sealed ${sealed} credential(s) stored while ${label} was locked`)
@@ -1598,7 +1604,7 @@ export class RuntimeService extends EventEmitter {
   /**
    * `opts.hasUserMessage`: a chat is queued behind this start (Studio's
    * AGENT_START from the home composer), so the startup turn skips the
-   * active-state greeting, as Studio's foreground start does.
+   * active-state greeting.
    */
   async startAgent(agentId: string, opts: { hasUserMessage?: boolean } = {}): Promise<boolean> {
     if (RuntimeGate.killing) throw new RuntimeLoopError(KILL_IN_PROGRESS_ERROR, 409, 'kill_in_progress')
@@ -1610,9 +1616,8 @@ export class RuntimeService extends EventEmitter {
     if (lifecycle !== 'running') {
       throw new RuntimeLoopError(`Cannot start ${managed.id}: the agent is ${lifecycle}. Start it again.`, 409, 'agent_not_running')
     }
-    // Studio parity: dispatch the startup turn fire-and-forget instead of
-    // blocking the caller on the agent's entire first LLM turn
-    // (BackgroundAgentManager fires it via process.nextTick and does not await).
+    // Dispatch the startup turn fire-and-forget instead of
+    // blocking the caller on the agent's entire first LLM turn.
     const startup = managed.agent.dispatchStartup(opts.hasUserMessage ? { hasUserMessage: true } : undefined)
     startup.catch((err) => {
       console.error(`[RuntimeService] Startup turn error for ${managed.id}: ${err instanceof Error ? err.stack ?? err.message : String(err)}`)
@@ -1932,7 +1937,7 @@ export class RuntimeService extends EventEmitter {
   // Start assembles on its workspace; stop keeps it open while it is held.
   //
   // Lease (W0-C): an open document takes no agent lease. Opening is not
-  // running, exactly as embedded Studio's FILE_OPEN takes none, so a file
+  // running, so a file
   // open in one runtime never blocks another runtime from starting it. A
   // start on the document takes the lease as every load does. What the lease
   // protects (one runtime writing a file while another runs it) is kept by
@@ -1952,6 +1957,15 @@ export class RuntimeService extends EventEmitter {
    */
   setDocumentHolderCheck(isLive: ((holder: string) => boolean) | null): void {
     this.holderCheck = isLive
+  }
+
+  /**
+   * The template file `sys_create_adf` children start from
+   * (AgentTemplatesService.childTemplatePath). Without it, or when it answers
+   * undefined, children get the code defaults.
+   */
+  setChildTemplatePath(resolve: () => string | undefined): void {
+    this.childTemplatePath = resolve
   }
 
   /** The settings store the runtime reads (review routes fall back to it when the HTTP API has none). */
@@ -2221,6 +2235,33 @@ export class RuntimeService extends EventEmitter {
     if (this.holderSweep) return
     this.holderSweep = setInterval(() => { void this.sweepDocumentHolders() }, Math.max(1000, Math.min(15_000, this.documentHoldTtlMs / 4)))
     this.holderSweep.unref?.()
+  }
+
+  private ensureIdleSweep(): void {
+    if (this.idleSweep) return
+    this.idleSweep = setInterval(() => { this.sweepIdleSessions() }, IDLE_SWEEP_INTERVAL_MS)
+    this.idleSweep.unref?.()
+  }
+
+  private stopIdleSweep(): void {
+    if (this.idleSweep) clearInterval(this.idleSweep)
+    this.idleSweep = null
+  }
+
+  /**
+   * Drop the in-memory messages of every idle loop of every loaded agent.
+   * The agents stay loaded and keep their triggers. Runs for any number of
+   * agents: one long-lived agent can hold most of the memory, and a release
+   * costs one read of its loop on the next turn.
+   */
+  private sweepIdleSessions(): void {
+    for (const managed of this.agents.values()) {
+      try {
+        managed.agent.loopPool.sweepIdle(IDLE_MEMORY_THRESHOLD_MS)
+      } catch (err) {
+        console.error(`[RuntimeService] Idle sweep failed for ${managed.filePath ?? managed.id}:`, err)
+      }
+    }
   }
 
   /**
@@ -2771,7 +2812,7 @@ export class RuntimeService extends EventEmitter {
    * gives `off` its hard-abort semantics.
    *
    * The state is not persisted into the .adf config; it mirrors the live
-   * fleet-map semantics (IPC MESH_SET_AGENT_STATE).
+   * fleet-map semantics (Studio's MESH_SET_AGENT_STATE).
    */
   setAgentDisplayState(agentId: string, state: AdfDisplayState): { agentId: string; success: true; state: AdfDisplayState } {
     const managed = this.requireAgent(agentId)
@@ -2879,7 +2920,6 @@ export class RuntimeService extends EventEmitter {
     const managed = target.managed
     const loopName = this.requireLoopName(managed, loop)
     if (loopName !== MAIN_LOOP) {
-      // Same reset Studio's clear does for an inner-loop tab (IPC DOC_CLEAR_CHAT).
       const runtime = managed.agent.loopPool.getRuntime(loopName)
       await managed.agent.workspace.forLoop(loopName).clearLoop({
         onCommitted: () => {
@@ -2896,7 +2936,7 @@ export class RuntimeService extends EventEmitter {
     await managed.agent.workspace.clearLoop({
       onCommitted: () => {
         managed.agent.session.reset()
-        // Same reset the Studio clear (ipc) and mesh resetAgentSession do:
+        // Same reset as mesh resetAgentSession:
         // without it the injected-file snapshot and context dedup hashes
         // survive the wipe and the cleared loop never re-receives mind/soul/
         // README context.
@@ -3048,7 +3088,7 @@ export class RuntimeService extends EventEmitter {
   async addAgentTimer(agentId: string, opts: RuntimeTimerMutationOptions): Promise<{ agentId: string; success: true; id: number }> {
     const target = this.requireTarget(agentId)
     // Absent = main. An unknown loop would persist a timer that fires into a
-    // stream that does not exist (same rule as Studio's timer add).
+    // stream that does not exist.
     const loop = opts.loop ? this.targetLoopName(target, opts.loop) : undefined
     const timer = await buildTimerMutation(opts)
     const id = target.workspace.addTimer(timer.schedule, timer.nextWakeAt, opts.payload, opts.scope ?? ['agent'], opts.lambda, opts.warm, opts.locked, loop)
@@ -3377,8 +3417,8 @@ export class RuntimeService extends EventEmitter {
 
   /**
    * Unlock the legacy whole-file password. The key lives in the file's one
-   * key cell, so a document and the runtime started on it share it (Studio's
-   * foreground key survives stop and start while the file stays open), and
+   * key cell, so a document and the runtime started on it share it (it
+   * survives stop and start while the file stays open), and
    * every session holding the document remembers it for its next open.
    */
   unlockAgentIdentityPassword(agentId: string, password: string, opts: { holder?: string } = {}): { agentId: string; success: true } {
@@ -3408,7 +3448,7 @@ export class RuntimeService extends EventEmitter {
 
   /**
    * Hand the agent's current derived key (null after a lock) to every other
-   * consumer, as Studio holds it from the start: MCP env, credential files and
+   * consumer: MCP env, credential files and
    * OAuth store, channel adapters, AdfCallHandler identity and signing, and
    * the mesh registration (AgentRuntimeBuilder.applyDerivedKey, which restarts
    * the adapters and MCP servers that needed the key and logs each restart).
@@ -3724,9 +3764,7 @@ export class RuntimeService extends EventEmitter {
    * re-snapshot rather than assume it saw everything.
    *
    * The buffer is found through the per-agent registry the umbilical lifecycle
-   * resource populates, so every host that uses `createUmbilicalResources`
-   * (daemon via AgentRuntimeBuilder, Studio background, Studio foreground) is
-   * served identically. Headless agents wire no umbilical resources and
+   * resource populates (AgentRuntimeBuilder). Headless agents wire no umbilical resources and
    * therefore always report `log_enabled: false`.
    */
   getAgentUmbilicalEvents(agentId: string, opts: { sinceSeq?: number; limit?: number } = {}): {
@@ -3857,7 +3895,7 @@ export class RuntimeService extends EventEmitter {
 
   /**
    * Studio's AGENT_START provider gate, for a client-initiated start (autostart
-   * skips it, as Studio's background starts do): `provider_missing` when the
+   * skips it): `provider_missing` when the
    * agent names a provider this runtime does not have, `provider_unconfigured`
    * when the provider's network check fails and its type needs a key it does
    * not have. A failing check of a provider that has its key carries no code.
@@ -3928,7 +3966,7 @@ export class RuntimeService extends EventEmitter {
     if (validation.valid) return { ok: true, provider }
     const store = this.providerSettings()
     const local = resolveAgentProviderConfig(config, workspace, derivedKey, store) ?? store.getProvider(config.model.provider)
-    const needsKey = !!local && !local.apiKey && providerNeedsApiKey(local.type)
+    const needsKey = !!local && !local.apiKey && (providerNeedsApiKey(local.type) || lacksStoredAppKey(local, store.getProvider(config.model.provider)))
     return {
       ok: false,
       error: validation.error || 'Provider not configured',
@@ -4039,9 +4077,9 @@ export class RuntimeService extends EventEmitter {
   }
 
   /**
-   * Studio's performAdfRename for a file no runtime runs. An open document is
+   * Rename a file no runtime runs. An open document is
    * closed for the move and reopened at the new path (envelopes unlocked
-   * again, key cell and holders kept), as Studio does with its open file.
+   * again, key cell and holders kept).
    */
   private renameAgentFileNow(filePath: string, newName: string): RuntimeFileRenameResult {
     const newPath = join(dirname(filePath), `${newName}.adf`)
@@ -4198,6 +4236,7 @@ export class RuntimeService extends EventEmitter {
     managed.hostAttachment = agent.attachHost(this.hostBindings(managed))
     this.wireCreateAdfCallbacks(managed)
     this.agents.set(id, managed)
+    this.ensureIdleSweep()
     if (filePath) this.filePathToAgentId.set(filePath, id)
     const ref = this.toRef(managed)
     // Per listener: a failing one (mesh registration) must not turn into a
@@ -4212,7 +4251,7 @@ export class RuntimeService extends EventEmitter {
   }
 
   /**
-   * The host side of one agent (Studio's foreground/background host bindings):
+   * The host side of one agent:
    * raw executor and trigger events out as 'agent-event', display state,
    * trigger errors and lifecycle out as 'agent-lifecycle', the agent's own
    * `off`, and config changes. Paths are read from `managed` at event time, so
@@ -4279,8 +4318,8 @@ export class RuntimeService extends EventEmitter {
     if (managed.agent.profile !== 'daemon') {
       try { managed.agent.workspace.insertLog('error', 'runtime', 'trigger_error', eventType, message.slice(0, 200)) } catch { /* non-fatal */ }
     }
-    // What Studio's hosts show: the foreground sends an `error` AGENT_EVENT,
-    // the background manager puts the agent's display state in `error`.
+    // Two signals: an `error` event for the open chat, and the agent's display
+    // state `error` for every other view.
     const errorEvent: AgentExecutionEvent = { type: 'error', payload: { error: message }, timestamp: Date.now() }
     this.emitSafely('agent-event', { agentId: managed.id, filePath: managed.filePath, event: errorEvent } satisfies RuntimeAgentEvent)
     if (managed.display.state !== 'error') {
@@ -4292,8 +4331,7 @@ export class RuntimeService extends EventEmitter {
 
   /**
    * The agent set its own display state to `off` (a tool, a lambda, an
-   * approval, the owner's state change): stop and unload it, as Studio's
-   * handleAgentOff does. The mesh registration goes with the unload.
+   * approval, the owner's state change): stop and unload it. The mesh registration goes with the unload.
    */
   private handleAgentOff(managed: ManagedRuntimeAgent): void {
     if (this.offInProgress.has(managed.id) || this.agents.get(managed.id) !== managed) return
@@ -4385,7 +4423,7 @@ export class RuntimeService extends EventEmitter {
    * A running agent's config as its file holds it. A tool that writes the
    * file itself (mcp_install, mcp_uninstall, npm_install, npm_uninstall) does
    * not pass through onConfigChanged, nor does another process writing the
-   * file (the CLI, embedded Studio), so the cached copy can be behind the
+   * file (the CLI, an older Studio), so the cached copy can be behind the
    * file: handed out with the file's revision, a client saved it back over
    * the change (an installed MCP server missing from Studio, then gone from
    * the file). Those tools apply their own runtime effects (connect,
@@ -4456,14 +4494,8 @@ export class RuntimeService extends EventEmitter {
       return resolveDefaultProvider(providers, this.settings?.get('defaultProviderId') as string | undefined)
     }
     createAdfTool.getStudioTemplate = () => {
-      // The template children start from is a file in <userData>/templates,
-      // named by settings.childTemplateId. No id means the code defaults. The
-      // daemon never generates the shipped ones (Studio does), so a missing
-      // file means the code defaults too.
-      const id = this.settings?.get('childTemplateId')
-      if (typeof id !== 'string' || id === '') return undefined
-      const file = templateFilePath(id)
-      return existsSync(file) ? { filePath: file } : undefined
+      const filePath = this.childTemplatePath?.()
+      return filePath ? { filePath } : undefined
     }
   }
 
@@ -4681,8 +4713,7 @@ export class RuntimeService extends EventEmitter {
   }
 
   /**
-   * The prompt settings for a start, read now (Studio reads them at every
-   * AGENT_START): the settings store's value, else the constructor's.
+   * The prompt settings for a start, read now: the settings store's value, else the constructor's.
    */
   private currentPrompts(): AgentRuntimePrompts {
     const base = this.settings?.get('globalSystemPrompt')

@@ -10,8 +10,7 @@ import { MOCK_MODEL_ID, type MockLlm } from './mock-llm'
  * Fixture agents and the settings file every run starts from.
  *
  * Owner and runtime identity are fixed (`identity.fixture.json`: a test-only
- * owner phrase, runtime key and delegation, generated once with
- * SettingsService.ensureRuntimeIdentity; `safe:` values use the electron
+ * owner phrase, runtime key and delegation, generated once; `safe:` values use the electron
  * fake's safeStorage encoding). A backend that adopts the existing identity
  * prints `<did:owner>`/`<did:runtime>`; one that mints its own prints `<did#n>`.
  *
@@ -144,7 +143,7 @@ export function createFixtureAgents(env: ParityEnv, specs: readonly FixtureSpec[
 }
 
 /**
- * The settings file both backends read. Everything Studio would fetch from
+ * The settings file every backend reads. Everything Studio would fetch from
  * the network on its own (update checks, remote catalogs, provider probes)
  * is off; the mesh is off unless a scenario turns it on; the macOS menu bar
  * is off so one recording serves every OS. Native notifications keep their

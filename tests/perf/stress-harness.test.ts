@@ -4,8 +4,8 @@ import { dirname, join } from 'node:path'
 import { mkdirSync, writeFileSync } from 'node:fs'
 
 // Mock electron before any main-process imports are resolved.
-// The runtime transitively imports token-usage.service and settings.service
-// which require `electron.app` / `electron.safeStorage`.
+// The runtime's transitive imports may load it; the fake keeps their paths in a
+// temp folder.
 vi.mock('electron', () => {
   const dir = join(tmpdir(), `adf-harness-${process.pid}`)
   return {

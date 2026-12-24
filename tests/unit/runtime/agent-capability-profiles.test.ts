@@ -36,10 +36,8 @@ describe('agent capability profiles', () => {
     }
   })
 
-  it('identifies full profiles as requiring async teardown', () => {
-    for (const profileName of ['studioForeground', 'studioBackground', 'daemon'] as const) {
-      expect(profileHasAsyncTeardown(profileName)).toBe(true)
-      expect(isSyncSafeAgentProfile(profileName)).toBe(false)
-    }
+  it('identifies the full profile as requiring async teardown', () => {
+    expect(profileHasAsyncTeardown('daemon')).toBe(true)
+    expect(isSyncSafeAgentProfile('daemon')).toBe(false)
   })
 })

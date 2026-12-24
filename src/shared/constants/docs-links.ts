@@ -97,13 +97,11 @@ export const DOCS = {
   // Settings → Connections (docs/guides/studio-backend.md)
   backendConnection: guideUrl('studio-backend', 'connection'),
   backendAddConnection: guideUrl('studio-backend', 'add'),
-  backendSwitch: guideUrl('studio-backend', 'switch-the-backend'),
   backendUpgrade: guideUrl('studio-backend', 'upgrading-from-07x'),
   backendStatus: guideUrl('studio-backend', 'local-server-status'),
   backendLocalServer: guideUrl('studio-backend', 'local-server'),
   backendRemoteServers: guideUrl('studio-backend', 'remote-servers'),
   backendQuit: guideUrl('studio-backend', 'quit-studio'),
-  backendEmbedded: guideUrl('studio-backend', 'run-agents-inside-studio-when-the-daemon-does-not-work'),
   backendRemote: guideUrl('studio-backend', 'remote-computer'),
 
   // Remote access (Studio → Connections: Add → Share, Devices; the client side is Add → Connect)

@@ -1,106 +1,77 @@
-import { existsSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { existsSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { embeddedBackend as embeddedBase, type ParityBackend } from './backend'
+import type { ParityBackend } from './backend'
 import { DAEMON_BUNDLE, daemonBackend } from './daemon-backend'
 import { diffRendered, renderRecording } from './format'
-import { applyGapAllowlist } from './gaps'
 import { toGoldenForm } from './normalize'
-import { runScenario, type ParityScenario } from './scenario'
+import { runScenario, type ParityScenario, type RunOptions } from './scenario'
 
 /**
- * The two checks every domain scenario gets (README "Adding a scenario"),
- * as daemon.test.ts and embedded.test.ts run them for the core scenarios:
+ * The checks every domain scenario gets (README "Adding a scenario"):
  *
- * - embedded: stable across PARITY_RUNS and equal to its committed
- *   recording (`recordings/<name>.embedded.txt`);
- * - daemon (built bundle in a child process): indistinguishable from
- *   embedded after the named gaps of harness/gaps.ts, every gap listed for
- *   the scenario matching. Skipped without out/main/daemon.js
- *   (daemon.test.ts reports a missing or stale bundle).
+ * - local: Studio on the built daemon in a child process, stable across
+ *   PARITY_RUNS and equal to its committed recording
+ *   (`recordings/<name>.local.txt`);
+ * - remote: Studio in `mode: 'remote'` with the real remote connector, on the
+ *   same daemon behind a loopback proxy that acts as another machine
+ *   (daemon-backend.ts `remote: true`), compared with a local run. What
+ *   differs is committed as a line diff (`recordings/<name>.remote.diff`), so
+ *   a new difference between the two shows in review.
+ *
+ * Skipped without out/main/daemon.js (daemon.test.ts reports a missing or
+ * stale bundle).
  */
 
 const RUNS = Math.max(1, Number(process.env.PARITY_RUNS ?? 1))
 const BUNDLE = existsSync(DAEMON_BUNDLE)
-
-/**
- * Remote mode (W4-B): each scenario against Studio in `mode: 'remote'` on the
- * built daemon behind the remote-acting proxy (daemonBackend({ remote: true
- * })), compared with embedded after the named gaps, the remote-only ones
- * included. Skipped without out/main/daemon.js.
- */
-export function remoteParityCases(domain: string, scenarios: readonly ParityScenario[], opts: ParityCaseOptions = {}): void {
-  const wrap = opts.backend ?? ((b: ParityBackend) => b)
-  describe.skipIf(!BUNDLE)(`parity: ${domain}, remote backend (daemon behind a remote-acting proxy)`, () => {
-    for (const scenario of scenarios) {
-      it(`${scenario.name}: indistinguishable from embedded, apart from the named gaps`, async () => {
-        const embedded = await runScenario(scenario, wrap(embeddedBase))
-        const expected = renderRecording(toGoldenForm(embedded.normalized))
-        const remote = await runScenario(scenario, wrap(daemonBackend({ remote: true })), { tolerant: true })
-        const { unmatched } = applyGapAllowlist(scenario.name, remote.normalized, structuredClone(embedded.normalized), { daemon: remote.raw }, 'remote')
-        expect(unmatched, `gap entries that matched nothing in ${scenario.name} (fixed? remove them from harness/gaps.ts)`).toEqual([])
-        const actual = renderRecording(toGoldenForm(remote.normalized))
-        const diff = diffRendered(expected, actual, { expected: 'embedded', actual: 'remote (after gaps)' })
-        if (process.env.PARITY_DIFF_DIR) writeFileSync(join(process.env.PARITY_DIFF_DIR, `remote-${scenario.name}.diff`), diff)
-        expect(diff).toBe('')
-      }, 240_000)
-    }
-  })
-}
+const RECORDINGS = resolve(__dirname, '../recordings')
 
 export interface ParityCaseOptions {
   /**
-   * Wraps each backend of a run, for a domain whose scenarios need the
+   * Wraps the backend of a run, for a domain whose scenarios need the
    * machine set up before the backend boots (e.g. a loopback server whose
    * port the daemon child's fence must allow: it reads its ports at spawn).
-   * Applied to both backends alike.
    */
   backend?: (backend: ParityBackend) => ParityBackend
 }
 
-/**
- * `embeddedOnly`: scenarios the daemon side cannot drive yet (each names
- * why in its comment); they get the embedded check only.
- */
-export function parityCases(domain: string, scenarios: readonly ParityScenario[], embeddedOnly: readonly ParityScenario[] = [], opts: ParityCaseOptions = {}): void {
+/** One run in golden form (platform differences folded, harness/normalize.ts). */
+async function goldenText(scenario: ParityScenario, backend: ParityBackend, opts: RunOptions = {}): Promise<string> {
+  const { normalized } = await runScenario(scenario, backend, opts)
+  return renderRecording(toGoldenForm(normalized))
+}
+
+export function parityCases(domain: string, scenarios: readonly ParityScenario[], opts: ParityCaseOptions = {}): void {
   const wrap = opts.backend ?? ((b: ParityBackend) => b)
-  const embeddedBackend = wrap(embeddedBase)
-  describe(`parity: ${domain}, embedded backend`, () => {
-    for (const scenario of [...scenarios, ...embeddedOnly]) {
+  const runLocal = (scenario: ParityScenario): Promise<string> => goldenText(scenario, wrap(daemonBackend()))
+  /** The first local run of each scenario, shared with its remote comparison. */
+  const firstLocal = new Map<string, string>()
+
+  describe.skipIf(!BUNDLE)(`parity: ${domain}, local daemon (child process)`, () => {
+    for (const scenario of scenarios) {
       it(`${scenario.name}: stable and matches its recording`, async () => {
-        const texts: string[] = []
-        let first: Awaited<ReturnType<typeof runScenario>> | null = null
-        for (let i = 0; i < RUNS; i++) {
-          const result = await runScenario(scenario, embeddedBackend)
-          first ??= result
-          texts.push(result.text)
+        const first = await runLocal(scenario)
+        firstLocal.set(scenario.name, first)
+        for (let run = 1; run < RUNS; run++) {
+          expect(diffRendered(first, await runLocal(scenario), { expected: 'run 1', actual: `run ${run + 1}` })).toBe('')
         }
-        for (let i = 1; i < texts.length; i++) {
-          expect(diffRendered(texts[0], texts[i], { expected: 'run 1', actual: `run ${i + 1}` })).toBe('')
-        }
-        await expect(renderRecording(toGoldenForm(first!.normalized))).toMatchFileSnapshot(`../recordings/${scenario.name}.embedded.txt`)
-      }, 60_000 + RUNS * 30_000)
+        await expect(first).toMatchFileSnapshot(resolve(RECORDINGS, `${scenario.name}.local.txt`))
+      }, 60_000 + RUNS * 120_000)
     }
   })
 
-  describe.skipIf(!BUNDLE)(`parity: ${domain}, daemon backend (child process)`, () => {
+  describe.skipIf(!BUNDLE)(`parity: ${domain}, remote daemon (behind a remote-acting proxy)`, () => {
     for (const scenario of scenarios) {
-      it(`${scenario.name}: indistinguishable from embedded, apart from the named gaps`, async () => {
-        const embedded = await runScenario(scenario, embeddedBackend)
-        const expected = renderRecording(toGoldenForm(embedded.normalized))
+      it(`${scenario.name}: differs from local only as recorded`, async () => {
+        const local = firstLocal.get(scenario.name) ?? await runLocal(scenario)
         for (let run = 0; run < RUNS; run++) {
-          const daemon = await runScenario(scenario, wrap(daemonBackend()), { tolerant: true })
-          const { unmatched } = applyGapAllowlist(scenario.name, daemon.normalized, structuredClone(embedded.normalized), { daemon: daemon.raw })
-          expect(unmatched, `gap entries that matched nothing in ${scenario.name} (fixed? remove them from harness/gaps.ts)`).toEqual([])
-          const actual = renderRecording(toGoldenForm(daemon.normalized))
-          const diff = diffRendered(expected, actual, { expected: 'embedded', actual: 'daemon (after gaps)' })
-          // PARITY_DIFF_DIR=<dir>: each scenario's remaining diff, for triage.
-          if (process.env.PARITY_DIFF_DIR) writeFileSync(join(process.env.PARITY_DIFF_DIR, `${scenario.name}.diff`), diff)
-          expect(diff).toBe('')
+          // Tolerant: a call remote mode refuses is part of the difference, not a crash.
+          const remote = await goldenText(scenario, wrap(daemonBackend({ remote: true })), { tolerant: true })
+          await expect(`${diffRendered(local, remote, { expected: 'local', actual: 'remote' })}\n`)
+            .toMatchFileSnapshot(resolve(RECORDINGS, `${scenario.name}.remote.diff`))
         }
       }, 120_000 + RUNS * 120_000)
     }
   })
-
-  remoteParityCases(domain, scenarios, opts)
 }

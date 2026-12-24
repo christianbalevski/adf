@@ -1,18 +1,17 @@
+import { existsSync } from 'node:fs'
 import Database from 'better-sqlite3'
 import { describe, expect, it } from 'vitest'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { listAdapterCredentialFiles, listMcpCredentialFiles, listProviderCredentialFiles } from '../../../src/main/services/credential-list-files'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
-import { embeddedBackend } from '../harness/backend'
+import { DAEMON_BUNDLE, daemonBackend } from '../harness/daemon-backend'
 import { MOCK_PROVIDER_ID } from '../harness/fixtures'
 import { runScenario, type ParityScenario } from '../harness/scenario'
 
 /**
- * Handler-level tests for the Studio IPC handlers whose bodies W1-D moved
- * into shared modules (E1). Each scenario drives `registerAllIpcHandlers`
- * through the parity harness's fake `ipcMain`, so the handler wiring in
- * ipc/index.ts (argument mapping, which workspace, cache side effects) is
- * exercised end to end, not only the extracted function.
+ * Handlers for provider tests, credential lists, envelopes, attestations and
+ * claiming, driven through Studio's IPC on the built daemon: argument mapping,
+ * which open file is meant, and what ends up in the file.
  */
 
 type Res = Record<string, unknown>
@@ -144,10 +143,10 @@ const claimPasswordFile: ParityScenario = {
   },
 }
 
-describe('parity: W1-D moved handlers through registerAllIpcHandlers', () => {
+describe.skipIf(!existsSync(DAEMON_BUNDLE))('parity: credential, envelope and claim handlers', () => {
   for (const scenario of [providerAndLists, envelopeAndAttestations, claimPasswordFile]) {
     it(scenario.name, async () => {
-      await runScenario(scenario, embeddedBackend)
+      await runScenario(scenario, daemonBackend(), { tolerant: true })
     }, 120_000)
   }
 })

@@ -40,8 +40,7 @@ const KEY_ARG = String.raw`(?:['"]([A-Za-z][\w.-]*)['"]|([A-Z][A-Z0-9_]*)\b)`
 /**
  * Settings stores are reached as `settings`, `settingsStore`, `settingsRef`,
  * `store` or `identitySettings` (with any `this.` / `opts.` / `deps.` prefix):
- * SettingsService, FileSettingsStore and the narrow store interfaces handed
- * to services. `readAppSetting` / `writeAppSetting` are Studio main's helpers.
+ * FileSettingsStore and the narrow store interfaces handed to services. `readAppSetting` / `writeAppSetting` are Studio main's helpers.
  */
 const STORE_ACCESS = new RegExp(String.raw`(?:^|[^\w$])(?:settings|settingsStore|settingsRef|store|identitySettings)\??\.(?:get|set|delete)\(\s*` + KEY_ARG, 'g')
 const APP_SETTING_HELPER = new RegExp(String.raw`\b(?:readAppSetting|writeAppSetting)\(\s*` + KEY_ARG, 'g')
@@ -223,16 +222,13 @@ describe('settings key classes', () => {
         if (settingsKeyClass(key) !== 'client') backendReads.push(`${rel}: ${key}`)
       }
     }
-    // The Studio-host parts of ipc/index.ts: OS notifications, the menu bar and
-    // notification reveal.
-    const ipc = readFileSync(join(ROOT, 'src', 'main', 'ipc', 'index.ts'), 'utf8')
-    const hostParts = ['createNativeNotifierPlatform', 'getMenuBarSnapshot', 'handleMenuBarAction', 'sendReveal', 'focusMainWindow']
-      .map((name) => functionBody(ipc, name))
-    hostParts.push(...ipc.split('\n').filter((line) => /menuBar|nativeNotifier/.test(line)))
-    // The notification switches both hosts read through (embedded and daemon mode).
-    hostParts.push(functionBody(readFileSync(join(ROOT, 'src', 'main', 'runtime', 'native-notifier.ts'), 'utf8'), 'notificationPreferences'))
+    // The Studio-host parts: the menu bar (daemon-mode/index.ts reads through the client store) and the notification switches.
+    const hostParts = [
+      readFileSync(join(ROOT, 'src', 'main', 'backend', 'daemon-mode', 'index.ts'), 'utf8').replace(/\bclientSettings\b/g, 'settings'),
+      functionBody(readFileSync(join(ROOT, 'src', 'main', 'runtime', 'native-notifier.ts'), 'utf8'), 'notificationPreferences'),
+    ]
     for (const part of hostParts) {
-      for (const key of settingsReads(part)) if (settingsKeyClass(key) !== 'client') backendReads.push(`src/main/ipc/index.ts: ${key}`)
+      for (const key of settingsReads(part)) if (settingsKeyClass(key) !== 'client') backendReads.push(`Studio host: ${key}`)
     }
     expect(backendReads).toEqual([])
     expect(settingsReads(hostParts.join('\n'))).toEqual(expect.arrayContaining(['nativeNotificationsEnabled', 'finishedNotificationsEnabled', 'inAppNotificationsEnabled', 'notificationPreviewsEnabled', 'menuBarEnabled']))

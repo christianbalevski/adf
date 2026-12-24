@@ -121,7 +121,7 @@ describe('remote-variant channels: the daemon-side picker (§9.3)', () => {
     const before = electronStub.calls.length
     expect((await invoke(IPC.FILE_OPEN, { filePath: SERVER_FILE })).success).toBe(true)
     expect(electronStub.calls.slice(before).filter((c) => c.api === 'app.addRecentDocument')).toEqual([])
-    // Kept under remote mode's own key, which a switch to embedded leaves behind (W5-D3).
+    // Kept under remote mode's own key, not in This computer's recentFiles (W5-D3).
     expect(handle.clientSettings.get('remoteRecentFiles')).toContain(SERVER_FILE)
     expect(handle.clientSettings.get('recentFiles') ?? []).not.toContain(SERVER_FILE)
   })
@@ -280,7 +280,7 @@ describe('remote-unsupported channels: each shows its sentence, never a raw erro
     const text = JSON.stringify(answer ?? null)
     const boxes = electronStub.calls.slice(before).filter((c) => c.api === 'dialog.showMessageBox').map((c) => JSON.stringify(c.args[0]))
     const shown = [text, ...boxes].join('\n')
-    expect(shown).not.toMatch(/not available in daemon mode yet|W4-B|HTTP \d{3}|Unknown agent/)
+    expect(shown).not.toMatch(/is not available \(|HTTP \d{3}|Unknown agent/)
     expect(shown).toMatch(/daemon host|daemon's machine|on adf\.example\.test|remote (ADF )?daemon|on its machine|on that host|on the server|remote server/i)
   })
 

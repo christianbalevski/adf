@@ -5,10 +5,8 @@
  * Two backings implement the shared `McpOAuthStore` contract
  * (mcp-oauth.types.ts):
  *
- *  - `AppSettingsOAuthStore` — the Studio "signed-in" source of truth. Every
- *    server's record lives in ONE safeStorage-encrypted settings secret,
- *    `mcpOauthCredentials`, shaped `Record<serverName, McpOAuthRecord>`.
- *    App stores are keyed by the Settings registration NAME, so two
+ *  - `DaemonAppOAuthStore` — the app-level "signed-in" source of truth, in the
+ *    daemon's secret backend. App stores are keyed by the Settings registration NAME, so two
  *    registrations of one URL hold separate sign-ins; `forServer(name)` is the
  *    McpOAuthStore view of one server (URL-bound like the agent store).
  *  - `AgentKeystoreOAuthStore` — the per-agent sealed copy. One
@@ -16,17 +14,15 @@
  *    `mcp:<serverName>:oauth`, so the grant travels with the `.adf` and a
  *    daemon with a provisioned runtime key can connect + refresh.
  *
- * `captureOAuthToAgent` is the hybrid glue: on attach, the Settings-level
- * record is copied and sealed into the agent keystore (mirrors
- * captureCredentialFile in mcp-credential-files.ts).
+ * On attach, the app-level record is copied and sealed into the agent keystore
+ * (AgentRuntimeBuilder).
  *
  * Security invariants (design doc): sealed at rest on BOTH backings — never
  * plaintext in `mcpServers` / `adf-settings.json` / the `.adf` config; the
  * blob joins the getAll()/http-api redaction rails; no token value is logged.
  *
- * Electron-free: the app store receives a SettingsService, the agent store an
- * AdfWorkspace-shaped handle — both injected, so this module is usable from
- * Studio, the daemon builder, and tests.
+ * Electron-free: the app store receives a secret backend, the agent store an
+ * AdfWorkspace-shaped handle, both injected.
  */
 import { createHash, randomBytes } from 'crypto'
 import type {
@@ -62,10 +58,10 @@ function assertRecordUrlBinding(record: McpOAuthRecord, requestedUrl: string, co
   }
 }
 
-/** The single safeStorage secret key holding every server's OAuth record. */
+/** The settings key where an older Studio (0.8.x and older) kept every server's OAuth record; the handover moves it. */
 export const MCP_OAUTH_SETTINGS_KEY = 'mcpOauthCredentials'
 
-/** Blob shape stored under MCP_OAUTH_SETTINGS_KEY. */
+/** Records keyed by server name. */
 type OAuthBlob = Record<string, McpOAuthRecord>
 
 /**
@@ -138,74 +134,6 @@ function applyInvalidateScope(
     delete next.tokens
   }
   return isEmptyRecord(next) ? undefined : next
-}
-
-/** Structural slice of SettingsService the app store depends on. */
-export interface OAuthSettingsHandle {
-  getSecret(key: string): string | null
-  secretStatus(key: string): 'absent' | 'ok' | 'locked'
-  setSecret(key: string, value: string): void
-  delete(key: string): void
-  /** Why a secret cannot be stored right now, or null (SettingsService.secretWriteRefusal). */
-  secretWriteRefusal(): string | null
-}
-
-/**
- * App-level (Studio) store. The sign-in source of truth: one safeStorage
- * secret holds every server's record, keyed by server name. Reads parse the
- * blob; writes merge one server's record and rewrite the whole blob.
- */
-export class AppSettingsOAuthStore implements McpAppOAuthStore, OAuthRecordAccess {
-  constructor(private readonly settings: OAuthSettingsHandle) {}
-
-  private readBlob(forUpdate = false): OAuthBlob {
-    const raw = this.settings.getSecret(MCP_OAUTH_SETTINGS_KEY)
-    if (!raw) {
-      // Plaintext consent permits new secrets, but does not unlock old ones.
-      // An update must merge every server's record, never replace locked ciphertext.
-      if (forUpdate && this.settings.secretStatus(MCP_OAUTH_SETTINGS_KEY) === 'locked') {
-        throw new Error('Cannot store MCP OAuth tokens: the existing sign-ins are locked. Restore OS keychain access before changing them.')
-      }
-      return {}
-    }
-    try {
-      const parsed = JSON.parse(raw)
-      return parsed && typeof parsed === 'object' ? (parsed as OAuthBlob) : {}
-    } catch {
-      // A corrupt blob is treated as empty rather than crashing
-      // connect — the user re-signs in. Never logs the value.
-      return {}
-    }
-  }
-
-  private writeBlob(blob: OAuthBlob): void {
-    // Guard BEFORE writing: tokens are stored encrypted with the OS keychain,
-    // or as plain text only when the user chose that for every Studio secret
-    // (secret-storage-policy.ts). Anything else fails plainly.
-    const refusal = this.settings.secretWriteRefusal()
-    if (refusal) throw new Error(`Cannot store MCP OAuth tokens. ${refusal}`)
-    if (Object.keys(blob).length === 0) {
-      this.settings.delete(MCP_OAUTH_SETTINGS_KEY)
-      return
-    }
-    this.settings.setSecret(MCP_OAUTH_SETTINGS_KEY, JSON.stringify(blob))
-  }
-
-  readRecord(key: string): McpOAuthRecord | undefined {
-    return this.readBlob()[key]
-  }
-
-  writeRecord(key: string, record: McpOAuthRecord | undefined): void {
-    const blob = this.readBlob(true)
-    if (record) blob[key] = record
-    else if (key in blob) delete blob[key]
-    else return
-    this.writeBlob(blob)
-  }
-
-  forServer(serverName: string): McpOAuthStore {
-    return serverOAuthView(this, serverName)
-  }
 }
 
 /**
@@ -459,7 +387,7 @@ export class DaemonAppOAuthStore implements McpAppOAuthStore, OAuthRecordAccess 
     return serverOAuthView(this, serverName)
   }
 
-  /** Every record as Studio's `mcpOauthCredentials` blob (handover to embedded mode). */
+  /** Every record, by server name (the handover compares them with Studio's `mcpOauthCredentials`). */
   exportBlob(): OAuthBlob {
     const blob: OAuthBlob = {}
     for (const key of this.listServers()) {
@@ -566,7 +494,7 @@ export class AgentKeystoreOAuthStore implements McpOAuthStore {
       if (this.keystore.getIdentityRow(this.purpose) != null) {
         throw new Error(
           `MCP OAuth token for "${this.purpose}" exists in the keystore but the credentials envelope is ` +
-          'locked in this runtime — open the agent in ADF Studio once, or provision a daemon runtime key.',
+          'locked in this runtime — make the owner identity available (adf identity restore or adf identity unlock) and open the agent once.',
         )
       }
       return undefined
@@ -603,43 +531,4 @@ export class AgentKeystoreOAuthStore implements McpOAuthStore {
     if (next) this.sealAndHide(JSON.stringify(next))
     else this.keystore.deleteIdentity(this.purpose)
   }
-}
-
-/**
- * Capture-on-attach: read the Settings-level record of one server (the app
- * store's `forServer(name)` view) and seal a copy into the agent keystore
- * (mirrors captureCredentialFile). This is the hybrid glue — a Studio sign-in
- * becomes a portable, daemon-capable agent grant. Returns false (no-op) when
- * the app store holds nothing for the server.
- */
-export async function captureOAuthToAgent(
-  appStore: McpOAuthStore,
-  agentStore: AgentKeystoreOAuthStore,
-  serverUrl: string,
-): Promise<boolean> {
-  const record = await appStore.get(serverUrl)
-  if (!record) return false
-  // Stamp the pinned url onto the sealed copy so the agent keystore (which is
-  // keyed by server NAME) can refuse to hand this token back for a different
-  // endpoint. The app record is already stamped at mint; re-stamp defensively.
-  await agentStore.save(serverUrl, { ...record, serverUrl: canonicalizeServerUrl(serverUrl) })
-  return true
-}
-
-/**
- * Connect-path store selection (documented convention for sub-task D).
- *
- * Prefer the AGENT-sealed store whenever an agent context exists: it is
- * portable (travels with the `.adf`) and daemon-capable (refresh runs from any
- * runtime with a provisioned key), and on a locked envelope its `get` fails
- * plainly with the actionable sign-in message — which IS the desired
- * daemon-without-a-key behavior. Fall back to the app-level Studio store only
- * when there is no agent context (e.g. a Settings-only registration test).
- */
-export function resolveOAuthStoreForConnect(opts: {
-  agentStore?: AgentKeystoreOAuthStore
-  /** The app store's view of this server (`forServer(name)`). */
-  appStore?: McpOAuthStore
-}): McpOAuthStore | undefined {
-  return opts.agentStore ?? opts.appStore
 }

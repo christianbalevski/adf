@@ -142,9 +142,6 @@ export class MdnsService extends EventEmitter {
    */
   private readonly hiddenToken = randomBytes(6).toString('hex')
 
-  /** True iff we've successfully published our own service record. */
-  isAnnouncing(): boolean { return this.published !== null }
-
   /** True while the published record carries remote access. */
   isAnnouncingRemote(): boolean { return this.published !== null && this.announcedRemote }
 

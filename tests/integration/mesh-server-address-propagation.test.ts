@@ -36,7 +36,7 @@ describe('MeshServer → MeshManager address propagation', () => {
     })
     const mesh = new MeshManager([dir])
     mesh.enableMesh()
-    mesh.registerServableAgent(filePath, agent.workspace.getAgentConfig(), agent.registry, agent.workspace, agent.session, agent.executor)
+    mesh.registerServableAgent(filePath, agent.workspace.getAgentConfig(), agent.registry, agent.workspace, agent.executor)
 
     const settingsStub = { get: (k: string) => (k === 'meshPort' ? OVERRIDE_PORT : undefined) }
     const server = new MeshServer(new CodeSandboxService(), settingsStub)

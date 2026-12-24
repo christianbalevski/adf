@@ -123,16 +123,6 @@ function preAppendedLoopSeq(dispatch: AdfEventDispatch | AdfBatchDispatch): numb
   const data = event?.data as { loop_seq?: number } | undefined
   return typeof data?.loop_seq === 'number' ? data.loop_seq : undefined
 }
-/** True when a chat dispatch was already echoed into the sender's UI log
- *  (chat panel optimistic append) — those skip the trigger_message event.
- *  Chat from anywhere else (fleet command bar) must emit it, or an open
- *  loop panel never shows the owner's message. */
-function isEchoedChat(dispatch: AdfEventDispatch | AdfBatchDispatch | null): boolean {
-  if (!dispatch) return false
-  const event = 'event' in dispatch ? dispatch.event : dispatch.events[0]
-  if (!event || event.type !== 'chat') return false
-  return (event.data as ChatEventData)?.echoed === true
-}
 const MSG_TOOLS = new Set(['msg_send', 'agent_discover', 'msg_list', 'msg_read', 'msg_update'])
 /**
  * Crash-recovery record for the turn in flight. Agent-global for MAIN (the key
@@ -769,7 +759,7 @@ export class AgentExecutor extends EventEmitter {
   // Suspend flow: pause loop and wait for owner decision
   private pendingSuspend: { resolve: (resume: boolean) => void } | null = null
 
-  // Task lifecycle callbacks (set by IPC layer after construction)
+  // Task lifecycle callbacks (set by the assembler after construction)
   onToolCallIntercepted?: (tool: string, args: string, taskId: string, origin: string, systemScopeHandled?: boolean) => void
   onTaskCreated?: (task: import('../../shared/types/adf-v02.types').TaskEntry) => void
   onTaskCompleted?: TaskCompletedFn
@@ -980,7 +970,7 @@ export class AgentExecutor extends EventEmitter {
   }
 
   /**
-   * Per-request context token breakdown (pull IPC). Expensive figures (system
+   * Per-request context token breakdown (pulled by clients). Expensive figures (system
    * prompt, tool schemas) come from the builder caches — warmed on demand when
    * no turn has run yet — so a read never re-tokenizes a warm executor.
    * Dynamic-instruction and message figures are cheap and computed per read.
@@ -1402,7 +1392,7 @@ export class AgentExecutor extends EventEmitter {
    *  files ({{mind.md}} etc.) and re-injects system prompt / dynamic
    *  instructions into the loop on the next turn. Called internally by
    *  loop_clear/compaction, and externally when the loop is wiped outside the
-   *  executor (UI Clear button, mesh resetAgentSession) — without it the
+   *  executor (UI Clear button) — without it the
    *  dedup hashes and file snapshots survive the wipe, so the cleared loop
    *  never receives the context entries again and the system prompt keeps
    *  stale injected-file content. */
@@ -2069,7 +2059,7 @@ export class AgentExecutor extends EventEmitter {
   }
 
   /**
-   * Resolve a pending suspend. Called from the IPC handler.
+   * Resolve a pending suspend (RuntimeService.resolveAgentSuspend).
    * @param resume true = resume (→ active), false = shut down (→ off)
    */
   resolveSuspend(resume: boolean): void {
@@ -2163,7 +2153,7 @@ export class AgentExecutor extends EventEmitter {
    * Hand the turn loop back to itself for a follow-up dispatch (interrupt
    * restart, unconsumed interrupt, queued-trigger drain).
    *
-   * process.nextTick keeps the successor ahead of macrotasks like IPC handlers.
+   * process.nextTick keeps the successor ahead of macrotasks like HTTP handlers.
    * The successor's slot is claimed HERE — synchronously, inside the current
    * turn's finally block — so it is already held when the current turn's own
    * slot is released one microtask later. Without that overlap the nextTick
@@ -2551,11 +2541,9 @@ export class AgentExecutor extends EventEmitter {
       // the history the notice rides on.
       if (opts?.recoveryNotice) this.addRuntimeNotice(opts.recoveryNotice)
       // Skip trigger_message event on interrupt restart — the renderer already has the message.
-      // Chat triggers skip it ONLY when the sending UI echoed the message
-      // itself (chat panel); fleet-bar chat has no echo and must emit.
       if (this._skipNextTriggerEvent || skipTriggerMessage) {
         this._skipNextTriggerEvent = false
-      } else if (eventType !== 'chat' || !isEchoedChat(dispatch)) {
+      } else {
         const attachments = Array.isArray(triggerContent) ? attachmentsOf(triggerContent) : []
         this.emitTriggerMessage(dispatch.turnId, {
           type: 'trigger_message',
@@ -3179,7 +3167,7 @@ export class AgentExecutor extends EventEmitter {
                 is_error: false
               })
               // Studio UI depends on the immediate task-reference result — keep
-              // the IPC event. But do NOT emit a synthetic umbilical
+              // the event. But do NOT emit a synthetic umbilical
               // tool.completed here: the call is only QUEUED, not finished.
               // Emit tool.started only (in-flight); the real execution on
               // approval emits the authoritative tool.completed/tool.failed
@@ -4435,7 +4423,7 @@ export class AgentExecutor extends EventEmitter {
 
   /**
    * Run the next queued trigger — uses process.nextTick so it runs before
-   * macrotasks like IPC handlers (e.g. AGENT_INVOKE from user input).
+   * macrotasks like HTTP handlers (e.g. a chat from the user).
    * Skips stale inbox notifications where all messages were already handled.
    */
   private drainPendingTriggers(): void {
@@ -4455,7 +4443,7 @@ export class AgentExecutor extends EventEmitter {
    * Write a failed turn into the loop so it survives a file switch / reload.
    *
    * The `error` event this accompanies lives only in renderer memory: a loop
-   * that failed while its file was not in the foreground rehydrated as a bare
+   * that failed while no client had its file open rehydrated as a bare
    * trigger with no response — a silent no-op where the owner saw an error
    * bubble for their own messages. The row is read back as an `error` display
    * entry (loop-parser TURN_ERROR_MARKER) and is model-visible like any other
@@ -4550,7 +4538,7 @@ export class AgentExecutor extends EventEmitter {
         this._recoveryTimer = setTimeout(fire, 5_000)
         return
       }
-      // Leave `error` through the normal path so the background manager and
+      // Leave `error` through the normal path so RuntimeService and
       // the UI see the agent go live again instead of silently running a turn
       // while the fleet view still shows it red.
       if (recoveringFromError) this.setState('idle')
@@ -4871,7 +4859,7 @@ export class AgentExecutor extends EventEmitter {
 
   /**
    * Why new input cannot go to this loop's model, or null. Chat boundaries
-   * (HTTP, Studio IPC) refuse such input instead of sending it without its
+   * (the HTTP API) refuse such input instead of sending it without its
    * attachments.
    */
   mediaInputError(content: readonly ContentBlock[] | undefined): string | null {
@@ -6266,7 +6254,7 @@ export class AgentExecutor extends EventEmitter {
    * path, so the chat panel can skip the document re-read for writes that did
    * not touch it. Returns `{}` when the target is not determinable — the
    * renderer then refreshes exactly as it always did. Paths only: the write's
-   * `content` must never ride across IPC.
+   * `content` must never ride along.
    */
   private documentTargets(name: string, input: unknown): ToolCallResultTargets {
     const targetPaths = deriveToolTargetPaths(name, input)
@@ -6297,7 +6285,7 @@ export class AgentExecutor extends EventEmitter {
   private emitRuntimeEvent(eventType: string, payload: Record<string, unknown>): void {
     try {
       // Stamp the executor's own agent id explicitly. Resolvers driven from an
-      // IPC/HTTP callback (resolveHilTask/resolveAsk/resolveSuspend) run with no
+      // HTTP callback (resolveHilTask/resolveAsk/resolveSuspend) run with no
       // withSource scope, so the async-local agent id is null and the event
       // would otherwise be dropped by the per-agent bus.
       emitUmbilicalEvent({ event_type: eventType, agentId: this.config.id, loop: this.umbilicalLoop(), payload })
@@ -6364,7 +6352,7 @@ export class AgentExecutor extends EventEmitter {
         //    which writes through workspace.writeFile → file.written).
         //  - inter_agent_message: covered by message.received / message.sent /
         //    message.queued, emitted from the workspace inbox/outbox choke point
-        //    (this executor type is UI-only and emitted from ipc/index.ts, not here).
+        //    (this executor type is UI-only and not emitted here).
         //  - trigger_message: the turn it initiates is observable via
         //    turn.completed; message-driven triggers are covered by message.received.
         //  - loop_seq: a renderer bookkeeping stamp (which adf_loop row already
@@ -6873,7 +6861,6 @@ export class AgentExecutor extends EventEmitter {
       const message: LLMMessage = { role: 'user', content }
       this.session.addMessage(message, undefined, { skipLoop: isPreAppendedDispatch(chat), seq: preAppendedLoopSeq(chat) })
       this.session.flushToLoop()
-      if (isEchoedChat(chat)) continue
       const attachments = Array.isArray(content) ? attachmentsOf(content) : []
       this.emitTriggerMessage(chat.turnId, {
         type: 'trigger_message',
@@ -6894,9 +6881,9 @@ export class AgentExecutor extends EventEmitter {
   private replayQueuedChats(): boolean {
     const next = this.pendingChats.shift()
     if (!next) return false
-    // Only chat the sending UI echoed skips the replay's trigger event — a
-    // fleet-bar or daemon chat still needs it to reach the panel.
-    this._skipNextTriggerEvent = isEchoedChat(next)
+    // The replay raises the chat's trigger event; only the session that sent it
+    // skips it (echoOrigin).
+    this._skipNextTriggerEvent = false
     this.scheduleReentrantTurn(next)
     return true
   }

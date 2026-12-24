@@ -3,8 +3,7 @@
  * Studio channels that take a file path and work on an agent file that is
  * neither open nor running — the clone dialog's table list, "set model" on a
  * fleet card, and the credential, attach and detach actions of the MCP,
- * adapter and provider settings pages. Embedded Studio opens a temporary
- * workspace for these (e.g. ipc/index.ts MCP_CREDENTIAL_SET); so does this.
+ * adapter and provider settings pages. These open a temporary workspace.
  *
  * When the file is loaded in this daemon, every operation goes to the
  * RuntimeService method the /agents/:id route uses, so a running agent sees

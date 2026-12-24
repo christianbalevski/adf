@@ -43,7 +43,7 @@ async function standUp(handle: string, port: number, opts: { blockList?: string[
   const did = agent.workspace.getDid()!
   const mesh = new MeshManager([dir])
   mesh.enableMesh()
-  mesh.registerServableAgent(filePath, agent.workspace.getAgentConfig(), agent.registry, agent.workspace, agent.session, agent.executor)
+  mesh.registerServableAgent(filePath, agent.workspace.getAgentConfig(), agent.registry, agent.workspace, agent.executor)
 
   const settingsStub = { get: (k: string) => (k === 'meshPort' ? port : undefined) }
   const server = new MeshServer(new CodeSandboxService(), settingsStub)

@@ -6,7 +6,7 @@ import { openApi } from './runtime-api'
 /**
  * W3-F: saving over the revision an editor last saw, and what the editor does
  * when someone else wrote in between. Shared by the editor tabs and the
- * config panel, in both backends (Studio main answers the same shapes).
+ * config panel.
  *
  * A refused save is a conflict only when the text the edit was based on is
  * no longer what is there. When it still is, only the revision moved (a
@@ -32,8 +32,8 @@ export type SaveOutcome =
 
 /**
  * `baseContent`: the text the edit started from; `sent`: the text saved.
- * An answer without a conflict counts as saved (embedded answers that way
- * for a save it did not refuse, and an older backend never refuses).
+ * An answer without a conflict counts as saved (an older daemon never
+ * refuses).
  */
 export function classifySave(answer: SaveAnswer, baseContent: string, sent: string): SaveOutcome {
   const conflict = answer?.conflict

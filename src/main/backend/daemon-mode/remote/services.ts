@@ -26,7 +26,7 @@ export interface RemoteServices {
 }
 
 /** Uploads may take long on a slow link; the daemon's own body limit ends a runaway one. */
-export const UPLOAD_TIMEOUT_MS = 30 * 60_000
+const UPLOAD_TIMEOUT_MS = 30 * 60_000
 
 export function uploadFile(fetchImpl: typeof fetch) {
   return async (client: DaemonClient, path: string, query: Record<string, string>, file: string, onProgress?: (sent: number, total: number) => void): Promise<Response> => {

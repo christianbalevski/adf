@@ -13,12 +13,12 @@ import { reviewSummaryKeys } from './file-handlers'
  * Templates (Settings > Agent templates, the home composer's picker) in
  * daemon mode: the daemon's /templates routes over the same AgentTemplatesService
  * and the same `<userData>/templates` folder (daemon/template-routes.ts).
- * Each answer has the shape of the embedded handler's service call
- * (src/main/ipc/index.ts, adf/agent-templates.ts), refusals included: the
+ * Each answer has the shape of the service's own
+ * (adf/agent-templates.ts), refusals included: the
  * service's `{ success: false, error }` sentence travels as the route's
  * `error` and comes back as it was.
  *
- * As embedded, templates are listed and edited without the owner identity;
+ * Templates are listed and edited without the owner identity;
  * accepting a template's review needs it (409 identity_not_ready, its
  * sentence is the answer).
  */
@@ -80,7 +80,7 @@ export const TEMPLATE_HANDLERS: DaemonHandlerTable = {
   },
 
   /**
-   * Local mode: into the OS trash, as embedded (shell.trashItem), so the file
+   * Local mode: into the OS trash (shell.trashItem), so the file
    * is in the Recycle Bin / Trash and restores to the templates folder. The
    * daemon has no OS trash and moves a deleted template into
    * `<userData>/templates-trash`, so Studio trashes the file itself, on the
@@ -132,7 +132,7 @@ export const TEMPLATE_HANDLERS: DaemonHandlerTable = {
     }
   },
 
-  // Local mode: the folder is on this machine (shell, as embedded). Remote: the path as text.
+  // Local mode: the folder is on this machine (shell). Remote: the path as text.
   [IPC.TEMPLATE_REVEAL]: async (ctx, _event, args?: { id?: string }) => {
     const list = await listTemplates(ctx)
     if (ctx.mode === 'remote') {
@@ -218,9 +218,9 @@ export const TEMPLATE_HANDLERS: DaemonHandlerTable = {
   /**
    * The native multi-select picker and the reads stay in Studio main (the
    * files are on this machine in either mode); each picked file goes to the
-   * daemon as raw bytes (PUT /templates/:id/files/raw), which names it as
-   * embedded does (base name, numbered past a taken one). As embedded, every
-   * file is checked before the first is written: not a file, or larger than
+   * daemon as raw bytes (PUT /templates/:id/files/raw), which names it by its
+   * base name, numbered past a taken one. Every file is checked before the
+   * first is written: not a file, or larger than
    * 25 MB, refuses the whole batch.
    */
   [IPC.TEMPLATE_ADD_FILES]: async (ctx, _event, args?: { id?: string }) => {
@@ -228,7 +228,7 @@ export const TEMPLATE_HANDLERS: DaemonHandlerTable = {
     if (!isSafeId(id)) return { success: false, error: 'Unknown template.' }
     try {
       const client = await ctx.ready()
-      // The template must exist before the picker opens (embedded checks the file first).
+      // The template must exist before the picker opens.
       await client.request('GET', `/templates/${enc(id)}`)
       const win = BrowserWindow.getFocusedWindow() ?? undefined
       const picked = win
@@ -236,7 +236,7 @@ export const TEMPLATE_HANDLERS: DaemonHandlerTable = {
         : await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'] })
       if (picked.canceled || picked.filePaths.length === 0) return { success: false, error: 'Cancelled' }
 
-      // Whole batch or nothing, as embedded's addFiles: the daemon plans every
+      // Whole batch or nothing: the daemon plans every
       // name (numbering, reserved seed names, size, non-files) before any upload.
       const items = await Promise.all(picked.filePaths.map(async (host) => {
         const name = basename(host)
@@ -276,7 +276,7 @@ export const TEMPLATE_HANDLERS: DaemonHandlerTable = {
     }
   },
 
-  // Embedded answers needsReview: false for a missing template and for any failure.
+  // A missing template and any failure answer needsReview: false.
   [IPC.TEMPLATE_CHECK_REVIEW]: async (ctx, _event, args?: { id?: string }) => {
     if (!args?.id) return { needsReview: false }
     try {

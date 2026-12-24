@@ -1,0 +1,81 @@
+--- local
++++ remote
+@@ line 5 @@
+    args: []
+    result:
+      backupConfirmed: false
+-     hasMnemonic: true
++     hasMnemonic: false
+      legacyOwnerDids: []
+      legacyRuntimeDids: []
+      mnemonicLocked: false
+  …
+  2. invoke adf:identity:owner:reveal-mnemonic  [pushes 0→0]
+    args: []
+    result:
+-     mnemonic: "crouch response spend essay print head alert hello fresh captain float rich"
++     mnemonic: null
++     reason: "A remote ADF daemon never sends its owner seed phrase to another machine. The ADF CLI shows the phrase once, when `adf identity new` creates it on the server, and has no command to show it again."
+  3. invoke adf:identity:owner:confirm-backup  [pushes 0→0]
+    args: []
+    result:
+-     success: true
++     error: "The owner identity of a remote ADF daemon is changed on its machine: run `adf identity restore` (the same owner) or `adf identity import` (another owner) there. Studio does not send a seed phrase to another machine."
++     success: false
+  4. invoke adf:identity:owner:status  [pushes 0→0]
+    args: []
+    result:
+-     backupConfirmed: true
+-     hasMnemonic: true
++     backupConfirmed: false
++     hasMnemonic: false
+      legacyOwnerDids: []
+      legacyRuntimeDids: []
+      mnemonicLocked: false
+  …
+          -
+            type: "separator"
+          -
+-           enabled: true
++           enabled: false
+            label: "Open Daemon Log"
+          -
+            enabled: false
+-           label: "ADF daemon: connecting…"
++           label: "ADF daemon: Connecting to the remote ADF daemon at http://127.0.0.1:<REMOTE_PROXY_PORT>…"
+  #2 Menu.setApplicationMenu:
+    -
+      -
+  …
+          -
+            type: "separator"
+          -
+-           enabled: true
++           enabled: false
+            label: "Open Daemon Log"
+  
+  ## llm requests (0)
+  …
+    ownerDidSeedDerived: true
+    ownerEncPublicKey: "6PZOUEhZ3xzk8dz7OlcCQ2ot9aXbGI2eHbWzFJZNxkc="
+    ownerMnemonic: "safe:cGFyaXR5LXNhZmU6Y3JvdWNoIHJlc3BvbnNlIHNwZW5kIGVzc2F5IHByaW50IGhlYWQgYWxlcnQgaGVsbG8gZnJlc2ggY2FwdGFpbiBmbG9hdCByaWNo"
+-   ownerSeedBackupConfirmed: true
++   ownerSeedBackupConfirmed: false
+    providerChecksEnabled: false
+    providers:
+      -
+  …
+  
+  ## state: leases/clients/<pid:this-process>.json
+  clients/<pid:this-process>.json:
+-   controlUrl: "http://127.0.0.1:<DAEMON_PORT>"
++   controlUrl: "http://127.0.0.1:<REMOTE_PROXY_PORT>"
+    endpoint: "<lease-endpoint:studio-client>"
+    hostname: "<hostname>"
+    kind: "studio-client"
+    machineId: "<machine-id>"
+-   mode: "local"
++   mode: "remote"
+    pid: "<pid:this-process>"
+    runtimeId: "<lease-runtime-id:studio-client>"
+    settingsPath: "<ROOT>/user-data/adf-settings.json"

@@ -6,16 +6,15 @@ import { grantLocalOpen } from './backend/local-open-grants'
 import { recentFilesKey as recentFilesKeyFor, RUNTIME_RECENT_FILES_KEY } from '../shared/constants/client-settings-keys'
 import { ACCELERATORS } from '../shared/constants/keyboard-shortcuts'
 
-/** What the menu reads and writes: `recentFiles` (SettingsService, or the client settings in daemon mode), `remoteRecentFiles` in remote mode. */
+/** What the menu reads and writes: `recentFiles` (the client settings), `remoteRecentFiles` in remote mode. */
 export interface MenuSettings {
   get(key: string): unknown
   set(key: string, value: unknown): void
 }
 
 /**
- * Daemon mode only (design §8.1): Help gains "Open daemon log", and while
- * the backend is not connected a status line and "Reconnect". Embedded mode
- * never sets it, so its menu is unchanged.
+ * Help's daemon items (design §8.1): "Open daemon log", and while the daemon
+ * is not connected a status line and "Reconnect".
  */
 export interface DaemonMenuOptions {
   /** The daemon's log file; null when the daemon runs on another machine. */
@@ -27,20 +26,12 @@ export interface DaemonMenuOptions {
   openLog: () => void
   reconnect: () => void
   /**
-   * After a failed launch (no daemon this session), while `launchFailed`
-   * says so: "Run Inside Studio for This Session" (Studio restarts in
-   * embedded mode for one launch).
-   */
-  useEmbeddedForSession?: () => void
-  launchFailed?: () => boolean
-  /**
    * A remote primary (tests only, DaemonModeDeps.mode): recent files are
    * paths on the daemon's machine. They are not added to the OS recent
    * documents (the Windows shell may contact a UNC host), not checked for
    * existence here, and never granted as files of this computer
    * (local-open-grants.ts) (W4-B review). They are kept under their own
-   * client key, `remoteRecentFiles`, which the boot handover into embedded
-   * leaves behind (W5-D3).
+   * client key, `remoteRecentFiles` (W5-D3).
    */
   remoteRecents?: boolean
   /**
@@ -181,7 +172,7 @@ function getRecentFiles(): string[] {
   return Array.isArray(raw) ? raw.filter((p): p is string => typeof p === 'string') : []
 }
 
-/** Call once at startup with the shared SettingsService, before any windows open. */
+/** Call once at startup with the client settings, before any windows open. */
 export function initApplicationMenu(settings: MenuSettings, daemon: DaemonMenuOptions | null = null): void {
   settingsRef = settings
   daemonMenu = daemon
@@ -323,7 +314,7 @@ export function buildApplicationMenu(): void {
           click: () => sendMenuAction('open-file')
         },
         { label: 'Open Recent', submenu: openRecentSubmenu },
-        // Agent windows exist in daemon mode only (agent-windows.md §9).
+        // Agent windows need the daemon client, which sets daemonMenu at boot (agent-windows.md §9).
         ...(daemonMenu
           ? [{
               label: 'Open in New Window',
@@ -417,7 +408,7 @@ export function buildApplicationMenu(): void {
     {
       role: 'help',
       submenu: [
-        // Above Documentation: daemon mode's items follow Documentation (tests/parity/harness/gaps.ts).
+        // Above Documentation: the daemon's items follow it.
         { label: 'Keyboard Shortcuts', click: () => sendMenuAction('show-shortcuts') },
         {
           label: 'ADF Studio Documentation',
@@ -439,8 +430,6 @@ function daemonHelpItems(): Electron.MenuItemConstructorOptions[] {
 export function daemonHelpTemplate(options: DaemonMenuOptions): Electron.MenuItemConstructorOptions[] {
   const logFile = options.logFile()
   const problem = options.problem()
-  const useEmbedded = options.useEmbeddedForSession
-  const failed = !!problem && options.launchFailed?.() === true
   const runtimes = options.runtimes?.() ?? []
   if (runtimes.length > 1) {
     // §6.6: a status line for each runtime that is down, named; Reconnect acts on it, a submenu of names for more than one.
@@ -452,7 +441,6 @@ export function daemonHelpTemplate(options: DaemonMenuOptions): Electron.MenuIte
       ...down.map((r) => ({ label: `${r.name}: ${r.problem!.replace(/^ADF daemon: /, '')}`, enabled: false })),
       ...(reconnectable.length === 1 ? [{ label: 'Reconnect', toolTip: reconnectable[0].name, click: () => reconnectable[0].reconnect() }] : []),
       ...(reconnectable.length > 1 ? [{ label: 'Reconnect', submenu: reconnectable.map((r) => ({ label: r.name, click: () => r.reconnect() })) }] : []),
-      ...(failed && useEmbedded ? [{ label: 'Run Inside Studio for This Session', click: () => useEmbedded() }] : []),
     ]
   }
   return [
@@ -460,6 +448,5 @@ export function daemonHelpTemplate(options: DaemonMenuOptions): Electron.MenuIte
     { label: 'Open Daemon Log', enabled: logFile !== null, click: () => options.openLog() },
     ...(problem ? [{ label: problem, enabled: false }] : []),
     ...(problem && options.canReconnect() ? [{ label: 'Reconnect to the ADF Daemon', click: () => options.reconnect() }] : []),
-    ...(failed && useEmbedded ? [{ label: 'Run Inside Studio for This Session', click: () => useEmbedded() }] : []),
   ]
 }

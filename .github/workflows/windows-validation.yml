@@ -42,8 +42,6 @@ jobs:
           npx vitest run
           tests/unit/adf-database-create-collision.test.ts
           tests/unit/adf-database-wal-cleanup.test.ts
-          tests/unit/ipc/file-create-handler.test.ts
-          tests/unit/ipc/file-create-recovery.test.ts
           tests/unit/renderer/file-operation-errors.test.ts
           tests/unit/tools/sys-create-adf-collision.test.ts
           tests/unit/agent-templates-instantiate.test.ts

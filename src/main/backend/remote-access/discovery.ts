@@ -1,7 +1,3 @@
-import { randomBytes } from 'node:crypto'
-import { MdnsService } from '../../services/mdns-service'
-import { TailnetDiscovery } from '../../services/tailnet-discovery'
-import { DEFAULT_DAEMON_PORT } from '../../cli/daemon-url'
 import { checkRemoteDaemonUrl } from '../../../shared/utils/remote-backend-url'
 import type { NetworkPeer } from '../../../shared/types/remote-access.types'
 import type { RemoteDiscoveryEntry, RemoteDiscoveryUpdate } from '../../../shared/types/remote-access-ipc.types'
@@ -9,15 +5,9 @@ import type { RemoteDiscoveryEntry, RemoteDiscoveryUpdate } from '../../../share
 /**
  * Settings → Connections, the Not paired rows
  * (docs/design/remote-access.md §5.1, §9.1; settings-scopes.md §5.1): the ADF computers with remote
- * access on, read from the one discovery feed of this computer, the same
- * feed the mesh peer list reads:
- *
- * - local mode: the ADF daemon's (GET /network/peers, re-read on its
- *   `peers_changed` push);
- * - embedded mode: Studio's own mesh mDNS service while it runs, else
- *   InProcessPeerFeed;
- * - remote mode: InProcessPeerFeed (the remote daemon's network is not
- *   this computer's).
+ * access on, read from the one discovery feed of this computer, the ADF
+ * daemon's, which the mesh peer list reads too (GET /network/peers, re-read
+ * on its `peers_changed` push).
  *
  * Runs only while the section is open (start/stop). Nothing here sees or
  * sends a token.
@@ -33,8 +23,6 @@ export interface PeerFeed {
   subscribe(listener: () => void): () => void
   /** Why the feed is limited (mDNS not available), or null. */
   problem(): string | null
-  /** The Discovered list closed: an in-process feed may stop its browser. */
-  release?(): void
 }
 
 export interface DiscoveryDeps {
@@ -100,7 +88,6 @@ export class RemoteDiscovery {
     this.timer = null
     this.unsubscribe?.()
     this.unsubscribe = null
-    this.feed?.release?.()
     this.feed = null
     this.peers = []
     this.log.log('[Remote access] Stopped looking for ADF computers')
@@ -150,7 +137,6 @@ export class RemoteDiscovery {
     const feed = this.deps.feed()
     if (feed !== this.feed) {
       this.unsubscribe?.()
-      this.feed?.release?.()
       this.feed = feed
       this.unsubscribe = feed ? feed.subscribe(() => this.refresh()) : null
     }
@@ -190,96 +176,5 @@ export class DaemonPeerFeed implements PeerFeed {
   /** The daemon pushed `peers_changed` (remote_access topic). */
   changed(): void {
     for (const listener of this.listeners) listener()
-  }
-}
-
-/**
- * This process's feed when no ADF daemon serves one (embedded and remote
- * mode): the process's mesh mDNS service when it runs (one browser per
- * process), else its own browse-only service and tailnet hello sweep,
- * stopped when the list closes or the mesh's service appears.
- */
-export class InProcessPeerFeed implements PeerFeed {
-  private own: MdnsService | null = null
-  private tailnet: TailnetDiscovery | null = null
-  private unavailable: string | null = null
-  private attached: MdnsService | null = null
-  private readonly listeners = new Set<() => void>()
-  private readonly onChange = (): void => { for (const listener of this.listeners) listener() }
-
-  constructor(private readonly opts: {
-    /** The process's mesh mDNS service, when it runs (embedded mode). */
-    mesh?: () => MdnsService | null
-    createMdns?: () => MdnsService
-    daemonPort?: number
-    log?: Pick<Console, 'log' | 'warn'>
-  } = {}) {}
-
-  async peers(opts: { waitMs?: number } = {}): Promise<NetworkPeer[]> {
-    const mesh = this.opts.mesh?.() ?? null
-    if (mesh) {
-      if (this.own) await this.stopOwn()
-      this.attach(mesh)
-      return mesh.peers()
-    }
-    if (!this.own) await this.startOwn()
-    this.attach(this.own)
-    const wait = Math.min(Math.max(opts.waitMs ?? 0, 0), 5_000)
-    if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
-    return this.own?.peers() ?? []
-  }
-
-  subscribe(listener: () => void): () => void {
-    this.listeners.add(listener)
-    return () => { this.listeners.delete(listener) }
-  }
-
-  problem(): string | null {
-    return this.unavailable
-  }
-
-  release(): void {
-    void this.stopOwn()
-    this.attach(null)
-  }
-
-  private attach(service: MdnsService | null): void {
-    if (this.attached === service) return
-    this.attached?.off('peers_changed', this.onChange)
-    this.attached = service
-    service?.on('peers_changed', this.onChange)
-  }
-
-  private async startOwn(): Promise<void> {
-    const service = this.opts.createMdns?.() ?? new MdnsService()
-    service.on('unavailable', ({ reason }: { reason: string }) => {
-      this.unavailable = 'mDNS is not available here. Tailnet computers are still listed; or enter an address.'
-      this.opts.log?.warn(`[Remote access] mDNS browse failed: ${reason}`)
-    })
-    // Browse only: nothing is announced from here.
-    await service.start({ announce: false, browse: true, port: 0, runtimeId: `studio-browse-${randomBytes(6).toString('hex')}` })
-    this.own = service
-    const port = this.opts.daemonPort ?? DEFAULT_DAEMON_PORT
-    this.tailnet = new TailnetDiscovery({
-      getPorts: () => [],
-      isTailnetEnabled: () => true,
-      getManualPeers: () => [],
-      getExistingRoute: () => undefined,
-      onPeer: () => {},
-      onExpire: () => {},
-      getDaemonPort: () => port,
-      onDaemon: (found) => service.upsertTailnetDaemon(found),
-      onDaemonSweep: (seen) => service.expireTailnetDaemons(seen),
-    })
-    this.tailnet.start()
-  }
-
-  private async stopOwn(): Promise<void> {
-    this.tailnet?.stop()
-    this.tailnet = null
-    const own = this.own
-    this.own = null
-    if (this.attached === own) this.attach(null)
-    if (own) await own.stop().catch(() => {})
   }
 }

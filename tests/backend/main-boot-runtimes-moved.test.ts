@@ -24,16 +24,16 @@ vi.mock('../../src/main/backend/connections', async (importOriginal) => {
   }
 })
 vi.mock('electron', async () => (await import('./main-boot-harness')).h.electron)
-vi.mock('../../src/main/ipc/index', async () => {
+vi.mock('../../src/main/runtime/runtime-service', async () => {
   const { h } = await import('./main-boot-harness')
-  h.calls.push('load ipc/index')
+  h.calls.push('load runtime-service')
   return {}
 })
 vi.mock('../../src/main/services/podman.service', async () => {
   const { h } = await import('./main-boot-harness')
   return { PodmanService: class { constructor() { h.calls.push('new PodmanService') } } }
 })
-vi.mock('../../src/main/ipc/orbital-cache', () => ({ registerOrbitalCacheHandlers: () => {} }))
+vi.mock('../../src/main/backend/orbital-cache', () => ({ registerOrbitalCacheHandlers: () => {} }))
 vi.mock('../../src/main/backend/edit-recovery', () => ({ registerEditRecoveryHandlers: () => {} }))
 vi.mock('../../src/main/utils/main-log-file', () => ({ installMainLogFile: () => null }))
 vi.mock('../../src/main/utils/stall-monitor', () => ({ startStallMonitor: () => null, stopStallMonitor: () => {} }))
@@ -43,7 +43,6 @@ vi.mock('../../src/main/services/app-updater.service', async () => {
   return { initAppUpdater: () => { h.calls.push('initAppUpdater') } }
 })
 vi.mock('../../src/main/services/spellcheck-dictionaries.service', () => ({ initSpellcheckDictionaries: () => {} }))
-vi.mock('../../src/main/runtime/sandbox-host', () => ({ shutdownSandboxHosts: () => {} }))
 vi.mock('../../src/main/backend/daemon-mode/connectors', () => ({
   localDaemonConnector: () => Object.assign(() => new Promise(() => {}), { logFile: null }),
   remoteDaemonConnector: () => Object.assign(() => new Promise(() => {}), { logFile: null }),
@@ -58,7 +57,6 @@ vi.mock('../../src/main/backend/daemon-process', async (importOriginal) => {
   return { ...actual, DaemonProcessController: Controller }
 })
 
-
 import { bootMain, h } from './main-boot-harness'
 import { IPC } from '../../src/shared/constants/ipc-channels'
 import type { ConnectionsView } from '../../src/shared/types/connection.types'
@@ -66,7 +64,6 @@ import type { ConnectionsView } from '../../src/shared/types/connection.types'
 h.state.userData = mkdtempSync(join(tmpdir(), 'adf-main-boot-'))
 process.env.ADF_USER_DATA_DIR = h.state.userData
 process.env.ADF_KEYCHAIN = '0'
-delete process.env.ADF_STUDIO_BACKEND
 delete process.env.ADF_INSTANCE
 const HOST_1 = { url: 'http://100.101.102.103:7385', fingerprint: 'ABCD-EFGH', deviceId: 'd1', label: 'l', pairedAt: '2026-10-18T10:00:00Z', hostName: 'host-1' }
 const remotesPath = join(h.state.userData, 'cli-remotes.json')

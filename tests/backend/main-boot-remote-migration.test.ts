@@ -13,16 +13,16 @@ import { join } from 'node:path'
 import { afterAll, expect, it, vi } from 'vitest'
 
 vi.mock('electron', async () => (await import('./main-boot-harness')).h.electron)
-vi.mock('../../src/main/ipc/index', async () => {
+vi.mock('../../src/main/runtime/runtime-service', async () => {
   const { h } = await import('./main-boot-harness')
-  h.calls.push('load ipc/index')
+  h.calls.push('load runtime-service')
   return {}
 })
 vi.mock('../../src/main/services/podman.service', async () => {
   const { h } = await import('./main-boot-harness')
   return { PodmanService: class { constructor() { h.calls.push('new PodmanService') } } }
 })
-vi.mock('../../src/main/ipc/orbital-cache', () => ({ registerOrbitalCacheHandlers: () => {} }))
+vi.mock('../../src/main/backend/orbital-cache', () => ({ registerOrbitalCacheHandlers: () => {} }))
 vi.mock('../../src/main/backend/edit-recovery', () => ({ registerEditRecoveryHandlers: () => {} }))
 vi.mock('../../src/main/utils/main-log-file', () => ({ installMainLogFile: () => null }))
 vi.mock('../../src/main/utils/stall-monitor', () => ({ startStallMonitor: () => null, stopStallMonitor: () => {} }))
@@ -32,7 +32,6 @@ vi.mock('../../src/main/services/app-updater.service', async () => {
   return { initAppUpdater: () => { h.calls.push('initAppUpdater') } }
 })
 vi.mock('../../src/main/services/spellcheck-dictionaries.service', () => ({ initSpellcheckDictionaries: () => {} }))
-vi.mock('../../src/main/runtime/sandbox-host', () => ({ shutdownSandboxHosts: () => {} }))
 vi.mock('../../src/main/backend/daemon-mode/connectors', () => ({
   localDaemonConnector: () => Object.assign(() => new Promise(() => {}), { logFile: null }),
   remoteDaemonConnector: () => Object.assign(() => new Promise(() => {}), { logFile: null }),
@@ -52,7 +51,6 @@ import { bootMain, fireReadyToShow, h } from './main-boot-harness'
 h.state.userData = mkdtempSync(join(tmpdir(), 'adf-main-boot-'))
 process.env.ADF_USER_DATA_DIR = h.state.userData
 process.env.ADF_KEYCHAIN = '0'
-delete process.env.ADF_STUDIO_BACKEND
 delete process.env.ADF_INSTANCE
 const AGENT_2 = '0d9e8f7a-6b5c-4d3e-9f21-0a9b8c7d6e5f'
 writeFileSync(join(h.state.userData, 'studio-backend.json'), JSON.stringify({ v: 1, mode: 'remote', keepDaemonRunning: false, remote: { url: null, token: null, allowInsecureHttp: false, name: 'host-1' } }))
@@ -70,7 +68,7 @@ const readJson = (name: string) => JSON.parse(readFileSync(join(h.state.userData
 
 it('remote mode becomes This computer with that connection in the set; windows and recents move to it; one notice', async () => {
   restore = await bootMain()
-  expect(h.calls).not.toContain('load ipc/index')
+  expect(h.calls).not.toContain('load runtime-service')
   expect(readJson('studio-backend.json')).toEqual({ v: 1, mode: 'local', keepDaemonRunning: false, remote: { url: null, token: null, allowInsecureHttp: false }, runtimeOrder: ['remote:host-1'] })
   expect(readJson('studio-client-settings.json')).toMatchObject({
     runtimeRecentFiles: { 'remote:host-1': ['/srv/agents/agent-2.adf'] },

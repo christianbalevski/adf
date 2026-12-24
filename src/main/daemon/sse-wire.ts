@@ -3,7 +3,7 @@
 import type { DaemonEventEnvelope } from './event-bus'
 //
 // What the wire preserves, compared with Electron IPC (structured clone),
-// which is what embedded Studio sends the renderer:
+// over which Studio forwards the frames to its windows:
 //
 // - Plain objects, arrays, strings, finite numbers, booleans and null:
 //   preserved exactly.

@@ -194,7 +194,7 @@ describe('RuntimeService', () => {
     const before = runtime.getAgentConfig(ref.id)
     void target.config
 
-    // Another process (the CLI, embedded Studio) writes the file through its own connection.
+    // Another process (the CLI) writes the file through its own connection.
     const other = new Database(filePath)
     try {
       const row = other.prepare('SELECT config_json FROM adf_config WHERE id = 1').get() as { config_json: string }

@@ -8,7 +8,7 @@ import { samePath } from '../session'
 /**
  * Daemon-mode handlers for sandbox packages, skill catalogs, the agent
  * registry and "set model" on a fleet card (tracker W3-C). Answers have the
- * embedded handlers' shapes (src/main/ipc/index.ts).
+ * shapes the renderer expects (shared/types/ipc.types.ts).
  */
 
 type SandboxPackage = { name: string; version: string }
@@ -29,7 +29,7 @@ export const REGISTRY_HANDLERS: DaemonHandlerTable = {
     }
   },
 
-  // One job installs them in turn; each package's end is its own push, as embedded.
+  // One job installs them in turn; each package's end is its own push.
   [IPC.SANDBOX_INSTALL_PACKAGES]: async (ctx, _event, packages: SandboxPackage[]) => {
     const list = Array.isArray(packages) ? packages : []
     return runInstallJob<SandboxResults>(ctx, {
@@ -81,7 +81,7 @@ export const REGISTRY_HANDLERS: DaemonHandlerTable = {
 
   /**
    * The model of an agent file that is neither open nor running (a fleet
-   * card). Refusals in embedded's order and words: no such file, no model,
+   * card). Refusals, in this order: no such file, no model,
    * the open file, a running agent, a provider Settings does not have.
    */
   [IPC.AGENT_MODEL_SET_FOR_FILE]: async (ctx, _event, args: { filePath?: unknown; model?: { provider?: unknown; model_id?: unknown } } | undefined) => {

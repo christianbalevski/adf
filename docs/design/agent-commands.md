@@ -1,6 +1,7 @@
 # Agent Commands: owner slash commands that run an agent's lambda
 
 **Status:** Design · Approved by the owner, ready to implement. Every decision is settled; see [Decisions](#decisions).
+**Update 2026-12-23:** the embedded backend is removed. Only the daemon transport exists: the embedded rows in §8, the phase table and the tests are a record, and `src/main/ipc/index.ts` no longer exists. The parity scenario compares with `tests/parity/recordings/agent-command.local.txt` and `agent-command.remote.diff`.
 **Schema impact:** one optional top-level config field, `commands`. No schema version bump, no migration.
 **Difficulty:** 6 / 10. Every piece reuses an existing mechanism (lambda execution, `withAuthorization`, the chat queue's safe boundary, the daemon proxy table). The parts that take care are where the elevated flag enters, the deferred loop write and the two transports.
 
@@ -30,7 +31,7 @@ Typing `/weather Berlin` runs `weather` with the agent's normal lambda authority
 
 Places where the code contradicts what the brief assumed, and how this design resolves each.
 
-1. **The daemon is the default backend.** `DEFAULT_BACKEND_MODE` is `'local'` (`src/main/backend/backend-config.ts`), so Studio's own composer goes through the daemon unless the owner has chosen embedded. Deferring daemon parity would mean the feature does not work by default. Resolution: both transports are in scope (§8).
+1. **The daemon is the default backend.** `DEFAULT_BACKEND_MODE` is `'local'` (`src/main/backend/backend-config.ts`), so Studio's own composer goes through the daemon unless the owner has chosen embedded (since 2026-12-23: always). Deferring daemon parity would mean the feature does not work by default. Resolution: both transports are in scope (§8).
 2. **Authority is per file today. Nothing grants it per invocation.** Triggers, timers, serving routes and `sys_lambda` all derive authority from `workspace.isFileAuthorized(filePath)`. Resolution: commands add the first per-invocation grant, entered in exactly one place (§3.2).
 3. **Warm sandboxes are keyed per file because "a file is the unit of authorization"** (`system-scope-handler.ts`, `code-sandbox.ts` `authLevels`). Also, `CodeSandboxService` keeps a finished execution's handler reachable (`retire` / `RetiredExec`) for closures the code left behind. An elevated run of an unauthorized file in a shared worker would mix levels and leave an authorized handler reachable after the run. Resolution: every command runs in its own ephemeral sandbox, destroyed when it finishes (§3.3).
 4. **`AdfCallHandler.setAuthorizationContext()` is a sticky mutable fallback.** `sys_lambda` and `SystemScopeHandler` still set it. A caller with no `withAuthorization` scope reads whatever was set last. Resolution: the command runner never calls it. It binds authority only through `withAuthorization` and `handlerAuthorized`, and passes `toolConfig.isAuthorized` explicitly (§3.2).

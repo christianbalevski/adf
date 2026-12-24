@@ -3,8 +3,7 @@
  * agent, saved on quit and reopened at the next launch.
  *
  * This file keeps the list and the rules; main/index.ts makes the
- * BrowserWindow and opens its client session (DaemonWindows.open). Daemon
- * mode only: Inside Studio stays one window.
+ * BrowserWindow and opens its client session (DaemonWindows.open).
  *
  * - **One window per agent.** Opening an agent that has a window focuses it.
  *   A window is matched by agent id, else by the file it shows now (its

@@ -23,17 +23,17 @@ import {
 
 /**
  * Daemon-mode handlers for Settings → MCP and the per-agent MCP panels
- * (tracker W3-C). Each answers what the embedded handler in
- * src/main/ipc/index.ts answers, from the daemon routes in the channel map.
+ * (tracker W3-C). Each answers in the shapes the renderer expects
+ * (shared/types/ipc.types.ts), from the daemon routes in the channel map.
  *
  * Agent files are addressed by path through the path-addressed routes
  * (/files/agent/*, W1-E): the daemon applies a change to a running agent
  * or an open document the way its /agents/:id route does, and opens any
- * other file for the call, as embedded opens a temporary workspace.
+ * other file for the call.
  *
  * Credential values: in local mode Studio reads them through the daemon's
- * reveal route (local callers with the local proof only), as embedded reads
- * them from the file. A remote daemon never sends them: MCP_CREDENTIAL_GET
+ * reveal route (local callers with the local proof only). A remote daemon
+ * never sends them: MCP_CREDENTIAL_GET
  * answers REDACTED_VALUE, and MCP_CREDENTIAL_SET keeps the stored value for
  * the untouched placeholder and refuses anything else made from it.
  *
@@ -161,7 +161,7 @@ export const MCP_HANDLERS: DaemonHandlerTable = {
     if (!agentId) return { success: false, error: 'No MCP manager active' }
     try {
       const outcome = await (await ctx.ready()).request<{ error?: string }>('POST', `/agents/${enc(agentId)}/mcp/servers/${enc(v.data.name)}/restart`, { timeoutMs: CONNECT_TIMEOUT_MS })
-      // Embedded: success when the restart connected (tools discovered or not).
+      // Success when the restart connected (tools discovered or not).
       return { success: !outcome.error }
     } catch (error) {
       if (error instanceof DaemonError && error.status === 404 && /has no MCP server/.test(error.message)) return { success: false }
@@ -201,8 +201,8 @@ export const MCP_HANDLERS: DaemonHandlerTable = {
   },
 
   /**
-   * Local mode: the values themselves, as embedded reads them (Studio's own
-   * window on the daemon's machine, through the reveal route). Remote mode:
+   * Local mode: the values themselves (Studio's own window on the daemon's
+   * machine, through the reveal route). Remote mode:
    * REDACTED_VALUE for each value the daemon can read; the password fields
    * show it as dots and MCP_CREDENTIAL_SET keeps the stored value for it.
    */
@@ -235,7 +235,7 @@ export const MCP_HANDLERS: DaemonHandlerTable = {
     const v = validateMcpArgs(McpAttachArgs, rawArgs)
     if ('error' in v) return { success: false, error: v.error }
     const { filePath, serverConfig } = v.data
-    // The entry embedded writes (rule E1).
+    // The entry as the file stores it (rule E1).
     const server = mcpAttachEntry(serverConfig)
     try {
       const answer = await (await ctx.ready()).request<{ alreadyAttached: boolean }>('POST', '/files/agent/mcp/servers', { query: atPath(filePath), body: { server } })
@@ -258,7 +258,7 @@ export const MCP_HANDLERS: DaemonHandlerTable = {
   },
 
   [IPC.MCP_PICK_ADF_FILE]: async (ctx) => {
-    if (ctx.mode === 'remote') throw new DaemonModeUnavailableError('Picking an agent file in remote mode', 'W4-B', 'daemon-side picker')
+    if (ctx.mode === 'remote') throw new DaemonModeUnavailableError('Picking an agent file', 'the native dialog picks a file on this computer')
     const result = await dialog.showOpenDialog({
       filters: [{ name: 'Agent Document Format', extensions: ['adf'] }],
       properties: ['openFile'],

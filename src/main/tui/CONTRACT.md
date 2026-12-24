@@ -189,6 +189,11 @@ status and authorization, expand on Enter, and reconcile pending HTTP results,
 `context_injected` executor frames and durable history. The legacy event path
 refetches on `context.injected` with category `owner_command`.
 
+`loop_inject` context (from code, and skill catalog updates) appears live from
+`context_injected` executor frames, keyed by the row's `seq`; an unfocused
+agent's frame marks the transcript for a reread. No umbilical event is sent
+for it, so on the legacy event path it appears at the next history read.
+
 ## 5. Store (`state/`)
 
 One store per process (`createTuiStore({ client })`): reducer + effects + SSE.
@@ -408,20 +413,19 @@ after 1.5 s; dedupe by `agent_id+seq`, idle watchdog, `connection` getter,
 
 ## 7. Primitives (`ui/`)
 
-`Panel` (titled border, focus accent) · `List` (↑↓/jk, PgUp/PgDn, Home/End,
+`List` (↑↓/jk, PgUp/PgDn, Home/End,
 Enter, `/` filter, windowed; controlled or not; `onKey` for row actions; the
 wheel scrolls rows, or moves the selection with `wheelSelects`) · `TabStrip`
 (tab row that slides to keep the active tab visible) ·
-`ListRow` · `Table` (fixed/flex columns, selection) · `ScrollView`
-(bottom-anchored, virtualized, key-anchored; `estimateHeight` per item;
-`onReachTop` to page older history) · `TextInput` (multiline, history, paste, `mask` for secrets,
+`ListRow` · `Table` (fixed/flex columns, selection) · `TextInput` (multiline, history, paste, `mask` for secrets,
 `onKey` pre-handler) · `views/loops/Form` (text / choice / combo / bool /
 checklist fields; a text field with `mask: true` shows dots and the length,
 never the value; used by the setup and identity dialogs too) ·
 `Modal` / `Confirm` · `Markdown` / `Inline`
 (markdown-lite) · `Spinner` · `KeyHint` / `KeyHints` · text helpers
 (`displayWidth truncate fit oneLine wrappedHeight formatCount formatAgo
-formatClock formatEveryMs previewJson wrapText`). Import from `ui/index.ts`.
+formatClock formatEveryMs previewJson wrapText`). Import each from its own
+file (`ui/List`, `ui/text`).
 
 ## 8. Theme (`app/theme.ts`)
 
@@ -520,7 +524,7 @@ lone arrow selects an item or is replayed to the prompt).
 
 Make a box scrollable with `useWheel(ref, delta => …, { layer })` (`delta` -1
 up / +1 down per notch, move `WHEEL_STEP` rows; `layer: 'overlay'` inside
-dialogs). `List`, `ScrollView`, `LinesView`, the sidebar, the files viewer,
+dialogs). `List`, `LinesView`, the sidebar, the files viewer,
 the palette and the chat transcript already do. Chat moves an item selection
 with ↑/↓ while the prompt is empty (`isPromptEmpty()`) or the transcript has
 focus (Enter / Space expand, Esc lets go, a taller-than-view item scrolls

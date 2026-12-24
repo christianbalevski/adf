@@ -1,5 +1,4 @@
 import type { IpcMainInvokeEvent } from 'electron'
-import type { StudioBackendMode } from '../../../shared/types/backend.types'
 import type { AgentStatus, AgentSummary, DaemonClient } from '../../../shared/daemon-client'
 import { DaemonError } from '../../../shared/daemon-client'
 import type { MappedChannel } from '../channel-map'
@@ -20,7 +19,7 @@ import type { RemoteServices } from './remote/services'
  * calling window's; the rest is shared.
  */
 export interface DaemonModeContext {
-  mode: Exclude<StudioBackendMode, 'embedded'>
+  mode: 'local' | 'remote'
   connection: DaemonConnection
   session: DaemonModeSession
   bridge: EventBridge
@@ -36,6 +35,8 @@ export interface DaemonModeContext {
   raw(path: string, query?: Record<string, string | number | undefined>): Promise<Response>
   /** The owner-phrase entry Studio and the daemon share in the OS keychain (§5.4), or null when no keychain is usable. */
   sharedMnemonic(): SharedMnemonicStore | null
+  /** Local mode: the phrase of `ownerDid` that Studio's settings file still holds (studio-owner-phrase.ts), or null. */
+  studioOwnerPhrase?(ownerDid: string): Promise<string | null>
   /** Records a recent file (menu Open Recent + OS list), in the client settings. */
   recordRecentFile(filePath: string): void
   /** A runtime other than the primary: its Open Recent entry for a file that moved follows it (runtimeRecentFiles). Absent: `recentFiles` is re-keyed. */

@@ -6,7 +6,7 @@ import ADF_FILE_WINDOW from './adf-file-window.json'
 export { ADF_FILE_WINDOW }
 
 /**
- * Studio windows in daemon mode (#149 step 1, docs/design/agent-windows.md).
+ * Studio windows (#149 step 1, docs/design/agent-windows.md).
  *
  * The main window and every agent window is its own client session on the
  * daemon (D5). The session objects live in index.ts; this file holds the

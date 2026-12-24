@@ -1,12 +1,10 @@
 import type { AppSettings } from '../types/ipc.types'
 
 /**
- * Settings key classes for Studio on the daemon backend
+ * Settings key classes for Studio and the ADF daemon
  * (docs/design/daemon-backend.md §4.1).
  *
- * In embedded mode every key lives in `adf-settings.json` and Studio main is
- * its only writer. In daemon mode (`local` or `remote`) each file has one
- * writer (§4.2):
+ * Each file has one writer (§4.2):
  *
  * - **Client** keys are Studio presentation and Studio-host behaviour. They
  *   live in `studio-client-settings.json` in Studio's userData, written by
@@ -15,10 +13,10 @@ import type { AppSettings } from '../types/ipc.types'
  *   review, compute or tracked directories. They live in the daemon's
  *   settings file and are read and written through `GET/PATCH /settings` and
  *   the dedicated routes. Studio main MUST NOT cache a backend key across
- *   calls in daemon mode: the daemon (and the CLI) can change it at any time,
+ *   calls: the daemon (and the CLI) can change it at any time,
  *   so a cached copy goes stale without any signal.
  *
- * The third class of §4.1, backend selection (`mode`, `keepDaemonRunning`,
+ * The third class of §4.1, backend selection (`keepDaemonRunning`,
  * remote URL and token), is not an `adf-settings.json` key at all; it lives in
  * `studio-backend.json` (src/main/backend/backend-config.ts).
  *
@@ -32,13 +30,12 @@ export const CLIENT_SETTINGS_KEYS = [
   'uiFont',
   'uiFontCustom',
   // One-shot marker of migrateUiFontSystemDefault (settings-migrations.ts:101-117).
-  // In daemon mode that migration MUST run on studio-client-settings.json
+  // That migration MUST run on studio-client-settings.json
   // (W2-C): the daemon's file never holds uiFont.
   'uiFontSystemDefaultApplied',
   'uiScale',
   'agentAvatars',
-  // Carries `burnTotals`, which the fleet-burn service hydrates from at boot
-  // (ipc/index.ts:5866). In daemon mode the fleet-burn handler reads it from
+  // Carries `burnTotals`: the fleet-burn handler reads it from
   // the client file and passes it to the daemon route as a parameter.
   'fleetMapState',
   // The renderer writes fleetGroups, fleetStewards and fleetMapState through
@@ -47,11 +44,11 @@ export const CLIENT_SETTINGS_KEYS = [
   'fleetStewards',
   // The fleet map's groups, stewards and world of each runtime other than
   // This computer, by runtime id (docs/design/multi-runtime.md §7.4). Paths
-  // on those runtimes: never handed to embedded Studio (CLIENT_FILE_ONLY_KEYS).
+  // on those runtimes.
   'runtimeFleet',
   'onboardingSharedAt',
   // GET /templates reports `migrated` from the daemon's view of this key,
-  // which never changes in daemon mode: the daemon-mode TEMPLATES_LIST
+  // which never changes: the TEMPLATES_LIST
   // handler MUST drop `migrated` when the client file has it set.
   'templatesMigrationSeen',
   'nativeNotificationsEnabled',
@@ -61,21 +58,19 @@ export const CLIENT_SETTINGS_KEYS = [
   'menuBarEnabled',
   'recentFiles',
   // Remote mode's Open Recent: paths on the remote daemon's machine, kept
-  // apart from `recentFiles` (CLIENT_FILE_ONLY_KEYS) so they never reach
-  // embedded Studio, whose boot sweep and menu touch the paths (W5-D3).
+  // apart from `recentFiles`, whose paths the menu touches (W5-D3).
   'remoteRecentFiles',
   // Open Recent of each runtime other than This computer, by runtime id
-  // (docs/design/multi-runtime.md §7.4): paths on those computers
-  // (CLIENT_FILE_ONLY_KEYS).
+  // (docs/design/multi-runtime.md §7.4): paths on those computers.
   'runtimeRecentFiles',
   // The fingerprint of each remote runtime with keys above, as last seen saved
   // (multi-runtime.md §7.4): its keys follow the computer to another name.
-  // Written by Studio main only (CLIENT_FILE_ONLY_KEYS).
+  // Written by Studio main only.
   'runtimeFingerprints',
   'updateChecksEnabled',
   'spellcheckDownloadsEnabled',
   // The agent windows open at the last quit, for the runtime they belong to
-  // (docs/design/agent-windows.md). Daemon mode only (CLIENT_FILE_ONLY_KEYS).
+  // (docs/design/agent-windows.md).
   'agentWindows',
 ] as const
 
@@ -101,8 +96,7 @@ export const BACKEND_SETTINGS_KEYS = [
   // Network opt-outs for traffic the backend starts on its own
   'remoteCatalogsEnabled',
   'providerChecksEnabled',
-  // Sandbox. `sandboxMaxWorkers` is applied live by embedded SETTINGS_SET and
-  // read once at boot by the daemon (daemon/index.ts:183).
+  // Sandbox. The daemon applies a `sandboxMaxWorkers` change at once (daemon/live-setting.ts).
   'sandboxPackages',
   'sandboxMaxWorkers',
   // Agent files
@@ -156,14 +150,6 @@ export const REMOTE_RECENT_FILES_KEY = 'remoteRecentFiles'
 
 /** Each remote runtime's recent files, `{<runtime id>: string[]}` (menu.ts). */
 export const RUNTIME_RECENT_FILES_KEY = 'runtimeRecentFiles'
-
-/**
- * Client keys that stay in `studio-client-settings.json` when Studio
- * switches back to embedded (handover.ts moveClientSettings): embedded never
- * reads them, and a remote daemon's paths must not become paths embedded
- * Studio opens or sweeps.
- */
-export const CLIENT_FILE_ONLY_KEYS: readonly string[] = [REMOTE_RECENT_FILES_KEY, RUNTIME_RECENT_FILES_KEY, 'agentWindows', 'runtimeFleet', 'runtimeFingerprints']
 
 /** The settings key of Open Recent: `recentFiles`, or `remoteRecentFiles` in remote mode. */
 export function recentFilesKey(remote: boolean): 'recentFiles' | typeof REMOTE_RECENT_FILES_KEY {

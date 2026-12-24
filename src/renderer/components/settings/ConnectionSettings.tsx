@@ -6,9 +6,8 @@
  * - **Add**, the one on the page: Connect or Share (`AddDialog`).
  * - **Local server**: this computer's agent server, "<name> (Local)". It is
  *   always connected while Studio runs it. Its state, Details (pid, who
- *   started it, URL, version, key), the More menu (Inside Studio (legacy)),
- *   and Keep running after Studio quits (`keepDaemonRunning`). Inside Studio
- *   (legacy) is listed here while it runs or is saved.
+ *   started it, URL, version, key) and Keep running after Studio quits
+ *   (`keepDaemonRunning`).
  * - **Remote servers**: the saved connections (shared with `adf`:
  *   cli-remotes.json and the OS keychain), each connected while it is saved,
  *   with its state and its More menu (Remove: it disconnects and forgets).
@@ -25,10 +24,6 @@
  * fingerprint is checked before the code is sent); a token is saved
  * directly. Add → Share: RemoteAccessSettings.tsx SharePanel. No token of a
  * connection ever reaches the renderer.
- *
- * Local and Inside Studio (legacy) are whole-Studio modes: choosing one
- * saves it for the next launch (multi-runtime.md §7.2). Nothing restarts
- * unless the owner presses Restart.
  *
  * Copy: labels are one word or a noun; help text is short sentences, one
  * fact each (ASD-STE100 style).
@@ -48,7 +43,7 @@ import { DocsLink } from '../common/DocsLink'
 import { DOCS } from '../../../shared/constants/docs-links'
 import { checkRemoteDaemonUrl } from '../../../shared/utils/remote-backend-url'
 import { CONNECTION_STATE_LABELS, type ConnectionResult, type ConnectionRow, type ConnectionState, type ConnectionsView } from '../../../shared/types/connection.types'
-import type { BackendDaemonStatus, BackendSettingsView, StudioRunMode } from '../../../shared/types/backend.types'
+import type { BackendDaemonStatus, BackendSettingsView } from '../../../shared/types/backend.types'
 import type { RemotePairErrorCode, RemotePairStartRequest, RemotePairState } from '../../../shared/types/remote-access-ipc.types'
 import { DevicesGroup, SharePanel, pairMessage, useDeviceAccess } from './RemoteAccessSettings'
 import { TailscaleStudio } from './TailscaleStudio'
@@ -59,18 +54,12 @@ import { runtimeLabel, useRuntimes } from '../../stores/runtimes.store'
 import { LOCAL_RUNTIME } from '../../../shared/runtime-tag'
 import { useBrowserSessionControls } from '../../utils/browser-session'
 
-/** The modes as users see them. Inside Studio is the legacy backend, kept for this release only. */
-const MODE_LABELS: Record<StudioRunMode, string> = {
-  embedded: 'Inside Studio (legacy)',
-  local: LOCAL_LABEL,
-}
-
 /** A "Learn more" link after a row's sentence. */
 function LearnMore({ href }: { href: string }) {
   return <DocsLink href={href} label="Learn more" className="ml-1.5 !text-[11px]" />
 }
 
-/** The launch that moved this install off Embedded to the new default (W5-I), in one line; what moved is under Details. */
+/** The launch that moved this install's agents to the local server (W5-I), in one line; what moved is under Details. */
 export function defaultSwitchLine(record: NonNullable<BackendSettingsView['defaultSwitch']>): string {
   const when = Number.isNaN(Date.parse(record.at)) ? record.at : new Date(record.at).toLocaleString()
   return `On ${when}, Studio${record.version ? ` ${record.version}` : ''} moved agents from inside Studio to the local server.`
@@ -138,7 +127,7 @@ export function daemonDetails(daemon: BackendDaemonStatus): string[] {
   if (daemon.url) lines.push(`URL: ${daemon.url}`)
   if (daemon.version) lines.push(`Version: ${daemon.version}`)
   if (daemon.trust?.state === 'trusted') lines.push('Key: trusted by the owner')
-  if (daemon.trust?.state === 'not-trusted') lines.push('Key: not trusted. To trust it, run adf identity trust-daemon.')
+  if (daemon.trust?.state === 'not-trusted') lines.push('Key: not trusted. Agents opened here once with the owner identity available unlock without it.')
   if (daemon.localProof && !daemon.localProof.available) lines.push(`Local proof: not available (${daemon.localProof.problem ?? 'unknown reason'})`)
   return lines
 }
@@ -163,20 +152,6 @@ export function keepRunningText(keep: boolean, daemon: Pick<BackendDaemonStatus,
   return 'When you quit Studio, Studio stops the server and its agents.'
 }
 
-/** A launch that runs another connection than the saved one says why (ADF_STUDIO_BACKEND, one session). */
-export function overrideLine(view: BackendSettingsView): string | null {
-  const running = MODE_LABELS[view.active.mode]
-  if (view.active.source === 'env') return `${running} because ADF_STUDIO_BACKEND is set.`
-  if (view.active.source === 'session') return view.active.sessionReason ? `${running} for this session only: ${view.active.sessionReason}` : `${running} for this session only.`
-  return null
-}
-
-/** The mode saved for the next launch differs from the running one, outside a one-launch override (multi-runtime.md §7.2). */
-export function nextLaunchLine(view: BackendSettingsView, next: ConnectionsView['next']): string | null {
-  if (!next || view.active.source === 'env' || view.active.source === 'session') return null
-  return `Next launch: ${next.name}.`
-}
-
 /** A row's detail line: the address, fingerprint and version (v0.8.0), and "Pairing open". */
 export function connectionDetail(row: ConnectionRow): string | null {
   const parts = [row.address, row.fingerprint, row.version ? `v${row.version}` : null].filter((p): p is string => !!p)
@@ -184,10 +159,10 @@ export function connectionDetail(row: ConnectionRow): string | null {
   return parts.length > 0 ? parts.join(' · ') : null
 }
 
-/** The rows of each section: Local server (local, Inside Studio (legacy)) and Remote servers (saved). Found rows are only in Connect. */
+/** The rows of each section: Local server (local) and Remote servers (saved). Found rows are only in Connect. */
 export function splitRows(rows: ConnectionRow[]): { local: ConnectionRow[]; remote: ConnectionRow[] } {
   return {
-    local: rows.filter((r) => r.kind === 'local' || r.kind === 'embedded'),
+    local: rows.filter((r) => r.kind === 'local'),
     remote: rows.filter((r) => r.kind === 'saved'),
   }
 }
@@ -237,13 +212,12 @@ export function emptyDiscoveryLine(view: Pick<ConnectionsView, 'rows' | 'discove
   return view.rows.some((r) => r.kind === 'found') ? null : 'No server found yet. On the other computer, click Add, then Share.'
 }
 
-/** One server row (static markup in tests): icon, name, state, detail, one action, the More menu. */
-function ServerRow({ row, busy, separator, menu, onConnect, stateNode, children }: {
+/** One server row (static markup in tests): icon, name, state, detail, the More menu. */
+function ServerRow({ row, busy, separator, menu, stateNode, children }: {
   row: ConnectionRow
   busy: boolean
   separator: boolean
   menu: RowMenuItem[]
-  onConnect: (id: string) => void
   /** In place of the row's state: the local server's own line. */
   stateNode?: React.ReactNode
   children?: React.ReactNode
@@ -253,17 +227,14 @@ function ServerRow({ row, busy, separator, menu, onConnect, stateNode, children 
     <SectionRow
       separator={separator}
       data-connection={row.id}
-      actions={<>
-        {row.action === 'connect' && <Button size="compact" disabled={busy} onClick={() => onConnect(row.id)}>Connect</Button>}
-        <RowMenu items={menu} disabled={busy} />
-      </>}
+      actions={<RowMenu items={menu} disabled={busy} />}
     >
       <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
         <span className="flex min-w-0 items-center gap-2 text-[13px] font-medium text-[var(--adf-ui-text)]">
           {row.kind === 'saved' ? <RemoteMark size={14} className="text-[var(--adf-ui-text-muted)]" /> : <span className="text-[var(--adf-ui-text-muted)]"><ServerIcon size={14} /></span>}
           <span className="truncate">{row.name}</span>
         </span>
-        {stateNode ?? (row.state && <StateDot tone={stateTone(row.state)}>{CONNECTION_STATE_LABELS[row.state]}</StateDot>)}
+        {stateNode ?? <StateDot tone={stateTone(row.state)}>{CONNECTION_STATE_LABELS[row.state]}</StateDot>}
         {row.kind === 'saved' && !row.encrypted && <NotEncryptedBadge />}
       </div>
       {detail && <div className="mt-0.5 break-all pl-[22px] font-mono text-[11px] text-[var(--adf-ui-text-muted)]">{detail}</div>}
@@ -273,10 +244,9 @@ function ServerRow({ row, busy, separator, menu, onConnect, stateNode, children 
 }
 
 /** Remote servers (static markup in tests): the saved connections, each with its state and More menu. Never the local server. */
-export function ConnectionRows({ rows, busy, onConnect, onRemove }: {
+export function ConnectionRows({ rows, busy, onRemove }: {
   rows: ConnectionRow[]
   busy: boolean
-  onConnect: (id: string) => void
   onRemove: (id: string) => void
 }) {
   const remote = splitRows(rows).remote
@@ -289,7 +259,6 @@ export function ConnectionRows({ rows, busy, onConnect, onRemove }: {
           row={row}
           busy={busy}
           separator
-          onConnect={onConnect}
           menu={row.removable ? [{ label: 'Remove', onSelect: () => onRemove(row.id), danger: true }] : []}
         />
       ))}
@@ -297,33 +266,27 @@ export function ConnectionRows({ rows, busy, onConnect, onRemove }: {
   )
 }
 
-/** Local server (static markup in tests): the local row (and Inside Studio (legacy)), Details, Keep running after Studio quits. */
-export function LocalServerSection({ rows, backend, busy, onConnect, onKeepRunning }: {
+/** Local server (static markup in tests): the local row, Details, Keep running after Studio quits. */
+export function LocalServerSection({ rows, backend, busy, onKeepRunning }: {
   rows: ConnectionRow[]
   backend: BackendSettingsView
   busy: boolean
-  onConnect: (id: string) => void
   onKeepRunning: (next: boolean) => void
 }) {
   const local = splitRows(rows).local
-  const legacyRow = local.some((r) => r.kind === 'embedded')
   const daemon = backend.daemon ?? null
-  const inUse = backend.active.mode === 'local'
-  const localRow = local.find((r) => r.kind === 'local')
   return (
     <PageSection id="local" title="Local server" help={LOCAL_HELP} docs={DOCS.backendLocalServer} collapsible open>
       {local.map((row) => {
-        const menu: RowMenuItem[] = row.kind === 'local' && !legacyRow ? [{ label: 'Inside Studio (legacy)', onSelect: () => onConnect('embedded') }] : []
-        const daemonHere = row.kind === 'local' && inUse && daemon
-        const errors = daemonHere ? [
+        const errors = daemon ? [
           daemon.localProof && !daemon.localProof.available
             ? 'Studio cannot show stored values or import an identity. Fix the permissions of the server\'s data folder. Then restart the server.'
             : null,
           daemon.keychainProblem,
         ].filter(Boolean).join(' ') : ''
         return (
-          <ServerRow key={row.id} row={row} busy={busy} separator menu={menu} onConnect={onConnect} stateNode={daemonHere ? <StateDot tone={stateTone(daemon.connection)}>{daemonLine(daemon)}</StateDot> : undefined}>
-            {daemonHere && <>
+          <ServerRow key={row.id} row={row} busy={busy} separator menu={[]} stateNode={daemon ? <StateDot tone={stateTone(daemon.connection)}>{daemonLine(daemon)}</StateDot> : undefined}>
+            {daemon && <>
               {daemon.message && <div className="mt-1 text-[11px] text-[var(--adf-ui-text-subtle)]">{daemon.message}</div>}
               {errors && <div className="mt-1 text-[11px] text-[var(--adf-ui-danger)]">{errors}</div>}
               <DetailsList lines={daemonDetails(daemon)} />
@@ -331,7 +294,7 @@ export function LocalServerSection({ rows, backend, busy, onConnect, onKeepRunni
           </ServerRow>
         )
       })}
-      {inUse && localRow && (
+      {local.length > 0 && (
         <SectionRow actions={<Switch label="Keep running after Studio quits" checked={backend.configured.keepDaemonRunning} disabled={busy} onChange={onKeepRunning} />}>
           <div className="text-[13px] font-medium text-[var(--adf-ui-text)]">Keep running after Studio quits</div>
           <div className="mt-0.5 leading-5 text-[var(--adf-ui-text-muted)]">{keepRunningText(backend.configured.keepDaemonRunning, daemon)}<LearnMore href={DOCS.backendQuit} /></div>
@@ -353,16 +316,15 @@ export function LocalServerSection({ rows, backend, busy, onConnect, onKeepRunni
 export const LOCAL_HELP = 'The agent server on this computer.'
 
 /** Remote servers: collapsed while none is saved; the heading keeps the count. */
-export function RemoteServersSection({ rows, busy, onConnect, onRemove }: {
+export function RemoteServersSection({ rows, busy, onRemove }: {
   rows: ConnectionRow[]
   busy: boolean
-  onConnect: (id: string) => void
   onRemove: (id: string) => void
 }) {
   const count = splitRows(rows).remote.length
   return (
     <PageSection id="remote" title="Remote servers" help={REMOTES_HELP} summary={serverCount(count)} docs={DOCS.backendRemoteServers} collapsible open={count > 0}>
-      <ConnectionRows rows={rows} busy={busy} onConnect={onConnect} onRemove={onRemove} />
+      <ConnectionRows rows={rows} busy={busy} onRemove={onRemove} />
     </PageSection>
   )
 }
@@ -774,45 +736,34 @@ export function AddBar({ busy, message, onAdd }: { busy: boolean; message: { kin
 }
 
 /** The page (static in tests): notices, Add, Local server, Remote servers, Devices. */
-export function ConnectionsPage({ view, backend, busy, message, onAdd, onConnect, onRemove, onKeepRunning, onRestart, onOpenBrowser, browserLink, devices }: {
+export function ConnectionsPage({ view, backend, busy, message, onAdd, onRemove, onKeepRunning, onOpenBrowser, browserLink, devices }: {
   view: ConnectionsView
   backend: BackendSettingsView
   busy: boolean
   message: { kind: 'ok' | 'error'; text: string } | null
   onAdd: () => void
-  onConnect: (id: string) => void
   onRemove: (id: string) => void
   onKeepRunning: (next: boolean) => void
-  onRestart: () => void
   onOpenBrowser?: () => void
   browserLink?: React.ReactNode
   devices: React.ReactNode
 }) {
-  const override = overrideLine(backend)
-  const nextLine = nextLaunchLine(backend, view.next)
   return (
     <div className="space-y-5" data-connections-page="">
-      {(backend.active.notices.length > 0 || override) && (
+      {backend.active.notices.length > 0 && (
         <div role="status" className="rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-warning)]/30 bg-[var(--adf-ui-warning-subtle)] px-3 py-2 text-[12px] text-[var(--adf-ui-text)]">
-          {override && <p>{override}</p>}
           {backend.active.notices.map((notice) => <p key={notice}>{notice}</p>)}
         </div>
       )}
-      {nextLine && (
-        <div role="status" className="flex items-center justify-between gap-3 rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] px-3 py-2 text-[12px] text-[var(--adf-ui-text)]">
-          <span>{nextLine}</span>
-          <Button size="compact" onClick={onRestart}>Restart</Button>
-        </div>
-      )}
       <AddBar busy={busy} message={message} onAdd={onAdd} />
-      <LocalServerSection rows={view.rows} backend={backend} busy={busy} onConnect={onConnect} onKeepRunning={onKeepRunning} />
+      <LocalServerSection rows={view.rows} backend={backend} busy={busy} onKeepRunning={onKeepRunning} />
       {onOpenBrowser && <PageSection id="browser" title="Browser Studio">
         <SectionRow separator={false} actions={<Button disabled={busy} onClick={onOpenBrowser}>Open in browser</Button>}>
           <span className="text-[var(--adf-ui-text-muted)]">Open this computer’s Studio in your browser, already signed in.</span>
         </SectionRow>
         {browserLink}
       </PageSection>}
-      <RemoteServersSection rows={view.rows} busy={busy} onConnect={onConnect} onRemove={onRemove} />
+      <RemoteServersSection rows={view.rows} busy={busy} onRemove={onRemove} />
       {devices}
     </div>
   )
@@ -877,7 +828,6 @@ export function ConnectionSettings() {
       setBusy(false)
     }
   }
-  const connect = (id: string) => void run(() => window.adfApi.useConnection(id))
   const remove = (id: string) => void run(() => window.adfApi.removeConnection(id))
   const openBrowser = async () => {
     setBusy(true)
@@ -926,10 +876,8 @@ export function ConnectionSettings() {
         busy={busy}
         message={message}
         onAdd={() => setAdding(true)}
-        onConnect={connect}
         onRemove={remove}
         onKeepRunning={saveKeepRunning}
-        onRestart={() => void window.adfApi.restartStudio()}
         onOpenBrowser={window.adfApi.platform === 'web' ? undefined : () => void openBrowser()}
         browserLink={<TailscaleStudio access={access} />}
         devices={<DevicesGroup runtime={localName} access={access} />}

@@ -13,15 +13,8 @@
  * network.
  *
  * Electron-free and dependency-injected. The daemon uses it
- * (daemon/index.ts, `GET /network/mesh/discovered-runtimes`). Studio's
- * embedded backend still runs its own copy of the same logic in
- * ipc/index.ts (startMdnsIfEligible, stopMdnsAndCleanup,
- * getDiscoveredRuntimes); the behaviour here is that copy's, so the two can
- * converge on this module by a later E1 extraction.
- *
- * One difference is structural: Studio re-evaluates discovery from the
- * handlers that start and stop its mesh server. This module cannot hook the
- * daemon's server controls, so it polls the server state (cheap property
+ * (daemon/index.ts, `GET /network/mesh/discovered-runtimes`). This
+ * module cannot hook the daemon's server controls, so it polls the server state (cheap property
  * reads) instead; a start, stop or rebind is picked up within one poll.
  */
 import { createHash } from 'crypto'

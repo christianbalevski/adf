@@ -1,17 +1,17 @@
 /**
  * Daemon runtime encryption key (mcp-credential-identity Phase C).
  *
- * The headless daemon has no safeStorage, so its X25519 envelope key lives as
- * a 0600 file next to the daemon settings. Studio adds a credentials-envelope
- * keyslot wrapped to this key for every trusted daemon (settings key
- * `trustedDaemonEncKeys`), after which the daemon can unlock `env:credentials`
- * rows through the ordinary D10 runtime-slot cascade — same crypto, different
- * key custody.
+ * The daemon has no safeStorage, so its X25519 envelope key lives as a 0600
+ * file next to the daemon settings. An agent opened with the owner key gets a
+ * credentials-envelope keyslot wrapped to this key, after which the daemon
+ * unlocks its `env:credentials` rows through the ordinary D10 runtime-slot
+ * cascade. An older Studio (0.8.x) also added such a slot for every key in the
+ * settings key `trustedDaemonEncKeys`.
  *
  * The key is minted once and then immutable: a corrupt or unreadable key file
  * throws instead of re-minting, because a fresh key would silently orphan
- * every envelope slot already wrapped to the old one (the same trap Studio's
- * `secretStatus === 'locked'` guard exists for).
+ * every envelope slot already wrapped to the old one (the same trap
+ * OwnerIdentityService's `secretStatus === 'locked'` guard exists for).
  */
 
 import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'fs'
@@ -26,9 +26,9 @@ import { protectSecretFile } from '../utils/secret-file'
 export interface DaemonEncKey {
   /** X25519 private key, PKCS8 DER — feeds AdfWorkspace.unlockEnvelopes. */
   privateKeyPkcs8: Buffer
-  /** Raw 32-byte public key — what Studio wraps keyslots to. */
+  /** Raw 32-byte public key — what keyslots are wrapped to. */
   publicKeyRaw: Buffer
-  /** Base64 of publicKeyRaw — the value the user pastes into Studio. */
+  /** Base64 of publicKeyRaw — its form in `trustedDaemonEncKeys`. */
   publicKeyB64: string
   /** Slot label (recipient_did) — stable fingerprint of the public key. */
   label: string
@@ -81,7 +81,7 @@ export function ensureDaemonEncKey(settingsDir: string): DaemonEncKey {
         `Daemon runtime encryption key at ${keyPath} is unreadable or corrupt ` +
         `(${err instanceof Error ? err.message : String(err)}). REFUSING to mint a replacement — a new key ` +
         'would orphan every credentials-envelope slot already wrapped to this daemon. Restore the file from ' +
-        'backup, or delete it deliberately to start over (agents will need re-provisioning in Studio).',
+        'backup, or delete it deliberately to start over (agents then unlock through the owner key again).',
       )
     }
     // Enforce permissions even if the file predates this check or was copied

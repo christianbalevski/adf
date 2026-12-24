@@ -258,11 +258,6 @@ class ClaudeAuthManager {
     return state.ready
   }
 
-  async startAuthFlow(): Promise<void> {
-    const flow = await this.startAuthFlowDetached()
-    await flow.completion
-  }
-
   /** Hand the code shown on Claude's sign-in page to the waiting Claude Code. */
   submitCode(code: string): void {
     const trimmed = code.trim()

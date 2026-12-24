@@ -1,5 +1,6 @@
 import type { DaemonClient } from '../../../shared/daemon-client'
 import type { DaemonVersionInfo } from '../../daemon/routes/meta-routes'
+import type { ClientQuitAnswer } from './client-stream'
 import { BackendNotConnectedError } from './errors'
 import { createStudioDaemonClient, type StudioTokenSource } from './credentials'
 
@@ -43,6 +44,12 @@ export type DaemonConnector = ((progress: (text: string) => void, signal?: Abort
    * before the token goes out (DaemonConnection).
    */
   verifyListener?: () => Promise<number>
+  /**
+   * Local mode, at quit without a connection: stop the daemon this connector
+   * started and start none any more (daemon-process.ts stopStarted). Null
+   * when it started none that still runs.
+   */
+  stopStarted?: () => Promise<ClientQuitAnswer | null>
   /**
    * Remote mode, a pinned connection (settings-scopes.md §5.2): whoever
    * answers at the URL shows the fingerprint saved when it was paired (GET
@@ -170,10 +177,10 @@ export class DaemonConnection {
           this.log.log(`[Backend] The connector stopped: ${CLOSED_CONNECTION}`)
           throw new BackendNotConnectedError(`Studio is not connected to an ADF daemon: ${CLOSED_CONNECTION}`)
         }
-        if (err instanceof Error && err.name === 'SwitchToEmbeddedError') {
-          // The user chose embedded for this session (§8.2): Studio is restarting, no failure dialog.
+        if (err instanceof Error && err.name === 'StudioQuittingError') {
+          // The user chose to quit (§8.2 version mismatch): no failure dialog.
           this.log.log(`[Backend] ${message}`)
-          this.set({ state: 'connecting', progress: 'Restarting Studio to run agents inside Studio…' })
+          this.set({ state: 'connecting', progress: 'Quitting Studio…' })
           throw new BackendNotConnectedError(message)
         }
         this.log.error(`[Backend] No ADF daemon for this session: ${message}`)

@@ -10,7 +10,7 @@ Ordinary control API requests carry `Authorization: Bearer <token>`. Health,
 remote discovery and pairing have public entry points; Browser Studio uses
 the separate same-origin cookie flow described below. Live
 events come as Server-Sent Events from `GET /events`. The ADF CLI, the
-terminal app and ADF Studio in daemon mode
+terminal app and ADF Studio
 ([Studio backend](../guides/studio-backend.md)) are clients of this API.
 
 | Read | For |
@@ -110,13 +110,13 @@ resume, dedupe and gap handling:
 
 ## Client routes (internal)
 
-The routes under tag `Client (internal)` serve ADF Studio in daemon mode and
+The routes under tag `Client (internal)` serve ADF Studio and
 the terminal app: client sessions with their own event stream, focus and
 held documents (`/client/sessions*`), Studio's quit
 (`POST /client/sessions/:id/quit`), whether a session stops a Studio-started
 daemon when it expires (`PUT /client/sessions/:id/exit-when-closed`, kept in
-step with "Keep the daemon running"), the credential reload after a backend
-switch (`POST /client/reload-credentials`), and the stored-value reveal
+step with "Keep running after Studio quits"), the credential reload after
+Studio changed the daemon's stores (`POST /client/reload-credentials`), and the stored-value reveal
 routes. Each carries `x-adf-stability: internal`: it may change in any
 release without notice. They are in the [API reference](api-reference.md)
 for completeness; build other clients on `GET /events` and the public routes.
