@@ -142,6 +142,19 @@ Curated OAuth entries select this flow automatically; custom URLs can select it
 explicitly. Turning it off returns to the existing token/header configuration.
 Changing the mode clears the prior verification status and requires reconnecting.
 
+A server in Settings has one sign-in, which every agent that uses it shares. A
+server an agent added for itself is signed in by that agent: the sign-in is kept
+in its `.adf` file, and no other agent uses it, also when two agents' servers have
+the same name. The agent asks you to sign in when it installs the server or calls
+`mcp_restart`, so turn that tool on if its server says that authorization is
+required. When a server's URL changes, the old sign-in is not sent to the new
+address, and you are asked to sign in again.
+
+Versions up to 0.8.13 also stored the sign-ins of agents' own servers with those of
+Settings. The daemon removes, when it starts, the stored sign-ins of servers that
+are not in Settings and logs their names. It removes nothing while the owner's
+secret storage is locked, or while Settings has no MCP server.
+
 This uses the existing HTTP OAuth client, including provider metadata discovery.
 It cannot make an arbitrary HTTP endpoint support OAuth; connection errors should
 be resolved against the provider's documented MCP setup. The stdio **Interactive
@@ -225,7 +238,7 @@ A name nobody uses installs the agent's own copy, with credentials only that age
 
 `<ADF user data>` is `~/Library/Application Support/ADF Studio` on macOS, `%APPDATA%\ADF Studio` on Windows and `~/.config/ADF Studio` on Linux (a development build, `ADF_INSTANCE` or `ADF_USER_DATA_DIR` uses its own folder, so it keeps its own sign-ins). Servers without credential files keep your real home on the host (so `~/.gitconfig`, `~/.aws` and similar keep working) and the agent's home in a container.
 
-Removing a server deletes its folder: removing it in Settings (or signing it out) clears the app folder and its HTTP sign-in, and removing it from an agent clears that agent's folder along with its stored credentials. A server added later under the same name starts signed out.
+Removing a server deletes its folder: removing it in Settings (or signing it out) clears the app folder and its HTTP sign-in, and removing it from an agent clears that agent's folder along with its stored credentials. When an agent removes one itself with `mcp_uninstall`, its sign-in is removed, and credentials stored as `mcp:<name>:<KEY>` or as files stay. A server added later in Settings under the same name starts signed out.
 
 The folders keep copies apart; they are not a security boundary. Every server on the host runs as you and can read every folder, and an app sign-in used by a server in a container is copied into that container, where the agent can read it.
 

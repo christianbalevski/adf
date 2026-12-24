@@ -933,7 +933,36 @@ describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
     return { tokens: { access_token: token, token_type: 'Bearer', refresh_token: 'rt' }, updatedAt: 1000 } as McpOAuthRecord
   }
 
-  /** Build an agent whose credentials envelope is unlocked, and read its sealed row at the moment of the first connect. */
+  /** A sign-in flow that gets token-1, then token-2, … */
+  function signsIn() {
+    const flow = vi.fn<typeof runMcpHttpOAuthFlow>(async (url, target) => {
+      await target.save(url, { tokens: { access_token: `token-${flow.mock.calls.length}`, token_type: 'Bearer' }, serverUrl: url, updatedAt: Date.now() } as McpOAuthRecord)
+      return { authorized: true }
+    })
+    return flow
+  }
+
+  /** Calls mcp_restart and answers its sign-in requests; returns how many there were. */
+  async function restart(agent: Awaited<ReturnType<AgentRuntimeBuilder['build']>>, workspace: AdfWorkspace, approve = true): Promise<number> {
+    let asked = 0
+    let done = false
+    const call = agent.registry.get('mcp_restart')!.execute({ name: 'remote' }, workspace).finally(() => { done = true })
+    await waitFor(() => {
+      for (const { requestId, name } of agent.executor.getPendingApprovals()) {
+        expect(name).toBe(MCP_OAUTH_SIGNIN_APPROVAL)
+        asked++
+        agent.executor.resolveHilTask(requestId, approve)
+      }
+      return done
+    })
+    await call
+    return asked
+  }
+
+  /**
+   * Build an agent whose credentials envelope is unlocked. At each connect it notes the agent's sealed
+   * row, and the token the connection's own OAuth provider sends (also the one that stores a refresh).
+   */
   async function buildWith(mcpOAuthAppStore: DaemonAppOAuthStore, { inSettings = true, name = 'agent-1', flow = vi.fn<typeof runMcpHttpOAuthFlow>() } = {}) {
     const { filePath, workspace } = makeAgentFile(name, {
       mcp: { servers: [{ name: 'remote', transport: 'http', url: SERVER_URL, oauth: true, source: `http:${SERVER_URL}` }] },
@@ -945,8 +974,12 @@ describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
       runtimeEncPublicKey: extractRawX25519PublicKey(generateX25519KeyPair().publicKey),
     })
     const atConnect: Array<string | null> = []
-    vi.spyOn(McpClientManager.prototype, 'connect').mockImplementation(async () => {
+    const used: Array<string | undefined> = []
+    let provider!: () => NonNullable<ReturnType<McpOAuthProviderFactory>>
+    vi.spyOn(McpClientManager.prototype, 'connect').mockImplementation(async function (this: McpClientManager, cfg: McpServerConfig) {
+      provider = () => (this as unknown as { oauthProviderFactory: McpOAuthProviderFactory }).oauthProviderFactory(cfg)!
       atConnect.push(workspace.getIdentityDecrypted(PURPOSE, null))
+      used.push((await provider().tokens())?.access_token)
       return [PING_TOOL]
     })
     const registrations = inSettings ? [{ id: 'r', name: 'remote', type: 'http', url: SERVER_URL, oauth: true } as McpServerRegistration] : []
@@ -954,7 +987,7 @@ describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
     const agent = await new AgentRuntimeBuilder({ settings, mcpOAuthAppStore, mcpHttpOAuthFlow: flow }).build({
       workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider(),
     })
-    return { agent, workspace, atConnect }
+    return { agent, workspace, atConnect, used, provider: () => provider() }
   }
 
   it('is sealed into the agent before its first connect, bound to the canonical server URL', async () => {
@@ -970,8 +1003,8 @@ describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
       const row = workspace.getIdentityRow(PURPOSE)
       expect(row?.encryption_algo).toBe('env:credentials')
       expect(row?.code_access).toBeFalsy()
-      // Bound: the agent refuses it for another endpoint.
-      await expect(new AgentKeystoreOAuthStore(workspace, 'remote').get('https://evil.example.test/mcp')).rejects.toThrow(/refusing to send credentials/)
+      // Bound: for another endpoint it reads as signed out.
+      expect(await new AgentKeystoreOAuthStore(workspace, 'remote').get('https://evil.example.test/mcp')).toBeUndefined()
     } finally {
       await agent.disposeAsync()
     }
@@ -1001,132 +1034,69 @@ describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
     }
   })
 
+  // Of their own: an app-wide sign-in under the same name, left by an earlier version, is neither used nor changed.
   it.each([
-    { server: 'in Settings', inSettings: true, asked: [1, 0], tokens: ['token-1', 'token-1'], shared: 'token-1' },
-    { server: 'of their own', inSettings: false, asked: [1, 1], tokens: ['token-1', 'token-2'], shared: undefined },
-  ])('two agents that sign in to the same server, $server', async ({ inSettings, asked, tokens, shared }) => {
+    { server: 'in Settings', inSettings: true, stored: undefined, asked: [1, 0], tokens: [[undefined, 'token-1', 'token-1'], ['token-1', 'token-1', 'token-1']], shared: 'token-1' },
+    { server: 'of their own', inSettings: false, stored: 'at-old', asked: [1, 1], tokens: [[undefined, 'token-1', 'token-1'], [undefined, 'token-2', 'token-2']], shared: 'at-old' },
+  ])('two agents that sign in to the same server, $server', async ({ inSettings, stored, asked, tokens, shared }) => {
     const store = appStore()
-    const flow = vi.fn<typeof runMcpHttpOAuthFlow>(async (url, target) => {
-      await target.save(url, { tokens: { access_token: `token-${flow.mock.calls.length}`, token_type: 'Bearer' }, updatedAt: Date.now() } as McpOAuthRecord)
-      return { authorized: true }
-    })
-    const seen: Array<{ asked: number; token?: string }> = []
+    if (stored) store.importBlob({ remote: appRecord(stored) })
+    const flow = signsIn()
+    const seen: Array<{ asked: number[]; tokens: Array<string | undefined>; afterRefresh: string }> = []
     for (const name of ['agent-1', 'agent-2']) {
-      const { agent, workspace, atConnect } = await buildWith(store, { inSettings, name, flow })
+      const { agent, workspace, used, provider } = await buildWith(store, { inSettings, name, flow })
       try {
-        let count = 0
         // The second restart checks that a stored sign-in is not asked for again.
-        for (let i = 0; i < 2; i++) {
-          let done = false
-          const restart = agent.registry.get('mcp_restart')!.execute({ name: 'remote' }, workspace).finally(() => { done = true })
-          await waitFor(() => {
-            for (const { requestId, name: approval } of agent.executor.getPendingApprovals()) {
-              expect(approval).toBe(MCP_OAUTH_SIGNIN_APPROVAL)
-              count++
-              agent.executor.resolveHilTask(requestId, true)
-            }
-            return done
-          })
-          await restart
-        }
-        seen.push({ asked: count, token: JSON.parse(atConnect.at(-1)!).tokens.access_token })
+        const count = [await restart(agent, workspace), await restart(agent, workspace)]
+        // A refresh during the connection is stored in this agent only.
+        await provider().saveTokens({ access_token: `refreshed-${name}`, token_type: 'Bearer' })
+        seen.push({ asked: count, tokens: used, afterRefresh: JSON.parse(workspace.getIdentityDecrypted(PURPOSE, null)!).tokens.access_token })
       } finally {
         await agent.disposeAsync()
       }
     }
-    expect(seen).toEqual(asked.map((n, i) => ({ asked: n, token: tokens[i] })))
+    expect(seen).toEqual(['agent-1', 'agent-2'].map((name, i) => ({ asked: [asked[i], 0], tokens: tokens[i], afterRefresh: `refreshed-${name}` })))
     expect((await store.forServer('remote').get(SERVER_URL))?.tokens?.access_token).toBe(shared)
   }, 20_000)
 
-  describe('stored for an agent\'s own server by an earlier version', () => {
-    const registration = { id: 'r', name: 'remote', type: 'http', url: SERVER_URL, oauth: true } as McpServerRegistration
-    const signsIn: typeof runMcpHttpOAuthFlow = async (url, target) => {
-      await target.save(url, appRecord('at-own'))
-      return { authorized: true }
+  it('mcp_uninstall removes the agent\'s sign-in but not the owner\'s keys, so the server added again asks to sign in', async () => {
+    const flow = signsIn()
+    const { agent, workspace, used } = await buildWith(appStore(), { inSettings: false, flow })
+    try {
+      const withServer = workspace.getAgentConfig()
+      expect(await restart(agent, workspace)).toBe(1)
+      workspace.setIdentity('mcp:remote:API_KEY', 'owner-key')
+      await agent.registry.get('mcp_uninstall')!.execute({ name: 'remote' }, workspace)
+      expect(workspace.getIdentityRow(PURPOSE)).toBeNull()
+      expect(workspace.getIdentityRow('mcp:remote:API_KEY')).not.toBeNull()
+
+      workspace.setAgentConfig(withServer)
+      expect(await restart(agent, workspace)).toBe(1)
+      expect(used).toEqual([undefined, 'token-1', 'token-2'])
+    } finally {
+      await agent.disposeAsync()
     }
+  })
 
-    /** Agent A has the stored sign-in sealed into it, agent B has none, and the server is not in Settings yet. */
-    async function setup(flow: typeof runMcpHttpOAuthFlow) {
-      vi.spyOn(McpClientManager.prototype, 'connect').mockResolvedValue([PING_TOOL])
-      const store = appStore()
-      store.importBlob({ remote: appRecord('at-old') })
-      const registrations: McpServerRegistration[] = []
-      const settings = { get: (key: string) => (key === 'mcpServers' ? registrations : undefined) }
-      const runtimeKey = generateX25519KeyPair()
-      const agentFile = async (name: string, record?: McpOAuthRecord) => {
-        const { filePath, workspace } = makeAgentFile(name, {
-          mcp: { servers: [{ name: 'remote', transport: 'http', url: SERVER_URL, oauth: true, source: `http:${SERVER_URL}` }] },
-        })
-        workspace.provisionEnvelopes({
-          ownerDid: 'did:key:owner',
-          ownerEncPublicKey: extractRawX25519PublicKey(generateX25519KeyPair().publicKey),
-          runtimeDid: 'did:key:runtime',
-          runtimeEncPublicKey: extractRawX25519PublicKey(runtimeKey.publicKey),
-        })
-        if (record) await new AgentKeystoreOAuthStore(workspace, 'remote').save(SERVER_URL, record)
-        workspace.close()
-        return filePath
-      }
-      /** Starts the agent from its file and calls mcp_restart: how often it asked to sign in, and the token it has then. */
-      const restart = async (filePath: string, answer = () => true) => {
-        const workspace = AdfWorkspace.open(filePath)
-        workspace.unlockEnvelopes({ runtimeEncPrivateKey: runtimeKey.privateKey })
-        const agent = await new AgentRuntimeBuilder({ settings, mcpOAuthAppStore: store, mcpHttpOAuthFlow: flow })
-          .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
-        try {
-          let asked = 0
-          let done = false
-          const call = agent.registry.get('mcp_restart')!.execute({ name: 'remote' }, workspace).finally(() => { done = true })
-          await waitFor(() => {
-            for (const { requestId } of agent.executor.getPendingApprovals()) {
-              asked++
-              agent.executor.resolveHilTask(requestId, answer())
-            }
-            return done
-          })
-          await call
-          return { asked, token: (await new AgentKeystoreOAuthStore(workspace, 'remote').get(SERVER_URL))?.tokens?.access_token }
-        } finally {
-          await agent.disposeAsync()
-        }
-      }
-      const stored = async () => (await store.forServer('remote').get(SERVER_URL))?.tokens?.access_token
-      return { store, registrations, restart, stored, a: await agentFile('agent-a', appRecord('at-old')), b: await agentFile('agent-b') }
+  it('after the server\'s address changed, the agent is asked to sign in and the old token is not used', async () => {
+    const { agent, workspace, used } = await buildWith(appStore(), { inSettings: false, flow: signsIn() })
+    try {
+      expect(await restart(agent, workspace)).toBe(1)
+      const config = workspace.getAgentConfig()
+      config.mcp!.servers[0].url = 'https://moved.example.test/mcp'
+      workspace.setAgentConfig(config)
+      // Declined: the connect has no token, not the old one.
+      expect(await restart(agent, workspace, false)).toBe(1)
+      expect(await restart(agent, workspace)).toBe(1)
+      expect(used).toEqual([undefined, 'token-1', undefined, 'token-2'])
+    } finally {
+      await agent.disposeAsync()
     }
-
-    it('is removed when an agent signs in on its own, and each agent keeps its account, also once the server is in Settings', async () => {
-      const { a, b, registrations, restart, stored } = await setup(signsIn)
-      expect(await restart(b)).toEqual({ asked: 1, token: 'at-own' })
-      expect(await stored()).toBeUndefined()
-      expect(await restart(a)).toEqual({ asked: 0, token: 'at-old' })
-      registrations.push(registration)
-      expect(await restart(b)).toEqual({ asked: 0, token: 'at-own' })
-      expect(await restart(a)).toEqual({ asked: 0, token: 'at-old' })
-    })
-
-    it('is not removed once the owner has added the server to Settings, even while the agent asks', async () => {
-      const { b, store, registrations, restart, stored } = await setup(signsIn)
-      expect(await restart(b, () => {
-        registrations.push(registration)
-        store.importBlob({ remote: appRecord('at-settings') })
-        return true
-      })).toEqual({ asked: 1, token: 'at-own' })
-      expect(await stored()).toBe('at-settings')
-    })
-
-    it.each([
-      { result: 'declined', approve: false },
-      { result: 'not completed', approve: true },
-    ])('a sign-in that is $result leaves the other agent signed in', async ({ approve }) => {
-      const { a, b, restart } = await setup(async () => ({ authorized: false, error: 'cancelled' }))
-      expect(await restart(b, () => approve)).toEqual({ asked: 1, token: undefined })
-      expect(await restart(a)).toEqual({ asked: 0, token: 'at-old' })
-    })
   })
 
   it.each([
     { server: 'in Settings', inSettings: true, error: 'Authorization required — sign in from Settings' },
-    { server: 'of its own', inSettings: false, error: 'Authorization required — the sign-in is requested when the agent calls mcp_restart("remote"), a tool that is off by default.' },
+    { server: 'of its own', inSettings: false, error: 'Authorization required — turn on the tool mcp_restart in this agent\'s settings (Tools), then ask the agent to restart "remote". You are then asked to sign in.' },
   ])('without a sign-in, the error for a server $server says how to sign in', async ({ inSettings, error }) => {
     // The real connect, against a server that answers 401.
     vi.spyOn(McpClientManager.prototype as unknown as { createHttpTransport: () => unknown }, 'createHttpTransport')
