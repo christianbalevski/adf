@@ -598,6 +598,13 @@ export function assembleAgent<P extends AgentProfileName>(
   executor.on('event', onExecutorEvent)
 
   const onWorkspaceLog = (level: string, origin: string | null, event: string | null, target: string | null, message: string): void => {
+    // on_logs never fires for its own dispatches' rows (lambda ran, failed or
+    // was dropped; dispatch refused), nor once the agent is stopping, when
+    // dispatch() refuses everything. Otherwise the row fires on_logs again,
+    // and that loop can run in microtasks alone, which hangs the process.
+    if (state === 'stopping' || state === 'stopped' || state === 'disposed') return
+    if (origin === 'lambda' && event === 'on_logs') return
+    if (event === 'trigger_error' && target === 'log_entry') return
     triggerEvaluator.onLog(level, origin, event, target, message)
   }
   workspace.setOnLogCallback(onWorkspaceLog)

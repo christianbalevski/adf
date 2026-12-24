@@ -349,7 +349,7 @@ Same shape as task row. Key fields: `id`, `tool`, `args`, `status`, `result`, `e
 
 Same shape as log row. Key fields: `level`, `origin`, `event`, `target`, `message`, `data`, `created_at`.
 
-**Anti-recursion:** Log entries produced by the `on_logs` handler itself do not re-fire the trigger, preventing infinite loops.
+**Anti-recursion:** Entries the runtime writes about an `on_logs` dispatch do not re-fire the trigger. See [Anti-Recursion](logging.md#anti-recursion).
 
 ##### Accessing the adf API
 
