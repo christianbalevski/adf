@@ -10,6 +10,7 @@ import { OrbitalAvatar, useAgentAvatarMode } from '../orbital/OrbitalAvatar'
 import { agentAvatarEmoji } from '../orbital/agent-avatar'
 import type { AgentConfigSummary, ProviderKeyStatus, ReviewIdentitySummary } from '../../../shared/types/ipc.types'
 import { mcpServerPlace } from '../../../shared/utils/review-mcp'
+import { shownSummary, shownText } from '../../../shared/utils/review-text'
 import { Button, Select, TextInput } from '../ui'
 import { appProviderLabel } from '../agent/AgentProviders'
 import { keyProblem, keyProblemText } from '../providers/provider-ready'
@@ -119,7 +120,8 @@ function FileText({ text, shortenedFrom }: { text: string; shortenedFrom?: numbe
   )
 }
 
-export function ReviewContent({ summary }: { summary: AgentConfigSummary }) {
+export function ReviewContent({ summary: raw }: { summary: AgentConfigSummary }) {
+  const summary = shownSummary(raw)
   const providers = useConfiguredProviders()
   const tier = TIER_STYLES[summary.computeTier]
   const computeTargets = summary.computeTargets
@@ -163,7 +165,7 @@ export function ReviewContent({ summary }: { summary: AgentConfigSummary }) {
   // A file may name a model with no provider at all (registry agents do):
   // say so plainly instead of printing an empty id.
   const configuredLabel = provider
-    ? [provider.configuredId || 'no provider set', provider.modelId].filter(Boolean).join(' · ')
+    ? shownText([provider.configuredId || 'no provider set', provider.modelId].filter(Boolean).join(' · '))
     : ''
   const providerSummary = provider
     ? `${configuredLabel}${provider.status !== 'ok' ? providerGap : ''}`
@@ -203,7 +205,7 @@ export function ReviewContent({ summary }: { summary: AgentConfigSummary }) {
     <div className="space-y-4">
       {/* Agent identity */}
       <div className="flex items-start gap-3">
-        <Monogram name={summary.name} icon={summary.icon} seed={identity.agentDid} scenario={identity.scenario} size="sm" />
+        <Monogram name={summary.name} icon={summary.icon} seed={raw.identity.agentDid} scenario={identity.scenario} size="sm" />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 mb-0.5">
             <h3 className="text-sm font-medium text-neutral-800 dark:text-neutral-200">
@@ -446,7 +448,7 @@ function ModelPicker({ configuredLabel, providers, selected, onSelect }: {
   )
 }
 
-function ClaimContent({
+export function ClaimContent({
   summary,
   password,
   setPassword,
@@ -483,15 +485,16 @@ function ClaimContent({
     ? providers?.find((p) => p.id === provider.configuredId)?.name ?? provider.configuredId
     : 'no provider set'
   const configuredLabel = provider
-    ? [configuredName, provider.modelId].filter(Boolean).join(' · ')
+    ? shownText([configuredName, provider.modelId].filter(Boolean).join(' · '))
     : 'nothing set'
+  const name = shownText(summary.name)
 
   return (
     <div className="space-y-4">
       <div className="flex flex-col items-center text-center pt-2 pb-1">
-        <Monogram name={summary.name} icon={summary.icon} seed={identity.agentDid} scenario={identity.scenario} size="lg" />
+        <Monogram name={name} icon={summary.icon} seed={identity.agentDid} scenario={identity.scenario} size="lg" />
         <h3 className="text-sm font-medium text-neutral-800 dark:text-neutral-200 mt-3">
-          Claim {summary.name}
+          Claim {name}
         </h3>
         <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1 max-w-sm">
           {templateMode
@@ -832,9 +835,10 @@ export function AgentReviewDialog() {
     resetSteps()
   }, [setDialog, resetSteps])
 
+  const shownName = summary ? shownText(summary.name) : undefined
   const title = templateMode
-    ? `${summary?.name ?? 'This'} template`
-    : needsClaim ? `Review ${summary?.name ?? 'agent'}` : 'Review Agent'
+    ? `${shownName ?? 'This'} template`
+    : needsClaim ? `Review ${shownName ?? 'agent'}` : 'Review Agent'
 
   return (
     <Dialog lightDismiss={false} open={open} onClose={handleDialogClose} title={title} preventClose={loading} wide>

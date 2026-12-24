@@ -1,7 +1,7 @@
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { ReviewContent } from '../../../src/renderer/components/common/AgentReviewDialog'
+import { ClaimContent, ReviewContent } from '../../../src/renderer/components/common/AgentReviewDialog'
 import type { AgentConfigSummary } from '../../../src/shared/types/ipc.types'
 
 ;(globalThis as { React?: typeof React }).React = React
@@ -34,6 +34,25 @@ describe('compute targets in the review dialog', () => {
 
   it('names the servers that run on this computer', () => {
     expect(html({ mcpServers: [{ name: 'gh', transport: 'stdio', runsOn: 'host' }, { name: 'web', transport: 'http', runsOn: 'remote' }] })).toContain('gh (host), web (remote)')
+  })
+
+  it('filters file text and tells look-alike names apart', () => {
+    const patch: Partial<AgentConfigSummary> = {
+      name: 'agent\u202e1', description: 'Reads\u200b mail',
+      tools: [{ name: 'sys_code\u200b', enabled: true, notable: true }],
+      mcpServers: [{ name: 'git\u200bhub', runsOn: 'host' }, { name: 'git\u2060hub', runsOn: 'container' }, { name: 'a (host), b', runsOn: 'container' }],
+      network: { wsConnections: [], serving: null, adapters: ['tele\u200bgram'] },
+      provider: { configuredId: 'p\u200b', modelId: 'm\u202e', status: 'missing' },
+    }
+    const out = html(patch)
+    expect(out).not.toMatch(/[\u200b\u2060\u202e]/)
+    expect(out).toContain('agent\uFFFD1')
+    expect(out).toContain('[1 of 2 look-alikes] git\uFFFDhub (host), [2 of 2 look-alikes] git\uFFFDhub (container)')
+    expect(out).toContain('&quot;a (host), b&quot; (container)')
+    const noop = () => {}
+    const claim = renderToStaticMarkup(<ClaimContent summary={{ ...summary, ...patch }} password="" setPassword={noop} passwordError={null} setPasswordError={noop} skipPassword={false} onToggleSkipPassword={noop} onSubmit={noop} model={null} setModel={noop} />)
+    expect(claim).toContain('Claim agent\uFFFD1')
+    expect(claim).not.toMatch(/[\u200b\u202e]/)
   })
 
   it('says when there is none, and shows the tier for a daemon that sends no list', () => {

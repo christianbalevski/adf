@@ -6,6 +6,7 @@ import type {
   ReviewIdentitySummary,
 } from '../../shared/types/ipc.types'
 import { activeTargetIds, targetRegistration } from '../../shared/utils/compute-targets'
+import { fileText } from '../../shared/utils/review-text'
 import { buildComputeCapabilities } from '../tools/built-in/compute-capabilities'
 import { availableTargets } from '../tools/built-in/compute-target'
 import { shouldContainerize, type ComputeSettings } from './container-routing'
@@ -112,23 +113,6 @@ const NOTABLE_TOOLS = new Set([
   'mcp_install', 'mcp_restart', 'mcp_uninstall', 'sys_fetch', 'db_execute',
   'sys_create_adf', 'adf_shell',
 ])
-
-/**
- * Characters that are invisible, blank, or act on the text around them. By
- * property, so later additions to Unicode are covered. U+2800 (blank braille)
- * has no such property, and a space other than U+0020 can look like nothing.
- */
-const UNSAFE_TEXT = /[\p{Default_Ignorable_Code_Point}\p{C}\p{Zl}\p{Zp}\u2800]|(?! )\p{Zs}/gu
-const MAX_FILE_TEXT = 80
-
-/** Text from the file, made safe to show. A long one keeps its start and its end. */
-function fileText(value: string): { text: string; shortenedFrom?: number } {
-  const chars = [...value]
-  const shown = chars.length > MAX_FILE_TEXT
-    ? [...chars.slice(0, 50), '…', ...chars.slice(-(MAX_FILE_TEXT - 51))].join('')
-    : value
-  return { text: shown.replace(UNSAFE_TEXT, '\uFFFD'), ...(shown === value ? {} : { shortenedFrom: chars.length }) }
-}
 
 /** An ID in the file that resolved to nothing. */
 function unresolved(id: string, status: 'missing' | 'unassigned' | 'unchecked', detail: string): ReviewComputeTarget {

@@ -231,6 +231,9 @@ describe('adf connect in a terminal', () => {
     expect(ok.out).toContain('codex mcp add agent-1 -- ')
     const other = await setup({ reviewed: false })
     expect(await run([other.filePath], other.client)).toMatchObject({ code: 1, out: '', err: expect.stringContaining('has not been reviewed') })
+    // Its name comes from the file: no terminal codes or hidden characters.
+    const hidden = await setup({ reviewed: false, config: (config) => ({ ...config, name: 'agent\u001b[2J\u202e1' }) })
+    expect((await run([hidden.filePath], hidden.client)).err).toContain('agent\uFFFD[2J\uFFFD1 has not been reviewed')
     expect((await run([], client)).code).toBe(2)
     expect((await run(['a.adf'], client, false)).code).toBe(2)
   })

@@ -101,6 +101,15 @@ describe('templates model', () => {
     expect(render(summary)).toEqual(expect.arrayContaining(['Compute', '  shared: Container shared with other agents', '! docker-build: External target set up on this computer', '  "gone": Not usable', '! "reports": A folder', '    folder in the file: "/w: \\"approved" (shortened, 900 characters)', '! MCP       gh (host), db (container, asks for host)']))
     expect(render(summary).join('\n')).not.toContain('Host Access')
     expect(render({ ...summary, computeTargets: [] })).toContain('  No compute target')
+    const hidden = { ...summary, name: 'agent\u202e1', description: 'a\u001b[2Jb', tools: [{ name: 'sys_code\u200b', enabled: true, notable: true }], mcpServers: [{ name: 'git\u200bhub' }, { name: 'git\u2060hub' }] }
+    const folder = folderReviewLines({ summary: hidden } as unknown as Parameters<typeof folderReviewLines>[0])
+    for (const text of [render(hidden).join('\n'), folder.join('\n')]) {
+      for (const c of ['\u200b', '\u2060', '\u202e', '\u001b']) expect(text).not.toContain(c)
+      expect(text).toContain('agent\uFFFD1')
+      expect(text).toContain('sys_code\uFFFD')
+      expect(text).toContain('[1 of 2 look-alikes] git\uFFFDhub')
+      expect(text).toContain('[2 of 2 look-alikes] git\uFFFDhub')
+    }
     expect(folderReviewLines({ summary } as unknown as Parameters<typeof folderReviewLines>[0])).toContain('Compute: docker-build: External target set up on this computer')
   })
 

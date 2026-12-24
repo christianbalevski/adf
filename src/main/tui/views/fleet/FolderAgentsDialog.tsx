@@ -18,6 +18,7 @@ import { folderAgentLabel, folderAgentNextStep, folderAgentsSummary, loadFolderA
 import { openChat } from './ops'
 import { computeTargetText } from '../../templates/model'
 import { mcpServerPlace } from '../../../../shared/utils/review-mcp'
+import { cleanText, shownNames, shownSummary, shownText } from '../../../../shared/utils/review-text'
 
 type Mode =
   | { kind: 'list' }
@@ -34,7 +35,7 @@ function glyphOf(theme: Theme, agent: FolderAgent): { glyph: string; color: stri
 
 /** The review summary as short lines: what the agent can do on this machine. */
 export function reviewLines(info: ReviewInfo): string[] {
-  const s = info.summary
+  const s = shownSummary(info.summary)
   const lines: string[] = []
   lines.push(s.description ? `${s.name}: ${s.description}` : s.name)
   const owner = s.identity?.scenario === 'mine' || s.identity?.scenario === 'recognized'
@@ -103,12 +104,13 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
   }, [agents, pendingReview])
 
   const act = (agent: FolderAgent, accept: boolean) => {
-    setBusy(accept ? `Accepting the review and loading ${agent.name}…` : `Loading ${agent.name}…`)
+    const name = shownText(agent.name)
+    setBusy(accept ? `Accepting the review and loading ${name}…` : `Loading ${name}…`)
     setNote(null)
     void loadFolderAgent(store, agent, { accept }).then(outcome => {
       setBusy(null)
       setMode({ kind: 'list' })
-      setNote(outcome.ok ? { text: `${agent.name} is loaded.`, error: false } : { text: `${agent.name}: ${outcome.error}`, error: true })
+      setNote(outcome.ok ? { text: `${name} is loaded.`, error: false } : { text: `${name}: ${outcome.error}`, error: true })
       setErrors(prev => {
         const next = { ...prev }
         if (outcome.ok) delete next[agent.filePath]
@@ -156,11 +158,11 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
     const lines = mode.info ? reviewLines(mode.info) : []
     return (
       <Modal
-        title={`Review ${mode.agent.name}`}
+        title={`Review ${shownText(mode.agent.name)}`}
         width={dialogWidth}
         hints={mode.error ? [{ keys: 'esc', label: 'back' }] : [{ keys: 'y enter', label: 'accept + load' }, { keys: 'n esc', label: 'back' }]}
       >
-        <Text color={theme.color.muted} wrap="truncate-middle">{mode.agent.filePath}</Text>
+        <Text color={theme.color.muted} wrap="truncate-middle">{cleanText(mode.agent.filePath)}</Text>
         <Text color={theme.color.muted} wrap="wrap">Not reviewed on this daemon yet. Check what it can do before it runs here.</Text>
         <Text> </Text>
         {mode.error
@@ -177,7 +179,8 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
   const listRows = Math.max(3, height - 16)
   const start = Math.max(0, Math.min(at - Math.floor(listRows / 2), rows.length - listRows))
   const visible = rows.slice(start, start + listRows)
-  const nameWidth = Math.max(8, Math.min(28, ...rows.map(r => r.name.length)))
+  const names = shownNames(rows.map(r => r.name))
+  const nameWidth = Math.max(8, Math.min(28, Math.max(...names.map(n => n.length))))
   const result = props.result
   const enterLabel = !selected ? '' : selected.status === 'loaded' ? 'open chat' : selected.status === 'needs_review' ? 'review' : selected.status === 'not_autostart' || selected.status === 'stopped' ? 'load' : ''
 
@@ -208,7 +211,7 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
                 <Text wrap="truncate-end" backgroundColor={isSel ? theme.color.selectionBg : undefined} inverse={theme.mono && isSel}>
                   <Text color={isSel ? theme.color.selectionFg : theme.color.accent}>{isSel ? `${theme.glyph.pointer} ` : '  '}</Text>
                   <Text color={isSel ? theme.color.selectionFg : g.color}>{g.glyph} </Text>
-                  <Text bold={isSel} color={isSel ? theme.color.selectionFg : theme.color.text}>{truncate(agent.name, nameWidth).padEnd(nameWidth)}</Text>
+                  <Text bold={isSel} color={isSel ? theme.color.selectionFg : theme.color.text}>{truncate(names[start + i], nameWidth).padEnd(nameWidth)}</Text>
                   <Text color={isSel ? theme.color.selectionFg : g.color}>  {label}</Text>
                 </Text>
                 {agent.error ? <Text color={theme.color.error} wrap={isSel ? 'wrap' : 'truncate-end'}>{'    '}{agent.error}</Text> : null}
@@ -218,7 +221,7 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
           {start + listRows < rows.length ? <Text color={theme.color.dim}>  {theme.glyph.ellipsis} {rows.length - start - listRows} more below</Text> : null}
         </Box>
       ) : null}
-      {selected ? <Box marginTop={1}><Text color={theme.color.info} wrap="wrap">{truncate(selected.name, inner)}: {folderAgentNextStep(selected)}</Text></Box> : null}
+      {selected ? <Box marginTop={1}><Text color={theme.color.info} wrap="wrap">{truncate(names[at], inner)}: {folderAgentNextStep(selected)}</Text></Box> : null}
       {busy ? <Text color={theme.color.muted}>{busy}</Text> : null}
       {note ? <Text color={note.error ? theme.color.error : theme.color.success} wrap="wrap">{note.text}</Text> : null}
     </Modal>

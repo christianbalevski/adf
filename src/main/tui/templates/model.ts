@@ -8,6 +8,7 @@ import type { AgentConfigSummary, AgentTemplateContents, ReviewComputeTarget } f
 import { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, routesHost } from '../../../shared/utils/compute-policy'
 import { activeTargetIds } from '../../../shared/utils/compute-targets'
 import { mcpServerPlace } from '../../../shared/utils/review-mcp'
+import { cleanText, shownList, shownProse, shownSummary, shownText } from '../../../shared/utils/review-text'
 import type { Line, Segment } from '../views/inspect/format'
 
 // The wire types of the /templates routes live with the shared daemon client.
@@ -101,6 +102,9 @@ export function templateErrorText(code: string | undefined, message: string): st
   }
 }
 
+/** Multi-line text through the filter, with its line breaks kept. */
+const cleanLines = (text: string): string => text.replaceAll('\t', '  ').split(/\r?\n/).map(cleanText).join('\n')
+
 /** What the template grants. The runtime's settings and registered targets are not known here. */
 export function computeGrants(config: AgentConfig): string[] {
   const c = config.compute
@@ -152,26 +156,27 @@ export function detailLines(detail: TemplateDetail, width: number, instructionLi
   const config = detail.contents.config as AgentConfig
   const lines: Line[] = []
   const w = Math.max(20, width)
-  if (t?.templateDescription) for (const l of wrap(t.templateDescription, w)) lines.push([seg(l)])
-  else if (config.description) for (const l of wrap(config.description, w)) lines.push([seg(l, 'muted')])
-  if (t?.warning) wrap(`! ${t.warning}`, w).forEach(l => lines.push([seg(l, 'warn')]))
+  if (t?.templateDescription) for (const l of wrap(cleanLines(t.templateDescription), w)) lines.push([seg(l)])
+  else if (config.description) for (const l of wrap(shownProse(config.description), w)) lines.push([seg(l, 'muted')])
+  if (t?.warning) wrap(`! ${cleanLines(t.warning)}`, w).forEach(l => lines.push([seg(l, 'warn')]))
   lines.push([])
-  const model = [config.model?.provider || 'no provider set', config.model?.model_id].filter(Boolean).join(' / ')
+  const model = shownText([config.model?.provider || 'no provider set', config.model?.model_id].filter(Boolean).join(' / '))
   lines.push(row('model', model, config.model?.provider ? undefined : 'dim'))
   const tools = config.tools ?? []
   const enabled = tools.filter(tool => tool.enabled)
-  lines.push(row('tools', `${enabled.length} on / ${tools.length}${enabled.length ? `: ${enabled.map(tool => tool.name).join(', ')}` : ''}`))
+  lines.push(row('tools', `${enabled.length} on / ${tools.length}${enabled.length ? `: ${shownList(enabled.map(tool => tool.name)).join(', ')}` : ''}`))
   const loops = (config as { loops?: Array<{ name: string; enabled?: boolean }> }).loops ?? []
-  if (loops.length) lines.push(row('loops', loops.map(l => `${l.name}${l.enabled === false ? ' (off)' : ''}`).join(', ')))
+  const loopNames = shownList(loops.map(l => l.name))
+  if (loops.length) lines.push(row('loops', loops.map((l, i) => `${loopNames[i]}${l.enabled === false ? ' (off)' : ''}`).join(', ')))
   const mcp = config.mcp?.servers ?? []
-  if (mcp.length) lines.push(row('mcp', mcp.map(s => s.name).join(', ')))
+  if (mcp.length) lines.push(row('mcp', shownList(mcp.map(s => s.name)).join(', ')))
   const compute = computeGrants(config)
   lines.push(row('compute', compute.join(', ') || 'no target', compute.some(grant => grant.startsWith('host')) ? 'warn' : undefined))
   if (config.autostart) lines.push(row('autostart', 'yes'))
-  if (t) lines.push(row('file', t.filePath, 'dim'))
+  if (t) lines.push(row('file', cleanText(t.filePath), 'dim'))
   lines.push([])
   lines.push([seg('Instructions', 'heading', true), seg('  e edits', 'dim')])
-  const instructions = (config.instructions ?? '').trim()
+  const instructions = cleanLines(config.instructions ?? '').trim()
   if (!instructions) lines.push([seg('(none)', 'dim')])
   else {
     const wrapped = wrap(instructions, w)
@@ -182,10 +187,11 @@ export function detailLines(detail: TemplateDetail, width: number, instructionLi
   lines.push([seg('Files', 'heading', true), seg('  f edits the starting content', 'dim')])
   for (const f of SEED_FILES) {
     const text = detail.contents.files[f.key] ?? ''
-    const first = text.split('\n').find(l => l.trim()) ?? ''
+    const first = cleanText(text.split(/\r?\n/).find(l => l.trim()) ?? '')
     lines.push([seg(f.path.padEnd(12), 'key'), seg(text ? `${formatSize(Buffer.byteLength(text, 'utf-8')).padEnd(9)}` : 'empty    ', text ? undefined : 'dim'), seg(first, 'dim')])
   }
-  for (const f of detail.contents.extra) lines.push([seg(f.path.padEnd(12), 'key'), seg(formatSize(f.size).padEnd(9)), seg('extra, copied into every new agent', 'dim')])
+  const extraPaths = shownList(detail.contents.extra.map(f => f.path))
+  for (const [i, f] of detail.contents.extra.entries()) lines.push([seg(extraPaths[i].padEnd(12), 'key'), seg(formatSize(f.size).padEnd(9)), seg('extra, copied into every new agent', 'dim')])
   lines.push([])
   lines.push([seg(INSTANTIATE_RULE, 'dim')])
   return lines
@@ -207,7 +213,8 @@ const TIER: Record<AgentConfigSummary['computeTier'], { label: string; descripti
 }
 
 /** Studio's ReviewContent for a template, as lines. Amber rows carry `!`. */
-export function reviewLines(summary: AgentConfigSummary, width: number): Line[] {
+export function reviewLines(raw: AgentConfigSummary, width: number): Line[] {
+  const summary = shownSummary(raw)
   const w = Math.max(20, width)
   const identity = summary.identity
   const lines: Line[] = []
@@ -248,7 +255,7 @@ export function reviewLines(summary: AgentConfigSummary, width: number): Line[] 
   cap('Messaging', summary.messaging.mode)
   const provider = summary.provider
   if (provider) {
-    const label = [provider.configuredId || 'no provider set', provider.modelId].filter(Boolean).join(' / ')
+    const label = shownText([provider.configuredId || 'no provider set', provider.modelId].filter(Boolean).join(' / '))
     const gap = provider.status === 'missing' ? ': no matching provider on this daemon' : provider.status === 'unchecked' ? ': credentials not checked' : provider.status === 'ok' ? '' : `: ${provider.status}`
     cap('Provider', `${label}${gap}`, provider.status === 'missing' || provider.status === 'failed')
   }

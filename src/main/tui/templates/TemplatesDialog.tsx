@@ -41,6 +41,7 @@ import {
   type TemplateSummary,
   type TemplatesOverlayProps,
 } from './model'
+import { shownText } from '../../../shared/utils/review-text'
 import { editTemplateConfig, editTemplateInstructions, editTemplateSeedFile } from './ops'
 
 type NameMode = 'new' | 'copy' | 'rename'
@@ -412,7 +413,7 @@ export function TemplatesDialog({ overlay, close: closeOverlay, width, height }:
 
   if (step.kind === 'review') {
     return (
-      <Modal title={`Review ${theme.glyph.sep} ${label(step.id)} template`} width={dialogWidth} hints={[{ keys: 'y enter', label: 'claim + accept' }, { keys: 'up down', label: 'scroll' }, { keys: 'n esc', label: 'cancel' }]}>
+      <Modal title={`Review ${theme.glyph.sep} ${shownText(label(step.id))} template`} width={dialogWidth} hints={[{ keys: 'y enter', label: 'claim + accept' }, { keys: 'up down', label: 'scroll' }, { keys: 'n esc', label: 'cancel' }]}>
         {step.review?.summary ? <LinesView lines={reviewLines(step.review.summary, inner)} width={inner} height={fitLines(reviewLines(step.review.summary, inner).length)} keyLayer="overlay" /> : <Spinner label="reading the template…" />}
         {errorLine}
       </Modal>
