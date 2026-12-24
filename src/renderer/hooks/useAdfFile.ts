@@ -9,7 +9,7 @@ import { deliverSettledQueues } from '../utils/queued-delivery'
 import { loadOpenTabs, saveTabState, restoredComputerTab, suspendTabPersistence, resumeTabPersistence } from '../utils/editor-tab-persistence'
 import type { ApprovalMeta } from '../../shared/types/ipc.types'
 import { restorePendingApproval, restorePendingAsk, type RestorableApproval, type RestorableAsk } from './approval-target'
-import { fileOperationDetachedForeground, reportFileOperationError } from '../utils/file-operation-errors'
+import { reportFileOperationError } from '../utils/file-operation-errors'
 import { confirmDiscardConflicts } from '../utils/edit-conflict'
 import { closeAgentWindow, isAgentWindow, openAgentWindow, windowRuntime } from '../utils/window-kind'
 import { apiFor, openApi, windowAgentKey } from '../utils/runtime-api'
@@ -74,6 +74,7 @@ type TabFile = { content: string; binary?: boolean; mimeType?: string; revision?
 /** Everything an agent switch shows, read before any store changes. */
 export interface FileContents {
   batch: FileBatch
+  privateByDefault?: boolean
   /** Saved or default tab files by path; missing when the file is gone. */
   tabFiles: Map<string, TabFile>
 }
@@ -88,7 +89,7 @@ export async function fetchFileContents(agentFilePath: string | null, api: AdfAp
   const saved = agentFilePath ? loadOpenTabs(tabsKey(runtimeId, agentFilePath)) : null
   const paths = (saved ? saved.paths : [...DEFAULT_OPEN_TABS])
     .filter((p) => p !== 'README.md' && !p.startsWith('browser://'))
-  const [batch, files] = await Promise.all([
+  const [batch, files, status] = await Promise.all([
     api.getBatch() as Promise<FileBatch>,
     Promise.all(paths.map(async (path) => {
       try {
@@ -97,10 +98,11 @@ export async function fetchFileContents(agentFilePath: string | null, api: AdfAp
       } catch {
         return null // file gone since last session — skip
       }
-    }))
+    })),
+    saved?.paths.some(p => p.startsWith('browser://')) ? api.computeStatus?.().catch(() => undefined) : undefined,
   ])
   console.log(`[PERF:renderer] fetchFileContents: ${(performance.now() - t0).toFixed(1)}ms`)
-  return { batch, tabFiles: new Map(files.filter((f): f is readonly [string, TabFile] => f !== null)) }
+  return { batch, privateByDefault: status?.privateByDefault, tabFiles: new Map(files.filter((f): f is readonly [string, TabFile] => f !== null)) }
 }
 
 /**
@@ -167,11 +169,10 @@ function applyReattach(startResult: Awaited<ReturnType<typeof window.adfApi.reat
 export const openingFilePaths = new Set<string>()
 
 /**
- * Daemon mode: a file whose agent runs, opened behind the password prompt
+ * A file whose agent runs, opened behind the password prompt
  * (FILE_OPEN answered needsPassword with agentWasRunning; the daemon keeps
  * it running on its stub provider). The unlock rebuilds the real provider in
  * place, and completeFileOpen re-attaches it instead of showing it stopped.
- * Embedded never answers both: it stops such an agent before the prompt.
  */
 const reattachAfterUnlock = new Set<string>()
 
@@ -274,7 +275,7 @@ export function useAdfFile() {
     const docPath = useDocumentStore.getState().filePath
     const computerTab = docPath ? `browser://${docPath}` : null
     const reopenComputerTab = (): boolean => {
-      const meta = docPath ? restoredComputerTab(docPath, batch.agentConfig) : null
+      const meta = docPath ? restoredComputerTab(docPath, batch.agentConfig, contents.privateByDefault) : null
       if (meta) tabStore.openBrowserTab(meta)
       return !!meta
     }
@@ -577,18 +578,6 @@ export function useAdfFile() {
     }
   }, [setShowSettings, resetAgent, resetDocument, loadFileContents, setFilePath])
 
-  /**
-   * Main cleared its foreground aliases after a create's cleanup rejected.
-   * Clear the renderer too, rather than leaving the old agent looking usable.
-   */
-  const clearDetachedForeground = useCallback(() => {
-    resetDocument()
-    resetAgent()
-    useAppStore.getState().resetAgentReview()
-    useEditorTabsStore.getState().reset()
-    setStatusText('No file is open in the foreground after an incomplete file transition.')
-  }, [resetDocument, resetAgent, setStatusText])
-
   /** R3B-5: a create that failed after the open agent of another runtime was closed for it: that agent's view goes too, as in openFile. */
   const clearLeftView = useCallback(() => {
     resetDocument()
@@ -626,9 +615,6 @@ export function useAdfFile() {
         setFilePath(result.filePath, target)
         useAppStore.getState().resetAgentReview()
         await loadFileContents()
-      } else if (fileOperationDetachedForeground(result)) {
-        // The composer shows result.error; the stale agent still has to go.
-        clearDetachedForeground()
       } else if (leftOther) {
         // The composer shows result.error; the agent closed on its runtime for this create goes from view.
         clearLeftView()
@@ -637,7 +623,7 @@ export function useAdfFile() {
     } finally {
       endAgentSwitch()
     }
-  }, [setShowSettings, resetAgent, setFilePath, loadFileContents, clearDetachedForeground, clearLeftView])
+  }, [setShowSettings, resetAgent, setFilePath, loadFileContents, clearLeftView])
 
   const createFile = useCallback(async (name: string) => {
     // An open still on its way is overtaken by the new agent.
@@ -661,22 +647,17 @@ export function useAdfFile() {
         useAppStore.getState().resetAgentReview()
         await loadFileContents()
       } else {
-        if (fileOperationDetachedForeground(result)) {
-          clearDetachedForeground()
-          reportFileOperationError('create', result, alert)
-        } else {
-          // Collision/I/O failures occur before old cleanup and preserve the
-          // current renderer state, unless the open agent was on another
-          // runtime and closed there for this create: its view goes too.
-          if (leftOther) clearLeftView()
-          reportFileOperationError('create', result, alert)
-        }
+        // A failed create leaves the open agent as it was, unless that agent
+        // was on another runtime and closed there for this create: its view
+        // goes too.
+        if (leftOther) clearLeftView()
+        reportFileOperationError('create', result, alert)
       }
       return result
     } finally {
       endAgentSwitch()
     }
-  }, [setShowSettings, setFilePath, loadFileContents, clearDetachedForeground, clearLeftView])
+  }, [setShowSettings, setFilePath, loadFileContents, clearLeftView])
 
   const saveFile = useCallback(async () => {
     const result = await openApi().saveFile()

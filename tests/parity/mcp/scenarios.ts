@@ -6,7 +6,7 @@ import type { ParityScenario, ScenarioContext } from '../harness/scenario'
 /**
  * W3-C parity scenarios: Settings → MCP, channel adapters, sandbox packages.
  * Each is the renderer's call sequence for its flow, written once and run
- * against both backends (mcp.test.ts). Nothing reaches the network: installs
+ * on the local and the remote daemon (mcp.test.ts). Nothing reaches the network: installs
  * use package names the installers refuse before npm runs and a sandbox
  * package already in the manifest; the remote MCP server is on loopback
  * (fake-mcp-server.ts); the Telegram adapter is attached to a stopped agent
@@ -119,8 +119,8 @@ export function connectTestScenario(serverUrl: () => string): ParityScenario {
 
 /**
  * Settings → MCP "Sign in & Connect" on an OAuth remote: the authorization
- * page opens in the browser without a click (embedded: its OAuth IO; daemon
- * mode: the job's open_url step), the sign-in lands in the app-level token
+ * page opens in the browser without a click (the daemon job's open_url
+ * step), the sign-in lands in the app-level token
  * store, and sign-out clears it. The browser is mcp.test.ts's
  * (completeFakeAuthorization).
  */
@@ -147,13 +147,12 @@ export function oauthConnectScenario(serverUrl: () => string): ParityScenario {
  * OAuth MCP server whose first connect (at start, no executor) fails
  * signed out; it calls mcp_restart, the runtime asks for `mcp_oauth_signin`
  * (approved from the approvals panel), and the authorization page opens in
- * the browser without a click. Embedded Studio opens it from its OAuth IO;
- * daemon mode from the `mcp_oauth_authorize` request on the client
- * session's approvals (W2-C2, mcp/oauth-authorize.ts). The browser is
+ * the browser without a click, from the `mcp_oauth_authorize` request on the
+ * client session's approvals (W2-C2, mcp/oauth-authorize.ts). The browser is
  * with-fake-server.ts's (completeFakeAuthorization); the server then
- * connects. agent-oauth.test.ts compares the outcome of both backends; the
- * full recording is not compared: the approvals hub's coalesced snapshot
- * lands at a different point of the turn from run to run, in either mode.
+ * connects. agent-oauth.test.ts records the run with the fake server's gates,
+ * which pin where the approvals hub's coalesced snapshots land in the turn,
+ * and checks the outcome without them.
  */
 export function agentOAuthSignInScenario(serverUrl: () => string): ParityScenario {
   return {
@@ -186,13 +185,3 @@ export function agentOAuthSignInScenario(serverUrl: () => string): ParityScenari
     },
   }
 }
-
-/** Every MCP scenario name, W3-C and the agent OAuth one (the connect scenarios are built per run with the fake server's URL). */
-export const W3C_SCENARIO_NAMES: readonly string[] = [
-  installProgressScenario.name,
-  mcpAttachCredentialsScenario.name,
-  adapterTelegramScenario.name,
-  'w3c-mcp-connect-test',
-  'w3c-mcp-oauth-connect',
-  'w2c2-agent-mcp-oauth',
-]

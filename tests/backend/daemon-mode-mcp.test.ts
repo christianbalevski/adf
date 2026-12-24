@@ -1,7 +1,7 @@
 /**
  * W3-C daemon-mode handlers (MCP, adapters, sandbox packages, skills,
- * registries) against a scripted daemon: answers in the embedded handlers'
- * shapes, installs as jobs with their progress pushes, credential values
+ * registries) against a scripted daemon: answers in the shapes the
+ * renderer expects, installs as jobs with their progress pushes, credential values
  * kept in the daemon, the connect test's interactive steps, and the
  * mcp_oauth_authorize opener.
  *
@@ -92,8 +92,8 @@ beforeEach(() => {
   openExternal.mockClear()
 })
 
-describe('installs run as daemon jobs, with embedded progress pushes', () => {
-  it('MCP_INSTALL_PACKAGE: invalid arguments answer as embedded, no request, no push', async () => {
+describe('installs run as daemon jobs, with progress pushes', () => {
+  it('MCP_INSTALL_PACKAGE: invalid arguments are refused, no request, no push', async () => {
     expect(await invoke(IPC.MCP_INSTALL_PACKAGE, { package: '' })).toEqual({ success: false, error: 'Invalid arguments: String must contain at least 1 character(s), Required' })
     expect(daemon.requests).toEqual([])
     expect(electronStub.pushes).toEqual([])
@@ -156,7 +156,7 @@ describe('installs run as daemon jobs, with embedded progress pushes', () => {
 })
 
 describe('credential values: local mode reads them, a remote daemon never sends them', () => {
-  it('local MCP_CREDENTIAL_GET: the values through the reveal route, as embedded reads them', async () => {
+  it('local MCP_CREDENTIAL_GET: the values through the reveal route', async () => {
     daemon.routes.set('POST /files/agent/identity/reveal', ({ query, body }) => {
       expect(query).toEqual({ path: FILE })
       expect(body).toEqual({ prefix: 'mcp:acme:' })
@@ -169,7 +169,7 @@ describe('credential values: local mode reads them, a remote daemon never sends 
     expect(await invoke(IPC.MCP_CREDENTIAL_GET, { filePath: FILE, serverName: 'acme' })).toEqual({ credentials: {}, error: 'Error: this request lacks the local proof' })
   })
 
-  it('local MCP_CREDENTIAL_SET writes what it is given, a literal placeholder too (as embedded); a refusal reads without a prefix', async () => {
+  it('local MCP_CREDENTIAL_SET writes what it is given, a literal placeholder too; a refusal reads without a prefix', async () => {
     const bodies: unknown[] = []
     daemon.routes.set('PUT /files/agent/mcp/credentials', ({ body }) => { bodies.push(body); return { success: true } })
     expect(await invoke(IPC.MCP_CREDENTIAL_SET, { filePath: FILE, serverName: 'acme', envKey: 'API_KEY', value: 'k-1' })).toEqual({ success: true })
@@ -241,7 +241,7 @@ describe('credential values: local mode reads them, a remote daemon never sends 
 })
 
 describe('attach and detach on agent files', () => {
-  it('MCP_ATTACH_SERVER sends the entry embedded builds; MCP_DETACH_SERVER the server name', async () => {
+  it('MCP_ATTACH_SERVER sends the entry mcpAttachEntry builds; MCP_DETACH_SERVER the server name', async () => {
     const bodies: unknown[] = []
     daemon.routes.set('POST /files/agent/mcp/servers', ({ body, query }) => { bodies.push({ body, query }); return { success: true, alreadyAttached: false } })
     expect(await invoke(IPC.MCP_ATTACH_SERVER, { filePath: FILE, serverConfig: { name: 'acme', type: 'npm', npmPackage: '@acme/server', envKeys: ['API_KEY'] } }))
@@ -300,7 +300,7 @@ describe('the open agent and registries', () => {
     expect(await invoke(IPC.MCP_GET_SERVER_LOGS, {})).toEqual({ logs: [] })
   })
 
-  it('AGENT_MODEL_SET_FOR_FILE refuses in embedded order and words', async () => {
+  it('AGENT_MODEL_SET_FOR_FILE: its refusals, their order and words', async () => {
     expect(await invoke(IPC.AGENT_MODEL_SET_FOR_FILE, { filePath: 'C:/x/notes.txt', model: { provider: 'p', model_id: 'm' } })).toEqual({ success: false, error: 'No such file' })
     daemon.routes.set('GET /files/agent', ({ query }) => query.path === FILE
       ? { filePath: FILE, agentId: 'a2', loaded: false, tracked: true }

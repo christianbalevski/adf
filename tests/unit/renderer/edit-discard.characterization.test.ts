@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest'
 import { useEditorTabsStore } from '../../../src/renderer/stores/editor-tabs.store'
 
 /**
- * Characterization (rule E3), both backends: what happens to unsaved text in
+ * Characterization (rule E3): what happens to unsaved text in
  * an editor tab when someone else changes the file.
  *
  * 1. Before W3-F (written late: the W3-F change, 4db10a14, landed first, so

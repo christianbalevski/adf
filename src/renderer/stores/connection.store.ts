@@ -56,7 +56,7 @@ export function runtimeDown(current: ConnectionCurrent | null): boolean {
 
 /**
  * The status bar's runtime indicator (settings-scopes.md §4.1): nothing for
- * This computer or Inside Studio while connected; a remote's name, with the
+ * This computer while connected; a remote's name, with the
  * state while it is not connected; This computer only while it is not.
  * With no remote saved (`showName` false) a problem shows without the name.
  */

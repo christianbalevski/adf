@@ -1,14 +1,10 @@
 /**
  * Settings → Connections (docs/design/settings-scopes.md §5,
- * docs/design/multi-runtime.md §6.5): This computer, Inside Studio (legacy)
- * while it is in use or saved, the saved remotes (`cli-remotes.json`, shared
+ * docs/design/multi-runtime.md §6.5): This computer, the saved remotes (`cli-remotes.json`, shared
  * with `adf`, and the remote URL of `studio-backend.json`), each connected
  * while it is saved, and computers found on the network that are not saved.
  * Never a token.
  */
-
-/** The connection a window uses: its runtime. */
-export type ConnectionKind = 'local' | 'embedded' | 'remote'
 
 /** A row's state: a runtime's link state, or Not paired for a computer found on the network. */
 export type ConnectionState = 'connected' | 'connecting' | 'retrying' | 'not-connected' | 'not-paired'
@@ -23,10 +19,10 @@ export const CONNECTION_STATE_LABELS: Record<ConnectionState, string> = {
 }
 
 export interface ConnectionCurrent {
-  /** `local` or `embedded`: the mode this launch runs (a remote is a runtime of the set, never the current connection). */
+  /** `local` (a remote is a runtime of the set, never the current connection). */
   id: string
-  kind: ConnectionKind
-  /** `<runtime name> (Local)` (shared/runtime-name.ts) or "Inside Studio". */
+  kind: 'local' | 'remote'
+  /** `<runtime name> (Local)` (shared/runtime-name.ts). */
   name: string
   /** Remote: the address in use (the indicator's tooltip). */
   url: string | null
@@ -36,15 +32,11 @@ export interface ConnectionCurrent {
 export interface ConnectionRow {
   /** As ConnectionCurrent.id, or `found:<fingerprint>@<url>` for a computer found on the network. */
   id: string
-  kind: 'local' | 'embedded' | 'saved' | 'found'
+  kind: 'local' | 'saved' | 'found'
   name: string
-  /** Null: This computer or Inside Studio while not in use; a saved connection while Inside Studio runs (§7.2). */
-  state: ConnectionState | null
-  /**
-   * At most one action: Connect (This computer or Inside Studio, saved for
-   * the next launch), or Add (`pair`) for a computer found on the network.
-   */
-  action: 'connect' | 'pair' | null
+  state: ConnectionState
+  /** Add (`pair`) for a computer found on the network. */
+  action: 'pair' | null
   url: string | null
   /** The host part of `url`, for the detail line. */
   address: string | null
@@ -61,8 +53,6 @@ export interface ConnectionRow {
 
 export interface ConnectionsView {
   current: ConnectionCurrent
-  /** The mode saved for the next launch when it is not the one this launch runs (multi-runtime.md §7.2). */
-  next: { id: string; name: string } | null
   rows: ConnectionRow[]
   /** The network search behind the Not paired rows; null when it is not running. */
   discovery: { browsing: boolean; problem: string | null } | null

@@ -34,7 +34,7 @@ async function openAgent(ctx: ScenarioContext, filePath: string): Promise<{ agen
   return opened
 }
 
-/** A gate the model's reply waits on; a fresh one per run (the scenario object is shared by both backends). */
+/** A gate the model's reply waits on; a fresh one per run (the scenario object is shared by every run). */
 function gate(): { promise: Promise<void>; open: () => void } {
   let open = () => {}
   const promise = new Promise<void>((resolve) => { open = resolve })

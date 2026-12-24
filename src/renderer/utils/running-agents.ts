@@ -24,7 +24,7 @@ export interface RunningAgentsInput {
   currentFilePath: string | null
   /** True when the foreground agent is anything but `off`. */
   foregroundRunning: boolean
-  /** Paths the background manager currently runs. */
+  /** Whether the agent at this path runs in the background. */
   isBackgroundRunning: (filePath: string) => boolean
 }
 

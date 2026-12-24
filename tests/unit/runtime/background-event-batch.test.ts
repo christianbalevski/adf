@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { BackgroundEventBatcher, stripForRenderer } from '../../../src/main/ipc/background-event-batch'
+import { BackgroundEventBatcher, stripForRenderer } from '../../../src/main/runtime/background-event-batch'
 import type { BackgroundAgentEvent } from '../../../src/shared/types/ipc.types'
 
 const AGENT_1 = 'C:/agents/agent-1.adf'

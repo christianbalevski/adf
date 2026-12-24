@@ -5,7 +5,7 @@ import type { LockedCredential } from './locked-credential'
  * envelope (locked-credential.ts), in every mode: Replace or Cancel, the
  * same choices as the terminal app (src/main/tui/setup/LockedCredential.tsx).
  * `where` names the machine whose keys cannot open it: "this machine"
- * (embedded, local daemon) or "the daemon's machine" (remote daemon).
+ * (local daemon) or "the daemon's machine" (remote daemon).
  * True when the owner chose Replace; the choice is logged.
  */
 export async function askReplaceLockedCredentialWithDialog(

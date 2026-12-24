@@ -6,6 +6,13 @@ is an internal audit aid and a source for writing real documentation, not a
 reference: it is granular enough to rot within weeks, and it is deliberately not
 linked from `docs/index.md`.
 
+**Update 2026-12-23:** Studio's embedded backend was removed after this sweep;
+entries that place agents, `src/main/ipc/` or `background-agent-manager` in
+Studio's main process are out of date. So are those about a
+foreground/background handoff, and those where Studio wraps credentials to
+`trustedDaemonEncKeys`: no current Studio does. The capability profile, stop
+mode and ledger entries were corrected on the same date.
+
 The user-facing capabilities page distilled from it is
 [CAPABILITIES.md](../CAPABILITIES.md).
 
@@ -604,8 +611,7 @@ Grouped by area, then category.
 
 ### Capability Profiles (Runtime Subsystem Gating)
 - **11 capability flags** — timers, codeSystemScope, compute, mcp, mcpManagementTools, adapters, npmTools, shell, streamBindings, umbilicalTaps, meshWebSocket.
-- **studioForeground / studioBackground profiles** — All 11 capabilities enabled.
-- **daemon profile** — All enabled.
+- **daemon profile** — All 11 capabilities enabled.
 - **headlessLive profile** — Only `timers` enabled; everything else off.
 - **benchmark profile** — All capabilities disabled.
 - **Async teardown tracking** — `ASYNC_TEARDOWN_CAPABILITIES` set flags which subsystems can't use the sync `dispose()` contract (compute, mcp, adapters, streamBindings, umbilicalTaps, meshWebSocket).
@@ -1609,7 +1615,7 @@ Grouped by area, then category.
 - **Scope resolver** — classifies remote socket addresses into `directory`/`localhost`/`lan`/`public` tiers (RFC1918, CGNAT-as-tailnet-lan, link-local, IPv6 ULA); `permits()`/`denialReason()` enforce agent `Visibility` settings.
 - **Ancestor-directory scope** — same-runtime message delivery scoped by `.adf` file directory ancestry, degrading to `localhost` for untracked senders.
 - **Execution-context provenance** — `AsyncLocalStorage`-backed `withSource()`/`currentSource()` tags every umbilical event with `agent:<turn_id>`/`lambda:<file>:<fn>`/`system:<subsystem>`; dev-mode throws on missing wrap.
-- **Lifecycle characterization ledger** — closed migration ledger (9 findings: 7 `fixed`, 2 `declaredByProfile`, 0 `pending`), no `pending` status type member; CI independently verifies terminal counts.
+- **Lifecycle characterization ledger** — closed migration ledger (6 findings: 4 `fixed`, 2 `declaredByProfile`, 0 `pending`), no `pending` status type member; CI independently verifies terminal counts.
 - **Architecture fence in CI** — production-source scan fails if removed ownership-bridge identifiers or the raw-adoption helper reappear; enforces single `AgentExecutor` construction site and single evaluator dispatch path.
 
 ### Packaging & Release
@@ -1631,12 +1637,12 @@ Grouped by area, then category.
 ### Lifecycle Assembly Contract
 
 - **Single `AgentExecutor` construction call site** — `assemble-agent.ts`; reusable per agent, not a singleton constraint.
-- **Five capability profiles as exhaustive data** — `studioForeground`, `studioBackground`, `daemon`, `headlessLive`, `benchmark`; `AGENT_CAPABILITIES` union forces every profile to declare every capability at typecheck time.
-- **`attachHost()` handle reattachment** — framework-neutral, idempotent detach token; Studio window reattach and daemon client reconnect are the same operation on a running agent.
-- **Direction-sensitive workspace-close ownership** — background ownership closes the workspace on disposal; foreground leaves it for Studio's document lifecycle.
+- **Three capability profiles as exhaustive data** — `daemon`, `headlessLive`, `benchmark`; `AGENT_CAPABILITIES` union forces every profile to declare every capability at typecheck time.
+- **`attachHost()` handle reattachment** — framework-neutral, idempotent detach token; one owning host, `RuntimeService` in the daemon.
+- **Workspace-close ownership** — the handle closes the workspace on disposal, unless a client holds the file open as a document (`setWorkspaceOwnership`).
 - **Five lifecycle states** — `created`, `starting`, `running`, `stopping`, `stopped`, `disposed`; idempotent/concurrency-safe transitions.
 - **Conditional sync `dispose()`** — exposed only on sync-safe headless/benchmark types; a runtime invariant rejects any profile enabling MCP/adapters/taps claiming sync-safety.
-- **Three shutdown modes** — normal (grace period, `DEFAULT_STOP_GRACE_MS=5000`), owner-off (immediate abort), emergency (immediate abort).
+- **Three stop modes** — `graceful` (grace period, `DEFAULT_STOP_GRACE_MS=5000`), `immediate` and `owner-off` (both abort at once).
 - **Checkpoint recovery conformance fence** — every profile must pass seeded stale-checkpoint recovery; CI retains a real child-process crash/reopen test permanently.
 
 ### Evals & Testing Harnesses

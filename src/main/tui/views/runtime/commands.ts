@@ -3,8 +3,12 @@
 // the same page every time) instead of a dialog.
 
 import type { CommandContext, CommandContribution, PaletteAction, SlashCommand } from '../../commands/types'
+import * as computeNs from '../../../cli/compute'
+import { cjs } from '../../interop'
 import { parseTypeFilter } from '../inspect/events'
 import { findRuntimeTab, openRuntime, readRuntimeState, RUNTIME_TABS, type RuntimeTab } from './state'
+
+const { formatCompute, runCompute } = cjs(computeNs)
 
 const open = (ctx: Pick<CommandContext, 'actions' | 'state'>, tab: RuntimeTab) => openRuntime(ctx.actions, ctx.state(), { tab })
 
@@ -61,7 +65,18 @@ const commands: SlashCommand[] = [
   page('usage', 'Token usage across agents, by model'),
   page('providers', 'LLM providers and which agents use them'),
   page('network', 'Mesh, LAN and WebSocket status; mesh and server on/off'),
-  page('compute', 'Container runtime and containers'),
+  {
+    ...page('compute', 'Compute environments and agent access'),
+    args: '[help|list|agents|show|settings|agent|targets|add|test|forget|setup|start|stop|restart|rebuild|remove]',
+    async run(ctx) {
+      if (!ctx.args.length) return openRuntime(ctx.actions, ctx.state(), { tab: 'compute' })
+      const result = await runCompute(ctx.args, (method, path, body) => {
+        const [route, search] = path.split('?')
+        return ctx.client.request(method, route, { body, query: Object.fromEntries(new URLSearchParams(search)), timeoutMs: 900_000 })
+      })
+      openRuntime(ctx.actions, ctx.state(), { tab: 'compute', computeOutput: formatCompute(result) })
+    },
+  },
   page('settings', 'Daemon settings (secrets redacted)'),
   events,
 ]

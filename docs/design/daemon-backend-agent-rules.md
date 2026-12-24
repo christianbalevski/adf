@@ -1,5 +1,7 @@
 # Daemon backend: rules for workstream agents
 
+**Status 2026-12-23**: the embedded backend is removed and the workstreams are finished, except W5-B's open items. The environment and safety rules still apply to work on the daemon.
+
 Every workstream agent reads this file, `docs/design/daemon-backend.md` and its own section of `docs/design/daemon-backend-tracker.md` before writing code.
 
 ## Environment
@@ -17,7 +19,7 @@ Every workstream agent reads this file, `docs/design/daemon-backend.md` and its 
 
 ## Code
 
-- Embedded-mode code changes only under rules E1-E3 (design §3.2). An E1 extraction lands with a characterization test written first, in the same commit.
+- (Retired 2026-12-23: there is no embedded code.) Embedded-mode code changes only under rules E1-E3 (design §3.2). An E1 extraction lands with a characterization test written first, in the same commit.
 - Stay inside the files your workstream owns (tracker §2). If you need a change elsewhere, stop and describe it in your report instead of making it.
 - New daemon routes go in `src/main/daemon/routes/*-routes.ts` and are documented in `docs/daemon/openapi.json` in the same change (add entries only, never reformat). `tests/openapi-coverage.test.ts` MUST pass.
 - Match the surrounding code: comment density, naming, idioms. No silent automatic actions: log them, and show them in the UI where the user triggered the flow.

@@ -428,22 +428,22 @@ describe('electron.vite.config.ts define', () => {
     return (await import('../../../electron.vite.config')).default as unknown as ConfigFn
   }
 
-  it('Studio main and the daemon both get the same client; renderer and preload get none', async () => {
+  it('only the daemon gets the client; Studio main, renderer and preload get none', async () => {
     process.env.ADF_GMAIL_OAUTH_CLIENT_JSON = JSON.stringify(CLIENT)
     const config = await load()
     const studio = config({ mode: 'production', command: 'build' })
     const daemon = config({ mode: 'adf-daemon', command: 'build' })
-    expect(studio.main?.define?.__ADF_GMAIL_OAUTH_CLIENT__).toBe(JSON.stringify(CLIENT_JSON))
     expect(daemon.main?.define?.__ADF_GMAIL_OAUTH_CLIENT__).toBe(JSON.stringify(CLIENT_JSON))
     expect(daemon.main?.define?.__ADF_VERSION__).toBeDefined()
-    expect(JSON.stringify(studio.renderer ?? {})).not.toContain(SECRET)
-    expect(JSON.stringify(studio.preload ?? {})).not.toContain(SECRET)
+    for (const part of [studio.main, studio.renderer, studio.preload]) {
+      expect(part?.define?.__ADF_GMAIL_OAUTH_CLIENT__).toBeUndefined()
+      expect(JSON.stringify(part ?? {})).not.toContain(SECRET)
+    }
   })
 
-  it('without the secret both builds define it as undefined', async () => {
+  it('without the secret the daemon build defines it as undefined', async () => {
     delete process.env.ADF_GMAIL_OAUTH_CLIENT_JSON
     const config = await load()
-    expect(config({ mode: 'production', command: 'build' }).main?.define?.__ADF_GMAIL_OAUTH_CLIENT__).toBe('undefined')
     expect(config({ mode: 'adf-daemon', command: 'build' }).main?.define?.__ADF_GMAIL_OAUTH_CLIENT__).toBe('undefined')
   })
 

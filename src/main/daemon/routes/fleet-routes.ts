@@ -24,7 +24,7 @@ import { existsSync } from 'fs'
 import type { FastifyInstance } from 'fastify'
 import { appendOwnerMessageUnderLease } from '../../runtime/owner-message-append'
 import { RuntimeGate } from '../../runtime/runtime-gate'
-import type { RuntimeService } from '../../runtime/runtime-service'
+import type { RuntimeAgentEvent, RuntimeService } from '../../runtime/runtime-service'
 import { mergeAdapterStates } from '../../services/adapter-status'
 import { getFleetBurnService } from '../../services/fleet-burn.service'
 import { killAllHostExecs } from '../../services/host-exec.service'
@@ -213,6 +213,16 @@ export function registerFleetRoutes(server: FastifyInstance, ctx: DaemonRouteCon
           failed.push({ filePath, error: appended.error })
           continue
         }
+        // No executor announces this row: a client that has the file open
+        // shows it from this event, as it would a running agent's chat.
+        const open = runtime.getAgentWorkspaceByPath(filePath)
+        if (open) {
+          runtime.emit('agent-event', {
+            agentId: open.agentId,
+            filePath: open.filePath,
+            event: { type: 'trigger_message', payload: { content, triggerType: 'chat', seq: appended.seq }, timestamp: Date.now() },
+          } satisfies RuntimeAgentEvent)
+        }
         delivered.push(filePath)
       } catch (error) {
         failed.push({ filePath, error: error instanceof Error ? error.message : String(error) })
@@ -248,8 +258,7 @@ export function registerFleetRoutes(server: FastifyInstance, ctx: DaemonRouteCon
   server.get<{ Querystring: { baseUrl?: string; path?: string } }>('/network/peers/shared-file', async (request) =>
     fetchPeerSharedFile(request.query.baseUrl, request.query.path))
 
-  // Studio's teardownRuntime({ disposeMode: 'emergency' }) on the daemon:
-  // close the runtime gate first and hold it closed until the Kill is done
+  // Kill: close the runtime gate first and hold it closed until the Kill is done
   // (RuntimeGate.beginKill: every start and load in between is refused; the
   // next deliberate start after it reopens the gate), mesh off (not
   // persisted), every agent unloaded at once, WS connections, mesh server,

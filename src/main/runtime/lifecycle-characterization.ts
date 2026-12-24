@@ -42,27 +42,6 @@ export type LifecycleCharacterizationEntry =
  */
 export const LIFECYCLE_CHARACTERIZATION_LEDGER = [
   {
-    id: 'studio-foreground-construction',
-    observation: 'Studio foreground constructed and wired its own executor.',
-    profiles: ['studioForeground'],
-    status: 'fixed',
-    reason: 'Foreground fresh startup now uses the canonical assembled-agent recipe.',
-  },
-  {
-    id: 'studio-background-construction',
-    observation: 'Studio background construction maintained an independent lifecycle recipe.',
-    profiles: ['studioBackground'],
-    status: 'fixed',
-    reason: 'Background fresh startup now uses the canonical assembled-agent recipe.',
-  },
-  {
-    id: 'studio-host-handoff',
-    observation: 'Foreground/background movement reconstructed or rewired runtime components.',
-    profiles: ['studioForeground', 'studioBackground'],
-    status: 'fixed',
-    reason: 'Handoff transfers one stable assembled handle by detaching and attaching its host.',
-  },
-  {
     id: 'runtime-fallback-construction',
     observation: 'The RuntimeService fallback behaved like another construction path.',
     profiles: ['headlessLive'],
@@ -72,14 +51,14 @@ export const LIFECYCLE_CHARACTERIZATION_LEDGER = [
   {
     id: 'startup-once-semantics',
     observation: 'Startup evaluation and the default startup turn were owned by individual hosts.',
-    profiles: ['studioForeground', 'studioBackground', 'daemon', 'headlessLive'],
+    profiles: ['daemon', 'headlessLive'],
     status: 'fixed',
     reason: 'The assembled handle owns startup once-semantics and pending-user-message suppression.',
   },
   {
     id: 'stale-turn-checkpoint-recovery',
     observation: 'Checkpoint recovery coverage differed between construction paths.',
-    profiles: ['studioForeground', 'studioBackground', 'daemon', 'headlessLive', 'benchmark'],
+    profiles: ['daemon', 'headlessLive', 'benchmark'],
     status: 'fixed',
     reason: 'Every executor created by the canonical assembler runs stale-checkpoint recovery.',
   },
@@ -88,7 +67,7 @@ export const LIFECYCLE_CHARACTERIZATION_LEDGER = [
     observation: 'Daemon agents did not install umbilical taps.',
     profiles: ['daemon'],
     status: 'fixed',
-    reason: 'The daemon builder installs taps through the shared umbilical lifecycle resource and exposes its TapManager, as both Studio hosts do.',
+    reason: 'The daemon builder installs taps through the shared umbilical lifecycle resource and exposes its TapManager.',
   },
   {
     id: 'headless-live-surface',

@@ -11,26 +11,26 @@ import { daemonCode, daemonStatus, errorMessage, errorString, isAgentGone } from
 
 /**
  * Agent runtime actions on the open file's agent (AGENT_*), on background
- * agents by path (BACKGROUND_AGENT_*) and on a folder (DIRECTORY_*), as the
- * embedded handlers answer them (src/main/ipc/index.ts).
+ * agents by path (BACKGROUND_AGENT_*) and on a folder (DIRECTORY_*), in
+ * the shapes the renderer expects (shared/types/ipc.types.ts).
  *
  * Foreground and background (design D3) are client state: the open file's
  * agent is the foreground one, every other agent running in the daemon is a
- * background agent. Embedded's background manager never holds the open
- * file's agent, so a BACKGROUND_* call that names the open file answers as
- * embedded does for an agent it does not hold.
+ * background agent. The open file's agent is never a background agent, so a
+ * BACKGROUND_* call that names the open file answers as for an agent that is
+ * not running in the background.
  */
 
 const NOT_RUNNING = { success: false, error: 'Agent not running' } as const
 const BACKGROUND_NOT_FOUND = { success: false, error: 'Background agent not found' } as const
 const REVIEW_REQUIRED = 'Agent must be reviewed before starting. Open it in the foreground first.'
 
-/** Embedded BAM's bounded parallelism for DIRECTORY_START_ALL. */
+/** How many agents DIRECTORY_START_ALL starts at a time. */
 const DIRECTORY_START_CONCURRENCY = 5
 
 /**
- * Run a runtime action on the open file's agent. Embedded answers
- * "Agent not running" without a running foreground executor; the daemon
+ * Run a runtime action on the open file's agent. The answer is
+ * "Agent not running" when it does not run; the daemon
  * answers 409 `agent_not_running` for an open document that is not running
  * and 404 for an agent that is gone.
  */
@@ -50,20 +50,19 @@ function notRunning(err: unknown, agentId: string): boolean {
   return daemonCode(err) === 'agent_not_running' || isAgentGone(err, agentId)
 }
 
-/**
- * A request for a HIL item that is not pending any more (answered elsewhere,
- * or swept): embedded's executor ignores it and answers success. The same
- * here, with a log line instead of silence.
- */
 /** An approval answered after it ended (decided elsewhere, timed out, drained). */
 const STALE_APPROVAL = { success: false, error: 'This approval is no longer pending' } as const
 
+/**
+ * A request for a HIL item that is not pending any more (answered elsewhere,
+ * or swept). Asks answer success with a log line; approvals STALE_APPROVAL.
+ */
 function staleRequest(err: unknown): boolean {
   const status = daemonStatus(err)
   return (status === 404 || status === 409) && daemonCode(err) !== 'agent_not_running'
 }
 
-/** Answers that do not fit the ask form: the ask stays pending and the form shows the error, as embedded. */
+/** Answers that do not fit the ask form: the ask stays pending and the form shows the error. */
 function invalidAnswers(err: unknown): boolean {
   return daemonStatus(err) === 400 && daemonCode(err) === 'invalid_answers'
 }
@@ -75,8 +74,8 @@ async function backgroundAgentAt(ctx: DaemonModeContext, filePath: string): Prom
 }
 
 /**
- * The `.adf` files directly in `dirPath` (not recursive). Local: spelled as
- * embedded's readdir + join spells them. Remote: the daemon's own paths
+ * The `.adf` files directly in `dirPath` (not recursive). Local: joined with
+ * this machine's path rules. Remote: the daemon's own paths
  * (`entries[].path`), since its OS may join differently from Studio's.
  */
 async function adfFilesIn(ctx: DaemonModeContext, client: DaemonClient, dirPath: string): Promise<string[]> {
@@ -86,7 +85,7 @@ async function adfFilesIn(ctx: DaemonModeContext, client: DaemonClient, dirPath:
     .map((e) => (ctx.mode === 'remote' && e.path ? e.path : join(dirPath, e.name)))
 }
 
-/** Bounded-parallel map with per-item results, as embedded's mapWithConcurrency. */
+/** Bounded-parallel map with per-item results. */
 async function mapSettled<T>(items: readonly string[], limit: number, fn: (item: string) => Promise<T>): Promise<PromiseSettledResult<T>[]> {
   const results: PromiseSettledResult<T>[] = new Array(items.length)
   let next = 0
@@ -101,7 +100,7 @@ async function mapSettled<T>(items: readonly string[], limit: number, fn: (item:
 }
 
 /**
- * Embedded BAM.startAgent: load the file and dispatch its startup turn
+ * Start a background agent: load the file and dispatch its startup turn
  * (POST /agents/load assembles without it; POST /agents/:id/start on the
  * loaded agent dispatches it). `requireReview` is the daemon's review gate.
  * `kills`: killCount when the caller's action began; a Kill sent since then
@@ -195,12 +194,12 @@ export const AGENT_HANDLERS: DaemonHandlerTable = {
         return { success: true }
       } catch (err) {
         if (notRunning(err, agentId)) throw err
-        // 409 carries the blocked reason (protection override, locked declaration), as embedded answers it.
+        // 409 carries the blocked reason (protection override, locked declaration).
         return { success: false, error: errorMessage(err) }
       }
     }),
 
-  // Main's gated approvals only, as embedded's foreground executor.
+  // Main's gated approvals only.
   [IPC.AGENT_TOOL_APPROVE_ALL_GATED]: async (ctx) => onRunningOpenAgent(ctx, async (client, agentId) => {
     const { approved, skippedProtection } = await client.request<{ approved: number; skippedProtection: number }>(
       'POST', `/agents/${enc(agentId)}/tasks/approve-all`, { body: { loop: 'main' } })
@@ -226,7 +225,7 @@ export const AGENT_HANDLERS: DaemonHandlerTable = {
         await client.request('POST', `/agents/${enc(agentId)}/suspend/respond`, { body: { resume: args.resume === true } })
       } catch (err) {
         if (notRunning(err, agentId) || daemonStatus(err) === null) throw err
-        // Embedded's resolveSuspend ignores a call with nothing pending.
+        // Nothing pending any more: logged, and answered as done.
         ctx.log.warn(`[Backend] AGENT_SUSPEND_RESPOND: ${errorMessage(err)}`)
       }
       return { success: true }
@@ -234,7 +233,7 @@ export const AGENT_HANDLERS: DaemonHandlerTable = {
 
   // --- background agents (by path) ----------------------------------------------
 
-  /** Embedded startBackgroundAgentGated: foreground, review and password gates, then the start. */
+  /** The foreground, review and password gates, then the start. */
   [IPC.BACKGROUND_AGENT_START]: async (ctx, _event, args: { filePath: string }) => {
     const filePath = args?.filePath
     if (samePath(filePath, ctx.session.filePath, ctx.mode === 'remote')) return { success: false, error: 'Cannot start background agent for the foreground file' }
@@ -276,7 +275,7 @@ export const AGENT_HANDLERS: DaemonHandlerTable = {
     for (const agent of ctx.bridge.runningAgents()) {
       if (ctx.session.isFocused(agent.agentId, agent.filePath)) continue
       if (!loaded.has(agent.agentId)) {
-        // Announced (agent_starting) but not loaded yet: embedded's pending start.
+        // Announced (agent_starting) but not loaded yet: still starting.
         starting.push(agent.filePath)
         continue
       }
@@ -355,8 +354,8 @@ export const AGENT_HANDLERS: DaemonHandlerTable = {
 
   /**
    * Every `.adf` directly in the folder except the open file and the ones
-   * already running, five at a time. A failed start is listed with
-   * embedded's sentence; the daemon's reason goes to the log.
+   * already running, five at a time. A failed start is listed with one
+   * fixed sentence; the daemon's reason goes to the log.
    */
   [IPC.DIRECTORY_START_ALL]: async (ctx, _event, args: { dirPath: string }) => {
     try {

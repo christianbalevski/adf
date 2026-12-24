@@ -1,12 +1,11 @@
 // Client sessions and the client event stream (design daemon-backend.md D5).
 //
-// A client that needs exact UI parity (Studio in daemon mode, later the
-// terminal app's richer chat view) opens a session and reads one SSE stream of
-// domain frames:
+// A client that shows a live agent (Studio, later the terminal app's richer
+// chat view) opens a session and reads one SSE stream of domain frames:
 //
-//   executor  a raw executor event, as AGENT_EVENT carries it in embedded
-//             Studio. Text and thinking deltas only for the session's focused
-//             agent; every other executor event for every agent.
+//   executor  a raw executor event, as Studio's AGENT_EVENT carries it. Text
+//             and thinking deltas only for the session's focused agent; every
+//             other executor event for every agent.
 //   host      a RuntimeService lifecycle event (agent_starting … agent_stopped,
 //             agent_state_changed, agent_loops_changed, trigger_error,
 //             startup_failed).
@@ -37,9 +36,8 @@
 //   session to end, and the others get `daemon_orphan_hold` (§8.3). Every
 //   decision is logged with its reason.
 //
-// Payload size (embedded parity): the session focused on an agent gets its
-// full payloads, as embedded IPC sends the open file's AGENT_EVENT. Every
-// other session gets what BACKGROUND_AGENT_EVENT_BATCH carries: the
+// Payload size: the session focused on an agent gets its full payloads.
+// Every other session gets what BACKGROUND_AGENT_EVENT_BATCH carries: the
 // background whitelist in full (UNFOCUSED_FULL_TYPES), `tool_call_result`
 // without its content (`resultSize`, `stripped: 'tool_result'`), and any
 // other event as a stub (short scalars plus `size`, `stripped: 'stub'`);
@@ -91,9 +89,8 @@ export const DELTA_EVENT_TYPES: ReadonlySet<string> = new Set([
 
 /**
  * Executor events that echo a write: not sent to the session whose request
- * made it (origin dedup: runAsClientWrite stamps the request's own writes),
- * as embedded Studio never echoes its own edits to its window. Every other
- * session gets them.
+ * made it (origin dedup: runAsClientWrite stamps the request's own writes).
+ * Every other session gets them.
  */
 const ECHO_EXECUTOR_TYPES: ReadonlySet<string> = new Set(['file_updated', 'document_updated'])
 
@@ -222,8 +219,8 @@ export interface ClientInstallProgress {
  * Push topics and their payloads. Each payload is the IPC payload of the
  * Studio push channel named beside it, so the event bridge (W2-C) sends it
  * as is; `agentId` / `filePath` on the frame say which agent it concerns
- * (null for daemon-wide topics). Pushes that embedded Studio sends only for
- * the open file are sent for every agent; the client filters.
+ * (null for daemon-wide topics). Every agent's pushes are sent; the client
+ * filters what it shows only for the open file.
  */
 export interface ClientPushPayloads {
   /**

@@ -15,7 +15,7 @@ vi.mock('electron', () => ({
   dialog: {}
 }))
 
-import { SettingsService } from '../../../src/main/services/settings.service'
+import { LegacyStudioSettings } from '../../helpers/legacy-studio-settings'
 import { deriveOwnerEncryptionKey, generateMnemonic } from '../../../src/main/crypto/mnemonic-identity'
 
 let rootDir: string
@@ -32,7 +32,7 @@ afterEach(() => {
 
 describe('OwnerIdentityService encryption keys (ADF_IDENTITY_SPEC D7)', () => {
   it('provisions owner + runtime encryption keys on fresh mint', () => {
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     const svc = settings.getOwnerIdentity()
     svc.ensureIdentity()
 
@@ -51,7 +51,7 @@ describe('OwnerIdentityService encryption keys (ADF_IDENTITY_SPEC D7)', () => {
 
   it('backfills encryption keys for an already-migrated install', () => {
     // Simulate a pre-envelope install: mnemonic-backed identity, enc keys stripped
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     const svc = settings.getOwnerIdentity()
     svc.ensureIdentity()
     settings.delete('ownerEncPublicKey')
@@ -66,7 +66,7 @@ describe('OwnerIdentityService encryption keys (ADF_IDENTITY_SPEC D7)', () => {
   })
 
   it('re-derives the owner encryption key on mnemonic import, keeping the runtime key', () => {
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     const svc = settings.getOwnerIdentity()
     svc.ensureIdentity()
     const runtimeEncBefore = svc.getRuntimeEncPrivateKey()!
@@ -82,7 +82,7 @@ describe('OwnerIdentityService encryption keys (ADF_IDENTITY_SPEC D7)', () => {
   })
 
   it('never ships the runtime encryption private key to the renderer', () => {
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     settings.getOwnerIdentity().ensureIdentity()
 
     const shipped = settings.getAll()

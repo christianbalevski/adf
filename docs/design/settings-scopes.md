@@ -2,6 +2,8 @@
 
 Status: implemented on branch `feat/settings-scopes` (off `78d5498f`). User checks: [daemon-backend-user-testing.md §32 (SCOPE)](daemon-backend-user-testing.md#32-settings-scopes-scope). The Connect-and-restart flow of §5.3 and remote mode were replaced by the runtime set of [multi-runtime.md](multi-runtime.md) (phase 4, §16 there): every saved connection is connected while it is saved, and the runtime pages follow the Runtime picker. §5.1, §5.3 and §10 below describe that result.
 
+**Update 2026-12-23**: Inside Studio (legacy) is removed. Its rows, its Connect, the `CONNECTION_USE` channel, the "Next launch" line, and the `ADF_STUDIO_BACKEND` and session-only notices below no longer exist; `mode` in `studio-backend.json` is always written as `local`.
+
 ## 1. Problem
 
 Settings mixes two things: settings of the Studio app on this computer, and settings of the runtime (the ADF daemon) Studio is connected to. In Remote computer mode this shows:
@@ -48,7 +50,7 @@ The key classes already exist (`CLIENT_SETTINGS_KEYS`, `BACKEND_SETTINGS_KEYS` i
 
 Stores:
 
-- **C**: `studio-client-settings.json` in Studio's userData (daemon modes); `adf-settings.json` in Inside Studio mode.
+- **C**: `studio-client-settings.json` in Studio's userData.
 - **R**: the runtime's `adf-settings.json`, through `GET/PATCH /settings` and the dedicated routes.
 - **B**: `studio-backend.json` in Studio's userData.
 - **A**: the host's `remote-access.json` and device store, through `/remote-access` (master token and local proof).

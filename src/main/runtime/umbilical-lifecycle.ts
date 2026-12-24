@@ -1,16 +1,11 @@
 /**
- * Shared umbilical lifecycle resources.
+ * Umbilical lifecycle resources: create the per-agent bus, register taps, emit
+ * `agent.loaded` / `agent.unloaded`, and bridge adapter/MCP manager events onto
+ * the umbilical.
  *
- * The three agent hosts — the daemon (via AgentRuntimeBuilder), the Studio
- * background manager, and the Studio foreground IPC path — used to each carry
- * their own copy of the umbilical wiring: create the per-agent bus, register
- * taps, emit `agent.loaded` / `agent.unloaded`, and bridge adapter/MCP manager
- * events onto the umbilical. Three copies meant three subtly different event
- * streams (the foreground emitted no lifecycle events at all).
- *
- * These factories are the single implementation. Hosts consume them as
- * `LifecycleResource` entries, so `assembleAgent` owns the start/stop ordering
- * and every host produces an identical umbilical stream.
+ * These factories are the single implementation. AgentRuntimeBuilder consumes
+ * them as `LifecycleResource` entries, so `assembleAgent` owns the start/stop
+ * ordering.
  *
  * Ordering contract (asserted by tests/unit/runtime/umbilical-host-parity.test.ts):
  *   - The lifecycle resource is listed FIRST, so its `start` runs before any
@@ -60,8 +55,6 @@ export interface UmbilicalLifecycleOptions {
   config: AgentConfig
   codeSandboxService?: CodeSandboxService | null
   adfCallHandler?: AdfCallHandler | null
-  /** Override the default console + adf_logs reporting of a tap registration failure. */
-  onTapRegisterError?: (error: unknown) => void
 }
 
 export interface UmbilicalLifecycleResource extends LifecycleResource {
@@ -129,13 +122,10 @@ export function createUmbilicalLifecycleResource(
       try {
         await manager.register(taps)
       } catch (error) {
-        if (options.onTapRegisterError) options.onTapRegisterError(error)
-        else {
-          console.error(`[Umbilical] Tap registration failed for ${agentId}:`, error)
-          try {
-            workspace.insertLog('error', 'runtime', 'tap_register_failed', null, describeError(error).slice(0, 200))
-          } catch { /* non-fatal */ }
-        }
+        console.error(`[Umbilical] Tap registration failed for ${agentId}:`, error)
+        try {
+          workspace.insertLog('error', 'runtime', 'tap_register_failed', null, describeError(error).slice(0, 200))
+        } catch { /* non-fatal */ }
       }
       // stop() ran while registering: it disposed whatever manager it saw.
       if (stopped) {

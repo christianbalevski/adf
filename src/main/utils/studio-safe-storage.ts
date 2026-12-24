@@ -6,7 +6,7 @@ import { testSeamsAllowed, type TestSeamGateInput } from './test-seams'
 
 /**
  * Electron `safeStorage` as ADF Studio's own secrets use it
- * (SettingsService.setSecret, the secret-storage choice at launch).
+ * (the secret-storage choice at launch, the handover).
  *
  * "Usable" means a real OS keychain: DPAPI on Windows, the login Keychain on
  * macOS, a Secret Service keyring on Linux. Linux's `basic_text` backend only
@@ -74,7 +74,7 @@ function mockSafeStorage(controlFile: string): StudioSafeStorage {
 let mock: StudioSafeStorage | null | undefined
 
 /** Electron's safeStorage, or the test mock (only behind every test-seam fence, mockSafeStorageControlFile). */
-export function studioSafeStorage(): StudioSafeStorage {
+function studioSafeStorage(): StudioSafeStorage {
   if (mock === undefined) {
     const controlFile = mockSafeStorageControlFile()
     mock = controlFile ? mockSafeStorage(controlFile) : null

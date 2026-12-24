@@ -1,5 +1,5 @@
 /**
- * Embedded Studio's Open Recent (7c564457, design §3.2): a network path in
+ * Open Recent of This computer (7c564457, design §3.2): a network path in
  * recentFiles is dropped before any file-system call (Windows would send the
  * user's NTLM credentials to that host); local files that still exist stay.
  */
@@ -24,7 +24,7 @@ function openRecentLabels(): string[] {
   return (recent?.submenu ?? []).map((i) => i.toolTip ?? i.label ?? `<${i.type}>`)
 }
 
-describe('embedded Open Recent', () => {
+describe('Open Recent', () => {
   it('lists existing local files and hides UNC, \\\\?\\, \\\\.\\ and // paths', () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-menu-recent-'))
     dirs.push(dir)

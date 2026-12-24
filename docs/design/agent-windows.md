@@ -1,6 +1,6 @@
 # Agent windows
 
-Status: step 1 of [#149](https://github.com/christianbalevski/adf/issues/149), on branch `feat/agent-windows`. Daemon mode (Local or a remote runtime) only. Step 2, several runtimes at once: [multi-runtime.md](multi-runtime.md).
+Status: step 1 of [#149](https://github.com/christianbalevski/adf/issues/149), on branch `feat/agent-windows`. Daemon mode (Local or a remote runtime) only; since 2026-12-23 Studio has no other mode. Step 2, several runtimes at once: [multi-runtime.md](multi-runtime.md).
 
 ## 1. Scope
 
@@ -17,7 +17,7 @@ Entry points: the agent's row in the sidebar (context menu), the agent title bar
 5. Shared across windows: client settings, UI preferences (one `localStorage`, one Electron session), approvals, notifications, the connection and its state. Appearance (theme, typeface, scale, avatars) saved in one window applies in the others at once.
 6. A pending approval or question has one notice window: the focused window that shows its agent, else the main window. It is decided once, when the request arrives.
 7. Quitting saves the open agent windows; the next launch reopens those whose agent is still there.
-8. Inside Studio (legacy) stays single-window. Nothing in this design runs there.
+8. Inside Studio (legacy) stays single-window. Nothing in this design runs there. (Removed 2026-12-23.)
 
 ## 3. Window and session map
 
@@ -105,13 +105,13 @@ Code: `src/main/backend/agent-windows.ts`.
 | Agent window closed | Its session ends (the daemon releases its documents); its queued messages go to the main window; it leaves the saved list |
 | Main window closed, Windows and Linux | Studio quits, as today; agent windows close with it and stay saved |
 | Main window closed, macOS | Studio stays open, as today; agent windows close and stay saved; reopening the main window (Dock) reopens them |
-| Quit | The list is frozen and written; agent sessions end before the main session's quit request, so the daemon's "no other client session" rule (§8.3) sees only Studio's main session. Each end waits at most 1.5 s. If one has not ended by then, the quit request finds it open: with `keepDaemonRunning` off the daemon holds the stop (`holdForQuit`) and stops when that session ends, either its late DELETE or its expiry 60 s after its stream closed (D5.1). The daemon still stops; a switch to Inside Studio in that case does not wait for it, and embedded Studio reports an agent the daemon still runs as running in the daemon, as after any held stop. |
+| Quit | The list is frozen and written; agent sessions end before the main session's quit request, so the daemon's "no other client session" rule (§8.3) sees only Studio's main session. Each end waits at most 1.5 s. If one has not ended by then, the quit request finds it open: with `keepDaemonRunning` off the daemon holds the stop (`holdForQuit`) and stops when that session ends, either its late DELETE or its expiry 60 s after its stream closed (D5.1). The daemon still stops; (until 2026-12-23) a switch to Inside Studio in that case does not wait for it, and embedded Studio reports an agent the daemon still runs as running in the daemon, as after any held stop. |
 | Windows logoff | Same as quit, fast path |
 | Remote runtime | Same as Local; all sessions use the one connection. A 401 ends every session |
 
 ## 9. Inside Studio (legacy)
 
-Not offered. The main window's page has no `agentWindows=1` query, so the menu items and buttons are not shown, and none of the channels in §4 has a handler. The embedded boot is unchanged.
+Removed 2026-12-23. Before that, agent windows were not offered there. The main window's page has no `agentWindows=1` query, so the menu items and buttons are not shown, and none of the channels in §4 has a handler. The embedded boot is unchanged.
 
 ## 10. Known limits
 

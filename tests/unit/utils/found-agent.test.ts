@@ -1,6 +1,6 @@
 /**
- * Characterization of MESH_FOUND_AGENT's checks and file name (Studio's
- * ipc/index.ts handler, before the E1 extraction into utils/found-agent.ts):
+ * Characterization of MESH_FOUND_AGENT's checks and file name
+ * (utils/found-agent.ts):
  * the refusal sentences, their order, the tracked-root and new-root rules,
  * the slug, and the folder being created before the existence check.
  */

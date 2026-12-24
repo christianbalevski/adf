@@ -22,8 +22,6 @@ export const AGENT_CAPABILITIES = [
 export type AgentCapability = (typeof AGENT_CAPABILITIES)[number]
 
 export const AGENT_PROFILE_NAMES = [
-  'studioForeground',
-  'studioBackground',
   'daemon',
   'headlessLive',
   'benchmark',
@@ -47,32 +45,6 @@ export const ASYNC_TEARDOWN_CAPABILITIES: ReadonlySet<AgentCapability> = new Set
 ])
 
 export const AGENT_PROFILES = {
-  studioForeground: {
-    timers: true,
-    codeSystemScope: true,
-    compute: true,
-    mcp: true,
-    mcpManagementTools: true,
-    adapters: true,
-    npmTools: true,
-    shell: true,
-    streamBindings: true,
-    umbilicalTaps: true,
-    meshWebSocket: true,
-  },
-  studioBackground: {
-    timers: true,
-    codeSystemScope: true,
-    compute: true,
-    mcp: true,
-    mcpManagementTools: true,
-    adapters: true,
-    npmTools: true,
-    shell: true,
-    streamBindings: true,
-    umbilicalTaps: true,
-    meshWebSocket: true,
-  },
   daemon: {
     timers: true,
     codeSystemScope: true,

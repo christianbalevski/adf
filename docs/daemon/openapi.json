@@ -88,7 +88,7 @@
     },
     {
       "name": "Templates",
-      "description": "Agent templates new agents are created from. As in embedded Studio they are listed and edited without the owner identity; accepting a template's review needs it (409 `identity_not_ready`)."
+      "description": "Agent templates new agents are created from. They are listed and edited without the owner identity; accepting a template's review needs it (409 `identity_not_ready`)."
     },
     {
       "name": "Tracked folders",
@@ -136,7 +136,7 @@
     },
     {
       "name": "Client (internal)",
-      "description": "Client sessions and the client event stream, for clients that need exact UI parity (ADF Studio in daemon mode, the terminal app): one session per client, one SSE stream per session carrying executor, host and push frames (design daemon-backend.md D5). Internal: these routes MAY change between versions; a client checks `clientApiVersion` (GET /version) first."
+      "description": "Client sessions and the client event stream, for clients that need exact UI parity (ADF Studio, the terminal app): one session per client, one SSE stream per session carrying executor, host and push frames (design daemon-backend.md D5). Internal: these routes MAY change between versions; a client checks `clientApiVersion` (GET /version) first."
     },
     {
       "name": "Remote access",
@@ -4491,7 +4491,7 @@
           "Owner identity"
         ],
         "summary": "Trust this daemon's key (owner action, no OS keychain)",
-        "description": "K12. Adds the daemon's key (runtime-enc-key) to `trustedDaemonEncKeys`, so ADF Studio wraps every agent's credentials to it and they unlock here without the owner passphrase; loaded agents get their slot at once. An explicit owner action, never automatic: the body must say `confirm: true`. Refused when the daemon reads the OS keychain (`keychain_available`) and without the owner key (`not_ready`). The grant is a settings entry, not a signed statement. Local callers only, always with the local proof (see Local-only routes).",
+        "description": "K12. Adds the daemon's key (runtime-enc-key) to `trustedDaemonEncKeys`, so the daemon keeps a trusted-daemon credentials slot for it on each agent it unlocks; loaded agents get theirs at once. Trusting the key never opens credentials the daemon could not already open: an agent opened here once with the owner key available opens without the owner passphrase afterwards, trusted or not, and an agent never opened that way stays locked. Only an older ADF Studio that ran agents itself wrapped agents to the listed keys; the slots it added keep working. An explicit owner action, never automatic: the body must say `confirm: true`. Refused when the daemon reads the OS keychain (`keychain_available`) and without the owner key (`not_ready`). The grant is a settings entry, not a signed statement. Local callers only, always with the local proof (see Local-only routes).",
         "operationId": "trustDaemonKey",
         "requestBody": {
           "required": true,
@@ -4528,7 +4528,7 @@
                   "properties": {
                     "trust": {
                       "type": "object",
-                      "description": "K12: whether the owner trusts this daemon's key (`trustedDaemonEncKeys`). `not-applicable`: the daemon reads the OS keychain and shares ADF Studio's runtime identity instead.",
+                      "description": "K12: whether the owner trusts this daemon's key (`trustedDaemonEncKeys`). Trust is not needed to open agents: one opened here once with the owner key available opens without the owner passphrase afterwards. `not-applicable`: the daemon reads the OS keychain and shares ADF Studio's runtime identity instead.",
                       "required": [
                         "state",
                         "label",
@@ -4601,7 +4601,7 @@
           "Owner identity"
         ],
         "summary": "Revoke the owner's trust in this daemon's key",
-        "description": "K12. Removes the daemon's key from `trustedDaemonEncKeys` and rotates it: a new key replaces the key file, the old one is no longer used, and its label is recorded as revoked. Loaded agents lose the slot at once, agents in the tracked folders in a background sweep (`sweep: started`; it skips files another runtime runs and documents this daemon holds open, which are cleaned when next opened), any other agent when this daemon or ADF Studio next opens it. A copy outside the tracked folders keeps the old slot until it is opened; anyone holding a copy of the old key file can open that slot until then. Slots of the daemon's own runtime wrapped to the old key open again after the next owner-key unlock. The daemon never adds a key back by itself. Local callers only, always with the local proof.",
+        "description": "K12. Removes the daemon's key from `trustedDaemonEncKeys` and rotates it: a new key replaces the key file, the old one is no longer used, and its label is recorded as revoked. Loaded agents lose the slot at once, agents in the tracked folders in a background sweep (`sweep: started`; it skips files another runtime runs and documents this daemon holds open, which are cleaned when next opened), any other agent when this daemon next opens it. A copy outside the tracked folders keeps the old slot until it is opened; anyone holding a copy of the old key file can open that slot until then. Slots of the daemon's own runtime wrapped to the old key open again after the next owner-key unlock. The daemon never adds a key back by itself. Local callers only, always with the local proof.",
         "operationId": "untrustDaemonKey",
         "responses": {
           "200": {
@@ -4617,7 +4617,7 @@
                   "properties": {
                     "trust": {
                       "type": "object",
-                      "description": "K12: whether the owner trusts this daemon's key (`trustedDaemonEncKeys`). `not-applicable`: the daemon reads the OS keychain and shares ADF Studio's runtime identity instead.",
+                      "description": "K12: whether the owner trusts this daemon's key (`trustedDaemonEncKeys`). Trust is not needed to open agents: one opened here once with the owner key available opens without the owner passphrase afterwards. `not-applicable`: the daemon reads the OS keychain and shares ADF Studio's runtime identity instead.",
                       "required": [
                         "state",
                         "label",
@@ -4905,7 +4905,7 @@
             "$ref": "#/components/responses/LoopbackOnly"
           },
           "409": {
-            "description": "The phrase belongs to another owner and `switchOwner` is not true (`switch_unconfirmed`), or the previous owner's backup is unconfirmed and `previousOwnerBackupConfirmed` is not true (`backup_unconfirmed`; the switch overwrites the daemon's copy of that phrase), or ADF Studio runs agents in embedded mode on the same settings file (`studio_running`, naming its pid and the file: quit it or import in Studio; checked first, from the runtime host registry)",
+            "description": "The phrase belongs to another owner and `switchOwner` is not true (`switch_unconfirmed`), or the previous owner's backup is unconfirmed and `previousOwnerBackupConfirmed` is not true (`backup_unconfirmed`; the switch overwrites the daemon's copy of that phrase), or an older ADF Studio (0.7.x, or 0.8.x set to Inside Studio) runs agents itself on the same settings file (`studio_running`, naming its pid and the file: quit it or import in Studio; checked first, from the runtime host registry)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5713,7 +5713,7 @@
         "operationId": "getRuntimeProviders",
         "responses": {
           "200": {
-            "description": "Providers (hasApiKey only)",
+            "description": "Providers (hasApiKey and apiKeyStatus, never a key)",
             "content": {
               "application/json": {
                 "schema": {
@@ -5877,6 +5877,16 @@
                 "example": {
                   "error": "Settings store is read-only.",
                   "code": "read_only"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The secret store is locked (`secret_store_locked`): the stored key could not be removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
                 }
               }
             }
@@ -9317,7 +9327,7 @@
             "name": "persist",
             "in": "query",
             "required": false,
-            "description": "`0` or `false`: change the running server only and leave meshServerEnabled as it is (Studio's start/stop, as embedded Studio). Default `1`.",
+            "description": "`0` or `false`: change the running server only and leave meshServerEnabled as it is (Studio's start/stop). Default `1`.",
             "schema": {
               "type": "string",
               "enum": [
@@ -9371,7 +9381,7 @@
             "name": "persist",
             "in": "query",
             "required": false,
-            "description": "`0` or `false`: change the running server only and leave meshServerEnabled as it is (Studio's start/stop, as embedded Studio). Default `1`.",
+            "description": "`0` or `false`: change the running server only and leave meshServerEnabled as it is (Studio's start/stop). Default `1`.",
             "schema": {
               "type": "string",
               "enum": [
@@ -10746,7 +10756,7 @@
           "Settings"
         ],
         "summary": "Merge settings values",
-        "description": "Never writable here (403, no `code`): ownerMnemonic, runtimePrivateKey, runtimeEncPrivateKey, mcpOauthCredentials, trustedDaemonEncKeys, ownerDid, ownerEncPublicKey, runtimeDid, runtimeEncPublicKey, runtimeDelegation, legacyOwnerDids, legacyRuntimeDids, daemonRuntimeDid, daemonRuntimeDelegation, ownerDidSeedDerived. The owner identity changes only through /identity. A providers[].apiKey of `__redacted__` keeps the stored key only when the entry's `type` and `baseUrl` are unchanged; on an entry whose address or type changed it is refused with 400 `api_key_required` (enter the key again), so the stored key is never sent to a new endpoint. While the daemon secret store is locked, a change to a secret-store entry's address, type or key storage, its removal, and a new API key for it are refused with 409 `secret_store_locked` (its stored key can be neither saved nor removed until the store is unlocked).",
+        "description": "Never writable here (403, no `code`): ownerMnemonic, runtimePrivateKey, runtimeEncPrivateKey, mcpOauthCredentials, trustedDaemonEncKeys, ownerDid, ownerEncPublicKey, runtimeDid, runtimeEncPublicKey, runtimeDelegation, legacyOwnerDids, legacyRuntimeDids, daemonRuntimeDid, daemonRuntimeDelegation, ownerDidSeedDerived. The owner identity changes only through /identity. A providers[].apiKey of `__redacted__` keeps the stored key only when the entry's `type` and `baseUrl` are unchanged; on an entry whose address or type changed it is refused with 400 `api_key_required` (enter the key again), so the stored key is never sent to a new endpoint. While the daemon secret store is locked, a change to a secret-store entry's address, type or key storage, its removal, and a new API key for it are refused with 409 `secret_store_locked` (its stored key can be neither saved nor removed until the store is unlocked). On reads, a providers[] entry whose stored key is not there carries `apiKeyStatus` (`missing` or `unavailable`); it is dropped when sent back.",
         "operationId": "patchSettings",
         "requestBody": {
           "required": true,
@@ -10833,7 +10843,7 @@
           "Settings"
         ],
         "summary": "Write one setting",
-        "description": "Never writable here (403, no `code`): ownerMnemonic, runtimePrivateKey, runtimeEncPrivateKey, mcpOauthCredentials, trustedDaemonEncKeys, ownerDid, ownerEncPublicKey, runtimeDid, runtimeEncPublicKey, runtimeDelegation, legacyOwnerDids, legacyRuntimeDids, daemonRuntimeDid, daemonRuntimeDelegation, ownerDidSeedDerived. The owner identity changes only through /identity. A providers[].apiKey of `__redacted__` keeps the stored key only when the entry's `type` and `baseUrl` are unchanged; on an entry whose address or type changed it is refused with 400 `api_key_required` (enter the key again), so the stored key is never sent to a new endpoint. While the daemon secret store is locked, a change to a secret-store entry's address, type or key storage, its removal, and a new API key for it are refused with 409 `secret_store_locked` (its stored key can be neither saved nor removed until the store is unlocked).",
+        "description": "Never writable here (403, no `code`): ownerMnemonic, runtimePrivateKey, runtimeEncPrivateKey, mcpOauthCredentials, trustedDaemonEncKeys, ownerDid, ownerEncPublicKey, runtimeDid, runtimeEncPublicKey, runtimeDelegation, legacyOwnerDids, legacyRuntimeDids, daemonRuntimeDid, daemonRuntimeDelegation, ownerDidSeedDerived. The owner identity changes only through /identity. A providers[].apiKey of `__redacted__` keeps the stored key only when the entry's `type` and `baseUrl` are unchanged; on an entry whose address or type changed it is refused with 400 `api_key_required` (enter the key again), so the stored key is never sent to a new endpoint. While the daemon secret store is locked, a change to a secret-store entry's address, type or key storage, its removal, and a new API key for it are refused with 409 `secret_store_locked` (its stored key can be neither saved nor removed until the store is unlocked). On reads, a providers[] entry whose stored key is not there carries `apiKeyStatus` (`missing` or `unavailable`); it is dropped when sent back.",
         "operationId": "putSetting",
         "parameters": [
           {
@@ -11786,7 +11796,7 @@
           "Providers & sign-in"
         ],
         "summary": "Test an app provider’s connection",
-        "description": "Without `force` this is an automatic check: session-cached, and `unknown` when providerChecksEnabled is off.",
+        "description": "Without `force` this is an automatic check: session-cached, and `unknown` when providerChecksEnabled is off. A provider whose stored key is missing or cannot be read is `unconfigured`, without a request, unless its preset needs no key.",
         "operationId": "testRuntimeProvider",
         "parameters": [
           {
@@ -14467,7 +14477,7 @@
         ],
         "x-adf-stability": "internal",
         "summary": "Read the app providers' API keys (local callers only)",
-        "description": "The keys of Settings → Providers that GET /settings answers as `__redacted__`: those stored in the daemon's settings file (a key kept in the OS keychain is never returned). Local callers that present this run's local proof (`X-ADF-Local-Proof`) only, in every mode; the token alone gets 403 `loopback_only`. Studio in local mode fills its key field with them, as embedded Studio does; a remote Studio keeps the placeholder. `Cache-Control: no-store`; keys are never logged.",
+        "description": "The keys of Settings → Providers that GET /settings answers as `__redacted__`: those stored in the daemon's settings file (a key kept in the OS keychain is never returned). Local callers that present this run's local proof (`X-ADF-Local-Proof`) only, in every mode; the token alone gets 403 `loopback_only`. Studio fills its key field with them for the daemon on its own computer; for a remote daemon it keeps the placeholder. `Cache-Control: no-store`; keys are never logged.",
         "operationId": "revealAppProviderKeys",
         "requestBody": {
           "required": false,
@@ -15360,7 +15370,7 @@
           "Client (internal)"
         ],
         "summary": "Open a client session",
-        "description": "Opens a session; its stream (GET /client/sessions/{id}/events) holds every frame from now on, so frames between this call and the first connect are not lost. A session expires 60 s after its stream disconnects (or after this call, if it never connects); expiry releases its documents. `exitDaemonWhenClosed: true` (ADF Studio when \"Keep the daemon running\" is off): when this session expires and no other session is open, a daemon Studio started (GET /version `startedBy: studio`) shuts down and logs why; a daemon the CLI or a service started never does. Granting `exitDaemonWhenClosed: true` requires a local caller (loopback, no proxy headers; local proof behind a proxy), returning 403 `loopback_only` otherwise. Ordinary remote sessions are allowed. Ending the session with DELETE does not stop the daemon. A write to /agents/{id}/* that sends the header `X-ADF-Client-Session: <sessionId>` is not echoed back to that session (`config_changed`, `file_updated`, `document_updated` raised by the write itself); every other session gets them, and work the request starts (a turn, a timer) reaches that session too.",
+        "description": "Opens a session; its stream (GET /client/sessions/{id}/events) holds every frame from now on, so frames between this call and the first connect are not lost. A session expires 60 s after its stream disconnects (or after this call, if it never connects); expiry releases its documents. `exitDaemonWhenClosed: true` (ADF Studio when \"Keep running after Studio quits\" is off): when this session expires and no other session is open, a daemon Studio started (GET /version `startedBy: studio`) shuts down and logs why; a daemon the CLI or a service started never does. Granting `exitDaemonWhenClosed: true` requires a local caller (loopback, no proxy headers; local proof behind a proxy), returning 403 `loopback_only` otherwise. Ordinary remote sessions are allowed. Ending the session with DELETE does not stop the daemon. A write to /agents/{id}/* that sends the header `X-ADF-Client-Session: <sessionId>` is not echoed back to that session (`config_changed`, `file_updated`, `document_updated` raised by the write itself); every other session gets them, and work the request starts (a turn, a timer) reaches that session too.",
         "operationId": "createClientSession",
         "x-adf-stability": "internal",
         "requestBody": {
@@ -16163,7 +16173,7 @@
           "Client (internal)"
         ],
         "summary": "Re-read the credential stores a client changed",
-        "description": "ADF Studio moved credentials into or out of this daemon's stores while it ran (the mode-switch handover, design daemon-backend.md §11): ChatGPT and Grok sessions (auth.daemon.json), app-level MCP sign-ins and the `studio-runtime:<scope>` keychain entry. No secret crosses HTTP: the daemon re-reads the runtime identity entry (as GET /identity does), re-runs the credential unlock of every agent degraded on locked credentials, and brings loops that failed on a subscription's auth out of `error` for each subscription whose session is now in its store. Local callers only (loopback, no proxy headers; the local proof behind a proxy).",
+        "description": "ADF Studio changed credentials in this daemon's stores while it ran (the handover at the upgrade, design daemon-backend.md §11, or an owner import): ChatGPT and Grok sessions (auth.daemon.json), app-level MCP sign-ins and the `studio-runtime:<scope>` keychain entry. No secret crosses HTTP: the daemon re-reads the runtime identity entry (as GET /identity does), re-runs the credential unlock of every agent degraded on locked credentials, and brings loops that failed on a subscription's auth out of `error` for each subscription whose session is now in its store. Local callers only (loopback, no proxy headers; the local proof behind a proxy).",
         "operationId": "reloadClientCredentials",
         "x-adf-stability": "internal",
         "responses": {
@@ -16292,7 +16302,7 @@
           "Providers & sign-in"
         ],
         "summary": "Relay an OAuth sign-in callback from a client on another machine",
-        "description": "For a client whose browser runs on another machine (Studio in remote mode): an OAuth flow the daemon runs (MCP sign-in, the MCP registration test) waits on a loopback callback of the daemon host, but the browser lands on the client's own loopback. The client takes that callback and posts its OAuth parameters here; the daemon delivers them to its own loopback callback with one GET (no redirect followed, the answer body is not returned). `redirectUri` must be http on 127.0.0.1, localhost or [::1] with an explicit port from 1024 to 65535 that is not the daemon's own; `params` may hold only code, state, error, error_description, error_uri and iss (strings of at most 8192 characters), and needs state plus code or error. The callback server checks state against its flow. Values are never logged.",
+        "description": "For a client whose browser runs on another machine (Studio connected to a remote daemon): an OAuth flow the daemon runs (MCP sign-in, the MCP registration test) waits on a loopback callback of the daemon host, but the browser lands on the client's own loopback. The client takes that callback and posts its OAuth parameters here; the daemon delivers them to its own loopback callback with one GET (no redirect followed, the answer body is not returned). `redirectUri` must be http on 127.0.0.1, localhost or [::1] with an explicit port from 1024 to 65535 that is not the daemon's own; `params` may hold only code, state, error, error_description, error_uri and iss (strings of at most 8192 characters), and needs state plus code or error. The callback server checks state against its flow. Values are never logged.",
         "operationId": "relayOAuthCallback",
         "requestBody": {
           "required": true,
@@ -21105,6 +21115,14 @@
                 },
                 "hasApiKey": {
                   "type": "boolean"
+                },
+                "apiKeyStatus": {
+                  "type": "string",
+                  "enum": [
+                    "missing",
+                    "unavailable"
+                  ],
+                  "description": "Only when a stored key is not there: `missing` (no entry in the secret store: enter the key again) or `unavailable` (the store is locked or could not be read). Read-only; dropped when sent back."
                 }
               }
             }
@@ -22153,7 +22171,7 @@
       },
       "DaemonTrustStatus": {
         "type": "object",
-        "description": "K12: whether the owner trusts this daemon's key (`trustedDaemonEncKeys`). `not-applicable`: the daemon reads the OS keychain and shares ADF Studio's runtime identity instead.",
+        "description": "K12: whether the owner trusts this daemon's key (`trustedDaemonEncKeys`). Trust is not needed to open agents: one opened here once with the owner key available opens without the owner passphrase afterwards. `not-applicable`: the daemon reads the OS keychain and shares ADF Studio's runtime identity instead.",
         "required": [
           "state",
           "label",
@@ -23263,7 +23281,7 @@
       },
       "DaemonRuntimeAdoption": {
         "type": "object",
-        "description": "Whose runtime identity the daemon uses. `adopted`: ADF Studio's, from a verified OS keychain entry for this settings file. `absent`: no such entry. `rejected`: an entry exists but failed verification (`reason`). `unavailable`: no usable OS keychain. In every state but `adopted` the daemon runs as its own runtime, and Studio-made agents' credentials unlock through the trusted-daemon key `daemonEncPublicKey`.",
+        "description": "Whose runtime identity the daemon uses. `adopted`: ADF Studio's, from a verified OS keychain entry for this settings file. `absent`: no such entry. `rejected`: an entry exists but failed verification (`reason`). `unavailable`: no usable OS keychain. In every state but `adopted` the daemon runs as its own runtime, and a Studio-made agent unlocks with the owner key; once opened that way it has a slot for the daemon's key `daemonEncPublicKey` and opens without the owner passphrase.",
         "required": [
           "state",
           "source",
@@ -23320,7 +23338,7 @@
               "string",
               "null"
             ],
-            "description": "Base64 raw X25519 public key of the daemon's runtime-enc-key (what Studio lists in trustedDaemonEncKeys)"
+            "description": "Base64 raw X25519 public key of the daemon's runtime-enc-key (the key `POST /identity/trust-daemon` adds to `trustedDaemonEncKeys`)"
           },
           "message": {
             "type": "string",
@@ -25825,6 +25843,14 @@
           },
           "hasApiKey": {
             "type": "boolean"
+          },
+          "apiKeyStatus": {
+            "type": "string",
+            "enum": [
+              "missing",
+              "unavailable"
+            ],
+            "description": "Only when a stored key is not there: `missing` (no entry in the secret store: enter the key again) or `unavailable` (the store is locked or could not be read). Read-only; dropped when sent back."
           }
         },
         "example": {
@@ -27975,7 +28001,7 @@
           },
           "autostart": {
             "type": "boolean",
-            "description": "Default true. false: track the folder without the autostart pass (Studio sends it, as embedded Studio starts a tracked folder's agents only at its next start); `autostart` is then an empty report."
+            "description": "Default true. false: track the folder without the autostart pass (Studio sends it: the agents of a folder tracked there start at the daemon's next start); `autostart` is then an empty report."
           }
         },
         "example": {

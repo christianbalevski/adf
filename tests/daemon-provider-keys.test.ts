@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => {
   const dir = join(tmpdir(), `adf-daemon-provider-keys-${process.pid}`)
@@ -173,6 +173,9 @@ describe('POST /runtime/providers', () => {
     } finally {
       warn.mockRestore()
     }
+    const removal = await server.inject({ method: 'DELETE', url: `/runtime/providers/${encodeURIComponent(made.id)}` })
+    expect(removal.statusCode).toBe(409)
+    expect(removal.json()).toMatchObject({ code: 'secret_store_locked' })
     unlocked = true
     expect(settings.getProvider(made.id)).toMatchObject({ name: 'renamed', baseUrl: 'https://llm.example.com/v1', type: 'openai-compatible', apiKey: KEY })
   })
@@ -227,7 +230,253 @@ describe('POST /runtime/providers', () => {
   })
 })
 
+describe('a stored key that is not there', () => {
+  const entry = (id: string, patch: Partial<ProviderConfig> = {}): ProviderConfig =>
+    ({ id, type: 'openai-compatible', name: id, preset: 'groq', baseUrl: 'https://llm.example.com/v1', apiKey: '', defaultModel: 'model-a', apiKeyStorage: 'secret-store', ...patch })
+
+  /** One reading of every response that carries providers: id → apiKeyStatus. */
+  async function statuses(server: ReturnType<typeof setup>['server']) {
+    const get = async (url: string) => (await server.inject({ method: 'GET', url })).json()
+    const map = (list: ProviderConfig[]) => Object.fromEntries(list.map((p) => [p.id, p.apiKeyStatus]))
+    const all = [
+      map((await get('/settings')).settings.providers),
+      map((await get('/settings/providers')).value),
+      map((await get('/runtime/providers')).providers),
+      map((await get('/runtime/auth')).providers),
+    ]
+    for (const one of all) expect(one).toEqual(all[0])
+    return all[0]
+  }
+
+  it('is told as missing or unavailable everywhere; keyless and present keys carry no status', async () => {
+    const { server, settings, vault } = setup()
+    settings.set('providers', [
+      entry('kept'),
+      entry('gone'),
+      entry('keyless', { apiKeyStorage: undefined, preset: 'openai-compatible', baseUrl: 'http://127.0.0.1:9/v1' }),
+      entry('per-agent', { credentialStorage: 'agent' }),
+      entry('sub', { type: 'chatgpt-subscription', preset: 'chatgpt-subscription', apiKeyStorage: undefined }),
+    ])
+    vault.set('kept', KEY)
+    expect(await statuses(server)).toEqual({ gone: 'missing' })
+    vault.setUnlocked(false)
+    expect(await statuses(server)).toEqual({ kept: 'unavailable', gone: 'unavailable' })
+    vault.setUnlocked(true)
+    expect(await statuses(server)).toEqual({ gone: 'missing' })
+  })
+
+  it('the status is never written to the settings file, and a new key clears it', async () => {
+    const { server, settings, file } = setup()
+    settings.set('providers', [entry('gone')])
+    const echoed = (await server.inject({ method: 'GET', url: '/settings/providers' })).json().value
+    expect(echoed[0].apiKeyStatus).toBe('missing')
+    await server.inject({ method: 'PATCH', url: '/settings', payload: { providers: echoed } })
+    expect(readFileSync(file, 'utf8')).not.toContain('apiKeyStatus')
+    expect(settings.getProvider('gone')).not.toHaveProperty('apiKeyStatus')
+    const res = await server.inject({ method: 'PATCH', url: '/settings', payload: { providers: [{ ...echoed[0], apiKey: KEY }] } })
+    expect(res.json().settings.providers[0]).toMatchObject({ apiKey: '__redacted__' })
+    expect(res.json().settings.providers[0]).not.toHaveProperty('apiKeyStatus')
+    expect(res.body).not.toContain(KEY)
+    expect(readFileSync(file, 'utf8')).not.toContain('apiKeyStatus')
+  })
+
+  it('the provider test answers unconfigured without a request', async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+    try {
+      const { server, settings } = setup()
+      settings.set('providers', [entry('gone')])
+      for (const force of [false, true]) {
+        expect((await server.inject({ method: 'POST', url: '/runtime/providers/gone/test', payload: { force } })).json()).toEqual({ status: 'unconfigured' })
+      }
+      expect(fetchMock).not.toHaveBeenCalled()
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe('a stored key that cannot be read', () => {
+  const OLD = 'https://llm.example.com/v1'
+  const NEW = 'https://other.example.com/v1'
+  const entry = (patch: Partial<ProviderConfig> = {}): ProviderConfig =>
+    ({ id: 'custom:1', type: 'openai-compatible', name: 'agent-1 LLM', baseUrl: OLD, apiKey: '', apiKeyStorage: 'secret-store', ...patch }) as ProviderConfig
+
+  /** A keychain holding the provider's key; `refuse` makes it stop answering reads. */
+  function keychain(fallback = false) {
+    const rows = new Map<string, string>()
+    const state = { refuse: false }
+    const vault = new SecretBackendProviderKeyVault({
+      kind: 'keychain' as const, isUnlocked: () => true,
+      get: (a: string) => { if (state.refuse) throw new Error('denied'); return rows.get(a) ?? null },
+      set: (a: string, v: string) => { rows.set(a, v) },
+      delete: (a: string) => { rows.delete(a) },
+    }, 'abc123', () => fallback)
+    const dir = mkdtempSync(join(tmpdir(), 'adf-provider-keys-'))
+    dirs.push(dir)
+    const settings = new FileSettingsStore(join(dir, 'adf-settings.json'))
+    settings.set('providers', [entry()])
+    settings.setProviderKeyVault(vault)
+    if (!fallback) rows.set('provider-api-key:abc123:custom:1', KEY)
+    return { settings, rows, state, stored: () => (settings.get('providers') as ProviderConfig[]) }
+  }
+
+  it('refuses an address, type or storage change, and never sends the old key to a new address', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { settings, rows, state, stored } = keychain()
+      state.refuse = true
+      for (const patch of [{ baseUrl: NEW }, { type: 'openai' as const }, { apiKeyStorage: undefined }]) {
+        expect(() => settings.update({ providers: [entry(patch)] })).toThrow(/cannot be read/)
+      }
+      state.refuse = false
+      expect(stored()[0]).toMatchObject({ baseUrl: OLD, apiKey: KEY })
+      expect(rows.size).toBe(1)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('a refused value removes no other provider\'s key', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { settings, rows, state } = keychain()
+      settings.set('providers', [entry({ id: 'custom:2', apiKey: 'second-key' }), entry()])
+      state.refuse = true
+      expect(() => settings.update({ providers: [entry({ baseUrl: NEW })] })).toThrow(/cannot be read/)
+      expect(rows.get('provider-api-key:abc123:custom:2')).toBe('second-key')
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('allows other edits, a new key with the new address, and removal, which deletes the key', () => {
+    const { settings, rows, state, stored } = keychain()
+    state.refuse = true
+    settings.update({ providers: [entry({ name: 'Renamed' })] })
+    expect(stored()[0].name).toBe('Renamed')
+    settings.update({ providers: [entry({ baseUrl: NEW, apiKey: 'new-key' })] })
+    expect([...rows.values()]).toEqual(['new-key'])
+    const removed = keychain()
+    removed.state.refuse = true
+    removed.settings.update({ providers: [] })
+    expect(removed.rows.size).toBe(0)
+  })
+
+  it('on the file that stands in for the keychain, a new key does not allow a new address', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const { settings } = keychain(true)
+      // The entry's own key is readable here; the one that matters may be in the keychain.
+      expect(() => settings.update({ providers: [entry({ baseUrl: NEW, apiKey: 'new-key' })] })).toThrow(/OS keychain could not be read.*may still be in it/)
+      settings.update({ providers: [entry({ apiKey: 'new-key' })] })
+      expect(() => settings.update({ providers: [entry({ baseUrl: NEW })] })).toThrow(/OS keychain could not be read.*may still be in it/)
+      settings.update({ providers: [] })
+    } finally {
+      warn.mockRestore()
+    }
+  })
+})
+
+describe('a key an earlier entry left behind', () => {
+  const ID = 'custom:1'
+  const ACCOUNT = `provider-api-key:abc123:${ID}`
+  const entry = (patch: Partial<ProviderConfig> = {}): ProviderConfig =>
+    ({ id: ID, type: 'openai-compatible', name: 'agent-1 LLM', baseUrl: 'https://llm.example.com/v1', apiKey: '', apiKeyStorage: 'secret-store', ...patch }) as ProviderConfig
+  const moved = (patch: Partial<ProviderConfig> = {}) => entry({ baseUrl: 'https://other.example.com/v1', ...patch })
+  const backend = (rows: Map<string, string>) => ({
+    kind: 'keychain' as const, isUnlocked: () => true,
+    get: (a: string) => rows.get(a) ?? null,
+    set: (a: string, v: string) => { rows.set(a, v) },
+    delete: (a: string) => { rows.delete(a) },
+  })
+
+  /** A daemon whose keychain holds the provider's key. `standsIn`: it could not read the keychain, so the passphrase file serves; `restart` reads the keychain again. */
+  function daemon(standsIn: boolean) {
+    const keychain = new Map([[ACCOUNT, KEY]])
+    const made = setup(new SecretBackendProviderKeyVault(backend(standsIn ? new Map() : keychain), 'abc123', () => standsIn) as unknown as MemoryProviderKeyVault)
+    made.settings.setProviderKeyVault(null)
+    made.settings.set('providers', [entry()])
+    made.settings.setProviderKeyVault(made.vault)
+    const patch = async (providers: unknown) => (await made.server.inject({ method: 'PATCH', url: '/settings', payload: { providers } })).statusCode
+    const restart = () => {
+      const settings = new FileSettingsStore(made.file)
+      settings.setProviderKeyVault(new SecretBackendProviderKeyVault(backend(keychain), 'abc123'))
+      return settings.get('providers') as ProviderConfig[]
+    }
+    return { ...made, keychain, patch, restart }
+  }
+
+  beforeEach(() => { vi.spyOn(console, 'warn').mockImplementation(() => {}) })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('one id never names two entries while a stored key is involved', async () => {
+    for (const standsIn of [true, false]) {
+      const { server, patch, restart } = daemon(standsIn)
+      for (const providers of [[moved(), entry()], [moved({ apiKey: 'junk' }), entry({ apiKey: '__redacted__' })], [moved({ apiKeyStorage: undefined }), entry()]]) {
+        const res = await server.inject({ method: 'PUT', url: '/settings/providers', payload: { value: providers } })
+        expect([400, 409]).toContain(res.statusCode)
+      }
+      expect(await patch([moved({ apiKey: 'junk' }), entry()])).toBe(409)
+      expect(restart()).toMatchObject([{ baseUrl: 'https://llm.example.com/v1', apiKey: KEY }])
+    }
+  })
+
+  it('a provider removed while the keychain is unreadable cannot come back with a new address', async () => {
+    const { settings, server, patch, restart } = daemon(true)
+    expect(await patch([])).toBe(200)
+    for (const back of [moved(), moved({ apiKey: 'junk' })]) {
+      expect(() => settings.update({ providers: [back] })).toThrow(/cannot be added under the same id/)
+      expect(await patch([back])).toBe(409)
+    }
+    // What the refusal recommends works.
+    const added = await server.inject({ method: 'POST', url: '/runtime/providers', payload: { type: 'openai-compatible', baseUrl: 'https://other.example.com/v1', apiKey: 'sk-new-provider-key-1' } })
+    expect(added.statusCode).toBe(201)
+    expect(added.json().provider).toMatchObject({ hasApiKey: true })
+    expect(restart().map(p => p.apiKey)).toEqual([''])
+  })
+
+  it('a value that is not a list removes the stored keys, like an empty one', async () => {
+    for (const value of [null, {}, 'none']) {
+      const { settings, keychain, patch } = daemon(false)
+      expect(await patch(value)).toBe(200)
+      expect(keychain.size).toBe(0)
+      expect(await patch([moved()])).toBe(200)
+      expect(settings.getProvider(ID)?.apiKey).toBe('')
+    }
+  })
+
+  it('a new entry never gets a key that was already under its id', () => {
+    const { settings, keychain } = daemon(false)
+    settings.update({ providers: [] })
+    keychain.set(ACCOUNT, KEY)
+    settings.update({ providers: [moved()] })
+    expect(settings.getProvider(ID)?.apiKey).toBe('')
+    expect(keychain.size).toBe(0)
+  })
+})
+
 describe('SecretBackendProviderKeyVault', () => {
+  it('tells a missing key from one the keychain refuses to read, and reads a refused one once per get', () => {
+    let refuse = true
+    let reads = 0
+    const store = new Map([['provider-api-key:abc123:custom:1', KEY]])
+    const backend = {
+      kind: 'keychain' as const, isUnlocked: () => true, set: () => {}, delete: () => {},
+      get: (a: string) => { reads++; if (refuse) throw new Error('denied'); return store.get(a) ?? null },
+    }
+    const vault = new SecretBackendProviderKeyVault(backend, 'abc123')
+    expect(vault.get('custom:1')).toBeNull()
+    expect(vault.status('custom:1')).toBe('unavailable')
+    expect(reads).toBe(1)
+    refuse = false
+    expect(vault.get('custom:1')).toBe(KEY)
+    expect(vault.status('custom:1')).toBeNull()
+    expect(vault.status('custom:2')).toBe('missing')
+    // The passphrase file standing in for an unreadable keychain: the key may be in the keychain.
+    expect(new SecretBackendProviderKeyVault(backend, 'abc123', () => true).status('custom:2')).toBe('unavailable')
+  })
+
   it('scopes accounts per daemon and follows the backend lock', () => {
     const store = new Map<string, string>()
     let unlocked = true

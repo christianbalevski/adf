@@ -4,7 +4,7 @@ import { useDocumentStore } from '../../../src/renderer/stores/document.store'
 import { createAgentEventHandler } from '../../../src/renderer/hooks/useAgent'
 import { pickOldestSeq, pendingBlockIndexes, pendingToolResultIndexes } from '../../../src/renderer/hooks/live-seq'
 import { parseLoopToDisplay } from '../../../src/shared/utils/loop-parser'
-import type { AgentExecutionEvent, ChatAppendedPayload } from '../../../src/shared/types/ipc.types'
+import type { AgentExecutionEvent } from '../../../src/shared/types/ipc.types'
 import type { LoopEntry } from '../../../src/shared/types/adf-v02.types'
 
 /**
@@ -151,6 +151,12 @@ describe('live entries carry the same adf_loop seq as hydrated ones', () => {
     expect(call.metadata?.tool_id).toBe('call-1')
   })
 
+  it('does not show an owner message twice when the chat read already returned its row', () => {
+    const log = parseLoopToDisplay(LOOP_ROWS.slice(0, 1)) as AgentLogEntry[]
+    useAgentStore.getState().setLog(log)
+    expect(playLive(LIVE_EVENTS.slice(0, 1))).toEqual(log)
+  })
+
   it('does not renumber an entry that was already stamped', () => {
     const handle = createAgentEventHandler()
     handle({ type: 'text_delta', timestamp: 1, payload: { delta: 'hi' } })
@@ -192,34 +198,6 @@ describe('live entries carry the same adf_loop seq as hydrated ones', () => {
       ['First response', 5],
       ['Second response continues', undefined],
     ])
-  })
-})
-
-describe('offline Fleet chat append', () => {
-  it('preserves the loaded window and deduplicates hydrated entries', () => {
-    const filePath = '/agents/foreground.adf'
-    useDocumentStore.getState().setFilePath(filePath, 'local')
-    const display = parseLoopToDisplay(LOOP_ROWS)
-    useAgentStore.getState().setLog(display, 4)
-    const [entry] = parseLoopToDisplay([{
-      seq: 14, created_at: 1004, role: 'user', content_json: [{ type: 'text', text: 'An offline Fleet message.' }]
-    }])
-    const payload: ChatAppendedPayload = { filePath, entry }
-    const event: AgentExecutionEvent = { type: 'chat_appended', payload, timestamp: 1004 }
-    const handle = createAgentEventHandler()
-
-    handle(event)
-    handle(event)
-    const { log, earlierCount } = useAgentStore.getState()
-    expect(log).toEqual([...display, entry])
-    expect(log[0]).toBe(display[0])
-    expect(earlierCount).toBe(4)
-
-    useDocumentStore.getState().setFilePath('/agents/another.adf', 'local')
-    handle({ ...event, payload: { filePath, entry: { ...entry, metadata: { seq: 15 } } } })
-    useDocumentStore.getState().setFilePath(filePath, 'remote:other')
-    handle({ ...event, payload: { filePath, entry: { ...entry, metadata: { seq: 16 } } } })
-    expect(useAgentStore.getState().log).toBe(log)
   })
 })
 

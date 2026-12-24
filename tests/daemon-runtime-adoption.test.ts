@@ -38,7 +38,7 @@ import { RuntimeService } from '../src/main/runtime/runtime-service'
 import { MockLLMProvider } from '../src/main/runtime/headless'
 import { setWorkspaceIdentityHooks } from '../src/main/runtime/identity-provisioner'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
-import { SettingsService } from '../src/main/services/settings.service'
+import { LegacyStudioSettings, mirrorOwnerPhrase } from './helpers/legacy-studio-settings'
 import { OwnerIdentityService } from '../src/main/services/owner-identity.service'
 import { FileSecretBackend, OWNER_MNEMONIC_ACCOUNT, type SecretBackend, type SharedMnemonicStore } from '../src/main/services/owner-secret-store'
 import { settingsScope } from '../src/main/services/provider-key-store'
@@ -111,24 +111,23 @@ function makeDaemon(backend: SecretBackend, opts: { eventBus?: DaemonEventBus } 
   return { settings, encKey, identity, runtime, agentFactory, server }
 }
 
-/** Embedded Studio on this machine, mirroring its phrase into `keychain` when given. */
+/** A Studio 0.8.x in embedded mode on this machine, mirroring its phrase into `keychain` when given. */
 function makeStudio(keychain?: { shared: SharedMnemonicStore }) {
-  const studio = new SettingsService()
+  const studio = new LegacyStudioSettings()
   const svc = studio.getOwnerIdentity()
-  if (keychain) svc.setSharedMnemonicStore(keychain.shared)
   svc.ensureIdentity()
-  return { studio, svc, phrase: svc.revealMnemonic()!, ownerDid: svc.getOwnerDid(), runtimeDid: svc.getRuntimeDid() }
+  if (keychain) mirrorOwnerPhrase(studio, keychain.shared)
+  return { studio, svc, phrase: studio.getSecret('ownerMnemonic')!, ownerDid: svc.getOwnerDid(), runtimeDid: svc.getRuntimeDid() }
 }
 
 /** Studio's identity service with the owner phrase out of reach (no owner-key unlock possible). */
-function studioWithoutOwnerKey(studio: SettingsService): OwnerIdentityService {
+function studioWithoutOwnerKey(studio: LegacyStudioSettings): OwnerIdentityService {
   return new OwnerIdentityService({
     get: (k) => studio.get(k),
     set: (k, v) => studio.set(k, v),
     getSecret: (k) => (k === 'ownerMnemonic' ? null : studio.getSecret(k)),
     setSecret: (k, v) => studio.setSecret(k, v),
     secretStatus: (k) => (k === 'ownerMnemonic' ? 'absent' : studio.secretStatus(k)),
-    isSafeStorageAvailable: () => studio.isSafeStorageAvailable(),
   })
 }
 
@@ -173,7 +172,7 @@ describe('valid adoption', () => {
     expect(status.runtime).toMatchObject({ state: 'adopted', source: 'studio', reason: null })
     expect(identity.service.getRuntimeDid()).toBe(s.runtimeDid)
     expect(identity.service.getRuntimeEncPublicKey()?.toString('base64')).toBe(s.studio.get('runtimeEncPublicKey'))
-    expect(identity.service.getStatus().runtimeDelegationValid).toBe(true)
+    expect(verifyAttestation(identity.service.getRuntimeDelegation()!, { expectedSubject: s.runtimeDid })).toBe(true)
     // ensureRuntimeKey keeps Studio's key: no mint, no re-sign.
     expect(identity.service.ensureRuntimeKey()).toBe(s.runtimeDid)
 
@@ -243,7 +242,7 @@ describe('valid adoption', () => {
     }
   })
 
-  it('a file made by the adopted daemon opens unlocked in embedded Studio without the owner key, and is "mine" there', async () => {
+  it('a file made by the adopted daemon opens unlocked in an older Studio (embedded mode) without the owner key, and is "mine" there', async () => {
     const keychain = fakeKeychain()
     const s = makeStudio(keychain)
     writeStudioRuntimeEntry(keychain.backend, settingsPath, s.studio)
@@ -814,8 +813,8 @@ describe('POST /identity/import', () => {
   }, 60_000)
 })
 
-describe('owner switch from the CLI, then embedded Studio starts', () => {
-  async function switchOwner(opts: { reinsertStaleStudioPhrase?: boolean } = {}) {
+describe('owner switch from the CLI, then an older Studio (embedded mode) starts', () => {
+  async function switchOwner() {
     const keychain = fakeKeychain()
     const s = makeStudio(keychain)
     s.svc.confirmBackup()
@@ -836,63 +835,63 @@ describe('owner switch from the CLI, then embedded Studio starts', () => {
     expect(diskSettings()['ownerMnemonicSuperseded:' + s.ownerDid]).toBe(staleBlob)
     expect((await daemon.server.inject({ method: 'GET', url: '/settings' })).body).not.toContain('ownerMnemonicSuperseded')
     expect(keychain.shared.read()).toBe(next)
-    if (opts.reinsertStaleStudioPhrase) new FileSettingsStore(settingsPath).set('ownerMnemonic', staleBlob)
     return { keychain, s, daemon, made, next, nextOwner }
   }
 
-  /** A fresh embedded Studio process on the same settings file and keychain. */
+  /**
+   * A fresh process of an older Studio (embedded mode) on the same settings
+   * file: without a phrase of its own it takes the owner's from the keychain
+   * and re-signs its runtime's delegation.
+   */
   function bootStudio(keychain: ReturnType<typeof fakeKeychain>) {
-    const studio = new SettingsService()
+    const studio = new LegacyStudioSettings()
     const svc = studio.getOwnerIdentity()
-    svc.setSharedMnemonicStore(keychain.shared)
+    expect(studio.secretStatus('ownerMnemonic')).toBe('absent')
+    studio.setSecret('ownerMnemonic', keychain.shared.read()!)
     svc.ensureIdentity()
     return { studio, svc }
   }
 
-  for (const reinsert of [false, true]) {
-    it(`Studio follows the switch (${reinsert ? 'stale Studio phrase still present' : 'stale phrase removed by the daemon'}); everything verifies; adoption recovers on the next entry write`, async () => {
-      const { keychain, s, daemon, made, next, nextOwner } = await switchOwner({ reinsertStaleStudioPhrase: reinsert })
-      await Promise.all(runtimes.flatMap((r) => r.listAgents().map((a) => r.unloadAgent(a.id, { mode: 'immediate' }))))
+  it('Studio follows the switch; everything verifies; adoption recovers on the next entry write', async () => {
+    const { keychain, s, daemon, made, nextOwner } = await switchOwner()
+    await Promise.all(runtimes.flatMap((r) => r.listAgents().map((a) => r.unloadAgent(a.id, { mode: 'immediate' }))))
 
-      const { studio, svc } = bootStudio(keychain)
-      expect(svc.getOwnerDid()).toBe(nextOwner)
-      expect(svc.revealMnemonic()).toBe(next)
-      expect(keychain.shared.read()).toBe(next) // never overwritten with the old phrase
-      expect(svc.getRuntimeDid()).toBe(s.runtimeDid) // same Studio runtime
-      const status = svc.getStatus()
-      expect(status.runtimeDelegation?.issuer).toBe(nextOwner)
-      expect(status.runtimeDelegationValid).toBe(true)
+    const { studio, svc } = bootStudio(keychain)
+    expect(svc.getOwnerDid()).toBe(nextOwner)
+    expect(svc.getRuntimeDid()).toBe(s.runtimeDid) // same Studio runtime
+    const delegation = svc.getRuntimeDelegation()!
+    expect(delegation.issuer).toBe(nextOwner)
+    expect(verifyAttestation(delegation, { expectedSubject: s.runtimeDid })).toBe(true)
 
-      // The daemon still has the new phrase (not restore-needed).
-      expect(daemon.identity.status()).toMatchObject({ status: 'ready', ownerDid: nextOwner })
+    // The daemon still has the new phrase (not restore-needed).
+    expect(daemon.identity.status()).toMatchObject({ status: 'ready', ownerDid: nextOwner })
 
-      // A new agent made in Studio after the switch: attestations verify.
-      const fresh = join(agentsDir, 'agent-2.adf')
-      studioAgent(svc, fresh)
-      for (const path of [fresh, made.filePath as string]) {
-        const ws = AdfWorkspace.open(path)
-        try {
-          const did = ws.getDid()!
-          const atts = readAdfAttestations(ws)
-          const owner = atts.find((a) => a.role === 'owner')!
-          expect(owner.issuer).toBe(nextOwner)
-          expect(verifyAttestation(owner, { expectedSubject: did })).toBe(true)
-          const operator = atts.find((a) => a.role === 'operator')!
-          // The restamp kept the adopted runtime: Studio's runtime signs Studio-stamped files.
-          expect(operator.issuer).toBe(s.runtimeDid)
-          expect(verifyAttestation(operator, { expectedSubject: did })).toBe(true)
-          svc.unlockWorkspaceEnvelopes(ws)
-          expect(ws.getEnvelopeState('identity')).toBe('unlocked')
-        } finally {
-          ws.close()
-        }
+    // A new agent made in Studio after the switch: attestations verify.
+    const fresh = join(agentsDir, 'agent-2.adf')
+    studioAgent(svc, fresh)
+    for (const path of [fresh, made.filePath as string]) {
+      const ws = AdfWorkspace.open(path)
+      try {
+        const did = ws.getDid()!
+        const atts = readAdfAttestations(ws)
+        const owner = atts.find((a) => a.role === 'owner')!
+        expect(owner.issuer).toBe(nextOwner)
+        expect(verifyAttestation(owner, { expectedSubject: did })).toBe(true)
+        const operator = atts.find((a) => a.role === 'operator')!
+        // The restamp kept the adopted runtime: Studio's runtime signs Studio-stamped files.
+        expect(operator.issuer).toBe(s.runtimeDid)
+        expect(verifyAttestation(operator, { expectedSubject: did })).toBe(true)
+        svc.unlockWorkspaceEnvelopes(ws)
+        expect(ws.getEnvelopeState('identity')).toBe('unlocked')
+      } finally {
+        ws.close()
       }
+    }
 
-      // W4-A rewrites the entry with Studio's re-signed delegation: still adopted.
-      writeStudioRuntimeEntry(keychain.backend, settingsPath, studio)
-      expect(daemon.identity.status()).toMatchObject({ status: 'ready', ownerDid: nextOwner, runtimeDid: s.runtimeDid, runtime: { state: 'adopted' } })
-    }, 90_000)
-  }
+    // W4-A rewrites the entry with Studio's re-signed delegation: still adopted.
+    writeStudioRuntimeEntry(keychain.backend, settingsPath, studio)
+    expect(daemon.identity.status()).toMatchObject({ status: 'ready', ownerDid: nextOwner, runtimeDid: s.runtimeDid, runtime: { state: 'adopted' } })
+  }, 90_000)
 })
 
 describe('owner switch from the CLI with no Studio running', () => {

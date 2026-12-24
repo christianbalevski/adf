@@ -11,7 +11,7 @@ import type { AllowedNetwork, NetworkView, RemoteAccessStatus, RemoteDevice } fr
 export interface RemoteAccessView {
   /** Studio runs the ADF daemon on this computer (local mode); otherwise the panel is read-only. */
   available: boolean
-  /** Why the panel cannot be used (embedded or remote mode, no daemon yet). */
+  /** Why the panel cannot be used (no daemon yet). */
   unavailableReason: string | null
   /** The daemon's answer to GET /remote-access; null when not read. */
   status: RemoteAccessStatus | null

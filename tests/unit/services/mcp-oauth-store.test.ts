@@ -1,13 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
-  AppSettingsOAuthStore,
   AgentKeystoreOAuthStore,
   DaemonAppOAuthStore,
-  captureOAuthToAgent,
   oauthKeystorePurpose,
-  resolveOAuthStoreForConnect,
-  MCP_OAUTH_SETTINGS_KEY,
-  type OAuthSettingsHandle,
   type OAuthKeystoreHandle,
 } from '../../../src/main/services/mcp-oauth-store'
 import type { McpOAuthRecord } from '../../../src/main/services/mcp-oauth.types'
@@ -25,17 +20,14 @@ function record(overrides: Partial<McpOAuthRecord> = {}): McpOAuthRecord {
   }
 }
 
-/** SettingsService-shaped mock backed by a Map (secrets storable by default). */
-function memSettings(safeStorage = true): OAuthSettingsHandle & { map: Map<string, string> } {
+function memAppStore(): DaemonAppOAuthStore {
   const map = new Map<string, string>()
-  return {
-    map,
-    getSecret: (k) => map.get(k) ?? null,
-    secretStatus: (k) => map.has(k) ? 'ok' : 'absent',
-    setSecret: (k, v) => { map.set(k, v) },
-    delete: (k) => { map.delete(k) },
-    secretWriteRefusal: () => (safeStorage ? null : 'The OS keychain is not available, and ADF Studio does not store secrets unencrypted unless you choose to.'),
-  }
+  return new DaemonAppOAuthStore({
+    isUnlocked: () => true,
+    get: (account) => map.get(account) ?? null,
+    set: (account, value) => { map.set(account, value) },
+    delete: (account) => { map.delete(account) },
+  }, 'mcp-oauth-credentials:mem')
 }
 
 /** AdfWorkspace-shaped keystore mock backed by a Map. `locked` simulates a locked envelope. */
@@ -66,33 +58,11 @@ function memKeystore(opts: { locked?: boolean } = {}): OAuthKeystoreHandle & {
   }
 }
 
-describe('AppSettingsOAuthStore', () => {
-  it('round-trips a record through the single settings secret, keyed by server name', async () => {
-    const settings = memSettings()
-    const store = new AppSettingsOAuthStore(settings)
-    await store.forServer('linear').save(URL_A, record())
-    expect(Object.keys(JSON.parse(settings.map.get(MCP_OAUTH_SETTINGS_KEY)!))).toEqual(['linear'])
-    const got = await store.forServer('linear').get(URL_A)
-    expect(got?.tokens?.access_token).toBe('at')
-    expect(got?.serverUrl).toBe(URL_A)
-  })
-
-  it('two servers of the same URL keep separate records', async () => {
-    const settings = memSettings()
-    const store = new AppSettingsOAuthStore(settings)
-    await store.forServer('notion').save(URL_B, record({ tokens: { access_token: 'personal' } as McpOAuthRecord['tokens'] }))
-    await store.forServer('notion-2').save(URL_B, record({ tokens: { access_token: 'work' } as McpOAuthRecord['tokens'] }))
-    expect(Object.keys(JSON.parse(settings.map.get(MCP_OAUTH_SETTINGS_KEY)!))).toEqual(['notion', 'notion-2'])
-    expect((await store.forServer('notion').get(URL_B))?.tokens?.access_token).toBe('personal')
-    expect((await store.forServer('notion-2').get(URL_B))?.tokens?.access_token).toBe('work')
-    await store.forServer('notion').invalidate(URL_B)
-    expect(await store.forServer('notion').get(URL_B)).toBeUndefined()
-    expect((await store.forServer('notion-2').get(URL_B))?.tokens?.access_token).toBe('work')
-  })
-
+describe('DaemonAppOAuthStore records', () => {
   it('a record minted for another URL reads as signed out, and the next sign-in replaces it', async () => {
-    const store = new AppSettingsOAuthStore(memSettings())
+    const store = memAppStore()
     await store.forServer('linear').save(URL_A, record())
+    expect((await store.forServer('linear').get(URL_A))?.serverUrl).toBe(URL_A)
     expect(await store.forServer('linear').get(URL_B)).toBeUndefined()
     await store.forServer('linear').save(URL_B, record({ tokens: { access_token: 'new' } as McpOAuthRecord['tokens'] }))
     expect((await store.forServer('linear').get(URL_B))?.tokens?.access_token).toBe('new')
@@ -100,18 +70,13 @@ describe('AppSettingsOAuthStore', () => {
   })
 
   it('stamps updatedAt when the record omits it', async () => {
-    const store = new AppSettingsOAuthStore(memSettings())
-    await store.forServer('linear').save(URL_A, record({ updatedAt: 0 }))
-    expect((await store.forServer('linear').get(URL_A))!.updatedAt).toBeGreaterThan(0)
-  })
-
-  it('get returns undefined for an unknown server and an empty store', async () => {
-    const store = new AppSettingsOAuthStore(memSettings())
-    expect(await store.forServer('linear').get(URL_A)).toBeUndefined()
+    const store = memAppStore().forServer('linear')
+    await store.save(URL_A, record({ updatedAt: 0 }))
+    expect((await store.get(URL_A))!.updatedAt).toBeGreaterThan(0)
   })
 
   it('invalidate "tokens" drops tokens but keeps the DCR client', async () => {
-    const store = new AppSettingsOAuthStore(memSettings()).forServer('linear')
+    const store = memAppStore().forServer('linear')
     await store.save(URL_A, record())
     await store.invalidate(URL_A, 'tokens')
     const got = await store.get(URL_A)
@@ -120,7 +85,7 @@ describe('AppSettingsOAuthStore', () => {
   })
 
   it('invalidate "client" drops client + tokens', async () => {
-    const store = new AppSettingsOAuthStore(memSettings()).forServer('linear')
+    const store = memAppStore().forServer('linear')
     await store.save(URL_A, record({ discoveryState: { foo: 1 } as unknown as McpOAuthRecord['discoveryState'] }))
     await store.invalidate(URL_A, 'client')
     const got = await store.get(URL_A)
@@ -129,31 +94,14 @@ describe('AppSettingsOAuthStore', () => {
     expect(got?.discoveryState).toBeDefined()
   })
 
-  it('invalidate "all" removes the record, and clears the settings key when the blob empties', async () => {
-    const settings = memSettings()
-    const store = new AppSettingsOAuthStore(settings).forServer('linear')
-    await store.save(URL_A, record())
-    await store.invalidate(URL_A, 'all')
-    expect(await store.get(URL_A)).toBeUndefined()
-    expect(settings.map.has(MCP_OAUTH_SETTINGS_KEY)).toBe(false)
-  })
-
-  it('invalidate "all" keeps other servers in the blob', async () => {
-    const settings = memSettings()
-    const store = new AppSettingsOAuthStore(settings)
+  it('invalidate "all" removes one server and keeps the others', async () => {
+    const store = memAppStore()
     await store.forServer('linear').save(URL_A, record())
     await store.forServer('notion').save(URL_B, record())
-    await store.forServer('linear').invalidate(URL_A)
+    await store.forServer('linear').invalidate(URL_A, 'all')
     expect(await store.forServer('linear').get(URL_A)).toBeUndefined()
     expect(await store.forServer('notion').get(URL_B)).toBeDefined()
-    expect(settings.map.has(MCP_OAUTH_SETTINGS_KEY)).toBe(true)
-  })
-
-  it('fails plainly when secrets cannot be stored (no keychain, no plain-text choice): never writes', async () => {
-    const settings = memSettings(false)
-    const store = new AppSettingsOAuthStore(settings)
-    await expect(store.forServer('linear').save(URL_A, record())).rejects.toThrow(/Cannot store MCP OAuth tokens\. The OS keychain is not available/)
-    expect(settings.map.size).toBe(0)
+    expect(store.listServers()).toEqual(['notion'])
   })
 })
 
@@ -182,7 +130,7 @@ describe('AgentKeystoreOAuthStore', () => {
     await new AgentKeystoreOAuthStore(ks, 'linear').save(URL_A, record())
     const locked = { ...ks, getIdentityDecrypted: () => null }
     const store = new AgentKeystoreOAuthStore(locked, 'linear')
-    await expect(store.get(URL_A)).rejects.toThrow(/envelope is locked.*ADF Studio once.*daemon runtime key/s)
+    await expect(store.get(URL_A)).rejects.toThrow(/envelope is locked.*owner identity available.*open the agent once/s)
   })
 
   it('save propagates the seal-or-fail error on a locked envelope', async () => {
@@ -247,67 +195,6 @@ describe('AgentKeystoreOAuthStore', () => {
     const store = new AgentKeystoreOAuthStore(ks, 'linear')
     await store.save(URL_A, record()) // no serverUrl stamped
     expect((await store.get('https://anything.example.com/x'))?.tokens?.access_token).toBe('at')
-  })
-})
-
-describe('captureOAuthToAgent', () => {
-  it('copies the app-level record and seals it into the agent keystore', async () => {
-    const app = new AppSettingsOAuthStore(memSettings()).forServer('linear')
-    await app.save(URL_A, record())
-    const ks = memKeystore()
-    const agent = new AgentKeystoreOAuthStore(ks, 'linear')
-    const captured = await captureOAuthToAgent(app, agent, URL_A)
-    expect(captured).toBe(true)
-    expect((await agent.get(URL_A))?.tokens?.access_token).toBe('at')
-  })
-
-  it("seals an owner's client secret with the tokens: same reserved row, never code-readable", async () => {
-    const app = new AppSettingsOAuthStore(memSettings()).forServer('gmail-google')
-    await app.save(URL_A, { ...record(), clientInformation: { client_id: 'owner-id', client_secret: 'owner-secret' } as never })
-    const ks = memKeystore()
-    expect(await captureOAuthToAgent(app, new AgentKeystoreOAuthStore(ks, 'gmail-google'), URL_A)).toBe(true)
-    expect([...ks.rows.keys()]).toEqual(['mcp:gmail-google:oauth'])
-    expect(JSON.parse(ks.rows.get('mcp:gmail-google:oauth')!).clientInformation).toEqual({ client_id: 'owner-id', client_secret: 'owner-secret' })
-    expect(ks.codeAccess.get('mcp:gmail-google:oauth')).toBe(false)
-    // get_identity refuses this purpose whatever its code_access flag (adf-workspace.ts getIdentityForCode).
-    expect(isReservedMcpRuntimePurpose('mcp:gmail-google:oauth')).toBe(true)
-  })
-
-  it('no-ops and returns false when the app store has nothing for the server', async () => {
-    const app = new AppSettingsOAuthStore(memSettings()).forServer('linear')
-    const ks = memKeystore()
-    const agent = new AgentKeystoreOAuthStore(ks, 'linear')
-    expect(await captureOAuthToAgent(app, agent, URL_A)).toBe(false)
-    expect(ks.rows.size).toBe(0)
-  })
-
-  it('stamps the canonical serverUrl onto the sealed copy so the agent store can URL-bind it', async () => {
-    const app = new AppSettingsOAuthStore(memSettings()).forServer('linear')
-    await app.save(URL_A, record())
-    const ks = memKeystore()
-    const agent = new AgentKeystoreOAuthStore(ks, 'linear')
-    await captureOAuthToAgent(app, agent, URL_A)
-    const sealed = JSON.parse(ks.rows.get('mcp:linear:oauth')!)
-    expect(sealed.serverUrl).toBe(URL_A)
-    // And it is now bound: a different requested url is refused.
-    await expect(agent.get('https://evil.example.com/sse')).rejects.toThrow(/refusing to send credentials/i)
-  })
-})
-
-describe('resolveOAuthStoreForConnect', () => {
-  it('prefers the agent store when an agent context exists', () => {
-    const agentStore = new AgentKeystoreOAuthStore(memKeystore(), 'linear')
-    const appStore = new AppSettingsOAuthStore(memSettings()).forServer('linear')
-    expect(resolveOAuthStoreForConnect({ agentStore, appStore })).toBe(agentStore)
-  })
-
-  it('falls back to the app store when there is no agent context', () => {
-    const appStore = new AppSettingsOAuthStore(memSettings()).forServer('linear')
-    expect(resolveOAuthStoreForConnect({ appStore })).toBe(appStore)
-  })
-
-  it('returns undefined when neither is available', () => {
-    expect(resolveOAuthStoreForConnect({})).toBeUndefined()
   })
 })
 

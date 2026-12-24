@@ -43,7 +43,6 @@ describe('shell singleton wiring across lifecycles', () => {
       config: ws1.getAgentConfig(),
       provider: new MockLLMProvider(),
       registry,
-      ownsWorkspace: true,
     })
     await agent1.start()
 
@@ -59,7 +58,6 @@ describe('shell singleton wiring across lifecycles', () => {
       config: ws2.getAgentConfig(),
       provider: new MockLLMProvider(),
       registry,
-      ownsWorkspace: true,
     })
     await agent2.start()
     expect(shell.onProtectionBlocked).toBeDefined()

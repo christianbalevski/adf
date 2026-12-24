@@ -1,9 +1,9 @@
 import './daemon-mode-platform'
 /**
- * W3-A: the daemon-mode template handlers answer what the embedded handlers
- * (AgentTemplatesService) answer, refusals included, from the daemon's
- * /templates routes; deleting a template in local mode puts it in the OS
- * trash as embedded does; added files travel as raw bytes.
+ * W3-A: the daemon-mode template handlers answer in the shapes the renderer
+ * expects, refusals included, from the daemon's /templates routes; deleting a
+ * template in local mode puts it in the OS trash; added files travel as raw
+ * bytes.
  */
 import { stageTemplateAddFiles, type TemplateAddFileItem } from '../../src/main/adf/agent-templates'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -92,7 +92,7 @@ beforeEach(() => {
 })
 
 describe('daemon-mode template handlers (W3-A)', () => {
-  it('TEMPLATES_LIST: the embedded list; `migrated` dropped once the client key templatesMigrationSeen is set', async () => {
+  it('TEMPLATES_LIST: the daemon\'s list; `migrated` dropped once the client key templatesMigrationSeen is set', async () => {
     const list = await call(IPC.TEMPLATES_LIST) as Record<string, unknown>
     expect(Object.keys(list).sort()).toEqual(['defaultId', 'folder', 'migrated', 'templates'])
     expect(list.migrated).toEqual({ id: 'mine' })
@@ -110,7 +110,7 @@ describe('daemon-mode template handlers (W3-A)', () => {
     expect(daemon.requests.at(-1)?.body).toEqual({ name: '' })
   })
 
-  it('TEMPLATE_DELETE local: the OS trash and the default reset, as embedded; a missing file is success', async () => {
+  it('TEMPLATE_DELETE local: the OS trash and the default reset; a missing file is success', async () => {
     writeFileSync(join(folder, 'mine.adf'), 'x')
     daemon.routes.set('PATCH /settings', ({ body }) => ({ settings: body }))
     expect(await call(IPC.TEMPLATE_DELETE, { id: 'mine' })).toEqual({ success: true })
@@ -172,7 +172,7 @@ describe('daemon-mode template handlers (W3-A)', () => {
     daemon.routes.set('GET /templates/mine', () => ({ contents: {} }))
     let n = 0
     daemon.routes.set('PUT /templates/mine/files/raw', ({ query }) => ({ id: 'mine', path: n++ === 0 ? query.name : 'logo-2.png', size: 3, success: true }))
-    // The daemon plans with embedded's own staging (AgentTemplatesService.addFiles), on a template without README.md.
+    // The daemon's plan route uses stageTemplateAddFiles; here on a template without README.md.
     daemon.routes.set('POST /templates/mine/files/plan', ({ body }) => {
       const plan = stageTemplateAddFiles(new Set(['mind.md', 'soul.md']), (body as { files: TemplateAddFileItem[] }).files)
       return 'error' in plan ? { success: false, error: plan.error } : { success: true, dests: plan.dests }
@@ -204,7 +204,7 @@ describe('daemon-mode template handlers (W3-A)', () => {
     expect(await call(IPC.TEMPLATE_ADD_FILES, { id: 'gone' })).toEqual({ success: false, error: 'gone.adf is not in the templates folder.' })
   })
 
-  it('TEMPLATE_CHECK_REVIEW and TEMPLATE_REVIEW_ACCEPT: the embedded answers', async () => {
+  it('TEMPLATE_CHECK_REVIEW and TEMPLATE_REVIEW_ACCEPT: their answers', async () => {
     daemon.routes.set('GET /templates/found/review', () => ({ id: 'found', needsReview: true, reviewed: false, summary: { name: 'found' } }))
     daemon.routes.set('GET /templates/mine/review', () => ({ id: 'mine', needsReview: false, reviewed: true }))
     expect(await call(IPC.TEMPLATE_CHECK_REVIEW, { id: 'found' })).toEqual({ needsReview: true, configSummary: { name: 'found' } })

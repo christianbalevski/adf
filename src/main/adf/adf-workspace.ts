@@ -115,7 +115,6 @@ export class LoopCompactionSupersededError extends Error {
   }
 }
 
-
 /** The protection a newly created file gets: the document and mind are no_delete, everything else none. */
 export function defaultProtection(path: string): FileProtectionLevel {
   return path === 'mind.md' || path === 'README.md' || path === 'document.md' ? 'no_delete' : 'none'
@@ -535,7 +534,7 @@ export class AdfWorkspace {
     if (!dek) {
       throw new Error(
         `Cannot store "${purpose}" — the ${envelope} envelope is locked in this runtime, and this value must never be written unsealed. ` +
-        'Open the agent in ADF Studio once (which unlocks envelopes), or provision a daemon runtime key.',
+        'Make the owner identity available (adf identity restore or adf identity unlock) and open the agent once.',
       )
     }
     const existed = this.db.getIdentityRow(purpose) !== null
@@ -2112,7 +2111,6 @@ export class AdfWorkspace {
     return this.db.claimTimer(id, expectedNextWakeAt, expectedRunCount, nextWakeAt, firedAt)
   }
 
-
   // ===========================================================================
   // File Operations
   // ===========================================================================
@@ -2517,7 +2515,6 @@ export class AdfWorkspace {
     return this.db.setFileAuthorized(path, authorized)
   }
 
-
   getMimeType(path: string): string {
     return AdfWorkspace.mimeTypeForPath(path)
   }
@@ -2746,7 +2743,8 @@ export class AdfWorkspace {
   private static readonly DEFAULT_MAX_LOG_ROWS = 50_000
   private static readonly TRIM_INTERVAL = 100
 
-  insertLog(level: string, origin: string | null, event: string | null, target: string | null, message: string, data?: unknown): void {
+  /** `opts.trigger: false` writes the row without firing on_logs. */
+  insertLog(level: string, origin: string | null, event: string | null, target: string | null, message: string, data?: unknown, opts?: { trigger?: boolean }): void {
     if (!this.shouldLog(level, origin)) return
 
     this.db.insertLog(level, origin, event, target, message, data, this.boundLoop)
@@ -2767,7 +2765,7 @@ export class AdfWorkspace {
     }
 
     // Fire on_logs trigger — with anti-recursion guard
-    if (root._onLogCallback && !root._firingLogTrigger) {
+    if (opts?.trigger !== false && root._onLogCallback && !root._firingLogTrigger) {
       root._firingLogTrigger = true
       try { root._onLogCallback(level, origin, event, target, message) } catch { /* never block logging */ }
       finally { root._firingLogTrigger = false }

@@ -1,9 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { useAppStore } from '../../stores/app.store'
-import type { ProviderConfig } from '../../../shared/types/ipc.types'
+import type { ProviderConfig, ProviderKeyStatus } from '../../../shared/types/ipc.types'
 import { useProviderManager } from '../providers/useProviderManager'
 import { useOwnedProviderList } from '../providers/useOwnedProviderList'
-import { providerReady } from '../providers/provider-ready'
+import { keyProblem, keyProblemText, providerReady } from '../providers/provider-ready'
 import { useSettingsRuntimeId } from '../settings/settings-runtime'
 import { requestSettingsRuntime } from '../../stores/settings-runtime.store'
 import { LOCAL_RUNTIME } from '../../../shared/runtime-tag'
@@ -21,6 +21,8 @@ export interface HomeProviders {
   anyReady: boolean
   /** The selected provider has a credential and a default model. */
   selectedReady: boolean
+  /** The selected provider's stored key is missing or cannot be read. */
+  selectedKeyProblem: ProviderKeyStatus | null
   /** Picks the provider for the next new agent. A different provider drops the model pick with it. */
   setHomeProviderId: (id: string | null) => void
   /** Model lists by provider id, filled on demand by `fetchModels`. */
@@ -30,8 +32,9 @@ export interface HomeProviders {
   /**
    * Opens the provider sheet (the at-need one). Resolves with the provider
    * connected, now picked for the next new agent, or null when cancelled.
+   * `repair`: when the selected provider's key is not there, on that provider.
    */
-  openPicker: () => Promise<string | null>
+  openPicker: (opts?: { repair?: boolean }) => Promise<string | null>
 }
 
 const Ctx = createContext<HomeProviders | null>(null)
@@ -98,27 +101,28 @@ export function HomeProvidersProvider({ children }: { children: React.ReactNode 
     setConnectedId(null)
     pickProvider(connectedId)
   }, [connectedId, pickProvider, providers])
+  const selectedKeyProblem = selected ? keyProblem(selected, status[selected.id]) : null
   // Home's runtime when it is not This computer (HomeScreen sets the context).
   const runtimeId = useSettingsRuntimeId()
-  const openPicker = useCallback(async (): Promise<string | null> => {
+  const openPicker = useCallback(async (opts?: { repair?: boolean }): Promise<string | null> => {
     // The provider sheet sets up This computer's providers; another runtime's are set up in its Settings.
     if (runtimeId && runtimeId !== LOCAL_RUNTIME) {
       requestSettingsRuntime(runtimeId)
       useAppStore.getState().openSettingsAt('providers')
       return null
     }
-    const id = await connectProvider('no_provider', null)
+    const id = await connectProvider('no_provider', null, opts?.repair && selectedKeyProblem && selectedId ? selectedId : undefined)
     // The sheet saved its own copy of the list; read it back.
     await load().catch(() => {})
     if (id) setConnectedId(id)
     return id
-  }, [connectProvider, load, runtimeId])
+  }, [connectProvider, load, runtimeId, selectedId, selectedKeyProblem])
 
   const anyReady = providers.some((p) => providerReady(p, status[p.id]))
   const selectedReady = !!selected && providerReady(selected, status[selected.id])
 
   return (
-    <Ctx.Provider value={{ providers, loaded, status, selectedId, selected, anyReady, selectedReady, setHomeProviderId: pickProvider, models: m.models, fetchModels: m.fetchModels, openPicker }}>
+    <Ctx.Provider value={{ providers, loaded, status, selectedId, selected, anyReady, selectedReady, selectedKeyProblem, setHomeProviderId: pickProvider, models: m.models, fetchModels: m.fetchModels, openPicker }}>
       {children}
     </Ctx.Provider>
   )
@@ -137,13 +141,13 @@ export function useHomeProviders(): HomeProviders {
  * as the everyday way in.
  */
 export function ConnectProviderCard() {
-  const { loaded, anyReady, openPicker } = useHomeProviders()
+  const { loaded, anyReady, openPicker, selected, selectedKeyProblem } = useHomeProviders()
   if (!loaded || anyReady) return null
   return (
     <div className="flex w-full justify-center">
       <button
         type="button"
-        onClick={() => { void openPicker() }}
+        onClick={() => { void openPicker({ repair: true }) }}
         className="group flex w-full max-w-md items-center gap-4 rounded-2xl border border-[var(--adf-ui-accent)]/40 bg-[var(--adf-ui-surface)] px-5 py-4 text-left shadow-sm transition-colors hover:border-[var(--adf-ui-accent)] hover:bg-[var(--adf-ui-surface-hover)]"
       >
         <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[var(--adf-ui-accent-subtle)] text-[var(--adf-ui-accent)]">
@@ -154,13 +158,13 @@ export function ConnectProviderCard() {
           </svg>
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block text-[14px] font-semibold text-[var(--adf-ui-text)]">Model provider</span>
+          <span className="block text-[14px] font-semibold text-[var(--adf-ui-text)]">{selectedKeyProblem && selected?.name ? selected.name : 'Model provider'}</span>
           <span className="mt-0.5 block text-[12.5px] leading-snug text-[var(--adf-ui-text-muted)]">
-            Sign in with a plan, paste an API key, or use a local server.
+            {selectedKeyProblem ? keyProblemText(selectedKeyProblem) : 'Sign in with a plan, paste an API key, or use a local server.'}
           </span>
         </span>
         <span className="inline-flex h-7 shrink-0 items-center rounded-full bg-[var(--adf-ui-accent)] px-3 text-[12px] font-medium text-[var(--adf-ui-on-accent)]">
-          Connect
+          {selectedKeyProblem ? 'Open' : 'Connect'}
         </span>
       </button>
     </div>

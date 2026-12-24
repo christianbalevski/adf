@@ -1,6 +1,6 @@
 // Open documents (design daemon-backend.md D4): `.adf` files opened for
-// reading and editing without a runtime. The daemon's equivalent of embedded
-// Studio's open file (FILE_OPEN opens the workspace and starts nothing).
+// reading and editing without a runtime (Studio's FILE_OPEN opens one and
+// starts nothing).
 //
 // This module keeps the records; RuntimeService owns the lifecycle (open,
 // start on the open workspace, stop keeping it open, release, close), so a
@@ -12,9 +12,7 @@
 // is closed. Session expiry calls RuntimeService.releaseDocumentHolder, which
 // releases every document the session holds.
 //
-// Derived keys (D3): Studio caches a password-protected file's derived key
-// per path for its process lifetime, so reopening a file never prompts again
-// (ipc/index.ts derivedKeyCache). Here the cache is per holder: only the
+// Derived keys (D3) of password-protected files are cached per holder: only the
 // session that typed the password remembers the key for its next open, and
 // forgets it when it ends. While a document is open its key is shared by
 // every holder (one owner, several windows: the single-owner trust model of

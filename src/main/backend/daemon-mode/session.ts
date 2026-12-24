@@ -3,9 +3,7 @@ import type { ClientSession, HeldDocument } from './client-stream'
 import { DaemonModeUnavailableError } from './errors'
 
 /**
- * Studio's client state in daemon mode (design D3): what embedded mode keeps
- * in the module globals `currentFilePath`, `currentWorkspace`,
- * `derivedKeyCache` of ipc/index.ts. The daemon has no current file; it has
+ * Studio's client state (design D3). The daemon has no current file; it has
  * client sessions that hold documents and a focus (D5).
  *
  * - **Current file**: the path the renderer opened (FILE_OPEN) until
@@ -15,14 +13,12 @@ import { DaemonModeUnavailableError } from './errors'
  * - **Focus**: the current file's agent. The client stream carries text and
  *   thinking deltas for it only; the event bridge routes its frames to
  *   AGENT_EVENT and every other agent's to the background batch.
- * - **Derived-key cache**: embedded keeps the derived key of every
- *   password-protected file unlocked in this Studio run (`derivedKeyCache`),
- *   so switching back to a file does not prompt again. In daemon mode the key
- *   lives in the daemon (§5.4) for as long as the document stays open, so the
- *   session keeps holding each file it saw unlocked when the user switches
- *   away, and releases those holds when the session ends. A file the daemon
- *   reports locked again is dropped from the set, as embedded drops a stale
- *   key.
+ * - **Unlocked files**: the derived key of a password-protected file lives in
+ *   the daemon (§5.4) for as long as the document stays open. Switching back
+ *   to a file must not prompt again, so the session keeps holding each file
+ *   it saw unlocked when the user switches away, and releases those holds
+ *   when the session ends. A file the daemon reports locked again is dropped
+ *   from the set.
  */
 
 export interface SessionFile {
@@ -153,7 +149,7 @@ export class DaemonModeSession {
       if (!(err instanceof DaemonModeUnavailableError)) throw err
       if (!this.holdUnavailableLogged) {
         this.holdUnavailableLogged = true
-        this.log.warn(`[Backend] ${err.message}. Files that are not running in the daemon open without their contents until then.`)
+        this.log.warn(`[Backend] ${err.message}. Files that are not running in the daemon open without their contents.`)
       }
       agentId = await resolveRunning(filePath)
     }
@@ -221,7 +217,7 @@ export class DaemonModeSession {
     this.unlocked.set(this.pathKey(filePath), { filePath, agentId })
   }
 
-  /** The daemon reports `filePath` locked: forget it, as embedded drops a stale cached key. */
+  /** The daemon reports `filePath` locked: its key is gone, so it is not kept held. */
   forgetUnlocked(filePath: string): void {
     this.unlocked.delete(this.pathKey(filePath))
   }
@@ -239,8 +235,8 @@ export class DaemonModeSession {
    *   the daemon has nothing for it (reads say "open it again"), and the
    *   user is told (onProblem).
    * - It answers `needsPassword` (a restarted daemon lost the derived key):
-   *   the key is forgotten, as embedded drops a stale key, and the user is
-   *   told to open the file again to enter its password.
+   *   the file is forgotten as unlocked, and the user is told to open it
+   *   again to enter its password.
    * - A file kept only for its key: forgotten and released when it is
    *   locked again; a failed re-hold drops it (logged).
    */

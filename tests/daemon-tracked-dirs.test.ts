@@ -115,7 +115,7 @@ describe('daemon tracked folders API', () => {
     expect(scanned.some(path => /ignored|too-deep/.test(path))).toBe(false)
   })
 
-  it('autostart: false (Studio, as embedded Studio tracks a folder) tracks without starting its agents (W5-D2)', async () => {
+  it('autostart: false (what Studio sends) tracks without starting its agents (W5-D2)', async () => {
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'adf-tracked-')))
     const reviewedId = seedAgent(root, 'agent-1')
     const { runtime, server, settings, changes } = setup({ reviewedAgents: [reviewedId] })

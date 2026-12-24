@@ -213,7 +213,7 @@ async function build(): Promise<string> {
   // --- command line --------------------------------------------------------
   h('## Command line')
   h('```text\n' + help.split('\n').filter(l => l.startsWith('Usage:') || l.startsWith('       adf')).join('\n') + '\n```')
-  h('With no command, `adf` opens the terminal app. Commands that talk to the daemon start a local one in the background first when none answers (not with `--no-daemon` / `ADF_NO_AUTOSTART=1`, a remote `--url`, or next to ADF Studio running Inside Studio (legacy) with the same settings). `<agent>` is an agent id, handle or name.')
+  h('With no command, `adf` opens the terminal app. Commands that talk to the daemon start a local one in the background first when none answers (not with `--no-daemon` / `ADF_NO_AUTOSTART=1`, a remote `--url`, or next to an ADF Studio 0.8 or older that runs its agents itself with the same settings). `<agent>` is an agent id, handle or name.')
 
   h('### Commands')
   h(table(['Command', 'Description'], sectionRows(help, 'Commands').map(r => [code(`adf ${r.name}`), cell(r.desc)])))

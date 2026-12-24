@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
-import { embeddedBackend, type ParityBackend } from '../harness/backend'
+import type { ParityBackend } from '../harness/backend'
 import { DAEMON_BUNDLE, daemonBackend } from '../harness/daemon-backend'
 import type { FakeElectron } from '../harness/electron-fake'
 import { parityCases } from '../harness/parity-cases'
@@ -12,9 +12,8 @@ import { agentOAuthSignInScenario } from './scenarios'
 import { withFakeServer } from './with-fake-server'
 
 /**
- * An agent's own MCP OAuth sign-in (tracker W2-C2), embedded and daemon mode:
- * the owner approves `mcp_oauth_signin`, the authorization page opens in the
- * browser once and without a click (daemon mode: from the
+ * An agent's own MCP OAuth sign-in (tracker W2-C2): the owner approves `mcp_oauth_signin`, the authorization page opens in the
+ * browser once and without a click (from the
  * `mcp_oauth_authorize` request on the client session's approvals,
  * mcp/oauth-authorize.ts), the server connects and the turn ends with the
  * tool's success.
@@ -22,11 +21,10 @@ import { withFakeServer } from './with-fake-server'
  * The full recordings are compared (parityCases). The approvals hub pushes
  * its snapshot 50 ms after a change (approval-hub.ts NOTIFY_COALESCE_MS),
  * on its own timer, so where a snapshot lands among the turn's events
- * depended on how fast the sign-in ran. The fake server pins it, on every
- * backend alike (withApprovalGates): it holds the client registration until
+ * depended on how fast the sign-in ran. The fake server pins it (withApprovalGates): it holds the client registration until
  * the window got the snapshot without the `mcp_oauth_signin` request (the
  * resolve's snapshot), and the authorized `initialize` until the window's
- * latest snapshot has nothing pending (daemon mode: the settled
+ * latest snapshot has nothing pending (the settled
  * `mcp_oauth_authorize`). Each snapshot then lands at one point of the flow.
  */
 
@@ -76,7 +74,7 @@ function withApprovalGates(backend: ParityBackend): ParityBackend {
 }
 
 const scenario = agentOAuthSignInScenario(() => fake.oauthUrl)
-parityCases('mcp, an agent\'s own OAuth sign-in', [scenario], [], { backend: (b) => withApprovalGates(withFakeServer(() => fake)(b)) })
+parityCases('mcp, an agent\'s own OAuth sign-in', [scenario], { backend: (b) => withApprovalGates(withFakeServer(() => fake)(b)) })
 
 type Event = { type?: string; payload?: { name?: string; result?: { content?: unknown; isError?: boolean } } }
 
@@ -104,13 +102,7 @@ const SIGNED_IN = () => ({
 })
 
 describe('MCP OAuth sign-in from an agent\'s loop (mcp_oauth_signin), without the gates', () => {
-  it('embedded: the page opens once without a click, the server connects', async () => {
-    fake.gates = null
-    const result = await runScenario(scenario, withFakeServer(() => fake)(embeddedBackend))
-    expect(outcome(result.raw, fake.port)).toEqual(SIGNED_IN())
-  }, 120_000)
-
-  it.skipIf(!existsSync(DAEMON_BUNDLE))('daemon mode: the same outcome, the page opened from the client session\'s approvals', async () => {
+  it.skipIf(!existsSync(DAEMON_BUNDLE))('local: the page opens once without a click from the client session\'s approvals, and the server connects', async () => {
     fake.gates = null
     const daemon = await runScenario(scenario, withFakeServer(() => fake)(daemonBackend()), { tolerant: true })
     expect(outcome(daemon.raw, fake.port)).toEqual(SIGNED_IN())
@@ -119,7 +111,7 @@ describe('MCP OAuth sign-in from an agent\'s loop (mcp_oauth_signin), without th
     expect(snapshots.some((s) => s.pending?.some((e) => e.toolName === 'mcp_oauth_authorize'))).toBe(true)
   }, 240_000)
 
-  it.skipIf(!existsSync(DAEMON_BUNDLE))('remote mode: the same outcome; the page opens after a question naming both hosts, and its callback goes through the relay (W4-B)', async () => {
+  it.skipIf(!existsSync(DAEMON_BUNDLE))('remote: the page opens after a question naming both hosts, and its callback goes through the relay (W4-B)', async () => {
     fake.gates = null
     const remote = await runScenario(scenario, withFakeServer(() => fake)(daemonBackend({ remote: true })), { tolerant: true })
     expect(outcome(remote.raw, fake.port)).toEqual(SIGNED_IN())

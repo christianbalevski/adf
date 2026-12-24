@@ -12,7 +12,7 @@ const errorText = (err: unknown) => (err instanceof Error ? err.message : String
 
 /**
  * A provider's models, with each model's reasoning levels where they are
- * known. Shared by Studio's IPC handler and the daemon's GET /runtime/models.
+ * known (GET /runtime/models).
  * `refresh` skips a cached list (Claude Code, ChatGPT).
  */
 export async function listProviderModelCatalog(cfg: ModelListProviderConfig, opts: { refresh?: boolean } = {}): Promise<ProviderModelCatalog> {

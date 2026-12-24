@@ -41,7 +41,10 @@ export async function removeSpareRecord(token: string): Promise<void> {
  * scanning Podman: after a restart we cannot prove it has never been used. */
 export class ComputePool {
   private readonly slots: Spare[] = []
-  readonly limit = /^[1-8]$/.test(process.env.ADF_COMPUTE_WARM ?? '') ? Number(process.env.ADF_COMPUTE_WARM) : 0
+  readonly limit: number
+  constructor(warm = Number(process.env.ADF_COMPUTE_WARM)) {
+    this.limit = Number.isInteger(warm) && warm >= 1 && warm <= 8 ? warm : 0
+  }
   get size(): number { return this.slots.length }
 
   fill(recipe: string, create: (name: string) => Promise<void>): Promise<void> {

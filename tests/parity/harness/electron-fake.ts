@@ -10,8 +10,8 @@ import type { ParityEnv } from './env'
  * - Every `webContents.send` of the one fake window is recorded, in order,
  *   with its channel. That is the renderer's view of push events.
  * - Native UI (dialogs, shell, notifications, menus) is recorded as a `local`
- *   call and answered from a script the scenario sets (default: cancel). Both
- *   backends share these, so they are part of the comparison.
+ *   call and answered from a script the scenario sets (default: cancel).
+ *   They are part of the comparison.
  * - `safeStorage` is a reversible fake that is "available", so `safe:` secrets
  *   round-trip like on a desktop with a keychain, without touching one.
  *

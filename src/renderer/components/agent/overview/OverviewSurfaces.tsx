@@ -1,3 +1,4 @@
+import { privateWorkspace } from '../../../../shared/utils/compute-policy'
 /**
  * The agent's surfaces as chips on their own line under the badges: its website
  * (opens in the browser) and its computer (opens the desktop tab). A chip
@@ -60,7 +61,15 @@ export function useAgentSurfaces(): AgentSurfaces {
     return runtimeWebsiteUrl(mesh, `/agents/${encodeURIComponent(handle)}/`, remoteUrl)
   }, [isServing, mesh, config?.handle, filePath, remoteUrl])
 
-  const hasComputer = !!config?.compute?.enabled && config.compute.browser !== false
+  const [runtimeDefault, setRuntimeDefault] = useState<string>()
+  useEffect(() => {
+    let live = true
+    void openApi()?.computeStatus?.().then(s => {
+      if (live) setRuntimeDefault(s.privateByDefault ? runtimeId : undefined)
+    }).catch(() => { if (live) setRuntimeDefault(undefined) })
+    return () => { live = false }
+  }, [runtimeId])
+  const hasComputer = !!config && privateWorkspace(config.compute, { workspace: runtimeDefault === runtimeId ? 'private' : 'shared' }) && config.compute?.browser !== false
   const [opening, setOpening] = useState(false)
   const open = useCallback(async () => {
     if (!agentOn || opening || !config || !filePath) return

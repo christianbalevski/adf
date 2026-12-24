@@ -11,12 +11,10 @@ import { ToolRegistry } from '../../src/main/tools/tool-registry'
 
 /**
  * A startup dispatch on an agent that is not running is a caller error and
- * rejects. Embedded AGENT_START schedules it on process.nextTick, which runs
- * before any later IPC message can stop the agent; the parity harness used to
- * invoke the next handler inside the same macrotask, so AGENT_STOP and
- * EMERGENCY_STOP ran first there only (the former allowlist entries
- * e3:stop-startup-dispatch-error, e3:emergency-stop-startup-dispatch-error).
- * The harness now yields a macrotask after each invoke.
+ * rejects. A start that schedules its startup dispatch on process.nextTick
+ * runs it before any later IPC message can stop the agent. The parity harness
+ * yields a macrotask after each invoke, so its next step cannot stop the
+ * agent first either.
  */
 
 const agents: Array<AssembledAgent<AgentProfileName>> = []

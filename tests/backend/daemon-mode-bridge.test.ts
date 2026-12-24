@@ -246,7 +246,7 @@ describe('event bridge', () => {
     ])
   })
 
-  it("the agent losing the window is announced with its side loops' states, as the background manager adopts it", async () => {
+  it("the agent losing the window is announced with its side loops' states", async () => {
     const { batched, session, bridge } = setup()
     await focus(session, FILE_1, AGENT_1)
     // Focused: folded without being batched.
@@ -631,7 +631,7 @@ describe('event bridge: focus and lifecycle', () => {
     expect(pushes.map((p) => (p.args[0] as { payload: { state: string } }).payload.state)).toEqual(['idle', 'off'])
   })
 
-  it('AGENT_STOP detaches: the teardown events of the open agent never reach the renderer (embedded detaches its host first)', async () => {
+  it('AGENT_STOP detaches: the teardown events of the open agent never reach the renderer', async () => {
     const { session, bridge, pushes } = setup()
     await focus(session, FILE_1, AGENT_1)
     started(bridge, AGENT_1, FILE_1)

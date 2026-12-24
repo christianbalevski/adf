@@ -109,7 +109,7 @@ describe('prompt file injection', () => {
   })
 })
 
-// Mirrors the settings migration's backfill logic (settings.service.ts).
+// Mirrors the settings migration's backfill logic (shared/utils/settings-migrations.ts).
 function backfillMind(prompt: string): string {
   if (prompt.includes('{{mind.md}}')) return prompt
   return prompt.trimEnd() + MIND_PROMPT_SECTION

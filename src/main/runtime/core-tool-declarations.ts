@@ -17,21 +17,17 @@ export function addCoreToolDeclarations(config: AgentConfig): boolean {
  * Add the core declarations to the running config AND the file, so the config
  * the owner inspects is the one the agent runs with. Read-modify-write against
  * a fresh read, so unrelated concurrent edits survive. Best-effort: a failed
- * write never blocks a start. `onPersisted` lets a host refresh an open editor.
+ * write never blocks a start.
  */
 export function ensureCoreToolDeclarations(
   config: AgentConfig,
   workspace: { getAgentConfig(): AgentConfig; setAgentConfig(config: AgentConfig): void },
   label: string,
-  onPersisted?: (fresh: AgentConfig) => void,
 ): void {
   if (!addCoreToolDeclarations(config)) return
   try {
     const fresh = workspace.getAgentConfig()
-    if (addCoreToolDeclarations(fresh)) {
-      workspace.setAgentConfig(fresh)
-      onPersisted?.(fresh)
-    }
+    if (addCoreToolDeclarations(fresh)) workspace.setAgentConfig(fresh)
   } catch (err) {
     console.warn(`[CoreTools] Failed to persist core tool declarations for ${label}:`, err)
   }

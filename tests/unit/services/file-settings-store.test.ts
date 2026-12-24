@@ -50,7 +50,7 @@ afterEach(() => {
   rmSync(dir, { recursive: true, force: true })
 })
 
-describe('FileSettingsStore migrations (parity with SettingsService)', () => {
+describe('FileSettingsStore migrations', () => {
   it('backfills stale compute, tool prompts, prompt sections and adapters, and persists', () => {
     seed({
       compute: { containerPackages: ['py3-pip', 'git'], hostAccessEnabled: true },

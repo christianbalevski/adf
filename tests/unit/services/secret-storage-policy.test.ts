@@ -10,7 +10,6 @@ import {
   launchChoice,
   secretInventory,
   secretStorageView,
-  secretWriteRefusal,
   type SecretCipher,
 } from '../../../src/main/services/secret-storage-policy'
 import { replaceFileStrict, type StrictReplaceFs } from '../../../src/main/utils/atomic-json'
@@ -84,44 +83,37 @@ describe('secret inventory', () => {
   })
 })
 
-describe('write refusal and the launch question', () => {
-  it('refuses secret writes only when the keychain is chosen (or nothing is) and unusable', () => {
-    expect(secretWriteRefusal(null, true)).toBeNull()
-    expect(secretWriteRefusal('keyring', true)).toBeNull()
-    expect(secretWriteRefusal('plaintext', false)).toBeNull()
-    expect(secretWriteRefusal(null, false)).toMatch(/keychain is not available/)
-    expect(secretWriteRefusal('keyring', false)).toMatch(/keychain is not available/)
-  })
-
-  it('asks a fresh install with no keychain; never one with a keychain and nothing unencrypted', () => {
-    expect(launchChoice({}, false, { writesSecrets: true })).toMatchObject({ reason: 'no-keyring', keyringChosenBefore: false })
-    expect(launchChoice({}, true, { writesSecrets: true })).toBeNull()
-    // Local mode: the daemon stores the secrets; Studio writes none of its own.
-    expect(launchChoice({}, false, { writesSecrets: false })).toBeNull()
+describe('the launch question', () => {
+  it('asks nothing while nothing is stored unencrypted, with or without a keychain (the daemon stores the secrets)', () => {
+    for (const keyring of [true, false]) {
+      expect(launchChoice({}, keyring)).toBeNull()
+      expect(launchChoice({ ownerMnemonic: 'safe:x' }, keyring)).toBeNull()
+      expect(launchChoice({ [SECRET_STORAGE_POLICY_KEY]: 'keyring' }, keyring)).toBeNull()
+    }
   })
 
   it('asks about plain-text secrets with no saved choice even while the keychain works', () => {
-    expect(launchChoice(legacyPlaintext(), true, { writesSecrets: true })).toMatchObject({ reason: 'plaintext-found', plaintextSecrets: 5, keyringAvailable: true })
-    expect(launchChoice(legacyPlaintext(), true, { writesSecrets: false })).toMatchObject({ reason: 'plaintext-found' })
+    expect(launchChoice(legacyPlaintext(), true)).toEqual({ plaintextSecrets: 5, keyringAvailable: true, keyringChosenBefore: false })
+    expect(launchChoice(legacyPlaintext(), false)).toEqual({ plaintextSecrets: 5, keyringAvailable: false, keyringChosenBefore: false })
     // A saved 'keyring' choice does not make leftover plain text silently acceptable either.
-    expect(launchChoice({ ...legacyPlaintext(), [SECRET_STORAGE_POLICY_KEY]: 'keyring' }, true, { writesSecrets: true })).toMatchObject({ reason: 'plaintext-found' })
+    expect(launchChoice({ ...legacyPlaintext(), [SECRET_STORAGE_POLICY_KEY]: 'keyring' }, true)).toMatchObject({ plaintextSecrets: 5 })
   })
 
   it('never asks again once plain text was chosen, even with a working keychain', () => {
-    expect(launchChoice({ ...legacyPlaintext(), [SECRET_STORAGE_POLICY_KEY]: 'plaintext' }, true, { writesSecrets: true })).toBeNull()
-    expect(launchChoice({ [SECRET_STORAGE_POLICY_KEY]: 'plaintext' }, false, { writesSecrets: true })).toBeNull()
+    expect(launchChoice({ ...legacyPlaintext(), [SECRET_STORAGE_POLICY_KEY]: 'plaintext' }, true)).toBeNull()
+    expect(launchChoice({ [SECRET_STORAGE_POLICY_KEY]: 'plaintext' }, false)).toBeNull()
   })
 
-  it('a keychain chosen before (saved, or ciphertext on disk) that is gone now can be continued without', () => {
-    expect(launchChoice({ ownerMnemonic: 'safe:x' }, false, { writesSecrets: true })).toMatchObject({ reason: 'no-keyring', keyringChosenBefore: true })
-    expect(launchChoice({ [SECRET_STORAGE_POLICY_KEY]: 'keyring' }, false, { writesSecrets: true })).toMatchObject({ keyringChosenBefore: true })
+  it('a keychain chosen before (saved, or ciphertext on disk) that is gone now, with secrets left unencrypted, can be continued without', () => {
+    expect(launchChoice({ ownerMnemonic: 'safe:x', runtimePrivateKey: 'plain' }, false)).toMatchObject({ plaintextSecrets: 1, keyringChosenBefore: true })
+    expect(launchChoice({ ...legacyPlaintext(), [SECRET_STORAGE_POLICY_KEY]: 'keyring' }, false)).toMatchObject({ keyringChosenBefore: true })
   })
 
   it('the Settings view keeps showing the plain-text choice while the keychain works', () => {
     expect(secretStorageView({ [SECRET_STORAGE_POLICY_KEY]: 'plaintext', ownerMnemonic: PHRASE }, true))
-      .toMatchObject({ policy: 'plaintext', keyringAvailable: true, plaintextSecrets: 1, writesBlocked: false })
+      .toMatchObject({ policy: 'plaintext', keyringAvailable: true, plaintextSecrets: 1, storedSecrets: 1 })
     expect(secretStorageView({ ownerMnemonic: 'safe:x' }, false))
-      .toMatchObject({ policy: 'keyring', keyringAvailable: false, plaintextSecrets: 0, writesBlocked: true })
+      .toMatchObject({ policy: 'keyring', keyringAvailable: false, plaintextSecrets: 0, storedSecrets: 1 })
   })
 })
 

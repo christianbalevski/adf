@@ -1,3 +1,4 @@
+import { shouldIsolate } from '../../services/container-routing'
 /**
  * mcp_install — Install an MCP server package or attach a custom server.
  *
@@ -218,8 +219,8 @@ export class McpInstallTool implements Tool {
           return { content: JSON.stringify({
             success: false, already_installed: true, name: serverName, configured: true,
             error: `Credentials envelope is ${envelopeState} in this runtime — refusing to store env credential(s) ` +
-              `${Object.keys(env!).join(', ')} in plaintext. Open the agent in ADF Studio once ` +
-              `(or provision this daemon's runtime key via trustedDaemonEncKeys), then retry.`,
+              `${Object.keys(env!).join(', ')} in plaintext. Make the owner identity available on this runtime ` +
+              `(adf identity restore or adf identity unlock), open the agent again, then retry.`,
           }), isError: true }
         }
         for (const [key, value] of Object.entries(env!)) {
@@ -387,8 +388,8 @@ export class McpInstallTool implements Tool {
       if (envelopeState === 'locked' || envelopeState === 'foreign') {
         credentialCaptureError =
           `Credentials envelope is ${envelopeState} in this runtime — refusing to store env credential(s) ` +
-          `${Object.keys(env).join(', ')} in plaintext. Open the agent in ADF Studio once ` +
-          `(or provision this daemon's runtime key via trustedDaemonEncKeys), then reinstall or use set_identity.`
+          `${Object.keys(env).join(', ')} in plaintext. Make the owner identity available on this runtime ` +
+          `(adf identity restore or adf identity unlock), open the agent again, then reinstall or use set_identity.`
       } else {
         const allKeys = new Set(allDeclaredEnvKeys)
         for (const [key, value] of Object.entries(env)) {
@@ -464,7 +465,7 @@ export class McpInstallTool implements Tool {
     const isHttpServer = serverConfig.transport === 'http'
     const wantsHost = attachReg ? serverConfig.run_location === 'host' : !!host
     const location = outcome?.location
-      ?? (isHttpServer ? 'remote http' : wantsHost ? 'host' : (config.compute?.enabled ? 'isolated container' : 'shared container'))
+      ?? (isHttpServer ? 'remote http' : wantsHost ? 'host' : (shouldIsolate(config) ? 'isolated container' : 'shared container'))
     if (connectionError) {
       return {
         content: JSON.stringify({

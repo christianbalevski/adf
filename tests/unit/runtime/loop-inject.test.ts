@@ -6,6 +6,7 @@ import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AgentSession } from '../../../src/main/runtime/agent-session'
 import { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
+import type { AgentExecutionEvent } from '../../../src/shared/types/ipc.types'
 import { withSource } from '../../../src/main/runtime/execution-context'
 
 describe('loop_inject', () => {
@@ -123,6 +124,32 @@ describe('loop_inject', () => {
     const text = String((workspace.getLoop()[0].content_json as any)[0].text)
     expect(text).toContain('origin=lambda:lib/real.ts:refresh')
     expect(text).not.toContain('system:forged')
+  })
+
+  it('emits one event per row, with the row text and seq, and none on delivery', async () => {
+    const { workspace, session, handler } = makeFixture()
+    const events: AgentExecutionEvent[] = []
+    handler.onContextInjected = (event) => events.push(event)
+    await handler.handleCall('loop_inject', { content: 'one', category: 'notes', key: 'k' })
+    await handler.handleCall('loop_inject', { content: 'two', category: 'notes', key: 'k' })
+    session.drainContextInjections()
+
+    const rows = workspace.getLoop()
+    expect(events.map((e) => [(e.payload as { seq: number }).seq, (e.payload as { content: string }).content]))
+      .toEqual(rows.map((r) => [r.seq, (r.content_json[0] as { text: string }).text]))
+    expect(events).toHaveLength(2)
+    expect(events[0]).toMatchObject({ type: 'context_injected', payload: { category: 'notes', key: 'k', delivery: 'next_boundary' } })
+  })
+
+  it('a failing event listener does not fail the injection, and a refused call emits nothing', async () => {
+    const { workspace, session, handler } = makeFixture()
+    let calls = 0
+    handler.onContextInjected = () => { calls++; throw new Error('render failed') }
+    expect((await handler.handleCall('loop_inject', { content: 'kept' })).error).toBeUndefined()
+    expect((await handler.handleCall('loop_inject', { content: 'x', role: 'system' })).errorCode).toBe('INVALID_INPUT')
+    expect(calls).toBe(1)
+    expect(workspace.getLoop()).toHaveLength(1)
+    expect(session.drainContextInjections()).toHaveLength(1)
   })
 
   it('rejects non-user roles and malformed metadata without writing an audit entry', async () => {

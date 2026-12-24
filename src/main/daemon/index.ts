@@ -2,6 +2,7 @@
 // module). It runs first when this file runs from source (tsx keeps import
 // order); the bundle starts at ./entry.ts, which checks before loading this.
 import '../utils/brotli-runtime-check'
+import { loadComputePolicy } from '../services/compute-policy'
 import { readdirSync, readFileSync } from 'node:fs'
 import { join, dirname, resolve } from 'node:path'
 import { RuntimeService, type RuntimeAgentLoadedEvent } from '../runtime/runtime-service'
@@ -57,6 +58,7 @@ import { createDaemonClientSessions } from './client-wiring'
 import { wireRuntimeToMesh } from './runtime-mesh-wiring'
 import { processAgentLeases } from '../runtime/agent-lease'
 import { createBootEnvelopeSweep } from './boot-envelope-sweep'
+import { prewarmSharedContainer } from './shared-container-prewarm'
 import { testSeamsAllowed } from '../utils/test-seams'
 import { sweepStaleSnapshots } from './file-ops'
 
@@ -66,7 +68,7 @@ declare const __ADF_VERSION__: string | undefined
 
 // A console.log after the parent's stdout pipe is gone emits EIO/EPIPE; with
 // no 'error' listener that becomes an uncaught exception over a harmless
-// shutdown write. No-op listeners absorb dead-pipe writes (parity with Studio).
+// shutdown write. No-op listeners absorb dead-pipe writes.
 process.stdout?.on('error', () => {})
 process.stderr?.on('error', () => {})
 
@@ -100,13 +102,13 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGBREAK', 'SIGHUP'] as NodeJS.Signals[
   })
 }
 process.on('uncaughtException', (err) => {
-  // Log only — never exit (Studio parity). The daemon hosts the whole agent
+  // Log only — never exit. The daemon hosts the whole agent
   // fleet; an escaped exception from one agent's config or a dependency timer
   // must not take it down.
   console.error('[ADF Daemon] Uncaught exception:', err?.stack ?? err)
 })
 process.on('unhandledRejection', (reason) => {
-  // Log only (Studio parity) — one stray rejection deep in a dependency
+  // Log only — one stray rejection deep in a dependency
   // (grammy polling, imapflow, etc.) must not take down the whole fleet.
   console.error('[ADF Daemon] Unhandled rejection:', reason instanceof Error ? reason.stack : reason)
 })
@@ -128,10 +130,11 @@ const eventBus = new DaemonEventBus(1000)
 registerDaemonEventBus(eventBus)
 
 // --- Envelope keys + owner identity -----------------------------------------
-// The daemon's X25519 key lives next to its settings file. It is this
-// daemon's runtime encryption key, and Studio also wraps a credentials-
-// envelope keyslot to it for every trusted daemon (`trustedDaemonEncKeys`),
-// so env:credentials rows decrypt here even before the owner identity is set.
+// The daemon's X25519 key lives next to its settings file and is its runtime
+// encryption key: an agent opened here with the owner key gets a credentials-
+// envelope keyslot for it, so its env:credentials rows decrypt later even
+// while the owner identity is locked. An older Studio also wrapped a slot to
+// every trusted daemon (`trustedDaemonEncKeys`); those keep working.
 //
 // The owner identity is opt-in: the user creates or restores it (`adf
 // identity`), and the phrase lives in the OS keychain (shared with Studio on
@@ -142,7 +145,6 @@ let daemonEncKey: DaemonEncKey | null = null
 try {
   daemonEncKey = ensureDaemonEncKey(dirname(settingsPath))
   console.log(`[ADF Daemon] Envelope key ${daemonEncKey.label} — public key file: ${daemonEncKey.pubKeyPath}`)
-  console.log(`[ADF Daemon] To let this daemon unlock agent credentials, add this public key to Studio's trusted daemon keys (trustedDaemonEncKeys): ${daemonEncKey.publicKeyB64}`)
 } catch (err) {
   console.error('[ADF Daemon] Envelope key unavailable — credentials envelopes stay locked on this daemon:', err instanceof Error ? err.message : err)
 }
@@ -209,14 +211,12 @@ settings.setProviderKeyVault(ownerIdentity.providerKeys)
 // Unlock cascade: Studio's runtime key when adopted (design daemon-backend.md
 // §5.3), then the daemon's own runtime-enc-key, then the owner key.
 setWorkspaceIdentityHooks(ownerIdentity.workspaceHooks())
-// Children spawned via sys_create_adf are trusted (parity with Studio; see
-// child-trust.ts). RuntimeService also wires the per-agent hook.
+// Children spawned via sys_create_adf are trusted (see child-trust.ts). RuntimeService also wires the per-agent hook.
 setChildTrustRegistrar((childConfig) => {
   settings.set('reviewedAgents', markConfigReviewed(settings.get('reviewedAgents'), childConfig))
 })
 // Seed + persist the set of OpenRouter models that mandate reasoning (they 400
 // on an explicit disable). Persisting means a model fails at most once, ever.
-// (Parity with Studio registerAllIpcHandlers.)
 seedMandatoryReasoningModels((settings.get('openrouterMandatoryReasoningModels') as string[] | undefined) ?? [])
 setMandatoryReasoningPersister((modelId) => {
   const cur = (settings.get('openrouterMandatoryReasoningModels') as string[] | undefined) ?? []
@@ -227,10 +227,9 @@ const toolPrompts = (settings.get('toolPrompts') as Record<string, string> | und
 const compactionPrompt = (settings.get('compactionPrompt') as string | undefined) ?? undefined
 const trackedDirs = (settings.get('trackedDirectories') as string[] | undefined) ?? []
 const codeSandboxService = new CodeSandboxService()
-// Same global worker ceiling as Studio — the daemon hosts every background
-// agent in one process, so it is exactly where the cap has to bind.
-// Applies live, as Studio's SETTINGS_SET: the gate re-pumps its queue, so a
-// raised ceiling releases waiting executions without a restart.
+// Global worker ceiling: the daemon hosts every agent in one process, so it is
+// exactly where the cap has to bind. Applies live: the gate re-pumps its queue,
+// so a raised ceiling releases waiting executions without a restart.
 applySettingLive(settings, 'sandboxMaxWorkers', (value, initial) => {
   codeSandboxService.setMaxWorkers(value as number | undefined)
   if (initial) return
@@ -245,6 +244,7 @@ codeSandboxService.setUserPackages(sandboxPackagesService.getBasePath(), () =>
   ((settings.get('sandboxPackages') as Array<{ name: string }> | undefined) ?? []).map((p) => p.name))
 const sandboxStdlibService = new SandboxStdlibService()
 // ADF_COMPUTE=fake (test seam, never in a packaged app): no podman/wsl at all.
+loadComputePolicy(settings.get('compute'))
 const podmanService = createComputeService()
 // Container MCP servers that attach over CDP ask for the managed browser before spawning.
 setManagedBrowserEnsurer((containerName) => podmanService.ensureManagedBrowserUp(containerName))
@@ -320,7 +320,7 @@ const agentRuntimeBuilder = new AgentRuntimeBuilder({
   sandboxPackagesService,
   podmanService,
   credentialEnvelopeLockedHint: daemonEncKey
-    ? `Make the owner identity available (\`adf identity restore\` / \`adf identity unlock\`, or /identity in the TUI), or add this daemon's runtime key (${daemonEncKey.pubKeyPath}) to Studio's trusted daemon keys (trustedDaemonEncKeys) and open the agent in Studio once.`
+    ? 'Make the owner identity available (`adf identity restore` / `adf identity unlock`, or /identity in the TUI) and open the agent once; after that it opens without it.'
     : undefined,
   wsConnectionManager,
   mcpPackageResolver,
@@ -331,12 +331,12 @@ const agentRuntimeBuilder = new AgentRuntimeBuilder({
   toolPrompts,
   compactionPrompt,
   // App-level MCP OAuth sign-ins: capture-on-attach and interactive sign-in
-  // store here first, as Studio's mcpOauthCredentials.
+  // store here first.
   mcpOAuthAppStore: ownerIdentity.mcpOAuth,
 })
 const runtime = new RuntimeService({
   settings,
-  // Same resolution as Studio: the agent's own providers[] entry (base URL,
+  // The agent's own providers[] entry (base URL,
   // params, per-agent key) wins; the daemon's settings supply the rest.
   providerFactory: (config, _filePath, context) => createProvider(
     config,
@@ -387,7 +387,7 @@ const trackedDirWatcher = new TrackedDirWatcher({
   onTrackedDirectoriesChanged: (dirs) => meshManager.setTrackedDirectories(dirs),
 })
 // Client sessions and the client event stream (design daemon-backend.md D5):
-// every push Studio's window gets in embedded mode, as frames, and session
+// every push Studio's window shows, as frames, and session
 // documents as W2-A's open documents. Built by client-wiring.ts (the gate
 // test builds the same); the HTTP side is routes/client-routes.ts.
 const client = createDaemonClientSessions({
@@ -468,7 +468,7 @@ const daemon = new DaemonHost({
   // install and the app-level OAuth store (DaemonAppOAuthStore) the builder uses.
   routes: { startedBy, gaps: daemonGapRouteDeps({ codeSandboxService, meshServer, uvManager, mcpAppOAuthStore: ownerIdentity.mcpOAuth }), trackedDirWatcher, remoteAccess },
   // POST/DELETE /tracked-dirs: the mesh resolves agents by tracked root, so
-  // it must see the new list now, not at the next boot (Studio parity).
+  // it must see the new list now, not at the next boot.
   onTrackedDirectoriesChanged: (dirs) => meshManager.setTrackedDirectories(dirs),
   computeService: podmanService,
   settingsStore: settings,
@@ -512,23 +512,22 @@ const daemon = new DaemonHost({
     getFleetPeers: () => runtimeDiscovery.getFleetPeers(),
     getPeers: (args: { waitMs?: number }) => runtimeDiscovery.peers(args),
   },
-  // The admin install routes report progress on the client stream, as
-  // Studio's install handlers push *_INSTALL_PROGRESS (client-wiring.ts).
+  // The admin install routes report progress on the client stream
+  // (client-wiring.ts).
   mcpPackageService: client.packages.mcp,
   mcpPythonPackageService: client.packages.python,
   adapterPackageService: client.packages.adapters,
   sandboxPackageService: client.packages.sandbox,
   // Runs FIRST in DaemonHost.stop(), before server close and agent unload —
   // debounced token usage is the most losable data, and a hang anywhere later
-  // in shutdown must not cost it (Studio's cleanupAllProcesses phase-1 parity).
+  // in shutdown must not cost it.
   onShutdownStart: [
     () => approvalHub.flushPersistence(),
     () => getTokenUsageService().flush(),
     () => flushSubscriptionUsage(),
   ],
-  // Runs inside DaemonHost.stop() after agents and compute are down — keeps
-  // daemon shutdown at parity with Studio's cleanupAllProcesses. Each hook is
-  // independently try-caught by the host.
+  // Runs inside DaemonHost.stop() after agents and compute are down. Each hook
+  // is independently try-caught by the host.
   onShutdown: [
     // Agent teardown records final outcomes after the initial durability flush.
     () => approvalHub.flushPersistence(),
@@ -553,7 +552,7 @@ hostForShutdown = daemon
 
 /**
  * Checkpoint + remove WAL sidecars across tracked directory trees (recursive
- * with the same depth cap as autostart scans — Studio parity), skipping any
+ * with the same depth cap as autostart scans), skipping any
  * DB still open in this process. AdfDatabase.openFilePaths() is the live
  * registry; the previous loadedAgentEvents-derived skip-set dropped entries
  * on 'agent-unloaded' before dispose finished closing the DB, leaving a
@@ -601,10 +600,9 @@ function sweepWalFilesRecursive(directory: string, maxDepth: number, skipPaths: 
 
 // Umbilical wiring (bus, taps, agent.loaded/unloaded, adapter/MCP bridges)
 // lives in runtime/umbilical-lifecycle.ts and is attached as lifecycle
-// resources by AgentRuntimeBuilder, so the daemon and both Studio hosts emit
-// the identical stream. These listeners carry only daemon-specific bookkeeping.
-// Mesh registration follows load, stop (unregistered before the teardown,
-// as Studio) and path changes: runtime-mesh-wiring.ts.
+// resources by AgentRuntimeBuilder. These listeners carry only bookkeeping.
+// Mesh registration follows load, stop (unregistered before the teardown)
+// and path changes: runtime-mesh-wiring.ts.
 const meshWiring = wireRuntimeToMesh(runtime, {
   register: registerAgentWithMesh,
   unregister: (filePath) => meshManager.unregisterAgent(filePath),
@@ -614,7 +612,7 @@ runtime.on('agent-loaded', (event) => {
 })
 
 // --- Boot envelope sweep (spec §8) -------------------------------------------
-// As Studio (registerAllIpcHandlers), 2 s after boot: boot-envelope-sweep.ts.
+// 2 s after boot: boot-envelope-sweep.ts.
 // Test seam ADF_TEST_ENVELOPE_SWEEP (ADF_TEST_SEAMS=1, unpackaged), the
 // daemon side of the parity harness's switch: `off` never runs it, `boot`
 // runs it before the daemon listens.
@@ -653,7 +651,7 @@ withSource('system:daemon', () => {
 
       // Install sandbox standard library packages (first-launch or version
       // update). Background — agents can start immediately, stdlib becomes
-      // available when ready (parity with Studio ipc boot).
+      // available when ready.
       sandboxStdlibService.ensureInstalled((msg) => {
         console.log(`[SandboxStdlib] ${msg}`)
       }).then(() => {
@@ -666,22 +664,14 @@ withSource('system:daemon', () => {
         console.error('[SandboxStdlib] Failed to install standard library:', err)
       })
 
-      // Auto-start the shared MCP container, deferred and fire-and-forget —
-      // same gate as Studio (no settings-level compute-enabled flag exists,
-      // so it stays unconditional but never competes with boot).
-      setTimeout(() => {
-        podmanService.ensureRunning().then(() => {
-          console.log('[Compute] Shared MCP container ready')
-        }).catch((err) => {
-          console.warn('[Compute] Shared container failed to start (shared MCP servers need compute):', err instanceof Error ? err.message : err)
-        })
-      }, 5_000).unref?.()
+      // Deferred and fire-and-forget, so it never competes with boot.
+      setTimeout(() => { void prewarmSharedContainer(podmanService) }, 5_000).unref?.()
 
       const maxDepth = (settings.get('maxDirectoryScanDepth') as number | undefined) ?? 5
       ensureMeshServer()
 
       // Sweep closed WAL sidecars in tracked dirs, deferred until after
-      // autostart so open agents are skipped (parity with Studio cleanup).
+      // autostart so open agents are skipped.
       const scheduleWalSweep = () => {
         setTimeout(() => {
           try { sweepTrackedDirWalFiles() } catch (err) { console.error('[ADF Daemon] WAL sweep failed:', err) }
@@ -704,7 +694,7 @@ withSource('system:daemon', () => {
             scheduleWalSweep()
           })
       } else {
-        // No tracked dirs: still schedule the sweep (Studio parity) — it
+        // No tracked dirs: still schedule the sweep — it
         // covers sessionAdfDirs, so HTTP-API loads outside tracked dirs get
         // their crash leftovers reaped too.
         scheduleWalSweep()
@@ -733,7 +723,6 @@ function registerAgentWithMesh(event: RuntimeAgentLoadedEvent): void {
     event.ref.config,
     event.agent.registry,
     event.agent.workspace,
-    event.agent.session,
     event.agent.executor,
     event.agent.adfCallHandler ?? null,
     event.agent.codeSandboxService ?? codeSandboxService,

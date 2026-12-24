@@ -58,7 +58,7 @@ adf
 
 `adf` opens the terminal app and starts the daemon in the background when it is not running yet (it keeps running after you quit; `adf daemon stop` stops it). A welcome checklist walks you through the owner identity (`/identity`, the same 12 words as Studio), a model (`/login chatgpt` or `/provider add`) and your first agent (`/new`). `adf agents` and the other one-shot commands (`adf help`) start the daemon the same way.
 
-Studio and the CLI share the same settings file and owner identity (OS keychain) on one machine. Studio runs its agents in the ADF daemon on this computer (Local mode, the default; Settings → Connections), so Studio and `adf` show the same agents at the same time; an install upgraded from 0.7.x switches at its first launch and says what it moved ([Studio backend](docs/guides/studio-backend.md#upgrading-from-07x)). In the legacy Inside Studio mode, kept for this release only, Studio runs agents in its own process and `adf` will not start a daemon while that Studio runs on the same settings. After an upgrade run `adf daemon restart`. See the [ADF CLI docs](docs/cli/index.md): [getting started](docs/cli/getting-started.md), [terminal app](docs/cli/terminal-app.md), [reference](docs/cli/reference.md).
+Studio and the CLI share the same settings file and owner identity (OS keychain) on one machine. Studio runs its agents in the ADF daemon on this computer, so Studio and `adf` show the same agents at the same time. An install whose agents ran inside Studio (0.7.x, or 0.8.x set to Inside Studio) moves to the daemon at its first launch, and Studio says what it moved ([Studio backend](docs/guides/studio-backend.md#upgrading-from-07x)). `adf` does not start a daemon while such an older Studio runs on the same settings. After an upgrade run `adf daemon restart`. See the [ADF CLI docs](docs/cli/index.md): [getting started](docs/cli/getting-started.md), [terminal app](docs/cli/terminal-app.md), [reference](docs/cli/reference.md).
 
 ## Capabilities
 
@@ -139,7 +139,7 @@ access.
 
 ### Run the daemon and CLI
 
-The daemon runs the same `.adf` agents headlessly; Studio uses it too (Local daemon, the default). Configure a provider and create an agent through Studio or the [terminal app](docs/cli/getting-started.md), then (with Studio set to the legacy Embedded backend, close Studio first, so it does not own the same file or mesh port):
+The daemon runs the same `.adf` agents headlessly; Studio uses it too. Configure a provider and create an agent through Studio or the [terminal app](docs/cli/getting-started.md), then (close an older Studio that runs agents itself first, so it does not own the same file or mesh port):
 
 ```bash
 npm run adf -- agents     # starts the daemon in the background if needed
@@ -177,7 +177,7 @@ npm run package    # platform artifacts via electron-builder
 npm run typecheck
 npm run lint
 npm test               # full Vitest suite
-npm run test:lifecycle # lifecycle, dispatch, handoff, shutdown, recovery
+npm run test:lifecycle # lifecycle, dispatch, shutdown, recovery
 ```
 
 ## Motivation

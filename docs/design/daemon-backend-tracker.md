@@ -8,6 +8,13 @@ development and platform behavior are documented in
 [Studio in a browser](../guides/studio-web.md). The workstreams below remain the
 historical desktop migration record.
 
+**Status 2026-12-23**: the embedded backend is removed (see [Embedded removal
+(PR-2)](#embedded-removal-pr-2)). Studio is only a client of the ADF daemon.
+The workstreams, file ownership and triage below were written while both
+backends existed; "embedded" in them means the removed backend, and paths
+under `src/main/ipc/`, `background-agent-manager.ts`, `settings.service.ts`,
+`mode-switch.ts` and `tests/parity/harness/gaps.ts` no longer exist.
+
 Section references (§n) point into the design. Each workstream is sized for one subagent in one focused session. Workstreams in the same wave run in parallel; a wave starts when the workstreams it depends on are merged.
 
 ## 1. Rules for every workstream
@@ -15,7 +22,7 @@ Section references (§n) point into the design. Each workstream is sized for one
 - Type-check: `npx tsc --noEmit -p tsconfig.node.json`. About 186 errors exist on `main`; the count MUST NOT grow. Report before/after counts.
 - Tests run through Electron-as-Node: `ELECTRON_RUN_AS_NODE=1 <electron.exe> node_modules/vitest/vitest.mjs run <paths>`.
 - Fixtures use handles/names `agent-1`, `agent-2`, ids are UUIDs.
-- Embedded code changes only under Rules E1-E3 (design §3.2). Each E1 extraction lands with its characterization test in the same commit, test first.
+- (Retired 2026-12-23 with the embedded backend.) Embedded code changes only under Rules E1-E3 (design §3.2). Each E1 extraction lands with its characterization test in the same commit, test first.
 - Every new daemon route goes into a new or owned `src/main/daemon/routes/*-routes.ts` module and is registered in `src/main/daemon/routes/index.ts` (append one line). It MUST be documented in `docs/daemon/openapi.json` in the same change; `tests/openapi-coverage.test.ts` MUST pass. `openapi.json` edits add entries only; no reformatting.
 - No silent actions: every automatic action (spawn, attach, lease skip, handover move, shutdown) is logged and, where the user triggered the flow, shown in the UI.
 - Docs follow `docs/STYLE.md`.
@@ -283,7 +290,29 @@ Each W3 workstream implements the daemon-mode handlers for its channels in `src/
 
 ### Embedded removal (PR-2)
 
-A follow-up PR, a few days after the merge (Q6). Goal: one backend.
+**Done 2026-12-23**, on branch `chore/remove-embedded-backend`. The owner decided it on months of daily use of the daemon only, not on the soak checklist or the exit criterion of [daemon-backend-user-testing.md](daemon-backend-user-testing.md); W5-B's open items (macOS and Linux packaged smoke, 24 h soak, Defender) stay open.
+
+Removed: `src/main/ipc/*`, `background-agent-manager.ts`, `config-freshness.ts`, `settings.service.ts`, `locked-credential-dialog.ts`, `boot-wal-sweep.ts`, the mode choice in Settings → Connections (`CONNECTION_USE`, `useConnection`), "Run Inside Studio for This Session", the moves back out of the daemon, and the embedded side of the parity harness with its recordings and allowlist (`harness/gaps.ts`).
+
+Kept on purpose:
+
+- The one-time handover into the daemon at the first launch (`handover.ts`, `boot-handover.ts`). The format of `studio-handover.json` is unchanged, because Studio 0.8.x reads it to move sign-ins back.
+- The `studio-embedded` host kind in the lease registry, because an older Studio on the same machine still registers with it (`agent-lease.ts`, the CLI's conflict check, the owner import, container users).
+- Reading `mode: embedded` and `mode: remote` from `studio-backend.json`; the first launch rewrites both to `local`.
+
+Result per item of the plan:
+
+| Area | Result |
+|---|---|
+| Boot | Done. `resolveBootBackend` never returns `embedded`; it sets `wasEmbedded`, the handover runs, and the first-launch notice starts with "Inside Studio (legacy) was removed in this version." Any value of `ADF_STUDIO_BACKEND` is ignored with a log line. `--adf-session-backend=embedded` is ignored and dropped at a restart, without a log line |
+| Boot, beyond the plan | An unusable `studio-backend.json` asks nothing: Studio writes a new file with the defaults and says so. An older daemon on the port must stop before anything moves: **Stop It and Continue** or **Quit Studio**; for a daemon Studio cannot identify, **Check Again**, **Open Without a Daemon** or **Quit Studio** (`first-launch.ts`) |
+| Studio main | Done. `adf-file` is served by `daemonMode.adfFile` only. `orbital-cache.ts`, `mcp-adapter-args.ts` and `background-event-batch.ts` moved out of `src/main/ipc/` |
+| Switch | Done. The version-mismatch dialog offers the restart and **Quit Studio** |
+| Handover | Done. Only the moves into the daemon are left |
+| Tests | Done, with one difference: `recordings/*.embedded.txt` is not kept as a frozen baseline. Each scenario now has the local daemon's own recording (`recordings/<name>.local.txt`) and the remote run's committed difference from it (`recordings/<name>.remote.diff`). The suite now shows changes of daemon mode, not differences from embedded |
+| Docs | Guide, design docs and checklist updated. The rows below and design §3.2, §4.4, §11 and §13 are the record |
+
+The plan as written (a follow-up PR, a few days after the merge, Q6; goal: one backend):
 
 | Area | Change |
 |---|---|
@@ -293,6 +322,8 @@ A follow-up PR, a few days after the merge (Q6). Goal: one backend.
 | Handover | Keep `toLocal`. `toEmbedded`, `deleteStudioRuntimeEntry` and the moves back follow the rollback decision below |
 | Tests | Delete `main-boot-embedded*.test.ts` and the embedded switch cases. The parity harness keeps `recordings/*.embedded.txt` as the frozen baseline the daemon side is diffed against; `embeddedBackend` is deleted with `ipc/index.ts` |
 | Docs | Guide, design (§3.2 rules E1-E3 retire, §13), checklist column E, README |
+
+Rollback to 0.7.x: (a) was built. The [guide](../guides/studio-backend.md#upgrading-from-07x) also gives the way that keeps the sign-ins: install 0.8.x first, choose Inside Studio (legacy) there, then install 0.7.x. The question as put to the owner:
 
 Rollback to 0.7.x after PR-2, decision needed (owner): (a) **re-login** (recommended): no export code; installing 0.7.x finds Studio's runtime identity, owner phrase, providers and agent files untouched (the handover never removed them from `adf-settings.json`), but ChatGPT, Grok and MCP sign-ins must be signed in again, and theme, recent files and fleet layout reset (they live in `studio-client-settings.json`). The guide says so, and that `adf daemon stop` comes first. (b) **sign-ins export back**: keep `runHandover('embedded')` behind a Help menu action "Move Sign-ins Back for 0.7.x" that runs it at the next start and then quits; it keeps the reverse handover, its tests and the marker logic alive for one more release. Until PR-2, the way back is the persistent switch to Embedded (guide, Upgrading from 0.7.x).
 
@@ -429,17 +460,19 @@ Low-severity items accepted at merge, each with the workstream that picks it up.
 | W5-D3 | Leases keyed by path only: a copied or restored `.adf` ran next to the original (one Telegram bot polled twice) | done 56acbc7f (E2: a live lease of the same agent id at another path refuses with `agent_leased`, naming both paths) |
 | W5-D3 | A switch to embedded waits 22 s for the daemon; resumed starts that hit `agent_leased` were never retried | done 641eb630 (retried every 5 s for up to 60 s, then reported) |
 | W5-D3 | Settings → Providers key field showed the placeholder in local mode | done 3fcd2d50 (`POST /settings/providers/keys/reveal`, local proof; remote keeps the placeholder) |
-| W5-D3 | Autostart after a switch to embedded also hits `agent_leased` while the daemon exits, and is not retried (only the resumed agents are) | open: Lead |
+| W5-D3 | Autostart after a switch to embedded also hits `agent_leased` while the daemon exits, and is not retried (only the resumed agents are) | closed 2026-12-23: embedded removed, no such switch |
 | W5-D3 | A `recentFiles` list written by remote mode before 3bdd8f76 still holds the server's paths and moves to embedded once; the sweep (9959cbeb) and the menu skip network paths, other server paths show as missing | accepted (one-time) |
 | W5-F | Lease keys and `samePath` (`agent-lease.ts`) fold case on macOS, assuming a case-insensitive volume. On a case-sensitive APFS volume, `Agent-1.adf` and `agent-1.adf` are two files that share one lease (the second is refused with `agent_leased`). NFC folding in `samePath` now matches the key (W5-F) | open: Lead (needs a per-volume case check; behaviour unchanged) |
 | W5-G | `AdfWorkspace.open` runs maintenance writes (skill registry, migrations, meta) under the connection's 5 s `busy_timeout`. Opening a file another program is writing blocks Studio's main process or the daemon's event loop for up to 5 s per write (a daemon review accept of a closed, busy file took 23 s before its 409). The boot sweep probes the lock first (`AdfDatabase.writeLockFree`) and the identity mint waits at most 100 ms; the open itself does not | open: Lead (a short busy_timeout for the open's own writes, or a read-only open, see the W2-A row above) |
 | W5-G | The non-minting paths of `ensureWorkspaceIdentity` run without the file's write lock (pre-existing): the dead-credentials-envelope heal (`dropDeadCredentialsEnvelope` then `provisionEnvelopes`), the runtime-slot re-wrap on unlock, trusted-daemon slots, and owner stamps and attestations for a plain key. Two runtimes healing one file at once can each write a credentials envelope, the last one winning, so the other's cached DEK seals rows no one can open. Only minting (no envelopes, no signing key) runs in BEGIN IMMEDIATE (15172196, 99686322) | open: Lead (run the heal in the same immediate transaction after a read-only check, as the mint does) |
 | W5-I | `IpcHostHooks.skipBootAutostart` (`ipc/index.ts`): the first launch that finds an older daemon runs Embedded without the boot autostart, so no agent runs in both (a 0.7.x daemon takes no lease); nor does the tracked-folder watcher autostart a new file | accepted by the lead as E3 (fa36f649, characterization 82af4a8d; watcher: 6725a32e, characterization 077a6fc3; §3.2 row) |
 | W5-H | POSIX residual of the post-commit restore (`AdfDatabase.restoreBackupSync`): the exclusive-lock probe closes after the rename, and SQLite's close unlinks `<file>-wal` by path. A program that opens the restored file and writes between the rename and that close can lose its WAL. Closing the probe first drops the exclusive guarantee (a writer could open the old inode, whose writes the rename orphans), and better-sqlite3 exposes no `SQLITE_FCNTL_PERSIST_WAL` to keep the WAL on close. Reached only when the constructor fails after a committed migration, on macOS or Linux, with another program opening the file in a sub-millisecond window. Fix candidates: a native `PERSIST_WAL` file control, or restoring through the SQLite backup API into the locked connection (async). | Unassigned (accepted at the W5-H merge) |
-| W5-K review | Embedded Studio writes an agent file's config with no lease check (pre-existing): `MCP_ATTACH_SERVER` (`ipc/index.ts:7243`, `7270`), `ADAPTER_ATTACH` (`7529`, `7557`), `PROVIDER_ATTACH` (`7677`, `7708`) and `AGENT_MODEL_SET_FOR_FILE` (`6858`) open the file and call `setAgentConfig`, so a write can land on a file another runtime (the daemon) runs. Since 84cbaaf8 a running daemon agent's config read follows such a write (`PRAGMA data_version`). | accepted: moot once Embedded is removed (PR-2) |
+| W5-K review | Embedded Studio writes an agent file's config with no lease check (pre-existing): `MCP_ATTACH_SERVER` (`ipc/index.ts:7243`, `7270`), `ADAPTER_ATTACH` (`7529`, `7557`), `PROVIDER_ATTACH` (`7677`, `7708`) and `AGENT_MODEL_SET_FOR_FILE` (`6858`) open the file and call `setAgentConfig`, so a write can land on a file another runtime (the daemon) runs. Since 84cbaaf8 a running daemon agent's config read follows such a write (`PRAGMA data_version`). | accepted; closed 2026-12-23: embedded removed (PR-2) |
 | W5-L review | `POST /agents/:id/chat` whose answer is lost (pre-existing): the daemon took the chat but the connection dropped before its `turnId` reached Studio, so daemon-mode AGENT_INVOKE answers a transport error, not `accepted`. The queue then requeues the message and the next turn end sends it again: a possible double send. The fix is daemon-side: an idempotency key on the chat route (Studio sends one per message; the daemon answers a repeat with the first `turnId`). | open |
 
 ## 7. Parity triage (filled in W5-A)
+
+Frozen record: the allowlist these entries belong to (`harness/gaps.ts`) was deleted with the embedded backend on 2026-12-23.
 
 Run (W5-A2, again after the review fixes): bundle rebuilt at c66c62cf, `PARITY_RUNS=3 PARITY_REQUIRE_DAEMON=1 … run tests/parity --reporter=verbose`: 18 files, 147 tests passed, 2 todo; 70 daemon-side and 33 remote-side cases. Allowlist 23 entries before W5-A2, 24 after the W5-A1 merge (W5-A2: one fixed and removed, one accepted and renamed, four by-design entries for the agent OAuth flow now compared in full; W5-A1 removed the two `e3:*` entries).
 

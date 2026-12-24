@@ -16,7 +16,7 @@ vi.mock('electron', () => ({
 }))
 
 import { IdentityDraftStore } from '../../../src/main/services/identity-drafts'
-import { SettingsService } from '../../../src/main/services/settings.service'
+import { LegacyStudioSettings } from '../../helpers/legacy-studio-settings'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { readAdfAttestations, verifyAttestation } from '../../../src/main/services/attestation.service'
 import { extractRawPublicKey, generateEd25519KeyPair, publicKeyToDid } from '../../../src/main/crypto/identity-crypto'
@@ -99,7 +99,7 @@ afterEach(() => {
 
 describe('creating an agent with an identity draft', () => {
   it('the agent gets the draft DID, sealed keys, stamps and attestations', () => {
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     const svc = settings.getOwnerIdentity()
     svc.ensureIdentity()
     const { store } = clockedStore()
@@ -131,7 +131,7 @@ describe('creating an agent with an identity draft', () => {
   })
 
   it('adopted keys never replace an existing identity', () => {
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     const svc = settings.getOwnerIdentity()
     svc.ensureIdentity()
     const { store } = clockedStore()

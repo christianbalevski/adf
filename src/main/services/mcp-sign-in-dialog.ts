@@ -5,7 +5,7 @@ import type { BrowserWindow as ElectronBrowserWindow, Dialog } from 'electron'
  * `waitForUser` of mcp-auth-preflight.ts). It closes by itself when the
  * command finishes (`signal`); Cancel ends the sign-in. "Open sign-in page"
  * opens the link the command printed, for when no browser page appeared.
- * Electron is passed in so embedded Studio and the daemon client share it.
+ * Electron is passed in.
  */
 export async function showMcpSignInDialog(
   ui: { dialog: Pick<Dialog, 'showMessageBox'>; BrowserWindow: Pick<typeof ElectronBrowserWindow, 'getFocusedWindow' | 'getAllWindows'> },

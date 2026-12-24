@@ -114,7 +114,7 @@ export function diffRendered(expected: string, actual: string, labels = { expect
 
   type Op = { op: ' ' | '-' | '+'; line: string }
   let ops: Op[]
-  if (midA.length * midB.length > 4_000_000) {
+  if (midA.length * midB.length > 25_000_000) {
     ops = [...midA.map((line) => ({ op: '-' as const, line })), ...midB.map((line) => ({ op: '+' as const, line }))]
   } else {
     const n = midA.length

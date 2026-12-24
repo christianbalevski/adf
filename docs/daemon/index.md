@@ -10,11 +10,9 @@ tokens; Browser Studio uses same-origin cookies backed by that authority.
 The ADF CLI and its terminal app (`adf`, npm package
 [`@agentdocumentformat/cli`](https://www.npmjs.com/package/@agentdocumentformat/cli))
 are clients of that API, and start the daemon in the background when they need
-it. Desktop Studio in Local mode is another client of the daemon,
-with a desktop UI for authoring and observing agents. The legacy Inside
-Studio mode hosts agents in Studio itself. Both runtime hosts build agents
-with the same canonical assembler; the daemon selects the exhaustive
-`daemon` capability profile.
+it. Desktop Studio is another client of the daemon, with a desktop UI for
+authoring and observing agents; it runs none itself. The daemon builds agents
+with the canonical assembler and its exhaustive `daemon` capability profile.
 
 ## Documentation
 
@@ -38,19 +36,19 @@ with the same canonical assembler; the daemon selects the exhaustive
 |------|--------|--------|
 | Primary use | Desktop authoring and visual operation | Headless runtime: terminal, scripts, servers, other clients |
 | Entry point | The ADF Studio app (`npm run dev` from source) | `adf` (auto-start), `adf daemon [start]` (`npm run daemon` from source) |
-| Agent control | Desktop UI connected to the daemon; main-process IPC in legacy Inside Studio mode | HTTP API on `127.0.0.1:7385` (bearer token), Browser Studio (cookie session), the terminal app and the CLI |
+| Agent control | Desktop UI connected to the daemon | HTTP API on `127.0.0.1:7385` (bearer token), Browser Studio (cookie session), the terminal app and the CLI |
 | Agent visibility | Loop panel, logs panel, agent panels | Terminal app, `/events` stream, diagnostics and resource endpoints, daemon log |
 | Settings | App settings UI for the connected runtime | The same `adf-settings.json` (edited by the terminal app, the API, or by hand) |
-| Owner identity | Local mode and legacy Inside Studio share the owner identity and settings on this computer; [secret storage](owner-secret-storage.md) depends on the runtime host | The same identity (shared keychain), or a passphrase file where there is none |
-| Mesh serving | The connected daemon's mesh; an in-process server in legacy Inside Studio mode | Same mesh server on port `7295`, on by default |
-| Runtime wiring | Daemon client in Local mode; canonical assembler with Studio foreground/background profiles in legacy Inside Studio mode | Canonical assembler with the `daemon` profile, hosted by `RuntimeService` |
+| Owner identity | The daemon's ([secret storage](owner-secret-storage.md)) | The same identity (shared keychain), or a passphrase file where there is none |
+| Mesh serving | The connected daemon's mesh | Same mesh server on port `7295`, on by default |
+| Runtime wiring | Daemon client; Studio runs no agents itself | Canonical assembler with the `daemon` profile, hosted by `RuntimeService` |
 
-Studio in Local mode and `adf` can use the same daemon at the same time.
-In legacy Inside Studio mode, Studio runs agents itself, so `adf` refuses
-to auto-start a daemon while that Studio runs on the same settings. Agent
+Studio and `adf` can use the same daemon at the same time.
+An older Studio (0.7.x, or 0.8.x set to Inside Studio) runs agents itself, so
+`adf` refuses to auto-start a daemon while it runs on the same settings. Agent
 leases normally prevent separate runtimes on one computer from running the
-same file; the caveat below applies when lease storage is unavailable. See [Studio at the same time](../cli/troubleshooting.md#studio-at-the-same-time)
-and [agent leases](../cli/troubleshooting.md#agent-is-already-running-agent_leased).
+same file; the caveat below applies when lease storage is unavailable. See
+[Studio at the same time](../cli/troubleshooting.md#studio-at-the-same-time) and [agent leases](../cli/troubleshooting.md#agent-is-already-running-agent_leased).
 
 ## What works today
 

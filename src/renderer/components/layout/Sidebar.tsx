@@ -204,7 +204,7 @@ async function needsReviewBeforeStart(isActive: boolean): Promise<boolean> {
 /**
  * Start or stop one agent. The foreground file goes through the foreground
  * start/stop API and mirrors the result into the agent store; every other
- * file uses the background manager. The starting/stopping path sets drive the
+ * file uses the background agent API. The starting/stopping path sets drive the
  * row spinner for the duration.
  */
 async function toggleAgent(filePath: string, isActive: boolean, isRunning: boolean, name: string = agentNameOf(filePath), runtimeId?: RowRuntime): Promise<void> {
@@ -653,7 +653,7 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
           await toggleAgent(fp, isActive, isRunning, file.agentName ?? agentNameOf(fp), runtimeId)
         }
       },
-      // Daemon mode: the agent in its own window (agent-windows.md).
+      // The agent in its own window (agent-windows.md).
       ...(agentWindowsAvailable && !overlay ? [{ label: 'Open in new window', onSelect: () => openAgentWindow({ filePath: fp, agentId: file.agentId ?? null, ...(file.agentName ? { name: file.agentName } : {}), ...(runtimeId ? { runtimeId } : {}) }) }] : []),
       { label: 'Rename…', onSelect: () => setRenameTarget({ file, dirPath, runtimeId }) },
       { label: 'Clone…', onSelect: () => setCloneTarget({ file, dirPath, runtimeId }) },

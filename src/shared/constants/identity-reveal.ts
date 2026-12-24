@@ -1,11 +1,11 @@
 /**
  * Which stored identity values may be shown to the owner (the agent
- * Identity panel's Reveal, IDENTITY_GET), in every mode.
+ * Identity panel's Reveal, IDENTITY_GET).
  *
  * Key material (`crypto:*`: the agent's signing key, envelope descriptors,
  * KDF rows) is never revealed: the agent's private signing key is what makes
- * its DID provable, and nothing in the UI needs it. Studio (embedded and
- * daemon mode) answers a Reveal of such a row with `REVEAL_REFUSED_REASON`;
+ * its DID provable, and nothing in the UI needs it. Studio answers a Reveal
+ * of such a row with `REVEAL_REFUSED_REASON`;
  * the daemon's reveal routes never return it.
  */
 

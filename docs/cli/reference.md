@@ -15,7 +15,7 @@ Usage: adf [--url <daemon-url>] [--json] <command>
        adf daemon [start|status|stop|restart|logs|token]
 ```
 
-With no command, `adf` opens the terminal app. Commands that talk to the daemon start a local one in the background first when none answers (not with `--no-daemon` / `ADF_NO_AUTOSTART=1`, a remote `--url`, or next to ADF Studio running Inside Studio (legacy) with the same settings). `<agent>` is an agent id, handle or name.
+With no command, `adf` opens the terminal app. Commands that talk to the daemon start a local one in the background first when none answers (not with `--no-daemon` / `ADF_NO_AUTOSTART=1`, a remote `--url`, or next to an ADF Studio 0.8 or older that runs its agents itself with the same settings). `<agent>` is an agent id, handle or name.
 
 ### Commands
 
@@ -37,6 +37,7 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 | `adf auth login <chatgpt\|grok\|claude>` | Sign in to a subscription provider [--relay\|--loopback] chooses where the ChatGPT OAuth callback is served; defaults to relay when --url points at a remote daemon. claude signs in through Claude Code on the daemon host (ADF stores no Claude credentials) |
 | `adf auth logout <chatgpt\|grok\|claude>` | Clear a subscription provider's tokens (claude: signs Claude Code out on that host) |
 | `adf settings` | Show sanitized daemon runtime settings |
+| `adf compute [help]` | Environments, agents, inspection, targets, policy and lifecycle |
 | `adf network` | Show mesh and WebSocket diagnostics |
 | `adf network mesh [enable\|disable]` | Control daemon mesh registration |
 | `adf network server [start\|stop\|restart]` | Control the mesh HTTP server |
@@ -66,7 +67,7 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 | `adf identity restore` | Restore the owner identity from its seed phrase (typed at a hidden prompt; the same phrase as ADF Studio = the same owner) |
 | `adf identity import [--i-have-a-backup]` | Import an owner phrase like Studio's Import identity: another owner's phrase replaces this machine's owner (asks first; needs the old phrase backed up) and restamps local agents |
 | `adf identity unlock\|lock` | Unlock/lock a passphrase-protected identity (machines without an OS keychain) |
-| `adf identity trust-daemon [--yes]` | No OS keychain: let ADF Studio wrap agent credentials to this daemon's key file, so they unlock without the passphrase (asks) |
+| `adf identity trust-daemon [--yes]` | No OS keychain: trust this daemon's key file for the credentials of agents opened here with the owner key (asks) |
 | `adf identity untrust-daemon` | Revoke that trust |
 | `adf templates` | List agent templates |
 | `adf new [name] [--template <id>] [--provider <id>] [--model <id>] [--dir <path>] [--start]` | Create an agent from a template, sealed with the owner identity (like Studio) |
@@ -339,7 +340,7 @@ The selected agent’s registered lambda commands also appear in completion, hel
 | `/usage` |  | Token usage across agents, by model (Runtime › Usage) |
 | `/providers` |  | LLM providers and which agents use them (Runtime › Providers) |
 | `/network` |  | Mesh, LAN and WebSocket status; mesh and server on/off (Runtime › Network) |
-| `/compute` |  | Container runtime and containers (Runtime › Compute) |
+| `/compute [help\|list\|agents\|show\|settings\|agent\|targets\|add\|test\|forget\|setup\|start\|stop\|restart\|rebuild\|remove]` |  | Compute environments and agent access (Runtime › Compute) |
 | `/settings` |  | Daemon settings (secrets redacted) (Runtime › Settings) |
 | `/events [type-filter…] [--agent] [--loop] [--all]` |  | Every agent’s live umbilical events (tail -f), e.g. /events tool. -turn.delta --agent (Runtime › Events) |
 

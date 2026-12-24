@@ -7,8 +7,7 @@ import type { ClientFrame, PushTopic } from '../client-stream'
  *
  * The daemon publishes every progress line and the end of each install on
  * the client stream's install topics (`mcp_install`, `adapter_install`,
- * `sandbox_install`, W2-B); the event bridge sends them, as embedded sends
- * them from its install handlers. The renderer's install UI waits for the
+ * `sandbox_install`, W2-B); the event bridge sends them. The renderer's install UI waits for the
  * end push (the sandbox dialog finishes on it), so this relay covers the one
  * case where the stream cannot deliver it: frames were lost while the
  * install ran (`stream.gap`). Once the job has ended, an end push that has
@@ -17,7 +16,7 @@ import type { ClientFrame, PushTopic } from '../client-stream'
  * Otherwise it sends nothing: the stream's own pushes are the record. The
  * install's answer still waits for them (W4-B review): the job poll can see
  * the job end before the stream has delivered its last progress lines (a
- * remote daemon, a proxy), and embedded answers only after its last push.
+ * remote daemon, a proxy), and the answer must come after the last push.
  * Each package's end push is the stream's watermark for that install (the
  * daemon sends it after the install's progress lines, in order on one
  * connection); the answer waits for every end, up to END_WAIT_MS, then sends
@@ -33,18 +32,18 @@ import type { ClientFrame, PushTopic } from '../client-stream'
 
 export type InstallChannel = typeof IPC.MCP_INSTALL_PROGRESS | typeof IPC.ADAPTER_INSTALL_PROGRESS | typeof IPC.SANDBOX_INSTALL_PROGRESS
 
-export const INSTALL_TOPIC: Readonly<Record<InstallChannel, PushTopic>> = {
+const INSTALL_TOPIC: Readonly<Record<InstallChannel, PushTopic>> = {
   [IPC.MCP_INSTALL_PROGRESS]: 'mcp_install',
   [IPC.ADAPTER_INSTALL_PROGRESS]: 'adapter_install',
   [IPC.SANDBOX_INSTALL_PROGRESS]: 'sandbox_install',
 }
 
 /** How long an end push may trail the job's end after a gap before the relay sends it. */
-export const END_GRACE_MS = 1500
+const END_GRACE_MS = 1500
 /** How long the answer waits for the stream to deliver an install's end push when no gap was seen. */
-export const END_WAIT_MS = 15_000
+const END_WAIT_MS = 15_000
 /** How long a late stream push of an install whose end was sent from its result is still dropped. */
-export const LATE_END_DROP_MS = 10 * 60_000
+const LATE_END_DROP_MS = 10 * 60_000
 
 export interface InstallEnd {
   package: string

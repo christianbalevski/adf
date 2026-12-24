@@ -5,8 +5,8 @@ import type { DaemonHandlerTable } from '../context'
 import { errorMessage } from '../documents/open-file'
 
 /**
- * The picker's own channels, in both daemon modes (the loop in index.ts
- * registers them; outside daemon mode backend-settings-ipc.ts answers).
+ * The picker's own channels, for local and remote runtimes (the loop in
+ * index.ts registers them).
  */
 export const REMOTE_PICKER_HANDLERS: DaemonHandlerTable = {
   [IPC.REMOTE_PICKER_RESPOND]: async (ctx, _event, requestId: unknown, answer: unknown) => ctx.remote?.picker.respond(requestId, answer) ?? false,

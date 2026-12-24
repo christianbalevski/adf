@@ -44,7 +44,7 @@ beforeEach(() => {
   })
   mesh = new MeshManager([base])
   mesh.enableMesh()
-  mesh.registerServableAgent(recipientFile, recipient.workspace.getAgentConfig(), recipient.registry, recipient.workspace, recipient.session, recipient.executor, null, null, null)
+  mesh.registerServableAgent(recipientFile, recipient.workspace.getAgentConfig(), recipient.registry, recipient.workspace, recipient.executor, null, null, null)
 })
 
 afterEach(() => {

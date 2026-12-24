@@ -94,7 +94,7 @@ The `scripts/mdns-probe.mjs` utility lists every `_adf-runtime._tcp.local` servi
 node scripts/mdns-probe.mjs
 ```
 
-- **Your own runtime doesn't appear in your own probe** → the three gates above aren't all satisfied. Check main-process logs for `[mdns] announcing ...` (publish success) and `[mdns] using interface=... (bind=...)` (interface pick). If only `[mdns] browsing ...` appears but no `announcing`, gate 2 failed — set an agent's `visibility` to `"lan"` (applies at once in the daemon).
+- **Your own runtime doesn't appear in your own probe** → the three gates above aren't all satisfied. Check the daemon log (`adf daemon logs`) for `[mdns] announcing ...` (publish success) and `[mdns] using interface=... (bind=...)` (interface pick). If only `[mdns] browsing ...` appears but no `announcing`, gate 2 failed — set an agent's `visibility` to `"lan"` (applies at once).
 - **Your own runtime appears but peers don't** → the peer's multicast isn't reaching your subnet. See *Forcing the mDNS interface* below and the LAN isolation section.
 - **Neither side appears** → the library failed to bind. Look for `[mdns] unavailable: ...`.
 

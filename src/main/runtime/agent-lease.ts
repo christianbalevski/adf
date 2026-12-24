@@ -1,8 +1,9 @@
 /**
  * Agent lease and runtime host registry (docs/design/daemon-backend.md §10).
  *
- * Two runtime hosts on one machine (embedded Studio and a daemon, or two
- * daemons on different settings files) must never run the same .adf file:
+ * Two runtime hosts on one machine (two daemons on different settings files,
+ * or a daemon and an older Studio, which ran agents in its own process) must
+ * never run the same .adf file:
  * both would fire its timers and turns, and both would poll its Telegram bot
  * (HTTP 409). A host takes the agent's lease before it prepares the agent and
  * gives it back when the agent is gone from the process.
@@ -53,8 +54,7 @@
  * judged by this machine's pids: it counts as alive and is never swept.
  *
  * In-process accounting. A process holds a lease once, however many of its
- * hosts (Studio foreground, BackgroundAgentManager, RuntimeService) touch the
- * agent, so foreground/background hand-offs keep it. Each host registers a
+ * hosts touch the agent. Each host registers a
  * probe listing the paths it runs or is starting; reconcile() releases every
  * held lease no probe lists. Hosts call it after a failed start and after
  * disposing an agent. On process exit the remaining leases are removed.
@@ -110,7 +110,7 @@ export interface AgentLeaseRecord {
 export interface RuntimeHostRecord extends Omit<LeaseHolder, 'kind'> {
   v: 1
   kind: RuntimeHostKind | 'studio-client'
-  /** 'embedded' for Studio hosts, 'daemon' for daemons, 'local' | 'remote' for Studio clients. */
+  /** 'embedded' for older Studios that run agents, 'daemon' for daemons, 'local' | 'remote' for Studio clients. */
   mode: string
   /** Containers this runtime started or uses (services/compute-users.ts). */
   containers?: string[]
@@ -463,7 +463,7 @@ export async function leaseHolderElsewhere(leases: AgentLeaseRegistry | null, fi
 }
 
 /**
- * The boot envelope sweep's skip rule, the same in both modes: a file open
+ * The boot envelope sweep's skip rule: a file open
  * or running in this process (`openHere`, or a lease this process holds;
  * provisioned when it was opened), or one another live runtime runs (its one
  * writer).
@@ -728,8 +728,7 @@ export class AgentLeaseRegistry {
 
   /**
    * Who this process is, for lease and host records. Composition roots call
-   * it at boot (Studio embedded: registerAllIpcHandlers; daemon: its index)
-   * and it (re)writes the host entry.
+   * it at boot and it (re)writes the host entry.
    */
   configure(info: AgentLeaseHostInfo): Promise<void> {
     this.info = {
@@ -1533,7 +1532,7 @@ async function sweepDeadEntries(dir: string, ownPid: number): Promise<void> {
 
 export interface LiveRuntimeHost extends RuntimeHostRecord { alive: boolean }
 
-/** Runtime hosts (embedded Studio, daemons) on this machine, with liveness. */
+/** Runtime hosts (daemons, older Studios that run agents) on this machine, with liveness. */
 export async function listRuntimeHosts(dir: string = leaseDir()): Promise<LiveRuntimeHost[]> {
   return listEntries(dir, 'hosts')
 }
@@ -1551,62 +1550,11 @@ async function listEntries(dir: string, sub: 'hosts' | 'clients'): Promise<LiveR
   })))
 }
 
-/**
- * For a start entry point that can throw anywhere between taking the lease
- * and installing the agent (Studio's AGENT_START). The host's probe lists
- * `startingPaths()`, which reports the host's in-progress set only while a
- * wrapped start runs (an exception can leave an entry behind), and every
- * wrapped start ends with reconcile(): a lease the start took but did not
- * install is released whether it returned or threw.
- */
-export class LeasedStartTracker {
-  private inFlight = 0
-
-  constructor(
-    private readonly starting: () => Iterable<string>,
-    private readonly registry: () => AgentLeaseRegistry = processAgentLeases,
-  ) {}
-
-  startingPaths(): string[] {
-    return this.inFlight > 0 ? [...this.starting()] : []
-  }
-
-  wrap<A extends unknown[], R>(handler: (...args: A) => Promise<R>): (...args: A) => Promise<R> {
-    return async (...args: A) => {
-      this.inFlight++
-      const run = handler(...args)
-      this.pending.add(run)
-      try {
-        return await run
-      } finally {
-        this.pending.delete(run)
-        this.inFlight--
-        await this.registry().reconcile()
-      }
-    }
-  }
-
-  private readonly pending = new Set<Promise<unknown>>()
-
-  /** Resolves once the starts in flight have finished, or after `timeoutMs`; answers how many still run. */
-  async settle(timeoutMs: number): Promise<number> {
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const timedOut = new Promise<void>((resolve) => { timer = setTimeout(resolve, timeoutMs) })
-    try {
-      await Promise.race([Promise.allSettled([...this.pending]), timedOut])
-    } finally {
-      clearTimeout(timer)
-    }
-    return this.pending.size
-  }
-}
-
 let processRegistry: AgentLeaseRegistry | null = null
 
 /**
- * The lease registry of this process. Hosts (RuntimeService,
- * BackgroundAgentManager, Studio's foreground) share it, so one process holds
- * one lease per agent. Its identity is inferred until a composition root
+ * The lease registry of this process. Hosts share it, so one
+ * process holds one lease per agent. Its identity is inferred until a composition root
  * calls configure().
  */
 export function processAgentLeases(): AgentLeaseRegistry {

@@ -12,16 +12,13 @@
  * sidebar and are never started. Studio ships three (see shipped-templates.ts)
  * and regenerates any that go missing; a user may drop any `.adf` in.
  *
- * Electron-free at module scope: this file sits in the daemon's import graph
- * (RuntimeService hands the default template to sys_create_adf), so `shell`
- * and `dialog` are required lazily, exactly as agent-template-files.ts does
- * for `app`.
+ * Electron-free: the daemon runs this. Studio reaches it through the
+ * /templates routes.
  */
 
 import {
   existsSync,
   mkdirSync,
-  readFileSync,
   readdirSync,
   renameSync,
   statSync,
@@ -318,11 +315,10 @@ export interface AgentTemplatesDeps {
   /** Push IPC.TEMPLATES_CHANGED to the renderer. */
   notifyChanged: () => void
   /**
-   * Where `delete` puts a template file. Default: the OS trash (Electron's
-   * shell.trashItem). The daemon, which has no Electron, moves it into a
-   * trash folder of its own. Never a hard delete.
+   * Where `delete` puts a template file. The daemon moves it into a trash
+   * folder of its own. Never a hard delete.
    */
-  trashItem?: (filePath: string) => Promise<void>
+  trashItem: (filePath: string) => Promise<void>
 }
 
 export class AgentTemplatesService {
@@ -576,10 +572,6 @@ export class AgentTemplatesService {
     return isSafeId(id) && existsSync(templateFilePath(id)) && !isShippedTemplateId(id) ? id : null
   }
 
-  markMigrationSeen(): void {
-    this.deps.settings.set('templatesMigrationSeen', true)
-  }
-
   private summarize(filePath: string): AgentTemplateSummary | null {
     const id = basename(filePath, '.adf')
     try {
@@ -655,7 +647,7 @@ export class AgentTemplatesService {
     }
   }
 
-  // --- create / delete / reveal / default ---
+  // --- create / delete / default ---
 
   /**
    * A new template: blank from the code defaults, or a duplicate of `fromId`.
@@ -720,12 +712,7 @@ export class AgentTemplatesService {
     const path = templateFilePath(id)
     if (!existsSync(path)) return { success: true }
     try {
-      if (this.deps.trashItem) {
-        await this.deps.trashItem(path)
-      } else {
-        const { shell } = require('electron') as typeof import('electron')
-        await shell.trashItem(path)
-      }
+      await this.deps.trashItem(path)
       if (this.defaultTemplateId() === id) {
         this.deps.settings.set('defaultTemplateId', DEFAULT_SHIPPED_TEMPLATE_ID)
       }
@@ -734,13 +721,6 @@ export class AgentTemplatesService {
     } catch (err) {
       return { success: false, error: err instanceof Error ? err.message : String(err) }
     }
-  }
-
-  reveal(id: string): void {
-    const { shell } = require('electron') as typeof import('electron')
-    const path = isSafeId(id) ? templateFilePath(id) : ''
-    if (path && existsSync(path)) shell.showItemInFolder(path)
-    else shell.openPath(templatesDir())
   }
 
   setDefault(id: string): { success: boolean; error?: string } {
@@ -925,54 +905,6 @@ export class AgentTemplatesService {
     }
   }
 
-  /** Native multi-select picker; copies the chosen host files into the template's VFS. */
-  async addFiles(id: string): Promise<{ success: boolean; added?: string[]; error?: string }> {
-    if (!isSafeId(id)) return { success: false, error: 'Unknown template.' }
-    const path = templateFilePath(id)
-    if (!existsSync(path)) return { success: false, error: `${id}.adf is not in the templates folder.` }
-    const { BrowserWindow, dialog } = require('electron') as typeof import('electron')
-    const win = BrowserWindow.getFocusedWindow() ?? undefined
-    const picked = win
-      ? await dialog.showOpenDialog(win, { properties: ['openFile', 'multiSelections'] })
-      : await dialog.showOpenDialog({ properties: ['openFile', 'multiSelections'] })
-    if (picked.canceled || picked.filePaths.length === 0) return { success: false, error: 'Cancelled' }
-
-    // Whole batch or nothing: stat everything before any write.
-    const staged: { host: string; dest: string }[] = []
-    try {
-      const workspace = AdfWorkspace.open(path)
-      try {
-        const taken = new Set(workspace.listFiles().map((f) => f.path))
-        // A stat failure refuses the batch at that item, after the earlier items' checks.
-        const plan = stageTemplateAddFiles(taken, picked.filePaths.map((host): TemplateAddFileItem => {
-          try {
-            const stat = statSync(host)
-            return { name: basename(host), isFile: stat.isFile(), size: stat.size }
-          } catch (err) {
-            return { name: basename(host), statError: err instanceof Error ? err.message : String(err) }
-          }
-        }))
-        if ('error' in plan) return { success: false, error: plan.error }
-        picked.filePaths.forEach((host, i) => staged.push({ host, dest: plan.dests[i] }))
-        for (const { host, dest } of staged) {
-          workspace.writeFileBuffer(dest, readFileSync(host), AdfWorkspace.mimeTypeForPath(dest))
-        }
-      } finally {
-        workspace.close()
-      }
-      this.pushChanged()
-      return { success: true, added: staged.map((s) => s.dest) }
-    } catch (err) {
-      return { success: false, error: err instanceof Error ? err.message : String(err) }
-    }
-  }
-
-  /**
-   * One host file's bytes into the template's VFS, named as `addFiles` names
-   * a picked file: its base name, numbered past a taken one. For a client
-   * that picks the files itself (the daemon's PUT /templates/:id/files/raw,
-   * Studio's TEMPLATE_ADD_FILES in daemon mode); `addFiles` is unchanged.
-   */
   /** The names a batch of picked files would get (stageTemplateAddFiles on this template's files), or the refusal; writes nothing. */
   planAddFiles(id: string, items: readonly TemplateAddFileItem[]): { success: boolean; dests?: string[]; error?: string } {
     if (!isSafeId(id)) return { success: false, error: 'Unknown template.' }
@@ -991,6 +923,10 @@ export class AgentTemplatesService {
     }
   }
 
+  /**
+   * One file's bytes into the template's VFS under its base name, numbered
+   * past a taken one (PUT /templates/:id/files/raw).
+   */
   addFileBuffer(id: string, name: string, data: Buffer): { success: boolean; path?: string; error?: string } {
     if (!isSafeId(id)) return { success: false, error: 'Unknown template.' }
     const path = templateFilePath(id)
@@ -1119,8 +1055,9 @@ export class AgentTemplatesService {
     if (marked) return marked
     try {
       this.writeShipped(id)
-      return templateFilePath(id)
-    } catch {
+      return file
+    } catch (err) {
+      console.warn(`[Templates] Could not regenerate shipped template "${id}"; the child gets the code defaults:`, err)
       return undefined
     }
   }
@@ -1366,8 +1303,8 @@ const OWN_WRITE_QUIET_MS = 2_000
 export type TemplateAddFileItem = { name: string; isFile: boolean; size: number } | { name: string; statError: string }
 
 /**
- * TEMPLATE_ADD_FILES' plan for a batch, whole or nothing (addFiles, and the
- * daemon's POST /templates/:id/files/plan): items in pick order; a stat
+ * The plan for a batch of added files, whole or nothing
+ * (POST /templates/:id/files/plan): items in pick order; a stat
  * failure, a non-file, a file over the size cap or an unusable destination
  * ends the batch with that item's sentence. Each lands at its base name,
  * numbered past a path already in `taken` (earlier picks included).

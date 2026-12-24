@@ -57,7 +57,7 @@ describe('studio-backend.json (§7.3)', () => {
   it('mode: remote with a saved connection: local, remote.name gone, that connection first in runtimeOrder; one notice', async () => {
     const dir = userData({ 'studio-backend.json': { v: 1, mode: 'remote', keepDaemonRunning: true, remote: { url: null, token: null, allowInsecureHttp: false, name: 'host-1' } } })
     const boot = resolveBootBackend(join(dir, 'studio-backend.json'), {}, quiet)
-    expect(boot.mode).toBe('local')
+    expect(boot.config.mode).toBe('remote')
     const migration = await migrateRemoteMode(boot, { 'host-2': HOST_2, 'host-1': HOST_1 }, quiet)
     expect(migration).toEqual({ runtime: { id: 'remote:host-1', name: 'host-1', fingerprint: 'ABCD-EFGH', inSet: true }, written: true, notice: 'host-1 is in Settings → Connections.' })
     // Fixed order (§12 item 5): the connection in use first, then the others in the order paired.
@@ -288,14 +288,6 @@ describe('write order: the client keys first, then studio-backend.json', () => {
     expect(read(dir, CLIENT_SETTINGS_FILE)).toEqual({ theme: 'dark', fleetGroups: { 'C:/agents': ['C:/agents/agent-1.adf'] } })
   })
 
-  it('a launch Inside Studio (ADF_STUDIO_BACKEND=embedded) leaves both files for the next launch', async () => {
-    const dir = userData({ 'studio-backend.json': REMOTE, [CLIENT_SETTINGS_FILE]: CLIENT })
-    const before = [readFileSync(join(dir, 'studio-backend.json'), 'utf-8'), readFileSync(join(dir, CLIENT_SETTINGS_FILE), 'utf-8')]
-    const boot = resolveBootBackend(join(dir, 'studio-backend.json'), { ADF_STUDIO_BACKEND: 'embedded' }, quiet)
-    expect(boot.mode).toBe('embedded')
-    expect(await migrateRemoteModeInstall(boot, dir, { 'host-1': HOST_1 }, quiet)).toBeNull()
-    expect([readFileSync(join(dir, 'studio-backend.json'), 'utf-8'), readFileSync(join(dir, CLIENT_SETTINGS_FILE), 'utf-8')]).toEqual(before)
-  })
 })
 
 describe('the client keys of a runtime that went (§7.4)', () => {

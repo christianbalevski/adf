@@ -131,7 +131,7 @@ describe('shell gate tracks live config (no stale snapshot)', () => {
 
     expect((await run(shell, fakeWorkspace, 'ps')).exit_code).toBe(126)
 
-    // Any of the existing fan-out sites (IPC, background manager, sys_update_config).
+    // Any of the existing fan-out sites (a config save through the API, sys_update_config).
     executorLike.updateConfig(makeConfig({ db_query: { enabled: true } }))
 
     expect((await run(shell, fakeWorkspace, 'ps')).exit_code).toBe(0)

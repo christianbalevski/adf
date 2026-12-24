@@ -1,7 +1,7 @@
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { AgentComputeEnvironments, environmentStatus, withAllowedEnvironments } from '../../../src/renderer/components/agent/AgentComputeEnvironments'
+import { AgentComputeEnvironments, environmentStatus, withAllowedEnvironments, withoutEnvironment } from '../../../src/renderer/components/agent/AgentComputeEnvironments'
 import { DEFAULT_AGENT_CONFIG } from '../../../src/shared/constants/adf-defaults'
 import type { ContainerSummary, PodmanAvailability } from '../../../src/shared/types/compute.types'
 
@@ -42,6 +42,12 @@ describe('Compute environment status', () => {
 })
 
 describe('Existing compute form', () => {
+  it('unticks an endpoint together with the directories registered on it', () => {
+    const allowed = ['shared', 'lab', 'lab#logs:/logs', 'farm', 'farm#lab:/x']
+    expect(withoutEnvironment(allowed, 'lab')).toEqual(['shared', 'farm', 'farm#lab:/x'])
+    expect(withoutEnvironment(allowed, 'lab#logs:/logs')).toEqual(['shared', 'lab', 'farm', 'farm#lab:/x'])
+  })
+
   it('preserves existing compute options and chooses a permitted default when one is removed', () => {
     const original = { enabled: true, host_access: false, browser: false, packages: { pip: ['numpy'] }, allowed_targets: ['isolated', 'shared'], default_target: 'isolated' }
     expect(withAllowedEnvironments(original, ['shared', 'host'], 'isolated')).toEqual({ ...original, enabled: false, host_access: true, allowed_targets: ['shared', 'host'], default_target: 'shared' })
@@ -55,11 +61,13 @@ describe('Existing compute form', () => {
     if (registered) {
       expect(html.indexOf('Host machine')).toBeLessThan(html.indexOf('<details'))
       expect(html).toContain('Advanced · External containers')
+      expect(html).toContain('Network · Target managed')
     } else {
       expect(html).not.toContain('<details')
       expect(html).not.toContain('Advanced · External containers')
     }
-    expect(html).toContain('Direct access to Home server')
+    expect(html).toContain('Direct access to Home server · Host network')
+    expect(html).toContain('Shared MCP · Network · Bridge')
     expect(html).toContain('Default environment')
     expect(html).not.toContain('Refresh status')
     expect(html).not.toContain('Status unavailable')

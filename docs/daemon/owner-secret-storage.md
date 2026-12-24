@@ -10,18 +10,18 @@ itself is in [Security and Identity](../guides/security-and-identity.md).
 
 | Secret | What it is | Daemon | Studio |
 |---|---|---|---|
-| Owner seed phrase | The 12-word BIP-39 phrase. It derives the owner identity and opens every owner keyslot | OS keychain entry `ADF` / `owner-mnemonic`, or the passphrase file `owner-secrets.json` | `ownerMnemonic` in `adf-settings.json`, encrypted with Electron `safeStorage`, or plain text only if you chose that ([ADF Studio](#adf-studio)). Also mirrored into the keychain entry `ADF` / `owner-mnemonic` when one is usable |
+| Owner seed phrase | The 12-word BIP-39 phrase. It derives the owner identity and opens every owner keyslot | OS keychain entry `ADF` / `owner-mnemonic`, or the passphrase file `owner-secrets.json` | Only a copy from a Studio that ran agents itself: `ownerMnemonic` in `adf-settings.json`, encrypted with Electron `safeStorage`, or plain text ([ADF Studio](#adf-studio)). Mirrored into the keychain entry `ADF` / `owner-mnemonic` when one is usable |
 | Owner signing and encryption keys | Ed25519 at `m/44'/0'/0'`, X25519 at `m/44'/0'/1'` | Not stored. Derived from the phrase when needed | Same |
 | Daemon runtime signing key | The daemon's own runtime identity | The same store as the phrase, account `daemon-runtime-signing-key:<scope>` | n/a |
 | Daemon runtime encryption key | X25519 key that opens runtime and trusted-daemon keyslots | `runtime-enc-key` next to the settings file. Plain JSON, mode 0600, not covered by the passphrase | n/a |
-| Studio runtime keys | Studio's runtime signing and encryption keys | Read from keychain entry `studio-runtime:<scope>` when Studio shared it (Local mode) | `safeStorage` in `adf-settings.json`, or plain text only if you chose that |
+| Studio runtime keys | Studio's runtime signing and encryption keys | Read from keychain entry `studio-runtime:<scope>` when Studio shared it | Only a copy from a Studio that ran agents itself: `safeStorage` in `adf-settings.json`, or plain text |
 | Per-agent envelope keys | A random key per agent envelope, wrapped once per keyslot | Inside each `.adf`. Opened by Studio's runtime key, then the daemon's `runtime-enc-key`, then the owner key | Same |
 | Provider API keys added through the daemon | `provider-api-key:<scope>:<id>` | Same store as the phrase | Read from the same keychain entry |
 
 Sources: `src/main/services/owner-secret-store.ts`,
 `src/main/daemon/daemon-identity.ts` (module comment, `DaemonIdentitySettings`),
 `src/main/daemon/daemon-enc-key.ts`, `src/main/crypto/mnemonic-identity.ts`,
-`src/main/services/settings.service.ts` (`setSecret`).
+`src/main/services/secret-storage-policy.ts`.
 
 Envelope encryption covers an agent's `adf_identity` rows only: its private
 signing key (`identity` envelope) and its credentials, such as channel tokens,
@@ -107,42 +107,38 @@ file that may belong to another owner.
 
 ## ADF Studio
 
-Studio keeps its own secrets in `adf-settings.json`: the owner seed phrase
-(`ownerMnemonic`), copies of previous owners' phrases
+The daemon stores the secrets of the agents it runs. Studio stores none of its
+own any more, but its `adf-settings.json` can still hold copies from a Studio
+that ran agents itself (0.7.x, and Inside Studio in 0.8.x): the owner seed
+phrase (`ownerMnemonic`), copies of previous owners' phrases
 (`ownerMnemonicSuperseded:<owner DID>`), its runtime signing and encryption
 keys (`runtimePrivateKey`, `runtimeEncPrivateKey`) and app-level MCP sign-ins
-(`mcpOauthCredentials`). It encrypts them with Electron `safeStorage`
-(`SettingsService.setSecret`). On macOS that uses the Keychain, on Windows
-DPAPI, and on Linux a Secret Service keyring. Provider API keys typed into
-Studio and MCP server env and header values are ordinary settings in the same
-file, stored as plain JSON that the daemon reads; this section does not cover
-them.
+(`mcpOauthCredentials`). They are encrypted with Electron `safeStorage`: the
+Keychain on macOS, DPAPI on Windows, a Secret Service keyring on Linux.
+Provider API keys typed into Studio and MCP server env and header values are
+ordinary settings in the same file, stored as plain JSON that the daemon reads;
+this section does not cover them.
 
-Studio never stores these secrets as plain text unless you choose it. When it
-cannot use a keychain, it asks at launch, before it creates or changes any
-identity:
+When Studio finds such copies stored as plain text and no saved plain-text
+choice, it asks at launch, before it moves anything to the daemon:
 
-- **Retry**: set up or unlock the keychain (the dialog lists the steps for
-  your system), then Retry. Studio checks again.
-- **Store Unencrypted…**: a warning names the settings file and what plain
+- **Encrypt with Keychain** (a keychain works): every copy is encrypted in one
+  step, as described below.
+- **Retry** (no keychain): set up or unlock the keychain (the dialog lists the
+  steps for your system), then Retry. Studio checks again.
+- **Continue Without Keychain** (no keychain, and it was chosen before):
+  nothing is written; Studio asks again at the next launch.
+- **Keep Unencrypted…**: a warning names the settings file and what plain
   text means. Tick "I understand these secrets will not be encrypted" and
-  confirm. Studio saves `secretStoragePolicy: "plaintext"` and from then on
-  writes these secrets as plain text. Secrets that are already encrypted stay
-  encrypted.
+  confirm. Studio saves `secretStoragePolicy: "plaintext"`. Secrets that are
+  already encrypted stay encrypted.
 - **Quit**: nothing is written. Studio asks again at the next launch.
 
-Studio asks before anything else at launch: before it moves secrets between
-its settings file and the daemon at a backend switch, before the first-launch
-and remote-mode migrations, and before any identity exists. Inside Studio,
-the question comes up whenever there is no usable keychain and no saved
-plain-text choice. In Local mode the daemon stores the secrets, so Studio
-asks only when it finds secrets of its own stored as plain text. Its
-settings file can still hold its own copies (the phrase and runtime keys from
-Inside Studio, kept at a switch). Settings → Identity → **Secret storage**
-then shows them, with the plain-text warning and **Encrypt with Keychain**,
-in every mode, with a remote server picked in Settings too. The switch
-changes only Studio's settings file on this computer, never the daemon's or
-a remote server's secrets.
+A fresh install has no such copies and is asked nothing. Settings → Identity →
+**Secret storage** shows them, with the plain-text warning and **Encrypt with
+Keychain**, with a remote server picked in Settings too. The switch changes only
+Studio's settings file on this computer, never the daemon's or a remote server's
+secrets.
 
 Studio remembers the choice. While `plaintext` is saved, Settings → Identity →
 **Secret storage** shows **Unencrypted** with a warning, even after a keychain
@@ -171,18 +167,11 @@ temporary file is removed and the settings file keeps its exact previous
 bytes. A crash at any point leaves either the previous file or the complete,
 checked new one.
 
-An install from before this choice that holds secrets as plain text gets the
-same question at its first launch, even if a keychain works now. Nothing
-changes until you answer: **Encrypt with Keychain** (when the keychain works),
-**Keep Unencrypted…** or **Quit**.
-
 If the keychain was in use and is unavailable now (a locked login keychain, a
 moved profile, an unsigned rebuild), the question also offers **Continue
-Without Keychain**. Studio then starts without reading or writing those
-secrets. The encrypted values stay as they are, nothing new is minted over
-them, and anything that needs to save a secret (creating an identity,
-importing a phrase, an MCP sign-in) fails with a message. They work again
-once the keychain does.
+Without Keychain**. Studio then starts and leaves every copy as it is. Encrypted
+copies that have not moved to the daemon stay in Studio's file until the
+keychain works again.
 
 On Linux with no keyring, Electron selects the `basic_text` backend, which only
 obfuscates with a fixed key. Studio never counts it as a keychain and does not
@@ -200,8 +189,8 @@ Sources: `src/main/services/secret-storage-policy.ts` (the policy, the secret
 keys, the switch back), `src/main/services/secret-storage-launch.ts` (the
 launch question), `src/main/utils/studio-safe-storage.ts`.
 
-Studio has no passphrase file of its own. In Local mode, Studio starts the
-daemon with its own settings file (`ADF_DAEMON_SETTINGS` set to Studio's
+Studio has no passphrase file of its own. Studio starts the daemon with its
+own settings file (`ADF_DAEMON_SETTINGS` set to Studio's
 `adf-settings.json`), so the daemon's `owner-secrets.json` sits in Studio's
 user data folder. Studio has no prompt for that file's passphrase. Unlock it
 with `adf identity unlock` in a terminal on the same machine. A daemon that
@@ -322,7 +311,8 @@ Source: `readBootPassphrase` and the `DaemonIdentity` constructor in
 - A failed boot unlock does not stop the daemon. A locked owner does not
   lock every agent. On load the daemon tries, in order: Studio's runtime key
   when it uses Studio's runtime identity, then its own `runtime-enc-key`
-  (agents it created, and trusted-daemon slots), then the owner key
+  (agents it created or opened once with the owner key, and trusted-daemon
+  slots), then the owner key
   (`unlockWithLocalRuntimeKeys`, `unlockWorkspaceEnvelopes` and
   `workspaceHooks` in `src/main/daemon/daemon-identity.ts`). An agent whose envelopes still stay
   sealed loads `degraded` (`CREDENTIALS_LOCKED`, `src/main/runtime/runtime-service.ts`)
@@ -347,10 +337,11 @@ user, or as root, on a live host:
 - The unlocked phrase is in the daemon's memory.
 - The boot passphrase source (environment, file or systemd credential) is
   readable by that user.
-- `runtime-enc-key` is a plain key file. It opens the runtime keyslots of
-  agents the daemon created and, once the owner trusts it
-  (`adf identity trust-daemon`), the credentials of agents made in Studio,
-  with no owner passphrase.
+- `runtime-enc-key` is a plain key file. With no owner passphrase it opens
+  the agents the daemon created, every agent the daemon opened once with the
+  owner key (that adds a runtime keyslot), and the credentials of agents with
+  a trusted-daemon slot, such as those an older Studio added. Trusting the key
+  (`adf identity trust-daemon`) opens no other agent.
 - The daemon access token lets its holder run commands as the daemon's user
   ([Identity and security](../cli/identity-and-security.md#daemon-access-token)).
 
@@ -795,8 +786,8 @@ there is one.
 | A check, at create or restore time, that the typed passphrase matches the boot passphrase | Restart and check `adf identity` (step 6 of [Setting up a server](#setting-up-a-server)) |
 | A passphrase-file store for Studio's own copy of the phrase | Studio uses `safeStorage`, or plain text only after you choose it at launch ([ADF Studio](#adf-studio)) |
 | Encrypting Studio's copy on Linux without a keyring (`basic_text`) | Run a Secret Service keyring ([Linux desktop](#linux-desktop-secret-service)), then Settings → Identity → Encrypt with Keychain |
-| Switching from the keychain to plain text in Settings | Only the launch question offers plain text, and only when the keychain is unavailable |
-| A Studio prompt to unlock the daemon's passphrase file in Local mode | `adf identity unlock` in a terminal |
+| Switching from the keychain to plain text in Settings | Only the launch question offers plain text, and only for copies already stored that way |
+| Unlocking the daemon's passphrase file in Studio with the passphrase alone | `adf identity unlock` in a terminal, or the 12 words and the passphrase in Settings → Identity → **Unlock** |
 | Reading the daemon's passphrase-file phrase back out | None. Keep the offline copy of the 12 words |
 
 ## Recommendations

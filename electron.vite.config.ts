@@ -12,9 +12,9 @@ const pkg = JSON.parse(readFileSync(resolve(__dirname, 'package.json'), 'utf-8')
 // the JSON from the ADF_GMAIL_OAUTH_CLIENT_JSON secret; without it the constant
 // is undefined and both keep asking for the user's own client file. A
 // malformed value fails the build (the message never includes the value).
-// Studio main and the daemon both get it, so either backend can fill the file.
+// Only the daemon writes the file, so only its build gets the constant.
 const gmailOAuthClient = parseGmailOAuthClientJson(process.env[GMAIL_OAUTH_CLIENT_ENV])
-const mainDefine = {
+const daemonDefine = {
   __ADF_GMAIL_OAUTH_CLIENT__: gmailOAuthClient === undefined ? 'undefined' : JSON.stringify(gmailOAuthClient),
 }
 
@@ -89,7 +89,7 @@ export default defineConfig(({ mode }): UserConfig => {
     return {
       main: {
         plugins: [externalizeDepsPlugin()],
-        define: { ...mainDefine, __ADF_VERSION__: JSON.stringify(pkg.version) },
+        define: { ...daemonDefine, __ADF_VERSION__: JSON.stringify(pkg.version) },
         build: {
           // Studio's main build already wrote out/main.
           emptyOutDir: false,
@@ -104,7 +104,6 @@ export default defineConfig(({ mode }): UserConfig => {
   return {
     main: {
       plugins: [externalizeDepsPlugin(), daemonEntryPlugin()],
-      define: mainDefine,
       build: {
         // A bootstrap entry: out/main/index.js checks the runtime before the app loads (src/main/entry.ts).
         rollupOptions: {

@@ -1,6 +1,6 @@
 {
   "name": "adf-studio",
-  "version": "0.8.12",
+  "version": "0.8.13",
   "description": "Agent Document Format - The document is the agent boundary",
   "repository": {
     "type": "git",
@@ -173,6 +173,7 @@
     "globals": "^16.5.0",
     "ink": "^7.1.1",
     "ink-testing-library": "^4.0.0",
+    "playwright-core": "1.58.2",
     "postcss": "^8.5.6",
     "react": "^19.2.4",
     "react-dom": "^19.2.4",

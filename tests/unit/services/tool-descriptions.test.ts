@@ -1,6 +1,5 @@
-// Characterization of Studio's TOOLS_DESCRIPTIONS body (ipc/index.ts),
-// written against it before it moved into services/tool-descriptions.ts (rule
-// E1): every built-in tool in provider format, then the open agent's tools
+// Characterization of Studio's TOOLS_DESCRIPTIONS
+// (services/tool-descriptions.ts): every built-in tool in provider format, then the open agent's tools
 // that are not built in, then stub instances of the runtime tools that need
 // per-agent dependencies, then the code-execution-only method schemas. A name
 // already present is never overwritten.

@@ -164,7 +164,7 @@ export const REPORTS: Record<ReportKind, Report> = {
       lines.push(blank(), heading('API-key providers'))
       lines.push(...tableLines(
         ['id', 'type', 'key', 'stored in'],
-        d.providers.map(p => [p.id, p.type, p.hasApiKey ? 'set' : 'missing', p.credentialStorage]),
+        d.providers.map(p => [p.id, p.type, p.hasApiKey ? 'set' : p.apiKeyStatus === 'unavailable' ? 'unreadable' : p.apiKeyStatus === 'missing' ? 'missing' : 'none', p.credentialStorage]),
       ).map(indent))
       lines.push(blank(), heading('Sign in or out'))
       lines.push(indent(plain('Enter opens the sign-in dialog · /login chatgpt · /login grok · /login claude · /logout <chatgpt|grok|claude>', 'accent')))
@@ -223,7 +223,7 @@ export const REPORTS: Record<ReportKind, Report> = {
         ).map(indent))
       } else if (containers.error) lines.push(indent(plain(containers.error, 'muted')))
       else lines.push(indent(plain('None running.', 'muted')))
-      lines.push(blank(), plain('Containers run MCP servers and agent code in isolation; Studio starts and stops them (POST /compute/*).', 'muted'))
+      lines.push(blank(), plain('/compute agents · /compute show NAME activity · /compute targets · /compute help', 'muted'))
       return { data: { status: status.value ?? status.error, containers: containers.value?.containers ?? containers.error }, lines }
     },
   },

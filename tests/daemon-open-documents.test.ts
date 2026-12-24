@@ -534,7 +534,7 @@ describe('open documents: leases', () => {
     expect((await other.acquire(filePath, { agentId })).ok).toBe(true)
     cleanups.push(() => other.close())
     const { runtime, server } = setup()
-    // Opening is not running: it is not refused (embedded Studio opens such a file too).
+    // Opening is not running: it is not refused.
     await runtime.openDocument(filePath, { holder: S1 })
     expect((await server.inject({ method: 'GET', url: `/agents/${agentId}/document` })).statusCode).toBe(200)
     const put = await server.inject({ method: 'PUT', url: `/agents/${agentId}/document`, payload: { content: 'x' } })

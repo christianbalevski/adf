@@ -4,6 +4,10 @@
 prepared. Website Node copy is corrected in a separate worktree. Publication
 and universal single-`y` behavior remain outside this implementation.
 
+Update 2026-12-23: Inside Studio (legacy) was removed after this audit. Studio
+is only a client of the daemon; statements below about Inside Studio or
+"embedded" describe the reviewed commit.
+
 Reviewed on 2026-10-29 against `65ce854e08ad7b2ecbed02c1c7d2107f1f3af109`.
 The remaining-scope notes supplied with raw items #239–#244 define this work.
 These are tracker item identifiers, not verified GitHub issue numbers.

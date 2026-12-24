@@ -1,8 +1,8 @@
+import { repairPolicy, validatePolicy } from './compute-policy'
 /**
- * Settings store migrations, shared by SettingsService (Studio) and
- * FileSettingsStore (daemon). Electron-free — pure functions over the
- * plain settings object, so BOTH processes apply identical backfills and
- * a store loaded by the daemon can never keep stale values (e.g. a
+ * Settings store migrations (FileSettingsStore; Studio's client settings run
+ * the ones for their keys). Electron-free — pure functions over the plain
+ * settings object, so a loaded store can never keep stale values (e.g. a
  * pre-existing partial compute.containerPackages missing VNC packages).
  *
  * Each migration mutates `data` in place and reports which top-level keys
@@ -59,7 +59,7 @@ export function applySettingsMigrations(data: Record<string, unknown>): Settings
 
 /**
  * The migrations of client keys (§4.1 of docs/design/daemon-backend.md) only.
- * In daemon mode Studio runs these on studio-client-settings.json, the one
+ * Studio runs these on studio-client-settings.json, the one
  * file that holds client keys; the daemon's file never sees them. Same
  * contract as applySettingsMigrations.
  */
@@ -130,6 +130,11 @@ function migrateUiFontSystemDefault(data: Record<string, unknown>): string[] {
   return [UI_FONT_SYSTEM_MIGRATION_KEY]
 }
 
+/** A settings value refused by validation. The daemon answers 400. */
+export class InvalidSettingError extends Error {
+  readonly code = 'invalid_setting'
+}
+
 /**
  * Merge semantics for a settings set(): compute settings are updated from
  * several independent controls, so partial updates must merge into the
@@ -138,6 +143,14 @@ function migrateUiFontSystemDefault(data: Record<string, unknown>): string[] {
  */
 export function mergeSettingsValue(current: unknown, key: string, value: unknown): unknown {
   if (key === 'compute' && value && typeof value === 'object' && !Array.isArray(value)) {
+    if ('policy' in value && value.policy !== undefined && value.policy !== null) {
+      if (typeof value.policy !== 'object' || Array.isArray(value.policy)) throw new InvalidSettingError('Compute policy must be an object.')
+      // A partial policy changes only its own fields.
+      const policy = { ...repairPolicy((current as { policy?: unknown } | null | undefined)?.policy).policy, ...value.policy }
+      const error = validatePolicy(policy)
+      if (error) throw new InvalidSettingError(error)
+      value = { ...value, policy }
+    }
     return {
       ...(current && typeof current === 'object' && !Array.isArray(current)
         ? (current as Record<string, unknown>)

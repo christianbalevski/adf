@@ -1,9 +1,11 @@
+import { activePolicy } from './compute-policy'
+import { usesVm } from '../../shared/utils/compute-policy'
 import { createHash, randomUUID } from 'node:crypto'
 
 /** Owner policy only. Keep the ordinary Podman disk intact across opt-in
  * and rollback. The full ID also makes the VM independent of agent renames. */
 export function firecrackerName(agentId: string): string | undefined {
-  if (!agentId || !process.env.ADF_FIRECRACKER_AGENTS?.split(',').some(id => id.trim() === agentId)) return
+  if (!agentId || !usesVm(agentId, activePolicy())) return
   return 'adf-fc-' + createHash('sha256').update(agentId).digest('hex')
 }
 
@@ -12,7 +14,7 @@ export function isFirecracker(name: string): boolean {
 }
 
 export function firecrackerImage(): string {
-  const image = process.env.ADF_FIRECRACKER_IMAGE?.replace(/^sha256:/, '')
+  const image = activePolicy().vmImage.replace(/^sha256:/, '')
   if (!image || !/^[a-f0-9]{64}$/.test(image)) {
     throw new Error('VM compute requires ADF_FIRECRACKER_IMAGE with the full local supervisor image ID. Build the image on the configured Linux Podman engine.')
   }
@@ -20,7 +22,7 @@ export function firecrackerImage(): string {
 }
 
 export function vmMonitor(): 'firecracker' | 'jailer' | 'qemu' {
-  const mode = process.env.ADF_FIRECRACKER_VMM ?? 'firecracker'
+  const mode = activePolicy().vmMonitor
   if (mode !== 'firecracker' && mode !== 'jailer' && mode !== 'qemu') {
     throw new Error('Use firecracker, jailer or qemu for ADF_FIRECRACKER_VMM.')
   }
@@ -28,7 +30,7 @@ export function vmMonitor(): 'firecracker' | 'jailer' | 'qemu' {
 }
 
 export function vmNetwork(): 'public' | 'none' {
-  const mode = process.env.ADF_FIRECRACKER_NETWORK ?? 'none'
+  const mode = activePolicy().vmNetwork
   if (mode !== 'none' && mode !== 'public') throw new Error('Use public or none for ADF_FIRECRACKER_NETWORK.')
   return mode
 }
@@ -147,6 +149,14 @@ interface VmOptions { labels: string[]; memory: string[]; limitMb: number }
 async function createVm(run: Run, name: string, { labels, memory, limitMb }: VmOptions, existingDisk?: string): Promise<void> {
   const network = vmNetwork()
   const monitor = vmMonitor()
+  let appArmor = false
+  if (monitor === 'jailer') {
+    const security = await run(['info', '--format', '{{.Host.Security.AppArmorEnabled}}'])
+    if (security.code || !['true', 'false'].includes(security.stdout.trim())) {
+      throw new Error('Cannot determine AppArmor support on the Podman engine for the jailer.')
+    }
+    appArmor = security.stdout.trim() === 'true'
+  }
   const disk = existingDisk ?? 'adf-disk-' + randomUUID()
   if (!existingDisk) {
     const volume = await run(['volume', 'create', '--label', 'io.adf.managed=true', '--label', `io.adf.vm=${name}`, disk])
@@ -158,6 +168,9 @@ async function createVm(run: Run, name: string, { labels, memory, limitMb }: VmO
   if (network === 'public' || monitor === 'qemu') setup.push('--device=/dev/net/tun', '--cap-add=NET_ADMIN')
   if (monitor !== 'qemu') setup.push('--device=/dev/kvm')
   if (monitor === 'jailer') {
+    // The default container profile denies the jailer's bind mounts. Require
+    // the administrator-loaded profile, with no unconfined fallback.
+    if (appArmor) setup.push('--security-opt=apparmor=adf-firecracker-jailer')
     setup.push('--cap-add=SYS_ADMIN', '--cap-add=MKNOD', '--cap-add=SYS_CHROOT', '--cap-add=CHOWN',
       '--cap-add=DAC_OVERRIDE', '--tmpfs=/srv/jailer:rw,dev,exec,nosuid,size=64m')
   }
@@ -175,7 +188,8 @@ async function createVm(run: Run, name: string, { labels, memory, limitMb }: VmO
     // Refused, and kept, if Podman did create the container.
     if (!existingDisk) await run(['volume', 'rm', disk])
     const device = monitor === 'qemu' ? '/dev/net/tun' : '/dev/kvm'
-    throw new Error(`Cannot start ${monitor}. Check ${device} and the Linux Podman engine. ${result.stderr}`)
+    const profile = appArmor ? ' Load scripts/firecracker/adf-firecracker-jailer.apparmor on the engine.' : ''
+    throw new Error(`Cannot start ${monitor}. Check ${device} and the Linux Podman engine.${profile} ${result.stderr}`)
   }
 }
 

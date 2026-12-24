@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import type { ComparableRecording } from './recording'
 import { localDateKey } from '../../../src/shared/utils/date-key'
 
@@ -26,10 +28,10 @@ import { localDateKey } from '../../../src/shared/utils/date-key'
  * other the same way.
  *
  * Two layers:
- * - `normalizeRecording` (R1-R13): every comparison, including embedded vs
- *   daemon on the same machine.
- * - `toGoldenForm` (G1, G2): additionally, only before comparing with the
- *   committed recordings, which must match on every OS.
+ * - `normalizeRecording` (the R rules): every run (scenario.ts).
+ * - `toGoldenForm` (the G rules): additionally, on every text that is
+ *   compared or committed (parity-cases.ts), because one recording must
+ *   match on every OS.
  *
  * Values that are not plain objects, arrays or primitives (Map, Date, Buffer,
  * class instances) throw: they would otherwise render as `{}` and hide
@@ -538,14 +540,23 @@ export function normalizeRecording(recording: ComparableRecording, ctx: Normaliz
  * Also drops `s …` lines (sockets) from the file listing: the lease
  * endpoint is a socket file on macOS/Linux and a named pipe outside the tree
  * on Windows; the host record names the endpoint either way.
- * Applied ONLY for the golden comparison; two backends on one machine are
- * still compared with separators, spellings and sockets intact.
+ * Hides: a backend that differs only in separators, in the forward-slash
+ * spelling or in sockets; `normalizeRecording`'s output keeps them.
  *
  * Rule G2 — on macOS the application menu (Menu.setApplicationMenu) is put
  * in its Windows and Linux form (menu.ts), after checking the app menu's
  * exact shape: its recorded Settings… and Quit move to the end of Edit and
  * File; Window loses "Bring All to Front" (darwinMenuInOtherForm). Every
  * other item is compared as recorded.
+ *
+ * Rule G3 — the daemon's build version (package.json, __ADF_VERSION__) in its
+ * host record and lease holders becomes `<daemon-version>`, so a release does
+ * not change every recording. Any other version there stays as recorded.
+ *
+ * Rule G4 — the pair of menu builds a dropped client stream causes after the
+ * first connect (status line while reconnecting, then the rebuild on
+ * reconnect) is left out: a loaded CI runner drops the stream in some runs
+ * and not in others (withoutReconnectMenus).
  */
 export function toGoldenForm(recording: ComparableRecording, platform: NodeJS.Platform = process.platform): ComparableRecording {
   if (platform === 'darwin') {
@@ -557,6 +568,7 @@ export function toGoldenForm(recording: ComparableRecording, platform: NodeJS.Pl
           : call),
     }
   }
+  recording = { ...recording, local: withoutReconnectMenus(recording.local) }
   const fix = (s: string): string => s
     .replace(/<ROOT:fwd>/g, '<ROOT>')
     .replace(/<ROOT>[^\s"'`<>|]*/g, (m) => m.replace(/\\/g, '/'))
@@ -569,7 +581,50 @@ export function toGoldenForm(recording: ComparableRecording, platform: NodeJS.Pl
     return value
   }
   const out = walk(recording) as ComparableRecording
-  return { ...out, state: { ...out.state, tree: out.state.tree.filter((line) => !line.startsWith('s ')) } }
+  return {
+    ...out,
+    state: {
+      ...out.state,
+      leases: Object.fromEntries(Object.entries(out.state.leases).map(([file, record]) => [file, withoutBuildVersion(record)])),
+      tree: out.state.tree.filter((line) => !line.startsWith('s ')),
+    },
+  }
+}
+
+/** The daemon bundle's version (electron.vite.config.ts defines __ADF_VERSION__ from package.json). */
+const BUILD_VERSION = (JSON.parse(readFileSync(resolve(__dirname, '../../../package.json'), 'utf-8')) as { version: string }).version
+
+/** Rule G3, for one lease or host record. */
+function withoutBuildVersion(record: unknown): unknown {
+  if (!record || typeof record !== 'object' || Array.isArray(record)) return record
+  const r = record as Record<string, unknown>
+  const own = r.kind === 'daemon' && r.version === BUILD_VERSION ? { ...r, version: '<daemon-version>' } : r
+  return own.holder ? { ...own, holder: withoutBuildVersion(own.holder) } : own
+}
+
+const hasStatusLine = (menu: unknown): boolean =>
+  Array.isArray(menu) && (menu as MenuShape[]).some((top) => Array.isArray(top.submenu) &&
+    (top.submenu as MenuShape[]).some((item) => typeof item.label === 'string' && item.label.startsWith('ADF daemon: ')))
+
+/** Rule G4: only a status build and the plain rebuild after it, once a plain build was made. */
+export function withoutReconnectMenus<T extends { api: string; args: unknown[] }>(calls: readonly T[]): T[] {
+  const out: T[] = []
+  let connectedOnce = false
+  let held: T | null = null
+  for (const call of calls) {
+    if (call.api !== 'Menu.setApplicationMenu') { out.push(call); continue }
+    if (hasStatusLine(call.args[0])) {
+      if (connectedOnce) held = call
+      else out.push(call)
+      continue
+    }
+    if (held) { held = null; continue }
+    connectedOnce = true
+    out.push(call)
+  }
+  // Never reconnected: the status line stays visible, as recorded.
+  if (held) out.push(held)
+  return out
 }
 
 type MenuShape = Record<string, unknown> & { label?: unknown; role?: unknown; type?: unknown; submenu?: unknown }

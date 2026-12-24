@@ -112,7 +112,7 @@ describe('ChannelAdapterManager start deadline', () => {
     const ok = await startPromise
 
     expect(ok).toBe(false)
-    const state = manager.getState('test')
+    const state = manager.getStates().find((s) => s.type === 'test')
     expect(state?.status).toBe('error')
     expect(state?.error).toMatch(/timed out/i)
   })
@@ -167,7 +167,7 @@ describe('ChannelAdapterManager start deadline', () => {
 
     const ok = await manager.startAdapter('test', () => adapter, config, workspace)
     expect(ok).toBe(false)
-    expect(manager.getState('test')?.status).toBe('error')
+    expect(manager.getStates().find((s) => s.type === 'test')?.status).toBe('error')
 
     await vi.advanceTimersByTimeAsync(INITIAL_BACKOFF_MS + 10)
 
@@ -210,7 +210,7 @@ describe('ChannelAdapterManager start deadline', () => {
     await vi.advanceTimersByTimeAsync(10)
 
     expect(manager.getStatus('test')).toBe('connected')
-    const state = manager.getState('test')
+    const state = manager.getStates().find((s) => s.type === 'test')
     expect(state?.error).toBeUndefined()
   })
 
@@ -225,7 +225,7 @@ describe('ChannelAdapterManager start deadline', () => {
     adapter.rejectHung(new Error('late failure'))
     await vi.advanceTimersByTimeAsync(10)
 
-    expect(manager.getState('test')?.status).toBe('error')
+    expect(manager.getStates().find((s) => s.type === 'test')?.status).toBe('error')
   })
 
   it('stopAdapter during a hung start tears the adapter down and a late success does not resurrect it', async () => {
@@ -237,14 +237,14 @@ describe('ChannelAdapterManager start deadline', () => {
     expect(await startPromise).toBe(false)
 
     await manager.stopAdapter('test')
-    expect(manager.getState('test')).toBeNull()
+    expect(manager.getStates()).toEqual([])
     const stopsAfterStop = adapter.stopCalls
 
     // The zombie start() finally resolves — manager must stop it again, not adopt it.
     adapter.resolveHung()
     await vi.advanceTimersByTimeAsync(10)
 
-    expect(manager.getState('test')).toBeNull()
+    expect(manager.getStates()).toEqual([])
     expect(adapter.stopCalls).toBeGreaterThan(stopsAfterStop)
   })
 })

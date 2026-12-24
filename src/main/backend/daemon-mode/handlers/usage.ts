@@ -11,11 +11,11 @@ import { samePath } from '../session'
 /**
  * Daemon-mode handlers for token usage, token counts, the context
  * breakdown and the home dashboard's slices (tracker W3-D). Results have
- * the embedded handlers' shapes (src/main/ipc/index.ts). Token usage is the
+ * the shapes the renderer expects (shared/types/ipc.types.ts). Token usage is the
  * daemon's: its runtime records every turn.
  */
 
-/** The model a count defaults to: the open agent's (embedded reads `currentWorkspace`), else anthropic. */
+/** The model a count defaults to: the open agent's, else anthropic. */
 async function countDefaults(ctx: DaemonModeContext, provider?: string, model?: string): Promise<{ provider: string; model: string }> {
   let config: AgentConfig | null = null
   const agentId = ctx.session.agentId
@@ -37,7 +37,7 @@ export const USAGE_HANDLERS: DaemonHandlerTable = {
   // --- token usage --------------------------------------------------------------------
   [IPC.TOKEN_USAGE_GET]: async (ctx) => {
     const client = await ctx.ready()
-    // The route aggregates; `usage` is the raw date → provider → model record embedded returns.
+    // The route aggregates too; the renderer wants `usage`, the raw date → provider → model record.
     return (await client.request<{ usage: unknown }>('GET', '/runtime/usage')).usage
   },
 

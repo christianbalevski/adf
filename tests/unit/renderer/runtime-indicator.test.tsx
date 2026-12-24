@@ -17,9 +17,8 @@ import type { ConnectionCurrent } from '../../../src/shared/types/connection.typ
 const current = (over: Partial<ConnectionCurrent> = {}): ConnectionCurrent => ({ id: 'local', kind: 'local', name: 'host-0 (Local)', url: null, state: 'connected', ...over })
 
 describe('the runtime indicator (settings-scopes.md §4.1)', () => {
-  it('nothing for This computer or Inside Studio while connected', () => {
+  it('nothing for This computer while connected', () => {
     expect(runtimeIndicator(current())).toBeNull()
-    expect(runtimeIndicator(current({ id: 'embedded', kind: 'embedded', name: 'Inside Studio' }))).toBeNull()
     expect(renderToStaticMarkup(<RuntimeIndicator current={current()} onOpen={() => {}} />)).toBe('')
   })
 

@@ -15,7 +15,7 @@ import type { AdapterState, AdapterAgentStatus, AdapterLogEntry, AdapterInstallP
 import type { ChatHistory, ChatHistoryEntry, Inbox, InboxMessage, InboxQuery, RendererOutboxMessage } from '../shared/types/adf.types'
 import type { ContentBlock, ProviderModelCatalog } from '../shared/types/provider.types'
 import type { ResourceConflict, ResourceWriter } from '../shared/types/resource-revision.types'
-import type { BrowserSessionEvent, BrowserSessionInfo, ComputeSetupResult, ContainerPhaseEvent, ContainerSummary, ExecutionTargetProbeResult, LocalContainerExecutionTarget } from '../shared/types/compute.types'
+import type { BrowserSessionEvent, BrowserSessionInfo, ComputeSetupResult, ContainerPhaseEvent, ExecutionTargetProbeResult, ExecutionTarget } from '../shared/types/compute.types'
 import type { DiscoveredSkillSource, SkillCatalogEntry } from '../shared/schemas/skills-catalog.schema'
 import type { ManifestImport } from '../shared/utils/skill-import'
 import type { InternalFileBatchInput, InternalFileBatchResult } from '../shared/types/file-batch.types'
@@ -235,19 +235,19 @@ export interface AdfApi {
   setZoomFactor: (factor: number) => void
 
   // Compute environment
-  computeStatus: () => Promise<{ status: string; activeAgents: string[]; error?: string }>
+  computeStatus: () => Promise<{ privateByDefault?: boolean; status: string; activeAgents: string[]; error?: string }>
   computeInit: () => Promise<{ success: boolean; error?: string }>
   computeStop: () => Promise<{ success: boolean; error?: string }>
   computeDestroy: () => Promise<{ success: boolean; error?: string }>
-  computeListContainers: () => Promise<{ containers: ContainerSummary[] }>
+  computeListContainers: (inventory?: boolean) => Promise<import('../shared/types/compute.types').ComputeInventory>
   computeStopContainer: (args: { name: string }) => Promise<{ success: boolean; error?: string }>
   computeStartContainer: (args: { name: string }) => Promise<{ success: boolean; error?: string }>
   computeDestroyContainer: (args: { name: string }) => Promise<{ success: boolean; error?: string }>
   computeRebuildContainer: (args: { name: string }) => Promise<{ success: boolean; recreated?: boolean; error?: string }>
   computeSetup: (args: { step: 'install' | 'machine_init' | 'machine_start' | 'check'; installCommand?: string }) => Promise<ComputeSetupResult>
-  computeContainerDetail: (args: { name: string }) => Promise<Record<string, unknown>>
+  computeContainerDetail: (args: { name: string; tab?: import('../shared/types/compute.types').ComputeTabName }) => Promise<Record<string, unknown>>
   computeExecLog: (args: { name?: string }) => Promise<{ entries: unknown[] }>
-  computeTestExecutionTarget: (target: LocalContainerExecutionTarget) => Promise<ExecutionTargetProbeResult>
+  computeTestExecutionTarget: (target: ExecutionTarget) => Promise<ExecutionTargetProbeResult>
   onBrowserSession: (callback: (event: BrowserSessionEvent) => void) => () => void
   getBrowserSessionInfo: (args: { agentName: string; agentId: string }) => Promise<BrowserSessionInfo>
   onContainerPhase: (callback: (event: ContainerPhaseEvent) => void) => () => void
@@ -683,6 +683,8 @@ export interface AdfApi {
     runtimeDid: string
     hasMnemonic: boolean
     mnemonicLocked: boolean
+    /** Locked, and the passphrase of the daemon's owner file unlocks it (no keychain; so after each daemon start). */
+    passphraseLocked?: boolean
     /** Seed-derived owner whose phrase this install cannot read (e.g. made by the daemon): restore, never mint. */
     restoreRequired: boolean
     backupConfirmed: boolean
@@ -692,14 +694,17 @@ export interface AdfApi {
     runtimeDelegation: { issuer: string; subject: string; role: string; issued_at: string; expires_at?: string; scope?: string; signature: string } | null
     runtimeDelegationValid: boolean
   }>
-  /** How Studio stores its own secrets in its settings file, in every mode; null when it holds none (no plain-text choice saved). */
+  /** How Studio stores its own secrets in its settings file; null when it holds none (no plain-text choice saved). */
   getStudioSecretStorage: () => Promise<SecretStorageView | null>
   /** Encrypt Studio's plain-text secrets with the keychain and save that choice, in one verified swap. */
   useKeyringForSecrets: () => Promise<{ success: boolean; encrypted?: number; error?: string }>
   revealOwnerMnemonic: () => Promise<{ mnemonic: string | null; reason?: string }>
   confirmOwnerBackup: () => Promise<{ success: boolean }>
-  /** `expectedOwnerDid`: restore only that owner (a different phrase is refused, not switched to). */
-  importOwnerMnemonic: (mnemonic: string, expectedOwnerDid?: string) => Promise<{ success: boolean; ownerDid?: string; restamped?: number; attested?: number; failures?: string[]; error?: string }>
+  /**
+   * `expectedOwnerDid`: restore only that owner (a different phrase is refused, not switched to).
+   * `passphrase`: of the daemon's owner file, asked for after `code` passphrase_required (no keychain there).
+   */
+  importOwnerMnemonic: (mnemonic: string, expectedOwnerDid?: string, passphrase?: string) => Promise<{ success: boolean; ownerDid?: string; restamped?: number; attested?: number; failures?: string[]; error?: string; code?: string }>
   getAgentAttestations: () => Promise<{ attestations: Array<{ issuer: string; subject: string; role: string; issued_at: string; expires_at?: string; scope?: string; signature: string }>; did?: string | null }>
   reissueAgentAttestations: () => Promise<{ success: boolean; attestations?: Array<{ issuer: string; subject: string; role: string; issued_at: string; expires_at?: string; scope?: string; signature: string }>; error?: string }>
 
@@ -795,11 +800,11 @@ export interface AdfApi {
   getBackendSettings: () => Promise<BackendSettingsView>
   setBackendSettings: (patch: BackendSettingsPatch) => Promise<BackendSettingsSaveResult>
   /**
-   * Quit and start Studio again, so a saved backend applies (design D9).
-   * `kind`: the restart main asked for after the daemon connection failed
-   * (the window first kept its unsaved editor text as recovery copies).
+   * Quit and start Studio again: the restart main asked for after the
+   * daemon connection failed (`stash-edits-and-reconnect`), once the window
+   * kept its unsaved editor text as recovery copies.
    */
-  restartStudio: (kind?: 'reconnect' | 'embedded-session') => Promise<void>
+  restartStudio: () => Promise<void>
 
   // Remote access (remote-access.md §7, §9.1). Host: Settings → Connections → Add → Share, and Devices.
   /** The host panel: the daemon's remote-access status, in local mode only. */
@@ -828,8 +833,6 @@ export interface AdfApi {
   listConnections: () => Promise<ConnectionsView>
   /** Open this computer's Studio in its browser using a single-use sign-in link. */
   openStudioInBrowser: () => Promise<{ success: true } | { success: false; error: string }>
-  /** This computer or Inside Studio (legacy): saved for the next launch; Studio does not restart (multi-runtime.md §7.2). */
-  useConnection: (id: string) => Promise<ConnectionResult>
   /** Add connection with a token; the code path is startRemotePairing. */
   addConnection: (request: ConnectionAddRequest) => Promise<ConnectionResult>
   /** Remove a saved connection (confirmed first in a native dialog). */

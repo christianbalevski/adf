@@ -16,7 +16,6 @@ import { dedupeToolDeclarations } from '../../shared/utils/tool-declarations'
 import type { McpClientManager } from '../services/mcp-client-manager'
 import type { ChannelAdapterManager, ChannelAdapterManagerEvents } from '../services/channel-adapter-manager'
 import type { CodeSandboxService } from './code-sandbox'
-import type { StreamBindingManager } from './stream-binding-manager'
 import type { TapManager } from './tap-manager'
 import type { SystemScopeHandler } from './system-scope-handler'
 import type { AdfCallHandler } from './adf-call-handler'
@@ -25,7 +24,7 @@ import type { AgentProfileName } from './agent-capability-profiles'
 import { AGENT_PROFILES, profileHasAsyncTeardown } from './agent-capability-profiles'
 import { AgentExecutor, timerTriggerText } from './agent-executor'
 import type { TaskCompletedFn } from './task-run'
-import { AgentSession } from './agent-session'
+import { AgentSession, contextInjectedEvent, type QueuedContextInjection } from './agent-session'
 import { TriggerEvaluator } from './trigger-evaluator'
 import { RuntimeGate } from './runtime-gate'
 import { currentResourceWriter, fileRevisionKey, inApiWrite, observeRevision } from './resource-revisions'
@@ -55,7 +54,7 @@ export type AgentLifecycleState =
   | 'stopped'
   | 'disposed'
 
-export type AgentStopMode = 'graceful' | 'immediate' | 'owner-off' | 'emergency'
+export type AgentStopMode = 'graceful' | 'immediate' | 'owner-off'
 
 export interface DispatchOptions {
   skipTriggerMessage?: boolean
@@ -63,14 +62,12 @@ export interface DispatchOptions {
 
 export interface AgentHostBindings {
   onEvent?: (event: AgentExecutionEvent) => void
-  onAdfEvent?: (event: { type: string; payload: unknown; timestamp: number }) => void
   onTriggerEvent?: (event: AgentExecutionEvent) => void
   onTriggerError?: (error: unknown, dispatch: AdfEventDispatch | AdfBatchDispatch) => void
   onStateOff?: () => void | Promise<void>
   beforeDispatch?: (dispatch: AdfEventDispatch | AdfBatchDispatch) => void | Promise<void>
   onConfigChanged?: (config: AgentConfig) => void | Promise<void>
   onAutostartChild?: (filePath: string) => Promise<boolean>
-  onAdapterInbound?: (adapterType: string, message: unknown, meta: unknown) => void
 }
 
 export interface HostAttachment {
@@ -100,8 +97,6 @@ function assertSyncProfileResources<P extends AgentProfileName>(
     ['MCP', options.mcpManager],
     ['adapters', options.adapterManager],
     ['compute', options.codeSandboxService],
-    ['stream bindings', options.streamBindingManager],
-    ['umbilical taps', options.tapManager],
   ] as const
   const configured = asyncSubsystems
     .filter(([, subsystem]) => subsystem != null)
@@ -123,7 +118,6 @@ export interface AssembleAgentOptions<P extends AgentProfileName> {
   config: AgentConfig
   provider: LLMProvider
   registry: ToolRegistry
-  session?: AgentSession
   restoreLoop?: boolean
   basePrompt?: string
   /** The host's live app system prompt (settings), read each turn; basePrompt is the start value. */
@@ -141,19 +135,14 @@ export interface AssembleAgentOptions<P extends AgentProfileName> {
   mcpManager?: McpClientManager | null
   adapterManager?: ChannelAdapterManager | null
   codeSandboxService?: CodeSandboxService | null
-  streamBindingManager?: StreamBindingManager | null
-  tapManager?: TapManager | null
   /**
    * Late-bound TapManager accessor. The shared umbilical lifecycle resource
    * creates its TapManager inside `start()` (taps must register before
-   * `agent.loaded` fires), so hosts using it cannot supply `tapManager`
-   * up-front — they expose it through this getter instead.
+   * `agent.loaded` fires), so the host cannot supply it up-front.
    */
   getTapManager?: () => TapManager | null
-  scratchDir?: string | null
   resources?: LifecycleResource[]
   host?: AgentHostBindings
-  ownsWorkspace?: boolean
   /**
    * App-level inputs this host applies on top of adf_config. When given, a
    * snapshot is written to adf_meta so the owner can inspect the config the
@@ -173,16 +162,11 @@ export interface AssembledAgentBase<P extends AgentProfileName> {
   readonly mcpManager: McpClientManager | null
   readonly adapterManager: ChannelAdapterManager | null
   readonly codeSandboxService: CodeSandboxService | null
-  readonly streamBindingManager: StreamBindingManager | null
   readonly tapManager: TapManager | null
-  readonly scratchDir: string | null
   /**
-   * This agent's side-loop runtimes (docs/design/agent-loops-mvp.md §6.1). It
-   * hangs off the assembled handle rather than any host, because the handle is
-   * what survives Studio's foreground/background transfer — a pool owned by
-   * `BackgroundManagedAgent` would be orphaned by exactly the transition that
-   * makes the loop tabs visible. Always present; empty for an agent with no
-   * declared loops, so `loop_manage` can create the first one.
+   * This agent's side-loop runtimes (docs/design/agent-loops-mvp.md §6.1).
+   * Always present; empty for an agent with no declared loops, so
+   * `loop_manage` can create the first one.
    */
   readonly loopPool: LoopPool
   getLifecycleState(): AgentLifecycleState
@@ -194,9 +178,9 @@ export interface AssembledAgentBase<P extends AgentProfileName> {
   dispatch(dispatch: AdfEventDispatch | AdfBatchDispatch, options?: DispatchOptions): Promise<void>
   /**
    * The uniform router (§6.2): `loop ?? 'main'` selects the executor. Every
-   * entry point — IPC invoke, runtime-service trigger/sendChat, the daemon, the
-   * attached host's trigger path — goes through here rather than special-casing
-   * loops, because any event type may target any loop.
+   * entry point — runtime-service trigger/sendChat, the trigger path — goes
+   * through here rather than special-casing loops, because any event type may
+   * target any loop.
    *
    * Rejects with a model/operator-readable error when the loop is unknown or
    * disabled. Callers that must not throw (timers, triggers) use
@@ -206,8 +190,8 @@ export interface AssembledAgentBase<P extends AgentProfileName> {
   dispatchStartup(options?: { hasUserMessage?: boolean }): Promise<boolean>
   /**
    * THE config-change choke point. Every path that changes this agent's config
-   * — `sys_update_config`, Studio's save (IPC DOC_SET_AGENT_CONFIG), the
-   * runtime service, the loop pool's own writes — must come through here.
+   * — `sys_update_config`, the runtime service (client saves), the loop pool's
+   * own writes — must come through here.
    *
    * Hand-rolling the fan-out instead (executor.updateConfig + friends) looks
    * equivalent and is not: it skips `loopPool.reconcile`, so side loops keep
@@ -317,9 +301,6 @@ export function assembleAgent<P extends AgentProfileName>(
     mcpManager = null,
     adapterManager = null,
     codeSandboxService = null,
-    streamBindingManager = null,
-    tapManager = null,
-    scratchDir = null,
   } = options
 
   const capabilities = AGENT_PROFILES[profile]
@@ -327,8 +308,8 @@ export function assembleAgent<P extends AgentProfileName>(
   // hand-edited .adf that pre-declares it would bind MAIN's executor to a side
   // loop's stream and turn on the side-loop guards for the host. Strip at load.
   stripLoopNameMarker(config)
-  const session = options.session ?? new AgentSession(workspace)
-  if (options.restoreLoop && session.getMessages().length === 0) session.restoreFromLoop()
+  const session = new AgentSession(workspace)
+  if (options.restoreLoop) session.restoreFromLoop()
 
   // Code-execution context must join the same live session as the executor.
   // `loop_inject` queues its messages here and the executor drains them only
@@ -414,7 +395,7 @@ export function assembleAgent<P extends AgentProfileName>(
   let startupTurnDispatched = false
   let loopAutostartFired = false
   const resources = options.resources ?? []
-  let ownsWorkspace = options.ownsWorkspace ?? true
+  let ownsWorkspace = true
   let resourcesStopped = false
   let wiringCleaned = false
   const hostBindings = (): AgentHostBindings[] => [integrationBindings, activeHost].filter(
@@ -456,13 +437,13 @@ export function assembleAgent<P extends AgentProfileName>(
     // executor call and disposing the executor underneath a late dispatch.
     const operation = (async () => {
       for (const bindings of hostBindings()) await bindings.beforeDispatch?.(dispatchValue)
-      // An idle-sweep release (or any external reset) can leave the in-memory
-      // session empty while the loop table holds full history. Starting a turn
+      // An external reset can leave the in-memory session empty while the loop
+      // table holds full history. Starting a turn
       // that way silently truncates the LLM context to post-reset messages, so
       // rehydrate at this choke point — every dispatch path shares it,
       // including hosts whose beforeDispatch does not rehydrate. System-scope
       // dispatches (lambda/timer handlers) never read the session; skipping
-      // them avoids release/rehydrate churn on lambda-heavy swept agents.
+      // them avoids needless rehydrates on lambda-heavy agents.
       if (dispatchValue.scope !== 'system' && session.getMessages().length === 0) session.restoreFromLoop()
       await executor.executeTurn(dispatchValue, dispatchOptions)
     })()
@@ -623,10 +604,9 @@ export function assembleAgent<P extends AgentProfileName>(
     //
     // README.md/document.md keep their own `document_updated` event, which also
     // carries the document store; re-emitting them here would double-update.
-    // Studio's own edits are skipped: the editor already holds that content, and
-    // echoing it back would fight the user's cursor mid-edit. Through the
-    // daemon (a client session's write, also `system:studio`) the event is
-    // kept: other clients follow it, and the daemon skips the writing session.
+    // A client session's write through the API (`system:studio` for Studio)
+    // raises the event: other clients follow it, and the daemon skips the
+    // writing session. A `system:studio` write outside the API raises none.
     if (
       change.operation !== 'deleted' &&
       change.content !== undefined &&
@@ -654,6 +634,11 @@ export function assembleAgent<P extends AgentProfileName>(
   // live session as a keyed context injection instead, exactly as the
   // agent-space loader's `loop_inject` did, now with runtime provenance.
   // Compaction / loop_clear re-snapshot the file the normal way.
+  // Host clients only: the umbilical gets no event, since this one carries the
+  // injected text.
+  const onContextInjected = (event: AgentExecutionEvent): void => {
+    for (const bindings of hostBindings()) bindings.onEvent?.(event)
+  }
   const onSkillRegistryChanged = (json: string): void => {
     if (state !== 'running') return
     const maxChars = Math.max(1, (executor.getConfig().limits?.max_tool_result_tokens ?? 16000) * 3)
@@ -682,31 +667,16 @@ export function assembleAgent<P extends AgentProfileName>(
       + ` | key=${SKILLS_REGISTRY_INJECT_KEY}] ${content}`
     try {
       const seq = workspace.appendToLoop('user', [{ type: 'text', text }])
-      session.queueContextInjection({
+      const injection: QueuedContextInjection = {
         role: 'user',
         text,
         category: SKILLS_REGISTRY_INJECT_KEY,
         origin: SKILL_INDEX_SOURCE,
         seq,
         key: SKILLS_REGISTRY_INJECT_KEY,
-      })
-      for (const bindings of hostBindings()) {
-        bindings.onAdfEvent?.({
-          type: 'context_injected',
-          payload: {
-            category: SKILLS_REGISTRY_INJECT_KEY,
-            origin: SKILL_INDEX_SOURCE,
-            key: SKILLS_REGISTRY_INJECT_KEY,
-            content: text,
-            delivery: 'next_boundary',
-            // Row already persisted — hand its seq over so the entry the chat
-            // panel appends live matches the rehydrated row (pagination cursor
-            // only; nothing renders it).
-            seq,
-          },
-          timestamp: Date.now(),
-        })
       }
+      session.queueContextInjection(injection)
+      onContextInjected(contextInjectedEvent(injection))
     } catch { /* a catalog update must never break the turn that triggered it */ }
   }
   workspace.setOnSkillRegistryChangedCallback(onSkillRegistryChanged)
@@ -735,9 +705,6 @@ export function assembleAgent<P extends AgentProfileName>(
   executor.onLlmCall = (data) => triggerEvaluator.onLlmCall(data)
 
   if (adfCallHandler) {
-    adfCallHandler.onEvent = (event) => {
-      for (const bindings of hostBindings()) bindings.onAdfEvent?.(event)
-    }
     adfCallHandler.onTaskCreated = onTaskCreated
     adfCallHandler.onTaskCompleted = onTaskCompleted
     adfCallHandler.onLambdaToolEndTurn = (tool, resultContent) => {
@@ -748,13 +715,14 @@ export function assembleAgent<P extends AgentProfileName>(
     adfCallHandler.requestProtectionApproval = (method, args, protection) =>
       executor.requestProtectionApproval(method, args, protection)
     adfCallHandler.onLlmCall = (data) => triggerEvaluator.onLlmCall(data)
+    adfCallHandler.onContextInjected = onContextInjected
   }
 
   // --- Side-loop pool (docs/design/agent-loops-mvp.md §6) ---------------------
   //
-  // Built here, once, for every host: Studio's foreground path, the background
-  // manager and the headless runtime all go through assembleAgent, so none of
-  // them can forget to attach it and none of them can attach a second one.
+  // Built here, once, for every host: the daemon's builder and the headless
+  // runtime both go through assembleAgent, so neither can forget to attach it
+  // or attach a second one.
   //
   // The pool reads the RAW host config, never main's executor copy.
   let rawConfig: AgentConfig = config
@@ -769,7 +737,7 @@ export function assembleAgent<P extends AgentProfileName>(
   const loopPool = new LoopPool({
     workspace,
     registry,
-    // Live, not captured: a host model change (Studio save, runtime service)
+    // Live, not captured: a host model change (a config save)
     // swaps main's provider on the executor, and every loop without its own
     // model override must follow it.
     getProvider: mainProvider,
@@ -791,9 +759,6 @@ export function assembleAgent<P extends AgentProfileName>(
     },
     onLoopEvent: (event) => {
       for (const bindings of hostBindings()) bindings.onEvent?.(event)
-    },
-    onLoopAdfEvent: (event) => {
-      for (const bindings of hostBindings()) bindings.onAdfEvent?.(event)
     },
     onTaskCreated,
     resolveHilTask: resolveAgentHilTask,
@@ -918,10 +883,6 @@ export function assembleAgent<P extends AgentProfileName>(
       }
     }
     loopPool.reconcile(updatedConfig)
-    if (streamBindingManager) {
-      void applyConfigSection(workspace, 'stream_bind', () =>
-        streamBindingManager.applyConfig(updatedConfig.stream_bind, updatedConfig.stream_bindings ?? []))
-    }
     for (const resource of resources) {
       if (resource.applyConfig) void applyConfigSection(workspace, resource.name, () => resource.applyConfig!(updatedConfig))
     }
@@ -953,7 +914,7 @@ export function assembleAgent<P extends AgentProfileName>(
     registry.register(shellTool)
   }
   // The shell gate reads config through the executor, which EVERY config
-  // fan-out site (sys_update_config, IPC handlers, background manager, ...)
+  // fan-out site (sys_update_config, loop_manage, client saves, ...)
   // already updates via executor.updateConfig(). Re-point on every assembly so
   // a shell reused from a prior registry lifetime tracks THIS executor, never
   // a stale snapshot — otherwise enabled tools exit 126 in the shell.
@@ -984,7 +945,6 @@ export function assembleAgent<P extends AgentProfileName>(
       // Catch-up drain: only the last message of the backlog wakes the agent.
       skipAgentScope: inboundMeta.agentWake === false,
     })
-    for (const bindings of hostBindings()) bindings.onAdapterInbound?.(adapterType, message, inboundMeta)
   }
   if (adapterManager) {
     adapterManager.on('inbound', onAdapterInbound)
@@ -1017,13 +977,13 @@ export function assembleAgent<P extends AgentProfileName>(
     executor.onTaskCompleted = undefined
     executor.onLlmCall = undefined
     if (adfCallHandler) {
-      adfCallHandler.onEvent = undefined
       adfCallHandler.onTaskCreated = undefined
       adfCallHandler.onTaskCompleted = undefined
       adfCallHandler.onLambdaToolEndTurn = undefined
       adfCallHandler.onHilApproved = undefined
       adfCallHandler.requestProtectionApproval = undefined
       adfCallHandler.onLlmCall = undefined
+      adfCallHandler.onContextInjected = undefined
     }
     // Registry-resident tools (shell, sys_update_config, sys_create_adf) can
     // be REUSED by a newer assembly on the same registry, which re-points
@@ -1167,7 +1127,7 @@ export function assembleAgent<P extends AgentProfileName>(
       if (pendingStart) {
         try { await pendingStart } catch { /* startup rollback preserves its own error */ }
       }
-      const immediate = mode === 'immediate' || mode === 'owner-off' || mode === 'emergency'
+      const immediate = mode === 'immediate' || mode === 'owner-off'
       if (!immediate) await waitForTrackedDispatches(graceMs)
       await teardown()
       if (getLifecycleState() !== 'disposed') state = 'stopped'
@@ -1199,9 +1159,7 @@ export function assembleAgent<P extends AgentProfileName>(
     mcpManager,
     adapterManager,
     codeSandboxService,
-    streamBindingManager,
-    get tapManager() { return options.getTapManager?.() ?? tapManager },
-    scratchDir,
+    get tapManager() { return options.getTapManager?.() ?? null },
     loopPool,
     getLifecycleState,
     hasInFlightDispatch: () => inFlight.size > 0,

@@ -13,8 +13,8 @@
  *   to its loopback listener, handing requests and WebSocket upgrades to
  *   the same Fastify instance. No wildcard bind.
  *
- * Electron-free; Studio main (embedded mesh, the Networking status line)
- * and the daemon (its mesh) use the same rule.
+ * Electron-free; Studio main (the Networking status line) and the daemon
+ * (its mesh and remote access) use the same rule.
  */
 
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'

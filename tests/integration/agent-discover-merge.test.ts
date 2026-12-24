@@ -94,7 +94,6 @@ async function standUpRuntime(handle: string, port: number): Promise<RuntimeFixt
     agent.workspace.getAgentConfig(),
     agent.registry,
     agent.workspace,
-    agent.session,
     agent.executor
   )
 

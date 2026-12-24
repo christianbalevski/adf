@@ -38,7 +38,7 @@ import { flagParam, badRequest } from './route-helpers'
 export function registerDashboardRoutes(server: FastifyInstance, ctx: DaemonRouteContext): void {
   const settings = ctx.options.settingsStore
   const providers = (): ProviderConfig[] => (settings?.get('providers') as ProviderConfig[] | undefined) ?? []
-  const checks = new ProviderChecks({ isEnabled: () => settings?.get('providerChecksEnabled') !== false })
+  const checks = new ProviderChecks({ isEnabled: () => settings?.get('providerChecksEnabled') !== false, keyStatus: (p) => settings?.providerKeyStatus?.(p) })
 
   // mtime-keyed peek cache: an unchanged agent file is never reopened. The
   // stat is async and the scan yields after every file, so the first scan of

@@ -105,19 +105,22 @@ jobs:
           node node_modules/electron/install.js
           xvfb-run -a npm run bench:studio -- --no-sandbox
 
-  # Build on each target OS and compare the embedded runtime with the bundled
-  # daemon running under Electron-as-Node, as it does in packaged Studio.
-  # Both sides load better-sqlite3 under Electron's Node runtime. The harness
+  # Build on each target OS and compare the bundled daemon with the committed
+  # recordings. It runs under Electron-as-Node, as in packaged Studio, and
+  # loads better-sqlite3 under Electron's Node runtime. The harness
   # uses a test keychain. The release workflow explains the Windows runner pin.
   # macOS also runs the full Node suite and packaged smoke test on this runner,
   # sharing the build and avoiding a second macOS runner allocation.
   daemon-parity:
+    name: daemon-parity (${{ matrix.os == 'macos-15' && github.event_name == 'pull_request' && 'macos-15-intel' || matrix.os }})
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2022, ubuntu-latest, macos-15]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # PRs exercise Intel macOS while hosted Apple Silicon runners are capacity
+    # constrained. Pushes to main and release packaging still use Apple Silicon.
+    runs-on: ${{ matrix.os == 'macos-15' && github.event_name == 'pull_request' && 'macos-15-intel' || matrix.os }}
+    timeout-minutes: ${{ matrix.os == 'macos-15' && 70 || 45 }}
 
     steps:
       - uses: actions/checkout@v5
@@ -135,7 +138,7 @@ jobs:
             ~/AppData/Local/electron/Cache
             ~/.cache/electron
             ~/Library/Caches/electron
-          key: electron-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+          key: electron-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('package-lock.json') }}
 
       - name: Install dependencies
         id: install
@@ -145,11 +148,18 @@ jobs:
         if: runner.os == 'Windows'
         run: npx vitest run tests/unit/services/warm-firecracker.test.ts tests/unit/services/isolated-compute.test.ts tests/unit/services/podman-image.test.ts tests/unit/tools/compute-exec-live-config.test.ts tests/unit/tools/fs-transfer-async.test.ts tests/unit/services/container-routing.test.ts
 
+      # Keep timer bursts and loopback latency measurements free from
+      # competing suites on hosted Intel Macs. The assertions are unchanged.
       - name: Node tests (macOS)
         if: runner.os == 'macOS'
         env:
           PARITY_EXCLUDE: '1'
-        run: npm test
+        run: |
+          if [[ "$RUNNER_ARCH" == X64 ]]; then
+            npm test -- --maxWorkers=1 --testTimeout=30000 --hookTimeout=30000
+          else
+            npm test
+          fi
 
       - name: Install Electron
         id: electron

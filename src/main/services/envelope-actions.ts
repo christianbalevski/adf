@@ -30,7 +30,7 @@ export type EnvelopeOwnerIdentity = Pick<
 type EnvelopeName = 'identity' | 'credentials'
 
 /** Owner + operator attestations for the file's DID. Failures are logged, never thrown. */
-export function issueAttestationsFor(workspace: AdfWorkspace, svc: EnvelopeOwnerIdentity): void {
+function issueAttestationsFor(workspace: AdfWorkspace, svc: EnvelopeOwnerIdentity): void {
   try {
     issueOwnerAttestation(workspace, {
       ownerDid: svc.getOwnerDid(),

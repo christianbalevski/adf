@@ -1,7 +1,6 @@
-import { BACKEND_ENV_OVERRIDE } from '../backend-config'
 import { REMOTE_WAITING_PREFIX } from './remote/connector'
 
-export const RECOVERY_HINT = `To run agents in Studio instead, choose Inside Studio (legacy) in Settings → Connections (it applies at the next launch), or start Studio with ${BACKEND_ENV_OVERRIDE}=embedded for one session (sign-ins and the runtime identity then stay with the daemon).`
+export const RECOVERY_HINT = 'The daemon log says why it did not start or answer (Help → Open Daemon Log).'
 
 /**
  * The one notification while Studio waits for an unreachable remote daemon,
