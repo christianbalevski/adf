@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach } from 'vitest'
 import { SysUpdateConfigTool } from '../../../src/main/tools/built-in/sys-update-config.tool'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
@@ -1188,5 +1188,27 @@ describe('owner grants and self-managed compute', () => {
     config.locked_fields = ['compute']
     expect((await tool.execute({ ...op, value: 'lab#logs:/logs' }, mockWorkspace(config))).isError).toBe(true)
     expect(config.compute?.allowed_targets).toEqual(['isolated', 'lab', 'lab#reports:/data'])
+  })
+})
+
+describe('prototype keys', () => {
+  afterEach(() => { for (const key of ['host_access', '_authorized']) delete (Object.prototype as Record<string, unknown>)[key] })
+
+  it.each([
+    { path: 'model.__proto__.host_access', value: true },
+    { path: 'model.__proto__._authorized', value: true },
+    { path: 'compute.constructor.prototype.host_access', value: true },
+    { path: 'model.__proto__.host_access', action: 'append', value: 'x' },
+    { path: 'model.__proto__.host_access', action: 'remove', index: 0 },
+    { path: 'model', value: JSON.parse('{"nested":[{"__proto__":{"host_access":true}}]}') },
+    { path: 'compute', value: '{"enabled":false,"__proto__":{"host_access":true}}' },
+  ])('refuses $path ($action) and leaves every other object alone', async (input) => {
+    const config = makeConfig({ compute: { enabled: false } })
+    const before = JSON.stringify(config)
+    const result = await new SysUpdateConfigTool().execute(input, mockWorkspace(config))
+    expect(result.content).toContain('cannot be used in a configuration path or value')
+    expect(({} as Record<string, unknown>).host_access).toBeUndefined()
+    expect(({} as Record<string, unknown>)._authorized).toBeUndefined()
+    expect(JSON.stringify(config)).toBe(before)
   })
 })

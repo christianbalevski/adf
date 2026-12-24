@@ -1,4 +1,5 @@
 import { targetRegistration } from '../../../shared/utils/compute-targets'
+import { UNSAFE_KEYS, findUnsafeKey } from '../../../shared/utils/unsafe-keys'
 import { BUILT_IN_COMPUTE_TARGETS } from '../../../shared/types/compute.types'
 import { parseLambdaRef } from '../../../shared/utils/agent-commands'
 import { z } from 'zod'
@@ -215,6 +216,11 @@ export class SysUpdateConfigTool implements Tool {
       const { path, value, index } = parsed.data
       const action = parsed.data.action ?? 'set'
       const segments = this.parsePath(path)
+
+      // Before anything walks the path: these keys would write to a prototype
+      // shared by every agent, past the locks and the rollback below.
+      const unsafe = segments.map(String).find(seg => UNSAFE_KEYS.has(seg)) ?? findUnsafeKey(value)
+      if (unsafe) return this.err(`'${unsafe}' cannot be used in a configuration path or value.`)
 
       if (!isAuthorized && segments[0] === 'commands' && segments[segments.length - 1] === 'locked' && value === true) {
         return this.err('Only the owner can lock a command.')
