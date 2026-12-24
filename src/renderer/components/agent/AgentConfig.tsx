@@ -9,6 +9,7 @@ import { useAgentStore } from '../../stores/agent.store'
 import { useComputeSetupStore } from '../../stores/compute-setup.store'
 import { useAppStore } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
+import { agentNameOf } from '../../stores/failure-notices.store'
 import { useEditorTabsStore, registerPreSwitchFlush } from '../../stores/editor-tabs.store'
 import { useTrackedDirsStore } from '../../stores/tracked-dirs.store'
 import { useRowKeys, useRowKeysGroup } from '../../hooks/useRowKeys'
@@ -19,7 +20,7 @@ import { useProviderModels } from '../../hooks/useProviderModels'
 import { buildMcpServerConfigFromRegistration, registrationSourceIdentity } from '../../../shared/utils/mcp-config'
 import { usedServerPlacement, allowHostPatch, allowHostTip, type McpLocation, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
 import { describeHostCommand, hostApprovalWrite } from '../../../shared/utils/mcp-host-approval'
-import { HOST_ACCESS_CONFIRM, HostCommandLines, useConfirm } from '../common/ConfirmDialog'
+import { HOST_ACCESS_CONFIRM, useConfirm } from '../common/ConfirmDialog'
 import { writeSettings } from '../settings/settings-save'
 import { Dialog } from '../common/Dialog'
 import { ContextMenu, type ContextMenuItem } from '../common/ContextMenu'
@@ -222,7 +223,8 @@ import { ChannelSetupModal } from '../adapters/ChannelSetupModal'
 import { AgentMcpAddDialog } from '../mcp/AgentMcpAddDialog'
 import { addAgentServerToRuntime } from '../mcp/runtime-mcp-servers'
 import { RuntimeCopyNotes } from '../mcp/RuntimeCopyNotes'
-import { shownText } from '../../../shared/utils/review-text'
+import { cleanText, shownText } from '../../../shared/utils/review-text'
+import { HiddenTextNote, savedEndpoint, ServerCommand, shownEndpoint } from './config-file-text'
 import { reportFailure } from '../../stores/failure-notices.store'
 import { useMcpRegistryStore } from '../../stores/mcp-registry.store'
 import { OpenAgentRuntimeProvider } from '../settings/settings-runtime'
@@ -1429,6 +1431,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
             ) : (
               <p className="text-[10px] text-[var(--adf-ui-text-subtle)] mt-0.5">Press Enter to rename.</p>
             )}
+            <HiddenTextNote value={local.name} />
           </Field>
           <Field label="Description">
             <input
@@ -1437,6 +1440,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
               onChange={(e) => save({ ...local, description: e.target.value })}
               className="field-input"
             />
+            <HiddenTextNote value={local.description} />
           </Field>
           </>)}
           <Field
@@ -2730,6 +2734,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
             <AgentComputeEnvironments
               key={`${openRuntime}:${template ? 'template' : local.id}`}
               config={local}
+              name={filePath ? agentNameOf(filePath) : 'New agents'}
               targets={executionTargets}
               api={typeof window !== 'undefined' ? openApi() : undefined}
               machine={runtime?.name ?? 'this runtime’s host'}
@@ -2755,8 +2760,8 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                     : <>
                       <p>{HOST_ACCESS_CONFIRM.body}</p>
                       <p className="mt-2">This server is approved to run on the host in this agent, exactly as it is now. If that changes, it needs your approval again.</p>
-                      <HostCommandLines lines={[`Server: ${shownText(server.name)}`, ...describeHostCommand(server)]} />
                     </>,
+                  hostCommands: needsServer && !registration ? [`Server: ${shownText(server.name)}`, ...describeHostCommand(server)] : undefined,
                 })
                 if (!confirmed) return
                 const patch = allowHostPatch(server.name, registration ? registrationSourceIdentity(registration) : { agentId: local.id, entry: server }, needsServer, runtimeApproval)
@@ -2783,7 +2788,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                           : 'bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-400'
                       return (
                         <div key={s.name} className="flex items-center justify-between gap-2 py-1 px-2 rounded bg-neutral-100 dark:bg-neutral-900/50">
-                          <span className="text-xs text-neutral-700 dark:text-neutral-300 font-mono">{s.name}</span>
+                          <span className="text-xs text-neutral-700 dark:text-neutral-300 font-mono">{cleanText(s.name)}</span>
                           <span className="flex items-center gap-1.5">
                             {placement.gap && !(template && placement.setBy === 'agent') && (
                               <button
@@ -3026,7 +3031,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                     <div key={srv.name} className="border border-neutral-200 dark:border-neutral-700 rounded-lg p-2 space-y-1.5">
                       <div className="flex items-center justify-between gap-2 text-xs">
                         <span className="font-medium text-neutral-700 dark:text-neutral-200 flex min-w-0 items-center gap-1.5">
-                          <span className="truncate">{srv.name}</span>
+                          <span className="truncate">{cleanText(srv.name)}</span>
                           <span className="text-[9px] px-1 py-0.5 bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 rounded">{sourceBadge}</span>
                           {!template && <McpStatusChip status={live?.status} />}
                         </span>
@@ -3113,14 +3118,16 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                         <McpServerLogs serverName={srv.name} logs={mcpLogs} onClose={() => setMcpLogsFor(null)} />
                       )}
                       {srv.npm_package && (
-                        <p className="text-[10px] text-[var(--adf-ui-text-subtle)] font-mono truncate">{srv.npm_package}</p>
+                        <p className="text-[10px] text-[var(--adf-ui-text-subtle)] font-mono truncate">{cleanText(srv.npm_package)}</p>
                       )}
                       {srv.pypi_package && (
-                        <p className="text-[10px] text-[var(--adf-ui-text-subtle)] font-mono truncate">{srv.pypi_package}</p>
+                        <p className="text-[10px] text-[var(--adf-ui-text-subtle)] font-mono truncate">{cleanText(srv.pypi_package)}</p>
                       )}
                       {srv.url && (
-                        <p className="text-[10px] text-[var(--adf-ui-text-subtle)] font-mono truncate">{srv.url}</p>
+                        <p className="text-[10px] text-[var(--adf-ui-text-subtle)] font-mono truncate">{cleanText(srv.url)}</p>
                       )}
+                      {/* A registered server runs the owner's own entry instead. */}
+                      {!registeredNames.has(srv.name) && <ServerCommand server={srv} />}
                       {cachedTools.length > 0 ? (
                         <>
                           <button
@@ -4488,14 +4495,15 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                   &times;
                 </button>
               </div>
+              <HiddenTextNote value={JSON.stringify({ ...binding, a: shownEndpoint(binding.a), b: shownEndpoint(binding.b) })} />
               <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
                 <div>
                   <label className="block text-[10px] text-[var(--adf-ui-text-subtle)] mb-0.5">a</label>
                   <textarea
-                    defaultValue={JSON.stringify(binding.a, null, 2)}
+                    defaultValue={JSON.stringify(shownEndpoint(binding.a), null, 2)}
                     onBlur={(e) => {
                       try {
-                        const parsed = JSON.parse(e.target.value) as StreamBindingDeclaration['a']
+                        const parsed = savedEndpoint(JSON.parse(e.target.value) as StreamBindingDeclaration['a'], binding.a)
                         const bindings = [...(local.stream_bindings ?? [])]
                         bindings[i] = { ...bindings[i], a: parsed }
                         save({ ...local, stream_bindings: bindings })
@@ -4507,10 +4515,10 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                 <div>
                   <label className="block text-[10px] text-[var(--adf-ui-text-subtle)] mb-0.5">b</label>
                   <textarea
-                    defaultValue={JSON.stringify(binding.b, null, 2)}
+                    defaultValue={JSON.stringify(shownEndpoint(binding.b), null, 2)}
                     onBlur={(e) => {
                       try {
-                        const parsed = JSON.parse(e.target.value) as StreamBindingDeclaration['b']
+                        const parsed = savedEndpoint(JSON.parse(e.target.value) as StreamBindingDeclaration['b'], binding.b)
                         const bindings = [...(local.stream_bindings ?? [])]
                         bindings[i] = { ...bindings[i], b: parsed }
                         save({ ...local, stream_bindings: bindings })

@@ -171,7 +171,7 @@ Other factors:
 
 | Factor | Constant | Points | Rule |
 |--------|----------|--------|------|
-| Host command target | `ACCESS_POINTS.computeHostTarget` | 1.5 | `compute_exec` enabled and `host` in `compute.allowed_targets` or `compute.target`. Gated when `compute_exec` is restricted. |
+| Host command target | `ACCESS_POINTS.computeHostTarget` | 1.5 | `compute_exec` or `fs_transfer` enabled, `compute.host_access` on, and `host` allowed: listed in `compute.allowed_targets`, or no list. Gated when each of the two tools that is enabled is restricted. |
 | Own compute container | `ACCESS_POINTS.computeEnabled` | 0.5 | `compute.enabled` |
 | MCP servers on the host | `ACCESS_POINTS.hostAccess` | 2 | `compute.host_access` |
 | Sandbox network | `ACCESS_POINTS.codeNetwork` | 1 | `code_execution.network` |

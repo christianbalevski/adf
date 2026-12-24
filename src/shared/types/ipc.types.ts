@@ -656,6 +656,8 @@ export interface ApprovalMeta {
   reason: ApprovalReason
   /** Present when reason === 'protection'. */
   protection?: ProtectionDenial
+  /** Where a restricted call would run, in the owner's words (Tool.approvalSubject). */
+  description?: string
   /** False when the tool declaration is locked or the approval is protection-triggered. */
   canAlwaysApprove: boolean
   /** Human-readable reason shown as tooltip when canAlwaysApprove is false. */
@@ -736,6 +738,8 @@ export interface PendingNotification {
   /** Approvals only: 'restricted' tool gate vs 'protection' override. */
   reason?: ApprovalReason
   protection?: ProtectionDenial
+  /** See ApprovalMeta.description. */
+  description?: string
   /** False when the tool declaration or the target is locked. */
   canAlwaysApprove?: boolean
   alwaysApproveBlockedReason?: string
@@ -1211,6 +1215,9 @@ export interface ReviewComputeTarget {
   detail: string
 }
 
+/** A variable that an agent file sets for a program on this computer. `value` is absent when it is a secret (isSecretEnv) or is stored in the file's identity. */
+export interface HostProgramVariable { name: string; value?: string }
+
 export interface AgentConfigSummary {
   name: string
   description: string
@@ -1222,7 +1229,9 @@ export interface AgentConfigSummary {
   computeTargets?: ReviewComputeTarget[]
   autostart: boolean
   tools: { name: string; enabled: boolean; notable: boolean }[]
-  mcpServers: { name: string; npmPackage?: string; pypiPackage?: string; transport?: 'stdio' | 'http'; runLocation?: 'host' | 'shared'; /** Where it runs with this runtime's settings; absent when not checked. */ runsOn?: 'host' | 'container' | 'remote'; /** The owner registered a server with this name: it runs instead of the file's. */ registered?: true }[]
+  mcpServers: { name: string; npmPackage?: string; pypiPackage?: string; transport?: 'stdio' | 'http'; runLocation?: 'host' | 'shared'; /** Where it runs with this runtime's settings; absent when not checked. */ runsOn?: 'host' | 'container' | 'remote'; /** The file asks for the host, and that needs the owner's approval of what the server runs, which it does not have. */ needsHostApproval?: true; /** The owner registered a server with this name: it runs instead of the file's. */ registered?: true; /** The program and arguments the file starts on this computer. Absent when it runs elsewhere or is registered. Raw text from the file: show it with hostCommands (review-mcp.ts). */ command?: string[]; /** The variables the file sets for that program. */ env?: HostProgramVariable[] }[]
+  /** Stream bindings of the file that start a program on this computer. Absent when there is none. */
+  hostBindings?: { id: string; command: string[]; cwd?: string; env?: HostProgramVariable[] }[]
   triggers: { type: string; enabled: boolean; targetCount: number }[]
   codeExecution: boolean
   messaging: { mode: string }

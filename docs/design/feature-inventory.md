@@ -416,7 +416,7 @@ Grouped by area, then category.
 - **fs_write** — Unified write/edit/append tool with `mode`; batch atomic edits via `edits[]`; base64 binary writes.
 - **fs_list** — List VFS files, optionally filtered by `prefix`.
 - **fs_delete** — Delete a file; blocked by `read_only`/`no_delete` protection unless called from authorized code.
-- **fs_transfer** — Move files between VFS and a compute environment (`vfs`, `isolated`, `shared`, `host`).
+- **fs_transfer** — Copy files between VFS and a compute target (`vfs`, `isolated`, `shared`, `host`, or an assigned external target by name).
 
 ### Database Tools
 - **db_query** — Read-only SELECT on `local_*`/`adf_loop`/`adf_inbox`/etc.; 500-row cap, `_full: true` bypass in code.
@@ -464,7 +464,7 @@ Grouped by area, then category.
 
 ### Compute Tools
 - **compute_exec** — Run a shell command in an authorized compute environment (`isolated`/`shared`/external/`host`); `restricted: true` by default.
-- **fs_transfer (compute)** — Transfer files between VFS and `isolated`/`shared`/`host` compute workspaces.
+- **fs_transfer (compute)** — Copy files between VFS and `isolated`/`shared`/external/`host` working directories; follows `compute.allowed_targets`; external targets need `compute_exec` enabled, and one approval per transfer while it is restricted.
 
 ### Timer Tools
 - **sys_set_timer** — Create once/interval/cron timers with `scope`, optional `lambda`, `warm` sandbox persistence.

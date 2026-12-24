@@ -58,6 +58,7 @@ import type {
   PowerStat,
   StatFactor
 } from '../types/agent-vitals.types'
+import { commandTargets, POLICY_DEFAULTS } from './compute-policy'
 
 // =============================================================================
 // Level curve
@@ -141,7 +142,7 @@ export const ACCESS_TOOL_POINTS: Record<string, { points: number; label: string 
   adf_shell: { points: 0.5, label: 'Runs shell commands in its workspace' },
   ws_connect: { points: 0.5, label: 'Opens WebSocket connections' },
   stream_bind: { points: 0.5, label: 'Binds network streams' },
-  fs_transfer: { points: 0.5, label: 'Transfers files to other agents' },
+  fs_transfer: { points: 0.5, label: 'Copies files to and from compute targets' },
   mcp_install: { points: 1, label: 'Installs MCP servers' },
   compute_exec: { points: 1, label: 'Runs commands on compute targets' }
 }
@@ -334,13 +335,19 @@ export function scoreAccess(inputs: AgentPowerInputs): PowerStat {
     })
   }
 
+  // Without host access the runtime refuses the host target, listed or not.
   const exec = tools.get('compute_exec')
-  if (exec && inputs.compute.allowedTargets.includes('host')) {
+  const hostTools = [exec, tools.get('fs_transfer')].filter((t) => t !== undefined)
+  if (hostTools.length > 0 && inputs.compute.hostAccess && inputs.compute.allowedTargets.includes('host')) {
+    // One tool that needs no approval is enough to reach the host.
+    const gated = hostTools.every((t) => t.restricted)
     factors.push({
       id: 'compute:host_target',
-      label: 'Runs commands on the host machine',
+      label: !exec ? 'Copies files to and from its host workspace'
+        : exec.restricted && !gated ? 'Copies files to and from its host workspace, and runs commands on the host with approval'
+          : 'Runs commands on the host machine',
       points: ACCESS_POINTS.computeHostTarget,
-      gated: exec.restricted,
+      gated,
       configPath: 'compute.allowed_targets'
     })
   }
@@ -780,8 +787,8 @@ export function powerInputsFromConfig(config: Partial<AgentConfig>, tables: Powe
   const adapters = Object.entries(config.adapters ?? {})
     .filter(([, a]) => a?.enabled)
     .map(([type, a]) => ({ type, restrictedDm: a.policy?.dm === 'allowlist' || a.policy?.dm === 'none' }))
-  const allowedTargets = [...(config.compute?.allowed_targets ?? [])]
-  if (config.compute?.target && !allowedTargets.includes(config.compute.target)) allowedTargets.push(config.compute.target)
+  // The runtime's rule, defaults included. The policy only decides 'isolated', which is not scored.
+  const allowedTargets = commandTargets(config.compute, POLICY_DEFAULTS)
 
   return {
     tools: (config.tools ?? []).map((t) => ({ name: t.name, enabled: !!t.enabled, restricted: !!t.restricted })),

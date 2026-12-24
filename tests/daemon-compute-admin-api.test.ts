@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDaemonHttpApi, type DaemonHttpApiOptions } from '../src/main/daemon/http-api'
 import { FileSettingsStore } from '../src/main/daemon/file-settings-store'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
+import { RuntimeGate } from '../src/main/runtime/runtime-gate'
 import { getComputeBrowserInfo } from '../src/main/services/compute-browser-info'
 
 const cleanups: Array<() => Promise<unknown> | unknown> = []
@@ -57,6 +58,64 @@ describe('compute gap routes', () => {
     const target = { id: 't1', engine: 'docker', container: 'dev' }
     expect((await server.inject({ method: 'POST', url: '/compute/execution-targets/test', payload: target })).json()).toEqual({ success: true, engine: 'docker', version: '27.0' })
     expect(probe).toHaveBeenCalledWith(target)
+  })
+})
+
+describe('POST /agents/:id/compute/transfer', () => {
+  type Transfer = NonNullable<NonNullable<DaemonHttpApiOptions['routes']>['computeTransfer']>
+
+  async function withAgent(computeTransfer?: Transfer) {
+    const { MockLLMProvider } = await import('../src/main/runtime/headless')
+    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const ref = runtime.createAgent({ name: 'research', provider: new MockLLMProvider() })
+    const server = createDaemonHttpApi(runtime, {
+      computeService: fakeCompute(), routes: { ...(computeTransfer && { computeTransfer }) },
+      settingsStore: { get: key => key === 'compute' ? { executionTargets: [
+        { kind: 'local-container', engine: 'docker', containerRef: 'box', workdir: '/w', name: 'Box', id: 'target-box' },
+      ] } : undefined },
+    })
+    cleanups.push(() => RuntimeGate._resetForTests(), () => runtime.shutdownAll(), () => server.close())
+    const post = (payload: object | undefined, id = ref.id) => server.inject({ method: 'POST', url: '/agents/' + id + '/compute/transfer', ...(payload && { payload }) })
+    return { ref, server, post }
+  }
+
+  it('runs the injected copy for the resolved agent and answers its result', async () => {
+    const transfer = vi.fn<Transfer>(async () => ({ content: JSON.stringify({ from: 'vfs', dest_path: 'b' }), isError: false }))
+    const { ref, post } = await withAgent(transfer)
+    const res = await post({ from: 'vfs', to: 'docker-box', path: 'a', save_as: 'b', _authorized: true }, 'research')
+    expect(res.json()).toEqual({ success: true, transfer: { from: 'vfs', dest_path: 'b' } })
+    // Only the four named fields: a caller cannot set the tool's internal flags.
+    expect(transfer.mock.calls).toEqual([[ref.id, { from: 'vfs', to: 'docker-box', path: 'a', save_as: 'b' }, { signal: expect.any(AbortSignal) }]])
+  })
+
+  it('answers the tool’s refusal, and the reason when the copy throws', async () => {
+    const refused = await withAgent(async () => ({ content: 'host is not allowed', isError: true }))
+    expect((await refused.post({ from: 'vfs', to: 'host', path: 'a' })).json()).toEqual({ success: false, error: 'host is not allowed' })
+    const thrown = await withAgent(async () => { throw new Error('disk full') })
+    const res = await thrown.post({ from: 'vfs', to: 'host', path: 'a' })
+    expect([res.statusCode, res.json().error]).toEqual([200, 'disk full'])
+  })
+
+  it('answers 400, 404 and 503 without copying', async () => {
+    const transfer = vi.fn<Transfer>(async () => ({ content: '{}', isError: false }))
+    const { post } = await withAgent(transfer)
+    const good = { from: 'vfs', to: 'host', path: 'a' }
+    for (const bad of [undefined, {}, { ...good, path: '' }, { ...good, from: 1 }, { ...good, save_as: '' }, { ...good, save_as: 5 }]) {
+      expect((await post(bad)).statusCode, JSON.stringify(bad)).toBe(400)
+    }
+    expect((await post(good, 'nobody')).statusCode).toBe(404)
+    expect(transfer).not.toHaveBeenCalled()
+    expect((await (await withAgent()).post(good)).statusCode).toBe(503)
+  })
+
+  it('is what adf compute cp calls', async () => {
+    const { runCompute } = await import('../src/main/cli/compute')
+    const transfer = vi.fn<Transfer>(async () => ({ content: '{"dest_path":"in/a.md"}', isError: false }))
+    const { ref, server } = await withAgent(transfer)
+    const result = await runCompute(['cp', 'research', 'vfs:a.md', 'Box:in/'], async (method, url, body) =>
+      (await server.inject({ method, url, ...(body !== undefined && { payload: body as object }) })).json())
+    expect(result).toEqual({ transfer: { dest_path: 'in/a.md' } })
+    expect(transfer).toHaveBeenCalledWith(ref.id, { from: 'vfs', to: 'docker-box', path: 'a.md', save_as: 'in/a.md' }, expect.anything())
   })
 })
 
@@ -164,7 +223,7 @@ it('round trips an agent assignment through the terminal and daemon config revis
   await runCompute(['agent', ref.id, 'targets=shared,target-stable'], request)
   const assigned = runtime.getAgentConfig(ref.id)
   await runtime.setAgentConfig(ref.id, { ...assigned.config, compute: { enabled: false, allowed_targets: ['target-stable', 'target-stable#logs:/logs'] } }, { baseRevision: assigned.revision })
-  await runCompute(['agent', ref.id, 'targets=shared,logs'], request)
+  await runCompute(['agent', ref.id, 'targets=shared,ssh-lab--logs'], request)
   expect(runtime.getAgentConfig(ref.id).config.compute?.allowed_targets).toEqual(['shared', 'target-stable', 'target-stable#logs:/logs'])
 
   // The private MCP workspace and a host grant can exist independently of command routing.

@@ -19,6 +19,7 @@ import { useAdfFile } from './hooks/useAdfFile'
 import { useTrackedDirs } from './hooks/useTrackedDirs'
 import { isAgentAvatarMode } from './components/orbital/agent-avatar'
 import { RemotePickerHost } from './components/common/RemotePickerDialog'
+import { ComputeReviewHost } from './components/settings/compute-review'
 import { useAgentStore } from './stores/agent.store'
 import { reportFailure, agentNameOf } from './stores/failure-notices.store'
 import { agentWindowFile, agentWindowsAvailable, isAgentWindow, openAgentWindow, windowRuntime } from './utils/window-kind'
@@ -402,6 +403,7 @@ export default function App() {
     <ErrorBoundary>
       <AppShell />
       <RemotePickerHost />
+      <ComputeReviewHost />
       <AgentSwitcher />
       <KeyboardShortcutsDialog />
     </ErrorBoundary>

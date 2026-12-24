@@ -533,8 +533,10 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
       case 'tool_approval_request': {
         const payload = event.payload as ToolApprovalRequestPayload
         const approvalMeta = {
+          input: payload.input,
           reason: payload.reason,
           protection: payload.protection,
+          description: payload.description,
           canAlwaysApprove: payload.canAlwaysApprove,
           alwaysApproveBlockedReason: payload.alwaysApproveBlockedReason
         }

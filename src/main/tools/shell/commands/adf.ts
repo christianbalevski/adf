@@ -16,6 +16,8 @@
  *   reach the registry. (Self-gating at execute time — the mcp pattern —
  *   would work too, but a literal name would then be gated twice and
  *   double-prompt HIL; refusing dynamics keeps one gate and fails plainly.)
+ *   The approval of a tool with an approvalSubject is the exception: that gate
+ *   leaves it to execute, which has the input to ask about.
  * - Underscore keys: tool-registry.executeTool treats top-level `_full`,
  *   `_authorized`, and `_protection_override` as cross-cutting privilege
  *   params injected only by TRUSTED paths (authorized-script registry
@@ -29,6 +31,8 @@
 import type { CommandHandler, CommandContext, CommandResult } from './types'
 import type { ArgumentNode } from '../parser/ast'
 import { ok, err } from './types'
+import type { ApprovalSubject } from '../../tool.interface'
+import { enforceToolGate, evaluateToolNames } from '../executor/preflight'
 import { LOOP_RESET_TOOLS, TURN_ONLY_TOOLS, loopResetRefusal } from '../../built-in/loop-reset-tools'
 
 /** Static string value of an arg node, or null when it depends on runtime
@@ -125,7 +129,18 @@ const adfHandler: CommandHandler = {
       return err(`adf: input key${reserved.length > 1 ? 's' : ''} ${reserved.map((k) => `"${k}"`).join(', ')} refused — underscore-prefixed params are runtime-injected privileges and cannot be passed from the shell`)
     }
 
-    const result = await ctx.toolRegistry.executeTool(tool, input, ctx.workspace)
+    // The question for a tool that runs somewhere shows the place, so it is asked
+    // here, with the input, and the yes holds for that place only.
+    let approved: ApprovalSubject | undefined
+    const subject = ctx.gate && !ctx.gate.authorized ? ctx.toolRegistry.get(tool)?.approvalSubject?.(ctx.workspace) : undefined
+    if (ctx.gate && subject) {
+      const evalr = evaluateToolNames([tool], ctx.gate.getConfig?.() ?? ctx.config)
+      const blocked = await enforceToolGate(evalr, ctx.gate, ctx.config, ctx.gate.command ?? `adf ${tool}`, input as Record<string, unknown>)
+      if (blocked) return blocked
+      if (evalr.approvalRequired.length > 0) approved = subject(input)
+    }
+
+    const result = await ctx.toolRegistry.executeTool(tool, input, ctx.workspace, ...(approved ? [{ approved }] : []))
     if (result.isError) return err(`adf ${tool}: ${result.content}`)
     // Turn-ending tools (sys_set_state) reached through this door must still
     // end the turn — the side effect rides on CommandResult up to shell.tool.ts

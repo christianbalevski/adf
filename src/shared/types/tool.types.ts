@@ -21,6 +21,17 @@ export interface ProtectionDenial {
    * rejection message.
    */
   description?: string
+  /**
+   * Set by a tool that binds each approval to the one request it asked about.
+   * The approved run gets it back as `_protection_override` (in place of
+   * `true`), and may then be asked about again if that request changed.
+   */
+  request?: string
+}
+
+/** Arguments for the run a person approved after `protection` denied the call. */
+export function withProtectionOverride(args: unknown, protection: ProtectionDenial | undefined): Record<string, unknown> {
+  return { ...(args as Record<string, unknown> | undefined), _protection_override: protection?.request ?? true }
 }
 
 export interface ToolResult {

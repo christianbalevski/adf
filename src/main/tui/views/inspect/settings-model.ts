@@ -7,6 +7,13 @@
 // owner may change anything — so the same guards Studio applies live here.
 
 import type { AgentConfig, AgentToolEntry, LoopEntry } from '../../api/types'
+import * as computeDefaultsNs from '../../../../shared/utils/compute-defaults'
+import type { ComputeWorld } from '../../../../shared/utils/compute-defaults'
+import * as computeNs from '../../../cli/compute'
+import { cjs } from '../../interop'
+
+const { defaultChanges, describeDefaultChanges, standingDefault } = cjs(computeDefaultsNs)
+const { printableResult } = cjs(computeNs)
 
 type ToolDecl = AgentConfig['tools'][number]
 type TriState = 'all' | 'none' | 'mixed'
@@ -468,7 +475,7 @@ export function hasHostAccess(config: AgentConfig): boolean {
 }
 
 /** Host access = the `host` compute target (Studio's Compute › Local host). */
-export function setHostAccess(config: AgentConfig, on: boolean): Change {
+export function setHostAccess(config: AgentConfig, on: boolean, world: ComputeWorld): Change & { moves?: string } {
   const allowed = allowedTargets(config)
   const nextAllowed = on ? (allowed.includes('host') ? allowed : [...allowed, 'host']) : allowed.filter(t => t !== 'host')
   if (nextAllowed.length === 0) return { ok: false, error: 'The agent needs at least one compute environment: allow shared or isolated first' }
@@ -480,15 +487,17 @@ export function setHostAccess(config: AgentConfig, on: boolean): Change {
   }
   const current = { ...(next.compute ?? { enabled: false }) } as NonNullable<AgentConfig['compute']>
   delete (current as { target?: string }).target
-  const defaultTarget = current.default_target ?? config.compute?.target ?? (current.enabled ? 'isolated' : 'shared')
+  const defaultTarget = standingDefault(config.compute, current.default_target ?? config.compute?.target, nextAllowed, world)
+  if (!defaultTarget) return { ok: false, error: 'Only the host would be left for commands. Allow shared or isolated first' }
   next.compute = {
     ...current,
     enabled: nextAllowed.includes('isolated'),
     host_access: nextAllowed.includes('host'),
     allowed_targets: nextAllowed,
-    default_target: nextAllowed.includes(defaultTarget) ? defaultTarget : nextAllowed[0],
+    default_target: defaultTarget,
   }
-  return { ok: true, config: next, message: on ? 'Host access: on (restart the agent so its tools see it)' : 'Host access: off (restart the agent so its tools see it)' }
+  const moves = defaultChanges([{ name: config.name, before: config.compute, after: next.compute }], world, world)
+  return { ok: true, config: next, ...(moves.length && { moves: describeDefaultChanges(moves, printableResult) }), message: on ? 'Host access: on (restart the agent so its tools see it)' : 'Host access: off (restart the agent so its tools see it)' }
 }
 
 export function setNewMcpToolsRestricted(config: AgentConfig, on: boolean): Change {

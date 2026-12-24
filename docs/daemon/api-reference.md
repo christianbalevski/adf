@@ -2,7 +2,7 @@
 
 # ADF Daemon API reference
 
-Version 0.2.0 · OpenAPI 3.1.0 · 355 operations · base URL `http://127.0.0.1:7385`
+Version 0.2.0 · OpenAPI 3.1.0 · 356 operations · base URL `http://127.0.0.1:7385`
 
 Generated from [openapi.json](openapi.json) (also served by the daemon at `GET /openapi.json`). The interactive version is [api-reference.html](api-reference.html).
 
@@ -45,7 +45,7 @@ The daemon is a headless ADF runtime: it loads agents from .adf files, runs them
 - [Tracked folders](#tag-tracked-folders) (6)
 - [Runtime](#tag-runtime) (18)
 - [Network](#tag-network) (15)
-- [Compute](#tag-compute) (16)
+- [Compute](#tag-compute) (17)
 - [Admin](#tag-admin) (16)
 - [Settings](#tag-settings) (4)
 - [Fleet](#tag-fleet) (13)
@@ -664,6 +664,17 @@ Example 200 (`application/json`):
     "icon": "string",
     "identity": {},
     "computeTier": "shared",
+    "computeTargets": [
+      {
+        "name": "string",
+        "nameFromFile": true,
+        "folder": "string",
+        "shortenedFrom": 0,
+        "kind": "isolated",
+        "status": "available",
+        "detail": "string"
+      }
+    ],
     "autostart": true,
     "tools": [
       {
@@ -674,6 +685,21 @@ Example 200 (`application/json`):
     ],
     "mcpServers": [
       {}
+    ],
+    "hostBindings": [
+      {
+        "id": "string",
+        "command": [
+          "string"
+        ],
+        "cwd": "string",
+        "env": [
+          {
+            "name": "string",
+            "value": "string"
+          }
+        ]
+      }
     ],
     "triggers": [
       {
@@ -822,6 +848,17 @@ Example 200 (`application/json`):
     "icon": "string",
     "identity": {},
     "computeTier": "shared",
+    "computeTargets": [
+      {
+        "name": "string",
+        "nameFromFile": true,
+        "folder": "string",
+        "shortenedFrom": 0,
+        "kind": "isolated",
+        "status": "available",
+        "detail": "string"
+      }
+    ],
     "autostart": true,
     "tools": [
       {
@@ -832,6 +869,21 @@ Example 200 (`application/json`):
     ],
     "mcpServers": [
       {}
+    ],
+    "hostBindings": [
+      {
+        "id": "string",
+        "command": [
+          "string"
+        ],
+        "cwd": "string",
+        "env": [
+          {
+            "name": "string",
+            "value": "string"
+          }
+        ]
+      }
     ],
     "triggers": [
       {
@@ -10317,6 +10369,17 @@ Example 200 (`application/json`):
     "icon": "string",
     "identity": {},
     "computeTier": "shared",
+    "computeTargets": [
+      {
+        "name": "string",
+        "nameFromFile": true,
+        "folder": "string",
+        "shortenedFrom": 0,
+        "kind": "isolated",
+        "status": "available",
+        "detail": "string"
+      }
+    ],
     "autostart": true,
     "tools": [
       {
@@ -10327,6 +10390,21 @@ Example 200 (`application/json`):
     ],
     "mcpServers": [
       {}
+    ],
+    "hostBindings": [
+      {
+        "id": "string",
+        "command": [
+          "string"
+        ],
+        "cwd": "string",
+        "env": [
+          {
+            "name": "string",
+            "value": "string"
+          }
+        ]
+      }
     ],
     "triggers": [
       {
@@ -12901,6 +12979,7 @@ The Podman compute environment and its containers.
 | POST | [`/compute/containers/{name}/rebuild`](#op-rebuildcomputecontainer) | Rebuild a container |
 | POST | [`/compute/execution-targets/test`](#op-testexecutiontarget) | Probe an external execution target |
 | GET | [`/compute/browser-info`](#op-getcomputebrowserinfo) | Container phase and noVNC port of an agent |
+| POST | [`/agents/{id}/compute/transfer`](#op-transferagentcomputefile) | Copy a file between an agent’s compute environments |
 | POST | [`/compute/shared/stop`](#op-stopsharedcomputecontainer) | Stop the shared container |
 | GET | [`/compute/users`](#op-getcomputeusers) | Other runtimes using containers |
 
@@ -13391,6 +13470,63 @@ Example 200 (`application/json`):
   "hostPort": 0,
   "phase": "string",
   "detail": "string"
+}
+```
+
+<a id="op-transferagentcomputefile"></a>
+
+### POST `/agents/{id}/compute/transfer`
+
+**Copy a file between an agent’s compute environments**
+
+Runs fs_transfer for the owner with the agent’s compute capabilities: both environments must be assigned to the agent and paths stay inside each environment. Accepts this computer’s token or a paired device token, like the other compute writes. Works while the agent runs and while its file is only open, and keeps the file open until the copy ends. The answer starts at once: spaces, then the JSON when the copy ends. A refused or failed copy therefore answers 200 with success false. Closing the connection stops the copy before it writes to its destination, or an external copy at any point.
+
+Operation `transferAgentComputeFile` · bearer token
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | string | yes | Loaded agent: its id, handle or name. |
+
+**Request body** (required): [ComputeTransferBody](#schema-computetransferbody)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `from` | string | yes | Source environment: `vfs`, `isolated`, `shared`, `host` or the alias of an external target. |
+| `to` | string | yes | Destination environment: `vfs`, `isolated`, `shared`, `host` or the alias of an external target. |
+| `path` | string | yes | File or folder, relative to the source environment. |
+| `save_as` | string |  | Destination path. Defaults to path. |
+
+```json
+{
+  "from": "vfs",
+  "to": "docker-build",
+  "path": "notes/a.md",
+  "save_as": "in/a.md"
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [ComputeTransferResponse](#schema-computetransferresponse) | Copied, or the reason it was not |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+| 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
+| 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "success": true,
+  "transfer": {},
+  "error": "string"
 }
 ```
 
@@ -21683,12 +21819,27 @@ What the agent can do, as the review dialog shows it (Studio's AgentConfigSummar
 | `icon` | string |  |  |
 | `identity` | object | yes | agentDid, fileOwnerDid, ownerIsYou, scenario (mine \| recognized \| foreign \| unclaimed), needsClaim, … |
 | `computeTier` | `"shared"` \| `"isolated"` \| `"host"` | yes |  |
+| `computeTargets` | object[] |  | Each place the agent can run something or copy files. No connection details. name (when nameFromFile is true) and folder are text from the file: show them apart from detail. |
+| `computeTargets[].name` | string | yes |  |
+| `computeTargets[].nameFromFile` | boolean |  |  |
+| `computeTargets[].folder` | string |  | Working directory the file registers on an external target, without . and .. segments. |
+| `computeTargets[].shortenedFrom` | integer |  | Length of the text from the file, when it was too long to show whole. |
+| `computeTargets[].kind` | `"isolated"` \| `"shared"` \| `"host"` \| `"external"` | yes |  |
+| `computeTargets[].status` | `"available"` \| `"needs_host_access"` \| `"missing"` \| `"unassigned"` \| `"unchecked"` | yes |  |
+| `computeTargets[].detail` | string | yes |  |
 | `autostart` | boolean | yes |  |
 | `tools` | object[] | yes |  |
 | `tools[].name` | string | yes |  |
 | `tools[].enabled` | boolean | yes |  |
 | `tools[].notable` | boolean | yes |  |
-| `mcpServers` | object[] | yes |  |
+| `mcpServers` | object[] | yes | command is the program and arguments of a server that the file starts on this computer, env the variables the file sets for it as {name, value}. value is absent for a secret. Raw text from the file: clean it before showing it. |
+| `hostBindings` | object[] |  | Stream bindings of the file that start a program on this computer. Absent when there is none. Raw text from the file. |
+| `hostBindings[].id` | string | yes |  |
+| `hostBindings[].command` | string[] | yes |  |
+| `hostBindings[].cwd` | string |  | The folder the program starts in. Absent when the file names none. |
+| `hostBindings[].env` | object[] |  | The variables the file sets for the program. value is absent for a secret. |
+| `hostBindings[].env[].name` | string | yes |  |
+| `hostBindings[].env[].value` | string |  |  |
 | `triggers` | object[] | yes |  |
 | `triggers[].type` | string | yes |  |
 | `triggers[].enabled` | boolean | yes |  |
@@ -23410,6 +23561,27 @@ Only the id and the public DID; the private key stays in the daemon
 |---|---|---|---|
 | `success` | boolean | yes |  |
 | `recreated` | boolean |  |  |
+| `error` | string |  |  |
+
+<a id="schema-computetransferbody"></a>
+
+### ComputeTransferBody
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `from` | string | yes | Source environment: `vfs`, `isolated`, `shared`, `host` or the alias of an external target. |
+| `to` | string | yes | Destination environment: `vfs`, `isolated`, `shared`, `host` or the alias of an external target. |
+| `path` | string | yes | File or folder, relative to the source environment. |
+| `save_as` | string |  | Destination path. Defaults to path. |
+
+<a id="schema-computetransferresponse"></a>
+
+### ComputeTransferResponse
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `success` | boolean | yes |  |
+| `transfer` | object |  | The fs_transfer result, for example from, to, path and dest_path. |
 | `error` | string |  |  |
 
 <a id="schema-executiontargetproberesult"></a>

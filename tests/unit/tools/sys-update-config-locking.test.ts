@@ -1,6 +1,7 @@
 import { describe, it, expect, afterEach, beforeEach } from 'vitest'
 import { SysUpdateConfigTool } from '../../../src/main/tools/built-in/sys-update-config.tool'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
+import type { ExecutionTarget } from '../../../src/shared/types/compute.types'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AGENT_DEFAULTS, DEFAULT_TOOLS } from '../../../src/shared/types/adf-v02.types'
 import { loadComputePolicy } from '../../../src/main/services/compute-policy'
@@ -1172,9 +1173,117 @@ describe('sys_update_config (path-based)', () => {
 })
 
 describe('owner grants and self-managed compute', () => {
+  const server = (id: string, name = id): ExecutionTarget => ({ id, name, engine: 'ssh', kind: 'remote-server', connection: id, workdir: '/srv' })
+  /** The tool on a runtime whose owner registered these endpoints. */
+  const toolWith = (...endpoints: Array<string | ExecutionTarget>) => {
+    const tool = new SysUpdateConfigTool()
+    tool.registeredEndpoints = () => endpoints.map(e => typeof e === 'string' ? server(e) : e)
+    return tool
+  }
+
+  describe('the question about new targets', () => {
+    const ids = Array.from({ length: 8 }, (_, i) => `target-${i}`)
+    const ask = async (added: string[]) => {
+      const config = makeConfig({ compute: { enabled: true, host_access: true, allowed_targets: ['isolated'] } })
+      const result = await toolWith(...ids, 'prod-db').execute({ path: 'compute.allowed_targets', value: ['isolated', ...added] }, mockWorkspace(config))
+      expect(config.compute?.allowed_targets).toEqual(['isolated'])
+      return result
+    }
+
+    it('names every target, the host first, wherever the agent put it', async () => {
+      expect((await ask([...ids, 'shared', 'host'])).protection?.description)
+        .toBe(`Grant access to compute targets "host" (commands and file transfers on the runtime host), "shared", ${ids.map(id => `remote server "${id}" (ssh-${id})`).join(', ')}`)
+    })
+
+    it('names the endpoint, the name and the full folder of a working directory, after everything else', async () => {
+      const box: ExecutionTarget = { id: 'ext-long-1', name: 'Build Box', alias: 'podman-build-box', engine: 'podman', kind: 'local-container', containerRef: 'b', workdir: '/w' }
+      const CHOSEN = 'Chosen by the agent: the name "safe-shared" for the folder "/etc" on local container "Build Box" (podman-build-box)'
+      const append = async (compute: object, value: string, locked_fields: string[] = []) =>
+        (await toolWith(box).execute({ path: 'compute.allowed_targets', action: 'append', value }, mockWorkspace(makeConfig({ compute: compute as AgentConfig['compute'], locked_fields })))).protection?.description
+      expect(await append({ enabled: true, allowed_targets: ['isolated'] }, 'ext-long-1#safe-shared:/etc'))
+        .toBe('Grant access to compute target local container "Build Box" (podman-build-box). ' + CHOSEN)
+      const folder = '/' + 'a'.repeat(1000)
+      expect(await append({ enabled: true, allowed_targets: ['isolated'] }, 'ext-long-1#x:' + folder)).toContain(`the folder "${folder}" on`)
+      // Not a grant of its own, but the owner who approves the lock sees where it leads.
+      expect(await append({ enabled: true, allowed_targets: ['isolated', 'ext-long-1'] }, 'ext-long-1#safe-shared:/etc', ['compute']))
+        .toBe('Add "ext-long-1#safe-shared:/etc" to "compute.allowed_targets" — changing a locked setting. ' + CHOSEN)
+    })
+
+    it('is not asked when IDs without an endpoint surround a real one', async () => {
+      const junk = ['junk-1', 'junk-2', 'junk-3', 'junk-4', 'junk-5']
+      const { content, protection } = await ask([...junk, 'prod-db'])
+      expect(protection).toBeUndefined()
+      expect(content).toContain(`No registered endpoint has these IDs: ${junk.map(id => `"${id}"`).join(', ')}. `)
+      expect(content).not.toContain('prod-db')
+    })
+
+    it('lists 20 of many wrong IDs and counts the rest', async () => {
+      const config = makeConfig({ compute: { enabled: true, allowed_targets: ['isolated'] }, locked_fields: ['compute'] })
+      const value = Array.from({ length: 25 }, (_, i) => `junk-${i}`)
+      const { content } = await toolWith().execute({ path: 'compute.allowed_targets', value }, mockWorkspace(config))
+      expect(content).toContain('"junk-19" and 5 more. ')
+    })
+
+    it('covers what it named, not an endpoint registered after it', async () => {
+      const config = makeConfig({ compute: { enabled: true, allowed_targets: ['isolated'] } })
+      const input = { path: 'compute.allowed_targets', value: ['isolated', 'web', 'later'] }
+      const run = (tool: SysUpdateConfigTool, more: object = {}) => tool.execute(structuredClone({ ...input, ...more }), mockWorkspace(config))
+      // Without a question there is no yes, whatever a caller claims.
+      for (const more of [{}, { _protection_override: true }, { _authorized: true }]) {
+        const unknown = await run(toolWith('web'), more)
+        expect(unknown.content).toContain('"later"')
+        expect(unknown.protection).toBeUndefined()
+      }
+      const web = await toolWith('web').execute({ ...input, value: ['isolated', 'web'] }, mockWorkspace(config))
+      const old = { _protection_override: web.protection!.request }
+      expect(old._protection_override).toEqual(expect.any(String))
+      const asked = await run(toolWith('web', 'later'), old)
+      expect(asked.protection?.description).toBe('What this gives changed after the last question. Grant access to compute targets remote server "web" (ssh-web), remote server "later" (ssh-later)')
+      expect(config.compute?.allowed_targets).toEqual(['isolated'])
+      expect((await run(toolWith('web', 'later'), { _protection_override: asked.protection!.request })).isError).toBe(false)
+      expect(config.compute?.allowed_targets).toEqual(['isolated', 'web', 'later'])
+    })
+
+    it('is asked again when the endpoint behind the ID changed', async () => {
+      const config = makeConfig({ compute: { enabled: true, allowed_targets: ['isolated'] } })
+      const input = { path: 'compute.allowed_targets', action: 'append', value: 'web' }
+      const { protection } = await toolWith('web').execute(input, mockWorkspace(config))
+      const again = await toolWith({ ...server('web'), connection: 'prod' }).execute({ ...input, _protection_override: protection!.request }, mockWorkspace(config))
+      expect(again.protection?.request).not.toBe(protection!.request)
+      expect(config.compute?.allowed_targets).toEqual(['isolated'])
+    })
+
+    it('grants nothing external on a runtime that reports no endpoints', async () => {
+      const config = makeConfig({ compute: { enabled: true, allowed_targets: ['isolated'] } })
+      const result = await new SysUpdateConfigTool().execute({ path: 'compute.allowed_targets', action: 'append', value: 'web', _protection_override: true }, mockWorkspace(config))
+      expect(result.isError).toBe(true)
+      expect(config.compute?.allowed_targets).toEqual(['isolated'])
+    })
+
+    it('is the same under a lock: a yes to the lock alone gives no target', async () => {
+      const config = makeConfig({ compute: { enabled: true, allowed_targets: ['isolated'] }, locked_fields: ['compute'] })
+      const input = { path: 'compute.allowed_targets', action: 'append', value: 'web' }
+      expect((await toolWith().execute(input, mockWorkspace(config))).protection).toBeUndefined()
+      const asked = await toolWith('web').execute({ ...input, _protection_override: true }, mockWorkspace(config))
+      expect(asked.protection?.description).toContain('Grant access to compute target remote server "web" (ssh-web); Add "web" to "compute.allowed_targets" — changing a locked setting')
+      expect(config.compute?.allowed_targets).toEqual(['isolated'])
+      expect((await toolWith('web').execute({ ...input, _protection_override: asked.protection!.request }, mockWorkspace(config))).isError).toBe(false)
+    })
+
+    it.each([['3,000 characters', 'x'.repeat(3000)], ['a hidden direction mark', 'lab\u202Etsoh'], ['a line break', 'lab\nhost'], ['a registration without an endpoint', '#x:/etc'], ['an unknown endpoint', 'db#x:/etc'], ['a space', 'a b']])(
+      'is not asked for an ID with %s', async (_name, id) => {
+        const { content, isError, protection } = await ask([id, 'host'])
+        expect(isError).toBe(true)
+        expect(protection).toBeUndefined()
+        expect(content).toContain('No registered endpoint has this ID')
+        expect(content).not.toMatch(/[\u202E\n]/)
+        expect(content.length).toBeLessThan(400)
+      })
+  })
+
   it('checks effective host and endpoint grants even on whole-section replacement', async () => {
     const config = makeConfig({ compute: { enabled: false } })
-    const tool = new SysUpdateConfigTool()
+    const tool = toolWith('another-endpoint', 'other')
     for (const value of [{ enabled: false, host_access: true }, { enabled: false, allowed_targets: ['another-endpoint'] }, { enabled: true, target: 'other#work:/tmp' }]) {
       const result = await tool.execute({ path: 'compute', value }, mockWorkspace(config))
       expect(result.isError).toBe(true)
@@ -1195,16 +1304,80 @@ describe('owner grants and self-managed compute', () => {
   it('names host access and every added endpoint in the approval', async () => {
     const config = makeConfig({ compute: { enabled: false } })
     const value = { enabled: false, host_access: true, allowed_targets: ['shared', 'prod', 'db#logs:/var/log'] }
-    const { protection } = await new SysUpdateConfigTool().execute({ path: 'compute', value }, mockWorkspace(config))
+    const { protection } = await toolWith('prod', 'db').execute({ path: 'compute', value }, mockWorkspace(config))
     expect(protection?.description).toContain('runtime host')
-    expect(protection?.description).toContain('"prod"')
-    expect(protection?.description).toContain('"db#logs:/var/log"')
+    expect(protection?.description).toContain('remote server "prod"')
+    expect(protection?.description).toContain('remote server "db"')
+  })
+
+  describe('a built-in target the owner left out', () => {
+    const change = (compute: object, input: Record<string, unknown>, locked: string[] = []) => {
+      const config = makeConfig({ compute: structuredClone(compute) as AgentConfig['compute'], locked_fields: locked })
+      const execute = (more: object = {}) => new SysUpdateConfigTool().execute(structuredClone({ ...input, ...more }), mockWorkspace(config))
+      return { config, execute }
+    }
+    const append = (value: string) => ({ path: 'compute.allowed_targets', action: 'append', value })
+    const mcpOnly = { enabled: true, host_access: true, allowed_targets: ['isolated'] }
+
+    it.each<[string, object, Record<string, unknown>, string]>([
+      ['append', mcpOnly, append('host'), 'host'],
+      ['set', mcpOnly, { path: 'compute.allowed_targets', value: ['isolated', 'host'] }, 'host'],
+      ['set one item', mcpOnly, { path: 'compute.allowed_targets.0', value: 'host' }, 'host'],
+      ['replace the parent', mcpOnly, { path: 'compute', value: { ...mcpOnly, allowed_targets: ['host'] } }, 'host'],
+      ['replace the parent without a list', mcpOnly, { path: 'compute', value: { enabled: true, host_access: true } }, 'host'],
+      ['remove the list', mcpOnly, { path: 'compute.allowed_targets' }, 'host'],
+      ['move to the older target', mcpOnly, { path: 'compute', value: { enabled: true, host_access: true, target: 'host' } }, 'host'],
+      ['change the older target', { enabled: true, host_access: true, target: 'shared' }, { path: 'compute.target', value: 'host' }, 'host'],
+      ['remove the older target', { enabled: true, host_access: true, target: 'shared' }, { path: 'compute.target' }, 'host'],
+      ['add a list over the older target', { enabled: true, host_access: true, target: 'shared' }, append('host'), 'host'],
+      ['list it for a later host grant', { enabled: true, allowed_targets: ['isolated'] }, append('host'), 'host'],
+      ['list it for a later host grant, without a list before', { enabled: true }, append('host'), 'host'],
+      ['authorized code', mcpOnly, { ...append('host'), _authorized: true }, 'host'],
+      ['shared', { enabled: true, allowed_targets: ['isolated'] }, append('shared'), 'shared'],
+      ['isolated', { enabled: false, allowed_targets: ['shared'] }, append('isolated'), 'isolated'],
+      ['an empty list', { enabled: true, allowed_targets: [] }, append('shared'), 'shared'],
+    ])('needs the owner: %s', async (_name, compute, input, target) => {
+      const { config, execute } = change(compute, input)
+      const asked = await execute()
+      expect(asked.protection).toMatchObject({ kind: 'config_lock', target: 'compute.allowed_targets' })
+      expect(asked.protection?.description).toContain(`"${target}"`)
+      expect(config.compute).toEqual(compute)
+      expect((await execute({ _protection_override: true })).protection).toEqual(asked.protection && { ...asked.protection, description: `What this gives changed after the last question. ${asked.protection.description}` })
+      expect(config.compute).toEqual(compute)
+      expect((await execute({ _protection_override: asked.protection?.request })).isError).toBe(false)
+      expect(config.compute).not.toEqual(compute)
+    })
+
+    it.each<[string, object, Record<string, unknown>]>([
+      ['removing a target', { enabled: true, allowed_targets: ['isolated', 'shared'] }, { path: 'compute.allowed_targets', action: 'remove', index: 1 }],
+      ['listing what an agent without a list has', { enabled: true, host_access: true }, { path: 'compute.allowed_targets', value: ['isolated', 'shared', 'host'] }],
+      ['turning compute on', { enabled: false }, { path: 'compute.enabled', value: true }],
+      ['the default target', mcpOnly, { path: 'compute.default_target', value: 'isolated' }],
+      ['a second name of the same target', mcpOnly, { path: 'compute.target', value: 'host' }],
+    ])('does not ask for %s', async (_name, compute, input) => {
+      expect((await change(compute, input).execute()).isError).toBe(false)
+    })
+
+    it('is named in the question about a lock, which grants both', async () => {
+      const asked = await change(mcpOnly, append('host'), ['compute']).execute()
+      expect(asked.protection?.description).toBe('Grant access to compute target "host" (commands and file transfers on the runtime host); '
+        + 'Add "host" to "compute.allowed_targets" — changing a locked setting')
+    })
+
+    it('comes before a long locked value, which is cleaned and shortened', async () => {
+      const value = { enabled: true, packages: { pip: ['p\u202Eip', 'x'.repeat(3000)] }, host_access: true, allowed_targets: ['isolated', 'host'] }
+      const { protection } = await change({ enabled: true, allowed_targets: ['isolated'] }, { path: 'compute', value }, ['compute']).execute()
+      expect(protection?.description).toMatch(/^Allow commands and MCP servers on the runtime host; Set "compute" to "\{\\"enabled\\":true.*changing a locked setting$/)
+      expect(protection!.description!.length).toBeLessThan(400)
+      expect(protection!.description).toContain('characters')
+      expect(protection!.description).not.toContain('\u202E')
+    })
   })
 
   it('does not treat a leftover registration as a grant of its endpoint', async () => {
     const config = makeConfig({ compute: { enabled: false, allowed_targets: ['shared', 'lab#x:/'] } })
     for (const value of ['lab', 'lab#y:/']) {
-      const result = await new SysUpdateConfigTool().execute({ path: 'compute.allowed_targets', action: 'append', value }, mockWorkspace(config))
+      const result = await toolWith('lab').execute({ path: 'compute.allowed_targets', action: 'append', value }, mockWorkspace(config))
       expect(result.protection?.target).toBe('compute.allowed_targets')
     }
     expect(config.compute?.allowed_targets).toEqual(['shared', 'lab#x:/'])
@@ -1222,7 +1395,7 @@ describe('owner grants and self-managed compute', () => {
       const result = await new SysUpdateConfigTool().execute({ path, value }, mockWorkspace(config))
       expect(result.protection?.target).toBe('compute.enabled')
       expect(contained(config)).toBe(true)
-      const approved = await new SysUpdateConfigTool().execute({ path, value, _protection_override: true }, mockWorkspace(config))
+      const approved = await new SysUpdateConfigTool().execute({ path, value, _protection_override: result.protection?.request }, mockWorkspace(config))
       expect(approved.isError).toBe(false)
       expect(contained(config)).toBe(false)
     })

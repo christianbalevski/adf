@@ -1133,8 +1133,8 @@ The MCP configuration travels with the file. Installed server packages, app-scop
 | Field | Default | Description |
 |-------|---------|-------------|
 | `enabled` | `false` | The runtime gives the agent an isolated container for its MCP servers and `compute_exec`. |
-| `host_access` | `false` | The agent MAY run MCP servers on the host machine (`run_location: "host"`) and use the `host` target of `compute_exec` and `fs_transfer`. A runtime MUST also require a runtime-level host-access setting before it honours this field. |
-| `allowed_targets` | absent | Target ids `compute_exec` may select: `isolated`, `shared`, `host`, or runtime-defined external targets. When absent, the runtime's built-in behaviour applies. |
+| `host_access` | `false` | The agent MAY run MCP servers on the host machine (`run_location: "host"`). It MAY also use the `host` target of `compute_exec` and `fs_transfer`, if `allowed_targets` is absent or lists `host`. A runtime MUST also require a runtime-level host-access setting before it honours this field. |
+| `allowed_targets` | absent | Target ids `compute_exec` and `fs_transfer` may select: `isolated`, `shared`, `host`, or runtime-defined external targets. When absent, the runtime's built-in behaviour applies. |
 | `default_target` | absent | Target used when `compute_exec` names none. MUST be in `allowed_targets`. When absent, the runtime uses the least-privileged available target. |
 | `browser` | `true` | The isolated container runs a visible desktop and browser. |
 | `packages.pip` | `[]` | Python packages installed in the container at start. `packages.npm` is deprecated; npm packages belong in `code_execution.packages`. |
@@ -1881,7 +1881,7 @@ A reply with text and no tool call is the turn's response; §6.3 defines when it
 | `stream_unbind` | Terminate a stream binding. |
 | `stream_bindings` | List active stream bindings with byte counters. |
 | `compute_exec` | Run a shell command on a compute target (§5.12). Restricted by default. |
-| `fs_transfer` | Copy files between `adf_files` and a compute target. |
+| `fs_transfer` | Copy files between `adf_files` and a compute target, or between two compute targets (§5.12). |
 | `adf_shell` | Shell interface that exposes many tools as shell commands. |
 
 ### 10.9 Cross-Cutting Parameters

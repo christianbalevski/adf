@@ -23,6 +23,7 @@ import { PreLlmHookRunner } from './pre-llm-hook'
 import type { AgentProfileName } from './agent-capability-profiles'
 import { AGENT_PROFILES, profileHasAsyncTeardown } from './agent-capability-profiles'
 import { AgentExecutor, timerTriggerText } from './agent-executor'
+import { ownerWrote } from './owner-refusals'
 import type { TaskCompletedFn } from './task-run'
 import { AgentSession, contextInjectedEvent, type QueuedContextInjection } from './agent-session'
 import { TriggerEvaluator } from './trigger-evaluator'
@@ -331,6 +332,8 @@ export function assembleAgent<P extends AgentProfileName>(
   const preLlmHookRunner = codeSandboxService && adfCallHandler
     ? new PreLlmHookRunner(workspace, codeSandboxService, adfCallHandler, config.id)
     : null
+  // A new runtime of the agent starts without refusals.
+  ownerWrote(config.id)
   const executor = new AgentExecutor(
     config,
     provider,
@@ -699,9 +702,9 @@ export function assembleAgent<P extends AgentProfileName>(
   // Any executor of this agent (main or an inner loop) may hold a HIL task,
   // and resolving on another one is a silent no-op.
   const resolveAgentHilTask = (
-    taskId: string, approved: boolean, modifiedArgs?: Record<string, unknown>, feedback?: string,
+    taskId: string, approved: boolean, modifiedArgs?: Record<string, unknown>, feedback?: string, byOwner?: boolean,
   ): boolean => findApprovalHolder(executor, loopPool, taskId)?.executor
-    .resolveHilTask(taskId, approved, modifiedArgs, feedback) ?? false
+    .resolveHilTask(taskId, approved, modifiedArgs, feedback, { byOwner }) ?? false
   executor.onLlmCall = (data) => triggerEvaluator.onLlmCall(data)
 
   if (adfCallHandler) {
@@ -928,7 +931,7 @@ export function assembleAgent<P extends AgentProfileName>(
       triggerEvaluator.onToolCall(tool, args, taskId, origin, systemScopeHandled)
     }
   const shellOnApprovalRequired: ShellTool['onApprovalRequired'] =
-    (toolName, command, input) => executor.requestApproval(toolName, { ...input, command })
+    (toolName, command, input) => executor.requestApproval(toolName, { command, ...input })
   // Interactive shell approvals have no auto-deny — abort/teardown resolves
   // parked approvals as denied.
   const shellOnProtectionBlocked: ShellTool['onProtectionBlocked'] =

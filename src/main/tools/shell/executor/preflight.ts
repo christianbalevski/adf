@@ -153,6 +153,7 @@ export function evaluateCommand(cmd: CommandNode, config: AgentConfig): CommandG
  * approval-denied 130) or null to proceed. Shared by the per-command executor
  * gate AND dynamic-tool commands (mcp) that must gate on a tool name known only
  * after arg resolution. Authorized scripts bypass disabled+approval.
+ * `input` is the tool input, when it is known.
  *
  * on_tool_call is NOT enforced here — it is an observer, fired by
  * notifyToolCallObservers after the command runs.
@@ -162,6 +163,7 @@ export async function enforceToolGate(
   gate: ShellGate,
   config: AgentConfig,
   command: string,
+  input?: Record<string, unknown>,
 ): Promise<CommandResult | null> {
   if (!gate.authorized) {
     if (evalr.disabled.length > 0) {
@@ -173,7 +175,7 @@ export async function enforceToolGate(
         return { exit_code: EXIT.INTERCEPTED, stdout: '', stderr: `Tools [${evalr.approvalRequired.join(', ')}] require approval but no approval handler is configured.` }
       }
       for (const tool of evalr.approvalRequired) {
-        const approved = await gate.onApprovalRequired(tool, command)
+        const approved = await gate.onApprovalRequired(tool, command, input)
         if (!approved) return { exit_code: EXIT.INTERCEPTED, stdout: '', stderr: `Tool "${tool}" was rejected by the user.` }
       }
     }

@@ -1,9 +1,21 @@
-import type { AgentConfig } from '../../shared/types/adf-v02.types'
+import type { AgentConfig, McpServerConfig } from '../../shared/types/adf-v02.types'
 import type {
   AgentConfigSummary,
+  McpServerRegistration,
+  ReviewComputeTarget,
   ReviewEnvelopeState,
   ReviewIdentitySummary,
+  HostProgramVariable,
 } from '../../shared/types/ipc.types'
+import { activeTargetIds, registeredEndpoint } from '../../shared/utils/compute-targets'
+import { pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
+import { processVariables, serverCommand, serverVariables } from '../../shared/utils/review-mcp'
+import { quotedShort } from '../../shared/utils/compute-target'
+import { fileText, shownPath } from '../../shared/utils/review-text'
+import { buildComputeCapabilities } from '../tools/built-in/compute-capabilities'
+import { availableTargets } from '../tools/built-in/compute-target'
+import { computeRoutingSettings, needsHostApproval, shouldContainerize, type ComputeSettings } from './container-routing'
+import type { PodmanService } from './podman.service'
 
 type ReviewedAgentMap = Record<string, string>
 
@@ -107,22 +119,165 @@ const NOTABLE_TOOLS = new Set([
   'sys_create_adf', 'adf_shell',
 ])
 
+/** An assignment that is a working directory: its external target, name and path. */
+const FOLDER_ID = /^([^#]+)#([^:]+):(\/[^]*)$/
+
+/** The folder of a target, for the review. The file chose it. */
+function folderFields(workdir: string): { folder: string; shortenedFrom?: number; note: string } {
+  const { text, shortenedFrom, up } = shownPath(workdir)
+  return {
+    folder: text,
+    ...(shortenedFrom ? { shortenedFrom } : {}),
+    note: up === 'above-root' ? '. The file writes this path with ".." and goes above /'
+      : up ? '. The file writes this path with ".."' : '',
+  }
+}
+
+/** An ID in the file that resolved to nothing. */
+function unresolved(id: string, status: 'missing' | 'unassigned' | 'unchecked', detail: string): ReviewComputeTarget {
+  const [, base, alias, workdir] = FOLDER_ID.exec(id) ?? []
+  if (workdir !== undefined) {
+    const { note, ...folder } = folderFields(workdir)
+    return { name: fileText(`${base}#${alias}`).text, nameFromFile: true, kind: 'external', status, detail: `${detail}${note}`, ...folder }
+  }
+  const { text, shortenedFrom } = fileText(id)
+  return { name: text, nameFromFile: true, kind: 'external', status, detail, ...(shortenedFrom ? { shortenedFrom } : {}) }
+}
+
+/** What the review shows from the runtime's settings. Undefined only when there are no settings at all. */
+export interface ReviewRuntimeSettings {
+  /** The `compute` setting. */
+  compute: unknown
+  /** The `mcpServers` setting: the servers the owner registered. */
+  mcpServers: unknown
+}
+
+interface ReviewedServer { server: McpServerConfig; registered: boolean }
+
+/** The file's servers as the runtime connects them: a registration with the same name replaces the file's entry (AgentRuntimeBuilder). */
+function effectiveServers(config: AgentConfig, registrations: unknown): ReviewedServer[] {
+  const registered = Array.isArray(registrations) ? registrations as McpServerRegistration[] : []
+  return (config.mcp?.servers ?? []).map((server) => {
+    const registration = registered.find((r) => r?.name === server.name)
+    return registration
+      ? { server: pinServerConfigToRegistration(server, registration), registered: true }
+      : { server, registered: false }
+  })
+}
+
+const variables = (env: HostProgramVariable[]): { env?: HostProgramVariable[] } => env.length > 0 ? { env } : {}
+
+/** The declared stream bindings that start a program on this computer. Of repeated IDs the first one runs. */
+function hostBindings(config: AgentConfig): NonNullable<AgentConfigSummary['hostBindings']> {
+  if (!config.stream_bind?.host_process_bind) return []
+  return (config.stream_bindings ?? [])
+    .filter((binding, i, all) => all.findIndex((other) => other.id === binding.id) === i)
+    .flatMap(({ id, a, b }) => [a, b].flatMap((end) => end?.kind === 'process' && end.isolation === 'host' && Array.isArray(end.command) ? [{
+      id, command: end.command, ...(end.cwd ? { cwd: String(end.cwd) } : {}), ...variables(processVariables(end.env)),
+    }] : []))
+}
+
+/** Where the runtime would run this server. */
+function serverRunsOn({ server, registered }: ReviewedServer, config: AgentConfig, settings: ComputeSettings): 'host' | 'container' | 'remote' {
+  if (server.transport === 'http') return 'remote'
+  return shouldContainerize(server.name, server, config, registered ? { ...settings, registeredServers: [server.name] } : settings) ? 'container' : 'host'
+}
+
+/**
+ * The targets compute_exec and fs_transfer would accept from this agent, from
+ * the runtime's own resolver, plus the assigned ones it would refuse, plus the
+ * other ways to run something on this computer (MCP servers, stream_bind).
+ * Podman is assumed to run: whether it does is not a property of the file.
+ */
+function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: ReviewedServer[]): Pick<AgentConfigSummary, 'computeTier' | 'computeTargets'> {
+  const checked = computeSettings !== undefined
+  const routing = computeRoutingSettings(computeSettings)
+  const capabilities = (runtimeHostAllowed: boolean) => buildComputeCapabilities(config, {
+    podmanService: {} as PodmanService, computeSettings, runtimeHostAllowed,
+  })
+  const caps = capabilities(true)
+  const granted = new Set(availableTargets(caps))
+  const usable = routing.hostAccessEnabled ? granted : new Set(availableTargets(capabilities(false)))
+  const targets: ReviewComputeTarget[] = []
+
+  if (granted.has('isolated')) targets.push({ name: 'isolated', kind: 'isolated', status: 'available', detail: 'Its own container' })
+  if (granted.has('shared')) targets.push({ name: 'shared', kind: 'shared', status: 'available', detail: 'Container shared with other agents' })
+  if (caps.hasHost) {
+    const what = granted.has('host') ? 'This computer, with your user account, also for MCP servers' : 'This computer, for MCP servers only'
+    targets.push({
+      name: 'host',
+      kind: 'host',
+      ...(!checked ? { status: 'unchecked', detail: `${what}. Not checked whether host access is on` }
+        : routing.hostAccessEnabled ? { status: 'available', detail: what }
+          : { status: 'needs_host_access', detail: `${what}. Blocked while host access is off in Settings > Compute` }),
+    })
+  } else {
+    // The owner's settings can put MCP servers here without the agent's own
+    // host access. The plain server stands for one the agent installs later.
+    const plain: ReviewedServer = { server: { name: '', transport: 'stdio' }, registered: false }
+    if ([...servers, plain].some((server) => serverRunsOn(server, config, routing) === 'host')) {
+      targets.push({ name: 'host', kind: 'host', status: 'available', detail: 'This computer, for MCP servers only, because of your compute settings' })
+    }
+  }
+  if (config.stream_bind?.host_process_bind) {
+    targets.push({ name: 'host', kind: 'host', status: 'available', detail: 'Programs on this computer through stream_bind. This file turns it on, and the host access settings do not block it' })
+  }
+
+  if (config.stream_bind?.container_shared_bind) {
+    targets.push({ name: 'shared', kind: 'shared', status: 'available', detail: 'Programs in the container shared with other agents, through stream_bind. This file turns it on, and the list of allowed targets does not block it' })
+  }
+  if (config.stream_bind?.container_isolated_bind) {
+    targets.push({ name: 'isolated', kind: 'isolated', status: 'available', detail: 'Programs in new containers from an image the agent chooses, through stream_bind. This file turns it on, and the list of allowed targets does not block it' })
+  }
+
+  const external = caps.externalTargets ?? {}
+  const aliasOf = new Map(Object.entries(external).map(([alias, target]) => [target.id, alias]))
+  const ids = config.compute?.allowed_targets ?? (config.compute?.target ? [config.compute.target] : [])
+  const active = new Set(activeTargetIds(ids))
+  for (const id of new Set(ids)) {
+    if (id === 'isolated' || id === 'shared' || id === 'host') continue
+    const alias = aliasOf.get(id)
+    if (!active.has(id)) {
+      targets.push(unresolved(id, 'unassigned', 'Not usable: the target it belongs to is not assigned'))
+    } else if (!checked) {
+      targets.push(unresolved(id, 'unchecked', 'External target. Not checked whether it exists on this computer'))
+    } else if (alias === undefined) {
+      targets.push(unresolved(id, 'missing', 'Not usable: no target with this ID on this computer'))
+    } else {
+      const endpoint = registeredEndpoint(id)
+      const base = endpoint === id ? undefined : aliasOf.get(endpoint)
+      const { note, ...folder } = base === undefined ? { note: '' } : folderFields(external[alias].workdir)
+      const what = base !== undefined
+        ? `A folder on external target ${quotedShort(external[base].name, 80)} (${base}). The file chose the folder and the part of the name after --${note}`
+        : `External target ${quotedShort(external[alias].name, 80)}, set up on this computer`
+      targets.push({
+        name: alias,
+        kind: 'external',
+        ...(base === undefined ? {} : { nameFromFile: true, ...folder }),
+        ...(usable.has(alias) ? { status: 'available', detail: what }
+          : { status: 'needs_host_access', detail: `${what}. Blocked without host access for both the agent and this runtime` }),
+      })
+    }
+  }
+
+  const host = targets.some((target) => target.kind === 'host')
+  return { computeTier: host ? 'host' : caps.hasIsolated ? 'isolated' : 'shared', computeTargets: targets }
+}
+
 /**
  * Build a flattened, presentation-oriented summary of an agent config
  * for the review dialog. The `provider` section is attached by the
  * FILE_CHECK_REVIEW handler — probing provider credentials is async and
  * needs app settings, which this pure builder deliberately has no access to.
+ *
+ * Pass undefined `settings` only when there are no runtime settings at all:
+ * targets are then "not checked".
  */
 export function buildConfigSummary(
   config: AgentConfig,
-  identity: ReviewIdentitySummary
+  identity: ReviewIdentitySummary,
+  settings: ReviewRuntimeSettings | undefined,
 ): Omit<AgentConfigSummary, 'provider'> {
-  // Determine compute tier
-  let computeTier: AgentConfigSummary['computeTier'] = 'shared'
-  if (config.compute?.enabled) {
-    computeTier = config.compute.host_access ? 'host' : 'isolated'
-  }
-
   // Tools
   const tools = (config.tools ?? []).map((t) => ({
     name: t.name,
@@ -131,13 +286,27 @@ export function buildConfigSummary(
   }))
 
   // MCP servers
-  const mcpServers = (config.mcp?.servers ?? []).map((s) => ({
-    name: s.name,
-    npmPackage: s.npm_package,
-    pypiPackage: s.pypi_package,
-    transport: s.transport,
-    runLocation: s.run_location ?? (s.host_requested ? 'host' : undefined),
-  }))
+  const computeSettings = settings && (settings.compute ?? {})
+  const routing = settings && computeRoutingSettings(computeSettings)
+  const servers = effectiveServers(config, settings?.mcpServers)
+  const mcpServers = servers.map((server) => {
+    const { server: s, registered } = server
+    const runLocation = s.run_location ?? (s.host_requested ? 'host' as const : undefined)
+    const runsOn = routing && serverRunsOn(server, config, routing)
+    const unapproved = !registered && s.transport !== 'http' && runLocation === 'host' && runsOn !== 'host' && needsHostApproval(s, config, routing ?? computeRoutingSettings(undefined))
+    const command = !registered && !unapproved && s.transport !== 'http' && (runsOn ?? runLocation) === 'host' ? serverCommand(s) : undefined
+    return {
+      name: s.name,
+      // Of a registered server only its name and place are shown, not what it runs.
+      ...(registered ? { registered: true as const } : { npmPackage: s.npm_package, pypiPackage: s.pypi_package }),
+      transport: s.transport,
+      runLocation,
+      ...(runsOn ? { runsOn } : {}),
+      ...(unapproved ? { needsHostApproval: true as const } : {}),
+      ...(command ? { command, ...variables(serverVariables(s)) } : {}),
+    }
+  })
+  const bindings = hostBindings(config)
 
   // Triggers
   const triggers = Object.entries(config.triggers ?? {}).map(([type, cfg]) => ({
@@ -182,10 +351,11 @@ export function buildConfigSummary(
     description: config.description,
     icon: config.icon,
     identity,
-    computeTier,
+    ...reviewCompute(config, computeSettings, servers),
     autostart: config.autostart ?? false,
     tools,
     mcpServers,
+    ...(bindings.length > 0 ? { hostBindings: bindings } : {}),
     triggers,
     codeExecution,
     messaging,

@@ -1,3 +1,5 @@
+import type { ComputeConfig } from './adf-v02.types'
+
 export type ContainerEngine = 'docker' | 'podman'
 
 interface TargetBase {
@@ -207,6 +209,8 @@ export interface ComputeAgent {
   workspace: string
   targets: string[]
   defaultTarget?: string
+  /** What the runtime's target resolver reads, so a client can tell where commands run. */
+  compute?: Pick<ComputeConfig, 'enabled' | 'host_access' | 'target' | 'allowed_targets' | 'default_target'>
   locked: boolean
   host: boolean
   desktop: boolean
@@ -215,5 +219,7 @@ export interface ComputeAgent {
 export interface ComputeInventory {
   containers: ContainerSummary[]
   agents?: ComputeAgent[]
+  /** Agent files that `agents` leaves out: password-protected or unreadable. */
+  uncheckedAgents?: number
   policy?: ComputePolicy
 }

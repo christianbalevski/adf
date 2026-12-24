@@ -6,7 +6,9 @@ import { readFileSync } from 'fs'
 import { basename } from 'path'
 import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
-import { formatCompute, runCompute } from './compute'
+import { computeJson, formatCompute, runCompute } from './compute'
+import { printable } from '../services/peer-text'
+import { approvalView, wrapRows, type ApprovalView } from '../../shared/utils/approval-text'
 import { stdinPrompt, type LinePrompt } from './prompt'
 import { DEFAULT_DAEMON_URL, isLocalDaemonUrl, localProofHeaders, loopbackPort, resolveDaemonToken, resolveDaemonUrl, tunnelTokenHint } from './daemon-url'
 import {
@@ -266,10 +268,11 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
       case 'settings':
         return await printGet(io, options, '/runtime/settings', formatJsonPretty)
       case 'compute': {
-        const result = await runCompute(args, (method, path, body) => requestJson(io, options, path, {
+        const result = await runCompute(args, (method, path, body, timeoutMs) => requestJson(io, options, path, {
           method, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
+          ...(timeoutMs && { signal: AbortSignal.timeout(timeoutMs) }),
         }))
-        io.stdout((options.json ? JSON.stringify(result, null, 2) : formatCompute(result)) + '\n')
+        io.stdout((options.json ? computeJson(result) : formatCompute(result)) + '\n')
         return 0
       }
       case 'network':
@@ -423,6 +426,8 @@ function authHeader(options: CliOptions): Record<string, string> {
 async function requestJson(io: CliIo, options: CliOptions, path: string, init?: RequestInit): Promise<JsonValue> {
   await options.ensureReady?.()
   let response: Response
+  let reached = false
+  let text: string
   try {
     response = await io.fetch(`${options.daemonUrl}${path}`, {
       ...init,
@@ -433,7 +438,17 @@ async function requestJson(io: CliIo, options: CliOptions, path: string, init?: 
         ...localProofHeaders(options.daemonUrl, path, options.env),
       },
     })
+    reached = true
+    text = await response.text()
   } catch (err) {
+    // Node's fetch also gives up by itself after 300 s without headers.
+    const code = err instanceof Error ? (err.cause as { code?: unknown } | undefined)?.code : undefined
+    if ((err instanceof DOMException && err.name === 'TimeoutError') || code === 'UND_ERR_HEADERS_TIMEOUT') {
+      throw new Error('The ADF daemon did not finish this in time. adf stopped waiting: check the result before you repeat it.')
+    }
+    if (err instanceof TypeError && reached) {
+      throw new Error('The connection to the ADF daemon ended before its answer was complete. Check the result before you repeat this.')
+    }
     if (err instanceof TypeError) {
       const forwarded = loopbackPort(options.daemonUrl) !== null && !isLocalDaemonUrl(options.daemonUrl, options.env)
       throw new Error(`Cannot reach the ADF daemon at ${options.daemonUrl} (${err.message}). ${forwarded
@@ -442,7 +457,6 @@ async function requestJson(io: CliIo, options: CliOptions, path: string, init?: 
     }
     throw err
   }
-  const text = await response.text()
   let body: JsonValue = null
   if (text.trim()) {
     try { body = JSON.parse(text) as JsonValue } catch { body = text }
@@ -599,17 +613,46 @@ async function resolveTask(
   args: string[],
   action: 'approve' | 'deny',
 ): Promise<number> {
-  const agent = args[0]
-  const taskId = args[1]
-  const reason = action === 'deny' ? args.slice(2).join(' ') : undefined
-  if (!agent || !taskId) throw new Error(`Usage: adf ${action} <agent> <taskId>${action === 'deny' ? ' [reason]' : ''}`)
-  const data = await requestJson(io, options, `/agents/${enc(agent)}/tasks/${enc(taskId)}/resolve`, {
+  const yes = action === 'approve' && args.includes('--yes')
+  const [agent, taskId, ...words] = yes ? args.filter(arg => arg !== '--yes') : args
+  const reason = action === 'deny' ? words.join(' ') : undefined
+  if (!agent || !taskId) throw new Error(`Usage: adf ${action} <agent> <taskId>${action === 'deny' ? ' [reason]' : ' [--yes]'}`)
+  const path = `/agents/${enc(agent)}/tasks/${enc(taskId)}`
+  if (action === 'approve') {
+    const found = await requestJson(io, options, path)
+    const task = isRecord(found) && isRecord(found.task) ? found.task : {}
+    const view = pendingCall(task)
+    const call = `Approving:\n${callLines(view).join('\n')}\n`
+    // With --json, stdout holds the result alone.
+    if (options.json) io.stderr(call)
+    else io.stdout(call)
+    if (!yes && !view.complete) {
+      io.stderr('Nothing was approved: the call cannot be shown in full. --yes approves it anyway.\n')
+      return 1
+    }
+    if (!yes && process.stdin.isTTY && !await saysYes(io, 'Approve this call? --yes skips this question. [y/N] ')) {
+      io.stderr('Nothing was approved. The call still waits. --yes approves it without this question.\n')
+      return 1
+    }
+  }
+  const data = await requestJson(io, options, `${path}/resolve`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, ...(reason ? { reason } : {}) }),
   })
   io.stdout(options.json ? `${JSON.stringify(data, null, 2)}\n` : formatTaskResolution(action, taskId, data))
   return 0
+}
+
+/** One yes/no question on stderr, so that stdout stays usable in a pipe. */
+async function saysYes(io: CliIo, question: string): Promise<boolean> {
+  const prompt = io.prompt ? null : stdinPrompt()
+  try {
+    const answer = prompt ? await prompt.ask(question) : await ask(io, question)
+    return /^y(es)?$/i.test((answer ?? '').trim())
+  } finally {
+    prompt?.close()
+  }
 }
 
 const ANSWER_USAGE = "Usage: adf answer <agent> <requestId> [--loop <name>] <answer>, or --answers '<json array>' for a form"
@@ -1271,7 +1314,7 @@ function formatAgents(value: JsonValue): string {
     String(row.handle ?? ''),
     String(row.name ?? ''),
     String(row.autostart ?? false),
-  ]))
+  ].map(cell => printable(cell.replace(/\s+/g, ' ')))))
 }
 
 function formatStatus(value: JsonValue): string {
@@ -1457,8 +1500,23 @@ function formatTasks(value: JsonValue): string {
     String(task.tool ?? ''),
     truncate(String(task.origin ?? ''), 32),
     String(task.requires_authorization ?? false),
-  ]))
+  ])) + tasks.filter(task => task.status === 'pending_approval').map(task => {
+    const id = printable(String(task.id ?? ''))
+    const lines = callLines(pendingCall(task))
+    const more = lines.length - LISTED_LINES
+    return `\n${id} asks for approval:\n${lines.slice(0, more > 1 ? LISTED_LINES : undefined).map(text => `  ${text}\n`).join('')}`
+      + (more > 1 ? `  … ${more} more lines. \`adf approve <agent> ${id}\` shows all of them before it asks.\n` : '')
+  }).join('')
 }
+
+/** Lines of one call in the list of tasks. */
+const LISTED_LINES = 20
+
+const pendingCall = (task: Record<string, JsonValue>): ApprovalView =>
+  approvalView({ tool: String(task.tool ?? 'unknown'), args: task.args, meta: task.approval_meta })
+
+/** In a terminal, wrapped here, so that the rest of a long line cannot pass for a line of its own. */
+const callLines = (view: ApprovalView): string[] => wrapRows(view.rows, Math.max(20, (process.stdout.columns ?? Infinity) - 2))
 
 function formatAsks(value: JsonValue): string {
   const asks = isRecord(value) && Array.isArray(value.asks) ? value.asks.filter(isRecord) : []
@@ -1663,7 +1721,7 @@ Commands:
                                   Clear a subscription provider's tokens
                                   (claude: signs Claude Code out on that host)
   settings                       Show sanitized daemon runtime settings
-  compute [help]                 Environments, agents, inspection, targets, policy and lifecycle
+  compute [help]                 Environments, agents, file copies, targets, tools, policy and lifecycle
   network                        Show mesh and WebSocket diagnostics
   network mesh [enable|disable]  Control daemon mesh registration
   network server [start|stop|restart]
@@ -1678,7 +1736,9 @@ Commands:
   timers <agent>                 List timers
   tasks <agent>                  List tasks and pending approvals
   task <agent> <taskId>          Show one task
-  approve <agent> <taskId>       Approve a pending task
+  approve <agent> <taskId> [--yes]
+                                  Show a pending task and approve it; in a
+                                  terminal it asks first, unless --yes
   deny <agent> <taskId> [reason] Deny a pending task
   asks <agent>                   List pending ask requests
   answer <agent> <requestId> [--loop <name>] <answer>
