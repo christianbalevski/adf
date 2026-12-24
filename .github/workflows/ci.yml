@@ -112,6 +112,7 @@ jobs:
   # macOS also runs the full Node suite and packaged smoke test on this runner,
   # sharing the build and avoiding a second macOS runner allocation.
   daemon-parity:
+    name: daemon-parity (${{ matrix.os == 'macos-15' && github.event_name == 'pull_request' && 'macos-15-intel' || matrix.os }})
     strategy:
       fail-fast: false
       matrix:
