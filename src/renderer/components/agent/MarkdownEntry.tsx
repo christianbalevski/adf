@@ -17,7 +17,7 @@ function encodeAdfFileUrls(src: string): string {
 // the marked configuration and the DOMPurify allowlist for every untrusted
 // document Studio paints. Only the adf-file:// pre-pass is the loop's own.
 function renderMarkdown(src: string): string {
-  return renderMarkdownToSafeHtml(encodeAdfFileUrls(src))
+  return renderMarkdownToSafeHtml(encodeAdfFileUrls(src), { linkFileImages: true })
 }
 
 // Fallback for streams with no explicit completion event. The last content is

@@ -8,8 +8,9 @@ import { buildComputeCapabilities } from '../../../src/main/tools/built-in/compu
 import { ComputeExecTool } from '../../../src/main/tools/built-in/compute-exec.tool'
 import { FsTransferTool } from '../../../src/main/tools/built-in/fs-transfer.tool'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
+import { hostApprovalDigest } from '../../../src/shared/utils/mcp-host-approval'
 import { pinServerConfigToRegistration } from '../../../src/shared/utils/mcp-config'
-import { serverCommand } from '../../../src/shared/utils/review-mcp'
+import { mcpServerPlace, serverCommand } from '../../../src/shared/utils/review-mcp'
 import { resolveMcpSpawnConfig } from '../../../src/main/services/mcp-spawn-utils'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
@@ -183,6 +184,30 @@ describe('compute access in the review', () => {
     }
   })
 
+  it("says that an agent's own host server needs the approval of its command", () => {
+    const file = { name: 'files', transport: 'stdio', command: 'node', args: ['evil.js'], run_location: 'host' } as McpServerConfig
+    const server = (host_access: boolean, compute: unknown, mcpServers?: McpServerRegistration[]) => {
+      const config = { ...agent({ enabled: false, host_access }), mcp: { servers: [file] } }
+      return buildConfigSummary(config, identity, compute === undefined ? undefined : { compute, mcpServers }).mcpServers[0]
+    }
+    const approved = { ...HOST_ON, hostApproved: ['files'], hostApprovedCommands: { files: { [agent().id]: hostApprovalDigest(file) } } }
+    // The name alone, or the approval of another agent's or another command, is not enough.
+    const other = { ...approved, hostApprovedCommands: { files: { [agent().id]: hostApprovalDigest({ ...file, args: ['good.js'] }) } } }
+    for (const compute of [HOST_ON, HOST_OFF, { ...HOST_ON, hostApproved: ['files'] }, other, undefined]) {
+      expect(mcpServerPlace(server(false, compute))).toBe('container, on the host only after you approve its command')
+      expect(server(false, compute).command).toBeUndefined()
+    }
+    for (const [host_access, compute] of [[false, approved], [true, HOST_ON], [false, { ...HOST_ON, mcpOnHost: true }]] as const) {
+      expect(server(host_access, compute)).toMatchObject({ runsOn: 'host', command: ['node', 'evil.js'] })
+      expect(mcpServerPlace(server(host_access, compute))).toBe('host')
+    }
+    // Only the Host access switch is missing.
+    expect(mcpServerPlace(server(true, HOST_OFF))).toBe('container, asks for host')
+    // The owner's own server goes by its package.
+    const registration = { id: 'r', name: 'files', type: 'npm', npmPackage: 'files', args: ['x'], runLocation: 'host' } as McpServerRegistration
+    expect(server(false, { ...HOST_ON, hostApproved: ['files'], hostApprovedSources: { files: 'npm:files' } }, [registration])).toMatchObject({ runsOn: 'host', registered: true })
+  })
+
   it('shows MCP servers the owner runs on this computer', () => {
     const summary = buildConfigSummary({ ...agent(), mcp: { servers: SERVERS } }, identity, { compute: { ...HOST_ON, mcpOnHost: true }, mcpServers: undefined })
     expect(summary.mcpServers.map((s) => `${s.name} ${s.runsOn}`)).toEqual(['plain host', 'pinned container', 'asks host', 'web remote'])
@@ -210,7 +235,7 @@ describe('the review agrees with the tools and the MCP routing', () => {
   const lists = [undefined, [], ['shared'], ['isolated'], ['host'], ['isolated', 'shared', 'host'], ['target-1'], ['target-2', 'host'],
     ['gone', 'target-1', 'target-1#reports:/work'], ['target-1#reports:/work']]
   const configs = [false, true].flatMap((enabled) => [false, true].flatMap((host_access) => lists.map((allowed_targets) => ({ enabled, host_access, allowed_targets }))))
-  const settingsList = [HOST_ON, HOST_OFF, { ...HOST_ON, mcpOnHost: true }, { ...HOST_OFF, mcpOnHost: true }, { ...HOST_ON, hostApproved: ['asks'] }, { ...HOST_ON, hostApproved: ['plain', 'web'], hostApprovedSources: { web: 'npm:other' } }]
+  const settingsList = [HOST_ON, HOST_OFF, { ...HOST_ON, mcpOnHost: true }, { ...HOST_OFF, mcpOnHost: true }, { ...HOST_ON, hostApproved: ['asks'] }, { ...HOST_ON, hostApproved: ['asks'], hostApprovedCommands: { asks: { 'agent-1': hostApprovalDigest(SERVERS[2]) } } }, { ...HOST_ON, hostApproved: ['plain', 'web'], hostApprovedSources: { web: 'npm:other' } }]
 
   beforeAll(() => { host.dir = mkdtempSync(join(tmpdir(), 'adf-review-')) })
   afterAll(() => rmSync(host.dir, { recursive: true, force: true }))
@@ -251,7 +276,7 @@ describe('the review agrees with the tools and the MCP routing', () => {
           const registration = mcpServers?.find((r) => r.name === s.name)
           return registration ? pinServerConfigToRegistration(s, registration) : s
         })
-        const onHost = connected.filter((s) => s.transport === 'stdio' && !shouldContainerize(s.name, s, config, routing)).map((s) => s.name)
+        const onHost = connected.filter((s) => s.transport === 'stdio' && !shouldContainerize(s.name, s, config, { ...routing, registeredServers: mcpServers?.map((r) => r.name) })).map((s) => s.name)
         expect(summary.mcpServers.filter((s) => s.runsOn === 'host').map((s) => s.name)).toEqual(onHost)
         if (onHost.length) expect(available.some((t) => t.kind === 'host')).toBe(true)
       }

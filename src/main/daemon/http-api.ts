@@ -278,8 +278,29 @@ interface LogsQuery {
   event?: string
 }
 
-interface ResourceStatusQuery {
+interface MailboxParams {
   status?: string
+  countOnly?: string
+  limit?: string
+  offset?: string
+  search?: string
+  preview?: string
+}
+
+function parseMailboxQuery(query: MailboxParams) {
+  const limit = parseOptionalInteger(query.limit)
+  const offset = parseOptionalInteger(query.offset)
+  if (query.limit !== undefined && (limit === undefined || !Number.isSafeInteger(limit) || limit < 1)) return 'limit must be a positive integer'
+  if (query.offset !== undefined && (typeof query.offset !== 'string' || !query.offset.trim() || offset === undefined || !Number.isSafeInteger(offset) || offset < 0)) return 'offset must be a non-negative integer'
+  if (query.search !== undefined && typeof query.search !== 'string') return 'search must be a string'
+  for (const key of ['countOnly', 'preview'] as const) {
+    const value = query[key]
+    if (value !== undefined && !['1', '0', 'true', 'false'].includes(value)) return `${key} must be 1, 0, true or false`
+  }
+  const preview = query.preview === '1' || query.preview === 'true'
+  if (preview && !limit) return 'preview requires a limit'
+  const countOnly = query.countOnly === '1' || query.countOnly === 'true'
+  return { limit, offset, search: query.search, preview, countOnly }
 }
 
 interface TasksQuery {
@@ -890,6 +911,7 @@ export function createDaemonHttpApi(
       if (err instanceof ProviderKeyVaultLockedError) return conflict(reply, err.message, err.code)
       throw err
     }
+    if ('compute' in patch) await runtime.stopRevokedMcpServers()
     return {
       filePath: opts.settingsStore.filePath ?? null,
       settings: redactSettings(opts.settingsStore.getAll?.() ?? null, opts.settingsStore),
@@ -930,6 +952,7 @@ export function createDaemonHttpApi(
       if (err instanceof ProviderKeyVaultLockedError) return conflict(reply, err.message, err.code)
       throw err
     }
+    if (request.params.key === 'compute') await runtime.stopRevokedMcpServers()
     const stored = isSecretSettingsKey(request.params.key)
       ? null
       : opts.settingsStore.get(request.params.key) ?? null
@@ -1936,24 +1959,20 @@ export function createDaemonHttpApi(
     }
   })
 
-  server.get<{ Params: AgentIdParams; Querystring: ResourceStatusQuery & { countOnly?: string; limit?: string; includeOriginal?: string } }>('/agents/:id/inbox', async (request, reply) => {
+  server.get<{ Params: AgentIdParams; Querystring: MailboxParams & { includeOriginal?: string } }>('/agents/:id/inbox', async (request, reply) => {
     if (!runtime.getAgentOrDocument(request.params.id)) return notFound(reply, `Unknown agent "${request.params.id}"`)
     const status = request.query.status
     if (status !== undefined && !isInboxStatus(status)) {
       return badRequest(reply, 'status must be one of: unread, read, archived')
     }
-    const countOnly = request.query.countOnly
-    if (countOnly !== undefined && !['1', '0', 'true', 'false'].includes(countOnly)) {
-      return badRequest(reply, 'countOnly must be 1, 0, true or false')
-    }
-    if (countOnly === '1' || countOnly === 'true') return runtime.getAgentInboxCount(request.params.id, status)
-    const limit = parseOptionalInteger(request.query.limit)
-    if (request.query.limit !== undefined && !(limit! > 0)) return badRequest(reply, 'limit must be a positive integer')
+    const query = parseMailboxQuery(request.query)
+    if (typeof query === 'string') return badRequest(reply, query)
+    if (query.countOnly) return runtime.getAgentInboxCount(request.params.id, status)
     const includeOriginal = request.query.includeOriginal
     if (includeOriginal !== undefined && !['1', '0', 'true', 'false'].includes(includeOriginal)) {
       return badRequest(reply, 'includeOriginal must be 1, 0, true or false')
     }
-    return runtime.getAgentInbox(request.params.id, status, { limit, includeOriginal: includeOriginal !== '0' && includeOriginal !== 'false' })
+    return runtime.getAgentInbox(request.params.id, status, { ...query, includeOriginal: includeOriginal !== '0' && includeOriginal !== 'false' })
   })
 
   server.get<{ Params: AgentIdParams & { messageId: string } }>('/agents/:id/inbox/:messageId', async (request, reply) => {
@@ -1971,13 +1990,17 @@ export function createDaemonHttpApi(
     }
   })
 
-  server.get<{ Params: AgentIdParams; Querystring: ResourceStatusQuery }>('/agents/:id/outbox', async (request, reply) => {
+  server.get<{ Params: AgentIdParams; Querystring: MailboxParams & { messageId?: string } }>('/agents/:id/outbox', async (request, reply) => {
     if (!runtime.getAgentOrDocument(request.params.id)) return notFound(reply, `Unknown agent "${request.params.id}"`)
     const status = request.query.status
     if (status !== undefined && !isOutboxStatus(status)) {
       return badRequest(reply, 'status must be one of: pending, sent, delivered, failed')
     }
-    return runtime.getAgentOutbox(request.params.id, status)
+    const query = parseMailboxQuery(request.query)
+    if (typeof query === 'string') return badRequest(reply, query)
+    const { messageId } = request.query
+    if (messageId !== undefined && typeof messageId !== 'string') return badRequest(reply, 'messageId must be a string')
+    return runtime.getAgentOutbox(request.params.id, status, { ...query, messageId })
   })
 
   server.get<{ Params: AgentIdParams }>('/agents/:id/timers', async (request, reply) => {

@@ -22,7 +22,7 @@ interface TabProps { agentId: string; width: number; height: number; focused: bo
 
 function DiagTab<T>({ agentId, width, height, focused, load, build, hint, prefix, onKey }: TabProps & {
   load: (client: DaemonClient) => Promise<T>
-  build: (data: T) => Line[]
+  build: (data: T, width: number) => Line[]
   hint?: string
   /** Lines above the loaded data (Status: the agent's website). */
   prefix?: Line[]
@@ -40,8 +40,8 @@ function DiagTab<T>({ agentId, width, height, focused, load, build, hint, prefix
     const head = prefix && !inspect.json ? prefix : []
     if (error) return [...head, plain(`Could not load: ${error}`, 'error'), plain('r retries.', 'muted')]
     if (data === undefined) return head
-    return inspect.json ? valueLines(data, true) : [...head, ...build(data)]
-  }, [data, error, inspect.json, build, prefix])
+    return inspect.json ? valueLines(data, true) : [...head, ...build(data, width)]
+  }, [data, error, inspect.json, build, prefix, width])
   return (
     <Box flexDirection="column" width={width} height={height}>
       <LinesView lines={lines} width={width} height={Math.max(1, height - 1)} active={focused} emptyText={loading ? 'Loading…' : 'Nothing to show.'} />

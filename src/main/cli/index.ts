@@ -1556,7 +1556,9 @@ function formatMcp(value: JsonValue): string {
       String(state.toolCount ?? ''),
       truncate(String(state.error ?? ''), 80),
     ]))}`
-  return `${configuredTable}\n${stateTable}`
+  // In full: the reason ends with how to allow it.
+  const denied = states.filter(state => state.hostDenied).map(state => `\n${String(state.name ?? '')} is not on the host: ${String(state.hostDenied)}\n`)
+  return `${configuredTable}\n${stateTable}${denied.join('')}`
 }
 
 function formatGlobalMcp(value: JsonValue): string {

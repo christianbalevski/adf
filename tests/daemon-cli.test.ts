@@ -50,6 +50,14 @@ describe('daemon access token', () => {
     ])
   })
 
+  it('adf mcp says in full why a server is not on the host', async () => {
+    const hostDenied = `${'x'.repeat(120)} adf compute approve a files`
+    const io = fakeIo(async () => jsonResponse({ configured: [], states: [{ name: 'files', status: 'connected', hostDenied }, { name: 'other', status: 'connected' }] }))
+    expect(await runCli(['mcp', 'a'], io)).toBe(0)
+    expect(io.output()).toContain(`files is not on the host: ${hostDenied}`)
+    expect(io.output()).not.toContain('other is not')
+  })
+
   it('--token is a one-shot option, not a TUI flag', async () => {
     const launched: string[][] = []
     const io = { ...fakeIo(async () => jsonResponse([])), launchTui: async (argv: string[]) => { launched.push(argv); return 0 } }

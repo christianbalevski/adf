@@ -2,6 +2,8 @@
 // display lines, either as a readable tree (YAML-ish) or as raw JSON (/json).
 // Secret-looking values are redacted before anything is rendered.
 
+import { displayWidth } from '../../ui/text'
+
 export type Tone = 'text' | 'key' | 'string' | 'number' | 'bool' | 'null' | 'muted' | 'dim' | 'heading' | 'accent' | 'loop' | 'live' | 'success' | 'warn' | 'error'
 
 export interface Segment {
@@ -162,6 +164,24 @@ export function heading(text: string): Line {
 
 export function plain(text: string, tone: Tone = 'text'): Line {
   return [{ text, tone }]
+}
+
+/** Lines of one segment cut into rows of `width`, for text that must be readable to its end: nothing is left out, spaces included. */
+export function hardWrap(lines: Line[], width: number): Line[] {
+  return lines.flatMap(line => {
+    const [segment] = line
+    if (line.length !== 1 || displayWidth(segment.text) <= width) return [line]
+    const rows: string[] = []
+    let row = ''
+    let used = 0
+    for (const char of segment.text) {
+      const size = displayWidth(char)
+      if (row && used + size > width) { rows.push(row); row = ''; used = 0 }
+      row += char
+      used += size
+    }
+    return [...rows, row].map(text => [{ ...segment, text }])
+  })
 }
 
 export function blank(): Line {

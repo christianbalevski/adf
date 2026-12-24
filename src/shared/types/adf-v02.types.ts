@@ -527,6 +527,8 @@ export interface McpServerState {
   name: string
   status: McpServerStatus
   error?: string
+  /** Why it does not run on the host, though its config asks for it, and how the owner allows it. */
+  hostDenied?: string
   connectedAt?: number
   restartCount: number
   toolCount: number

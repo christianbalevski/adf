@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useState, memo } from 'react'
+import { useCallback, useDeferredValue, useEffect, useRef, useState, memo } from 'react'
+import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual'
 import { Dialog } from '../common/Dialog'
 import { useAgentStore } from '../../stores/agent.store'
 import { useDocumentStore } from '../../stores/document.store'
@@ -6,76 +7,76 @@ import { useInboxStore } from '../../stores/inbox.store'
 import { useDockPanelState } from '../../stores/dock-panel-state'
 import { openApi, useOpenRuntime } from '../../utils/runtime-api'
 import { absoluteTime, relativeTime } from '../../utils/relative-time'
-import { matchesInboxSearch, matchesOutboxSearch } from './inbox-search'
 import type { InboxMessage, RendererOutboxMessage } from '../../../shared/types/adf.types'
 
 type StatusFilter = 'all' | 'unread' | 'read' | 'archived' | 'outbox'
 
-/** Messages read per page; "Show older" adds a page. */
 const PAGE = 100
+type Message = InboxMessage | RendererOutboxMessage
 
 export function InboxPanel() {
-  const counts = useInboxStore((s) => s.counts)
-  const outboxMessages = useInboxStore((s) => s.outboxMessages)
   const filePath = useDocumentStore((s) => s.filePath)
-  const openRuntime = useOpenRuntime()
+  const runtime = useOpenRuntime()
+  return filePath ? <AgentMailbox key={JSON.stringify([runtime, filePath])} /> : null
+}
+
+function AgentMailbox() {
+  const counts = useInboxStore((s) => s.counts)
+  const countStatus = useInboxStore((s) => s.countStatus)
+  const [sentCount, setSentCount] = useState<number | null>(null)
+  const [retrySent, setRetrySent] = useState<(() => void) | null>(null)
+  const [revisions, setRevisions] = useState({ inbox: 0, outbox: 0 })
+  useEffect(() => {
+    const api = openApi()
+    const inbox = useInboxStore.getState()
+    if (inbox.countStatus === 'failed') inbox.refreshCounts(api)
+    let latest = 0
+    const load = () => {
+      const call = ++latest
+      setRetrySent(null)
+      api.getOutbox({ countOnly: true }).then(({ outbox }) => outbox?.count).catch(() => null).then(count => {
+        if (call !== latest) return
+        if (count == null) setRetrySent(() => load)
+        else setSentCount(count)
+      })
+    }
+    load()
+    const unsubscribe = api.onWorkspaceDataChanged?.(({ scope }) => {
+      if (scope !== 'outbox' && scope !== 'inbox') return
+      if (scope === 'outbox') load()
+      setRevisions(prev => ({ ...prev, [scope]: prev[scope] + 1 }))
+    })
+    return () => {
+      latest++
+      unsubscribe?.()
+    }
+  }, [])
+
   // Per agent, kept across tab switches (the dock unmounts this panel).
   const [filter, setFilter] = useDockPanelState<StatusFilter>('inbox', 'filter', 'all')
   const [search, setSearch] = useDockPanelState('inbox', 'search', '')
-  const [selectedMessage, setSelectedMessage] = useState<InboxMessage | null>(null)
-  const [selectedOutboxMessage, setSelectedOutboxMessage] = useState<RendererOutboxMessage | null>(null)
   const inboxMode = useAgentStore((s) => s.config?.messaging?.inbox_mode === true)
+  const term = useDeferredValue(search.trim())
+  const revision = filter === 'outbox' ? revisions.outbox : revisions.inbox
+  const tabCounts = { all: counts.unread + counts.read + counts.archived, ...counts, outbox: sentCount }
+  const retryCount = filter === 'outbox' ? retrySent
+    : countStatus === 'failed' ? () => useInboxStore.getState().refreshCounts(openApi()) : null
+  const countKnown = filter === 'outbox' ? sentCount !== null && !retrySent : countStatus === 'ready'
+  const showList = term || countKnown || tabCounts[filter]
 
-  // The newest `limit` messages of the filter's status, newest first. Both are
-  // kept with the agent and filter they belong to, so a switch starts again
-  // at one page and never shows the previous list.
-  const query = `${filePath}:${filter}`
-  const [paging, setPaging] = useState({ query, limit: PAGE })
-  const limit = paging.query === query ? paging.limit : PAGE
-  const [page, setPage] = useState<{ query: string; messages: InboxMessage[] }>({ query, messages: [] })
-  const messages = page.query === query ? page.messages : []
-  useEffect(() => {
-    if (!filePath || filter === 'outbox') return
-    let latest = 0
-    const status = filter === 'all' ? undefined : filter
-    const load = () => {
-      const call = ++latest
-      openApi()?.getInbox({ status, limit }).then((result) => {
-        if (call === latest) setPage({ query, messages: result?.inbox?.messages ?? [] })
-      }, () => {})
-    }
-    load()
-    const unsubscribe = openApi()?.onWorkspaceDataChanged?.(({ scope }) => { if (scope === 'inbox') load() })
-    return () => {
-      latest = -1
-      unsubscribe?.()
-    }
-  }, [filePath, openRuntime, filter, limit, query])
-
-  // The list leaves out `original_message`; the dialog reads the whole message.
-  const openMessage = useCallback((message: InboxMessage) => {
-    setSelectedMessage(message)
-    openApi()?.getInboxMessage(message.id).then((result) => {
-      const full = result?.message
-      if (full) setSelectedMessage((shown) => (shown?.id === full.id ? full : shown))
-    }, () => {})
+  const [selected, setSelected] = useState<{ sent: boolean; detail?: Message | null } | null>(null)
+  const openMessage = useCallback((message: Message) => {
+    const selection = { sent: 'created_at' in message }
+    setSelected(selection)
+    const request = selection.sent
+      ? openApi().getOutbox({ messageId: message.id }).then(r => r.outbox?.messages[0])
+      : openApi().getInboxMessage(message.id).then(r => r.message)
+    // Closing or opening another message invalidates this request.
+    request.catch(() => null).then(detail => {
+      setSelected(current => current === selection ? { ...selection, detail: detail ?? null } : current)
+    })
   }, [])
-
-  const searching = search.trim().length > 0
-  const shown = useMemo(
-    () => (searching ? messages.filter((m) => matchesInboxSearch(m, search)) : messages),
-    [messages, search, searching]
-  )
-  const sortedOutbox = filter === 'outbox'
-    ? outboxMessages.filter((m) => matchesOutboxSearch(m, search)).sort((a, b) => b.created_at - a.created_at)
-    : []
-
-  const tabCounts = {
-    all: counts.unread + counts.read + counts.archived,
-    ...counts,
-    outbox: outboxMessages.length
-  }
-  const hasOlder = filter !== 'outbox' && messages.length >= limit && messages.length < tabCounts[filter]
+  const detail = selected?.detail
 
   return (
     <div className="h-full flex flex-col">
@@ -97,7 +98,7 @@ export function InboxPanel() {
           className="w-full h-6 text-xs px-2 border border-neutral-200 dark:border-neutral-700 rounded bg-white dark:bg-neutral-900 text-neutral-800 dark:text-neutral-200 placeholder:text-[var(--adf-ui-text-subtle)] outline-none focus:border-blue-400 min-w-0"
         />
         <div className="flex items-center gap-2">
-          <div className="flex-1 flex rounded-md border border-neutral-200 dark:border-neutral-700 overflow-hidden">
+          <div className="flex-1 flex rounded-md border border-neutral-200 dark:border-neutral-700 overflow-x-auto">
             {(['all', 'unread', 'read', 'archived', 'outbox'] as const).map((f) => (
               <button
                 key={f}
@@ -108,85 +109,40 @@ export function InboxPanel() {
                     : 'bg-white dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 hover:bg-neutral-50 dark:hover:bg-neutral-700'
                 } ${f !== 'all' ? 'border-l border-neutral-200 dark:border-neutral-700' : ''}`}
               >
-                {f === 'outbox' ? 'Sent' : f.charAt(0).toUpperCase() + f.slice(1)} ({tabCounts[f]})
+                {f === 'outbox' ? 'Sent' : f.charAt(0).toUpperCase() + f.slice(1)} ({f !== 'outbox' && countStatus !== 'ready' ? '…' : tabCounts[f] ?? '…'})
               </button>
             ))}
           </div>
         </div>
       </div>
 
-      {/* Message list */}
-      <div className="flex-1 overflow-y-auto">
-        {filter === 'outbox' ? (
-          sortedOutbox.length === 0 ? (
-            <div className="flex items-center justify-center h-full">
-              <p className="text-xs text-[var(--adf-ui-text-subtle)]">
-                {outboxMessages.length > 0 && searching ? 'No sent messages match.' : 'No sent messages yet.'}
-              </p>
-            </div>
-          ) : (
-            <div className="p-2 space-y-1.5">
-              {sortedOutbox.map((msg) => (
-                <OutboxRow key={msg.id} message={msg} onSelect={setSelectedOutboxMessage} />
-              ))}
-            </div>
-          )
-        ) : shown.length === 0 && !hasOlder ? (
-          <div className="flex items-center justify-center h-full">
-            <p className="text-xs text-[var(--adf-ui-text-subtle)]">
-              {tabCounts.all === 0 ? 'No messages yet.' : searching ? 'No messages match.' : 'No messages match this filter.'}
-            </p>
-          </div>
-        ) : (
-          <div className="p-2 space-y-1.5">
-            {shown.length === 0 && (
-              <p className="py-1.5 text-center text-xs text-[var(--adf-ui-text-subtle)]">No loaded messages match.</p>
-            )}
-            {shown.map((msg) => (
-              <MessageRow key={msg.id} message={msg} onSelect={openMessage} />
-            ))}
-            {hasOlder && (
-              <button
-                onClick={() => setPaging({ query, limit: limit + PAGE })}
-                className="w-full py-1.5 text-[10px] text-[var(--adf-ui-text-subtle)] hover:text-neutral-600 dark:hover:text-neutral-300"
-              >
-                Show older
-              </button>
-            )}
-          </div>
-        )}
-      </div>
+      {retryCount && (
+        <button className="shrink-0 text-xs py-2" onClick={retryCount}>Could not load message counts. Retry</button>
+      )}
+      {showList ? (
+        <MailboxList
+          key={JSON.stringify([filter, term])}
+          revision={revision}
+          filter={filter}
+          search={term}
+          total={tabCounts[filter] ?? 0}
+          onSelect={openMessage}
+        />
+      ) : !retryCount && <p className="text-center text-xs py-2">Loading messages…</p>}
 
-      {/* Message detail modal */}
       <Dialog
-        open={selectedMessage !== null}
-        onClose={() => setSelectedMessage(null)}
-        title="Message"
+        open={selected !== null}
+        onClose={() => setSelected(null)}
+        title={selected?.sent ? 'Sent Message' : 'Message'}
         wide
       >
-        {selectedMessage && <MessageDetail message={selectedMessage} />}
+        {detail === null ? <p>Could not load this message.</p>
+          : !detail ? <p>Loading message…</p>
+          : 'created_at' in detail ? <OutboxDetail message={detail} /> : <MessageDetail message={detail} />}
         <div className="mt-4 flex justify-end">
           <button
             className="px-3 py-1.5 text-xs bg-neutral-200 dark:bg-neutral-700 rounded hover:bg-neutral-300 dark:hover:bg-neutral-600"
-            onClick={() => setSelectedMessage(null)}
-          >
-            Close
-          </button>
-        </div>
-      </Dialog>
-
-      {/* Outbox detail modal */}
-      <Dialog
-        open={selectedOutboxMessage !== null}
-        onClose={() => setSelectedOutboxMessage(null)}
-        title="Sent Message"
-        wide
-      >
-        {selectedOutboxMessage && <OutboxDetail message={selectedOutboxMessage} />}
-        <div className="mt-4 flex justify-end">
-          <button
-            className="px-3 py-1.5 text-xs bg-neutral-200 dark:bg-neutral-700 rounded hover:bg-neutral-300 dark:hover:bg-neutral-600"
-            onClick={() => setSelectedOutboxMessage(null)}
+            onClick={() => setSelected(null)}
           >
             Close
           </button>
@@ -194,6 +150,111 @@ export function InboxPanel() {
       </Dialog>
     </div>
   )
+}
+
+interface ListProps {
+  revision: number
+  filter: StatusFilter
+  search: string
+  onSelect: (message: Message) => void
+}
+
+function MailboxList({ total, ...props }: ListProps & { total: number }) {
+  const scrollRef = useRef<HTMLDivElement>(null)
+  // Searches have no cheap count. Keep one extra row to request the next
+  // page as it comes into view, without counting every match up front.
+  const [matches, setMatches] = useState({ count: 1, revision: props.revision })
+  // Recheck a previously empty search on a push. Otherwise keep the same
+  // scroll element and refetch just the pages around the current position.
+  const searchCount = !matches.count && matches.revision !== props.revision ? 1 : matches.count
+  const count = props.search ? searchCount : total
+  const virtualizer = useVirtualizer({
+    count,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: () => 68,
+    overscan: 8,
+  })
+  const pages = new Map<number, VirtualItem[]>()
+  for (const row of virtualizer.getVirtualItems()) {
+    const offset = Math.floor(row.index / PAGE) * PAGE
+    if (!pages.has(offset)) pages.set(offset, [])
+    pages.get(offset)!.push(row)
+  }
+  const empty = props.filter === 'outbox'
+    ? props.search ? 'No sent messages match.' : 'No sent messages yet.'
+    : props.search ? 'No messages match.' : props.filter === 'all' ? 'No messages yet.' : 'No messages match this filter.'
+
+  return (
+    <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto p-2">
+      {count === 0 ? (
+        <p className="flex items-center justify-center h-full text-xs text-[var(--adf-ui-text-subtle)]">{empty}</p>
+      ) : (
+        <div className="relative" style={{ height: virtualizer.getTotalSize() }}>
+          {[...pages].map(([offset, rows]) => (
+            <MailboxPage key={offset} {...props} offset={offset} rows={rows}
+              measure={virtualizer.measureElement} setMatches={setMatches} />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// Only pages overlapping the visible rows (plus overscan) are mounted. A
+// workspace push refreshes those pages even when the total hasn't changed.
+function MailboxPage({ filter, search, offset, rows, revision, measure, onSelect, setMatches }: ListProps & {
+  offset: number
+  rows: VirtualItem[]
+  measure: (element: HTMLDivElement | null) => void
+  setMatches: React.Dispatch<React.SetStateAction<{ count: number; revision: number }>>
+}) {
+  const [messages, setMessages] = useState<Message[]>([])
+  const [failed, setFailed] = useState(false)
+  const [retry, setRetry] = useState(0)
+  useEffect(() => {
+    let active = true
+    setFailed(false)
+    const query = { offset, limit: PAGE, preview: true, search: search || undefined }
+    const request = filter === 'outbox'
+      ? openApi().getOutbox(query).then(result => result.outbox)
+      : openApi().getInbox({ ...query, status: filter === 'all' ? undefined : filter }).then(result => result.inbox)
+    request.then(page => {
+      if (!active) return
+      if (!page) return setFailed(true)
+      setMessages(page.messages)
+      if (search) {
+        const end = offset + page.messages.length
+        setMatches(previous => {
+          // An empty deep page gives only an upper bound. Recheck page zero
+          // directly instead of scanning every intervening page in reverse.
+          if (offset && !page.messages.length) return { revision, count: Math.min(previous.count, PAGE) }
+          return { revision, count: page.hasMore ? Math.max(previous.count, end + 1) : end }
+        })
+      }
+    }, () => { if (active) setFailed(true) })
+    return () => { active = false }
+  }, [filter, search, offset, revision, retry, setMatches])
+
+  return <>
+    {failed && (
+      <button className="sticky top-0 z-10 w-full bg-white dark:bg-neutral-900 text-xs py-2" onClick={() => setRetry(n => n + 1)}>
+        Could not load messages. Retry
+      </button>
+    )}
+    {rows.map(({ index, start }) => {
+      const message = messages[index - offset]
+      return (
+        <div key={index} data-index={index} ref={message ? measure : undefined}
+          className="absolute top-0 left-0 w-full pb-1.5" style={{ transform: `translateY(${start}px)` }}>
+          {message
+            ? 'created_at' in message
+              ? <OutboxRow message={message} onSelect={onSelect} />
+              : <MessageRow message={message} onSelect={onSelect} />
+            : <div className="h-14 rounded-lg bg-neutral-100 dark:bg-neutral-800" />}
+        </div>
+      )
+    })}
+  </>
 }
 
 const MessageRow = memo(function MessageRow({ message, onSelect }: { message: InboxMessage; onSelect: (message: InboxMessage) => void }) {

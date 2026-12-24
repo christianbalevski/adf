@@ -12,7 +12,6 @@ import { useActions, useStore, useTuiSelector } from '../../state/store'
 import { useIdentity } from '../../state/hooks'
 import { TabStrip } from '../../ui/Tabs'
 import { formatClock } from '../../ui/text'
-import { wrapLines } from '../../app/palette/help'
 import { REPORTS, meshOn, serverRunning, type ReportKind } from '../../commands/builtin/reports'
 import { openIdentity } from '../../identity/Onboarding'
 import { onboardingChoices, onboardingLines, identityBadge, IDENTITY_EXPLAINER } from '../../identity/model'
@@ -21,7 +20,7 @@ import { EventsTab } from '../inspect/EventsTab'
 import { LinesView } from '../inspect/LinesView'
 import { useDaemonData } from '../inspect/hooks'
 import { readInspectState } from '../inspect/state'
-import { blank, heading, jsonLines, plain, redactSecrets, treeLines, type Line } from '../inspect/format'
+import { hardWrap, blank, heading, jsonLines, plain, redactSecrets, treeLines, type Line } from '../inspect/format'
 import { EVENT_KEYS } from '../inspect/event-keys'
 import type { ViewDefinition, ViewProps } from '../types'
 import { RUNTIME_TABS, RUNTIME_VIEW, useRuntimeState } from './state'
@@ -172,7 +171,7 @@ function RuntimeView({ width: paneWidth, height, focused }: ViewProps) {
     case 'compute': {
       const output = state.computeOutput
       body = output === undefined ? <ReportTab key={tab} {...props} kind={tab} />
-        : <LinesView lines={wrapLines(output.split('\n').map(s => plain(s)), width)} width={width} height={bodyHeight} active={focused} emptyText="No results. Use /compute to return." />
+        : <LinesView lines={hardWrap(output.split('\n').map(s => plain(s)), width)} width={width} height={bodyHeight} active={focused} emptyText="No results. Use /compute to return." />
       break
     }
     case 'events': body = <EventsTab {...props} scope="all" filters={state.events} update={events => update({ events })} json={json} />; break

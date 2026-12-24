@@ -14,7 +14,7 @@ import { quotedShort } from '../../shared/utils/compute-target'
 import { fileText, shownPath } from '../../shared/utils/review-text'
 import { buildComputeCapabilities } from '../tools/built-in/compute-capabilities'
 import { availableTargets } from '../tools/built-in/compute-target'
-import { shouldContainerize, type ComputeSettings } from './container-routing'
+import { computeRoutingSettings, needsHostApproval, shouldContainerize, type ComputeSettings } from './container-routing'
 import type { PodmanService } from './podman.service'
 
 type ReviewedAgentMap = Record<string, string>
@@ -144,20 +144,6 @@ function unresolved(id: string, status: 'missing' | 'unassigned' | 'unchecked', 
   return { name: text, nameFromFile: true, kind: 'external', status, detail, ...(shortenedFrom ? { shortenedFrom } : {}) }
 }
 
-/** settings.compute as shouldContainerize takes it. Reads each value as the runtime does (AgentRuntimeBuilder). */
-function routingSettings(value: unknown): ComputeSettings {
-  const raw = (value ?? {}) as Partial<Record<keyof ComputeSettings, unknown>>
-  const sources = raw.hostApprovedSources
-  return {
-    hostAccessEnabled: raw.hostAccessEnabled === true,
-    hostApproved: Array.isArray(raw.hostApproved) ? raw.hostApproved.filter((name) => typeof name === 'string') : [],
-    hostApprovedSources: sources && typeof sources === 'object' && !Array.isArray(sources)
-      ? Object.fromEntries(Object.entries(sources).filter(([, source]) => typeof source === 'string'))
-      : undefined,
-    mcpOnHost: raw.mcpOnHost === true,
-  }
-}
-
 /** What the review shows from the runtime's settings. Undefined only when there are no settings at all. */
 export interface ReviewRuntimeSettings {
   /** The `compute` setting. */
@@ -166,8 +152,10 @@ export interface ReviewRuntimeSettings {
   mcpServers: unknown
 }
 
+interface ReviewedServer { server: McpServerConfig; registered: boolean }
+
 /** The file's servers as the runtime connects them: a registration with the same name replaces the file's entry (AgentRuntimeBuilder). */
-function effectiveServers(config: AgentConfig, registrations: unknown): Array<{ server: McpServerConfig; registered: boolean }> {
+function effectiveServers(config: AgentConfig, registrations: unknown): ReviewedServer[] {
   const registered = Array.isArray(registrations) ? registrations as McpServerRegistration[] : []
   return (config.mcp?.servers ?? []).map((server) => {
     const registration = registered.find((r) => r?.name === server.name)
@@ -190,9 +178,9 @@ function hostBindings(config: AgentConfig): NonNullable<AgentConfigSummary['host
 }
 
 /** Where the runtime would run this server. */
-function serverRunsOn(server: McpServerConfig, config: AgentConfig, settings: ComputeSettings): 'host' | 'container' | 'remote' {
+function serverRunsOn({ server, registered }: ReviewedServer, config: AgentConfig, settings: ComputeSettings): 'host' | 'container' | 'remote' {
   if (server.transport === 'http') return 'remote'
-  return shouldContainerize(server.name, server, config, settings) ? 'container' : 'host'
+  return shouldContainerize(server.name, server, config, registered ? { ...settings, registeredServers: [server.name] } : settings) ? 'container' : 'host'
 }
 
 /**
@@ -201,9 +189,9 @@ function serverRunsOn(server: McpServerConfig, config: AgentConfig, settings: Co
  * other ways to run something on this computer (MCP servers, stream_bind).
  * Podman is assumed to run: whether it does is not a property of the file.
  */
-function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: McpServerConfig[]): Pick<AgentConfigSummary, 'computeTier' | 'computeTargets'> {
+function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: ReviewedServer[]): Pick<AgentConfigSummary, 'computeTier' | 'computeTargets'> {
   const checked = computeSettings !== undefined
-  const routing = routingSettings(computeSettings)
+  const routing = computeRoutingSettings(computeSettings)
   const capabilities = (runtimeHostAllowed: boolean) => buildComputeCapabilities(config, {
     podmanService: {} as PodmanService, computeSettings, runtimeHostAllowed,
   })
@@ -226,7 +214,7 @@ function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: M
   } else {
     // The owner's settings can put MCP servers here without the agent's own
     // host access. The plain server stands for one the agent installs later.
-    const plain: McpServerConfig = { name: '', transport: 'stdio' }
+    const plain: ReviewedServer = { server: { name: '', transport: 'stdio' }, registered: false }
     if ([...servers, plain].some((server) => serverRunsOn(server, config, routing) === 'host')) {
       targets.push({ name: 'host', kind: 'host', status: 'available', detail: 'This computer, for MCP servers only, because of your compute settings' })
     }
@@ -299,12 +287,14 @@ export function buildConfigSummary(
 
   // MCP servers
   const computeSettings = settings && (settings.compute ?? {})
-  const routing = settings && routingSettings(computeSettings)
+  const routing = settings && computeRoutingSettings(computeSettings)
   const servers = effectiveServers(config, settings?.mcpServers)
-  const mcpServers = servers.map(({ server: s, registered }) => {
+  const mcpServers = servers.map((server) => {
+    const { server: s, registered } = server
     const runLocation = s.run_location ?? (s.host_requested ? 'host' as const : undefined)
-    const runsOn = routing && serverRunsOn(s, config, routing)
-    const command = !registered && s.transport !== 'http' && (runsOn ?? runLocation) === 'host' ? serverCommand(s) : undefined
+    const runsOn = routing && serverRunsOn(server, config, routing)
+    const unapproved = !registered && s.transport !== 'http' && runLocation === 'host' && runsOn !== 'host' && needsHostApproval(s, config, routing ?? computeRoutingSettings(undefined))
+    const command = !registered && !unapproved && s.transport !== 'http' && (runsOn ?? runLocation) === 'host' ? serverCommand(s) : undefined
     return {
       name: s.name,
       // Of a registered server only its name and place are shown, not what it runs.
@@ -312,6 +302,7 @@ export function buildConfigSummary(
       transport: s.transport,
       runLocation,
       ...(runsOn ? { runsOn } : {}),
+      ...(unapproved ? { needsHostApproval: true as const } : {}),
       ...(command ? { command, ...variables(serverVariables(s)) } : {}),
     }
   })
@@ -360,7 +351,7 @@ export function buildConfigSummary(
     description: config.description,
     icon: config.icon,
     identity,
-    ...reviewCompute(config, computeSettings, servers.map(({ server }) => server)),
+    ...reviewCompute(config, computeSettings, servers),
     autostart: config.autostart ?? false,
     tools,
     mcpServers,

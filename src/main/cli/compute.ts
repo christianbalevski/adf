@@ -4,6 +4,8 @@ import { COMPUTE_TABS, BUILT_IN_COMPUTE_TARGETS, type BrowserSessionInfo, type C
 import { effectiveContainerMemoryMb } from '../../shared/constants/compute-defaults'
 import { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, privateWorkspace, routesHost, validatePolicy, withWorkspace } from '../../shared/utils/compute-policy'
 import { assignedTargets, isExecutionTarget, nextExecutionTargetAlias, registeredEndpoint, registeredName, resolveExecutionTargetAliases, targetRegistration, withRegistrationBases } from '../../shared/utils/compute-targets'
+import { approveCommand, approvedExactly, describeHostCommand, digestCovers, hostApprovalDigest, hostApprovalsNotSaved, hostApprovalWrite, type HostApprovalChange } from '../../shared/utils/mcp-host-approval'
+import { allowHostPatch } from '../../shared/utils/mcp-host-placement'
 import { environmentRows, environmentSearch, matchesInventory } from '../../shared/utils/compute-inventory'
 import { dedupeToolDeclarations } from '../../shared/utils/tool-declarations'
 import { UNSAFE_DISPLAY_CHARS } from '../daemon/remote-access/config'
@@ -27,7 +29,7 @@ const TOOL_STATES = {
 const TRANSFER_TIMEOUT_MS = 30 * 60_000
 
 /** First words of /compute, for the terminal app's completion and usage line. */
-export const COMPUTE_COMMANDS = ['help', 'list', 'agents', 'status', 'show', 'cp', 'agent', 'workdir', 'tools', 'desktop', 'settings', 'targets', 'add', 'edit', 'test', 'forget', 'setup', 'start', 'stop', 'restart', 'rebuild', 'remove']
+export const COMPUTE_COMMANDS = ['help', 'list', 'agents', 'status', 'show', 'cp', 'agent', 'workdir', 'tools', 'desktop', 'settings', 'approve', 'targets', 'add', 'edit', 'test', 'forget', 'setup', 'start', 'stop', 'restart', 'rebuild', 'remove']
 
 export const COMPUTE_HELP = [
   'adf compute [list|agents] [search] [--state ' + INVENTORY_STATES.join('|') + ']',
@@ -45,6 +47,7 @@ export const COMPUTE_HELP = [
   '  vmImage=ID vmNetwork=none|public vmAgents=ID,... containerAgents=ID,...',
   '  maxStarts=2 maxRunning=0 idleMinutes=15 warm=0 (restart runtime after policy changes)',
   '  machineCpus machineMemoryMb containerMemoryMb containerImage containerPackages hostAccessEnabled mcpOnHost revoke=SERVER,...',
+  'adf compute approve AGENT_ID SERVER [DIGEST --yes]  (show what an agent’s MCP server runs, then approve exactly that for the host, and reconnect it)',
   'adf compute targets | test ALIAS | forget ALIAS --yes',
   'adf compute add NAME docker|podman CONTAINER /cwd [CONTEXT] [--follow-name]',
   'adf compute add NAME ssh PROFILE /cwd local-server|remote-server|local-vm|remote-vm',
@@ -171,7 +174,7 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
   }
   const settings = async () => (await call<{ value: ComputeAppSettings }>('GET', '/settings/compute')).value
   // The runtime merges a partial policy into the stored one, so send only what was named.
-  type Patch = Partial<Omit<ComputeAppSettings, 'policy'>> & { policy?: Partial<ComputePolicy> }
+  type Patch = Partial<Omit<ComputeAppSettings, 'policy'>> & { policy?: Partial<ComputePolicy>; hostApprovals?: Record<string, HostApprovalChange> }
   async function save(value: Patch, opts: { base?: ComputeAppSettings; host?: boolean; hint?: string } = {}) {
     const base = opts.base ?? current
     let changes: DefaultChange[] = []
@@ -181,7 +184,9 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
       changes = result.changes
     }
     approve(changes, { host: opts.host, hint: opts.hint ?? 'To keep an agent where it is, set its own target with adf compute agent AGENT default=ALIAS.' })
-    return call('PUT', '/settings/compute', { value })
+    const saved = await call<{ value?: unknown }>('PUT', '/settings/compute', { value })
+    const problem = hostApprovalsNotSaved(value, saved?.value)
+    if (problem) throw new Error(problem)
   }
   const current = await settings()
   const targets = current.executionTargets ?? []
@@ -209,8 +214,7 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
         if (!names.length || missing.length) {
           throw new Error('Not approved for the host: ' + (missing.join(', ') || '(no name given)') + '. Approved: ' + (list(approved) || 'none') + '.')
         }
-        patch.hostApproved = approved.filter(v => !names.includes(v))
-        patch.hostApprovedSources = Object.fromEntries(Object.entries(current.hostApprovedSources ?? {}).filter(([v]) => !names.includes(v)))
+        patch.hostApprovals = Object.fromEntries(names.map(v => [v, null]))
       } else if (key === 'containerPackages') patch.containerPackages = csv(value)
       else if (key === 'containerImage' && value.trim()) patch.containerImage = value.trim()
       else if (key === 'containerMemoryMb' && effectiveContainerMemoryMb(value) !== null) patch.containerMemoryMb = Number(value)
@@ -223,7 +227,34 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     const error = validatePolicy(policy)
     if (error) throw new Error(error)
     await save(patch, { host: patch.hostAccessEnabled })
-    return { saved: patch, restartRequired: !!patch.policy }
+    return { saved: patch, restartRequired: !!patch.policy, ...(patch.hostApprovals ? { stopped: 'MCP servers that ran on the host by these approvals are stopped.' } : {}) }
+  }
+  if (op === 'approve' && name && rest[0]) {
+    const [serverName, digest] = rest
+    const { value: registrations } = await call<{ value: Array<{ name: string }> | null }>('GET', '/settings/mcpServers')
+    if (registrations?.some(r => r.name === serverName)) throw new Error(serverName + ' is set up in Settings. Choose where it runs there.')
+    const { config } = await call<{ config: AgentConfig }>('GET', '/agents/' + encodeURIComponent(name) + '/config')
+    const server = config.mcp?.servers?.find(s => s.name === serverName)
+    if (!server || server.transport !== 'stdio') throw new Error('This agent has no local MCP server named ' + serverName + '.')
+    const approvals = { ...current, hostAccessEnabled: current.hostAccessEnabled === true, hostApproved: current.hostApproved ?? [] }
+    const program = { server: serverName, runs: describeHostCommand(server) }
+    if (!digest) {
+      const now = hostApprovalDigest(server)
+      return { ...program, digest: now, approved: approvedExactly(serverName, server, approvals, config.id),
+        approve: [approveCommand(name, serverName), now, '--yes'].join(' ') }
+    }
+    if (!digestCovers(digest, server)) throw new Error('The server is not the one with this digest. It may have changed: run adf compute approve ' + name + ' ' + serverName + ' and review it again.')
+    ask('This lets the MCP server ' + shown(serverName) + ' of ' + shown(config.name) + ' run on the host:\n' + program.runs.map(l => '  ' + l).join('\n'))
+    // Approves the server only; the Host access switch stays as it is.
+    const { hostAccessEnabled: _, ...patch } = hostApprovalWrite(approvals, allowHostPatch(serverName, { agentId: config.id, entry: server }, true, approvals, digest))
+    await save(patch)
+    const hostAccessEnabled = current.hostAccessEnabled === true
+    // The approval applies at the server's next start, so it is started again now.
+    const restart = !hostAccessEnabled ? 'Not restarted: Host access is off. Turn it on (adf compute settings hostAccessEnabled=on --yes), then approve again or restart the server.'
+      : await call<{ location?: string; error?: string }>('POST', '/agents/' + encodeURIComponent(name) + '/mcp/servers/' + encodeURIComponent(serverName) + '/restart')
+        .then(r => r.error ? 'Restarted, but it did not connect: ' + r.error : 'Restarted. It runs in: ' + (r.location ?? 'unknown') + '.',
+          (err: unknown) => 'Not restarted: ' + (err instanceof Error ? err.message : String(err)) + ' The approval applies when the server starts next.')
+    return { ...program, digest, approved: true, hostAccessEnabled, restart }
   }
   if (op === 'targets') return aliases
   if (op === 'add' && name) {

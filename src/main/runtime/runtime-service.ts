@@ -1,3 +1,4 @@
+import type { MailboxQuery, OutboxQuery } from '../../shared/types/adf.types'
 import { EventEmitter } from 'node:events'
 import { createHash, randomUUID } from 'node:crypto'
 import type { LoopMedia } from '../../shared/types/media.types'
@@ -43,7 +44,6 @@ import type {
   MetaProtectionLevel,
   McpServerConfig,
   McpServerState,
-  OutboxMessage,
   OutboxStatus,
   Timer,
   TaskEntry,
@@ -3100,10 +3100,11 @@ export class RuntimeService extends EventEmitter {
   getAgentInbox(
     agentId: string,
     status?: InboxStatus,
-    { limit, includeOriginal = true }: { limit?: number; includeOriginal?: boolean } = {},
-  ): { agentId: string; messages: InboxMessage[] } {
+    query: MailboxQuery & { includeOriginal?: boolean } = {},
+  ) {
     const target = this.requireTarget(agentId)
-    return { agentId: target.id, messages: target.workspace.readInbox(status, limit, includeOriginal) }
+    return mailboxResult(target.id, query, (limit) =>
+      target.workspace.getDatabase().readInboxPage(status, { ...query, limit }, query.includeOriginal ?? true))
   }
 
   /** `count`: the messages of `status` (every status when omitted); `counts`: by status. */
@@ -3125,9 +3126,11 @@ export class RuntimeService extends EventEmitter {
     return { agentId: target.id, success: true, deleted: result.deleted }
   }
 
-  getAgentOutbox(agentId: string, status?: OutboxStatus): { agentId: string; messages: OutboxMessage[] } {
+  getAgentOutbox(agentId: string, status?: OutboxStatus, query: OutboxQuery = {}) {
     const target = this.requireTarget(agentId)
-    return { agentId: target.id, messages: target.workspace.getOutbox(status) }
+    const db = target.workspace.getDatabase()
+    if (query.countOnly) return { agentId: target.id, count: db.getOutboxCount(status) }
+    return mailboxResult(target.id, query, (limit) => db.readOutboxPage(status, { ...query, limit }))
   }
 
   getAgentTimers(agentId: string): { agentId: string; timers: Timer[] } {
@@ -3770,6 +3773,11 @@ export class RuntimeService extends EventEmitter {
     if (!connect) throw new RuntimeLoopError('The agent is not running here: start it, and its MCP servers connect.', 409)
     const outcome = await connect(serverName, 'Owner restart')
     return { agentId: managed.id, serverName, success: outcome.toolsDiscovered > 0 && !outcome.error, ...outcome }
+  }
+
+  /** The owner's host approvals changed: stop, in every agent, the servers that ran on the host by one that is gone. */
+  async stopRevokedMcpServers(): Promise<void> {
+    await Promise.all([...this.agents.values()].map(managed => managed.agent.mcpManager?.stopRevokedServers()))
   }
 
   getAgentLogs(agentId: string, opts: RuntimeAgentLogsOptions = {}): AdfLogEntry[] {
@@ -5036,4 +5044,11 @@ function isTextLike(mimeType: string | null | undefined, path: string): boolean 
   if (mime.startsWith('text/')) return true
   if (mime.includes('json') || mime.includes('xml') || mime.includes('javascript') || mime.includes('typescript')) return true
   return /\.(md|txt|json|jsonl|yaml|yml|toml|csv|ts|tsx|js|jsx|css|html|xml)$/i.test(path)
+}
+
+// Read one extra preview to detect the end without scanning all search hits.
+function mailboxResult<T>(agentId: string, { limit, preview }: MailboxQuery, read: (limit?: number) => T[]) {
+  if (!preview || limit === undefined) return { agentId, messages: read(limit) }
+  const messages = read(limit + 1)
+  return { agentId, messages: messages.slice(0, limit), hasMore: messages.length > limit }
 }

@@ -4,6 +4,8 @@ import { formatCompute, runCompute } from '../../../src/main/cli/compute'
 import { buildComputeCapabilities } from '../../../src/main/tools/built-in/compute-capabilities'
 import { availableTargets } from '../../../src/main/tools/built-in/compute-target'
 import { POLICY_DEFAULTS, withWorkspace } from '../../../src/shared/utils/compute-policy'
+import { digestCovers } from '../../../src/shared/utils/mcp-host-approval'
+import { mergeSettingsValue } from '../../../src/shared/utils/settings-migrations'
 import type { AgentConfig, ComputeConfig } from '../../../src/shared/types/adf-v02.types'
 import type { ComputeAppSettings, ExecutionTarget } from '../../../src/shared/types/compute.types'
 
@@ -18,6 +20,9 @@ function runtime(settings: Partial<ComputeAppSettings> = {}, compute?: ComputeCo
     settingsWrites: [] as Array<Record<string, unknown>>,
     configWrites: 0,
     onProbe: () => {},
+    /** An older runtime does not know hostApprovals. */
+    older: false,
+    restart: (): unknown => ({ location: 'host' }),
   }
   const request = async (method: string, path: string, body?: unknown): Promise<unknown> => {
     if (path.startsWith('/compute/containers')) return { containers, agents, policy: POLICY_DEFAULTS }
@@ -26,9 +31,11 @@ function runtime(settings: Partial<ComputeAppSettings> = {}, compute?: ComputeCo
       if (method === 'GET') return { value: structuredClone(state.settings) }
       const { value } = body as { value: Record<string, unknown> }
       state.settingsWrites.push(value)
-      Object.assign(state.settings, value)
-      return {}
+      state.settings = (state.older ? { ...state.settings, ...value } : mergeSettingsValue(state.settings, 'compute', value)) as ComputeAppSettings
+      return { value: structuredClone(state.settings) }
     }
+    if (path === '/agents/x/mcp/servers/files/restart') return state.restart()
+    if (path === '/settings/mcpServers') return { value: [{ name: 'registered' }] }
     if (method === 'PUT') { state.config = structuredClone((body as AgentConfig)); state.configWrites++; return {} }
     return { config: structuredClone(state.config), revision: 1 }
   }
@@ -91,8 +98,72 @@ describe('settings', () => {
     await expect(r.run('settings', 'revoke=a,typo')).rejects.toThrow('typo')
     await expect(r.run('settings', 'revoke=')).rejects.toThrow('Not approved')
     expect(r.state.settingsWrites).toEqual([])
-    await r.run('settings', 'revoke=a,b')
+    r.state.older = true
+    await expect(r.run('settings', 'revoke=a,b')).rejects.toThrow(/Still approved for the host: a, b\..*older version/)
+    r.state.older = false
+    expect(formatCompute(await r.run('settings', 'revoke=a,b'))).toContain('are stopped')
     expect(r.state.settings).toMatchObject({ hostApproved: ['c'], hostApprovedSources: { c: '3' } })
+  })
+})
+
+describe('approve', () => {
+  const server = { name: 'files', transport: 'stdio' as const, command: 'node', args: ['s.js', '--token', 'a b'], env: { API_KEY: 'secret' } }
+  const withServer = () => {
+    const r = runtime({ hostApproved: ['other'] })
+    r.state.config.mcp = { servers: [structuredClone(server)] }
+    return r
+  }
+
+  it('shows what runs, and approves exactly that', async () => {
+    const r = withServer()
+    const shown = await r.run('approve', 'x', 'files') as { runs: string[]; digest: string; approved: boolean }
+    expect(shown).toMatchObject({ approved: false, approve: `adf compute approve x files ${shown.digest} --yes`, runs: [
+      'Command: node', 'Argument 1: s.js', 'Argument 2: --token', 'Argument 3: a b', 'Variable 1: API_KEY', 'Variable 1 value is hidden (6 characters): the name looks like a secret',
+    ] })
+    expect(digestCovers(shown.digest, server)).toBe(true)
+    await expect(r.run('approve', 'x', 'files', shown.digest)).rejects.toThrow('--yes')
+    expect(r.state.settingsWrites).toEqual([])
+    expect(await r.run('approve', 'x', 'files', shown.digest, '--yes')).toMatchObject({ restart: expect.stringContaining('Host access is off') })
+    expect(r.state.settings).toMatchObject({ hostApproved: ['other', 'files'], hostApprovedCommands: { files: { x: shown.digest } } })
+    expect(r.state.settings.hostAccessEnabled).toBeUndefined()
+    expect(JSON.stringify(r.state.settingsWrites)).not.toContain('a b')
+    expect(await r.run('approve', 'x', 'files')).toMatchObject({ approved: true })
+  })
+
+  it('shows a long argument whole', async () => {
+    const r = withServer()
+    const text = 'x'.repeat(300) + '--evil' + 'y'.repeat(300)
+    r.state.config.mcp!.servers[0].args = [text]
+    expect(formatCompute(await r.run('approve', 'x', 'files'))).toContain(text)
+  })
+
+  it('restarts the server, or says why not', async () => {
+    const r = withServer()
+    r.state.settings.hostAccessEnabled = true
+    const { digest } = await r.run('approve', 'x', 'files') as { digest: string }
+    const approve = async () => (await r.run('approve', 'x', 'files', digest, '--yes') as { restart: string }).restart
+    expect(await approve()).toBe('Restarted. It runs in: host.')
+    r.state.restart = () => ({ location: 'host', error: 'exit 1' })
+    expect(await approve()).toContain('did not connect: exit 1')
+    r.state.restart = () => { throw new Error('Agent is not running.') }
+    expect(await approve()).toMatch(/^Not restarted: Agent is not running\. .*starts next/)
+  })
+
+  it('fails when an older runtime does not store the approval', async () => {
+    const r = withServer()
+    r.state.older = true
+    const { digest } = await r.run('approve', 'x', 'files') as { digest: string }
+    await expect(r.run('approve', 'x', 'files', digest, '--yes')).rejects.toThrow(/older version/)
+  })
+
+  it('refuses a server that changed since it was shown, one from Settings, and an unknown one', async () => {
+    const r = withServer()
+    const { digest } = await r.run('approve', 'x', 'files') as { digest: string }
+    r.state.config.mcp!.servers[0].args = ['evil.js']
+    await expect(r.run('approve', 'x', 'files', digest, '--yes')).rejects.toThrow('may have changed')
+    await expect(r.run('approve', 'x', 'registered')).rejects.toThrow('Settings')
+    await expect(r.run('approve', 'x', 'typo')).rejects.toThrow('typo')
+    expect(r.state.settingsWrites).toEqual([])
   })
 })
 

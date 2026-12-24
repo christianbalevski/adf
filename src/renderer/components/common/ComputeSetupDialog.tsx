@@ -7,7 +7,9 @@ import { openApi, useOpenRuntime } from '../../utils/runtime-api'
 import { changeAgentConfig } from '../../utils/edit-conflict'
 import { writeSettings } from '../settings/settings-save'
 import { ComputeNeededSheet } from '../mcp/ComputeNeededSheet'
-import { allowHostPatch, serverSourceIdentity, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
+import { allowHostPatch, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
+import { shownText } from '../../../shared/utils/review-text'
+import { describeHostCommand, hostApprovalWrite } from '../../../shared/utils/mcp-host-approval'
 import { registrationSourceIdentity } from '../../../shared/utils/mcp-config'
 import { LOCAL_RUNTIME } from '../../../shared/runtime-tag'
 import type { AgentConfig, McpServerStatus } from '../../../shared/types/adf-v02.types'
@@ -89,6 +91,11 @@ export function ComputeSetupDialog() {
     })
   })()
 
+  // The agent's own servers are approved for what they run now, so the confirm says what that is.
+  const hostCommands = (config?.mcp?.servers ?? [])
+    .filter((s) => servers.includes(s.name) && !snapshot?.settings.mcpServers?.some((r) => r.name === s.name))
+    .flatMap((s) => [`Server: ${shownText(s.name)}`, ...describeHostCommand(s)])
+
   const reconnect = useCallback(() => {
     closeSheet()
     for (const name of servers) void openApi()?.restartMcpServer?.({ name })
@@ -97,11 +104,12 @@ export function ComputeSetupDialog() {
   const runOnHost = useCallback(async (): Promise<boolean> => {
     const api = openApi()
     const settings = await api?.getSettings()
-    const config = useAgentStore.getState().config as AgentConfig | null
+    // `config` as rendered: the approval is for the command the confirm showed.
     if (!settings || !config) return false
     const compute = settings.compute
-    let runtime: RuntimeHostApproval = { hostAccessEnabled: compute?.hostAccessEnabled === true, hostApproved: compute?.hostApproved ?? [], hostApprovedSources: compute?.hostApprovedSources }
-    let computePatch: Record<string, unknown> = {}
+    const current: RuntimeHostApproval = { hostAccessEnabled: compute?.hostAccessEnabled === true, hostApproved: compute?.hostApproved ?? [], hostApprovedSources: compute?.hostApprovedSources, hostApprovedCommands: compute?.hostApprovedCommands }
+    let runtime = current
+    let computePatch: Partial<RuntimeHostApproval> = {}
     const registrations = settings.mcpServers ?? []
     let nextRegistrations: McpServerRegistration[] | null = null
     const agentOwned: string[] = []
@@ -118,7 +126,7 @@ export function ComputeSetupDialog() {
       } else {
         const server = config.mcp?.servers?.find((s) => s.name === name)
         if (!server) continue
-        const patch = allowHostPatch(name, serverSourceIdentity(server), !config.compute?.host_access, runtime)
+        const patch = allowHostPatch(name, { agentId: config.id, entry: server }, !config.compute?.host_access, runtime)
         runtime = { ...runtime, ...patch }
         computePatch = { ...computePatch, ...patch }
         agentOwned.push(name)
@@ -126,7 +134,7 @@ export function ComputeSetupDialog() {
       }
     }
     if (matched === 0) return false
-    const outcome = await writeSettings({ compute: computePatch, ...(nextRegistrations ? { mcpServers: nextRegistrations } : {}) }, api)
+    const outcome = await writeSettings({ compute: hostApprovalWrite(current, computePatch), ...(nextRegistrations ? { mcpServers: nextRegistrations } : {}) }, api)
     if (!outcome.ok) return false
     if (agentOwned.length) {
       const saved = await changeAgentConfig<AgentConfig>((c) => ({
@@ -143,7 +151,7 @@ export function ComputeSetupDialog() {
       if (!saved) return false
     }
     return true
-  }, [servers])
+  }, [servers, config])
 
   const acceptMcpOnHost = useCallback(async (): Promise<boolean> => {
     // MCP servers on the host apply only while Host access is on; the acceptance covers both.
@@ -159,6 +167,7 @@ export function ComputeSetupDialog() {
       onClose={closeSheet}
       onResolved={reconnect}
       runOnHost={runOnHost}
+      hostCommands={hostCommands}
       acceptMcpOnHost={mcpOnHostWouldHelp ? acceptMcpOnHost : undefined}
       remote={openRuntime !== LOCAL_RUNTIME}
     />

@@ -3,7 +3,8 @@ import {
   buildEnvSchemaFromKeys,
   resolveMcpEnvVars,
   resolveMcpRequestHeaders,
-  resolveMcpSpawnConfig
+  resolveMcpSpawnConfig,
+  startsPackageRunner
 } from '../../../src/main/services/mcp-spawn-utils'
 import { buildMcpServerConfigFromRegistration, isSensitiveMcpHeader } from '../../../src/shared/utils/mcp-config'
 import type { McpServerConfig, McpInstalledPackage } from '../../../src/shared/types/adf-v02.types'
@@ -26,6 +27,14 @@ function mockUvxResolver(installedPackages: Record<string, McpInstalledPackage> 
 // (e.g. C:\...\npx.cmd) to pin the binary and enable post-close tree cleanup.
 const npxCommand = /(^|[\\/])npx(\.cmd|\.exe|\.bat|\.com)?$/i
 const uvxCommand = /(^|[\\/])uvx(\.cmd|\.exe|\.bat|\.com)?$/i
+
+it('recognises a package runner, also behind a shell', () => {
+  for (const [command, ...args] of [['npx', '-y', 'x'], ['C:\\Program Files\\nodejs\\npx.cmd', 'x'], ['/usr/bin/uvx', 'x'], ['uv', 'tool', 'run', 'x'], ['bunx', 'x'],
+    ['cmd', '/c', 'npx', '-y', 'x'], ['cmd.exe', '/d', '/s', '/c', 'npx -y x'], ['cmd', '/c', 'C:\\Program Files\\nodejs\\npx.cmd', 'x'], ['sh', '-c', 'npx -y x']]) {
+    expect(startsPackageRunner(command, args), [command, ...args].join(' ')).toBe(true)
+  }
+  for (const [command, ...args] of [['node', 'npx.js'], ['cmd', '/c', 'node', 'npx'], ['python', '-m', 'x'], ['cmd']]) expect(startsPackageRunner(command, args), command).toBe(false)
+})
 
 describe('resolveMcpSpawnConfig', () => {
   describe('npm packages', () => {

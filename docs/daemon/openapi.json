@@ -2646,7 +2646,7 @@
             "name": "countOnly",
             "in": "query",
             "required": false,
-            "description": "Return the count of matching inbox messages without their contents. Use 1 or true to enable it. An omitted status counts the whole inbox.",
+            "description": "Count all messages of the requested status without reading their contents. Ignores search and pagination.",
             "schema": {
               "type": "string",
               "enum": [
@@ -2672,6 +2672,40 @@
             "in": "query",
             "required": false,
             "description": "Include each message's `original_message` (the raw platform payload, often large). Default 1; 0 or false leaves it out, and `GET /agents/{id}/inbox/{messageId}` reads it for one message.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1",
+                "0",
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Skip this many matching messages in newest-first order. Defaults to zero.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "description": "Case-insensitive literal substring of the sender address or alias, subject or full body. Applied before paging.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "preview",
+            "in": "query",
+            "required": false,
+            "description": "Return list fields with the first 240 characters of each body and omit raw payloads and attachments. Requires limit. Use 1 or true to enable.",
             "schema": {
               "type": "string",
               "enum": [
@@ -2803,7 +2837,7 @@
         "tags": [
           "Chat"
         ],
-        "summary": "List outbox messages",
+        "summary": "List outbox messages or count them",
         "operationId": "getAgentOutbox",
         "parameters": [
           {
@@ -2823,15 +2857,105 @@
                 "failed"
               ]
             }
+          },
+          {
+            "name": "countOnly",
+            "in": "query",
+            "required": false,
+            "description": "Count all messages of the requested status without reading their contents. Ignores other filters and pagination.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1",
+                "0",
+                "true",
+                "false"
+              ]
+            }
+          },
+          {
+            "name": "messageId",
+            "in": "query",
+            "required": false,
+            "description": "Return only the message with this local outbox id. An unknown id returns an empty list.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Only the newest this many messages. Omitted: every message.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Skip this many matching messages in newest-first order. Defaults to zero.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "description": "Case-insensitive literal substring of the recipient address or alias, subject or full body. Applied before paging.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "preview",
+            "in": "query",
+            "required": false,
+            "description": "Return list fields with the first 240 characters of each body and omit raw payloads and attachments. Requires limit. Use 1 or true to enable.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "1",
+                "0",
+                "true",
+                "false"
+              ]
+            }
           }
         ],
         "responses": {
           "200": {
-            "description": "Messages",
+            "description": "Messages or the count for the requested status",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OutboxResponse"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/OutboxResponse"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "agentId",
+                        "count"
+                      ],
+                      "properties": {
+                        "agentId": {
+                          "type": "string",
+                          "description": "Agent id",
+                          "example": "Xk3v9QpLm2"
+                        },
+                        "count": {
+                          "type": "integer",
+                          "minimum": 0
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             }
@@ -23785,6 +23909,10 @@
             "items": {
               "$ref": "#/components/schemas/InboxMessage"
             }
+          },
+          "hasMore": {
+            "type": "boolean",
+            "description": "For preview pages, whether another matching message follows this page."
           }
         }
       },
@@ -24928,6 +25056,10 @@
           "error": {
             "type": "string"
           },
+          "hostDenied": {
+            "type": "string",
+            "description": "Why the server does not run on the host though its config asks for it, and how the owner allows it."
+          },
           "connectedAt": {
             "type": "integer"
           },
@@ -25564,6 +25696,10 @@
             "items": {
               "$ref": "#/components/schemas/OutboxMessage"
             }
+          },
+          "hasMore": {
+            "type": "boolean",
+            "description": "For preview pages, whether another matching message follows this page."
           }
         }
       },

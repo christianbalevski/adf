@@ -139,6 +139,23 @@ it('answers 400 to an invalid compute policy, on PUT and PATCH, and changes noth
   expect(store.get('compute')).toMatchObject({ policy: { workspace: 'private', idleMinutes: 30, warm: 1 } })
 })
 
+it.each(['PUT', 'PATCH'] as const)('a %s of the compute settings stops, in every agent, the servers whose approval is gone, before it answers', async (method) => {
+  const store = new FileSettingsStore()
+  store.set('compute', { hostApprovals: { files: { source: 'npm:files' } } })
+  const seen: unknown[] = []
+  const agent = { agent: { mcpManager: { stopRevokedServers: async () => { await Promise.resolve(); seen.push((store.get('compute') as { hostApproved: string[] }).hostApproved) } } } }
+  const runtime = new RuntimeService({ enforceReviewGate: false })
+  const server = createDaemonHttpApi(runtime, { settingsStore: store })
+  Object.assign(runtime, { agents: new Map([['a', agent], ['b', agent], ['c', { agent: {} }]]) })
+  const write = (key: string, value: unknown) => server.inject({ method, ...(method === 'PUT' ? { url: `/settings/${key}`, payload: { value } } : { url: '/settings', payload: { [key]: value } }) })
+  await write('theme', 'dark')
+  expect(seen).toEqual([])
+  expect((await write('compute', { hostApprovals: { files: null } })).statusCode).toBe(200)
+  expect(seen).toEqual([[], []])
+  Object.assign(runtime, { agents: new Map() })
+  await server.close()
+})
+
 describe('Studio and terminal inventory', () => {
   it('keeps the legacy response, serves policy on request and forwards the inspector tab', async () => {
     const getContainerDetail = vi.fn(async () => ({ processes: 'pid 1' }))

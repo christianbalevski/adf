@@ -7,11 +7,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Dialog } from './Dialog'
 import { Button } from '../ui'
+import { useReadToEnd } from '../agent/ApprovalText'
 
 export interface ConfirmOptions {
   title: string
   /** What happens, in one or two sentences. */
   body: React.ReactNode
+  /** What each server runs (describeHostCommand), shown whole under the body. The button works once its end was on screen. */
+  hostCommands?: string[]
   /** The verb on the button: "Replace owner", "Allow host access", "Revoke". */
   confirmLabel: string
   /** Danger tone on the button (a loss), rather than primary (a grant). */
@@ -23,18 +26,27 @@ export interface ConfirmOptions {
 export function ConfirmDialog({ options, onAnswer }: { options: ConfirmOptions | null; onAnswer: (confirmed: boolean) => void }) {
   const [acknowledged, setAcknowledged] = useState(false)
   useEffect(() => { setAcknowledged(false) }, [options])
-  const blocked = !!options?.acknowledge && !acknowledged
+  const commands = options?.hostCommands ?? []
+  const { box, read } = useReadToEnd(commands.join('\n'))
+  const unread = commands.length > 0 && !read
+  const blocked = unread || (!!options?.acknowledge && !acknowledged)
   return (
     <Dialog open={!!options} onClose={() => onAnswer(false)} title={options?.title ?? ''} lightDismiss={false}>
       <div className="space-y-4">
         <div className="text-[13px] leading-5 text-[var(--adf-ui-text-muted)]">{options?.body}</div>
+        {commands.length > 0 && (
+          <ul ref={box} tabIndex={0} className="max-h-[40dvh] overflow-y-auto font-mono text-[12px] text-[var(--adf-ui-text-muted)]">
+            {commands.map((line, i) => <li key={i} className="whitespace-pre-wrap break-all">{line}</li>)}
+          </ul>
+        )}
         {options?.acknowledge && (
           <label className="flex items-start gap-2 text-[13px] leading-5 text-[var(--adf-ui-text)]">
             <input type="checkbox" className="mt-1" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} />
             <span>{options.acknowledge}</span>
           </label>
         )}
-        <div className="flex justify-end gap-2">
+        <div className="flex items-center justify-end gap-2">
+          {unread && <span className="text-[12px] text-[var(--adf-ui-text-muted)]">Read to the end to allow</span>}
           <Button onClick={() => onAnswer(false)} variant="ghost">Cancel</Button>
           <Button onClick={() => onAnswer(true)} variant={options?.danger ? 'danger' : 'primary'} disabled={blocked} autoFocus={!options?.acknowledge}>
             {options?.confirmLabel}

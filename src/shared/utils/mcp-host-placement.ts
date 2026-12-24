@@ -10,13 +10,12 @@
 import type { McpServerConfig } from '../types/adf-v02.types'
 import type { McpServerRegistration } from '../types/ipc.types'
 import { pinServerConfigToRegistration, registrationSourceIdentity } from './mcp-config'
+import { hostApprovalDigest, hostApprovalMatches, serverSourceIdentity, type HostApprovals } from './mcp-host-approval'
 
 /** The runtime's host settings (settings.compute). */
-export interface RuntimeHostApproval {
+export interface RuntimeHostApproval extends HostApprovals {
   isolatedWorkspace?: boolean
   hostAccessEnabled: boolean
-  hostApproved: string[]
-  hostApprovedSources?: Record<string, string>
   /** The owner accepted running MCP servers on this computer (settings.compute.mcpOnHost). */
   mcpOnHost?: boolean
 }
@@ -24,17 +23,9 @@ export interface RuntimeHostApproval {
 export type McpLocation = 'Isolated' | 'Shared' | 'Host'
 
 /** What is missing before a host choice runs on the host. */
-export type HostApprovalGap = 'host-access' | 'server' | null
+export type HostApprovalGap = 'host-access' | 'server' | 'command' | null
 
-/** The comparable source identity of an agent's server config (container-routing.ts serverSourceIdentity). */
-export function serverSourceIdentity(server: McpServerConfig): string | null {
-  if (server.source) return server.source
-  if (server.npm_package) return `npm:${server.npm_package}`
-  if (server.pypi_package) return `uvx:${server.pypi_package}`
-  return null
-}
-
-function approvalMatches(name: string, source: string | null, runtime: RuntimeHostApproval): boolean {
+function registrationApproved(name: string, source: string, runtime: RuntimeHostApproval): boolean {
   if (!runtime.hostApproved.includes(name)) return false
   const recorded = runtime.hostApprovedSources?.[name]
   return !recorded || recorded === source
@@ -44,11 +35,11 @@ function approvalMatches(name: string, source: string | null, runtime: RuntimeHo
  * An agent's server: the location the agent chose, where it runs, and what a
  * host choice still needs (`host-access`: the runtime switch is off;
  * `server`: the agent has no compute.host_access and the server is not
- * approved for this package).
+ * approved; `command`: it was approved, but not as it is now in this agent).
  */
 export function agentServerPlacement(
   server: McpServerConfig,
-  agent: { compute?: { enabled?: boolean; host_access?: boolean } },
+  agent: { id: string; compute?: { enabled?: boolean; host_access?: boolean } },
   runtime: RuntimeHostApproval,
 ): { choice: McpLocation; runsOn: McpLocation; gap: HostApprovalGap } {
   const isolated = runtime.isolatedWorkspace ?? (agent.compute?.enabled === true)
@@ -60,7 +51,7 @@ export function agentServerPlacement(
   if (location !== 'host') return { choice: container, runsOn: container, gap: null }
   if (!runtime.hostAccessEnabled) return { choice: 'Host', runsOn: container, gap: 'host-access' }
   if (agent.compute?.host_access) return { choice: 'Host', runsOn: 'Host', gap: null }
-  if (!approvalMatches(server.name, serverSourceIdentity(server), runtime)) return { choice: 'Host', runsOn: container, gap: 'server' }
+  if (!hostApprovalMatches(server.name, server, runtime, agent.id)) return { choice: 'Host', runsOn: container, gap: runtime.hostApproved.includes(server.name) ? 'command' : 'server' }
   return { choice: 'Host', runsOn: 'Host', gap: null }
 }
 
@@ -71,7 +62,7 @@ export function agentServerPlacement(
  */
 export function usedServerPlacement(
   server: McpServerConfig,
-  agent: { compute?: { enabled?: boolean; host_access?: boolean } },
+  agent: { id: string; compute?: { enabled?: boolean; host_access?: boolean } },
   registrations: McpServerRegistration[],
   runtime: RuntimeHostApproval,
 ): ReturnType<typeof agentServerPlacement> & { used: McpServerConfig; label: McpLocation | 'Remote'; setBy: 'agent' | 'settings' | 'none' } {
@@ -79,7 +70,7 @@ export function usedServerPlacement(
   const used = reg ? pinServerConfigToRegistration(server, reg, runtime.isolatedWorkspace ?? (agent.compute?.enabled === true)) : server
   // Remote: the runtime connects to its URL, and starts nothing.
   if (used.transport === 'http') return { used, choice: 'Shared', runsOn: 'Shared', label: 'Remote', gap: null, setBy: 'none' }
-  const placement = agentServerPlacement(used, agent, runtime)
+  const placement = agentServerPlacement(used, agent, { ...runtime, registeredServers: reg ? [server.name] : [] })
   return { ...placement, used, label: placement.runsOn, setBy: reg ? 'settings' : 'agent' }
 }
 
@@ -89,31 +80,40 @@ export function registrationPlacement(reg: McpServerRegistration, runtime: Runti
   if (runtime.mcpOnHost === true && runtime.hostAccessEnabled && reg.runLocation !== 'shared') return { runsOnHost: true, gap: null }
   if (reg.runLocation !== 'host') return { runsOnHost: false, gap: null }
   if (!runtime.hostAccessEnabled) return { runsOnHost: false, gap: 'host-access' }
-  if (!approvalMatches(reg.name, registrationSourceIdentity(reg), runtime)) return { runsOnHost: false, gap: 'server' }
+  if (!registrationApproved(reg.name, registrationSourceIdentity(reg), runtime)) return { runsOnHost: false, gap: 'server' }
   return { runsOnHost: true, gap: null }
 }
 
 /**
  * The settings write behind Allow: the runtime switch on, and the server
- * approved for its package when the agent has no host access of its own.
+ * approved when the agent has no host access of its own: a Settings
+ * registration for its package (`server` is its source), an agent's own
+ * server for exactly what its entry runs, in that agent.
  */
 export function allowHostPatch(
   name: string,
-  source: string | null,
+  server: string | { agentId: string; entry: McpServerConfig },
   needsServerApproval: boolean,
   runtime: RuntimeHostApproval,
-): { hostAccessEnabled: true; hostApproved?: string[]; hostApprovedSources?: Record<string, string> } {
+  /** The digest the owner confirmed, when it was made before. */
+  digest?: string,
+): { hostAccessEnabled: true } & Partial<HostApprovals> {
   if (!needsServerApproval) return { hostAccessEnabled: true }
   const hostApproved = runtime.hostApproved.includes(name) ? runtime.hostApproved : [...runtime.hostApproved, name]
   const hostApprovedSources = { ...(runtime.hostApprovedSources ?? {}) }
+  const source = typeof server === 'string' ? server : serverSourceIdentity(server.entry)
   if (source) hostApprovedSources[name] = source
   else delete hostApprovedSources[name]
-  return { hostAccessEnabled: true, hostApproved, hostApprovedSources }
+  if (typeof server === 'string') return { hostAccessEnabled: true, hostApproved, hostApprovedSources }
+  const commands = { ...runtime.hostApprovedCommands?.[name], [server.agentId]: digest ?? hostApprovalDigest(server.entry) }
+  return { hostAccessEnabled: true, hostApproved, hostApprovedSources, hostApprovedCommands: { ...runtime.hostApprovedCommands, [name]: commands } }
 }
 
 /** The tooltip on Allow: what is off, and where it is. */
 export function allowHostTip(gap: HostApprovalGap): string {
   return gap === 'host-access'
     ? 'Host access is off in Settings → Compute. Allow turns it on, after you confirm.'
+    : gap === 'command'
+    ? 'The host approval of this server does not cover what it runs now in this agent. Allow shows the command and approves it, after you confirm.'
     : 'This server is not approved for the host in Settings → Compute, and the agent has no host access. Allow approves it, after you confirm.'
 }

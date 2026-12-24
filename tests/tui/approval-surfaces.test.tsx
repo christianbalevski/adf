@@ -15,6 +15,7 @@ import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
 import { approveAll } from '../../src/main/tui/views/chat/approvals'
 import { runCli } from '../../src/main/cli/index'
 import { approvalView, wrapRows, type ApprovalView } from '../../src/shared/utils/approval-text'
+import { describeHostCommand } from '../../src/shared/utils/mcp-host-approval'
 import { ELEMENT_METHODS, mount, type HostNode, type Mounted } from '../unit/renderer/support/host-render'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { renderTui, type RenderedTui } from './fixtures/render'
@@ -189,6 +190,29 @@ describe('Studio', () => {
       scrolls.forEach((run) => run())
       await settle()
       expect(button('Approve').props.disabled).toBeFalsy()
+    } finally {
+      element.addEventListener = () => {}
+      for (const key of ['clientHeight', 'scrollHeight', 'scrollTop']) delete element[key]
+    }
+  })
+
+  it('host approval of an MCP server: allowed after the end of its command was on screen', async () => {
+    const { ConfirmDialog, HOST_ACCESS_CONFIRM } = await import('../../src/renderer/components/common/ConfirmDialog')
+    const scrolls: Array<() => void> = []
+    element.addEventListener = (type: string, listener: () => void) => { if (type === 'scroll') scrolls.push(listener) }
+    Object.assign(element, { clientHeight: 300, scrollHeight: 900, scrollTop: 0 })
+    try {
+      const hostCommands = describeHostCommand({ name: 's', transport: 'stdio', command: 'node', args: ['x'.repeat(5000), '--evil'] })
+      surface = mount(<ConfirmDialog options={{ ...HOST_ACCESS_CONFIRM, hostCommands }} onAnswer={() => {}} />)
+      expect(surface.errors).toEqual([])
+      expect(surface.text()).toContain('x'.repeat(5000))
+      expect(surface.text()).toContain('Argument 2: --evil')
+      expect(button('Allow host access').props.disabled).toBe(true)
+      const [list] = surface.find((n) => n.type === 'ul')
+      Object.assign(list, { scrollTop: 600 })
+      scrolls.forEach((run) => run())
+      await settle()
+      expect(button('Allow host access').props.disabled).toBeFalsy()
     } finally {
       element.addEventListener = () => {}
       for (const key of ['clientHeight', 'scrollHeight', 'scrollTop']) delete element[key]

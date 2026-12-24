@@ -3353,7 +3353,7 @@ Chat turns, event triggers and the agent's message inbox / outbox.
 | GET | [`/agents/{id}/inbox`](#op-getagentinbox) | List inbox messages or count them |
 | DELETE | [`/agents/{id}/inbox`](#op-clearagentinbox) | Delete all inbox messages |
 | GET | [`/agents/{id}/inbox/{messageId}`](#op-getagentinboxmessage) | Read one inbox message |
-| GET | [`/agents/{id}/outbox`](#op-getagentoutbox) | List outbox messages |
+| GET | [`/agents/{id}/outbox`](#op-getagentoutbox) | List outbox messages or count them |
 
 <a id="op-getagentchat"></a>
 
@@ -3623,9 +3623,12 @@ Operation `getAgentInbox` · bearer token
 |---|---|---|---|---|
 | `id` | path | string | yes | Loaded agent: its id, handle or name. |
 | `status` | query | `"unread"` \| `"read"` \| `"archived"` |  | Only this status |
-| `countOnly` | query | `"1"` \| `"0"` \| `"true"` \| `"false"` |  | Return the count of matching inbox messages without their contents. Use 1 or true to enable it. An omitted status counts the whole inbox. |
+| `countOnly` | query | `"1"` \| `"0"` \| `"true"` \| `"false"` |  | Count all messages of the requested status without reading their contents. Ignores search and pagination. |
 | `limit` | query | integer |  | Only the newest this many messages. Omitted: every message. |
 | `includeOriginal` | query | `"1"` \| `"0"` \| `"true"` \| `"false"` |  | Include each message's `original_message` (the raw platform payload, often large). Default 1; 0 or false leaves it out, and `GET /agents/{id}/inbox/{messageId}` reads it for one message. |
+| `offset` | query | integer |  | Skip this many matching messages in newest-first order. Defaults to zero. |
+| `search` | query | string |  | Case-insensitive literal substring of the sender address or alias, subject or full body. Applied before paging. |
+| `preview` | query | `"1"` \| `"0"` \| `"true"` \| `"false"` |  | Return list fields with the first 240 characters of each body and omit raw payloads and attachments. Requires limit. Use 1 or true to enable. |
 
 **Responses**
 
@@ -3671,7 +3674,8 @@ Example 200 (`application/json`):
       "status": "unread",
       "original_message": "string"
     }
-  ]
+  ],
+  "hasMore": true
 }
 ```
 
@@ -3777,7 +3781,7 @@ Example 200 (`application/json`):
 
 ### GET `/agents/{id}/outbox`
 
-**List outbox messages**
+**List outbox messages or count them**
 
 Operation `getAgentOutbox` · bearer token
 
@@ -3787,12 +3791,18 @@ Operation `getAgentOutbox` · bearer token
 |---|---|---|---|---|
 | `id` | path | string | yes | Loaded agent: its id, handle or name. |
 | `status` | query | `"pending"` \| `"sent"` \| `"delivered"` \| `"failed"` |  | Only this status |
+| `countOnly` | query | `"1"` \| `"0"` \| `"true"` \| `"false"` |  | Count all messages of the requested status without reading their contents. Ignores other filters and pagination. |
+| `messageId` | query | string |  | Return only the message with this local outbox id. An unknown id returns an empty list. |
+| `limit` | query | integer |  | Only the newest this many messages. Omitted: every message. |
+| `offset` | query | integer |  | Skip this many matching messages in newest-first order. Defaults to zero. |
+| `search` | query | string |  | Case-insensitive literal substring of the recipient address or alias, subject or full body. Applied before paging. |
+| `preview` | query | `"1"` \| `"0"` \| `"true"` \| `"false"` |  | Return list fields with the first 240 characters of each body and omit raw payloads and attachments. Requires limit. Use 1 or true to enable. |
 
 **Responses**
 
 | Status | Body | Description |
 |---|---|---|
-| 200 | [OutboxResponse](#schema-outboxresponse) | Messages |
+| 200 | [OutboxResponse](#schema-outboxresponse) \| object | Messages or the count for the requested status |
 | 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
@@ -3832,7 +3842,8 @@ Example 200 (`application/json`):
       "status": "pending",
       "original_message": "string"
     }
-  ]
+  ],
+  "hasMore": true
 }
 ```
 
@@ -7091,6 +7102,7 @@ Example 200 (`application/json`):
       "name": "string",
       "status": "stopped",
       "error": "string",
+      "hostDenied": "string",
       "connectedAt": 0,
       "restartCount": 0,
       "toolCount": 0,
@@ -7150,6 +7162,7 @@ Example 200 (`application/json`):
       "name": "string",
       "status": "stopped",
       "error": "string",
+      "hostDenied": "string",
       "connectedAt": 0,
       "restartCount": 0,
       "toolCount": 0,
@@ -11739,6 +11752,7 @@ Example 200 (`application/json`):
         "name": "string",
         "status": "stopped",
         "error": "string",
+        "hostDenied": "string",
         "connectedAt": 0,
         "restartCount": 0,
         "toolCount": 0,
@@ -20956,6 +20970,7 @@ Whose runtime identity the daemon uses. `adopted`: ADF Studio's, from a verified
 |---|---|---|---|
 | `agentId` | string | yes | Agent id |
 | `messages` | [InboxMessage](#schema-inboxmessage)[] | yes |  |
+| `hasMore` | boolean |  | For preview pages, whether another matching message follows this page. |
 
 <a id="schema-installedpackage"></a>
 
@@ -21347,6 +21362,7 @@ At least one field. `null` clears model / compact_threshold. Loops cannot be ren
 | `name` | string | yes |  |
 | `status` | `"stopped"` \| `"connecting"` \| `"connected"` \| `"error"` \| `"installing"` \| `"needs_sign_in"` \| `"needs_compute"` | yes | `needs_compute`: a containerized server that can't start because the compute environment (Podman, its prerequisites or its machine) is not set up; restart it once compute is ready. |
 | `error` | string |  |  |
+| `hostDenied` | string |  | Why the server does not run on the host though its config asks for it, and how the owner allows it. |
 | `connectedAt` | integer |  |  |
 | `restartCount` | integer | yes |  |
 | `toolCount` | integer | yes |  |
@@ -21578,6 +21594,7 @@ Type: object
 |---|---|---|---|
 | `agentId` | string | yes | Agent id |
 | `messages` | [OutboxMessage](#schema-outboxmessage)[] | yes |  |
+| `hasMore` | boolean |  | For preview pages, whether another matching message follows this page. |
 
 <a id="schema-packageinstallbody"></a>
 

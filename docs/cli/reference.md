@@ -340,7 +340,7 @@ The selected agent’s registered lambda commands also appear in completion, hel
 | `/usage` |  | Token usage across agents, by model (Runtime › Usage) |
 | `/providers` |  | LLM providers and which agents use them (Runtime › Providers) |
 | `/network` |  | Mesh, LAN and WebSocket status; mesh and server on/off (Runtime › Network) |
-| `/compute [help\|list\|agents\|status\|show\|cp\|agent\|workdir\|tools\|desktop\|settings\|targets\|add\|edit\|test\|forget\|setup\|start\|stop\|restart\|rebuild\|remove]` |  | Compute environments and agent access (Runtime › Compute) |
+| `/compute [help\|list\|agents\|status\|show\|cp\|agent\|workdir\|tools\|desktop\|settings\|approve\|targets\|add\|edit\|test\|forget\|setup\|start\|stop\|restart\|rebuild\|remove]` |  | Compute environments and agent access (Runtime › Compute) |
 | `/settings` |  | Daemon settings (secrets redacted) (Runtime › Settings) |
 | `/events [type-filter…] [--agent] [--loop] [--all]` |  | Every agent’s live umbilical events (tail -f), e.g. /events tool. -turn.delta --agent (Runtime › Events) |
 

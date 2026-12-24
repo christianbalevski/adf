@@ -678,6 +678,7 @@ export const ToolCallModal = memo(function ToolCallModal({
                         {result.imageUrl && (
                           <AttachedImage
                             url={result.imageUrl}
+                            onOpen={onClose}
                             alt="tool result"
                             className="mt-2 max-w-full max-h-64 rounded-lg border border-neutral-200 dark:border-neutral-700"
                           />

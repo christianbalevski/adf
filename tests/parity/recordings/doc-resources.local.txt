@@ -621,6 +621,7 @@
   args: []
   result:
     outbox:
+      hasMore: undefined
       messages: []
 24. invoke adf:doc:list-local-tables  [pushes 0→0]
   args: []

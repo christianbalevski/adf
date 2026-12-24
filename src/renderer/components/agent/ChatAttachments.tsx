@@ -1,3 +1,4 @@
+import { isAdfFileUrl, openAdfFileLink } from '../../utils/open-adf-link'
 import { mediaUrl } from '../../utils/media-url'
 import { useState } from 'react'
 import { adfFileUrl, deletedFilePlaceholder, type DisplayAttachment } from '../../../shared/utils/file-ref'
@@ -9,7 +10,7 @@ function DeletedFile({ name }: { name: string }) {
 
 /** File name of an `adf-file://` URL (for the placeholder when it no longer loads). */
 function nameOfUrl(url: string): string {
-  if (!url.startsWith('adf-file://')) return 'image'
+  if (!isAdfFileUrl(url)) return 'image'
   const last = url.slice('adf-file://'.length).split('/').pop() ?? ''
   try {
     return decodeURIComponent(last) || 'image'
@@ -22,10 +23,30 @@ function nameOfUrl(url: string): string {
  * An image in the chat. A file deleted after the chat was loaded (or by
  * another client) fails to load and shows `[deleted: name]` instead.
  */
-export function AttachedImage({ url, name, alt, className }: { url: string; name?: string; alt?: string; className: string }) {
+export function AttachedImage({ url, name, alt, className, onOpen }: {
+  url: string
+  name?: string
+  alt?: string
+  className: string
+  onOpen?: () => void
+}) {
   const [failed, setFailed] = useState(false)
   if (failed) return <DeletedFile name={name ?? nameOfUrl(url)} />
-  return <img src={mediaUrl(url)} alt={alt ?? name ?? 'image'} className={className} onError={() => setFailed(true)} />
+  const image = <img src={mediaUrl(url)} alt={alt ?? name ?? 'image'} className={className} onError={() => setFailed(true)} />
+  if (!isAdfFileUrl(url)) return image
+  return (
+    <button
+      type="button"
+      className="block max-w-full cursor-zoom-in rounded-lg"
+      aria-label={`Open ${name ?? nameOfUrl(url)} in a tab`}
+      onClick={() => {
+        void openAdfFileLink(url)
+        onOpen?.()
+      }}
+    >
+      {image}
+    </button>
+  )
 }
 
 const CHIP = 'inline-flex max-w-[14rem] items-center gap-1.5 rounded-[var(--radius-sm)] border border-[var(--rule)] bg-[var(--paper-sunken)] px-2 py-1 text-[11px] text-[var(--ink)]'
@@ -36,14 +57,25 @@ function AttachmentChip({ attachment }: { attachment: DisplayAttachment }) {
   if (attachment.deleted || failed) {
     return <span className={CHIP} title={attachment.path}><DeletedFile name={attachment.name} /></span>
   }
-  return (
-    <span className={CHIP} title={attachment.path}>
-      {attachment.kind === 'image' && (
-        <img src={mediaUrl(adfFileUrl(attachment.path))} alt="" className="h-5 w-5 shrink-0 rounded-sm object-cover" onError={() => setFailed(true)} />
-      )}
+  const url = attachment.kind === 'image' ? adfFileUrl(attachment.path) : null
+  const label = (
+    <>
       <span className="truncate">{attachment.name}</span>
       <span className="shrink-0 font-mono text-[var(--ink-faint)]">{attachment.kind ?? 'file'}</span>
-    </span>
+    </>
+  )
+  if (!url) return <span className={CHIP} title={attachment.path}>{label}</span>
+  return (
+    <button
+      type="button"
+      className={`${CHIP} cursor-zoom-in`}
+      title={attachment.path}
+      aria-label={`Open ${attachment.name} in a tab`}
+      onClick={() => void openAdfFileLink(url)}
+    >
+      <img src={mediaUrl(url)} alt="" className="h-5 w-5 shrink-0 rounded-sm object-cover" onError={() => setFailed(true)} />
+      {label}
+    </button>
   )
 }
 

@@ -1,5 +1,7 @@
 import { activePolicy } from './compute-policy'
 import { privateWorkspace } from '../../shared/utils/compute-policy'
+import { approveCommand, hostApprovalMatches, serverSourceIdentity, type HostApprovals } from '../../shared/utils/mcp-host-approval'
+import { shownText } from '../../shared/utils/review-text'
 /**
  * Routing decision: should an MCP server run in the container or on the host?
  *
@@ -16,8 +18,9 @@ import { privateWorkspace } from '../../shared/utils/compute-policy'
  * Otherwise a server runs on host ONLY when all these conditions are met:
  *   1. Server has run_location: 'host' (or legacy host_requested: true)
  *   2. Runtime has hostAccessEnabled: true  (Studio settings)
- *   3. The agent has compute.host_access, OR the server name is in the
- *      hostApproved list (Studio settings)
+ *   3. The agent has compute.host_access, OR the owner approved the server
+ *      (hostApproved in the Studio settings) and the approval covers what its
+ *      entry runs (mcp-host-approval.ts)
  *
  * Agent-level host_access already grants arbitrary host command execution
  * via compute_exec, so the per-name allowlist only gates agents without it.
@@ -27,42 +30,29 @@ import { privateWorkspace } from '../../shared/utils/compute-policy'
 
 import type { AgentConfig, McpServerConfig } from '../../shared/types/adf-v02.types'
 
-export interface ComputeSettings {
+export interface ComputeSettings extends HostApprovals {
   hostAccessEnabled: boolean
-  hostApproved: string[]
-  /**
-   * name → registration source/package (e.g. "npm:@scope/pkg") recorded when
-   * a Settings host install auto-approved the name. When present for a name,
-   * the host grant applies only to a server whose own source/package matches —
-   * a different package squatting an approved NAME stays containerized.
-   * Names without an entry keep legacy name-only semantics (no migration
-   * breakage for manually approved entries).
-   */
-  hostApprovedSources?: Record<string, string>
   /** The owner accepted running MCP servers on this computer instead of in a container. */
   mcpOnHost?: boolean
 }
 
-/** The comparable source identity of a server config (mirrors registration `source`). */
-function serverSourceIdentity(serverConfig: McpServerConfig): string | null {
-  if (serverConfig.source) return serverConfig.source
-  // Fallback derivation mirrors buildMcpServerConfigFromRegistration's
-  // source composition so registration-recorded values compare equal.
-  if (serverConfig.npm_package) return `npm:${serverConfig.npm_package}`
-  if (serverConfig.pypi_package) return `uvx:${serverConfig.pypi_package}`
-  return null
-}
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+const strings = (value: unknown): Record<string, string> => Object.fromEntries(
+  Object.entries(isRecord(value) ? value : {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
 
-/** Does the approved-name host grant apply to this specific server config? */
-function hostApprovalMatches(
-  serverName: string,
-  serverConfig: McpServerConfig,
-  settings: ComputeSettings
-): boolean {
-  if (!settings.hostApproved.includes(serverName)) return false
-  const recorded = settings.hostApprovedSources?.[serverName]
-  if (!recorded) return true // legacy name-only entry
-  return serverSourceIdentity(serverConfig) === recorded
+/** settings.compute as the routing takes it, for the runtime and for the review of a file. */
+export function computeRoutingSettings(value: unknown): ComputeSettings {
+  const raw = isRecord(value) ? value : {}
+  // What each host-approved NAME was approved for (see hostApprovalMatches):
+  // its package, and the digest of its command in each agent.
+  const { hostApprovedSources: sources, hostApprovedCommands: commands } = raw
+  return {
+    hostAccessEnabled: raw.hostAccessEnabled === true,
+    hostApproved: Array.isArray(raw.hostApproved) ? raw.hostApproved.filter((name): name is string => typeof name === 'string') : [],
+    ...(isRecord(sources) ? { hostApprovedSources: strings(sources) } : {}),
+    ...(isRecord(commands) ? { hostApprovedCommands: Object.fromEntries(Object.entries(commands).map(([name, byAgent]) => [name, strings(byAgent)])) } : {}),
+    ...(raw.mcpOnHost === true ? { mcpOnHost: true } : {}),
+  }
 }
 
 /** Resolve the effective run location for a server, considering run_location and legacy host_requested. */
@@ -71,6 +61,16 @@ function effectiveRunLocation(serverConfig: McpServerConfig): 'host' | 'shared' 
   // Legacy fallback
   if (serverConfig.host_requested) return 'host'
   return undefined
+}
+
+/** The owner accepted MCP servers on this computer (mcpOnHost), and that reaches this server. */
+function ownerAcceptedHost(serverConfig: McpServerConfig, agentConfig: AgentConfig, settings: ComputeSettings): boolean {
+  return settings.mcpOnHost === true && settings.hostAccessEnabled === true && !shouldIsolate(agentConfig) && effectiveRunLocation(serverConfig) !== 'shared'
+}
+
+/** On the host, does the server depend on its own approval? Then nothing the approval does not cover may reach its command line. */
+export function needsHostApproval(serverConfig: McpServerConfig, agentConfig: AgentConfig, settings: ComputeSettings): boolean {
+  return !agentConfig.compute?.host_access && !ownerAcceptedHost(serverConfig, agentConfig, settings)
 }
 
 /**
@@ -87,7 +87,7 @@ export function shouldContainerize(
 
   // The owner accepted MCP servers on this computer: every server that isn't
   // pinned to the container, for agents without their own container
-  if (settings.mcpOnHost === true && settings.hostAccessEnabled === true && !shouldIsolate(agentConfig) && location !== 'shared') return false
+  if (ownerAcceptedHost(serverConfig, agentConfig, settings)) return false
 
   // Server didn't request host access — containerize (default)
   if (location !== 'host') return true
@@ -99,9 +99,9 @@ export function shouldContainerize(
   // commands via compute_exec, so the per-name allowlist adds nothing
   if (agentConfig.compute?.host_access) return false
 
-  // Not in approved list, or the approval was recorded for a different
-  // package under this name — containerize
-  if (!hostApprovalMatches(serverName, serverConfig, settings)) return true
+  // Not in approved list, or the approval was given for something else than
+  // what runs under this name — containerize
+  if (!hostApprovalMatches(serverName, serverConfig, settings, agentConfig.id)) return true
 
   // All conditions met — run on host
   return false
@@ -109,7 +109,8 @@ export function shouldContainerize(
 
 /**
  * Why a host-requested server is being containerized anyway.
- * Returns null when host was not requested, or when it was granted.
+ * Returns null when host was not requested, or when it was granted. The owner
+ * reads it too (server status, logs): text from the file is cleaned.
  */
 export function hostDenialReason(
   serverName: string,
@@ -123,11 +124,19 @@ export function hostDenialReason(
     return 'host access is disabled app-wide — your principal must turn on "Host access" in ADF Studio → Settings → Compute, then call mcp_restart to reconnect on the host'
   }
   const recorded = settings.hostApprovedSources?.[serverName]
-  if (settings.hostApproved.includes(serverName) && recorded) {
-    const actual = serverSourceIdentity(serverConfig) ?? 'unknown source'
-    return `"${serverName}" is host-approved for ${recorded}, but this server resolves to ${actual} — the host grant does not transfer across packages. Reinstall under a different name, or have your principal host-approve this package in ADF Studio → Settings`
+  const source = serverSourceIdentity(serverConfig)
+  const actual = source ? shownText(source) : 'unknown source'
+  const name = shownText(serverName)
+  // A server set up in Settings is allowed by name: the command is for the others.
+  const command = settings.registeredServers?.includes(serverName) ? '' : ` or with "${approveCommand(agentConfig.id, serverName)}"`
+  const byCommand = Object.keys(settings.hostApprovedCommands?.[serverName] ?? {}).length > 0 && !settings.registeredServers?.includes(serverName)
+  if (settings.hostApproved.includes(serverName) && recorded && recorded !== source && !byCommand) {
+    return `"${name}" is host-approved for ${recorded}, but this server resolves to ${actual} — the host grant does not transfer across packages. Reinstall under a different name, or have your principal host-approve this package in ADF Studio → Settings${command && `, or this server${command.replace(' or', '')}`}`
   }
-  return `agent lacks compute.host_access and "${serverName}" is not host-approved — ask your principal to allow host access or approve "${serverName}" in ADF Studio → Settings → Compute, then call mcp_restart`
+  if (settings.hostApproved.includes(serverName)) {
+    return `the host approval of "${name}" does not cover what this server runs now in this agent: its command, arguments, package, variables or credential files changed, or it was approved for another agent, or before ADF recorded them — ask your principal to review and allow it in ADF Studio (the agent's Config → Compute → MCP server location)${command}, then call mcp_restart`
+  }
+  return `agent lacks compute.host_access and "${name}" is not host-approved — ask your principal to review and allow it in ADF Studio (the agent's Config → Compute → MCP server location)${command}, then call mcp_restart`
 }
 
 /**

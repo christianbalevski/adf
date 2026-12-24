@@ -11,7 +11,8 @@ import { loadComputePolicy } from '../../../src/main/services/compute-policy'
 import { buildComputeCapabilities } from '../../../src/main/tools/built-in/compute-capabilities'
 import { resolveTarget } from '../../../src/main/tools/built-in/compute-target'
 import { inheritsWorkspace, POLICY_DEFAULTS } from '../../../src/shared/utils/compute-policy'
-import type { AgentConfig, ComputeConfig } from '../../../src/shared/types/adf-v02.types'
+import { hostApprovalDigest, mergeHostApprovals } from '../../../src/shared/utils/mcp-host-approval'
+import type { AgentConfig, ComputeConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 import type { ComputeAppSettings, ComputePolicy, ExecutionTarget } from '../../../src/shared/types/compute.types'
 
 afterEach(() => loadComputePolicy({}))
@@ -41,12 +42,14 @@ const EACH_AGENT = [
   ['tools', '*'], ['tools', '*', 'compute_exec=on'],
   ['cp', '*', 'vfs:a', 'docker-box:a'], ['desktop', '*'],
 ]
+const SERVER: McpServerConfig = { name: 'files', transport: 'stdio', command: 'node', args: ['s.js'], run_location: 'host' }
 /** Every way each command writes. A new command has to be listed. */
 const COMMANDS: Record<string, string[][]> = {
   help: [['help']], list: [['list']], agents: [['agents']], status: [['status']], show: [['show', 'docker-box']], targets: [['targets']], test: [['test', 'docker-box']],
   agent: EACH_AGENT.filter(a => a[0] === 'agent'), workdir: EACH_AGENT.filter(a => a[0] === 'workdir'), tools: EACH_AGENT.filter(a => a[0] === 'tools'),
   cp: EACH_AGENT.filter(a => a[0] === 'cp'), desktop: EACH_AGENT.filter(a => a[0] === 'desktop'),
   settings: [['settings'], ...['workspace=private', 'workspace=shared', 'hostAccessEnabled=on', 'hostAccessEnabled=off', 'mcpOnHost=on', 'warm=1', 'machineCpus=2'].map(change => ['settings', change])],
+  approve: [['approve', 'follows', 'files'], ['approve', 'follows', 'files', hostApprovalDigest(SERVER, 'salt')]],
   add: [['add', 'Two', 'docker', 'two', '/w'], ['add', 'gone', 'docker', 'gone', '/w']],
   edit: [['edit', 'docker-box', 'name=Other'], ['edit', 'docker-box', 'cwd=/srv']],
   forget: [['forget', 'docker-box']],
@@ -62,7 +65,7 @@ function world(settings: Partial<ComputeAppSettings>, agents = AGENTS, older = f
   const lab = { id: 'id-lab', name: 'lab', alias: 'ssh-lab', engine: 'ssh', kind: 'local-server', connection: 'lab', workdir: '/home/me' } as ExecutionTarget
   const state = {
     settings: { executionTargets: [box, lab], policy: POLICY_DEFAULTS, ...settings } as unknown as ComputeAppSettings,
-    configs: Object.fromEntries(Object.entries(agents).map(([name, compute]) => [name, { id: name, name, tools: [], compute } as unknown as AgentConfig])),
+    configs: Object.fromEntries(Object.entries(agents).map(([name, compute]) => [name, { id: name, name, tools: [], compute, mcp: { servers: [SERVER] } } as unknown as AgentConfig])),
     writes: 0,
   }
   const policy = () => ({ ...POLICY_DEFAULTS, ...state.settings.policy }) as ComputePolicy
@@ -72,13 +75,15 @@ function world(settings: Partial<ComputeAppSettings>, agents = AGENTS, older = f
       if (older) for (const a of inventory) delete a.compute
       return { containers: [{ id: 'c', name: 'adf-agent-x', scope: 'isolated', managed: true, running: false, state: 'exited', status: '', image: 'node' }], agents: inventory, uncheckedAgents, policy: policy() }
     }
+    if (path === '/settings/mcpServers') return { value: null }
     if (path === '/settings/compute') {
       if (method === 'GET') return { value: structuredClone(state.settings) }
-      const { value } = body as { value: Partial<ComputeAppSettings> }
+      const { value: { hostApprovals, ...value } } = body as { value: Partial<ComputeAppSettings> & { hostApprovals?: unknown } }
+      const approvals = mergeHostApprovals({ ...state.settings }, { hostApprovals })
       state.writes++
-      state.settings = { ...state.settings, ...value, policy: { ...policy(), ...value.policy } }
+      state.settings = { ...state.settings, ...value, ...approvals, policy: { ...policy(), ...value.policy } }
       loadComputePolicy(state.settings)
-      return {}
+      return { value: state.settings }
     }
     const id = /^\/agents\/([^/]+)\/config/.exec(path)?.[1]
     if (id && method === 'PUT') { state.writes++; state.configs[id] = structuredClone(body as AgentConfig) }
@@ -142,6 +147,14 @@ it('resolves as the runtime does', () => {
       expect(defaultPlace(AGENTS[name], { settings: w.state.settings, policy: w.policy() })?.alias ?? null, name).toBe(place.alias)
     }
   }
+})
+
+it('approve shows what the server runs, approves it with --yes, and leaves Host access as it is', async () => {
+  const w = world({ hostAccessEnabled: false })
+  const [, args] = COMMANDS.approve
+  expect(await w.run(...args)).toBe('This lets the MCP server files of follows run on the host:\n  Command: node\n  Argument 1: s.js\nRepeat with --yes to confirm.')
+  expect(await w.run(...args, '--yes')).toBeNull()
+  expect(w.state.settings).toMatchObject({ hostAccessEnabled: false, hostApproved: ['files'], hostApprovedCommands: { files: { follows: args[3] } } })
 })
 
 describe('the reported cases', () => {

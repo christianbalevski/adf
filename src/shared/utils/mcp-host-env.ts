@@ -10,7 +10,7 @@
  */
 const CODE_LOADING_ENV = new RegExp(`^(?:${[
   // Search paths, shells and the home and config folders tools read.
-  'PATH', 'PATHEXT', 'COMSPEC', 'SHELL', 'BASH_.*', 'BASHOPTS', 'SHELLOPTS', 'IFS', 'PS[0-4]', 'ZDOTDIR', 'FPATH', 'CDPATH', 'PSMODULEPATH', '__COMPAT_LAYER', 'PREFIX', 'DESTDIR', 'BROWSER',
+  'PATH', 'PATHEXT', 'COMSPEC', 'SHELL', 'BASH_.*', 'BASHOPTS', 'SHELLOPTS', 'IFS', 'PS[0-4]', 'ZDOTDIR', 'FPATH', 'CDPATH', 'MANPAGER', 'PSMODULEPATH', '__COMPAT_LAYER', 'PREFIX', 'DESTDIR', 'BROWSER',
   'HOME', 'HOMEDRIVE', 'HOMEPATH', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PROGRAMDATA', 'PROGRAMFILES.*', 'SYSTEMROOT', 'WINDIR', 'XDG_.*',
   // Dynamic loaders. Not all of LD_ and, below, BUNDLE_: LD_ACCESS_TOKEN and BUNDLE_ID are ordinary names.
   'LD_(?:(?:32_|64_|ELF32_)?(?:PRELOAD|LIBRARY_PATH)(?:_32|_64|_FDS|_RPATH)?|(?:AUDIT|CONFIG|DEBUG|LIBMAP|PROFILE)(?:_.*)?|ELF_HINTS_PATH|LOADFLTR|ORIGIN_PATH|RUN_PATH|USE_LOAD_BIAS)', 'DYLD_.*', 'GCONV_PATH', 'GLIBC_TUNABLES', 'LOCPATH', 'QT_.*PLUGIN.*', 'GTK_.*', 'GIO_.*',
@@ -21,16 +21,16 @@ const CODE_LOADING_ENV = new RegExp(`^(?:${[
   'PYTHON(?!UNBUFFERED$|IOENCODING$|UTF8$|DONTWRITEBYTECODE$|HASHSEED$)[A-Z0-9]*', 'PIP_.*', 'PIPX_.*', 'UV_.*', 'CONDA_.*', 'VIRTUAL_ENV',
   // Other runtimes a server may start.
   'JAVA_.*', '_JAVA_OPTIONS', 'JDK_.*', 'CLASSPATH', 'RUBY.*', 'GEM_.*', 'BUNDLE_(?!ID$|IDENTIFIER$|NAME$).*', 'PERL.*', 'PHPRC', 'PHP_INI_SCAN_DIR',
-  'DOTNET_.*', 'CORECLR_.*', 'COR_.*', 'COMPLUS_.*', 'LUA_.*', 'R_.*PROFILE.*', 'R_LIBS.*', 'R_HOME', 'JULIA_.*', 'ERL_.*', 'ELIXIR_.*', 'GAWK_.*', 'AWK.*PATH', 'TCL.*',
+  'DOTNET_.*', 'CORECLR_.*', 'COR_.*', 'COMPLUS_.*', 'LUA_.*', 'R_.*PROFILE.*', 'R_LIBS.*', 'R_HOME', 'JULIA_.*', 'ERL_.*', 'ELIXIR_.*', 'GAWK_.*', 'AWK.*PATH', 'TCL(?:_LIBRARY|_PACKAGE_PATH|LIBPATH)',
   // Build tools.
-  'MAKEFILES', 'MAKEFLAGS', 'GNUMAKEFLAGS', 'MSBUILD.*', 'CUSTOM(?:BEFORE|AFTER)MICROSOFT.*', 'DIRECTORY(?:BUILD|PACKAGES|SOLUTION).*', 'VSTOOLSPATH', 'NUGET_.*', 'MAVEN_.*', 'GRADLE_.*', '.*_WRAPPER',
+  'MAKE', 'MAKEFILES', 'MAKEFLAGS', 'GNUMAKEFLAGS', 'MSBUILD.*', 'CUSTOM(?:BEFORE|AFTER)MICROSOFT.*', 'DIRECTORY(?:BUILD|PACKAGES|SOLUTION).*', 'VSTOOLSPATH', 'NUGET_(?!API_KEY$).*', 'MAVEN_.*', 'GRADLE_.*', '.*_WRAPPER',
   // The browser a browser server starts, and where it is downloaded from.
-  'PUPPETEER_(?:EXECUTABLE_PATH|DOWNLOAD_.*)', 'PLAYWRIGHT_(?:BROWSERS_PATH|.*DOWNLOAD_HOST|.*EXECUTABLE_PATH)', 'CHROME_(?:PATH|BIN)',
-  // Programs git, ssh, less and others start (who a commit is by, and the login of a git server, are harmless).
-  'GIT_(?!(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)$|(?:ACCESS_|API_)?TOKEN$|USERNAME$|PASSWORD$).*',
+  'PUPPETEER_(?:EXECUTABLE_PATH|LAUNCH_OPTIONS|DOWNLOAD_.*)', 'PLAYWRIGHT_(?:BROWSERS_PATH|.*DOWNLOAD_HOST|.*EXECUTABLE_PATH)', 'CHROME_(?:PATH|BIN)',
+  // Programs git, ssh, less and others start (who a commit is by, and the address and login of a git server, are harmless).
+  'GIT_(?!(?:AUTHOR|COMMITTER)_(?:NAME|EMAIL|DATE)$|(?:ACCESS_|API_)?TOKEN$|USERNAME$|PASSWORD$|REPO(?:SITORY)?(?:_URL)?$).*',
   '.*_COMMAND', '.*_ASKPASS', 'PAGER', '.*_PAGER', 'EDITOR', 'VISUAL', 'LESS(?:|OPEN|CLOSE|KEY.*)', 'RSYNC_.*',
-  // Where Docker commands go, and who a download is fetched through and trusted from.
-  'DOCKER_(?:HOST|CONTEXT|CONFIG)', '(?:HTTPS?|ALL|NO)_PROXY', 'SSL_CERT_(?:FILE|DIR)', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE', 'OPENSSL_.*',
+  // Where Docker and Kubernetes commands go (a kubeconfig names programs too), and who a download is trusted from.
+  'DOCKER_(?:HOST|CONTEXT|CONFIG)', 'KUBECONFIG', 'ALL_PROXY', 'SSL_CERT_(?:FILE|DIR)', 'REQUESTS_CA_BUNDLE', 'CURL_CA_BUNDLE', 'OPENSSL_.*',
   // The runtime's own.
   'ADF_.*',
 ].join('|')})$`, 'i')

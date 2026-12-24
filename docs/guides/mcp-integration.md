@@ -99,6 +99,21 @@ A **Custom server** you configure yourself is containerized too, so its command 
 
 Because the run location also drives the suggested **Agent access** default (below), a container-located server is suggested **on** while a host-located one is suggested **off**.
 
+#### Host approval
+
+An agent file may come from someone else, so what it says about its own servers is not trusted. An approval covers what the server runs:
+
+- **A server registered in Settings** is approved for its package. Its command, arguments and location always come from Settings, never from the agent file.
+- **An agent's own server** is approved for its exact entry: command, arguments, package and version, its environment variables with the values set in the file, and its credential files. **Allow** shows them first, whole and each on its own line, works once the end of that list was on screen, and says so when a value stored in the agent's identity replaces the file's; a value is hidden, with its length, when the name ends in a word such as `KEY`, `TOKEN` or `PASSWORD`. Values stored in the agent's identity are covered by name and origin only, so you can change a key without a new approval. ADF stores a salted digest (`compute.hostApprovedCommands`), not the arguments or values, which may hold secrets. When any of them changes, also through `sys_update_config`, the server runs in its container again, its status and the agent's log say why, and **Allow** is offered again. There is one approval per agent and server: a new one replaces the old one, and two agents that use one name each need their own. Approving one agent leaves an older approval by package in place for the others.
+
+A server started with `npx`, `uvx` or a similar tool (also through `cmd /c`) by such an approval has its own working folder. Its files there stay over restarts, until the agent is unloaded. Before each start ADF removes only what could replace the program: `package.json`, lock files, `.npmrc`, `.yarnrc*`, `.pnpmfile.*`, `pnpm-workspace.yaml`, `node_modules`, `uv.toml`, `pyproject.toml`, `.python-version`, `.venv`, `bunfig.toml`, and on Windows programs named like these tools or `node`. For files to keep for longer, give the server an absolute path in its arguments. Other servers start in the agent's scratch folder as before.
+
+**Approvals from before commands were recorded** keep working for a server registered in Settings, and for an agent's own server that only starts the approved package: `npx [-y] PACKAGE` or `uvx PACKAGE` from the registry, with no other arguments, no credential files, and no variables set in the file except a few that cannot matter (`DEBUG`, `LOG_LEVEL`, `TZ`, `LANG`, `LC_ALL`, `NO_COLOR`, `FORCE_COLOR`, `PYTHONUNBUFFERED`); variables stored in the agent's identity are fine. Any other server of an agent, and one approved without a recorded package, needs **Allow** once more.
+
+To approve without Studio, use `adf compute approve AGENT_ID SERVER` ([Compute](compute.md)). Approving and revoking are changes to one name: a client that saves settings it read earlier cannot bring a revoked approval back. Revoking stops the servers that ran on the host by that approval.
+
+With Studio and the runtime on different versions: a new Studio or `adf` shows an error when an older runtime did not store an approval or a revoke. An older Studio can revoke on a new runtime, but its **Allow** has no effect there; the server's status says that it is not approved. Update both.
+
 Servers you have **already installed keep the run location they were saved with**: nothing is migrated, and a server you previously added on the host stays on the host (with its host approval intact) until you change its **Runs on** control yourself. Only servers added from now on get the container default.
 
 ### Making Settings Servers Available to Agents
@@ -550,6 +565,8 @@ MCP server configurations cannot override security-sensitive environment variabl
 - Other security-sensitive process environment variables
 
 If a server config includes blocked variables, a warning is logged identifying which variables were filtered. The server still starts with the remaining environment.
+
+A server on the **host** also doesn't get variables from the agent (its file or its stored credentials) that decide which code runs or where it is downloaded from: `PATH` and the home and config folders, `npm_config_*`, `UV_*`, `PIP_*`, `NODE_PATH` and other `NODE_*` loader settings, `PYTHONPATH`, shell settings such as `SHELLOPTS` and `PS4`, most `GIT_*`, `JAVA_*`, `DOCKER_HOST`, `KUBECONFIG`, certificate files, and similar (the list is `src/shared/utils/mcp-host-env.ts`; upper or lower case makes no difference). The agent's log names the ones left out. Ordinary names such as `GITHUB_TOKEN` or `API_URL` arrive as before. If a server needs one of these, set it on the server in **Settings → MCP servers**, or keep it in the agent's own server entry (`env`) and approve that with **Allow**, which shows its value. No such list is complete, so the approval of an agent's own server covers every value its file sets. For a server registered in Settings, the list is the only check on the variables of the agent file. Servers in a container keep their whole environment.
 
 ### Input Validation
 

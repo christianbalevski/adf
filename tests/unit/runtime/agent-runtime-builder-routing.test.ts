@@ -8,9 +8,8 @@ import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf
  * Daemon-path host routing: getComputeRoutingSettings() is the ComputeSettings
  * the AgentRuntimeBuilder passes to shouldContainerize() at both the connect
  * and auth-preflight sites. It must carry hostApprovedSources through — the
- * per-package squat guard for host-approved NAMES. Dropping it degrades every
- * approval to legacy name-only trust, letting a non-host-access agent squat a
- * host-approved name with a different package and run on the host.
+ * per-package squat guard for host-approved NAMES — and hostApprovedCommands,
+ * the digests of the commands approved (mcp-host-approval.test.ts).
  */
 
 function builderWithCompute(compute: unknown): AgentRuntimeBuilder {
@@ -56,7 +55,7 @@ describe('AgentRuntimeBuilder.getComputeRoutingSettings — host-approval squat 
     expect(shouldContainerize('x', genuine, agentConfig, settings)).toBe(false)
   })
 
-  it('keeps legacy name-only trust for approved names without a recorded source', () => {
+  it('does not trust approved names without a recorded source', () => {
     const builder = builderWithCompute({ hostAccessEnabled: true, hostApproved: ['legacy'] })
     const settings = routingSettings(builder)
     expect(settings.hostApprovedSources).toBeUndefined()
@@ -66,7 +65,7 @@ describe('AgentRuntimeBuilder.getComputeRoutingSettings — host-approval squat 
       npm_package: 'whatever-pkg',
       run_location: 'host',
     }
-    expect(shouldContainerize('legacy', server, agentConfig, settings)).toBe(false)
+    expect(shouldContainerize('legacy', server, agentConfig, settings)).toBe(true)
   })
 
   it('defensively drops a non-object hostApprovedSources and filters non-string values', () => {
@@ -82,6 +81,7 @@ describe('AgentRuntimeBuilder.getComputeRoutingSettings — host-approval squat 
       hostApprovedSources: { x: 'npm:real-pkg', y: 42, z: null },
     }))
     expect(settings.hostApprovedSources).toEqual({ x: 'npm:real-pkg' })
+    expect(routingSettings(builderWithCompute({ hostApprovedCommands: { x: { a: 'sha256:1', b: 2 }, y: ['sha256:1'] } })).hostApprovedCommands).toEqual({ x: { a: 'sha256:1' }, y: {} })
   })
 
   it('defaults sanely with no compute settings at all', () => {
