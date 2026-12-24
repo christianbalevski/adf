@@ -262,6 +262,18 @@ describe('adf connect in a terminal', () => {
     expect(none.calls).toEqual([])
   })
 
+  it('says that an agent added by name works only while it runs', async () => {
+    const { client, filePath, runtime } = await setup()
+    await runtime.loadAgent(filePath)
+    const note = 'Added by name, agent-1 works in the app only while it runs in ADF.'
+    for (const more of [[], ['--add', 'claude']]) {
+      expect((await run(['agent-1', ...more], client, true, fakeApp().apps)).out).toContain(note)
+      const byPath = await run([filePath, ...more], client, true, fakeApp().apps)
+      expect(byPath.code).toBe(0)
+      expect(byPath.out).not.toContain('Added by name')
+    }
+  })
+
   it('--add never replaces a server that is already there, and says what to do', async () => {
     const claude = fakeApp(() => 1)
     await expect(addToApp('claude', 'agent-1', ['x'], claude.apps)).rejects.toThrow('claude mcp remove --scope user agent-1')
@@ -292,8 +304,25 @@ describe('adf connect in a terminal', () => {
     const json = JSON.parse(text.slice(text.indexOf('  {'), text.lastIndexOf('  }') + 3)) as { mcpServers: { ava: { type: string; command: string; args: string[] } } }
     expect(json.mcpServers.ava).toEqual({ type: 'stdio', command: 'node', args: ['adf.js', 'connect', 'C:\\agents\\my ava.adf', '--url', 'http://127.0.0.1:7485'] })
     expect(text).toContain('"C:\\agents\\my ava.adf"')
+    // Git Bash drops the backslashes of a path without quotes.
+    expect(setupText('Ava', 'C:\\agents\\ava.adf', ['node', 'adf.js'])).toContain('connect "C:\\agents\\ava.adf"')
     // PowerShell drops a bare --, and claude would then refuse our --url.
     expect(text).toContain('claude mcp add --scope user ava "--" node')
+  })
+
+  it('prints no command to paste for a path or name that a shell would change', () => {
+    const own = ['node', 'adf.js']
+    for (const agent of ['/a/$(id).adf', '/a/`id`.adf', '/a/$HOME.adf', '/a/x";id;".adf', '/a/x\u201d;id;\u201c.adf', 'C:\\%PATH%\\a.adf', '/a/hi!x.adf', '/a/x\nid.adf', '\\\\server\\share\\a.adf', 'a$b', 'a\\']) {
+      const text = setupText('Ava', agent, own)
+      expect(text, agent).not.toContain('mcp add')
+      expect(text, agent).toContain('Run this command again with --add claude.')
+      expect(text, agent).toContain('Run this command again with --add codex.')
+      expect(text, agent).toContain(JSON.stringify(agent))
+    }
+    expect(setupText('Ava', '/a/ava.adf', ['node', '/$x/adf.js'])).not.toContain('mcp add')
+    expect(setupText('Ava', "C:\\it's & (b)\\été.adf", own)).toContain(`codex mcp add ava -- node adf.js connect "C:\\it's & (b)\\été.adf"`)
+    // PowerShell reads a bare @name as a variable to splat.
+    expect(setupText('Ava', '@ava', own)).toContain('connect "@ava"')
   })
 
   it('names the daemon only when the app would not find it itself', () => {
