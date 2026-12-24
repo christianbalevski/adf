@@ -50,6 +50,8 @@ let refusal: string | null
 let notInEffect: string | undefined
 let writes: Array<[string | null, AgentConfig]>
 let uploads: Array<[string | null, string]>
+/** New files that would replace one with the same name. */
+let overwrites: string[]
 /** A's config in main. */
 let stored: AgentConfig
 let revision: number
@@ -70,6 +72,7 @@ function Files() { file = useAdfFile(); return null }
 beforeEach(async () => {
   writes = []
   uploads = []
+  overwrites = []
   revision = 1
   stored = config
   refusal = null
@@ -97,7 +100,7 @@ beforeEach(async () => {
       stored = next
       return { success: true, revision: ++revision, notInEffect }
     },
-    uploadFile: async (path: string) => { const at = open; await new Promise((r) => setTimeout(r, 10)); uploads.push([at, path]); return { success: true } },
+    uploadFile: async (path: string, data: Uint8Array, _type: unknown, options?: { unique?: boolean }) => { const at = open; await new Promise((r) => setTimeout(r, 10)); uploads.push([at, path]); if (data.length === 0 && !options?.unique) overwrites.push(path); return { success: true } },
     getInternalFiles: async () => ({ files: [] }), listLocalTables: async () => ({ tables: [] }), getTimers: async () => ({ timers: [] }),
     getAgentConfigWithRevision: async () => ({ config: stored, revision }),
   })
@@ -363,6 +366,7 @@ describe('a new file name', () => {
     await file.openFile(B)
     await settle()
     expect(uploads).toEqual([[A, 'notes.md']])
+    expect(overwrites).toEqual([])
     expect(confirm).not.toHaveBeenCalled()
     expect(useDocumentStore.getState().filePath).toBe(B)
     expect(notices()).toEqual([])

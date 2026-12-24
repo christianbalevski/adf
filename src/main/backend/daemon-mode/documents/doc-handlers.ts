@@ -139,8 +139,8 @@ async function putRaw(client: DaemonClient, agentId: string, query: { path: stri
 /**
  * The import walk of DOC_IMPORT_PATHS and DOC_PICK_AND_IMPORT: a file
  * lands at `<prefix>/<name>`, a folder recurses under its own name. Studio
- * main reads the paths (they are on this machine) and uploads each file; the
- * daemon infers the MIME type from the path as `workspace.getMimeType` does.
+ * main reads the paths (they are on this machine) and uploads each file. A
+ * taken name gets a number, so an import never replaces a file. The daemon infers the MIME type from the path as `workspace.getMimeType` does.
  */
 async function importPaths(client: DaemonClient, agentId: string, paths: string[]): Promise<{ success: boolean; count: number }> {
   let count = 0
@@ -149,7 +149,7 @@ async function importPaths(client: DaemonClient, agentId: string, paths: string[
     if (st.isFile()) {
       const data = await readFile(hostPath)
       const name = basename(hostPath)
-      await putRaw(client, agentId, { path: vfsPrefix ? `${vfsPrefix}/${name}` : name }, data)
+      await putRaw(client, agentId, { path: vfsPrefix ? `${vfsPrefix}/${name}` : name, unique: true }, data)
       count++
     } else if (st.isDirectory()) {
       const dirName = basename(hostPath)
