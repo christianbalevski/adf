@@ -17,9 +17,11 @@ type Props = {
   inspect: (id: string) => void
   destroy: (request: ContainerDestroyRequest) => void
   advisory: string
+  /** The environment being rebuilt or removed. Its dialog can be dismissed while Podman works. */
+  busyName?: string | null
 }
 
-export function ComputeFleet({ rows, agents, active, refresh, inspect, destroy, advisory }: Props) {
+export function ComputeFleet({ rows, agents, active, refresh, inspect, destroy, advisory, busyName }: Props) {
   const api = useSettingsApi()
   const runtime = useSettingsRuntimeId()
   const { openFile } = useAdfFile()
@@ -45,7 +47,7 @@ export function ComputeFleet({ rows, agents, active, refresh, inspect, destroy, 
   const count = environments ? filtered.length : people.length
   const last = Math.max(0, Math.ceil(count / PAGE_SIZE) - 1)
   const start = Math.min(last, page) * PAGE_SIZE
-  const selected = filtered.filter(r => r.managed && r.state !== 'failed' && checked.includes(r.id))
+  const selected = filtered.filter(r => r.managed && r.state !== 'failed' && r.name !== busyName && checked.includes(r.id))
   const run = async (operation: 'start' | 'stop' | 'restart', items: Environment[], bulk = false) => {
     setMenu('')
     const warnings = items.map(r => containerStopConfirmation(r, r.scope === 'shared', active)).filter(Boolean)
@@ -82,6 +84,21 @@ export function ComputeFleet({ rows, agents, active, refresh, inspect, destroy, 
       if (!probe.success) setError(probe.error || 'Test failed')
     } catch (e) { setError(String(e)) } finally { setBusy(false) }
   }
+  const configure = async (filePath: string) => {
+    setError('')
+    try {
+      const result = await openFile(filePath, runtime ?? undefined)
+      // Not opened (or sent to its own window): the agent on screen is still the previous one.
+      if (!result?.success) {
+        if (result && !('overtaken' in result)) setError(result.error || 'The agent could not be opened.')
+        return
+      }
+      const app = useAppStore.getState()
+      app.setShowSettings(false)
+      app.setRightPanel('agent')
+      app.setAgentSubTab('config')
+    } catch (e) { setError(String(e)) }
+  }
   const status = (row?: Environment) => {
     const value = state(row)
     return <span title={row?.error ?? row?.status} className="inline-flex items-center gap-1.5 capitalize">
@@ -117,9 +134,10 @@ export function ComputeFleet({ rows, agents, active, refresh, inspect, destroy, 
     <div className="rounded-[var(--adf-ui-container-radius)] border border-[var(--adf-ui-border)]">
       {environments ? filtered.slice(start, start + PAGE_SIZE).map(r => {
         const shared = r.scope === 'shared' || r.name === 'adf-mcp'
+        const locked = busy || r.name === busyName
         const assigned = r.assigned.map(a => a.name).join(', ') || r.agentName || r.agentId || (shared ? active.length + ' active agents' : 'Unassigned')
         return <div key={r.id} className={line}>
-          <input type="checkbox" aria-label={'Select ' + r.name} disabled={!r.managed || r.state === 'failed' || busy} checked={checked.includes(r.id)}
+          <input type="checkbox" aria-label={'Select ' + r.name} disabled={!r.managed || r.state === 'failed' || locked} checked={checked.includes(r.id)}
             onChange={e => setChecked(e.target.checked ? [...checked, r.id] : checked.filter(id => id !== r.id))} />
           <button className="min-w-32 flex-1 text-left" onClick={() => inspect(r.id)}>
             <strong className="block truncate font-medium">{r.external?.name ?? r.name}</strong>
@@ -131,10 +149,10 @@ export function ComputeFleet({ rows, agents, active, refresh, inspect, destroy, 
             {!!r.users?.length && <span className={muted} title={r.users.join(', ')}>Also used by {r.users.join(', ')}</span>}
           </div>
           <div className="relative flex w-24 items-center justify-end gap-2">
-            {r.external ? <Button size="compact" disabled={busy} onClick={() => test(r)}>Test</Button> : <>
-              <button className={link} disabled={busy || !r.managed || r.state === 'failed'} onClick={() => run(r.running ? 'stop' : 'start', [r])}>{r.running ? 'Stop' : 'Start'}</button>
-              <Button size="compact" aria-label={'More actions for ' + r.name} disabled={busy} onClick={() => setMenu(menu === r.id ? '' : r.id)}>•••</Button>
-              {menu === r.id && <div className="absolute right-0 top-8 z-20 w-40 rounded border border-[var(--adf-ui-border)] bg-[var(--adf-ui-surface-raised)] p-1 shadow-lg">
+            {r.external ? <Button size="compact" aria-label={'Test ' + r.name} disabled={busy} onClick={() => test(r)}>Test</Button> : <>
+              <button className={link} aria-label={(r.running ? 'Stop ' : 'Start ') + r.name} disabled={locked || !r.managed || r.state === 'failed'} onClick={() => run(r.running ? 'stop' : 'start', [r])}>{r.running ? 'Stop' : 'Start'}</button>
+              <Button size="compact" aria-label={'More actions for ' + r.name} aria-expanded={menu === r.id} disabled={locked} onClick={() => setMenu(menu === r.id ? '' : r.id)}>•••</Button>
+              {menu === r.id && !locked && <div className="absolute right-0 top-8 z-20 w-40 rounded border border-[var(--adf-ui-border)] bg-[var(--adf-ui-surface-raised)] p-1 shadow-lg">
                 <button className={action} onClick={() => { setMenu(''); inspect(r.id) }}>View details</button>
                 {r.managed && r.running && <button className={action} onClick={() => run('restart', [r])}>Restart</button>}
                 <button className={action} onClick={() => { setMenu(''); destroy({ container: r, action: 'rebuild', isShared: shared, activeAgents: shared ? active : [] }) }}>Rebuild</button>
@@ -154,13 +172,7 @@ export function ComputeFleet({ rows, agents, active, refresh, inspect, destroy, 
               return <button key={key} className={link + ' max-w-full truncate rounded bg-[var(--adf-ui-accent-subtle)] px-1.5 py-0.5'} disabled={!target} onClick={() => target && inspect(target.id)}>{names.get(key) ?? key}</button>
             })}
           </div>
-          {a.filePath && <button className={link} onClick={async () => {
-            await openFile(a.filePath!, runtime ?? undefined)
-            const app = useAppStore.getState()
-            app.setShowSettings(false)
-            app.setRightPanel('agent')
-            app.setAgentSubTab('config')
-          }}>Configure</button>}
+          {a.filePath && <button className={link} aria-label={'Configure ' + a.name} onClick={() => configure(a.filePath!)}>Configure</button>}
         </div>
       })}
       {!count && <p className="py-6 text-center text-[var(--adf-ui-text-muted)]">{query || filter !== 'all' ? 'No matches.' : environments ? 'No environments yet.' : 'No agents on this runtime.'}</p>}

@@ -2060,7 +2060,8 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
 type ComputeEnvView = { status: string; activeAgents: string[]; leftRunning?: Array<{ name: string; holders: string[]; reason: string }> }
 
 /** Compute settings tab — extracted for useEffect on mount. */
-function ComputeTab({
+/** Exported for tests. */
+export function ComputeTab({
   computeEnvStatus, setComputeEnvStatus,
   computeHostAccessEnabled, setComputeHostAccessEnabled,
   computeMcpOnHost, setComputeMcpOnHost,
@@ -2091,7 +2092,7 @@ function ComputeTab({
   containerImage: string
   setContainerImage: (v: string) => void
   policy: ComputePolicy
-  setPolicy: (policy: ComputePolicy) => void
+  setPolicy: React.Dispatch<React.SetStateAction<ComputePolicy>>
   loaded: boolean
   executionTargets: ExecutionTarget[]
   setExecutionTargets: React.Dispatch<React.SetStateAction<ExecutionTarget[]>>
@@ -2103,6 +2104,7 @@ function ComputeTab({
   const [setupLog, setSetupLog] = useState<string | null>(null)
 
   const [inventory, setInventory] = useState<ComputeInventory>({ containers: [] })
+  const [inventoryError, setInventoryError] = useState<string | null>(null)
   const rows = environmentRows(inventory, executionTargets)
   const [selectedContainer, setSelectedContainer] = useState<string | null>(null)
   const [busyContainer, setBusyContainer] = useState<string | null>(null)
@@ -2134,23 +2136,33 @@ function ComputeTab({
     })) revokeHostServer(name)
   }
   /** Resolves false on a refusal (the toast says why; the list is unchanged). */
-  const saveExecutionTargets = useCallback(async (targets: ExecutionTarget[]) => {
+  const saveExecutionTargets = useCallback(async (edit: (stored: ExecutionTarget[]) => ExecutionTarget[]) => {
+    // Edit the stored list, not this page's copy. The CLI may have added or removed targets since.
+    const targets = edit((await api.getSettings()).compute?.executionTargets ?? [])
     const saved = await commit({ compute: { executionTargets: targets } })
     if (saved) {
       setExecutionTargets(targets)
       invalidateConfigCaches()
     }
     return saved
-  }, [commit, setExecutionTargets])
+  }, [api, commit, setExecutionTargets])
+
+  /** Show the merged policy the runtime stored, including changes made elsewhere. */
+  const policySaved = async (patch: Partial<ComputePolicy>) => {
+    const stored = await api.getSettings().then(s => s.compute?.policy, () => undefined)
+    setPolicy(old => ({ ...old, ...patch, ...stored }))
+  }
 
   const generation = useRef(0)
   const refreshInventory = useCallback(async () => {
     const ticket = ++generation.current
     try {
       const data = await api.computeListContainers(true)
-      if (ticket === generation.current) setInventory(data)
+      if (ticket !== generation.current) return
+      setInventory(data)
+      setInventoryError(null)
     } catch (e) {
-      if (ticket === generation.current) setSetupError(String(e))
+      if (ticket === generation.current) setInventoryError(String(e))
     }
   }, [api])
   const refreshAll = useCallback(() => {
@@ -2246,7 +2258,8 @@ function ComputeTab({
     >
       <div className="px-4 pb-4">
         <ComputeFleet rows={rows} agents={inventory.agents ?? []} active={computeEnvStatus.activeAgents}
-          refresh={refreshAll} inspect={setSelectedContainer} destroy={setDestroyRequest} advisory={OUTDATED_CONTAINER_ADVISORY} />
+          refresh={refreshAll} inspect={setSelectedContainer} destroy={setDestroyRequest} advisory={OUTDATED_CONTAINER_ADVISORY} busyName={busyContainer} />
+        {inventoryError && <p role="alert" className="mt-2 break-words text-xs text-[var(--adf-ui-danger)]">{inventoryError}</p>}
         {(computeEnvStatus.leftRunning ?? []).map(kept => <p key={kept.name} className="mt-2 text-xs">{kept.name} was left running because {kept.reason}.</p>)}
 
       {/* Status messages — for post-setup container operations (Rebuild etc).
@@ -2284,7 +2297,7 @@ function ComputeTab({
       </div>
     </SettingsGroup>
 
-    {loaded && <ComputeDefaults saved={policy} onSaved={setPolicy} active={inventory.policy} advanced={advancedOpen} />}
+    {loaded && <ComputeDefaults saved={policy} onSaved={policySaved} active={inventory.policy} advanced={advancedOpen} />}
     <SettingsGroup className="overflow-hidden">
       <button
         type="button"
@@ -2426,19 +2439,22 @@ function ComputeTab({
                 variant="danger"
                 onClick={async () => {
                   setTargetMessage(null)
-                  if (await saveExecutionTargets(executionTargets.filter((item) => item.id !== target.id))) {
+                  try {
+                    if (!await saveExecutionTargets((stored) => stored.filter((item) => item.id !== target.id))) return
                     offerUndo(`Removed ${alias}.`, () => {
-                      void api?.getSettings().then((s) => {
-                        const now = (s?.compute?.executionTargets ?? []) as ExecutionTarget[]
-                        if (!now.some((item) => item.id === target.id)) void saveExecutionTargets([...now, target])
-                      })
+                      void saveExecutionTargets((stored) => stored.some((item) => item.id === target.id) ? stored : [...stored, target])
+                        .catch((err) => setTargetMessage({ kind: 'error', text: String(err) }))
                     })
-                  }
+                  } catch (err) { setTargetMessage({ kind: 'error', text: String(err) }) }
                 }}
               >Remove</Button>
             </div>
           ))}
         </div>
+      )}
+
+      {!showTargetForm && targetMessage?.kind === 'error' && (
+        <p role="alert" className="mt-2 text-[11px] text-[var(--adf-ui-danger)]">{targetMessage.text}</p>
       )}
 
       {executionTargets.length === 0 && !showTargetForm && (
@@ -2514,7 +2530,10 @@ function ComputeTab({
                     if (!result.containerId) throw new Error('The engine did not return an immutable container ID.')
                     candidate.expectedContainerId = result.containerId
                   }
-                  if (!await saveExecutionTargets([...executionTargets, candidate])) return
+                  if (!await saveExecutionTargets((stored) => {
+                    candidate.alias = nextExecutionTargetAlias(candidate.name, candidate.engine, stored)
+                    return [...stored, candidate]
+                  })) return
                   setTargetMessage({ kind: 'success', text: `Connected to ${result.containerName ?? targetEndpoint(candidate)}.` })
                   setTargetDraft({ name: '', engine: 'docker', connection: '', kind: 'remote-server', containerRef: '', workdir: '/workspace', pinId: true })
                   setShowTargetForm(false)

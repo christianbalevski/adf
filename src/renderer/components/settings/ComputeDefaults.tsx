@@ -15,23 +15,30 @@ export function ComputeDefaults({ active, advanced, saved, onSaved }: {
   active?: ComputePolicy
   advanced: boolean
   saved: ComputePolicy
-  onSaved: (p: ComputePolicy) => void
+  /** The saved keys. The runtime merges them into its stored policy. */
+  onSaved: (patch: Partial<ComputePolicy>) => void | Promise<void>
 }) {
   const { commit } = useSettingsSave()
-  const [pending, setDraft] = useState<ComputePolicy>()
-  const draft = pending ?? saved
+  // Only the edits. Another client may change the other keys while this page is open.
+  const [edits, setEdits] = useState<Partial<ComputePolicy>>({})
+  const draft = { ...saved, ...edits }
   const [busy, setBusy] = useState(false)
   const [dialog, confirm] = useConfirm()
-  const change = (patch: Partial<ComputePolicy>) => setDraft({ ...draft, ...patch })
+  const change = (patch: Partial<ComputePolicy>) => setEdits(old => ({ ...old, ...patch }))
   const issue = validatePolicy(draft)
-  const changed = JSON.stringify(saved) !== JSON.stringify(draft)
+  const patch = Object.fromEntries(Object.entries(edits).filter(([key, value]) =>
+    JSON.stringify(value) !== JSON.stringify(saved[key as keyof ComputePolicy]))) as Partial<ComputePolicy>
+  const changed = Object.keys(patch).length > 0
   const apply = async () => {
     if (issue) return
-    if (draft.vmNetwork === 'public' && saved.vmNetwork !== 'public' &&
+    if (patch.vmNetwork === 'public' &&
       !await confirm({ title: 'Public network', body: 'VM guests can contact public internet addresses. This affects all managed VMs on this runtime.', confirmLabel: 'Allow', danger: true })) return
     setBusy(true)
     try {
-      if (await commit({ compute: { policy: draft } })) onSaved(draft)
+      if (await commit({ compute: { policy: patch } })) {
+        await onSaved(patch)
+        setEdits({})
+      }
     } finally { setBusy(false) }
   }
   return <SettingsGroup title="Workspace defaults" description="Shared MCP servers stay on adf-mcp. Agents can use a private workspace for isolated installations and commands.">
@@ -65,7 +72,7 @@ export function ComputeDefaults({ active, advanced, saved, onSaved }: {
     </SettingsRow>
     {advanced && <>
       {(['vmAgents', 'containerAgents'] as const).map(key => <SettingsRow key={key} separator label={key === 'vmAgents' ? 'Always VM' : 'Always Podman'}>
-        <TextInput aria-label={key} placeholder="Agent IDs, comma separated" value={draft[key].join(',')} onChange={e => change({ [key]: e.target.value ? e.target.value.split(',').map(s => s.trim()) : [] })} />
+        <TextInput aria-label={key === 'vmAgents' ? 'Agents that always use a VM' : 'Agents that always use Podman'} placeholder="Agent IDs, comma separated" value={draft[key].join(',')} onChange={e => change({ [key]: e.target.value ? e.target.value.split(',').map(s => s.trim()) : [] })} />
       </SettingsRow>)}
       {(Object.keys(POOL_LIMITS) as Array<keyof typeof POOL_LIMITS>).map(key => <SettingsRow key={key} separator label={poolFields[key]}>
         <input type="number" className="field-input !w-24" aria-label={poolFields[key]} min={POOL_LIMITS[key][0]} max={POOL_LIMITS[key][1]} value={draft[key]} onChange={e => change({ [key]: Number(e.target.value) })} />

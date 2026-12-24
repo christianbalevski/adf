@@ -3,7 +3,7 @@ import type { AdfApi } from '../../../preload/api'
 import type { AgentConfig, ComputeConfig } from '../../../shared/types/adf-v02.types'
 import type { ContainerPhaseEvent, ContainerSummary, ExecutionTarget, PodmanAvailability } from '../../../shared/types/compute.types'
 import { externalNetwork, guestNetwork, podmanNetwork } from '../../../shared/utils/compute-inventory'
-import { POLICY_DEFAULTS, commandTargets, inheritsWorkspace, privateWorkspace, usesVm, withWorkspace } from '../../../shared/utils/compute-policy'
+import { POLICY_DEFAULTS, commandTargets, inheritsWorkspace, privateWorkspace, routesHost, usesVm, withWorkspace } from '../../../shared/utils/compute-policy'
 import { assignedTargets, resolveExecutionTargetAliases, targetEndpoint } from '../../../shared/utils/compute-targets'
 import { HOST_ACCESS_CONFIRM, useConfirm } from '../common/ConfirmDialog'
 import { InfoHint } from '../common/DocsLink'
@@ -123,7 +123,10 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
   const isolated = privateWorkspace(config.compute, policy)
   const vm = usesVm(config.id, policy)
   const defaultTarget = config.compute?.default_target ?? config.compute?.target ?? allowed[0]
-  const workspace = inheritsWorkspace(config.compute) ? 'inherit' : isolated ? 'private' : 'shared'
+  const inherits = inheritsWorkspace(config.compute)
+  // An inherited target list is a guess until the runtime reports its policy. Don't let an edit save the guess.
+  const pending = inherits && !template && !snapshot
+  const workspace = inherits ? 'inherit' : isolated ? 'private' : 'shared'
   const privateLabel = vm ? 'Private VM · ' + policy.vmMonitor : 'Private Podman container'
   const existingVm = snapshot?.containers.find(c => c.managed && c.agentId === config.id && c.name.startsWith('adf-fc-'))
   const privateNetwork = !snapshot?.policy ? 'Runtime policy' : vm
@@ -140,10 +143,29 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
 
   const updateAllowed = (next: string[]) => {
     if (!next.length) return
+    const hostChange = allowed.includes('host') !== next.includes('host')
+    if (inherits && hostChange) {
+      // The host grant is independent of the runtime default. Keep following it.
+      onChange({ ...(config.compute ?? { enabled: false }), host_access: next.includes('host') })
+      return
+    }
     if (next.length > 20) { setError("Choose up to 20 targets."); return }
     const changed = withAllowedEnvironments(config.compute, next, defaultTarget)
-    if (allowed.includes('host') === next.includes('host')) changed.host_access = config.compute?.host_access
+    if (!hostChange) changed.host_access = config.compute?.host_access
     onChange(changed)
+  }
+  const changeWorkspace = async (choice: typeof workspace) => {
+    try {
+      const next = withWorkspace(config.compute, choice)
+      // An MCP-only host grant can't be expressed while following the runtime default.
+      if (routesHost(next) && !routesHost(config.compute) && !await confirm({
+        ...HOST_ACCESS_CONFIRM,
+        body: 'This agent’s host access covers MCP servers only. Following the runtime default also lets it run commands directly on the host.',
+      })) return
+      if (!alive.current) return
+      onChange(next)
+      setError(null)
+    } catch (err) { setError(err instanceof Error ? err.message : String(err)) }
   }
   const act = async (id: string, status: EnvironmentStatus) => {
     if (status.action === 'agent') { onChange(withAllowedEnvironments(config.compute, allowed, defaultTarget)); return }
@@ -178,7 +200,7 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
     return <div key={option.id} className="rounded px-1 py-1 hover:bg-neutral-100 dark:hover:bg-neutral-800">
       <div className="flex items-start gap-2">
         <label className="flex min-w-0 flex-1 items-start gap-2">
-          <input type="checkbox" checked={checked} disabled={checked && allowed.length === 1}
+          <input type="checkbox" checked={checked} disabled={(checked && allowed.length === 1) || (pending && option.id !== 'host')}
             onChange={(e) => updateAllowed(e.target.checked ? [...allowed, option.id] : allowed.filter((id) => id !== option.id))}
             className="mt-0.5 rounded text-blue-500" />
           <span className="min-w-0">
@@ -206,11 +228,8 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
         <span className="text-[var(--adf-ui-text-muted)]">{config.locked_fields?.includes('compute') ? 'Locked' : 'Self-managed'}</span>
       </div>
       <select aria-label="Workspace" className="field-input text-xs" value={workspace}
-        onChange={e => {
-          try { onChange(withWorkspace(config.compute, e.target.value as typeof workspace)); setError(null) }
-          catch (err) { setError((err as Error).message) }
-        }}>
-        <option value="inherit">Runtime default · {policy.workspace === 'shared' ? 'Shared Podman' : privateLabel}</option>
+        onChange={e => void changeWorkspace(e.target.value as typeof workspace)}>
+        <option value="inherit">Runtime default{pending ? '' : ' · ' + (policy.workspace === 'shared' ? 'Shared Podman' : privateLabel)}</option>
         <option value="shared">Shared Podman</option>
         <option value="private">{privateLabel}</option>
       </select>
@@ -228,7 +247,7 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
       <div className="space-y-1 border-t border-neutral-200 p-2 dark:border-neutral-700">{managed.filter(t => !template && !allowed.includes(t.id)).map(renderOption)}{external.map(renderOption)}<p className="px-1 text-[11px] text-[var(--adf-ui-text-subtle)]">External targets are registered in Settings &gt; Compute and remain user-managed.</p></div>
     </details>}
     <label className="block"><span className="mb-1 block text-[10px] font-medium text-neutral-600 dark:text-neutral-400">Default environment<InfoHint tip="compute_exec uses the default when no target is specified. With multiple environments, the agent may select only from this allowlist." /></span>
-      <select value={defaultTarget} onChange={e => onChange({
+      <select value={defaultTarget} disabled={pending} onChange={e => onChange({
         ...withAllowedEnvironments(config.compute, allowed, e.target.value),
         enabled: isolated,
         host_access: config.compute?.host_access,
@@ -237,7 +256,7 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
       </select>
     </label>
     {!config.tools.some((t) => t.name === 'compute_exec' && t.enabled && t.visible) && <p className="text-[11px] text-[var(--adf-ui-text-muted)]">{config.tools.some((t) => t.name === 'compute_exec' && t.enabled) ? 'Command tool is hidden from the agent.' : 'Command tool is off.'} <button type="button" onClick={onEnableCommands} className="text-blue-600 hover:underline dark:text-blue-400">Enable and show compute_exec</button></p>}
-    {missing.map(id => <div key={id} className="break-all text-xs text-[var(--adf-ui-danger)]">Unavailable · {id} <button type="button" disabled={allowed.length === 1} className="underline" onClick={() => updateAllowed(allowed.filter(t => t !== id))}>Remove</button></div>)}
+    {missing.map(id => <div key={id} className="break-all text-xs text-[var(--adf-ui-danger)]">Unavailable · {id} <button type="button" disabled={allowed.length === 1} aria-label={'Remove ' + id} className="underline" onClick={() => updateAllowed(allowed.filter(t => t !== id))}>Remove</button></div>)}
     {error && <p role="alert" className="break-words text-[11px] text-red-500">{error}</p>}
     {confirmation}
   </>

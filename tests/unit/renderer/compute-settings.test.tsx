@@ -1,0 +1,261 @@
+/**
+ * Settings → Compute (inventory, defaults, external targets) and the agent's
+ * Compute form, mounted with effects running (support/host-render.ts).
+ */
+import React from 'react'
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DEFAULT_AGENT_CONFIG } from '../../../src/shared/constants/adf-defaults'
+import { POLICY_DEFAULTS, inheritsWorkspace } from '../../../src/shared/utils/compute-policy'
+import type { ComputeConfig } from '../../../src/shared/types/adf-v02.types'
+import type { ComputePolicy, ExecutionTarget } from '../../../src/shared/types/compute.types'
+import { mount, type HostNode, type Mounted } from './support/host-render'
+
+;(globalThis as { React?: typeof React }).React = React
+
+const openFile = vi.hoisted(() => vi.fn())
+vi.mock('../../../src/renderer/hooks/useAdfFile', () => ({ useAdfFile: () => ({ openFile }) }))
+
+const shared = { id: 'c1', name: 'adf-mcp', scope: 'shared', managed: true, running: true, status: 'Up', state: 'running', image: 'node' }
+const mine = { id: 'c2', name: 'adf-bob', scope: 'dedicated', managed: true, running: false, status: 'Exited', state: 'exited', image: 'node', agentId: 'bob-id', agentName: 'bob' }
+const agent = { id: 'bob-id', name: 'bob', filePath: '/agents/bob.adf', workspace: 'adf-bob', targets: ['isolated'], locked: false, host: false }
+const availability = { available: true, machineRequired: false, machineRunning: true, machineExists: true, platform: 'linux', installMethods: [], prerequisites: [] }
+const endpoint = (name: string): ExecutionTarget => ({ id: 'id-' + name, name, alias: 'docker-' + name, engine: 'docker', kind: 'local-container', containerRef: name, workdir: '/w' })
+
+let mounted: Mounted | undefined
+let stored: { policy: ComputePolicy; executionTargets: ExecutionTarget[]; hostAccessEnabled: boolean }
+let inventory: () => Promise<unknown>
+const setSettings = vi.fn()
+const api = {
+  runtimeId: undefined,
+  computeListContainers: () => inventory(),
+  computeStatus: async () => ({ status: 'running', activeAgents: [] }),
+  computeSetup: async () => ({ success: true, availability }),
+  computeRebuildContainer: vi.fn(),
+  computeTestExecutionTarget: vi.fn(),
+  onContainerPhase: () => () => {},
+  getSettings: async () => ({ compute: structuredClone(stored) }),
+  setSettings,
+}
+
+const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); await new Promise(resolve => setTimeout(resolve, 0)) }
+const textOf = (n: HostNode): string => n.type === '#text' ? n.text ?? '' : n.children.map(textOf).join('')
+const visible = (n: HostNode) => { for (let p: HostNode | undefined = n; p; p = p.parent) if (p.type === 'dialog') return false; return true }
+const button = (label: string) => {
+  const found = mounted!.find(n => n.type === 'button' && (n.props['aria-label'] === label || textOf(n) === label || (label === 'Advanced' && textOf(n).startsWith(label))))
+  if (!found.length) throw new Error('No button ' + label + ' in ' + mounted!.text())
+  return found[0]
+}
+const click = async (label: string) => {
+  const node = button(label)
+  expect(node.props.disabled, label).toBeFalsy()
+  ;(node.props.onClick as (e: unknown) => unknown)({ preventDefault() {}, stopPropagation() {}, target: node })
+  await settle()
+}
+const field = (label: string) => mounted!.find(n => n.props['aria-label'] === label)[0]
+const change = async (node: HostNode, value: unknown) => {
+  ;(node.props.onChange as (e: unknown) => void)({ target: typeof value === 'boolean' ? { checked: value } : { value } })
+  await settle()
+}
+
+// Settings imports most of the renderer. The first load can outlast a test's timeout.
+beforeAll(async () => { await import('../../../src/renderer/components/settings/SettingsPage') }, 60_000)
+beforeEach(() => {
+  vi.stubGlobal('window', { location: { search: '' }, adfApi: api, addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }) })
+  vi.stubGlobal('document', { hidden: false, addEventListener() {}, removeEventListener() {}, documentElement: { classList: { add() {}, remove() {}, toggle() {} } } })
+  vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} })
+  stored = { policy: { ...POLICY_DEFAULTS }, executionTargets: [], hostAccessEnabled: false }
+  inventory = async () => ({ containers: [shared, mine], agents: [agent], policy: stored.policy })
+  openFile.mockReset()
+  api.computeRebuildContainer.mockReset()
+  api.computeTestExecutionTarget.mockReset()
+  // The runtime merges compute keys, and policy keys within them.
+  setSettings.mockReset().mockImplementation(async ({ compute }: { compute: { policy?: Partial<ComputePolicy> } }) => {
+    stored = { ...stored, ...compute, policy: { ...stored.policy, ...compute.policy } }
+    return { success: true }
+  })
+})
+afterEach(() => { mounted?.unmount(); mounted = undefined; vi.useRealTimers(); vi.unstubAllGlobals() })
+
+async function computeTab() {
+  const { ComputeTab } = await import('../../../src/renderer/components/settings/SettingsPage')
+  const { SettingsSaveProvider } = await import('../../../src/renderer/components/settings/settings-save')
+  const noop = () => {}
+  function Page() {
+    const [policy, setPolicy] = React.useState(stored.policy)
+    const [executionTargets, setExecutionTargets] = React.useState(stored.executionTargets)
+    const props = {
+      computeEnvStatus: { status: 'running', activeAgents: [] }, setComputeEnvStatus: noop,
+      computeHostAccessEnabled: false, setComputeHostAccessEnabled: noop, computeMcpOnHost: false, setComputeMcpOnHost: noop,
+      computeHostApproved: [], revokeHostServer: noop, containerPackages: '', setContainerPackages: noop,
+      machineCpus: 2, setMachineCpus: noop, machineMemoryMb: 2048, setMachineMemoryMb: noop,
+      containerMemoryMb: 4096, setContainerMemoryMb: noop, containerImage: 'node', setContainerImage: noop,
+      policy, setPolicy, loaded: true, executionTargets, setExecutionTargets,
+    } as unknown as React.ComponentProps<typeof ComputeTab>
+    return <SettingsSaveProvider api={api}><ComputeTab {...props} /></SettingsSaveProvider>
+  }
+  mounted = mount(<Page />)
+  await settle()
+  expect(mounted.errors).toEqual([])
+}
+
+describe('Workspace defaults', () => {
+  it('saves only the edited keys and then shows what another client changed', async () => {
+    stored.policy.vmNetwork = 'public'
+    await computeTab()
+    await click('Advanced')
+    // Meanwhile, `adf compute settings vmNetwork=none`.
+    stored.policy = { ...stored.policy, vmNetwork: 'none' }
+    await change(field('Idle minutes · 0 to keep running'), '30')
+    await click('Save defaults')
+    expect(setSettings).toHaveBeenCalledWith({ compute: { policy: { idleMinutes: 30 } } })
+    expect(stored.policy).toMatchObject({ vmNetwork: 'none', idleMinutes: 30 })
+    expect(field('Guest network').props.value).toBe('none')
+    expect(button('Save defaults').props.disabled).toBe(true)
+  })
+
+  it('asks before allowing the public network', async () => {
+    await computeTab()
+    await change(field('Guest network'), 'public')
+    await click('Save defaults')
+    expect(setSettings).not.toHaveBeenCalled()
+    await click('Allow')
+    expect(setSettings).toHaveBeenCalledWith({ compute: { policy: { vmNetwork: 'public' } } })
+  })
+})
+
+describe('Inventory', () => {
+  it('keeps an environment’s actions off while it rebuilds, after its dialog is dismissed', async () => {
+    let finish!: (r: unknown) => void
+    api.computeRebuildContainer.mockReturnValue(new Promise(resolve => { finish = resolve }))
+    await computeTab()
+    await click('More actions for adf-bob')
+    await click('Rebuild')
+    await click('Delete and rebuild')
+    expect(api.computeRebuildContainer).toHaveBeenCalledWith({ name: 'adf-bob' })
+    const dialog = mounted!.find(n => n.type === 'dialog' && textOf(n).includes('Rebuild adf-bob?'))[0]
+    ;(dialog.props.onClose as () => void)()
+    await settle()
+    expect(mounted!.text()).not.toContain('Rebuild adf-bob?')
+    expect(button('Start adf-bob').props.disabled).toBe(true)
+    expect(button('More actions for adf-bob').props.disabled).toBe(true)
+    expect(field('Select adf-bob').props.disabled).toBe(true)
+    expect(button('Stop adf-mcp').props.disabled).toBe(false)
+    finish({ success: true, recreated: true })
+    await settle()
+    expect(button('Start adf-bob').props.disabled).toBe(false)
+  })
+
+  it('clears a refresh error once a refresh succeeds', async () => {
+    const good = inventory
+    inventory = async () => { throw new Error('podman timed out') }
+    await computeTab()
+    expect(mounted!.text()).toContain('podman timed out')
+    inventory = good
+    await click('Refresh')
+    expect(mounted!.text()).not.toContain('podman timed out')
+    expect(mounted!.text()).toContain('adf-mcp')
+  })
+
+  describe('Configure', () => {
+    const configure = async () => {
+      const { useAppStore } = await import('../../../src/renderer/stores/app.store')
+      useAppStore.setState({ showSettings: true, agentSubTab: 'loop' } as never)
+      await computeTab()
+      const agentsView = mounted!.find(n => n.type === 'button' && /^Agents \(/.test(textOf(n)))[0]
+      ;(agentsView.props.onClick as () => void)()
+      await settle()
+      await click('Configure bob')
+      return useAppStore.getState()
+    }
+
+    it('opens the agent’s config', async () => {
+      openFile.mockResolvedValue({ success: true, filePath: agent.filePath })
+      expect(await configure()).toMatchObject({ showSettings: false, agentSubTab: 'config' })
+      expect(openFile.mock.calls[0][0]).toBe(agent.filePath)
+    })
+
+    it.each([
+      ['a refused open', { success: false, error: 'Kept your unsaved changes open' }],
+      ['an agent sent to another window', undefined],
+      ['an open that a later one replaced', { success: false, overtaken: true, error: 'A later open replaced this one.' }],
+    ])('%s stays in Settings, not on the previous agent’s config', async (_name, result) => {
+      openFile.mockResolvedValue(result)
+      expect(await configure()).toMatchObject({ showSettings: true, agentSubTab: 'loop' })
+      const refused = !!result && !('overtaken' in result)
+      expect(mounted!.text().includes('Kept your unsaved changes open')).toBe(refused)
+    })
+  })
+})
+
+describe('External targets', () => {
+  it('adds to the list stored now, not the one this page loaded', async () => {
+    stored.executionTargets = [endpoint('old')]
+    await computeTab()
+    await click('Advanced')
+    await click('Add target')
+    const input = (placeholder: string) => mounted!.find(n => n.props.placeholder === placeholder)[0]
+    await change(input('Local Python tools'), 'Box')
+    await change(input('my-running-container'), 'box')
+    api.computeTestExecutionTarget.mockImplementation(async () => {
+      stored.executionTargets = [endpoint('new')] // `adf compute forget` and `add` during the probe
+      return { success: true, containerId: 'a'.repeat(64) }
+    })
+    await click('Test and add')
+    expect(stored.executionTargets.map(t => t.name)).toEqual(['new', 'Box'])
+  })
+
+  it('removes one target without restoring or dropping others', async () => {
+    stored.executionTargets = [endpoint('one'), endpoint('two')]
+    await computeTab()
+    await click('Advanced')
+    stored.executionTargets = [endpoint('one'), endpoint('three')]
+    await click('Remove')
+    expect(stored.executionTargets.map(t => t.name)).toEqual(['three'])
+  })
+})
+
+describe('The agent’s Compute form', () => {
+  const onChange = vi.fn()
+  const form = async (compute: ComputeConfig | undefined) => {
+    onChange.mockReset()
+    const { AgentComputeEnvironments } = await import('../../../src/renderer/components/agent/AgentComputeEnvironments')
+    mounted = mount(<AgentComputeEnvironments config={{ ...DEFAULT_AGENT_CONFIG, id: 'bob-id', compute }} targets={[]} api={api as never} machine="this computer"
+      onChange={onChange} onHostPermission={() => {}} onEnableCommands={() => {}} onSettings={() => {}} />)
+    await settle()
+  }
+  const checkbox = (label: string) => {
+    const row = mounted!.find(n => n.type === 'label' && textOf(n).startsWith(label) && visible(n))[0]
+    return row.children.find(n => n.type === 'input')!
+  }
+
+  it('a host grant keeps an agent on the runtime default', async () => {
+    stored.policy.workspace = 'private'
+    await form({ enabled: false, browser: false })
+    await change(checkbox('Host machine'), true)
+    const next = onChange.mock.calls[0][0] as ComputeConfig
+    expect(next).toEqual({ enabled: false, browser: false, host_access: true })
+    expect(inheritsWorkspace(next)).toBe(true)
+  })
+
+  it('an inherited target list can’t be edited until the policy is known', async () => {
+    inventory = async () => { throw new Error('Podman is not responding') }
+    await form({ enabled: false })
+    expect(checkbox('Private Podman container')).toMatchObject({ props: { disabled: true } })
+    expect(checkbox('Host machine').props.disabled).toBe(false)
+    mounted!.unmount()
+    // An explicit list does not depend on the policy.
+    await form({ enabled: true, allowed_targets: ['isolated', 'shared'], default_target: 'isolated' })
+    expect(checkbox('Private Podman container').props.disabled).toBe(false)
+  })
+
+  it('choosing a workspace never adds host commands to an MCP-only grant without asking', async () => {
+    await form({ enabled: false, host_access: true, allowed_targets: ['shared'], default_target: 'shared' })
+    await change(field('Workspace'), 'private')
+    expect(onChange.mock.calls[0][0]).toMatchObject({ host_access: true, allowed_targets: ['isolated'] })
+    onChange.mockReset()
+    await change(field('Workspace'), 'inherit')
+    expect(onChange).not.toHaveBeenCalled()
+    await click('Allow host access')
+    expect(onChange).toHaveBeenCalledWith({ enabled: false, host_access: true })
+  })
+})
