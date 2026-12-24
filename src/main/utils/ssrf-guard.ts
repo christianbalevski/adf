@@ -79,6 +79,9 @@ const ALLOWED_FETCH_PROTOCOLS = new Set(['http:', 'https:'])
 const ALLOWED_CONNECT_PROTOCOLS = new Set(['ws:', 'wss:', 'http:', 'https:'])
 
 export interface FetchGuardOptions {
+  /** Exact HTTPS origins for restricted agents. Empty means offline. */
+  allowedDomains?: string[]
+  publicOnly?: boolean
   /** security.allow_local_fetch; default false. Gates private/LAN/CGNAT only — loopback is allowed by default. */
   allowLocal?: boolean
   /** Loopback daemon control-API port; ALWAYS blocked on loopback, even if allowLocal. */
@@ -447,6 +450,10 @@ function applyPolicy(
   overridableMessage: (target: string) => string
 ): string | null {
   // Tier 0 — cloud metadata / credential endpoints: never reachable.
+  if ((opts.publicOnly || opts.allowedDomains) && (cls.anyLinkLocal || cls.anyLoopback ||
+      cls.anyOwnAddress || cls.anyUnspecified || cls.anyNonLoopbackBlocked)) {
+    return 'Network policy permits public addresses only.'
+  }
   if (cls.anyMetadata) {
     return `Blocked: "${target}" is a link-local / cloud-metadata address, which is never fetchable (even with allow_local_fetch).`
   }
@@ -500,6 +507,8 @@ export async function checkFetchTarget(
   } catch {
     return `Invalid URL: ${rawUrl}`
   }
+  if (opts.allowedDomains && (url.protocol !== 'https:' || url.username || url.password || url.port ||
+      !opts.allowedDomains.includes(url.hostname))) return 'Network policy blocks this destination.'
   if (!ALLOWED_FETCH_PROTOCOLS.has(url.protocol)) {
     return `Blocked by the sys_fetch guard: only http and https URLs may be fetched (got "${url.protocol}").`
   }
@@ -509,7 +518,7 @@ export async function checkFetchTarget(
 
   const cls = await classifyHost(host)
   if ('unresolved' in cls) {
-    if (PROXY_RESOLVES.has(cls.unresolved) && proxiedHostName(url, host)) return null
+    if (!opts.allowedDomains && PROXY_RESOLVES.has(cls.unresolved) && proxiedHostName(url, host)) return null
     return unresolvedMessage(url.hostname, cls.unresolved)
   }
   return applyPolicy(url.hostname, port, url.pathname, cls, opts, blockedMessage)

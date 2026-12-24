@@ -1,3 +1,4 @@
+import { loadNetworks } from './agent-network'
 import type { ComputePolicy } from '../../shared/types/compute.types'
 import { POLICY_DEFAULTS, POOL_LIMITS, repairPolicy } from '../../shared/utils/compute-policy'
 
@@ -10,6 +11,7 @@ let saved = POLICY_DEFAULTS
 export function loadComputePolicy(compute: unknown): void {
   const { policy, problems } = repairPolicy((compute as { policy?: unknown } | null | undefined)?.policy)
   if (problems.length) console.error('[Compute] Ignored invalid saved policy values. Fix them in Settings > Compute.', problems.join(' '))
+  loadNetworks(compute)
   saved = policy
 }
 

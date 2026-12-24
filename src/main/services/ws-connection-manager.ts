@@ -1,3 +1,4 @@
+import { agentNetwork } from './agent-network'
 /**
  * WebSocket Connection Manager
  *
@@ -372,6 +373,8 @@ export class WsConnectionManager {
     inheritedAttempts?: number,
     guard?: FetchGuardOptions
   ): Promise<{ connection_id?: string; error?: string }> {
+    const id = this.delegate.getWorkspace(agentFilePath)?.getAgentConfig().id
+    if (id && agentNetwork(id)) return { error: 'Network policy blocks outbound WebSockets.' }
     let config: WsConnectionConfig
     if (typeof configOrId === 'string') {
       const state = this.agentState.get(agentFilePath)

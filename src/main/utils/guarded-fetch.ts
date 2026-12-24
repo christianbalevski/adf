@@ -83,7 +83,7 @@ export function addressCheck(target: URL, guard: FetchGuardOptions, kind: 'fetch
   const check = kind === 'connect' ? checkConnectTarget : checkFetchTarget
   return (address) => {
     const literal = address.includes(':') ? `[${address}]` : address
-    return check(`${target.protocol}//${literal}:${port}${target.pathname}`, guard)
+    return check(`${target.protocol}//${literal}:${port}${target.pathname}`, guard.allowedDomains ? { publicOnly: true } : guard)
   }
 }
 
@@ -244,6 +244,9 @@ export function pinnedFetch(guard: FetchGuardOptions | (() => FetchGuardOptions)
     let url = new URL(request.url)
     let method = request.method
     const headers = new Headers(request.headers)
+    if (policy.allowedDomains) {
+      for (const key of ['host', 'proxy-authorization', 'connection', 'transfer-encoding', 'content-length', 'upgrade']) headers.delete(key)
+    }
     let body: Buffer | null = request.body ? Buffer.from(await request.arrayBuffer()) : null
     for (let hop = 0; ; hop++) {
       stopIfAborted()
@@ -255,7 +258,7 @@ export function pinnedFetch(guard: FetchGuardOptions | (() => FetchGuardOptions)
       // not look up is the proxy's to resolve); its redirects come back here
       // and are checked as every other hop.
       const replaced = opts.useReplacedFetch && globalThis.fetch !== NATIVE_FETCH ? globalThis.fetch : null
-      const viaFetch = replaced ?? (envProxyFor(url) ? NATIVE_FETCH : null)
+      const viaFetch = policy.allowedDomains ? null : replaced ?? (envProxyFor(url) ? NATIVE_FETCH : null)
       const response = viaFetch
         ? await viaFetch(url, { method, headers, ...(body ? { body: body as unknown as BodyInit } : {}), signal, redirect: 'manual' })
         : await pinnedRequest(url, method, headers, body, signal, policy)
@@ -392,7 +395,7 @@ export function isFetchFailure(result: GuardedFetchResult): result is GuardedFet
 }
 
 /** Read a response body, aborting the moment it crosses `maxBytes`. */
-async function readCapped(
+export async function readCapped(
   response: Response,
   maxBytes: number
 ): Promise<Buffer | GuardedFetchFailure> {

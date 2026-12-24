@@ -1,3 +1,4 @@
+import type { NetworkRule, NetworkRules, NetworkEdit } from '../utils/agent-network'
 export type ContainerEngine = 'docker' | 'podman'
 
 interface TargetBase {
@@ -88,6 +89,9 @@ export const BUILT_IN_COMPUTE_TARGETS = ['shared', 'isolated', 'host'] as const
 export type BuiltInComputeTarget = typeof BUILT_IN_COMPUTE_TARGETS[number]
 
 export interface ComputeAppSettings {
+  /** Per-agent owner limits. Clients send a single networkEdit to avoid replacing peers. */
+  networks?: NetworkRules
+  networkEdit?: { agentId: string; rule: NetworkEdit }
   policy?: ComputePolicy
   hostAccessEnabled: boolean
   hostApproved: string[]
@@ -122,6 +126,7 @@ export interface ExecutionTargetProbeResult {
 export interface ContainerSummary {
   vmMonitor?: string
   vmNetwork?: string
+  restrictedNetwork?: string
   id: string
   name: string
   status: string
@@ -198,6 +203,9 @@ export interface ContainerOverview {
 }
 
 export interface ComputeAgent {
+  activeNetwork?: NetworkRule
+  templateNetwork?: NetworkRule
+  savedNetwork?: NetworkRule
   closed?: boolean
   id: string
   name: string

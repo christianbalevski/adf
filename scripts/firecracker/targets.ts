@@ -71,6 +71,16 @@ async function smoke(dir: string) {
     assert.equal(podman('exec', container, 'cat', '/tmp/proof'), marker)
     const activity = await cli('show', target.alias, 'activity')
     assert.equal(activity.entries.at(-1).agentId, id)
+    // Owner policy must override even a valid, live external assignment.
+    assert.equal((await cli('network', id, 'offline', '--yes')).restartRequired, true)
+    loadComputePolicy(new FileSettingsStore(settings.filePath).get('compute'))
+    assert.equal((await cli('network', id)).active.mode, 'offline')
+    for (const blocked of [target.alias, 'shared', 'host']) {
+      assert.ok((await tool.execute({ command: 'true', target: blocked }, workspace)).isError)
+    }
+    await cli('network', id, 'inherit', '--yes')
+    loadComputePolicy(new FileSettingsStore(settings.filePath).get('compute'))
+    assert.equal(await command(target.alias, 'cat proof'), marker)
     await cli('forget', target.alias, '--yes')
     assert.ok((await tool.execute({ command: 'rm proof' }, workspace)).isError)
     assert.equal(podman('exec', container, 'cat', '/tmp/proof'), marker)

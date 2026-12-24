@@ -1,3 +1,5 @@
+import { agentNetwork } from '../../services/agent-network'
+import { NETWORK_FILE, readNetworkFile, intersectNetwork } from '../../../shared/utils/agent-network'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
 import { dirname, join, resolve, isAbsolute } from 'path'
@@ -524,6 +526,12 @@ export class CreateAdfTool implements Tool {
           }
         }
 
+        const inherited = intersectNetwork(agentNetwork(workspace.getAgentConfig().id), readNetworkFile(newWorkspace.readFile(NETWORK_FILE)))
+        if (inherited) {
+          const db = newWorkspace.getDatabase()
+          db.writeFile(NETWORK_FILE, Buffer.from(JSON.stringify(inherited)), 'application/json', 'read_only')
+          db.setFileProtection(NETWORK_FILE, 'read_only')
+        }
         const newConfig = newWorkspace.getAgentConfig()
         const did = newWorkspace.getDid()
         newWorkspace.close()

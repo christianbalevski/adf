@@ -1,3 +1,6 @@
+import { NETWORK_FILE } from '../../src/shared/utils/agent-network'
+import { AdfWorkspace } from '../../src/main/adf/adf-workspace'
+import { bindNetwork, agentNetwork, loadNetworks } from '../../src/main/services/agent-network'
 import { describe, it, expect, afterEach } from 'vitest'
 import { mkdtempSync, rmSync, existsSync } from 'fs'
 import { join } from 'path'
@@ -301,6 +304,37 @@ describe('AgentTemplatesService', () => {
     })
     return { service, folder: join(dir, 'templates') }
   }
+
+  it('copies protected network limits to new IDs and retains them after the template changes', async () => {
+    const { service, folder } = makeService(new Map())
+    await service.create({ name: 'Limited' })
+    const file = { id: 'limited', path: NETWORK_FILE }
+    const network = { mode: 'allowlist', domains: ['api.example.org', 'example.org'] }
+    expect(service.setFile({ ...file, content: '{"mode":"allowlist","domains":["*"]}' }).success).toBe(false)
+    expect(service.setFile({ ...file, content: JSON.stringify(network) })).toEqual({ success: true })
+    expect(service.getContents(file.id).contents?.network).toEqual(network)
+    const destPath = join(folder, '..', 'child.adf')
+    await instantiateTemplateFile({ templateFile: join(folder, 'limited.adf'), destPath,
+      name: 'child', appProviders: providers, defaultProvider: providers[0] })
+    expect(service.removeFile(file)).toEqual({ success: true })
+    expect(service.getContents(file.id).contents?.network).toBeUndefined()
+    expect(AdfDatabase.peekBootStatusDetailed(destPath)).toMatchObject({ network })
+    const child = AdfWorkspace.open(destPath)
+    try {
+      const id = child.getAgentConfig().id
+      expect(child.getFileProtection(NETWORK_FILE)).toBe('read_only')
+      expect(child.setFileProtection(NETWORK_FILE, 'none')).toBe(false)
+      expect(child.deleteFile(NETWORK_FILE, { force: true })).toBe(false)
+      expect(child.renameInternalFile(NETWORK_FILE, 'moved')).toBe(false)
+      expect(child.renameFolder('adf', 'moved')).toBe(0)
+      expect(() => child.writeFile(NETWORK_FILE, '{}')).toThrow()
+      bindNetwork(id, child)
+      expect(agentNetwork(id)).toEqual(network)
+      loadNetworks({ networks: { [id]: { mode: 'allowlist', domains: ['example.org', 'extra.org'] } } })
+      bindNetwork(id, child)
+      expect(agentNetwork(id)).toEqual({ mode: 'allowlist', domains: ['example.org'] })
+    } finally { child.close(); loadNetworks({}) }
+  })
 
   it('saves a template whose instructions are empty', async () => {
     const { service, folder } = makeService(new Map())

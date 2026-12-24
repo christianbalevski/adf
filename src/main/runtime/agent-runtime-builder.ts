@@ -1,3 +1,4 @@
+import { agentNetwork, bindNetwork } from '../services/agent-network'
 import { AdfCallHandler } from './adf-call-handler'
 import { SystemScopeHandler } from './system-scope-handler'
 import { assembleAgent, type AssembledAgent } from './assemble-agent'
@@ -271,6 +272,7 @@ export class AgentRuntimeBuilder {
 
   async build(opts: BuildAgentRuntimeOptions): Promise<AssembledAgent<'daemon'>> {
     const { workspace, filePath, config, provider } = opts
+    bindNetwork(config.id, workspace)
     const agentId = filePath ?? config.id
     const label = filePath ?? config.id
     // Every credential read below goes through this cell: an unlock after
@@ -746,6 +748,10 @@ export class AgentRuntimeBuilder {
       const connCfg = registration
         ? pinServerConfigToRegistration(serverCfg, registration, shouldIsolate(freshConfig))
         : { ...serverCfg }
+      if (agentNetwork(freshConfig.id) && (!this.podmanService || connCfg.transport !== 'stdio'
+        || connCfg.run_location || connCfg.host_requested)) {
+        throw new Error('Network policy permits only private workspace stdio MCP servers.')
+      }
       // Whose credentials it uses decides where they live (mcp-server-home.ts).
       const { owner, files: credFiles } = mcpServerCredentials(connCfg, registration, freshConfig.id, agentCredentialStore())
 
@@ -841,6 +847,7 @@ export class AgentRuntimeBuilder {
         }
       }
 
+      if (!connectOptions && agentNetwork(freshConfig.id)) throw new Error('Network policy requires private MCP transport.')
       if (!connectOptions && connCfg.transport !== 'http') {
         // Host credential materialization ONLY when routing actually chose
         // host — a container-intended server (e.g. builder constructed
@@ -1042,6 +1049,7 @@ export class AgentRuntimeBuilder {
       const freshConfig = workspace.getAgentConfig()
       const serverCfg = freshConfig.mcp?.servers?.find(s => s.name === serverName)
       if (!serverCfg) return
+      if (installOptions?.auth && agentNetwork(freshConfig.id)) throw new Error('Network policy blocks host MCP authentication.')
       // Interactive OAuth preflight before the real connect. The headless
       // default opens the auth URL best-effort, logs it, and waits for the
       // auth subcommand to exit — failing plainly with the URL on timeout.

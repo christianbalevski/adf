@@ -1,3 +1,4 @@
+import { agentNetwork } from '../services/agent-network'
 import net from 'node:net'
 import { isDeepStrictEqual } from 'node:util'
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -693,6 +694,7 @@ export class StreamBindingManager {
     context: EndpointContext,
   ): Promise<StreamEndpointRuntime> {
     context.assertMayOpen()
+    if (agentNetwork(this.workspace?.getAgentConfig?.().id ?? this.agentId)) throw new Error('Network policy blocks stream bindings.')
     switch (endpoint.kind) {
       case 'ws':
         return this.createWsEndpoint(endpoint.connection_id)

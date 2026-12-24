@@ -6,6 +6,10 @@ on:
       - .github/workflows/vm-smoke.yml
       - scripts/firecracker/**
       - src/main/services/firecracker.ts
+      - src/main/services/agent-network.ts
+      - src/main/services/network-relay.ts
+      - src/shared/utils/agent-network.ts
+      - src/renderer/components/settings/AgentNetworkEditor.tsx
       - src/main/services/compute-*.ts
       - src/main/services/external-execution.service.ts
       - src/main/services/podman.service.ts
@@ -72,6 +76,8 @@ jobs:
           $env:ADF_FIRECRACKER_VMM = 'qemu'
           npx tsx scripts/firecracker/targets.ts --vm
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npx tsx scripts/firecracker/network.ts --vm
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npx tsx scripts/firecracker/smoke.ts
 
   linux-vm:
@@ -112,6 +118,7 @@ jobs:
           sudo -n "$(command -v node)" scripts/firecracker/build.mjs "${args[@]}"
           image=$(sudo -n podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local)
           sudo -n CI=true ADF_FIRECRACKER_VMM="$ADF_FIRECRACKER_VMM" ADF_FIRECRACKER_IMAGE="$image" "$(command -v node)" --import tsx scripts/firecracker/targets.ts --vm
+          sudo -n ADF_FIRECRACKER_VMM="$ADF_FIRECRACKER_VMM" ADF_FIRECRACKER_IMAGE="$image" ADF_FIRECRACKER_NETWORK=public "$(command -v node)" --import tsx scripts/firecracker/network.ts --vm
           online=()
           if [[ "${{ inputs.live_oauth }}" == true ]]; then
             online=(ADF_FIRECRACKER_NETWORK=public ADF_SMOKE_LIVE_OAUTH=1)
@@ -125,3 +132,4 @@ jobs:
           # Keep rootless crun state separate from the rootful VM engine.
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           xvfb-run -a node scripts/firecracker/studio.mjs
+          node --import tsx scripts/firecracker/network.ts

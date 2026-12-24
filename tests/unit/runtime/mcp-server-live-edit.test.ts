@@ -9,6 +9,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
+import { NETWORK_FILE } from '../../../src/shared/utils/agent-network'
+import { loadNetworks } from '../../../src/main/services/agent-network'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
@@ -45,13 +47,17 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
 }).on('close', () => process.exit(0))
 `
 
-async function startAgent(entries: Array<(script: string) => McpServerConfig>, options: Record<string, unknown> = {}, compute?: AgentConfig['compute']) {
+async function startAgent(entries: Array<(script: string) => McpServerConfig>, options: Record<string, unknown> = {}, compute?: AgentConfig['compute'], offline = false) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-mcp-live-'))
   const script = join(dir, 'server.cjs')
   writeFileSync(script, SERVER)
   const filePath = join(dir, 'agent.adf')
   createHeadlessAgent({ filePath, name: 'mcp-live', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
+  if (offline) {
+    workspace.getDatabase().writeFile(NETWORK_FILE, Buffer.from('{"mode":"offline"}'), 'application/json', 'read_only')
+    cleanups.push(() => loadNetworks({}))
+  }
   workspace.setAgentConfig({ ...workspace.getAgentConfig(), mcp: { servers: entries.map(entry => entry(script)) }, ...(compute ? { compute } : {}) } as AgentConfig)
   const agent = await new AgentRuntimeBuilder(options as never)
     .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
@@ -127,6 +133,25 @@ it('moved from this computer to a container that cannot start: the old process s
   await waitFor(() => env.status('one') === 'needs_compute')
   expect(env.manager.getServerState('one')?.error).toContain('Podman is not installed')
   expect(await env.who('one')).toContain('is not connected')
+})
+
+it('an offline template blocks shared, host and HTTP servers before connection even with host grants', async () => {
+  const ensureRunning = vi.fn()
+  const podman = new Proxy({ ensureRunning } as Record<string, unknown>, {
+    get: (target, key) => key in target ? target[key as string] : () => undefined,
+  })
+  const env = await startAgent([
+    server('one', 'host', { run_location: 'host' }),
+    server('two', 'shared', { run_location: 'shared' }),
+    () => ({ name: 'three', transport: 'http', url: 'https://example.org', source: 'manual' }),
+  ], {
+    podmanService: podman,
+    settings: { get: (key: string) => key === 'compute' ? { hostAccessEnabled: true, mcpOnHost: true, hostApproved: ['one'] } : undefined },
+  }, { enabled: false, host_access: true }, true)
+  for (const name of ['one', 'two', 'three']) {
+    expect(env.manager.getServerState(name)?.error).toContain('Network policy')
+  }
+  expect(ensureRunning).not.toHaveBeenCalled()
 })
 
 it('a server copied from an agent stays in the own container of an isolated agent, and in the shared one of others', async () => {

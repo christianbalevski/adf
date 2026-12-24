@@ -1,3 +1,4 @@
+import { parseNetwork, type NetworkRules } from './agent-network'
 import { repairPolicy, validatePolicy } from './compute-policy'
 /**
  * Settings store migrations (FileSettingsStore; Studio's client settings run
@@ -143,13 +144,29 @@ export class InvalidSettingError extends Error {
  */
 export function mergeSettingsValue(current: unknown, key: string, value: unknown): unknown {
   if (key === 'compute' && value && typeof value === 'object' && !Array.isArray(value)) {
-    if ('policy' in value && value.policy !== undefined && value.policy !== null) {
-      if (typeof value.policy !== 'object' || Array.isArray(value.policy)) throw new InvalidSettingError('Compute policy must be an object.')
+    // Never let a stale full settings write erase another agent's rules.
+    const { networkEdit, networks: _snapshot, ...other } = value as Record<string, unknown>
+    value = other
+    if (networkEdit !== undefined) {
+      const { agentId, rule } = (networkEdit ?? {}) as { agentId?: unknown; rule?: { mode?: unknown } }
+      if (typeof agentId !== 'string' || !agentId.trim() || Object.hasOwn(Object.prototype, agentId)) {
+        throw new InvalidSettingError('Choose an agent ID.')
+      }
+      const networks = { ...(current as { networks?: NetworkRules })?.networks }
+      if (rule?.mode === 'inherit') delete networks[agentId]
+      else {
+        try { networks[agentId] = parseNetwork(rule) }
+        catch (error) { throw new InvalidSettingError((error as Error).message) }
+      }
+      other.networks = networks
+    }
+    if ('policy' in other && other.policy !== undefined && other.policy !== null) {
+      if (typeof other.policy !== 'object' || Array.isArray(other.policy)) throw new InvalidSettingError('Compute policy must be an object.')
       // A partial policy changes only its own fields.
-      const policy = { ...repairPolicy((current as { policy?: unknown } | null | undefined)?.policy).policy, ...value.policy }
+      const policy = { ...repairPolicy((current as { policy?: unknown } | null | undefined)?.policy).policy, ...other.policy }
       const error = validatePolicy(policy)
       if (error) throw new InvalidSettingError(error)
-      value = { ...value, policy }
+      value = { ...other, policy }
     }
     return {
       ...(current && typeof current === 'object' && !Array.isArray(current)

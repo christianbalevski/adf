@@ -141,16 +141,16 @@ Open **Settings → Compute** on the runtime that owns the agents. **Environment
 
 Use **Workspace defaults** to select shared or private workspaces, then the private backend. An agent with no explicit routing and isolation off follows the runtime default. Use **Agent → Config → Compute** to pin Shared Podman or Private, choose command targets and select a default. Advanced settings include exceptions by agent ID, container customization, pool size, host grants and the external registry. Restart the runtime after changing workspace defaults. Existing ADF_FIRECRACKER_* and ADF_COMPUTE_* environment variables take precedence over saved policy. If a saved value is invalid at startup, the runtime logs it and uses a safe value for that field. An invalid workspace value means private. The shared MCP base stays on Podman.
 
-Open **Settings → Compute → Workspace defaults → Guest network** to choose Offline or Public internet for all managed VMs. The active runtime policy is shown beside the saved choice. Back up existing VMs before changing their network. Stop them, restart the runtime and rebuild affected VMs. Rebuilding deletes the guest disk. Inspect **Environments → select a row → Summary** or run `adf compute show NAME` to check an environment’s own policy. Search for “Offline” or “Public internet” in the inventory.
+Open **Settings → Compute → Workspace defaults → Guest network** to choose Offline or Public internet as the default for managed VMs. The active runtime policy is shown beside the saved choice. Back up existing VMs before changing their network. Stop them, restart the runtime and rebuild affected VMs. Rebuilding deletes the guest disk. Inspect **Environments → select a row → Summary** or run `adf compute show NAME` to check an environment’s own policy. Search for “Offline” or “Public internet” in the inventory.
 
 | Target | Network access |
 | --- | --- |
 | Managed Firecracker, jailer or QEMU guest | Offline by default. Public mode enables filtered IPv4 and DNS as described above. |
-| Shared MCP or private Podman | Bridge outbound access. New containers attempt to filter inbound traffic from sibling containers. Firewall setup can fail and is not an outbound restriction. |
+| Shared MCP or unrestricted private Podman | Bridge outbound access. New containers attempt to filter inbound traffic from sibling containers. Firewall setup can fail and is not an outbound restriction. |
 | Registered container, VM or server | Its engine, firewall and network administrator control connectivity. Registration leaves them unchanged. |
 | Host | Commands use the runtime host’s network permissions. |
 
-**Offline applies to that VM only.** Review other allowed command targets in **Agent → Config → Compute**, shared MCP installations and any other tools that can access the network.
+The guest network default controls only the VM. To restrict the whole set of compute targets for an agent, use the agent's **Network** control.
 
 The same commands work in the terminal app with /compute in place of adf compute. Use --json with the standalone CLI for structured output. The text output of `adf compute agents` lists each agent’s name followed by the ID that `adf compute agent` takes. `--state` accepts all, running, stopped, failed, absent or unknown.
 
@@ -167,6 +167,25 @@ The same commands work in the terminal app with /compute in place of adf compute
     adf compute settings backend=vm vmMonitor=qemu vmImage=FULL_LOCAL_IMAGE_ID
     adf compute agent AGENT_ID workspace=private access=locked
     adf compute help
+
+### Network limits for agents and templates
+
+In **Settings → Compute → Agents**, select **Network** beside an agent. Choose **Offline** or **Allowed sites**. Save and restart the runtime. The active and pending settings are shown separately. **Use defaults** clears the runtime override.
+
+In **Settings → Agent templates**, open a template and save **Network access** once. Every new agent gets a protected copy in `adf/network-policy.json` inside the ADF filesystem. This works with the existing format. Older runtimes that predate this feature will ignore the file. Changing the template leaves existing agents alone. A runtime owner can narrow the copied limit. Two allowlists permit only their intersection. Offline wins. A child created through `sys_create_adf` also inherits the parent's effective restriction.
+
+    adf compute network --template researcher allowlist example.org,api.example.org --yes
+    adf compute network --template researcher
+    adf compute network AGENT_ID offline --yes
+    adf compute network AGENT_ID allowlist api.example.org --yes
+    adf compute network AGENT_ID inherit --yes
+    adf compute network AGENT_ID
+
+Restricted agents use a private Podman container or managed VM (Firecracker, jailer or QEMU). This overrides public VM networking and excludes the shared MCP container, host, external targets, host MCP sign-in, HTTP MCP, outbound WebSockets and stream bindings. Locally available stdio MCP programs can run inside the private workspace. A new combination of agent and policy selects a separate disk, without an unrestricted warm spare or shared npm cache. Keep files in ADF to carry them across switches. Switching back can reconnect a previous disk.
+
+**Allowed sites** accepts exact public HTTPS hostnames on port 443. Include each required subdomain. Use `sys_fetch` for requests, including authenticated requests. Every redirect must pass the same checks. Inside the workspace, use `curl -fsS http://127.0.0.1:17861/https://example.org/` for a GET of up to 2 MiB. This loopback relay accepts no custom headers or redirects. Direct connections stay blocked, including normal browser navigation and package downloads. Use sites you trust with the data the agent sends.
+
+These limits cover compute execution and supported network tools. Model requests, messaging and separately configured runtime integrations have their own permissions. Review those before handling sensitive data. Keep every runtime that opens a restricted agent up to date.
 
 ### External containers, servers and VMs
 

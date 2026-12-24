@@ -1,3 +1,4 @@
+import { agentNetwork } from '../../services/agent-network'
 import { shouldIsolate } from '../../services/container-routing'
 /**
  * Live compute capabilities for compute_exec and fs_transfer.
@@ -23,12 +24,14 @@ export interface ComputeCapabilityInputs {
 }
 
 export function buildComputeCapabilities(config: AgentConfig, inputs: ComputeCapabilityInputs): ComputeCapabilities {
-  const hostAllowed = !!config.compute?.host_access && inputs.runtimeHostAllowed
+  const restricted = agentNetwork(config.id)
+  const hostAllowed = !restricted && !!config.compute?.host_access && inputs.runtimeHostAllowed
   return {
     hasIsolated: !!(shouldIsolate(config) && inputs.podmanService),
-    hasShared: !!inputs.podmanService,
+    hasShared: !restricted && !!inputs.podmanService,
     hasHost: hostAllowed,
-    ...resolveAgentComputeTargetSelection(inputs.computeSettings, config.compute),
+    ...(restricted ? { network: restricted, allowedTargets: ['isolated'], defaultTarget: 'isolated', externalTargets: {} }
+      : resolveAgentComputeTargetSelection(inputs.computeSettings, config.compute)),
     isolatedContainerName: shouldIsolate(config) ? isolatedContainerName(config.name, config.id) : undefined,
     agentName: config.name,
     pipPackages: config.compute?.packages?.pip,

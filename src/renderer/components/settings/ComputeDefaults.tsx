@@ -32,7 +32,7 @@ export function ComputeDefaults({ active, advanced, saved, onSaved }: {
   const apply = async () => {
     if (issue) return
     if (patch.vmNetwork === 'public' &&
-      !await confirm({ title: 'Public network', body: 'VM guests can contact public internet addresses. This affects all managed VMs on this runtime.', confirmLabel: 'Allow', danger: true })) return
+      !await confirm({ title: 'Public network', body: 'VM guests can contact public internet addresses. Agent network limits still apply.', confirmLabel: 'Allow', danger: true })) return
     setBusy(true)
     try {
       if (await commit({ compute: { policy: patch } })) {
@@ -63,8 +63,8 @@ export function ComputeDefaults({ active, advanced, saved, onSaved }: {
       </SettingsRow>
       <p className="px-4 py-2 text-xs text-[var(--adf-ui-text-muted)]">VMs use a separate disk on the Linux Podman engine. Build the matching supervisor first. Export important files before rebuilding.</p>
     </>}
-    <SettingsRow separator label="Network access" description="Shared and private Podman containers allow outbound traffic through the bridge. ADF tries to block new inbound connections from sibling containers." />
-    <SettingsRow label="Guest network" description={<>All managed VMs on this runtime. {guestNetwork(draft.vmNetwork).description}</>}
+    <SettingsRow separator label="Network access" description="Podman uses a bridge by default. Choose Agents → Network to restrict an agent on any managed backend." />
+    <SettingsRow label="Guest network" description={<>Default for managed VMs. Agent limits take priority. {guestNetwork(draft.vmNetwork).description}</>}
       help={<>Active policy · {guestNetwork(active?.vmNetwork).label}. Changing the network requires a restart and rebuilding affected VMs. Back up their files first. Other command targets and shared MCP keep their own access.</>}>
         <Select aria-label="Guest network" value={draft.vmNetwork} onChange={e => change({ vmNetwork: e.target.value as ComputePolicy['vmNetwork'] })}>
           <option value="none">Offline</option><option value="public">Public internet</option>

@@ -11,6 +11,7 @@ import type { ExecutionTarget } from '../../../shared/types/compute.types'
 export type ComputeTarget = string
 
 export interface ComputeCapabilities {
+  network?: import('../../../shared/utils/agent-network').NetworkRule
   /** Agent has an isolated container (compute.enabled && podman available) */
   hasIsolated: boolean
   /** Shared container is available (podman available) */

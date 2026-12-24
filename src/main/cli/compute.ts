@@ -1,3 +1,4 @@
+import { NETWORK_FILE, networkEdit, networkLabel, intersectNetwork, type NetworkRule } from '../../shared/utils/agent-network'
 import { randomUUID } from 'node:crypto'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import { COMPUTE_TABS, BUILT_IN_COMPUTE_TARGETS, type ComputeAppSettings, type ComputeInventory, type ComputePolicy, type ExecutionTarget, type ExecutionTargetProbeResult } from '../../shared/types/compute.types'
@@ -19,6 +20,9 @@ export const COMPUTE_HELP = [
   '  vmImage=ID vmNetwork=none|public vmAgents=ID,... containerAgents=ID,...',
   '  maxStarts=2 maxRunning=0 idleMinutes=15 warm=0 (restart runtime after policy changes)',
   '  machineCpus machineMemoryMb containerMemoryMb containerImage containerPackages hostAccessEnabled mcpOnHost revoke=SERVER,...',
+  'adf compute network [--template] ID [offline|allowlist DOMAIN,...|inherit] [--yes]',
+  '  Exact public HTTPS domains. Restricted agents use private compute only. Changes require --yes.',
+  '  Templates apply to new agents. Restart the runtime for individual agent edits.',
   'adf compute targets | test ALIAS | forget ALIAS --yes',
   'adf compute add NAME docker|podman CONTAINER /cwd [CONTEXT] [--follow-name]',
   'adf compute add NAME ssh PROFILE /cwd local-server|remote-server|local-vm|remote-vm',
@@ -112,6 +116,27 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
   // The runtime merges a partial policy into the stored one, so send only what was named.
   type Patch = Partial<Omit<ComputeAppSettings, 'policy'>> & { policy?: Partial<ComputePolicy> }
   const save = (value: Patch) => call('PUT', '/settings/compute', { value })
+  if (op === 'network') {
+    const template = name === '--template'
+    const [id, mode, domains, ...extra] = template ? rest : args
+    if (!id || id.startsWith('--') || extra.length) throw new Error('Choose an agent or template ID. See adf compute help.')
+    const edit = mode ? networkEdit(mode, domains) : undefined
+    if (edit) confirm()
+    if (template) {
+      const path = '/templates/' + encodeURIComponent(id)
+      if (edit?.mode === 'inherit') await call('DELETE', path + '/files?path=' + encodeURIComponent(NETWORK_FILE))
+      else if (edit) await call('PUT', path + '/files', { path: NETWORK_FILE, content: JSON.stringify(edit) })
+      const result = await call<{ contents: { network?: NetworkRule } }>('GET', path)
+      return { template: id, network: result.contents.network ?? 'inherit', appliesTo: 'New agents' }
+    }
+    const agent = (await inventory()).agents?.find(a => a.id === id)
+    if (!agent) throw new Error('Choose an agent ID from adf compute agents.')
+    if (edit) await save({ networkEdit: { agentId: id, rule: edit } })
+    const saved = edit ? (edit.mode === 'inherit' ? undefined : edit) : agent.savedNetwork
+    const next = intersectNetwork(agent.templateNetwork, saved)
+    return { id, inherited: agent.templateNetwork, saved: saved ?? 'inherit', active: agent.activeNetwork ?? 'default',
+      afterRestart: next ?? 'default', restartRequired: JSON.stringify(next) !== JSON.stringify(agent.activeNetwork) }
+  }
   const current = await settings()
   const targets = current.executionTargets ?? []
   const aliases = resolveExecutionTargetAliases(targets)
@@ -188,7 +213,7 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
     const matches = (text: string, status: string) => matchesInventory(text, status, listing.query, listing.state)
     if (op === 'list') return rows.filter(r => matches(environmentSearch(r), r.state))
     return (fleet.agents ?? []).map(a => ({ ...a, state: rows.find(r => r.name === a.workspace)?.state ?? 'absent' }))
-      .filter(a => matches([a.name, a.id, a.workspace, ...a.targets].join(' '), a.state))
+      .filter(a => matches([a.name, a.id, a.workspace, networkLabel(a.activeNetwork), ...a.targets].join(' '), a.state))
   }
   if (op === 'show' && name) {
     const row = rows.find(r => r.name === name || r.id === name)
@@ -281,6 +306,7 @@ export function formatCompute(result: unknown): string {
   if (Array.isArray(result) && result.length && result.every(row => row?.state)) {
     // Agents are addressed by ID, environments by name.
     return result.map(row => [row.name, ...(row.kind ? [] : [row.id]), row.state, row.kind ?? row.workspace, ...(row.network ? [row.network.label] : []),
+      ...(row.activeNetwork ? [networkLabel(row.activeNetwork)] : []),
       row.assigned?.map((a: { name: string }) => a.name).join(', ') ?? row.targets.join(', ')].join('  ')).join('\n')
   }
   return JSON.stringify(result, null, 2)

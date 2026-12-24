@@ -1,3 +1,4 @@
+import { agentNetwork } from './agent-network'
 import { activePolicy } from './compute-policy'
 import { privateWorkspace } from '../../shared/utils/compute-policy'
 /**
@@ -83,6 +84,7 @@ export function shouldContainerize(
   agentConfig: AgentConfig,
   settings: ComputeSettings
 ): boolean {
+  if (agentNetwork(agentConfig.id)) return true
   const location = effectiveRunLocation(serverConfig)
 
   // The owner accepted MCP servers on this computer: every server that isn't
@@ -139,7 +141,7 @@ export function hostDenialReason(
  * check isServerForceShared() for per-server overrides.
  */
 export function shouldIsolate(agentConfig: AgentConfig): boolean {
-  return privateWorkspace(agentConfig.compute, activePolicy())
+  return !!agentNetwork(agentConfig.id) || privateWorkspace(agentConfig.compute, activePolicy())
 }
 
 /**

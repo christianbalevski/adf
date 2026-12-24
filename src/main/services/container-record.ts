@@ -29,7 +29,8 @@ export class ContainerRun {
   /** The display daemons, within that bring-up. */
   stackStarting?: Promise<void>
   stackStarted = false
-  /** Host loopback port for a VM's desktop; a container publishes its own. */
+  relay?: { close(): void; signal: AbortSignal }
+  /** Loopback tunnel for a VM or a network-restricted container. */
   desktopTunnel?: { port: number | null; close(): void }
   /** Chromium's renderer passed the runtime probe. */
   browserVerified = false
@@ -67,6 +68,7 @@ export class ContainerRecord {
   run = new ContainerRun()
 
   endRun(): void {
+    this.run.relay?.close()
     this.run.desktopTunnel?.close()
     this.run = new ContainerRun()
   }

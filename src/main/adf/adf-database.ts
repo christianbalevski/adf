@@ -1,3 +1,4 @@
+import { NETWORK_FILE, readNetworkFile, type NetworkRule } from '../../shared/utils/agent-network'
 /**
  * ADF Database Layer
  *
@@ -114,6 +115,7 @@ export type AdfBootStatusResult =
       status: AdfBootStatus
       /** Full parsed agent config from the same readonly peek. */
       config: AgentConfig
+      network?: NetworkRule
       error?: undefined
     }
   | { status: null; config?: undefined; error: string }
@@ -2960,6 +2962,9 @@ export class AdfDatabase {
           .prepare("SELECT 1 FROM adf_identity WHERE encryption_algo != 'plain' AND encryption_algo NOT LIKE 'env:%' LIMIT 1")
           .get()
 
+        // Keep a tracked-directory refresh bounded even for untrusted files.
+        const file = db.prepare('SELECT substr(content,1,32768) AS content FROM adf_files WHERE path=?')
+          .get(NETWORK_FILE) as { content: Buffer } | undefined
         return {
           status: {
             autostart: config.autostart ?? false,
@@ -2967,6 +2972,7 @@ export class AdfDatabase {
             agentName: config.name,
             hasEncryptedIdentity: hasEncrypted
           },
+          ...(file && { network: readNetworkFile(file.content.toString()) }),
           // Full parsed config from the same readonly open, so boot-path callers
           // (autostart scan, review gate) don't need a second AdfWorkspace.open.
           config

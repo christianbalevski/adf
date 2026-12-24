@@ -1088,6 +1088,7 @@ export interface AgentTemplateListResult {
 
 /** Editable contents of a template: its config plus the seed files. */
 export interface AgentTemplateContents {
+  network?: import('../utils/agent-network').NetworkRule
   config: import('./adf-v02.types').AgentConfig
   files: { readme: string; mind: string; soul: string }
   /** Every other file in the template's VFS (the "extra files" of the old snapshot). */

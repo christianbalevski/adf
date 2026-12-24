@@ -72,7 +72,7 @@ export class ComputeExecTool implements Tool {
     const targets = availableTargets(capabilities)
     const showDisplay = capabilities.hasIsolated && !!capabilities.browserDisplay
     const ceiling = this.ceiling
-    const key = JSON.stringify([targets, capabilities.defaultTarget, showDisplay, capabilities.hostInfo, ceiling])
+    const key = JSON.stringify([targets, capabilities.defaultTarget, showDisplay, capabilities.hostInfo, ceiling, capabilities.network])
     if (this.presented?.key === key) return this.presented
 
     const schemaTargets = (targets.length > 0 ? targets : ['shared']) as [string, ...string[]]
@@ -92,12 +92,15 @@ export class ComputeExecTool implements Tool {
     const displayNote = showDisplay
       ? ' Your isolated container has a visible display at DISPLAY=:99 that the user can watch and interact with — launch browsers with headless:false (and --no-sandbox) to show them something. You set its size with `xrandr --fb 1440x900`; the user\'s view scales to fit.'
       : ''
+    const network = capabilities.network
+    const networkNote = !network ? '' : network.mode === 'offline' ? ' This workspace is offline.'
+      : ` Direct networking is disabled. Approved HTTPS sites: ${network.domains.join(', ')}. Use sys_fetch or curl -fsS http://127.0.0.1:17861/https://${network.domains[0]}/ (GET up to 2 MiB, no redirects).`
     const registration = targets.some(t => capabilities.externalTargets?.[t])
       ? ' To register a working directory on an assigned endpoint, use sys_update_config to append ID#alias:/absolute/path to compute.allowed_targets. Get its base ID from sys_get_config. New endpoints require the owner.'
       : ''
     this.presented = {
       key,
-      description: `${BASE_DESCRIPTION}${targetNote}${registration}${displayNote}${capabilities.hostInfo ? ` ${capabilities.hostInfo}` : ''}`,
+      description: `${BASE_DESCRIPTION}${targetNote}${networkNote}${registration}${displayNote}${capabilities.hostInfo ? ` ${capabilities.hostInfo}` : ''}`,
       inputSchema: z.object(shape),
     }
     return this.presented

@@ -1,3 +1,4 @@
+import { describeNetwork } from '../settings/AgentNetworkEditor'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AdfApi } from '../../../preload/api'
 import type { AgentConfig, ComputeConfig } from '../../../shared/types/adf-v02.types'
@@ -22,6 +23,7 @@ interface Props {
 }
 
 interface Snapshot {
+  network?: import('../../../shared/utils/agent-network').NetworkRule
   availability: PodmanAvailability
   containers: ContainerSummary[]
   policy?: import('../../../shared/types/compute.types').ComputePolicy
@@ -93,7 +95,8 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
       if (!alive.current) return
       if (!setup.availability) throw new Error(setup.error || 'Compute status is unavailable.')
       const hostAllowed = settings.compute?.hostAccessEnabled ?? false
-      setSnapshot({ availability: setup.availability, containers: inventory.containers, policy: inventory.policy, hostAllowed })
+      const network = inventory.agents?.find(a => a.id === config.id)?.activeNetwork
+      setSnapshot({ network, availability: setup.availability, containers: inventory.containers, policy: inventory.policy, hostAllowed })
       onHostRef.current(hostAllowed)
       setError(null)
     } catch (err) {
@@ -222,6 +225,12 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
     </div>
   }
 
+  if (!template && snapshot?.network) return <div className="space-y-1 text-xs">
+    <p className="font-medium">{privateLabel} · Network access</p>
+    <p className="break-words">{describeNetwork(snapshot.network)}</p>
+    <p>Network limits block shared MCP, host access and external targets.</p>
+    <button type="button" className="underline" onClick={onSettings}>Manage in Compute → Agents</button>
+  </div>
   return <>
     {!template && <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--adf-ui-text-muted)]">
       <span>Runs on {machine}</span>

@@ -1,3 +1,4 @@
+import { agentNetwork } from '../../services/agent-network'
 import { CODE_EXECUTION_DEFAULTS } from '../../../shared/types/adf-v02.types'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
@@ -51,6 +52,7 @@ export class NpmInstallTool implements Tool {
 
     // Check package count limit
     const config = workspace.getAgentConfig()
+    if (agentNetwork(config.id)) return { isError: true, content: 'Network policy blocks host npm installs.' }
     const currentPackages = config.code_execution?.packages ?? []
     if (currentPackages.length >= MAX_PACKAGES) {
       return {

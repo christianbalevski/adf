@@ -1,3 +1,4 @@
+import { agentNetwork, bindRule, templateNetwork } from './agent-network'
 import { listAdfFilesCached } from '../utils/adf-file-scan'
 import { maxDepthOf, peekBootStatusCachedAsync, storedDirs, type TrackedDirsSettings } from '../daemon/tracked-dirs'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
@@ -10,13 +11,15 @@ import { isolatedContainerName } from './podman.service'
 export function computeAgent(config: AgentConfig, filePath?: string | null): ComputeAgent {
   const policy = activePolicy()
   const c = config.compute
-  const isolated = privateWorkspace(c, policy)
-  const targets = commandTargets(c, policy)
+  const activeNetwork = agentNetwork(config.id)
+  const isolated = !!activeNetwork || privateWorkspace(c, policy)
+  const targets = activeNetwork ? ['isolated'] : commandTargets(c, policy)
   return {
     id: config.id, name: config.name, filePath, targets,
     workspace: isolated ? isolatedContainerName(config.name, config.id) : 'adf-mcp',
-    defaultTarget: c?.default_target ?? c?.target ?? targets[0],
-    locked: !!config.locked_fields?.includes('compute'), host: c?.host_access === true,
+    ...(activeNetwork && { activeNetwork, templateNetwork: templateNetwork(config.id) }),
+    defaultTarget: activeNetwork ? 'isolated' : c?.default_target ?? c?.target ?? targets[0],
+    locked: !!config.locked_fields?.includes('compute'), host: !activeNetwork && c?.host_access === true,
     desktop: isolated && c?.browser !== false,
   }
 }
@@ -38,6 +41,7 @@ export async function includeTrackedAgents(open: ComputeAgent[], settings?: Trac
       if (config.locked_fields && !Array.isArray(config.locked_fields)) continue
       const ids = config.compute?.allowed_targets
       if (ids && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string'))) continue
+      bindRule(config.id, peek.network)
       agents.set(config.id, { ...computeAgent(config, path), closed: true })
     }
   }

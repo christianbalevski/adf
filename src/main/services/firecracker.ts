@@ -1,3 +1,4 @@
+import { agentNetwork, networkSuffix, restrictedName } from './agent-network'
 import { activePolicy } from './compute-policy'
 import { usesVm } from '../../shared/utils/compute-policy'
 import { createHash, randomUUID } from 'node:crypto'
@@ -6,11 +7,13 @@ import { createHash, randomUUID } from 'node:crypto'
  * and rollback. The full ID also makes the VM independent of agent renames. */
 export function firecrackerName(agentId: string): string | undefined {
   if (!agentId || !usesVm(agentId, activePolicy())) return
+  const rule = agentNetwork(agentId)
+  if (rule) return 'adf-fc-net-' + networkSuffix(agentId, rule)
   return 'adf-fc-' + createHash('sha256').update(agentId).digest('hex')
 }
 
 export function isFirecracker(name: string): boolean {
-  return /^adf-fc-[a-f0-9]{64}$/.test(name)
+  return /^adf-fc-(?:net-)?[a-f0-9]{64}$/.test(name)
 }
 
 export function firecrackerImage(): string {
@@ -29,7 +32,8 @@ export function vmMonitor(): 'firecracker' | 'jailer' | 'qemu' {
   return mode
 }
 
-export function vmNetwork(): 'public' | 'none' {
+export function vmNetwork(name = ''): 'public' | 'none' {
+  if (restrictedName(name)) return 'none'
   const mode = activePolicy().vmNetwork
   if (mode !== 'none' && mode !== 'public') throw new Error('Use public or none for ADF_FIRECRACKER_NETWORK.')
   return mode
@@ -147,7 +151,7 @@ async function checkVmImage(run: Run): Promise<void> {
 interface VmOptions { labels: string[]; memory: string[]; limitMb: number }
 
 async function createVm(run: Run, name: string, { labels, memory, limitMb }: VmOptions, existingDisk?: string): Promise<void> {
-  const network = vmNetwork()
+  const network = vmNetwork(name)
   const monitor = vmMonitor()
   let appArmor = false
   if (monitor === 'jailer') {
@@ -193,14 +197,14 @@ async function createVm(run: Run, name: string, { labels, memory, limitMb }: VmO
   }
 }
 
-function verifyVm(vm: VmState | null, image = firecrackerImage()): asserts vm is VmState {
-  if (vm?.image !== image || vm.policy !== [vmMonitor(), vmNetwork()].join(' ')) {
+function verifyVm(name: string, vm: VmState | null, image = firecrackerImage()): asserts vm is VmState {
+  if (vm?.image !== image || vm.policy !== [vmMonitor(), vmNetwork(name)].join(' ')) {
     throw new Error('Cannot verify the VM supervisor image, monitor or network policy. Check the engine, network mode and image ID before reusing this disk.')
   }
 }
 
 async function resumeVm(run: Run, name: string, vm: VmState): Promise<void> {
-  verifyVm(vm)
+  verifyVm(name, vm)
   if (vm.status === 'stopping') await stopVm(run, name)
   if (vm.status !== 'running') {
     const result = await run(['start', name], 120_000)
@@ -236,7 +240,7 @@ export async function ensureVm(run: Run, name: string, options: VmOptions & {
 
   const old = previous ?? current!
   // Only the image may differ. Monitor and network are the owner's policy.
-  verifyVm(old, old.image)
+  verifyVm(name, old, old.image)
   if (!old.disk) throw new Error('This VM keeps its disk inside its container and cannot be upgraded. Restore the original ADF_FIRECRACKER_IMAGE and export its data first.')
   if (await options.shared()) throw new Error('Another ADF runtime uses this VM. Stop it there before changing ADF_FIRECRACKER_IMAGE.')
   await checkVmImage(run)
@@ -284,7 +288,7 @@ async function restoreVm(run: Run, name: string): Promise<void> {
 }
 
 export async function readyVm(run: Run, name: string): Promise<void> {
-  verifyVm(await inspectVm(run, name))
+  verifyVm(name, await inspectVm(run, name))
   const ready = await run(['exec', name, ...vmClient, 'ready'], 125_000)
   if (ready.code || ready.stdout.trim() !== 'ready') {
     throw new Error(`${vmMonitor()} guest unavailable. Check engine permissions, kernel and guest image. ${ready.stderr.slice(-300)}`)

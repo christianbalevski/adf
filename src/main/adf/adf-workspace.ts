@@ -1,3 +1,4 @@
+import { NETWORK_FILE } from '../../shared/utils/agent-network'
 /**
  * ADF Workspace
  *
@@ -2138,6 +2139,7 @@ export class AdfWorkspace {
 
   /** A new file gets `protection` (default: defaultProtection); an existing one keeps its own. */
   private writeStoredFile(path: string, content: Buffer, mimeType: string | undefined, protection?: FileProtectionLevel): void {
+    if (path === NETWORK_FILE) throw new Error('Only the owner can edit template network access.')
     // getFileMeta reads past the BLOB; created-vs-modified alone is a SELECT 1.
     const meta = this.fileChangeMeta(path)
     const existed = this.onFileChangeCallback ? meta !== null : this.db.fileExists(path)
@@ -2207,6 +2209,7 @@ export class AdfWorkspace {
         plan.push({ file, existed: !!meta, previous: this.diffBase(file.path, meta, file.mimeType ?? null) })
       }
       for (const { file } of plan) {
+        if (file.path === NETWORK_FILE) throw new Error('Only the owner can edit template network access.')
         this.db.writeFile(file.path, file.content, file.mimeType ?? this.getMimeType(file.path), defaultProtection(file.path))
       }
       return plan
@@ -2256,6 +2259,7 @@ export class AdfWorkspace {
    * "not found" — check getFileProtection first and fail plainly.
    */
   deleteFile(relativePath: string, opts?: { force?: boolean }): boolean {
+    if (relativePath === NETWORK_FILE) return false
     const audit = this.getAuditConfig()
     const metadata = this.fileChangeMeta(relativePath)
     if (audit.files) {
@@ -2331,6 +2335,7 @@ export class AdfWorkspace {
   }
 
   renameInternalFile(oldPath: string, newPath: string): boolean {
+    if (oldPath === NETWORK_FILE || newPath === NETWORK_FILE) return false
     const metadata = this.fileChangeMeta(oldPath)
     const previous = this.diffBase(oldPath, metadata)
     // The rename and the references that follow it commit together.
@@ -2357,6 +2362,7 @@ export class AdfWorkspace {
       content: this.diffBase(file.path, file),
       metadata: this.onFileChangeCallback ? { ...file, mime_type: file.mime_type ?? null } : null
     }))
+    if (moved.some(file => file.path === NETWORK_FILE || file.newPath === NETWORK_FILE)) return 0
     const count = this.db.transaction(() => {
       const changed = this.db.renameFolder(from, to)
       if (changed > 0) {
@@ -2500,6 +2506,7 @@ export class AdfWorkspace {
   }
 
   setFileProtection(path: string, protection: FileProtectionLevel): boolean {
+    if (path === NETWORK_FILE) return false
     return this.db.setFileProtection(path, protection)
   }
 

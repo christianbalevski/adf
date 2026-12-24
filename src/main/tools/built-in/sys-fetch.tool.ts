@@ -1,3 +1,4 @@
+import { agentNetwork } from '../../services/agent-network'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
 import type { Tool, ToolCallContext } from '../tool.interface'
@@ -171,10 +172,12 @@ export class SysFetchTool implements Tool {
     const allowLocal =
       (this.getSecurityConfig?.() as unknown as { allow_local_fetch?: boolean } | undefined)
         ?.allow_local_fetch === true
+    const network = agentNetwork(_workspace.getAgentConfig?.()?.id)
     const guardOpts: FetchGuardOptions = {
       allowLocal,
       daemonPort: Number(process.env.ADF_DAEMON_PORT) || 7385,
-      ...(this.getFetchGuardContext?.() ?? {})
+      ...(this.getFetchGuardContext?.() ?? {}),
+      ...(network && { allowedDomains: network.mode === 'offline' ? [] : network.domains })
     }
     {
       const blocked = await checkFetchTarget(params.url, guardOpts)

@@ -1,3 +1,4 @@
+import { bindNetwork } from '../services/agent-network'
 import { EventEmitter } from 'node:events'
 import { createHash } from 'node:crypto'
 import type { LoopMedia } from '../../shared/types/media.types'
@@ -1039,6 +1040,7 @@ export class RuntimeService extends EventEmitter {
       // agent now, and a copy of an agent another
       // runtime runs (same id, another file) is refused (W5-D3).
       const fileConfig = workspace.getAgentConfig() as AgentConfig
+      bindNetwork(fileConfig.id, workspace)
       progress.agentId = fileConfig.id
       this.assertNoDuplicateId(fileConfig.id, canonicalPath)
       if (lease?.ok) {
@@ -2071,6 +2073,7 @@ export class RuntimeService extends EventEmitter {
       } else {
         ({ config: fresh, nameChangedFrom } = this.runDocumentOpenSteps(workspace, canonicalPath))
       }
+      bindNetwork(fresh.id, workspace)
       const doc: OpenDocument = {
         agentId: fresh.id,
         filePath: canonicalPath,
