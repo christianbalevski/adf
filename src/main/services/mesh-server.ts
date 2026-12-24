@@ -51,6 +51,7 @@ import { withSource } from '../runtime/execution-context'
 import { withAuthorization } from '../runtime/authorization-context'
 import { emitUmbilicalEvent } from '../runtime/emit-umbilical'
 import { LanListeners, LanReach, type LanReachSnapshot } from './lan-reach'
+import { serialQueue } from '../utils/concurrency'
 
 /**
  * Request body limit for the ALF inbox route. Inline attachments travel as
@@ -187,6 +188,8 @@ export class MeshServer {
   private port = 7295
   private host = '127.0.0.1'
   private bindMode: MeshBindMode = 'loopback'
+  /** syncBindMode runs one switch at a time. */
+  private readonly bindModeSwitches = serialQueue()
   private running = false
   private starting: Promise<void> | null = null
   private stopping: Promise<void> | null = null
@@ -261,12 +264,7 @@ export class MeshServer {
       this.host = envHost
       this.bindMode = 'env'
     } else {
-      const meshLan = !!this.settings.get('meshLan')
-      // A public agent needs other computers too, and so the same consent per network (never 0.0.0.0).
-      const sharedAgent = (this.meshManager?.hasAgentOfTier('lan') ?? false) || (this.meshManager?.hasAgentOfTier('public') ?? false)
-      // LAN mode follows remote access's rule (remote-access.md §3.3): private networks and Tailscale only.
-      this.bindMode = meshLan || sharedAgent ? 'lan' : 'loopback'
-      this.host = this.bindMode === 'loopback' ? '127.0.0.1' : '0.0.0.0'
+      this.setBindMode(this.wantedBindMode())
     }
     const listenHost = this.bindMode === 'lan' ? '127.0.0.1' : this.host
 
@@ -316,6 +314,52 @@ export class MeshServer {
     }
   }
 
+  private wantedBindMode(): 'lan' | 'loopback' {
+    const meshLan = !!this.settings.get('meshLan')
+    // A public agent needs other computers too, and so the same consent per network (never 0.0.0.0).
+    const sharedAgent = (this.meshManager?.hasAgentOfTier('lan') ?? false) || (this.meshManager?.hasAgentOfTier('public') ?? false)
+    // LAN mode follows remote access's rule (remote-access.md §3.3): private networks and Tailscale only.
+    return meshLan || sharedAgent ? 'lan' : 'loopback'
+  }
+
+  private setBindMode(mode: 'lan' | 'loopback'): void {
+    this.bindMode = mode
+    this.host = mode === 'loopback' ? '127.0.0.1' : '0.0.0.0'
+    // The address agents name stays 127.0.0.1 in both modes (setMeshServerAddress).
+  }
+
+  /**
+   * Switch a running server between loopback and lan by opening or closing
+   * only the LAN listeners; the loopback listener and its connections stay.
+   * MESH_HOST ('env' mode) never switches.
+   */
+  syncBindMode(): Promise<void> {
+    return this.bindModeSwitches.run(async () => {
+      if (!this.running || !this.server || this.stopping || this.bindMode === 'env') return
+      const wanted = this.wantedBindMode()
+      if (wanted === this.bindMode) return
+      if (wanted === 'lan') {
+        this.setBindMode('lan')
+        await this.startLan()
+        console.log('[MeshServer] LAN mode on: private networks and Tailscale only')
+      } else {
+        await this.stopLan()
+        this.setBindMode('loopback')
+        console.log('[MeshServer] LAN mode off: loopback only')
+      }
+    }).catch(err => console.error('[MeshServer] Bind mode switch failed:', err))
+  }
+
+  private async stopLan(): Promise<void> {
+    if (this.lanTimer) clearInterval(this.lanTimer)
+    this.lanTimer = null
+    const lan = this.lanListeners
+    this.lanListeners = null
+    this.lanSnapshot = null
+    this.warned = false
+    if (lan) await lan.closeAll().catch(() => {})
+  }
+
   private async startLan(): Promise<void> {
     const fastify = this.server!
     this.lanListeners = new LanListeners({
@@ -326,6 +370,8 @@ export class MeshServer {
       log: (line) => console.log(`[MeshServer] ${line}`),
       ...(this.lanBindAddress ? { bindAddress: this.lanBindAddress } : {}),
     })
+    // A check still running for listeners since closed would be returned as this one.
+    if (this.lanSyncing) await this.lanSyncing
     await this.syncLan(true)
     this.lanTimer = setInterval(() => { void this.syncLan(false) }, LAN_CHECK_MS)
     this.lanTimer.unref?.()
@@ -379,13 +425,8 @@ export class MeshServer {
     // A stop during the imports must not leave a listener behind. The start
     // caller handles its error, and we still close any partially built server.
     if (this.starting) await this.starting.catch(() => {})
-    if (this.lanTimer) clearInterval(this.lanTimer)
-    this.lanTimer = null
-    const lan = this.lanListeners
-    this.lanListeners = null
-    this.lanSnapshot = null
-    this.warned = false
-    if (lan) await lan.closeAll().catch(() => {})
+    await this.bindModeSwitches.idle()
+    await this.stopLan()
     if (this.server) {
       try {
         await this.server.close()
@@ -399,11 +440,11 @@ export class MeshServer {
     }
   }
 
-  private getAgentCache(handle: string): ApiResponseCache {
-    let cache = this.agentCaches.get(handle)
+  private getAgentCache(filePath: string): ApiResponseCache {
+    let cache = this.agentCaches.get(filePath)
     if (!cache) {
       cache = new ApiResponseCache()
-      this.agentCaches.set(handle, cache)
+      this.agentCaches.set(filePath, cache)
     }
     return cache
   }
@@ -582,7 +623,8 @@ export class MeshServer {
         if (typeof value === 'string') headers[key] = value
         else if (Array.isArray(value)) headers[key] = value.join(', ')
       }
-      this.wsConnectionManager.handleInboundUpgrade(agent.filePath, socket, match.route, { url_params, headers })
+      const scope = classifyRemote(request.socket?.remoteAddress)
+      this.wsConnectionManager.handleInboundUpgrade(agent.filePath, socket, match.route, { url_params, headers, scope })
     }
 
     // --- Agent web/api routes (API lambdas, public files, shared files) ---
@@ -810,7 +852,8 @@ export class MeshServer {
     }
 
     const isCacheable = route.method === 'GET' && (route.cache_ttl_ms ?? 0) > 0
-    const cache = this.getAgentCache(agent.handle)
+    // Keyed by file: a handle can move to another agent after a save or a reload.
+    const cache = this.getAgentCache(agent.filePath)
     let cacheKey = ''
 
     if (isCacheable) {

@@ -49,12 +49,14 @@ import { DaemonAgentFactory } from '../src/main/daemon/daemon-agent-factory'
 import { createDaemonHttpApi } from '../src/main/daemon/http-api'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
 import { AgentRuntimeBuilder } from '../src/main/runtime/agent-runtime-builder'
+import { CodeSandboxService } from '../src/main/runtime/code-sandbox'
 import { MockLLMProvider } from '../src/main/runtime/headless'
 import { setWorkspaceIdentityHooks } from '../src/main/runtime/identity-provisioner'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
 import { LegacyStudioSettings } from './helpers/legacy-studio-settings'
 import { deriveOwnerEncryptionKey, generateMnemonic } from '../src/main/crypto/mnemonic-identity'
 import { KeychainSecretBackend } from '../src/main/services/owner-secret-store'
+import type { AgentConfig } from '../src/shared/types/adf-v02.types'
 
 const TOKEN_PURPOSE = 'adapter:telegram:TELEGRAM_BOT_TOKEN'
 const TOKEN = '123456:studio-sealed-token'
@@ -96,7 +98,7 @@ afterEach(async () => {
 })
 
 /** Studio-made agent: envelopes for `phrase`'s owner, telegram enabled, token sealed. */
-function makeStudioAgent(phrase: string): string {
+function makeStudioAgent(phrase: string, edit: (config: AgentConfig, ws: AdfWorkspace) => void = () => {}): string {
   const studio = new LegacyStudioSettings().getOwnerIdentity()
   studio.importMnemonic(phrase)
   studio.ensureIdentity()
@@ -109,6 +111,7 @@ function makeStudioAgent(phrase: string): string {
     const config = ws.getAgentConfig()
     config.adapters = { telegram: { enabled: true, policy: { dm: 'all', groups: 'mention' } } } as typeof config.adapters
     config.tools = [...config.tools.filter((t) => t.name !== 'sys_update_config'), { name: 'sys_update_config', enabled: true, visible: true, restricted: false }]
+    edit(config, ws)
     ws.setAgentConfig(config)
   } finally {
     ws.close()
@@ -129,7 +132,7 @@ function makeDaemon() {
     unlockEnvelopes: (ws) => identity.service.unlockWorkspaceEnvelopes(ws),
     canProvision: () => identity.isReady(),
   })
-  const agentRuntimeBuilder = new AgentRuntimeBuilder({ settings })
+  const agentRuntimeBuilder = new AgentRuntimeBuilder({ settings, codeSandboxService: new CodeSandboxService(), sandboxPackagesService: {} as never })
   const runtime = new RuntimeService({ settings, providerFactory: () => new MockLLMProvider(), agentRuntimeBuilder })
   runtimes.push(runtime)
   identity.onReady(() => { void runtime.refreshAgentCredentials('owner identity ready') })
@@ -215,6 +218,26 @@ describe('sealed channel credentials survive a daemon that cannot open them', ()
     await vi.waitFor(() => expect(telegramState(runtime, ref.id)?.status).toBe('connected'))
 
     expectTokenIntact(file, phrase)
+  }, 60_000)
+
+  it('an inner loop whose own provider key is sealed gets the real provider after the restore, main\'s being untouched', async () => {
+    const phrase = generateMnemonic()
+    const file = makeStudioAgent(phrase, (config, ws) => {
+      ws.setIdentity('provider:own:apiKey', 'own-key')
+      config.providers = [{ id: 'own', type: 'openai-compatible', name: 'Own', baseUrl: 'http://own.invalid' } as never]
+      config.loops = [{ name: 'inner', goal: 'Work.', enabled: true, autostart: false, tools: [], model: { provider: 'own', model_id: 'loop-model' } } as never]
+    })
+    const { runtime, server } = makeDaemon()
+    const ref = await runtime.loadAgent(file, { enforceReviewGate: false })
+    const agent = runtime.getLoadedAgent(ref.id)!.agent
+    const main = agent.executor.getProvider()
+    expect(main).toBeInstanceOf(MockLLMProvider)
+    const loop = agent.loopPool.getRuntime('inner')!.executor
+    await expect(loop.getProvider()!.createMessage({} as never)).rejects.toMatchObject({ code: 'credentials_locked' })
+
+    await server.inject({ method: 'POST', url: '/identity/restore', payload: { mnemonic: phrase } })
+    await vi.waitFor(() => expect(loop.getProvider()).toBeInstanceOf(MockLLMProvider))
+    expect(agent.executor.getProvider()).toBe(main)
   }, 60_000)
 
   it('identity restored first, then load: token intact, adapter connects', async () => {

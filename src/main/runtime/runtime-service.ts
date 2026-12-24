@@ -20,7 +20,6 @@ import { lockedCredentialWrite, replaceLockedCredential, type LockedCredential }
 import { buildConfigSummary, deriveReviewIdentity, isConfigReviewed, markConfigReviewed } from '../services/agent-review'
 import { withDeadline } from '../utils/concurrency'
 import type { LLMProvider } from '../providers/provider.interface'
-import { providerSelectionChanged } from '../providers/provider-selection'
 import {
   agentProviderKeySource,
   lacksStoredAppKey,
@@ -53,6 +52,7 @@ import type {
   TriggerConfig,
 } from '../../shared/types/adf-v02.types'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
+import { providerSelectionChanged } from '../providers/provider-selection'
 import type { AdapterInstanceConfig, AdapterState } from '../../shared/types/channel-adapter.types'
 import type { AgentConfigSummary, AgentExecutionEvent, AgentState as DisplayAgentState, ProviderConfig } from '../../shared/types/ipc.types'
 import type { AgentState } from './agent-executor'
@@ -1113,7 +1113,8 @@ export class RuntimeService extends EventEmitter {
       if (doc && doc.configWrites !== writesBefore) {
         const fresh = workspace.getAgentConfig() as AgentConfig
         console.log(`[RuntimeService] ${fresh.name}: adopting the config written while it was starting`)
-        built.applyConfigChange(fresh)
+        const providerError = built.applyConfigChange(fresh)
+        if (providerError) console.warn(`[RuntimeService] ${fresh.name}: ${providerError.message}`)
         config = fresh
       }
       const ref = this.registerAgent(built, canonicalPath, config, undefined, keyCell)
@@ -1419,7 +1420,9 @@ export class RuntimeService extends EventEmitter {
 
       managed.degraded = undefined
       // A provider built while its sealed key was locked is the stub: build the real one.
+      // Main may run on another key while only a loop's was locked.
       if (lockedKeyProviders.has(managed.agent.executor.getProvider() as LLMProvider)) this.rebuildProviderAfterUnlock(managed)
+      else this.refreshLoopProviders(managed)
       // Values the owner stored (or replaced) while locked were written
       // plain: seal them now that the envelope is open (as
       // ensureWorkspaceIdentity's migration pass does).
@@ -2754,10 +2757,12 @@ export class RuntimeService extends EventEmitter {
       }
     }
     const managed = target.managed
-    const previousConfig = managed.config
     // Derived-config-only marker: strip before the save, so an imported .adf
     // cannot persist one that binds main's executor to a side loop's guards.
     stripLoopNameMarker(config)
+    // The agent's config before this save, its own latest change included
+    // (the host's onConfigChanged keeps managed.config current).
+    const before = managed.config
     managed.agent.workspace.setAgentConfig(config)
     managed.config = config
     // The assembled agent's single config-change choke point — re-derives every
@@ -2768,11 +2773,14 @@ export class RuntimeService extends EventEmitter {
     // next loop_manage write reverted the save (review C2).
     // Taken before the change fans out, so its config_changed frame names this write's writer.
     const revision = configRevision(managed.agent.workspace, currentResourceWriter()).revision
-    managed.agent.applyConfigChange(config)
-
-    if (providerSelectionChanged(previousConfig, config) && this.providerFactory) {
-      const provider = await this.agentProvider(config, managed.filePath, managed.agent.workspace, managed.derivedKey)
-      managed.agent.executor.updateProvider(provider)
+    // A change of model or provider rebuilds main's provider in there too.
+    // The save is kept when that fails. Only a save that itself changed the
+    // selection rejects with the reason; any other save that retried a
+    // failing build succeeds and logs it.
+    const providerError = managed.agent.applyConfigChange(config)
+    if (providerError) {
+      if (providerSelectionChanged(before, config)) throw providerError
+      console.warn(`[RuntimeService] ${config.name}: ${providerError.message}`)
     }
 
     return { agentId: managed.id, success: true, config, revision }
@@ -3471,16 +3479,22 @@ export class RuntimeService extends EventEmitter {
 
   private rebuildProviderAfterUnlock(managed: ManagedRuntimeAgent): void {
     if (!this.providerFactory) return
-    void this.agentProvider(managed.config, managed.filePath, managed.agent.workspace, managed.derivedKey).then(
+    const config = managed.config
+    void this.agentProvider(config, managed.filePath, managed.agent.workspace, managed.derivedKey).then(
       (provider) => {
         const replacesStub = lockedKeyProviders.has(managed.agent.executor.getProvider() as LLMProvider)
-        managed.agent.executor.updateProvider(provider)
+        managed.agent.replaceProvider(provider, config)
         if (replacesStub && !lockedKeyProviders.has(provider)) {
           console.log(`[RuntimeService] ${managed.config.name}: provider key unlocked; the provider uses it from the next turn`)
         }
       },
       err => console.warn(`[RuntimeService] Provider rebuild after unlock failed for ${managed.id}:`, err),
-    )
+    ).then(() => this.refreshLoopProviders(managed))
+  }
+
+  /** After an unlock: loops on main's provider take its new one, and a loop's own locked provider is rebuilt. */
+  private refreshLoopProviders(managed: ManagedRuntimeAgent): void {
+    managed.agent.loopPool.refreshProviders(provider => lockedKeyProviders.has(provider))
   }
 
   /** @deprecated Whole-file password creation is removed; the method stays so daemon callers fail loudly. */
@@ -4678,6 +4692,21 @@ export class RuntimeService extends EventEmitter {
     autostart = false,
   ): Promise<RuntimeAgent> {
     const prompts = this.currentPrompts()
+    // A provider for a config, as agentProvider builds it, synchronously:
+    // model_invoke's, and main's after a config change selects another
+    // provider (applyConfigChange). The key at call time: an unlock after
+    // start reaches both.
+    const providerFor = (forConfig: AgentConfig): LLMProvider => {
+      const stub = this.lockedKeyStub(forConfig, workspace, keyCell.current)
+      if (stub) return stub
+      const resolved = this.providerFactory!(forConfig, filePath, { workspace, derivedKey: keyCell.current })
+      if (isPromiseLike(resolved)) {
+        throw new Error('RuntimeService: providerFactory must be synchronous for model_invoke and a model change on a running agent.')
+      }
+      return resolved
+    }
+    // No factory (a caller-supplied provider): that provider for every config, as model_invoke had.
+    const createProvider = this.providerFactory ? providerFor : (): LLMProvider => provider
     if (this.agentRuntimeBuilder) {
       return await this.agentRuntimeBuilder.build({
         workspace,
@@ -4690,18 +4719,7 @@ export class RuntimeService extends EventEmitter {
         restoreLoop: !autostart || resolveStartInState(config) === 'active',
         derivedKey: keyCell.current,
         prompts,
-        createProviderForModel: (model) => {
-          if (!this.providerFactory) return provider
-          // The key at call time: an unlock after start reaches model_invoke too.
-          const modelConfig = { ...config, model }
-          const stub = this.lockedKeyStub(modelConfig, workspace, keyCell.current)
-          if (stub) return stub
-          const resolved = this.providerFactory(modelConfig, filePath, { workspace, derivedKey: keyCell.current })
-          if (isPromiseLike(resolved)) {
-            throw new Error('RuntimeService: model_invoke providerFactory must be synchronous.')
-          }
-          return resolved
-        },
+        createProvider,
       })
     }
 
@@ -4709,6 +4727,7 @@ export class RuntimeService extends EventEmitter {
       provider,
       ...prompts,
       restoreLoop: true,
+      createProvider,
     })
   }
 

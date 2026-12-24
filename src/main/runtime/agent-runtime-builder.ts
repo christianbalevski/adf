@@ -34,7 +34,7 @@ import type { SandboxPackagesService } from '../services/sandbox-packages.servic
 import type { LLMProvider } from '../providers/provider.interface'
 import type { AgentExecutor } from './agent-executor'
 import type { AdfWorkspace } from '../adf/adf-workspace'
-import type { AgentConfig, McpServerConfig, ModelConfig } from '../../shared/types/adf-v02.types'
+import type { AgentConfig, McpServerConfig } from '../../shared/types/adf-v02.types'
 import { buildComputeCapabilities, liveComputeCapabilities, type ComputeCapabilityInputs } from '../tools/built-in/compute-capabilities'
 import type { RuntimeSettingsStore } from './runtime-service'
 import { McpClientManager } from '../services/mcp-client-manager'
@@ -48,14 +48,15 @@ import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/m
 import { containerLinkedFileReader } from '../services/mcp-linked-files'
 import { shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, type ComputeSettings } from '../services/container-routing'
 import { resolveContainerCommand } from '../services/container-command-resolver'
-import { syncDiscoveredMcpTools, resyncServerTools, diffMcpServerNames } from '../services/mcp-tool-sync'
+import { syncDiscoveredMcpTools, resyncServerTools, planMcpReconcile, isRoutableMcpServer } from '../services/mcp-tool-sync'
+import { McpTool } from '../tools/mcp-tool'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
-import { oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
+import { mcpToolServer, oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
 import type { AdapterRegistration, ChannelAdapter, CreateAdapterFn } from '../../shared/types/channel-adapter.types'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations, withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
 import { loadBuiltInAdapter } from '../adapters/built-in-loaders'
-import { StartupQueue, withDeadline } from '../utils/concurrency'
+import { StartupQueue, serialQueue, withDeadline } from '../utils/concurrency'
 import { createHeadlessMcpAuthPreflight, type McpAuthPreflightRunner } from '../services/mcp-auth-preflight'
 import { materializeCredentialFiles, writeBackCredentialFiles, containerCredentialTarget, type CredentialFileTarget } from '../services/mcp-credential-files'
 import { inheritableEnv } from '../utils/child-env'
@@ -65,6 +66,7 @@ import { buildOAuthProviderFactory, gateInteractiveOAuthSignIn, MCP_OAUTH_AUTHOR
 import { ownerClientReady, runMcpHttpOAuthFlow, type McpHttpOAuthIO } from '../services/mcp-http-oauth'
 import { canonicalizeServerUrl, type McpOAuthStore } from '../services/mcp-oauth.types'
 import { ensureCoreToolDeclarations } from './core-tool-declarations'
+import { applyConfigSection } from './config-apply'
 import { emitAgentConfigChanged, emitAgentDerivedKeyChanged } from './agent-runtime-signals'
 import { liveExecutionTimeout } from './live-execution-timeout'
 
@@ -121,7 +123,8 @@ export interface BuildAgentRuntimeOptions {
   restoreLoop?: boolean
   /** Register the runtime while its initial tool connections warm up. */
   autostart?: boolean
-  createProviderForModel?: (model: ModelConfig) => LLMProvider
+  /** The host's provider for a config, as its owner save builds it: main's after a config change selects another provider, model_invoke's and loop overrides'. */
+  createProvider?: (config: AgentConfig) => LLMProvider
   /**
    * Legacy-password derived key when the host already holds one (an agent
    * unlocked before start). Later unlocks go through applyDerivedKey.
@@ -209,7 +212,7 @@ interface McpRuntime {
   manager: McpClientManager | null
   scratchDir: string | null
   connect: (serverName: string, reason: string, opts: McpConnectOpts) => Promise<McpConnectOutcome>
-  reconcile: (nextConfig: AgentConfig) => Promise<void>
+  reconcile: () => Promise<void>
   initialConnections: ReadonlyMap<string, AbortController>
   cancelPending: () => void
   /** Raise the sign-ins deferred to this agent's next LLM turn (host beforeDispatch, not awaited). */
@@ -290,7 +293,7 @@ export class AgentRuntimeBuilder {
       config,
       provider,
       registry,
-      createProviderForModel: opts.createProviderForModel,
+      createProvider: opts.createProvider,
       keyRef,
     })
 
@@ -393,6 +396,7 @@ export class AgentRuntimeBuilder {
         toolPrompts: opts.prompts ? opts.prompts.toolPrompts : this.toolPrompts,
         compactionPrompt: opts.prompts ? opts.prompts.compactionPrompt : this.compactionPrompt,
         adfCallHandler,
+        createProvider: opts.createProvider,
         systemScopeHandler,
         adapterManager: adapterRuntime.manager,
         codeSandboxService: this.codeSandboxService,
@@ -403,6 +407,7 @@ export class AgentRuntimeBuilder {
         resources: [
           ...umbilical.resources,
           { name: 'daemon-runtime-resources', stop: cleanup },
+          { name: 'stream_bind', applyConfig: (next) => streamBindingManager?.applyConfig(next.stream_bind, next.stream_bindings ?? []) },
         ],
         host: {
           // A sign-in deferred from a config write while no turn ran is
@@ -432,10 +437,10 @@ export class AgentRuntimeBuilder {
             emitAgentConfigChanged(workspace, updatedConfig)
             // Fire-and-forget like Studio: a container spawn must never block
             // the tool return or the config save; failures are logged inside.
-            void mcpRuntime.reconcile(updatedConfig).catch((err) =>
-              console.error(`[AgentRuntimeBuilder][MCP] Config reconcile failed for ${label}:`, err instanceof Error ? err.message : err))
-            if (!adapterRuntime.manager) return
-            await adapterRuntime.manager.reconcile({
+            void applyConfigSection(workspace, 'mcp.servers', () => mcpRuntime.reconcile())
+            const adapterManager = adapterRuntime.manager
+            if (!adapterManager) return
+            await applyConfigSection(workspace, 'adapters', () => adapterManager.reconcile({
               registrations: this.getAdapterRegistrations(),
               adaptersConfig: updatedConfig.adapters,
               workspace,
@@ -446,7 +451,7 @@ export class AgentRuntimeBuilder {
               // real factory would fail on a null credential and never be
               // retried once the identity becomes ready.
               resolveFactory: (type, reg) => this.resolveAdapterFactoryUnlessLocked(type, reg, workspace, keyRef.current),
-            })
+            }))
           },
           onAutostartChild: async () => false,
         },
@@ -521,7 +526,7 @@ export class AgentRuntimeBuilder {
     config: AgentConfig
     provider: LLMProvider
     registry: ToolRegistry
-    createProviderForModel?: (model: ModelConfig) => LLMProvider
+    createProvider?: (config: AgentConfig) => LLMProvider
     keyRef: DerivedKeyRef
   }): AdfCallHandler | null {
     if (!this.codeSandboxService) return null
@@ -537,7 +542,7 @@ export class AgentRuntimeBuilder {
       workspace: opts.workspace,
       config,
       provider: opts.provider,
-      createProviderForModel: opts.createProviderForModel,
+      createProvider: opts.createProvider,
       // ONLY reads from adf_identity — code_access + spec-D13 key-material guard.
       resolveIdentity: (purpose: string) => opts.workspace.getIdentityForCode(purpose, opts.keyRef.current),
       getSigningKey: () => opts.workspace.getSigningKeys(opts.keyRef.current)?.privateKey ?? null,
@@ -641,6 +646,13 @@ export class AgentRuntimeBuilder {
     }
     const lifecycle = new AbortController()
     const { signal } = lifecycle
+    // Connects in progress by server, also before the manager holds it (uv,
+    // sign-in, container). An edit, removal or uninstall ends them.
+    const connecting = new Map<string, Set<AbortController>>()
+    const cancelConnects = (name: string) => {
+      cancelInitial(name)
+      for (const attempt of connecting.get(name) ?? []) attempt.abort()
+    }
     const stopped: McpConnectOutcome = { toolsDiscovered: 0, error: 'Agent stopped before MCP connection completed' }
     // Interactive sign-ins in flight, aborted at teardown; one per server.
     const signIns = new Set<AbortController>()
@@ -674,6 +686,10 @@ export class AgentRuntimeBuilder {
     // are never clobbered by a start-time snapshot. `interactive` is true only
     // for calls an agent loop drives (Studio gates its interactive OAuth on the
     // same thing: a live executor during a hot install/restart/reconcile).
+    // A copy of each server's entry as it was last connected or tried, on
+    // every attempt (also a failed one, so a broken entry is not retried at
+    // each save). A copy: syncDiscoveredMcpTools changes the entry in place.
+    const lastAttempted = new Map<string, McpServerConfig>()
     const connectOneServer = async (
       freshConfig: AgentConfig,
       serverName: string,
@@ -681,13 +697,43 @@ export class AgentRuntimeBuilder {
       connectOpts: McpConnectOpts,
       initial?: AbortController,
     ): Promise<McpConnectOutcome> => {
+      const attempt = new AbortController()
+      const running = connecting.get(serverName) ?? new Set<AbortController>()
+      connecting.set(serverName, running.add(attempt))
+      const replaced = (): McpConnectOutcome | null => attempt.signal.aborted && !lifecycle.signal.aborted
+        ? { toolsDiscovered: 0, error: `"${serverName}" was edited or removed before it connected` }
+        : null
+      try {
+        const outcome = await attemptConnect(freshConfig, serverName, reason, connectOpts, attempt, initial)
+        return replaced() ?? outcome
+      } catch (err) {
+        const outcome = replaced()
+        if (outcome) return outcome
+        throw err
+      } finally {
+        running.delete(attempt)
+        if (!running.size && connecting.get(serverName) === running) connecting.delete(serverName)
+      }
+    }
+    const attemptConnect = async (
+      freshConfig: AgentConfig,
+      serverName: string,
+      reason: string,
+      connectOpts: McpConnectOpts,
+      attempt: AbortController,
+      initial?: AbortController,
+    ): Promise<McpConnectOutcome> => {
       // A restart or unlock supersedes queued work and preflight too, before
       // there is a transport in the manager for disconnect() to cancel.
       if (!initial) cancelInitial(serverName)
-      const signal = initial ? AbortSignal.any([initial.signal, lifecycle.signal]) : lifecycle.signal
+      // A sign-in is for the server and URL, not for one version of the entry:
+      // an edit does not end it, and the connect that follows joins it.
+      const signInSignal = initial ? AbortSignal.any([initial.signal, lifecycle.signal]) : lifecycle.signal
+      const signal = AbortSignal.any([signInSignal, attempt.signal])
       if (signal.aborted) return stopped
       const serverCfg = freshConfig.mcp?.servers?.find(s => s.name === serverName)
       if (!serverCfg) throw new Error(`Server "${serverName}" not found.`)
+      lastAttempted.set(serverName, structuredClone(serverCfg))
 
       const registrations = this.getMcpRegistrations()
       const registration = registrations.find(r => r.name === serverCfg.name)
@@ -739,7 +785,7 @@ export class AgentRuntimeBuilder {
             signIns,
             inFlight: signInsByServer,
             restoreState: connectOpts.outsideTurn === true,
-            signal,
+            signal: signInSignal,
           })
         }
       } else if (this.podmanService && willContainerize) {
@@ -869,35 +915,46 @@ export class AgentRuntimeBuilder {
     }
 
     // --- Live MCP reconcile ----------------------------------------------------
-    // Connect servers newly added to the config and disconnect removed ones
-    // WITHOUT restarting the agent. The
-    // host's onConfigChanged drives it for both an agent's sys_update_config and
-    // the daemon's config writes. `previousReconciled` is the diff's "before"
-    // side: the workspace already holds the new config when either fires.
-    let previousReconciled: AgentConfig = config
-    const reconcile = async (nextConfig: AgentConfig): Promise<void> => {
-      if (signal.aborted) return
-      const prev = previousReconciled
-      previousReconciled = nextConfig
-      const { added, removed } = diffMcpServerNames(prev, nextConfig)
-      for (const name of removed) cancelInitial(name)
-      if (added.length === 0 && removed.length === 0) return
-
-      const registeredNames = new Set(this.getMcpRegistrations().map(r => r.name))
-      for (const name of added) {
-        if (signal.aborted) return
-        const serverCfg = nextConfig.mcp?.servers?.find(s => s.name === name)
-        if (!serverCfg) continue
-        // Same skip rule as the start-up connect loop.
-        if (!registeredNames.has(name) && !serverCfg.source) {
-          console.log(`[AgentRuntimeBuilder][MCP] Reconcile: skipping "${name}" — not registered in Settings`)
+    // Without restarting the agent. First, at each save: end every server that
+    // left the config or whose entry changed. This does not wait for another
+    // server's slow connect, nor depend on whether the new entry can start.
+    // Then, one at a time: connect each server with no record.
+    const closing = new Map<string, Promise<void>>()
+    const endChanged = (config: AgentConfig): McpServerConfig[] => {
+      const { connect, remove } = planMcpReconcile(config, lastAttempted, this.getMcpRegistrations())
+      const edited = connect.map(s => s.name).filter(name => lastAttempted.has(name))
+      for (const name of [...remove, ...edited]) {
+        cancelConnects(name)
+        // The connect below goes by the record, also when a later save restores the old entry.
+        lastAttempted.delete(name)
+        deferredSignIns.delete(name)
+        // A removed server's tools stop reaching the model. An edited one keeps
+        // them: a call meanwhile says why the server is not connected.
+        if (remove.includes(name)) {
+          for (const tool of registry.getAll()) {
+            if (tool instanceof McpTool && tool.getServerName() === name) registry.unregister(tool.name)
+          }
+        }
+        const closed = Promise.all([closing.get(name), manager.disconnect(name)]).then(
+          () => { console.log(`[AgentRuntimeBuilder][MCP] Reconcile: disconnected "${name}" (${remove.includes(name) ? 'removed from' : 'edited in'} config)`) },
+          (err) => { console.warn(`[AgentRuntimeBuilder][MCP] Reconcile: disconnect failed for "${name}":`, err instanceof Error ? err.message : err) },
+        ).finally(() => { if (closing.get(name) === closed) closing.delete(name) })
+        closing.set(name, closed)
+      }
+      return connect
+    }
+    const connectChanged = async (): Promise<void> => {
+      while (!signal.aborted) {
+        // The config now, before each connect: a server edited or removed during the previous one is up to date.
+        const nextConfig = workspace.getAgentConfig()
+        const [serverCfg] = endChanged(nextConfig)
+        if (!serverCfg) return
+        const name = serverCfg.name
+        const old = closing.get(name)
+        if (old) {
+          await old
           continue
         }
-        // mcp_install writes the server into the file and connects it itself;
-        // the next config change then lists it as added. Reconnecting a live
-        // server would only drop its tools for the length of a restart.
-        const live = manager.getServerState(name)?.status
-        if (live === 'connected' || live === 'connecting') continue
         try {
           // Interactive only while a turn runs (the agent's own
           // sys_update_config). A daemon config write to an idle or off agent
@@ -923,22 +980,12 @@ export class AgentRuntimeBuilder {
           if (!(err instanceof ComputeUnavailableError)) manager.markFailed(serverCfg, message)
         }
       }
-
-      for (const name of removed) {
-        if (signal.aborted) return
-        try {
-          await manager.disconnect(name)
-        } catch (err) {
-          console.warn(`[AgentRuntimeBuilder][MCP] Reconcile: disconnect failed for "${name}":`, err instanceof Error ? err.message : err)
-        }
-        deferredSignIns.delete(name)
-        // The removed server's tools stop reaching the model.
-        const toolPrefix = `mcp_${name}_`
-        for (const tool of registry.getAll()) {
-          if (tool.name.startsWith(toolPrefix)) registry.unregister(tool.name)
-        }
-        console.log(`[AgentRuntimeBuilder][MCP] Reconcile: disconnected "${name}" (removed from config)`)
-      }
+    }
+    const reconcileQueue = serialQueue()
+    const reconcile = async (): Promise<void> => {
+      if (signal.aborted) return
+      endChanged(workspace.getAgentConfig())
+      await Promise.all([...closing.values(), reconcileQueue.run(connectChanged)])
     }
 
     const connectCurrent = (serverName: string, reason: string, opts: McpConnectOpts): Promise<McpConnectOutcome> =>
@@ -1064,7 +1111,8 @@ export class AgentRuntimeBuilder {
       return connectCurrent(serverName, 'Agent reconnect', { interactive: true })
     }))
     registry.register(new McpUninstallTool((serverName) => {
-      cancelInitial(serverName)
+      cancelConnects(serverName)
+      lastAttempted.delete(serverName)
       manager.disconnect(serverName).catch(() => {})
     }))
 
@@ -1075,12 +1123,12 @@ export class AgentRuntimeBuilder {
 
       // Only missing registrations disable declarations. A queued, failed
       // or slow connection must not persistently turn its tools off.
-      const eligible = config.mcp.servers.filter(server => registrations.has(server.name) || server.source)
+      const eligible = config.mcp.servers.filter(server => isRoutableMcpServer(server, [...registrations.values()]))
       const attempted = new Set(eligible.map(server => server.name))
       const disabled = new Set<string>()
       for (const declaration of config.tools) {
         if (!declaration.name.startsWith('mcp_')) continue
-        const serverName = config.mcp.servers.find(server => declaration.name.startsWith(`mcp_${server.name}_`))?.name
+        const serverName = mcpToolServer(declaration.name, config.mcp.servers)
         if (serverName && !attempted.has(serverName) && declaration.enabled) {
           declaration.enabled = false
           disabled.add(declaration.name)
@@ -1099,6 +1147,8 @@ export class AgentRuntimeBuilder {
       const connections = eligible.map(server => {
         const pending = new AbortController()
         initialConnections.set(server.name, pending)
+        // Recorded when queued, so a save during start-up does not connect it twice.
+        lastAttempted.set(server.name, structuredClone(server))
         const connect = async () => {
           if (pending.signal.aborted) return
           try {

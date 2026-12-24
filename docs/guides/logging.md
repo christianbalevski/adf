@@ -169,7 +169,7 @@ Like other [`sys_update_config`](tools.md#sys_update_config) writes, `logging.*`
 
 ### Anti-Recursion
 
-Log entries produced by the `on_logs` trigger handler itself do **not** re-fire the trigger. This prevents infinite loops.
+The entries the runtime writes about an `on_logs` dispatch (its lambda or command completed, failed, was dropped or refused) do **not** re-fire the trigger, for any target. Entries your lambda causes through other calls, such as `sys_lambda`, do: filter by `level`, `origin` or `event` so it doesn't set itself off. While the agent is stopping, entries are still written but `on_logs` does not fire.
 
 ### Filter Fields
 

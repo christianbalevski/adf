@@ -1,5 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { AgentConfig, McpServerConfig, McpToolInfo, ToolDeclaration } from '../../shared/types/adf-v02.types'
+import type { McpServerRegistration } from '../../shared/types/ipc.types'
+import { mcpToolServer, pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
 import { McpTool } from '../tools/mcp-tool'
 import type { ToolRegistry } from '../tools/tool-registry'
 import type { McpClientManager } from './mcp-client-manager'
@@ -12,23 +14,48 @@ function stableStringify(value: unknown): string {
 }
 
 /**
- * Diff two agent configs by MCP server NAME.
- *
- * Pure helper (no side effects) so it can be unit-tested in isolation. Drives
- * the live foreground reconcile: `added` servers get connected, `removed`
- * servers get disconnected; servers present in both are left untouched (no
- * needless reconnect). Executable-identity changes on an unchanged name are out
- * of scope — this only reports set membership by name.
+ * Fields of a server entry that do not decide how it connects: the runtime
+ * writes available_tools and env_schema after discovery, env_keys and
+ * restricted gate tools and credentials. A changed credential value lives in
+ * the keystore and still needs mcp_restart.
  */
-export function diffMcpServerNames(
-  previous: AgentConfig,
-  next: AgentConfig
-): { added: string[]; removed: string[] } {
-  const prevNames = new Set((previous.mcp?.servers ?? []).map((s) => s.name))
-  const nextNames = new Set((next.mcp?.servers ?? []).map((s) => s.name))
-  const added = [...nextNames].filter((name) => !prevNames.has(name))
-  const removed = [...prevNames].filter((name) => !nextNames.has(name))
-  return { added, removed }
+const NOT_CONNECTION_FIELDS = ['available_tools', 'env_schema', 'env_keys', 'restricted'] as const
+
+/** What a connect uses from `entry`: pinned to the Settings registration when there is one. */
+function connectionView(entry: McpServerConfig, registration: McpServerRegistration | undefined): Record<string, unknown> {
+  const used = { ...(registration ? pinServerConfigToRegistration(entry, registration) : entry) } as Record<string, unknown>
+  for (const field of NOT_CONNECTION_FIELDS) delete used[field]
+  for (const key of Object.keys(used)) if (used[key] === undefined) delete used[key]
+  return used
+}
+
+/** The one skip rule: a host can route a server registered in Settings or one with a `source`. */
+export function isRoutableMcpServer(server: McpServerConfig, registrations: readonly McpServerRegistration[]): boolean {
+  return !!server.source || registrations.some(r => r.name === server.name)
+}
+
+/**
+ * What a save does to the MCP servers. `lastAttempted` holds the entry each
+ * server was last connected or tried with: connect each routable server with
+ * no record, or with one that differs from its entry as a connect would use
+ * it; remove (and forget) each record whose server left the config.
+ */
+export function planMcpReconcile(
+  config: AgentConfig,
+  lastAttempted: Map<string, McpServerConfig>,
+  registrations: readonly McpServerRegistration[],
+): { connect: McpServerConfig[]; remove: string[] } {
+  const servers = config.mcp?.servers ?? []
+  const remove = [...lastAttempted.keys()].filter(name => !servers.some(s => s.name === name))
+  for (const name of remove) lastAttempted.delete(name)
+  const connect = servers.filter(entry => {
+    if (!isRoutableMcpServer(entry, registrations)) return false
+    const attempted = lastAttempted.get(entry.name)
+    if (!attempted) return true
+    const registration = registrations.find(r => r.name === entry.name)
+    return !isDeepStrictEqual(connectionView(attempted, registration), connectionView(entry, registration))
+  })
+  return { connect, remove }
 }
 
 export function hashMcpToolInfo(tool: McpToolInfo): string {
@@ -152,7 +179,7 @@ export function syncDiscoveredMcpTools(
   manager: McpClientManager
 ): boolean {
   const restrictNew = config.mcp?.new_tools_restricted !== false
-  const toolPrefix = `mcp_${serverCfg.name}_`
+  const servers = [serverCfg, ...(config.mcp?.servers ?? [])]
   const discoveredNames = new Set<string>()
   // Match findIndex semantics for duplicates: the first declaration owns
   // the approval decision. Also index new entries in this discovery batch.
@@ -188,7 +215,7 @@ export function syncDiscoveredMcpTools(
 
   for (let i = 0; i < config.tools.length; i++) {
     const declaration = config.tools[i]
-    if (!declaration.name.startsWith(toolPrefix)) continue
+    if (mcpToolServer(declaration.name, servers) !== serverCfg.name) continue
     if (discoveredNames.has(declaration.name)) continue
     if (declaration.mcp_tool_status === 'removed' && !declaration.enabled && !declaration.visible) continue
     config.tools[i] = {
