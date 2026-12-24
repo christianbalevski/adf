@@ -15,10 +15,9 @@ import {
  * saves nothing. Native message boxes on the boot window, like the other boot
  * dialogs (showWindowlessMessageBox).
  *
- * Without a usable keychain the user either sets one up and retries, or
- * explicitly agrees, after a warning and a checkbox, to store every Studio
- * secret unencrypted. Secrets found stored unencrypted with no saved choice
- * get the same question, with Encrypt with Keychain when it works.
+ * Asked only about secrets an older Studio stored unencrypted with no saved
+ * choice: encrypt them with the keychain (retry until it works), or
+ * explicitly agree, after a warning and a checkbox, to keep them unencrypted.
  */
 
 export type LaunchOutcome = 'continue' | 'quit'
@@ -27,8 +26,6 @@ type Action = 'retry' | 'encrypt' | 'plaintext' | 'continue' | 'quit'
 
 export interface SecretStorageLaunchDeps {
   settingsPath: string
-  /** Studio itself saves secrets in this mode (Inside Studio). Local mode only asks about unencrypted ones. */
-  writesSecrets: boolean
   platform: NodeJS.Platform
   keyring: () => boolean
   cipher: SecretCipher
@@ -68,36 +65,22 @@ function plural(n: number, one: string, many: string): string {
 export function choiceDialog(choice: LaunchChoice, platform: NodeJS.Platform): { options: MessageBoxOptions; actions: Action[] } {
   const guidance = keyringGuidance(platform)
   const canContinue = !choice.keyringAvailable && choice.keyringChosenBefore
-  let message: string
+  const n = choice.plaintextSecrets
+  const message = `${n} ADF Studio ${plural(n, 'secret is', 'secrets are')} stored unencrypted`
+  const found = `${plural(n, 'One of the secrets', `${n} of the secrets`)} Studio keeps (${SECRETS}) ${plural(n, 'was', 'were')} saved as plain text in adf-settings.json, because no system keychain was available then.`
   let detail: string
   const buttons: Array<[string, Action]> = []
-  if (choice.reason === 'plaintext-found') {
-    const n = choice.plaintextSecrets
-    message = `${n} ADF Studio ${plural(n, 'secret is', 'secrets are')} stored unencrypted`
-    const found = `${plural(n, 'One of the secrets', `${n} of the secrets`)} Studio keeps (${SECRETS}) ${plural(n, 'was', 'were')} saved as plain text in adf-settings.json, because no system keychain was available then.`
-    if (choice.keyringAvailable) {
-      detail = `${found} The keychain is available now.\n\n` +
-        'Encrypt with Keychain encrypts each value, checks it, and saves them in one step. Your owner and runtime identity stay the same.\n\n' +
-        'Or keep storing secrets unencrypted on this computer.'
-      buttons.push(['Encrypt with Keychain', 'encrypt'], ['Keep Unencrypted…', 'plaintext'])
-    } else {
-      detail = `${found} The system keychain is not available now either.\n\n${guidance}\n\n` +
-        'Retry once it works to encrypt them, or keep storing secrets unencrypted on this computer.'
-      buttons.push(['Retry', 'retry'])
-      if (canContinue) buttons.push(['Continue Without Keychain', 'continue'])
-      buttons.push(['Keep Unencrypted…', 'plaintext'])
-    }
-  } else if (canContinue) {
-    message = 'ADF Studio cannot use your system keychain'
-    detail = `${SECRETS[0].toUpperCase()}${SECRETS.slice(1)} are encrypted with the system keychain, which Studio cannot use right now. ` +
-      'They are kept as they are. Without the keychain, Studio cannot read them or save new secrets.\n\n' +
-      `${guidance}\n\nOr store new secrets unencrypted on this computer.`
-    buttons.push(['Retry', 'retry'], ['Continue Without Keychain', 'continue'], ['Store Unencrypted…', 'plaintext'])
+  if (choice.keyringAvailable) {
+    detail = `${found} The keychain is available now.\n\n` +
+      'Encrypt with Keychain encrypts each value, checks it, and saves them in one step. Your owner and runtime identity stay the same.\n\n' +
+      'Or keep storing secrets unencrypted on this computer.'
+    buttons.push(['Encrypt with Keychain', 'encrypt'], ['Keep Unencrypted…', 'plaintext'])
   } else {
-    message = 'ADF Studio cannot use your system keychain'
-    detail = `Studio keeps ${SECRETS} encrypted with the system keychain. It cannot use the keychain right now, and nothing has been saved yet.\n\n` +
-      `${guidance}\n\nOr store these secrets unencrypted on this computer.`
-    buttons.push(['Retry', 'retry'], ['Store Unencrypted…', 'plaintext'])
+    detail = `${found} The system keychain is not available now either.\n\n${guidance}\n\n` +
+      'Retry once it works to encrypt them, or keep storing secrets unencrypted on this computer.'
+    buttons.push(['Retry', 'retry'])
+    if (canContinue) buttons.push(['Continue Without Keychain', 'continue'])
+    buttons.push(['Keep Unencrypted…', 'plaintext'])
   }
   buttons.push(['Quit', 'quit'])
   return {
@@ -139,7 +122,7 @@ function readSettingsObject(path: string): Record<string, unknown> {
     const data = JSON.parse(readFileSync(path, 'utf-8')) as unknown
     return data && typeof data === 'object' && !Array.isArray(data) ? data as Record<string, unknown> : {}
   } catch {
-    // Missing or unreadable: SettingsService reports (and quarantines) it. Nothing is stored to ask about.
+    // Missing or unreadable: the daemon reports it. Nothing is stored to ask about.
     return {}
   }
 }
@@ -156,9 +139,9 @@ export async function settleSecretStorageAtLaunch(deps: SecretStorageLaunchDeps)
   const chooseKeyring = deps.chooseKeyring ?? chooseKeyringStorage
   const choosePlaintext = deps.choosePlaintext ?? ((path: string) => choosePlaintextStorage(path))
   for (;;) {
-    const choice = launchChoice(readSettingsObject(deps.settingsPath), deps.keyring(), { writesSecrets: deps.writesSecrets })
+    const choice = launchChoice(readSettingsObject(deps.settingsPath), deps.keyring())
     if (!choice) return 'continue'
-    deps.log(`[SecretStorage] Asking how to store secrets (${choice.reason}, keychain ${choice.keyringAvailable ? 'available' : 'unavailable'}, ${choice.plaintextSecrets} stored unencrypted)`)
+    deps.log(`[SecretStorage] Asking how to store secrets (keychain ${choice.keyringAvailable ? 'available' : 'unavailable'}, ${choice.plaintextSecrets} stored unencrypted)`)
     const { options, actions } = choiceDialog(choice, deps.platform)
     const action = actions[(await deps.ask(options)).response] ?? 'quit'
     if (action === 'quit') {
@@ -166,7 +149,7 @@ export async function settleSecretStorageAtLaunch(deps: SecretStorageLaunchDeps)
       return 'quit'
     }
     if (action === 'continue') {
-      deps.log('[SecretStorage] Continuing without the keychain: secrets are kept as they are and no new secret is saved')
+      deps.log('[SecretStorage] Continuing without the keychain: secrets are kept as they are')
       return 'continue'
     }
     if (action === 'retry') continue

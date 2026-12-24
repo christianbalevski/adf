@@ -2,6 +2,8 @@
 
 **Status: Windows run of 2026-10-14, branch `ws/w5-b` at `949830a1`. W5-B stays open:** of its acceptance items (tracker §4) the macOS arm64 and Linux AppImage packaged smoke, the 24 h soak, the macOS keychain prompts (K11) and a Defender check are not met; see "W5-B acceptance".
 
+**Status 2026-12-23**: the embedded backend is removed. The owner decided that on months of daily use of the daemon only, not on this soak. The runs below are the record of the 0.8.0-daemon.N builds, which still had both backends.
+
 ## Summary
 
 | Check | Result |
@@ -150,16 +152,20 @@ Checks on this build:
 
 1. Keep the v0.7.8 release installer (`ADF-Studio-Setup-0.7.8.exe` from the GitHub release) for the way back. NSIS installs over the existing install in place.
 2. Quit Studio and stop any running daemon (`adf daemon stop`, or quit Studio with "Keep the daemon running when Studio quits" off). A daemon left running is `ADF Studio.exe` from the install folder and keeps `better_sqlite3.node` open, so the installer cannot replace it.
-3. Run the installer. Start Studio, open Settings → Backend → Local daemon, and confirm the switch (the handover moves client settings, ChatGPT/Grok sessions, MCP sign-ins and the runtime identity entry).
+3. Run the installer and start Studio. The first launch moves client settings, ChatGPT/Grok sessions, MCP sign-ins and the runtime identity entry to the daemon. (In 0.8.0-daemon.1 this was a choice: Settings → Backend → Local daemon.)
 4. Turn off Settings → Privacy → "Check for updates" while running a pre-release build, so a GitHub release is not offered over it.
 
 A local watchdog that looks for Studio by process name (`ADF Studio`) also matches the daemon, which is `ADF Studio.exe` too, so it does not notice a dead Studio while the daemon runs.
 
 ### Way back
 
+A build without the embedded backend cannot move the sign-ins back itself. Install 0.8.x first, choose Inside Studio (legacy) there, then install 0.7.x; the steps are in the guide, [Upgrading from 0.7.x](../guides/studio-backend.md#upgrading-from-07x). Without 0.8.x, install 0.7.x and sign in again.
+
+The steps for the 0.8.0-daemon.N builds were:
+
 1. Settings → Backend → Embedded, then restart Studio as asked.
 2. After the restart, check the handover summary: no item may be pending. A pending item means a credential is still with the daemon. Fix what it names and restart again before going on.
 3. Stop the daemon: `adf daemon stop`.
 4. Reinstall the v0.7.8 release.
 
-Do not use `ADF_STUDIO_BACKEND=embedded` as the way back. It starts Studio embedded without running the handover, so credentials moved to the daemon stay there.
+`ADF_STUDIO_BACKEND=embedded` was never the way back: in those builds it started Studio embedded without running the handover, so credentials moved to the daemon stayed there. Since 2026-12-23 Studio ignores the variable.

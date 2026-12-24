@@ -48,7 +48,7 @@ describe('ChannelAdapterManager with an adapter that connects after start() retu
     adapter.current = 'connected'
     expect(manager.isConnected('late')).toBe(true)
     expect(manager.getStatus('late')).toBe('connected')
-    expect(manager.getState('late')?.status).toBe('connected')
+    expect(manager.getStates().find((s) => s.type === 'late')?.status).toBe('connected')
     expect(changes.at(-1)).toBe('connected')
   })
 })

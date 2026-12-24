@@ -94,11 +94,11 @@ adf chat agent-1 "hello"
 adf events agent-1
 ```
 
-Daemon: `adf daemon status | stop | restart | logs -f | token`. On current
-`main`, Studio in Local mode and the CLI share one daemon, settings and owner
-identity, and can run side by side. With Inside Studio (legacy), `adf`
-refuses to start a daemon on the same settings while Studio runs; switch
-Studio to Local mode or quit it first.
+Daemon: `adf daemon status | stop | restart | logs -f | token`. Studio
+and the CLI share one daemon, settings and owner identity, and can run side by
+side. Next to an ADF Studio 0.8 or older that runs its agents itself, `adf`
+refuses to start a daemon on the same settings; update or quit that Studio
+first.
 
 ## Docs
 

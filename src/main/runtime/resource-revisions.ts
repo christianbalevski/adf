@@ -22,8 +22,7 @@
  *
  * Writer: who made the change a new revision records. A write that knows its
  * origin runs inside runAsWriter (daemon routes: the client session or the
- * CLI; embedded Studio: its own window); a change detected without one is the
- * agent's.
+ * CLI); a change detected without one is the agent's.
  */
 import { createHash } from 'node:crypto'
 import type { ResourceWriter } from '../../shared/types/resource-revision.types'
@@ -48,7 +47,7 @@ export interface RevisionedWorkspace {
   readFileBuffer(path: string): Buffer | null
 }
 
-export const AGENT_WRITER: ResourceWriter = Object.freeze({ kind: 'agent' }) as ResourceWriter
+const AGENT_WRITER: ResourceWriter = Object.freeze({ kind: 'agent' }) as ResourceWriter
 
 let lastRevision = 0
 
@@ -82,10 +81,9 @@ export function currentResourceWriter(): ResourceWriter {
 
 /**
  * The execution-context source (`withSource`) of a write through the daemon
- * API. A write from Studio's client session is Studio's, as in embedded mode
- * (`system:studio`: file-change triggers and lambdas see the same origin);
- * every other API writer (the terminal app, the CLI, scripts) stays
- * `system:runtime-api`.
+ * API: `system:studio` for a write from Studio's client session (file-change
+ * triggers and lambdas match on it), `system:runtime-api` for every other API
+ * writer (the terminal app, the CLI, scripts).
  */
 export function apiWriteSource(): string {
   const writer = currentResourceWriter()
@@ -96,10 +94,9 @@ let apiWriteDepth = 0
 
 /**
  * Run `fn` (synchronously) as a write through the daemon API, with its
- * source (`apiWriteSource`). A Studio write here is `system:studio` as in
- * embedded mode, but unlike embedded Studio's own write it still raises
- * `file_updated`: other clients follow it, and the daemon skips the writing
- * session (assemble-agent.ts reads `inApiWrite`).
+ * source (`apiWriteSource`). A Studio write here raises `file_updated`: other
+ * clients follow it, and the daemon skips the writing session
+ * (assemble-agent.ts reads `inApiWrite`).
  */
 export function runAsApiWrite<T>(agentId: string | undefined, fn: () => T): T {
   apiWriteDepth++

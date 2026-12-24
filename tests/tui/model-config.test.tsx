@@ -55,6 +55,14 @@ describe('model helpers', () => {
       { id: 'nokey', name: 'Nokey', type: 'anthropic', hasApiKey: false, baseUrl: 'https://api.example' },
     ], { chatgpt: { authenticated: false } } as never)
     expect(providers.map(p => [p.id, p.access, p.ready])).toEqual([['or', 'key set', true], ['sub', 'not signed in (/login)', false], ['nokey', 'no key', false]])
+    // A stored key that is not there (field absent from older daemons); local presets run without one.
+    expect(providerChoices([
+      { id: 'gone', type: 'openai-compatible', preset: 'groq', hasApiKey: false, apiKeyStatus: 'missing' },
+      { id: 'locked', type: 'openai-compatible', baseUrl: 'http://127.0.0.1:9/v1', hasApiKey: false, apiKeyStatus: 'unavailable' },
+      { id: 'ollama', type: 'openai-compatible', preset: 'ollama', baseUrl: 'http://localhost:11434/v1', hasApiKey: false, apiKeyStatus: 'missing' },
+    ], null as never).map(p => [p.id, p.access, p.ready])).toEqual([
+      ['gone', 'key missing: add it again (/provider)', false], ['locked', 'key unreadable: unlock the keychain', false], ['ollama', 'local', true],
+    ])
     expect(modelIds(['a', { id: 'b' }, { name: 'c' }, 7])).toEqual(['a', 'b', 'c'])
     // Model ids contain '/' too: the prefix is a provider only when it names one.
     expect(parseModelArg('or/z-ai/glm-5', providers)).toEqual({ provider: 'or', model: 'z-ai/glm-5' })

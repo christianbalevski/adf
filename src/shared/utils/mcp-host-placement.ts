@@ -13,6 +13,7 @@ import { registrationSourceIdentity } from './mcp-config'
 
 /** The runtime's host settings (settings.compute). */
 export interface RuntimeHostApproval {
+  isolatedWorkspace?: boolean
   hostAccessEnabled: boolean
   hostApproved: string[]
   hostApprovedSources?: Record<string, string>
@@ -50,7 +51,7 @@ export function agentServerPlacement(
   agent: { compute?: { enabled?: boolean; host_access?: boolean } },
   runtime: RuntimeHostApproval,
 ): { choice: McpLocation; runsOn: McpLocation; gap: HostApprovalGap } {
-  const isolated = agent.compute?.enabled === true
+  const isolated = runtime.isolatedWorkspace ?? (agent.compute?.enabled === true)
   const location = server.run_location ?? (server.host_requested ? 'host' : undefined)
   const container: McpLocation = location === 'shared' || !isolated ? 'Shared' : 'Isolated'
   if (runtime.mcpOnHost === true && runtime.hostAccessEnabled && !isolated && location !== 'shared') {

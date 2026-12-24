@@ -147,6 +147,7 @@ export class DaemonAgentFactory {
   }) {
     // Resolve the Documents folder now, so defaultDirectory has it by the first request.
     void documentsDir()
+    deps.runtime.setChildTemplatePath(() => this.templatesService().childTemplatePath())
   }
 
   /** Studio's templates service, over the same `<userData>/templates` folder. */
@@ -165,9 +166,8 @@ export class DaemonAgentFactory {
   }
 
   /**
-   * Watch the templates folder, as Studio does from boot: a template added,
-   * changed or removed outside the routes (a file copied in, Studio's own
-   * writes in embedded mode) reaches clients as `templates`. Stopped on
+   * Watch the templates folder: a template added, changed or removed outside
+   * the routes (a file copied in) reaches clients as `templates`. Stopped on
    * shutdown (stopTemplatesWatcher).
    */
   startTemplatesWatcher(): void {
@@ -183,9 +183,8 @@ export class DaemonAgentFactory {
    * dialog shows (provider usability through the automatic provider check),
    * built for a template opened as a temporary workspace. While the owner
    * identity is not ready the answer is `needsReview: false` with
-   * `identityReady: false`, as embedded Studio answers when it cannot build
-   * the review; accepting and creating from the template still refuse with
-   * identity_not_ready.
+   * `identityReady: false`; accepting and creating from the template still
+   * refuse with identity_not_ready.
    */
   async templateReview(id: string): Promise<{ needsReview: boolean; reviewed: boolean; summary?: AgentConfigSummary; identityReady?: false; message?: string }> {
     if (!this.identityReady()) {
@@ -273,9 +272,9 @@ export class DaemonAgentFactory {
   }
 
   /**
-   * Instantiable templates. As embedded Studio, without the owner identity
-   * too: shipped templates are then written without an owner, and an agent
-   * made from one is made as create() makes it without identity.
+   * Instantiable templates. Works without the owner identity too: shipped
+   * templates are then written without an owner, and an agent made from one
+   * is made as create() makes it without identity.
    */
   listTemplates(): AgentTemplateListResult {
     return this.templatesService().list()
@@ -297,7 +296,7 @@ export class DaemonAgentFactory {
 
     // --- input ---
     const typedName = typeof input.name === 'string' ? input.name.trim() : ''
-    // Embedded Studio's rule (no length limit), plus no Windows device name (shared/utils/agent-file-name.ts).
+    // No length limit; no Windows device name (shared/utils/agent-file-name.ts).
     const nameProblem = typedName ? agentFileNameProblem(typedName) : null
     if (nameProblem) {
       throw new AgentCreateError('bad_request', `name must be a file name: ${nameProblem === 'Name contains characters not allowed in file names.' ? 'none of < > : " / \\ | ? * or control characters, not ending in a dot or space.' : nameProblem}`, 400)

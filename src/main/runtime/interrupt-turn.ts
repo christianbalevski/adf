@@ -1,8 +1,7 @@
 /**
  * The turn interrupt: end one loop's running turn and leave its executor idle
- * and still accepting work. One implementation for every client: the daemon's
- * POST /agents/:id/interrupt (terminal app Esc, `adf interrupt`, Studio on the
- * daemon) and embedded Studio's AGENT_INTERRUPT.
+ * and still accepting work. One implementation for every client, behind
+ * POST /agents/:id/interrupt (terminal app Esc, `adf interrupt`, Studio).
  *
  * What the executor does with it (AgentExecutor.endTurnAndSetState, reason
  * 'interrupt'): the provider request is cancelled, running tools get the abort

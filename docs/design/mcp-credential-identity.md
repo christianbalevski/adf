@@ -102,6 +102,8 @@ File credentials inherit the existing envelope model wholesale:
 
 ### D-G: Daemon runtime keyslot (Phase C — implemented)
 
+**2026-12-23**: only a Studio that ran agents itself (0.7.x, 0.8.x set to Inside Studio) does step 2's wrapping; that backend is removed, and with it `ensureTrustedDaemonSlots`. The slots it added keep working. The daemon can hold the owner key now, and an agent it opened once with that key gets a runtime slot for `runtime-enc-key`, trusted or not. Trusting the key opens nothing more, and step 4's "open the agent in Studio once" no longer helps. Current behaviour: [daemon-backend.md](daemon-backend.md) §5.3 "Fallback" and [Security and Identity](../guides/security-and-identity.md#headless-daemons-and-the-credentials-envelope). The text below is the original record.
+
 The daemon has no safeStorage, so its envelope key is a file, and trust is explicit:
 
 1. **Daemon keypair**: on boot the daemon ensures an X25519 keypair at `<settings dir>/runtime-enc-key` (0600 JSON; shareable public half in `runtime-enc-key.pub`) and logs the public key. The key is minted once and never silently replaced — a corrupt key file throws with recovery instructions rather than re-minting, since a fresh key would orphan every slot wrapped to the old one (`daemon-enc-key.ts`).

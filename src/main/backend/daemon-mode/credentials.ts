@@ -15,7 +15,7 @@ export interface StudioTokenSource {
   localProof?(path: string): Record<string, string>
 }
 
-export function studioDaemonCredentials(source: StudioTokenSource): DaemonCredentials {
+function studioDaemonCredentials(source: StudioTokenSource): DaemonCredentials {
   return {
     token: () => source.token(),
     ...(source.refresh ? { refresh: () => source.refresh!() } : {}),

@@ -69,9 +69,10 @@ export function registerIdentityImportRoutes(server: FastifyInstance, ctx: Daemo
     }
 
     return serialized(async () => {
-      // Embedded Studio on these settings holds its own copy of the owner and
-      // runtime identity in memory: a switch under it would be undone or
-      // half-applied by its next write. Refuse, and say what to do.
+      // An older Studio (0.8.x) running agents on these settings holds its own
+      // copy of the owner and runtime identity in memory: a switch under it
+      // would be undone or half-applied by its next write. Refuse, and say
+      // what to do.
       const settingsPath = ctx.options.settingsStore?.filePath ?? null
       const studio = settingsPath ? await embeddedStudioOn(settingsPath) : null
       if (studio) {
@@ -179,7 +180,7 @@ export function requireLocalProof(request: FastifyRequest, reply: FastifyReply, 
   return false
 }
 
-/** A live embedded-mode Studio (runtime host registry) on `settingsPath`, other than this process. */
+/** A live older Studio that runs agents itself (runtime host registry) on `settingsPath`. */
 async function embeddedStudioOn(settingsPath: string): Promise<LiveRuntimeHost | null> {
   const target = canonicalSettingsPath(settingsPath)
   try {

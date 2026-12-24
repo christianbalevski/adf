@@ -16,28 +16,14 @@ import type { LLMResponse } from '../src/shared/types/provider.types'
 import type { AgentConfig } from '../src/shared/types/adf-v02.types'
 
 /**
- * Parity scenario "mesh-triggered turn" (tracker W1-B acceptance; stub for the
- * W5-A parity harness). Two daemon-built agents in one runtime: agent-1 sends
- * agent-2 a message from a chat turn; agent-2 (messaging mode respond_only,
- * on_inbox on) wakes on it and replies. The same scenario runs against the
- * registration Studio's background host performs (registerAgent with the
- * executor's isMessageTriggered) and the daemon's (registerServableAgent), and
- * the observable results must match.
+ * Scenario "mesh-triggered turn" (tracker W1-B acceptance). Two daemon-built
+ * agents in one runtime: agent-1 sends agent-2 a message from a chat turn;
+ * agent-2 (messaging mode respond_only, on_inbox on) wakes on it and replies.
  */
 
-type Register = (mesh: MeshManager, filePath: string, config: AgentConfig, agent: AssembledAgent<'daemon'>) => void
-
-const studioBackgroundRegistration: Register = (mesh, filePath, config, agent) => {
-  mesh.registerAgent(
-    filePath, config, agent.registry, agent.workspace, agent.session, agent.triggerEvaluator, false,
-    () => agent.executor.isMessageTriggered,
-    agent.executor, agent.adfCallHandler, agent.codeSandboxService,
-  )
-}
-
-const daemonRegistration: Register = (mesh, filePath, config, agent) => {
+function daemonRegistration(mesh: MeshManager, filePath: string, config: AgentConfig, agent: AssembledAgent<'daemon'>): void {
   mesh.registerServableAgent(
-    filePath, config, agent.registry, agent.workspace, agent.session,
+    filePath, config, agent.registry, agent.workspace,
     agent.executor, agent.adfCallHandler, agent.codeSandboxService, agent.triggerEvaluator,
   )
 }
@@ -98,8 +84,8 @@ interface ScenarioResult {
   agent1Inbox: string[]
   agent2Inbox: string[]
   agent2Turns: number
-  agent1SendResults: string[]
-  agent2SendResults: string[]
+  agent1SendResults: boolean[]
+  agent2SendResults: boolean[]
   busRegistrations: string[]
   outbox1: string[]
   outbox2: string[]
@@ -111,7 +97,7 @@ afterEach(async () => {
   clearAllUmbilicalBuses()
 })
 
-async function runMeshTurnScenario(register: Register): Promise<ScenarioResult> {
+async function runMeshTurnScenario(): Promise<ScenarioResult> {
   const dir = mkdtempSync(join(tmpdir(), 'adf-mesh-parity-'))
   const mesh = new MeshManager([dir])
   mesh.enableMesh()
@@ -131,8 +117,8 @@ async function runMeshTurnScenario(register: Register): Promise<ScenarioResult> 
     await a1.agent.disposeAsync()
     await a2.agent.disposeAsync()
   })
-  register(mesh, a1.filePath, a1.config, a1.agent)
-  register(mesh, a2.filePath, a2.config, a2.agent)
+  daemonRegistration(mesh, a1.filePath, a1.config, a1.agent)
+  daemonRegistration(mesh, a2.filePath, a2.config, a2.agent)
 
   await a1.agent.dispatch(createDispatch(
     createEvent({
@@ -159,24 +145,21 @@ async function runMeshTurnScenario(register: Register): Promise<ScenarioResult> 
   }
 }
 
-describe('parity scenario: mesh-triggered turn between agent-1 and agent-2', () => {
-  it('behaves the same under the daemon registration as under Studio background registration', async () => {
-    const studio = await runMeshTurnScenario(studioBackgroundRegistration)
-    const daemon = await runMeshTurnScenario(daemonRegistration)
+describe('mesh-triggered turn between agent-1 and agent-2', () => {
+  it('delivers the message, wakes the recipient and delivers its reply', async () => {
+    const result = await runMeshTurnScenario()
 
-    // Absolute expectations: each message lands exactly once (no double
+    // Each message lands exactly once (no double
     // delivery through the bus), and the respond_only reply is allowed
     // because the turn was message-triggered.
-    expect(studio.agent2Inbox).toEqual(['hello from agent-1'])
-    expect(studio.agent1Inbox).toEqual(['reply from agent-2'])
-    expect(studio.agent1SendResults).toEqual([true])
-    expect(studio.agent2SendResults).toEqual([true])
-    expect(studio.outbox1).toEqual(['delivered:hello from agent-1'])
-    expect(studio.outbox2).toEqual(['delivered:reply from agent-2'])
-    expect(studio.busRegistrations).toHaveLength(2)
-
-    const normalize = (r: ScenarioResult) => ({ ...r, busRegistrations: r.busRegistrations.map(name => name.replace(/^.*[\\/]/, '')) })
-    expect(normalize(daemon)).toEqual(normalize(studio))
+    expect(result.agent2Inbox).toEqual(['hello from agent-1'])
+    expect(result.agent1Inbox).toEqual(['reply from agent-2'])
+    expect(result.agent2Turns).toBe(2) // one woken turn: the send, then its result
+    expect(result.agent1SendResults).toEqual([true])
+    expect(result.agent2SendResults).toEqual([true])
+    expect(result.outbox1).toEqual(['delivered:hello from agent-1'])
+    expect(result.outbox2).toEqual(['delivered:reply from agent-2'])
+    expect(result.busRegistrations.map(name => name.replace(/^.*[\\/]/, ''))).toEqual(['agent-1.adf', 'agent-2.adf'])
   }, 30_000)
 })
 
@@ -209,7 +192,7 @@ describe('daemon mesh registration', () => {
     running.push(async () => { mesh.disableMesh(); await a1.agent.disposeAsync() })
     const manager = new ChannelAdapterManager()
     const register = () => mesh.registerServableAgent(
-      a1.filePath, a1.config, a1.agent.registry, a1.agent.workspace, a1.agent.session,
+      a1.filePath, a1.config, a1.agent.registry, a1.agent.workspace,
       a1.agent.executor, a1.agent.adfCallHandler, a1.agent.codeSandboxService, a1.agent.triggerEvaluator, manager,
     )
 
@@ -225,13 +208,13 @@ describe('daemon mesh registration', () => {
     expect(adapterManagers.has(a1.filePath)).toBe(false)
   })
 
-  it('registers nobody while the mesh is disabled (Studio parity)', async () => {
+  it('registers nobody while the mesh is disabled', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-mesh-disabled-'))
     const mesh = new MeshManager([dir])
     const a1 = await buildAgent(dir, 'agent-1', new MockLLMProvider(), {})
     running.push(async () => { await a1.agent.disposeAsync() })
     daemonRegistration(mesh, a1.filePath, a1.config, a1.agent)
     expect(mesh.getServableAgent('agent-1')).toBeNull()
-    expect(mesh.getDebugInfo().busRegistrations).toEqual([])
+    expect(mesh.getDebugInfo()).toMatchObject({ busRegistrations: [], backgroundAgents: [], foregroundAgents: [] })
   })
 })

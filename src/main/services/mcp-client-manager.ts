@@ -135,10 +135,6 @@ export class McpClientManager extends EventEmitter {
     this.scratchDir = scratchDir
   }
 
-  getScratchDir(): string | undefined {
-    return this.scratchDir
-  }
-
   /**
    * Seam for the HTTP transport construction. Extracted so tests can assert
    * the options passed (e.g. that an `authProvider` reaches the transport)
@@ -746,26 +742,6 @@ export class McpClientManager extends EventEmitter {
       this.addLog(managed, 'stderr', `← ${toolName}: ${errorMsg}`)
       return { content: errorMsg, isError: true }
     }
-  }
-
-  /**
-   * Manually restart a specific server.
-   */
-  async restart(serverName: string): Promise<McpToolInfo[] | null> {
-    const managed = this.servers.get(serverName)
-    if (!managed) return null
-
-    this.addLog(managed, 'system', 'Manual restart requested')
-    await this.closeConnection(managed)
-    if (managed.disconnecting || this.servers.get(serverName) !== managed || managed.connectOptions?.signal?.aborted) return null
-    managed.restartCount = 0
-    managed.autoRestart = true
-
-    const tools = await this.attemptConnection(managed)
-    if (tools) {
-      this.startHealthCheck(managed)
-    }
-    return tools
   }
 
   /**

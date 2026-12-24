@@ -66,7 +66,7 @@ export function createFakeClientSession(resolveHold: (filePath: string) => strin
     async holdDocument(filePath) {
       if (!s.holdsAvailable) {
         const { DaemonModeUnavailableError } = await import('../../src/main/backend/daemon-mode/errors')
-        throw new DaemonModeUnavailableError('Holding an agent file as an open document', 'W2-B')
+        throw new DaemonModeUnavailableError('Holding an agent file as an open document')
       }
       const agentId = resolveHold(filePath)
       if (!agentId) throw new Error('unknown file')

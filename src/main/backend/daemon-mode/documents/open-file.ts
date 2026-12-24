@@ -5,14 +5,13 @@ import { isNotFound, type DaemonModeContext } from '../context'
 /**
  * How the daemon-mode handlers reach "the open file" (design D3, D4).
  *
- * Embedded handlers act on `currentWorkspace`, the workspace of the file the
- * renderer opened. In daemon mode that file is `ctx.session.filePath`, held
- * as a document of Studio's client session (W2-B), and its agent in the
+ * The file the renderer opened is `ctx.session.filePath`, held as a document
+ * of Studio's client session (W2-B), and its agent in the
  * daemon is `ctx.session.agentId`. Every `/agents/:id/*` resource route
  * serves it whether its agent runs or not (W2-A).
  *
- * Without a file open the handler answers exactly what embedded answers
- * without a workspace (`none`). A file the daemon no longer has (the hold
+ * Without a file open the handler answers `none`, the empty value the
+ * renderer expects. A file the daemon no longer has (the hold
  * failed, or the daemon restarted and the re-hold failed) is refused with
  * "open it again": nothing reads the file another way.
  */
@@ -23,7 +22,7 @@ export function notOpenError(ctx: DaemonModeContext, what: string): Error {
 }
 
 /** The open file's agent id; null when no file is open. Throws notOpenError when the daemon does not have the file. */
-export function openFileAgent(ctx: DaemonModeContext, what: string): string | null {
+function openFileAgent(ctx: DaemonModeContext, what: string): string | null {
   if (!ctx.session.filePath) return null
   const id = ctx.session.agentId
   if (id) return id
@@ -38,8 +37,8 @@ export function requireOpenAgent(ctx: DaemonModeContext, what: string): string {
 }
 
 /**
- * Run `fn` on the open file's agent. `none` is the embedded answer without a
- * workspace. A 404 for the agent itself means the daemon no longer has the
+ * Run `fn` on the open file's agent. `none` is the answer without an open
+ * file. A 404 for the agent itself means the daemon no longer has the
  * file: notOpenError, never a silently empty answer.
  */
 export async function onOpenFile<T>(
@@ -83,9 +82,8 @@ export function errorMessage(err: unknown): string {
 }
 
 /**
- * The failure as embedded's `String(error)` renders a thrown Error
- * ("Error: <message>"): the handlers whose embedded twin answers
- * `{ success: false, error: String(error) }` keep that form.
+ * The failure as `String(error)` renders a thrown Error ("Error: <message>"),
+ * for handlers that answer `{ success: false, error }` in that form.
  */
 export function errorString(err: unknown): string {
   return err instanceof Error ? `Error: ${err.message}` : String(err)

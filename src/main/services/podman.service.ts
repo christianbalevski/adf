@@ -1,3 +1,4 @@
+import { activePolicy } from './compute-policy'
 import { startLoopbackTunnel } from './container-loopback'
 /**
  * Shared Podman container lifecycle manager for the ADF compute environment.
@@ -41,6 +42,7 @@ export type ComputeEnvStatus =
   | 'error'
 
 export interface ComputeEnvInfo {
+  privateByDefault?: boolean
   status: ComputeEnvStatus
   containerName: string
   activeAgents: string[]
@@ -112,7 +114,8 @@ const PEER_FIREWALL_SCRIPT = [
   `nft add rule inet adf input ip saddr "$ip" accept`,
   `nft add rule inet adf input ip saddr "$own" ct state new drop`,
 ].join('; ')
-const NOVNC_PORT_BASE = 36080
+// Must stay below the ephemeral range (Linux and the podman machine start at 32768).
+const NOVNC_PORT_BASE = 26580
 const NOVNC_CONTAINER_PORT = 6080
 /** Browser watcher cadence: a few fast polls right after start, then slow.
  *  Each poll is a `podman exec` round-trip into the VM (0.3-1.5s). */
@@ -710,6 +713,7 @@ const DEFAULT_SETTINGS: ComputeEnvSettings = {
 }
 
 export interface ContainerExecLogEntry {
+  agentId?: string
   timestamp: number
   containerName: string
   command: string
@@ -862,25 +866,29 @@ export interface PodmanServiceOptions {
 }
 
 export class PodmanService extends EventEmitter {
-  private readonly isolated = new IsolatedCompute(
-    name => this.isIdle(name),
-    name => this.stopContainer(name),
-    async name => {
-      if (!this._computeUsers?.own().has(name)) return false
-      if (this.record(name).phase?.phase === 'ready') return true
-      // A timeout does not prove the container is gone. Keep the claim
-      // until Podman confirms a stop or a missing container.
-      const bin = await this.findPodman()
-      if (!bin) return true
-      const result = await this.execStatus(bin, ['container', 'inspect', name, '--format', '{{.State.Running}}'])
-      const gone = result.code === 0
-        ? result.stdout.trim() === 'false'
-        : /no such container|no container with name or ID .* found/i.test(result.stderr)
-      if (!gone) return true
-      await this.computeUsers.release([name])
-      return false
-    },
-  )
+  // Embedded Studio attaches owner settings after constructing the service.
+  private admission?: IsolatedCompute
+  private get isolated(): IsolatedCompute {
+    return this.admission ??= new IsolatedCompute(
+      name => this.isIdle(name),
+      name => this.stopContainer(name),
+      async name => {
+        if (!this._computeUsers?.own().has(name)) return false
+        if (this.record(name).phase?.phase === 'ready') return true
+        // A timeout does not prove the container is gone. Keep the claim
+        // until Podman confirms a stop or a missing container.
+        const bin = await this.findPodman()
+        if (!bin) return true
+        const result = await this.execStatus(bin, ['container', 'inspect', name, '--format', '{{.State.Running}}'])
+        const gone = result.code === 0
+          ? result.stdout.trim() === 'false'
+          : /no such container|no container with name or ID .* found/i.test(result.stderr)
+        if (!gone) return true
+        await this.computeUsers.release([name])
+        return false
+      },
+    )
+  }
   private readonly images = new PodmanImages()
   /** Per container name: all this runtime remembers about it. */
   private readonly _records = new Map<string, ContainerRecord>()
@@ -959,6 +967,7 @@ export class PodmanService extends EventEmitter {
 
   getStatus(): ComputeEnvInfo {
     return {
+      ...(activePolicy().workspace === 'private' ? { privateByDefault: true } : {}),
       status: this.status,
       containerName: SHARED_CONTAINER,
       activeAgents: [...this.activeAgentIds],
@@ -973,26 +982,6 @@ export class PodmanService extends EventEmitter {
    */
   async containerUsers(name: string = SHARED_CONTAINER): Promise<string[]> {
     return (await this.computeUsers.others()).claims.get(name) ?? []
-  }
-
-  /**
-   * Embedded Settings → Compute (IPC COMPUTE_LIST_CONTAINERS): listContainers()
-   * with `users`, the other live runtimes using each container, on the rows
-   * one claims, as the daemon-mode list has them (GET /compute/users). The
-   * Stop, Remove and Rebuild confirmations name them. A registry that cannot
-   * be read leaves the rows without `users` (logged).
-   */
-  async listContainersWithUsers(): Promise<ContainerSummary[]> {
-    const containers = await this.listContainers()
-    if (containers.length === 0) return containers
-    let claims: Map<string, string[]>
-    try {
-      claims = (await this.computeUsers.others()).claims
-    } catch (err) {
-      console.warn('[Compute] Could not read which other runtimes use the containers:', err instanceof Error ? err.message : err)
-      return containers
-    }
-    return containers.map((c) => (claims.get(c.name)?.length ? { ...c, users: claims.get(c.name)! } : c))
   }
 
   isRunning(): boolean {
@@ -1169,11 +1158,6 @@ export class PodmanService extends EventEmitter {
   }
 
   /**
-   * Lifecycle phase of a managed container. In-flight bring-ups and recorded
-   * failures answer from memory; otherwise one inspect settles it and the
-   * answer is cached until an exec or lifecycle call observes a change.
-   */
-  /**
    * Whether the shared container was provisioned before (running or stopped).
    * Starting it then is local; creating it may download a machine image, a
    * base image and apt packages, which only first use should trigger.
@@ -1183,6 +1167,11 @@ export class PodmanService extends EventEmitter {
     return phase !== 'absent' && phase !== 'failed'
   }
 
+  /**
+   * Lifecycle phase of a managed container. In-flight bring-ups and recorded
+   * failures answer from memory; otherwise one inspect settles it and the
+   * answer is cached until an exec or lifecycle call observes a change.
+   */
   async containerPhase(name: string): Promise<ContainerPhaseInfo> {
     // Memory answers for every phase the service itself drove; only an
     // unknown or absent name pays for an inspect (absent is cheap to be wrong
@@ -1502,6 +1491,7 @@ export class PodmanService extends EventEmitter {
       const state = String(row?.State ?? '').trim() || 'unknown'
       return [{
         id: String(row?.Id ?? name).slice(0, 12),
+        ...(isFirecracker(name) && { vmMonitor: labels['io.adf.backend'], vmNetwork: labels['io.adf.network'] }),
         name,
         status: String(row?.Status ?? '').trim() || state,
         state,
@@ -2187,7 +2177,7 @@ export class PodmanService extends EventEmitter {
         // Visible browser: publish noVNC to host loopback (ports are fixed at
         // create time) and give every process a display to render on. Any
         // automation stack (MCP server, compute_exec script) inherits DISPLAY.
-        const hostPort = await this.allocateNovncPort()
+        const hostPort = await this.allocateNovncPort(record)
         runArgs.push('-p', `127.0.0.1:${hostPort}:${NOVNC_CONTAINER_PORT}`)
         runArgs.push('--label', `${NOVNC_PORT_LABEL}=${hostPort}`)
         runArgs.push('-e', 'DISPLAY=:99')
@@ -2196,17 +2186,21 @@ export class PodmanService extends EventEmitter {
         runArgs.push('-e', 'PUPPETEER_LAUNCH_OPTIONS={"headless":false,"defaultViewport":null,"args":["--no-sandbox","--test-type","--disable-dev-shm-usage","--start-maximized"]}')
         runArgs.push('-e', `PLAYWRIGHT_MCP_CDP_ENDPOINT=http://127.0.0.1:${BROWSER_CDP_PORT}`)
         runArgs.push('-e', 'ALLOW_DANGEROUS=true')
-        record.novncPort = hostPort
       }
       runArgs.push(prepared || image, 'sh', '-c', 'mkdir -p /workspace && exec sleep infinity')
-      const createResult = await this.exec0(bin, runArgs)
+      let createResult: Awaited<ReturnType<typeof this.exec0>> | undefined
+      try {
+        createResult = await this.exec0(bin, runArgs)
+      } finally {
+        // Release the port: a container that exists after all has its own, read from its label.
+        if (createResult?.code !== 0) record.novncPort = undefined
+      }
       if (createResult.code !== 0) {
         record.phase = undefined
         if (/already in use/i.test(createResult.stderr)) {
           // The container exists after all — a concurrent creator won the race,
           // or a timed-out inspect hid it. Re-inspect with a long timeout and
           // use the existing container instead of failing the bring-up.
-          if (identity.kind === 'agent') record.novncPort = undefined
           const recheck = await this.exec0(bin, ['container', 'inspect', containerName, '--format', '{{.State.Running}}'], LONG_STATUS_TIMEOUT_MS)
           if (recheck.code === 0) {
             if (recheck.stdout.trim() !== 'true') {
@@ -2421,8 +2415,9 @@ export class PodmanService extends EventEmitter {
    * Allocate a free host loopback port for a new container's noVNC publish.
    * Skips ports reserved by any managed container's label (including stopped
    * containers, whose ports rebind on start) before probing bind-freeness.
+   * Claims the port on `record` with no await between the check and the claim.
    */
-  private async allocateNovncPort(): Promise<number> {
+  private async allocateNovncPort(record: ContainerRecord): Promise<number> {
     const reserved = new Set<number>()
     for (const { novncPort } of this._records.values()) {
       if (novncPort != null) reserved.add(novncPort)
@@ -2442,7 +2437,10 @@ export class PodmanService extends EventEmitter {
     }
     for (let p = NOVNC_PORT_BASE; p < NOVNC_PORT_BASE + 200; p++) {
       if (reserved.has(p)) continue
-      if (await isHostPortFree(p, '127.0.0.1')) return p
+      if (await isHostPortFree(p, '127.0.0.1') && ![...this._records.values()].some((r) => r.novncPort === p)) {
+        record.novncPort = p
+        return p
+      }
     }
     throw new Error('No free port available for the container browser display')
   }
@@ -2463,9 +2461,10 @@ export class PodmanService extends EventEmitter {
       '--format', `{{ index .Config.Labels "${NOVNC_PORT_LABEL}" }}`
     ], QUICK_EXEC_TIMEOUT_MS)
     const port = result.code === 0 ? parseInt(result.stdout.trim(), 10) : NaN
-    const value = Number.isFinite(port) ? port : null
-    record.novncPort = value
-    return value
+    // A create may have claimed a port meanwhile (TypeScript still sees undefined here).
+    const claimed = record.novncPort as number | null | undefined
+    if (claimed !== undefined) return claimed
+    return record.novncPort = Number.isFinite(port) ? port : null
   }
 
   /** Start the display stack once per container run and resolve only after
@@ -2790,8 +2789,13 @@ export class PodmanService extends EventEmitter {
     const result = await this.exec0(bin, containerExec(containerName, ['sh', '-c', command], { cwd, timeout }), timeout)
     this.noteContainerExec(containerName, result)
 
-    // Log for the detail view
+    this.recordActivity(containerName, command, start, result, containerName === 'adf-mcp' ? cwd.split('/')[2] : undefined)
+    return result
+  }
+
+  recordActivity(containerName: string, command: string, start: number, result: { code: number; stdout: string; stderr: string }, agentId?: string): void {
     this._execLog.push({
+      agentId,
       timestamp: start,
       containerName,
       command,
@@ -2804,7 +2808,6 @@ export class PodmanService extends EventEmitter {
       this._execLog.splice(0, this._execLog.length - MAX_EXEC_LOG)
     }
 
-    return result
   }
 
   /** Get recent exec log entries, optionally filtered by container name. */
@@ -2814,7 +2817,7 @@ export class PodmanService extends EventEmitter {
   }
 
   /** Query live details about a container: processes, packages, workspace, etc. */
-  async getContainerDetail(containerName: string): Promise<{
+  async getContainerDetail(containerName: string, tab?: string): Promise<{
     overview: ContainerOverview | null
     processes: string
     packages: string
@@ -2825,16 +2828,22 @@ export class PodmanService extends EventEmitter {
     const bin = await this.findPodman()
     if (!bin) return { overview: null, processes: '', packages: '', workspace: '', logs: '', inspect: '' }
 
-    const [processes, packages, workspace, logs, inspectResult] = await Promise.all([
-      this.exec0(bin, containerExec(containerName, ['sh', '-c', 'ps aux --sort=-start_time 2>/dev/null || ps -ef 2>/dev/null || echo "ps not available"']), 10_000),
-      this.exec0(bin, containerExec(containerName, ['sh', '-c',
+    const read = (section: string, args: string[]) => !tab || tab === section || (tab === 'summary' && section === 'inspect')
+      ? this.exec0(bin, args, 10_000)
+      : Promise.resolve({ stdout: '', stderr: '' })
+    const [processes, packages, workspace, logs, inspectResult, guestLogs] = await Promise.all([
+      read('processes', containerExec(containerName, ['sh', '-c', 'ps aux --sort=-start_time 2>/dev/null || ps -ef 2>/dev/null || echo "ps not available"'])),
+      read('packages', containerExec(containerName, ['sh', '-c',
         'echo "=== apt ===" && dpkg -l 2>/dev/null | grep "^ii" | wc -l && echo "=== npm global ===" && (ls /root/.npm/_npx 2>/dev/null | head -20 || echo "none") && echo "=== uv tools ===" && (ls /root/.local/share/uv/tools 2>/dev/null | head -20 || echo "none") && echo "=== pip ===" && (pip list --format=columns 2>/dev/null | tail -20 || echo "none")'
-      ]), 10_000),
-      this.exec0(bin, containerExec(containerName, ['sh', '-c',
+      ])),
+      read('workspace', containerExec(containerName, ['sh', '-c',
         'echo "=== /workspace ===" && ls -la /workspace/ 2>/dev/null && for d in /workspace/*/; do echo "--- $d ---" && ls -la "$d" 2>/dev/null | head -10; done'
-      ]), 10_000),
-      this.exec0(bin, ['logs', '--tail', '200', '--timestamps', containerName], 10_000),
-      this.exec0(bin, ['inspect', containerName], 10_000),
+      ])),
+      read('logs', ['logs', '--tail', '200', '--timestamps', containerName]),
+      read('inspect', ['inspect', containerName]),
+      isFirecracker(containerName)
+        ? read('logs', containerExec(containerName, ['sh', '-c', 'tail -n 50 /tmp/adf-browser/*.log 2>/dev/null || true']))
+        : null,
     ])
 
     const inspect = inspectResult.stdout
@@ -2857,7 +2866,7 @@ export class PodmanService extends EventEmitter {
       processes: processes.stdout,
       packages: packages.stdout,
       workspace: workspace.stdout,
-      logs: [logs.stdout, logs.stderr].filter(Boolean).join('\n'),
+      logs: [guestLogs && 'Guest desktop', guestLogs?.stdout, guestLogs && 'VM supervisor', logs.stdout, logs.stderr].filter(Boolean).join('\n'),
       inspect: inspect ? redactedInspectJson(inspect) : '',
     }
   }

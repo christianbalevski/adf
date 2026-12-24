@@ -7,14 +7,12 @@ import { MenuBarController } from '../../tray/menu-bar'
 import type { MenuBarAction, MenuBarAgent, MenuBarSnapshot } from '../../tray/menu-bar-model'
 
 /**
- * Native notifier, macOS menu bar icon and approvals reveal in daemon mode,
- * fed from the client stream's `approvals` snapshots instead of the
- * in-process ApprovalHub. The Electron halves are the same classes embedded
- * mode uses (native-notifier.ts, tray/menu-bar.ts); this file supplies their
- * platform hooks, as ipc/index.ts does for embedded.
+ * Native notifier, macOS menu bar icon and approvals reveal, fed from the
+ * client stream's `approvals` snapshots. The Electron halves are
+ * native-notifier.ts and tray/menu-bar.ts; this file supplies their platform
+ * hooks.
  *
- * Reveals (a toast or menu bar click) queue for a loading renderer, exactly
- * like embedded `sendReveal`: pushed once the page has loaded, and pulled by
+ * Reveals (a toast or menu bar click) queue for a loading renderer, pushed once the page has loaded, and pulled by
  * APPROVALS_GET_PENDING_REVEAL. The queue is per window (agent windows).
  */
 
@@ -65,7 +63,7 @@ export class ApprovalsUi {
 
   constructor(private readonly deps: ApprovalsUiDeps) {
     this.notifier = new NativeNotifier(this.platform())
-    // Menu bar: macOS only, as in embedded mode.
+    // Menu bar: macOS only.
     if (process.platform === 'darwin') {
       this.menuBar = new MenuBarController({
         iconPath: join(__dirname, '../../resources/tray/trayTemplate.png'),
@@ -83,8 +81,7 @@ export class ApprovalsUi {
 
   /**
    * One approvals snapshot. The first one is the state Studio found on
-   * connecting: adopted without toasts (NativeNotifier.seed), as embedded
-   * seeds from the hub before subscribing.
+   * connecting: adopted without toasts (NativeNotifier.seed).
    */
   apply(snapshot: NotificationsSnapshot): void {
     this.pending = snapshot.pending ?? []

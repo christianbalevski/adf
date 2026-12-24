@@ -196,6 +196,29 @@ describe('several clients on one daemon, in real time', () => {
     return { runtime, one, two, bus, ...served }
   }
 
+  it('a fleet message to an agent that cannot start reaches the clients that have its file open, once, with its row', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'adf-client-routes-'))
+    const one = agentFile(dir, 'agent-1')
+    const two = agentFile(dir, 'agent-2')
+    // Neither is reviewed: the start is refused and the message is written into the loop.
+    const runtime = new RuntimeService({ settings: { get: () => undefined }, providerFactory: () => new MockLLMProvider(), agentRuntimeBuilder: new AgentRuntimeBuilder() })
+    cleanups.push(() => unloadAll(runtime))
+    const { server, client } = await serve(runtime)
+    const watching = await reader(client)
+    await client.holdClientSessionDocument(watching.sessionId, { filePath: one.filePath })
+    await client.setClientSessionFocus(watching.sessionId, one.agentId)
+
+    const res = await server.inject({ method: 'POST', url: '/fleet/message', payload: { filePaths: [one.filePath, two.filePath], content: 'hello' } })
+    expect(res.json()).toEqual({ delivered: [one.filePath, two.filePath], failed: [] })
+    expect(runtime.listAgents()).toEqual([])
+
+    await waitFor(() => executorTypes(watching, one.agentId).length > 0, 5000, 'the message')
+    const seq = runtime.getAgentWorkspace(one.agentId)!.workspace.getLoop().at(-1)!.seq
+    const frames = watching.frames.filter(f => f.kind === 'executor')
+    expect(frames).toHaveLength(1)
+    expect(frames[0]).toMatchObject({ agentId: one.agentId, event: { type: 'trigger_message', payload: { content: 'hello', triggerType: 'chat', seq } } })
+  })
+
   it('three sessions, two focused on agent-1: the same non-delta frames per agent, deltas only to the focused two; a TUI session sees the same', async () => {
     const { runtime, client, one, two, bus } = await fleet()
     // /events streams agent-1's tokens too; the session streams must not carry them twice.
@@ -262,7 +285,7 @@ describe('several clients on one daemon, in real time', () => {
     for (const r of others) await waitFor(() => seen(r).length >= expected.length, 5000, 'write frames')
     for (const r of others) expect(seen(r)).toEqual(expected)
     await waitFor(() => seen(writer).length >= 2)
-    // The writer's own echoes are skipped, as embedded Studio never echoes its own edits.
+    // The writer's own echoes are skipped.
     expect(seen(writer)).toEqual(['inbox', 'config_changed:edited by the cli'])
     expect(others[0].frames.find(f => f.kind === 'push' && f.topic === 'inbox')).toMatchObject({ payload: { inbox: { version: 1, messages: [] } } })
   })

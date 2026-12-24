@@ -13,6 +13,9 @@ const tracked = new Set<ChildProcess>()
 /** SIGTERM → SIGKILL escalation delay for POSIX group kills. */
 const KILL_ESCALATION_MS = 2000
 
+/** How long killAllTracked waits for exits before it hard-kills. */
+const KILL_BUDGET_MS = 3000
+
 /**
  * Track a long-lived child for shutdown reaping.
  *
@@ -78,11 +81,11 @@ export function killTree(child: ChildProcess): void {
 }
 
 /**
- * Kill every tracked child tree, waiting up to budgetMs for exits.
+ * Kill every tracked child tree, waiting up to KILL_BUDGET_MS for exits.
  * Survivors past the budget get a group SIGKILL before returning.
  * Never throws; intended for shutdown paths.
  */
-export async function killAllTracked(budgetMs = 3000): Promise<void> {
+export async function killAllTracked(): Promise<void> {
   const children = [...tracked]
   if (children.length === 0) return
   const exits = children.map(
@@ -95,7 +98,7 @@ export async function killAllTracked(budgetMs = 3000): Promise<void> {
   for (const c of children) killTree(c)
   await Promise.race([
     Promise.allSettled(exits),
-    new Promise<void>((resolve) => setTimeout(resolve, budgetMs).unref?.()),
+    new Promise<void>((resolve) => setTimeout(resolve, KILL_BUDGET_MS).unref?.()),
   ])
   // Budget expired (or exits raced through): hard-kill any survivors so the
   // process can quit without leaving TERM-ignoring trees behind. Windows

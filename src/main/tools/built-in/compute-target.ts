@@ -59,7 +59,7 @@ export function availableTargets(caps: ComputeCapabilities): ComputeTarget[] {
 
   const available = new Set([
     ...builtIns,
-    ...Object.keys(caps.externalTargets ?? {}),
+    ...Object.keys(caps.externalTargets ?? {}).filter(alias => caps.hasHost || caps.externalTargets?.[alias].kind !== 'local-server'),
   ])
   return [...new Set(caps.allowedTargets)].filter(target => available.has(target))
 }
@@ -86,7 +86,7 @@ export function resolveTarget(
     if (!available.includes(requested)) {
       const hint =
         requested === 'isolated' ? 'Set compute.enabled to true.' :
-        requested === 'host' ? 'Set compute.host_access to true.' :
+        requested === 'host' ? 'Ask your principal to grant host access in Agent > Compute.' :
         requested === 'shared' ? 'Ensure Podman is running.' :
         'Authorize this registered target in Agent > Compute.'
       throw new Error(`Target '${requested}' is not available. ${hint} Available: ${available.join(', ')}.`)

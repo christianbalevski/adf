@@ -2,9 +2,9 @@
  * Workspace Identity Hooks (ADF_IDENTITY_SPEC D1/D10)
  *
  * Module-level indirection so creation and agent-start paths (CreateAdfTool,
- * RuntimeService, BackgroundAgentManager) can provision/unlock workspace
+ * RuntimeService) can provision/unlock workspace
  * identity without threading OwnerIdentityService through every constructor.
- * Registered once at boot by the IPC layer, which owns the service. Mirrors
+ * Registered once at boot by the daemon, which owns the service. Mirrors
  * the seedMandatoryReasoningModels/setMandatoryReasoningPersister pattern.
  *
  * Both functions are safe no-ops before registration and never throw —

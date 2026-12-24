@@ -1,7 +1,7 @@
 /**
  * W3-D daemon-mode handlers (mesh, fleet map, overview, token usage,
  * dashboard, compute, firewall, emergency stop) against a scripted daemon:
- * the embedded handlers' result shapes, the routes they call, and the
+ * the result shapes the renderer expects, the routes they call, and the
  * coalescing of the polled reads.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
@@ -107,7 +107,7 @@ describe('fleet map (W1-D routes)', () => {
     expect(b).toEqual(map)
     expect(requests('POST', '/fleet/burn/hydrate').map((r) => r.body)).toEqual([{ burnTotals: { [join(dir, 'agent-1.adf')]: 1200 } }])
     expect(requests('GET', '/fleet/map').map((r) => r.query)).toEqual([{ sinceSeq: '4' }])
-    // A settled answer is not reused: the next poll asks again (embedded has no cache).
+    // A settled answer is not reused: the next poll asks again.
     await invoke(IPC.MESH_MAP_POLL, { sinceSeq: 4 })
     await invoke(IPC.MESH_TOKEN_BURN)
     expect(requests('GET', '/fleet/map')).toHaveLength(2)
@@ -170,7 +170,7 @@ describe('fleet map (W1-D routes)', () => {
     expect(await invoke(IPC.AGENT_ACTIVITY, { filePath: 'C:\\a\\agent-1.adf' })).toEqual({ path: 'C:\\a\\agent-1.adf' })
   })
 
-  it('MESH_ENABLE / MESH_DISABLE answer only success, or String(error) as embedded', async () => {
+  it('MESH_ENABLE / MESH_DISABLE answer only success, or String(error)', async () => {
     daemon.routes.set('POST /network/mesh/enable', () => ({ success: true, meshEnabled: true, agents: [] }))
     expect(await invoke(IPC.MESH_ENABLE)).toEqual({ success: true })
     daemon.routes.set('POST /network/mesh/disable', () => ({ status: 500, body: { error: 'boom' } }))
@@ -192,10 +192,10 @@ describe('mesh server and peers', () => {
     expect(requests('POST', '/network/server/start').map((r) => r.query)).toEqual([{ persist: '0' }])
   })
 
-  it('MESH_SERVER_STOP and _RESTART answer the embedded shape; no mesh server reads as embedded with none', async () => {
+  it('MESH_SERVER_STOP and _RESTART answer the renderer\'s shape; without a mesh server the status reads stopped, start and restart are refused', async () => {
     daemon.routes.set('POST /network/server/stop', () => ({ success: true, running: false, port: 7295, host: '127.0.0.1' }))
     expect(await invoke(IPC.MESH_SERVER_STOP)).toEqual({ success: true, running: false, port: 7295, host: '127.0.0.1' })
-    // Studio's start/stop leave meshServerEnabled alone, as embedded (the CLI's persist).
+    // Studio's start/stop leave meshServerEnabled alone (the CLI's persist).
     expect(requests('POST', '/network/server/stop').map((r) => r.query)).toEqual([{ persist: '0' }])
     daemon.routes.set('POST /network/server/restart', () => ({ success: true, running: true, port: 7295, host: '127.0.0.1' }))
     expect(await invoke(IPC.MESH_SERVER_RESTART)).toEqual({ success: true, running: true, port: 7295, host: '127.0.0.1' })
@@ -337,7 +337,7 @@ describe('token usage and context', () => {
     expect(await invoke(IPC.TOKEN_USAGE_CLEAR)).toEqual({ success: true })
   })
 
-  it('TOKEN_COUNT defaults each of provider and model to the open agent, as embedded', async () => {
+  it('TOKEN_COUNT defaults each of provider and model to the open agent', async () => {
     daemon.routes.set('GET /files/agent', () => ({ filePath: join(dir, 'agent-1.adf'), agentId: AGENT, loaded: true, tracked: false }))
     daemon.routes.set(`GET /agents/${AGENT}/status`, () => ({ id: AGENT, filePath: join(dir, 'agent-1.adf'), name: 'agent-1', autostart: false, runtimeState: 'idle', targetState: null, loopCount: 0 }))
     daemon.routes.set(`GET /agents/${AGENT}/identity/password`, () => ({ agentId: AGENT, needsPassword: false, unlocked: false }))
@@ -357,7 +357,7 @@ describe('token usage and context', () => {
 })
 
 describe('compute phase pushes', () => {
-  it('a compute_phase push reaches COMPUTE_CONTAINER_PHASE with the payload embedded forwards (PodmanService container-phase)', () => {
+  it('a compute_phase push reaches COMPUTE_CONTAINER_PHASE with its payload unchanged (PodmanService container-phase)', () => {
     const phase = { containerName: 'adf-agent-1-5f1d7a3e', phase: 'provisioning', detail: 'Creating container', agentId: AGENT, timestamp: 1 }
     electronStub.pushes.length = 0
     handle.bridge.handleFrame({ kind: 'push', topic: 'compute_phase', agentId: AGENT, payload: phase })

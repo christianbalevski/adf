@@ -6,7 +6,7 @@ import { applyClientSettingsMigrations } from '../../../shared/utils/settings-mi
 import { readJsonOrQuarantine, writeJsonAtomicAsync } from '../../utils/atomic-json'
 
 /**
- * Settings in daemon mode (design §4.1, §4.2).
+ * Settings (design §4.1, §4.2).
  *
  * Each file has one writer. Studio main writes `studio-client-settings.json`
  * (client keys: presentation and Studio-host behaviour) and never writes
@@ -43,8 +43,7 @@ export function clientSettingsDefaults(): Readonly<Partial<Record<ClientSettings
 }
 
 /**
- * `studio-client-settings.json`. Read once at boot (as SettingsService reads
- * its file), held in memory, written with an atomic async write on every
+ * `studio-client-settings.json`. Read once at boot, held in memory, written with an atomic async write on every
  * change. A value equal to the one held is no change: the file keeps its
  * bytes (a local-only install's quit, M11). `get`/`set` are synchronous
  * for the menu and the updater; the write is not.
@@ -145,7 +144,7 @@ export class ClientSettingsStore {
 export interface SplitSettings {
   client: Record<string, unknown>
   backend: Record<string, unknown>
-  /** Keys in neither class; they go to the daemon, as embedded wrote every key to adf-settings.json. */
+  /** Keys in neither class; they go to the daemon (adf-settings.json). */
   unclassified: string[]
 }
 
@@ -180,7 +179,7 @@ export function mergeRuntimeFleet(held: unknown, patch: unknown): Record<string,
   return out
 }
 
-/** SETTINGS_GET in daemon mode: the daemon's view of backend keys, Studio's of client keys. */
+/** SETTINGS_GET: the daemon's view of backend keys, Studio's of client keys. */
 export function mergeSettingsViews(daemonSettings: Record<string, unknown> | null, client: ClientSettingsStore): Record<string, unknown> {
   const out: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(daemonSettings ?? {})) if (!CLIENT_KEY_SET.has(key)) out[key] = value

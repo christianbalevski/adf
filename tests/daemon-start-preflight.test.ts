@@ -50,6 +50,12 @@ describe('POST /agents/:id/start?preflight=1', () => {
     const unconfigured = await server.inject({ method: 'POST', url: `${url}?preflight=true` })
     expect(unconfigured.json()).toEqual({ error: 'HTTP 401 from the provider', code: 'provider_unconfigured' })
 
+    // An OpenAI-compatible provider whose stored key is not there needs that key too; a keyless one does not.
+    state.providers = [{ id: 'anthropic', type: 'openai-compatible', name: 'agent-1 LLM', baseUrl: 'https://llm.example.com/v1', apiKey: '', apiKeyStorage: 'secret-store' }]
+    expect((await server.inject({ method: 'POST', url: `${url}?preflight=1` })).json().code).toBe('provider_unconfigured')
+    state.providers = [{ id: 'anthropic', type: 'openai-compatible', name: 'agent-1 LLM', baseUrl: 'https://llm.example.com/v1', apiKey: '' }]
+    expect((await server.inject({ method: 'POST', url: `${url}?preflight=1` })).json().code).toBe('provider_check_failed')
+
     state.providers = [{ id: 'anthropic', type: 'anthropic', name: 'Anthropic', apiKey: 'sk-test' }]
     const failing = await server.inject({ method: 'POST', url: `${url}?preflight=1` })
     expect(failing.json()).toEqual({ error: 'HTTP 401 from the provider', code: 'provider_check_failed' })

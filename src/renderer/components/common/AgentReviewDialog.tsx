@@ -8,8 +8,10 @@ import { startForegroundAgent } from '../../utils/start-agent'
 import { migrateOpenTabs } from '../../utils/editor-tab-persistence'
 import { OrbitalAvatar, useAgentAvatarMode } from '../orbital/OrbitalAvatar'
 import { agentAvatarEmoji } from '../orbital/agent-avatar'
-import type { AgentConfigSummary, ReviewIdentitySummary } from '../../../shared/types/ipc.types'
+import type { AgentConfigSummary, ProviderKeyStatus, ReviewIdentitySummary } from '../../../shared/types/ipc.types'
 import { Button, Select, TextInput } from '../ui'
+import { appProviderLabel } from '../agent/AgentProviders'
+import { keyProblem, keyProblemText } from '../providers/provider-ready'
 import { apiFor, openApi, openSliceRuntime, windowAgentKey } from '../../utils/runtime-api'
 
 const TIER_STYLES = {
@@ -84,7 +86,7 @@ function CapabilityRow({ label, value, amber }: { label: string; value: string; 
   )
 }
 
-type PickerProvider = { id: string; name: string; defaultModel?: string }
+type PickerProvider = { id: string; name: string; label: string; defaultModel?: string; keyProblem: ProviderKeyStatus | null }
 
 /**
  * Providers configured in app settings; null until settings answer. Two
@@ -98,7 +100,7 @@ function useConfiguredProviders(): PickerProvider[] | null {
     openApi().getSettings()
       .then((s) => {
         if (cancelled) return
-        setProviders((s?.providers ?? []).map((p) => ({ id: p.id, name: p.name || p.id, defaultModel: p.defaultModel })))
+        setProviders((s?.providers ?? []).map((p) => ({ id: p.id, name: p.name || p.id, label: appProviderLabel(p), defaultModel: p.defaultModel, keyProblem: keyProblem(p, undefined) })))
       })
       .catch(() => { if (!cancelled) setProviders([]) })
     return () => { cancelled = true }
@@ -308,6 +310,8 @@ function ModelPicker({ configuredLabel, providers, selected, onSelect }: {
   const [loadingModels, setLoadingModels] = useState(false)
   const [custom, setCustom] = useState(false)
 
+  const problem = providers.find((p) => p.id === selected?.provider)?.keyProblem
+
   const pickProvider = useCallback(async (id: string) => {
     if (!id) {
       onSelect(null)
@@ -346,9 +350,10 @@ function ModelPicker({ configuredLabel, providers, selected, onSelect }: {
         >
           <option value="">Keep configured — {configuredLabel}</option>
           {providers.map((p) => (
-            <option key={p.id} value={p.id}>{p.name}</option>
+            <option key={p.id} value={p.id}>{p.label}</option>
           ))}
         </Select>
+        {problem && <p role="alert" className="mt-0.5 text-[11px] text-[var(--adf-ui-warning)]">{keyProblemText(problem)} Providers are set up in Settings → Providers.</p>}
       </div>
       {selected && (
         <div>

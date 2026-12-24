@@ -88,6 +88,25 @@ class ProtocolTests(unittest.TestCase):
         with mock.patch("sys.stderr"):
             self.assertFalse(self.halted_by(lambda server: None))
 
+    def test_pid_one_preserves_flush_result_when_signalling_is_denied(self):
+        for reply, expected in (("halted", 0), ("busy", vm.NOT_FLUSHED)):
+            with self.subTest(reply=reply):
+                machine = mock.Mock()
+                machine.terminate.side_effect = PermissionError()
+                with mock.patch.object(vm.os, "getpid", return_value=1), \
+                        mock.patch.object(vm, "probe", return_value=reply), \
+                        self.assertRaises(SystemExit) as exit_status:
+                    vm.halt_guest(machine)
+                self.assertEqual(exit_status.exception.code, expected)
+
+    def test_non_init_cannot_leave_a_running_monitor_behind(self):
+        machine = mock.Mock()
+        machine.terminate.side_effect = PermissionError()
+        with mock.patch.object(vm.os, "getpid", return_value=2), \
+                mock.patch.object(vm, "probe", return_value="halted"), \
+                self.assertRaises(PermissionError):
+            vm.halt_guest(machine)
+
     def test_binary_tree_roundtrip(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / "src"

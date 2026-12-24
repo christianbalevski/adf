@@ -6,12 +6,12 @@ import type { DaemonModeContext } from '../context'
  * MESH_MAP_POLL, fleet status, token burn, mesh status, recent tools, the
  * dashboard's container tile): a call while the same read is in flight
  * shares it, so overlapping polls from several windows or panels cost the
- * daemon one request. A settled answer is not reused (FRESH_MS 0): embedded
- * computes each read afresh, and a poll right after a start or stop must
- * show it. Studio's own writes also drop reads in flight.
+ * daemon one request. A settled answer is not reused (FRESH_MS 0): a poll
+ * right after a start or stop must show it. Studio's own writes also drop
+ * reads in flight.
  */
 
-/** How long a settled answer serves later identical reads: none, as embedded. */
+/** How long a settled answer serves later identical reads: none. */
 export const FRESH_MS = 0
 
 interface Entry {

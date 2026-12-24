@@ -33,6 +33,7 @@ import {
 } from '../cli/daemon-control'
 import { daemonTokenPath } from '../daemon/daemon-token'
 import { rotateLogFile } from '../utils/log-rotation'
+import type { ClientQuitResult } from '../daemon/routes/client-lifecycle-routes'
 import { isLocalOnlyRoute, LOCAL_PROOF_HEADER, readLocalProof } from '../daemon/local-access'
 import {
   CLIENT_API_VERSION,
@@ -56,7 +57,7 @@ const RACE_SETTLE_MS = 3_000
 /** The daemon writes its pid file right after it listens: how long /health may answer before the file names it. */
 const PID_FILE_WAIT_MS = 3_000
 
-export type SpawnFn = (command: string, args: string[], options: SpawnOptions) => Pick<ChildProcess, 'pid' | 'once' | 'unref'>
+export type SpawnFn = (command: string, args: string[], options: SpawnOptions) => Pick<ChildProcess, 'pid' | 'once' | 'unref' | 'kill'>
 
 export interface DaemonProcessConfig {
   /** Studio's settings file; the daemon runs on the same one. */
@@ -128,6 +129,21 @@ export type EnsureResult =
 export interface DaemonStopResult {
   stopped: boolean
   message: string
+}
+
+/** The daemon process this controller started, for stopStarted. */
+interface StartedDaemon {
+  child: ReturnType<SpawnFn>
+  startedBy: DaemonStartedBy
+  /** The child process ended: nothing is left to stop, whatever now runs under its pid. */
+  exited: boolean
+  /** It answered /health and /version as itself. */
+  up: boolean
+}
+
+/** Studio is quitting: the daemon is not started any more, and no failure dialog shows. */
+export class StudioQuittingError extends Error {
+  override name = 'StudioQuittingError'
 }
 
 export class DaemonProcessError extends Error {
@@ -213,6 +229,9 @@ export class DaemonProcessController {
   private readonly raceSettleMs: number
   private readonly pidFileWaitMs: number
   private spawnedPid: number | null = null
+  private started: StartedDaemon | null = null
+  /** stopStarted was called: no daemon is started for Studio from here on. */
+  private quitting = false
 
   constructor(config: DaemonProcessConfig, deps: DaemonProcessDeps = {}) {
     this.config = config
@@ -406,6 +425,7 @@ export class DaemonProcessController {
     let exited: number | null = null
     let spawnError: Error | null = null
     try {
+      if (this.quitting && startedBy === 'studio') throw new StudioQuittingError('Studio is quitting; the ADF daemon is not started.')
       child = this.spawnFn(this.config.execPath, [this.config.daemonEntry], {
         cwd: paths.dataDir,
         detached: true,
@@ -414,7 +434,9 @@ export class DaemonProcessController {
         env,
       })
       // Before any await: a child that exits at once must not be missed (it would read as "did not answer").
-      child.once('exit', (code: number | null) => { exited = code ?? -1 })
+      const own: StartedDaemon = { child, startedBy, exited: false, up: false }
+      this.started = own
+      child.once('exit', (code: number | null) => { exited = code ?? -1; own.exited = true })
       child.once('error', (err: Error) => { spawnError = err })
     } finally {
       // The child holds its own copy of the descriptor.
@@ -464,6 +486,7 @@ export class DaemonProcessController {
       return { url: this.url, pid: info.pid, info, spawnedHere: false }
     }
     this.spawnedPid = childPid
+    if (this.started?.child === child) this.started.up = true
     this.log(`[DaemonProcess] ADF daemon running (pid ${childPid}, ${((Date.now() - started) / 1000).toFixed(1)}s)`)
     return { url: this.url, pid: childPid, info, spawnedHere: true }
   }
@@ -498,7 +521,16 @@ export class DaemonProcessController {
    * wait for it to exit, then start Studio's. Never called without that choice.
    */
   async restart(running: DaemonVersionInfo, onProgress?: (text: string) => void): Promise<EnsureResult> {
-    this.log(`[DaemonProcess] Restarting the ADF daemon pid ${running.pid} (version ${running.version}, client API ${running.clientApiVersion}, started by ${running.startedBy}) with Studio's version, as the user chose`)
+    await this.stopRunning(running, onProgress)
+    // The replacement counts as started by whoever started the one it replaces: a CLI user's daemon is not stopped by Studio's quit later.
+    this.log(`[DaemonProcess] Starting Studio's ADF daemon (started by ${running.startedBy}, as the one it replaces)`)
+    const handle = await this.spawn(onProgress, false, running.startedBy)
+    return this.attachOrRefuse(handle.info, handle.spawnedHere ? 'spawned' : 'attached')
+  }
+
+  /** Stop the daemon that answers now, whoever started it, and wait for it to exit. Never called without the user's choice. */
+  async stopRunning(running: DaemonVersionInfo, onProgress?: (text: string) => void): Promise<void> {
+    this.log(`[DaemonProcess] Stopping the ADF daemon pid ${running.pid} (version ${running.version}, client API ${running.clientApiVersion}, started by ${running.startedBy}), as the user chose`)
     onProgress?.(`Stopping the ADF daemon (pid ${running.pid})…`)
     try {
       const res = await this.request('/daemon/shutdown', { method: 'POST' }, 5000)
@@ -517,10 +549,7 @@ export class DaemonProcessController {
       }
       await this.sleep(POLL_MS)
     }
-    // The replacement counts as started by whoever started the one it replaces: a CLI user's daemon is not stopped by Studio's quit later.
-    this.log(`[DaemonProcess] ADF daemon pid ${running.pid} stopped; starting Studio's (started by ${running.startedBy}, as the one it replaces)`)
-    const handle = await this.spawn(onProgress, false, running.startedBy)
-    return this.attachOrRefuse(handle.info, handle.spawnedHere ? 'spawned' : 'attached')
+    this.log(`[DaemonProcess] ADF daemon pid ${running.pid} stopped`)
   }
 
   /** The clients connected to the running daemon (GET /client/sessions); null when it cannot say (an older daemon). */
@@ -532,26 +561,6 @@ export class DaemonProcessController {
       return Array.isArray(body.sessions) ? body.sessions : null
     } catch {
       return null
-    }
-  }
-
-  /**
-   * After a handover at an embedded boot (handover.ts): a daemon that keeps
-   * running on Studio's settings re-reads the stores Studio moved credentials
-   * out of (POST /client/reload-credentials, local-only, no secrets). Returns
-   * what happened, for the log; never throws.
-   */
-  async notifyCredentialsMoved(): Promise<string> {
-    try {
-      const found = await this.detect()
-      if (found.state !== 'running') return 'no ADF daemon runs on these settings'
-      if (decideAttach(found.info, { settingsPath: this.config.settingsPath }).kind === 'settings-mismatch') return `the ADF daemon on ${this.url} uses other settings`
-      const res = await this.request('/client/reload-credentials', { method: 'POST' }, 10_000)
-      if (!res.ok) return `the ADF daemon pid ${found.info.pid} answered HTTP ${res.status}`
-      const body = await res.json() as { runtime?: { state?: string } | null }
-      return `the ADF daemon pid ${found.info.pid} reloaded its credential stores (runtime identity ${body.runtime?.state ?? 'n/a'})`
-    } catch (err) {
-      return `the ADF daemon could not be asked to reload its credential stores: ${err instanceof Error ? err.message : String(err)}`
     }
   }
 
@@ -591,6 +600,36 @@ export class DaemonProcessController {
       await this.sleep(POLL_MS)
     }
     return this.result(false, `The ADF daemon pid ${live.pid} is still shutting down after ${this.stopTimeoutMs / 1000}s. Log: ${this.paths.logFile}`)
+  }
+
+  /**
+   * Studio quits before it has a connection: stop the daemon this controller
+   * started, and start none from here on. Only its own child process, and
+   * only one started as Studio's: never a daemon it attached to, one that won
+   * a start race, or a replacement for the CLI's (restart).
+   *
+   * A child that answers already is asked as at any quit (it keeps running
+   * for other clients). One that does not is ended through its process
+   * handle, which a reused pid cannot redirect; it has loaded no agent, as
+   * agents start only once it listens. Null when there is nothing to stop.
+   */
+  async stopStarted(): Promise<ClientQuitResult | null> {
+    this.quitting = true
+    const own = this.started
+    if (!own || own.exited || own.startedBy !== 'studio' || own.child.pid === undefined) return null
+    const { pid } = own.child
+    if (await this.verifyListener().catch(() => null) === pid) {
+      const res = await this.request('/client/sessions/none/quit', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ stopDaemon: true }),
+      }, 5000)
+      if (!res.ok) throw new DaemonProcessError(`The ADF daemon pid ${pid} refused to stop: HTTP ${res.status}`, this.paths.logFile)
+      return await res.json() as ClientQuitResult
+    }
+    if (own.exited) return null
+    if (own.up) throw new DaemonProcessError(`The ADF daemon pid ${pid} does not answer, so it was not asked to stop.`, this.paths.logFile)
+    this.log(`[DaemonProcess] Studio quits while its ADF daemon (pid ${pid}) is starting: ending that process`)
+    own.child.kill()
+    return { sessionId: 'none', ended: false, stopping: true, reason: `it was still starting (pid ${pid})`, otherSessions: 0 }
   }
 
   private result(stopped: boolean, message: string): DaemonStopResult {

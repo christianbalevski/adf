@@ -3,10 +3,9 @@
  * whether other computers may connect, the name they see, the daemon's
  * remote-access id (its fingerprint) and the networks the user allowed
  * (§3.3.1, owner decision 2026-10-18 b; the mesh's LAN mode reads the same
- * list). The daemon writes it through the management routes; embedded
- * Studio, which has no daemon, changes only `allowedNetworks` (allowNetwork,
- * forgetNetwork). Whoever starts the daemon (Studio, adf, a service) gets the
- * same behaviour without an environment variable.
+ * list). The daemon writes it through the management routes. Whoever starts
+ * the daemon (Studio, adf, a service) gets the same behaviour without an
+ * environment variable.
  */
 
 import { createHash, randomBytes } from 'node:crypto'
@@ -153,25 +152,6 @@ export async function readAllowedNetworks(settingsDir: string | null): Promise<A
   } catch {
     return []
   }
-}
-
-/** Allow a network (embedded Studio; the daemon goes through its routes). Returns the list. */
-export function allowNetwork(settingsDir: string, network: Omit<AllowedNetwork, 'addedAt'>, at = new Date()): AllowedNetwork[] {
-  const loaded = loadRemoteAccessConfig(settingsDir)
-  if (loaded.problem) throw new Error(loaded.problem)
-  if (loaded.config.allowedNetworks.some(n => n.id === network.id)) return loaded.config.allowedNetworks
-  const allowedNetworks = [...loaded.config.allowedNetworks, { ...network, addedAt: at.toISOString() }]
-  saveRemoteAccessConfig(settingsDir, { ...loaded.config, allowedNetworks })
-  return allowedNetworks
-}
-
-/** Remove an allowed network (embedded Studio). Returns the list. */
-export function forgetNetwork(settingsDir: string, id: string): AllowedNetwork[] {
-  const loaded = loadRemoteAccessConfig(settingsDir)
-  if (loaded.problem) throw new Error(loaded.problem)
-  const allowedNetworks = loaded.config.allowedNetworks.filter(n => n.id !== id)
-  if (allowedNetworks.length !== loaded.config.allowedNetworks.length) saveRemoteAccessConfig(settingsDir, { ...loaded.config, allowedNetworks })
-  return allowedNetworks
 }
 
 export function newDaemonId(): string {

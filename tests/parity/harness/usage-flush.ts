@@ -4,10 +4,9 @@ import type { ParityEnv } from './env'
 
 /**
  * Token usage reaches `user-data/token-usage.json` through a 5 s debounced
- * flush (TokenUsageService.scheduleSave), in both modes. A state dump taken
- * inside that window holds the file in one run and not in the next (CI run
- * 39050417848: embedded had it, the daemon not yet). The dump therefore waits
- * for the flush itself: until the backend's live usage view is what the file
+ * flush (TokenUsageService.scheduleSave). A state dump taken inside that
+ * window holds the file in one run and not in the next (CI run 39050417848).
+ * The dump therefore waits for the flush itself: until the backend's live usage view is what the file
  * holds. A run that recorded no usage has no file and an empty view.
  */
 export async function waitForUsageOnDisk(env: ParityEnv, live: () => Promise<unknown> | unknown, what: string, timeoutMs = 15_000): Promise<void> {

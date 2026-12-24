@@ -186,7 +186,7 @@ export const FleetAgentReadout = memo(function FleetAgentReadout({
           >
             Open
           </button>
-          {/* Daemon mode: the agent in its own window (agent-windows.md). */}
+          {/* The agent in its own window (agent-windows.md). */}
           {agentWindowsAvailable && (
             <button
               onClick={() => openAgentWindow({ filePath: agent.filePath })}

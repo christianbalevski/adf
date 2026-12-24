@@ -14,17 +14,18 @@ import { isMissingBatchRoute, RUNTIME_OUTDATED_CODE, RUNTIME_PREDATES_ATOMIC_INS
 /**
  * Daemon-mode DOC_* handlers: the open file's document, config, chat pages,
  * inbox, outbox, timers, logs, tasks, internal files, meta and local tables.
- * Each answers what the embedded handler answers (src/main/ipc/index.ts,
- * "Document content" to "Local Tables"), built from the `/agents/:id/*`
+ * Each answers in
+ * the shapes the renderer expects (shared/types/ipc.types.ts),
+ * built from the `/agents/:id/*`
  * resource routes, which serve the running agent and the open document
- * alike (W2-A). Without a file open each answers embedded's no-workspace
+ * alike (W2-A). Without a file open each answers its no-workspace
  * value.
  */
 
 const MAIN_LOOP = 'main'
-/** Same window as embedded DOC_GET_CHAT_OLDER. */
+/** Default page of DOC_GET_CHAT_OLDER. */
 const LOOP_DISPLAY_LIMIT = 200
-/** AdfDatabase.getLogs' default: embedded DOC_GET_LOGS passes no limit. */
+/** Rows of DOC_GET_LOGS (AdfDatabase.getLogs' default). */
 const LOGS_DEFAULT_LIMIT = 500
 
 type TimerMode = 'once_at' | 'once_delay' | 'interval' | 'cron'
@@ -47,10 +48,9 @@ interface TimerArgs {
 }
 
 /**
- * Embedded's timer refusals, in its order and words. The daemon refuses the
- * same cases (buildTimerMutation) but as an HTTP error, and words a bad cron
- * expression differently; the handler answers embedded's sentence before
- * any request.
+ * The timer form's refusals, as sentences for the user, before any request.
+ * The daemon refuses the same cases (buildTimerMutation), but as an HTTP
+ * error, and words a bad cron expression differently.
  */
 async function timerRefusal(args: TimerArgs): Promise<string | null> {
   const now = Date.now()
@@ -86,7 +86,7 @@ async function isRunning(ctx: DaemonModeContext): Promise<boolean> {
 }
 
 /**
- * Embedded's loop check for DOC_ADD_TIMER: a loop the agent declares, running
+ * The loop check of DOC_ADD_TIMER: a loop the agent declares, running
  * or not. A stopped agent's declared loops are valid targets (the timer fires
  * once it runs), and the daemon accepts them (RuntimeService.targetLoopName).
  */
@@ -136,7 +136,7 @@ async function putRaw(client: DaemonClient, agentId: string, query: { path: stri
 }
 
 /**
- * Embedded's import walk (DOC_IMPORT_PATHS, DOC_PICK_AND_IMPORT): a file
+ * The import walk of DOC_IMPORT_PATHS and DOC_PICK_AND_IMPORT: a file
  * lands at `<prefix>/<name>`, a folder recurses under its own name. Studio
  * main reads the paths (they are on this machine) and uploads each file; the
  * daemon infers the MIME type from the path as `workspace.getMimeType` does.
@@ -178,7 +178,7 @@ function staleRevisionOf(err: unknown): StaleRevision | null {
   return { revision: body.revision, writer: (body.writer as ResourceWriter | null | undefined) ?? null }
 }
 
-/** Embedded's local-table names: `local_*` (and `adf_audit` for reads), word characters only. */
+/** Local-table names: `local_*` (and `adf_audit` for reads), word characters only. */
 function invalidTable(table: string, allowAudit: boolean): boolean {
   return (!table.startsWith('local_') && !(allowAudit && table === 'adf_audit')) || /[^a-zA-Z0-9_]/.test(table)
 }
@@ -191,7 +191,7 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
     return { content, revision }
   }),
 
-  // The daemon fires the running agent's document-edit trigger (setAgentDocument), as embedded does.
+  // The daemon fires the running agent's document-edit trigger (setAgentDocument).
   // W3-F: a save over a stale revision is refused (409 stale_revision) with what is there now.
   [IPC.DOC_SET_DOCUMENT]: (ctx, _event, args: { content: string; baseRevision?: number }) => onOpenFile(ctx, 'Writing the open agent\'s document', () => {
     ctx.log.error('[IPC] DOC_SET_DOCUMENT: No workspace open')
@@ -209,14 +209,14 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
     }
   }),
 
-  // W3-F: `withRevision` answers { config, revision }, as embedded.
+  // W3-F: `withRevision` answers { config, revision }.
   [IPC.DOC_GET_AGENT_CONFIG]: (ctx, _event, opts?: { withRevision?: boolean }) => onOpenFile<unknown>(ctx, 'Reading the open agent\'s config', opts?.withRevision ? { config: null } : null, async (client, id) => {
     const read = await client.request<{ config: AgentConfig; revision?: number }>('GET', `/agents/${enc(id)}/config`)
     return opts?.withRevision ? { config: read.config, revision: read.revision } : read.config
   }),
 
   /**
-   * Embedded refuses another agent's config, saves, and reports where the
+   * Refuses another agent's config, saves, and reports where the
    * file went when the name changed: `filePath` (moved now) or
    * `renameDeferred` (the agent runs; the file moves when it stops). The
    * daemon reports both for an open document; for a running agent the move
@@ -254,7 +254,7 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
 
   // --- Chat -----------------------------------------------------------------------
 
-  // Keyset scroll-back (GET /agents/:id/chat?before=). Embedded answers an empty page on any failure.
+  // Keyset scroll-back (GET /agents/:id/chat?before=). Any failure answers an empty page.
   [IPC.DOC_GET_CHAT_OLDER]: (ctx, _event, args: { beforeSeq: number; limit?: number; loop?: string }) => onOpenFile(ctx, 'Reading the open agent\'s chat', { uiLog: [], earlierCount: 0 }, async (client, id) => {
     const limit = Math.min(Math.max(args?.limit ?? LOOP_DISPLAY_LIMIT, 1), 500)
     try {
@@ -269,7 +269,7 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
     }
   }),
 
-  // Archived scroll-back (GET /agents/:id/chat/archived). A failure answers `error`, as embedded.
+  // Archived scroll-back (GET /agents/:id/chat/archived). A failure answers `error`.
   [IPC.DOC_GET_CHAT_ARCHIVED]: (ctx, _event, args: { cursor?: string | null; loop?: string; peek?: boolean }) => onOpenFile(ctx, 'Reading the open agent\'s archived chat', { uiLog: [], cursor: null, hasMore: false, unreadable: 0 }, async (client, id) => {
     try {
       const page = await client.request<{ uiLog: unknown[]; cursor: string | null; hasMore: boolean; unreadable: number }>('GET', `/agents/${enc(id)}/chat/archived`, {
@@ -284,9 +284,9 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
   }),
 
   /**
-   * Absent `loop` clears main. Embedded clears a side loop only on a running
+   * Absent `loop` clears main. A side loop is cleared only on a running
    * agent that has it; the daemon also clears a declared loop of an open
-   * document, so the handler refuses that case first, in embedded's words.
+   * document, so the handler refuses that case first.
    */
   [IPC.DOC_CLEAR_CHAT]: (ctx, _event, args?: { loop?: string }) => onOpenFile(ctx, 'Clearing the open agent\'s chat', { success: false }, async (client, id) => {
     const loop = args?.loop ?? MAIN_LOOP
@@ -335,7 +335,7 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
     return { success: true }
   }),
 
-  // Without the routing and payload columns, as embedded strips them.
+  // Without the routing and payload columns.
   [IPC.DOC_GET_OUTBOX]: (ctx) => onOpenFile(ctx, 'Reading the open agent\'s outbox', { outbox: null } as { outbox: { messages: unknown[] } | null }, async (client, id) => {
     const { messages } = await client.request<{ messages: OutboxMessage[] }>('GET', `/agents/${enc(id)}/outbox`)
     return {
@@ -349,11 +349,11 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
 
   [IPC.DOC_GET_TIMERS]: (ctx) => onOpenFile(ctx, 'Reading the open agent\'s timers', { timers: [] }, async (client, id) => {
     const { timers } = await client.request<{ timers: Timer[] }>('GET', `/agents/${enc(id)}/timers`)
-    // Embedded's rows (AdfDatabase rowToTimer) always carry these keys, undefined when unset; JSON drops them.
+    // The renderer gets every key of a row (AdfDatabase rowToTimer), undefined when unset; JSON drops those.
     return { timers: timers.map((t) => ({ ...t, payload: t.payload, lambda: t.lambda, warm: t.warm, last_fired_at: t.last_fired_at, locked: t.locked, loop: t.loop, expired: t.expired })) }
   }),
 
-  /** The loop is kept only for an agent-scope timer (embedded's effectiveLoop). */
+  /** The loop is kept only for an agent-scope timer. */
   [IPC.DOC_ADD_TIMER]: (ctx, _event, args: TimerArgs) => onOpenFile(ctx, 'Adding a timer to the open agent', { success: false, error: 'No workspace open' }, async (client, id) => {
     if (args.loop && args.loop !== MAIN_LOOP) {
       const unknown = await unknownLoop(client, id, args.loop)
@@ -372,7 +372,7 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
     }
   }),
 
-  // Embedded's update never moves a timer to another loop: `loop` is not sent.
+  // An update never moves a timer to another loop: `loop` is not sent.
   [IPC.DOC_UPDATE_TIMER]: (ctx, _event, args: TimerArgs & { id: number }) => onOpenFile(ctx, 'Updating a timer of the open agent', { success: false, error: 'No workspace open' }, async (client, id) => {
     const refusal = await timerRefusal(args)
     if (refusal) return { success: false, error: refusal }
@@ -408,7 +408,7 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
     return { success: true }
   }),
 
-  // The task rows as stored: the daemon's "Always approve" affordance fields are not part of embedded's answer.
+  // The task rows as stored: the daemon's "Always approve" affordance fields are dropped.
   [IPC.DOC_GET_TASKS]: (ctx, _event, args: { limit?: number } = {}) => onOpenFile(ctx, 'Reading the open agent\'s tasks', { tasks: [] }, async (client, id) => {
     const { tasks } = await client.request<{ tasks: Array<TaskEntry & { canAlwaysApprove?: boolean; alwaysApproveBlockedReason?: string }> }>(
       'GET', `/agents/${enc(id)}/tasks`, { query: { limit: args?.limit } })

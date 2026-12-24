@@ -35,7 +35,7 @@ import { isBlockedIpAddress, isCloudMetadataIp, isLoopbackHostname } from '../..
  */
 
 /** OAuth callback parameters handed to the daemon; anything else in the callback query is dropped. */
-export const RELAYED_PARAMS = ['code', 'state', 'error', 'error_description', 'error_uri', 'iss'] as const
+const RELAYED_PARAMS = ['code', 'state', 'error', 'error_description', 'error_uri', 'iss'] as const
 
 /** How long a relay waits for its callback (the daemon's MCP flow waits 5 minutes). */
 export const RELAY_TIMEOUT_MS = 5 * 60_000

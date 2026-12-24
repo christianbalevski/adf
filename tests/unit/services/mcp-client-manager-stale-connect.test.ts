@@ -195,26 +195,6 @@ describe('McpClientManager stale-connect guard', () => {
     client.connectDeferred.resolve()
   })
 
-  it('can restart immediately after cancelling the pending attempt', async () => {
-    const manager = new McpClientManager()
-    const first = manager.connect(serverConfig(), { externalTransport: fakeTransport() })
-    const original = h.MockClient.instances.at(-1)!
-    try {
-      const restarted = manager.restart('s')
-      expect(await first).toBeNull()
-      await flush()
-      const next = h.MockClient.instances.at(-1)!
-      expect(next).not.toBe(original)
-      next.connectDeferred.resolve()
-      next.listToolsDeferred.resolve({ tools: [{ name: 'x', inputSchema: {} }] })
-      expect(await restarted).toHaveLength(1)
-      original.connectDeferred.resolve()
-      expect(manager.isConnected('s')).toBe(true)
-    } finally {
-      await manager.disconnectAll()
-    }
-  })
-
   it('exposes the server-reported version from the initialize handshake after connect', async () => {
     const manager = new McpClientManager()
     const transport = fakeTransport()

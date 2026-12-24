@@ -9,8 +9,8 @@ import { ChangedElsewhereNotice } from '../../../src/renderer/components/editor/
 import type { AgentExecutionEvent } from '../../../src/shared/types/ipc.types'
 
 /**
- * W3-F in the renderer, the same in both backends (Studio main answers the
- * same shapes, and both deliver the same file_updated / document_updated):
+ * W3-F in the renderer (what Studio main answers to a save, and the
+ * file_updated / document_updated events it delivers):
  *
  * - a change from elsewhere over unsaved text keeps the text and raises the
  *   "changed elsewhere" notice naming the writer; a clean tab updates;

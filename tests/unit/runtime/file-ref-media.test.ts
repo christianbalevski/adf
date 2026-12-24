@@ -151,7 +151,7 @@ describe('attachments are files; messages refer to them', () => {
     setImage(agent, true)
     const mesh = new MeshManager([dir])
     mesh.enableMesh()
-    mesh.registerServableAgent(filePath, agent.workspace.getAgentConfig(), agent.registry, agent.workspace, agent.session, agent.executor)
+    mesh.registerServableAgent(filePath, agent.workspace.getAgentConfig(), agent.registry, agent.workspace, agent.executor)
     try {
       const message: AlfMessage = {
         version: '0.1', network: 'devnet', id: 'm-file-ref-1', timestamp: new Date(0).toISOString(),

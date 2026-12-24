@@ -55,7 +55,7 @@ const tailscale = (over: Partial<RemoteAccessStatus['tailscale']>): RemoteAccess
 })
 
 describe('B2: HTTPS names the real cause, one sentence', () => {
-  it('Inside Studio (legacy) or a remote connection: the reason the panel cannot be used', () => {
+  it('a connection without the panel: the reason the panel cannot be used', () => {
     const view: RemoteAccessView = { available: false, unavailableReason: 'Remote access needs Local as the connection (Settings → Connections).', status: null, error: null, stopsWithStudio: false }
     expect(httpsText(view)).toBe('Remote access needs Local as the connection (Settings → Connections).')
   })

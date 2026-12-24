@@ -1,14 +1,14 @@
 /**
- * Mode-switch handover (design daemon-backend.md §11, tracker W4-A):
- * embedded → local → embedded keeps ChatGPT, Grok and app MCP OAuth
- * sessions alive against a provider whose refresh tokens rotate; every move
+ * Boot handover (design daemon-backend.md §11, tracker W4-A): what a Studio
+ * that ran the agents itself (0.8.x and older) kept moves into the daemon.
+ * ChatGPT, Grok and app MCP OAuth sessions stay alive against a provider whose refresh tokens rotate; every move
  * is write, verify, delete, and a crash at any point leaves a complete copy.
  *
  * Studio's safeStorage is a fake codec; the daemon side is the real code
  * (subscription-token-store under Node, credential-cipher, DaemonAppOAuthStore)
  * on an in-memory keychain. Never touches the real keychain.
  */
-import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, mkdirSync, unlinkSync, utimesSync } from 'node:fs'
+import { existsSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, mkdirSync, utimesSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -16,7 +16,6 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import {
   handoverNeedsKeychain,
   conflictAccountLabels,
-  readCredentialHolder,
   readHandoverMarker,
   REPLACED_TOKEN_PATTERN,
   REPLACED_TOKEN_MAX_AGE_DAYS,
@@ -52,7 +51,7 @@ import { fakeKeychain } from '../helpers/studio-runtime-entry'
 // --- fakes --------------------------------------------------------------------
 
 /** Studio's safeStorage stand-in: `safe:` values only this codec opens. */
-const studioCodec: StudioSecretCodec = {
+const studioCodec: StudioSecretCodec & { encrypt(plain: string): string } = {
   available: () => true,
   encrypt: (plain) => 'safe:' + Buffer.from(`studio-safe:${plain}`).toString('base64'),
   decrypt: (stored) => {
@@ -109,7 +108,7 @@ const SUBS = [
   { name: 'Grok', dir: 'grok-subscription', subject: 'acct-grok-1' },
 ] as const
 
-/** Studio (embedded): auth.json under safeStorage. */
+/** An older Studio: auth.json under safeStorage. */
 function studioTokens(sub: (typeof SUBS)[number]) {
   const path = join(dir, sub.dir, 'auth.json')
   return {
@@ -159,7 +158,7 @@ function mcpRecord(tokens: ReturnType<RotatingAuthServer['issue']>): McpOAuthRec
   } as McpOAuthRecord
 }
 
-/** A Studio identity in the settings file, as SettingsService keeps it (secrets `safe:`). */
+/** A Studio identity in the settings file, as Studio 0.8.x keeps it (secrets `safe:`). */
 function writeStudioIdentity(extra: Record<string, unknown> = {}): { phrase: string; runtimeDid: string } {
   const phrase = generateMnemonic()
   const owner = deriveOwnerIdentity(phrase)
@@ -196,12 +195,18 @@ afterEach(() => {
   resetCredentialKeyCache()
 })
 
-// --- the round trip ---------------------------------------------------------------
+/** Which side the handover record says holds the credentials. */
+async function recordedHolder(): Promise<string> {
+  const read = await readHandoverMarker(dir)
+  return read.state === 'ok' ? read.marker.holder : read.state
+}
 
-describe('handover round trip (embedded → local → embedded)', () => {
-  it('keeps ChatGPT, Grok and MCP OAuth sessions alive with rotating refresh tokens, and moves the client keys both ways', async () => {
+// --- the move ---------------------------------------------------------------------
+
+describe('handover into the daemon', () => {
+  it('keeps ChatGPT, Grok and MCP OAuth sessions alive with rotating refresh tokens, and moves the client keys', async () => {
     const identity = writeStudioIdentity()
-    // Embedded: Studio signs in and refreshes once.
+    // The older Studio signed in and refreshed once.
     for (const sub of SUBS) {
       const studio = studioTokens(sub)
       studio.write(auth.issue(sub.subject))
@@ -209,11 +214,10 @@ describe('handover round trip (embedded → local → embedded)', () => {
     }
     studioMcp().write({ [MCP_NAME]: mcpRecord(auth.issue('mcp-user')) })
 
-    // Switch to local.
-    const toLocal = await runHandover('local', deps())
+    const toLocal = await runHandover(deps())
     expect(toLocal.failed).toBe(false)
     expect(toLocal.changed).toBe(true)
-    expect(await readCredentialHolder(dir)).toBe('daemon')
+    expect(await recordedHolder()).toBe('daemon')
     // Client keys moved, not copied.
     expect(JSON.parse(readFileSync(join(dir, 'studio-client-settings.json'), 'utf-8'))).toEqual({ theme: 'dark', recentFiles: ['C:/agents/agent-1.adf'] })
     expect(readSettings()).not.toHaveProperty('theme')
@@ -230,7 +234,7 @@ describe('handover round trip (embedded → local → embedded)', () => {
     const entry = keychain.backend.get(account)!
     const s = readSettings()
     expect(verifyStudioRuntimeEntry(entry, { ownerDid: s.ownerDid, runtimeDid: identity.runtimeDid, runtimeEncPublicKey: s.runtimeEncPublicKey })).toMatchObject({ ok: true })
-    // The owner phrase is mirrored, as embedded Studio does when a keychain exists.
+    // The owner phrase is mirrored.
     expect(keychain.backend.get(OWNER_MNEMONIC_ACCOUNT)).toBe(identity.phrase)
 
     // The daemon uses and refreshes them (rotating every refresh token).
@@ -243,26 +247,9 @@ describe('handover round trip (embedded → local → embedded)', () => {
     const before = (await mcp.forServer(MCP_NAME).get(MCP_URL))!
     await mcp.forServer(MCP_NAME).save(MCP_URL, mcpRecord(auth.refresh('mcp-user', before.tokens!.refresh_token!)))
 
-    // A second boot in local mode moves nothing.
-    expect((await runHandover('local', deps())).changed).toBe(false)
+    // A second boot moves nothing.
+    expect((await runHandover(deps())).changed).toBe(false)
 
-    // Switch back to embedded.
-    const toEmbedded = await runHandover('embedded', deps())
-    expect(toEmbedded.failed).toBe(false)
-    expect(await readCredentialHolder(dir)).toBe('studio')
-    expect(keychain.backend.get(account)).toBeNull()
-    expect(existsSync(join(dir, 'studio-client-settings.json'))).toBe(false)
-    expect(readSettings()).toMatchObject({ theme: 'dark', recentFiles: ['C:/agents/agent-1.adf'] })
-    expect(mcp.listServers()).toEqual([])
-
-    // Studio refreshes every session: none was invalidated by a stale copy.
-    for (const sub of SUBS) {
-      const studio = studioTokens(sub)
-      expect(existsSync(daemonTokens(sub).path)).toBe(false)
-      expect(() => studio.write(auth.refresh(sub.subject, studio.read().refresh_token))).not.toThrow()
-    }
-    const back = studioMcp().read()[MCP_NAME]
-    expect(() => auth.refresh('mcp-user', back.tokens!.refresh_token!)).not.toThrow()
   })
 
   it('a copy left behind would have been signed out: the rotating fake rejects a reused refresh token', () => {
@@ -278,12 +265,12 @@ describe('crash mid-move', () => {
   it('a crash after the destination is written keeps both copies; the next start finishes the move (never zero copies)', async () => {
     const sub = SUBS[0]
     studioTokens(sub).write(auth.issue(sub.subject))
-    const crashed = await runHandover('local', deps({ beforeSourceDelete: (id) => { if (id === 'chatgpt') throw new Error('simulated crash') } }))
+    const crashed = await runHandover(deps({ beforeSourceDelete: (id) => { if (id === 'chatgpt') throw new Error('simulated crash') } }))
     expect(crashed.items.find((i) => i.id === 'chatgpt')).toMatchObject({ outcome: 'failed' })
     expect(studioTokens(sub).exists()).toBe(true)
     expect(daemonTokens(sub).read()?.refresh_token).toBe(studioTokens(sub).read().refresh_token)
 
-    const resumed = await runHandover('local', deps())
+    const resumed = await runHandover(deps())
     expect(resumed.items.find((i) => i.id === 'chatgpt')).toMatchObject({ outcome: 'moved' })
     expect(studioTokens(sub).exists()).toBe(false)
     const daemon = daemonTokens(sub)
@@ -291,30 +278,30 @@ describe('crash mid-move', () => {
   })
 
   it('a crash before the client keys left adf-settings.json keeps them there, and the next start removes them', async () => {
-    const crashed = await runHandover('local', deps({ beforeSourceDelete: (id) => { if (id === 'client-settings') throw new Error('simulated crash') } }))
+    const crashed = await runHandover(deps({ beforeSourceDelete: (id) => { if (id === 'client-settings') throw new Error('simulated crash') } }))
     expect(crashed.items[0]).toMatchObject({ id: 'client-settings', outcome: 'failed' })
     expect(readSettings()).toHaveProperty('theme', 'dark')
     expect(JSON.parse(readFileSync(join(dir, 'studio-client-settings.json'), 'utf-8'))).toHaveProperty('theme', 'dark')
-    await runHandover('local', deps())
+    await runHandover(deps())
     expect(readSettings()).not.toHaveProperty('theme')
   })
 
   it('a crash between the MCP write to the daemon and the removal from Studio keeps both; the resumed move keeps the newer record', async () => {
     const first = mcpRecord(auth.issue('mcp-user'))
     studioMcp().write({ [MCP_NAME]: first })
-    await runHandover('local', deps({ beforeSourceDelete: (id) => { if (id === 'mcp-oauth') throw new Error('simulated crash') } }))
+    await runHandover(deps({ beforeSourceDelete: (id) => { if (id === 'mcp-oauth') throw new Error('simulated crash') } }))
     expect(studioMcp().read()[MCP_NAME]).toBeDefined()
     // The daemon refreshed in between (its copy is now the only valid one).
     const refreshed = { ...mcpRecord(auth.refresh('mcp-user', first.tokens!.refresh_token!)), updatedAt: Date.now() + 1000 }
     await daemonMcp().forServer(MCP_NAME).save(MCP_URL, refreshed)
-    await runHandover('local', deps())
+    await runHandover(deps())
     expect(readSettings()).not.toHaveProperty(MCP_OAUTH_SETTINGS_KEY)
     expect((await daemonMcp().forServer(MCP_NAME).get(MCP_URL))?.tokens?.refresh_token).toBe(refreshed.tokens!.refresh_token)
   })
 
   it('a corrupt adf-settings.json is never rewritten: the move fails and keeps it', async () => {
     writeFileSync(settingsPath, '{ not json')
-    const report = await runHandover('local', deps())
+    const report = await runHandover(deps())
     expect(report.failed).toBe(true)
     expect(readFileSync(settingsPath, 'utf-8')).toBe('{ not json')
   })
@@ -329,7 +316,7 @@ describe('accounts conflict and ownership', () => {
     const daemonOwn = auth.issue('acct-daemon')
     daemonTokens(sub).write(daemonOwn)
     const asked: SessionConflict[] = []
-    const report = await runHandover('local', deps({ chooseSession: async (c) => { asked.push(c); return 'daemon' } }))
+    const report = await runHandover(deps({ chooseSession: async (c) => { asked.push(c); return 'daemon' } }))
     expect(asked).toEqual([expect.objectContaining({ provider: 'chatgpt', studio: expect.objectContaining({ account: 'acct-studio' }), daemon: expect.objectContaining({ account: 'acct-daemon' }) })])
     expect(report.items.find((i) => i.id === 'chatgpt')?.detail).toMatch(/kept acct-daemon, signed out acct-studio/)
     expect(studioTokens(sub).exists()).toBe(false)
@@ -345,22 +332,20 @@ describe('accounts conflict and ownership', () => {
     expect(conflictAccountLabels(studio, { ...daemon, access_token: jwt('other@example.com') })).toEqual(['owner@example.com', 'other@example.com'])
   })
 
-  it('probe H: the CLI daemon signed in to the same account on its own; both logins survive the round trip', async () => {
+  it('probe H: the CLI daemon signed in to the same account on its own; both logins survive', async () => {
     const sub = SUBS[0]
     const studioLogin = auth.issue(sub.subject, 'studio')
     // The daemon's own login, more recently refreshed than Studio's.
     const cliLogin = { ...auth.issue(sub.subject, 'cli'), expires_at: studioLogin.expires_at + 60_000 }
     studioTokens(sub).write(studioLogin)
     daemonTokens(sub).write(cliLogin)
-    const toLocal = await runHandover('local', deps({ chooseSession: async () => { throw new Error('must not ask') } }))
+    const toLocal = await runHandover(deps({ chooseSession: async () => { throw new Error('must not ask') } }))
     expect(toLocal.failed).toBe(false)
     expect(toLocal.items.find((i) => i.id === 'chatgpt')).toMatchObject({ outcome: 'kept' })
     expect(studioTokens(sub).read().refresh_token).toBe(studioLogin.refresh_token)
     // The daemon refreshes its own login meanwhile.
     const daemon = daemonTokens(sub)
     daemon.write(auth.refresh(sub.subject, daemon.read()!.refresh_token, 'cli'))
-    await runHandover('embedded', deps())
-    expect(await readCredentialHolder(dir)).toBe('studio')
     // Neither side was signed out.
     expect(() => studioTokens(sub).write(auth.refresh(sub.subject, studioTokens(sub).read().refresh_token, 'studio'))).not.toThrow()
     expect(() => daemon.write(auth.refresh(sub.subject, daemon.read()!.refresh_token, 'cli'))).not.toThrow()
@@ -369,35 +354,18 @@ describe('accounts conflict and ownership', () => {
   it('one login on both sides after a resumed move: the more recently refreshed set is kept, the other saved', async () => {
     const sub = SUBS[1]
     studioTokens(sub).write(auth.issue(sub.subject))
-    await runHandover('local', deps({ beforeSourceDelete: (id) => { if (id === 'grok') throw new Error('simulated crash') } }))
+    await runHandover(deps({ beforeSourceDelete: (id) => { if (id === 'grok') throw new Error('simulated crash') } }))
     // The daemon refreshed its copy before the move resumed: Studio's copy is the stale one of the same login.
     const daemon = daemonTokens(sub)
     const refreshed = { ...auth.refresh(sub.subject, daemon.read()!.refresh_token), expires_at: Date.now() + 7_200_000 }
     daemon.write(refreshed)
-    const report = await runHandover('local', deps({ chooseSession: async () => { throw new Error('must not ask') } }))
+    const report = await runHandover(deps({ chooseSession: async () => { throw new Error('must not ask') } }))
     expect(report.failed).toBe(false)
     expect(studioTokens(sub).exists()).toBe(false)
     expect(daemon.read()?.refresh_token).toBe(refreshed.refresh_token)
     expect(replacedFiles(sub)).toHaveLength(1)
   })
 
-  it('back in embedded, a daemon session Studio never handed over (adf auth login on a CLI daemon) stays with the daemon', async () => {
-    const sub = SUBS[0]
-    daemonTokens(sub).write(auth.issue('acct-cli'))
-    const report = await runHandover('embedded', deps())
-    expect(report.changed).toBe(false)
-    expect(existsSync(daemonTokens(sub).path)).toBe(true)
-    expect(studioTokens(sub).exists()).toBe(false)
-  })
-
-  it('a session signed in on the daemon while Studio ran in local mode moves to Studio on the way back', async () => {
-    await runHandover('local', deps())
-    const sub = SUBS[0]
-    daemonTokens(sub).write(auth.issue('acct-signed-in-local'))
-    await runHandover('embedded', deps())
-    expect(studioTokens(sub).read().account_id).toBe('acct-signed-in-local')
-    expect(existsSync(daemonTokens(sub).path)).toBe(false)
-  })
 })
 
 describe('auth.replaced.*.json lifetime (W5-D1, W5-F)', () => {
@@ -416,7 +384,7 @@ describe('auth.replaced.*.json lifetime (W5-D1, W5-F)', () => {
     const aged = (Date.now() - (REPLACED_TOKEN_MAX_AGE_DAYS * 24 + 1) * 3600_000) / 1000
     for (const path of [legacy, stamped]) utimesSync(path, aged, aged)
     const lines: string[] = []
-    await runHandover('embedded', deps({ log: (line) => lines.push(line) }))
+    await runHandover(deps({ log: (line) => lines.push(line) }))
     expect(replacedFiles(old)).toEqual([fresh])
     expect(replacedFiles(recent)).toEqual([other])
     for (const path of [legacy, stamped]) {
@@ -447,7 +415,7 @@ describe('without a keychain the daemon can read (§5.3.1 fallback)', () => {
     writeStudioIdentity()
     studioMcp().write({ [MCP_NAME]: mcpRecord(auth.issue('mcp-user')) })
     const noKeychain = deps({ daemonSecrets: null, daemonSecretsUnavailable: 'no OS keychain is usable on this machine' })
-    const report = await runHandover('local', noKeychain)
+    const report = await runHandover(noKeychain)
     expect(report.failed).toBe(false)
     expect(report.items.find((i) => i.id === 'mcp-oauth')).toMatchObject({ outcome: 'kept' })
     expect(report.items.find((i) => i.id === 'runtime-identity')).toMatchObject({ outcome: 'kept' })
@@ -458,7 +426,7 @@ describe('without a keychain the daemon can read (§5.3.1 fallback)', () => {
 describe('runtime identity entry', () => {
   it('is rewritten with a delegation re-signed by the new owner after an owner switch, and verifies', async () => {
     writeStudioIdentity()
-    await runHandover('local', deps())
+    await runHandover(deps())
     // The owner switched (POST /identity/import): the settings name the new owner.
     const next = generateMnemonic()
     writeSettings({ ...readSettings(), ownerDid: deriveOwnerIdentity(next).did })
@@ -473,55 +441,13 @@ describe('runtime identity entry', () => {
   })
 
   it('opens the keychain at boot only when something can go through it', async () => {
-    expect(await handoverNeedsKeychain('local', dir)).toBe(false)
-    expect(await handoverNeedsKeychain('embedded', dir)).toBe(false)
+    expect(await handoverNeedsKeychain(dir)).toBe(false)
     writeStudioIdentity()
-    expect(await handoverNeedsKeychain('local', dir)).toBe(true)
-    await runHandover('local', deps())
-    expect(await handoverNeedsKeychain('embedded', dir)).toBe(true)
-    expect(await handoverNeedsKeychain('remote', dir)).toBe(false)
+    expect(await handoverNeedsKeychain(dir)).toBe(true)
   })
 })
 
-describe('remote target', () => {
-  it('moves only the client keys', async () => {
-    studioTokens(SUBS[0]).write(auth.issue(SUBS[0].subject))
-    const report = await runHandover('remote', deps())
-    expect(report.items.map((i) => i.id)).toEqual(['client-settings'])
-    expect(studioTokens(SUBS[0]).exists()).toBe(true)
-  })
-
-  it('never moves local credentials (W4-B): identity, MCP sign-ins and sessions stay where they are; client keys only', async () => {
-    writeStudioIdentity()
-    studioMcp().write({ [MCP_NAME]: mcpRecord(auth.issue('mcp-user')) })
-    studioTokens(SUBS[0]).write(auth.issue(SUBS[0].subject))
-    const settingsBefore = JSON.parse(readFileSync(join(dir, 'adf-settings.json'), 'utf-8'))
-    expect((await runHandover('remote', deps())).items.filter((i) => i.outcome !== 'unchanged').map((i) => i.id)).toEqual(['client-settings'])
-    const settingsAfter = JSON.parse(readFileSync(join(dir, 'adf-settings.json'), 'utf-8'))
-    for (const key of ['ownerMnemonic', 'runtimePrivateKey', 'runtimeDid']) expect(settingsAfter[key]).toEqual(settingsBefore[key])
-    expect(studioTokens(SUBS[0]).exists()).toBe(true)
-    expect(daemonMcp().listServers()).toEqual([])
-  })
-
-  it('remote mode\'s recent files (paths on the daemon\'s machine) never move into adf-settings.json; they wait in the client file for the next remote session (W5-D3)', async () => {
-    await runHandover('remote', deps())
-    const clientPath = join(dir, 'studio-client-settings.json')
-    const remoteRecent = ['\\\\evil\\share\\agent-2.adf', '/srv/agents/agent-3.adf']
-    writeFileSync(clientPath, JSON.stringify({ ...JSON.parse(readFileSync(clientPath, 'utf-8')), remoteRecentFiles: remoteRecent }))
-
-    const report = await runHandover('embedded', deps())
-    expect(report.items.find((i) => i.id === 'client-settings')?.detail).toMatch(/remoteRecentFiles \(remote mode only\) kept/)
-    expect(readSettings()).toMatchObject({ theme: 'dark', recentFiles: ['C:/agents/agent-1.adf'] })
-    expect(readSettings()).not.toHaveProperty('remoteRecentFiles')
-    expect(JSON.parse(readFileSync(clientPath, 'utf-8'))).toEqual({ remoteRecentFiles: remoteRecent })
-
-    // Back to remote: they are there again, and the local recent files join them.
-    await runHandover('remote', deps())
-    expect(JSON.parse(readFileSync(clientPath, 'utf-8'))).toEqual({ theme: 'dark', recentFiles: ['C:/agents/agent-1.adf'], remoteRecentFiles: remoteRecent })
-  })
-})
-
-describe('what each boot handover changes, for every pair of modes (REM-19)', () => {
+describe('what the boot handover changes (REM-19)', () => {
   /** Studio holds an identity, a ChatGPT session and an MCP sign-in; the client keys are in adf-settings.json (beforeEach). */
   function studioHoldsEverything(): void {
     writeStudioIdentity()
@@ -529,185 +455,41 @@ describe('what each boot handover changes, for every pair of modes (REM-19)', ()
     studioMcp().write({ [MCP_NAME]: mcpRecord(auth.issue('mcp-user')) })
   }
   /** What a boot handover actually changed. */
-  const changed = (report: Awaited<ReturnType<typeof runHandover>>) => report.items.filter((i) => ['moved', 'written', 'deleted'].includes(i.outcome)).map((i) => i.id).sort()
+  const changed = (report: Awaited<ReturnType<typeof runHandover>>) => report.items.filter((i) => ['moved', 'written'].includes(i.outcome)).map((i) => i.id).sort()
 
-  it('E→L: the client keys and everything Studio holds move to the daemon, exactly as the boot handover does', async () => {
+  it('the client keys and everything Studio holds move to the daemon; the next boot changes nothing', async () => {
     studioHoldsEverything()
-    expect(changed(await runHandover('local', deps()))).toEqual(['chatgpt', 'client-settings', 'mcp-oauth', 'owner-phrase', 'runtime-identity'])
+    expect(changed(await runHandover(deps()))).toEqual(['chatgpt', 'client-settings', 'mcp-oauth', 'owner-phrase', 'runtime-identity'])
+    expect(changed(await runHandover(deps()))).toEqual([])
   })
 
-  it('E→R: client keys only', async () => {
+  it('a record of a Studio 0.8.x that switched back to running agents itself (holder studio): everything moves again', async () => {
     studioHoldsEverything()
-    expect(changed(await runHandover('remote', deps()))).toEqual(['client-settings'])
+    writeFileSync(join(dir, 'studio-handover.json'), JSON.stringify({ v: 2, holder: 'studio', updatedAt: '2026-12-01T00:00:00.000Z', keychainUsed: false, moved: { sessions: {}, mcpServers: [] }, daemonOwn: { sessions: {}, mcpServers: [] } }))
+    expect(changed(await runHandover(deps()))).toEqual(['chatgpt', 'client-settings', 'mcp-oauth', 'owner-phrase', 'runtime-identity'])
+    expect(await recordedHolder()).toBe('daemon')
   })
 
-  it('L→R: the client keys already moved with the switch to local; nothing is left to move', async () => {
-    studioHoldsEverything()
-    await runHandover('local', deps())
-    expect(changed(await runHandover('remote', deps()))).toEqual([])
-  })
-
-  it('L→E: what the daemon holds for Studio moves back', async () => {
-    studioHoldsEverything()
-    await runHandover('local', deps())
-    expect(changed(await runHandover('embedded', deps()))).toEqual(['chatgpt', 'client-settings', 'mcp-oauth', 'runtime-identity'])
-  })
-
-  it('R→E after E→R: only the client keys; credentials stayed in Studio, so nothing "moves back"', async () => {
-    studioHoldsEverything()
-    await runHandover('remote', deps())
-    expect(changed(await runHandover('embedded', deps()))).toEqual(['client-settings'])
-    expect(studioTokens(SUBS[0]).exists()).toBe(true)
-  })
-
-  it('R→E after E→L→R: what is in this computer\'s daemon stores comes back, as listed', async () => {
-    studioHoldsEverything()
-    await runHandover('local', deps())
-    await runHandover('remote', deps())
-    expect(changed(await runHandover('embedded', deps()))).toEqual(['chatgpt', 'client-settings', 'mcp-oauth', 'runtime-identity'])
-  })
-
-  it('R→L after E→R: exactly what moves from Studio to the local daemon', async () => {
-    studioHoldsEverything()
-    await runHandover('remote', deps())
-    expect(changed(await runHandover('local', deps()))).toEqual(['chatgpt', 'mcp-oauth', 'owner-phrase', 'runtime-identity'])
-  })
-
-  it('L→R→L: the runtime entry is current and nothing else is left in Studio, so nothing changes', async () => {
-    studioHoldsEverything()
-    await runHandover('local', deps())
-    await runHandover('remote', deps())
-    expect(changed(await runHandover('local', deps()))).toEqual([])
-  })
-
-  it('a missing record: the runtime entry is deleted only while it is in the keychain', async () => {
-    studioHoldsEverything()
-    await runHandover('local', deps())
-    unlinkSync(join(dir, 'studio-handover.json'))
-    expect(changed(await runHandover('embedded', deps()))).toEqual(['client-settings', 'runtime-identity'])
-    unlinkSync(join(dir, 'studio-handover.json'))
-    expect(changed(await runHandover('embedded', deps()))).toEqual([])
-  })
-
-  it('to local without a runtime identity in Studio: the runtime key is not written', async () => {
+  it('without a runtime identity in Studio: the runtime key is not written', async () => {
     studioTokens(SUBS[0]).write(auth.issue(SUBS[0].subject))
-    expect(changed(await runHandover('local', deps()))).toEqual(['chatgpt', 'client-settings'])
+    expect(changed(await runHandover(deps()))).toEqual(['chatgpt', 'client-settings'])
   })
 })
 
-// --- review fixes: the marker only flips when everything is back -------------------------
+// --- the record, what was set aside, older builds ----------------------------------------
 
-describe('the way back to embedded (review fixes)', () => {
-  async function switchedToLocalWithMcp(): Promise<void> {
-    writeStudioIdentity()
-    studioMcp().write({ [MCP_NAME]: mcpRecord(auth.issue('mcp-user')) })
-    await runHandover('local', deps())
-    expect(daemonMcp().listServers()).toEqual([MCP_NAME])
-  }
-
-  it('a keychain that cannot be opened keeps the marker at daemon: MCP and the runtime entry are retried, never dropped', async () => {
-    await switchedToLocalWithMcp()
-    const report = await runHandover('embedded', deps({ daemonSecrets: null, daemonSecretsUnavailable: 'the OS keychain is turned off (ADF_KEYCHAIN=0)' }))
-    expect(report.failed).toBe(true)
-    expect(report.items.find((i) => i.id === 'mcp-oauth')).toMatchObject({ outcome: 'kept', pending: true })
-    expect(report.items.find((i) => i.id === 'runtime-identity')).toMatchObject({ outcome: 'kept', pending: true })
-    expect(await readCredentialHolder(dir)).toBe('daemon')
-    // The next start with the keychain finishes the move.
-    const later = await runHandover('embedded', deps())
-    expect(later.failed).toBe(false)
-    expect(studioMcp().read()[MCP_NAME]).toBeDefined()
-    expect(await readCredentialHolder(dir)).toBe('studio')
-  })
-
-  it('a locked store keeps the marker at daemon', async () => {
-    await switchedToLocalWithMcp()
-    const b = keychain.backend
-    const locked = { isUnlocked: () => false, get: (a: string) => b.get(a), set: (a: string, v: string) => b.set(a, v), delete: (a: string) => b.delete(a) }
-    const report = await runHandover('embedded', deps({ daemonSecrets: locked }))
-    expect(report.items.find((i) => i.id === 'mcp-oauth')).toMatchObject({ pending: true })
-    expect(await readCredentialHolder(dir)).toBe('daemon')
-  })
-
-  it('without safeStorage the MCP sign-ins stay with the daemon and the marker stays', async () => {
-    await switchedToLocalWithMcp()
-    const report = await runHandover('embedded', deps({ studioSecrets: { ...studioCodec, available: () => false } }))
-    expect(report.items.find((i) => i.id === 'mcp-oauth')).toMatchObject({ outcome: 'kept', pending: true })
-    expect(await readCredentialHolder(dir)).toBe('daemon')
-    expect(daemonMcp().listServers()).toEqual([MCP_NAME])
-  })
-
-  it('safeStorage that only obfuscates (Linux basic_text): MCP sign-ins move back as embedded stores them, with a note; sessions move back with the key-file cipher', async () => {
-    const sub = SUBS[0]
-    studioTokens(sub).write(auth.issue(sub.subject))
-    await switchedToLocalWithMcp()
-    const reason = 'No OS keyring is available, so safeStorage only obfuscates.'
-    const report = await runHandover('embedded', deps({ studioSecrets: { ...studioCodec, obfuscationOnly: () => reason } }))
-    const mcp = report.items.find((i) => i.id === 'mcp-oauth')
-    expect(mcp).toMatchObject({ outcome: 'moved' })
-    expect(mcp?.detail).toContain('basic_text')
-    expect(studioMcp().read()[MCP_NAME]).toBeDefined()
-    expect(daemonMcp().listServers()).toEqual([])
-    expect(await readCredentialHolder(dir)).toBe('studio')
-    const session = report.items.find((i) => i.id === 'chatgpt')
-    expect(session).toMatchObject({ outcome: 'moved' })
-    expect(session?.detail).toContain('key-file cipher')
-    const raw = readFileSync(studioTokens(sub).path, 'utf-8')
-    expect(raw.startsWith('safe:')).toBe(false)
-    expect(JSON.parse(decryptCredential(raw, '[test]')!)).toMatchObject({ account_id: sub.subject })
-  })
-
-  it('a daemon still running on these settings: nothing moves back, the marker stays, and the user is told to stop it', async () => {
-    const sub = SUBS[0]
-    studioTokens(sub).write(auth.issue(sub.subject))
-    await runHandover('local', deps())
-    const report = await runHandover('embedded', deps({ daemonRunning: async () => 'the ADF daemon pid 4242 (started by cli) still runs on these settings' }))
-    expect(report.items.find((i) => i.id === 'handover-record')).toMatchObject({ outcome: 'kept', pending: true })
-    expect(report.items.find((i) => i.id === 'handover-record')?.detail).toMatch(/adf daemon stop/)
-    expect(existsSync(daemonTokens(sub).path)).toBe(true)
-    expect(studioTokens(sub).exists()).toBe(false)
-    expect(await readCredentialHolder(dir)).toBe('daemon')
-  })
-
-  it('a session-only override moves client keys only: the daemon keeps every credential, the marker is untouched', async () => {
-    const sub = SUBS[0]
-    studioTokens(sub).write(auth.issue(sub.subject))
-    writeStudioIdentity()
-    await runHandover('local', deps())
-    const before = await readHandoverMarker(dir)
-    const report = await runHandover('embedded', deps(), { sessionOnly: true })
-    expect(report.items.map((i) => i.id)).toEqual(['client-settings'])
-    expect(readSettings()).toHaveProperty('theme', 'dark')
-    expect(existsSync(daemonTokens(sub).path)).toBe(true)
-    expect(keychain.backend.get(studioRuntimeAccount(studioRuntimeScope(settingsPath)))).not.toBeNull()
-    expect(await readHandoverMarker(dir)).toEqual(before)
-    expect(await handoverNeedsKeychain('embedded', dir, { sessionOnly: true })).toBe(false)
-  })
-
-  it('a corrupt marker moves no credential, in either direction, and says so', async () => {
+describe('the handover record and set-aside sessions (review fixes)', () => {
+  it('a corrupt marker moves no credential, and says so', async () => {
     const sub = SUBS[0]
     studioTokens(sub).write(auth.issue(sub.subject))
     writeFileSync(join(dir, 'studio-handover.json'), '{ broken')
-    const toLocal = await runHandover('local', deps())
+    const toLocal = await runHandover(deps())
     expect(toLocal.items.find((i) => i.id === 'handover-record')).toMatchObject({ outcome: 'kept', pending: true })
     expect(studioTokens(sub).exists()).toBe(true)
     expect(readFileSync(join(dir, 'studio-handover.json'), 'utf-8')).toBe('{ broken')
   })
 
-  it('a deleted marker falls back to the runtime entry: the entry is deleted, sign-ins stay with the daemon (said once)', async () => {
-    const sub = SUBS[0]
-    writeStudioIdentity()
-    studioTokens(sub).write(auth.issue(sub.subject))
-    await runHandover('local', deps())
-    unlinkSync(join(dir, 'studio-handover.json'))
-    expect(await handoverNeedsKeychain('embedded', dir)).toBe(true)
-    const report = await runHandover('embedded', deps())
-    expect(report.items.find((i) => i.id === 'runtime-identity')).toMatchObject({ outcome: 'deleted' })
-    expect(report.items.find((i) => i.id === 'handover-record')?.detail).toMatch(/is missing/)
-    expect(existsSync(daemonTokens(sub).path)).toBe(true)
-    expect(await readCredentialHolder(dir)).toBe('studio')
-  })
-
-  it("moves back only what Studio moved or what was signed in during local mode, never the daemon's own earlier sign-ins", async () => {
+  it("records what Studio moved apart from the daemon's own earlier sign-ins", async () => {
     // A CLI daemon had its own ChatGPT session and an MCP sign-in before the first switch.
     daemonTokens(SUBS[0]).write(auth.issue('acct-cli'))
     const cliUrl = 'https://cli-only.example.com/mcp'
@@ -715,50 +497,31 @@ describe('the way back to embedded (review fixes)', () => {
     // Studio had Grok and another MCP server.
     studioTokens(SUBS[1]).write(auth.issue(SUBS[1].subject))
     studioMcp().write({ [MCP_NAME]: mcpRecord(auth.issue('mcp-user')) })
-    await runHandover('local', deps())
+    await runHandover(deps())
     expect(await readHandoverMarker(dir)).toMatchObject({ state: 'ok', marker: { daemonOwn: { sessions: { chatgpt: 'acct-cli' }, mcpServers: ['cli-only'] }, moved: { sessions: { grok: SUBS[1].subject }, mcpServers: [MCP_NAME] } } })
 
-    const report = await runHandover('embedded', deps())
-    expect(report.failed).toBe(false)
     expect(daemonTokens(SUBS[0]).read()?.account_id).toBe('acct-cli')
-    expect(studioTokens(SUBS[0]).exists()).toBe(false)
-    expect(studioTokens(SUBS[1]).read().account_id).toBe(SUBS[1].subject)
-    expect(daemonMcp().listServers()).toEqual(['cli-only'])
-    expect(Object.keys(studioMcp().read())).toEqual([MCP_NAME])
-    expect(await readCredentialHolder(dir)).toBe('studio')
+    expect(daemonMcp().listServers().sort()).toEqual(['cli-only', MCP_NAME].sort())
   })
 
-  it.each([false, true])("a switch to local without the keychain keeps the daemon's own MCP sign-ins with it on the way back (review 4300792066; a later local launch with the keychain=%s)", async (laterWithKeychain) => {
+  it("a move without the keychain records the daemon's own MCP sign-ins as unknown, also once the keychain is there (review 4300792066)", async () => {
     // A CLI daemon has its own MCP sign-in; Studio has a ChatGPT session and no MCP sign-ins.
     const cliUrl = 'https://cli-only.example.com/mcp'
     await daemonMcp().forServer('cli-only').save(cliUrl, { ...mcpRecord(auth.issue('cli-mcp')), serverUrl: cliUrl })
     // That daemon ran on these settings: it wrote its token beside them.
     writeFileSync(join(dir, 'daemon-token'), 't'.repeat(43))
     studioTokens(SUBS[0]).write(auth.issue(SUBS[0].subject))
-    await runHandover('local', deps({ daemonSecrets: null, daemonSecretsUnavailable: 'no OS keychain is usable on this machine' }))
+    await runHandover(deps({ daemonSecrets: null, daemonSecretsUnavailable: 'no OS keychain is usable on this machine' }))
     expect(await readHandoverMarker(dir)).toMatchObject({ state: 'ok', marker: { keychainUsed: false, daemonOwnMcpUnknown: true } })
-    if (laterWithKeychain) {
-      await runHandover('local', deps())
-      expect(await readHandoverMarker(dir)).toMatchObject({ state: 'ok', marker: { keychainUsed: true, daemonOwnMcpUnknown: true } })
-    }
-    const report = await runHandover('embedded', deps())
-    expect(report.failed).toBe(false)
-    expect(daemonMcp().listServers()).toEqual(['cli-only'])
-    expect(studioMcp().read()['cli-only']).toBeUndefined()
-    expect(studioTokens(SUBS[0]).read().account_id).toBe(SUBS[0].subject)
+    await runHandover(deps())
+    expect(await readHandoverMarker(dir)).toMatchObject({ state: 'ok', marker: { keychainUsed: true, daemonOwnMcpUnknown: true } })
   })
 
-  it("a first switch without the keychain on an install where no daemon has run: the daemon's own MCP sign-ins are known to be none (review follow-up to da7de175)", async () => {
+  it("a first move without the keychain on an install where no daemon has run: the daemon's own MCP sign-ins are known to be none (review follow-up to da7de175)", async () => {
     studioTokens(SUBS[0]).write(auth.issue(SUBS[0].subject))
-    await runHandover('local', deps({ daemonSecrets: null, daemonSecretsUnavailable: 'Studio holds no runtime identity, owner phrase or MCP sign-in to share' }))
+    await runHandover(deps({ daemonSecrets: null, daemonSecretsUnavailable: 'Studio holds no runtime identity, owner phrase or MCP sign-in to share' }))
     const read = await readHandoverMarker(dir)
     expect(read.state === 'ok' && read.marker.daemonOwnMcpUnknown).toBeFalsy()
-    // Signed in while on This computer: it is Studio's, and goes back.
-    await daemonMcp().forServer(MCP_NAME).save(MCP_URL, mcpRecord(auth.issue('mcp-user')))
-    const report = await runHandover('embedded', deps())
-    expect(report.failed).toBe(false)
-    expect(Object.keys(studioMcp().read())).toEqual([MCP_NAME])
-    expect(daemonMcp().listServers()).toEqual([])
   })
 
   it('the session the conflict dialog did not keep is saved, encrypted, for one restore', async () => {
@@ -767,7 +530,7 @@ describe('the way back to embedded (review fixes)', () => {
     studioTokens(sub).write(studioSide)
     daemonTokens(sub).write(auth.issue('acct-daemon'))
     let shown: SessionConflict | null = null
-    const report = await runHandover('local', deps({ chooseSession: async (c) => { shown = c; return 'daemon' } }))
+    const report = await runHandover(deps({ chooseSession: async (c) => { shown = c; return 'daemon' } }))
     expect(shown!.replacedDir).toBe(join(dir, sub.dir))
     const [file] = replacedFiles(sub)
     expect(file).toMatch(/auth\.replaced\.\d{4}-\d\d-\d\dT[\d-]+Z\.json$/)
@@ -785,10 +548,10 @@ describe('the way back to embedded (review fixes)', () => {
     const first = auth.issue('acct-studio-1')
     studioTokens(sub).write(first)
     daemonTokens(sub).write(auth.issue('acct-daemon'))
-    await runHandover('local', deps({ chooseSession: async () => 'daemon' }))
+    await runHandover(deps({ chooseSession: async () => 'daemon' }))
     const second = auth.issue('acct-studio-2')
     studioTokens(sub).write(second)
-    await runHandover('local', deps({ chooseSession: async () => 'daemon' }))
+    await runHandover(deps({ chooseSession: async () => 'daemon' }))
     const saved = replacedFiles(sub).map((path) => JSON.parse(decryptCredential(readFileSync(path, 'utf-8'))!).refresh_token)
     expect(saved.sort()).toEqual([first.refresh_token, second.refresh_token].sort())
   })
@@ -799,17 +562,17 @@ describe('the way back to embedded (review fixes)', () => {
     studioTokens(sub).write(studioSide)
     daemonTokens(sub).write(auth.issue('acct-daemon'))
     // The first run crashes after the set-aside write, before Studio's copy is deleted.
-    await runHandover('local', deps({ chooseSession: async () => 'daemon', beforeSourceDelete: () => { throw new Error('simulated crash') } }))
+    await runHandover(deps({ chooseSession: async () => 'daemon', beforeSourceDelete: () => { throw new Error('simulated crash') } }))
     expect(replacedFiles(sub)).toHaveLength(1)
     const [first] = replacedFiles(sub)
-    await runHandover('local', deps({ chooseSession: async () => 'daemon' }))
+    await runHandover(deps({ chooseSession: async () => 'daemon' }))
     expect(replacedFiles(sub)).toEqual([first])
     expect(JSON.parse(decryptCredential(readFileSync(first, 'utf-8'))!).account_id).toBe('acct-studio')
   })
 
   it('a stale client file from the old one-time seed never overwrites newer values', async () => {
     writeFileSync(join(dir, 'studio-client-settings.json'), JSON.stringify({ theme: 'light', uiScale: 1.5 }))
-    const report = await runHandover('local', deps())
+    const report = await runHandover(deps())
     expect(JSON.parse(readFileSync(join(dir, 'studio-client-settings.json'), 'utf-8'))).toMatchObject({ theme: 'dark', uiScale: 1.5 })
     expect(report.items[0].detail).toMatch(/older values of theme/)
   })
@@ -817,7 +580,7 @@ describe('the way back to embedded (review fixes)', () => {
   it('MCP sign-ins under the uncanonicalized scope of an earlier build are adopted into the canonical account', async () => {
     const legacy = new DaemonAppOAuthStore(keychain.backend, daemonAppOAuthAccount(settingsScope(settingsPath)))
     await legacy.forServer(MCP_NAME).save(MCP_URL, mcpRecord(auth.issue('mcp-user')))
-    await runHandover('local', deps())
+    await runHandover(deps())
     expect(daemonMcp().listServers()).toEqual([MCP_NAME])
     // On Linux a real, existing path is its own canonical form (no case
     // folding): both builds used one account and there was nothing to move.

@@ -1,5 +1,8 @@
+import { computeAgent, includeTrackedAgents } from '../services/compute-inventory'
+import { activePolicy } from '../services/compute-policy'
 // Imported, not read from disk: bundles (the npm package) carry it inline.
 import { CHAT_BODY_LIMIT_BYTES } from '../../shared/constants/chat-limits'
+import { InvalidSettingError } from '../../shared/utils/settings-migrations'
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
@@ -33,7 +36,7 @@ import type { ComputeEnvInfo } from '../services/podman.service'
 import type { DaemonEventBus } from './event-bus'
 import { streamDaemonEvents } from './event-stream'
 import type { AgentConfig, AdfProviderConfig, CodeExecutionPackage, FileProtectionLevel, McpInstalledPackage, McpServerConfig, MetaProtectionLevel, TaskStatus, WsConnectionInfo } from '../../shared/types/adf-v02.types'
-import type { McpServerRegistration, ProviderConfig } from '../../shared/types/ipc.types'
+import type { McpServerRegistration, ProviderConfig, ProviderKeyStatus } from '../../shared/types/ipc.types'
 import type { ContentBlock, ProviderModelCatalog } from '../../shared/types/provider.types'
 import type { AdapterInstanceConfig, AdapterRegistration } from '../../shared/types/channel-adapter.types'
 import { withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
@@ -136,7 +139,7 @@ export interface DaemonComputeService {
   startContainer?(name: string): Promise<boolean>
   stopContainer?(name: string): Promise<boolean>
   destroyContainer?(name: string): Promise<boolean>
-  getContainerDetail?(name: string): Promise<Record<string, unknown>>
+  getContainerDetail?(name: string, tab?: string): Promise<Record<string, unknown>>
   getExecLog?(name?: string): unknown[]
   setup?(step: 'install' | 'machine_init' | 'machine_start' | 'check', installCommand?: string): Promise<import('../../shared/types/compute.types').ComputeSetupResult>
 }
@@ -147,6 +150,8 @@ export interface DaemonSettingsStore {
   set?(key: string, value: unknown): void
   getAll?(): Record<string, unknown>
   update?(values: Record<string, unknown>): void
+  /** Why a provider's stored API key is not there; undefined when it is, or none is stored. */
+  providerKeyStatus?(provider: ProviderConfig): ProviderKeyStatus | undefined
 }
 
 export interface DaemonWsService {
@@ -555,9 +560,8 @@ interface AdapterAttachBody {
   config?: AdapterInstanceConfig
 }
 
-// Mirrors the IPC ADAPTER_ATTACH handler's validation (src/main/ipc/index.ts)
-// so the HTTP route enforces the same shape instead of trusting the client's
-// cast. Reuses AdapterInstanceConfigSchema (src/main/adf/adf-schema.ts), the
+// The HTTP route enforces the shape of Studio's ADAPTER_ATTACH instead of
+// trusting the client's cast. Reuses AdapterInstanceConfigSchema (src/main/adf/adf-schema.ts), the
 // same schema AgentConfigSchema uses for `adapters`, rather than
 // re-declaring the shape a third time.
 const AdapterAttachRequestSchema = z.object({
@@ -615,17 +619,15 @@ interface ReviewAcceptBody {
   model?: { provider?: unknown; model_id?: unknown }
 }
 
-// Key material must never leave the process over HTTP — same deny-list as
-// SettingsService.getAll() (settings.service.ts): SETTINGS_SECRET_KEYS and
+// Key material must never leave the process over HTTP: SETTINGS_SECRET_KEYS and
 // every `ownerMnemonicSuperseded:<did>` (isSecretSettingsKey).
 
 // Trust/identity-critical keys that must never be WRITTEN over HTTP either:
 // an unauthenticated loopback caller writing trustedDaemonEncKeys would enroll
-// its own key into the credentials-envelope trust root that
-// OwnerIdentityService.ensureTrustedDaemonSlots wraps the DEK to — violating
-// "the daemon can never grant itself access" (docs/design/
+// its own key into the list an older Studio (0.8.x) wraps the credentials DEK
+// to — violating "the daemon can never grant itself access" (docs/design/
 // mcp-credential-identity.md) — and the owner's key material must not be
-// overwritable. The owner manages these keys through Studio; internal daemon
+// overwritable. The owner changes these through /identity; internal daemon
 // code calls the settings store directly and is unaffected.
 const SETTINGS_WRITE_DENY_KEYS = [
   ...SETTINGS_SECRET_KEYS,
@@ -650,16 +652,20 @@ const SETTINGS_WRITE_DENY_KEYS = [
 // it back keep the stored key instead of clobbering it with the placeholder.
 const REDACTED_API_KEY = '__redacted__'
 
-/** Replace each providers[].apiKey with the redaction placeholder. */
-function redactProviders(providers: unknown): unknown {
+/**
+ * Replace each providers[].apiKey with the redaction placeholder, and say why
+ * a stored key is not there (`apiKeyStatus`: read-only, dropped on writes).
+ */
+function redactProviders(providers: unknown, store: DaemonSettingsStore | undefined): unknown {
   if (!Array.isArray(providers)) return providers
   return providers.map((entry) => {
     if (!entry || typeof entry !== 'object') return entry
-    const provider = entry as Record<string, unknown>
+    const { apiKeyStatus: _stale, ...provider } = entry as Record<string, unknown>
     if (typeof provider.apiKey === 'string' && provider.apiKey.length > 0) {
       return { ...provider, apiKey: REDACTED_API_KEY }
     }
-    return provider
+    const apiKeyStatus = store?.providerKeyStatus?.(provider as unknown as ProviderConfig)
+    return apiKeyStatus ? { ...provider, apiKeyStatus } : provider
   })
 }
 
@@ -706,11 +712,11 @@ function restoreRedactedProviderKeys(incoming: unknown, existing: unknown): { va
   return { value, refused }
 }
 
-function redactSettings(all: Record<string, unknown> | null): Record<string, unknown> | null {
+function redactSettings(all: Record<string, unknown> | null, store: DaemonSettingsStore | undefined): Record<string, unknown> | null {
   if (!all) return all
   const redacted = { ...all }
   for (const key of Object.keys(redacted)) if (isSecretSettingsKey(key)) delete redacted[key]
-  if ('providers' in redacted) redacted.providers = redactProviders(redacted.providers)
+  if ('providers' in redacted) redacted.providers = redactProviders(redacted.providers, store)
   return redacted
 }
 
@@ -855,7 +861,7 @@ export function createDaemonHttpApi(
     if (!opts.settingsStore) return unavailable(reply, 'Settings store is not configured.')
     return {
       filePath: opts.settingsStore.filePath ?? null,
-      settings: redactSettings(opts.settingsStore.getAll?.() ?? null),
+      settings: redactSettings(opts.settingsStore.getAll?.() ?? null, opts.settingsStore),
     }
   })
 
@@ -880,12 +886,13 @@ export function createDaemonHttpApi(
       opts.settingsStore.update(patch)
     } catch (err) {
       // A provider endpoint change while the secret store is locked (W5-D1).
+      if (err instanceof InvalidSettingError) return badRequest(reply, err.message, err.code)
       if (err instanceof ProviderKeyVaultLockedError) return conflict(reply, err.message, err.code)
       throw err
     }
     return {
       filePath: opts.settingsStore.filePath ?? null,
-      settings: redactSettings(opts.settingsStore.getAll?.() ?? null),
+      settings: redactSettings(opts.settingsStore.getAll?.() ?? null, opts.settingsStore),
     }
   })
 
@@ -897,7 +904,7 @@ export function createDaemonHttpApi(
     const value = opts.settingsStore.get(request.params.key) ?? null
     return {
       key: request.params.key,
-      value: request.params.key === 'providers' ? redactProviders(value) : value,
+      value: request.params.key === 'providers' ? redactProviders(value, opts.settingsStore) : value,
     }
   })
 
@@ -919,6 +926,7 @@ export function createDaemonHttpApi(
     try {
       opts.settingsStore.set(request.params.key, incoming)
     } catch (err) {
+      if (err instanceof InvalidSettingError) return badRequest(reply, err.message, err.code)
       if (err instanceof ProviderKeyVaultLockedError) return conflict(reply, err.message, err.code)
       throw err
     }
@@ -927,7 +935,7 @@ export function createDaemonHttpApi(
       : opts.settingsStore.get(request.params.key) ?? null
     return {
       key: request.params.key,
-      value: request.params.key === 'providers' ? redactProviders(stored) : stored,
+      value: request.params.key === 'providers' ? redactProviders(stored, opts.settingsStore) : stored,
     }
   })
 
@@ -936,9 +944,16 @@ export function createDaemonHttpApi(
     return opts.computeService.getStatus()
   })
 
-  server.get('/compute/containers', async (request, reply) => {
+  server.get<{ Querystring: { inventory?: string } }>('/compute/containers', async (request, reply) => {
     if (!opts.computeService) return unavailable(reply, 'Compute service is not configured.')
-    return { containers: await opts.computeService.listContainers() }
+    const containers = await opts.computeService.listContainers()
+    if (request.query.inventory !== '1') return { containers }
+    const loaded = runtime.listLiveAgents()
+    const agents = new Map(loaded.map(a => [a.agentId, computeAgent(a.getConfig?.() ?? a.workspace.getAgentConfig(), a.filePath)]))
+    for (const a of [...runtime.listAgents(), ...runtime.listOpenDocuments().filter(d => !d.needsPassword).map(d => ({ id: d.agentId, filePath: d.filePath }))]) {
+      if (!agents.has(a.id)) agents.set(a.id, computeAgent(runtime.getAgentConfig(a.id).config, a.filePath))
+    }
+    return { containers, agents: await includeTrackedAgents([...agents.values()], opts.settingsStore), policy: activePolicy() }
   })
 
   server.post('/compute/start', async (request, reply) => {
@@ -993,11 +1008,11 @@ export function createDaemonHttpApi(
     return { entries: opts.computeService.getExecLog(request.query.name) }
   })
 
-  server.get<{ Params: ContainerNameParams }>('/compute/containers/:name', async (request, reply) => {
+  server.get<{ Params: ContainerNameParams; Querystring: { tab?: string } }>('/compute/containers/:name', async (request, reply) => {
     if (!opts.computeService) return unavailable(reply, 'Compute service is not configured.')
     if (!opts.computeService.getContainerDetail) return methodNotAllowed(reply, 'Compute container detail is not configured.')
     try {
-      return { success: true, ...(await opts.computeService.getContainerDetail(request.params.name)) }
+      return { success: true, ...(await opts.computeService.getContainerDetail(request.params.name, request.query.tab)) }
     } catch (err) {
       return handleRuntimeError(reply, err)
     }
@@ -2772,8 +2787,8 @@ const LEASE_CHECK_EXEMPT = new Set(['/agents/:id/start', '/agents/:id/stop', '/a
  * - A write through an open document that is not running is refused (409
  *   agent_leased, naming the holder) while another live runtime holds the
  *   file's agent lease: an open document takes no lease (opening is not
- *   running, as in embedded Studio), so this keeps one runtime from editing
- *   a file another one runs, as W1-E's writes to closed files do.
+ *   running), so this keeps one runtime from editing a file another one
+ *   runs, as W1-E's writes to closed files do.
  */
 function registerOpenDocumentGuards(server: FastifyInstance, runtime: RuntimeService, opts: DaemonHttpApiOptions): void {
   const identity = opts.identity
@@ -3175,7 +3190,7 @@ function buildProviderDiagnostics(runtime: RuntimeService, settingsStore?: Daemo
   const appProviders = getProviderRegistrations(settingsStore)
   const appProviderIds = new Set(appProviders.map(provider => provider.id))
   return {
-    providers: appProviders.map(sanitizeProvider),
+    providers: appProviders.map(provider => sanitizeProvider(provider, settingsStore?.providerKeyStatus?.(provider))),
     agentUsage: runtime.listAgents().map(agent => {
       const ref = runtime.getAgent(agent.id)
       const config = ref?.config
@@ -3211,13 +3226,17 @@ async function buildAuthDiagnostics(settingsStore?: DaemonSettingsStore) {
     chatgpt: await getChatGptAuthManager().getAuthStatus(),
     grok: getGrokAuthManager().getAuthStatus(),
     claude: await claudeAuthStatusSafe(),
-    providers: providers.map(provider => ({
-      id: provider.id,
-      type: provider.type,
-      name: provider.name,
-      credentialStorage: provider.credentialStorage ?? 'app',
-      hasApiKey: typeof provider.apiKey === 'string' && provider.apiKey.length > 0,
-    })),
+    providers: providers.map(provider => {
+      const apiKeyStatus = settingsStore?.providerKeyStatus?.(provider)
+      return {
+        id: provider.id,
+        type: provider.type,
+        name: provider.name,
+        credentialStorage: provider.credentialStorage ?? 'app',
+        hasApiKey: typeof provider.apiKey === 'string' && provider.apiKey.length > 0,
+        ...(apiKeyStatus ? { apiKeyStatus } : {}),
+      }
+    }),
   }
 }
 
@@ -3310,7 +3329,7 @@ function getAdapterRegistrations(settingsStore?: DaemonSettingsStore): AdapterRe
   return withBuiltInAdapterRegistrations(registrations)
 }
 
-function sanitizeProvider(provider: ProviderConfig) {
+function sanitizeProvider(provider: ProviderConfig, apiKeyStatus: ProviderKeyStatus | undefined) {
   return {
     id: provider.id,
     type: provider.type,
@@ -3322,6 +3341,7 @@ function sanitizeProvider(provider: ProviderConfig) {
     credentialStorage: provider.credentialStorage ?? 'app',
     ...(provider.apiKeyStorage ? { apiKeyStorage: provider.apiKeyStorage } : {}),
     hasApiKey: typeof provider.apiKey === 'string' && provider.apiKey.length > 0,
+    ...(apiKeyStatus ? { apiKeyStatus } : {}),
     params: provider.params?.map(param => ({ key: param.key, hasValue: param.value.length > 0 })) ?? [],
   }
 }

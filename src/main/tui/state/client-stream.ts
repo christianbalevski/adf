@@ -13,6 +13,8 @@
 //                                  event tail
 //   tool_call_result               the full result (tool.completed carries a
 //                                  truncated copy)
+//   context_injected               an owner command's record, or a loop_inject row
+//                                  (code, skill catalog), keyed by its seq
 //   chat_updated                   the loop's display log was replaced
 //                                  (compaction, rewrite): reload that transcript
 //
@@ -24,10 +26,12 @@
 import type { ClientFrame, UmbilicalEvent } from '../api/types'
 import type { LiveFrame } from './reducer'
 import * as commandRowNs from '../../../shared/utils/owner-command-row'
+import * as loopParserNs from '../../../shared/utils/loop-parser'
 import { cjs } from '../interop'
 import type { ContextItem } from './types'
 
 const { parseOwnerCommandRow } = cjs(commandRowNs)
+const { classifyInjectedText } = cjs(loopParserNs)
 
 /** Client name the TUI's sessions are opened with (the daemon logs it). */
 export const TUI_CLIENT_NAME = 'tui'
@@ -40,6 +44,8 @@ export interface ClientFrameEffects {
   /** A full tool result for the transcript's tool item. */
   toolResult?: { agentId: string; loop: string; toolUseId: string; result: string; isError: boolean }
   ownerCommand?: { agentId: string; loop: string; item: ContextItem }
+  /** A `loop_inject` row (code or the skill catalog), as history shows it. */
+  injected?: { agentId: string; loop: string; item: ContextItem }
   /** Reload this transcript from history. */
   reload?: { agentId: string; loop: string }
   refreshTracked?: boolean
@@ -65,7 +71,16 @@ export function clientFrameEffects(frame: ClientFrame): ClientFrameEffects {
   const payload = (event.payload ?? {}) as Record<string, unknown>
   switch (event.type) {
     case 'context_injected': {
-      if (payload.category !== 'owner_command') return NONE
+      if (payload.category !== 'owner_command') {
+        // Reduced for an unfocused agent: the text may be missing, so the row is read from history.
+        if (frame.stripped) return payload.delivery === 'next_boundary' ? { frames: [], reload: { agentId, loop } } : NONE
+        const row = typeof payload.content === 'string' ? classifyInjectedText(payload.content) : null
+        if (row?.metadata.category !== 'injected' || typeof payload.seq !== 'number') return NONE
+        return { frames: [], injected: { agentId, loop, item: {
+          id: `context:${payload.seq}`, at: event.timestamp, local: true, seq: payload.seq,
+          kind: 'context', category: 'injected', text: row.content,
+        } } }
+      }
       const record = typeof payload.content === 'string' ? parseOwnerCommandRow(payload.content) : null
       if (!record || typeof payload.seq !== 'number') return { frames: [], reload: { agentId, loop } }
       return { frames: [], ownerCommand: { agentId, loop, item: {

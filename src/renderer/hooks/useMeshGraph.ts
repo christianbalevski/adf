@@ -463,8 +463,7 @@ export function useMeshGraph() {
         openApi().onAgentEvent((event: AgentExecutionEvent) => {
           // The map tile is the AGENT's state (= main's, §6.3). A side loop's
           // state_changed / tool churn must never flip the tile or multiply the
-          // activity feed (~6x), so drop non-main events at the door — mirroring
-          // background-agent-manager's own MAIN_LOOP filter (B7).
+          // activity feed (~6x), so drop non-main events at the door (B7).
           if ((event.loop ?? MAIN_LOOP) !== MAIN_LOOP) return
           const foregroundFilePath = openAgentKey()
           if (!foregroundFilePath) return

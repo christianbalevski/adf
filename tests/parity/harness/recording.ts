@@ -17,7 +17,7 @@ import type { PersistedState } from './state-dump'
  * - `llm`: the requests the backend sent to the mock LLM, in arrival order.
  * - `state`: what is on disk once the scenario is done, before shutdown
  *   (see state-dump.ts). `stateAfterShutdown`: the same after shutdown;
- *   raw only, because shutdown behaviour differs by mode.
+ *   raw only, because the harness kills the daemon instead of stopping it.
  * - `timing`: streamed-reply write times. Raw only: never compared, never
  *   in golden files; the streaming assertions read it.
  */
@@ -48,7 +48,8 @@ export interface RawRecording {
 }
 
 /**
- * The part of a recording two backends must agree on.
+ * The part of a recording that is compared: with another run, with the
+ * committed recording, and between the local and the remote daemon.
  *
  * - `pushes`: payloads grouped per channel, channels sorted by name; order
  *   compared exactly within a channel.
@@ -135,13 +136,12 @@ function attribute(raw: RawRecording): Map<string, { seq: number; line: string }
 
 /**
  * Rule R23 — coalesced refetch hints. WORKSPACE_DATA_CHANGED carries no data:
- * both backends send it at most once per scope every 250 ms, on a trailing
- * timer (ipc/index.ts attachWorkspaceDataForwarder; daemon/client-sessions.ts,
- * "as Studio"). How many arrive and where they fall among the other pushes
- * depends on how far apart the writes were, not on what the backend did: two
- * writes 200 ms apart give one hint and 300 ms apart give two, and a write in
- * the middle of a turn lands between whichever stream slices the timer
- * straddles. The comparable recording keeps the scopes that were signalled
+ * the daemon sends it at most once per scope every 250 ms, on a trailing
+ * timer (daemon/client-sessions.ts watchWorkspaceData). How many arrive and
+ * where they fall among the other pushes depends on how far apart the writes
+ * were, not on what the backend did: two writes 200 ms apart give one hint and
+ * 300 ms apart give two, and a write in the middle of a turn lands between
+ * whichever stream slices the timer straddles. The comparable recording keeps the scopes that were signalled
  * (distinct, sorted) and leaves the hints out of timelines, push numbers and
  * step watermarks. Hides: how many hints and when; never whether a scope was
  * signalled.

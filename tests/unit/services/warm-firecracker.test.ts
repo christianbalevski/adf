@@ -321,6 +321,8 @@ describe('Firecracker placement', () => {
     expect(launch).not.toContain('--privileged')
     expect(launch.includes('--device=/dev/kvm')).toBe(mode === 'jailer')
     expect(launch.includes('--cap-add=SYS_ADMIN')).toBe(mode === 'jailer')
+    expect(launch.includes('--security-opt=apparmor=adf-firecracker-jailer')).toBe(mode === 'jailer')
+    expect(launch.join(' ')).not.toContain('unconfined')
     expect(launch.includes('--device=/dev/net/tun')).toBe(mode === 'qemu')
     expect(launch.includes('--cap-add=NET_ADMIN')).toBe(mode === 'qemu')
     await service.stopContainer(isolatedContainerName('worker', id))

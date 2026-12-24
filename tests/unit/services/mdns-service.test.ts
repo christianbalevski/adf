@@ -39,7 +39,7 @@ vi.mock('bonjour-service', () => {
 })
 
 import { MdnsService, ensureLocalSuffix, buildBaseUrl, pickMdnsInterface, tsAddresses } from '../../../src/main/services/mdns-service'
-import { InProcessPeerFeed, RemoteDiscovery } from '../../../src/main/backend/remote-access/discovery'
+import { DaemonPeerFeed, RemoteDiscovery } from '../../../src/main/backend/remote-access/discovery'
 import type { RemoteDiscoveryUpdate } from '../../../src/shared/types/remote-access-ipc.types'
 import type { NetworkInterfaceInfo } from 'os'
 
@@ -313,6 +313,8 @@ describe('one discovery feed (remote-access.md §5.1)', () => {
   })
 
   it('one announcement carries both capabilities: the mesh and remote access; no secret or owner DID in TXT', async () => {
+    let onAir = 0
+    mocks.publishMock.mockImplementation(() => { onAir++; return { stop: (cb?: () => void) => { onAir--; cb?.() } } })
     const svc = new MdnsService()
     await svc.start({ announce: true, mesh: true, remote, browse: true, port: 7295, runtimeId: 'runtime-a', runtimeDid: 'did:key:zRuntime' })
     expect(mocks.publishMock).toHaveBeenCalledTimes(1)
@@ -337,7 +339,7 @@ describe('one discovery feed (remote-access.md §5.1)', () => {
     expect(Object.keys(third.txt).sort()).toEqual(['daemon_port', 'fp', 'pair', 'v'])
     // Remote access off and the mesh not visible: nothing announced.
     await svc.updateAnnouncement({ announce: false })
-    expect(svc.isAnnouncing()).toBe(false)
+    expect(onAir).toBe(0)
     expect(mocks.publishMock).toHaveBeenCalledTimes(3)
     expect(mocks.publishMock.mock.calls.every((c) => (c[0] as { type: string }).type === 'adf-runtime')).toBe(true)
     await svc.stop()
@@ -363,10 +365,10 @@ describe('one discovery feed (remote-access.md §5.1)', () => {
       mesh: { url: 'http://192.168.1.20:7295', port: 7295 },
       remote: { url: 'http://192.168.1.20:7385', port: 7385, fingerprint: 'ABCD-EFGH', pairingOpen: true, kind: 'lan', clash: null },
     }])
-    // Studio's Discovered list reads the same service (embedded mode: the mesh's own).
+    // Studio's Discovered list reads the same service (the daemon answers GET /network/peers with its peers()).
     const updates: RemoteDiscoveryUpdate[] = []
     const discovery = new RemoteDiscovery({ feed: () => feed, onUpdate: (u) => updates.push(u), pairedFingerprints: () => new Set<string>(), log: { log: () => {}, warn: () => {} } })
-    const feed = new InProcessPeerFeed({ mesh: () => svc })
+    const feed = new DaemonPeerFeed(async () => ({ peers: svc.peers() }))
     discovery.start()
     await vi.waitFor(() => expect(updates.at(-1)?.entries.length).toBe(1))
     expect(updates.at(-1)?.entries[0]).toMatchObject({ fingerprint: 'ABCD-EFGH', name: 'agent-1-pc', url: 'http://192.168.1.20:7385', kind: 'lan', pairingOpen: true })
@@ -570,7 +572,6 @@ describe('discovery re-check: LAN and tailnet merge only on the host\'s own word
     await svc.stop()
   })
 })
-
 
 describe('TXT ts: the host names its tailnet addresses, so its LAN record and tailnet hello are one row', () => {
   let browsers: Record<string, ReturnType<typeof makeBrowser>>

@@ -3,7 +3,7 @@
  * of an agent gets a revision, so a client can save "over what I last saw"
  * and learn when someone else wrote in between.
  *
- * Shared by the daemon, Studio main (both backends), the renderer and the
+ * Shared by the daemon, Studio main, the renderer and the
  * terminal app.
  */
 
@@ -11,8 +11,7 @@
  * Who made a change. `agent`: the agent's own runtime (its tools, triggers,
  * lambdas, mesh deliveries) or a change no client announced. `client`: a
  * client session (`client` is its name: `studio`, `tui`, …; never the session
- * id, which frames to other sessions must not carry); embedded Studio writes
- * as `{ kind: 'client', client: 'studio' }`. `cli`: a daemon request
+ * id, which frames to other sessions must not carry). `cli`: a daemon request
  * that named no client session (the CLI, scripts, other API callers).
  */
 export type ResourceWriter =

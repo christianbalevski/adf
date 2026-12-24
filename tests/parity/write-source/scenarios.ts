@@ -2,11 +2,10 @@ import { IPC } from '../../../src/shared/constants/ipc-channels'
 import type { ParityScenario } from '../harness/scenario'
 
 /**
- * W5-D2: Studio's own file writes carry the origin `system:studio` in both
- * backends (embedded: the IPC handlers' withSource; daemon: the write of
- * Studio's client session). A system-scope on_file_change lambda that acts
- * only on writes whose `event.source` is `system:studio` fires the same way
- * in both: it records what it saw in seen/by-studio.txt.
+ * W5-D2: Studio's own file writes (a write of its client session in the
+ * daemon) carry the origin `system:studio`. A system-scope on_file_change
+ * lambda that acts only on writes whose `event.source` is `system:studio`
+ * fires: it records what it saw in seen/by-studio.txt.
  */
 
 const LAMBDA = `export async function onChange(event) {

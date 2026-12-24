@@ -4,18 +4,16 @@ import { ipcMain } from './studio-ipc'
 import { IPC } from '../../shared/constants/ipc-channels'
 import { remoteUrlOrigin } from '../../shared/utils/remote-backend-url'
 import type { DaemonClient } from '../../shared/daemon-client'
-import type { StudioBackendMode } from '../../shared/types/backend.types'
 import type { PairingClaimView } from '../../shared/types/remote-access.types'
 import type { BackendSettingsStore, SecretCodec } from './backend-config'
-import { DaemonPeerFeed, InProcessPeerFeed, RemoteDiscovery, type DiscoveryDeps } from './remote-access/discovery'
-import type { MdnsService } from '../services/mdns-service'
+import { DaemonPeerFeed, RemoteDiscovery, type DiscoveryDeps } from './remote-access/discovery'
 import type { NetworkPeer } from '../../shared/types/remote-access.types'
 import { RemoteAccessHost, type ClaimPrompt, type RemoteAccessHostDeps } from './remote-access/host'
 import { PairingFlow, type PairingFlowDeps } from './remote-access/pairing'
 import { quitQuestion, RemoteQuitGate, type QuitAnswer } from './remote-access/quit-gate'
 import { LanReach } from '../services/lan-reach'
 import { probeFirewall, type FirewallView } from '../daemon/remote-access/firewall'
-import { allowNetwork, forgetNetwork, readAllowedNetworks, UNSAFE_DISPLAY_CHARS } from '../daemon/remote-access/config'
+import { readAllowedNetworks, UNSAFE_DISPLAY_CHARS } from '../daemon/remote-access/config'
 import type { NetworkConsentResult, NetworkNotice, NetworkStatusView, RemoteAccessErrorCode, RemotePairStartRequest } from '../../shared/types/remote-access-ipc.types'
 import type { AllowedNetwork } from '../../shared/types/remote-access.types'
 import { NetworkConsentPrompt } from './remote-access/network-consent'
@@ -27,9 +25,8 @@ import { KEYCHAIN_FILE_COPY, readRemotesAsync, RemotesUnreadableError, remotesFi
  * Remote access in Studio main
  * (docs/design/remote-access.md §7, §9.1): the IPC channels of Settings →
  * Networking → Remote access (host) and Settings → Connections (discovery,
- * pairing), and the quit question. Registered in every backend mode, outside
- * the backend registration; the host channels answer "unavailable" unless
- * Studio runs the ADF daemon on this computer.
+ * pairing), and the quit question. The host channels go to the ADF daemon on
+ * this computer.
  */
 
 /** What Studio main needs from the local daemon (DaemonModeHandle). */
@@ -39,9 +36,7 @@ export interface LocalDaemon {
 }
 
 export interface RemoteAccessIpcDeps {
-  /** The backend this launch runs. */
-  mode: StudioBackendMode
-  /** Local mode: the daemon handle; null before it exists or in other modes. */
+  /** The daemon handle; null before it exists. */
   daemon: () => LocalDaemon | null
   backend: BackendSettingsStore
   codec: SecretCodec
@@ -49,10 +44,6 @@ export interface RemoteAccessIpcDeps {
   keepDaemonRunning: () => boolean
   /** Studio's user data: adf-settings.json (the runtime alias) and remote-access.json (the allowed networks). */
   settingsDir?: string
-  /** Embedded mode: the mesh listens on the LAN (it needs consent too), and re-syncs it after an allow or a remove. */
-  meshLan?: () => { on: boolean; sync: () => Promise<void> } | null
-  /** Embedded mode: the mesh's mDNS service while it runs (the process's one discovery feed). */
-  meshPeers?: () => MdnsService | null
   /** Where cli-remotes.json and the keychain fallback are (connections.ts remotesEnv). Default: next to `settingsDir`. */
   remotesEnv?: NodeJS.ProcessEnv
   /** The discovery list or the saved connections changed: Settings → Connections is pushed again. */
@@ -113,12 +104,6 @@ export function networkStatusView(snapshot: Awaited<ReturnType<LanReach['snapsho
   }
 }
 
-export function unavailableReason(mode: StudioBackendMode): string {
-  return mode === 'remote'
-    ? 'Remote access is changed on the remote computer.'
-    : 'Remote access needs Local as the connection (Settings → Connections).'
-}
-
 const VIA: Record<PairingClaimView['via'], string> = { lan: 'this network', tailnet: 'your tailnet', proxy: 'through a proxy' }
 const CLIENT: Record<PairingClaimView['clientKind'], string> = { studio: 'ADF Studio', cli: 'the ADF CLI' }
 
@@ -126,7 +111,7 @@ const CLIENT: Record<PairingClaimView['clientKind'], string> = { studio: 'ADF St
 const UNSAFE_TEXT = new RegExp(UNSAFE_DISPLAY_CHARS.source, 'gu')
 
 /** Text the other device chose, safe for a dialog line: escaped, at most `max` characters. */
-export function shownText(text: string, max = 64): string {
+function shownText(text: string, max = 64): string {
   const escaped = text.replace(UNSAFE_TEXT, (c) => {
     const code = c.codePointAt(0) ?? 0
     return code > 0xffff ? `\\u{${code.toString(16)}}` : `\\u${code.toString(16).padStart(4, '0')}`
@@ -193,7 +178,6 @@ export function registerRemoteAccessHandlers(deps: RemoteAccessIpcDeps): RemoteA
     const { response } = win && !win.isDestroyed() ? await dialog.showMessageBox(win, options) : await dialog.showMessageBox(options)
     return response
   }
-  const localDaemon = (): LocalDaemon | null => deps.mode === 'local' ? deps.daemon() : null
   const env = deps.remotesEnv ?? (deps.settingsDir ? remotesEnv(deps.settingsDir) : process.env)
   const savedCache = deps.savedCache ?? new SavedConnectionsCache(env)
   const saved = () => savedCache.get()
@@ -201,12 +185,11 @@ export function registerRemoteAccessHandlers(deps: RemoteAccessIpcDeps): RemoteA
 
   const host = new RemoteAccessHost({
     daemon: () => {
-      if (deps.mode !== 'local') return { unavailable: unavailableReason(deps.mode) }
       const daemon = deps.daemon()
       if (!daemon) return { unavailable: 'Studio is not connected to the local server yet.' }
       return { client: () => withTimeout(daemon.client(), 8_000, 'Studio is not connected to the local server yet.') }
     },
-    stopsWithStudio: () => !deps.keepDaemonRunning() && localDaemon()?.status().startedBy === 'studio',
+    stopsWithStudio: () => !deps.keepDaemonRunning() && deps.daemon()?.status().startedBy === 'studio',
     push: (change) => windows.send(IPC.REMOTE_ACCESS_CHANGED, change),
     notify,
     confirm: async ({ message, detail, ok }) => (await box({ type: 'question', title: message, message, detail, buttons: [ok, 'Cancel'], defaultId: 1, cancelId: 1, noLink: true })) === 0,
@@ -230,16 +213,15 @@ export function registerRemoteAccessHandlers(deps: RemoteAccessIpcDeps): RemoteA
     ...o.host,
   })
 
-  // One discovery feed per computer (remote-access.md §5.1): the daemon's in local mode, else this process's.
+  // One discovery feed per computer (remote-access.md §5.1): the daemon's.
   const daemonFeed = new DaemonPeerFeed(async (path) => {
-    const daemon = localDaemon()
+    const daemon = deps.daemon()
     if (!daemon) throw new Error('Studio is not connected to the local server yet.')
     const client = await withTimeout(daemon.client(), 8_000, 'Studio is not connected to the local server yet.')
     return client.request<{ peers: NetworkPeer[] }>('GET', path, { timeoutMs: 10_000 })
   })
-  const inProcessFeed = new InProcessPeerFeed({ mesh: () => deps.meshPeers?.() ?? null, log })
   const discovery = new RemoteDiscovery({
-    feed: () => (deps.mode === 'local' ? (localDaemon() ? daemonFeed : null) : inProcessFeed),
+    feed: () => (deps.daemon() ? daemonFeed : null),
     onUpdate: (update) => {
       windows.send(IPC.REMOTE_DISCOVERY_UPDATE, update)
       deps.onConnectionsChanged?.()
@@ -317,7 +299,7 @@ export function registerRemoteAccessHandlers(deps: RemoteAccessIpcDeps): RemoteA
   })
 
   const quitGate = new RemoteQuitGate({
-    daemonWouldStop: () => deps.mode === 'local' && !deps.keepDaemonRunning() && localDaemon()?.status().startedBy === 'studio',
+    daemonWouldStop: () => !deps.keepDaemonRunning() && deps.daemon()?.status().startedBy === 'studio',
     connectedCount: () => withTimeout(host.connectedCount(1_500), 2_000, 'no answer'),
     ask: o.askQuit ?? (async (count) => {
       const q = quitQuestion(count)
@@ -378,13 +360,8 @@ export function registerRemoteAccessHandlers(deps: RemoteAccessIpcDeps): RemoteA
   const platform = o.platform ?? process.platform
   let firewallCache: { at: number; view: FirewallView } | null = null
   ipcMain.handle(IPC.NETWORK_STATUS_GET, async (): Promise<NetworkStatusView> => {
-    if (deps.mode === 'remote') {
-      return { available: false, lan: [], networks: [], allowedNetworks: [], tailscale: 'absent', tailnetAddress: null, firewall: { state: 'unknown', message: '' }, waiting: { remoteAccess: false, mesh: false } }
-    }
     // Which services listen beyond loopback once a network is allowed: the status card names them.
-    const waiting = deps.mode === 'local'
-      ? await host.get().then((v) => ({ remoteAccess: v.status?.enabled === true, mesh: v.status?.meshLan === true }), () => ({ remoteAccess: false, mesh: false }))
-      : { remoteAccess: false, mesh: deps.meshLan?.()?.on === true }
+    const waiting = await host.get().then((v) => ({ remoteAccess: v.status?.enabled === true, mesh: v.status?.meshLan === true }), () => ({ remoteAccess: false, mesh: false }))
     const snapshot = await reach.snapshot()
     if (!firewallCache || Date.now() - firewallCache.at > 60_000) {
       const view = await (o.firewall ?? (() => probeFirewall({ port: 7385, platform })))().catch((err): FirewallView => ({ state: 'unknown', message: err instanceof Error ? err.message : String(err), commands: [] }))
@@ -409,32 +386,12 @@ export function registerRemoteAccessHandlers(deps: RemoteAccessIpcDeps): RemoteA
     }
     return true
   })
-  // Local mode: the daemon's local-only routes. Embedded: remote-access.json, then the mesh re-syncs.
+  // The daemon's local-only routes.
   const consent = async (action: 'allow' | 'forget', id: unknown): Promise<NetworkConsentResult> => {
     if (typeof id !== 'string' || !id) return { ok: false, error: 'No network given.' }
-    if (deps.mode === 'remote') return { ok: false, error: unavailableReason('remote') }
-    if (deps.mode === 'local') {
-      const result = await host.network(action, id)
-      if (result.ok && action === 'allow') dropNotice(id)
-      return result.ok ? { ok: true } : { ok: false, error: result.error }
-    }
-    if (!deps.settingsDir) return { ok: false, error: 'No settings folder.' }
-    try {
-      if (action === 'allow') {
-        const network = (await reach.snapshot()).networks.find((n) => n.id === id)
-        if (!network?.id) return { ok: false, error: 'That network is not one this computer is on now.' }
-        allowNetwork(deps.settingsDir, { id: network.id, kind: network.kind, label: network.label })
-        log.log(`[Network] Allowed on ${network.label} (${network.id})`)
-      } else {
-        forgetNetwork(deps.settingsDir, id)
-        log.log(`[Network] Removed ${id}; its listeners close`)
-      }
-      await deps.meshLan?.()?.sync()
-      if (action === 'allow') dropNotice(id)
-      return { ok: true }
-    } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) }
-    }
+    const result = await host.network(action, id)
+    if (result.ok && action === 'allow') dropNotice(id)
+    return result.ok ? { ok: true } : { ok: false, error: result.error }
   }
   const consentRefused: NetworkConsentResult = { ok: false, error: MAIN_WINDOW_ONLY }
   ipcMain.handle(IPC.NETWORK_ALLOW, mainOnly(IPC.NETWORK_ALLOW, consentRefused, (id: unknown) => consent('allow', id)))
@@ -442,14 +399,8 @@ export function registerRemoteAccessHandlers(deps: RemoteAccessIpcDeps): RemoteA
 
   const consentPrompt = new NetworkConsentPrompt({
     read: async () => {
-      if (deps.mode === 'remote') return null
-      if (deps.mode === 'local') {
-        const status = (await host.get()).status
-        return status ? { active: status.enabled || status.meshLan, networks: status.networks, services: { remoteAccess: status.enabled, mesh: status.meshLan } } : null
-      }
-      const mesh = deps.meshLan?.() ?? null
-      if (!mesh?.on) return { active: false, networks: [] }
-      return { active: true, networks: (await reach.snapshot()).networks, services: { remoteAccess: false, mesh: true } }
+      const status = (await host.get()).status
+      return status ? { active: status.enabled || status.meshLan, networks: status.networks, services: { remoteAccess: status.enabled, mesh: status.meshLan } } : null
     },
     show: (notice) => {
       notices.set(notice.key, notice)

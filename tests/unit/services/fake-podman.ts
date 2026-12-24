@@ -35,6 +35,7 @@ const sizeBytes = (value: string): number =>
 
 export class FakePodman {
   vmMonitor = 'firecracker'
+  appArmor = true
   readonly volumes = new Set<string>()
   /** Images whose guest never becomes ready. */
   readonly brokenImages = new Set<string>()
@@ -123,6 +124,7 @@ export class FakePodman {
       // Peer-isolation label probe: unlabeled → applyPeerFirewall skips.
       return ok('')
     }
+    if (cmd === 'info' && args[2] === '{{.Host.Security.AppArmorEnabled}}') return ok(String(this.appArmor))
     if (cmd === 'info' && args[2] === '{{.Host.CgroupControllers}}' && this.controllers) return ok(`[${this.controllers.join(' ')}]`)
     if (cmd === 'image' && rest[0] === 'inspect' && args.some(a => a.includes('io.adf.vmm'))) return ok(this.vmMonitor + ' volume')
     if (cmd === 'image' && rest[0] === 'exists') return ok()

@@ -64,8 +64,8 @@ repository or at another URL is listed as a note, not followed. Requests are
 unauthenticated, and GitHub allows 60 API requests an hour per address, shared
 with everything else on it. Each open of a GitHub source resolves its ref again
 (the default branch, or a branch or tag and any annotated-tag levels). Complete
-tree listings are cached by tree in the process that reads them (Studio, the
-daemon in daemon mode, or the terminal app), at most eight at a time; a truncated listing is never
+tree listings are cached by tree in the process that reads them (the
+daemon or the terminal app), at most eight at a time; a truncated listing is never
 cached. So the number of requests per open varies. A repository too large to list in one answer, more
 than 2,000 packages, or a package over 256 files or 8 MiB in all
 is refused with the reason, never listed in part. Symbolic links and submodules

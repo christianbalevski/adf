@@ -11,7 +11,7 @@ import { isRuntimeTag, NO_RUNTIME_SENTENCE } from '../../shared/runtime-tag'
  */
 
 /** True (and logged) when a `studio` call carries a runtime tag. */
-export function taggedStudioCall(channel: string, args: readonly unknown[], log: Pick<Console, 'warn'> = console): boolean {
+function taggedStudioCall(channel: string, args: readonly unknown[], log: Pick<Console, 'warn'> = console): boolean {
   if (args.length === 0 || !isRuntimeTag(args[0])) return false
   log.warn(`[IPC] ${channel} was called with a runtime tag (${args[0].$runtime}); it is a Studio call and has no runtime`)
   return true

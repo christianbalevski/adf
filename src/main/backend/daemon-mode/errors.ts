@@ -5,18 +5,17 @@
  */
 
 export const DAEMON_MODE_UNAVAILABLE = 'daemon_mode_unavailable'
-export const BACKEND_NOT_CONNECTED = 'backend_not_connected'
+const BACKEND_NOT_CONNECTED = 'backend_not_connected'
 
 /**
- * A channel, or one step of it, whose daemon route or producer has not landed
- * yet. `workstream` names the tracker workstream that adds it
- * (docs/design/daemon-backend-tracker.md §4), so the message says exactly
- * what is missing. Never a fallback to embedded state.
+ * A step this runtime cannot do: a native dialog or folder of this computer
+ * for a remote runtime, or an action on an open file whose agent the daemon
+ * no longer has. `detail` says why.
  */
 export class DaemonModeUnavailableError extends Error {
   readonly code = DAEMON_MODE_UNAVAILABLE
-  constructor(readonly what: string, readonly workstream: string, readonly detail?: string) {
-    super(`${what} is not available in daemon mode yet: ${workstream}${detail ? ` (${detail})` : ''}`)
+  constructor(readonly what: string, readonly detail?: string) {
+    super(`${what} is not available${detail ? ` (${detail})` : ''}`)
     this.name = 'DaemonModeUnavailableError'
   }
 }

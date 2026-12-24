@@ -1,6 +1,6 @@
 // W5-G: the daemon's review accept and create when another program is
 // writing the agent file: a 409 naming the file (code agent_file_busy),
-// nothing crashes, trying again works. Embedded: tests/parity/boot-sweep/embedded-busy.test.ts.
+// nothing crashes, trying again works.
 import Database from 'better-sqlite3'
 import { randomUUID } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'

@@ -61,19 +61,6 @@ export function chatgptAccountIdFromJwt(token: string | undefined): string {
   return typeof id === 'string' ? id : ''
 }
 
-async function openExternal(url: string): Promise<void> {
-  try {
-    const electron = require('electron') as { shell?: { openExternal?: (url: string) => Promise<unknown> } }
-    if (electron.shell?.openExternal) {
-      await electron.shell.openExternal(url)
-      return
-    }
-  } catch {
-    // Running outside Electron (daemon/CLI). Fall through and print the URL.
-  }
-  console.log(`[ChatGPT Auth] Open this URL to sign in: ${url}`)
-}
-
 /**
  * Reject redirect URIs that don't point back at the caller's own machine. The
  * relay endpoint hands the resulting authorization code to whoever holds the
@@ -123,11 +110,11 @@ class ChatGptAuthManager {
   /**
    * Re-read the token file, picking up writes from other processes.
    *
-   * Each surface has its own file (see subscription-token-store), but several
-   * processes can share one — e.g. an installed and a dev Studio, or a CLI
-   * next to its daemon — and OpenAI rotates the refresh token on every
-   * refresh, so acting on a cached copy can invalidate a sibling's session. Always reading is what prevents that; the file is
-   * well under a kilobyte and this runs once per LLM request.
+   * Several processes can share the file (two daemons on one data folder,
+   * Studio's handover), and OpenAI rotates the refresh token on every refresh,
+   * so acting on a cached copy can invalidate a sibling's session. Always
+   * reading is what prevents that; the file is well under a kilobyte and this
+   * runs once per LLM request.
    */
   private syncFromDisk(): TokenSet | null {
     const tokens = readTokens()
@@ -143,11 +130,6 @@ class ChatGptAuthManager {
   private persist(tokens: TokenSet): void {
     writeTokens(tokens)
     this.cachedTokens = tokens
-  }
-
-  async startAuthFlow(): Promise<void> {
-    const flow = await this.startAuthFlowDetached()
-    await flow.completion
   }
 
   async startAuthFlowDetached(): Promise<ChatGptAuthFlow> {
@@ -176,7 +158,7 @@ class ChatGptAuthManager {
     })
 
     const authUrl = `${AUTH_URL}?${params.toString()}`
-    await openExternal(authUrl)
+    console.log(`[ChatGPT Auth] Open this URL to sign in: ${authUrl}`)
 
     const completion = (async () => {
       try {
@@ -351,8 +333,8 @@ class ChatGptAuthManager {
   /**
    * Re-check the file after winning the in-process refresh lock.
    *
-   * OpenAI rotates the refresh token on every refresh, so if Studio refreshed
-   * while this call queued, our copy is already dead and spending it would both
+   * OpenAI rotates the refresh token on every refresh, so if another process
+   * refreshed while this call queued, our copy is dead and spending it would both
    * fail here and be pointless. Adopt the newer set instead.
    */
   private async refreshIfStillNeeded(tokens: TokenSet): Promise<TokenSet> {
@@ -387,7 +369,7 @@ class ChatGptAuthManager {
 
       data = await response.json() as RefreshResponse
     } catch (err) {
-      // A failure here may just mean another surface rotated the refresh token
+      // A failure here may just mean another process rotated the refresh token
       // between our disk check and this request. Look once more before
       // destroying what could be a perfectly live session.
       const fresh = this.syncFromDisk()

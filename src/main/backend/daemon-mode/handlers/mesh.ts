@@ -14,8 +14,8 @@ import { fleetState, hydrateBurn } from './poll'
 /**
  * Daemon-mode handlers for the mesh, the fleet map, the overview card,
  * the mesh HTTP server, peers, the LAN firewall and the emergency stop
- * (tracker W3-D). Results have the embedded handlers' shapes
- * (src/main/ipc/index.ts), error answers included; the daemon routes are
+ * (tracker W3-D). Results have the shapes
+ * the renderer expects (shared/types/ipc.types.ts), error answers included; the daemon routes are
  * W1-D's fleet routes, the network routes and W3-D's path-addressed fleet
  * routes (daemon/routes/fleet-client-routes.ts).
  *
@@ -34,7 +34,7 @@ const DEFAULT_MESH_HOST = '127.0.0.1'
 export const REMOTE_FIREWALL_SENTENCE =
   'The firewall check applies to this computer, but the mesh server runs on the remote daemon\'s machine. Check that machine\'s firewall there: allow inbound TCP on the mesh port and UDP 5353.'
 
-/** Embedded answers `String(error)` in a few result objects; the same text for a daemon error. */
+/** `String(error)` of a thrown Error ("Error: <message>"), for a daemon error too. */
 function errorString(err: unknown): string {
   return String(err instanceof Error ? new Error(err.message) : err)
 }
@@ -43,7 +43,7 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-/** 503/405 from the network routes: the daemon has no mesh server wired (embedded: `meshServer` null). */
+/** 503/405 from the network routes: the daemon has no mesh server wired. */
 function noServer(err: unknown): boolean {
   return err instanceof DaemonError && (err.status === 503 || err.status === 405)
 }
@@ -70,16 +70,12 @@ async function polled<T>(ctx: DaemonModeContext, key: string, path: string, quer
 type Row = Record<string, unknown>
 
 /**
- * The foreground/background split embedded mode reports, from Studio's
- * client state (D3, D6). Embedded builds the live rows from the background
- * manager's statuses (display state from the event mapping, inner-loop
- * count) and the foreground executor's raw state (no inner-loop count), and
- * the mesh lists the foreground registration apart. The daemon has no
- * foreground: it answers every agent from its executor. So the session's
- * open, running agent keeps the daemon's row, and every other running agent
- * gets the state and inner-loop count of the bridge's background mapping
- * (the same mapping embedded's background manager keeps,
- * background-event-mapping.ts).
+ * The foreground/background split of the live rows, from Studio's client
+ * state (D3, D6). The daemon has no foreground: it answers every agent from
+ * its executor. The session's open, running agent keeps the daemon's row
+ * (the executor's raw state, no inner-loop count); every other running agent
+ * gets the display state and inner-loop count of the bridge's background
+ * mapping (runtime/background-event-mapping.ts).
  */
 interface ClientOverlay {
   remote: boolean
@@ -107,7 +103,7 @@ function overlayRows(rows: unknown, overlay: ClientOverlay): void {
     const live = overlay.background.get(pathKey(row.filePath, overlay.remote))
     if (!live) continue
     row.state = live.state
-    // A mesh row (getAgentStatuses) carries `canReceive`; embedded overlays the inner-loop count onto it.
+    // A mesh row (getAgentStatuses) carries `canReceive`; it gets the inner-loop count.
     if (typeof row.canReceive === 'boolean') row.activeLoops = live.activeLoops
     else if ('online' in row) row.online = live.state !== 'off'
   }
@@ -181,7 +177,7 @@ function invalidate(ctx: DaemonModeContext): void {
 
 export const MESH_HANDLERS: DaemonHandlerTable = {
   // --- mesh on/off ---------------------------------------------------------------
-  // The daemon persists meshEnabled, as Studio does; embedded answers no more than success.
+  // The daemon persists meshEnabled; the renderer gets no more than success.
   [IPC.MESH_ENABLE]: async (ctx) => {
     const client = await ctx.ready()
     try {
@@ -288,8 +284,8 @@ export const MESH_HANDLERS: DaemonHandlerTable = {
   },
 
   // --- mesh HTTP server ----------------------------------------------------------------
-  // Start/stop change the running server only (persist=0): embedded Studio
-  // does not write meshServerEnabled, so the next daemon start brings the
+  // Start/stop change the running server only (persist=0):
+  // meshServerEnabled is not written, so the next daemon start brings the
   // server back as before. The CLI's start/stop persist (the route default).
   [IPC.MESH_SERVER_STATUS]: async (ctx) =>
     (await serverStatus(ctx)) ?? { running: false, port: DEFAULT_MESH_PORT, host: DEFAULT_MESH_HOST },
@@ -402,8 +398,8 @@ export const MESH_HANDLERS: DaemonHandlerTable = {
     noteKill(ctx)
     const client = await ctx.ready()
     ctx.log.log('[EmergencyStop] Asking the ADF daemon to stop everything...')
-    // Embedded detaches the foreground host first: the renderer sees none of
-    // its teardown events and resets its own state after the call. The
+    // The renderer sees none of the open agent's teardown events and resets
+    // its own state after the call. The
     // bridge drops the detach when the agent's stop arrives.
     const focused = ctx.session.agentId
     if (focused) ctx.bridge.detach(focused)

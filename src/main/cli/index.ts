@@ -6,6 +6,7 @@ import { readFileSync } from 'fs'
 import { basename } from 'path'
 import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
+import { formatCompute, runCompute } from './compute'
 import { stdinPrompt, type LinePrompt } from './prompt'
 import { DEFAULT_DAEMON_URL, isLocalDaemonUrl, localProofHeaders, loopbackPort, resolveDaemonToken, resolveDaemonUrl, tunnelTokenHint } from './daemon-url'
 import {
@@ -264,6 +265,13 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
         return await printGet(io, options, '/runtime/auth', formatAuth)
       case 'settings':
         return await printGet(io, options, '/runtime/settings', formatJsonPretty)
+      case 'compute': {
+        const result = await runCompute(args, (method, path, body) => requestJson(io, options, path, {
+          method, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
+        }))
+        io.stdout((options.json ? JSON.stringify(result, null, 2) : formatCompute(result)) + '\n')
+        return 0
+      }
       case 'network':
         if (args[0]) return await networkAdmin(io, options, args)
         return await printGet(io, options, '/runtime/network', formatNetwork)
@@ -1069,8 +1077,8 @@ async function identityCommand(io: CliIo, options: CliOptions, args: string[]): 
     const trust = isRecord(result.trust) ? result.trust : {}
     io.stdout(
       `Revoked key ${String(result.retiredLabel ?? '')}: the daemon now uses a new key, and the old one no longer opens anything here.\n` +
-      `Slots removed from ${String(result.agentsUpdated ?? 0)} loaded agent(s); the tracked folders are swept in the background, and\n` +
-      'ADF Studio removes the slot from each agent it opens. A copy of an agent outside the tracked folders keeps the old slot\n' +
+      `Slots removed from ${String(result.agentsUpdated ?? 0)} loaded agent(s); the tracked folders are swept in the background.\n` +
+      'A copy of an agent outside the tracked folders keeps the old slot\n' +
       'until it is opened, and anyone holding a copy of the old key file can open that slot until then.\n' +
       `${String(trust.message ?? '')}\n`,
     )
@@ -1081,9 +1089,9 @@ async function identityCommand(io: CliIo, options: CliOptions, args: string[]): 
 }
 
 /**
- * `adf identity trust-daemon` (K12, no OS keychain): the owner lets ADF
- * Studio wrap agent credentials to this daemon's key. Says what that means
- * and asks for "trust" first, unless --yes.
+ * `adf identity trust-daemon` (K12, no OS keychain): the owner trusts this
+ * daemon's key (DaemonIdentity.trustDaemon says what that changes). Says what
+ * that means and asks for "trust" first, unless --yes.
  */
 async function trustDaemon(io: CliIo, options: CliOptions, args: string[]): Promise<number> {
   for (const arg of args) {
@@ -1098,8 +1106,12 @@ async function trustDaemon(io: CliIo, options: CliOptions, args: string[]): Prom
   if (!args.includes('--yes')) {
     io.stdout(
       'Trusting this daemon adds its key (the runtime-enc-key file next to the daemon settings) to\n' +
-      'trustedDaemonEncKeys. ADF Studio then wraps every agent\'s credentials to that key, so anyone who\n' +
-      'can read that file, or write the settings file, can unlock them without the owner passphrase.\n' +
+      'trustedDaemonEncKeys. Each agent this daemon opens with the owner key then gets a credentials slot\n' +
+      'for that key, so anyone who can read that file can unlock them without the owner passphrase.\n' +
+      'An agent this daemon never opened with the owner key stays locked: run adf identity unlock (or\n' +
+      'restore), then open it once.\n' +
+      'An older ADF Studio (0.8.x) on the same settings file wraps every agent it opens to the keys listed\n' +
+      'there, so for it anyone who can write that file can add a key.\n' +
       'The grant is an entry in the settings file, not a signed statement.\n' +
       'Revoke it with adf identity untrust-daemon.\n',
     )
@@ -1286,6 +1298,13 @@ function formatFiles(value: JsonValue): string {
   ]))
 }
 
+/** `true`, `false` (none stored), or why a stored key is not there. */
+function formatApiKeyState(provider: Record<string, unknown>): string {
+  if (provider.apiKeyStatus === 'missing') return 'missing'
+  if (provider.apiKeyStatus === 'unavailable') return 'unreadable'
+  return String(provider.hasApiKey ?? false)
+}
+
 function formatProviders(value: JsonValue): string {
   if (!isRecord(value)) return formatJsonPretty(value)
   const providers = Array.isArray(value.providers) ? value.providers.filter(isRecord) : []
@@ -1297,7 +1316,7 @@ function formatProviders(value: JsonValue): string {
       String(provider.type ?? ''),
       String(provider.name ?? ''),
       String(provider.defaultModel ?? ''),
-      String(provider.hasApiKey ?? false),
+      formatApiKeyState(provider),
     ]))}`
   const usageTable = usage.length === 0
     ? 'Agent usage: none\n'
@@ -1342,7 +1361,7 @@ function formatAuth(value: JsonValue): string {
       String(provider.id ?? ''),
       String(provider.type ?? ''),
       String(provider.credentialStorage ?? ''),
-      String(provider.hasApiKey ?? false),
+      formatApiKeyState(provider),
     ]))}`
   return `${chatgptTable}\n${grokTable}\n${claudeTable}\n${providersTable}`
 }
@@ -1642,6 +1661,7 @@ Commands:
                                   Clear a subscription provider's tokens
                                   (claude: signs Claude Code out on that host)
   settings                       Show sanitized daemon runtime settings
+  compute [help]                 Environments, agents, inspection, targets, policy and lifecycle
   network                        Show mesh and WebSocket diagnostics
   network mesh [enable|disable]  Control daemon mesh registration
   network server [start|stop|restart]
@@ -1693,9 +1713,9 @@ Commands:
                                   agents
   identity unlock|lock          Unlock/lock a passphrase-protected identity
                                   (machines without an OS keychain)
-  identity trust-daemon [--yes]  No OS keychain: let ADF Studio wrap agent
-                                  credentials to this daemon's key file, so
-                                  they unlock without the passphrase (asks)
+  identity trust-daemon [--yes]  No OS keychain: trust this daemon's key
+                                  file for the credentials of agents opened
+                                  here with the owner key (asks)
   identity untrust-daemon        Revoke that trust
   templates                      List agent templates
   new [name] [--template <id>] [--provider <id>] [--model <id>]

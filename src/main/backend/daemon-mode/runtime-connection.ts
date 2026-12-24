@@ -9,9 +9,9 @@ import { channelScope } from '../channel-map'
 import { processAgentLeases } from '../../runtime/agent-lease'
 import { openSharedMnemonicStore } from '../../services/owner-secret-store'
 import { isLocalOnlyRoute, LOCAL_PROOF_HEADER, readLocalProof } from '../../daemon/local-access'
-import { BackgroundEventBatcher } from '../../ipc/background-event-batch'
+import { BackgroundEventBatcher } from '../../runtime/background-event-batch'
 import { initApplicationMenu, recordRecentFile, recordRuntimeRecentFile, renameRuntimeRecentFile, type MenuRuntime } from '../../menu'
-import { relaunchEmbeddedForSession, relaunchStudio } from '../boot-handover'
+import { isRelaunching, relaunchStudio } from '../boot-handover'
 import type { ApprovalsUi } from './approvals-ui'
 import { createDaemonClientSession, type ClientQuitAnswer, type ClientSession } from './client-stream'
 import { DaemonConnection, type DaemonConnector, type DaemonEndpoint } from './connection'
@@ -23,7 +23,7 @@ import { DAEMON_MODE_HANDLERS } from './handlers'
 import { DaemonModeSession, samePath } from './session'
 import type { ClientSettingsStore } from './settings'
 import type { DaemonVersionInfo } from '../../daemon/routes/meta-routes'
-import { readDaemonExitCause, waitForDaemonExit } from './daemon-exit'
+import { readDaemonExitCause } from './daemon-exit'
 import { processAlive } from '../../cli/daemon-control'
 import { daemonExitSentence } from './connection'
 import { InstallProgressRelay } from './mcp/install-progress'
@@ -69,7 +69,6 @@ export const AGENT_SESSION_END_TIMEOUT_MS = 1_500
  */
 export const DAEMON_RESPAWN_DELAY_MS = 2_000
 export const DAEMON_RESPAWN_WINDOW_MS = 10 * 60_000
-
 
 export type RuntimeKind = 'local' | 'remote'
 
@@ -126,13 +125,6 @@ interface WindowSession {
 export interface QuitOptions {
   /** "Keep Running" in the question about connected computers: this quit only. */
   keepDaemonRunning?: boolean
-  /** A restart into Inside Studio: wait up to this long for This computer's daemon to exit once it said it stops. */
-  waitForDaemonExitMs?: number
-  /**
-   * Called when that wait starts (R2A-4): only then is the daemon's answer in, so the caller's own deadline moves
-   * to the wait plus its margin instead of cutting the wait short.
-   */
-  onExitWait?: (ms: number) => void
 }
 
 export interface RuntimeConnection {
@@ -188,7 +180,7 @@ export function isRemoteAccessRoute(path: string): boolean {
 }
 
 /** A log whose lines name the runtime: `[Backend] x` → `[Backend remote:box-1] x`. */
-export function runtimeLog(log: Pick<Console, 'log' | 'warn' | 'error'>, id: RuntimeId): Pick<Console, 'log' | 'warn' | 'error'> {
+function runtimeLog(log: Pick<Console, 'log' | 'warn' | 'error'>, id: RuntimeId): Pick<Console, 'log' | 'warn' | 'error'> {
   const tag = (args: unknown[]): unknown[] => {
     if (typeof args[0] !== 'string') return [`[${id}]`, ...args]
     const m = /^\[([^\]]+)\]/.exec(args[0])
@@ -381,7 +373,7 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
       daemonHost: host,
       ...(deps.remoteOAuth?.bindHost ? { bindHost: deps.remoteOAuth.bindHost } : {}),
       ...(deps.remoteOAuth?.allowPage ? { allowPage: deps.remoteOAuth.allowPage } : {}),
-      // Remote mode opens no page without a click (W4-B review); local mode keeps embedded's no-click open.
+      // Remote mode opens no page without a click (W4-B review); local mode opens it at once.
       confirm: async ({ daemonHost, pageHost, label }) => {
         const win = BrowserWindow.getFocusedWindow() ?? firstWindow()
         const options = {
@@ -462,21 +454,21 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
   })
 
   let clientSession: ClientSession | null = null
-  const relaunch = deps.relaunch ?? { reconnect: relaunchStudio, embeddedForSession: relaunchEmbeddedForSession }
+  const relaunch = deps.relaunch ?? { reconnect: relaunchStudio }
   /**
    * Restart after the connection failed. The window first keeps every
    * unsaved editor as a recovery copy (W3-F RECOVERY_STASH, listed at the
    * next launch), then asks for the restart itself (BACKEND_RESTART_STUDIO);
    * without a window, or one that does not answer, main restarts.
    */
-  const restartKeepingEdits = (restartKind: 'reconnect' | 'embedded-session', reason: string): void => {
-    const restart = () => restartKind === 'reconnect' ? relaunch.reconnect(reason) : relaunch.embeddedForSession(reason)
+  const restartKeepingEdits = (): void => {
+    const restart = () => relaunch.reconnect('Reconnect after a failed connection to the ADF daemon')
     // Agent windows keep theirs first (agent-windows.md); the main window then restarts.
     void stashAgentWindows().then(() => {
       const win = firstWindow()
       if (!win || win.isDestroyed() || win.webContents.isDestroyed()) { restart(); return }
-      log.log(`[Backend] Asking the window to keep its unsaved editor text as recovery copies, then restarting (${reason})`)
-      win.webContents.send(IPC.MENU_ACTION, restartKind === 'reconnect' ? 'stash-edits-and-reconnect' : 'stash-edits-and-use-embedded')
+      log.log(`[Backend] Asking the window to keep its unsaved editor text as recovery copies, then restarting`)
+      win.webContents.send(IPC.MENU_ACTION, 'stash-edits-and-reconnect')
       const fallback = setTimeout(() => {
         log.warn('[Backend] The window did not restart Studio after keeping its unsaved text; restarting now')
         restart()
@@ -501,20 +493,20 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
    * opened: documents may be open), a restart is confirmed first. A launch
    * that never connected restarts at once.
    */
-  const confirmRestart = async (action: string, failure: string): Promise<boolean> => {
+  const confirmRestart = async (failure: string): Promise<boolean> => {
     if (!clientSession) return true
     const buttons = ['Restart Studio', 'Cancel']
     const { response } = await dialog.showMessageBox({
       type: 'question',
       title: 'Restart Studio',
-      message: `${action} restarts Studio.`,
+      message: 'Reconnect restarts Studio.',
       detail: `The connection to the ADF daemon failed during this session: ${failure}\n\nUnsaved text in open editors is kept as recovery copies; the next launch lists them.`,
       buttons,
       defaultId: 0,
       cancelId: 1,
       noLink: true,
     }).catch(() => ({ response: 1 }))
-    if (response !== 0) log.log(`[Backend] ${action} cancelled; Studio stays without a daemon connection`)
+    if (response !== 0) log.log('[Backend] Reconnect cancelled; Studio stays without a daemon connection')
     return response === 0
   }
   const reconnect = (): void => {
@@ -527,10 +519,10 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
         return
       }
       // The connector failed, or the session became unusable: the connector runs again at Studio's start.
-      void confirmRestart('Reconnect', state.message).then((ok) => {
+      void confirmRestart(state.message).then((ok) => {
         if (!ok) return
         log.log(`[Backend] Reconnect requested after a failed connection (${state.message}): restarting Studio to connect again`)
-        restartKeepingEdits('reconnect', 'Reconnect after a failed connection to the ADF daemon')
+        restartKeepingEdits()
       })
       return
     }
@@ -553,20 +545,6 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
     log.log('[Backend] Reconnecting to the ADF daemon (requested)')
     redial('a requested reconnect')
   }
-  /**
-   * After a failed launch, local mode only: embedded for this launch only;
-   * the saved mode stays (§8.2 session-only). Not in remote mode: embedded
-   * Studio autostarts this computer's agents, which may run on the server
-   * too (two pollers of one bot, Telegram 409).
-   */
-  const useEmbeddedForSession = primary && kind === 'local' ? (): void => {
-    const state = connection.state
-    void confirmRestart('Run Inside Studio for This Session', state.state === 'failed' ? state.message : 'not connected').then((ok) => {
-      if (!ok) return
-      log.log('[Backend] Run Inside Studio for This Session requested after a failed connection to the ADF daemon')
-      restartKeepingEdits('embedded-session', clientSession ? 'the ADF daemon connection failed during the session' : 'no ADF daemon could be reached at launch')
-    })
-  } : undefined
   const problem = (): string | null => connectionProblem(connection.state, connection.baseUrl)
   const canReconnect = (): boolean => connection.state.state === 'disconnected' || connection.state.state === 'failed'
   if (primary) {
@@ -576,8 +554,6 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
       canReconnect,
       openLog: () => { void openDaemonLog(connection.logFile, log) },
       reconnect,
-      useEmbeddedForSession,
-      launchFailed: () => connection.state.state === 'failed',
       remoteRecents: remote,
       runtimes: () => shared.menuRuntimes(),
       ...(hooks.openFileOn ? { openOnRuntime: hooks.openFileOn } : {}),
@@ -586,7 +562,6 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
   // Failure dialogs are the primary runtime's only (§3.6).
   const statusUi: ConnectionStatusUi | null = !primary ? null : new ConnectionStatusUi(connection, {
     reconnect,
-    useEmbeddedForSession,
     openLog: () => { void openDaemonLog(connection.logFile, log) },
     recoveryHint: RECOVERY_HINT,
     reviving: () => reviving !== null,
@@ -892,6 +867,7 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
     },
     // The owner phrase Studio and This computer's daemon share (§3.2): local only.
     sharedMnemonic: primary ? deps.sharedMnemonic ?? openSharedMnemonicStore : () => null,
+    ...(primary && deps.studioOwnerPhrase ? { studioOwnerPhrase: deps.studioOwnerPhrase } : {}),
     // Recent files: This computer's (or the primary remote's) `recentFiles`; another runtime's under its id in
     // `runtimeRecentFiles` (§7.4), never in the OS recent list or a local-open grant (§8.3).
     recordRecentFile: primary ? recordRecentFile : (filePath) => recordRuntimeRecentFile(id, filePath),
@@ -1005,13 +981,6 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
     if (timedOut) log.warn(`[Backend] Quit: the client session did not end within ${AGENT_SESSION_END_TIMEOUT_MS} ms; the daemon expires it`)
   }
 
-  /** Resolves true once the daemon's process exited (its pid, not its /health, which closes first), false at the deadline. */
-  const waitDaemonGone = async (budgetMs: number): Promise<boolean> => {
-    const pid = versionInfo?.pid ?? connection.endpointInfo?.daemon?.pid
-    if (!pid) return true
-    return (deps.waitForExit ?? waitForDaemonExit)(pid, budgetMs)
-  }
-
   let shutdownPromise: Promise<void> | null = null
   const shutdown = (shutdownOpts: QuitOptions = {}): Promise<void> => {
     shutdownPromise ??= (async () => {
@@ -1028,6 +997,16 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
       const stopDaemon = kind === 'local' && !keepRunning() && shutdownOpts.keepDaemonRunning !== true
       if (kind === 'local' && shutdownOpts.keepDaemonRunning === true && !keepRunning()) log.log('[Backend] Quit: the ADF daemon keeps running for the computers connected to it (this quit only)')
       let answer: ClientQuitAnswer | null = null
+      // The daemon Studio started and has no connection to yet. A restart leaves it starting: the next Studio attaches to it.
+      const stopStarted = async (): Promise<void> => {
+        if (!stopDaemon || isRelaunching()) return
+        try {
+          answer = await deps.connect.stopStarted?.() ?? null
+        } catch (err) {
+          log.warn('[Backend] Quit: stopping the ADF daemon Studio started failed:', err)
+        }
+      }
+      if (!connection.current) await stopStarted()
       try {
         // Agent windows' sessions end first: the quit below counts other open sessions (§8.3).
         await Promise.all([...windowSessions.keys()].map((wid) => closeWindow(wid)))
@@ -1042,20 +1021,14 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
       } catch (err) {
         log.warn('[Backend] Ending the client session failed:', err)
       }
+      // The connected daemon exited, and Studio is starting it again (revive).
+      if (!answer && connection.current) await stopStarted()
       if (primary) await clientSettings.flush()
       if (answer) {
         // §8.3: the daemon decided; its log has the same line.
         log.log(`[Backend] Quit: client session ended; ${answer.stopping ? 'the ADF daemon is stopping' : 'the ADF daemon keeps running'}: ${answer.reason}`)
       } else if (connection.current) {
         log.log(`[Backend] Quit: client session ended; the ADF daemon keeps running${remote ? ' (remote mode never stops it)' : ''}`)
-      }
-      // A restart into Inside Studio: embedded Studio moves the sign-ins back and starts its agents only once this
-      // daemon is gone (handover.ts toEmbedded), so the quit waits for its process, bounded.
-      if (kind === 'local' && answer?.stopping && shutdownOpts.waitForDaemonExitMs) {
-        log.log(`[Backend] Waiting up to ${Math.round(shutdownOpts.waitForDaemonExitMs / 1000)}s for the ADF daemon to stop its agents and exit`)
-        shutdownOpts.onExitWait?.(shutdownOpts.waitForDaemonExitMs)
-        const gone = await waitDaemonGone(shutdownOpts.waitForDaemonExitMs)
-        log.log(gone ? '[Backend] The ADF daemon exited' : '[Backend] The ADF daemon is still stopping; Studio Inside Studio leaves the sign-ins with it until the next restart')
       }
     })()
     return shutdownPromise
@@ -1095,7 +1068,7 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
 
   const startBackgroundAgent = async (filePath: string) => {
     const handler = DAEMON_MODE_HANDLERS[IPC.BACKGROUND_AGENT_START]
-    if (!handler) return { success: false, error: 'Background start is not available in daemon mode' }
+    if (!handler) return { success: false, error: 'Background start is not available' }
     try {
       return await handler(ctx, {} as Electron.IpcMainInvokeEvent, { filePath }) as { success: boolean; error?: string; code?: string }
     } catch (err) {
@@ -1107,7 +1080,7 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
   const startAgentAgain = async (filePath: string): Promise<{ success: boolean; error?: string }> => {
     if (!samePath(filePath, session.filePath, remote)) return startBackgroundAgent(filePath)
     const handler = DAEMON_MODE_HANDLERS[IPC.AGENT_START]
-    if (!handler) return { success: false, error: 'Agent start is not available in daemon mode' }
+    if (!handler) return { success: false, error: 'Agent start is not available' }
     try {
       return await handler(ctx, {} as Electron.IpcMainInvokeEvent, { filePath }) as { success: boolean; error?: string }
     } catch (err) {

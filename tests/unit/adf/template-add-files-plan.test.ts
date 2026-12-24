@@ -1,8 +1,7 @@
 /**
- * Characterization of TEMPLATE_ADD_FILES' naming and refusals (embedded
- * AgentTemplatesService.addFiles, E1 extraction into stageTemplateAddFiles,
- * which the daemon's POST /templates/:id/files/plan runs too): whole batch
- * or nothing, items checked in pick order, a stat failure, a non-file, a
+ * Characterization of TEMPLATE_ADD_FILES' naming and refusals
+ * (stageTemplateAddFiles in adf/agent-templates.ts, which the daemon's
+ * POST /templates/:id/files/plan runs): whole batch or nothing, items checked in pick order, a stat failure, a non-file, a
  * file over 25 MB or an unusable name ends the batch with that item's
  * sentence; a name the template already uses is numbered (case-sensitive),
  * a reserved seed name the template lacks is refused (case-insensitive).

@@ -7,8 +7,7 @@ import { useDocumentStore } from '../stores/document.store'
 import { useEditorTabsStore } from '../stores/editor-tabs.store'
 import { AGENT_STATES, type AgentConfig } from '../../shared/types/adf-v02.types'
 import type { ResourceWriter } from '../../shared/types/resource-revision.types'
-import type { AgentExecutionEvent, ChatAppendedPayload, LoopSeqPayload, ResponseMetadataPayload, ToolApprovalRequestPayload, ToolApprovalResolvedPayload } from '../../shared/types/ipc.types'
-import { LOCAL_RUNTIME } from '../../shared/runtime-tag'
+import type { AgentExecutionEvent, LoopSeqPayload, ResponseMetadataPayload, ToolApprovalRequestPayload, ToolApprovalResolvedPayload } from '../../shared/types/ipc.types'
 import { classifyInjectedText, detectTriggerType, parseLoopSendStamp } from '../../shared/utils/loop-parser'
 import { shouldRefreshDocument } from '../../shared/utils/document-target'
 import { nanoid } from 'nanoid'
@@ -106,7 +105,24 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
     if (!buf || buf.length === 0) return
     pendingLoopDeliveries.delete(key)
     const store = useAgentStore.getState()
-    for (const e of buf) store.addLogEntry(e, loop)
+    for (const e of buf) if (!rowShown(e.metadata, loop)) store.addLogEntry(e, loop)
+  }
+
+  /** The loop's log already holds this row: a history read (open, resync)
+   *  that returned it overlaps its live event. */
+  const rowShown = (meta: { seq?: unknown } | undefined, loop: string): boolean =>
+    typeof meta?.seq === 'number' && selectLoopSlice(useAgentStore.getState(), loop).log.some((e) => e.metadata?.seq === meta.seq)
+
+  /**
+   * A `loop_inject` card. Its row is written at once, so while a block is
+   * streaming it precedes the assistant row that block becomes: the card goes
+   * before the block, where a reload shows it, and the block stays whole.
+   */
+  const addInjectedContext = (entry: AgentLogEntry, loop: string, active: boolean, log: AgentLogEntry[]): void => {
+    const store = useAgentStore.getState()
+    if (!active || !isBlockStreaming(log)) { store.addLogEntry(entry, loop); return }
+    const at = pendingBlockIndexes(log).find((i) => !log.slice(i).some((e) => e.metadata?.quietTurn)) ?? log.length
+    store.setLog([...log.slice(0, at), entry, ...log.slice(at)], undefined, loop)
   }
 
   /**
@@ -180,6 +196,8 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
         }
         // Skip for manual_invoke — the UI already added it optimistically in handleSubmit
         if (payload.triggerType === 'chat') {
+          // A chat read between the row's write and this event has it already.
+          if (rowShown(payload, loop)) break
           // Owner chat that arrived from OUTSIDE the chat panel (fleet
           // command bar) — no optimistic echo happened, so render the
           // user's own words as a user bubble, not a trigger chip.
@@ -490,28 +508,14 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
         break
       }
 
-      case 'chat_appended': {
-        const { filePath, entry } = event.payload as ChatAppendedPayload
-        if (view.filePath !== filePath || view.runtimeId !== LOCAL_RUNTIME) break
-        // The open-file batch may already include this append. Compare the
-        // persisted tail cursor; a compaction summary can carry a newer seq
-        // at the head, but every direct append is written at the tail.
-        const seq = entry.metadata?.seq
-        const tail = findLastIndex(slice.log, (item) => typeof item.metadata?.seq === 'number')
-        const tailSeq = slice.log[tail]?.metadata?.seq
-        if (typeof seq !== 'number' || (typeof tailSeq === 'number' && seq <= tailSeq)) break
-        agentStore.addLogEntry(entry, loop)
-        break
-      }
-
       case 'chat_updated': {
         // This loop was compacted — replace ITS log with the compacted
         // version. Scoped to `loop` so a side loop's compaction never wipes
         // main's view (IMPL-5 / RT-F17).
         const payload = event.payload as { uiLog: any[]; contextBaseline?: number; earlierCount?: number }
         // `earlierCount`: entries older than this page that scroll-back can
-        // still load. Daemon mode's resync repaints the newest page only;
-        // embedded sends the whole loop and no count (0).
+        // still load. A resync repaints the newest page only; a compaction
+        // sends the whole loop and no count (0).
         agentStore.setLog(payload.uiLog, typeof payload.earlierCount === 'number' ? payload.earlierCount : 0, loop)
         // A compaction / clear re-measured the context: reset the gauge to
         // the post-rebuild estimate (shown with the "~" marker) instead of
@@ -635,6 +639,7 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
 
       case 'context_injected': {
         const payload = event.payload as { category: string; content: string; addedBy?: string; seq?: number }
+        if (!isOwnerCommandRow(payload.content) && rowShown(payload, loop)) break
         // A no-wake loop_send lands in the target's context rather than
         // starting a turn; same stamp, same block.
         const injectedLoopSend = parseLoopSendStamp(payload.content)
@@ -656,10 +661,11 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
             ? { ...seqMeta(payload), ...stamped.metadata }
             : { ...seqMeta(payload), category: payload.category, ...(payload.addedBy ? { addedBy: payload.addedBy } : {}) }
         }
-        // Loop deliveries defer to the block boundary; other injections keep
-        // their current inline behaviour.
+        // Loop deliveries defer to the block boundary and loop_inject context
+        // goes before the streaming block; other injections are inline.
         if (injectedLoopSend) deliverLoopMessage(injectedEntry, loop, slice.state === 'active', slice.log)
         else if (injectedEntry.metadata?.category === 'owner_command') agentStore.settleOwnerCommand(injectedEntry, loop)
+        else if (injectedEntry.metadata?.category === 'injected') addInjectedContext(injectedEntry, loop, slice.state === 'active', slice.log)
         else agentStore.addLogEntry(injectedEntry, loop)
         break
       }

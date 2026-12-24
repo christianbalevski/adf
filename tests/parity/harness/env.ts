@@ -365,8 +365,8 @@ export async function createParityEnv(label: string, options: { realState?: { fi
     // ADF_MACHINE_ID is a test seam (runtime/agent-lease.ts): honoured only with it.
     ADF_TEST_SEAMS: '1',
     // The boot envelope sweep: `off` unless the scenario asks for `boot`
-    // (ParityScenario.envelopeSweep). Embedded: backend.ts; the daemon child
-    // reads it as a test seam (daemon/index.ts).
+    // (ParityScenario.envelopeSweep). The daemon child reads it as a test seam
+    // (daemon/index.ts).
     ADF_TEST_ENVELOPE_SWEEP: 'off',
     MESH_PORT: String(meshPort),
     MESH_HOST: '127.0.0.1',
@@ -403,8 +403,9 @@ export async function createParityEnv(label: string, options: { realState?: { fi
   // process. That one directory (validated above) is writable here only;
   // children never get it.
   fence.install({ logFile: violationsLog, root, ports, ownWriteRoots: daemonLogDir ? [daemonLogDir] : [] })
-  // SettingsService adds a process 'exit' flush per instance; each run boots
-  // a fresh module graph, so listeners of finished runs are removed at dispose.
+  // Modules under test add process 'exit' listeners (agent-lease.ts); each run
+  // boots a fresh module graph, so listeners of finished runs are removed at
+  // dispose.
   const exitListenersBefore = new Set(process.listeners('exit'))
 
   const appPaths: Record<string, string> = {

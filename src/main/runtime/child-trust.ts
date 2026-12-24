@@ -7,11 +7,7 @@
  * the user's own agent spawned under an approved call.
  *
  * Module-level indirection (mirrors identity-provisioner) so the tool marks
- * the child reviewed regardless of which host assembled the parent — Studio
- * foreground, Studio background, or the daemon. Per-host `onChildCreated`
- * wiring previously covered only the fresh foreground start, so a child
- * spawned by a background parent was never marked and refused to start when
- * brought to the foreground.
+ * the child reviewed regardless of which host assembled the parent.
  *
  * Safe no-op before registration; never throws.
  */

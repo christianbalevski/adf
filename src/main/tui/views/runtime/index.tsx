@@ -168,6 +168,12 @@ function RuntimeView({ width: paneWidth, height, focused }: ViewProps) {
     case 'folders': body = <FoldersTab {...props} />; break
     case 'auth': body = <ReportTab key="auth" {...props} kind="auth" hint="enter sign in" onKey={(input, key) => { if (!key.return && input !== 'l') return false; openAuth(store.actions); return true }} />; break
     case 'network': body = <NetworkTab key="network" {...props} />; break
+    case 'compute': {
+      const output = state.computeOutput
+      body = output === undefined ? <ReportTab key={tab} {...props} kind={tab} />
+        : <LinesView lines={output.split('\n').map(s => plain(s))} width={width} height={bodyHeight} active={focused} emptyText="No results. Use /compute to return." />
+      break
+    }
     case 'events': body = <EventsTab {...props} scope="all" filters={state.events} update={events => update({ events })} json={json} />; break
     default: body = <ReportTab key={tab} {...props} kind={tab} />
   }

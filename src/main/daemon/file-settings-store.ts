@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path'
 import { existsSync, mkdirSync, statSync } from 'node:fs'
-import type { ProviderConfig } from '../../shared/types/ipc.types'
+import type { ProviderConfig, ProviderKeyStatus } from '../../shared/types/ipc.types'
 import type { AdapterRegistration } from '../../shared/types/channel-adapter.types'
 import type { ProviderSettingsStore } from '../providers/provider-factory'
 import { defaultUserDataPath } from '../utils/user-data-path'
@@ -11,21 +11,7 @@ import { writeJsonAtomic, readJsonOrQuarantine } from '../utils/atomic-json'
 import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE, type ProviderKeyVault } from './provider-key-vault'
 import { CLIENT_SETTINGS_KEYS } from '../../shared/constants/client-settings-keys'
 
-export interface SettingsQuarantineInfo {
-  originalPath: string
-  quarantinedTo: string
-  at: number
-}
-
-let lastQuarantine: SettingsQuarantineInfo | null = null
-
-/** Last settings-file corruption event (file was moved aside, not deleted). */
-export function getSettingsQuarantine(): SettingsQuarantineInfo | null {
-  return lastQuarantine
-}
-
 function recordQuarantine(originalPath: string, quarantinedTo: string): void {
-  lastQuarantine = { originalPath, quarantinedTo, at: Date.now() }
   console.error(
     `[FileSettingsStore] CORRUPT SETTINGS FILE: ${originalPath} could not be parsed. ` +
     `It was quarantined to ${quarantinedTo} (NOT deleted) and defaults were loaded. ` +
@@ -81,7 +67,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
       if (quarantinedTo) recordQuarantine(filePath, quarantinedTo)
       this.noteClientKeys(data)
       this.writeBlocked = corruptUnpreserved
-      // Merge the same defaults SettingsService uses (file values win) so the
+      // Merge the defaults (file values win) so the
       // daemon never runs agents with an empty system prompt or bare compute
       // config when keys are missing from the file.
       this.data = { ...createSettingsDefaults(), ...(data ?? {}) }
@@ -89,7 +75,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
     } else {
       this.data = createSettingsDefaults()
     }
-    // Same migrations SettingsService runs, so stale values (e.g. a partial
+    // Settings migrations, so stale values (e.g. a partial
     // compute.containerPackages missing VNC packages) never survive in the daemon.
     const { changedKeys } = applySettingsMigrations(this.data)
     // A migration of a client key the file does not hold is Studio's to run on its own file.
@@ -148,7 +134,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
   }
 
   set(key: string, value: unknown): void {
-    // Same merge semantics as SettingsService: partial compute updates merge
+    // Partial compute updates merge
     // instead of replacing wholesale, so a daemon PUT /settings/compute with a
     // partial body cannot erase hostAccessEnabled/hostApproved/executionTargets.
     this.data[key] = mergeSettingsValue(this.data[key], key, key === 'providers' ? this.sealProviderKeys(value) : value)
@@ -163,11 +149,10 @@ export class FileSettingsStore implements ProviderSettingsStore {
   }
 
   update(values: Record<string, unknown>): void {
-    // Sealed first: a refused providers value leaves every key unchanged.
-    const providers = 'providers' in values ? this.sealProviderKeys(values.providers) : undefined
-    for (const [key, value] of Object.entries(values)) {
-      this.data[key] = mergeSettingsValue(this.data[key], key, key === 'providers' ? providers : value)
-    }
+    // All or nothing: every value is checked before the vault or memory changes.
+    const merged = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, mergeSettingsValue(this.data[key], key, value)]))
+    if ('providers' in merged) merged.providers = this.sealProviderKeys(merged.providers)
+    Object.assign(this.data, merged)
     this.save(Object.keys(values))
   }
 
@@ -175,6 +160,16 @@ export class FileSettingsStore implements ProviderSettingsStore {
     const providers = (this.data.providers as ProviderConfig[] | undefined) ?? []
     const provider = providers.find(provider => provider.id === id)
     return provider ? this.withVaultKey(provider) : undefined
+  }
+
+  /**
+   * Why a secret-store provider (as read from this store) has no key;
+   * undefined when it has one, or keeps none here (a keyless endpoint, a
+   * subscription, keys kept per agent).
+   */
+  providerKeyStatus(provider: ProviderConfig): ProviderKeyStatus | undefined {
+    if (provider.apiKeyStorage !== SECRET_STORE_KEY_STORAGE || provider.apiKey || provider.credentialStorage === 'agent') return undefined
+    return this.providerKeys ? this.providerKeys.status(provider.id) ?? undefined : 'unavailable'
   }
 
   /** Secret-store providers get their key from the vault (the file holds none). */
@@ -198,12 +193,18 @@ export class FileSettingsStore implements ProviderSettingsStore {
    * when the entry is removed. While the vault is locked a key can be neither
    * read, saved nor removed, so any of those changes, and a new key for a
    * secret-store entry, is refused (ProviderKeyVaultLockedError) and nothing
-   * is written. An entry with no stored key can still be set up.
+   * is written. An entry with no stored key can still be set up. The same goes
+   * for a stored key that cannot be read, and so may not be removable: see
+   * refuseUnread. A secret-store entry that is new under its id never gets a
+   * key left there by an earlier one, and one id never names two entries when
+   * a stored key is involved. A value that is not a list has no entries.
+   * `apiKeyStatus` (added to reads) is dropped when a client echoes it back.
    */
   private sealProviderKeys(value: unknown): unknown {
-    if (!Array.isArray(value)) return value
-    const before = new Map(((this.data.providers as ProviderConfig[] | undefined) ?? []).filter(p => p && typeof p === 'object').map(p => [p.id, p]))
-    const after = new Map((value as unknown[]).filter((p): p is ProviderConfig => !!p && typeof p === 'object').map(p => [p.id, p]))
+    const entriesOf = (list: unknown): ProviderConfig[] => (Array.isArray(list) ? list : []).filter(p => p && typeof p === 'object')
+    const before = new Map(entriesOf(this.data.providers).map(p => [p.id, p]))
+    const entries = entriesOf(value)
+    const after = new Map(entries.map(p => [p.id, p]))
     const sealed = (p: ProviderConfig | undefined): boolean => p?.apiKeyStorage === SECRET_STORE_KEY_STORAGE
     // Why an earlier secret-store entry's stored key may no longer serve it (null: it still does).
     const unbound = (old: ProviderConfig): string | null => {
@@ -214,6 +215,10 @@ export class FileSettingsStore implements ProviderSettingsStore {
       return null
     }
     const keys = this.providerKeys
+    for (const p of entries) if (sealed(p) && entries.some(other => other !== p && other.id === p.id)) this.refuseDuplicate(p)
+    // New in the secret store under its id, without the key already stored there (POST /runtime/providers stores it first).
+    const added = [...after.values()].filter(p => sealed(p) && !sealed(before.get(p.id)) && !(p.apiKey && keys?.get(p.id) === p.apiKey))
+    for (const next of added) if (keys?.standsIn()) this.refuseUnread(next, true)
     if (keys && !keys.available()) {
       for (const old of before.values()) {
         const next = after.get(old.id)
@@ -221,22 +226,57 @@ export class FileSettingsStore implements ProviderSettingsStore {
       }
       for (const next of after.values()) if (sealed(next) && next.apiKey) this.refuseLocked(next)
     } else if (keys) {
+      // Every refusal first: a refused value removes no key.
+      for (const old of before.values()) {
+        const next = after.get(old.id)
+        if (!next || !sealed(old)) continue
+        const moved = !sealed(next) || (old.baseUrl ?? '') !== (next.baseUrl ?? '') || (old.type ?? '') !== (next.type ?? '')
+        if (moved && (keys.standsIn() || (unbound(old) && keys.status(old.id) === 'unavailable'))) this.refuseUnread(next)
+      }
+      for (const next of added) if (!next.apiKey && keys.status(next.id) === 'unavailable') this.refuseUnread(next, true)
       for (const old of before.values()) {
         const why = sealed(old) ? unbound(old) : null
-        if (why && keys.get(old.id) !== null) {
+        if (why && keys.status(old.id) === 'unavailable') {
+          // The entry was removed, so nothing sends this key; it may still be in the keychain.
+          try { keys.delete(old.id) } catch (err) {
+            console.warn(`[FileSettingsStore] Provider "${old.id}" was removed, but its stored key could not be: ${err instanceof Error ? err.message : String(err)}`)
+          }
+        } else if (why && keys.get(old.id) !== null) {
           keys.delete(old.id)
           console.warn(`[FileSettingsStore] Provider "${old.id}" ${why}: its stored key was removed, so it is never sent to another endpoint. Enter the key again.`)
         }
       }
+      for (const next of added) if (!next.apiKey && keys.get(next.id) !== null) keys.delete(next.id)
     }
+    if (!Array.isArray(value)) return value
     return value.map(entry => {
       if (!entry || typeof entry !== 'object') return entry
-      const provider = entry as ProviderConfig
-      if (!sealed(provider) || !provider.apiKey) return entry
+      const { apiKeyStatus: _readOnly, ...provider } = entry as ProviderConfig
+      if (!sealed(provider) || !provider.apiKey) return provider
       if (!keys) console.error(`[FileSettingsStore] Provider "${provider.id}" keeps its key in the secret store, which this daemon does not have: the key was not saved.`)
       else if (keys.get(provider.id) !== provider.apiKey) keys.set(provider.id, provider.apiKey)
       return { ...provider, apiKey: '' }
     })
+  }
+
+  /**
+   * The keychain did not answer for this provider's key, so an old key may
+   * still be there: it would be filled in for the new address once the keychain
+   * is readable. On a store that stands in for the keychain a new key does not
+   * help either, as it does not replace the one in the keychain. `added`: the
+   * entry is new, but an earlier one may have left a key under its id.
+   */
+  private refuseUnread(provider: ProviderConfig, added = false): never {
+    console.warn(`[FileSettingsStore] Provider "${provider.id}": ${added ? 'adding it under this id' : 'a change to its address, type or key storage'} was refused while its stored key cannot be read.`)
+    const name = provider.name || provider.id
+    const why = this.providerKeys?.standsIn()
+      ? `The OS keychain could not be read, and an older key of provider "${name}" may still be in it`
+      : `The stored key of provider "${name}" cannot be read`
+    throw new ProviderKeyVaultLockedError(`${why}, so ${added ? 'it cannot be added under the same id' : 'its address, type and key storage cannot change'} now: the old key could later be sent to the new address. Unlock or fix the keychain and restart the daemon, or add a new provider instead.`)
+  }
+
+  private refuseDuplicate(provider: ProviderConfig): never {
+    throw new ProviderKeyVaultLockedError(`Two providers have the id "${provider.id}". A key in the secret store belongs to one provider: remove one of them.`, 'duplicate_provider_id')
   }
 
   private refuseLocked(provider: ProviderConfig): never {

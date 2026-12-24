@@ -1,3 +1,5 @@
+import { activePolicy } from './compute-policy'
+import { privateWorkspace } from '../../shared/utils/compute-policy'
 /**
  * Routing decision: should an MCP server run in the container or on the host?
  *
@@ -125,7 +127,7 @@ export function hostDenialReason(
     const actual = serverSourceIdentity(serverConfig) ?? 'unknown source'
     return `"${serverName}" is host-approved for ${recorded}, but this server resolves to ${actual} — the host grant does not transfer across packages. Reinstall under a different name, or have your principal host-approve this package in ADF Studio → Settings`
   }
-  return `agent lacks compute.host_access and "${serverName}" is not host-approved — either set compute.host_access to true via sys_update_config, or have your principal approve "${serverName}" in ADF Studio → Settings → Compute, then call mcp_restart`
+  return `agent lacks compute.host_access and "${serverName}" is not host-approved — ask your principal to allow host access or approve "${serverName}" in ADF Studio → Settings → Compute, then call mcp_restart`
 }
 
 /**
@@ -137,7 +139,7 @@ export function hostDenialReason(
  * check isServerForceShared() for per-server overrides.
  */
 export function shouldIsolate(agentConfig: AgentConfig): boolean {
-  return agentConfig.compute?.enabled === true
+  return privateWorkspace(agentConfig.compute, activePolicy())
 }
 
 /**

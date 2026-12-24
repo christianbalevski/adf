@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { ProviderConfig } from '../../../shared/types/ipc.types'
+import type { ProviderConfig, ProviderKeyStatus } from '../../../shared/types/ipc.types'
 import {
   PROVIDER_CATALOG,
   PROVIDER_CATALOG_GROUPS,
@@ -14,7 +14,7 @@ import { Tooltip } from '../common/Tooltip'
 import { Button, IconButton, Select, TextInput } from '../ui'
 import { ProviderAgentOverrides, ParamsEditor } from './ProviderAgentOverrides'
 import { providerDotClass, providerStatusLabel, type ProviderTestStatus } from './provider-status'
-import { hasCredential } from './provider-ready'
+import { hasCredential, keyProblemText, shownStatus, storedKeyProblem } from './provider-ready'
 import { editPlaceholderField } from '../../utils/placeholder-field'
 import { PickerTile } from '../common/PickerTile'
 
@@ -189,6 +189,16 @@ export function ProviderSaveError({ message }: { message: string }) {
   )
 }
 
+/** Under the key field: the stored key is not there, and how to get it back. */
+function StoredKeyProblem({ problem }: { problem: ProviderKeyStatus }) {
+  return (
+    <span role="alert" className="text-[var(--adf-ui-warning)]">
+      {keyProblemText(problem)}
+      {problem === 'unavailable' && " If the owner identity has a passphrase, run adf identity unlock there. If the key still can't be read, restart the ADF daemon."}
+    </span>
+  )
+}
+
 function ProviderForm({
   provider, entry, isDefault, status, saveError, onUpdate, onRemove, onMakeDefault, onTest, onClose,
   models, onFetchModels, onRefreshModels, onKeyEntered, chatgpt, grok, claude, onCarrierCountChange, onDone, requireDefaultModel,
@@ -200,6 +210,8 @@ function ProviderForm({
     : null
   const doneReason = requireDefaultModel ? doneBlockedReason(provider, status, auth, entry?.label ?? provider.name) : null
   const doneBlocked = !!doneReason
+  const shown = shownStatus(provider, status)
+  const storedKey = storedKeyProblem(provider)
   const keyCheck = useKeyCheck(provider, !!entry?.keyOptional, !!models?.models?.length, onKeyEntered)
   const [customModel, setCustomModel] = useState(false)
   const modelList = models?.models ?? []
@@ -216,8 +228,8 @@ function ProviderForm({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
             <span className="flex items-center gap-1.5 text-[var(--adf-ui-text-muted)]">
-              <span className={`h-2 w-2 shrink-0 rounded-full ${providerDotClass(status)}`} />
-              {providerStatusLabel(status)}
+              <span className={`h-2 w-2 shrink-0 rounded-full ${providerDotClass(shown)}`} />
+              {providerStatusLabel(shown)}
             </span>
             {isDefault ? (
               <span className="rounded bg-[var(--adf-ui-warning-subtle)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--adf-ui-warning)]">Default for new agents</span>
@@ -256,19 +268,11 @@ function ProviderForm({
           window.adfApi?.platform === 'web' && provider.type === 'chatgpt-subscription' && !auth.authenticated
             ? <Field label="Account"><p className="text-[12px] leading-5 text-[var(--adf-ui-text-muted)]">Sign in to ChatGPT from the desktop app on the daemon host, then reload this page. Existing daemon sign-ins can be used here.</p></Field>
             : <SubscriptionAuth auth={auth} label={entry?.label ?? provider.name} />
-        ) : provider.apiKeyStorage === 'secret-store' && provider.apiKeyStatus === 'unavailable' && !provider.apiKey ? (
-          <Field label="API key">
-            <div role="alert" className="rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-warning)]/40 bg-[var(--adf-ui-warning-subtle)] px-2.5 py-1.5 text-[12px] leading-5 text-[var(--adf-ui-warning)]">
-              This key was added from the ADF CLI and is kept in the OS keychain, which Studio can't open on this machine, so Studio's agents can't use it. Manage this provider's key with /provider in the ADF CLI.
-            </div>
-          </Field>
         ) : (
           <Field
             label="API key"
-            hint={(keyCheck.checked && keyCheckResult(status, !!(provider.apiKey ?? '').trim())) || (provider.apiKeyStorage === 'secret-store'
-              ? (provider.apiKeyStatus === 'missing' && !provider.apiKey
-                ? <span className="text-[var(--adf-ui-warning)]">No key for this provider in the OS keychain. Enter one to store it there.</span>
-                : 'Kept in the OS keychain, shared with the ADF CLI.')
+            hint={storedKey ? <StoredKeyProblem problem={storedKey} /> : (keyCheck.checked && keyCheckResult(status, !!(provider.apiKey ?? '').trim())) || (provider.apiKeyStorage === 'secret-store'
+              ? 'Kept in the OS keychain, shared with the ADF CLI.'
               : entry?.keysUrl ? <ExternalLink href={entry.keysUrl}>Get a key ↗</ExternalLink> : entry?.keyOptional ? 'Most local servers accept any value or none.' : undefined)}
           >
             <TextInput

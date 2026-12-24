@@ -1,7 +1,6 @@
 /**
  * Tracked-directory watcher and file push source for the daemon (design
- * daemon-backend.md §6 last row, W1-E). Studio's chokidar watcher
- * (ipc/index.ts startDirWatcher) without a window:
+ * daemon-backend.md §6 last row, W1-E):
  *
  * - watches every tracked folder for `.adf` files appearing or vanishing and
  *   emits `tracked_dirs` {dirPath} for the tracked root they are under, which

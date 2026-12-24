@@ -5,14 +5,10 @@ import { app, BrowserWindow, crashReporter, dialog, nativeTheme, powerMonitor, p
 // Studio-scope channels refuse a runtime tag (docs/design/multi-runtime.md §4.2).
 import { ipcMain } from './backend/studio-ipc'
 import { join } from 'path'
-// The embedded IPC layer (./ipc) is imported only in embedded mode, at boot:
-// loading it constructs embedded services (a PodmanService, the uvx manifest
-// repair) that must never exist in a daemon-mode Studio.
-type EmbeddedIpc = typeof import('./ipc')
-import { registerOrbitalCacheHandlers } from './ipc/orbital-cache'
+import { registerOrbitalCacheHandlers } from './backend/orbital-cache'
 import { registerEditRecoveryHandlers } from './backend/edit-recovery'
 import { purgeStaleProcessDirs } from './utils/scratch-dir'
-import { MovableDeadline, withDeadline } from './utils/concurrency'
+import { withDeadline } from './utils/concurrency'
 import { installMainLogFile } from './utils/main-log-file'
 import { startStallMonitor, stopStallMonitor } from './utils/stall-monitor'
 import { resolveLoginShellPath } from './utils/login-shell-path'
@@ -26,7 +22,6 @@ import { openStudioInBrowser } from './backend/open-studio-browser'
 import { IPC } from '../shared/constants/ipc-channels'
 import { initAppUpdater } from './services/app-updater.service'
 import { initSpellcheckDictionaries } from './services/spellcheck-dictionaries.service'
-import { shutdownSandboxHosts } from './runtime/sandbox-host'
 import { getUserDataPath } from './utils/user-data-path'
 import { backendConfigPath, resolveBootBackend, type BackendSettingsStore } from './backend/backend-config'
 import { registerBackendSettingsHandlers, safeStorageCodec } from './backend/backend-settings-ipc'
@@ -42,11 +37,10 @@ import { localDaemonConnector, remoteDaemonConnector } from './backend/daemon-mo
 import {
   askVersionMismatch,
   isRelaunching,
-  notifyDaemonOfHandover,
   runBootHandover,
-  sessionBackendEnv,
   syncRuntimeEntryAfterImport,
 } from './backend/boot-handover'
+import { readStudioOwnerPhrase } from './backend/studio-owner-phrase'
 import { guardBoot, settleDefaultBackend, showBootNotices } from './backend/first-launch'
 import {
   forgetGoneRuntimeKeys, forgetRuntimeKeysOf, launchRuntimeKeyChanges, migrateRemoteModeInstall, recordRuntimeFingerprintsOnWrite, relinkSavedAgentWindows, RUNTIME_FINGERPRINTS_KEY, savedConnectionChanges,
@@ -139,12 +133,9 @@ let openFileReady = false
 // Resolves once the main window first showed: saved agent windows of a remote reopen after it (§7.5).
 let mainWindowShown: () => void = () => {}
 const mainWindowFirstShown = new Promise<void>((resolve) => { mainWindowShown = resolve })
-// Set at boot when studio-backend.json selects a daemon backend (design D9).
-// Every branch on it below keeps the embedded path exactly as it was.
+// Set at boot, once the handover ran; null before (an early quit).
 let daemonMode: DaemonModeHandle | null = null
-// Set at boot in embedded mode only.
-let embeddedIpc: EmbeddedIpc | null = null
-// Daemon mode only: Open in new window (docs/design/agent-windows.md).
+// Open in new window (docs/design/agent-windows.md).
 let agentWindows: AgentWindows | null = null
 // Queued messages of agent windows, handed to the main window when one closes.
 const queueHandover = new QueueHandover()
@@ -173,16 +164,6 @@ let startupComplete = false
 // shutdowns shrink to a fast budget that still leaves room for app.exit.
 const SHUTDOWN_BUDGET_MS = 8_000
 const FAST_SHUTDOWN_BUDGET_MS = 3_000
-/**
- * Restart with Inside Studio saved: the quit waits this long for This
- * computer's daemon to exit, so embedded Studio can move the sign-ins back
- * and start its agents (handover.ts toEmbedded refuses while it runs).
- */
-const EMBEDDED_RESTART_DAEMON_EXIT_WAIT_MS = 22_000
-/** What the quit keeps after that wait (the rest of the cleanup, app.exit). */
-const EXIT_WAIT_MARGIN_MS = 3_000
-/** The mode studio-backend.json holds now (the next launch's), once the backend settings store exists. */
-let savedBackendMode: (() => string) | null = null
 let shutdownBudgetMs = SHUTDOWN_BUDGET_MS
 
 // Re-entrant-safe cleanup: the first caller starts cleanup and stores the
@@ -204,39 +185,26 @@ function runShutdownCleanup(): Promise<void> {
       if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
         mainWindow.webContents.send(IPC.APP_SHUTTING_DOWN)
       }
-      // On the fast path, shrink the inner phase-2 teardown too so the
-      // synchronous workspace-close/WAL-sweep phase still gets to run.
-      const cleanupOpts = budget < SHUTDOWN_BUDGET_MS ? { teardownBudgetMs: 1_500 } : undefined
-      // Daemon mode runs no agents here: quitting ends the client sessions and,
+      // Studio runs no agents: quitting ends the client sessions and,
       // per keepDaemonRunning, stops the daemon Studio started (§8.3).
       remoteAccess?.dispose()
-      const toEmbedded = !!daemonMode && isRelaunching() && savedBackendMode?.() === 'embedded' && budget === SHUTDOWN_BUDGET_MS
-      // The quit's budget; a restart into Inside Studio moves it once the daemon answered that it stops (R2A-4), to
-      // the exit wait plus a margin, so the deadline never cuts that wait short.
-      const deadline = new MovableDeadline(budget, (ms) => {
-        console.error(`[App] Cleanup exceeded ${ms}ms budget — forcing exit`)
+      const cleanup = daemonMode?.shutdown({
+        // "Keep Running" in the question about connected computers: this quit only.
+        ...(remoteAccess?.quitGate.keepDaemonForThisQuit ? { keepDaemonRunning: true } : {}),
+      }) ?? Promise.resolve()
+      const { timedOut } = await withDeadline(cleanup, budget, () => {
+        console.error(`[App] Cleanup exceeded ${budget}ms budget — forcing exit`)
       })
-      const cleanup = daemonMode
-        ? daemonMode.shutdown({
-          // "Keep Running" in the question about connected computers: this quit only.
-          ...(remoteAccess?.quitGate.keepDaemonForThisQuit ? { keepDaemonRunning: true } : {}),
-          ...(toEmbedded ? { waitForDaemonExitMs: EMBEDDED_RESTART_DAEMON_EXIT_WAIT_MS, onExitWait: (ms: number) => deadline.moveTo(ms + EXIT_WAIT_MARGIN_MS) } : {}),
-        })
-        : embeddedIpc ? embeddedIpc.cleanupAllProcesses(cleanupOpts) : Promise.resolve()
-      const { timedOut } = await deadline.race(cleanup)
       if (timedOut) console.error('[App] Shutdown proceeded past incomplete cleanup')
     } catch (error) {
       console.error('[App] Cleanup error:', error)
-    } finally {
-      // Sandbox hosts also exit when their IPC channel closes; don't rely on it.
-      shutdownSandboxHosts()
     }
   })()
   return shutdownCleanup
 }
 
 // Ctrl+C / taskkill / logoff must run the same cleanup as a normal quit —
-// without these, every child process and container is orphaned.
+// without these, the client session is left open and the daemon keeps running.
 // SIGBREAK is Windows Ctrl+Break; registering it elsewhere is harmless.
 for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as NodeJS.Signals[]) {
   process.on(sig, () => {
@@ -258,8 +226,7 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP', 'SIGBREAK'] as NodeJS.Signals[
 // Windows session shutdown/restart: 'session-end' is a BrowserWindow event
 // (NOT an app event — an app-level listener never fires). Registered per
 // window in createWindow(); this is the shared fast-path handler. The OS
-// grants ~5s, so skip full teardown: flush durability-critical state, reap
-// children, exit.
+// grants ~5s: end the client sessions, exit.
 function handleSessionEnd(): void {
   if (shutdownCleanup) return
   console.log('[App] Windows session ending — fast shutdown')
@@ -267,7 +234,7 @@ function handleSessionEnd(): void {
   agentWindows?.freeze()
   shutdownCleanup = (async () => {
     try {
-      await withDeadline(daemonMode ? daemonMode.shutdown() : embeddedIpc ? embeddedIpc.fastSessionEndCleanup(2_000) : Promise.resolve(), FAST_SHUTDOWN_BUDGET_MS, () => {
+      await withDeadline(daemonMode?.shutdown() ?? Promise.resolve(), FAST_SHUTDOWN_BUDGET_MS, () => {
         console.error('[App] Session-end cleanup exceeded budget — exiting')
       })
     } catch (error) {
@@ -277,26 +244,13 @@ function handleSessionEnd(): void {
   void shutdownCleanup.finally(() => app.exit(0))
 }
 
-/**
- * Electron's own dialog for a main script that throws while it loads
- * ("A JavaScript error occurred in the main process"), then exit: embedded
- * Studio cannot run without its IPC layer.
- */
-function failedMainLoad(err: unknown): void {
-  const detail = err instanceof Error ? err.stack ?? err.message : String(err)
-  console.error('[App] The embedded IPC layer failed to load:', detail)
-  dialog.showErrorBox('A JavaScript error occurred in the main process', `Uncaught Exception:\n${detail}`)
-  app.exit(1)
-}
-
 process.on('unhandledRejection', (reason) => {
   // Log only — an unhandled rejection is not fatal to the main process.
   console.error('[App] Unhandled rejection:', reason instanceof Error ? reason.stack : reason)
 })
 process.on('uncaughtException', (err) => {
-  // Log only — never exit. This process hosts agent runtimes; an escaped
-  // exception from one agent's config (a wedged WebSocket, a misbehaving
-  // dependency timer) must not take down every other agent. Anything that
+  // Log only — never exit: an escaped exception (a wedged WebSocket, a
+  // misbehaving dependency timer) must not close open editors. Anything that
   // needs teardown-on-failure must handle its own errors; the global handler
   // is a backstop, not a kill switch.
   console.error('[App] Uncaught exception:', err?.stack ?? err)
@@ -729,11 +683,10 @@ app.on('web-contents-created', (_event, contents) => {
 })
 
 /** The secret-storage question (secret-storage-launch.ts) on the boot window. Closing Studio while asked quits. */
-async function askSecretStorage(writesSecrets: boolean): Promise<LaunchOutcome> {
+async function askSecretStorage(): Promise<LaunchOutcome> {
   try {
     return await settleSecretStorageAtLaunch({
       settingsPath: join(getUserDataPath(), 'adf-settings.json'),
-      writesSecrets,
       platform: process.platform,
       keyring: () => keyringAvailable(),
       cipher: studioSecretCipher,
@@ -755,42 +708,26 @@ app.whenReady().then(async () => {
     app.once('before-quit', () => stopStallMonitor())
   }
 
-  // Backend selection (design D9): decided once, before any handler exists.
-  // No studio-backend.json and no ADF_STUDIO_BACKEND means Local daemon (W5-I, first-launch.ts).
-  // SESSION_BACKEND_ARG: the user chose embedded for one launch (§8.2 version mismatch).
-  const sessionBackend = sessionBackendEnv(process.argv, process.env)
-  const backend = resolveBootBackend(backendConfigPath(getUserDataPath()), sessionBackend.env)
-  if (sessionBackend.session) backend.source = 'session'
-  // How Studio stores its own secrets (secret-storage-policy.ts), asked FIRST: before the boot guard, the
-  // handover (which moves Studio's secrets between its settings file and the daemon's store), the first-launch
-  // and remote-mode migrations, any settings store, identity or daemon. Secrets an earlier start left
-  // unencrypted are asked about in every mode; a missing keychain only where Studio saves secrets itself.
-  // Quitting here changes nothing.
-  if (await askSecretStorage(backend.mode === 'embedded') === 'quit') {
+  // studio-backend.json, read once before any handler exists (design D9).
+  const backend = resolveBootBackend(backendConfigPath(getUserDataPath()), process.env)
+  // Studio's own secrets (secret-storage-policy.ts), asked FIRST: before the boot guard, the handover (which moves
+  // them into the daemon's store), the migrations, any settings store or daemon. Only secrets an earlier start left
+  // unencrypted are asked about. Quitting here changes nothing.
+  if (await askSecretStorage() === 'quit') {
     app.quit()
     return
   }
-  // W5-I: an unusable studio-backend.json is asked about first; an older daemon on the port makes a first launch Embedded for one session.
-  const modeBeforeGuard = backend.mode
+  // An older daemon on the port of a first launch must stop before anything moves (first-launch.ts).
   const bootGuard = await guardBoot(backend, getUserDataPath())
-  // The boot guard may have made this launch Inside Studio for one session: Studio then saves secrets itself, so a
-  // missing keychain is asked about right now, before the handover and every migration move anything. An already
-  // embedded launch has answered this, including Continue Without Keychain, which deliberately saves no choice.
-  // Quitting here changes nothing either.
-  if (modeBeforeGuard !== 'embedded' && backend.mode === 'embedded' && await askSecretStorage(true) === 'quit') {
+  if (bootGuard.quit) {
     app.quit()
     return
   }
-  // A mode this launch overrides for one session (ADF_STUDIO_BACKEND, or the
-  // version-mismatch choice) moves client keys only: credentials stay where
-  // the configured mode keeps them (§8.2).
-  const sessionOnly = backend.source === 'env' || backend.source === 'session'
-  // Boot handover (§11): move what belongs to this mode's side before any
-  // backend handler, store or daemon exists. Idempotent; a no-op when
-  // everything is already where it belongs.
-  const handover = bootGuard.skipHandover ? null : await runBootHandover(backend.mode, getUserDataPath(), { sessionOnly })
-  // First launch without studio-backend.json: save the default, and on an install that ran Embedded prepare the one notice.
-  const firstLaunch = await settleDefaultBackend(backend, getUserDataPath(), handover, { version: app.getVersion() })
+  // Boot handover (§11): move into the daemon what an older Studio kept to itself, before any backend handler,
+  // store or daemon exists. Idempotent; a no-op once everything moved.
+  const handover = bootGuard.skipHandover ? null : await runBootHandover(getUserDataPath())
+  // First launch without studio-backend.json, or with one that said embedded: write it, and prepare the one notice.
+  const firstLaunch = bootGuard.skipHandover ? null : await settleDefaultBackend(backend, getUserDataPath(), handover, { version: app.getVersion() })
   let backendStore: BackendSettingsStore | null = null
   // Saved connections: cli-remotes.json next to Studio's settings file, shared with adf (settings-scopes.md §5.2).
   const connectionsEnv = remotesEnv(getUserDataPath())
@@ -855,212 +792,188 @@ app.whenReady().then(async () => {
   app.once('before-quit', () => localName.dispose())
   // An older Studio's remote mode becomes This computer with that connection in the set (multi-runtime.md §7.3 to §7.5),
   // before any connector or client settings store exists: the client keys first, then studio-backend.json.
-  // A launch Inside Studio leaves the files for the next one; one that cannot read the saved connections migrates the
+  // A launch that cannot read the saved connections migrates the
   // client keys only, and studio-backend.json at a later launch (said in Settings → Connections).
   const migration: RemoteModeMigration | null = await migrateRemoteModeInstall(backend, getUserDataPath(), savedCache.get(), console, { savedUnreadable: savedCache.unreadable })
-  if (backend.mode === 'embedded') {
-    try {
-      await loginShellPathReady
-      embeddedIpc = await import('./ipc')
-    } catch (err) {
-      // A static import that threw here would have failed the main script:
-      // Electron's error dialog, then no app. Same for the lazy one.
-      failedMainLoad(err)
-      return
-    }
-    embeddedIpc.registerAllIpcHandlers({ showMainWindow, openFile: requestOpenFile, ...(bootGuard.skipAutostart ? { skipBootAutostart: bootGuard.skipAutostart } : {}) })
-    // A daemon that keeps running on these settings re-reads the stores the handover emptied.
-    if (handover?.changed && !sessionOnly) void notifyDaemonOfHandover(getUserDataPath())
-  } else {
-    const userDataDir = getUserDataPath()
-    daemonMode = registerDaemonModeHandlers({
-      mode: 'local',
+  const userDataDir = getUserDataPath()
+  daemonMode = registerDaemonModeHandlers({
+    mode: 'local',
+    userDataDir,
+    localName: () => localName.display(),
+    // The client keys of an older remote mode that could not be written at boot: migrated as the file loads.
+    ...(migration?.clientKeys ? { clientSettingsMigration: migration.clientKeys } : {}),
+    connect: localDaemonConnector({
       userDataDir,
-      localName: () => localName.display(),
-      // The client keys of an older remote mode that could not be written at boot: migrated as the file loads.
-      ...(migration?.clientKeys ? { clientSettingsMigration: migration.clientKeys } : {}),
-      connect: localDaemonConnector({
-        userDataDir,
-        execPath: process.execPath,
-        daemonEntry: join(__dirname, 'daemon.js'),
-        environmentReady: loginShellPathReady,
-        onVersionMismatch: (decision, running, clients) => askVersionMismatch(decision, running, clients, () => mainWindow),
-      }),
-      hooks: {
-        showMainWindow,
-        openFile: requestOpenFile,
-        openFileOn: (runtimeId, filePath) => requestOpenFile(filePath, runtimeId),
-        mainWindow: () => mainWindow,
-        closeAgentWindow: (id, keep) => agentWindows?.close(id, { keep }),
-        runtimesChanged: () => connections?.changed(),
-        // A remote's saved agent windows reopen once it connects, after the main window showed (§7.5).
-        runtimeConnected: (id) => { void mainWindowFirstShown.then(() => agentWindows?.restore(id)) },
-        // A runtime renamed or cleared for its twin (§20 item 1): its windows wait for the new id, or reopen there now.
-        runtimeMoved: (from, to, connected) => {
-          agentWindows?.moveRuntime(from, to)
-          if (connected) void mainWindowFirstShown.then(() => agentWindows?.restore(to))
-        },
+      execPath: process.execPath,
+      daemonEntry: join(__dirname, 'daemon.js'),
+      environmentReady: loginShellPathReady,
+      onVersionMismatch: (decision, running, clients) => askVersionMismatch(decision, running, clients, () => mainWindow),
+    }),
+    hooks: {
+      showMainWindow,
+      openFile: requestOpenFile,
+      openFileOn: (runtimeId, filePath) => requestOpenFile(filePath, runtimeId),
+      mainWindow: () => mainWindow,
+      closeAgentWindow: (id, keep) => agentWindows?.close(id, { keep }),
+      runtimesChanged: () => connections?.changed(),
+      // A remote's saved agent windows reopen once it connects, after the main window showed (§7.5).
+      runtimeConnected: (id) => { void mainWindowFirstShown.then(() => agentWindows?.restore(id)) },
+      // A runtime renamed or cleared for its twin (§20 item 1): its windows wait for the new id, or reopen there now.
+      runtimeMoved: (from, to, connected) => {
+        agentWindows?.moveRuntime(from, to)
+        if (connected) void mainWindowFirstShown.then(() => agentWindows?.restore(to))
       },
-      // Sleep and wake: the daemon is checked and the client stream re-dialed on resume.
-      powerMonitor,
-      // Read at quit: a change in Settings → Connections applies to the next quit.
-      keepDaemonRunning: () => backendStore?.config().keepDaemonRunning ?? backend.config.keepDaemonRunning,
-      reloadCredentials: handover?.changed === true && !sessionOnly,
-      onRemoteAccessEvent: (payload) => remoteAccess?.onDaemonEvent(payload),
-      // Each saved connection's connector: its token is read only when it connects (§3.5).
-      runtimeSet: {
-        connectorFor: (name: string) => {
-          const config = backendStore?.config() ?? backend.config
-          return remoteDaemonConnector({ ...config, mode: 'remote', remote: { url: null, token: null, allowInsecureHttp: false, name } }, safeStorageCodec, { env: connectionsEnv })
-        },
-        // The remote slot: its URL and token from studio-backend.json, pinned when it was paired.
-        slotConnector: () => {
-          const config = backendStore?.config() ?? backend.config
-          return remoteDaemonConnector({ ...config, mode: 'remote', remote: { ...config.remote, name: null } }, safeStorageCodec, { env: connectionsEnv })
-        },
-        ...(backend.config.runtimeOrder ? { initialOrder: backend.config.runtimeOrder } : {}),
-        // §3.1: written only when it changes, never while no remote is saved.
-        onOrder: (order: string[]) => { void backendStore?.setRuntimeOrder(order) },
+    },
+    // Sleep and wake: the daemon is checked and the client stream re-dialed on resume.
+    powerMonitor,
+    // Read at quit: a change in Settings → Connections applies to the next quit.
+    keepDaemonRunning: () => backendStore?.config().keepDaemonRunning ?? backend.config.keepDaemonRunning,
+    reloadCredentials: handover?.changed === true,
+    onRemoteAccessEvent: (payload) => remoteAccess?.onDaemonEvent(payload),
+    // Each saved connection's connector: its token is read only when it connects (§3.5).
+    runtimeSet: {
+      connectorFor: (name: string) => {
+        const config = backendStore?.config() ?? backend.config
+        return remoteDaemonConnector({ ...config, mode: 'remote', remote: { url: null, token: null, allowInsecureHttp: false, name } }, safeStorageCodec, { env: connectionsEnv })
       },
-      afterOwnerImport: (phrase: string) => syncRuntimeEntryAfterImport(userDataDir, phrase),
-    })
-    const handle = daemonMode
-    // §20 item 2: a saved connection's keys record its fingerprint when first written (Open Recent, the Mesh view), from the cache.
-    recordRuntimeFingerprintsOnWrite(handle.clientSettings, (id) => (savedCache.unreadable ? null : savedCache.get()[id.slice('remote:'.length)]?.fingerprint ?? null))
-    syncRuntimes()
-    // §7.5: a saved agent window of a runtime no longer in the set moves to the saved connection with its fingerprint.
-    // Never rewritten when nothing moves (a list of This computer only keeps its bytes).
-    const savedWindows = handle.clientSettings.get(AGENT_WINDOWS_KEY)
-    const slotInSet = (): boolean => !!runtimeSlot(backendStore?.config() ?? backend.config, savedCache.get())
-    // By fingerprint (§7.4): the one recorded with the keys, a saved agent window's, the slot's pairing.
-    const launchChanges = launchRuntimeKeyChanges(handle.clientSettings.get(RUNTIME_FINGERPRINTS_KEY), savedWindows, savedCache.get(), { inSet: slotInSet(), fingerprint: slotFingerprint })
-    const relinked = relinkSavedAgentWindows(savedWindows, savedCache.get(), slotInSet())
-    if (relinked) {
-      console.log('[AgentWindows] Saved agent windows of a renamed connection moved to it (same fingerprint)')
-      handle.clientSettings.set(AGENT_WINDOWS_KEY, relinked)
-    }
-    // §7.4: the same for Open Recent and the Mesh view; a runtime no longer saved loses them. Never rewritten when nothing goes.
-    runtimeKeysFollow = (changes) => { void forgetGoneRuntimeKeys(handle.clientSettings, connectionsEnv, slotInSet, changes) }
-    void forgetGoneRuntimeKeys(handle.clientSettings, connectionsEnv, slotInSet, launchChanges)
-    agentWindows = new AgentWindows({
-      create: createAgentWindow,
-      current: (id) => handle.windows.current(id),
-      samePath: (a, b, runtimeId) => samePath(a, b, handle.runtimes.get(runtimeId)?.kind === 'remote'),
-      settings: handle.clientSettings,
-      runtime: () => handle.windows.runtime(),
-      // The file is there and is still the same agent (GET /files/agent/config answers its config.id).
-      // An entry of another runtime is checked on that runtime (§7.5): dropped when the runtime is not in the set,
-      // kept and not opened while it is not connected.
-      check: async (entry) => {
-        const runtime = handle.runtimes.get(entry.runtimeId)
-        // The saved connections cannot be read: another runtime's window is neither opened nor dropped.
-        if (!runtime && entry.runtimeId && entry.runtimeId !== 'local' && savedCache.unreadable) return 'unknown'
-        if (!runtime) {
-          console.log(`[AgentWindows] Not reopening the window of ${entry.filePath}: ${notConnectedSentence(entry.runtimeId ?? 'local')}`)
-          return 'gone'
-        }
-        if (!runtime.primary && runtime.connection.state.state !== 'connected') return 'unknown'
-        return checkSavedAgent(entry, async (filePath) =>
-          (await runtime.client()).request<{ agentId: string | null }>('GET', '/files/agent/config', { query: { path: filePath } }))
+      // The remote slot: its URL and token from studio-backend.json, pinned when it was paired.
+      slotConnector: () => {
+        const config = backendStore?.config() ?? backend.config
+        return remoteDaemonConnector({ ...config, mode: 'remote', remote: { ...config.remote, name: null } }, safeStorageCodec, { env: connectionsEnv })
       },
-      // The main window's sidebar marks the agents that have their own window.
-      onChange: () => {
-        if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
-        try { mainWindow.webContents.send(IPC.WINDOW_AGENTS_CHANGED, { windows: agentWindows?.agents() ?? [] }) } catch { /* window going away */ }
-      },
-    })
-    // adf-file:// requests name their window, so an agent window's images come from its agent (agent-windows.md).
-    session.defaultSession.webRequest.onBeforeSendHeaders(ADF_FILE_WINDOW.headerFilter, (details, callback) => {
-      if (!details.url.startsWith(`${ADF_FILE_WINDOW.scheme}:`)) { callback({}); return }
-      callback({ requestHeaders: { ...details.requestHeaders, [ADF_WINDOW_HEADER]: String(details.webContentsId ?? '') } })
-    })
-    // Save, Close Tab, Go to Agent, the sidebar and panel toggles, Open in New Window and the
-    // shortcuts sheet act on the window in front (menu.ts actsOnFocusedWindow); Close Agent on an
-    // agent window in front; every other menu item on the main window.
-    setMenuWindowResolver((action) => {
-      const focused = BrowserWindow.getFocusedWindow()
-      if (actsOnFocusedWindow(action)) return focused ?? showMainWindow()
-      if (action === 'close-file' && focused && focused !== mainWindow) return focused
-      return showMainWindow()
-    }, requestOpenFile)
-    const agentWindowOf = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): BrowserWindow | null => {
-      const win = BrowserWindow.fromWebContents(event.sender)
-      return win && win !== mainWindow && agentWindows?.has(event.sender.id) ? win : null
-    }
-    ipcMain.handle(IPC.MENU_ACTION_TAKE_PENDING, (event) => takePendingMenuActions(event.sender))
-    // Close Agent, or a cancelled open, in an agent window closes that window; never the main window.
-    ipcMain.handle(IPC.WINDOW_CLOSE, (event) => {
-      const win = agentWindowOf(event)
-      if (!win) return { success: false }
-      win.close()
-      return { success: true }
-    })
-    ipcMain.handle(IPC.WINDOW_OPEN_FAILED, (event) => { agentWindows?.openFailed(event.sender.id) })
-    // Settings live in the main window: an agent window's Settings links open them there,
-    // with the runtime picker on that window's runtime (multi-runtime.md §6.3).
-    ipcMain.handle(IPC.WINDOW_OPEN_SETTINGS, (event, request?: { section?: unknown; anchor?: unknown; runtimeId?: unknown }) => {
-      const win = showMainWindow()
-      if (!win) return
-      if (win.isMinimized()) win.restore()
-      win.focus()
-      const section = typeof request?.section === 'string' ? request.section : ''
-      const anchor = typeof request?.anchor === 'string' ? request.anchor : ''
-      // Main knows the asking window's runtime; the request's is only a hint for the main window itself.
-      const runtimeId = handle.windows.runtimeOf(event.sender.id) ?? (typeof request?.runtimeId === 'string' && handle.runtimes.get(request.runtimeId) ? request.runtimeId : null)
-      if (runtimeId && runtimeId !== 'local') deliverMenuAction(win, `settings-runtime:${runtimeId}`)
-      deliverMenuAction(win, section ? `open-settings-at:${section}${anchor ? `#${anchor}` : ''}` : 'open-settings')
-    })
-    ipcMain.handle(IPC.WINDOW_STASH_DONE, (event) => { handle.windows.stashed(event.sender.id) })
-    ipcMain.handle(IPC.WINDOW_QUEUE_SYNC, (event, entries: unknown) => { queueHandover.mirror(event.sender.id, entries) })
-    ipcMain.handle(IPC.WINDOW_QUEUE_GET, (event) => queueHandover.mirrorOf(event.sender.id))
-    ipcMain.handle(IPC.QUEUE_HANDOVER_TAKE, (event) => (event.sender === mainWindow?.webContents ? queueHandover.take() : []))
-    ipcMain.handle(IPC.WINDOW_LIST_AGENTS, () => ({ windows: agentWindows?.agents() ?? [] }))
-    // Open in new window. Inside Studio registers no handler: its renderer never offers it.
-    const windows = agentWindows
-    ipcMain.handle(IPC.WINDOW_OPEN_AGENT, (_event, request?: { filePath?: unknown; agentId?: unknown; name?: unknown; runtimeId?: unknown }) => {
-      if (typeof request?.filePath !== 'string' || !request.filePath) return { success: false, error: 'No agent file.' }
-      if (shutdownCleanup) return { success: false, error: 'Studio is quitting.' }
-      // §5.5: one window per agent ref; the runtime must be in the set. Omitted: the primary runtime.
-      const runtime = typeof request.runtimeId === 'string' && request.runtimeId ? handle.runtimes.get(request.runtimeId) : handle.runtimes.primary
-      if (!runtime) return { success: false, error: notConnectedSentence(String(request.runtimeId)) }
-      // A remote's window is saved with its connection's fingerprint (§7.5).
-      const fingerprint = runtime.primary ? null
-        : runtime.id.startsWith('remote:') ? savedCache.get()[runtime.id.slice('remote:'.length)]?.fingerprint ?? null
-          : (backendStore?.config() ?? backend.config).remote.paired?.fingerprint ?? null
-      const { created } = windows.open({
-        filePath: request.filePath,
-        agentId: typeof request.agentId === 'string' ? request.agentId : null,
-        ...(typeof request.name === 'string' && request.name ? { name: request.name } : {}),
-        ...(runtime.primary ? {} : { runtimeId: runtime.id, ...(fingerprint ? { fingerprint } : {}) }),
-      })
-      return { success: true, created }
-    })
+      ...(backend.config.runtimeOrder ? { initialOrder: backend.config.runtimeOrder } : {}),
+      // §3.1: written only when it changes, never while no remote is saved.
+      onOrder: (order: string[]) => { void backendStore?.setRuntimeOrder(order) },
+    },
+    studioOwnerPhrase: (ownerDid: string) => readStudioOwnerPhrase(join(userDataDir, 'adf-settings.json'), ownerDid, (stored) => studioSecretCipher.decrypt(stored)),
+    afterOwnerImport: (phrase: string) => syncRuntimeEntryAfterImport(userDataDir, phrase),
+  })
+  const handle = daemonMode
+  // §20 item 2: a saved connection's keys record its fingerprint when first written (Open Recent, the Mesh view), from the cache.
+  recordRuntimeFingerprintsOnWrite(handle.clientSettings, (id) => (savedCache.unreadable ? null : savedCache.get()[id.slice('remote:'.length)]?.fingerprint ?? null))
+  syncRuntimes()
+  // §7.5: a saved agent window of a runtime no longer in the set moves to the saved connection with its fingerprint.
+  // Never rewritten when nothing moves (a list of This computer only keeps its bytes).
+  const savedWindows = handle.clientSettings.get(AGENT_WINDOWS_KEY)
+  const slotInSet = (): boolean => !!runtimeSlot(backendStore?.config() ?? backend.config, savedCache.get())
+  // By fingerprint (§7.4): the one recorded with the keys, a saved agent window's, the slot's pairing.
+  const launchChanges = launchRuntimeKeyChanges(handle.clientSettings.get(RUNTIME_FINGERPRINTS_KEY), savedWindows, savedCache.get(), { inSet: slotInSet(), fingerprint: slotFingerprint })
+  const relinked = relinkSavedAgentWindows(savedWindows, savedCache.get(), slotInSet())
+  if (relinked) {
+    console.log('[AgentWindows] Saved agent windows of a renamed connection moved to it (same fingerprint)')
+    handle.clientSettings.set(AGENT_WINDOWS_KEY, relinked)
   }
-  // Client keys (updater, spellcheck) come from studio-client-settings.json in daemon mode (§4.1).
-  const readClientSetting = (key: string): unknown => daemonMode ? daemonMode.clientSettings.get(key) : embeddedIpc?.readAppSetting(key)
-  const writeClientSetting = (key: string, value: unknown): void => {
-    if (daemonMode) daemonMode.clientSettings.set(key, value)
-    else embeddedIpc?.writeAppSetting(key, value)
+  // §7.4: the same for Open Recent and the Mesh view; a runtime no longer saved loses them. Never rewritten when nothing goes.
+  runtimeKeysFollow = (changes) => { void forgetGoneRuntimeKeys(handle.clientSettings, connectionsEnv, slotInSet, changes) }
+  void forgetGoneRuntimeKeys(handle.clientSettings, connectionsEnv, slotInSet, launchChanges)
+  agentWindows = new AgentWindows({
+    create: createAgentWindow,
+    current: (id) => handle.windows.current(id),
+    samePath: (a, b, runtimeId) => samePath(a, b, handle.runtimes.get(runtimeId)?.kind === 'remote'),
+    settings: handle.clientSettings,
+    runtime: () => handle.windows.runtime(),
+    // The file is there and is still the same agent (GET /files/agent/config answers its config.id).
+    // An entry of another runtime is checked on that runtime (§7.5): dropped when the runtime is not in the set,
+    // kept and not opened while it is not connected.
+    check: async (entry) => {
+      const runtime = handle.runtimes.get(entry.runtimeId)
+      // The saved connections cannot be read: another runtime's window is neither opened nor dropped.
+      if (!runtime && entry.runtimeId && entry.runtimeId !== 'local' && savedCache.unreadable) return 'unknown'
+      if (!runtime) {
+        console.log(`[AgentWindows] Not reopening the window of ${entry.filePath}: ${notConnectedSentence(entry.runtimeId ?? 'local')}`)
+        return 'gone'
+      }
+      if (!runtime.primary && runtime.connection.state.state !== 'connected') return 'unknown'
+      return checkSavedAgent(entry, async (filePath) =>
+        (await runtime.client()).request<{ agentId: string | null }>('GET', '/files/agent/config', { query: { path: filePath } }))
+    },
+    // The main window's sidebar marks the agents that have their own window.
+    onChange: () => {
+      if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return
+      try { mainWindow.webContents.send(IPC.WINDOW_AGENTS_CHANGED, { windows: agentWindows?.agents() ?? [] }) } catch { /* window going away */ }
+    },
+  })
+  // adf-file:// requests name their window, so an agent window's images come from its agent (agent-windows.md).
+  session.defaultSession.webRequest.onBeforeSendHeaders(ADF_FILE_WINDOW.headerFilter, (details, callback) => {
+    if (!details.url.startsWith(`${ADF_FILE_WINDOW.scheme}:`)) { callback({}); return }
+    callback({ requestHeaders: { ...details.requestHeaders, [ADF_WINDOW_HEADER]: String(details.webContentsId ?? '') } })
+  })
+  // Save, Close Tab, Go to Agent, the sidebar and panel toggles, Open in New Window and the
+  // shortcuts sheet act on the window in front (menu.ts actsOnFocusedWindow); Close Agent on an
+  // agent window in front; every other menu item on the main window.
+  setMenuWindowResolver((action) => {
+    const focused = BrowserWindow.getFocusedWindow()
+    if (actsOnFocusedWindow(action)) return focused ?? showMainWindow()
+    if (action === 'close-file' && focused && focused !== mainWindow) return focused
+    return showMainWindow()
+  }, requestOpenFile)
+  const agentWindowOf = (event: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): BrowserWindow | null => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    return win && win !== mainWindow && agentWindows?.has(event.sender.id) ? win : null
   }
-  // A mode chosen in Settings → Connections applies at the next launch (multi-runtime.md §7.2).
+  ipcMain.handle(IPC.MENU_ACTION_TAKE_PENDING, (event) => takePendingMenuActions(event.sender))
+  // Close Agent, or a cancelled open, in an agent window closes that window; never the main window.
+  ipcMain.handle(IPC.WINDOW_CLOSE, (event) => {
+    const win = agentWindowOf(event)
+    if (!win) return { success: false }
+    win.close()
+    return { success: true }
+  })
+  ipcMain.handle(IPC.WINDOW_OPEN_FAILED, (event) => { agentWindows?.openFailed(event.sender.id) })
+  // Settings live in the main window: an agent window's Settings links open them there,
+  // with the runtime picker on that window's runtime (multi-runtime.md §6.3).
+  ipcMain.handle(IPC.WINDOW_OPEN_SETTINGS, (event, request?: { section?: unknown; anchor?: unknown; runtimeId?: unknown }) => {
+    const win = showMainWindow()
+    if (!win) return
+    if (win.isMinimized()) win.restore()
+    win.focus()
+    const section = typeof request?.section === 'string' ? request.section : ''
+    const anchor = typeof request?.anchor === 'string' ? request.anchor : ''
+    // Main knows the asking window's runtime; the request's is only a hint for the main window itself.
+    const runtimeId = handle.windows.runtimeOf(event.sender.id) ?? (typeof request?.runtimeId === 'string' && handle.runtimes.get(request.runtimeId) ? request.runtimeId : null)
+    if (runtimeId && runtimeId !== 'local') deliverMenuAction(win, `settings-runtime:${runtimeId}`)
+    deliverMenuAction(win, section ? `open-settings-at:${section}${anchor ? `#${anchor}` : ''}` : 'open-settings')
+  })
+  ipcMain.handle(IPC.WINDOW_STASH_DONE, (event) => { handle.windows.stashed(event.sender.id) })
+  ipcMain.handle(IPC.WINDOW_QUEUE_SYNC, (event, entries: unknown) => { queueHandover.mirror(event.sender.id, entries) })
+  ipcMain.handle(IPC.WINDOW_QUEUE_GET, (event) => queueHandover.mirrorOf(event.sender.id))
+  ipcMain.handle(IPC.QUEUE_HANDOVER_TAKE, (event) => (event.sender === mainWindow?.webContents ? queueHandover.take() : []))
+  ipcMain.handle(IPC.WINDOW_LIST_AGENTS, () => ({ windows: agentWindows?.agents() ?? [] }))
+  // Open in new window.
+  const windows = agentWindows
+  ipcMain.handle(IPC.WINDOW_OPEN_AGENT, (_event, request?: { filePath?: unknown; agentId?: unknown; name?: unknown; runtimeId?: unknown }) => {
+    if (typeof request?.filePath !== 'string' || !request.filePath) return { success: false, error: 'No agent file.' }
+    if (shutdownCleanup) return { success: false, error: 'Studio is quitting.' }
+    // §5.5: one window per agent ref; the runtime must be in the set. Omitted: the primary runtime.
+    const runtime = typeof request.runtimeId === 'string' && request.runtimeId ? handle.runtimes.get(request.runtimeId) : handle.runtimes.primary
+    if (!runtime) return { success: false, error: notConnectedSentence(String(request.runtimeId)) }
+    // A remote's window is saved with its connection's fingerprint (§7.5).
+    const fingerprint = runtime.primary ? null
+      : runtime.id.startsWith('remote:') ? savedCache.get()[runtime.id.slice('remote:'.length)]?.fingerprint ?? null
+        : (backendStore?.config() ?? backend.config).remote.paired?.fingerprint ?? null
+    const { created } = windows.open({
+      filePath: request.filePath,
+      agentId: typeof request.agentId === 'string' ? request.agentId : null,
+      ...(typeof request.name === 'string' && request.name ? { name: request.name } : {}),
+      ...(runtime.primary ? {} : { runtimeId: runtime.id, ...(fingerprint ? { fingerprint } : {}) }),
+    })
+    return { success: true, created }
+  })
+  // Client keys (updater, spellcheck): studio-client-settings.json (§4.1).
+  const { clientSettings } = daemonMode
   backendStore = registerBackendSettingsHandlers(backend, {
     daemonStatus: () => daemonMode?.status() ?? null,
     onKeepDaemonRunningChange: (keep) => { void daemonMode?.setKeepDaemonRunning(keep) },
   })
-  // Settings → Identity → Secret storage: Studio's own settings file, in every mode (secret-storage-ipc.ts).
-  registerSecretStorageHandlers({ settingsPath: join(getUserDataPath(), 'adf-settings.json'), embedded: () => embeddedIpc?.studioSecretStorage() ?? null })
-  const settingsStore = backendStore
-  savedBackendMode = () => settingsStore.config().mode
+  // Settings → Identity → Secret storage: the copies in Studio's own settings file (secret-storage-ipc.ts).
+  registerSecretStorageHandlers({ settingsPath: join(getUserDataPath(), 'adf-settings.json') })
   remoteAccess = registerRemoteAccessHandlers({
-    mode: backend.mode,
     daemon: () => daemonMode,
     backend: backendStore,
     codec: safeStorageCodec,
     window: () => mainWindow,
     keepDaemonRunning: () => backendStore?.config().keepDaemonRunning ?? false,
     settingsDir: getUserDataPath(),
-    meshLan: () => embeddedIpc?.meshLanState() ?? null,
-    meshPeers: () => embeddedIpc?.meshPeerFeed() ?? null,
     remotesEnv: connectionsEnv,
     savedCache,
     onConnectionsChanged: () => connections?.changed(),
@@ -1071,7 +984,6 @@ app.whenReady().then(async () => {
   const store = backendStore
   const access = remoteAccess
   connections = createConnections({
-    boot: backend,
     backend: store,
     env: connectionsEnv,
     saved: savedCache,
@@ -1108,58 +1020,23 @@ app.whenReady().then(async () => {
     (BrowserWindow.fromWebContents(event.sender) ?? mainWindow)?.setFullScreen(!!fullscreen)
   })
 
-  // Serve files from the current workspace's adf_files table via adf-file:// URLs
-  // (daemon mode: from the daemon's raw file route, daemon-mode/adf-file.ts).
-  if (daemonMode) protocol.handle('adf-file', daemonMode.adfFile)
-  else protocol.handle('adf-file', (request) => {
-    const workspace = embeddedIpc?.getCurrentWorkspace()
-    if (!workspace) {
-      return new Response('No workspace open', { status: 404 })
-    }
-
-    // Extract path: adf-file://img1.png → img1.png, adf-file://files/chart.png → files/chart.png
-    // Avoid URL constructor since Chromium adds trailing slashes to standard scheme hostnames.
-    const filePath = decodeURIComponent(
-      request.url.replace('adf-file://', '').split('?')[0].split('#')[0].replace(/\/+$/, '')
-    )
-
-    // Reject path traversal attempts (defense-in-depth; WHERE path=? already prevents FS traversal)
-    if (filePath.includes('..') || filePath.startsWith('/')) {
-      return new Response('Invalid path', { status: 400 })
-    }
-
-    const entry = workspace.getDatabase().readFile(filePath)
-    if (!entry) {
-      return new Response('File not found', { status: 404 })
-    }
-
-    // Validate MIME type against safe prefixes to prevent content-type confusion
-    const SAFE_MIME_PREFIXES = ['image/', 'text/', 'audio/', 'video/', 'application/pdf', 'application/json', 'application/octet-stream', 'font/']
-    const rawType = entry.mime_type ?? 'application/octet-stream'
-    const contentType = SAFE_MIME_PREFIXES.some(p => rawType.startsWith(p)) ? rawType : 'application/octet-stream'
-
-    return new Response(new Uint8Array(entry.content), {
-      headers: {
-        'Content-Type': contentType,
-        'X-Content-Type-Options': 'nosniff'
-      }
-    })
-  })
+  // The open agent's files via adf-file:// URLs, from the daemon's raw file route (daemon-mode/adf-file.ts).
+  protocol.handle('adf-file', daemonMode.adfFile)
 
   initSpellcheckDictionaries({
-    isAllowed: () => readClientSetting('spellcheckDownloadsEnabled') === true,
-    allow: () => writeClientSetting('spellcheckDownloadsEnabled', true)
+    isAllowed: () => clientSettings.get('spellcheckDownloadsEnabled') === true,
+    allow: () => clientSettings.set('spellcheckDownloadsEnabled', true)
   })
 
   createWindow()
   // Over the main window once it is ready: the boot guard's dialog, the migration's sentence (§7.3), the first-launch
   // notice (once the daemon connected) or the handover summary.
   const bootWindow = mainWindow
-  if (bootWindow) bootWindow.once('ready-to-show', () => void showBootNotices({ report: handover, mode: backend.mode, notice: firstLaunch, guard: bootGuard.notice, migration: migration?.notice ?? null, window: bootWindow, ready: daemonMode?.ready, userDataDir: getUserDataPath() }))
+  if (bootWindow) bootWindow.once('ready-to-show', () => void showBootNotices({ report: handover, notice: firstLaunch, guard: bootGuard.notice, migration: migration?.notice ?? null, window: bootWindow, ready: daemonMode?.ready, userDataDir: getUserDataPath() }))
 
   initAppUpdater({
     // Read per check, not cached: turning it off in Settings stops the next one.
-    isCheckEnabled: () => readClientSetting('updateChecksEnabled') !== false,
+    isCheckEnabled: () => clientSettings.get('updateChecksEnabled') !== false,
     send: (state) => {
       if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
         mainWindow.webContents.send(IPC.APP_UPDATE_STATE, state)
@@ -1193,7 +1070,7 @@ app.on('window-all-closed', () => {
   }
 })
 
-// Gracefully kill all child processes (MCP servers, background agents) on quit.
+// End the client sessions and, per keepDaemonRunning, stop the daemon on quit.
 // Re-entrant: the first before-quit starts cleanup and exits when done (or when
 // the budget expires); later before-quit events just preventDefault and return.
 app.on('before-quit', (event) => {

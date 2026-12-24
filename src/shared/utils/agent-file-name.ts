@@ -1,8 +1,7 @@
 /**
- * The agent file-name rule (an agent's name is its file's stem): embedded
- * Studio's rename, quick-create and name sync (ipc/index.ts), and since
- * W5-D2 the daemon's create, rename and import and Studio's daemon-mode
- * handlers, so both backends accept the same names.
+ * The agent file-name rule (an agent's name is its file's stem): the
+ * daemon's create, rename and import and Studio's handlers accept the same
+ * names (W5-D2).
  *
  * Not empty, none of the characters Windows refuses in a file name (a
  * superset of POSIX's), no trailing dot or space. No length limit and no
@@ -22,8 +21,8 @@ const DEVICE_NAME = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹
 
 /**
  * A Windows device name (CON, NUL, COM1, …, with any extension). The daemon
- * refuses an agent named so on every OS, where embedded Studio leaves it to
- * the file system: Windows cannot reliably create or open such a file, and
+ * refuses an agent named so on every OS: Windows cannot reliably create or
+ * open such a file, and
  * one made elsewhere cannot travel to a Windows machine (W5-D2, deliberate).
  */
 export function isWindowsDeviceName(name: string): boolean {
@@ -32,7 +31,7 @@ export function isWindowsDeviceName(name: string): boolean {
 
 /**
  * The daemon's answer to a name an agent file cannot take (create, rename,
- * import, name sync): the embedded rule, then no Windows device name. Null
+ * import, name sync): isValidAgentFileName, then no Windows device name. Null
  * when the name is fine.
  */
 export function agentFileNameProblem(name: string): string | null {

@@ -107,7 +107,7 @@ export class FsTransferTool implements Tool {
     if (ep === 'shared' && !caps.hasShared)
       return "Target 'shared' is not available. Ensure Podman is running."
     if (ep === 'host' && !caps.hasHost)
-      return "Target 'host' is not available. Set compute.host_access to true."
+      return "Target 'host' is not available. Ask your principal to grant host access in Agent > Compute."
     return null
   }
 

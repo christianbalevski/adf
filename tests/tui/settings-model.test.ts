@@ -154,7 +154,9 @@ describe('settings model: compaction, messaging, host, locks', () => {
   it('host access adds / removes the host compute target and keeps a default', () => {
     const c = config({ compute: { enabled: false } } as never)
     expect(hasHostAccess(c)).toBe(false)
-    const on = ok(setHostAccess(c, true))
+    const inherited = ok(setHostAccess(c, true))
+    expect(inherited.config.compute).toEqual({ enabled: false, host_access: true })
+    const on = ok(setHostAccess(config({ compute: { enabled: false, allowed_targets: ['shared'] } } as never), true))
     expect(on.config.compute).toMatchObject({ host_access: true, allowed_targets: ['shared', 'host'], default_target: 'shared' })
     const off = ok(setHostAccess(on.config, false))
     expect(off.config.compute).toMatchObject({ host_access: false, allowed_targets: ['shared'] })

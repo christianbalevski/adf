@@ -165,8 +165,8 @@ describe('Skills panel = the current view', () => {
  * pre-index answer ("not indexed", "0 skills") until a remount. A document
  * with no runtime attached raises no `file_updated`; the only push is the
  * workspace data signal (scope `files`), which every writer raises, the
- * indexer's registry rewrite included. Studio main forwards it as
- * WORKSPACE_DATA_CHANGED (ipc/index.ts; the daemon as workspace_data).
+ * indexer's registry rewrite included. The daemon pushes it as
+ * workspace_data, and Studio main forwards it as WORKSPACE_DATA_CHANGED.
  */
 describe('a stopped agent: the index\'s answer reaches the panel', () => {
   it('the indexer\'s registry rewrite raises the workspace `files` signal once the registry lists the skill', async () => {

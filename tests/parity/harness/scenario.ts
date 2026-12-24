@@ -5,7 +5,7 @@ import type { BootedBackend, ParityBackend } from './backend'
 import { createFakeElectron, type DialogScript, type PushRecord } from './electron-fake'
 import { createParityEnv, writeSettingsFile, type ParityEnv } from './env'
 import { baseSettings, createFixtureAgents, IDENTITY, type FixtureAgent, type FixtureName, type FixtureSpec } from './fixtures'
-import { diffRendered, renderRecording } from './format'
+import { renderRecording } from './format'
 import { defaultScript, recordedRequest, startMockLlm, type LlmRequestView, type LlmScript, type MockLlm, type StreamTiming } from './mock-llm'
 import { normalizeRecording, type NormalizationContext } from './normalize'
 import { isCoalescedHint, toComparable, type ComparableRecording, type RawRecording, type StepRecord } from './recording'
@@ -16,8 +16,8 @@ import { leaseKeyForCanonicalPath } from '../../../src/main/runtime/agent-lease'
 /**
  * A parity scenario: a renderer-side call sequence written once and run
  * against any backend. `run` only uses the context; it never reaches into a
- * backend, so the same definition is the embedded baseline and the daemon
- * check.
+ * backend, so the same definition gives the local recording and the remote
+ * comparison.
  */
 export interface ParityScenario {
   name: string
@@ -40,14 +40,14 @@ export interface ParityScenario {
   quietMs: number
   /**
    * The model's replies stream to an agent that is not the open file's: the
-   * window gets no text deltas for them (in either mode), so the streaming
-   * check has nothing to measure and is skipped.
+   * window gets no text deltas for them, so the streaming check has nothing
+   * to measure and is skipped.
    */
   backgroundStreamsOnly?: boolean
   /**
    * Which streamed replies go to the open file's agent, by their request;
-   * default every one. Replies to a background agent push no text deltas
-   * (in either mode), so the streaming check measures only these.
+   * default every one. Replies to a background agent push no text deltas,
+   * so the streaming check measures only these.
    */
   shownStream?: (request: LlmRequestView) => boolean
   run(ctx: ScenarioContext): Promise<void>
@@ -86,9 +86,10 @@ export interface RunOptions {
    * Record instead of throwing what a strict run fails on: a rejected
    * invoke (the scenario continues with `undefined`), a push that never
    * comes (`wait-timeout` step), pushes or model calls after the scenario
-   * was done, and the streaming check (both in `problems`). Used only to
-   * list a candidate backend's remaining differences (diffBackends); the
-   * fences, the real-state check and leaks still throw.
+   * was done, and the streaming check (both in `problems`). For the remote
+   * runs, where a refused call is part of the difference (parity-cases.ts),
+   * and for tests with their own assertions; the fences, the real-state check
+   * and leaks still throw.
    */
   tolerant?: boolean
   /** waitForPush budget; default 15 s. */
@@ -238,9 +239,9 @@ export async function runScenario(scenario: ParityScenario, backend: ParityBacke
       ].join('\n'))
     }
 
-    // State while the backend still runs: what the user has at this point in
-    // either mode. Shutdown differs by mode (daemon-mode agents can outlive
-    // Studio), so the state after shutdown is kept raw and not compared.
+    // State while the backend still runs: what the user has at this point.
+    // The backend's shutdown kills the daemon instead of stopping it, so the
+    // state after shutdown is kept raw and not compared.
     const fixtureFiles = Object.values(agents).map((a) => a.filePath)
     // Token usage is flushed on a 5 s debounce: the dump waits for that flush.
     await booted.usageOnDisk()
@@ -322,24 +323,7 @@ export async function runScenario(scenario: ParityScenario, backend: ParityBacke
 }
 
 /**
- * Run one scenario against two backends and return the line diff of their
- * normalized recordings ('' = indistinguishable). This is the daemon-mode
- * parity check: `diffBackends(s, embeddedBackend, daemonBackend)`.
- */
-export async function diffBackends(
-  scenario: ParityScenario,
-  baseline: ParityBackend,
-  candidate: ParityBackend,
-  candidateOptions: RunOptions = {},
-): Promise<string> {
-  const a = await runScenario(scenario, baseline)
-  const b = await runScenario(scenario, candidate, candidateOptions)
-  return diffRendered(a.text, b.text, { expected: baseline.name, actual: candidate.name })
-}
-
-/**
- * Streaming check, run inside every `runScenario` (so `diffBackends` checks
- * both sides). The mock LLM writes text slices 200 ms apart, past the
+ * Streaming check, run inside every `runScenario`. The mock LLM writes text slices 200 ms apart, past the
  * executor's 50 ms batch window, so each slice must arrive as its own
  * `text_delta_batch` on AGENT_EVENT, and each within SLICE_DELTA_BOUND_MS of
  * its write. Timing data; never part of a recording.
@@ -390,7 +374,7 @@ export function streamingSummary(report: StreamingReport): string[] {
 
 /**
  * Per-process values in the runtime host registry, named by the record's
- * kind (`studio-embedded`, `daemon`, `studio-client`): its random
+ * kind (`daemon`, `studio-client`; `studio-embedded` is an older Studio's): its random
  * runtimeId and the endpoint derived from it, plus the machine id and
  * hostname every record carries. Read from the run's own registry files.
  */

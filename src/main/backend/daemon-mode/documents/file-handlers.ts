@@ -25,8 +25,8 @@ import { daemonCode, daemonStatus, errorMessage, errorString, onOpenFile } from 
 
 /**
  * W3-A: file-level operations (FILE_*), review of the open file, identity
- * drafts, tracked directories and the directory picker, in daemon mode.
- * Every answer has the embedded handler's shape (src/main/ipc/index.ts),
+ * drafts, tracked directories and the directory picker.
+ * Answers have the shapes the renderer expects (shared/types/ipc.types.ts),
  * error answers included; the work is the daemon's (W1-E `/files*`,
  * `/tracked-dirs*`, W2-A review and checkpoint, W1-D identity drafts).
  *
@@ -37,7 +37,7 @@ import { daemonCode, daemonStatus, errorMessage, errorString, onOpenFile } from 
 
 // --- helpers ----------------------------------------------------------------
 
-// Embedded FILE_RENAME / FILE_CREATE_QUICK name rule: isValidAgentFileName (shared/utils/agent-file-name.ts).
+// Name rule of FILE_RENAME and FILE_CREATE_QUICK: isValidAgentFileName (shared/utils/agent-file-name.ts).
 
 const CASE_INSENSITIVE = process.platform === 'win32' || process.platform === 'darwin'
 
@@ -45,7 +45,7 @@ async function canonical(p: string): Promise<string> {
   try { return await realpath(resolve(p)) } catch { return resolve(p) }
 }
 
-/** Embedded isTempLocation: inside the OS temp dir (canonical paths). Local mode only: the folder is on this machine. */
+/** Whether a path is inside the OS temp dir (canonical paths). Local mode only: the folder is on this machine. */
 export async function isTempLocation(p: string): Promise<boolean> {
   const candidate = await canonical(p)
   const roots = new Set<string>()
@@ -68,9 +68,9 @@ async function exists(p: string): Promise<boolean> {
   try { await stat(p); return true } catch { return false }
 }
 
-/** The remote-mode refusal of a native picker: the daemon-side picker is W4-B's (§9.3). */
+/** The remote-mode refusal of a native picker: it shows this computer's folders, not the runtime's (§9.3). */
 function remotePicker(ctx: DaemonModeContext, what: string): void {
-  if (ctx.mode === 'remote') throw new DaemonModeUnavailableError(what, 'W4-B', 'daemon-side picker')
+  if (ctx.mode === 'remote') throw new DaemonModeUnavailableError(what, 'the native dialog picks a path on this computer')
 }
 
 /**
@@ -109,22 +109,21 @@ async function removeSidecars(base: string): Promise<void> {
   }
 }
 
-/** The local-mode existence check embedded runs before a share (`existsSync`); remote: the daemon's 404 answers it. */
+/** An .adf that exists. Local mode checks the file here; remote: the daemon's 404 answers it. */
 async function shareable(ctx: DaemonModeContext, fp: unknown): Promise<boolean> {
   if (typeof fp !== 'string' || !fp.toLowerCase().endsWith('.adf')) return false
   return ctx.mode === 'remote' ? true : exists(fp)
 }
 
-/** A snapshot the daemon refused because the file is not there (or not an .adf): embedded's sentence. */
+/** A snapshot the daemon refused because the file is not there, or is not an .adf. */
 function notAnAdf(err: unknown): boolean {
   const { status, code } = err as { status?: number; code?: string }
   if (code === 'share_table') return false
   return status === 404 || status === 400
 }
 
-// --- share by drag (Studio-side snapshot files, as embedded) ---------------------
+// --- share by drag (Studio-side snapshot files) ---------------------
 
-/** Same values as embedded (ipc/index.ts SHARE_SNAPSHOT_TTL_MS, MAX_LIVE_SHARE_SNAPSHOTS; not exported there). */
 const SHARE_SNAPSHOT_TTL_MS = 5 * 60 * 1000
 const MAX_LIVE_SHARE_SNAPSHOTS = 8
 const shareSnapshots = new Map<string, { path: string; dir: string; icon: Electron.NativeImage; timer: NodeJS.Timeout; used: boolean }>()
@@ -132,8 +131,8 @@ let quitHookArmed = false
 
 /**
  * Delete a snapshot's private dir (it holds the one snapshot file Studio
- * wrote, no links). Asynchronous while Studio runs; synchronous at quit, as
- * embedded's rmSync, because the process may exit before an async delete runs.
+ * wrote, no links). Asynchronous while Studio runs; synchronous at quit,
+ * because the process may exit before an async delete runs.
  */
 function discardShareSnapshot(token: string, opts: { sync?: boolean } = {}): void {
   const snap = shareSnapshots.get(token)
@@ -160,8 +159,8 @@ function armQuitCleanup(): void {
 interface CreateAnswer { agentId: string; name: string; filePath: string; did: string; warnings?: string[] }
 
 /**
- * Embedded studioCreateDeps + runFileCreateTransition: the file is written
- * first (template, default provider, identity or the composer's draft,
+ * Create an agent file and open it: the file is written first (template,
+ * default provider, identity or the composer's draft,
  * reviewed mark, its folder tracked; POST /agents/create with load: false),
  * and only then does the open file change, so a refused template leaves the
  * current file as it was. The new file becomes the open file, not running.
@@ -179,13 +178,12 @@ export async function createAndOpen(ctx: DaemonModeContext, body: Record<string,
   try {
     await ctx.session.openFile(created.filePath, (p) => ctx.runningAgentAt(p))
   } catch (err) {
-    // Embedded's post-install bookkeeping never turns a made file into a failure;
-    // a failed switch does, with the file kept (file-create-handler.ts).
+    // The file is made but the switch to it failed: the answer is a failure that names the kept file.
     ctx.log.error('[Backend] File create: opening the new file failed:', err)
     return { ok: false, result: { success: false, error: `${errorMessage(err)}\n\nThe newly created file was preserved at:\n${created.filePath}` } }
   }
   ctx.recordRecentFile(created.filePath)
-  // Embedded logs these (identity provisioning, an expired draft) and goes on.
+  // Not failures (identity provisioning, an expired draft): logged only.
   for (const warning of created.warnings ?? []) ctx.log.warn(`[Backend] File create: ${warning}`)
   return { ok: true, created }
 }
@@ -193,8 +191,8 @@ export async function createAndOpen(ctx: DaemonModeContext, body: Record<string,
 // --- review of the open file ----------------------------------------------------
 
 /**
- * The review summary as embedded builds it (buildReviewSummaryFor): its
- * provider entry always has `configuredType`, undefined for a provider the
+ * The review summary with the keys the renderer expects: its provider entry
+ * always has `configuredType`, undefined for a provider the
  * file does not embed; JSON drops undefined keys on the wire, and the
  * renderer's row comparison counts keys.
  */
@@ -206,10 +204,10 @@ export function reviewSummaryKeys<T>(summary: T): T {
   return summary
 }
 
-/** Embedded's claim refusal names a template (ipc/index.ts FILE_REVIEW_ACCEPT); the daemon's names the agent. */
+/** The renderer's claim refusal names a template; the daemon's names the agent. */
 const CLAIM_KEYS_UNAVAILABLE = 'Owner and runtime encryption keys are unavailable (keystore locked?), so the template cannot be claimed securely.'
 
-/** Re-key the client key recentFiles (remoteRecentFiles in remote mode) and the session after the open file moved (embedded persistAcceptedAgent). */
+/** Re-key the client key recentFiles (remoteRecentFiles in remote mode) and the session after the open file moved. */
 function noteMoved(ctx: DaemonModeContext, oldPath: string, newPath: string): void {
   ctx.session.rekey(oldPath, newPath)
   if (ctx.renameRecentFile) { ctx.renameRecentFile(oldPath, newPath); return }
@@ -260,7 +258,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     if (picked.canceled || !picked.filePath) return { success: false, error: 'Cancelled' }
     const filePath = picked.filePath
     const agentName = filePath.replace(/\\/g, '/').split('/').pop()?.replace(/\.adf$/i, '') || args?.name
-    // The save dialog asked before it returned an existing file: replace it, as embedded writes over it.
+    // The save dialog asked before it returned an existing file: replace it.
     const made = await createAndOpen(ctx, { name: agentName, directory: dirname(filePath), replace: true })
     if (!made.ok) return made.result
     return { success: true, filePath: made.created.filePath }
@@ -289,7 +287,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
       let directory: string | undefined
       if (typeof args?.folder === 'string' && args.folder.trim() !== '') {
         const wanted = ctx.mode === 'remote' ? args.folder.trim() : resolve(args.folder.trim())
-        // Local mode: the folder is on this machine, checked as embedded does.
+        // Local mode: the folder is on this machine, checked here.
         // Remote mode: the daemon's own refusal (directory does not exist) answers.
         if (ctx.mode !== 'remote') {
           if (!(await isDirectory(wanted))) return { success: false, error: 'That folder does not exist' }
@@ -311,7 +309,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
       const client = await ctx.ready()
       const made = await createAndOpen(ctx, body)
       if (!made.ok) {
-        // A proposed name that is already a file is refused, not suffixed (embedded's sentence names the folder).
+        // A proposed name that is already a file is refused, not suffixed; the sentence names the folder.
         if (proposed && made.result.error.startsWith(`An agent named "${proposed}" already exists`)) {
           const folder = directory ?? (await client.request<{ path: string }>('GET', '/files/agents-folder')).path
           return { success: false, code: 'name_taken', error: `An agent named "${proposed}" already exists in ${(ctx.mode === 'remote' ? folder.replace(/\\/g, '/').split('/').filter(Boolean).pop() : basename(folder))}.` }
@@ -320,7 +318,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
         return made.result
       }
       const { filePath, did } = made.created
-      // The new file is the open file now, so embedded answers its DID.
+      // The new file is the open file now: the answer carries its DID.
       return { success: true, filePath, name: ctx.mode === 'remote' ? made.created.name : basename(filePath, '.adf'), did: did ?? undefined }
     } catch (error) {
       if (error instanceof DaemonModeUnavailableError) throw error
@@ -332,7 +330,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
   [IPC.FILE_DELETE]: async (ctx, _event, args: { filePath: string }) => {
     try {
       const { filePath } = args
-      // The open file first, as embedded: its document is released before the file goes.
+      // The open file first: its document is released before the file goes.
       if (samePath(filePath, ctx.session.filePath, ctx.mode === 'remote')) await ctx.session.closeFile()
       const client = await ctx.ready()
       // Stops a running agent first (W1-E), closes the open document for every client.
@@ -345,7 +343,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
   },
 
   [IPC.FILE_REVEAL]: async (ctx, _event, args: { filePath: string }) => {
-    if (ctx.mode === 'remote') throw new DaemonModeUnavailableError('Revealing an agent file in its folder', 'W4-B', CHANNEL_MAP[IPC.FILE_REVEAL].remote)
+    if (ctx.mode === 'remote') throw new DaemonModeUnavailableError('Revealing an agent file in its folder', CHANNEL_MAP[IPC.FILE_REVEAL].remote)
     // Local mode: the daemon's path is on this machine.
     shell.showItemInFolder(args.filePath)
   },
@@ -380,13 +378,13 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
       const newName = args.newName.trim()
       if (!isValidAgentFileName(newName)) return { success: false, error: 'Name contains characters not allowed in file names.' }
       const client = await ctx.ready()
-      // Embedded answers a running agent's (deferred) rename with renameDeferred, a done one without it.
+      // A running agent's (deferred) rename is answered with renameDeferred, a done one without it.
       const running = await ctx.runningAgentAt(filePath)
       let renamed: { filePath: string; renameDeferred: boolean }
       try {
         renamed = await client.request('POST', '/files/rename', { body: { path: filePath, newName }, timeoutMs: 60_000 })
       } catch (err) {
-        // FileOpError refusals (invalid_name, name_taken, file_busy, conflict) carry embedded's plain sentences.
+        // FileOpError refusals (invalid_name, name_taken, file_busy, conflict) carry a plain sentence for the user.
         if (daemonCode(err) && daemonStatus(err) !== 500) return { success: false, error: errorMessage(err) }
         throw err
       }
@@ -405,7 +403,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     const fp = args?.filePath
     if (!(await shareable(ctx, fp))) return { success: false, error: 'Not an .adf file' }
     const source = fp as string
-    // Oldest-first cap, as embedded.
+    // At the cap the oldest snapshot goes.
     while (shareSnapshots.size >= MAX_LIVE_SHARE_SNAPSHOTS) {
       const oldest = shareSnapshots.keys().next()
       if (oldest.done) break
@@ -501,15 +499,15 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     } catch (err) {
       const code = daemonCode(err)
       if (code === 'identity_not_ready' && args.claim) return { success: false, error: CLAIM_KEYS_UNAVAILABLE }
-      // Embedded's own refusals answer the plain sentence; anything thrown answers String(err).
+      // These two refusals answer the daemon's plain sentence; anything else answers String(err).
       if (code === 'provider_unknown' || code === 'password_required') return { success: false, error: errorMessage(err) }
       ctx.log.warn('[IPC] FILE_REVIEW_ACCEPT error:', err)
       return { success: false, error: errorString(err) }
     }
     // An accepted agent must survive restart: an untracked file moves into the agents folder.
     const at = accepted.filePath ?? filePath
-    // Embedded pushes TRACKED_DIRS_CHANGED and FILE_RENAMED of the move before
-    // it answers: the answer waits for the rename push (it comes last).
+    // The renderer needs TRACKED_DIRS_CHANGED and FILE_RENAMED of the move
+    // before the answer: it waits for the rename push (it comes last).
     const renamed = ctx.bridge.awaitPush('file_renamed', (p) => samePath((p as { oldPath?: string })?.oldPath, at, ctx.mode === 'remote'))
     try {
       const moved = await client.request<{ movedTo?: string; moveError?: string }>('POST', '/files/relocate', { body: { path: at }, timeoutMs: 60_000 })
@@ -532,7 +530,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     const client = await ctx.ready()
     const stored = await trackedList(client)
     if (ctx.mode === 'remote') return { directories: stored }
-    // Collapse duplicates and nested entries, as embedded, and persist the cleaned list.
+    // Collapse duplicates and nested entries, and persist the cleaned list.
     const directories = dedupeTrackedDirectories(stored)
     if (directories.length !== stored.length) {
       await client.request('PATCH', '/settings', { body: { trackedDirectories: directories } })
@@ -548,9 +546,8 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
     return { path: result.filePaths[0] }
   },
 
-  // Embedded Studio tracks a folder without starting its agents (they start at
-  // the next start, ipc/index.ts autostartFromDirectories at boot): so does
-  // the daemon for Studio (`autostart: false`).
+  // Tracking a folder does not start its agents (`autostart: false`): they
+  // start at the daemon's next start.
   [IPC.TRACKED_DIRS_ADD]: async (ctx) => {
     remotePicker(ctx, 'Tracking a folder picked with the native dialog in remote mode')
     const result = await dialog.showOpenDialog({ properties: ['openDirectory'] })
@@ -572,7 +569,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
       const removed = await client.request<{ directories: string[] }>('DELETE', '/tracked-dirs', { query: { path: args.dirPath } })
       return { directories: removed.directories }
     } catch (err) {
-      // Not tracked: embedded filters nothing out and answers the list.
+      // Not tracked: nothing to remove, the answer is the list.
       if (daemonStatus(err) === 404) return { directories: await trackedList(client) }
       throw err
     }
@@ -590,7 +587,7 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
 }
 
 export const FILE_SEND_HANDLERS: DaemonSendHandlerTable = {
-  // The drag of the snapshot FILE_SHARE_PREPARE wrote. Single-use token, as embedded.
+  // The drag of the snapshot FILE_SHARE_PREPARE wrote. Single-use token.
   [IPC.FILE_SHARE_DRAG_START]: (_ctx, event, args: { token: string }) => {
     const snap = typeof args?.token === 'string' ? shareSnapshots.get(args.token) : undefined
     if (!snap || snap.used) return

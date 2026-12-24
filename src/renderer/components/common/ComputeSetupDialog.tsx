@@ -1,3 +1,4 @@
+import { privateWorkspace } from '../../../shared/utils/compute-policy'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useDocumentStore } from '../../stores/document.store'
 import { useAgentStore } from '../../stores/agent.store'
@@ -61,20 +62,25 @@ export function ComputeSetupDialog() {
 
   // The open agent's runtime settings, read when the sheet opens: whether
   // "run all on the host" would move any of these servers.
-  const [settings, setSettings] = useState<AppSettings | null>(null)
+  const [snapshot, setSnapshot] = useState<{ settings: AppSettings; privateByDefault: boolean } | null>(null)
   useEffect(() => {
     if (!open) return
     let cancelled = false
-    setSettings(null)
-    void Promise.resolve(openApi()?.getSettings()).then((s) => { if (!cancelled) setSettings(s ?? null) }).catch(() => {})
+    setSnapshot(null)
+    const api = openApi()
+    if (!api) return
+    void Promise.all([api.getSettings(), api.computeStatus()]).then(([settings, status]) => {
+      if (!cancelled) setSnapshot({ settings, privateByDefault: status.privateByDefault === true })
+    }).catch(() => {})
     return () => { cancelled = true }
-  }, [open])
+  }, [open, openRuntime, filePath])
   const config = useAgentStore((s) => s.config) as AgentConfig | null
   const mcpOnHostWouldHelp = (() => {
-    if (!settings || !config) return false
+    if (!snapshot || !config) return false
+    const { settings, privateByDefault } = snapshot
     if (settings.compute?.mcpOnHost === true && settings.compute.hostAccessEnabled === true) return false
     // An agent with its own container keeps its servers in it (container-routing.ts).
-    if (config.compute?.enabled) return false
+    if (privateWorkspace(config.compute, { workspace: privateByDefault ? 'private' : 'shared' })) return false
     const registrations = settings.mcpServers ?? []
     return servers.some((name) => {
       const reg = registrations.find((r) => r.name === name)

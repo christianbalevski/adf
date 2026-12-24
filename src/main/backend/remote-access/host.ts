@@ -33,7 +33,7 @@ export interface ClaimPrompt {
 }
 
 export interface RemoteAccessHostDeps {
-  /** The local daemon's client, or why there is none (embedded or remote mode). */
+  /** The local daemon's client, or why there is none (remote mode). */
   daemon: () => { client: () => Promise<DaemonClient> } | { unavailable: string }
   /** The daemon stops when Studio quits (Studio started it, keep-running off). */
   stopsWithStudio: () => boolean

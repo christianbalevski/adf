@@ -3,8 +3,7 @@ import { withBuiltInAdapterRegistrations } from './adapter-registry'
 import { cloneComputeDefaults } from './compute-defaults'
 
 /**
- * Full default settings store, shared by SettingsService (Studio) and
- * FileSettingsStore (daemon). Electron-free.
+ * Full default settings store of the daemon (FileSettingsStore). Electron-free.
  *
  * Returns a fresh object on every call so callers can safely mutate nested
  * values (migrations do) without corrupting a shared module-level constant.

@@ -276,12 +276,20 @@ def seed():
 
 def halt_guest(vm):
     try:
-        return probe("halt", HALT_TIMEOUT) == "halted"
+        flushed = probe("halt", HALT_TIMEOUT) == "halted"
     except Exception as error:
         print("Guest did not confirm the flush:", error, file=sys.stderr)
-        return False
-    finally:
+        flushed = False
+    try:
         vm.terminate()
+    except PermissionError:
+        # Some Linux profiles deny signalling the VMM. Exiting as PID 1
+        # tears down the private PID namespace, including the VMM. Keep
+        # the guest's acknowledgement as the only evidence of a flush.
+        if os.getpid() != 1:
+            raise
+        raise SystemExit(0 if flushed else NOT_FLUSHED) from None
+    return flushed
 
 
 def jail(config):

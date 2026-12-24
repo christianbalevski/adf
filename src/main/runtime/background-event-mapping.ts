@@ -1,13 +1,12 @@
-import type { AdfFileCreatedPayload, AgentState, BackgroundAdfFileCreatedEvent, BackgroundAgentEvent, BackgroundAgentStatusEvent } from '../../shared/types/ipc.types'
+import type { AdfFileCreatedPayload, AgentState, BackgroundAgentEvent, BackgroundAgentStatusEvent } from '../../shared/types/ipc.types'
 import { MAIN_LOOP } from '../adf/derive-loop-config'
 import { toDisplayState } from '../../shared/utils/display-state'
 
 /**
  * Executor/host event → background event mapping for agents without a focused
- * chat panel. Pure: no Electron, no manager state, no I/O. The background agent
- * manager runs it on its own executors' events; daemon mode (design D6) runs it
- * on executor frames arriving over SSE, so both modes feed the renderer the
- * same `BACKGROUND_AGENT_EVENT_BATCH` stream.
+ * chat panel. Pure: no Electron, no I/O. Studio (design D6) runs it on executor
+ * frames arriving over SSE and feeds the renderer the
+ * `BACKGROUND_AGENT_EVENT_BATCH` stream.
  *
  * JSON safety: the mapping reads only `type`, `loop`, `timestamp`,
  * `payload.state`, `payload.delta` and `payload.filePath`, and otherwise copies
@@ -42,12 +41,6 @@ export interface BackgroundMappingState {
   /** Main-loop text since the last tool call or turn end. */
   accumulatedText: string
 }
-
-/**
- * `adf_file_created`: its `filePath` is the CREATED file, `agentFilePath` the
- * creating agent (ipc/index.ts refreshes tracked directories from it).
- */
-export type AdfFileCreatedEvent = BackgroundAdfFileCreatedEvent
 
 export type BackgroundMappedEvent = BackgroundAgentEvent
 

@@ -1,8 +1,10 @@
-import { describe, it, expect, beforeEach } from 'vitest'
+import { describe, it, expect, afterEach, beforeEach } from 'vitest'
 import { SysUpdateConfigTool } from '../../../src/main/tools/built-in/sys-update-config.tool'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AGENT_DEFAULTS, DEFAULT_TOOLS } from '../../../src/shared/types/adf-v02.types'
+import { loadComputePolicy } from '../../../src/main/services/compute-policy'
+import { shouldContainerize } from '../../../src/main/services/container-routing'
 
 function makeConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
   return {
@@ -1166,5 +1168,94 @@ describe('sys_update_config (path-based)', () => {
       expect(result.isError).toBe(true)
       expect(result.content).toContain('sys_get_config')
     })
+  })
+})
+
+describe('owner grants and self-managed compute', () => {
+  it('checks effective host and endpoint grants even on whole-section replacement', async () => {
+    const config = makeConfig({ compute: { enabled: false } })
+    const tool = new SysUpdateConfigTool()
+    for (const value of [{ enabled: false, host_access: true }, { enabled: false, allowed_targets: ['another-endpoint'] }, { enabled: true, target: 'other#work:/tmp' }]) {
+      const result = await tool.execute({ path: 'compute', value }, mockWorkspace(config))
+      expect(result.isError).toBe(true)
+      expect(result.protection?.kind).toBe('config_lock')
+      expect(config.compute).toEqual({ enabled: false })
+    }
+  })
+  it('allows registrations within an assigned connection only while compute is unlocked', async () => {
+    const config = makeConfig({ compute: { enabled: true, allowed_targets: ['isolated', 'lab'] } })
+    const tool = new SysUpdateConfigTool()
+    const op = { path: 'compute.allowed_targets', action: 'append', value: 'lab#reports:/data' }
+    expect((await tool.execute(op, mockWorkspace(config))).isError).toBe(false)
+    config.locked_fields = ['compute']
+    expect((await tool.execute({ ...op, value: 'lab#logs:/logs' }, mockWorkspace(config))).isError).toBe(true)
+    expect(config.compute?.allowed_targets).toEqual(['isolated', 'lab', 'lab#reports:/data'])
+  })
+
+  it('names host access and every added endpoint in the approval', async () => {
+    const config = makeConfig({ compute: { enabled: false } })
+    const value = { enabled: false, host_access: true, allowed_targets: ['shared', 'prod', 'db#logs:/var/log'] }
+    const { protection } = await new SysUpdateConfigTool().execute({ path: 'compute', value }, mockWorkspace(config))
+    expect(protection?.description).toContain('runtime host')
+    expect(protection?.description).toContain('"prod"')
+    expect(protection?.description).toContain('"db#logs:/var/log"')
+  })
+
+  it('does not treat a leftover registration as a grant of its endpoint', async () => {
+    const config = makeConfig({ compute: { enabled: false, allowed_targets: ['shared', 'lab#x:/'] } })
+    for (const value of ['lab', 'lab#y:/']) {
+      const result = await new SysUpdateConfigTool().execute({ path: 'compute.allowed_targets', action: 'append', value }, mockWorkspace(config))
+      expect(result.protection?.target).toBe('compute.allowed_targets')
+    }
+    expect(config.compute?.allowed_targets).toEqual(['shared', 'lab#x:/'])
+  })
+
+  describe('leaving a private workspace', () => {
+    afterEach(() => loadComputePolicy({}))
+    const contained = (config: AgentConfig) => shouldContainerize('files', { name: 'files' } as never, config, { hostAccessEnabled: true, hostApproved: [], mcpOnHost: true })
+
+    it.each([
+      ['compute.default_target', 'shared'], ['compute.target', 'shared'], ['compute.allowed_targets', ['shared']],
+    ])('needs the owner when %s stops an agent inheriting it', async (path, value) => {
+      loadComputePolicy({ policy: { workspace: 'private' } })
+      const config = makeConfig({ compute: { enabled: false } })
+      const result = await new SysUpdateConfigTool().execute({ path, value }, mockWorkspace(config))
+      expect(result.protection?.target).toBe('compute.enabled')
+      expect(contained(config)).toBe(true)
+      const approved = await new SysUpdateConfigTool().execute({ path, value, _protection_override: true }, mockWorkspace(config))
+      expect(approved.isError).toBe(false)
+      expect(contained(config)).toBe(false)
+    })
+
+    it('needs the owner to turn explicit isolation off, not on', async () => {
+      const config = makeConfig({ compute: { enabled: true } })
+      const off = { path: 'compute.enabled', value: false }
+      expect((await new SysUpdateConfigTool().execute(off, mockWorkspace(config))).protection?.target).toBe('compute.enabled')
+      expect(config.compute?.enabled).toBe(true)
+      const shared = makeConfig({ compute: { enabled: false } })
+      expect((await new SysUpdateConfigTool().execute({ ...off, value: true }, mockWorkspace(shared))).isError).toBe(false)
+    })
+  })
+})
+
+describe('prototype keys', () => {
+  afterEach(() => { for (const key of ['host_access', '_authorized']) delete (Object.prototype as Record<string, unknown>)[key] })
+
+  it.each([
+    { path: 'model.__proto__.host_access', value: true },
+    { path: 'model.__proto__._authorized', value: true },
+    { path: 'compute.constructor.prototype.host_access', value: true },
+    { path: 'model.__proto__.host_access', action: 'append', value: 'x' },
+    { path: 'model.__proto__.host_access', action: 'remove', index: 0 },
+    { path: 'model', value: JSON.parse('{"nested":[{"__proto__":{"host_access":true}}]}') },
+    { path: 'compute', value: '{"enabled":false,"__proto__":{"host_access":true}}' },
+  ])('refuses $path ($action) and leaves every other object alone', async (input) => {
+    const config = makeConfig({ compute: { enabled: false } })
+    const before = JSON.stringify(config)
+    const result = await new SysUpdateConfigTool().execute(input, mockWorkspace(config))
+    expect(result.content).toContain('cannot be used in a configuration path or value')
+    expect(({} as Record<string, unknown>).host_access).toBeUndefined()
+    expect(({} as Record<string, unknown>)._authorized).toBeUndefined()
+    expect(JSON.stringify(config)).toBe(before)
   })
 })

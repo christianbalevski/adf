@@ -37,7 +37,6 @@ function harness(answers: Array<{ button: string; checkbox?: boolean } | ((o: Me
   const log: string[] = []
   const deps: SecretStorageLaunchDeps = {
     settingsPath: path,
-    writesSecrets: true,
     platform: 'linux',
     keyring: () => false,
     cipher,
@@ -58,22 +57,31 @@ function harness(answers: Array<{ button: string; checkbox?: boolean } | ((o: Me
 
 const disk = () => JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>
 
-describe('fresh install, no keychain', () => {
-  it('asks before anything exists; Quit writes nothing at all', async () => {
-    const { deps, asked } = harness([{ button: 'Quit' }])
-    expect(await settleSecretStorageAtLaunch(deps)).toBe('quit')
-    expect(asked[0].message).toBe('ADF Studio cannot use your system keychain')
-    expect(asked[0].buttons).toEqual(['Retry', 'Store Unencrypted…', 'Quit'])
-    expect(asked[0].cancelId).toBe(2) // Esc / closing the dialog is Quit
-    expect(existsSync(path)).toBe(false)
+describe('nothing stored unencrypted', () => {
+  it.each([
+    ['a fresh install', null],
+    ['only ciphertext', { ownerMnemonic: 'safe:Y2lwaGVy' }],
+    ['the keychain chosen before', { [SECRET_STORAGE_POLICY_KEY]: 'keyring', ownerMnemonic: 'safe:Y2lwaGVy' }],
+  ])('%s without a keychain: asks nothing and writes nothing (the daemon stores the secrets)', async (_name, settings) => {
+    if (settings) writeFileSync(path, JSON.stringify(settings))
+    const { deps, asked } = harness([])
+    expect(await settleSecretStorageAtLaunch(deps)).toBe('continue')
+    expect(asked).toEqual([])
+    if (settings) expect(disk()).toEqual(settings)
+    else expect(existsSync(path)).toBe(false)
   })
+})
 
-  it('Store Unencrypted needs the warning acknowledged; Back returns to the question; nothing is saved until then', async () => {
+describe('an existing unencrypted install (no choice saved)', () => {
+  const legacy = { ownerDid: 'did:key:zOwner', ownerMnemonic: PHRASE, runtimePrivateKey: 'cnVudGltZQ==', theme: 'dark' }
+
+  it('without a keychain: Store Unencrypted needs the warning acknowledged; Back returns to the question; nothing is saved until then', async () => {
+    writeFileSync(path, JSON.stringify(legacy))
     const { deps, asked } = harness([
-      { button: 'Store Unencrypted…' },
+      { button: 'Keep Unencrypted…' },
       { button: 'Store Unencrypted', checkbox: false }, // not acknowledged: asked again
       { button: 'Back' },
-      { button: 'Store Unencrypted…' },
+      () => { expect(disk()).toEqual(legacy); return { button: 'Keep Unencrypted…' } },
       { button: 'Store Unencrypted', checkbox: true },
     ])
     expect(await settleSecretStorageAtLaunch(deps)).toBe('continue')
@@ -81,34 +89,28 @@ describe('fresh install, no keychain', () => {
     expect(asked[1].checkboxLabel).toBe('I understand these secrets will not be encrypted')
     expect(asked[1].checkboxChecked).toBe(false)
     expect(asked[1].defaultId).toBe(1) // Back is the default
-    expect(disk()).toEqual({ [SECRET_STORAGE_POLICY_KEY]: 'plaintext' })
+    expect(disk()).toEqual({ ...legacy, [SECRET_STORAGE_POLICY_KEY]: 'plaintext' })
+    // Remembered: the next launch asks nothing, even once a keychain works (switching back is the user's move in Settings).
+    const next = harness([], { keyring: () => true })
+    expect(await settleSecretStorageAtLaunch(next.deps)).toBe('continue')
+    expect(next.asked).toEqual([])
   })
 
-  it('the choice is remembered: the next launch asks nothing', async () => {
-    writeFileSync(path, JSON.stringify({ [SECRET_STORAGE_POLICY_KEY]: 'plaintext', ownerMnemonic: PHRASE }))
-    const { deps, asked } = harness([])
-    expect(await settleSecretStorageAtLaunch(deps)).toBe('continue')
-    // ...even once a keychain works: switching back is the user's move in Settings.
-    expect(await settleSecretStorageAtLaunch({ ...deps, keyring: () => true })).toBe('continue')
-    expect(asked).toEqual([])
-  })
-
-  it('Retry rechecks the keychain; once it works Studio goes on with nothing to ask', async () => {
+  it('Retry rechecks the keychain; once it works the question offers to encrypt', async () => {
+    writeFileSync(path, JSON.stringify(legacy))
     let keyring = false
     const { deps, asked } = harness([
       { button: 'Retry' },
       () => { keyring = true; return { button: 'Retry' } },
+      { button: 'Encrypt with Keychain' },
     ], { keyring: () => keyring })
     expect(await settleSecretStorageAtLaunch(deps)).toBe('continue')
-    expect(asked).toHaveLength(2)
-    expect(existsSync(path)).toBe(false)
+    expect(asked).toHaveLength(3)
+    expect(asked[0].cancelId).toBe(2) // Esc / closing the dialog is Quit
+    expect(cipher.decrypt(disk().ownerMnemonic as string)).toBe(PHRASE)
   })
-})
 
-describe('an existing unencrypted install (no choice saved)', () => {
-  const legacy = { ownerDid: 'did:key:zOwner', ownerMnemonic: PHRASE, runtimePrivateKey: 'cnVudGltZQ==', theme: 'dark' }
-
-  it('is asked the same question even with a working keychain, and nothing changes before the answer', async () => {
+  it('is asked even with a working keychain, and nothing changes before the answer', async () => {
     writeFileSync(path, JSON.stringify(legacy))
     const bytes = readFileSync(path, 'utf-8')
     const { deps, asked } = harness([{ button: 'Quit' }], { keyring: () => true })
@@ -151,30 +153,16 @@ describe('an existing unencrypted install (no choice saved)', () => {
     expect(disk()).toEqual({ ...legacy, [SECRET_STORAGE_POLICY_KEY]: 'plaintext' })
   })
 
-  it('is asked in Local mode too (the daemon stores new secrets; these are Studio\'s old ones)', async () => {
-    writeFileSync(path, JSON.stringify(legacy))
-    const { deps, asked } = harness([{ button: 'Quit' }], { writesSecrets: false })
-    expect(await settleSecretStorageAtLaunch(deps)).toBe('quit')
-    expect(asked[0].buttons).toEqual(['Retry', 'Keep Unencrypted…', 'Quit'])
-  })
 })
 
-describe('the keychain was chosen before and is gone now', () => {
-  it('offers Continue Without Keychain: the ciphertext stays untouched and nothing is written', async () => {
-    writeFileSync(path, JSON.stringify({ [SECRET_STORAGE_POLICY_KEY]: 'keyring', ownerMnemonic: 'safe:Y2lwaGVy' }))
+describe('the keychain was chosen before and is gone now, with a secret left unencrypted', () => {
+  it('offers Continue Without Keychain: nothing is written', async () => {
+    writeFileSync(path, JSON.stringify({ [SECRET_STORAGE_POLICY_KEY]: 'keyring', ownerMnemonic: 'safe:Y2lwaGVy', runtimePrivateKey: 'cnVudGltZQ==' }))
     const bytes = readFileSync(path, 'utf-8')
     const { deps, asked } = harness([{ button: 'Continue Without Keychain' }])
     expect(await settleSecretStorageAtLaunch(deps)).toBe('continue')
-    expect(asked[0].buttons).toEqual(['Retry', 'Continue Without Keychain', 'Store Unencrypted…', 'Quit'])
-    expect(asked[0].detail).toMatch(/They are kept as they are/)
+    expect(asked[0].buttons).toEqual(['Retry', 'Continue Without Keychain', 'Keep Unencrypted…', 'Quit'])
     expect(readFileSync(path, 'utf-8')).toBe(bytes)
-  })
-
-  it('Local mode with nothing unencrypted asks nothing (Studio writes no secrets there)', async () => {
-    writeFileSync(path, JSON.stringify({ ownerMnemonic: 'safe:Y2lwaGVy' }))
-    const { deps, asked } = harness([], { writesSecrets: false })
-    expect(await settleSecretStorageAtLaunch(deps)).toBe('continue')
-    expect(asked).toEqual([])
   })
 })
 
@@ -186,7 +174,7 @@ describe('dialog text', () => {
     expect(keyringGuidance('darwin')).toMatch(/login keychain.*Allow/)
     expect(keyringGuidance('win32')).toMatch(/DPAPI/)
     for (const platform of ['linux', 'darwin', 'win32'] as const) {
-      const { options } = choiceDialog({ reason: 'no-keyring', keyringAvailable: false, plaintextSecrets: 0, keyringChosenBefore: false }, platform)
+      const { options } = choiceDialog({ keyringAvailable: false, plaintextSecrets: 1, keyringChosenBefore: false }, platform)
       expect(options.detail).toContain(keyringGuidance(platform))
     }
   })

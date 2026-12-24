@@ -300,17 +300,18 @@ describe('ApprovalHub cleanup', () => {
     expect(approvalHub.snapshot()).toHaveLength(0)
   })
 
-  it('unregisterAgent drops only that agent, and is idempotent', async () => {
+  it('agent teardown drops only that agent\'s entries, and is idempotent', async () => {
     const a = makeExecutor({ filePath: '/agents/a.adf', name: 'a' })
     const b = makeExecutor({ filePath: '/agents/b.adf', name: 'b' })
     const pa = a.executor.requestHilApproval('fs_write', { path: 'x' })
     const pb = b.executor.requestHilApproval('fs_write', { path: 'y' })
 
-    expect(approvalHub.unregisterAgent('/agents/a.adf')).toBe(1)
-    expect(approvalHub.unregisterAgent('/agents/a.adf')).toBe(0)
+    a.executor.abort()
+    a.executor.abort()
     expect(approvalHub.snapshot().map((e) => e.filePath)).toEqual(['/agents/b.adf'])
+    expect(approvalHub.historySnapshot()).toMatchObject([{ filePath: '/agents/a.adf', outcome: 'expired' }])
 
-    a.executor.abort(); b.executor.abort()
+    b.executor.abort()
     await Promise.all([pa, pb])
   })
 
@@ -411,12 +412,6 @@ describe('ApprovalHub history', () => {
     await promise
 
     expect(approvalHub.historySnapshot().map((h) => h.outcome)).toEqual(['expired'])
-  })
-
-  it("marks agent teardown 'expired' via unregisterAgent", () => {
-    approvalHub.register({ ...baseEntry('k1'), resolve: vi.fn() })
-    expect(approvalHub.unregisterAgent('/agents/a.adf')).toBe(1)
-    expect(approvalHub.historySnapshot()).toMatchObject([{ id: 'k1', outcome: 'expired' }])
   })
 
   it('drops the raw tool input — history is a receipt, not a payload store', () => {

@@ -1,3 +1,8 @@
+import { targetRegistration } from '../../../shared/utils/compute-targets'
+import { privateWorkspace } from '../../../shared/utils/compute-policy'
+import { UNSAFE_KEYS, findUnsafeKey } from '../../../shared/utils/unsafe-keys'
+import { activePolicy } from '../../services/compute-policy'
+import { BUILT_IN_COMPUTE_TARGETS } from '../../../shared/types/compute.types'
 import { parseLambdaRef } from '../../../shared/utils/agent-commands'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
@@ -214,6 +219,11 @@ export class SysUpdateConfigTool implements Tool {
       const action = parsed.data.action ?? 'set'
       const segments = this.parsePath(path)
 
+      // Before anything walks the path: these keys would write to a prototype
+      // shared by every agent, past the locks and the rollback below.
+      const unsafe = segments.map(String).find(seg => UNSAFE_KEYS.has(seg)) ?? findUnsafeKey(value)
+      if (unsafe) return this.err(`'${unsafe}' cannot be used in a configuration path or value.`)
+
       if (!isAuthorized && segments[0] === 'commands' && segments[segments.length - 1] === 'locked' && value === true) {
         return this.err('Only the owner can lock a command.')
       }
@@ -268,7 +278,7 @@ export class SysUpdateConfigTool implements Tool {
 
       // Lock check. We compute it even for authorized/override callers so a
       // bypass of a REAL lock can be audited + marked below (No Secrets).
-      const lockViolation = this.checkLocks(config, resolved)
+      let lockViolation = this.checkLocks(config, resolved)
       if (lockViolation && !isAuthorized && !isOverride) {
         return this.errProtected(lockViolation, this.lockDescription(path, value, action))
       }
@@ -301,6 +311,36 @@ export class SysUpdateConfigTool implements Tool {
           ? introduced.slice(0, 3).map((key) => issuesAfter.get(key)).join('; ')
           : [...issuesAfter.values()].slice(0, 3).join('; ')
         return this.err(`Change rejected — it would make the configuration invalid: ${detail}`)
+      }
+
+      // Check the resulting grant, including parent replacements and array
+      // operations. A tool approval is not an owner grant for a new endpoint.
+      if (segments[0] === 'compute') {
+        const ids = (c: AgentConfig['compute']) => c?.allowed_targets ?? (c?.target ? [c.target] : [])
+        // Exact IDs: a leftover registration does not carry its endpoint's grant.
+        const before = new Set<string>([...BUILT_IN_COMPUTE_TARGETS, ...ids(snapshot.compute)])
+        const added = [...new Set(ids(config.compute))]
+          .filter(id => !before.has(id) && !before.has(targetRegistration(id)?.base ?? id))
+        const host = config.compute?.host_access && !snapshot.compute?.host_access
+        // Outside a private workspace, MCP servers can run on the host (mcpOnHost).
+        const policy = activePolicy()
+        const leaves = privateWorkspace(snapshot.compute, policy) && !privateWorkspace(config.compute, policy)
+        // Name every part of the grant: approving it applies the whole change.
+        const grants = [
+          host && { target: 'compute.host_access', message: 'Only the owner can grant host access.',
+            description: 'Allow commands and MCP servers on the runtime host' },
+          added.length > 0 && { target: 'compute.allowed_targets', message: 'Ask the owner to assign this endpoint in Agent > Compute.',
+            description: `Grant access to compute target${added.length > 1 ? 's' : ''} ${added.map(id => JSON.stringify(id)).join(', ')}` },
+          leaves && { target: 'compute.enabled', message: 'Only the owner can move this agent out of its private workspace. Set compute.enabled to true to keep it.',
+            description: 'Leave the private workspace. MCP servers move to the shared container, or to the runtime host if its settings allow' },
+        ].filter(grant => !!grant)
+        if (grants.length > 0) {
+          lockViolation = { message: grants.map(g => g.message).join(' '), target: grants[0].target, level: 'locked_fields' }
+          if (!isOverride) {
+            restoreConfig(config, snapshot)
+            return this.errProtected(lockViolation, grants.map(g => g.description).join('; '))
+          }
+        }
       }
 
       workspace.setAgentConfig(config)

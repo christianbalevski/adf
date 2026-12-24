@@ -52,7 +52,7 @@ import { AgentRuntimeBuilder } from '../src/main/runtime/agent-runtime-builder'
 import { MockLLMProvider } from '../src/main/runtime/headless'
 import { setWorkspaceIdentityHooks } from '../src/main/runtime/identity-provisioner'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
-import { SettingsService } from '../src/main/services/settings.service'
+import { LegacyStudioSettings } from './helpers/legacy-studio-settings'
 import { deriveOwnerEncryptionKey, generateMnemonic } from '../src/main/crypto/mnemonic-identity'
 import { KeychainSecretBackend } from '../src/main/services/owner-secret-store'
 
@@ -97,7 +97,7 @@ afterEach(async () => {
 
 /** Studio-made agent: envelopes for `phrase`'s owner, telegram enabled, token sealed. */
 function makeStudioAgent(phrase: string): string {
-  const studio = new SettingsService().getOwnerIdentity()
+  const studio = new LegacyStudioSettings().getOwnerIdentity()
   studio.importMnemonic(phrase)
   studio.ensureIdentity()
   const file = join(agentsDir, 'agent-1.adf')

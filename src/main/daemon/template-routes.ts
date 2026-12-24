@@ -6,12 +6,11 @@
  * template, delete (into `<userData>/templates-trash`, never a hard delete),
  * contents (config, seed files, extra files) and the per-template review.
  *
- * GET /templates (the list) lives in identity-routes.ts. As in embedded
- * Studio, the list and the editing routes work without the owner identity
- * (templates are then made and edited without identity keys); accepting a
- * template's review needs it (409 identity_not_ready), and GET
- * /templates/:id/review answers needsReview: false with identityReady: false
- * (Studio parity).
+ * GET /templates (the list) lives in identity-routes.ts. The list and the
+ * editing routes work without the owner identity (templates are then made and
+ * edited without identity keys); accepting a template's review needs it (409
+ * identity_not_ready), and GET /templates/:id/review answers needsReview:
+ * false with identityReady: false.
  */
 
 import type { FastifyInstance, FastifyReply } from 'fastify'

@@ -69,7 +69,7 @@ function abortable(wait: Promise<void>, signal?: AbortSignal): Promise<void> {
 const TLS_CODE = /^(CERT_|UNABLE_TO_|DEPTH_ZERO_SELF_SIGNED_CERT|SELF_SIGNED_CERT_IN_CHAIN|ERR_TLS_|ERR_SSL_|ERR_CERT|HOSTNAME_MISMATCH|EPROTO$)/
 
 /** The first error code along `cause` and AggregateError `errors` (fetch wraps the socket's error). */
-export function networkErrorCode(err: unknown, depth = 0): string | null {
+function networkErrorCode(err: unknown, depth = 0): string | null {
   if (!err || typeof err !== 'object' || depth > 5) return null
   const e = err as { code?: unknown; cause?: unknown; errors?: unknown }
   if (typeof e.code === 'string' && e.code) return e.code
@@ -92,7 +92,7 @@ function innerMessage(err: unknown): string {
 }
 
 /** A fetch that threw: an unreachable host, a TLS failure or a timeout, as one sentence. */
-export function describeFetchFailure(url: string, err: unknown, timedOut: boolean): RemoteConnectError {
+function describeFetchFailure(url: string, err: unknown, timedOut: boolean): RemoteConnectError {
   const code = networkErrorCode(err)
   if (code && TLS_CODE.test(code)) {
     return new RemoteConnectError('tls', `The TLS connection to ${url} failed (${code}: ${innerMessage(err)}). Studio checks certificates and has no option to skip that: give the server a certificate this computer trusts (a reverse proxy with a public certificate, or tailscale serve), or use an SSH tunnel.`)
@@ -179,7 +179,7 @@ function asConnectError(err: unknown): unknown {
 }
 
 /** The progress line while cli-remotes.json cannot be read (R2A-3): the attempt waits for it, as for a host that is down. */
-export const REMOTES_UNREADABLE_PREFIX = 'Waiting for the list of saved connections'
+const REMOTES_UNREADABLE_PREFIX = 'Waiting for the list of saved connections'
 
 /** The progress line while Studio waits for an unreachable remote daemon (index.ts notifies once on it). */
 export const REMOTE_WAITING_PREFIX = 'Waiting for the remote ADF daemon'
@@ -228,7 +228,7 @@ export async function remoteHandshake(url: string, token: string, opts: Handshak
 }
 
 /** Why `config` cannot be used to connect, before any request; null when it can. */
-export function remoteConfigProblem(config: StudioBackendConfig, codec: SecretCodec): { error: RemoteConnectError } | { url: string; token: string } {
+function remoteConfigProblem(config: StudioBackendConfig, codec: SecretCodec): { error: RemoteConnectError } | { url: string; token: string } {
   const url = config.remote.url
   if (!url) return { error: new RemoteConnectError('not_configured', 'Remote mode has no daemon URL. Enter it in Settings → Connections.') }
   const refusal = remoteTransportRefusal(config)

@@ -118,8 +118,7 @@ export function startEditRecovery(api: Api | undefined = typeof window !== 'unde
 }
 
 /**
- * Before a restart main asked for (daemon mode: Reconnect, or Use Embedded
- * for This Session, after the connection failed): keep every unsaved editor
+ * Before a restart main asked for (Reconnect after the connection failed): keep every unsaved editor
  * of the open agent as a recovery copy, listed at the next launch. The
  * README tab or the document, every dirty text tab, and the config panel's
  * version under a conflict. Answers how many copies were written. The

@@ -29,7 +29,7 @@ vi.mock('electron', () => ({
 }))
 
 import { FileSettingsStore } from '../src/main/daemon/file-settings-store'
-import { daemonEncKeyLabel, ensureDaemonEncKey } from '../src/main/daemon/daemon-enc-key'
+import { ensureDaemonEncKey } from '../src/main/daemon/daemon-enc-key'
 import { DaemonIdentity, DaemonIdentityError } from '../src/main/daemon/daemon-identity'
 import { createDaemonHttpApi } from '../src/main/daemon/http-api'
 import { DaemonAgentFactory } from '../src/main/daemon/daemon-agent-factory'
@@ -37,7 +37,7 @@ import { setWorkspaceIdentityHooks } from '../src/main/runtime/identity-provisio
 import { RuntimeService } from '../src/main/runtime/runtime-service'
 import { MockLLMProvider } from '../src/main/runtime/headless'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
-import { SettingsService } from '../src/main/services/settings.service'
+import { LegacyStudioSettings, mirrorOwnerPhrase, wrapToTrustedDaemons } from './helpers/legacy-studio-settings'
 import { openKeySlot, type KeySlotRecord } from '../src/main/crypto/envelope-crypto'
 import type { SecretBackend } from '../src/main/services/owner-secret-store'
 import { fakeKeychain } from './helpers/studio-runtime-entry'
@@ -98,20 +98,21 @@ function makeDaemonApi(opts: { bootPassphrase?: string; backend?: SecretBackend 
   return { ...d, runtime, server }
 }
 
-/** Embedded Studio (fresh SettingsService over the shared file, as at each Studio start). */
+/** A Studio 0.8.x in embedded mode (fresh LegacyStudioSettings over the shared file, as at each of its starts). */
 function makeStudio() {
-  const studio = new SettingsService()
+  const studio = new LegacyStudioSettings()
   const svc = studio.getOwnerIdentity()
   svc.ensureIdentity()
-  return { studio, svc, phrase: svc.revealMnemonic()! }
+  return { studio, svc, phrase: studio.getSecret('ownerMnemonic')! }
 }
 
-/** A Studio-made agent with one sealed credential. */
-function studioAgent(svc: ReturnType<typeof makeStudio>['svc'], name: string): string {
+/** A Studio-made agent with one sealed credential, wrapped to the daemon keys in Studio's settings. */
+function studioAgent(studio: LegacyStudioSettings, name: string): string {
   const filePath = join(agentsDir, `${name}.adf`)
   const ws = AdfWorkspace.create(filePath, { name })
   try {
-    svc.ensureWorkspaceIdentity(ws)
+    studio.getOwnerIdentity().ensureWorkspaceIdentity(ws)
+    wrapToTrustedDaemons(studio, ws)
     ws.setIdentitySealed(SECRET, `value-of-${name}`)
   } finally {
     ws.close()
@@ -155,7 +156,7 @@ const withProof = { 'x-adf-local-proof': PROOF }
 describe('K12: no automatic enrollment', () => {
   it('without a keychain the owner key opens a Studio agent, but nothing enrolls the daemon', () => {
     const s = makeStudio()
-    const first = studioAgent(s.svc, 'agent-1')
+    const first = studioAgent(s.studio, 'agent-1')
     const d = makeDaemon()
     d.identity.restore({ mnemonic: s.phrase, passphrase: PASSPHRASE })
     expect(d.identity.status().runtime.state).toBe('unavailable')
@@ -165,13 +166,30 @@ describe('K12: no automatic enrollment', () => {
     expect(hasWorkingSlot(first, d.encKey.label, d.encKey.privateKeyPkcs8)).toBe(false)
   })
 
+  it('an agent opened once with the owner key unlocks without the passphrase afterwards, trusted or not; one never opened does not', () => {
+    const s = makeStudio()
+    const opened = studioAgent(s.studio, 'agent-1')
+    const unopened = studioAgent(s.studio, 'agent-2')
+    const d = makeDaemon()
+    d.identity.restore({ mnemonic: s.phrase, passphrase: PASSPHRASE })
+    expect(daemonRead(d.identity, opened)).toBe('value-of-agent-1') // the owner key adds the daemon's own runtime slot
+    const locked = makeDaemon()
+    expect(locked.identity.status()).toMatchObject({ status: 'locked', trust: { state: 'not-trusted' } })
+    expect(daemonRead(locked.identity, opened)).toBe('value-of-agent-1')
+    expect(daemonRead(locked.identity, unopened)).toBeNull()
+
+    // Trusting the key gives the daemon nothing more: an agent it never opened with the owner key stays locked.
+    d.identity.trustDaemon()
+    const trusted = makeDaemon()
+    expect(trusted.identity.status()).toMatchObject({ status: 'locked', trust: { state: 'trusted' } })
+    expect(daemonRead(trusted.identity, unopened)).toBeNull()
+  })
+
   it('a keychain whose read throws (adoption unavailable) enrolls nothing, and trust is refused', () => {
     const keychain = fakeKeychain()
-    const s = new SettingsService()
-    const svc = s.getOwnerIdentity()
-    svc.setSharedMnemonicStore(keychain.shared)
-    svc.ensureIdentity()
-    const first = studioAgent(svc, 'agent-1')
+    const s = makeStudio()
+    mirrorOwnerPhrase(s.studio, keychain.shared)
+    const first = studioAgent(s.studio, 'agent-1')
     // The keychain answers the owner phrase but fails on Studio's runtime entry.
     const flaky = Object.create(keychain.backend) as SecretBackend
     flaky.get = (account: string) => {
@@ -195,7 +213,7 @@ describe('K12: no automatic enrollment', () => {
 describe('K12: trust-daemon and untrust-daemon (owner actions)', () => {
   it('needs the local proof, the confirm and the owner key', async () => {
     const s = makeStudio()
-    studioAgent(s.svc, 'agent-1')
+    studioAgent(s.studio, 'agent-1')
     const d = makeDaemonApi()
     const noProof = await d.server.inject({ method: 'POST', url: '/identity/trust-daemon', payload: { confirm: true } })
     expect(noProof.statusCode).toBe(403)
@@ -211,7 +229,7 @@ describe('K12: trust-daemon and untrust-daemon (owner actions)', () => {
 
   it('an explicit trust enrolls: the key in trustedDaemonEncKeys, slots on open agents and on agents Studio makes later; credentials unlock without the passphrase', async () => {
     const s = makeStudio()
-    const first = studioAgent(s.svc, 'agent-1')
+    const first = studioAgent(s.studio, 'agent-1')
     const d = makeDaemonApi()
     d.identity.restore({ mnemonic: s.phrase, passphrase: PASSPHRASE })
     const ref = await d.runtime.loadAgent(first)
@@ -226,10 +244,9 @@ describe('K12: trust-daemon and untrust-daemon (owner actions)', () => {
     expect(version.trust).toMatchObject({ state: 'trusted' })
     await d.runtime.unloadAgent(ref.id, { mode: 'immediate' })
 
-    // Embedded Studio wraps a new agent to the trusted key (Phase C); a daemon started without its passphrase opens both.
+    // The older Studio wraps a new agent to the trusted key (Phase C); a daemon started without its passphrase opens both.
     const s2 = makeStudio()
-    const second = studioAgent(s2.svc, 'agent-2')
-    expect(hasWorkingSlot(second, daemonEncKeyLabel(d.encKey.publicKeyRaw), d.encKey.privateKeyPkcs8)).toBe(true)
+    const second = studioAgent(s2.studio, 'agent-2')
     const restarted = makeDaemon()
     expect(restarted.identity.status().status).toBe('locked')
     expect(daemonRead(restarted.identity, first)).toBe('value-of-agent-1')
@@ -245,8 +262,8 @@ describe('K12: trust-daemon and untrust-daemon (owner actions)', () => {
 
   it('untrust revokes: the key leaves the list and is rotated, loaded and tracked agents lose the slot, an unloaded copy loses it when opened, and nothing is re-added', async () => {
     const s = makeStudio()
-    const first = studioAgent(s.svc, 'agent-1')
-    const second = studioAgent(s.svc, 'agent-2')
+    const first = studioAgent(s.studio, 'agent-1')
+    const second = studioAgent(s.studio, 'agent-2')
     const d = makeDaemonApi()
     d.settings.set('trackedDirectories', [agentsDir])
     d.identity.restore({ mnemonic: s.phrase, passphrase: PASSPHRASE })
@@ -288,18 +305,13 @@ describe('K12: trust-daemon and untrust-daemon (owner actions)', () => {
     expect(daemonRead(d.identity, first)).toBe('value-of-agent-1')
     expect(disk().trustedDaemonEncKeys).toEqual([])
     expect(hasWorkingSlot(first, rotated.label, rotated.privateKeyPkcs8)).toBe(false)
-    // Embedded Studio wraps nothing to either key any more.
-    const s2 = makeStudio()
-    const third = studioAgent(s2.svc, 'agent-3')
-    expect(hasWorkingSlot(third, old.label, old.privateKey)).toBe(false)
-    expect(hasWorkingSlot(third, rotated.label, rotated.privateKeyPkcs8)).toBe(false)
   })
 
   it('the revocation sweep leaves files another runtime runs and documents held open here; opening them cleans them later', async () => {
     const s = makeStudio()
-    const free = studioAgent(s.svc, 'agent-1')
-    const leased = studioAgent(s.svc, 'agent-2')
-    const held = studioAgent(s.svc, 'agent-3')
+    const free = studioAgent(s.studio, 'agent-1')
+    const leased = studioAgent(s.studio, 'agent-2')
+    const held = studioAgent(s.studio, 'agent-3')
     const d = makeDaemon()
     d.settings.set('trackedDirectories', [agentsDir])
     d.identity.restore({ mnemonic: s.phrase, passphrase: PASSPHRASE })
@@ -335,7 +347,7 @@ describe('K12: trust-daemon and untrust-daemon (owner actions)', () => {
   it('a junk slot under the daemon label is replaced once trusted (label squat)', async () => {
     const { randomBytes } = await import('node:crypto')
     const s = makeStudio()
-    const first = studioAgent(s.svc, 'agent-1')
+    const first = studioAgent(s.studio, 'agent-1')
     const d = makeDaemon()
     d.identity.restore({ mnemonic: s.phrase, passphrase: PASSPHRASE })
     const ws = AdfWorkspace.open(first)

@@ -64,6 +64,7 @@ export function createElectronStub(): ElectronStub {
       clearRecentDocuments: () => {},
       focus: () => {},
       quit: () => {},
+      relaunch: () => {},
       name: 'ADF Studio',
     },
     ipcMain: {

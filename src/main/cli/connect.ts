@@ -19,7 +19,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { skillsRegistryRefusal } from '../adf/skill-indexer'
 import { collectInjectedFiles, resolveInjectedFiles } from '../runtime/prompt-file-injection'
-import { addToApp, APP_NAMES, CONNECT_APPS, isConnectApp, type AppIo } from './connect-apps'
+import { addToApp, APP_NAMES, CONNECT_APPS, isConnectApp, type AppIo, type ConnectApp } from './connect-apps'
 import { resolveDaemonUrl } from './daemon-url'
 import type { DaemonClient } from '../../shared/daemon-client/client'
 import { DaemonError } from '../../shared/daemon-client/types'
@@ -294,31 +294,41 @@ export function slug(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'agent'
 }
 
+/**
+ * What some shell changes inside double quotes, so no one line works in all of them: bash and PowerShell run $(…),
+ * PowerShell also ends a string at a curly quote, cmd expands %NAME%, a typed ! recalls bash history, and bash
+ * halves \\ and reads a last \ as an escaped quote.
+ */
+const UNSAFE_TO_PASTE = /[$`"\u201c-\u201e%!\p{Cc}]|\\\\|\\$/u
+
 /** The lines that add the agent to each app. `command` starts this program (absolute: apps opened from a desktop may not have adf on their PATH). */
 export function setupText(agentName: string, agent: string, command: string[], extra: string[] = []): string {
   const name = slug(agentName)
   const args = [...command.slice(1), 'connect', agent, ...extra]
   // PowerShell drops a bare -- before a script such as claude.ps1, and the app's own parser then reads our options.
   const sep = extra.length ? '"--"' : '--'
-  const line = [command[0], ...args].map((arg) => (/^[\w./:\\@=-]+$/.test(arg) ? arg : `"${arg}"`)).join(' ')
+  const words = [command[0], ...args]
+  const line = words.map((arg) => (/^[\w./:=-]+$/.test(arg) ? arg : `"${arg}"`)).join(' ')
+  const canPaste = !words.some((arg) => UNSAFE_TO_PASTE.test(arg))
+  const how = (label: string, app: ConnectApp, add: string): string => canPaste
+    ? `${label} (or ${app === 'claude' ? 'run this command again with ' : ''}--add ${app})\n  ${add} ${name} ${sep} ${line}`
+    : `${label}\n  Run this command again with --add ${app}. A terminal could change the path or name in a pasted command.`
   const json = JSON.stringify({ mcpServers: { [name]: { type: 'stdio', command: command[0], args } } }, null, 2)
   return `${agentName} is ready. Add it to an app:
 
-Claude Code (or run this command again with --add claude)
-  claude mcp add --scope user ${name} ${sep} ${line}
+${how('Claude Code', 'claude', 'claude mcp add --scope user')}
 
-Codex (or --add codex)
-  codex mcp add ${name} ${sep} ${line}
+${how('Codex', 'codex', 'codex mcp add')}
 
 Cursor (~/.cursor/mcp.json) and other apps with an MCP settings file
 ${json.split('\n').map((l) => `  ${l}`).join('\n')}
 
-${nextStep(agentName, 'there')}`
+${nextStep(agentName, agent, 'there')}`
 }
 
-const nextStep = (agentName: string, where: string): string => `Then start a new chat ${where} and say: Work with ${agentName}.
+const nextStep = (agentName: string, agent: string, where: string): string => `Then start a new chat ${where} and say: Work with ${agentName}.
 The app's model provider receives what it reads from ${agentName}: its instructions, memory, files and chats.
-`
+` + (isPath(agent) ? '' : `Added by name, ${agentName} works in the app only while it runs in ADF. To use it at any time, add it by the path of its file.\n`)
 
 /** --url for the app's copy of this command, when it would not find `daemonUrl` itself: it gets no --remote and not this terminal's variables. */
 export function daemonUrlArgs(daemonUrl: string, env: NodeJS.ProcessEnv = process.env): string[] {
@@ -377,7 +387,7 @@ export async function runConnect(args: string[], io: ConnectIo, deps: ConnectDep
   if (app !== null) {
     const name = await withAgent(options, async (open) => open.name)
     await addToApp(app, slug(name), [...deps.command, 'connect', agent, ...(deps.extraArgs ?? [])], deps.apps)
-    io.stdout(`Added ${name} to ${APP_NAMES[app]}.\n${nextStep(name, 'in it')}`)
+    io.stdout(`Added ${name} to ${APP_NAMES[app]}.\n${nextStep(name, agent, 'in it')}`)
     return 0
   }
 
