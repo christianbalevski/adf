@@ -279,22 +279,25 @@ fs_transfer({ from: "vfs", to: "docker-build", path: "src", save_as: "input/src"
 
 **Parameters:**
 - `from` / `to` — two different endpoints: `vfs`, `isolated`, `shared`, `host`, or the name of an assigned external target. External names are the ones `compute_exec` uses for `target`, including registered working directories.
-- `path` — source path, relative to the endpoint's working directory
+- `path` — source path, relative to the source's working directory
 - `save_as` — destination path, relative to the destination's working directory. Defaults to `path`.
 
-**Allowed targets.** `compute.allowed_targets` applies to `fs_transfer` as it does to `compute_exec`. A target that is not in the list is refused. `vfs` is always available. Without a list, the agent has the built-in targets only.
+**Allowed targets.** `compute.allowed_targets` applies to `fs_transfer` as it does to `compute_exec`. A target that is not in the list is refused, and an empty list allows no target. `vfs` is always available. Without a list, the agent has the built-in targets only: `shared`, `isolated` if it has its own container, and `host` if it has host access.
 
-**Approval.** A transfer from or to an external target needs approval whenever `compute_exec` is restricted for the agent, which is the default. This applies even if `fs_transfer` itself is not restricted.
+**Approval.** A transfer from or to an external target needs the permission that a command there needs. If `compute_exec` is disabled, the transfer is refused. If `compute_exec` is restricted, which is the default, the owner must approve the transfer, even if `fs_transfer` itself is not restricted. [Authorized code](authorized-code.md) may use a restricted `compute_exec` even when it is disabled, so its transfers need no approval. Transfers between `vfs` and the built-in targets follow the setting of `fs_transfer` alone.
 
-**Links.** Links and special files inside a folder are skipped. The result lists them in `skipped_links` (the first 20) and gives the total in `skipped_count`. A `path` that is itself a link is refused.
+**Links.** Links and special files inside a folder are skipped, for every source and destination. The result lists the first 20 in `skipped_links`, by the path they would have had at the destination, and gives the total in `skipped_count`. Sockets can be left out of a copy from a container without being listed. A `path` that is itself a link is refused.
 
-**Read-only files.** A transfer does not overwrite a read-only file in the VFS. For a single file, the owner can approve the overwrite. A folder that contains one is refused as a whole and nothing is written.
+**Read-only files.** A transfer does not overwrite a read-only file in the VFS. For a single file, the owner can approve the overwrite. A folder that would overwrite one is refused as a whole and nothing is written. Authorized code can overwrite read-only files.
 
 **External targets.** These rules apply to external containers, servers and VMs:
 
-- One transfer can hold up to 256 MiB and 10,000 entries, and must finish within 120 seconds.
-- If an upload fails, part of it can remain on the target. Check the destination before you retry.
+- A copy can hold up to 256 MiB and 10,000 entries. Each copy from or to an external target must finish within 120 seconds.
+- If a copy to the target fails or is interrupted, part of it can remain there. Check the destination before you retry.
 - An SSH target needs `sh` and `tar`.
+- An external container must be running. ADF does not start it. A copy into it needs `mkdir` in the container.
+- On Windows, the Podman command cannot stream a copy. ADF then runs `tar` in the container, so the container needs `tar`.
+- Files copied into a Docker container are owned by root.
 - The working directory is not a sandbox. Paths cannot leave it by name, but a link on the target can lead to another location that the account can read or write.
 
 ## Target Resolution

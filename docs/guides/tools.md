@@ -527,9 +527,9 @@ Copy files or folders between the VFS (`adf_files`) and a compute target, or bet
 
 - `from` and `to` are two different endpoints: `vfs`, `isolated`, `shared`, `host`, or the name of an assigned external target, such as `docker-python-tools`
 - `compute.allowed_targets` applies, as it does for `compute_exec`
-- a transfer from or to an external target needs approval whenever `compute_exec` is restricted for the agent
-- links are skipped and listed in the result; read-only VFS files are not overwritten
-- a transfer with an external target is limited to 256 MiB, 10,000 entries and 120 seconds, and a failed upload can leave part of the files on the target
+- a transfer from or to an external target needs `compute_exec` to be enabled, and needs approval whenever `compute_exec` is restricted for the agent
+- links are skipped and listed in the result; a read-only VFS file is not overwritten without approval
+- a copy from or to an external target is limited to 256 MiB, 10,000 entries and 120 seconds, and a failed copy to it can leave part of the files there
 
 See [fs_transfer in the compute guide](compute.md#fs_transfer) for the details.
 

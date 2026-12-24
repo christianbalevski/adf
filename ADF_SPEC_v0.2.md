@@ -1133,7 +1133,7 @@ The MCP configuration travels with the file. Installed server packages, app-scop
 | Field | Default | Description |
 |-------|---------|-------------|
 | `enabled` | `false` | The runtime gives the agent an isolated container for its MCP servers and `compute_exec`. |
-| `host_access` | `false` | The agent MAY run MCP servers on the host machine (`run_location: "host"`) and use the `host` target of `compute_exec` and `fs_transfer`, unless `allowed_targets` is present and omits `host`. A runtime MUST also require a runtime-level host-access setting before it honours this field. |
+| `host_access` | `false` | The agent MAY run MCP servers on the host machine (`run_location: "host"`). It MAY also use the `host` target of `compute_exec` and `fs_transfer`, if `allowed_targets` is absent or lists `host`. A runtime MUST also require a runtime-level host-access setting before it honours this field. |
 | `allowed_targets` | absent | Target ids `compute_exec` and `fs_transfer` may select: `isolated`, `shared`, `host`, or runtime-defined external targets. When absent, the runtime's built-in behaviour applies. |
 | `default_target` | absent | Target used when `compute_exec` names none. MUST be in `allowed_targets`. When absent, the runtime uses the least-privileged available target. |
 | `browser` | `true` | The isolated container runs a visible desktop and browser. |
