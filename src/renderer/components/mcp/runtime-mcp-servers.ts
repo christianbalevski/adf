@@ -1,4 +1,5 @@
 import type { AdfApi } from '../../../preload/api'
+import type { McpServerConfig } from '../../../shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../../shared/types/ipc.types'
 import { reconcileHostApprovedRegistrations, sameExecutableIdentity } from '../../../shared/utils/mcp-config'
 import { invalidateConfigCaches } from '../../utils/config-caches'
@@ -46,6 +47,46 @@ async function writeOrThrow(api: AdfApi, patch: Record<string, unknown>): Promis
   const outcome = await writeSettings(patch, api)
   if (!outcome.ok) throw new Error(outcome.error)
   invalidateConfigCaches()
+}
+
+/**
+ * A new Settings registration from an agent's own server, so the user can fill
+ * in shared credentials in Settings.
+ */
+export function registrationFromAgentServer(srv: McpServerConfig): McpServerRegistration {
+  const appKeys: string[] = []
+  const schema = srv.env_schema ?? []
+  for (const entry of schema) {
+    if (entry.scope === 'app' && entry.key) appKeys.push(entry.key)
+  }
+  // Legacy fallback: if no schema, we don't know scope — seed env_keys
+  // as empty app entries so the user can decide in Settings.
+  if (!schema.length && srv.env_keys?.length) {
+    for (const k of srv.env_keys) appKeys.push(k)
+  }
+
+  const regType: 'npm' | 'uvx' | 'custom' | 'http' = srv.transport === 'http'
+    ? 'http'
+    : srv.npm_package
+    ? 'npm'
+    : srv.pypi_package ? 'uvx' : 'custom'
+
+  return {
+    id: 'mcp:' + Math.random().toString(36).slice(2, 8),
+    name: srv.name,
+    type: regType,
+    ...(srv.npm_package ? { npmPackage: srv.npm_package } : {}),
+    ...(srv.pypi_package ? { pypiPackage: srv.pypi_package } : {}),
+    ...(srv.command ? { command: srv.command } : {}),
+    ...(srv.args?.length ? { args: [...srv.args] } : {}),
+    ...(srv.url ? { url: srv.url } : {}),
+    ...(srv.oauth ? { oauth: true } : {}),
+    ...(srv.headers ? { headers: Object.entries(srv.headers).map(([key, value]) => ({ key, value })) } : {}),
+    ...(srv.header_env?.length ? { headerEnv: srv.header_env.map((entry) => ({ key: entry.header, value: entry.env })) } : {}),
+    ...(srv.bearer_token_env_var ? { bearerTokenEnvVar: srv.bearer_token_env_var } : {}),
+    ...(srv.tool_call_timeout_ms ? { toolCallTimeout: srv.tool_call_timeout_ms / 1000 } : {}),
+    env: appKeys.map((k) => ({ key: k, value: '' })),
+  }
 }
 
 /**
