@@ -13,7 +13,7 @@ import { zodToJsonSchema } from 'zod-to-json-schema'
 // duration of the copy.
 import {
   writeFile, readFile, mkdir, mkdtemp,
-  rm, cp, readdir, lstat,
+  rm, cp, readdir, lstat, realpath,
 } from 'fs/promises'
 import { join, dirname, relative, resolve, isAbsolute, posix, sep } from 'path'
 import { tmpdir } from 'os'
@@ -28,6 +28,9 @@ import { skillsRegistryRefusal } from '../../adf/skill-indexer'
 
 const Endpoint = z.enum(['vfs', 'isolated', 'shared', 'host'])
 type Endpoint = z.infer<typeof Endpoint>
+
+/** Why a read-only file may be overwritten: authorized code, or a person approved this one file. */
+type ReadOnlyBypass = 'authorized' | 'approved' | null
 
 const InputSchema = z.object({
   from: Endpoint.describe("Source environment: 'vfs', 'isolated', 'shared', or 'host'."),
@@ -85,7 +88,7 @@ export class FsTransferTool implements Tool {
           return { content: `Cannot transfer "${sourcePath}": it is a link or a special file.`, isError: true }
         }
         // Push from tmpDir into destination
-        const { refused, skipped } = await this.push(to, destPath, tmpDir, workspace, caps, _authorized === true || _protection_override === true)
+        const { refused, skipped } = await this.push(to, destPath, tmpDir, workspace, caps, _authorized === true ? 'authorized' : _protection_override === true ? 'approved' : null)
         if (refused) return refused
 
         return {
@@ -134,7 +137,7 @@ export class FsTransferTool implements Tool {
     }
 
     if (ep === 'host') {
-      const hostPath = containedHostPath(ensureHostWorkspace(caps.agentId), path)
+      const hostPath = await realContainedPath(ensureHostWorkspace(caps.agentId), path)
       await cp(hostPath, staging, { recursive: true })
       return
     }
@@ -157,19 +160,29 @@ export class FsTransferTool implements Tool {
   // ---------------------------------------------------------------------------
 
   private async push(
-    ep: Endpoint, destPath: string, tmpDir: string, workspace: AdfWorkspace, caps: ComputeCapabilities, bypassReadOnly: boolean,
+    ep: Endpoint, destPath: string, tmpDir: string, workspace: AdfWorkspace, caps: ComputeCapabilities, bypass: ReadOnlyBypass,
   ): Promise<{ refused?: ToolResult; skipped: string[] }> {
     const staging = join(tmpDir, 'payload')
 
     if (ep === 'vfs') {
-      return this.pushVfs(destPath, staging, workspace, bypassReadOnly)
+      return this.pushVfs(destPath, staging, workspace, bypass)
     }
 
     if (ep === 'host') {
-      const hostDest = containedHostPath(ensureHostWorkspace(caps.agentId), destPath)
+      const hostDest = await realContainedPath(ensureHostWorkspace(caps.agentId), destPath)
       await mkdir(dirname(hostDest), { recursive: true })
-      await cp(staging, hostDest, { recursive: true })
-      return { skipped: [] }
+      // A link kept here would lead a later transfer out of the workspace.
+      const skipped: string[] = []
+      await cp(staging, hostDest, {
+        recursive: true,
+        filter: async (source) => {
+          const info = await lstat(source)
+          if (info.isFile() || info.isDirectory()) return true
+          skipped.push(posix.join(destPath, relative(staging, source).split(sep).join('/')))
+          return false
+        },
+      })
+      return { skipped }
     }
 
     // Container (isolated or shared).
@@ -210,7 +223,8 @@ export class FsTransferTool implements Tool {
       const relPath = f.path.slice(prefix.length)
       const buf = workspace.readFileBuffer(f.path)
       if (buf) {
-        const dest = join(staging, relPath)
+        // The agent chose this name: 'x/../../y' is a valid file name in the VFS.
+        const dest = containedHostPath(staging, relPath)
         await mkdir(dirname(dest), { recursive: true })
         await writeFile(dest, buf)
       }
@@ -222,18 +236,22 @@ export class FsTransferTool implements Tool {
    * One read-only file can be approved like an fs_write; a folder cannot,
    * because its contents may change between the question and the answer.
    */
-  private async pushVfs(destPath: string, staging: string, workspace: AdfWorkspace, bypassReadOnly: boolean): Promise<{ refused?: ToolResult; skipped: string[] }> {
+  private async pushVfs(destPath: string, staging: string, workspace: AdfWorkspace, bypass: ReadOnlyBypass): Promise<{ refused?: ToolResult; skipped: string[] }> {
     const files: Array<{ vfsPath: string; source: string }> = []
     const skipped: string[] = []
+    const target = destPath.replace(/\/$/, '')
     const single = (await lstat(staging)).isFile()
-    if (single) files.push({ vfsPath: destPath, source: staging })
-    else await this.walkDir(staging, destPath.replace(/\/$/, ''), files, skipped)
+    if (single && target === '.') return { skipped, refused: { content: "A single file needs a file name: set 'save_as'.", isError: true } }
+    if (single) files.push({ vfsPath: target, source: staging })
+    else await this.walkDir(staging, target === '.' ? '' : `${target}/`, files, skipped)
 
     for (const { vfsPath } of files) {
       const refusal = skillsRegistryRefusal(vfsPath, 'write')
       if (refusal) return { refused: { content: refusal, isError: true }, skipped }
     }
-    const readOnly = bypassReadOnly ? [] : files.map((f) => f.vfsPath).filter((p) => workspace.getFileProtection(p) === 'read_only')
+    const mayOverwrite = bypass === 'authorized' || (bypass === 'approved' && single)
+    const isReadOnly = (path: string): boolean => workspace.getFileProtection(path) === 'read_only'
+    const readOnly = mayOverwrite ? [] : files.map((f) => f.vfsPath).filter(isReadOnly)
     if (readOnly.length > 0) {
       const names = readOnly.slice(0, 5).map((p) => `"${p}"`).join(', ') + (readOnly.length > 5 ? ` and ${readOnly.length - 5} more` : '')
       return {
@@ -243,16 +261,26 @@ export class FsTransferTool implements Tool {
           isError: true,
           ...(single ? {
             protection: {
-              kind: 'file_protection' as const, target: destPath, level: 'read_only' as const,
-              description: `Overwrite "${destPath}" — file is read-only`,
+              kind: 'file_protection' as const, target, level: 'read_only' as const,
+              description: `Overwrite "${target}" — file is read-only`,
             },
           } : {}),
         },
       }
     }
 
-    for (const { vfsPath, source } of files) {
-      workspace.writeFileBuffer(vfsPath, await readFile(source), workspace.getMimeType(vfsPath))
+    for (const [written, { vfsPath, source }] of files.entries()) {
+      const data = await readFile(source)
+      // Asked again right before the write: protection may have changed since.
+      const readOnlyNow = isReadOnly(vfsPath)
+      if (readOnlyNow && !mayOverwrite) {
+        return { skipped, refused: { content: `Stopped at "${vfsPath}": it became read-only. ${written} of ${files.length} files were written.`, isError: true } }
+      }
+      workspace.writeFileBuffer(vfsPath, data, workspace.getMimeType(vfsPath))
+      if (readOnlyNow) {
+        workspace.insertLog?.('warn', 'protection', 'bypass', vfsPath,
+          `Wrote protected read-only file "${vfsPath}" with fs_transfer — ${bypass === 'approved' ? 'human-approved override' : 'authorized code bypass'}`)
+      }
     }
     return { skipped }
   }
@@ -262,11 +290,11 @@ export class FsTransferTool implements Tool {
    * environment made this tree, and reading a link here would follow it on the
    * runtime's own computer.
    */
-  private async walkDir(dir: string, vfsDir: string, files: Array<{ vfsPath: string; source: string }>, skipped: string[]): Promise<void> {
+  private async walkDir(dir: string, vfsPrefix: string, files: Array<{ vfsPath: string; source: string }>, skipped: string[]): Promise<void> {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
       const source = join(dir, entry.name)
-      const vfsPath = `${vfsDir}/${entry.name}`
-      if (entry.isDirectory()) await this.walkDir(source, vfsPath, files, skipped)
+      const vfsPath = vfsPrefix + entry.name
+      if (entry.isDirectory()) await this.walkDir(source, `${vfsPath}/`, files, skipped)
       else if (entry.isFile()) files.push({ vfsPath, source })
       else skipped.push(vfsPath)
     }
@@ -308,7 +336,24 @@ function containedHostPath(root: string, relativePath: string): string {
   const candidate = resolve(root, relativePath)
   const fromRoot = relative(root, candidate)
   if (fromRoot === '..' || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)) {
-    throw new Error('Transfer path escapes the host workspace.')
+    throw new Error('Transfer path escapes its folder.')
   }
   return candidate
+}
+
+/** A contained path whose existing part does not leave `root` through a link either. */
+async function realContainedPath(root: string, relativePath: string): Promise<string> {
+  const candidate = containedHostPath(root, relativePath)
+  const realRoot = await realpath(root)
+  for (let existing = candidate; ; existing = dirname(existing)) {
+    const info = await lstat(existing).catch(() => null)
+    if (!info) continue
+    // A dangling link has no real path; writing to it would create its target.
+    const real = await realpath(existing).catch(() => null)
+    const inside = real === null ? null : relative(realRoot, real)
+    if (inside === null || inside === '..' || inside.startsWith(`..${sep}`) || isAbsolute(inside)) {
+      throw new Error('Transfer path leaves the host workspace through a link.')
+    }
+    return candidate
+  }
 }
