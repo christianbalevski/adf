@@ -310,6 +310,21 @@ describe('adf connect in a terminal', () => {
     expect(text).toContain('claude mcp add --scope user ava "--" node')
   })
 
+  it('prints no command to paste for a path or name that a shell would change', () => {
+    const own = ['node', 'adf.js']
+    for (const agent of ['/a/$(id).adf', '/a/`id`.adf', '/a/$HOME.adf', '/a/x";id;".adf', '/a/x\u201d;id;\u201c.adf', 'C:\\%PATH%\\a.adf', '/a/hi!x.adf', '/a/x\nid.adf', '\\\\server\\share\\a.adf', 'a$b', 'a\\']) {
+      const text = setupText('Ava', agent, own)
+      expect(text, agent).not.toContain('mcp add')
+      expect(text, agent).toContain('Run this command again with --add claude.')
+      expect(text, agent).toContain('Run this command again with --add codex.')
+      expect(text, agent).toContain(JSON.stringify(agent))
+    }
+    expect(setupText('Ava', '/a/ava.adf', ['node', '/$x/adf.js'])).not.toContain('mcp add')
+    expect(setupText('Ava', "C:\\it's & (b)\\été.adf", own)).toContain(`codex mcp add ava -- node adf.js connect "C:\\it's & (b)\\été.adf"`)
+    // PowerShell reads a bare @name as a variable to splat.
+    expect(setupText('Ava', '@ava', own)).toContain('connect "@ava"')
+  })
+
   it('names the daemon only when the app would not find it itself', () => {
     const env = { ADF_USER_DATA_DIR: mkdtempSync(join(process.env.ADF_USER_DATA_DIR!, 'remotes-')) }
     expect(daemonUrlArgs('http://127.0.0.1:7385', env)).toEqual([])

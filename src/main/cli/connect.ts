@@ -19,7 +19,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { skillsRegistryRefusal } from '../adf/skill-indexer'
 import { collectInjectedFiles, resolveInjectedFiles } from '../runtime/prompt-file-injection'
-import { addToApp, APP_NAMES, CONNECT_APPS, isConnectApp, type AppIo } from './connect-apps'
+import { addToApp, APP_NAMES, CONNECT_APPS, isConnectApp, type AppIo, type ConnectApp } from './connect-apps'
 import { resolveDaemonUrl } from './daemon-url'
 import type { DaemonClient } from '../../shared/daemon-client/client'
 import { DaemonError } from '../../shared/daemon-client/types'
@@ -294,21 +294,32 @@ export function slug(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'agent'
 }
 
+/**
+ * What some shell changes inside double quotes, so no one line works in all of them: bash and PowerShell run $(…),
+ * PowerShell also ends a string at a curly quote, cmd expands %NAME%, a typed ! recalls bash history, and bash
+ * halves \\ and reads a last \ as an escaped quote.
+ */
+// eslint-disable-next-line no-control-regex
+const UNSAFE_TO_PASTE = /[$`"\u201c-\u201e%!\x00-\x1f\x7f]|\\\\|\\$/
+
 /** The lines that add the agent to each app. `command` starts this program (absolute: apps opened from a desktop may not have adf on their PATH). */
 export function setupText(agentName: string, agent: string, command: string[], extra: string[] = []): string {
   const name = slug(agentName)
   const args = [...command.slice(1), 'connect', agent, ...extra]
   // PowerShell drops a bare -- before a script such as claude.ps1, and the app's own parser then reads our options.
   const sep = extra.length ? '"--"' : '--'
-  const line = [command[0], ...args].map((arg) => (/^[\w./:@=-]+$/.test(arg) ? arg : `"${arg}"`)).join(' ')
+  const words = [command[0], ...args]
+  const line = words.map((arg) => (/^[\w./:=-]+$/.test(arg) ? arg : `"${arg}"`)).join(' ')
+  const canPaste = !words.some((arg) => UNSAFE_TO_PASTE.test(arg))
+  const how = (label: string, app: ConnectApp, add: string): string => canPaste
+    ? `${label} (or ${app === 'claude' ? 'run this command again with ' : ''}--add ${app})\n  ${add} ${name} ${sep} ${line}`
+    : `${label}\n  Run this command again with --add ${app}. A terminal could change the path or name in a pasted command.`
   const json = JSON.stringify({ mcpServers: { [name]: { type: 'stdio', command: command[0], args } } }, null, 2)
   return `${agentName} is ready. Add it to an app:
 
-Claude Code (or run this command again with --add claude)
-  claude mcp add --scope user ${name} ${sep} ${line}
+${how('Claude Code', 'claude', 'claude mcp add --scope user')}
 
-Codex (or --add codex)
-  codex mcp add ${name} ${sep} ${line}
+${how('Codex', 'codex', 'codex mcp add')}
 
 Cursor (~/.cursor/mcp.json) and other apps with an MCP settings file
 ${json.split('\n').map((l) => `  ${l}`).join('\n')}
