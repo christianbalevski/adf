@@ -23,12 +23,14 @@ const stdio: McpServerConfig = { name: 'notes', transport: 'stdio', npm_package:
 const http: McpServerConfig = { name: 'notes', transport: 'http', url: 'https://example.test/mcp', source: 'http:https://example.test/mcp' }
 
 /** A runtime in memory: its settings, the other agent files with the name, and this agent's identity. */
-function runtime(compute: Partial<ComputeSettings> = {}, others: string[] = [], storeError?: string, ownKeys: string[] = []) {
+function runtime(compute: Partial<ComputeSettings> = {}, others: string[] = [], storeError?: string, ownKeys: string[] = [], signOutError?: string) {
   const settings = {
     mcpServers: [] as McpServerRegistration[],
     compute: { hostAccessEnabled: false, hostApproved: [] as string[], hostApprovedSources: {}, ...compute } as ComputeSettings,
   }
   const identity: Record<string, string> = {}
+  /** Each sign-out, with the servers in Settings at that moment. */
+  const signedOut: Array<{ name: string; inSettings: string[] }> = []
   const api = {
     getSettings: async () => structuredClone(settings),
     setSettings: async (patch: { mcpServers?: McpServerRegistration[]; compute?: object }) => {
@@ -42,8 +44,13 @@ function runtime(compute: Partial<ComputeSettings> = {}, others: string[] = [], 
       identity[`mcp:${args.serverName}:${args.envKey}`] = args.value
       return { success: true }
     },
+    mcpOAuthSignOut: async ({ name }: { name: string }) => {
+      if (signOutError) return { success: false, error: signOutError }
+      signedOut.push({ name, inSettings: settings.mcpServers.map((s) => s.name) })
+      return { success: true }
+    },
   } as unknown as AdfApi
-  return { api, settings, identity }
+  return { api, settings, identity, signedOut }
 }
 
 async function add(rt: ReturnType<typeof runtime>, srv: McpServerConfig, opts: { compute?: { enabled?: boolean; host_access?: boolean }; filePath?: string | null; answer?: boolean } = {}) {
@@ -289,6 +296,31 @@ describe('literal headers and env values', () => {
     const { reg } = await add(rt, withEnv)
     expect(JSON.stringify(rt.settings)).not.toContain('s3cret')
     expect(pinServerConfigToRegistration(withEnv, reg).env).toEqual({ API_KEY: 's3cret' })
+  })
+})
+
+describe('a sign-in an earlier version stored for the name', () => {
+  it('is removed before the server is in Settings, where every agent would get it', async () => {
+    const rt = runtime()
+    expect((await add(rt, { ...http, oauth: true })).added).toBe(true)
+    expect(rt.signedOut).toEqual([{ name: 'notes', inSettings: [] }])
+    expect(rt.settings.mcpServers.map((s) => s.name)).toEqual(['notes'])
+  })
+
+  it('that cannot be removed stops the copy', async () => {
+    const rt = runtime({}, [], undefined, [], 'the secret store is locked')
+    await expect(add(rt, { ...http, oauth: true })).rejects.toThrow('the secret store is locked')
+    expect(rt.settings.mcpServers).toEqual([])
+  })
+
+  it('is not touched when the owner cancels, or the name is already in Settings', async () => {
+    const cancelled = runtime({}, ['C:/agents/other.adf'])
+    expect((await add(cancelled, { ...http, oauth: true }, { answer: false })).added).toBe(false)
+    expect(cancelled.signedOut).toEqual([])
+    const taken = runtime()
+    taken.settings.mcpServers = [{ id: 'r', name: 'notes' } as McpServerRegistration]
+    await expect(add(taken, { ...http, oauth: true })).rejects.toThrow('already registered')
+    expect(taken.signedOut).toEqual([])
   })
 })
 

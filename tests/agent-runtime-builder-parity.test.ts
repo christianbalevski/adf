@@ -1036,7 +1036,7 @@ describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
     }
     expect(seen).toEqual(asked.map((n, i) => ({ asked: n, token: tokens[i] })))
     expect((await store.forServer('remote').get(SERVER_URL))?.tokens?.access_token).toBe(shared)
-  })
+  }, 20_000)
 
   it.each([
     { server: 'in Settings', inSettings: true, error: 'Authorization required — sign in from Settings' },

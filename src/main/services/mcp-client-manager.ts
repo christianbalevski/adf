@@ -445,7 +445,7 @@ export class McpClientManager extends EventEmitter {
       if (isStale()) return null
 
       // http + oauth: an authorization failure is NOT a transient error. The
-      // token is missing/expired/locked and only an interactive Settings
+      // token is missing/expired/locked and only an interactive
       // sign-in fixes it — so surface a distinct, terminal status and stop
       // retrying. Clearing autoRestart short-circuits the inline retry (connect),
       // the background backoff, and the onclose auto-restart; a manual
