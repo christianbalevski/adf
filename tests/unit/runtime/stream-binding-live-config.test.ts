@@ -139,14 +139,17 @@ function holdFirstB(manager: unknown) {
   return { calls: () => calls, release: () => held.shift()?.() }
 }
 
-/** A podman that is still starting until the test calls `ready`; `started` lists the commands it ran. */
-function startingPodman(manager: unknown) {
+type PodmanStep = 'ensureRunning' | 'registerAgent'
+/** A podman whose `waitsIn` step takes until the test calls `ready`; `calls` lists its steps, `started` the commands it ran. */
+function slowPodman(manager: unknown, waitsIn: PodmanStep) {
   let ready!: () => void
-  const running = new Promise<void>(resolve => { ready = resolve })
+  const done = new Promise<void>(resolve => { ready = resolve })
+  const calls: PodmanStep[] = []
   const started: string[] = []
+  const step = (name: PodmanStep) => async () => { calls.push(name); if (name === waitsIn) await done }
   ;(manager as { podmanService: unknown }).podmanService = {
-    ensureRunning: () => running,
-    registerAgent: async () => {},
+    ensureRunning: step('ensureRunning'),
+    registerAgent: step('registerAgent'),
     spawnExec: (_agentId: string, command: string) => {
       started.push(command)
       const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'pipe' })
@@ -154,7 +157,8 @@ function startingPodman(manager: unknown) {
       return child
     },
   }
-  return { ready, started }
+  const waiting = (attempts: number) => waitFor(() => calls.filter(c => c === waitsIn).length === attempts)
+  return { ready, calls, started, waiting }
 }
 const containerProc = (command: string): StreamBindingDeclaration['a'] => ({ kind: 'process', isolation: 'container_shared', command: [command] })
 
@@ -406,27 +410,32 @@ describe('stream bindings follow config saves', () => {
     })
   }
 
-  for (const [change, starts] of [
-    ['none', ['source', 'sink']],
-    ['edited declaration', ['new source', 'sink']],
-    ['revoked permission', []],
-    ['removed declaration', []],
-    ['agent stop', []],
-  ] as const) {
-    it(`${change} while podman is starting: starts ${starts.join(' and ') || 'no container process'}`, async () => {
-      const env = await startAgent({ stream_bind: { container_shared_bind: true } })
-      const podman = startingPodman(env.manager)
-      env.save({ stream_bindings: [{ id: 'd', a: containerProc('source'), b: containerProc('sink') }] })
-      await sleep(20) // the attempt waits for podman
-      if (change === 'edited declaration') env.save({ stream_bindings: [{ id: 'd', a: containerProc('new source'), b: containerProc('sink') }] })
-      else if (change === 'revoked permission') env.save({ stream_bind: {} })
-      else if (change === 'removed declaration') env.save({ stream_bindings: [] })
-      else if (change === 'agent stop') env.manager.stopAll()
-      await sleep(20) // an edit's new attempt waits for podman too
-      podman.ready()
-      await sleep(50)
-      expect(podman.started).toEqual(starts)
-    })
+  for (const waitsIn of ['ensureRunning', 'registerAgent'] as const) {
+    for (const [change, starts] of [
+      ['none', ['source', 'sink']],
+      ['edited declaration', ['new source', 'sink']],
+      ['revoked permission', []],
+      ['removed declaration', []],
+      ['agent stop', []],
+    ] as const) {
+      it(`${change} while podman is in ${waitsIn}: starts ${starts.join(' and ') || 'no container process'}`, async () => {
+        const env = await startAgent({ stream_bind: { container_shared_bind: true } })
+        const podman = slowPodman(env.manager, waitsIn)
+        env.save({ stream_bindings: [{ id: 'd', a: containerProc('source'), b: containerProc('sink') }] })
+        await podman.waiting(1)
+        if (change === 'edited declaration') {
+          env.save({ stream_bindings: [{ id: 'd', a: containerProc('new source'), b: containerProc('sink') }] })
+          await podman.waiting(2)
+        } else if (change === 'revoked permission') env.save({ stream_bind: {} })
+        else if (change === 'removed declaration') env.save({ stream_bindings: [] })
+        else if (change === 'agent stop') env.manager.stopAll()
+        const before = [...podman.calls]
+        podman.ready()
+        await sleep(50)
+        expect(podman.started).toEqual(starts)
+        if (starts.length === 0) expect(podman.calls).toEqual(before)
+      })
+    }
   }
 
   it('a host process does not start for a stream whose other end is not allowed', async () => {
@@ -442,14 +451,15 @@ describe('stream bindings follow config saves', () => {
   it('a container process does not start for a stream whose other end was closed, also when the permission is back', async () => {
     const file = join(mkdtempSync(join(tmpdir(), 'adf-stream-pid-')), 'pid')
     const env = await startAgent({ stream_bind: { host_process_bind: true, container_shared_bind: true } })
-    const podman = startingPodman(env.manager)
+    const podman = slowPodman(env.manager, 'ensureRunning')
     const bound = env.manager.bind({ a: pidProc('x', file).a, b: containerProc('sink') })
     const refused = expect(bound).rejects.toThrow('closed while connecting')
-    await waitFor(() => pids(file).length === 1)
+    await podman.waiting(1)
     env.save({ stream_bind: { container_shared_bind: true } })
     env.save({ stream_bind: { host_process_bind: true, container_shared_bind: true } })
     podman.ready()
     await refused
+    expect(podman.calls).toEqual(['ensureRunning'])
     expect(podman.started).toEqual([])
   })
 

@@ -63,7 +63,7 @@ interface DropCounter {
 interface EndpointContext {
   binding_id: string
   drops: DropCounter
-  /** Throws when this bind may no longer open. Call it after a wait, before starting a process. */
+  /** Throws when this bind may no longer open. Call it after every wait. */
   assertMayOpen: () => void
 }
 
@@ -796,6 +796,7 @@ export class StreamBindingManager {
     } else if (endpoint.isolation === 'container_shared') {
       if (!this.podmanService) throw new Error('Podman is unavailable in this runtime')
       await this.podmanService.ensureRunning()
+      context.assertMayOpen()
       await this.podmanService.registerAgent(this.agentId)
       context.assertMayOpen()
       summaryCwd = endpoint.cwd ?? containerWorkspacePath(false, this.agentId)
