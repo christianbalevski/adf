@@ -129,13 +129,14 @@ async function daemon(agent: { compute?: Partial<ComputeConfig>; tools?: ToolDec
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }), () => RuntimeGate._resetForTests(), () => runtime.shutdownAll(), () => client.unwire(), () => server.close())
 
   /** `adf compute …` as typed: exit code and both outputs. */
-  const cli = async (...args: string[]) => {
+  const cli = (...args: string[]) => cliVia(fetch, ...args)
+  const cliVia = async (fetch: typeof globalThis.fetch, ...args: string[]) => {
     let out = '', err = ''
     const code = await runCli(['--url', `http://127.0.0.1:${port}`, '--token', 't', 'compute', ...args], { fetch, stdout: text => { out += text }, stderr: text => { err += text }, env: {} })
     return { code, out, err }
   }
   const read = (path: string) => runtime.getAgentWorkspace(agentId)?.workspace.readFile(path) ?? inFile(workspace => workspace.readFile(path))
-  return { dir, runtime, client, podman, compute, server, port, agentId, filePath, cli, read }
+  return { dir, runtime, client, podman, compute, server, port, agentId, filePath, cli, cliVia, read }
 }
 
 describe.each(['running', 'closed'] as const)('a %s agent', (state) => {
@@ -200,6 +201,58 @@ it('a copy on a closed agent outlives its session, reports its result and then c
   expect(await run).toMatchObject({ code: 0, err: '' })
   expect(d.runtime.getOpenDocument(d.agentId)).toBeUndefined()
   expect(d.read('b.md')).toBe('from the box')
+})
+
+it('a closed agent whose file opens slowly is still open for the copy', async () => {
+  const d = await daemon()
+  const open = d.runtime.openDocument.bind(d.runtime)
+  vi.spyOn(d.runtime, 'openDocument').mockImplementationOnce(async (...args) => {
+    const info = await open(...args)
+    // A busy computer: the session's whole expiry passes before the answer leaves.
+    for (const end = Date.now() + EXPIRY_MS + 50; Date.now() < end;);
+    return info
+  })
+  expect(await d.cli('cp', 'research', 'vfs:a.md', 'docker-box:')).toMatchObject({ code: 0, err: '' })
+  expect(received).toHaveLength(1)
+})
+
+describe.each(['is closed by the client that had it open', 'stops'])('an agent that %s right after the command looked it up', (how) => {
+  it.each([
+    ['cp', ['vfs:a.md', 'docker-box:']],
+    ['agent', ['targets=shared']],
+    ['tools', ['fs_transfer=off']],
+  ])('is still reached by adf compute %s', async (op, args) => {
+    const d = await daemon()
+    const holder = randomUUID()
+    if (how === 'stops') await d.runtime.loadAgent(d.filePath)
+    else await d.runtime.openDocument(d.filePath, { holder })
+    let gone = false
+    const result = await d.cliVia(async (input, init) => {
+      const response = await fetch(input, init)
+      if (!gone && String(input).includes('inventory=1')) {
+        gone = true
+        if (how === 'stops') await d.runtime.unloadAgent(d.agentId)
+        else await d.runtime.releaseDocument(d.agentId, holder)
+        expect(d.runtime.getAgentOrDocument(d.agentId)).toBeUndefined()
+      }
+      return response
+    }, op, 'research', ...args)
+    expect(result).toMatchObject({ code: 0, err: '' })
+    expect(gone).toBe(true)
+    expect(d.runtime.getAgentOrDocument(d.agentId)).toBeUndefined()
+  })
+})
+
+it.each([['running', 0, ''], ['closed', 1, 'Open and unlock this agent in Studio first.']] as const)('a %s agent without its file password: exit code %i', async (state, code, message) => {
+  const d = await daemon()
+  if (state === 'running') await d.runtime.loadAgent(d.filePath)
+  const result = await d.cliVia(async (input, init) => {
+    const response = await fetch(input, init)
+    if (!String(input).endsWith('/documents')) return response
+    return new Response(JSON.stringify({ ...await response.json(), needsPassword: true }), { status: response.status, headers: response.headers })
+  }, 'cp', 'research', 'vfs:a.md', 'docker-box:')
+  expect(result).toMatchObject({ code, err: expect.stringContaining(message) })
+  expect(received).toHaveLength(code === 0 ? 1 : 0)
 })
 
 it('an agent stopped during its copy keeps the file open until the copy ends', async () => {
