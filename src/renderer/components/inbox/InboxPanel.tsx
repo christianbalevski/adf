@@ -14,13 +14,14 @@ type StatusFilter = 'all' | 'unread' | 'read' | 'archived' | 'outbox'
 const PAGE = 100
 type Message = InboxMessage | RendererOutboxMessage
 
-export function InboxPanel() {
+/** `visible` is false in a closed phone drawer, which keeps its panel mounted. */
+export function InboxPanel({ visible = true }: { visible?: boolean } = {}) {
   const filePath = useDocumentStore((s) => s.filePath)
   const runtime = useOpenRuntime()
-  return filePath ? <AgentMailbox key={JSON.stringify([runtime, filePath])} /> : null
+  return filePath ? <AgentMailbox key={JSON.stringify([runtime, filePath])} visible={visible} /> : null
 }
 
-function AgentMailbox() {
+function AgentMailbox({ visible }: { visible: boolean }) {
   const counts = useInboxStore((s) => s.counts)
   const countStatus = useInboxStore((s) => s.countStatus)
   const [sentCount, setSentCount] = useState<number | null>(null)
@@ -57,7 +58,10 @@ function AgentMailbox() {
   const [search, setSearch] = useDockPanelState('inbox', 'search', '')
   const inboxMode = useAgentStore((s) => s.config?.messaging?.inbox_mode === true)
   const term = useDeferredValue(search.trim())
-  const revision = filter === 'outbox' ? revisions.outbox : revisions.inbox
+  // Messages that arrive while hidden are read once, when the panel shows again.
+  const shownRevisions = useRef(revisions)
+  if (visible) shownRevisions.current = revisions
+  const revision = filter === 'outbox' ? shownRevisions.current.outbox : shownRevisions.current.inbox
   const tabCounts = { all: counts.unread + counts.read + counts.archived, ...counts, outbox: sentCount }
   const retryCount = filter === 'outbox' ? retrySent
     : countStatus === 'failed' ? () => useInboxStore.getState().refreshCounts(openApi()) : null
