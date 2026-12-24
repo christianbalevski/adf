@@ -14,7 +14,8 @@ import { shownSummary, shownText } from '../../../shared/utils/review-text'
 import { Button, Select, TextInput } from '../ui'
 import { appProviderLabel } from '../agent/AgentProviders'
 import { keyProblem, keyProblemText } from '../providers/provider-ready'
-import { apiFor, openApi, openSliceRuntime, windowAgentKey } from '../../utils/runtime-api'
+import { apiFor, openApi, openSliceRuntime } from '../../utils/runtime-api'
+import { agentFileMoved } from '../../utils/agent-file-moved'
 
 const TIER_STYLES = {
   shared: {
@@ -299,7 +300,7 @@ export function ReviewContent({ summary: raw }: { summary: AgentConfigSummary })
           <CapabilityRow label="MCP" value={mcpSummary} amber={summary.mcpServers.some((s) => mcpServerPlace(s) === 'host')} />
           {commands.length > 0 && (
             <div className="py-1.5 text-[11px] break-words text-amber-700 dark:text-amber-400">
-              Programs of this file on this computer:
+              Programs of this file for this computer:
               <ul className="mt-1 space-y-1 pl-3">
                 {commands.map((c, i) => <li key={i}>
                   {c.label}: <FileText text={c.text} shortenedFrom={c.shortenedFrom} />
@@ -710,16 +711,8 @@ export function AgentReviewDialog() {
         if (current === reviewedPath || current === result.movedTo) {
           if (reviewedPath && reviewedPath !== result.movedTo) {
             migrateOpenTabs(reviewedPath, result.movedTo)
-            // Drafts are keyed by agent key (runtime and path).
-            const from = windowAgentKey(docStore.runtimeId, reviewedPath)
-            const draft = docStore.draftInputs[from]
-            if (draft) docStore.setDraftInput(windowAgentKey(docStore.runtimeId, result.movedTo), draft)
-            docStore.removeDraftInput(from)
-            const comments = docStore.draftComments[from]
-            if (comments) docStore.setDraftComments(windowAgentKey(docStore.runtimeId, result.movedTo), comments)
-            docStore.setDraftComments(from, [])
+            agentFileMoved(reviewedPath, result.movedTo, docStore.runtimeId)
           }
-          if (docStore.filePath !== result.movedTo) docStore.setFilePath(result.movedTo)
         }
       }
       if (result.moveError) {

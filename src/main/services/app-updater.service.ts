@@ -52,8 +52,9 @@ export interface AppUpdaterHooks {
    * Run the normal shutdown teardown (children, containers, workspace) and
    * arrange for the next `app.quit()` to proceed unhindered. Called once,
    * right before electron-updater's quitAndInstall.
+   * False: the owner keeps Studio open; the update stays ready.
    */
-  prepareQuitForUpdate: () => Promise<void>
+  prepareQuitForUpdate: () => Promise<boolean | void>
 }
 
 // electron-updater is slow to load; nothing needs it before the first check, 15 s after launch.
@@ -142,7 +143,7 @@ async function install(): Promise<void> {
   if (state.status !== 'ready' || !hooks) return
   const { version } = state
   setState({ status: 'installing', version })
-  await hooks.prepareQuitForUpdate()
+  if (await hooks.prepareQuitForUpdate() === false) { setState({ status: 'ready', version }); return }
   // (isSilent, isForceRunAfter): silent NSIS install, relaunch afterwards.
   // Ignored on macOS where Squirrel always relaunches.
   autoUpdater().quitAndInstall(true, true)

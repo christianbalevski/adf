@@ -14,7 +14,7 @@ import type { Line, Segment } from '../views/inspect/format'
 
 const { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, routesHost } = cjs(computePolicyNs)
 const { activeTargetIds } = cjs(computeTargetsNs)
-const { hostCommands, mcpServerNote, mcpServerPlace } = cjs(reviewMcpNs)
+const { HOST_BINDING_OFF, hostCommands, mcpServerNote, mcpServerPlace } = cjs(reviewMcpNs)
 const { cleanText, shownList, shownProse, shownSummary, shownText } = cjs(reviewTextNs)
 
 // The wire types of the /templates routes live with the shared daemon client.
@@ -122,7 +122,7 @@ export function computeGrants(config: AgentConfig): string[] {
     ...(!inheritsWorkspace(c) && ids.includes('shared') ? ['shared container'] : []),
     ...(external ? [`${external} external target${external === 1 ? '' : 's'}`] : []),
     ...(c?.host_access ? [routesHost(c) ? 'host access' : 'host access (MCP servers only)'] : []),
-    ...(config.stream_bind?.host_process_bind ? ['host programs (stream_bind)'] : []),
+    ...(config.stream_bind?.host_process_bind ? [`asks for host programs (stream_bind; each ${HOST_BINDING_OFF})`] : []),
     ...(config.stream_bind?.container_shared_bind || config.stream_bind?.container_isolated_bind ? ['container programs (stream_bind)'] : []),
   ]
 }
@@ -136,7 +136,7 @@ export function computeTargetText(target: ReviewComputeTarget): string[] {
   ]
 }
 
-/** What the file starts on this computer, one line each and whole: the dialogs scroll. The texts are quoted, as in computeTargetText. */
+/** What the file starts, or asks to start, on this computer, one line each and whole: the dialogs scroll. The texts are quoted, as in computeTargetText. */
 export function hostCommandTexts(summary: AgentConfigSummary): string[] {
   return hostCommands(summary, true).flatMap(c => [c, ...c.facts.map(f => ({ ...f, label: `  ${f.label}` }))]).map(c => `${c.label}: ${JSON.stringify(c.text)}`)
 }
@@ -263,7 +263,7 @@ export function reviewLines(raw: AgentConfigSummary, width: number): Line[] {
   cap('Tools', notable.length ? `${enabledTools.length} enabled: ${notable.map(t => t.name).join(', ')}` : `${enabledTools.length} enabled`, notable.length > 0)
   cap('MCP', summary.mcpServers.map(s => `${s.name} (${mcpServerNote(s)})`).join(', '), summary.mcpServers.some(s => mcpServerPlace(s) === 'host'))
   const commands = hostCommandTexts(summary)
-  if (commands.length) lines.push([seg('! Programs of this file on this computer:', 'warn')])
+  if (commands.length) lines.push([seg('! Programs of this file for this computer:', 'warn')])
   commands.flatMap(text => wrap(text, w - 4)).forEach(l => lines.push([seg(`    ${l}`, 'warn')]))
   cap('Triggers', summary.triggers.filter(t => t.enabled).map(t => t.type).join(', '))
   if (summary.codeExecution) cap('Code', 'Code execution enabled', true)

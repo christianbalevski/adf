@@ -24,6 +24,8 @@ function createBootHarness() {
     setWindowOpenHandler = () => {}
     isDestroyed = () => false
     isLoading = () => false
+    /** The page's answer to a quit (settleUnsavedEdits): nothing unsaved. */
+    executeJavaScript = async () => true
   }
   class FakeBrowserWindow {
     static getAllWindows = () => state.windows
@@ -32,7 +34,9 @@ function createBootHarness() {
     constructor() { calls.push('new BrowserWindow'); state.windows.push(this) }
     /** 'ready-to-show' handlers are kept; a test fires them (fireReadyToShow). */
     once = (event?: string, fn?: () => void) => { if (event === 'ready-to-show' && fn) state.readyToShow.push(fn); return this }
-    on = () => this
+    /** 'close' handlers are kept; a test closes the window with them. */
+    onClose: Array<(event: { preventDefault: () => void }) => void> = []
+    on = (event?: string, fn?: (event: { preventDefault: () => void }) => void) => { if (event === 'close' && fn) this.onClose.push(fn); return this }
     loadURL = rec('window.loadURL')
     loadFile = () => { calls.push('window.loadFile') }
     show = () => {}
@@ -42,6 +46,7 @@ function createBootHarness() {
     isMinimized = () => false
     isVisible = () => true
     focus = () => {}
+    getBounds = () => ({ x: 0, y: 0, width: 1000, height: 800 })
     isFullScreen = () => false
     setFullScreen = () => {}
     setTitleBarOverlay = () => {}

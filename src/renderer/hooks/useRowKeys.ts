@@ -58,9 +58,10 @@ export function rowsEqual(a: unknown, b: unknown): boolean {
  * echoed back from main after the debounced save, a `sys_update_config` write,
  * an agent switch.
  *
- * Same length means an in-place edit (or an echo of what we already have):
- * every key stays put, which is the whole point — a row whose text changed
- * must never get a new key. A different length is a real insert or removal
+ * Same length and one row changed means an in-place edit (or an echo of what
+ * we already have): every key stays put, which is the whole point — a row
+ * whose text changed must never get a new key. With more rows changed, a row
+ * that moved takes its key along. A different length is a real insert or removal
  * from outside, so the longest matching prefix and suffix keep their keys and
  * only the rows in between are minted fresh.
  */
@@ -70,7 +71,21 @@ export function alignRowKeys(
   nextItems: readonly unknown[],
   mint: () => RowKey
 ): RowKey[] {
-  if (prevKeys.length === nextItems.length) return prevKeys.slice()
+  if (prevKeys.length === nextItems.length) {
+    const changed = nextItems.map((_, i) => i).filter((i) => !rowsEqual(prevItems[i], nextItems[i]))
+    if (changed.length < 2) return prevKeys.slice()
+    const keys: RowKey[] = prevKeys.slice()
+    const free = new Set(changed)
+    const unmatched: number[] = []
+    for (const i of changed) {
+      const from = [...free].find((j) => rowsEqual(prevItems[j], nextItems[i]))
+      if (from === undefined) { unmatched.push(i); continue }
+      free.delete(from)
+      keys[i] = prevKeys[from]
+    }
+    for (const i of unmatched) keys[i] = free.has(i) ? prevKeys[i] : mint()
+    return keys
+  }
 
   const n = Math.min(prevKeys.length, prevItems.length)
   let prefix = 0

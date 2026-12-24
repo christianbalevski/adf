@@ -7,6 +7,9 @@ import { basename } from 'path'
 import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
 import { computeJson, formatCompute, runCompute } from './compute'
+import { runHostBindings } from './host-bindings'
+import { withoutSecretEnv } from '../../shared/utils/host-stream-bindings'
+import { writeOut } from '../../shared/utils/review-text'
 import { printable } from '../services/peer-text'
 import { approvalView, wrapRows, type ApprovalView } from '../../shared/utils/approval-text'
 import { stdinPrompt, type LinePrompt } from './prompt'
@@ -275,6 +278,13 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
         io.stdout((options.json ? computeJson(result) : formatCompute(result)) + '\n')
         return 0
       }
+      case 'host-bindings': {
+        const result = await runHostBindings(args, (method, path, body) => requestJson(io, options, path, {
+          method, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
+        }), undefined, process.stdout.columns)
+        io.stdout((options.json ? JSON.stringify(result.data, null, 2) : result.text) + '\n')
+        return result.unconfirmed ? 1 : 0
+      }
       case 'network':
         if (args[0]) return await networkAdmin(io, options, args)
         return await printGet(io, options, '/runtime/network', formatNetwork)
@@ -301,7 +311,7 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
       case 'tasks':
         return await withAgent(args, io, async agent => printGet(io, options, `/agents/${enc(agent)}/tasks`, formatTasks))
       case 'task':
-        return await withAgentAndValue(args, 'task id', io, async (agent, taskId) => printGet(io, options, `/agents/${enc(agent)}/tasks/${enc(taskId)}`, formatJsonPretty))
+        return await withAgentAndValue(args, 'task id', io, async (agent, taskId) => printGet(io, options, `/agents/${enc(agent)}/tasks/${enc(taskId)}`, formatTask))
       case 'approve':
         return await resolveTask(io, options, args, 'approve')
       case 'deny':
@@ -1509,6 +1519,15 @@ function formatTasks(value: JsonValue): string {
   }).join('')
 }
 
+function formatTask(value: JsonValue): string {
+  const task = isRecord(value) && isRecord(value.task) ? value.task : value
+  if (!isRecord(task) || task.tool !== 'stream_bind' || typeof task.args !== 'string') return formatJsonPretty(value)
+  let args: unknown = '(not valid JSON)'
+  try { args = withoutSecretEnv(JSON.parse(task.args)) } catch { /* said in its place */ }
+  const asks = task.status === 'pending_approval' ? `\nAsks for approval:\n${callLines(pendingCall(task)).join('\n')}\n` : ''
+  return `${formatJsonPretty({ ...task, args: writeOut(JSON.stringify(args)) })}${asks}Environment values under names that look like a secret are hidden; --json shows them.\n`
+}
+
 /** Lines of one call in the list of tasks. */
 const LISTED_LINES = 20
 
@@ -1722,6 +1741,10 @@ Commands:
                                   (claude: signs Claude Code out on that host)
   settings                       Show sanitized daemon runtime settings
   compute [help]                 Environments, agents, file copies, targets, tools, policy and lifecycle
+  host-bindings [agent] [--show-env]
+                                  List stream bindings that run a program on this computer
+  host-bindings on|off <agent> <binding> [<revision> --yes]
+                                  Allow or stop one; on shows it first, with the command that allows it
   network                        Show mesh and WebSocket diagnostics
   network mesh [enable|disable]  Control daemon mesh registration
   network server [start|stop|restart]

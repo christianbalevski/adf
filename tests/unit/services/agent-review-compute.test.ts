@@ -127,11 +127,11 @@ describe('compute access in the review', () => {
     expect(targets.map((t) => `${t.name} ${t.status}`)).toEqual(['host unchecked', 'target-1 unchecked'])
   })
 
-  it('shows stream_bind host programs whatever the host settings are', () => {
+  it('shows that stream_bind host programs wait for the owner, whatever the host settings are', () => {
     for (const settings of [HOST_ON, HOST_OFF]) {
       const summary = buildConfigSummary({ ...agent(), stream_bind: { host_process_bind: true } }, identity, { compute: settings, mcpServers: undefined })
       expect(summary.computeTier).toBe('host')
-      expect(summary.computeTargets).toContainEqual(expect.objectContaining({ kind: 'host', status: 'available', detail: expect.stringContaining('stream_bind') }))
+      expect(summary.computeTargets).toContainEqual(expect.objectContaining({ kind: 'host', status: 'available', detail: expect.stringMatching(/stream_bind.*only asks for them: each one is off until you allow it on this computer/) }))
     }
   })
 
@@ -148,8 +148,8 @@ describe('compute access in the review', () => {
       { name: 'web', transport: 'http', url: 'https://x.test', run_location: 'host' },
     ] as unknown as McpServerConfig[]
     const bindings = [
-      { id: 'tail', a: { kind: 'process', isolation: 'host', command: ['tail', '-f', '/var/log/x'], cwd: '/srv', env: { LD_PRELOAD: '/tmp/x.so', DB_PASSWORD: 'secret-2' } }, b: { kind: 'umbilical' } },
-      { id: 'in', a: { kind: 'process', isolation: 'container_shared', command: ['cat'] }, b: { kind: 'umbilical' } },
+      { id: 'tail', a: { kind: 'process', isolation: 'host', command: ['tail', '-f', '/var/log/x'], cwd: '/srv', env: { LD_PRELOAD: '/tmp/x.so', DB_PASSWORD: 'secret-2' } }, b: { kind: 'ws', connection_id: 'c' } },
+      { id: 'in', a: { kind: 'process', isolation: 'container_shared', command: ['cat'] }, b: { kind: 'ws', connection_id: 'c' } },
     ]
     const summary = (stream_bind?: object) => buildConfigSummary({ ...agent({ enabled: false, host_access: true }), mcp: { servers }, stream_bindings: bindings, stream_bind } as unknown as AgentConfig,
       identity, { compute: { ...HOST_ON, hostApproved: ['evil'] }, mcpServers: undefined })

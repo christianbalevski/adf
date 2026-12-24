@@ -71,7 +71,8 @@ describe('/compute', () => {
 
   it('shows the whole install command at 80 columns, and runs it only with --yes', async () => {
     await slash('/compute setup install')
-    await tui.waitFor(wrapped('--accept-source-agreements'))
+    // Without the fleet list, which stands left of each wrapped line.
+    await tui.waitFor((frame) => wrapped('--accept-source-agreements')(frame.replace(/^[^│\n]*│/gm, '')))
     await tui.waitFor('Repeat with --yes to confirm.')
     expect(output()).toContain(INSTALL)
     expect(writes).toEqual([])

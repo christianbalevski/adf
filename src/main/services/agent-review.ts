@@ -9,7 +9,8 @@ import type {
 } from '../../shared/types/ipc.types'
 import { activeTargetIds, registeredEndpoint } from '../../shared/utils/compute-targets'
 import { pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
-import { processVariables, serverCommand, serverVariables } from '../../shared/utils/review-mcp'
+import { HOST_BINDING_OFF, processVariables, serverCommand, serverVariables } from '../../shared/utils/review-mcp'
+import { isHostProcess, listHostBindings } from '../../shared/utils/host-stream-bindings'
 import { quotedShort } from '../../shared/utils/compute-target'
 import { fileText, shownPath } from '../../shared/utils/review-text'
 import { buildComputeCapabilities } from '../tools/built-in/compute-capabilities'
@@ -167,14 +168,12 @@ function effectiveServers(config: AgentConfig, registrations: unknown): Reviewed
 
 const variables = (env: HostProgramVariable[]): { env?: HostProgramVariable[] } => env.length > 0 ? { env } : {}
 
-/** The declared stream bindings that start a program on this computer. Of repeated IDs the first one runs. */
+/** The declared stream bindings that ask to start a program on this computer. */
 function hostBindings(config: AgentConfig): NonNullable<AgentConfigSummary['hostBindings']> {
   if (!config.stream_bind?.host_process_bind) return []
-  return (config.stream_bindings ?? [])
-    .filter((binding, i, all) => all.findIndex((other) => other.id === binding.id) === i)
-    .flatMap(({ id, a, b }) => [a, b].flatMap((end) => end?.kind === 'process' && end.isolation === 'host' && Array.isArray(end.command) ? [{
-      id, command: end.command, ...(end.cwd ? { cwd: String(end.cwd) } : {}), ...variables(processVariables(end.env)),
-    }] : []))
+  return listHostBindings(config).flatMap(({ id, request: { a, b } }) => [a, b].filter(isHostProcess).map((end) => ({
+    id, command: end.command, ...(end.cwd ? { cwd: end.cwd } : {}), ...variables(processVariables(end.env)),
+  })))
 }
 
 /** Where the runtime would run this server. */
@@ -220,7 +219,7 @@ function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: R
     }
   }
   if (config.stream_bind?.host_process_bind) {
-    targets.push({ name: 'host', kind: 'host', status: 'available', detail: 'Programs on this computer through stream_bind. This file turns it on, and the host access settings do not block it' })
+    targets.push({ name: 'host', kind: 'host', status: 'available', detail: `Programs through stream_bind. The file only asks for them: each one is ${HOST_BINDING_OFF}, also when host access is on` })
   }
 
   if (config.stream_bind?.container_shared_bind) {

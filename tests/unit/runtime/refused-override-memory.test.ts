@@ -224,6 +224,13 @@ describe('the owner writes', () => {
     expect(await turn([write('a')], { by: 'owner', deny })).toEqual(['a'])
   })
 
+  it('with a refusal: another `_reason` does not make it another call', async () => {
+    const { turn } = await live()
+    const deny: Deny = (id, executor) => executor.resolveApproval(id, false, 'use b')
+    const because = (content: string, _reason: string) => ({ name: 'fs_write', input: { ...write(content).input, _reason } })
+    expect(await turn([because('a', 'one'), because('a', 'two'), write('a'), because('b', 'two')], { deny })).toEqual(['a', 'b'])
+  })
+
   it('a refusal without a text, or by code or a timeout, is no message', async () => {
     const { agent, turn } = await live()
     for (const deny of [plainNo, (id, executor) => executor.resolveApproval(id, false, '  '),

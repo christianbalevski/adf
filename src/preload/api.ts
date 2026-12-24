@@ -237,6 +237,10 @@ export interface AdfApi {
   /** Whole-window zoom (1 = 100%). Menu zoomIn/zoomOut layer on top of it. */
   setZoomFactor: (factor: number) => void
 
+  // Stream bindings that run a program on the runtime's computer
+  listHostBindings: (args?: { agent?: string; environment?: boolean }) => Promise<import('../shared/types/host-bindings.types').HostBindingList>
+  setHostBinding: (change: import('../shared/types/host-bindings.types').HostBindingChange) => Promise<{ success: boolean; error?: string }>
+
   // Compute environment
   computeStatus: () => Promise<{ privateByDefault?: boolean; status: string; activeAgents: string[]; error?: string }>
   computeInit: () => Promise<{ success: boolean; error?: string }>

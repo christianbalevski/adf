@@ -8,9 +8,11 @@ import { formatAgo, formatClock } from '../../ui/text'
 import { blank, heading, plain, valueLines, type Line, type Tone } from './format'
 import { alwaysBlocked, taskLines } from '../chat/approvals'
 import * as approvalTextNs from '../../../../shared/utils/approval-text'
+import * as hostStreamNs from '../../../../shared/utils/host-stream-bindings'
 import { cjs } from '../../interop'
 
-const { approvalQuestion } = cjs(approvalTextNs)
+const { approvalQuestion, approvalText } = cjs(approvalTextNs)
+const { withoutSecretEnv } = cjs(hostStreamNs)
 
 export const TASK_FILTERS = ['pending', 'active', 'all'] as const
 export type TaskFilter = typeof TASK_FILTERS[number]
@@ -135,7 +137,8 @@ export function taskDetailLines(task: TaskListEntry, now = Date.now(), width = 1
   if (task.requires_authorization) out.push(row('authorized', 'required: only authorized code may resolve it', 'warn'))
   if (task.executor_managed) out.push(row('executor', 'a loop is waiting on this call', 'muted'))
   if (task.approval_meta && !waits) {
-    const { reason, text } = approvalQuestion(task.approval_meta)
+    const { reason } = approvalQuestion(task.approval_meta)
+    const text = approvalText(task.approval_meta)
     const why = reason === 'protection' ? 'protection override' : reason === 'restricted' ? 'restricted tool (needs your approval)' : reason ?? '-'
     out.push(row('approval', text ? `${why}: ${text}` : why))
   }
@@ -146,7 +149,11 @@ export function taskDetailLines(task: TaskListEntry, now = Date.now(), width = 1
   const outcome = resolutionText(task)
   if (outcome) out.push(row('resolution', outcome, statusTone(task.status)))
   if (waits) out.push(blank(), heading('Asks for approval'), ...taskLines(task, width).map(text => plain(text)))
-  else out.push(blank(), heading('Arguments'), ...valueLines(parseTaskArgs(task.args), true))
+  else {
+    // Environment values of a program can be secrets.
+    const args = parseTaskArgs(task.args)
+    out.push(blank(), heading('Arguments'), ...valueLines(task.tool === 'stream_bind' ? withoutSecretEnv(args) : args, true))
+  }
   if (task.result !== undefined && task.result !== null) {
     out.push(blank(), heading('Result'))
     const parsed = parseMaybeJson(task.result)

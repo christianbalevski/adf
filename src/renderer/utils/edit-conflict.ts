@@ -3,6 +3,8 @@ import { useAgentStore } from '../stores/agent.store'
 import { describeWriter, type ResourceConflict, type ResourceWriter } from '../../shared/types/resource-revision.types'
 import { reportFailure } from '../stores/failure-notices.store'
 import { openApi } from './runtime-api'
+import { unsavedDrafts } from '../hooks/useDraft'
+import { agentIsSettled, captureAgentView, isCurrentAgentView } from './agent-view'
 
 /**
  * W3-F: saving over the revision an editor last saw, and what the editor does
@@ -111,7 +113,8 @@ export interface ConfigConflict {
 
 export type ConfigSaveOutcome =
   | { kind: 'saved'; revision?: number; notInEffect?: string }
-  | { kind: 'retry'; baseRevision: number }
+  /** `name`: the agent was renamed meanwhile, and nothing else changed. */
+  | { kind: 'retry'; baseRevision: number; name?: string }
   | { kind: 'conflict'; conflict: ConfigConflict }
 
 /**
@@ -125,6 +128,10 @@ export function classifyConfigSave(answer: SaveAnswer, baseConfig: unknown, sent
   const theirs = conflict.config
   if (theirs != null && configFingerprint(theirs) === configFingerprint(sent)) return { kind: 'saved', revision: conflict.revision }
   if (theirs != null && baseConfig != null && configFingerprint(theirs) === configFingerprint(baseConfig)) return { kind: 'retry', baseRevision: conflict.revision }
+  const [their, base, mine] = [theirs, baseConfig, sent] as Array<{ name?: string } | null | undefined>
+  if (their?.name && base && mine?.name === base.name && configFingerprint({ ...their, name: base.name }) === configFingerprint(base)) {
+    return { kind: 'retry', baseRevision: conflict.revision, name: their.name }
+  }
   return { kind: 'conflict', conflict: { theirs: theirs ?? null, revision: conflict.revision, writer: conflict.writer } }
 }
 
@@ -143,8 +150,8 @@ export function stableJson(value: unknown): string {
 }
 
 /**
- * Close or agent switch over unsaved text under a "changed elsewhere"
- * notice: ask before it goes. `paths`: the tabs being closed; without it,
+ * Close or agent switch over unsaved text (under a "changed elsewhere"
+ * notice, or in a panel's fields and not savable): ask before it goes. `paths`: the tabs being closed; without it,
  * every conflicted tab and the config panel's version (an agent switch).
  * True: go ahead (the user discarded, or nothing was at stake). The
  * recovery copies go with the conflicts (edit-recovery.ts).
@@ -155,10 +162,15 @@ export function confirmDiscardConflicts(
 ): boolean {
   const names = useEditorTabsStore.getState().tabs.filter((t) => t.conflict && (!paths || paths.includes(t.path))).map((t) => t.path)
   if (!paths && useAgentStore.getState().configConflict) names.push('the config')
-  if (names.length === 0) return true
-  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`
-  const them = names.length === 1 ? 'it' : 'them'
-  return confirm(`Discard your unsaved changes to ${list}?\n\nSomeone else changed ${them} while you were editing. OK discards your version. Cancel keeps ${them} open.`)
+  const listOf = (items: string[]) => items.length === 1 ? items[0] : `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}`
+  const themOf = (items: string[]) => items.length === 1 ? 'it' : 'them'
+  const drafts = paths ? null : unsavedDrafts()
+  const all = [...names, ...drafts?.names ?? []]
+  if (all.length === 0) return true
+  const changed = names.length === 0 ? '' : `Someone else changed ${names.length === all.length ? themOf(names) : listOf(names)} while you were editing. `
+  const ok = confirm(`Discard your unsaved changes to ${listOf(all)}?\n\n${changed}OK discards your version. Cancel keeps ${themOf(all)} open.`)
+  if (ok) drafts?.discard()
+  return ok
 }
 
 /**
@@ -174,9 +186,12 @@ export function confirmDiscardConflicts(
 export async function changeAgentConfig<C extends object>(change: (config: C) => C): Promise<C | null> {
   const api = openApi()
   if (!api?.getAgentConfigWithRevision) return null
+  // Neither call names the agent: the one that is open now stays the one that is changed.
+  const view = captureAgentView()
   for (let attempt = 0; attempt < 3; attempt++) {
     const read = await api.getAgentConfigWithRevision()
     if (!read?.config) return null
+    if (!agentIsSettled('Settings', view)) return null
     const updated = change(read.config as unknown as C)
     const saved = await api.setAgentConfig(updated, read.revision !== undefined ? { baseRevision: read.revision } : undefined)
     if (saved?.conflict) {
@@ -185,6 +200,7 @@ export async function changeAgentConfig<C extends object>(change: (config: C) =>
     }
     if (saved && saved.success === false) return null
     if (saved?.notInEffect) reportFailure(saved.notInEffect)
+    if (!isCurrentAgentView(view)) return updated
     const store = useAgentStore.getState()
     store.setConfig(updated as never)
     if (saved?.revision !== undefined) store.setConfigRevision(saved.revision)

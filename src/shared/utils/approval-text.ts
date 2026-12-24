@@ -5,6 +5,7 @@
  * view that shows all rows, and approves there after the last one was on
  * screen, if `complete`.
  */
+import { withoutSecretEnv, type HostBindingDetail } from './host-stream-bindings'
 import { writeOut } from './review-text'
 
 export interface ApprovalQuestion {
@@ -31,10 +32,21 @@ export function approvalQuestion(meta: unknown): ApprovalQuestion {
   return { ...(typeof reason === 'string' ? { reason } : {}), ...(text ? { text } : {}) }
 }
 
+/**
+ * The question as rows. Only the one about a program for the owner's computer
+ * has several: the daemon writes its lines, with the agent's text quoted
+ * (describeHostBinding), so a line break in it is never the agent's.
+ */
+function questionRows(meta: unknown, text: string): ApprovalRow[] {
+  if (typeof meta === 'string') try { meta = JSON.parse(meta) } catch { /* no protection */ }
+  const kind = (meta as { protection?: { kind?: unknown } | null } | null | undefined)?.protection?.kind
+  return (kind === 'host_process' ? text.split('\n') : [text]).map((part, i) => ({ indent: i === 0 ? 0 : 2, text: line(part) }))
+}
+
 /** The text of `approvalQuestion` alone, on one line, for a title. */
 export function approvalText(meta: unknown): string | undefined {
   const { text } = approvalQuestion(meta)
-  return text === undefined ? undefined : line(text)
+  return text === undefined ? undefined : questionRows(meta, text).map((row) => row.text).join(' · ')
 }
 
 /** One line of the text. `indent` is in characters. */
@@ -83,6 +95,7 @@ function readArguments(args: unknown): { args: unknown } | { missing: string; ar
 /**
  * The complete text of a pending call.
  * `args` is the input or its JSON. `missing` says why the surface does not have all of it.
+ * Of a stream_bind, environment values that look like a secret are replaced by their length.
  */
 export function approvalView({ tool, args: raw, meta, missing: known }: { tool: string; args: unknown; meta: unknown; missing?: string }): ApprovalView {
   const { reason, text } = approvalQuestion(meta)
@@ -92,11 +105,12 @@ export function approvalView({ tool, args: raw, meta, missing: known }: { tool: 
     ?? (reason === 'restricted' ? 'This tool is restricted: it needs your approval.'
       : reason === 'protection' ? 'This call changes something protected. The daemon does not say what.'
         : 'The daemon does not say why this call waits.')
-  const { args } = read
+  // A part of a stream_bind is not shown: a secret in it cannot be found.
+  const args = tool !== 'stream_bind' ? read.args : 'missing' in read ? undefined : withoutSecretEnv(read.args)
   const entries = args && typeof args === 'object' && !Array.isArray(args) ? Object.entries(args).filter(([, value]) => value !== undefined) : null
   const place = (key: string) => key === '_reason' ? FIRST.length + 1 : FIRST.includes(key) ? FIRST.indexOf(key) : FIRST.length
   const rows = [
-    { indent: 0, text: line(question) },
+    ...questionRows(meta, question),
     { indent: 0, text: `Tool: ${line(tool)}` },
     ...(entries
       ? entries.sort(([a], [b]) => place(a) - place(b)).flatMap(([key, value]) => argumentRows(key, value))
@@ -106,6 +120,11 @@ export function approvalView({ tool, args: raw, meta, missing: known }: { tool: 
   ]
   // The daemon puts this sign where it shortened a text. So did older ones.
   return { ...(reason ? { reason } : {}), rows, cut: missing !== undefined || question.includes('…'), complete: missing === undefined, ...(missing ? { missing } : {}) }
+}
+
+/** The complete text of a declared host binding, for its switch: the same rule as for a call. Its details are never shortened. */
+export function hostBindingView(details: HostBindingDetail[]): ApprovalView {
+  return { rows: details.map(({ label, value }) => ({ indent: 0, text: line(`${label}: ${value}`) })), cut: false, complete: true }
 }
 
 /** Never less than what a terminal uses: only characters below U+1100 are surely one cell wide. */
@@ -136,6 +155,11 @@ export function wrapRows(rows: ApprovalRow[], width: number): string[] {
     out.push(current)
   }
   return out
+}
+
+/** Lines of a text on lines of at most `width` cells. Each keeps its indent, and its rest is indented more. */
+export function wrapText(text: string, width: number): string[] {
+  return wrapRows(text.split('\n').map((part) => ({ indent: part.search(/[^ ]|$/), text: part.trimStart() })), width)
 }
 
 /** Whether a surface of this size shows the whole text, so that it may approve directly. */

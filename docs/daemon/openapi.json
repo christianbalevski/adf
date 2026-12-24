@@ -10889,7 +10889,7 @@
           "Settings"
         ],
         "summary": "Merge settings values",
-        "description": "Never writable here (403, no `code`): ownerMnemonic, runtimePrivateKey, runtimeEncPrivateKey, mcpOauthCredentials, trustedDaemonEncKeys, ownerDid, ownerEncPublicKey, runtimeDid, runtimeEncPublicKey, runtimeDelegation, legacyOwnerDids, legacyRuntimeDids, daemonRuntimeDid, daemonRuntimeDelegation, ownerDidSeedDerived. The owner identity changes only through /identity. A providers[].apiKey of `__redacted__` keeps the stored key only when the entry's `type` and `baseUrl` are unchanged; on an entry whose address or type changed it is refused with 400 `api_key_required` (enter the key again), so the stored key is never sent to a new endpoint. While the daemon secret store is locked, a change to a secret-store entry's address, type or key storage, its removal, and a new API key for it are refused with 409 `secret_store_locked` (its stored key can be neither saved nor removed until the store is unlocked). On reads, a providers[] entry whose stored key is not there carries `apiKeyStatus` (`missing` or `unavailable`); it is dropped when sent back.",
+        "description": "Never writable here (403, no `code`): ownerMnemonic, runtimePrivateKey, runtimeEncPrivateKey, mcpOauthCredentials, trustedDaemonEncKeys, ownerDid, ownerEncPublicKey, runtimeDid, runtimeEncPublicKey, runtimeDelegation, legacyOwnerDids, legacyRuntimeDids, daemonRuntimeDid, daemonRuntimeDelegation, ownerDidSeedDerived, hostStreamBindings. The owner identity changes only through /identity, host bindings only through /host-bindings. A providers[].apiKey of `__redacted__` keeps the stored key only when the entry's `type` and `baseUrl` are unchanged; on an entry whose address or type changed it is refused with 400 `api_key_required` (enter the key again), so the stored key is never sent to a new endpoint. While the daemon secret store is locked, a change to a secret-store entry's address, type or key storage, its removal, and a new API key for it are refused with 409 `secret_store_locked` (its stored key can be neither saved nor removed until the store is unlocked). On reads, a providers[] entry whose stored key is not there carries `apiKeyStatus` (`missing` or `unavailable`); it is dropped when sent back.",
         "operationId": "patchSettings",
         "requestBody": {
           "required": true,
@@ -10976,7 +10976,7 @@
           "Settings"
         ],
         "summary": "Write one setting",
-        "description": "Never writable here (403, no `code`): ownerMnemonic, runtimePrivateKey, runtimeEncPrivateKey, mcpOauthCredentials, trustedDaemonEncKeys, ownerDid, ownerEncPublicKey, runtimeDid, runtimeEncPublicKey, runtimeDelegation, legacyOwnerDids, legacyRuntimeDids, daemonRuntimeDid, daemonRuntimeDelegation, ownerDidSeedDerived. The owner identity changes only through /identity. A providers[].apiKey of `__redacted__` keeps the stored key only when the entry's `type` and `baseUrl` are unchanged; on an entry whose address or type changed it is refused with 400 `api_key_required` (enter the key again), so the stored key is never sent to a new endpoint. While the daemon secret store is locked, a change to a secret-store entry's address, type or key storage, its removal, and a new API key for it are refused with 409 `secret_store_locked` (its stored key can be neither saved nor removed until the store is unlocked). On reads, a providers[] entry whose stored key is not there carries `apiKeyStatus` (`missing` or `unavailable`); it is dropped when sent back.",
+        "description": "Never writable here (403, no `code`): ownerMnemonic, runtimePrivateKey, runtimeEncPrivateKey, mcpOauthCredentials, trustedDaemonEncKeys, ownerDid, ownerEncPublicKey, runtimeDid, runtimeEncPublicKey, runtimeDelegation, legacyOwnerDids, legacyRuntimeDids, daemonRuntimeDid, daemonRuntimeDelegation, ownerDidSeedDerived, hostStreamBindings. The owner identity changes only through /identity, host bindings only through /host-bindings. A providers[].apiKey of `__redacted__` keeps the stored key only when the entry's `type` and `baseUrl` are unchanged; on an entry whose address or type changed it is refused with 400 `api_key_required` (enter the key again), so the stored key is never sent to a new endpoint. While the daemon secret store is locked, a change to a secret-store entry's address, type or key storage, its removal, and a new API key for it are refused with 409 `secret_store_locked` (its stored key can be neither saved nor removed until the store is unlocked). On reads, a providers[] entry whose stored key is not there carries `apiKeyStatus` (`missing` or `unavailable`); it is dropped when sent back.",
         "operationId": "putSetting",
         "parameters": [
           {
@@ -16244,6 +16244,161 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
+    "/host-bindings": {
+      "get": {
+        "tags": [
+          "Compute"
+        ],
+        "summary": "List stream bindings that run a program on this computer",
+        "description": "Every declared stream binding with a `process` end and `isolation: host`, of running agents, open documents and .adf files in tracked folders. Agent files that could not be read are named in `unchecked`. Damaged entries of any kind are listed with `unreadable`. Names from agent files have control and invisible characters replaced; `details` has them written out and nothing shortened, without environment values whose name looks like a secret. `environment=true` adds all values. A WebSocket URL is shown without credentials, query and fragment.",
+        "operationId": "listHostBindings",
+        "parameters": [
+          {
+            "name": "agent",
+            "in": "query",
+            "required": false,
+            "description": "Only this agent: its id, name or full file path. 409 `ambiguous_agent` when more than one file answers to it; the error lists them",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "environment",
+            "in": "query",
+            "required": false,
+            "description": "`true`: add all environment values as `environment`",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Host bindings",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "bindings",
+                    "unchecked"
+                  ],
+                  "properties": {
+                    "bindings": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/HostBinding"
+                      }
+                    },
+                    "unchecked": {
+                      "type": "array",
+                      "description": "Agent files whose bindings could not be read",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "filePath",
+                          "reason"
+                        ],
+                        "properties": {
+                          "filePath": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Compute"
+        ],
+        "summary": "Allow or stop one host binding",
+        "description": "On: the binding may run on this computer until its content changes; it starts at once when the agent runs. `revision` must be the one the list showed, so that a binding that changed since is refused with 409 `binding_changed` (the answer carries it as `binding`). 409 `not_checkable`: a WebSocket connection or program it names is not there, or it sets an environment variable that can decide which code runs. A binding that changed stays off, also when the change is taken back. Off: it and the programs it started stop at once. The choice is saved in the runtime's settings under `hostStreamBindings`, which the settings routes neither show nor write. It applies to this agent id at this file path: a copy of the file has none.",
+        "operationId": "setHostBinding",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HostBindingChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The binding after the change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "binding"
+                  ],
+                  "properties": {
+                    "binding": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/HostBinding"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "The binding as it is now; null when it is no longer declared"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
           },
           "503": {
             "$ref": "#/components/responses/Unavailable"
@@ -31119,6 +31274,137 @@
         "properties": {
           "discarded": {
             "type": "boolean"
+          }
+        }
+      },
+      "HostBinding": {
+        "type": "object",
+        "required": [
+          "agentId",
+          "agentName",
+          "filePath",
+          "bindingId",
+          "allowed",
+          "changed",
+          "requested",
+          "status",
+          "details",
+          "revision"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "agentName": {
+            "type": "string"
+          },
+          "filePath": {
+            "type": "string"
+          },
+          "bindingId": {
+            "type": "string",
+            "description": "The id in the agent file; for an unreadable entry without one, its place in the list"
+          },
+          "unreadable": {
+            "type": "boolean",
+            "description": "Only when true: the entry is damaged, `reason` says how. It never runs and cannot be allowed"
+          },
+          "allowed": {
+            "type": "boolean",
+            "description": "The owner allowed exactly this binding on this computer"
+          },
+          "changed": {
+            "type": "boolean",
+            "description": "It was allowed, and its content changed after that: off until it is allowed again"
+          },
+          "requested": {
+            "type": "boolean",
+            "description": "The agent's `stream_bind.host_process_bind`; without it nothing runs"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "waiting",
+              "ended",
+              "agent_stopped"
+            ]
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why it does not run"
+          },
+          "details": {
+            "type": "array",
+            "description": "Command, program file, folder, environment, warnings, other end, options; whole, with invisible characters written out",
+            "items": {
+              "type": "object",
+              "required": [
+                "label",
+                "value"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "environment": {
+            "type": "array",
+            "description": "Environment names and values, whole, with invisible characters written out; only with `environment=true`",
+            "items": {
+              "type": "object",
+              "required": [
+                "label",
+                "value"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Names this content; needed to allow it. Null when it cannot be checked. New after a daemon restart."
+          }
+        }
+      },
+      "HostBindingChange": {
+        "type": "object",
+        "required": [
+          "agentId",
+          "filePath",
+          "bindingId",
+          "allowed"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "filePath": {
+            "type": "string"
+          },
+          "bindingId": {
+            "type": "string"
+          },
+          "allowed": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "string",
+            "description": "Required to allow"
           }
         }
       },

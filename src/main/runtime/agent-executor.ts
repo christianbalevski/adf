@@ -18,8 +18,9 @@ import type { ContentBlock, LLMMessage } from '../../shared/types/provider.types
 import type { AgentExecutionEvent, ApprovalEndedBy, ApprovalMeta, ContextBreakdown, ContextBreakdownFileEntry, SystemPromptParts, ToolCallResultTargets } from '../../shared/types/ipc.types'
 import { deriveToolTargetPaths } from '../../shared/utils/document-target'
 import { withProtectionOverride, type ToolProviderFormat, type ToolResult, type ProtectionDenial } from '../../shared/types/tool.types'
+import { withoutSecretEnv } from '../../shared/utils/host-stream-bindings'
 import type { SystemScopeHandler } from './system-scope-handler'
-import { ALREADY_REFUSED, isRefused, noteRefusal, ownerWrote, refusalAdvice } from './owner-refusals'
+import { ALREADY_REFUSED, isRefused, noteHostProgramRefusal, noteRefusal, ownerWrote, refusalAdvice } from './owner-refusals'
 import { PreLlmHookError, PreLlmHookRunner, preLlmHookApplies, type PreLlmHookRequest } from './pre-llm-hook'
 import {
   type AdfEventDispatch, type AdfBatchDispatch,
@@ -94,6 +95,9 @@ function storedApprovalMeta(meta: ApprovalMeta): string {
   const { reason, protection, description } = meta
   return JSON.stringify({ reason, ...(protection ? { protection } : {}), ...(description ? { description } : {}) } satisfies TaskApprovalMeta)
 }
+
+/** A gated call as the owner's question shows it: no runtime flags, and no secret-like environment values of a stream_bind process. */
+const shownInput = (input: unknown): unknown => withoutSecretEnv(stripInternalToolFlags(input))
 
 /** True when a dispatch carries an owner-sourced inbox message (fleet map / chat rails). */
 function isOwnerInboxDispatch(dispatch: AdfEventDispatch | AdfBatchDispatch): boolean {
@@ -1204,8 +1208,9 @@ export class AgentExecutor extends EventEmitter {
       agentName: this.config.name,
       loop: this.approvalLoopName(),
       toolName: entry.name,
-      preview: summarizeApprovalArgs(entry.input),
-      input: entry.input,
+      // The agent's own `_reason` must not stand in for what would run.
+      preview: entry.meta.protection?.kind === 'host_process' ? 'Start a program on this computer' : summarizeApprovalArgs(entry.input),
+      input: shownInput(entry.input),
       reason: entry.meta.reason,
       protection: entry.meta.protection,
       description: entry.meta.description,
@@ -1365,7 +1370,7 @@ export class AgentExecutor extends EventEmitter {
         reason: 'protection',
         protection,
         canAlwaysApprove: false,
-        alwaysApproveBlockedReason: `Target is locked (${protection.level})`
+        alwaysApproveBlockedReason: protection.kind === 'host_process' ? 'Each start on this computer is approved on its own' : `Target is locked (${protection.level})`
       }
     }
     if (authorizedCodeIn(name, input, this.session.getWorkspace()) !== null) {
@@ -1722,7 +1727,7 @@ export class AgentExecutor extends EventEmitter {
     if (opts?.setAwaitingState !== false) this.setState('awaiting_approval')
     this.emitEvent({
       type: 'tool_approval_request',
-      payload: { requestId: taskId, taskId, name, input, ...approvalMeta },
+      payload: { requestId: taskId, taskId, name, input: shownInput(input), ...approvalMeta },
       timestamp: Date.now()
     })
     this.emitRuntimeEvent('hil.requested', {
@@ -1730,7 +1735,7 @@ export class AgentExecutor extends EventEmitter {
       task_id: taskId,
       tool: name,
       reason: opts?.umbilicalReason ?? approvalMeta.reason,
-      input: stripInternalToolFlags(input),
+      input: shownInput(input),
       ...approvalEventFields(approvalMeta),
     })
 
@@ -1908,6 +1913,7 @@ export class AgentExecutor extends EventEmitter {
       })
       const ownerText = !approved && opts?.byOwner === true && !!feedback?.trim()
       if (ownerText) ownerWrote(this.config.id, 'feedback')
+      if (!approved && opts?.byOwner) noteHostProgramRefusal(this.config.id, pending.meta.protection, ownerText)
       pending.resolve({ approved, modifiedArgs, feedback, ownerText })
       return pending.reportsCompletion === true
     }
@@ -3184,14 +3190,14 @@ export class AgentExecutor extends EventEmitter {
 
               this.emitEvent({
                 type: 'tool_approval_request',
-                payload: { requestId: taskId, taskId, name: toolBlock.name, input: cleanInput, ...asyncMeta },
+                payload: { requestId: taskId, taskId, name: toolBlock.name, input: shownInput(cleanInput), ...asyncMeta },
                 timestamp: Date.now()
               })
               // Registered directly (not via requestHilApproval) — emit the
               // request here so the eventual hil.resolved is not unpaired.
               this.emitRuntimeEvent('hil.requested', {
                 request_id: taskId, task_id: taskId, tool: toolBlock.name,
-                reason: asyncMeta.reason, input: stripInternalToolFlags(cleanInput),
+                reason: asyncMeta.reason, input: shownInput(cleanInput),
                 ...approvalEventFields(asyncMeta),
               })
 
@@ -4377,7 +4383,7 @@ export class AgentExecutor extends EventEmitter {
     )
     this.emitRuntimeEvent('hil.requested', {
       request_id: task.id, task_id: task.id, tool: task.tool,
-      reason: meta.reason, input: stripInternalToolFlags(input),
+      reason: meta.reason, input: shownInput(input),
       ...approvalEventFields(meta),
     })
   }
@@ -4789,12 +4795,12 @@ export class AgentExecutor extends EventEmitter {
         })
         this.emitEvent({
           type: 'tool_approval_request',
-          payload: { requestId: taskId, taskId, name: toolName, input: asked, ...meta },
+          payload: { requestId: taskId, taskId, name: toolName, input: shownInput(asked), ...meta },
           timestamp: Date.now()
         })
         this.emitRuntimeEvent('hil.requested', {
           request_id: taskId, task_id: taskId, tool: toolName,
-          reason: meta.reason, input: stripInternalToolFlags(input),
+          reason: meta.reason, input: shownInput(input),
           ...approvalEventFields(meta),
         })
         return null
