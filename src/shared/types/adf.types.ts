@@ -46,17 +46,30 @@ export interface InboxMessage {
   original_message?: string
 }
 
-/** DOC_GET_INBOX: the newest `limit` messages of `status` (every status when omitted). Without a limit, only the counts. */
-export interface InboxQuery {
-  status?: InboxMessage['status']
+/** Studio list reads. Previews omit large payloads and shorten the body. */
+export interface MailboxQuery {
   limit?: number
+  offset?: number
+  search?: string
+  preview?: boolean
 }
 
-/** DOC_GET_INBOX's answer: the messages asked for, newest first and without `original_message`, and the counts. */
+/** Without a limit, DOC_GET_INBOX returns only counts. */
+export interface InboxQuery extends MailboxQuery {
+  status?: InboxMessage['status']
+}
+
+export interface OutboxQuery extends MailboxQuery {
+  countOnly?: boolean
+  messageId?: string
+}
+
+/** Previews use the badge counts already held by Studio. */
 export interface Inbox {
   version: 1
   messages: InboxMessage[]
-  counts: InboxCounts
+  counts?: InboxCounts
+  hasMore?: boolean
 }
 
 export interface RendererOutboxMessage {

@@ -120,47 +120,23 @@ export function AppShell() {
     saveStoredSize(RIGHT_PANEL_WIDTH_KEY, RIGHT_PANEL_DEFAULT)
   }, [])
 
-  // The inbox counts (the unread badge) and the outbox, read on file open and
-  // on every data-change push.
-  const setInboxCounts = useInboxStore((s) => s.setCounts)
-  const clearInbox = useInboxStore((s) => s.clear)
-  const setOutboxMessages = useInboxStore((s) => s.setOutboxMessages)
-
-  // The open agent's runtime: its inbox and data pushes come from there (multi-runtime.md §4.1).
+  // Only the unread badge needs data with the inbox panel closed.
   const openRuntime = useOpenRuntime()
-
-  const fetchInboxCounts = useCallback(() => {
-    openApi()?.getInbox().then((result) => setInboxCounts(result?.inbox?.counts ?? null))
-      .catch(() => { /* Keep existing counts during a disconnect. */ })
-  }, [setInboxCounts])
-
-  const fetchOutbox = useCallback(() => {
-    openApi()?.getOutbox?.().then((result) => {
-      if (result?.outbox?.messages) {
-        setOutboxMessages(result.outbox.messages)
-      }
-    }).catch(() => { /* Keep the last outbox during a disconnect. */ })
-  }, [setOutboxMessages])
-
-  useEffect(() => {
-    if (!filePath) {
-      clearInbox()
-      return
-    }
-    fetchInboxCounts()
-    fetchOutbox()
-  }, [filePath, openRuntime, clearInbox, fetchInboxCounts, fetchOutbox])
-
-  // Workspace data-change push: any inbox/outbox mutation of the open file
-  // (agent tools, mesh delivery, adapters, lambdas).
   useEffect(() => {
     if (!filePath) return
-    const unsubscribe = openApi()?.onWorkspaceDataChanged?.(({ scope }) => {
-      if (scope === 'inbox') fetchInboxCounts()
-      else if (scope === 'outbox') fetchOutbox()
+    const api = openApi()
+    const { refreshCounts, clear } = useInboxStore.getState()
+    refreshCounts(api)
+    // Workspace data-change push: any inbox mutation of the open file
+    // (agent tools, mesh delivery, adapters, lambdas).
+    const unsubscribe = api?.onWorkspaceDataChanged?.(({ scope }) => {
+      if (scope === 'inbox') refreshCounts(api)
     })
-    return () => unsubscribe?.()
-  }, [filePath, openRuntime, fetchInboxCounts, fetchOutbox])
+    return () => {
+      unsubscribe?.()
+      clear()
+    }
+  }, [filePath, openRuntime])
 
   const meshEnabled = useMeshStore((s) => s.enabled)
   const showLogsPanel = useAppStore((s) => s.showLogsPanel)
