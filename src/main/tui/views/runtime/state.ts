@@ -40,6 +40,8 @@ type Patch = Partial<Omit<RuntimeState, 'events'>> & { events?: Partial<EventFil
 
 function merge(raw: Partial<RuntimeState> | undefined, patch: Patch = {}): RuntimeState {
   const current: RuntimeState = { ...DEFAULT_RUNTIME_STATE, ...raw, events: { ...DEFAULT_RUNTIME_STATE.events, ...raw?.events } }
+  // Command output belongs to the visit that ran the command. Opening any tab shows its page.
+  if (patch.tab !== undefined) current.computeOutput = undefined
   return { ...current, ...patch, events: { ...current.events, ...patch.events } }
 }
 

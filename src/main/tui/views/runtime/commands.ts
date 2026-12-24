@@ -69,7 +69,7 @@ const commands: SlashCommand[] = [
     ...page('compute', 'Compute environments and agent access'),
     args: '[help|list|agents|show|settings|agent|targets|add|test|forget|setup|start|stop|restart|rebuild|remove]',
     async run(ctx) {
-      if (!ctx.args.length) return openRuntime(ctx.actions, ctx.state(), { tab: 'compute', computeOutput: undefined })
+      if (!ctx.args.length) return openRuntime(ctx.actions, ctx.state(), { tab: 'compute' })
       const result = await runCompute(ctx.args, (method, path, body) => {
         const [route, search] = path.split('?')
         return ctx.client.request(method, route, { body, query: Object.fromEntries(new URLSearchParams(search)), timeoutMs: 900_000 })
