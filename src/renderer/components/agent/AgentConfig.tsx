@@ -18,7 +18,7 @@ import type { AgentConfig as AgentConfigType, AdfProviderConfig, StartInState, T
 import { ReasoningLevelSelect, takesReasoningBudget } from './ReasoningLevelSelect'
 import { useProviderModels } from '../../hooks/useProviderModels'
 import { buildMcpServerConfigFromRegistration } from '../../../shared/utils/mcp-config'
-import { agentServerPlacement, allowHostPatch, allowHostTip, serverSourceIdentity, type McpLocation, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
+import { usedServerPlacement, allowHostPatch, allowHostTip, serverSourceIdentity, type McpLocation, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
 import { HOST_ACCESS_CONFIRM, useConfirm } from '../common/ConfirmDialog'
 import { writeSettings } from '../settings/settings-save'
 import { Dialog } from '../common/Dialog'
@@ -220,7 +220,10 @@ import { ChannelPicker } from '../adapters/ChannelPicker'
 import { BrandMark } from '../common/BrandMark'
 import { ChannelSetupModal } from '../adapters/ChannelSetupModal'
 import { AgentMcpAddDialog } from '../mcp/AgentMcpAddDialog'
-import { addRuntimeMcpServer, registrationFromAgentServer } from '../mcp/runtime-mcp-servers'
+import { addAgentServerToRuntime } from '../mcp/runtime-mcp-servers'
+import { RuntimeCopyNotes } from '../mcp/RuntimeCopyNotes'
+import { shownText } from '../../../shared/utils/review-text'
+import { reportFailure } from '../../stores/failure-notices.store'
 import { useMcpRegistryStore } from '../../stores/mcp-registry.store'
 import { OpenAgentRuntimeProvider } from '../settings/settings-runtime'
 import { AgentProvidersList, AppKeyNotice, ModelIdField, ProviderOptions, runtimeDefaultLabel } from './AgentProviders'
@@ -2756,11 +2759,11 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
 
               return (
                 <div className="mt-2">
-                  <h4 className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400 mb-1">MCP server location<InfoHint tip="Where each MCP server runs: Isolated (this agent's own container, when it has one), Shared (the shared container) or Host. Click a location to cycle this agent's choice. Restart the agent to apply." /></h4>
+                  <h4 className="text-[11px] font-medium text-neutral-600 dark:text-neutral-400 mb-1">MCP server location<InfoHint tip="Where each MCP server runs: Isolated (this agent's own container, when it has one), Shared (the shared container) or Host. Click a location to cycle this agent's choice; for a server that is in Settings → MCP servers, change it there. Restart the agent to apply." /></h4>
                   <div className="space-y-1">
                     {(local.mcp?.servers ?? []).map((s) => {
-                      const placement = agentServerPlacement(s, local, runtimeApproval)
-                      const location = placement.runsOn
+                      const placement = usedServerPlacement(s, local, mcpRegistrations, runtimeApproval)
+                      const location = placement.label
                       const colorClass = location === 'Host'
                         ? 'bg-amber-100 dark:bg-amber-900/30 text-amber-700 dark:text-amber-400'
                         : location === 'Isolated'
@@ -2774,11 +2777,16 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                               <button
                                 type="button"
                                 className="rounded px-2 py-0.5 text-[11px] font-medium text-amber-700 hover:bg-amber-100 dark:text-amber-400 dark:hover:bg-amber-900/30"
-                                onClick={() => void allowHost(s)}
+                                onClick={() => void allowHost(placement.used)}
                                 title={allowHostTip(placement.gap)}
                               >Allow</button>
                             )}
-                            <button
+                            {placement.setBy !== 'agent' ? (
+                              <span
+                                className={`text-[11px] px-2 py-0.5 rounded ${colorClass}`}
+                                title={placement.setBy === 'none' ? 'A remote server: ADF connects to its URL.' : `Runs on ${location.toLowerCase()}. Set in Settings → MCP servers.`}
+                              >{location}</span>
+                            ) : <button
                               type="button"
                               className={`text-[11px] px-2 py-0.5 rounded cursor-pointer hover:opacity-80 ${colorClass}`}
                               onClick={() => {
@@ -2797,7 +2805,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                                 : location === 'Host'
                                   ? 'Runs on host: MCP servers on the host is on in Settings → Compute. Click to choose a container.'
                                   : `Chosen: ${placement.choice.toLowerCase()}. Runs on ${location.toLowerCase()} until the host is allowed. Click to change.`}
-                            >{location}</button>
+                            >{location}</button>}
                           </span>
                         </div>
                       )
@@ -2874,10 +2882,20 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
 
           const handleAddToRuntime = async (srv: typeof myServers[0]) => {
             try {
-              await addRuntimeMcpServer(openApi(), registrationFromAgentServer(srv), bundledMcpServers)
-              setRuntimeSettingsEpoch((n) => n + 1)
+              const added = await addAgentServerToRuntime(openApi(), srv, {
+                compute: local.compute,
+                isolatedWorkspace,
+                filePath,
+                bundledServers: bundledMcpServers,
+                confirm: (notes) => confirmHost({
+                  title: `Add ${shownText(srv.name)} to the runtime`,
+                  body: <RuntimeCopyNotes notes={notes} />,
+                  confirmLabel: 'Add to runtime',
+                }),
+              })
+              if (added) setRuntimeSettingsEpoch((n) => n + 1)
             } catch (err) {
-              setSaveStatus({ kind: 'error', error: `${srv.name} was not added to the runtime: ${err instanceof Error ? err.message : String(err)}` })
+              reportFailure(`${shownText(srv.name)} was not added to the runtime`, err)
             }
           }
 

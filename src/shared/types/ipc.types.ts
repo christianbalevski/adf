@@ -174,6 +174,12 @@ export interface McpServerRegistration {
    */
   runLocation?: 'host' | 'shared'
   /**
+   * With runLocation 'shared': an agent that has its own container runs the
+   * server there instead. Set on a server copied from an agent ("Add to
+   * runtime"), which must leave no agent less isolated than it was.
+   */
+  keepsOwnContainer?: boolean
+  /**
    * Whether agents may attach (via mcp_install) this server themselves.
    * Absent = suggested default: true for container/http,
    * false for host (a host server attachable by any autonomous agent is the
