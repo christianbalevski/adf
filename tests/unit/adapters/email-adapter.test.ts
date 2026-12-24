@@ -561,3 +561,31 @@ describe('EmailAdapter body batches', () => {
     await adapter.stop()
   })
 })
+
+describe('EmailAdapter stored source', () => {
+  it('drops the body of a saved attachment only', async () => {
+    const adapter = new EmailAdapter()
+    const ctx = makeCtx()
+    ctx.getConfig().limits = { max_attachment_size: 1000 }
+    ctx.writeAttachment = vi.fn((path: string) => {
+      if (path.endsWith('failed.bin')) throw new Error('disk full')
+      return path.replace('.bin', '-2.bin')
+    })
+    const body = (fill: number, size: number) => Buffer.alloc(size, fill).toString('base64')
+    const part = (name: string, data: string) => [
+      '--B', `Content-Type: application/octet-stream; name=${name}`, 'Content-Transfer-Encoding: base64',
+      `Content-Disposition: attachment; filename=${name}`, '', data
+    ]
+    const source = [
+      'From: Sender <sender@example.com>', 'Subject: Files', 'Content-Type: multipart/mixed; boundary=B', '',
+      '--B', 'Content-Type: text/plain', '', 'Hello body',
+      ...part('failed.bin', body(1, 900)), ...part('large.bin', body(2, 1001)), ...part('saved.bin', body(3, 900)),
+      '--B--', ''
+    ].join('\r\n')
+    globalThis.__emailCatchupMocks.fetchMessages = [{ uid: 7, envelope: {}, source: Buffer.from(source) }]
+    await startAndDrain(adapter, ctx)
+    expect(ctx.ingest.mock.calls[0][0].originalMessage).toBe(source.replace(body(3, 900),
+      '[Attachment body removed. Saved as "imported/email_sender@example.com/saved-2.bin" (application/octet-stream, 900 bytes)]'))
+    await adapter.stop()
+  })
+})

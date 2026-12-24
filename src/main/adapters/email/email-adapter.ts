@@ -10,6 +10,7 @@ import { FORM_CONTENT_TYPE } from '../../../shared/types/form-hints.types'
 import { HTML_CONTENT_TYPE, htmlToPlainText } from '../shared/html-content'
 import { withSetupGuide } from '../shared/error-hints'
 import { describeEmailError } from './email-errors'
+import { buildStoredSource, type SavedAttachment } from './stored-source'
 import { backoffDelay } from '../../utils/backoff'
 import { resolveCatchUpConfig } from '../../../shared/types/channel-adapter.types'
 import type {
@@ -746,6 +747,7 @@ export class EmailAdapter implements ChannelAdapter {
 
     // Download attachments
     const attachments: InboundMessage['attachments'] = []
+    const saved: SavedAttachment[] = []
     const safeSender = senderAddress.replace(/[^a-zA-Z0-9@._-]/g, '_')
 
     for (const att of parsed.attachments || []) {
@@ -776,6 +778,7 @@ export class EmailAdapter implements ChannelAdapter {
           mimeType: att.contentType,
           size: att.size
         })
+        saved.push({ path: savedPath, mimeType: att.contentType, content: att.content })
       } catch (err) {
         // Never drop the email over a failed attachment save — record the
         // attachment without a path (same shape as the oversize case) and
@@ -839,6 +842,9 @@ export class EmailAdapter implements ChannelAdapter {
     const dedupId = parsed.messageId
       || (mailbox ? `${mailbox.uidValidity}:${msg.uid}` : undefined)
 
+    const originalMessage = await buildStoredSource(msg.source, saved)
+    if (!this.ctx) return // stopped meanwhile; the message is still unread
+
     const inbound: InboundMessage = {
       sender: senderAddress,
       senderName: parsed.from?.value?.[0]?.name || undefined,
@@ -867,7 +873,7 @@ export class EmailAdapter implements ChannelAdapter {
         references
       },
       meta,
-      originalMessage: msg.source.toString('utf-8'),
+      originalMessage,
       sentAt: parsed.date ? parsed.date.getTime() : undefined
     }
 

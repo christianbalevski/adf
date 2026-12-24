@@ -41,7 +41,7 @@ The `source_context` field stores platform-specific metadata from the originatin
 - **WhatsApp (linked number):** `chat_id` (JID), `chat_type` (`dm`/`group`), `message_id`, `username` (push name), `sender_jid` (author inside a group), `sender_phone_jid` (phone JID when the sender is addressed by a privacy id), `reply_to_message_id` (quoted message stanza id)
 - **WhatsApp (official agent):** `chat_id` (`user:<id>`), `chat_type` (`dm`), `message_id` (wamid), `username` (profile name), `reply_to_message_id`
 
-The `original_message` field stores the raw platform message before ADF normalization (the full RFC 822 email source, the Telegram/Slack/Discord/WhatsApp message JSON). It is stripped from `msg_read` results by default; pass `include_original: true` to read it when the normalized fields aren't enough.
+The `original_message` field stores the raw platform message before ADF normalization (the RFC 822 email source, the Telegram/Slack/Discord/WhatsApp message JSON). In an email, the body of each attachment that was saved as a file is replaced by a line naming that file. It is stripped from `msg_read` results by default; pass `include_original: true` to read it when the normalized fields aren't enough.
 
 > **Agent-facing quick reference**: the dense contract reference for all of this — addressing, content types, form render contracts, answer flow — is [channels.md](channels.md). This guide is the narrative/setup documentation.
 
@@ -849,7 +849,7 @@ The adapter can be configured per-agent. The `config` object is optional — wit
 - Dedup via IMAP `\Seen` flag — processed messages are not re-fetched
 - Policy filtering: `dm` mode with `all`, `allowlist`, or `none` (email has no group concept)
 - `source_context` captures `message_id`, `to`, `cc`, `in_reply_to`, `references` for reply routing
-- `original_message` stores the raw RFC 822 email source for forensic access
+- `original_message` stores the raw RFC 822 email source: all headers, the text and HTML parts, and attachments that were not saved. The body of each attachment that was saved as a file is replaced by a line with its path, type and size. Signed and encrypted parts are kept whole.
 
 **Outbound features:**
 
