@@ -380,6 +380,17 @@ body,
   background-image: conic-gradient(#3f3f46 25%, #27272a 0 50%, #3f3f46 0 75%, #27272a 0);
 }
 
+/* The last agent's pulsing status dot can extend below the row and toggle
+   the Running list's scrollbar on every beat, shifting all its controls. */
+[data-sidebar-agent-row] {
+  overflow-y: clip;
+}
+
+/* Fit the 2px keyboard focus outline inside the row's 3px padding. */
+[data-sidebar-agent-row] button:focus-visible {
+  outline-offset: 1px;
+}
+
 /* Sidebar tree: one continuous indent guide per open folder, drawn on the
    children container so it never gaps between rows. The guide of the
    innermost hovered folder (or the one holding the open agent) brightens. */
