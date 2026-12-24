@@ -63,7 +63,7 @@ interface DropCounter {
 interface EndpointContext {
   binding_id: string
   drops: DropCounter
-  /** Throws when this bind may no longer open. Call it after every wait. */
+  /** Throws when this bind may no longer open. Call it before starting anything that has to be stopped again. */
   assertMayOpen: () => void
 }
 

@@ -413,6 +413,8 @@ describe('stream bindings follow config saves', () => {
   for (const waitsIn of ['ensureRunning', 'registerAgent'] as const) {
     for (const [change, starts] of [
       ['none', ['source', 'sink']],
+      ['unrelated permission', ['source', 'sink']],
+      ['permission revoked and given back', ['source', 'sink']],
       ['edited declaration', ['new source', 'sink']],
       ['revoked permission', []],
       ['removed declaration', []],
@@ -426,6 +428,10 @@ describe('stream bindings follow config saves', () => {
         if (change === 'edited declaration') {
           env.save({ stream_bindings: [{ id: 'd', a: containerProc('new source'), b: containerProc('sink') }] })
           await podman.waiting(2)
+        } else if (change === 'unrelated permission') env.save({ stream_bind: { container_shared_bind: true, host_process_bind: true } })
+        else if (change === 'permission revoked and given back') {
+          env.save({ stream_bind: {} })
+          env.save({ stream_bind: { container_shared_bind: true } })
         } else if (change === 'revoked permission') env.save({ stream_bind: {} })
         else if (change === 'removed declaration') env.save({ stream_bindings: [] })
         else if (change === 'agent stop') env.manager.stopAll()
