@@ -8,6 +8,9 @@ on:
       - src/main/services/firecracker.ts
       - src/main/services/agent-network.ts
       - src/main/services/network-relay.ts
+      - src/main/services/network-guest.ts
+      - src/main/services/podman-image.ts
+      - src/main/services/isolated-compute.ts
       - src/shared/utils/agent-network.ts
       - src/renderer/components/settings/AgentNetworkEditor.tsx
       - src/main/services/compute-*.ts
