@@ -119,9 +119,9 @@ describe('copy archive round trip', () => {
     const src = join(dir, 'src')
     mkdirSync(src)
     for (const name of ['a', 'b', 'c']) writeFileSync(join(src, name), '12345')
-    await expect(listForCopy(src, '', { bytes: 1024, entries: 2 })).rejects.toThrow('more than 2 files and folders')
-    await expect(listForCopy(src, '', { bytes: 14, entries: 9 })).rejects.toThrow('larger than the limit')
-    await expect(listForCopy(src, '', { bytes: 15, entries: 3 })).resolves.toMatchObject({ directory: true })
+    await expect(listForCopy(src, '', { limits: { bytes: 1024, entries: 2 } })).rejects.toThrow('more than 2 files and folders')
+    await expect(listForCopy(src, '', { limits: { bytes: 14, entries: 9 } })).rejects.toThrow('larger than the limit')
+    await expect(listForCopy(src, '', { limits: { bytes: 15, entries: 3 } })).resolves.toMatchObject({ directory: true })
     expect(COPY_LIMITS).toEqual({ bytes: 268_435_456, entries: 10_000 })
   })
 
@@ -155,22 +155,87 @@ describe('unpacking other writers', () => {
   })
 
   // bsdtar on Windows writes and reads names in the console code page.
-  const tar = spawnSync('tar', ['--version']).status === 0 && process.platform !== 'win32'
+  const tar = spawnSync('tar', ['--version'], { windowsHide: true }).status === 0 && process.platform !== 'win32'
   it.skipIf(!tar)('exchanges archives with the installed tar', async () => {
     const src = join(dir, 'src')
     mkdirSync(join(src, 'ünï/empty'), { recursive: true })
     mkdirSync(join(src, 'long-directory-name/'.repeat(8)), { recursive: true })
     writeFileSync(join(src, LONG), 'long')
-    const made = spawnSync('tar', ['-cf', '-', '-C', dir, './src'], { env: { ...process.env, COPYFILE_DISABLE: '1' } })
+    const made = spawnSync('tar', ['-cf', '-', '-C', dir, './src'], { env: { ...process.env, COPYFILE_DISABLE: '1' }, windowsHide: true })
     await unpack(made.stdout, true)
     expect(readFileSync(join(out(), LONG), 'utf8')).toBe('long')
     expect(existsSync(join(out(), 'ünï/empty'))).toBe(true)
 
     mkdirSync(join(dir, 'theirs'))
     const input = await collect(packTar((await listForCopy(src, '')).items))
-    expect(spawnSync('tar', ['-xf', '-', '-C', join(dir, 'theirs')], { input }).status).toBe(0)
+    expect(spawnSync('tar', ['-xf', '-', '-C', join(dir, 'theirs')], { input, windowsHide: true }).status).toBe(0)
     expect(readFileSync(join(dir, 'theirs', LONG), 'utf8')).toBe('long')
     expect(existsSync(join(dir, 'theirs/ünï/empty'))).toBe(true)
+  })
+})
+
+describe('sparse files', () => {
+  /** Pax sparse format 1.0, as bsdtar writes it. */
+  function sparse(name: string, realSize: number, map: Array<[number, number]>, data: string, mapText?: string): Buffer {
+    const lines = mapText ?? `${map.length}\n${map.map(([at, length]) => `${at}\n${length}\n`).join('')}`
+    const padded = Buffer.alloc(Math.ceil(lines.length / 512) * 512)
+    padded.write(lines)
+    const records = [['major', '1'], ['minor', '0'], ['name', name], ['realsize', String(realSize)]]
+      .map(([key, value]) => pax(`GNU.sparse.${key}`, value))
+      .map((block) => block.subarray(512, 512 + parseInt(block.toString('latin1', 124, 135), 8)))
+    return Buffer.concat([
+      entry({ type: 'x', body: Buffer.concat(records) }),
+      entry({ name: 'GNUSparseFile.0/x', body: Buffer.concat([padded, Buffer.from(data)]) }),
+    ])
+  }
+
+  it('restores the holes', async () => {
+    const report = await unpack(archive(
+      sparse('d/holes', 3000, [[0, 3], [1000, 4], [3000, 0]], 'abcdefg'), sparse('empty', 0, [], ''), sparse('all-hole', 2_000_000, [], ''),
+      entry({ name: 'after', body: 'ok' }),
+    ))
+    expect(report.skippedCount).toBe(0)
+    const holes = Buffer.alloc(3000)
+    holes.write('abc')
+    holes.write('defg', 1000)
+    expect(readFileSync(join(out(), 'd/holes')).equals(holes)).toBe(true)
+    expect(statSync(join(out(), 'empty')).size).toBe(0)
+    expect(readFileSync(join(out(), 'all-hole')).equals(Buffer.alloc(2_000_000))).toBe(true)
+    expect(readFileSync(join(out(), 'after'), 'utf8')).toBe('ok')
+  })
+
+  it.each<[string, Buffer]>([
+    ['overlapping parts', sparse('f', 100, [[0, 5], [4, 5]], '0123456789')],
+    ['parts out of order', sparse('f', 100, [[50, 5], [0, 5]], '0123456789')],
+    ['a part beyond the end', sparse('f', 100, [[98, 5]], '01234')],
+    ['less data than the map says', sparse('f', 100, [[0, 5]], '012')],
+    ['more data than the map says', sparse('f', 100, [[0, 5]], '01234567')],
+    ['a map without an end', sparse('f', 100, [], '', '999999\n0\n0\n')],
+    ['a map that is not a number', sparse('f', 100, [], '', '1\n-1\n5\n')],
+    ['an empty number', sparse('f', 100, [], '', '1\n\n5\n')],
+  ])('refuses %s', async (_, bad) => {
+    await expect(unpack(archive(bad))).rejects.toThrow('bad sparse map')
+    expect(existsSync(out())).toBe(false)
+  })
+
+  it('counts the real size against the limit before it writes', async () => {
+    await expect(unpack(archive(sparse('f', COPY_LIMITS.bytes + 1, [[0, 1]], 'x')))).rejects.toThrow('limit of 256 MiB')
+    await expect(unpack(archive(sparse('../f', 1, [[0, 1]], 'x')))).rejects.toThrow('cannot be stored safely')
+    expect(existsSync(out())).toBe(false)
+  })
+
+  it('skips and reports the older formats', async () => {
+    const longMap = entry({ name: 'long-map', type: 'S', body: 'data' })
+    longMap[482] = 1
+    longMap.write((longMap.subarray(0, 512).reduce((a, b, i) => a + (i >= 148 && i < 156 ? 32 : b), 0)).toString(8).padStart(6, '0'), 148)
+    const more = Buffer.alloc(1024)
+    more[504] = 1
+    const report = await unpack(archive(
+      entry({ name: 'old-gnu', type: 'S', body: 'd'.repeat(700) }), longMap.subarray(0, 512), more, longMap.subarray(512),
+      pax('GNU.sparse.map', '0,3'), entry({ name: 'pax-0.1', body: 'abc' }), entry({ name: 'after', body: 'ok' }),
+    ))
+    expect(report).toEqual({ skipped: ['old-gnu', 'long-map', 'pax-0.1'], skippedCount: 3 })
+    expect(readdirSync(out())).toEqual(['after'])
   })
 })
 
@@ -325,9 +390,9 @@ describe('unpacking a hostile archive', () => {
     for (const bad of [
       archive(entry({ breakChecksum: true })),
       Buffer.from('Welcome to the server!\n'.repeat(60)),
-      archive(entry({ type: 'S' })), archive(entry({ type: 'V' })),
+      archive(entry({ type: 'V' })),
       archive(entry({ type: '2', body: 'data' })), archive(entry({ name: 'd', type: '5', body: 'data' })),
-      archive(pax('GNU.sparse.major', '1'), entry({})), archive(pax('path', 'x', 'g'), entry({})),
+      archive(pax('GNU.sparse.major', '1'), entry({ type: '5' })), archive(pax('GNU.sparse.major', '1', 'g'), entry({})), archive(pax('path', 'x', 'g'), entry({})),
       archive(entry({ type: 'x', body: '99 path=a\n' }), entry({})), archive(entry({ type: 'x', body: 'junk' }), entry({})),
       archive(pax('size', '-5'), entry({})), archive(entry({ type: 'L', size: 2 * 1024 * 1024 })),
       Buffer.concat([entry({}), Buffer.alloc(512), entry({}), END]),
@@ -335,6 +400,61 @@ describe('unpacking a hostile archive', () => {
       await expect(unpack(bad)).rejects.toThrow('did not send a valid tar archive')
       expect(existsSync(out())).toBe(false)
     }
+  })
+
+  it('refuses a path that is too long or too deep at once', { timeout: 15_000 }, async () => {
+    for (const name of ['d/'.repeat(257), `${'d/'.repeat(9000)}f`, 'n'.repeat(5000), 'd/'.repeat(500_000)]) {
+      await expect(unpack(archive(pax('path', name), entry({})))).rejects.toThrow('too long or too deep')
+      await expect(unpack(archive(pax('path', name), entry({ type: '2' })))).rejects.toThrow('too long or too deep')
+    }
+    expect(existsSync(out())).toBe(false)
+    await unpack(archive(pax('path', `${'d/'.repeat(255)}f`), entry({ body: 'deep' })))
+    expect(readFileSync(join(out(), 'd/'.repeat(255), 'f'), 'utf8')).toBe('deep')
+  })
+
+  it('stops between entries and blocks when aborted, and cleans up', { timeout: 15_000 }, async () => {
+    const stop = new AbortController()
+    const endless = async function* (): AsyncGenerator<Buffer> {
+      for (let i = 0; ; i++) {
+        if (i === 20) stop.abort(new Error('stopped'))
+        yield entry({ name: `d${i}/f`, body: 'x' })
+      }
+    }
+    await expect(unpackTar(endless(), out(), false, { signal: stop.signal })).rejects.toThrow('stopped')
+    expect(existsSync(out())).toBe(false)
+
+    const block = new AbortController()
+    const oneFile = async function* (): AsyncGenerator<Buffer> {
+      yield entry({ name: 'big', size: 100 * 1024 * 1024 }).subarray(0, 512)
+      for (let i = 0; ; i++) {
+        if (i === 5) block.abort(new Error('stopped'))
+        yield Buffer.alloc(64 * 1024)
+      }
+    }
+    await expect(unpackTar(oneFile(), out(), false, { signal: block.signal })).rejects.toThrow('stopped')
+    expect(existsSync(out())).toBe(false)
+
+    mkdirSync(join(dir, 'host'))
+    writeFileSync(join(dir, 'host/f'), Buffer.alloc(1024 * 1024))
+    const { items } = await listForCopy(join(dir, 'host/f'), 'f')
+    const send = new AbortController()
+    const packing = packTar(items, send.signal)
+    await packing.next()
+    send.abort(new Error('stopped'))
+    await expect(packing.next()).rejects.toThrow('stopped')
+    await expect(listForCopy(join(dir, 'host'), '', { signal: send.signal })).rejects.toThrow('stopped')
+  })
+
+  it('shows disguising characters as escapes, and keeps the real name on disk', async () => {
+    const name = 'a\u202egpj.exe'
+    const { skipped } = await unpack(archive(
+      entry({ name, body: 'x' }), entry({ name: `${name}\u009b1m\u2028`, type: '2' }), entry({ name: 'new\nline', type: '2' }),
+    ))
+    expect(readdirSync(out())).toEqual([name])
+    expect(skipped).toEqual(['a\\u202egpj.exe\\u009b1m\\u2028', 'new\\u000aline'])
+    rmSync(out(), { recursive: true })
+    const error = String(await unpack(archive(entry({ name: `../${name}\u0085` }))).catch((e: Error) => e))
+    expect(error).toContain('"../a\\u202egpj.exe\\u0085"')
   })
 
   it('refuses a stream that stops early at any point', async () => {

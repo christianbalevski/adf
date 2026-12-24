@@ -5,8 +5,9 @@ import { rm } from 'node:fs/promises'
 import { platform } from 'node:os'
 import { posix } from 'node:path'
 import { killedByTimeout } from '../utils/exec-timeout'
-import { addSkipped, CopyError, listForCopy, packTar, unpackTar, type CopyReport, type PackItem } from './copy-archive'
-import { publicReason, runCopyProcess, specialFilesLeftOut, sshFailure } from './copy-process'
+import { addSkipped, listForCopy, packTar, unpackTar, type CopyReport, type PackItem } from './copy-archive'
+import { CopyError, EngineError, failureReason, hideDetails, OTHER_KIND, specialFilesLeftOut } from './copy-errors'
+import { runCopyProcess, Tail } from './copy-process'
 import type {
   ContainerEngine,
   ExecutionTargetProbeResult,
@@ -39,6 +40,10 @@ type Ssh = Extract<ExecutionTarget, { engine: 'ssh' }>
 
 export interface CopyOptions { signal?: AbortSignal; timeoutMs?: number }
 const COPY_TIMEOUT_MS = 120_000
+/** Exit code of the upload script when the destination is of the other kind. */
+const OTHER_KIND_CODE = 79
+/** Printed by the upload script after tar succeeded: a remote command that never ran can also exit with 0. */
+const COPIED = 'adf-copied'
 
 const shellQuote = (s: string): string => "'" + s.replaceAll("'", "'\\''") + "'"
 
@@ -127,15 +132,22 @@ export class ExternalExecutionService {
     return withCopyDeadline(hostPath, opts, async (signal) => {
       validateTarget(target)
       const path = copyPath(relPath)
-      const { directory, items, report } = await listForCopy(hostPath, posix.basename(path))
+      const { directory, items, report } = await listForCopy(hostPath, posix.basename(path), { signal })
       if (!directory && path === '.') throw new CopyError('A file needs a destination file name.')
       const into = directory ? path : posix.dirname(path)
       if (target.engine === 'ssh') {
         const dir = shellQuote(`./${into}`)
-        checkCopy('ssh', await runCopyProcess('ssh',
-          sshArgs(target, `mkdir -p ${dir} && exec tar -xf - -C ${dir}`, true), signal, { input: packTar(items) }), hostPath)
+        const destination = shellQuote(`./${path}`)
+        const command = `LC_ALL=C; export LC_ALL; if [ -e ${destination} ] && [ ! ${directory ? '-d' : '-f'} ${destination} ]; then exit ${OTHER_KIND_CODE}; fi; `
+          + `mkdir -p ${dir} && tar -xf - -C ${dir} && printf ${COPIED}`
+        const said = new Tail(COPIED.length)
+        const output = async (stdout: AsyncIterable<Buffer>): Promise<void> => { for await (const chunk of stdout) said.add(chunk) }
+        const result = await runCopyProcess('ssh', sshArgs(target, command, true), signal, { input: packTar(items, signal), output })
+        if (result.code === OTHER_KIND_CODE) throw otherKind()
+        checkCopy('ssh', result, hostPath)
+        if (said.toString() !== COPIED) throw new CopyError('The copy failed: the target did not confirm it.')
       } else {
-        await this.copyToContainer(target, hostPath, posix.join(target.workdir, into), items, signal)
+        await this.copyToContainer(target, hostPath, path, directory, items, signal)
       }
       return report
     })
@@ -154,7 +166,7 @@ export class ExternalExecutionService {
       const name = `./${posix.basename(path)}`
       let report: CopyReport | undefined
       const output = async (stdout: AsyncIterable<Buffer>): Promise<void> => {
-        report = await unpackTar(stdout, hostPath, path !== '.')
+        report = await unpackTar(stdout, hostPath, path !== '.', { signal })
       }
       const finish = (result: { code: number; stderr: string }, tarRan: boolean): CopyReport => {
         checkCopy(target.engine, result, hostPath)
@@ -169,7 +181,7 @@ export class ExternalExecutionService {
         if (target.engine === 'ssh') {
           // macOS tar would otherwise add a `._` file for every extended attribute,
           // and specialFilesLeftOut reads English warnings.
-          const command = `COPYFILE_DISABLE=1 LC_MESSAGES=C; export COPYFILE_DISABLE LC_MESSAGES; exec tar -cf - -C ${shellQuote(`./${parent}`)} ${shellQuote(name)}`
+          const command = `COPYFILE_DISABLE=1 LC_ALL=C; export COPYFILE_DISABLE LC_ALL; exec tar -cf - -C ${shellQuote(`./${parent}`)} ${shellQuote(name)}`
           return finish(await runCopyProcess('ssh', sshArgs(target, command), signal, { output }), true)
         }
         const { bin, containerId } = await this.runningContainer(target, signal)
@@ -178,7 +190,7 @@ export class ExternalExecutionService {
         const result = await runCopyProcess(bin, [...connectionArgs(target), 'cp', `${containerId}:${source}`, '-'], signal, { output })
         if (!needsTarInContainer(target, result)) return finish(result, false)
         return finish(await runCopyProcess(bin, [
-          ...connectionArgs(target), 'exec', containerId, 'tar', '-cf', '-', '-C', posix.join(target.workdir, parent), name,
+          ...connectionArgs(target), 'exec', '-e', 'LC_ALL=C', containerId, 'tar', '-cf', '-', '-C', posix.join(target.workdir, parent), name,
         ], signal, { output }), true)
       } catch (err) {
         if (report) await rm(hostPath, { recursive: true, force: true, maxRetries: 5 })
@@ -187,8 +199,15 @@ export class ExternalExecutionService {
     })
   }
 
-  private async copyToContainer(target: Container, hostPath: string, dir: string, items: PackItem[], signal: AbortSignal): Promise<void> {
+  private async copyToContainer(target: Container, hostPath: string, path: string, directory: boolean, items: PackItem[], signal: AbortSignal): Promise<void> {
     const { bin, containerId } = await this.runningContainer(target, signal)
+    const destination = posix.join(target.workdir, path)
+    const dir = directory ? destination : posix.dirname(destination)
+    const taken = await run(bin, [
+      ...connectionArgs(target), 'exec', containerId, 'test', '-e', destination, '-a', '!', directory ? '-d' : '-f', destination,
+    ], 0, signal)
+    signal.throwIfAborted()
+    if (taken.code === 0) throw otherKind()
     const made = await run(bin, [
       ...connectionArgs(target), 'exec', '-w', target.workdir, containerId, 'mkdir', '-p', '--', dir,
     ], 0, signal)
@@ -196,11 +215,11 @@ export class ExternalExecutionService {
     checkCopy(target.engine, made, hostPath)
     // An empty directory is done, and Podman refuses an archive without entries.
     if (items.length === 0) return
-    const result = await runCopyProcess(bin, [...connectionArgs(target), 'cp', '-', `${containerId}:${dir}`], signal, { input: packTar(items) })
+    const result = await runCopyProcess(bin, [...connectionArgs(target), 'cp', '-', `${containerId}:${dir}`], signal, { input: packTar(items, signal) })
     if (!needsTarInContainer(target, result)) return checkCopy(target.engine, result, hostPath)
     checkCopy(target.engine, await runCopyProcess(bin, [
-      ...connectionArgs(target), 'exec', '-i', containerId, 'tar', '-xf', '-', '-C', dir,
-    ], signal, { input: packTar(items) }), hostPath)
+      ...connectionArgs(target), 'exec', '-i', '-e', 'LC_ALL=C', containerId, 'tar', '-xf', '-', '-C', dir,
+    ], signal, { input: packTar(items, signal) }), hostPath)
   }
 
   private async runningContainer(target: Container, signal: AbortSignal): Promise<{ bin: string; containerId: string }> {
@@ -224,7 +243,7 @@ export class ExternalExecutionService {
   }> {
     const result = await run(bin, [...connectionArgs(target), 'container', 'inspect', target.containerRef], 10_000, signal)
     if (result.code !== 0) {
-      throw new Error(result.stderr || `${target.engine} could not inspect container "${target.containerRef}".`)
+      throw new EngineError(result.stderr || `${target.engine} could not inspect container "${target.containerRef}".`, target.engine, result.code)
     }
 
     let raw: any
@@ -307,7 +326,8 @@ async function withCopyDeadline<T>(hostPath: string, opts: CopyOptions, copy: (s
     return await copy(stop.signal)
   } catch (err) {
     if (err instanceof CopyError) throw err
-    throw new CopyError(publicReason(err instanceof Error ? err.message : String(err), hostPath))
+    const message = err instanceof Error ? err.message : String(err)
+    throw new CopyError(err instanceof EngineError ? `The copy failed: ${failureReason(err.engine, err.code, message, hostPath)}` : hideDetails(message, hostPath, true))
   } finally {
     clearTimeout(timer)
     signal?.removeEventListener('abort', onAbort)
@@ -315,12 +335,10 @@ async function withCopyDeadline<T>(hostPath: string, opts: CopyOptions, copy: (s
 }
 
 function checkCopy(engine: ExecutionTarget['engine'], result: { code: number; stderr: string }, hostPath: string): void {
-  if (result.code === 0) return
-  const reason = engine === 'ssh' && result.code === 255
-    ? sshFailure(result.stderr)
-    : publicReason(result.stderr, hostPath) || `${engine} exited with code ${result.code}`
-  throw new CopyError(`The copy failed: ${reason}`)
+  if (result.code !== 0) throw new CopyError(`The copy failed: ${failureReason(engine, result.code, result.stderr, hostPath)}`)
 }
+
+const otherKind = (): CopyError => new CopyError(`The copy failed: ${OTHER_KIND}.`)
 
 /**
  * Podman 5 opens `-` as /dev/stdin or /dev/stdout, which Windows does

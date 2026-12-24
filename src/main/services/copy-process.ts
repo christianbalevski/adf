@@ -1,13 +1,13 @@
 import { spawn } from 'node:child_process'
-import { homedir, tmpdir } from 'node:os'
 import { basename } from 'node:path'
 import type { Readable, Writable } from 'node:stream'
 import { killTree, trackChild } from '../utils/child-registry'
-import { IncompleteArchiveError, CopyError } from './copy-archive'
+import { CopyError, IncompleteArchiveError } from './copy-errors'
 
 const STDERR_TAIL = 256 * 1024
 /** A process the child left behind can hold stderr open after the child exits. */
 const STDERR_GRACE_MS = 250
+const STDERR_ROUNDS = 4
 
 export interface CopyProcessResult { code: number; stderr: string }
 
@@ -27,8 +27,9 @@ export async function runCopyProcess(
     detached: process.platform !== 'win32',
     stdio: ['pipe', 'pipe', 'pipe'],
   }))
-  let stderr = Buffer.alloc(0)
-  child.stderr.on('data', (chunk: Buffer) => { stderr = Buffer.concat([stderr, chunk]).subarray(-STDERR_TAIL) })
+  const stderr = new Tail(STDERR_TAIL)
+  let chunks = 0
+  child.stderr.on('data', (chunk: Buffer) => { stderr.add(chunk); chunks++ })
   const stderrEnd = new Promise<void>((resolve) => { child.stderr.once('close', resolve) })
 
   const exit = new Promise<number>((resolve, reject) => {
@@ -48,14 +49,17 @@ export async function runCopyProcess(
   })
   try {
     const [code, complete, incomplete] = await Promise.race([Promise.all([exit, sent, received]), aborted])
-    let timer: NodeJS.Timeout | undefined
-    await Promise.race([stderrEnd, new Promise((resolve) => { timer = setTimeout(resolve, STDERR_GRACE_MS) })])
-    clearTimeout(timer)
+    // On a busy computer the timer can fire before stderr was read, so quiet means that nothing arrived since.
+    for (let seen = -1, round = 0; seen !== chunks && round < STDERR_ROUNDS; round++) {
+      seen = chunks
+      if (await settlesWithin(stderrEnd, STDERR_GRACE_MS)) break
+    }
     if (code === 0 && incomplete) throw incomplete
     if (code === 0 && !complete) throw new CopyError('The target stopped reading before the copy was complete.')
-    return { code, stderr: stderr.toString('utf8') }
+    return { code, stderr: stderr.toString() }
   } catch (err) {
-    killTree(child)
+    // The system may give the process ID of an exited child to another process.
+    if (child.exitCode === null && child.signalCode === null) killTree(child)
     child.stdin.destroy()
     child.stdout.destroy()
     child.stderr.destroy()
@@ -66,17 +70,23 @@ export async function runCopyProcess(
   }
 }
 
-/** False when the child closed its stdin first; its exit status then says why. */
+async function settlesWithin(done: Promise<void>, ms: number): Promise<boolean> {
+  let timer: NodeJS.Timeout | undefined
+  const late = new Promise<false>((resolve) => { timer = setTimeout(() => setImmediate(() => resolve(false)), ms) })
+  const settled = await Promise.race([done.then(() => true), late])
+  clearTimeout(timer)
+  return settled
+}
+
+/** False unless the pipe took every byte: the child closed it early, and its exit status may say why. */
 async function feed(stdin: Writable, input: AsyncIterable<Buffer>): Promise<boolean> {
-  let open = true
-  const closed = new Promise<void>((resolve) => {
-    const stop = (): void => { open = false; resolve() }
-    stdin.once('close', stop)
-    stdin.on('error', stop)
+  const closed = new Promise<false>((resolve) => {
+    stdin.once('close', () => resolve(false))
+    stdin.on('error', () => resolve(false))
   })
   for await (const chunk of input) {
-    if (!open) return false
-    if (!stdin.write(chunk)) await Promise.race([new Promise((resolve) => { stdin.once('drain', resolve) }), closed])
+    const written = new Promise<boolean>((resolve) => { stdin.write(chunk, (err) => resolve(!err)) })
+    if (!await Promise.race([written, closed])) return false
   }
   stdin.end()
   return true
@@ -99,36 +109,27 @@ async function receive(
   }
 }
 
-/**
- * Tar cannot store sockets: GNU, BusyBox and BSD tar leave them out with a
- * warning and still succeed. Returns the names in those warnings.
- */
-export function specialFilesLeftOut(stderr: string): string[] {
-  return [...stderr.matchAll(/^\S*tar: (.+): [^:\n]*(?:socket|(?:file|door) ignored)[^:\n]*$/gm)].map((match) => match[1])
-}
+/** Keeps the last `max` bytes of a stream, whatever the size of its chunks. */
+export class Tail {
+  private chunks: Buffer[] = []
+  private length = 0
 
-/** A child's message for the agent, without local paths, addresses or sign-in names. */
-export function publicReason(message: string, hostPath: string): string {
-  let text = message
-  for (const [path, label] of [[hostPath, '<local copy>'], [tmpdir(), '<temp>'], [homedir(), '<home>']]) {
-    if (path.length < 2) continue
-    for (const form of [path.replaceAll('\\', '\\\\'), path, path.replaceAll('\\', '/')]) text = text.replaceAll(form, label)
+  constructor(private readonly max: number) {}
+
+  add(chunk: Buffer): void {
+    this.chunks.push(chunk)
+    this.length += chunk.length
+    if (this.length > 2 * this.max) this.join()
   }
-  return text
-    .replace(/\b[a-z][a-z0-9+.-]*:\/\/[^\s"']+/gi, '<connection>')
-    .replace(/\b[\w.-]+@[\w.-]+/g, '<connection>')
-    .replace(/\bdial (\w+) \S+/g, 'dial $1 <connection>')
-    .replace(/\p{Cc}+/gu, ' ')
-    .trim()
-    .slice(-600)
-}
 
-/** ssh exits with 255 for its own failures, and its messages name the host, the user and key files. */
-export function sshFailure(stderr: string): string {
-  if (/host key verification failed|host identification has changed/i.test(stderr)) return 'the SSH host key is unknown or has changed'
-  if (/permission denied|too many authentication failures/i.test(stderr)) return 'the SSH server refused the sign-in'
-  if (/could not resolve/i.test(stderr)) return 'the SSH host name could not be resolved'
-  if (/timed out/i.test(stderr)) return 'the SSH connection timed out'
-  if (/refused/i.test(stderr)) return 'the SSH connection was refused'
-  return 'the SSH connection failed'
+  toString(): string {
+    return this.join().toString('utf8')
+  }
+
+  private join(): Buffer {
+    const all = Buffer.concat(this.chunks).subarray(-this.max)
+    this.chunks = [all]
+    this.length = all.length
+    return all
+  }
 }
