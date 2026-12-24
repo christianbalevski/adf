@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
-import { COMPUTE_TABS, BUILT_IN_COMPUTE_TARGETS, type ComputeAppSettings, type ComputeInventory, type ExecutionTarget, type ExecutionTargetProbeResult } from '../../shared/types/compute.types'
+import { COMPUTE_TABS, BUILT_IN_COMPUTE_TARGETS, type ComputeAppSettings, type ComputeInventory, type ComputePolicy, type ExecutionTarget, type ExecutionTargetProbeResult } from '../../shared/types/compute.types'
 import { effectiveContainerMemoryMb } from '../../shared/constants/compute-defaults'
-import { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, privateWorkspace, validatePolicy, withWorkspace } from '../../shared/utils/compute-policy'
+import { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, privateWorkspace, routesHost, validatePolicy, withWorkspace } from '../../shared/utils/compute-policy'
 import { isExecutionTarget, nextExecutionTargetAlias, resolveExecutionTargetAliases } from '../../shared/utils/compute-targets'
 import { environmentRows, environmentSearch, matchesInventory } from '../../shared/utils/compute-inventory'
 
+const INVENTORY_STATES = ['all', 'running', 'stopped', 'failed', 'absent', 'unknown']
+
 export const COMPUTE_HELP = [
-  'adf compute [list|agents] [search] [--state running|stopped|failed|unknown]',
+  'adf compute [list|agents] [search] [--state ' + INVENTORY_STATES.join('|') + ']',
   'adf compute show NAME [' + COMPUTE_TABS.join('|') + ']',
   'adf compute start|stop|restart NAME... [--yes]  (confirm stop, restart and bulk actions)',
   'adf compute rebuild|remove NAME --yes  (erases workspace and browser data)',
@@ -16,7 +18,7 @@ export const COMPUTE_HELP = [
   '  workspace=shared|private backend=podman|vm vmMonitor=firecracker|jailer|qemu',
   '  vmImage=ID vmNetwork=none|public vmAgents=ID,... containerAgents=ID,...',
   '  maxStarts=2 maxRunning=0 idleMinutes=15 warm=0 (restart runtime after policy changes)',
-  '  machineCpus machineMemoryMb containerMemoryMb containerImage containerPackages hostAccessEnabled mcpOnHost revoke',
+  '  machineCpus machineMemoryMb containerMemoryMb containerImage containerPackages hostAccessEnabled mcpOnHost revoke=SERVER,...',
   'adf compute targets | test ALIAS | forget ALIAS --yes',
   'adf compute add NAME docker|podman CONTAINER /cwd [CONTEXT] [--follow-name]',
   'adf compute add NAME ssh PROFILE /cwd local-server|remote-server|local-vm|remote-vm',
@@ -33,11 +35,34 @@ function toggle(value: string) {
   throw new Error('Use on or off.')
 }
 function fields(args: string[]): Record<string, string> {
-  return Object.fromEntries(args.map(arg => {
+  const result: Record<string, string> = {}
+  for (const arg of args) {
     const i = arg.indexOf('=')
     if (i < 1) throw new Error('Expected key=value. See adf compute help.')
-    return [arg.slice(0, i), arg.slice(i + 1)]
-  }))
+    const key = arg.slice(0, i)
+    if (Object.hasOwn(result, key)) throw new Error('Set ' + key + ' only once.')
+    result[key] = arg.slice(i + 1)
+  }
+  return result
+}
+/** Number('') is 0, which means unlimited or never for some settings. */
+function whole(key: string, value: string): number {
+  if (!/^\d+$/.test(value.trim())) throw new Error(key + ' must be a whole number.')
+  return Number(value)
+}
+/** Take --state VALUE or --state=VALUE out of the search words. */
+function inventoryFilter(args: string[]): { query: string; state: string } {
+  const words: string[] = []
+  let state = 'all'
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]
+    if (arg === '--state' || arg.startsWith('--state=')) {
+      state = arg === '--state' ? args[++i] : arg.slice('--state='.length)
+      if (!INVENTORY_STATES.includes(state)) throw new Error('--state must be one of ' + INVENTORY_STATES.join(', ') + '.')
+    } else if (arg.startsWith('--')) throw new Error('Unknown option ' + arg + '. See adf compute help.')
+    else words.push(arg)
+  }
+  return { query: words.join(' '), state }
 }
 
 /** Both terminal surfaces use the current runtime connection and its owner APIs. */
@@ -84,7 +109,9 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
     return results
   }
   const settings = async () => (await call<{ value: ComputeAppSettings }>('GET', '/settings/compute')).value
-  const save = (value: Partial<ComputeAppSettings>) => call('PUT', '/settings/compute', { value })
+  // The runtime merges a partial policy into the stored one, so send only what was named.
+  type Patch = Partial<Omit<ComputeAppSettings, 'policy'>> & { policy?: Partial<ComputePolicy> }
+  const save = (value: Patch) => call('PUT', '/settings/compute', { value })
   const current = await settings()
   const targets = current.executionTargets ?? []
   const aliases = resolveExecutionTargetAliases(targets)
@@ -92,27 +119,33 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
   if (op === 'settings') {
     const policy = { ...POLICY_DEFAULTS, ...current.policy }
     if (!name) return { ...current, policy, active: (await inventory()).policy }
-    const patch: Partial<ComputeAppSettings> = {}
+    const patch: Patch = {}
     for (const [key, value] of Object.entries(fields(args))) {
       if (Object.hasOwn(policy, key)) {
         const original = policy[key as keyof typeof policy]
-        Object.assign(policy, { [key]: Array.isArray(original) ? csv(value) : typeof original === 'number' ? Number(value) : value })
+        const change = { [key]: Array.isArray(original) ? csv(value) : typeof original === 'number' ? whole(key, value) : value }
         if (key === 'vmNetwork' && value === 'public') confirm()
-        patch.policy = policy
+        Object.assign(policy, change)
+        patch.policy = { ...patch.policy, ...change }
       } else if (key === 'hostAccessEnabled' || key === 'mcpOnHost') {
         if (toggle(value)) confirm()
         patch[key] = toggle(value)
         if (key === 'mcpOnHost' && patch[key]) patch.hostAccessEnabled = true
       } else if (key === 'revoke') {
-        patch.hostApproved = current.hostApproved.filter(v => v !== value)
-        patch.hostApprovedSources = { ...current.hostApprovedSources }
-        delete patch.hostApprovedSources[value]
+        const names = csv(value)
+        const approved = current.hostApproved ?? []
+        const missing = names.filter(v => !approved.includes(v))
+        if (!names.length || missing.length) {
+          throw new Error('Not approved for the host: ' + (missing.join(', ') || '(no name given)') + '. Approved: ' + (approved.join(', ') || 'none') + '.')
+        }
+        patch.hostApproved = approved.filter(v => !names.includes(v))
+        patch.hostApprovedSources = Object.fromEntries(Object.entries(current.hostApprovedSources ?? {}).filter(([v]) => !names.includes(v)))
       } else if (key === 'containerPackages') patch.containerPackages = csv(value)
       else if (key === 'containerImage' && value.trim()) patch.containerImage = value.trim()
       else if (key === 'containerMemoryMb' && effectiveContainerMemoryMb(value) !== null) patch.containerMemoryMb = Number(value)
       else if (key === 'machineMemoryMb' || key === 'machineCpus') {
-        const n = Number(value)
-        if (!Number.isInteger(n) || (key === 'machineCpus' ? n < 1 || n > 16 : n < 512 || n > 32768)) throw new Error('Invalid ' + key)
+        const n = whole(key, value)
+        if (key === 'machineCpus' ? n < 1 || n > 16 : n < 512 || n > 32768) throw new Error('Invalid ' + key)
         patch[key] = n
       } else throw new Error('Unknown or invalid setting ' + key)
     }
@@ -134,7 +167,10 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
       if (!probe.containerId) throw new Error('The runtime did not return a container ID.')
       target.expectedContainerId = probe.containerId
     }
-    await save({ executionTargets: [...targets, target] })
+    // The probe can take a while. Another client may have added or removed targets since.
+    const latest = (await settings()).executionTargets ?? []
+    target.alias = nextExecutionTargetAlias(name, target.engine, latest)
+    await save({ executionTargets: [...latest, target] })
     return target
   }
   if (op === 'test' || op === 'forget') {
@@ -145,12 +181,11 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
     await save({ executionTargets: targets.filter(t => t.id !== target.id) })
     return { removed: target.id }
   }
+  const listing = op === 'list' || op === 'agents' ? inventoryFilter(args) : undefined
   const fleet = await inventory()
   const rows = environmentRows(fleet, targets)
-  if (op === 'list' || op === 'agents') {
-    const state = args.indexOf('--state')
-    const filter = state < 0 ? 'all' : args.splice(state, 2)[1]
-    const matches = (text: string, status: string) => matchesInventory(text, status, args.join(' '), filter)
+  if (listing) {
+    const matches = (text: string, status: string) => matchesInventory(text, status, listing.query, listing.state)
     if (op === 'list') return rows.filter(r => matches(environmentSearch(r), r.state))
     return (fleet.agents ?? []).map(a => ({ ...a, state: rows.find(r => r.name === a.workspace)?.state ?? 'absent' }))
       .filter(a => matches([a.name, a.id, a.workspace, ...a.targets].join(' '), a.state))
@@ -191,7 +226,8 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
     for (const k of Object.keys(changes)) {
       if (!['workspace', 'access', 'targets', 'default', 'host', 'desktop', 'pip'].includes(k)) throw new Error('Unknown agent setting ' + k)
     }
-    let c = config.compute ?? { enabled: false }
+    const original = config.compute
+    let c: NonNullable<AgentConfig['compute']> = { ...(original ?? { enabled: false }) }
     if (changes.access !== undefined) {
       if (!['locked', 'self-managed'].includes(changes.access)) throw new Error(COMPUTE_HELP)
       config.locked_fields = (config.locked_fields ?? []).filter(k => k !== 'compute')
@@ -209,7 +245,6 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
       return target.id
     }
     if (changes.host !== undefined && changes.targets === undefined && changes.default === undefined && inheritsWorkspace(c)) {
-      if (toggle(changes.host) && !c.host_access) confirm()
       c.host_access = toggle(changes.host)
     } else if (changes.targets !== undefined || changes.default !== undefined || changes.host !== undefined) {
       const policy = fleet.policy ?? POLICY_DEFAULTS
@@ -219,7 +254,6 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
       ids = [...new Set(ids)]
       const hostChanged = changes.host !== undefined || previous.includes('host') !== ids.includes('host')
       const hostAccess = hostChanged ? ids.includes('host') : c.host_access
-      if (hostAccess && !config.compute?.host_access) confirm()
       if (!ids.length || ids.length > 20) throw new Error('Choose 1–20 targets.')
       const preferred = changes.default === undefined ? c.default_target ?? c.target : resolve(changes.default)
       if (changes.default !== undefined && !ids.includes(preferred!)) throw new Error('Default must be assigned.')
@@ -235,6 +269,8 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
       c.packages = { ...c.packages, pip }
     }
     if ((c.allowed_targets?.length ?? 0) > 20) throw new Error('Choose up to 20 targets.')
+    // One check for every edit above: a new grant, or an MCP-only grant that now reaches commands.
+    if ((c.host_access && !original?.host_access) || (routesHost(c) && !routesHost(original))) confirm()
     if (rest.length) await call('PUT', url + '?baseRevision=' + revision, { ...config, compute: c })
     return { id: config.id, compute: c, access: config.locked_fields?.includes('compute') ? 'locked' : 'self-managed' }
   }
@@ -243,7 +279,8 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
 export function formatCompute(result: unknown): string {
   if (typeof result === 'string') return result
   if (Array.isArray(result) && result.length && result.every(row => row?.state)) {
-    return result.map(row => [row.name, row.state, row.kind ?? row.workspace, ...(row.network ? [row.network.label] : []),
+    // Agents are addressed by ID, environments by name.
+    return result.map(row => [row.name, ...(row.kind ? [] : [row.id]), row.state, row.kind ?? row.workspace, ...(row.network ? [row.network.label] : []),
       row.assigned?.map((a: { name: string }) => a.name).join(', ') ?? row.targets.join(', ')].join('  ')).join('\n')
   }
   return JSON.stringify(result, null, 2)

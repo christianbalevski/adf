@@ -15,8 +15,6 @@ For a task-oriented workflow for visible GUI applications, file transfer, and sc
 
 ADF-managed Podman is the recommended configuration because Studio owns setup, lifecycle, agent assignment, workspaces, and rebuilds. External Docker/Podman targets and direct host access are advanced options: the user owns their availability, lifecycle, and security posture.
 
-![Settings → Compute showing the Managed Podman containers card: a container table with the shared adf-mcp container running and two stopped per-agent containers, status and assignment columns with per-row actions, a Podman-ready indicator, and the default container configuration (base image, system packages, VM CPUs and memory) below.](../assets/screenshots/settings-compute.png)
-
 ### Shared Container (`adf-mcp`)
 
 The shared container starts on app launch and is always available when Podman is running. **This is the default installation environment for local MCP servers without agent isolation** — the ones an agent installs with `mcp_install` and the ones you add yourself in Settings alike. Host is a deliberate per-server choice in either case (or, for every server, the owner's explicit **MCP servers on the host**; see [below](#mcp-server-execution-location)), and the few curated registry servers that cannot work containerized declare it up front (see the [MCP integration guide](mcp-integration.md#run-location)).
@@ -154,10 +152,13 @@ Open **Settings → Compute → Workspace defaults → Guest network** to choose
 
 **Offline applies to that VM only.** Review other allowed command targets in **Agent → Config → Compute**, shared MCP installations and any other tools that can access the network.
 
-The same commands work in the terminal app with /compute in place of adf compute. Use --json with the standalone CLI for structured output.
+The same commands work in the terminal app with /compute in place of adf compute. Use --json with the standalone CLI for structured output. The text output of `adf compute agents` lists each agent’s name followed by the ID that `adf compute agent` takes. `--state` accepts all, running, stopped, failed, absent or unknown.
+
+`adf compute agent` asks for `--yes` whenever a change lets the agent run commands on the host. This includes an agent whose host access previously covered only MCP servers. Changing the workspace to shared or private keeps such a grant limited to MCP servers. `adf compute settings` saves only the keys you name. Use `revoke=SERVER,...` to withdraw host approval from one or more MCP servers.
 
     adf compute list --state running
     adf compute agents researcher
+    adf compute agents --state stopped
     adf compute show adf-mcp activity
     adf compute settings
     adf compute settings warm=2 maxStarts=2 idleMinutes=15
@@ -241,7 +242,7 @@ When no compute config is set, agents still have access to the shared container 
 
 ### Container memory limit
 
-Each ADF-managed container is limited to 4096 MB by default, set under Settings → Compute → Container memory (`containerMemoryMb`). `0` turns the limit off. However it is set (Settings, `PATCH /settings`, a hand edit), the value must be 0 or a whole number from 512 to 32768, as a number or a string of digits. Anything else that is set, including `null`, gets the default with a logged warning, and Settings shows the default; leaving the field saves it in place of the invalid value. A change applies the next time a container is created, started or reused, without recreating it. Where the cgroup memory controller is not available, the limit is skipped and a warning is logged.
+Each ADF-managed container is limited to 4096 MB by default, set under Settings → Compute → Advanced → Container memory (`containerMemoryMb`). `0` turns the limit off. However it is set (Settings, `PATCH /settings`, a hand edit), the value must be 0 or a whole number from 512 to 32768, as a number or a string of digits. Anything else that is set, including `null`, gets the default with a logged warning, and Settings shows the default; leaving the field saves it in place of the invalid value. A change applies the next time a container is created, started or reused, without recreating it. Where the cgroup memory controller is not available, the limit is skipped and a warning is logged.
 
 When a container reaches its limit, the kernel kills a process in it. No swap is available beyond the limit. Existing containers get the limit on their next use after an upgrade. A process that already has pages in swap can be killed later, when it touches those pages, even though the update succeeded. ADF does not detect or report these kills.
 

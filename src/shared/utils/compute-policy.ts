@@ -47,13 +47,20 @@ export function commandTargets(c: ComputeConfig | undefined, policy: ComputePoli
 
 export function withWorkspace(c: ComputeConfig | undefined, choice: 'inherit' | 'shared' | 'private'): ComputeConfig {
   const { target, allowed_targets, default_target, ...rest } = c ?? { enabled: false }
+  // host_access without a host command target is a grant for MCP servers only. Keep it that way.
+  const host = routesHost(c)
   const external = (allowed_targets ?? (target ? [target] : [])).filter(t => !['shared', 'isolated', 'host'].includes(t))
   if (choice === 'inherit') {
     if (external.length) throw new Error('Remove additional targets before following the runtime default.')
     return { ...rest, enabled: false }
   }
   const primary = choice === 'private' ? 'isolated' : 'shared'
-  const targets = [primary, ...external, ...(rest.host_access ? ['host'] : [])]
+  const targets = [primary, ...external, ...(host ? ['host'] : [])]
   if (targets.length > 20) throw new Error('Remove an additional target before changing workspaces.')
   return { ...rest, enabled: choice === 'private', allowed_targets: targets, default_target: primary }
+}
+
+/** Whether agent commands can run on the host. host_access alone also covers MCP servers. */
+export function routesHost(c?: ComputeConfig): boolean {
+  return !!c?.host_access && (c.allowed_targets ?? (c.target ? [c.target] : ['host'])).includes('host')
 }
