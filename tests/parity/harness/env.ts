@@ -1,10 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto'
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { createServer } from 'node:net'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, parse, relative, resolve, sep } from 'node:path'
 import Module from 'node:module'
+import { freePort } from './ports'
 
 /**
  * One isolated machine for one scenario run.
@@ -186,18 +186,6 @@ function sameTree(before: Map<string, TreeEntry>, after: Map<string, TreeEntry>,
       || current.mtimeMs > Date.now() + 1000 || !pidAlive(old.heartbeat.pid)) return false
   }
   return true
-}
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer()
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      const port = typeof address === 'object' && address ? address.port : 0
-      server.close(() => resolve(port))
-    })
-  })
 }
 
 let keyringTripwire: { hits: string[]; restore: () => void } | null = null

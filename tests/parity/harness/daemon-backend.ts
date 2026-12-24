@@ -1,7 +1,6 @@
 import { spawn, execFile, execFileSync, type ChildProcess } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, openSync, closeSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer, request as httpRequest, type Server } from 'node:http'
-import { createServer } from 'node:net'
 import { RELAY_HOST } from './relay-host'
 import { join, resolve } from 'node:path'
 import { randomBytes } from 'node:crypto'
@@ -12,6 +11,7 @@ import { decryptCredential, encryptCredential } from '../../../src/main/utils/cr
 import { createRunResources, installEnvironmentStubs, releaseRunResources, srcPath, type BootedBackend, type ParityBackend } from './backend'
 import type { FakeElectron } from './electron-fake'
 import { FENCE_PATH, removeTreeWithoutLinks, type ParityEnv } from './env'
+import { freePort, listenOnNewPort } from './ports'
 import { waitForUsageOnDisk } from './usage-flush'
 import { waitForLeasesSettled } from './lease-settle'
 
@@ -56,18 +56,6 @@ process.on('exit', () => {
 
 type DaemonModeModule = typeof import('../../../src/main/backend/daemon-mode/index')
 type LeaseModule = typeof import('../../../src/main/runtime/agent-lease')
-
-export async function freePort(): Promise<number> {
-  return new Promise((done, fail) => {
-    const server = createServer()
-    server.once('error', fail)
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      const port = typeof address === 'object' && address ? address.port : 0
-      server.close(() => done(port))
-    })
-  })
-}
 
 /** `safe:` values of the identity fixture use the electron fake's encoding (electron-fake.ts). */
 const PARITY_SAFE = 'parity-safe:'
@@ -257,9 +245,7 @@ async function startRemoteProxy(daemonPort: number): Promise<{ server: Server; p
     req.pipe(upstream)
     res.on('close', () => upstream.destroy())
   })
-  await new Promise<void>((done) => server.listen(0, '127.0.0.1', () => done()))
-  const address = server.address()
-  return { server, port: typeof address === 'object' && address ? address.port : 0, proofsSeen }
+  return { server, port: await listenOnNewPort(server), proofsSeen }
 }
 
 /** The daemon backend's booted form: also lets a test kill and restart the daemon child. */
