@@ -1037,6 +1037,32 @@ export class AgentTemplatesService {
   }
 
   /**
+   * Host path of the template children get (`sys_create_adf`), or undefined
+   * when the owner named none, which means the code defaults. Children get
+   * config + files + local tables, never credentials or identity rows.
+   *
+   * A parent that names a template `.adf` of its own outranks this.
+   */
+  childTemplatePath(): string | undefined {
+    const id = this.deps.settings.get('childTemplateId')
+    if (!isSafeId(id)) return undefined
+    const file = templateFilePath(id)
+    if (existsSync(file)) return file
+    // A shipped template is code, so a missing file is regenerated rather than
+    // quietly demoted to the defaults. A user template that is gone is gone.
+    if (!isShippedTemplateId(id)) return undefined
+    const marked = this.findShipped(id)
+    if (marked) return marked
+    try {
+      this.writeShipped(id)
+      return file
+    } catch (err) {
+      console.warn(`[Templates] Could not regenerate shipped template "${id}"; the child gets the code defaults:`, err)
+      return undefined
+    }
+  }
+
+  /**
    * One-time move off the boolean `agentTemplateForChildren` onto a named
    * template. `true` meant "the default template", so that is the id it
    * becomes; anything else meant none. The key is deleted either way and

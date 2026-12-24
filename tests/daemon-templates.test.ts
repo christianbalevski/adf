@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -24,7 +24,7 @@ import { DaemonIdentity } from '../src/main/daemon/daemon-identity'
 import { DaemonAgentFactory } from '../src/main/daemon/daemon-agent-factory'
 import { createDaemonHttpApi } from '../src/main/daemon/http-api'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
-import { MockLLMProvider } from '../src/main/runtime/headless'
+import { MockLLMProvider, type createHeadlessAgent } from '../src/main/runtime/headless'
 import { setWorkspaceIdentityHooks } from '../src/main/runtime/identity-provisioner'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
 import { AdfDatabase } from '../src/main/adf/adf-database'
@@ -73,7 +73,7 @@ function makeDaemon() {
   const agentFactory = new DaemonAgentFactory({ settings, identity, runtime })
   const server = createDaemonHttpApi(runtime, { settingsStore: settings, identity, agentFactory })
   servers.push(server)
-  return { server, settings, identity }
+  return { server, settings, identity, runtime }
 }
 
 type Server = ReturnType<typeof makeDaemon>['server']
@@ -197,5 +197,41 @@ describe('daemon template routes', () => {
       after.close()
     }
     expect((await call(server, 'GET', '/templates/shared-find/review')).body.needsReview).toBe(false)
+  })
+})
+
+describe('the template of sys_create_adf children', () => {
+  /** Whether a child made by a running agent has code execution, which the Sandboxed template turns off. */
+  async function childRunsCode(runtime: RuntimeService, name: string) {
+    const parent = runtime.getAgent('parent-agent') ?? runtime.createAgent({
+      filePath: join(root, 'parent-agent.adf'),
+      name: 'parent-agent',
+      provider: new MockLLMProvider(),
+      createOptions: { tools: [{ name: 'sys_create_adf', enabled: true, visible: true }] },
+    })
+    const { agent } = (runtime as unknown as { requireAgent(id: string): { agent: ReturnType<typeof createHeadlessAgent> } }).requireAgent(parent.id)
+    const result = await agent.registry.get('sys_create_adf')!.execute({ name }, agent.workspace)
+    expect(result.isError, String(result.content)).toBe(false)
+    const child = AdfWorkspace.open(join(root, `${name}.adf`))
+    try { return child.getAgentConfig().tools.find((tool) => tool.name === 'sys_code')?.enabled } finally { child.close() }
+  }
+
+  it('a shipped template whose file is missing is made again; a renamed one is found; an owner template that is gone means the defaults', async () => {
+    const { settings, runtime } = makeDaemon()
+    expect(await childRunsCode(runtime, 'child-plain')).toBe(true)
+    settings.set('childTemplateId', 'sandboxed')
+    const file = join(templatesDir(), 'sandboxed.adf')
+    expect(existsSync(file)).toBe(false)
+
+    expect(await childRunsCode(runtime, 'child-regenerated')).toBe(false)
+    expect(existsSync(file)).toBe(true)
+
+    renameSync(file, join(templatesDir(), 'moved.adf'))
+    expect(await childRunsCode(runtime, 'child-renamed')).toBe(false)
+    expect(existsSync(file)).toBe(false)
+
+    settings.set('childTemplateId', 'gone')
+    expect(await childRunsCode(runtime, 'child-gone')).toBe(true)
+    for (const agent of runtime.listAgents()) await runtime.unloadAgent(agent.id)
   })
 })

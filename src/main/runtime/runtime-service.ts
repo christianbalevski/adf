@@ -13,7 +13,6 @@ import { mcpEnvCredentialsOnly } from '../../shared/utils/mcp-config'
 import { removeMcpServerHome } from '../services/mcp-server-home'
 import { teardownRemovedLoopsOffline } from '../adf/loop-teardown'
 import { resolveDefaultProvider } from '../adf/apply-default-provider'
-import { templateFilePath } from '../adf/agent-templates'
 import { canProvisionWorkspaceIdentity, ensureWorkspaceIdentity, unlockWorkspaceEnvelopes } from './identity-provisioner'
 import { encrypt } from '../crypto/identity-crypto'
 import { envelopeFromAlgo } from '../crypto/envelope-crypto'
@@ -886,6 +885,7 @@ export class RuntimeService extends EventEmitter {
   /** Runs while an agent is loaded. */
   private idleSweep: ReturnType<typeof setInterval> | null = null
   private readonly documentHoldTtlMs: number
+  private childTemplatePath: (() => string | undefined) | null = null
 
   constructor(opts: RuntimeServiceOptions = {}) {
     super()
@@ -1957,6 +1957,15 @@ export class RuntimeService extends EventEmitter {
    */
   setDocumentHolderCheck(isLive: ((holder: string) => boolean) | null): void {
     this.holderCheck = isLive
+  }
+
+  /**
+   * The template file `sys_create_adf` children start from
+   * (AgentTemplatesService.childTemplatePath). Without it, or when it answers
+   * undefined, children get the code defaults.
+   */
+  setChildTemplatePath(resolve: () => string | undefined): void {
+    this.childTemplatePath = resolve
   }
 
   /** The settings store the runtime reads (review routes fall back to it when the HTTP API has none). */
@@ -4485,14 +4494,8 @@ export class RuntimeService extends EventEmitter {
       return resolveDefaultProvider(providers, this.settings?.get('defaultProviderId') as string | undefined)
     }
     createAdfTool.getStudioTemplate = () => {
-      // The template children start from is a file in <userData>/templates,
-      // named by settings.childTemplateId. No id means the code defaults. The
-      // daemon never generates the shipped ones (Studio does), so a missing
-      // file means the code defaults too.
-      const id = this.settings?.get('childTemplateId')
-      if (typeof id !== 'string' || id === '') return undefined
-      const file = templateFilePath(id)
-      return existsSync(file) ? { filePath: file } : undefined
+      const filePath = this.childTemplatePath?.()
+      return filePath ? { filePath } : undefined
     }
   }
 

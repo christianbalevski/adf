@@ -147,6 +147,7 @@ export class DaemonAgentFactory {
   }) {
     // Resolve the Documents folder now, so defaultDirectory has it by the first request.
     void documentsDir()
+    deps.runtime.setChildTemplatePath(() => this.templatesService().childTemplatePath())
   }
 
   /** Studio's templates service, over the same `<userData>/templates` folder. */
