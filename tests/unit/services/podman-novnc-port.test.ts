@@ -21,6 +21,8 @@ interface Internals {
   exec0: (bin: string, args: string[]) => Promise<{ code: number; stdout: string; stderr: string }>
   record(name: string): ContainerRecord
   allocateNovncPort(record: ContainerRecord): Promise<number>
+  getNovncHostPort(name: string): Promise<number | null>
+  ensureContainerRunning(bin: string, name: string, identity: { kind: 'agent'; agentId: string; agentName: string }): Promise<void>
 }
 
 function serviceWithSlowPs(): Internals {
@@ -54,5 +56,42 @@ describe('PodmanService noVNC port allocation', () => {
     const service = serviceWithSlowPs()
     const port = await service.allocateNovncPort(service.record('adf-one-11111111'))
     expect(port).toBeLessThanOrEqual(32768 - 200)
+  })
+
+  it.each([
+    ['reports an error', async () => ({ code: 125, stdout: '', stderr: 'create failed' })],
+    ['cannot be spawned', async () => { throw new Error('create failed') }],
+  ])('releases the port when the create %s', async (_case, create) => {
+    const service = serviceWithSlowPs()
+    const record = service.record('adf-one-11111111')
+    let claimed: number | null | undefined
+    service.exec0 = vi.fn(async (_bin: string, args: string[]) => {
+      if (args[0] === 'container') return { code: 1, stdout: '', stderr: 'no such container' }
+      if (args[0] !== 'run') return { code: 0, stdout: '', stderr: '' }
+      claimed = record.novncPort
+      return create()
+    })
+
+    await expect(service.ensureContainerRunning('/usr/bin/podman', 'adf-one-11111111', { kind: 'agent', agentId: '11111111', agentName: 'one' }))
+      .rejects.toThrow('create failed')
+
+    expect(claimed).toEqual(expect.any(Number))
+    expect(record.novncPort).toBeUndefined()
+  })
+
+  it('keeps a port claimed while a lookup of the missing container was in flight', async () => {
+    const service = serviceWithSlowPs()
+    const record = service.record('adf-one-11111111')
+    let answer!: (result: { code: number; stdout: string; stderr: string }) => void
+    service.exec0 = vi.fn((_bin: string, args: string[]) => args[0] === 'container'
+      ? new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => { answer = resolve })
+      : Promise.resolve({ code: 0, stdout: '', stderr: '' }))
+
+    const lookup = service.getNovncHostPort('adf-one-11111111')
+    const port = await service.allocateNovncPort(record)
+    answer({ code: 125, stdout: '', stderr: 'no such container' })
+
+    expect(await lookup).toBe(port)
+    expect(record.novncPort).toBe(port)
   })
 })

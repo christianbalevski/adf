@@ -2199,14 +2199,19 @@ export class PodmanService extends EventEmitter {
         runArgs.push('-e', 'ALLOW_DANGEROUS=true')
       }
       runArgs.push(prepared || image, 'sh', '-c', 'mkdir -p /workspace && exec sleep infinity')
-      const createResult = await this.exec0(bin, runArgs)
+      let createResult: Awaited<ReturnType<typeof this.exec0>> | undefined
+      try {
+        createResult = await this.exec0(bin, runArgs)
+      } finally {
+        // Release the port: a container that exists after all has its own, read from its label.
+        if (createResult?.code !== 0) record.novncPort = undefined
+      }
       if (createResult.code !== 0) {
         record.phase = undefined
         if (/already in use/i.test(createResult.stderr)) {
           // The container exists after all — a concurrent creator won the race,
           // or a timed-out inspect hid it. Re-inspect with a long timeout and
           // use the existing container instead of failing the bring-up.
-          if (identity.kind === 'agent') record.novncPort = undefined
           const recheck = await this.exec0(bin, ['container', 'inspect', containerName, '--format', '{{.State.Running}}'], LONG_STATUS_TIMEOUT_MS)
           if (recheck.code === 0) {
             if (recheck.stdout.trim() !== 'true') {
@@ -2467,9 +2472,10 @@ export class PodmanService extends EventEmitter {
       '--format', `{{ index .Config.Labels "${NOVNC_PORT_LABEL}" }}`
     ], QUICK_EXEC_TIMEOUT_MS)
     const port = result.code === 0 ? parseInt(result.stdout.trim(), 10) : NaN
-    const value = Number.isFinite(port) ? port : null
-    record.novncPort = value
-    return value
+    // A create may have claimed a port meanwhile (TypeScript still sees undefined here).
+    const claimed = record.novncPort as number | null | undefined
+    if (claimed !== undefined) return claimed
+    return record.novncPort = Number.isFinite(port) ? port : null
   }
 
   /** Start the display stack once per container run and resolve only after
