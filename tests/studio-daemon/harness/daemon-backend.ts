@@ -16,13 +16,13 @@ import { waitForUsageOnDisk } from './usage-flush'
 import { waitForLeasesSettled } from './lease-settle'
 
 /**
- * Daemon-mode backend (README "Daemon backend (W2-C)"): the built daemon
+ * Daemon-mode backend (README "Daemon backend"): the built daemon
  * bundle `out/main/daemon.js` in a child process, run by Studio's own
  * Electron binary in Node mode, fenced, on the fake compute seam; Studio
  * main's daemon-mode handlers in this process against the same fake
  * `electron`.
  *
- * The switch to local mode runs before Studio first attaches: W4-A's
+ * The switch to local mode runs before Studio first attaches: the
  * handover (switchToLocalMode below), which moves the client keys of
  * adf-settings.json into studio-client-settings.json and puts the owner
  * phrase and the `studio-runtime:<scope>` entry into the "OS keychain" (the
@@ -58,7 +58,7 @@ type DaemonModeModule = typeof import('../../../src/main/backend/daemon-mode/ind
 type LeaseModule = typeof import('../../../src/main/runtime/agent-lease')
 
 /** `safe:` values of the identity fixture use the electron fake's encoding (electron-fake.ts). */
-const SAFE_PREFIX = 'parity-safe:'
+const SAFE_PREFIX = 'fake-safe:'
 export const fakeSafeStorage: StudioSecretCodec = {
   available: () => true,
   encrypt: (plain) => 'safe:' + Buffer.from(SAFE_PREFIX + plain, 'utf-8').toString('base64'),
@@ -100,7 +100,7 @@ export async function waitForLog(logFile: string, text: string, timeoutMs: numbe
 }
 
 /**
- * The switch to local mode before Studio first attaches: W4-A's real
+ * The switch to local mode before Studio first attaches: the real
  * handover (src/main/backend/handover.ts), as Studio's boot runs it. It
  * moves the client keys into studio-client-settings.json, mirrors the owner
  * phrase and writes the `studio-runtime:<scope>` entry into the "OS
@@ -183,7 +183,7 @@ export interface DaemonBackendOptions {
   /** Default `built` (out/main/daemon.js). `source` runs src/main/daemon/index.ts through tsx: development loop only. */
   entry?: 'built' | 'source'
   /**
-   * Remote mode (W4-B): Studio runs `mode: 'remote'` with the real remote
+   * Remote mode: Studio runs `mode: 'remote'` with the real remote
    * connector (transport rule, handshake) and reaches the daemon through a
    * loopback proxy that behaves like another machine's: it adds
    * X-Forwarded-For (the daemon then treats no request as local) and strips
@@ -206,7 +206,7 @@ const LOCAL_PROOF = 'x-adf-local-proof'
 /**
  * The public name the remote proxy forwards as Host, as a TLS proxy or
  * `tailscale serve` does; the daemon allows it through
- * ADF_DAEMON_ALLOWED_HOSTS on its loopback bind (W4-B review).
+ * ADF_DAEMON_ALLOWED_HOSTS on its loopback bind.
  */
 export const REMOTE_PROXY_HOST = 'adf-remote.studio.test'
 
@@ -228,7 +228,7 @@ async function startRemoteProxy(daemonPort: number): Promise<{ server: Server; p
     const upstream = httpRequest({ host: '127.0.0.1', port: daemonPort, method: req.method, path: req.url, headers }, (answer) => {
       res.writeHead(answer.statusCode ?? 502, answer.headers)
       // STUDIO_DAEMON_REMOTE_STREAM_DELAY_MS: the event stream arrives late, as over a slow link, while
-      // requests answer at once (W4-B review: install answers must wait for their pushes).
+      // requests answer at once (install answers must wait for their pushes).
       const delay = Number(process.env.STUDIO_DAEMON_REMOTE_STREAM_DELAY_MS) || 0
       if (delay > 0 && /\/events(\?|$)/.test(req.url ?? '')) {
         let chain = Promise.resolve()
@@ -341,7 +341,6 @@ export function daemonBackend(options: DaemonBackendOptions = {}): DaemonBackend
       }
 
       let daemon = await startChild()
-      const pids: Array<number | undefined> = [daemon.child.pid]
       let proxy: Awaited<ReturnType<typeof startRemoteProxy>> | null = null
       if (options.remote) {
         try {
@@ -394,7 +393,6 @@ export function daemonBackend(options: DaemonBackendOptions = {}): DaemonBackend
                   if (child.pid !== undefined) LIVE_DAEMONS.delete(child.pid)
                 })
                 daemon = { child, exited: () => exitCode }
-                pids.push(child.pid)
                 return child
               },
             },
@@ -434,7 +432,6 @@ export function daemonBackend(options: DaemonBackendOptions = {}): DaemonBackend
         }
       }
 
-      const known = () => pids.filter((p): p is number => p !== undefined)
       let leaks: string[] = []
       return {
         handle,
@@ -445,7 +442,6 @@ export function daemonBackend(options: DaemonBackendOptions = {}): DaemonBackend
         async restartDaemon() {
           if (daemon.exited() === null) throw new Error('studio-daemon harness: restartDaemon with the daemon still running')
           daemon = await startChild()
-          pids.push(daemon.child.pid)
         },
         async shutdown() {
           try {
@@ -484,15 +480,7 @@ export function daemonBackend(options: DaemonBackendOptions = {}): DaemonBackend
           }, 'daemon')
           await waitForLeasesSettled(env, proxy ? `http://127.0.0.1:${proxy.port}` : url)
         },
-        normalization: () => ({
-          ports: [{ value: String(port), name: 'DAEMON_PORT' }, ...(proxy ? [{ value: String(proxy.port), name: 'REMOTE_PROXY_PORT' }] : [])],
-          pids: known().map((value, i) => ({ value, name: i === 0 ? 'pid:daemon' : `pid:daemon#${i + 1}` })),
-          named: [
-            ...known().map((p, i) => ({ value: `adf-scratch-${p}`, name: i === 0 ? 'scratch-root:daemon' : `scratch-root:daemon#${i + 1}` })),
-            // local-access.ts: the proof file is named after the daemon's (per-run) port.
-            { value: `daemon-local-proof-${port}`, name: 'daemon-local-proof-file' },
-          ],
-        }),
+        ...(proxy ? { remoteAddress: `127.0.0.1:${proxy.port}` } : {}),
       }
     },
   }

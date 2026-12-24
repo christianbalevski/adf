@@ -60,9 +60,8 @@ export interface MultiDaemonOptions {
   /** Save the connection before Studio boots (default true); false: the test saves it while Studio runs. */
   savedAtBoot?: boolean
   /**
-   * Record only This computer's pushes: a push tagged with a runtime is
-   * dropped from the recording as it arrives (watermarks stay consistent),
-   * so the recording can be compared with a single-runtime one.
+   * Keep only This computer's pushes: a push tagged with a runtime is dropped
+   * as it arrives, so the assertions of a single-runtime scenario apply.
    */
   thisComputerOnly?: boolean
   /** Tools made restricted (an LLM call asks for approval) in every fixture agent of both runtimes. */
@@ -264,7 +263,7 @@ export interface BootedMultiBackend extends BootedBackend {
   readonly closedAgentWindows: Array<{ id: number; keep: boolean }>
   /** hooks.runtimeConnected calls, in order. */
   readonly connectedRuntimes: string[]
-  /** `thisComputerOnly`: the tagged pushes left out of the recording, as they arrived (their channel and tag). */
+  /** `thisComputerOnly`: the tagged pushes left out, as they arrived (their channel and tag). */
   readonly droppedTagged: Array<{ channel: string; runtimeId: string }>
   /**
    * The remote stops answering mid-run: its open connections close and every
@@ -328,7 +327,6 @@ export function multiDaemonBackend(options: MultiDaemonOptions = {}): MultiBacke
       const localOutside = env.createIsolatedDirectory('daemon')
       await switchToLocalMode(env, join(localOutside, 'keychain.json'))
       const local = await startDaemon(env, { label: 'local', port: localPort, token: localToken, settingsPath: join(env.userDataDir, 'adf-settings.json'), userDataDir: env.userDataDir, outside: localOutside, extraEnv: {} })
-      const pids: Array<{ value: number; name: string }> = local.pid !== undefined ? [{ value: local.pid, name: 'pid:daemon' }] : []
       const children: Child[] = [local]
 
       // --- The remote computer: its own root, port, mesh port, lease registry and fingerprint ---
@@ -356,7 +354,6 @@ export function multiDaemonBackend(options: MultiDaemonOptions = {}): MultiBacke
         throw err
       }
       children.push(remote)
-      if (remote.pid !== undefined) pids.push({ value: remote.pid, name: 'pid:remote' })
       const { fingerprintOf } = (await import(/* @vite-ignore */ srcPath('main/daemon/remote-access/config.ts'))) as typeof import('../../../src/main/daemon/remote-access/config')
       /** The host's own management routes: this machine (loopback, no proxy headers), its master token and local proof. */
       const manage = async <T>(method: string, path: string, body?: unknown): Promise<T> => {
@@ -458,7 +455,7 @@ export function multiDaemonBackend(options: MultiDaemonOptions = {}): MultiBacke
         if (options.thisComputerOnly) {
           electron.onPush((record) => {
             if (!runtimeTag.isRuntimeTag(record.args[0])) return
-            // Counted before it leaves the recording: the test checks what was left out.
+            // Counted before it goes: the test checks what was left out.
             droppedTagged.push({ channel: record.channel, runtimeId: record.args[0].$runtime })
             const i = electron.pushes.lastIndexOf(record)
             if (i >= 0) electron.pushes.splice(i, 1)
@@ -526,7 +523,6 @@ export function multiDaemonBackend(options: MultiDaemonOptions = {}): MultiBacke
           env.allowPort(port)
           const impostor = await startDaemon(env, { label: 'impostor', port, token: randomBytes(32).toString('base64url'), settingsPath: other.settingsPath, userDataDir: other.userDataDir, outside: other.outside, extraEnv: remoteEnv(other.root) })
           children.push(impostor)
-          if (impostor.pid !== undefined) pids.push({ value: impostor.pid, name: 'pid:impostor' })
           proxy.hello = { name: remoteName, fingerprint: fingerprintOf(randomBytes(16).toString('hex')) }
           // Another computer holds no record of Studio's token.
           proxy.issued = null
@@ -566,19 +562,6 @@ export function multiDaemonBackend(options: MultiDaemonOptions = {}): MultiBacke
           }, 'multi (local)')
           await waitForLeasesSettled(env, `http://127.0.0.1:${localPort}`)
         },
-        normalization: () => ({
-          ports: [
-            { value: String(localPort), name: 'DAEMON_PORT' },
-            { value: String(remotePort), name: 'REMOTE_DAEMON_PORT' },
-            { value: String(remoteMesh), name: 'REMOTE_MESH_PORT' },
-            { value: String(proxy.port), name: 'REMOTE_PROXY_PORT' },
-          ],
-          pids,
-          named: [
-            ...pids.map((p) => ({ value: `adf-scratch-${p.value}`, name: p.name === 'pid:daemon' ? 'scratch-root:daemon' : `scratch-root:${p.name.slice(4)}` })),
-            { value: `daemon-local-proof-${localPort}`, name: 'daemon-local-proof-file' },
-          ],
-        }),
       }
     },
   }

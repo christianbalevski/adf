@@ -2,7 +2,7 @@ import { createServer, get as httpGet, type IncomingMessage, type Server, type S
 import type { AddressInfo } from 'node:net'
 
 /**
- * A remote MCP server on loopback for the W3-C parity scenarios: Streamable
+ * A remote MCP server on loopback for the MCP scenarios: Streamable
  * HTTP with JSON answers (no SSE), one tool. Two endpoints:
  *
  * - `/mcp`: no auth;
@@ -25,19 +25,12 @@ export interface FakeMcpServer {
   port: number
   /** JSON-RPC methods and OAuth endpoints received, in order. */
   methods: string[]
-  /**
-   * Requests the server holds until the gate resolves (null: none). A
-   * scenario sets them to pin where a backend's asynchronous pushes land
-   * against the flow (agent-oauth.test.ts): `register` holds dynamic client
-   * registration, `connect` an authorized MCP `initialize`.
-   */
-  gates: { register?: () => Promise<void>; connect?: () => Promise<void> } | null
   close(): Promise<void>
 }
 
 export const FAKE_MCP_TOOL = { name: 'echo', description: 'Echo the text back.', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }
-export const FAKE_ACCESS_TOKEN = 'parity-access-token'
-export const FAKE_AUTH_CODE = 'parity-auth-code'
+export const FAKE_ACCESS_TOKEN = 'fake-access-token'
+export const FAKE_AUTH_CODE = 'fake-auth-code'
 
 async function readBody(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = []
@@ -52,7 +45,6 @@ function json(res: ServerResponse, status: number, body: unknown): void {
 
 export async function startFakeMcpServer(): Promise<FakeMcpServer> {
   const methods: string[] = []
-  let gates: FakeMcpServer['gates'] = null
   let base = ''
   const server: Server = createServer((req, res) => {
     // One request per connection: no keep-alive socket outlives a scenario (the harness counts open handles).
@@ -83,16 +75,15 @@ export async function startFakeMcpServer(): Promise<FakeMcpServer> {
         return
       }
       if (req.method === 'POST' && path === '/register') {
-        await gates?.register?.()
         methods.push('POST register')
         const metadata = JSON.parse(await readBody(req)) as Record<string, unknown>
-        return json(res, 201, { ...metadata, client_id: 'parity-client', client_id_issued_at: 1 })
+        return json(res, 201, { ...metadata, client_id: 'fake-client', client_id_issued_at: 1 })
       }
       if (req.method === 'POST' && path === '/token') {
         const form = new URLSearchParams(await readBody(req))
         methods.push(`POST token ${form.get('grant_type')}`)
         if (form.get('grant_type') === 'authorization_code' && form.get('code') !== FAKE_AUTH_CODE) return json(res, 400, { error: 'invalid_grant' })
-        return json(res, 200, { access_token: FAKE_ACCESS_TOKEN, token_type: 'Bearer', expires_in: 3600, refresh_token: 'parity-refresh-token' })
+        return json(res, 200, { access_token: FAKE_ACCESS_TOKEN, token_type: 'Bearer', expires_in: 3600, refresh_token: 'fake-refresh-token' })
       }
       // --- MCP ---
       if (path === '/oauth-mcp' && req.headers.authorization !== `Bearer ${FAKE_ACCESS_TOKEN}`) {
@@ -108,12 +99,11 @@ export async function startFakeMcpServer(): Promise<FakeMcpServer> {
         return
       }
       const message = JSON.parse(await readBody(req)) as { id?: number | string; method?: string; params?: { protocolVersion?: string } }
-      if (path === '/oauth-mcp' && message.method === 'initialize') await gates?.connect?.()
       methods.push(message.method ?? '?')
       if (message.id === undefined) { res.writeHead(202).end(); return }
       switch (message.method) {
         case 'initialize':
-          return json(res, 200, { jsonrpc: '2.0', id: message.id, result: { protocolVersion: message.params?.protocolVersion ?? '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'parity-fake', version: '1.2.3' } } })
+          return json(res, 200, { jsonrpc: '2.0', id: message.id, result: { protocolVersion: message.params?.protocolVersion ?? '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'fake-mcp', version: '1.2.3' } } })
         case 'tools/list':
           return json(res, 200, { jsonrpc: '2.0', id: message.id, result: { tools: [FAKE_MCP_TOOL] } })
         case 'ping':
@@ -131,8 +121,6 @@ export async function startFakeMcpServer(): Promise<FakeMcpServer> {
     oauthUrl: `${base}/oauth-mcp`,
     port,
     methods,
-    get gates() { return gates },
-    set gates(value) { gates = value },
     close: () => new Promise<void>((resolve) => { server.closeAllConnections?.(); server.close(() => resolve()) }),
   }
 }

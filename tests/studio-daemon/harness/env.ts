@@ -34,8 +34,6 @@ import { freePort } from './ports'
 export interface TestEnv {
   /** Canonical (realpath) root of everything this run touches. */
   readonly root: string
-  /** Every spelling of `root` code may produce, each with its own token (see normalize R1). */
-  readonly rootSpellings: readonly { spelling: string; token: string }[]
   readonly userDataDir: string
   readonly leaseDir: string
   readonly tempDir: string
@@ -292,23 +290,6 @@ export function checkedLogDir(env: NodeJS.ProcessEnv = process.env, osTemp: stri
   return dir
 }
 
-function rootSpellingsOf(rawRoot: string, root: string): { spelling: string; token: string }[] {
-  const out: { spelling: string; token: string }[] = []
-  const add = (spelling: string, token: string) => {
-    if (spelling && !out.some((s) => s.spelling === spelling)) out.push({ spelling, token })
-  }
-  add(root, '<ROOT>')
-  add(rawRoot, '<ROOT:tmpdir-spelling>')
-  add(realpathSync(rawRoot), '<ROOT:js-realpath>')
-  if (process.platform === 'win32') {
-    for (const { spelling, token } of [...out]) {
-      add(spelling.replace(/\\/g, '/'), token.replace('>', ':fwd>'))
-      if (/^[A-Z]:/.test(spelling)) add(spelling[0].toLowerCase() + spelling.slice(1), token.replace('>', ':lower-drive>'))
-    }
-  }
-  return out.sort((a, b) => b.spelling.length - a.spelling.length)
-}
-
 export async function createTestEnv(label: string, options: { realState?: { files: string[]; trees: string[] } } = {}): Promise<ActiveTestEnv> {
   const startedAt = Date.now()
   // Before the run's TEMP replaces the OS one (see checkedLogDir).
@@ -317,8 +298,7 @@ export async function createTestEnv(label: string, options: { realState?: { file
   const realFingerprints = new Map(real.files.map(p => [p, fingerprintFile(p)]))
   const isLeaseRegistry = (p: string): boolean => /[\\/]adf[\\/]leases$/.test(p)
   const realTrees = new Map(real.trees.map(p => [p, fingerprintTree(p, isLeaseRegistry(p))]))
-  const rawRoot = mkdtempSync(join(rootParent(), `adf-sd-${label}-`))
-  const root = realpathSync.native(rawRoot)
+  const root = realpathSync.native(mkdtempSync(join(rootParent(), `adf-sd-${label}-`)))
   const dir = (...parts: string[]) => {
     const p = join(root, ...parts)
     mkdirSync(p, { recursive: true })
@@ -429,7 +409,6 @@ export async function createTestEnv(label: string, options: { realState?: { file
 
   return {
     root,
-    rootSpellings: rootSpellingsOf(rawRoot, root),
     userDataDir,
     leaseDir,
     tempDir,

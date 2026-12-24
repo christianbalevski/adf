@@ -56,7 +56,7 @@ const { syncBuiltinESMExports } = require('node:module')
 /** Always refused, whatever the allow list says: the owner's real daemon. */
 const FORBIDDEN_PORTS = new Set([7385])
 const FORBIDDEN_BINARY = /^(podman|wsl)(\.exe|\.cmd|\.bat)?$/i
-// 127.0.0.2 (::1 on macOS): the remote-mode OAuth relay listens there, as on another computer's loopback (W4-B, harness/relay-host.ts).
+// 127.0.0.2 (::1 on macOS): the remote-mode OAuth relay listens there, as on another computer's loopback (harness/relay-host.ts).
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '127.0.0.2', '::1', '[::1]', 'localhost'])
 
 let state = null
@@ -587,7 +587,7 @@ function install(options) {
   patch(net, 'createConnection', fencedConnect('net', net.createConnection, netTarget))
   // A server this process listens on is one of its own ports: connecting to
   // it stays in the process (the daemon delivering a relayed OAuth callback
-  // to its own loopback callback server, W4-B). Loopback rules still apply.
+  // to its own loopback callback server). Loopback rules still apply.
   const originalListen = net.Server.prototype.listen
   patch(net.Server.prototype, 'listen', function (...args) {
     this.once('listening', () => {

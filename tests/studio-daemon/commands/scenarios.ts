@@ -1,5 +1,7 @@
 import { expect } from 'vitest'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
+import { agentEvents, pushed, rows, storedChat, storedConfig } from '../harness/checks'
+import { isEvent, isState, readChat } from '../harness/renderer'
 import type { Scenario } from '../harness/scenario'
 
 type CommandReply = { success: boolean; status?: string; code?: string }
@@ -14,6 +16,8 @@ export const agentCommandScenario: Scenario = {
   ], files: { 'lib/commands.ts': `export function echo({ args }) { return args }
 export async function cfg() { return await adf.sys_update_config({ path: 'description', value: 'Command updated description' }) }` } }],
   quietMs: 1000,
+  // The denied command.
+  warnings: ['agent-1 run'],
   llm: req => {
     if (req.isPreflight) return { text: 'ok' }
     const records = req.messages.filter(m => m.text.includes('[Owner command] '))
@@ -36,12 +40,27 @@ export async function cfg() { return await adf.sys_update_config({ path: 'descri
         return event.type === 'context_injected' && event.payload?.content?.includes(`"id":"${requestId}"`) === true
       })
     }
-    expect(await ctx.invoke(IPC.AGENT_RUN_COMMAND, { filePath, name: 'nope', args: '', authorize: false, requestId: 'nope-1' })).toMatchObject({ success: false, code: 'command_not_found' })
+    expect(await ctx.refused(IPC.AGENT_RUN_COMMAND, { filePath, name: 'nope', args: '', authorize: false, requestId: 'nope-1' })).toMatchObject({ success: false, code: 'command_not_found', error: 'No command "/nope" on this agent. Add it under Commands in the agent\'s config.' })
     await ctx.invoke(IPC.AGENT_INVOKE, { filePath, userMessage: 'What happened? /echo !authorize is just chat text.' })
-    await ctx.waitForPush(IPC.AGENT_EVENT, 'chat complete', p => (p as Event).type === 'turn_complete')
-    await ctx.waitForPush(IPC.AGENT_EVENT, 'idle', p => (p as Event).type === 'state_changed' && (p as Event).payload?.state === 'idle')
-    await ctx.invoke(IPC.DOC_GET_CHAT, {})
+    await ctx.waitForPush(IPC.AGENT_EVENT, 'chat complete', isEvent('turn_complete'))
+    await ctx.waitForPush(IPC.AGENT_EVENT, 'idle', isState('idle'))
+    expect(await readChat(ctx)).toEqual([
+      ['context', 'owner_command'], ['context', 'owner_command'], ['context', 'owner_command'],
+      ['user', 'What happened? /echo !authorize is just chat text.'], ['context', 'system_prompt'], ['text', 'I can see all three command outcomes.'],
+    ])
     await ctx.invoke(IPC.AGENT_STOP)
+  },
+  check(run, ctx) {
+    expect(agentEvents(run)).toEqual([
+      'context owner_command', 'context owner_command', 'context owner_command',
+      'context system_prompt', 'state thinking', 'usage estimate', 'text "I can see all three command outcomes."', 'usage',
+      'turn "I can see all three command outcomes."', 'state idle',
+    ])
+    // Only the authorized command changed the config, and the open agent hears of it once.
+    expect(pushed(run, IPC.DOC_AGENT_CONFIG_CHANGED)).toMatchObject([{ filePath: ctx.agent('agent-1').filePath, config: { description: 'Command updated description' } }])
+    expect(storedConfig(run, 'agent-1')).toMatchObject({ description: 'Command updated description' })
+    expect(storedChat(run, 'agent-1')).toHaveLength(6)
+    expect(rows<{ origin: string; message: string }>(run, 'agent-1', 'adf_logs').map((r) => `${r.origin} ${r.message.split(' ')[0]}`)).toEqual(['command ok', 'command denied', 'command ok'])
   },
 }
 export const COMMAND_SCENARIOS = [agentCommandScenario]

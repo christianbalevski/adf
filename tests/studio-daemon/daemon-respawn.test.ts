@@ -8,7 +8,7 @@ import { baseSettings, createFixtureAgents } from './harness/fixtures'
 import { defaultScript, startMockLlm } from './harness/mock-llm'
 
 /**
- * Daemon mode only (W5-D2): the daemon Studio started dies under a
+ * The daemon Studio started dies under a
  * connected Studio (taskkill, as a crash or a Defender kill). Studio tells
  * the exit from a dropped connection by the daemon's pid, says so in one
  * notice, starts the daemon again by itself through its own connector

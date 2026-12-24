@@ -1,8 +1,10 @@
+import { expect } from 'vitest'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
+import { agentEvents, hashOf, storedFiles } from '../harness/checks'
 import type { Scenario } from '../harness/scenario'
 
 /**
- * W5-D2: Studio's own file writes (a write of its client session in the
+ * Studio's own file writes (a write of its client session in the
  * daemon) carry the origin `system:studio`. A system-scope on_file_change
  * lambda that acts only on writes whose `event.source` is `system:studio`
  * fires: it records what it saw in seen/by-studio.txt.
@@ -18,7 +20,7 @@ type AgentEvent = { type?: string; payload?: { path?: string } }
 const fileUpdated = (path: string) => (p: unknown) => (p as AgentEvent)?.type === 'file_updated' && (p as AgentEvent).payload?.path === path
 
 export const studioWriteSourceScenario: Scenario = {
-  name: 'w5d2-studio-write-source',
+  name: 'studio-write-source',
   description:
     'A system lambda on notes/* that acts only on writes from system:studio: Studio writes notes/a.md, the lambda records the write in seen/by-studio.txt, and Studio reads it.',
   fixtures: [{
@@ -34,8 +36,13 @@ export const studioWriteSourceScenario: Scenario = {
     await ctx.invoke(IPC.AGENT_START, { filePath: agent.filePath })
     await ctx.invoke(IPC.DOC_WRITE_INTERNAL_FILE, { path: 'notes/a.md', content: 'from Studio' })
     await ctx.waitForPush(IPC.AGENT_EVENT, 'the lambda\'s write', fileUpdated('seen/by-studio.txt'), 30_000)
-    await ctx.invoke(IPC.DOC_READ_INTERNAL_FILE, { path: 'seen/by-studio.txt', binaryContent: false })
+    expect(await ctx.invoke(IPC.DOC_READ_INTERNAL_FILE, { path: 'seen/by-studio.txt', binaryContent: false })).toMatchObject({ content: 'notes/a.md from system:studio' })
     await ctx.invoke(IPC.AGENT_STOP)
+  },
+  check(run) {
+    // The lambda's own write, once; Studio is not told of the writes it made itself.
+    expect(agentEvents(run)).toEqual(['file seen/by-studio.txt'])
+    expect(storedFiles(run, 'agent-1')).toMatchObject({ 'notes/a.md': hashOf('from Studio'), 'seen/by-studio.txt': hashOf('notes/a.md from system:studio') })
   },
 }
 

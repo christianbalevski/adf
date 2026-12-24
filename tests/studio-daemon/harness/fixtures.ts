@@ -29,25 +29,15 @@ export const FIXTURE_IDS: Record<FixtureName, string> = {
   'agent-3': '5f1d7a3e-2c4b-4e8a-9b6d-0a1b2c3d4e03',
 }
 
-export const MOCK_PROVIDER_ID = 'parity-llm'
-
-/**
- * The creation date every fixture's document states. AdfWorkspace.create
- * writes today's UTC date into README.md (`Created: YYYY-MM-DD`,
- * getDefaultDocumentContent), a value no normalizer rule sees (a bare date
- * is no instant) and that changes at 00:00 UTC, so every recording that
- * shows the document or its bytes would differ from one day to the next.
- * The fixture builder pins it; the committed recordings were made on this date.
- */
-export const FIXTURE_CREATED_DATE = '2026-10-14'
+export const MOCK_PROVIDER_ID = 'mock-llm'
+/** The key of that provider in the app settings. */
+export const APP_API_KEY = 'app-api-key'
 
 /** The fixed owner/runtime identity seeded into every run's settings. */
 export const IDENTITY: { ownerDid: string; runtimeDid: string; runtimeId: string } & Record<string, unknown> = identityFixture
 
 export interface FixtureSpec {
   name: FixtureName
-  /** Optional stable creation instant for scenarios that compare ordering. */
-  createdAt?: string
   /** Default 'idle': start runs no startup turn unless the scenario asks for one. */
   startInState?: StartInState
   /** A legacy whole-file password (deprecated mechanism, still opened and converted), with one stored value under it. */
@@ -97,12 +87,8 @@ export function createFixtureAgents(env: TestEnv, specs: readonly FixtureSpec[])
       model: { provider: MOCK_PROVIDER_ID, model_id: MOCK_MODEL_ID },
     })
     try {
-      const document = workspace.readDocument()
-      const pinned = document.replace(/^Created: \d{4}-\d{2}-\d{2}$/m, `Created: ${FIXTURE_CREATED_DATE}`)
-      if (pinned !== document) workspace.writeDocument(pinned)
       const config = workspace.getAgentConfig()
       config.id = FIXTURE_IDS[spec.name]
-      if (spec.createdAt) config.metadata.created_at = spec.createdAt
       if (spec.commands) config.commands = spec.commands.map(command => ({ ...command }))
       for (const [path, content] of Object.entries(spec.files ?? {})) workspace.writeFile(path, content)
       if (spec.autostart) config.autostart = true
@@ -126,7 +112,7 @@ export function createFixtureAgents(env: TestEnv, specs: readonly FixtureSpec[])
       }
       if (spec.lockedCredentials) {
         const encKey = () => extractRawX25519PublicKey(generateX25519KeyPair().publicKey)
-        workspace.provisionEnvelopes({ ownerDid: 'did:key:z6MkParityForeignOwner', ownerEncPublicKey: encKey(), runtimeDid: 'did:key:z6MkParityForeignRuntime', runtimeEncPublicKey: encKey() })
+        workspace.provisionEnvelopes({ ownerDid: 'did:key:z6MkTestForeignOwner', ownerEncPublicKey: encKey(), runtimeDid: 'did:key:z6MkTestForeignRuntime', runtimeEncPublicKey: encKey() })
         workspace.setIdentity(`provider:${MOCK_PROVIDER_ID}:apiKey`, 'sealed-old')
         workspace.addEnvelopePasswordSlot('credentials', spec.lockedCredentials.sharePassword)
       }
@@ -146,7 +132,7 @@ export function createFixtureAgents(env: TestEnv, specs: readonly FixtureSpec[])
  * The settings file every backend reads. Everything Studio would fetch from
  * the network on its own (update checks, remote catalogs, provider probes)
  * is off; the mesh is off unless a scenario turns it on; the macOS menu bar
- * is off so one recording serves every OS. Native notifications keep their
+ * is off so every OS answers the same. Native notifications keep their
  * default (on). Scenario overrides are merged on top.
  */
 export function baseSettings(
@@ -160,9 +146,9 @@ export function baseSettings(
     providers: [{
       id: MOCK_PROVIDER_ID,
       type: 'openai-compatible',
-      name: 'Parity LLM',
+      name: 'Mock LLM',
       baseUrl: llm.baseUrl,
-      apiKey: 'parity-api-key',
+      apiKey: APP_API_KEY,
       defaultModel: MOCK_MODEL_ID,
     }],
     defaultProviderId: MOCK_PROVIDER_ID,

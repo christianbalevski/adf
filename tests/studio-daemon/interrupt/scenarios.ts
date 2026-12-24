@@ -1,25 +1,16 @@
+import { expect } from 'vitest'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
+import { agentEvents, storedChat } from '../harness/checks'
 import type { LlmReply } from '../harness/mock-llm'
-import type { Scenario, ScenarioContext } from '../harness/scenario'
+import { isEvent, isState, openAgent, readChat } from '../harness/renderer'
+import type { Scenario } from '../harness/scenario'
 
 /**
  * The composer's Stop (AGENT_INTERRUPT): the same runtime interrupt as the terminal app's Esc. The interrupted turn's model request
  * is held open, so the interrupt lands while the request is in flight.
  */
 
-type AgentEvent = { type?: string; loop?: string; payload?: { state?: string; content?: unknown; interrupted?: boolean } }
-const isEvent = (type: string) => (p: unknown) => (p as AgentEvent)?.type === type
-const isLoopState = (state: string) => (p: unknown) =>
-  (p as AgentEvent)?.type === 'state_changed' && (p as AgentEvent).payload?.state === state && (p as AgentEvent).loop === undefined
-
-/** useAdfFile.openFile: FILE_OPEN, then fetchFileContents (batch + default editor tabs). */
-async function openAgent(ctx: ScenarioContext, filePath: string): Promise<void> {
-  await ctx.invoke(IPC.FILE_OPEN, { filePath })
-  await ctx.invoke(IPC.DOC_GET_BATCH)
-  for (const path of ['mind.md', 'soul.md']) {
-    await ctx.invoke(IPC.DOC_READ_INTERNAL_FILE, { path, binaryContent: false })
-  }
-}
+type InterruptEvent = { payload?: { content?: unknown; interrupted?: boolean } }
 
 /** A gate; a fresh one per run (the scenario object is shared by every run). */
 function gate(): { promise: Promise<void>; open: () => void } {
@@ -53,26 +44,36 @@ export const turnInterruptScenario: Scenario = {
       await openAgent(ctx, agent.filePath)
       await ctx.invoke(IPC.AGENT_START, { filePath: agent.filePath, hasUserMessage: true })
       const turn = ctx.invoke(IPC.AGENT_INVOKE, { userMessage: 'Long task.', filePath: agent.filePath })
-      await ctx.waitForPush(IPC.AGENT_EVENT, 'thinking', isLoopState('thinking'))
+      await ctx.waitForPush(IPC.AGENT_EVENT, 'thinking', isState('thinking'))
       await arrived.promise
 
-      await ctx.invoke(IPC.AGENT_INTERRUPT, { filePath: agent.filePath })
-      await ctx.waitForPush(IPC.AGENT_EVENT, 'Turn interrupted in the loop', (p) => isEvent('context_injected')(p) && String((p as AgentEvent).payload?.content).includes('Turn interrupted'))
-      await ctx.waitForPush(IPC.AGENT_EVENT, 'interrupted turn complete', (p) => isEvent('turn_complete')(p) && (p as AgentEvent).payload?.interrupted === true)
-      await ctx.waitForPush(IPC.AGENT_EVENT, 'back to idle', isLoopState('idle'))
+      expect(await ctx.invoke(IPC.AGENT_INTERRUPT, { filePath: agent.filePath })).toMatchObject({ interrupted: true })
+      await ctx.waitForPush(IPC.AGENT_EVENT, 'Turn interrupted in the loop', (p) => isEvent('context_injected')(p) && String((p as InterruptEvent).payload?.content).includes('Turn interrupted'))
+      await ctx.waitForPush(IPC.AGENT_EVENT, 'interrupted turn complete', (p) => isEvent('turn_complete')(p) && (p as InterruptEvent).payload?.interrupted === true)
+      await ctx.waitForPush(IPC.AGENT_EVENT, 'back to idle', isState('idle'))
       await turn
 
       // Nothing running now: answered, nothing changes.
-      await ctx.invoke(IPC.AGENT_INTERRUPT, { filePath: agent.filePath })
+      expect(await ctx.invoke(IPC.AGENT_INTERRUPT, { filePath: agent.filePath })).toMatchObject({ interrupted: false })
 
       await ctx.invoke(IPC.AGENT_INVOKE, { userMessage: 'Are you there?', filePath: agent.filePath })
-      await ctx.waitForPush(IPC.AGENT_EVENT, 'turn complete', (p) => isEvent('turn_complete')(p) && (p as AgentEvent).payload?.interrupted !== true)
-      await ctx.waitForPush(IPC.AGENT_EVENT, 'idle again', isLoopState('idle'))
-      await ctx.invoke(IPC.DOC_GET_CHAT, {})
+      await ctx.waitForPush(IPC.AGENT_EVENT, 'turn complete', (p) => isEvent('turn_complete')(p) && (p as InterruptEvent).payload?.interrupted !== true)
+      await ctx.waitForPush(IPC.AGENT_EVENT, 'idle again', isState('idle'))
+      expect(await readChat(ctx)).toEqual([
+        ['user', 'Long task.'], ['context', 'system_prompt'], ['context', 'runtime'], ['user', 'Are you there?'], ['text', 'Back and ready.'],
+      ])
       await ctx.invoke(IPC.AGENT_STOP)
     } finally {
       arrived = null
     }
+  },
+  check(run) {
+    expect(agentEvents(run)).toEqual([
+      'context system_prompt', 'state thinking', 'usage estimate', 'context runtime', 'interrupted ""', 'state idle',
+      'state thinking', 'usage estimate', 'text "Back and ready."', 'usage', 'turn "Back and ready."', 'state idle',
+    ])
+    expect(storedChat(run, 'agent-1')).toHaveLength(5)
+    expect(storedChat(run, 'agent-1')[2]).toContain('Turn interrupted by user.')
   },
 }
 

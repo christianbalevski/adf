@@ -2,15 +2,13 @@ import { verifyAttestation } from '../../../src/main/services/attestation.servic
 import type { AlfAttestation } from '../../../src/shared/types/adf-v02.types'
 
 /**
- * Signatures in a recording are verified, not blanked (normalize R10).
+ * Verifies the attestation signatures of a run.
  *
  * Every object that looks like an attestation (`issuer`, `subject`,
  * `signature: 'ed25519:…'`), including one serialized as a JSON string (the
  * `raw_json` column), is checked with the product's verifyAttestation against
- * its issuer DID. The normalizer then prints `<sig:valid#n>` or
- * `<sig:INVALID#n>`. A signature found outside any attestation is not in the
- * map and stays raw, which makes it a visible (and unstable) difference until
- * it gets a rule of its own.
+ * its issuer DID. The result maps each signature to whether it is
+ * valid. A signature outside any attestation is not in the map.
  */
 const ATTESTATION_COLUMNS = ['issuer', 'subject', 'role', 'issued_at', 'expires_at', 'scope', 'signature']
 

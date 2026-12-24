@@ -8,211 +8,13 @@ import type { Backend } from './harness/backend'
 import { createFakeElectron } from './harness/electron-fake'
 import { createTestEnv, removeTreeWithoutLinks } from './harness/env'
 import { createComputeLog, createFakePodmanServiceClass } from './harness/fake-compute'
-import { diffRendered, renderRecording } from './harness/format'
-import { normalizeRecording, toGoldenForm, type NormalizationContext } from './harness/normalize'
-import type { ComparableRecording } from './harness/recording'
 import { freePort, listenOnNewPort } from './harness/ports'
 import { runScenario, SLICE_DELTA_BOUND_MS, streamingProblems, streamingReport, type Scenario } from './harness/scenario'
 import { verifySignatures } from './harness/signatures'
 import { IDENTITY } from './harness/fixtures'
 import type { PushRecord } from './harness/electron-fake'
 
-/**
- * Self-tests for the studio-daemon harness: isolation and fences, and that each
- * normalizer rule replaces what it should and nothing else.
- */
-
-const WIN = process.platform === 'win32'
-const ROOT = WIN ? 'C:\\Temp\\adf-parity-x-abc123' : '/tmp/adf-parity-x-abc123'
-const SHORT = WIN ? 'C:\\Temp\\ADF-PA~1' : '/private/tmp/adf-parity-x-abc123'
-const OWNER = 'did:key:z6MkOwnerOwnerOwnerOwnerOwnerOwnerOwner1'
-const RUNTIME = 'did:key:z6MkRuntimeRuntimeRuntimeRuntimeRuntime1'
-const FIXTURE_ID = '5f1d7a3e-2c4b-4e8a-9b6d-0a1b2c3d4e01'
-const T0 = Date.parse('2026-10-14T10:00:00.000Z')
-
-const ctx: NormalizationContext = {
-  rootSpellings: [
-    { spelling: ROOT, token: '<ROOT>' },
-    { spelling: SHORT, token: '<ROOT:tmpdir-spelling>' },
-    ...(WIN ? [{ spelling: ROOT.replace(/\\/g, '/'), token: '<ROOT:fwd>' }] : []),
-  ],
-  ports: [{ value: '51234', name: 'LLM_PORT' }],
-  named: [{ value: OWNER, name: 'did:owner' }, { value: RUNTIME, name: 'did:runtime' }],
-  fixtureIds: [FIXTURE_ID],
-  window: { from: T0, to: T0 + 60_000 },
-}
-
-function rec(pushes: Record<string, unknown[]> = {}, steps: unknown[] = []): ComparableRecording {
-  return { scenario: 's', steps: steps as ComparableRecording['steps'], pushes, timelines: {}, local: [], llm: [], state: { adf: {}, userDataJson: {}, leases: {}, tree: [] } }
-}
-function norm(value: unknown): unknown {
-  return normalizeRecording(rec({ ch: [value] }), ctx).pushes.ch[0]
-}
-
-describe('studio-daemon harness: normalizer', () => {
-  it('names a lease endpoint under the root whole (POSIX sockets); any other named value keeps R1 first', () => {
-    const sep = WIN ? '\\' : '/'
-    const endpoint = `${ROOT}${sep}leases${sep}hosts${sep}0123456789abcdef.sock`
-    const other = `${ROOT}${sep}agents${sep}agent-1.adf`
-    const withNamed: NormalizationContext = {
-      ...ctx,
-      named: [...ctx.named, { value: endpoint, name: 'lease-endpoint:studio-embedded' }, { value: other, name: 'not-an-endpoint' }],
-    }
-    const n = (v: string) => normalizeRecording(rec({ ch: [v] }), withNamed).pushes.ch[0]
-    expect(n(endpoint)).toBe('<lease-endpoint:studio-embedded>')
-    expect(n(other)).toBe(`<ROOT>${sep}agents${sep}agent-1.adf`)
-  })
-
-  it('R1 gives each root spelling its own token, exact case only', () => {
-    const sep = WIN ? '\\' : '/'
-    expect(norm(`${ROOT}${sep}agents${sep}agent-1.adf`)).toBe(`<ROOT>${sep}agents${sep}agent-1.adf`)
-    expect(norm(`${SHORT}${sep}a`)).toBe(`<ROOT:tmpdir-spelling>${sep}a`)
-    if (WIN) {
-      expect(norm(`file:///${ROOT.replace(/\\/g, '/')}/x.adf`)).toBe('file:///<ROOT:fwd>/x.adf')
-      // A case change is not a known spelling: the raw (random) path stays visible.
-      expect(norm(ROOT.toLowerCase())).toBe(ROOT.toLowerCase())
-    }
-    expect(norm('C:\\Temp\\other-dir\\agent-1.adf')).toBe('C:\\Temp\\other-dir\\agent-1.adf')
-  })
-
-  it('R2 replaces run-time ports only after a loopback host', () => {
-    expect(norm('http://127.0.0.1:51234/v1')).toBe('http://127.0.0.1:<LLM_PORT>/v1')
-    expect(norm('size 51234 bytes')).toBe('size 51234 bytes')
-    expect(norm({ port: 51234, count: 51234 })).toEqual({ port: '<LLM_PORT>', count: 51234 })
-  })
-
-  it('R3 names known DIDs by role; R4 numbers any other DID, so a foreign DID stays visible', () => {
-    const other = 'did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK'
-    const third = 'did:key:z6MkThirdThirdThirdThirdThirdThird77'
-    expect(norm([OWNER, RUNTIME, other, other, third])).toEqual(['<did:owner>', '<did:runtime>', '<did#1>', '<did#1>', '<did#2>'])
-  })
-
-  it('R5 numbers random UUIDs in sorted-key order and leaves fixture ids alone', () => {
-    const a = '0d5e2f1c-7a6b-4c3d-8e9f-001122334455'
-    const b = '1d5e2f1c-7a6b-4c3d-8e9f-001122334455'
-    // Keys are visited sorted (alpha before beta) whatever their insertion order.
-    expect(norm({ beta: a, alpha: b, gamma: [a, FIXTURE_ID] })).toEqual({ alpha: '<uuid#1>', beta: '<uuid#2>', gamma: ['<uuid#2>', FIXTURE_ID] })
-  })
-
-  it('R8 replaces in-window instants only, in every form', () => {
-    expect(norm({ timestamp: T0 + 5, size: 1067, seq: 3, before: T0 - 1, big: 9_999_999_999_999 }))
-      .toEqual({ timestamp: '<t>', size: 1067, seq: 3, before: T0 - 1, big: 9_999_999_999_999 })
-    expect(norm('at 2026-10-14T10:00:01.123Z')).toBe('at <t>')
-    expect(norm('[2026-10-14 10:00:02 UTC] hi')).toBe('[<t>] hi')
-    expect(norm(`session-${T0 + 9}`)).toBe('session-<t>')
-    expect(norm('issued 2025-01-01T00:00:00.000Z')).toBe('issued 2025-01-01T00:00:00.000Z')
-    expect(norm('order 1234567890123')).toBe('order 1234567890123')
-  })
-
-  it('R9 marks an instant before one of an earlier push, on any channel, in send order', () => {
-    const r = rec({ a: [{ timestamp: T0 + 10 }, { timestamp: T0 + 10 }, { timestamp: T0 + 30 }], b: [{ timestamp: T0 + 20 }] })
-    r.pushSeq = { a: [1, 2, 4], b: [3] }
-    expect(normalizeRecording(r, ctx).pushes).toEqual({
-      a: [{ timestamp: '<t>' }, { timestamp: '<t>' }, { timestamp: '<t>' }],
-      b: [{ timestamp: '<t>' }],
-    })
-    // b sent before a's second push, but stamped later: a's second push is earlier.
-    r.pushSeq = { a: [1, 3, 4], b: [2] }
-    expect(normalizeRecording(r, ctx).pushes.a).toEqual([{ timestamp: '<t>' }, { timestamp: '<t:earlier>' }, { timestamp: '<t>' }])
-  })
-
-  it('R9 applies to every array: rows, nested lists and steps', () => {
-    const r = rec({}, [])
-    r.state = { adf: {}, leases: {}, userDataJson: { 'x.json': { rows: [{ at: T0 + 5 }, { at: T0 + 9, inner: [T0 + 9, T0 + 7] }, { at: T0 + 8 }] } }, tree: [] }
-    expect(normalizeRecording(r, ctx).state.userDataJson['x.json']).toEqual({
-      rows: [{ at: '<t>' }, { at: '<t>', inner: ['<t>', '<t:earlier>'] }, { at: '<t:earlier>' }],
-    })
-  })
-
-  it('R10 names the fixture signature, prints verified ones by validity, leaves unverified ones raw', () => {
-    const sig = (c: string) => `ed25519:${c.repeat(86)}==`
-    const r = rec({ ch: [sig('A'), sig('B'), sig('C'), sig('B'), sig('D')] })
-    const out = normalizeRecording(r, {
-      ...ctx,
-      named: [...ctx.named, { value: sig('A'), name: 'sig:runtime-delegation' }],
-      signatures: new Map([[sig('B'), true], [sig('C'), false]]),
-    })
-    expect(out.pushes.ch).toEqual(['<sig:runtime-delegation>', '<sig:valid#1>', '<sig:INVALID#1>', '<sig:valid#1>', sig('D')])
-  })
-
-  it('R13 names hostnames in lease records and leaves their spelling intact inside a signature', () => {
-    const signature = `ed25519:Mac${'A'.repeat(83)}==`
-    const r = rec({ ch: [signature, 'MacOS'] })
-    r.state.leases = { 'hosts/4242.json': { hostname: 'Mac' }, 'other.json': { holder: { hostname: 'elsewhere' } } }
-    const out = normalizeRecording(r, {
-      ...ctx,
-      named: [...ctx.named, { value: 'Mac', name: 'hostname' }],
-      signatures: new Map([[signature, true]]),
-    })
-    expect(out.pushes.ch).toEqual(['<sig:valid#1>', 'MacOS'])
-    expect(out.state.leases).toEqual({
-      'hosts/4242.json': { hostname: '<hostname>' },
-      'other.json': { holder: { hostname: 'elsewhere' } },
-    })
-  })
-
-  it('R13 names known host pids in registry file names and lease pid fields only', () => {
-    const r = rec()
-    r.state = {
-      adf: {}, userDataJson: {},
-      leases: { 'hosts/4242.json': { pid: 4242, count: 4242 }, 'hosts/777.json': { pid: 777 }, 'abc.json': { holder: { pid: 4242 } } },
-      tree: ['f leases/hosts/4242.json', 'f leases/hosts/777.json', 'f other/4242.json'],
-    }
-    const out = normalizeRecording(r, { ...ctx, pids: [{ value: 4242, name: 'pid:this-process' }] }).state
-    // R14: the listing is in normalized order.
-    expect(out.tree).toEqual(['f leases/hosts/777.json', 'f leases/hosts/<pid:this-process>.json', 'f other/4242.json'])
-    expect(out.leases).toEqual({
-      'hosts/<pid:this-process>.json': { pid: '<pid:this-process>', count: 4242 },
-      'hosts/777.json': { pid: 777 },
-      'abc.json': { holder: { pid: '<pid:this-process>' } },
-    })
-  })
-
-  it('R14 orders keys and listing lines by their normalized names, whatever per-run value the raw name held', () => {
-    for (const hash of ['0aa', 'fff']) {
-      const r = rec()
-      const lease = `${hash}.json`
-      r.state = {
-        adf: {}, userDataJson: {},
-        leases: { [lease]: { v: 1 }, 'clients/4242.json': { v: 1 } },
-        tree: ['d leases/', `f leases/${lease}`, 'd leases/clients/', 'f leases/clients/4242.json'].sort(),
-      }
-      const out = normalizeRecording(r, { ...ctx, named: [...ctx.named, { value: hash, name: 'lease:agent-1' }], pids: [{ value: 4242, name: 'pid:this-process' }] }).state
-      expect(out.tree).toEqual(['d leases/', 'f leases/<lease:agent-1>.json', 'd leases/clients/', 'f leases/clients/<pid:this-process>.json'])
-      expect(Object.keys(out.leases)).toEqual(['<lease:agent-1>.json', 'clients/<pid:this-process>.json'])
-    }
-  })
-
-  it('R14 refuses two keys that normalize to one', () => {
-    const r = rec()
-    r.state = { adf: {}, userDataJson: {}, leases: { 'hosts/4242.json': { v: 1 }, 'hosts/<pid:this-process>.json': { v: 2 } }, tree: [] }
-    expect(() => normalizeRecording(r, { ...ctx, pids: [{ value: 4242, name: 'pid:this-process' }] })).toThrow(/keys collide/)
-  })
-
-  it('G1 drops socket lines from the golden file listing only', () => {
-    const r = rec()
-    r.state = { adf: {}, userDataJson: {}, leases: {}, tree: ['d leases/hosts/', 's leases/hosts/x.sock'] }
-    expect(toGoldenForm(r).state.tree).toEqual(['d leases/hosts/'])
-    expect(normalizeRecording(r, ctx).state.tree).toEqual(['d leases/hosts/', 's leases/hosts/x.sock'])
-  })
-
-  it('keeps undefined-valued properties, null, error text, counts and order', () => {
-    expect(norm({ a: undefined, b: null, error: 'Provider "x" not found', list: [3, 1, 2] }))
-      .toEqual({ a: undefined, b: null, error: 'Provider "x" not found', list: [3, 1, 2] })
-    expect(renderRecording(rec({ ch: [{ a: undefined }] }))).toContain('a: undefined')
-  })
-
-  it('throws on non-plain values instead of rendering them as {}', () => {
-    expect(() => norm(new Map([['a', 1]]))).toThrow(/non-plain value \(\[object Map\]\) at pushes\.ch\[0\]/)
-    expect(() => norm({ when: new Date(T0) })).toThrow(/\[object Date\]/)
-    expect(() => norm(Buffer.from('x'))).toThrow(/non-plain/)
-  })
-
-  it('G1 (golden form only) turns separators under <ROOT> into / and <ROOT:fwd> into <ROOT>', () => {
-    const r = rec({ ch: ['<ROOT>\\agents\\a.adf', '<ROOT:fwd>/b', 'C:\\x\\y'] })
-    expect(toGoldenForm(r).pushes.ch).toEqual(['<ROOT>/agents/a.adf', '<ROOT>/b', 'C:\\x\\y'])
-  })
-})
+/** Self-tests of the harness: isolation and fences, the checks on a run, and the runner. */
 
 describe('studio-daemon harness: signatures', () => {
   it('verifies attestations against their issuer, in objects, rows and raw JSON', () => {
@@ -240,22 +42,6 @@ describe('studio-daemon harness: streaming check', () => {
     const lateBy = SLICE_DELTA_BOUND_MS + 1
     const late = streamingReport([push(110, 'text_delta_batch'), push(320, 'text_delta_batch'), push(500 + lateBy, 'text_delta_batch')], streams)
     expect(streamingProblems(late)).toEqual([`streaming: slice 3 reached the window after ${lateBy} ms (bound ${SLICE_DELTA_BOUND_MS} ms)`])
-  })
-})
-
-describe('studio-daemon harness: rendering and diff', () => {
-  it('renders multi-line strings as blocks and diffs line by line', () => {
-    const base = rec({ ev: [{ type: 'a' }, { type: 'b' }] }, [
-      { kind: 'invoke', channel: 'c', args: [], result: { text: 'one\ntwo\nthree' }, pushes: { before: 0, after: 1 } },
-    ])
-    const changed = { ...base, pushes: { ev: [{ type: 'a' }, { type: 'x' }, { type: 'b' }] } }
-    const a = renderRecording(base)
-    expect(a).toContain('1. invoke c  [pushes 0→1]')
-    expect(a).toContain('text: |\n      one\n      two\n      three')
-    const diff = diffRendered(a, renderRecording(changed))
-    expect(diff).toContain('+ ## push ev (3)')
-    expect(diff).toContain('+   type: "x"')
-    expect(diffRendered(a, a)).toBe('')
   })
 })
 
@@ -512,11 +298,13 @@ describe('studio-daemon harness: runner', () => {
         await ctx.waitForPush('toy:late', 'late push', () => true)
       },
     }
-    const { normalized, text } = await runScenario(scenario, toyBackend())
-    expect(normalized.pushes).toEqual({ 'toy:bye': [{ n: 2 }], 'toy:late': [{ n: 1 }] })
-    expect(text).toContain('1. invoke toy:ping  [pushes 0→0]')
-    expect(text).toContain('3. shutdown  [pushes 1→2]')
-    expect(normalized.timelines.app).toEqual(['> 1 toy:ping', '< 1', '  toy:late', '> 3 shutdown', '  toy:bye', '< 3'])
+    const { run } = await runScenario(scenario, toyBackend())
+    expect(run.pushes.map((p) => [p.seq, p.channel, p.args[0]])).toEqual([[1, 'toy:late', { n: 1 }], [2, 'toy:bye', { n: 2 }]])
+    expect(run.steps).toEqual([
+      { kind: 'invoke', channel: 'toy:ping', args: [], result: 'pong', pushes: { before: 0, after: 0 } },
+      { kind: 'wait', channel: 'toy:late', description: 'late push', pushes: { matched: 1 } },
+      { kind: 'shutdown', pushes: { before: 1, after: 2 } },
+    ])
   })
 
   it('fails a scenario that is declared done while the backend still pushes', async () => {

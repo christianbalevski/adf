@@ -3,14 +3,13 @@ import { scenarioTests } from '../harness/scenario-tests'
 import { MESH_SCENARIOS } from './scenarios'
 
 /**
- * Parity, mesh scenarios (tracker W3-D): the fleet map with two running agents
+ * The mesh in one daemon: the fleet map with two running agents
  * and a stopped one, the emergency stop, and a message one running agent sends
- * another that triggers a turn there (the mesh in one daemon, not only at
- * MeshManager level).
+ * another that triggers a turn there.
  */
 scenarioTests('mesh', MESH_SCENARIOS)
 
-describe('studio-daemon: mesh, not recorded yet', () => {
+describe('studio-daemon: mesh, not covered yet', () => {
   // The daemon-mode bridge is unit-tested in tests/backend/daemon-mode-bridge.test.ts.
   it.todo('inter-agent-message: a message agent-1 sends agent-2 over the mesh shows in the open agent-2')
 

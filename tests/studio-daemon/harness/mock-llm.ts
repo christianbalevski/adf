@@ -10,8 +10,7 @@ import { createHash } from 'node:crypto'
  * harness also sees which requests it sends.
  *
  * Replies are chosen by a script from the request content, never from call
- * order, so an extra or missing request shows up as a
- * difference in the recorded requests instead of shifting every later reply.
+ * order, so an extra or missing request does not shift every later reply.
  * Streamed text arrives in three slices written `gapMs` apart (default
  * 200 ms, four times the executor's 50 ms batch window), as a real model
  * streams; `streams` records when each slice was written.
@@ -58,24 +57,11 @@ export interface LlmRequestView {
 
 export type LlmScript = (request: LlmRequestView) => LlmReply
 
-export const MOCK_MODEL_ID = 'parity-model'
+export const MOCK_MODEL_ID = 'mock-model'
 
 /** Preflight gets 'ok'; anything else gets one fixed sentence. */
 export const defaultScript: LlmScript = (req) =>
-  req.isPreflight ? { text: 'ok' } : { text: 'Parity reply.' }
-
-/** What the recording keeps of a request: everything the backend sent that the model would see. */
-export interface RecordedLlmRequest {
-  model: string
-  stream: boolean
-  tools: string[]
-  system: string
-  messages: LlmMessageView[]
-}
-
-export function recordedRequest(view: LlmRequestView): RecordedLlmRequest {
-  return { model: view.model, stream: view.stream, tools: view.tools, system: view.system, messages: view.messages }
-}
+  req.isPreflight ? { text: 'ok' } : { text: 'Mock reply.' }
 
 export interface MockLlm {
   /** Base URL for the provider entry, e.g. http://127.0.0.1:1234/v1 */
@@ -243,7 +229,7 @@ export async function startMockLlm(
         const url = req.url ?? ''
         if (req.method === 'GET' && url.endsWith('/models')) {
           res.writeHead(200, { 'content-type': 'application/json' })
-          res.end(JSON.stringify({ object: 'list', data: [{ id: MOCK_MODEL_ID, object: 'model', owned_by: 'parity' }] }))
+          res.end(JSON.stringify({ object: 'list', data: [{ id: MOCK_MODEL_ID, object: 'model', owned_by: 'mock' }] }))
           return
         }
         if (req.method === 'POST' && url.endsWith('/chat/completions')) {

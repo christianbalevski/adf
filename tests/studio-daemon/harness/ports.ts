@@ -1,9 +1,9 @@
 import { createServer, type Server } from 'node:net'
 
 /**
- * Ports this process has handed out. A run's ports must all differ: the
- * normalizer names each one by its number, and most are released before their
- * server binds them, so the OS may offer the same number again.
+ * Ports this process has handed out. A run's ports must all differ: most
+ * are released before their server binds them, so the OS may offer the same
+ * number again.
  */
 const issued = new Set<number>()
 

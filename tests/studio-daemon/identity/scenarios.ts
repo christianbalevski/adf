@@ -1,18 +1,25 @@
+import { expect } from 'vitest'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
-import type { Scenario } from '../harness/scenario'
+import { appSettings, storedKeys } from '../harness/checks'
+import { IDENTITY } from '../harness/fixtures'
 import identityFixture from '../harness/identity.fixture.json'
+import type { Scenario } from '../harness/scenario'
 
 /**
- * Identity parity scenarios (tracker W3-B). Each is the renderer's own call
- * sequence: Settings → Identity (IdentityTab, IdentityRestoreBanner) and the
- * agent's Identity panel (IdentityPanel).
+ * Identity: the renderer's calls in Settings → Identity (IdentityTab,
+ * IdentityRestoreBanner) and in the agent's Identity panel (IdentityPanel).
  */
 
+/** What Studio answers for a secret that stays on the remote daemon's machine. */
+const STORED_THERE = (address: string) => `Stored on ${address}.`
+const CHANGED_THERE = /^The owner identity of a remote ADF daemon is changed on its machine: .* Studio does not send a seed phrase to another machine\.$/
+
+/** The fixture owner's phrase (the identity fixture's `safe:` encoding, harness/electron-fake.ts). */
+const PHRASE = Buffer.from(identityFixture.ownerMnemonic.replace(/^safe:/, ''), 'base64').toString('utf-8').slice('fake-safe:'.length)
+
 /**
- * Settings → Identity: the owner panel, "Back up seed phrase" (reveal from
- * the shared keychain entry in daemon mode, §5.4) and its confirmation.
- * With no agent file open, the agent Identity panel's calls answer as with
- * no workspace.
+ * The owner panel, "Back up seed phrase" (reveal) and its confirmation. With
+ * no agent file open, the agent panel's calls answer as with no workspace.
  */
 export const ownerIdentityScenario: Scenario = {
   name: 'owner-identity',
@@ -20,61 +27,69 @@ export const ownerIdentityScenario: Scenario = {
   fixtures: [],
   quietMs: 500,
   async run(ctx) {
-    await ctx.invoke(IPC.IDENTITY_OWNER_STATUS)
-    await ctx.invoke(IPC.IDENTITY_OWNER_REVEAL_MNEMONIC)
-    await ctx.invoke(IPC.IDENTITY_OWNER_CONFIRM_BACKUP)
-    await ctx.invoke(IPC.IDENTITY_OWNER_STATUS)
+    const { ownerDid, runtimeDid } = IDENTITY
+    expect(await ctx.invoke(IPC.IDENTITY_OWNER_STATUS)).toMatchObject({ ownerDid, runtimeDid, hasMnemonic: !ctx.remote, mnemonicLocked: false, restoreRequired: false, backupConfirmed: false })
+    if (ctx.remote) {
+      expect(await ctx.invoke(IPC.IDENTITY_OWNER_REVEAL_MNEMONIC)).toMatchObject({ mnemonic: null, reason: expect.stringContaining('never sends its owner seed phrase to another machine') })
+      expect(await ctx.refused(IPC.IDENTITY_OWNER_CONFIRM_BACKUP)).toMatchObject({ error: expect.stringMatching(CHANGED_THERE) })
+    } else {
+      expect(await ctx.invoke(IPC.IDENTITY_OWNER_REVEAL_MNEMONIC)).toMatchObject({ mnemonic: PHRASE })
+      await ctx.invoke(IPC.IDENTITY_OWNER_CONFIRM_BACKUP)
+    }
+    expect(await ctx.invoke(IPC.IDENTITY_OWNER_STATUS)).toMatchObject({ ownerDid, runtimeDid, backupConfirmed: !ctx.remote })
     // IdentityPanel.refresh() with no file open.
-    await ctx.invoke(IPC.IDENTITY_GET_DID)
-    await ctx.invoke(IPC.IDENTITY_LIST_ENTRIES)
-    await ctx.invoke(IPC.IDENTITY_PASSWORD_CHECK)
-    await ctx.invoke(IPC.IDENTITY_ATTESTATIONS_GET)
-    await ctx.invoke(IPC.IDENTITY_ENVELOPE_STATUS)
-    await ctx.invoke(IPC.IDENTITY_REVEAL, { purpose: 'app:token' })
+    expect(await ctx.invoke(IPC.IDENTITY_GET_DID)).toMatchObject({ did: null })
+    expect(await ctx.invoke(IPC.IDENTITY_LIST_ENTRIES)).toMatchObject({ entries: [] })
+    expect(await ctx.invoke(IPC.IDENTITY_PASSWORD_CHECK)).toMatchObject({ needsPassword: false })
+    expect(await ctx.invoke(IPC.IDENTITY_ATTESTATIONS_GET)).toMatchObject({ attestations: [] })
+    expect(await ctx.refused(IPC.IDENTITY_ENVELOPE_STATUS)).toMatchObject({ error: 'No ADF open' })
+    expect(await ctx.invoke(IPC.IDENTITY_REVEAL, { purpose: 'app:token' })).toMatchObject({ value: null })
+  },
+  check(run, ctx) {
+    expect(appSettings(run)).toMatchObject({ ownerDid: IDENTITY.ownerDid, runtimeDid: IDENTITY.runtimeDid })
+    expect(appSettings(run).ownerSeedBackupConfirmed ?? false).toBe(!ctx.remote)
   },
 }
 
 /**
- * The agent's Identity panel on a running agent: add a key, reveal it,
- * replace it, toggle code access, list, delete. Values reach the panel
- * through the daemon's local-only reveal route. The agent is not stopped:
+ * The agent's Identity panel on a running agent. The agent is not stopped:
  * the stop is not this scenario's subject.
  */
 export const agentKeystoreScenario: Scenario = {
   name: 'agent-keystore',
-  description: 'Open and start agent-1 (start_in_state idle: no startup turn); in its Identity panel add app:token, reveal, replace, code access, list, delete. The agent keeps running (as in chat-tool-call).',
+  description: 'Open and start agent-1 (start_in_state idle: no startup turn); in its Identity panel add app:token, reveal, replace, code access, list, delete.',
   fixtures: [{ name: 'agent-1' }],
   quietMs: 1000,
   async run(ctx) {
-    const agent = ctx.agent('agent-1')
-    await ctx.invoke(IPC.FILE_OPEN, { filePath: agent.filePath })
-    await ctx.invoke(IPC.AGENT_START, { filePath: agent.filePath, hasUserMessage: false })
-    await ctx.invoke(IPC.IDENTITY_PASSWORD_CHECK)
-    await ctx.invoke(IPC.IDENTITY_SET, { purpose: 'app:token', value: 'token-1' })
-    await ctx.invoke(IPC.IDENTITY_REVEAL, { purpose: 'app:token' })
+    const { filePath } = ctx.agent('agent-1')
+    const purpose = 'app:token'
+    await ctx.invoke(IPC.FILE_OPEN, { filePath })
+    await ctx.invoke(IPC.AGENT_START, { filePath, hasUserMessage: false })
+    expect(await ctx.invoke(IPC.IDENTITY_PASSWORD_CHECK)).toMatchObject({ needsPassword: false })
+    await ctx.invoke(IPC.IDENTITY_SET, { purpose, value: 'token-1' })
+    expect(await ctx.invoke(IPC.IDENTITY_REVEAL, { purpose })).toMatchObject(ctx.remote ? { value: null, reason: STORED_THERE(ctx.remoteAddress) } : { value: 'token-1' })
     // Key material is never revealed, in either mode: the panel shows why.
-    await ctx.invoke(IPC.IDENTITY_REVEAL, { purpose: 'crypto:signing:private_key' })
-    await ctx.invoke(IPC.IDENTITY_GET, { purpose: 'crypto:signing:private_key' })
-    await ctx.invoke(IPC.IDENTITY_SET, { purpose: 'app:token', value: 'token-2' })
-    await ctx.invoke(IPC.IDENTITY_GET, { purpose: 'app:token' })
-    await ctx.invoke(IPC.IDENTITY_SET_CODE_ACCESS, { purpose: 'app:token', codeAccess: true })
-    await ctx.invoke(IPC.IDENTITY_LIST, { prefix: 'app:' })
-    await ctx.invoke(IPC.IDENTITY_DELETE, { purpose: 'app:token' })
-    await ctx.invoke(IPC.IDENTITY_LIST, { prefix: 'app:' })
-    await ctx.invoke(IPC.IDENTITY_GET, { purpose: 'app:token' })
+    expect(await ctx.invoke(IPC.IDENTITY_REVEAL, { purpose: 'crypto:signing:private_key' })).toMatchObject({ value: null, reason: 'Signing keys and other key material can\'t be revealed.' })
+    expect(await ctx.invoke(IPC.IDENTITY_GET, { purpose: 'crypto:signing:private_key' })).toBeNull()
+    await ctx.invoke(IPC.IDENTITY_SET, { purpose, value: 'token-2' })
+    expect(await ctx.invoke(IPC.IDENTITY_GET, { purpose })).toBe(ctx.remote ? '__redacted__' : 'token-2')
+    await ctx.invoke(IPC.IDENTITY_SET_CODE_ACCESS, { purpose, codeAccess: true })
+    expect((await ctx.invoke<{ entries: unknown[] }>(IPC.IDENTITY_LIST_ENTRIES)).entries).toContainEqual(expect.objectContaining({ purpose, encrypted: true, code_access: true }))
+    expect(await ctx.invoke(IPC.IDENTITY_LIST, { prefix: 'app:' })).toEqual([purpose])
+    await ctx.invoke(IPC.IDENTITY_DELETE, { purpose })
+    expect(await ctx.invoke(IPC.IDENTITY_LIST, { prefix: 'app:' })).toEqual([])
+    expect(await ctx.invoke(IPC.IDENTITY_GET, { purpose })).toBeNull()
+  },
+  check(run) {
+    expect(storedKeys(run, 'agent-1')).not.toHaveProperty('app:token')
   },
 }
 
 /**
- * The owner's own legacy whole-file-password file: open (needs the
- * password), a wrong password, the right one. Unlock converts it (design
- * §5.4, envelope-actions.ts convertOwnLegacyPassword): the password is
- * removed, keys and envelopes are minted, and the same password becomes the
+ * The owner's own legacy whole-file-password file. Unlock converts it
+ * (envelope-actions.ts convertOwnLegacyPassword): the password is removed,
+ * keys and envelopes are minted, and the same password becomes the
  * credentials envelope's share password.
- *
- * In daemon mode the unlock reaches the file, which is not running, through
- * the client session's hold (W2-C2). The daemon's conversion is also
- * covered by tests/daemon-owner-envelope-api.test.ts.
  */
 export const legacyPasswordUnlockScenario: Scenario = {
   name: 'legacy-password-unlock',
@@ -82,62 +97,75 @@ export const legacyPasswordUnlockScenario: Scenario = {
   fixtures: [{ name: 'agent-1', legacyPassword: 'legacy-pw-1' }],
   quietMs: 500,
   async run(ctx) {
-    const agent = ctx.agent('agent-1')
-    await ctx.invoke(IPC.FILE_OPEN, { filePath: agent.filePath })
-    await ctx.invoke(IPC.IDENTITY_PASSWORD_CHECK)
-    await ctx.invoke(IPC.IDENTITY_PASSWORD_UNLOCK, { password: 'wrong-password' })
-    await ctx.invoke(IPC.IDENTITY_PASSWORD_UNLOCK, { password: 'legacy-pw-1' })
-    await ctx.invoke(IPC.IDENTITY_PASSWORD_CHECK)
-    await ctx.invoke(IPC.IDENTITY_ENVELOPE_STATUS)
-    await ctx.invoke(IPC.IDENTITY_REVEAL, { purpose: 'app:token' })
-    await ctx.invoke(IPC.IDENTITY_LIST_ENTRIES)
+    const { filePath } = ctx.agent('agent-1')
+    expect(await ctx.invoke(IPC.FILE_OPEN, { filePath })).toMatchObject({ needsPassword: true })
+    expect(await ctx.invoke(IPC.IDENTITY_PASSWORD_CHECK)).toMatchObject({ needsPassword: true })
+    expect(await ctx.refused(IPC.IDENTITY_PASSWORD_UNLOCK, { password: 'wrong-password' })).toMatchObject({ error: 'Wrong password' })
+    expect(await ctx.invoke(IPC.IDENTITY_PASSWORD_UNLOCK, { password: 'legacy-pw-1' })).toMatchObject({ converted: true })
+    expect(await ctx.invoke(IPC.IDENTITY_PASSWORD_CHECK)).toMatchObject({ needsPassword: false })
+    expect(await ctx.invoke(IPC.IDENTITY_ENVELOPE_STATUS)).toMatchObject({ identity: 'unlocked', credentials: 'unlocked', sharePasswordSet: true })
+    // The value stored under the old password is still readable.
+    expect(await ctx.invoke(IPC.IDENTITY_REVEAL, { purpose: 'app:token' })).toMatchObject(ctx.remote ? { value: null, reason: STORED_THERE(ctx.remoteAddress) } : { value: 'legacy-secret' })
+    expect((await ctx.invoke<{ entries: unknown[] }>(IPC.IDENTITY_LIST_ENTRIES)).entries).toEqual(expect.arrayContaining([
+      expect.objectContaining({ purpose: 'app:token', encrypted: true, code_access: false }),
+      expect.objectContaining({ purpose: 'crypto:signing:private_key', encrypted: true }),
+    ]))
+  },
+  check(run) {
+    expect(storedKeys(run, 'agent-1')).toMatchObject({ 'app:token': 'env:credentials', 'crypto:signing:private_key': 'env:identity', 'crypto:signing:public_key': 'plain' })
   },
 }
 
-
-/** The fixture owner's phrase (the identity fixture's `safe:` encoding, harness/electron-fake.ts). */
-function fixturePhrase(): string {
-  const raw = Buffer.from(String((identityFixture as Record<string, unknown>).ownerMnemonic).replace(/^safe:/, ''), 'base64').toString('utf-8')
-  return raw.slice('parity-safe:'.length)
-}
-
-/**
- * Settings → Identity → Restore identity with the phrase of the owner on
- * record (`expectedOwnerDid`), then a phrase of another owner in restore
- * mode (refused before anything changes), then status.
- */
+/** Restore identity with the phrase of the owner on record (`expectedOwnerDid`), then phrases that are refused before anything changes. */
 export const ownerImportScenario: Scenario = {
   name: 'owner-import',
   description: 'Restore the owner identity with its own phrase; a restore with another phrase is refused; status.',
   fixtures: [],
   quietMs: 500,
   async run(ctx) {
-    const status = await ctx.invoke<{ ownerDid: string }>(IPC.IDENTITY_OWNER_STATUS)
-    await ctx.invoke(IPC.IDENTITY_OWNER_IMPORT, fixturePhrase(), status.ownerDid)
-    await ctx.invoke(IPC.IDENTITY_OWNER_IMPORT, 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about', status.ownerDid)
-    await ctx.invoke(IPC.IDENTITY_OWNER_IMPORT, 'not a phrase')
-    await ctx.invoke(IPC.IDENTITY_OWNER_STATUS)
+    const { ownerDid, runtimeDid } = IDENTITY
+    const other = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about'
+    if (ctx.remote) {
+      for (const args of [[PHRASE, ownerDid], [other, ownerDid], ['not a phrase']]) {
+        expect(await ctx.refused(IPC.IDENTITY_OWNER_IMPORT, ...args)).toMatchObject({ error: expect.stringMatching(CHANGED_THERE) })
+      }
+    } else {
+      expect(await ctx.invoke(IPC.IDENTITY_OWNER_IMPORT, PHRASE, ownerDid)).toMatchObject({ ownerDid, failures: [] })
+      expect(await ctx.refused(IPC.IDENTITY_OWNER_IMPORT, other, ownerDid)).toMatchObject({ error: expect.stringMatching(new RegExp(`^That phrase belongs to did:key:\\w+, not this machine's owner ${ownerDid}\\.`)) })
+      expect(await ctx.refused(IPC.IDENTITY_OWNER_IMPORT, 'not a phrase')).toMatchObject({ error: 'Invalid mnemonic phrase' })
+    }
+    expect(await ctx.invoke(IPC.IDENTITY_OWNER_STATUS)).toMatchObject({ ownerDid, runtimeDid, hasMnemonic: !ctx.remote, restoreRequired: false, backupConfirmed: !ctx.remote })
+  },
+  check(run) {
+    expect(appSettings(run)).toMatchObject({ ownerDid: IDENTITY.ownerDid, runtimeDid: IDENTITY.runtimeDid })
   },
 }
 
-/**
- * Claim a running agent under the local owner (fresh identity), then store
- * and read back a value: the write survives the claim.
- */
+/** Claim a running agent under the local owner (fresh identity), then store a value: the write survives the claim. */
 export const agentClaimScenario: Scenario = {
   name: 'agent-claim',
   description: 'Open and start agent-1; claim it; store app:token and reveal it; DID and attestations.',
   fixtures: [{ name: 'agent-1' }],
   quietMs: 1000,
   async run(ctx) {
-    const agent = ctx.agent('agent-1')
-    await ctx.invoke(IPC.FILE_OPEN, { filePath: agent.filePath })
-    await ctx.invoke(IPC.AGENT_START, { filePath: agent.filePath, hasUserMessage: false })
-    await ctx.invoke(IPC.IDENTITY_CLAIM)
+    const { filePath } = ctx.agent('agent-1')
+    await ctx.invoke(IPC.FILE_OPEN, { filePath })
+    await ctx.invoke(IPC.AGENT_START, { filePath, hasUserMessage: false })
+    const before = await ctx.invoke<{ did: string }>(IPC.IDENTITY_GET_DID)
+    const { did } = await ctx.invoke<{ did: string }>(IPC.IDENTITY_CLAIM)
+    expect(did).toMatch(/^did:key:/)
+    expect(did).not.toBe(before.did)
     await ctx.invoke(IPC.IDENTITY_SET, { purpose: 'app:token', value: 'after-claim' })
-    await ctx.invoke(IPC.IDENTITY_REVEAL, { purpose: 'app:token' })
-    await ctx.invoke(IPC.IDENTITY_GET_DID)
-    await ctx.invoke(IPC.IDENTITY_ATTESTATIONS_GET)
+    expect(await ctx.invoke(IPC.IDENTITY_REVEAL, { purpose: 'app:token' })).toMatchObject(ctx.remote ? { value: null, reason: STORED_THERE(ctx.remoteAddress) } : { value: 'after-claim' })
+    expect(await ctx.invoke(IPC.IDENTITY_GET_DID)).toMatchObject({ did })
+    expect(await ctx.invoke(IPC.IDENTITY_ATTESTATIONS_GET)).toMatchObject({ attestations: [
+      { role: 'owner', issuer: IDENTITY.ownerDid, subject: did },
+      { role: 'operator', issuer: IDENTITY.runtimeDid, subject: did },
+      { role: 'clone', issuer: IDENTITY.ownerDid, subject: did, scope: before.did },
+    ] })
+  },
+  check(run) {
+    expect(storedKeys(run, 'agent-1')).toMatchObject({ 'app:token': 'env:credentials', 'crypto:signing:private_key': 'env:identity' })
   },
 }
 

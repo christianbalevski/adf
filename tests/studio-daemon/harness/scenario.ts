@@ -1,23 +1,18 @@
-import { createHash } from 'node:crypto'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
 import type { NotificationsSnapshot } from '../../../src/shared/types/ipc.types'
 import type { BootedBackend, Backend } from './backend'
 import { createFakeElectron, type DialogScript, type PushRecord } from './electron-fake'
 import { createTestEnv, writeSettingsFile, type TestEnv } from './env'
-import { baseSettings, createFixtureAgents, IDENTITY, type FixtureAgent, type FixtureName, type FixtureSpec } from './fixtures'
-import { renderRecording } from './format'
-import { defaultScript, recordedRequest, startMockLlm, type LlmRequestView, type LlmScript, type MockLlm, type StreamTiming } from './mock-llm'
-import { normalizeRecording, type NormalizationContext } from './normalize'
-import { isCoalescedHint, toComparable, type ComparableRecording, type RawRecording, type StepRecord } from './recording'
-import { verifySignatures } from './signatures'
-import { dumpPersistedState, type PersistedState } from './state-dump'
-import { leaseKeyForCanonicalPath } from '../../../src/main/runtime/agent-lease'
+import { baseSettings, createFixtureAgents, type FixtureAgent, type FixtureName, type FixtureSpec } from './fixtures'
+import { defaultScript, startMockLlm, type LlmRequestView, type LlmScript, type MockLlm, type StreamTiming } from './mock-llm'
+import { isCoalescedHint, type RunRecord, type StepRecord } from './run-record'
+import { dumpPersistedState } from './state-dump'
 
 /**
- * A parity scenario: a renderer-side call sequence written once and run
- * against any backend. `run` only uses the context; it never reaches into a
- * backend, so the same definition gives the local recording and the remote
- * comparison.
+ * A scenario: the renderer's own call sequence for one flow, written once and
+ * run against a local and a remote daemon. It asserts the answers as they
+ * come (`run`) and, once the run is over, what was pushed, shown and stored
+ * (`check`). Both read `ctx.remote` where the two differ.
  */
 export interface Scenario {
   name: string
@@ -28,7 +23,7 @@ export interface Scenario {
   /**
    * `boot`: the boot envelope sweep runs at boot and has finished before
    * `run` starts, in every backend. Default: it never runs (it is on a 2 s
-   * timer, so a recording would depend on the run's speed).
+   * timer, so what the scenario sees would depend on the run's speed).
    */
   envelopeSweep?: 'boot'
   llm?: LlmScript
@@ -50,15 +45,33 @@ export interface Scenario {
    * so the streaming check measures only these.
    */
   shownStream?: (request: LlmRequestView) => boolean
+  /**
+   * The warnings and errors the agents' logs hold at the end, as
+   * `<agent> <event>`; default none (checks.ts).
+   */
+  warnings?: readonly string[]
+  /** The dialogs, notifications and browser pages the owner sees, by API name in order; default none (checks.ts). */
+  shows?: (remote: boolean) => readonly string[]
   run(ctx: ScenarioContext): Promise<void>
+  /** Asserts on the finished run; `ctx` is for its paths and `remote` only. */
+  check?(run: RunRecord, ctx: ScenarioContext): void
 }
 
 export interface ScenarioContext {
   readonly env: TestEnv
   readonly llm: MockLlm
+  /** Studio is on a daemon of another computer. */
+  readonly remote: boolean
+  /** The remote daemon's `host:port`, as Studio names it ('' on a local daemon). */
+  readonly remoteAddress: string
   agent(name: FixtureName): FixtureAgent
   /** `ipcRenderer.invoke`. A rejected handler is recorded and rethrown. */
   invoke<T = unknown>(channel: string, ...args: unknown[]): Promise<T>
+  /**
+   * `invoke` for a call the backend must refuse: checked to be a refusal
+   * (checks.ts), which any other call must not be.
+   */
+  refused<T = Record<string, unknown>>(channel: string, ...args: unknown[]): Promise<T>
   /** `ipcRenderer.send`. */
   send(channel: string, ...args: unknown[]): void
   /**
@@ -83,24 +96,11 @@ async function sleep(ms: number): Promise<void> {
 
 export interface RunOptions {
   /**
-   * Record instead of throwing what a strict run fails on: a rejected
-   * invoke (the scenario continues with `undefined`), a push that never
-   * comes (`wait-timeout` step), pushes or model calls after the scenario
-   * was done, and the streaming check (both in `problems`). For the remote
-   * runs, where a refused call is part of the difference (scenario-tests.ts),
-   * and for tests with their own assertions; the fences, the real-state check
-   * and leaks still throw.
+   * For a race whose losing call may fail either way: a rejected invoke
+   * answers `undefined`, and the quiet window and the streaming check are
+   * skipped. The fences, the real-state check and leaks still fail the run.
    */
   tolerant?: boolean
-  /** waitForPush budget; default 15 s. */
-  waitTimeoutMs?: number
-}
-
-export interface ScenarioResult {
-  raw: RawRecording
-  normalized: ComparableRecording
-  /** `normalized` rendered for line diffs and golden files. */
-  text: string
 }
 
 type HandleList = () => object[]
@@ -127,11 +127,8 @@ async function leakedHandles(before: Set<object>): Promise<string[]> {
   return left.map((h) => `active handle after shutdown: ${describeHandle(h)}`)
 }
 
-/**
- * Run one scenario against one backend in a fresh isolated environment and
- * return the raw and normalized recordings.
- */
-export async function runScenario(scenario: Scenario, backend: Backend, opts: RunOptions = {}): Promise<ScenarioResult> {
+/** Run one scenario against one backend in a fresh isolated environment, with its own checks. */
+export async function runScenario(scenario: Scenario, backend: Backend, opts: RunOptions = {}): Promise<{ run: RunRecord; ctx: ScenarioContext }> {
   const env = await createTestEnv(scenario.name)
   if (scenario.envelopeSweep) process.env.ADF_TEST_ENVELOPE_SWEEP = scenario.envelopeSweep
   const handlesBefore = new Set(activeHandles())
@@ -141,8 +138,6 @@ export async function runScenario(scenario: Scenario, backend: Backend, opts: Ru
   const electron = createFakeElectron(env)
   const steps: StepRecord[] = []
   const problems: string[] = []
-  /** Tolerant runs: what a strict run throws on, recorded instead. */
-  const behaviour: string[] = []
   let booted: BootedBackend | null = null
   try {
     const agents = createFixtureAgents(env, scenario.fixtures)
@@ -155,46 +150,51 @@ export async function runScenario(scenario: Scenario, backend: Backend, opts: Ru
     // or a promise (AGENT_START's startup dispatch) runs in between. Yield one
     // macrotask after each invoke so a scenario's next step cannot run before it.
     const ipcTurn = () => new Promise<void>((resolve) => setImmediate(resolve))
+    const invoke = async (channel: string, args: unknown[], refusal: boolean): Promise<unknown> => {
+      const handler = electron.handlers.get(channel)
+      if (!handler) throw new Error(`no handler registered for ${channel}`)
+      const before = electron.pushes.length
+      try {
+        const result = await handler(electron.ipcEvent(), ...args)
+        steps.push({
+          kind: 'invoke', channel, args,
+          result: result === undefined ? result : structuredClone(result),
+          pushes: { before, after: electron.pushes.length },
+          ...(refusal ? { refusal } : {}),
+        })
+        await ipcTurn()
+        return result
+      } catch (err) {
+        const e = err as { name?: unknown; message?: unknown; code?: unknown }
+        steps.push({
+          kind: 'invoke-error', channel, args,
+          error: { name: String(e?.name ?? 'Error'), message: String(e?.message ?? err), ...(e?.code !== undefined ? { code: e.code } : {}) },
+          pushes: { before, after: electron.pushes.length },
+        })
+        await ipcTurn()
+        if (opts.tolerant) return undefined
+        throw err
+      }
+    }
     const ctx: ScenarioContext = {
       env,
       llm,
+      remote: booted.remoteAddress !== undefined,
+      remoteAddress: booted.remoteAddress ?? '',
       agent(name) {
         const found = agents[name]
         if (!found) throw new Error(`scenario ${scenario.name} has no fixture ${name}`)
         return found
       },
-      async invoke<T>(channel: string, ...args: unknown[]): Promise<T> {
-        const handler = electron.handlers.get(channel)
-        if (!handler) throw new Error(`no handler registered for ${channel}`)
-        const before = electron.pushes.length
-        try {
-          const result = await handler(electron.ipcEvent(), ...args)
-          steps.push({
-            kind: 'invoke', channel, args,
-            result: result === undefined ? result : structuredClone(result),
-            pushes: { before, after: electron.pushes.length },
-          })
-          await ipcTurn()
-          return result as T
-        } catch (err) {
-          const e = err as { name?: unknown; message?: unknown; code?: unknown }
-          steps.push({
-            kind: 'invoke-error', channel, args,
-            error: { name: String(e?.name ?? 'Error'), message: String(e?.message ?? err), ...(e?.code !== undefined ? { code: e.code } : {}) },
-            pushes: { before, after: electron.pushes.length },
-          })
-          await ipcTurn()
-          if (opts.tolerant) return undefined as T
-          throw err
-        }
-      },
+      invoke: <T>(channel: string, ...args: unknown[]) => invoke(channel, args, false) as Promise<T>,
+      refused: <T>(channel: string, ...args: unknown[]) => invoke(channel, args, true) as Promise<T>,
       send(channel, ...args) {
         const fns = electron.listeners.get(channel)
         if (!fns?.length) throw new Error(`no listener registered for ${channel}`)
         steps.push({ kind: 'send', channel, args, pushes: { before: electron.pushes.length } })
         for (const fn of fns) fn(electron.ipcEvent(), ...args)
       },
-      async waitForPush(channel, description, match, timeoutMs = opts.waitTimeoutMs ?? 15_000) {
+      async waitForPush(channel, description, match, timeoutMs = 15_000) {
         const deadline = Date.now() + timeoutMs
         let index = waitCursor.get(channel) ?? 0
         for (;;) {
@@ -207,10 +207,6 @@ export async function runScenario(scenario: Scenario, backend: Backend, opts: Ru
             }
           }
           if (Date.now() > deadline) {
-            if (opts.tolerant) {
-              steps.push({ kind: 'wait-timeout', channel, description, pushes: { at: electron.pushes.length } })
-              return undefined
-            }
             throw new Error(`timed out waiting for ${channel}: ${description}`)
           }
           await sleep(10)
@@ -222,32 +218,26 @@ export async function runScenario(scenario: Scenario, backend: Backend, opts: Ru
     await scenario.run(ctx)
 
     // Declared done: anything that arrives now was not waited for, apart
-    // from a coalesced hint (R23, recording.ts): the trailing edge of the
-    // last write's 250 ms window is expected, and lands in the recording.
+    // from the trailing hint of the last write (run-record.ts).
     const pushesAtDone = electron.pushes.length
     const requestsAtDone = llm.requests.length
     await sleep(scenario.quietMs)
     const latePushes = electron.pushes.slice(pushesAtDone).filter((p) => !isCoalescedHint(p.channel))
-    if (latePushes.length > 0 || llm.requests.length > requestsAtDone) {
-      const late = latePushes.map((p) => `${p.channel} ${JSON.stringify(p.args[0])?.slice(0, 120)}`)
-      if (opts.tolerant) {
-        behaviour.push(`kept going after done: ${late.length} push(es) (${late.map((l) => l.split(' ')[0]).join(', ')}), ${llm.requests.length - requestsAtDone} LLM request(s)`)
-      } else throw new Error([
+    if (!opts.tolerant && (latePushes.length > 0 || llm.requests.length > requestsAtDone)) {
+      throw new Error([
         `studio-daemon harness: ${scenario.name} was done but the backend kept going within ${scenario.quietMs} ms:`,
-        ...late,
+        ...latePushes.map((p) => `${p.channel} ${JSON.stringify(p.args[0])?.slice(0, 120)}`),
         ...(llm.requests.length > requestsAtDone ? [`${llm.requests.length - requestsAtDone} LLM request(s)`] : []),
       ].join('\n'))
     }
 
     // State while the backend still runs: what the user has at this point.
-    // The backend's shutdown kills the daemon instead of stopping it, so the
-    // state after shutdown is kept raw and not compared.
     const fixtureFiles = Object.values(agents).map((a) => a.filePath)
     // Token usage is flushed on a 5 s debounce: the dump waits for that flush.
     await booted.usageOnDisk()
     const state = dumpPersistedState(env, fixtureFiles)
 
-    // Teardown with the window open, as on quit: its pushes are part of the recording.
+    // Teardown with the window open, as on quit: its pushes are part of the run.
     const before = electron.pushes.length
     const running: BootedBackend = booted
     booted = null
@@ -262,59 +252,23 @@ export async function runScenario(scenario: Scenario, backend: Backend, opts: Ru
     llmOpen = false
     problems.push(...(await leakedHandles(handlesBefore)))
     const shown = scenario.shownStream
-    const report = streamingReport(electron.pushes, shown ? llm.streams.filter((st) => shown(llm.requests[st.request])) : llm.streams)
-    // Tolerant runs record the category and counts only: a golden must hold no timing.
-    if (scenario.backgroundStreamsOnly) { /* no foreground stream to measure */ }
-    else if (opts.tolerant) behaviour.push(...streamingSummary(report))
-    else problems.push(...streamingProblems(report))
-
-    const stateAfterShutdown = dumpPersistedState(env, fixtureFiles)
+    if (!scenario.backgroundStreamsOnly && !opts.tolerant) {
+      problems.push(...streamingProblems(streamingReport(electron.pushes, shown ? llm.streams.filter((st) => shown(llm.requests[st.request])) : llm.streams)))
+    }
     env.assertRealStateUntouched()
     if (problems.length) throw new Error(`studio-daemon harness: ${scenario.name}:\n${problems.join('\n')}`)
 
-    const raw: RawRecording = {
+    const run: RunRecord = {
       scenario: scenario.name,
-      backend: backend.name,
       steps,
       pushes: [...electron.pushes],
       local: [...electron.localCalls],
-      llm: llm.requests.map(recordedRequest),
+      llm: [...llm.requests],
       state,
-      stateAfterShutdown,
-      timing: { streams: [...llm.streams] },
-      ...(behaviour.length ? { problems: behaviour } : {}),
+      streams: [...llm.streams],
     }
-    const extra = running.normalization?.() ?? {}
-    const nctx: NormalizationContext = {
-      rootSpellings: env.rootSpellings,
-      ports: [
-        { value: new URL(llm.baseUrl).port, name: 'LLM_PORT' },
-        { value: String(env.meshPort), name: 'MESH_PORT' },
-        ...(extra.ports ?? []),
-      ],
-      named: [
-        { value: IDENTITY.ownerDid, name: 'did:owner' },
-        { value: IDENTITY.runtimeDid, name: 'did:runtime' },
-        { value: (IDENTITY.runtimeDelegation as { signature?: string } | undefined)?.signature, name: 'sig:runtime-delegation' },
-        // Scratch dirs: `<temp>/adf-scratch-<pid>/<name>-<md5(filePath)[0..6]>` (utils/scratch-dir.ts).
-        // A backend in another process names its own pid through normalization().
-        { value: `adf-scratch-${process.pid}`, name: 'scratch-root:this-process' },
-        ...Object.values(agents).map((a) => ({
-          value: `${a.name}-${createHash('md5').update(a.filePath).digest('hex').slice(0, 6)}`,
-          name: `scratch:${a.name}`,
-        })),
-        // Lease file names: sha256 of the canonical path (agent-lease.ts).
-        ...Object.values(agents).map((a) => ({ value: leaseKeyForCanonicalPath(a.filePath), name: `lease:${a.name}` })),
-        ...registryRoles(state),
-        ...(extra.named ?? []),
-      ],
-      fixtureIds: Object.values(agents).map((a) => a.id),
-      pids: [{ value: process.pid, name: 'pid:this-process' }, ...(extra.pids ?? [])],
-      window: { from: env.startedAt, to: Date.now() },
-      signatures: verifySignatures(raw),
-    }
-    const normalized = normalizeRecording(toComparable(raw), nctx)
-    return { raw, normalized, text: renderRecording(normalized) }
+    scenario.check?.(run, ctx)
+    return { run, ctx }
   } finally {
     if (booted) await booted.shutdown().catch(() => {})
     if (llmOpen) await llm.close().catch(() => {})
@@ -326,10 +280,10 @@ export async function runScenario(scenario: Scenario, backend: Backend, opts: Ru
  * Streaming check, run inside every `runScenario`. The mock LLM writes text slices 200 ms apart, past the
  * executor's 50 ms batch window, so each slice must arrive as its own
  * `text_delta_batch` on AGENT_EVENT, and each within SLICE_DELTA_BOUND_MS of
- * its write. Timing data; never part of a recording.
+ * its write.
  *
  * `STUDIO_DAEMON_SLICE_BOUND_MS` overrides the bound for a loaded CI machine; it
- * only widens what counts as on time, never what is compared.
+ * only widens what counts as on time.
  */
 export const SLICE_DELTA_BOUND_MS = Number(process.env.STUDIO_DAEMON_SLICE_BOUND_MS) > 0 ? Number(process.env.STUDIO_DAEMON_SLICE_BOUND_MS) : 50 + 250
 
@@ -360,36 +314,5 @@ export function streamingProblems(report: StreamingReport): string[] {
   report.sliceLatencyMs.forEach((ms, k) => {
     if (!(ms >= 0 && ms <= SLICE_DELTA_BOUND_MS)) out.push(`streaming: slice ${k + 1} reached the window after ${ms} ms (bound ${SLICE_DELTA_BOUND_MS} ms)`)
   })
-  return out
-}
-
-/** streamingProblems without timing: the category and the slice counts (tolerant runs). */
-export function streamingSummary(report: StreamingReport): string[] {
-  const out: string[] = []
-  if (report.batches !== report.slices) out.push(`streaming: ${report.slices} text slice(s) arrived as ${report.batches} text_delta_batch push(es)`)
-  const late = report.sliceLatencyMs.filter((ms) => !(ms >= 0 && ms <= SLICE_DELTA_BOUND_MS)).length
-  if (late > 0 && report.batches === report.slices) out.push(`streaming: ${late} of ${report.slices} slice(s) late`)
-  return out
-}
-
-/**
- * Per-process values in the runtime host registry, named by the record's
- * kind (`daemon`, `studio-client`; `studio-embedded` is an older Studio's): its random
- * runtimeId and the endpoint derived from it, plus the machine id and
- * hostname every record carries. Read from the run's own registry files.
- */
-function registryRoles(state: PersistedState): { value: string | undefined; name: string }[] {
-  const out: { value: string | undefined; name: string }[] = []
-  for (const [file, record] of Object.entries(state.leases)) {
-    if (!/^(hosts|clients)\//.test(file) || !record || typeof record !== 'object') continue
-    const r = record as { kind?: string; runtimeId?: string; endpoint?: string | null; machineId?: string | null; hostname?: string }
-    const kind = r.kind ?? 'unknown'
-    out.push(
-      { value: r.endpoint ?? undefined, name: `lease-endpoint:${kind}` },
-      { value: r.runtimeId, name: `lease-runtime-id:${kind}` },
-      { value: r.machineId ?? undefined, name: 'machine-id' },
-      { value: r.hostname, name: 'hostname' },
-    )
-  }
   return out
 }

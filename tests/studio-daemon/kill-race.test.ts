@@ -8,8 +8,7 @@ import { runScenario, type Scenario } from './harness/scenario'
 /**
  * Kill is guaranteed: what the owner does while a Kill runs cannot bring an
  * agent back. Both races run on the local and the
- * remote daemon (when out/main/daemon.js is built). No recording: the assertions
- * are on what the runtime answers once the Kill is done.
+ * remote daemon (when out/main/daemon.js is built); the assertions are on what the runtime answers once the Kill is done.
  */
 
 type Status = { running?: boolean }

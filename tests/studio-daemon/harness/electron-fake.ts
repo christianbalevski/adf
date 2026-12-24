@@ -25,7 +25,7 @@ import type { TestEnv } from './env'
 export interface PushRecord {
   /** Global send order across all channels, from 1. */
   seq: number
-  /** Milliseconds since the run began (timing data; never in golden files). */
+  /** Milliseconds since the run began (for the streaming check). */
   t: number
   channel: string
   args: unknown[]
@@ -66,7 +66,7 @@ export interface FakeElectron {
   onPush(listener: (record: PushRecord) => void): void
 }
 
-const SAFE_MARK = 'parity-safe:'
+const SAFE_MARK = 'fake-safe:'
 
 /**
  * Throws on a member the fake lacks, and records it: code under test may
@@ -114,7 +114,7 @@ export function createFakeElectron(env: TestEnv): FakeElectron {
     isDestroyed(): boolean { return this.destroyed }
     isLoading(): boolean { return false }
     startDrag(item: unknown): void { local('webContents.startDrag', [item]) }
-    getURL(): string { return 'app://parity' }
+    getURL(): string { return 'app://studio-test' }
   }
 
   class FakeWindow {
@@ -145,7 +145,7 @@ export function createFakeElectron(env: TestEnv): FakeElectron {
     isPackaged: false,
     getPath: (name: string) => env.appPath(name),
     getAppPath: () => resolve(__dirname, '../../..'),
-    getVersion: () => '0.0.0-parity',
+    getVersion: () => '0.0.0-test',
     getName: () => 'ADF Studio',
     getLocale: () => 'en-US',
     setBadgeCount: (count: number) => { local('app.setBadgeCount', [count]); return true },

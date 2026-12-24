@@ -34,7 +34,7 @@ function identityAlgo(filePath: string, purpose: string): string | null {
 }
 
 const providerAndLists: Scenario = {
-  name: 'w1d-provider-test-and-credential-lists',
+  name: 'provider-test-and-credential-lists',
   description: 'PROVIDER_TEST with and without force under the opt-out; the three CREDENTIAL_LIST_FILES handlers; AGENT_REGISTRY_BRING_HOME.',
   fixtures: [{ name: 'agent-1' }, { name: 'agent-2' }],
   quietMs: 500,
@@ -88,7 +88,7 @@ const providerAndLists: Scenario = {
 }
 
 const envelopeAndAttestations: Scenario = {
-  name: 'w1d-envelope-and-attestations',
+  name: 'envelope-and-attestations',
   description: 'IDENTITY_ENVELOPE_STATUS / SHARE_SET / SHARE_REMOVE / UNLOCK_PASSWORD and IDENTITY_ATTESTATIONS_GET / REISSUE on the open file.',
   fixtures: [{ name: 'agent-1' }],
   quietMs: 500,
@@ -115,7 +115,7 @@ const envelopeAndAttestations: Scenario = {
 const FOREIGN_OWNER = 'did:key:z6MkforeignOwnerForTheW1dClaimScenario000000000'
 
 const claimPasswordFile: Scenario = {
-  name: 'w1d-claim-password-file',
+  name: 'claim-password-file',
   description: 'IDENTITY_CLAIM on a foreign whole-file-password agent: unlock, claim, then a provider credential write must not reuse the dropped derived key.',
   fixtures: [{ name: 'agent-2' }],
   quietMs: 500,
@@ -143,7 +143,7 @@ const claimPasswordFile: Scenario = {
   },
 }
 
-describe.skipIf(!existsSync(DAEMON_BUNDLE))('parity: credential, envelope and claim handlers', () => {
+describe.skipIf(!existsSync(DAEMON_BUNDLE))('credential, envelope and claim handlers', () => {
   for (const scenario of [providerAndLists, envelopeAndAttestations, claimPasswordFile]) {
     it(scenario.name, async () => {
       await runScenario(scenario, daemonBackend(), { tolerant: true })

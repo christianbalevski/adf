@@ -9,7 +9,7 @@ import { EventEmitter } from 'node:events'
  * the class. The second fence, refusing any podman/wsl spawn, is fence.cjs.
  *
  * Calls are recorded in `ComputeLog.calls` for the safety assertion only.
- * They are not part of the parity comparison: which internal compute calls a
+ * No scenario checks them: which internal compute calls a
  * backend makes is not visible to the user.
  */
 

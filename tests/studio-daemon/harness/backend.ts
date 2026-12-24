@@ -3,7 +3,6 @@ import { vi } from 'vitest'
 import type { TestEnv } from './env'
 import type { FakeElectron } from './electron-fake'
 import { createComputeLog, createFakePodmanServiceClass, type ComputeLog } from './fake-compute'
-import type { NormalizationContext } from './normalize'
 
 /**
  * A backend is whatever registers Studio main's IPC handlers into the fake
@@ -32,7 +31,7 @@ export interface BootedBackend {
   shutdown(): Promise<void>
   /** Resources still open after shutdown that should not be. Non-empty fails the run. */
   leaks(): string[]
-  /** Calls the backend made into the fake compute service (safety evidence; not compared). */
+  /** Calls the backend made into the fake compute service (safety evidence). */
   computeCalls(): readonly string[]
   /**
    * Resolves once every token usage the backend recorded is in
@@ -40,8 +39,8 @@ export interface BootedBackend {
    * dump waits for it.
    */
   usageOnDisk(): Promise<void>
-  /** Extra values for the normalizer, e.g. `{ ports: [{ value: '51234', name: 'DAEMON_PORT' }] }`. */
-  normalization?(): Partial<Pick<NormalizationContext, 'ports' | 'named' | 'pids'>>
+  /** Set when Studio is on a daemon of another computer: its `host:port`, as Studio names it. */
+  readonly remoteAddress?: string
 }
 
 const REPO = resolve(__dirname, '../../..')

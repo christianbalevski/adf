@@ -8,7 +8,7 @@ import { baseSettings, createFixtureAgents } from './harness/fixtures'
 import { defaultScript, startMockLlm } from './harness/mock-llm'
 
 /**
- * Daemon mode only (tracker W2-C): the daemon dies under a connected Studio
+ * The daemon dies under a connected Studio
  * (a crash, a Defender kill), Studio shows that the backend is not
  * connected, calls fail visibly, and when a daemon answers again Studio
  * reconnects by itself, says so, and resyncs (D6: the new daemon run is a
@@ -52,12 +52,12 @@ describe.skipIf(!existsSync(DAEMON_BUNDLE))('daemon mode: backend not connected,
       await booted.killDaemon()
       await waitFor('the Help menu status line', () => helpLabels(electron).includes('Reconnect to the ADF Daemon'))
       expect(helpLabels(electron).find((l) => /^ADF daemon: (not connected|exited)/.test(l))).toBeTruthy()
-      // The daemon's pid is gone: an exit, not a lost connection (W5-D2). This harness connector cannot start a daemon, so no Start button.
+      // The daemon's pid is gone: an exit, not a lost connection. This harness connector cannot start a daemon, so no Start button.
       await waitFor('the exit dialog', () => electron.localCalls.some((c) =>
         c.api === 'dialog.showMessageBox' && /^The ADF daemon \(pid \d+\) exited; agents are stopped\.$/.test((c.args[0] as { message?: string }).message ?? '')), 15_000)
       expect(helpLabels(electron).find((l) => l.startsWith('ADF daemon: exited (pid '))).toBeTruthy()
       await expect(invoke(IPC.SETTINGS_GET)).rejects.toThrow(/Cannot reach daemon/)
-      // A chat sent now is refused and answered (W5-L): the
+      // A chat sent now is refused and answered: the
       // renderer shows the answer (an error row, or "Not sent" in the queue); no synthetic turn end.
       const chatFrom = electron.pushes.length
       expect(await invoke(IPC.AGENT_INVOKE, { userMessage: 'Are you there?', filePath: agents['agent-1'].filePath })).toEqual({ success: false, error: expect.stringMatching(/Cannot reach daemon/) })
@@ -131,7 +131,7 @@ describe.skipIf(!existsSync(DAEMON_BUNDLE))('daemon mode: backend not connected,
   it('a stream that loses frames mid-turn gets the D6 resync set and ends with the daemon\'s chat', async () => {
     // The tool call's input is over the client stream's 4 Mi-character frame
     // limit: the focused session gets `stream.gap` (oversized) instead of
-    // that tool_call_start, in the middle of the turn (W2-B, D5.1).
+    // that tool_call_start, in the middle of the turn.
     const big = 'x'.repeat(4_300_000)
     const env = await createTestEnv('daemon-reconnect-gap')
     const llm = await startMockLlm((req) => {

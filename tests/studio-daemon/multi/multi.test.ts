@@ -1,17 +1,15 @@
 import { existsSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
-import { DAEMON_BUNDLE, daemonBackend } from '../harness/daemon-backend'
+import { DAEMON_BUNDLE } from '../harness/daemon-backend'
 import { multiDaemonBackend, type BootedMultiBackend, type MultiDaemonOptions, type MultiBackend } from '../harness/multi-daemon-backend'
-import { diffRendered, renderRecording } from '../harness/format'
-import { toGoldenForm } from '../harness/normalize'
 import { runScenario, type Scenario, type ScenarioContext } from '../harness/scenario'
 import type { PushRecord } from '../harness/electron-fake'
 import type { LlmRequestView } from '../harness/mock-llm'
 import { chatToolCallScenario } from '../scenarios/core'
 
 /**
- * Multi-runtime parity (docs/design/multi-runtime.md §9.1): Studio in local
+ * Two runtimes at once (docs/design/multi-runtime.md §9.1): Studio in local
  * mode with This computer and one saved connection, each a built daemon in
  * its own fenced child process (harness/multi-daemon-backend.ts). Every run
  * goes through runScenario: the fences, the real-state check, the quiet
@@ -21,7 +19,6 @@ import { chatToolCallScenario } from '../scenarios/core'
  * STUDIO_DAEMON_REQUIRE_BUNDLE=1 (daemon.test.ts checks the bundle is current).
  */
 
-const RUNS = Math.max(1, Number(process.env.STUDIO_DAEMON_RUNS ?? 1))
 const BUNDLE = existsSync(DAEMON_BUNDLE)
 const REMOTE = 'remote:host-1'
 const TAG = { $runtime: REMOTE }
@@ -76,126 +73,112 @@ describe('studio-daemon: multi-daemon availability', () => {
   })
 })
 
-describe.skipIf(!BUNDLE)('parity: two runtimes (multi-runtime.md §9.1)', () => {
+describe.skipIf(!BUNDLE)('two runtimes (multi-runtime.md §9.1)', () => {
   it('open and chat on each runtime at once; each turn reaches its own daemon and its own window traffic', async () => {
-    for (let run = 0; run < RUNS; run++) {
-      const t = capture()
-      const scenario: Scenario = {
-        name: 'multi-chat',
-        description: 'Chat with agent-1 on This computer and agent-2 on host-1 at the same time.',
-        fixtures: [{ name: 'agent-1' }],
-        quietMs: 1000,
-        llm: echo,
-        shownStream: localOnly,
-        async run(ctx) {
-          const b = t.booted()
-          await Promise.all([
-            chat(ctx, b, false, ctx.agent('agent-1').filePath, 'Hello from local.'),
-            chat(ctx, b, true, b.remoteAgents['agent-2'].filePath, 'Hello from remote.'),
-          ])
-          const local = await ctx.invoke<{ messages?: unknown[] }>(IPC.DOC_GET_CHAT, {})
-          const remote = await ctx.invoke<{ messages?: unknown[] }>(IPC.DOC_GET_CHAT, TAG, {})
-          expect(JSON.stringify(local)).toContain('Reply to This computer.')
-          expect(JSON.stringify(local)).not.toContain('host-1')
-          expect(JSON.stringify(remote)).toContain('Reply to host-1.')
-          expect(JSON.stringify(remote)).not.toContain('This computer')
-          // Each runtime's events: This computer's untagged, the remote's tagged; no untagged event names the remote agent.
-          const pushes = b.electron.pushes
-          expect(pushes.some((p) => p.channel === IPC.AGENT_EVENT && isTagged(p))).toBe(true)
-          expect(pushes.filter((p) => !isTagged(p)).some((p) => JSON.stringify(p.args).includes(b.remoteAgents['agent-2'].filePath))).toBe(false)
-          for (const id of ['local', REMOTE]) await ctx.invoke(IPC.AGENT_STOP, ...(id === 'local' ? [] : [TAG]))
-        },
-      }
-      await runScenario(scenario, t.backend)
+    const t = capture()
+    const scenario: Scenario = {
+      name: 'multi-chat',
+      description: 'Chat with agent-1 on This computer and agent-2 on host-1 at the same time.',
+      fixtures: [{ name: 'agent-1' }],
+      quietMs: 1000,
+      llm: echo,
+      shownStream: localOnly,
+      async run(ctx) {
+        const b = t.booted()
+        await Promise.all([
+          chat(ctx, b, false, ctx.agent('agent-1').filePath, 'Hello from local.'),
+          chat(ctx, b, true, b.remoteAgents['agent-2'].filePath, 'Hello from remote.'),
+        ])
+        const local = await ctx.invoke<{ messages?: unknown[] }>(IPC.DOC_GET_CHAT, {})
+        const remote = await ctx.invoke<{ messages?: unknown[] }>(IPC.DOC_GET_CHAT, TAG, {})
+        expect(JSON.stringify(local)).toContain('Reply to This computer.')
+        expect(JSON.stringify(local)).not.toContain('host-1')
+        expect(JSON.stringify(remote)).toContain('Reply to host-1.')
+        expect(JSON.stringify(remote)).not.toContain('This computer')
+        // Each runtime's events: This computer's untagged, the remote's tagged; no untagged event names the remote agent.
+        const pushes = b.electron.pushes
+        expect(pushes.some((p) => p.channel === IPC.AGENT_EVENT && isTagged(p))).toBe(true)
+        expect(pushes.filter((p) => !isTagged(p)).some((p) => JSON.stringify(p.args).includes(b.remoteAgents['agent-2'].filePath))).toBe(false)
+        for (const id of ['local', REMOTE]) await ctx.invoke(IPC.AGENT_STOP, ...(id === 'local' ? [] : [TAG]))
+      },
     }
-  }, RUNS * 180_000)
+    await runScenario(scenario, t.backend)
+  }, 180_000)
 
   it('approvals from both runtimes arrive in one list and are answered from it, each on its own runtime', async () => {
-    for (let run = 0; run < RUNS; run++) {
-      // A device token, as a paired computer holds (T4).
-      const t = capture({ restrictTools: ['fs_write'], deviceToken: true })
-      type Entry = { id: string; filePath: string; toolName?: string; runtimeId?: string }
-      const scenario: Scenario = {
-        name: 'multi-approvals',
-        description: 'agent-1 on This computer and agent-2 on host-1 each call a restricted fs_write; both requests are answered from the merged list.',
-        fixtures: [{ name: 'agent-1' }],
-        quietMs: 1000,
-        shownStream: localOnly,
-        llm: (req) => {
-          if (req.isPreflight) return { text: 'ok' }
-          // Keep the approval reply to one slice. Multi-chat covers batching.
-          if (req.last?.role === 'tool') return { text: '✓' }
-          return { toolCalls: [{ name: 'fs_write', arguments: { mode: 'write', path: 'note.md', content: localOnly(req) ? 'from This computer' : 'from host-1' } }] }
-        },
-        async run(ctx) {
-          const b = t.booted()
-          const local = ctx.agent('agent-1').filePath
-          const remote = b.remoteAgents['agent-2'].filePath
-          await ctx.invoke(IPC.FILE_OPEN, { filePath: local })
-          await ctx.invoke(IPC.AGENT_START, { filePath: local, hasUserMessage: true })
-          await ctx.invoke(IPC.FILE_OPEN, TAG, { filePath: remote })
-          await ctx.invoke(IPC.AGENT_START, TAG, { filePath: remote, hasUserMessage: true })
-          const turns = [
-            ctx.invoke(IPC.AGENT_INVOKE, { userMessage: 'Write a local note.', filePath: local }),
-            ctx.invoke(IPC.AGENT_INVOKE, TAG, { userMessage: 'Write a remote note.', filePath: remote }),
-          ]
-          // One merged, untagged list: the remote's entry names its runtime, This computer's names none.
-          const both = (p: unknown) => {
-            const pending = ((p as { pending?: Entry[] })?.pending ?? []).filter((e) => e.toolName === 'fs_write')
-            return pending.some((e) => e.runtimeId === REMOTE && e.filePath === remote) && pending.some((e) => e.runtimeId === undefined && e.filePath === local)
-          }
-          const snapshot = (await ctx.waitForPush(IPC.APPROVALS_CHANGED, 'both requests pending', both, TURN_MS)) as { pending: Entry[] }
-          expect(b.electron.pushes.filter((p) => p.channel === IPC.APPROVALS_CHANGED).every((p) => !isTagged(p))).toBe(true)
-          for (const entry of snapshot.pending.filter((e) => e.toolName === 'fs_write')) {
-            const result = await ctx.invoke<{ success?: boolean }>(IPC.APPROVALS_RESOLVE, ...(entry.runtimeId ? [{ $runtime: entry.runtimeId }] : []), { filePath: entry.filePath, approvalId: entry.id, approved: true })
-            expect(result?.success).not.toBe(false)
-          }
-          await Promise.all(turns)
-          await ctx.waitForPush(IPC.APPROVALS_CHANGED, 'both answered', (p) => !((p as { pending?: Entry[] })?.pending ?? []).some((e) => e.toolName === 'fs_write'), TURN_MS)
-          const localNote = await ctx.invoke<{ content?: string }>(IPC.DOC_READ_INTERNAL_FILE, { path: 'note.md', binaryContent: false })
-          const remoteNote = await ctx.invoke<{ content?: string }>(IPC.DOC_READ_INTERNAL_FILE, TAG, { path: 'note.md', binaryContent: false })
-          expect(JSON.stringify(localNote)).toContain('from This computer')
-          expect(JSON.stringify(remoteNote)).toContain('from host-1')
-          await ctx.invoke(IPC.AGENT_STOP)
-          await ctx.invoke(IPC.AGENT_STOP, TAG)
-        },
-      }
-      await runScenario(scenario, t.backend)
+    // A device token, as a paired computer holds (T4).
+    const t = capture({ restrictTools: ['fs_write'], deviceToken: true })
+    type Entry = { id: string; filePath: string; toolName?: string; runtimeId?: string }
+    const scenario: Scenario = {
+      name: 'multi-approvals',
+      description: 'agent-1 on This computer and agent-2 on host-1 each call a restricted fs_write; both requests are answered from the merged list.',
+      fixtures: [{ name: 'agent-1' }],
+      quietMs: 1000,
+      shownStream: localOnly,
+      llm: (req) => {
+        if (req.isPreflight) return { text: 'ok' }
+        // Keep the approval reply to one slice. Multi-chat covers batching.
+        if (req.last?.role === 'tool') return { text: '✓' }
+        return { toolCalls: [{ name: 'fs_write', arguments: { mode: 'write', path: 'note.md', content: localOnly(req) ? 'from This computer' : 'from host-1' } }] }
+      },
+      async run(ctx) {
+        const b = t.booted()
+        const local = ctx.agent('agent-1').filePath
+        const remote = b.remoteAgents['agent-2'].filePath
+        await ctx.invoke(IPC.FILE_OPEN, { filePath: local })
+        await ctx.invoke(IPC.AGENT_START, { filePath: local, hasUserMessage: true })
+        await ctx.invoke(IPC.FILE_OPEN, TAG, { filePath: remote })
+        await ctx.invoke(IPC.AGENT_START, TAG, { filePath: remote, hasUserMessage: true })
+        const turns = [
+          ctx.invoke(IPC.AGENT_INVOKE, { userMessage: 'Write a local note.', filePath: local }),
+          ctx.invoke(IPC.AGENT_INVOKE, TAG, { userMessage: 'Write a remote note.', filePath: remote }),
+        ]
+        // One merged, untagged list: the remote's entry names its runtime, This computer's names none.
+        const both = (p: unknown) => {
+          const pending = ((p as { pending?: Entry[] })?.pending ?? []).filter((e) => e.toolName === 'fs_write')
+          return pending.some((e) => e.runtimeId === REMOTE && e.filePath === remote) && pending.some((e) => e.runtimeId === undefined && e.filePath === local)
+        }
+        const snapshot = (await ctx.waitForPush(IPC.APPROVALS_CHANGED, 'both requests pending', both, TURN_MS)) as { pending: Entry[] }
+        expect(b.electron.pushes.filter((p) => p.channel === IPC.APPROVALS_CHANGED).every((p) => !isTagged(p))).toBe(true)
+        for (const entry of snapshot.pending.filter((e) => e.toolName === 'fs_write')) {
+          const result = await ctx.invoke<{ success?: boolean }>(IPC.APPROVALS_RESOLVE, ...(entry.runtimeId ? [{ $runtime: entry.runtimeId }] : []), { filePath: entry.filePath, approvalId: entry.id, approved: true })
+          expect(result?.success).not.toBe(false)
+        }
+        await Promise.all(turns)
+        await ctx.waitForPush(IPC.APPROVALS_CHANGED, 'both answered', (p) => !((p as { pending?: Entry[] })?.pending ?? []).some((e) => e.toolName === 'fs_write'), TURN_MS)
+        const localNote = await ctx.invoke<{ content?: string }>(IPC.DOC_READ_INTERNAL_FILE, { path: 'note.md', binaryContent: false })
+        const remoteNote = await ctx.invoke<{ content?: string }>(IPC.DOC_READ_INTERNAL_FILE, TAG, { path: 'note.md', binaryContent: false })
+        expect(JSON.stringify(localNote)).toContain('from This computer')
+        expect(JSON.stringify(remoteNote)).toContain('from host-1')
+        await ctx.invoke(IPC.AGENT_STOP)
+        await ctx.invoke(IPC.AGENT_STOP, TAG)
+      },
     }
-  }, RUNS * 180_000)
+    await runScenario(scenario, t.backend)
+  }, 180_000)
 
-  it('the remote daemon killed mid-run: This computer\'s turn completes and its recording equals the single-runtime one', async () => {
-    const single = await runScenario(chatToolCallScenario, daemonBackend())
-    for (let run = 0; run < RUNS; run++) {
-      const t = capture({ thisComputerOnly: true })
-      const scenario: Scenario = {
-        ...chatToolCallScenario,
-        async run(ctx) {
-          const b = t.booted()
-          const killed = b.killRemote()
-          await chatToolCallScenario.run(ctx)
-          await killed
-          await b.until(() => b.handle.runtimes.get(REMOTE)?.connection.state.state !== 'connected', 'the remote seen as down')
-        },
-      }
-      const multi = await runScenario(scenario, t.backend)
-      // The recording left out the remote's tagged pushes as they came; anything else tagged would be a leak.
-      const booted = t.booted()
-      expect(booted.droppedTagged.every((p) => p.runtimeId === REMOTE)).toBe(true)
-      expect(multi.raw.pushes.some((p) => (p.args[0] as { $runtime?: unknown } | undefined)?.$runtime !== undefined)).toBe(false)
-      expect(multi.raw.pushes.some((p) => JSON.stringify(p.args).includes(booted.remoteAgents['agent-2'].filePath))).toBe(false)
-      // The remote going down is a notice and its state, never a dialog (§3.6): the comparison below leaves host-1's calls out.
-      expect(booted.electron.localCalls.filter((c) => c.api === 'dialog.showMessageBox')).toEqual([])
-      // The application menu is rebuilt when the remote's state changes (Help names it while it is down),
-      // and the remote's notices name it: both are the remote's, not This computer's.
-      const thisComputer = (r: typeof multi) => {
-        const calls = r.normalized.local.filter((c) => !JSON.stringify(c.args).includes('host-1'))
-        const kept = calls.filter((c, i) => c.api !== 'Menu.setApplicationMenu' || JSON.stringify(c) !== JSON.stringify(calls.slice(0, i).filter((x) => x.api === c.api).at(-1)))
-        return { ...r.normalized, local: kept }
-      }
-      expect(diffRendered(renderRecording(toGoldenForm(thisComputer(single))), renderRecording(toGoldenForm(thisComputer(multi))), { expected: 'daemon (one runtime)', actual: 'multi (This computer)' })).toBe('')
+  it('the remote daemon killed mid-run: This computer\'s turn completes as with one runtime', async () => {
+    const t = capture({ thisComputerOnly: true })
+    const scenario: Scenario = {
+      ...chatToolCallScenario,
+      async run(ctx) {
+        const b = t.booted()
+        const killed = b.killRemote()
+        await chatToolCallScenario.run(ctx)
+        await killed
+        await b.until(() => b.handle.runtimes.get(REMOTE)?.connection.state.state !== 'connected', 'the remote seen as down')
+      },
     }
-  }, (RUNS + 1) * 180_000)
+    const { run: result } = await runScenario(scenario, t.backend)
+    // chatToolCallScenario's own check ran on This computer's pushes: the backend left the
+    // remote's tagged ones out as they came, and anything else tagged would be a leak.
+    const booted = t.booted()
+    expect(booted.droppedTagged.every((p) => p.runtimeId === REMOTE)).toBe(true)
+    expect(result.pushes.some((p) => (p.args[0] as { $runtime?: unknown } | undefined)?.$runtime !== undefined)).toBe(false)
+    expect(result.pushes.some((p) => JSON.stringify(p.args).includes(booted.remoteAgents['agent-2'].filePath))).toBe(false)
+    // The remote going down is a notice and its state, never a dialog (§3.6).
+    expect(booted.electron.localCalls.filter((c) => c.api === 'dialog.showMessageBox')).toEqual([])
+  }, 180_000)
 
   it('a 401 from the remote fails that runtime only, with the refused-token sentence and no dialog', async () => {
     const { refusedTokenSentence } = await import('../../../src/main/backend/daemon-mode/remote/connector')
@@ -224,44 +207,42 @@ describe.skipIf(!BUNDLE)('parity: two runtimes (multi-runtime.md §9.1)', () => 
   }, 180_000)
 
   it('a device token: remote access on at the host, Studio connects and chats with the token it issued; revoked there, that runtime fails alone', async () => {
-    for (let run = 0; run < RUNS; run++) {
-      const t = capture({ deviceToken: true })
-      const scenario: Scenario = {
-        name: 'multi-device-token',
-        description: 'host-1 has remote access on and issued a device token; Studio\'s saved connection holds that token, not the master token.',
-        fixtures: [{ name: 'agent-1' }],
-        quietMs: 1000,
-        llm: echo,
-        shownStream: localOnly,
-        async run(ctx) {
-          const b = t.booted()
-          const rt = b.handle.runtimes.get(REMOTE)!
-          expect(b.device?.token).toMatch(/\S/)
-          // The real hello of the host (remote access on), with the fingerprint the connection is pinned to.
-          expect(b.proxy.forwardHello).toBe(true)
-          expect(rt.connection.state.state).toBe('connected')
-          await chat(ctx, b, true, b.remoteAgents['agent-2'].filePath, 'Hello from remote.')
-          expect(JSON.stringify(await ctx.invoke(IPC.DOC_GET_CHAT, TAG, {}))).toContain('Reply to host-1.')
-          await ctx.invoke(IPC.AGENT_STOP, TAG)
-          // Revoked on the host: its streams close, and before the token goes out again the authenticated hello
-          // (remote-access.md §5.2.1) says the device was removed. The runtime fails with that sentence, no dialog,
-          // and the token is not sent there again.
-          await b.revokeDevice()
-          await ctx.invoke(IPC.FILE_GET_CURRENT, TAG).catch(() => null)
-          await b.until(() => rt.connection.state.state === 'failed', 'the remote failed after the revocation', 30_000)
-          expect(rt.connection.state).toEqual({ state: 'failed', message: 'host-1 removed this computer\'s access; pair it again.' })
-          const sent = b.proxy.authorized.length
-          await ctx.invoke(IPC.FILE_GET_CURRENT, TAG).catch(() => null)
-          expect(b.proxy.authorized.length).toBe(sent)
-          expect(b.handle.connection.state.state).toBe('connected')
-          expect(b.electron.localCalls.filter((c) => c.api === 'dialog.showMessageBox')).toEqual([])
-          await ctx.invoke(IPC.FILE_OPEN, { filePath: ctx.agent('agent-1').filePath })
-          expect(await ctx.invoke<{ filePath: string | null }>(IPC.FILE_GET_CURRENT)).toMatchObject({ filePath: ctx.agent('agent-1').filePath })
-        },
-      }
-      await runScenario(scenario, t.backend)
+    const t = capture({ deviceToken: true })
+    const scenario: Scenario = {
+      name: 'multi-device-token',
+      description: 'host-1 has remote access on and issued a device token; Studio\'s saved connection holds that token, not the master token.',
+      fixtures: [{ name: 'agent-1' }],
+      quietMs: 1000,
+      llm: echo,
+      shownStream: localOnly,
+      async run(ctx) {
+        const b = t.booted()
+        const rt = b.handle.runtimes.get(REMOTE)!
+        expect(b.device?.token).toMatch(/\S/)
+        // The real hello of the host (remote access on), with the fingerprint the connection is pinned to.
+        expect(b.proxy.forwardHello).toBe(true)
+        expect(rt.connection.state.state).toBe('connected')
+        await chat(ctx, b, true, b.remoteAgents['agent-2'].filePath, 'Hello from remote.')
+        expect(JSON.stringify(await ctx.invoke(IPC.DOC_GET_CHAT, TAG, {}))).toContain('Reply to host-1.')
+        await ctx.invoke(IPC.AGENT_STOP, TAG)
+        // Revoked on the host: its streams close, and before the token goes out again the authenticated hello
+        // (remote-access.md §5.2.1) says the device was removed. The runtime fails with that sentence, no dialog,
+        // and the token is not sent there again.
+        await b.revokeDevice()
+        await ctx.invoke(IPC.FILE_GET_CURRENT, TAG).catch(() => null)
+        await b.until(() => rt.connection.state.state === 'failed', 'the remote failed after the revocation', 30_000)
+        expect(rt.connection.state).toEqual({ state: 'failed', message: 'host-1 removed this computer\'s access; pair it again.' })
+        const sent = b.proxy.authorized.length
+        await ctx.invoke(IPC.FILE_GET_CURRENT, TAG).catch(() => null)
+        expect(b.proxy.authorized.length).toBe(sent)
+        expect(b.handle.connection.state.state).toBe('connected')
+        expect(b.electron.localCalls.filter((c) => c.api === 'dialog.showMessageBox')).toEqual([])
+        await ctx.invoke(IPC.FILE_OPEN, { filePath: ctx.agent('agent-1').filePath })
+        expect(await ctx.invoke<{ filePath: string | null }>(IPC.FILE_GET_CURRENT)).toMatchObject({ filePath: ctx.agent('agent-1').filePath })
+      },
     }
-  }, RUNS * 180_000)
+    await runScenario(scenario, t.backend)
+  }, 180_000)
 
   it('another computer at the remote\'s address: that runtime fails with the pin sentence and its token is never sent there', async () => {
     const { pinMismatchSentence } = await import('../../../src/main/backend/connections')

@@ -1,55 +1,27 @@
+import { expect } from 'vitest'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
 import type { BackgroundAgentStatus, RendererBackgroundAgentEvent } from '../../../src/shared/types/ipc.types'
 import { useMessageQueueStore, queuedLoops } from '../../../src/renderer/stores/message-queue.store'
 import { deliverSettledBackgroundQueues, deliverSettledQueues, queueOwnerMessage } from '../../../src/renderer/utils/queued-delivery'
 import { foldAgentStatuses } from '../../../src/renderer/utils/background-agent-statuses'
+import { agentEvents, backgroundEvents, storedChat } from '../harness/checks'
 import type { LlmReply, LlmRequestView } from '../harness/mock-llm'
+import { inBatch, isEvent, isState, openAgent, readChat } from '../harness/renderer'
 import { waitForFinishedNotice, type Scenario, type ScenarioContext } from '../harness/scenario'
 
 /**
- * W5-L's parity scenarios: the queued-message fix (fix/queued-message-nav)
- * and the calibrated context breakdown (fix/context-breakdown) from main,
- * as the renderer drives them. The queue is renderer state: the queue
- * scenario runs the renderer's own store and delivery code against the
- * backend, so what is compared is every signal the queue acts on (each
+ * Queued messages across an agent switch, and refused sends. The queue is
+ * renderer state: the queue scenario runs the renderer's own store and
+ * delivery code against the backend, on every signal the queue acts on (each
  * loop's own turn end in the background batch, the loop states a re-attach
  * answers) and the sends it makes on them.
  */
-
-type AgentEvent = { type?: string; loop?: string; payload?: { state?: string; filePath?: string; loop?: string } }
-const isEvent = (type: string) => (p: unknown) => (p as AgentEvent)?.type === type
-const isLoopState = (state: string, loop?: string) => (p: unknown) =>
-  (p as AgentEvent)?.type === 'state_changed' && (p as AgentEvent).payload?.state === state && (p as AgentEvent).loop === loop
-/** A background batch carrying `type` for `filePath` (and `match` on its payload). */
-const inBatch = (type: string, filePath: string, match: (payload: AgentEvent['payload']) => boolean = () => true) => (p: unknown) =>
-  Array.isArray(p) && (p as AgentEvent[]).some((e) => e.type === type && e.payload?.filePath === filePath && match(e.payload))
-
-/** useAdfFile.openFile: FILE_OPEN, then fetchFileContents (batch + default editor tabs). */
-async function openAgent(ctx: ScenarioContext, filePath: string): Promise<{ agentWasRunning?: boolean }> {
-  const opened = await ctx.invoke<{ agentWasRunning?: boolean }>(IPC.FILE_OPEN, { filePath })
-  await ctx.invoke(IPC.DOC_GET_BATCH)
-  for (const path of ['mind.md', 'soul.md']) {
-    await ctx.invoke(IPC.DOC_READ_INTERNAL_FILE, { path, binaryContent: false })
-  }
-  return opened
-}
 
 /** A gate the model's reply waits on; a fresh one per run (the scenario object is shared by every run). */
 function gate(): { promise: Promise<void>; open: () => void } {
   let open = () => {}
   const promise = new Promise<void>((resolve) => { open = resolve })
   return { promise, open }
-}
-
-/**
- * The runtime stamps each chat message with the wall clock to the second,
- * and the recording marks a stamp older than one already seen `<t:earlier>`
- * (normalize.ts R9). Two loops' histories interleave here, so each message is
- * sent in a later second than the one before: every mark is then the same
- * in every run.
- */
-async function nextSecond(): Promise<void> {
-  await new Promise((resolve) => setTimeout(resolve, 1000 - (Date.now() % 1000) + 50))
 }
 
 /** Per loop: `arrived` opens when its held request reached the model, `reply` lets the reply go. */
@@ -123,16 +95,15 @@ export const queuedAcrossSwitchScenario: Scenario = {
       // them end. Each loop's request reaches the model before the next step
       // (the critic's first-turn preflight would race main's request).
       const mainTurn = ctx.invoke(IPC.AGENT_INVOKE, { userMessage: 'Long main task.', filePath: agent2.filePath })
-      await ctx.waitForPush(IPC.AGENT_EVENT, 'main thinking', isLoopState('thinking'))
+      await ctx.waitForPush(IPC.AGENT_EVENT, 'main thinking', isState('thinking'))
       await holds.main.arrived.promise
-      await nextSecond()
       const criticTurn = ctx.invoke(IPC.AGENT_INVOKE, { userMessage: 'Long critic task.', filePath: agent2.filePath, loop: 'critic' })
-      await ctx.waitForPush(IPC.AGENT_EVENT, 'critic thinking', isLoopState('thinking', 'critic'))
+      await ctx.waitForPush(IPC.AGENT_EVENT, 'critic thinking', isState('thinking', 'critic'))
       await holds.critic.arrived.promise
 
       // The owner types into each busy loop's composer: queued, nothing sent.
-      if (!queueOwnerMessage(agent2.filePath, 'main', 'active', 'active', { text: 'Queued for main.' })) throw new Error('main: not queued')
-      if (!queueOwnerMessage(agent2.filePath, 'critic', 'active', 'active', { text: 'Queued for critic.' })) throw new Error('critic: not queued')
+      expect(queueOwnerMessage(agent2.filePath, 'main', 'active', 'active', { text: 'Queued for main.' })).toBe(true)
+      expect(queueOwnerMessage(agent2.filePath, 'critic', 'active', 'active', { text: 'Queued for critic.' })).toBe(true)
 
       // The owner switches away: agent-2 is announced in the background with
       // both loops busy, then (next batch window) its busy inner-loop count.
@@ -142,18 +113,17 @@ export const queuedAcrossSwitchScenario: Scenario = {
       await ctx.invoke(IPC.DOC_GET_BATCH)
       for (const path of ['mind.md', 'soul.md']) await ctx.invoke(IPC.DOC_READ_INTERNAL_FILE, { path, binaryContent: false })
       // Daemon mode: the bridge re-learns every running agent here, inner loops mid-turn included (seed).
-      await ctx.invoke(IPC.BACKGROUND_AGENT_STATUS)
-      if (renderer.sends.length > 0) throw new Error('a queue was sent while its loop was busy')
+      expect(await ctx.invoke(IPC.BACKGROUND_AGENT_STATUS)).toMatchObject({ agents: [{ filePath: agent2.filePath, state: 'active', activeLoops: 1 }] })
+      expect(renderer.sends, 'sent while its loop was busy').toHaveLength(0)
 
       // main's turn ends in the background: the renderer sends main's queue.
       holds.main.reply.open()
       const mainIdle = await ctx.waitForPush(IPC.BACKGROUND_AGENT_EVENT_BATCH, 'agent-2 main idle', inBatch('agent_state_changed', agent2.filePath, (p) => p?.state === 'idle'))
       await mainTurn
       await waitForFinishedNotice(ctx, agent2.filePath, 'Main task done.')
-      await nextSecond()
       let from = renderer.sends.length
       onBatch(mainIdle)
-      if (renderer.sends.length !== from + 1) throw new Error('main: the queue was not sent on its turn end')
+      expect(renderer.sends, 'main: sent on its turn end').toHaveLength(from + 1)
       await sendsSettled(from)
       await ctx.waitForPush(IPC.BACKGROUND_AGENT_EVENT_BATCH, 'agent-2 main idle after the queued message', inBatch('agent_state_changed', agent2.filePath, (p) => p?.state === 'idle'))
       await waitForFinishedNotice(ctx, agent2.filePath, 'Main got the queued note.')
@@ -162,25 +132,23 @@ export const queuedAcrossSwitchScenario: Scenario = {
       holds.critic.reply.open()
       const criticIdle = await ctx.waitForPush(IPC.BACKGROUND_AGENT_EVENT_BATCH, 'agent-2 critic idle', inBatch('agent_loop_state_changed', agent2.filePath, (p) => p?.loop === 'critic' && p?.state === 'idle'))
       await criticTurn
-      await nextSecond()
       from = renderer.sends.length
       onBatch(criticIdle)
-      if (renderer.sends.length !== from + 1) throw new Error('critic: the queue was not sent on its turn end')
+      expect(renderer.sends, 'critic: sent on its turn end').toHaveLength(from + 1)
       await sendsSettled(from)
       await ctx.waitForPush(IPC.BACKGROUND_AGENT_EVENT_BATCH, 'agent-2 critic idle after the queued message', inBatch('agent_loop_state_changed', agent2.filePath, (p) => p?.loop === 'critic' && p?.state === 'idle'))
-      if (queuedLoops(useMessageQueueStore.getState(), agent2.filePath).length > 0) throw new Error('a queued message was not delivered')
+      expect(queuedLoops(useMessageQueueStore.getState(), agent2.filePath)).toEqual([])
 
       // Back to agent-2: the re-attach answers main's state and every inner
       // loop's; the renderer's re-attach delivery finds nothing left.
-      const back = await openAgent(ctx, agent2.filePath)
-      if (back?.agentWasRunning) {
-        const started = await ctx.invoke<{ agentState?: string; loopStates?: Record<string, string> }>(IPC.AGENT_START)
-        from = renderer.sends.length
-        deliverSettledQueues(agent2.filePath, { main: started?.agentState ?? 'off', ...started?.loopStates }, started?.agentState)
-        if (renderer.sends.length !== from) throw new Error('the re-attach sent a queue that was already delivered')
-      }
-      await ctx.invoke(IPC.DOC_GET_CHAT, {})
-      await ctx.invoke(IPC.DOC_GET_CHAT, { loop: 'critic' })
+      expect((await openAgent(ctx, agent2.filePath)).agentWasRunning).toBe(true)
+      const started = await ctx.invoke<{ agentState: string; loopStates: Record<string, string> }>(IPC.AGENT_START)
+      expect(started).toMatchObject({ agentState: 'idle', loopStates: { critic: 'idle' } })
+      from = renderer.sends.length
+      deliverSettledQueues(agent2.filePath, { main: started.agentState, ...started.loopStates }, started.agentState)
+      expect(renderer.sends, 'sent again on the re-attach').toHaveLength(from)
+      expect(await readChat(ctx)).toEqual([['user', 'Long main task.'], ['context', 'system_prompt'], ['text', 'Main task done.'], ['user', 'Queued for main.'], ['text', 'Main got the queued note.']])
+      expect(await readChat(ctx, { loop: 'critic' })).toEqual([['user', 'Long critic task.'], ['context', 'system_prompt'], ['text', 'Critic task done.'], ['user', 'Queued for critic.'], ['text', 'Critic got the queued note.']])
       await ctx.invoke(IPC.AGENT_STOP)
     } finally {
       holds.main.reply.open()
@@ -189,6 +157,28 @@ export const queuedAcrossSwitchScenario: Scenario = {
       renderer.restore()
       useMessageQueueStore.setState({ queues: {} })
     }
+  },
+  check(run) {
+    // Before the switch agent-2 is the open agent, after it a background one.
+    expect(agentEvents(run)).toEqual([
+      'context system_prompt', 'state thinking', 'usage estimate',
+      'critic: context system_prompt', 'critic: state thinking', 'critic: usage estimate',
+    ])
+    expect(backgroundEvents(run)).toEqual([
+      'agent-2 started active', 'agent-2 busy loops 1',
+      'agent-2 usage', 'agent-2 turn "Main task done."', 'agent-2 state idle',
+      'agent-2 state active', 'agent-2 usage estimate', 'agent-2 usage', 'agent-2 turn "Main got the queued note."', 'agent-2 state idle',
+      'agent-2 critic: state idle', 'agent-2 busy loops 0',
+      'agent-2 critic: state active', 'agent-2 busy loops 1', 'agent-2 critic: state idle', 'agent-2 busy loops 0',
+      'agent-2 stopped',
+    ])
+    // Each message once, in its own loop of its own agent.
+    expect(storedChat(run, 'agent-1')).toEqual([])
+    expect(storedChat(run, 'agent-2')).toEqual([
+      'user "Long main task."', 'user [system_prompt]', 'critic: user "Long critic task."', 'critic: user [system_prompt]',
+      'assistant "Main task done."', 'user "Queued for main."', 'assistant "Main got the queued note."',
+      'critic: assistant "Critic task done."', 'critic: user "Queued for critic."', 'critic: assistant "Critic got the queued note."',
+    ])
   },
 }
 
@@ -206,46 +196,34 @@ export const failedSendScenario: Scenario = {
     const agent1 = ctx.agent('agent-1')
     const agent2 = ctx.agent('agent-2')
     await openAgent(ctx, agent1.filePath)
-    await ctx.invoke(IPC.AGENT_INVOKE, { userMessage: 'Before the start.', filePath: agent1.filePath })
-    await ctx.invoke(IPC.AGENT_INVOKE, { userMessage: 'To the critic.', filePath: agent1.filePath, loop: 'critic' })
-    await ctx.invoke(IPC.AGENT_INVOKE, { userMessage: 'To a stopped agent.', filePath: agent2.filePath })
-    await ctx.invoke(IPC.AGENT_INVOKE, { userMessage: 'To a stopped loop.', filePath: agent1.filePath, loop: 'main' })
+    for (const send of [
+      { userMessage: 'Before the start.', filePath: agent1.filePath },
+      { userMessage: 'To the critic.', filePath: agent1.filePath, loop: 'critic' },
+      { userMessage: 'To a stopped agent.', filePath: agent2.filePath },
+      { userMessage: 'To a stopped loop.', filePath: agent1.filePath, loop: 'main' },
+    ]) expect(await ctx.refused(IPC.AGENT_INVOKE, send)).toMatchObject({ error: 'Agent not running' })
     await ctx.invoke(IPC.AGENT_START, { filePath: agent1.filePath, hasUserMessage: true })
     await ctx.invoke(IPC.AGENT_INVOKE, { userMessage: 'Before the start.', filePath: agent1.filePath })
     await ctx.waitForPush(IPC.AGENT_EVENT, 'turn complete', isEvent('turn_complete'))
-    await ctx.waitForPush(IPC.AGENT_EVENT, 'back to idle', isLoopState('idle'))
+    await ctx.waitForPush(IPC.AGENT_EVENT, 'back to idle', isState('idle'))
     await ctx.invoke(IPC.AGENT_INVOKE, { userMessage: 'To the critic.', filePath: agent1.filePath, loop: 'critic' })
-    await ctx.waitForPush(IPC.AGENT_EVENT, 'critic turn complete', (p) => isEvent('turn_complete')(p) && (p as AgentEvent).loop === 'critic')
-    await ctx.waitForPush(IPC.AGENT_EVENT, 'critic back to idle', isLoopState('idle', 'critic'))
-    await ctx.invoke(IPC.DOC_GET_CHAT, {})
-    await ctx.invoke(IPC.DOC_GET_CHAT, { loop: 'critic' })
+    await ctx.waitForPush(IPC.AGENT_EVENT, 'critic turn complete', isEvent('turn_complete', 'critic'))
+    await ctx.waitForPush(IPC.AGENT_EVENT, 'critic back to idle', isState('idle', 'critic'))
+    expect(await readChat(ctx)).toEqual([['user', 'Before the start.'], ['context', 'system_prompt'], ['text', 'Got it this time.']])
+    expect(await readChat(ctx, { loop: 'critic' })).toEqual([['user', 'To the critic.'], ['context', 'system_prompt'], ['text', 'Critic got it this time.']])
     await ctx.invoke(IPC.AGENT_STOP)
+  },
+  check(run) {
+    // The refused sends left nothing: no event, no model request, no stored message.
+    const turn = (text: string) => ['context system_prompt', 'state thinking', 'usage estimate', `text "${text}"`, 'usage', `turn "${text}"`, 'state idle']
+    expect(agentEvents(run)).toEqual([...turn('Got it this time.'), ...turn('Critic got it this time.').map((l) => `critic: ${l}`)])
+    expect(run.llm.filter((r) => !r.isPreflight)).toHaveLength(2)
+    expect(storedChat(run, 'agent-1')).toEqual([
+      'user "Before the start."', 'user [system_prompt]', 'assistant "Got it this time."',
+      'critic: user "To the critic."', 'critic: user [system_prompt]', 'critic: assistant "Critic got it this time."',
+    ])
+    expect(storedChat(run, 'agent-2')).toEqual([])
   },
 }
 
-let promptTokens = 0
-
-export const contextAfterCallScenario: Scenario = {
-  name: 'context-after-call',
-  description:
-    'The context breakdown before any call (estimates), then after one call whose reported prompt is within the calibration band (calibrated, with the reply\'s reported output).',
-  fixtures: [{ name: 'agent-1' }],
-  quietMs: 1000,
-  llm: (req) => (req.isPreflight ? { text: 'ok' } : { text: 'Measured reply.', usage: { prompt: promptTokens, completion: 12 } }),
-  async run(ctx) {
-    const agent = ctx.agent('agent-1')
-    await openAgent(ctx, agent.filePath)
-    await ctx.invoke(IPC.AGENT_START, { filePath: agent.filePath, hasUserMessage: true })
-    const before = await ctx.invoke<{ system_prompt_tokens: number; tools_total_tokens: number; dynamic_instructions_tokens: number; messages_tokens: number } | null>(IPC.CONTEXT_BREAKDOWN_GET, { filePath: agent.filePath })
-    // A real prompt 30% over the estimate (inside the 0.5 to 3 guard), so the breakdown calibrates to it.
-    const estimate = before ? before.system_prompt_tokens + before.tools_total_tokens + before.dynamic_instructions_tokens + before.messages_tokens : 1000
-    promptTokens = Math.round(estimate * 1.3)
-    await ctx.invoke(IPC.AGENT_INVOKE, { userMessage: 'Measure me.', filePath: agent.filePath })
-    await ctx.waitForPush(IPC.AGENT_EVENT, 'turn complete', isEvent('turn_complete'))
-    await ctx.waitForPush(IPC.AGENT_EVENT, 'back to idle', isLoopState('idle'))
-    await ctx.invoke(IPC.CONTEXT_BREAKDOWN_GET, { filePath: agent.filePath })
-    await ctx.invoke(IPC.AGENT_STOP)
-  },
-}
-
-export const QUEUE_SCENARIOS: readonly Scenario[] = [queuedAcrossSwitchScenario, failedSendScenario, contextAfterCallScenario]
+export const QUEUE_SCENARIOS: readonly Scenario[] = [queuedAcrossSwitchScenario, failedSendScenario]

@@ -6,7 +6,7 @@ import Database from 'better-sqlite3'
 import type { TestEnv } from './env'
 
 /**
- * What a run left on disk, read after the backend shut down:
+ * What a run left on disk, read before and after the backend shuts down:
  * - every fixture `.adf` as a canonical table dump,
  * - every top-level JSON file in user data (the settings files),
  * - every file in the lease dir (agent leases, takeover locks, the runtime
@@ -45,9 +45,9 @@ function cell(value: unknown): unknown {
 
 /**
  * Tables written by upsert (key-value and per-path). Their rowid order is the
- * order in which keys were first written, which differs between two correct
- * backends; they are dumped in primary-key order instead. Every other table
- * keeps rowid order, which is compared.
+ * order in which keys were first written, which says nothing; they are
+ * dumped in primary-key order instead. Every other table
+ * keeps rowid order.
  */
 const UPSERT_TABLES = new Set(['adf_meta', 'adf_config', 'adf_files', 'adf_identity'])
 
@@ -94,14 +94,14 @@ export function listTree(root: string, skip: (rel: string) => boolean = () => fa
       const rel = relative(root, p).split(sep).join('/')
       if (skip(rel)) continue
       // SQLite removes -wal/-shm when a file closes, which can fall between the
-      // listing and this call. A real missing file still differs from the recording.
+      // listing and this call.
       const s = lstatSync(p, { throwIfNoEntry: false })
       if (!s) continue
       if (s.isSymbolicLink()) out.push(`l ${rel}`)
       else if (s.isDirectory()) { out.push(`d ${rel}/`); walk(p) }
       else if (s.isFile()) out.push(`f ${rel}`)
       // Sockets/FIFOs: the lease endpoint is a Unix socket file on macOS/Linux
-      // (a named pipe, outside the tree, on Windows). Golden form drops these (G1).
+      // (a named pipe, outside the tree, on Windows).
       else out.push(`s ${rel}`)
     }
   }
