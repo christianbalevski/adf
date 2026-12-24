@@ -25021,6 +25021,10 @@
           "error": {
             "type": "string"
           },
+          "hostDenied": {
+            "type": "string",
+            "description": "Why the server does not run on the host though its config asks for it, and how the owner allows it."
+          },
           "connectedAt": {
             "type": "integer"
           },

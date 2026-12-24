@@ -12,6 +12,8 @@ import { resolveMcpEnvVars, resolveMcpRequestHeaders } from '../../../src/main/s
 import { useFailureNoticesStore } from '../../../src/renderer/stores/failure-notices.store'
 import { RuntimeCopyNotes } from '../../../src/renderer/components/mcp/RuntimeCopyNotes'
 import { addAgentServerToRuntime, looksSecret, type RuntimeCopyNote } from '../../../src/renderer/components/mcp/runtime-mcp-servers'
+import { hostApprovalDigest } from '../../../src/shared/utils/mcp-host-approval'
+import { mergeSettingsValue } from '../../../src/shared/utils/settings-migrations'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
 import { oauthClientOpts, pinServerConfigToRegistration } from '../../../src/shared/utils/mcp-config'
@@ -31,7 +33,7 @@ function runtime(compute: Partial<ComputeSettings> = {}, others: string[] = [], 
     getSettings: async () => structuredClone(settings),
     setSettings: async (patch: { mcpServers?: McpServerRegistration[]; compute?: object }) => {
       if (patch.mcpServers) settings.mcpServers = patch.mcpServers
-      if (patch.compute) settings.compute = { ...settings.compute, ...patch.compute }
+      if (patch.compute) settings.compute = mergeSettingsValue(settings.compute, 'compute', patch.compute) as ComputeSettings
       return { success: true }
     },
     listMcpCredentialFiles: async () => ({ files: ['C:/agents/own.adf', ...others].map((filePath, i) => ({ filePath, fileName: filePath.split('/').pop()!, hasCredentials: false, populatedKeys: i === 0 ? ownKeys : [] })) }),
@@ -48,6 +50,7 @@ async function add(rt: ReturnType<typeof runtime>, srv: McpServerConfig, opts: {
   const confirm = vi.fn(async (_notes: RuntimeCopyNote[]) => opts.answer ?? true)
   useFailureNoticesStore.setState({ notices: [] })
   const added = await addAgentServerToRuntime(rt.api, srv, {
+    agentId: 'a1',
     compute: opts.compute,
     isolatedWorkspace: opts.compute?.enabled === true,
     filePath: opts.filePath === undefined ? OWN : opts.filePath,
@@ -61,7 +64,7 @@ async function add(rt: ReturnType<typeof runtime>, srv: McpServerConfig, opts: {
   return { added, problem, confirm, all, notes: text(all), ours: text(all.map((note) => note.filter((part) => typeof part === 'string'))), reg: rt.settings.mcpServers[0] }
 }
 
-const agentWith = (compute?: object) => ({ name: 'a', compute }) as AgentConfig
+const agentWith = (compute?: object) => ({ id: 'a1', name: 'a', compute }) as AgentConfig
 /** Where the runtime itself runs a server, as the agent runtime builder decides it. */
 const place = (srv: McpServerConfig, compute: object | undefined, settings: ComputeSettings, reg?: McpServerRegistration) => {
   const agent = agentWith(compute)
@@ -84,9 +87,10 @@ describe('run location', () => {
 
   it('a server that runs on the host is not copied, however it got there, and the owner is told what to do', async () => {
     const approval = { hostAccessEnabled: true, hostApproved: ['notes'], hostApprovedSources: { notes: 'npm:@example/notes' } }
+    const own: McpServerConfig = { ...stdio, run_location: 'host', command: 'npx', args: ['-y', '@example/notes@./evil.tgz'] }
     const cases: [Partial<ComputeSettings>, McpServerConfig, object?][] = [
       [approval, { ...stdio, run_location: 'host' }],
-      [approval, { ...stdio, run_location: 'host', command: 'npx', args: ['-y', '@example/notes@./evil.tgz'] }],
+      [{ ...approval, hostApprovedCommands: { notes: { a1: hostApprovalDigest(own) } } }, own],
       [{ hostAccessEnabled: true }, { ...stdio, run_location: 'host' }, { host_access: true }],
       [{ hostAccessEnabled: true, mcpOnHost: true }, stdio],
     ]
@@ -97,12 +101,17 @@ describe('run location', () => {
       await expect(add(rt, own, { compute })).rejects.toThrow(/runs on the host now.*set Location to Host.*choose a container/)
       expect(rt.settings).toEqual(before)
     }
+    // Approved for its package only, this command runs in the container already, and so does the copy.
+    const rt = runtime(approval)
+    expect(onHost(own, undefined, rt.settings.compute)).toBe(false)
+    const { reg } = await add(rt, own)
+    expect(place(own, undefined, rt.settings.compute, reg)).toBe('shared')
   })
 
   it('settings changed while the question is open are read again', async () => {
     const rt = runtime()
     const added = addAgentServerToRuntime(rt.api, { ...stdio, args: ['--token', 'abc'] }, {
-      compute: undefined, isolatedWorkspace: false, filePath: OWN, bundledServers: undefined,
+      agentId: 'a1', compute: undefined, isolatedWorkspace: false, filePath: OWN, bundledServers: undefined,
       confirm: async () => { Object.assign(rt.settings.compute, { hostAccessEnabled: true, mcpOnHost: true }); return true },
     })
     await expect(added).rejects.toThrow('runs on the host now')

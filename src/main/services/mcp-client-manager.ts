@@ -78,6 +78,16 @@ export interface McpConnectOptions {
    * registration-test cancellation or the owning runtime's lifetime.
    */
   signal?: AbortSignal
+  /**
+   * Host servers: asked right before every start of the process, retries and
+   * automatic restarts included. A reason means it may no longer run there:
+   * nothing starts, and the reason is the server's error.
+   */
+  hostStartProblem?: () => string | null
+  /** The server runs on the host by its own approval: a revoke stops it (stopRevokedServers). */
+  byApproval?: boolean
+  /** Host servers: makes the working folder of each start. Default: the agent's scratch folder. */
+  createCwd?: () => string
   /** Return on the first failure, keeping the normal retries in the background. */
   backgroundRetry?: boolean
 }
@@ -126,6 +136,8 @@ export class McpClientManager extends EventEmitter {
   private servers = new Map<string, McpManagedServer>()
   private disconnectEpoch = 0
   private scratchDir: string | undefined
+  /** Server name → why it is not on the host, though it asks for it. */
+  private hostDenials = new Map<string, string>()
 
   constructor(
     scratchDir?: string,
@@ -317,6 +329,16 @@ export class McpClientManager extends EventEmitter {
         })
       } else {
         // Default: spawn directly on host via StdioClientTransport
+        const problem = managed.connectOptions?.hostStartProblem?.()
+        if (problem) {
+          managed.autoRestart = false
+          managed.status = 'error'
+          managed.error = problem
+          this.hostDenials.set(managed.config.name, problem)
+          this.addLog(managed, 'system', problem)
+          this.emitStatusChange(managed)
+          return null
+        }
         const expandHome = (p: string) => p.startsWith('~/') ? join(homedir(), p.slice(2)) : p
         const command = expandHome(managed.config.command!)
         const args = managed.config.args?.map(expandHome)
@@ -333,7 +355,7 @@ export class McpClientManager extends EventEmitter {
           env: bundledMcpSpawnEnv(command, args, env, managed.config.env ?? {})
             ?? { ...env, ...filterBlockedEnv(managed.config.env ?? {}) },
           stderr: 'pipe',
-          cwd: this.scratchDir
+          cwd: managed.connectOptions?.createCwd?.() ?? this.scratchDir
         })
       }
 
@@ -771,19 +793,34 @@ export class McpClientManager extends EventEmitter {
     await Promise.allSettled(names.map((name) => this.disconnect(name)))
   }
 
+  /** Why a server that asks for the host does not run there, for its status; null when it does, or does not ask. */
+  setHostDenied(name: string, reason: string | null): void {
+    if (reason) this.hostDenials.set(name, reason)
+    else this.hostDenials.delete(name)
+  }
+
+  /**
+   * After a change of the owner's approvals: stop every server that runs on
+   * the host by an approval that no longer covers it. Its status says why.
+   */
+  async stopRevokedServers(): Promise<void> {
+    await Promise.all([...this.servers.values()].map(async (managed) => {
+      const { name } = managed.config
+      const problem = managed.connectOptions?.byApproval ? managed.connectOptions.hostStartProblem?.() : null
+      if (!problem) return
+      await this.disconnect(name)
+      // A connect that began meanwhile asked for itself.
+      if (this.servers.has(name)) return
+      this.hostDenials.set(name, problem)
+      this.markFailed(managed.config, `Stopped: ${problem}`)
+    }))
+  }
+
   /**
    * Get the state of all managed servers.
    */
   getServerStates(): McpServerState[] {
-    return Array.from(this.servers.values()).map((m) => ({
-      name: m.config.name,
-      status: m.status,
-      error: m.error,
-      connectedAt: m.connectedAt,
-      restartCount: m.restartCount,
-      toolCount: m.tools.length,
-      logs: [...m.logs]
-    }))
+    return Array.from(this.servers.keys(), (name) => this.getServerState(name)!)
   }
 
   /**
@@ -796,6 +833,7 @@ export class McpClientManager extends EventEmitter {
       name: managed.config.name,
       status: managed.status,
       error: managed.error,
+      ...(this.hostDenials.has(name) ? { hostDenied: this.hostDenials.get(name) } : {}),
       connectedAt: managed.connectedAt,
       restartCount: managed.restartCount,
       toolCount: managed.tools.length,

@@ -7052,6 +7052,7 @@ Example 200 (`application/json`):
       "name": "string",
       "status": "stopped",
       "error": "string",
+      "hostDenied": "string",
       "connectedAt": 0,
       "restartCount": 0,
       "toolCount": 0,
@@ -7111,6 +7112,7 @@ Example 200 (`application/json`):
       "name": "string",
       "status": "stopped",
       "error": "string",
+      "hostDenied": "string",
       "connectedAt": 0,
       "restartCount": 0,
       "toolCount": 0,
@@ -11676,6 +11678,7 @@ Example 200 (`application/json`):
         "name": "string",
         "status": "stopped",
         "error": "string",
+        "hostDenied": "string",
         "connectedAt": 0,
         "restartCount": 0,
         "toolCount": 0,
@@ -21230,6 +21233,7 @@ At least one field. `null` clears model / compact_threshold. Loops cannot be ren
 | `name` | string | yes |  |
 | `status` | `"stopped"` \| `"connecting"` \| `"connected"` \| `"error"` \| `"installing"` \| `"needs_sign_in"` \| `"needs_compute"` | yes | `needs_compute`: a containerized server that can't start because the compute environment (Podman, its prerequisites or its machine) is not set up; restart it once compute is ready. |
 | `error` | string |  |  |
+| `hostDenied` | string |  | Why the server does not run on the host though its config asks for it, and how the owner allows it. |
 | `connectedAt` | integer |  |  |
 | `restartCount` | integer | yes |  |
 | `toolCount` | integer | yes |  |

@@ -1,6 +1,7 @@
 import { app, BrowserWindow } from '../platform'
 import { IPC } from '../../../../shared/constants/ipc-channels'
 import { DaemonError, type AgentToolsResult, type DaemonClient } from '../../../../shared/daemon-client'
+import { hostApprovalsNotSaved } from '../../../../shared/utils/mcp-host-approval'
 import type { NotificationsSnapshot } from '../../../../shared/types/ipc.types'
 import { enc, isNotFound, type DaemonHandlerTable, type DaemonModeContext } from '../context'
 import { mergeRuntimeFleet, mergeSettingsViews, splitSettingsPatch } from '../settings'
@@ -99,7 +100,9 @@ export const APP_HANDLERS: DaemonHandlerTable = {
     if (Object.keys(backend).length > 0) {
       const client = await ctx.ready()
       // Backend first: a refused backend write leaves the client file as it was.
-      await client.request('PATCH', '/settings', { body: backend })
+      const { settings } = await client.request<{ settings: Record<string, unknown> | null }>('PATCH', '/settings', { body: backend }) ?? {}
+      const notSaved = hostApprovalsNotSaved(backend.compute, settings?.compute)
+      if (notSaved) return { success: false, error: notSaved }
     }
     // runtimeFleet merges per runtime and per field (multi-runtime.md §17): a window writes the parts it saves, never
     // the whole map from its copy, so an entry main moved or another window wrote is kept.

@@ -12,6 +12,7 @@ import { join } from 'node:path'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
+import { hostApprovalDigest } from '../../../src/shared/utils/mcp-host-approval'
 import type { Tool } from '../../../src/main/tools/tool.interface'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 
@@ -45,14 +46,14 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
 }).on('close', () => process.exit(0))
 `
 
-async function startAgent(entries: Array<(script: string) => McpServerConfig>, options: Record<string, unknown> = {}, compute?: AgentConfig['compute']) {
+async function startAgent(entries: Array<(script: string, agentId: string) => McpServerConfig>, options: Record<string, unknown> = {}, compute?: AgentConfig['compute']) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-mcp-live-'))
   const script = join(dir, 'server.cjs')
   writeFileSync(script, SERVER)
   const filePath = join(dir, 'agent.adf')
   createHeadlessAgent({ filePath, name: 'mcp-live', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
-  workspace.setAgentConfig({ ...workspace.getAgentConfig(), mcp: { servers: entries.map(entry => entry(script)) }, ...(compute ? { compute } : {}) } as AgentConfig)
+  workspace.setAgentConfig({ ...workspace.getAgentConfig(), mcp: { servers: entries.map(entry => entry(script, workspace.getAgentConfig().id)) }, ...(compute ? { compute } : {}) } as AgentConfig)
   const agent = await new AgentRuntimeBuilder(options as never)
     .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
   cleanups.push(async () => {
@@ -118,9 +119,14 @@ it('moved from this computer to a container that cannot start: the old process s
   const podman = new Proxy({ ensureRunning: async () => {}, findPodman: async () => null } as Record<string, unknown>, {
     get: (target, key) => key in target ? target[key as string] : () => undefined,
   })
-  const env = await startAgent([server('one', 'host', { run_location: 'host' })], {
+  const compute = { hostAccessEnabled: true, hostApproved: ['one'], hostApprovedCommands: { one: {} as Record<string, string> } }
+  const env = await startAgent([(script, agentId) => {
+    const entry = server('one', 'host', { run_location: 'host' })(script)
+    compute.hostApprovedCommands.one[agentId] = hostApprovalDigest(entry)
+    return entry
+  }], {
     podmanService: podman,
-    settings: { get: (key: string) => key === 'compute' ? { hostAccessEnabled: true, hostApproved: ['one'] } : undefined },
+    settings: { get: (key: string) => key === 'compute' ? compute : undefined },
   })
   expect(await env.who('one')).toBe('host')
   env.save(c => { c.mcp!.servers[0].run_location = 'shared' })
