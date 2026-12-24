@@ -11,7 +11,7 @@ import { randomBytes } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
 import type { ProviderConfig, ProviderKeyStatus } from '../../shared/types/ipc.types'
 import type { ProviderKeyVault } from './provider-key-vault'
-import { SECRET_STORE_KEY_STORAGE } from './provider-key-vault'
+import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE } from './provider-key-vault'
 
 /** Structural subset of the daemon settings store these routes use. */
 export interface ProviderRouteSettings {
@@ -135,7 +135,8 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
     }
     try {
       if (apiKey && vault) vault.set(id, apiKey)
-      store.set('providers', [...existing, entry])
+      // With its key, so the store knows it for this entry's own and not one left under the id; it is not written to the file.
+      store.set('providers', [...existing, { ...entry, apiKey }])
       const defaultId = store.get('defaultProviderId')
       if (typeof defaultId !== 'string' || !defaultId || !existing.some(p => p.id === defaultId)) store.set('defaultProviderId', id)
     } catch (err) {
@@ -153,7 +154,12 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
     const target = existing.find(p => p.id === request.params.id)
     if (!target) return reply.code(404).send({ error: `Unknown provider "${request.params.id}"`, code: 'not_found' })
     const rest = existing.filter(p => p.id !== target.id)
-    store.set('providers', rest)
+    try {
+      store.set('providers', rest)
+    } catch (err) {
+      if (err instanceof ProviderKeyVaultLockedError) return reply.code(409).send({ error: err.message, code: err.code })
+      throw err
+    }
     if (store.get('defaultProviderId') === target.id) store.set('defaultProviderId', rest[0]?.id ?? '')
     if (target.apiKeyStorage === SECRET_STORE_KEY_STORAGE) {
       try { deps.providerKeys?.delete(target.id) } catch { /* the entry is gone; a stale keychain row is harmless */ }

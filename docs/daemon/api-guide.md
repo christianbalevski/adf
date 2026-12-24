@@ -725,7 +725,10 @@ optional). The key goes to the daemon's secret store (OS keychain, or the
 owner's passphrase file), never to the settings file, and is never returned;
 `409 secret_store_locked` until the owner identity is set up or unlocked. A settings
 write that changes a provider's address, type or key storage gets the same `409`
-while its stored key cannot be read, as the old key could not be removed. A new
+while its stored key cannot be read, as the old key could not be removed; so does
+one that adds a secret-store provider under an id whose earlier key may still be
+stored, and a removal while the store is locked. Two providers with one id, one of
+them with a key in the secret store, get `409 duplicate_provider_id`. A new
 provider becomes the default (`defaultProviderId`) when there is none. `GET /runtime/providers` lists them
 (`hasApiKey`, no key; `apiKeyStatus` is `missing` or `unavailable` when a
 stored key is gone or cannot be read) and which provider each loaded agent resolves;

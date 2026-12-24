@@ -43,6 +43,9 @@ function load(name: string): Loaded {
   return { id, provider, pool: agent.loopPool, session: agent.session, executor: agent.executor, workspace: agent.workspace }
 }
 
+const agentOf = (session: AgentSession): { executor: AgentExecutor } =>
+  [...(runtime as unknown as { agents: Map<string, { agent: { session: AgentSession; executor: AgentExecutor } }> }).agents.values()].find(a => a.agent.session === session)!.agent
+
 function fill(session: AgentSession, count = HISTORY): void {
   for (let i = 0; i < count; i++) {
     session.addMessage({ role: i % 2 === 0 ? 'user' : 'assistant', content: [{ type: 'text', text: `history-${i}` }] })
@@ -246,6 +249,110 @@ describe('RuntimeService idle session sweep', () => {
 })
 
 describe('AgentSession.release', () => {
+  const block = (text: string) => [{ type: 'text' as const, text }]
+  /** As loop_inject does: the row first, then the queue. */
+  function inject(session: AgentSession, workspace: AdfWorkspace, body: string, key?: string): string {
+    const text = `[Context: note | loop_inject=v2 | origin=code:test${key ? ` | key=${key}` : ''}] ${body}`
+    const seq = workspace.appendToLoop('user', block(text))
+    session.queueContextInjection({ role: 'user', text, category: 'note', origin: 'code:test', ...(key ? { key } : {}), seq })
+    return text
+  }
+  const imageRow = (path: string, note: string) => [{ type: 'text' as const, text: note }, { type: 'file_ref' as const, file_ref: { path, mime_type: 'image/png' } }]
+
+  it('brings back the messages, their order and their timestamps exactly', async () => {
+    const { session, workspace } = load('exact')
+    // A compaction: the summary row is written last and ordered first.
+    fill(session, 4)
+    const kept = session.getMessages().at(-1)!.seq!
+    await workspace.compactLoop([kept], { content: block('[Loop Compacted] summary') })
+    session.reset()
+    session.restoreFromLoop()
+    session.appendContextEntry('system_prompt', 'shown in the chat only')
+    vi.advanceTimersByTime(MINUTE)
+
+    session.addMessage({ role: 'user', content: imageRow('photo.png', 'look') })
+    session.addMessage({ role: 'assistant', content: [{ type: 'tool_use', id: 'call-1', name: 'fs_read', input: { path: 'a.md' } }] })
+    // Written during the call, delivered after its result.
+    const status = inject(session, workspace, 'status one', 'status')
+    const once = inject(session, workspace, 'one-shot')
+    vi.advanceTimersByTime(1000)
+    session.addMessage({ role: 'user', content: [{ type: 'tool_result', tool_use_id: 'call-1', content: 'text' }] })
+    session.drainContextInjections()
+    session.addMessage({ role: 'assistant', content: block('reply') })
+    inject(session, workspace, 'status two', 'status')
+    session.drainContextInjections()
+    session.addMessage({ role: 'assistant', content: block('reply two') })
+
+    const before = structuredClone(session.getMessages())
+    expect(before.map(textOf)).toEqual(expect.arrayContaining([status, once]))
+    for (let i = 0; i < 2; i++) {
+      session.release()
+      expect(session.getMessages()).toHaveLength(0)
+      vi.advanceTimersByTime(10 * MINUTE)
+      session.restoreFromLoop()
+      expect(session.getMessages()).toEqual(before)
+      expect(session.hasPendingContextInjections()).toBe(false)
+    }
+  })
+
+  it('still queues what was not delivered, and follows what happens to the stream meanwhile', async () => {
+    const { session, workspace } = load('meanwhile')
+    fill(session, 4)
+    inject(session, workspace, 'delivered', 'status')
+    session.drainContextInjections()
+    const before = structuredClone(session.getMessages())
+    const waiting = inject(session, workspace, 'waiting')
+    session.release()
+    const newer = inject(session, workspace, 'newer', 'status')
+    const seq = workspace.appendToLoop('user', block('timer fired'))
+    session.restoreFromLoop()
+    expect(session.getMessages()).toEqual([...before, expect.objectContaining({ content: block('timer fired'), seq })])
+    expect(session.drainContextInjections().map(i => i.text)).toEqual(expect.arrayContaining([waiting, newer]))
+    expect(session.getMessages().map(textOf).filter(t => t === waiting || t === newer)).toHaveLength(2)
+
+    // Rows gone: the stream decides, as after a restart.
+    session.release()
+    await workspace.compactLoop([seq], { content: block('[Loop Compacted] summary') })
+    session.restoreFromLoop()
+    expect(session.getMessages().map(textOf)).toEqual(['[Loop Compacted] summary', 'timer fired'])
+  })
+
+  it('a restart still queues keyed notes again and drops one-shot notes', () => {
+    const { session, workspace } = load('restart')
+    fill(session, 2)
+    const status = inject(session, workspace, 'status one', 'status')
+    inject(session, workspace, 'one-shot')
+    session.drainContextInjections()
+    session.reset() // no release: a new process has only the rows
+    session.restoreFromLoop()
+    expect(session.getMessages().map(textOf)).toEqual(['history-0', 'history-1'])
+    expect(session.peekPendingContextInjections().map(i => i.text)).toEqual([status])
+  })
+
+  it('does not bring back images that a provider error removed from memory', () => {
+    const { session, workspace } = load('images')
+    fill(session, 2)
+    workspace.writeFileBuffer('kept.pdf', Buffer.from('x'), 'application/pdf')
+    const pdf = (path: string) => ({ type: 'file_ref' as const, file_ref: { path, mime_type: 'application/pdf' } })
+    session.addMessage({ role: 'user', content: imageRow('bad.png', 'look') })
+    session.addMessage({ role: 'user', content: imageRow('bad.png', 'only here') })
+    session.addMessage({ role: 'user', content: [...imageRow('bad.png', 'both'), pdf('kept.pdf')] })
+    const { executor } = agentOf(session)
+    const strip = (executor as unknown as { stripImageBlocks(m: LLMMessage[]): LLMMessage[] }).stripImageBlocks.bind(executor)
+    session.restoreMessages(strip(session.getMessages()))
+    session.addMessage({ role: 'user', content: imageRow('good.png', 'a later, good one') })
+    const before = structuredClone(session.getMessages())
+    session.release()
+    session.restoreFromLoop()
+    expect(session.getMessages()).toEqual(before)
+    expect(JSON.stringify(session.getMessages())).not.toContain('"bad.png","mime_type"')
+    // A rename while released reaches both the rows and what stayed in memory.
+    session.release()
+    workspace.renameInternalFile('kept.pdf', 'renamed.pdf')
+    session.restoreFromLoop()
+    expect(session.getMessages().at(-2)!.content).toContainEqual(pdf('renamed.pdf'))
+  })
+
   it('reads the history back before a message is added to a released session', () => {
     const { session, workspace } = load('direct')
     fill(session, 4)

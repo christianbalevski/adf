@@ -1,7 +1,7 @@
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 vi.mock('electron', () => {
   const dir = join(tmpdir(), `adf-daemon-provider-keys-${process.pid}`)
@@ -173,6 +173,9 @@ describe('POST /runtime/providers', () => {
     } finally {
       warn.mockRestore()
     }
+    const removal = await server.inject({ method: 'DELETE', url: `/runtime/providers/${encodeURIComponent(made.id)}` })
+    expect(removal.statusCode).toBe(409)
+    expect(removal.json()).toMatchObject({ code: 'secret_store_locked' })
     unlocked = true
     expect(settings.getProvider(made.id)).toMatchObject({ name: 'renamed', baseUrl: 'https://llm.example.com/v1', type: 'openai-compatible', apiKey: KEY })
   })
@@ -247,7 +250,6 @@ describe('a stored key that is not there', () => {
 
   it('is told as missing or unavailable everywhere; keyless and present keys carry no status', async () => {
     const { server, settings, vault } = setup()
-    vault.set('kept', KEY)
     settings.set('providers', [
       entry('kept'),
       entry('gone'),
@@ -255,6 +257,7 @@ describe('a stored key that is not there', () => {
       entry('per-agent', { credentialStorage: 'agent' }),
       entry('sub', { type: 'chatgpt-subscription', preset: 'chatgpt-subscription', apiKeyStorage: undefined }),
     ])
+    vault.set('kept', KEY)
     expect(await statuses(server)).toEqual({ gone: 'missing' })
     vault.setUnlocked(false)
     expect(await statuses(server)).toEqual({ kept: 'unavailable', gone: 'unavailable' })
@@ -364,13 +367,92 @@ describe('a stored key that cannot be read', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
       const { settings } = keychain(true)
-      expect(() => settings.update({ providers: [entry({ baseUrl: NEW, apiKey: 'new-key' })] })).toThrow(/cannot be read/)
+      // The entry's own key is readable here; the one that matters may be in the keychain.
+      expect(() => settings.update({ providers: [entry({ baseUrl: NEW, apiKey: 'new-key' })] })).toThrow(/OS keychain could not be read.*may still be in it/)
       settings.update({ providers: [entry({ apiKey: 'new-key' })] })
-      expect(() => settings.update({ providers: [entry({ baseUrl: NEW })] })).toThrow(/cannot be read/)
+      expect(() => settings.update({ providers: [entry({ baseUrl: NEW })] })).toThrow(/OS keychain could not be read.*may still be in it/)
       settings.update({ providers: [] })
     } finally {
       warn.mockRestore()
     }
+  })
+})
+
+describe('a key an earlier entry left behind', () => {
+  const ID = 'custom:1'
+  const ACCOUNT = `provider-api-key:abc123:${ID}`
+  const entry = (patch: Partial<ProviderConfig> = {}): ProviderConfig =>
+    ({ id: ID, type: 'openai-compatible', name: 'agent-1 LLM', baseUrl: 'https://llm.example.com/v1', apiKey: '', apiKeyStorage: 'secret-store', ...patch }) as ProviderConfig
+  const moved = (patch: Partial<ProviderConfig> = {}) => entry({ baseUrl: 'https://other.example.com/v1', ...patch })
+  const backend = (rows: Map<string, string>) => ({
+    kind: 'keychain' as const, isUnlocked: () => true,
+    get: (a: string) => rows.get(a) ?? null,
+    set: (a: string, v: string) => { rows.set(a, v) },
+    delete: (a: string) => { rows.delete(a) },
+  })
+
+  /** A daemon whose keychain holds the provider's key. `standsIn`: it could not read the keychain, so the passphrase file serves; `restart` reads the keychain again. */
+  function daemon(standsIn: boolean) {
+    const keychain = new Map([[ACCOUNT, KEY]])
+    const made = setup(new SecretBackendProviderKeyVault(backend(standsIn ? new Map() : keychain), 'abc123', () => standsIn) as unknown as MemoryProviderKeyVault)
+    made.settings.setProviderKeyVault(null)
+    made.settings.set('providers', [entry()])
+    made.settings.setProviderKeyVault(made.vault)
+    const patch = async (providers: unknown) => (await made.server.inject({ method: 'PATCH', url: '/settings', payload: { providers } })).statusCode
+    const restart = () => {
+      const settings = new FileSettingsStore(made.file)
+      settings.setProviderKeyVault(new SecretBackendProviderKeyVault(backend(keychain), 'abc123'))
+      return settings.get('providers') as ProviderConfig[]
+    }
+    return { ...made, keychain, patch, restart }
+  }
+
+  beforeEach(() => { vi.spyOn(console, 'warn').mockImplementation(() => {}) })
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it('one id never names two entries while a stored key is involved', async () => {
+    for (const standsIn of [true, false]) {
+      const { server, patch, restart } = daemon(standsIn)
+      for (const providers of [[moved(), entry()], [moved({ apiKey: 'junk' }), entry({ apiKey: '__redacted__' })], [moved({ apiKeyStorage: undefined }), entry()]]) {
+        const res = await server.inject({ method: 'PUT', url: '/settings/providers', payload: { value: providers } })
+        expect([400, 409]).toContain(res.statusCode)
+      }
+      expect(await patch([moved({ apiKey: 'junk' }), entry()])).toBe(409)
+      expect(restart()).toMatchObject([{ baseUrl: 'https://llm.example.com/v1', apiKey: KEY }])
+    }
+  })
+
+  it('a provider removed while the keychain is unreadable cannot come back with a new address', async () => {
+    const { settings, server, patch, restart } = daemon(true)
+    expect(await patch([])).toBe(200)
+    for (const back of [moved(), moved({ apiKey: 'junk' })]) {
+      expect(() => settings.update({ providers: [back] })).toThrow(/cannot be added under the same id/)
+      expect(await patch([back])).toBe(409)
+    }
+    // What the refusal recommends works.
+    const added = await server.inject({ method: 'POST', url: '/runtime/providers', payload: { type: 'openai-compatible', baseUrl: 'https://other.example.com/v1', apiKey: 'sk-new-provider-key-1' } })
+    expect(added.statusCode).toBe(201)
+    expect(added.json().provider).toMatchObject({ hasApiKey: true })
+    expect(restart().map(p => p.apiKey)).toEqual([''])
+  })
+
+  it('a value that is not a list removes the stored keys, like an empty one', async () => {
+    for (const value of [null, {}, 'none']) {
+      const { settings, keychain, patch } = daemon(false)
+      expect(await patch(value)).toBe(200)
+      expect(keychain.size).toBe(0)
+      expect(await patch([moved()])).toBe(200)
+      expect(settings.getProvider(ID)?.apiKey).toBe('')
+    }
+  })
+
+  it('a new entry never gets a key that was already under its id', () => {
+    const { settings, keychain } = daemon(false)
+    settings.update({ providers: [] })
+    keychain.set(ACCOUNT, KEY)
+    settings.update({ providers: [moved()] })
+    expect(settings.getProvider(ID)?.apiKey).toBe('')
+    expect(keychain.size).toBe(0)
   })
 })
 

@@ -5880,6 +5880,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The secret store is locked (`secret_store_locked`): the stored key could not be removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
