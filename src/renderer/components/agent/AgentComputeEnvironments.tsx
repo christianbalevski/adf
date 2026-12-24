@@ -2,15 +2,20 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AdfApi } from '../../../preload/api'
 import type { AgentConfig, ComputeConfig } from '../../../shared/types/adf-v02.types'
 import type { ContainerPhaseEvent, ContainerSummary, ExecutionTarget, PodmanAvailability } from '../../../shared/types/compute.types'
+import { defaultChanges, defaultPlace, describeDefaultChanges, movesDefault, standingDefault, type ComputeWorld } from '../../../shared/utils/compute-defaults'
 import { externalNetwork, guestNetwork, podmanNetwork } from '../../../shared/utils/compute-inventory'
 import { POLICY_DEFAULTS, commandTargets, inheritsWorkspace, privateWorkspace, routesHost, usesVm, withWorkspace } from '../../../shared/utils/compute-policy'
-import { assignedTargets, resolveExecutionTargetAliases, targetEndpoint, targetRegistration } from '../../../shared/utils/compute-targets'
+import { quoted } from '../../../shared/utils/compute-target'
+import { shownList } from '../../../shared/utils/review-text'
+import { assignedTargets, registeredEndpoint, resolveExecutionTargetAliases, targetEndpoint } from '../../../shared/utils/compute-targets'
 import { HOST_ACCESS_CONFIRM, useConfirm } from '../common/ConfirmDialog'
 import { InfoHint } from '../common/DocsLink'
 import { writeSettings } from '../settings/settings-save'
 
 interface Props {
   config: AgentConfig
+  /** The agent as the owner knows it: its file name. */
+  name: string
   targets: ExecutionTarget[]
   api?: AdfApi
   machine: string
@@ -60,26 +65,49 @@ export function environmentStatus(id: string, allowed: boolean, agentId: string,
 /** Keep the form's existing write shape, including packages, browser and other options. */
 export function withAllowedEnvironments(compute: ComputeConfig | undefined, next: string[], defaultTarget: string): ComputeConfig {
   const { target: _legacyTarget, ...current } = compute ?? { enabled: false }
-  return { ...current, enabled: next.includes('isolated'), host_access: next.includes('host'), allowed_targets: next, default_target: next.includes(defaultTarget) ? defaultTarget : next[0] }
+  return { ...current, enabled: next.includes('isolated'), host_access: next.includes('host'), allowed_targets: next, default_target: defaultTarget }
 }
+
+/** What an edit does to the place the agent's commands run in by default. `chosen` is the default the owner picks in it. */
+export function reviewEdit(agent: { name: string; compute?: ComputeConfig }, next: ComputeConfig, world: ComputeWorld, chosen?: string): { refused?: string; ask?: string; moves?: boolean } {
+  const saved = agent.compute?.default_target ?? agent.compute?.target
+  const changes = defaultChanges([{ name: agent.name, before: agent.compute, after: next }], world, world)
+    .filter(change => !chosen || change.to?.id !== chosen)
+  if (changes.some(({ from, to }) => to?.host && !from?.host && to.id !== saved)) return { refused: HOST_NOT_CHOSEN }
+  return changes.length > 0 ? { ask: describeDefaultChanges(changes, quoted), moves: changes.some(movesDefault) } : {}
+}
+
+/** The config that allows exactly `next`, with the default the agent has or one that is not on the host. Null if there is none. */
+export function allowOnly(compute: ComputeConfig | undefined, next: string[], world: ComputeWorld): ComputeConfig | null {
+  const target = standingDefault(compute, compute?.default_target ?? compute?.target, next, world)
+  return target ? withAllowedEnvironments(compute, next, target) : null
+}
+
+const HOST_NOT_CHOSEN = 'This would make the runtime’s own computer the default. Choose it under Default environment first.'
+
+const scrollIntoView = (element: HTMLElement | null): void => { element?.scrollIntoView?.({ block: 'nearest' }) }
 
 /** Unticking an endpoint also removes the working directories registered on it. */
 export function withoutEnvironment(allowed: string[], id: string): string[] {
-  return allowed.filter(other => other !== id && targetRegistration(other)?.base !== id)
+  return allowed.filter(other => other !== id && registeredEndpoint(other) !== id)
 }
 
 /** The existing Compute form, with runtime status alongside its permission controls. */
-export function AgentComputeEnvironments({ config, targets, api, machine, template, onChange, onHostPermission, onEnableCommands, onSettings }: Props) {
+export function AgentComputeEnvironments({ config, name, targets, api, machine, template, onChange, onHostPermission, onEnableCommands, onSettings }: Props) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null)
   const [phases, setPhases] = useState<Record<string, ContainerPhaseEvent>>({})
   const [loading, setLoading] = useState(!template)
   const [busy, setBusy] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setErrorState] = useState<{ text: string; answers: number } | null>(null)
+  /** The answer to something the owner did here. The panel is long, so each one scrolls into view. */
+  const setError = useCallback((text: string | null) => setErrorState((last) => text === null ? null : { text, answers: (last?.answers ?? 0) + 1 }), [])
   const [confirmation, confirm] = useConfirm()
   const alive = useRef(false)
   const inFlight = useRef(false)
   const onHostRef = useRef(onHostPermission)
   onHostRef.current = onHostPermission
+  const latest = useRef({ compute: config.compute, onChange })
+  latest.current = { compute: config.compute, onChange }
 
   const refresh = useCallback(async () => {
     if (!api || template || inFlight.current) return
@@ -95,9 +123,9 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
       const hostAllowed = settings.compute?.hostAccessEnabled ?? false
       setSnapshot({ availability: setup.availability, containers: inventory.containers, policy: inventory.policy, hostAllowed })
       onHostRef.current(hostAllowed)
-      setError(null)
+      setErrorState(null)
     } catch (err) {
-      if (alive.current) { setSnapshot(null); setError(err instanceof Error ? err.message : String(err)) }
+      if (alive.current) { setSnapshot(null); setErrorState({ text: err instanceof Error ? err.message : String(err), answers: 0 }) }
     } finally {
       inFlight.current = false
       if (alive.current) setLoading(false)
@@ -127,7 +155,10 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
   const allowed = commandTargets(config.compute, policy)
   const isolated = privateWorkspace(config.compute, policy)
   const vm = usesVm(config.id, policy)
-  const defaultTarget = config.compute?.default_target ?? config.compute?.target ?? allowed[0]
+  const world = (hostAccessEnabled: boolean): ComputeWorld => ({ settings: { executionTargets: targets, hostAccessEnabled }, policy })
+  // Until the runtime answers, count the host as allowed: then a move to it is seen.
+  const runtime = world(snapshot?.hostAllowed ?? true)
+  const defaultTarget = config.compute?.default_target ?? config.compute?.target ?? defaultPlace(config.compute, runtime)?.id ?? allowed[0]
   const inherits = inheritsWorkspace(config.compute)
   // An inherited target list is a guess until the runtime reports its policy. Don't let an edit save the guess.
   const pending = inherits && !template && !snapshot
@@ -145,19 +176,36 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
   const external = resolveExecutionTargetAliases(assignedTargets(targets, allowed)).map(({ target, alias }) => ({ id: target.id, label: target.name, detail: `${alias} · user-managed ${target.engine} · ${targetEndpoint(target)} · Network · ${externalNetwork.label}` }))
   const options = [...managed, host, ...external]
   const missing = allowed.filter((id) => !options.some((o) => o.id === id))
+  // The IDs are text of the file, which can be one that is still under review.
+  const missingNames = shownList(missing)
 
+  /** Every edit is saved here, so none moves the default unseen, or to the host unless the owner chose it. */
+  const saveCompute = async (next: ComputeConfig, chosen?: string) => {
+    const { refused, ask, moves } = reviewEdit({ name, compute: config.compute }, next, runtime, chosen)
+    if (refused) { setError(refused); return }
+    if (ask && !await confirm({
+      title: moves ? 'Change where commands run' : 'Change compute targets',
+      body: <span className="whitespace-pre-line break-words">{ask}</span>,
+      confirmLabel: moves ? 'Change default' : 'Save',
+    })) return
+    if (!alive.current) return
+    if (JSON.stringify(latest.current.compute) !== JSON.stringify(config.compute)) { setError('The agent’s compute settings changed in the meantime. Nothing was saved.'); return }
+    setError(null)
+    latest.current.onChange(next)
+  }
   const updateAllowed = (next: string[]) => {
     if (!next.length) return
     const hostChange = allowed.includes('host') !== next.includes('host')
     if (inherits && hostChange) {
       // The host grant is independent of the runtime default. Keep following it.
-      onChange({ ...(config.compute ?? { enabled: false }), host_access: next.includes('host') })
+      void saveCompute({ ...(config.compute ?? { enabled: false }), host_access: next.includes('host') })
       return
     }
     if (next.length > 20) { setError("Choose up to 20 targets."); return }
-    const changed = withAllowedEnvironments(config.compute, next, defaultTarget)
+    const changed = allowOnly(config.compute, next, runtime)
+    if (!changed) { setError(HOST_NOT_CHOSEN); return }
     if (!hostChange) changed.host_access = config.compute?.host_access
-    onChange(changed)
+    void saveCompute(changed)
   }
   const changeWorkspace = async (choice: typeof workspace) => {
     try {
@@ -168,19 +216,27 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
         body: 'This agent’s host access covers MCP servers only. Following the runtime default also lets it run commands directly on the host.',
       })) return
       if (!alive.current) return
-      onChange(next)
-      setError(null)
+      await saveCompute(next)
     } catch (err) { setError(err instanceof Error ? err.message : String(err)) }
   }
   const act = async (id: string, status: EnvironmentStatus) => {
-    if (status.action === 'agent') { onChange(withAllowedEnvironments(config.compute, allowed, defaultTarget)); return }
+    if (status.action === 'agent') {
+      const enabled = allowOnly(config.compute, allowed, runtime)
+      if (enabled) await saveCompute(enabled)
+      else setError(HOST_NOT_CHOSEN)
+      return
+    }
     if (status.action === 'settings') { onSettings(); return }
     if (!api || busy) return
     setBusy(id)
     setError(null)
     try {
       if (status.action === 'host') {
-        if (!await confirm({ ...HOST_ACCESS_CONFIRM, title: `Allow host access on ${machine}` })) return
+        const moves = defaultChanges([{ name, before: config.compute, after: config.compute }], world(false), world(true))
+        if (!await confirm({
+          ...HOST_ACCESS_CONFIRM, title: `Allow host access on ${machine}`,
+          ...(moves.length > 0 && { body: <span className="whitespace-pre-line break-words">{`${HOST_ACCESS_CONFIRM.body}\n${describeDefaultChanges(moves, quoted)}`}</span> }),
+        })) return
         if (!alive.current) return
         const result = await writeSettings({ compute: { hostAccessEnabled: true } }, api)
         if (!result.ok) throw new Error(result.error)
@@ -252,17 +308,17 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
       <div className="space-y-1 border-t border-neutral-200 p-2 dark:border-neutral-700">{managed.filter(t => !template && !allowed.includes(t.id)).map(renderOption)}{external.map(renderOption)}<p className="px-1 text-[11px] text-[var(--adf-ui-text-subtle)]">External targets are registered in Settings &gt; Compute and remain user-managed.</p></div>
     </details>}
     <label className="block"><span className="mb-1 block text-[10px] font-medium text-neutral-600 dark:text-neutral-400">Default environment<InfoHint tip="compute_exec uses the default when no target is specified. With multiple environments, the agent may select only from this allowlist." /></span>
-      <select value={defaultTarget} disabled={pending} onChange={e => onChange({
+      <select value={defaultTarget} disabled={pending} onChange={e => void saveCompute({
         ...withAllowedEnvironments(config.compute, allowed, e.target.value),
         enabled: isolated,
         host_access: config.compute?.host_access,
-      })} className="field-input text-xs">
+      }, e.target.value)} className="field-input text-xs">
         {allowed.map((id) => <option key={id} value={id}>{options.find((o) => o.id === id)?.label ?? 'Unavailable target'}</option>)}
       </select>
     </label>
     {!config.tools.some((t) => t.name === 'compute_exec' && t.enabled && t.visible) && <p className="text-[11px] text-[var(--adf-ui-text-muted)]">{config.tools.some((t) => t.name === 'compute_exec' && t.enabled) ? 'Command tool is hidden from the agent.' : 'Command tool is off.'} <button type="button" onClick={onEnableCommands} className="text-blue-600 hover:underline dark:text-blue-400">Enable and show compute_exec</button></p>}
-    {missing.map(id => <div key={id} className="break-all text-xs text-[var(--adf-ui-danger)]">Unavailable · {id} <button type="button" disabled={allowed.length === 1} aria-label={'Remove ' + id} className="underline" onClick={() => updateAllowed(allowed.filter(t => t !== id))}>Remove</button></div>)}
-    {error && <p role="alert" className="break-words text-[11px] text-red-500">{error}</p>}
+    {missing.map((id, i) => <div key={id} className="break-all text-xs text-[var(--adf-ui-danger)]">Unavailable · {missingNames[i]} <button type="button" disabled={allowed.length === 1} aria-label={'Remove ' + missingNames[i]} className="underline" onClick={() => updateAllowed(allowed.filter(t => t !== id))}>Remove</button></div>)}
+    {error && <p key={error.answers} ref={error.answers > 0 ? scrollIntoView : undefined} role="alert" className="scroll-my-4 whitespace-pre-line break-words text-[11px] text-red-500">{error.text}</p>}
     {confirmation}
   </>
 }

@@ -1,6 +1,6 @@
-import { useState } from 'react'
 import type { ReasoningLevels } from '../../../shared/types/provider.types'
 import { KNOWN_REASONING_LEVELS } from '../../../shared/constants/reasoning-levels'
+import { SavedTextProblem, useSavedText } from './saved-text-field'
 
 const ON_NO_LEVEL = '__on__'
 
@@ -57,32 +57,26 @@ export function ReasoningLevelSelect({ levels, value, enabled, onChange, classNa
 
 /** Free-text level, committed on Enter or blur so a half-typed name is never saved. Empty = off. */
 function LevelTextInput({ value, enabled, onChange, className }: { value: string; enabled: boolean; onChange: (level: string | null) => void; className: string }) {
-  const [draft, setDraft] = useState(value)
-  // A new stored value replaces the draft (set during render, not in an effect).
-  const [shown, setShown] = useState(value)
-  if (value !== shown) {
-    setShown(value)
-    setDraft(value)
-  }
-  const commit = () => {
-    const level = draft.trim()
+  const field = useSavedText(value, (text) => {
+    const level = text.trim()
     if (level !== value) onChange(level || null)
-  }
+  })
   return (
     <>
       <input
         type="text"
         list="adf-reasoning-levels"
-        value={draft}
+        value={field.text}
         placeholder={enabled ? 'No level' : 'Off'}
-        onChange={(e) => setDraft(e.target.value)}
-        onBlur={commit}
+        onChange={field.onChange}
+        onBlur={field.onBlur}
         onKeyDown={(e) => {
-          if (e.key === 'Enter') commit()
-          if (e.key === 'Escape') setDraft(value)
+          if (e.key === 'Enter') field.onBlur()
+          if (e.key === 'Escape') field.discard()
         }}
         className={`${className} w-28 font-mono`}
       />
+      <SavedTextProblem field={field} />
       <datalist id="adf-reasoning-levels">
         {KNOWN_REASONING_LEVELS.map((level) => <option key={level} value={level} />)}
       </datalist>

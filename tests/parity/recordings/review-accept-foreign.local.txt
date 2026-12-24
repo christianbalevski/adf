@@ -420,6 +420,12 @@
     configSummary:
       autostart: false
       codeExecution: true
+      computeTargets:
+        -
+          detail: "Container shared with other agents"
+          kind: "shared"
+          name: "shared"
+          status: "available"
       computeTier: "shared"
       description: ""
       icon: "🤖"

@@ -127,7 +127,7 @@ export interface LoopPoolDeps {
    * request or another loop's, just as main's may answer a loop's. Returns true
    * when the holder reports the task's outcome itself (AgentExecutor.resolveHilTask).
    */
-  resolveHilTask: (taskId: string, approved: boolean, modifiedArgs?: Record<string, unknown>, feedback?: string) => boolean
+  resolveHilTask: (taskId: string, approved: boolean, modifiedArgs?: Record<string, unknown>, feedback?: string, byOwner?: boolean) => boolean
   /**
    * Main, as the pool sees it. Main is a peer in `loop_send` — any loop may
    * address any other and main is not a bus (§7.2) — but its executor belongs
@@ -1495,7 +1495,7 @@ export class LoopPool implements LoopPoolApi {
       // Approvals park on THIS loop's executor, so they show in this loop's
       // tab. Interactive shell approvals have no auto-deny, as on main.
       shell.onApprovalRequired = async (toolName, command, input) =>
-        !runtime.closed && runtime.executor.requestApproval(toolName, { ...input, command })
+        !runtime.closed && runtime.executor.requestApproval(toolName, { command, ...input })
       shell.onProtectionBlocked = async (toolName, input, protection) =>
         runtime.closed ? LOOP_STOPPED_DENIAL : runtime.executor.requestProtectionApproval(toolName, input, protection, { timeoutMs: null })
       runtime.registry.register(shell)

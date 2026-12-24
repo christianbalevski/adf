@@ -93,7 +93,7 @@ Columns **Local** and **Remote** give editability with the local runtime and wit
 | `allowedNetworks` | Networking → status card (Allow), Networks (Remove); Connections → Add → Share (Allow) | Runtime | A | Edit | Host |
 | Devices, pairing window | Connections → Devices, Add → Share | Studio (this computer's runtime) | A | Edit | none (local mode only) |
 | `compute` | Compute | Runtime | R | Edit | Edit; browser view unsupported |
-| `templatesMigratedAt`, `promptDefaultsApplied`, `openrouterMandatoryReasoningModels`, `autoCompactThreshold`, `maxDirectoryScanDepth`, `reviewedAgents`, `runtimeId`, `meshServerEnabled`, `mcpOauthCredentials`, `ownerDidSeedDerived`, `ownerEncPublicKey`, `runtimePrivateKey`, `runtimeEncPrivateKey`, `runtimeEncPublicKey`, `daemonRuntimeDid`, `daemonRuntimeDelegation`, `daemonLegacyRuntimeDids`, `trustedDaemonEncKeys` | none | Runtime | R | none | none |
+| `templatesMigratedAt`, `promptDefaultsApplied`, `openrouterMandatoryReasoningModels`, `autoCompactThreshold`, `maxDirectoryScanDepth`, `reviewedAgents`, `hostStreamBindings`, `runtimeId`, `meshServerEnabled`, `mcpOauthCredentials`, `ownerDidSeedDerived`, `ownerEncPublicKey`, `runtimePrivateKey`, `runtimeEncPrivateKey`, `runtimeEncPublicKey`, `daemonRuntimeDid`, `daemonRuntimeDelegation`, `daemonLegacyRuntimeDids`, `trustedDaemonEncKeys` | none | Runtime | R | none | none |
 
 ### 3.3 Scope calls that are not obvious
 

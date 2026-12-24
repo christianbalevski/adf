@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   listeners: new Map<string, (...args: unknown[]) => void>(),
   checkForUpdates: vi.fn<() => Promise<unknown>>(),
   downloadUpdate: vi.fn<() => Promise<unknown>>(),
+  quitAndInstall: vi.fn(),
   /** Times electron-updater was required. */
   loads: 0
 }))
@@ -33,7 +34,7 @@ vi.mock('../../../src/main/utils/lazy-require', () => ({
       autoUpdater: {
         checkForUpdates: mocks.checkForUpdates,
         downloadUpdate: mocks.downloadUpdate,
-        quitAndInstall: vi.fn(),
+        quitAndInstall: mocks.quitAndInstall,
         setFeedURL: vi.fn(),
         on: (event: string, fn: (...args: unknown[]) => void) => { mocks.listeners.set(event, fn) }
       }
@@ -42,11 +43,11 @@ vi.mock('../../../src/main/utils/lazy-require', () => ({
 }))
 
 /** The service keeps module-level state, so every test gets a fresh copy. */
-async function startUpdater(): Promise<{ sent: AppUpdateState[]; check: () => Promise<AppUpdateCheckResult> }> {
+async function startUpdater(prepareQuitForUpdate: () => Promise<boolean | void> = async () => {}): Promise<{ sent: AppUpdateState[]; check: () => Promise<AppUpdateCheckResult> }> {
   vi.resetModules()
   const sent: AppUpdateState[] = []
   const { initAppUpdater } = await import('../../../src/main/services/app-updater.service')
-  initAppUpdater({ send: (s) => sent.push(s), prepareQuitForUpdate: async () => {}, isCheckEnabled: () => mocks.checkEnabled })
+  initAppUpdater({ send: (s) => sent.push(s), prepareQuitForUpdate, isCheckEnabled: () => mocks.checkEnabled })
   const check = () => mocks.handlers.get(IPC.APP_UPDATE_CHECK)!() as Promise<AppUpdateCheckResult>
   return { sent, check }
 }
@@ -156,4 +157,17 @@ describe('app updater: background schedule', () => {
     expect(mocks.checkForUpdates).not.toHaveBeenCalled()
     expect(mocks.loads).toBe(0)
   })
+})
+
+it('an update whose quit is cancelled stays ready, and can be installed later', async () => {
+  const answers = [false, true]
+  const { sent } = await startUpdater(async () => answers.shift())
+  await mocks.handlers.get(IPC.APP_UPDATE_CHECK)!()
+  mocks.listeners.get('update-downloaded')!({ version: '2.0.0' })
+  const install = () => mocks.handlers.get(IPC.APP_UPDATE_INSTALL)!()
+  await install()
+  expect(mocks.quitAndInstall).not.toHaveBeenCalled()
+  expect(sent.at(-1)).toEqual({ status: 'ready', version: '2.0.0' })
+  await install()
+  expect(mocks.quitAndInstall).toHaveBeenCalledTimes(1)
 })

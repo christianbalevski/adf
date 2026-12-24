@@ -27,6 +27,7 @@ import { registerMcpAdminRoutes } from './mcp-admin-routes'
 import { registerOwnerEnvelopeRoutes } from './owner-envelope-routes'
 import { registerComputeAdminRoutes } from './compute-admin-routes'
 import { registerComputeDesktopRoutes } from './compute-desktop-routes'
+import { registerComputeTransferRoutes, type ComputeTransfer } from './compute-transfer-routes'
 import { registerJobRoutes } from './job-routes'
 import type { GapRouteDeps } from './gap-deps'
 import { registerIdentityImportRoutes } from './identity-import-routes'
@@ -46,6 +47,7 @@ import { registerFsFolderRoutes } from './fs-folder-routes'
 import { registerIdentityTrustRoutes } from './identity-trust-routes'
 import { registerRemoteAccessRoutes } from './remote-access-routes'
 import type { RemoteAccessService } from '../remote-access/service'
+import { registerHostBindingRoutes } from './host-binding-routes'
 
 /** Dependencies of route modules that DaemonHttpApiOptions does not carry. Every field is optional. */
 export interface DaemonRouteDeps {
@@ -63,6 +65,8 @@ export interface DaemonRouteDeps {
   clientSessions?: ClientSessionRegistry
   /** Remote access (remote-access/service.ts): listeners, device tokens, pairing. Absent: the routes answer 503 / 404. */
   remoteAccess?: RemoteAccessService
+  /** POST /agents/:id/compute/transfer: runs the copy with the agent's own compute capabilities. Absent: 503. */
+  computeTransfer?: ComputeTransfer
 }
 
 export interface DaemonRouteContext {
@@ -106,6 +110,8 @@ export const DAEMON_ROUTE_MODULES: readonly DaemonRouteModule[] = [
   registerFsFolderRoutes,
   registerIdentityTrustRoutes,
   registerRemoteAccessRoutes,
+  registerComputeTransferRoutes,
+  registerHostBindingRoutes,
 ]
 
 export function registerDaemonRoutes(server: FastifyInstance, ctx: DaemonRouteContext): void {

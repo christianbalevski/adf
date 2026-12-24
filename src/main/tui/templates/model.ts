@@ -4,8 +4,18 @@
 // ReviewContent in template mode) over the daemon's /templates routes.
 
 import type { AgentConfig, AgentTemplate, TemplateDetail } from '../api/types'
-import type { AgentConfigSummary, AgentTemplateContents } from '../../../shared/types/ipc.types'
+import type { AgentConfigSummary, AgentTemplateContents, ReviewComputeTarget } from '../../../shared/types/ipc.types'
+import * as computePolicyNs from '../../../shared/utils/compute-policy'
+import * as computeTargetsNs from '../../../shared/utils/compute-targets'
+import { cjs } from '../interop'
+import * as reviewMcpNs from '../../../shared/utils/review-mcp'
+import * as reviewTextNs from '../../../shared/utils/review-text'
 import type { Line, Segment } from '../views/inspect/format'
+
+const { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, routesHost } = cjs(computePolicyNs)
+const { activeTargetIds } = cjs(computeTargetsNs)
+const { HOST_BINDING_OFF, hostCommands, mcpServerNote, mcpServerPlace } = cjs(reviewMcpNs)
+const { cleanText, shownList, shownProse, shownSummary, shownText } = cjs(reviewTextNs)
 
 // The wire types of the /templates routes live with the shared daemon client.
 export type { TemplateDetail, TemplateReview, TemplateWriteResult } from '../api/types'
@@ -98,6 +108,39 @@ export function templateErrorText(code: string | undefined, message: string): st
   }
 }
 
+/** Multi-line text through the filter, with its line breaks kept. */
+const cleanLines = (text: string): string => text.replaceAll('\t', '  ').split(/\r?\n/).map(cleanText).join('\n')
+
+/** What the template grants. The runtime's settings and registered targets are not known here. */
+export function computeGrants(config: AgentConfig): string[] {
+  const c = config.compute
+  const ids = commandTargets(c, POLICY_DEFAULTS)
+  const external = activeTargetIds(ids).filter(id => !['isolated', 'shared', 'host'].includes(id)).length
+  return [
+    ...(inheritsWorkspace(c) ? ['default workspace'] : []),
+    ...(!inheritsWorkspace(c) && c?.enabled && ids.includes('isolated') ? ['isolated container'] : []),
+    ...(!inheritsWorkspace(c) && ids.includes('shared') ? ['shared container'] : []),
+    ...(external ? [`${external} external target${external === 1 ? '' : 's'}`] : []),
+    ...(c?.host_access ? [routesHost(c) ? 'host access' : 'host access (MCP servers only)'] : []),
+    ...(config.stream_bind?.host_process_bind ? [`asks for host programs (stream_bind; each ${HOST_BINDING_OFF})`] : []),
+    ...(config.stream_bind?.container_shared_bind || config.stream_bind?.container_isolated_bind ? ['container programs (stream_bind)'] : []),
+  ]
+}
+
+/** A target of the review as lines. Text from the file is quoted, so it cannot pass for ADF's own wording. */
+export function computeTargetText(target: ReviewComputeTarget): string[] {
+  const note = target.shortenedFrom ? ` (shortened, ${target.shortenedFrom} characters)` : ''
+  return [
+    `${target.nameFromFile ? JSON.stringify(target.name) : target.name}: ${target.detail}${target.folder === undefined ? note : ''}`,
+    ...(target.folder === undefined ? [] : [`  folder in the file: ${JSON.stringify(target.folder)}${note}`]),
+  ]
+}
+
+/** What the file starts, or asks to start, on this computer, one line each and whole: the dialogs scroll. The texts are quoted, as in computeTargetText. */
+export function hostCommandTexts(summary: AgentConfigSummary): string[] {
+  return hostCommands(summary, true).flatMap(c => [c, ...c.facts.map(f => ({ ...f, label: `  ${f.label}` }))]).map(c => `${c.label}: ${JSON.stringify(c.text)}`)
+}
+
 // --- detail -----------------------------------------------------------------
 
 const seg = (text: string, tone?: Segment['tone'], bold?: boolean): Segment => ({ text, ...(tone ? { tone } : {}), ...(bold ? { bold } : {}) })
@@ -125,26 +168,27 @@ export function detailLines(detail: TemplateDetail, width: number, instructionLi
   const config = detail.contents.config as AgentConfig
   const lines: Line[] = []
   const w = Math.max(20, width)
-  if (t?.templateDescription) for (const l of wrap(t.templateDescription, w)) lines.push([seg(l)])
-  else if (config.description) for (const l of wrap(config.description, w)) lines.push([seg(l, 'muted')])
-  if (t?.warning) wrap(`! ${t.warning}`, w).forEach(l => lines.push([seg(l, 'warn')]))
+  if (t?.templateDescription) for (const l of wrap(cleanLines(t.templateDescription), w)) lines.push([seg(l)])
+  else if (config.description) for (const l of wrap(shownProse(config.description), w)) lines.push([seg(l, 'muted')])
+  if (t?.warning) wrap(`! ${cleanLines(t.warning)}`, w).forEach(l => lines.push([seg(l, 'warn')]))
   lines.push([])
-  const model = [config.model?.provider || 'no provider set', config.model?.model_id].filter(Boolean).join(' / ')
+  const model = shownText([config.model?.provider || 'no provider set', config.model?.model_id].filter(Boolean).join(' / '))
   lines.push(row('model', model, config.model?.provider ? undefined : 'dim'))
   const tools = config.tools ?? []
   const enabled = tools.filter(tool => tool.enabled)
-  lines.push(row('tools', `${enabled.length} on / ${tools.length}${enabled.length ? `: ${enabled.map(tool => tool.name).join(', ')}` : ''}`))
+  lines.push(row('tools', `${enabled.length} on / ${tools.length}${enabled.length ? `: ${shownList(enabled.map(tool => tool.name)).join(', ')}` : ''}`))
   const loops = (config as { loops?: Array<{ name: string; enabled?: boolean }> }).loops ?? []
-  if (loops.length) lines.push(row('loops', loops.map(l => `${l.name}${l.enabled === false ? ' (off)' : ''}`).join(', ')))
+  const loopNames = shownList(loops.map(l => l.name))
+  if (loops.length) lines.push(row('loops', loops.map((l, i) => `${loopNames[i]}${l.enabled === false ? ' (off)' : ''}`).join(', ')))
   const mcp = config.mcp?.servers ?? []
-  if (mcp.length) lines.push(row('mcp', mcp.map(s => s.name).join(', ')))
-  const compute = config.compute?.enabled ? (config.compute.host_access ? 'host access' : 'isolated container') : 'shared container'
-  lines.push(row('compute', compute, config.compute?.host_access ? 'warn' : undefined))
+  if (mcp.length) lines.push(row('mcp', shownList(mcp.map(s => s.name)).join(', ')))
+  const compute = computeGrants(config)
+  lines.push(row('compute', compute.join(', ') || 'no target', compute.some(grant => grant.startsWith('host')) ? 'warn' : undefined))
   if (config.autostart) lines.push(row('autostart', 'yes'))
-  if (t) lines.push(row('file', t.filePath, 'dim'))
+  if (t) lines.push(row('file', cleanText(t.filePath), 'dim'))
   lines.push([])
   lines.push([seg('Instructions', 'heading', true), seg('  e edits', 'dim')])
-  const instructions = (config.instructions ?? '').trim()
+  const instructions = cleanLines(config.instructions ?? '').trim()
   if (!instructions) lines.push([seg('(none)', 'dim')])
   else {
     const wrapped = wrap(instructions, w)
@@ -155,10 +199,11 @@ export function detailLines(detail: TemplateDetail, width: number, instructionLi
   lines.push([seg('Files', 'heading', true), seg('  f edits the starting content', 'dim')])
   for (const f of SEED_FILES) {
     const text = detail.contents.files[f.key] ?? ''
-    const first = text.split('\n').find(l => l.trim()) ?? ''
+    const first = cleanText(text.split(/\r?\n/).find(l => l.trim()) ?? '')
     lines.push([seg(f.path.padEnd(12), 'key'), seg(text ? `${formatSize(Buffer.byteLength(text, 'utf-8')).padEnd(9)}` : 'empty    ', text ? undefined : 'dim'), seg(first, 'dim')])
   }
-  for (const f of detail.contents.extra) lines.push([seg(f.path.padEnd(12), 'key'), seg(formatSize(f.size).padEnd(9)), seg('extra, copied into every new agent', 'dim')])
+  const extraPaths = shownList(detail.contents.extra.map(f => f.path))
+  for (const [i, f] of detail.contents.extra.entries()) lines.push([seg(extraPaths[i].padEnd(12), 'key'), seg(formatSize(f.size).padEnd(9)), seg('extra, copied into every new agent', 'dim')])
   lines.push([])
   lines.push([seg(INSTANTIATE_RULE, 'dim')])
   return lines
@@ -180,7 +225,8 @@ const TIER: Record<AgentConfigSummary['computeTier'], { label: string; descripti
 }
 
 /** Studio's ReviewContent for a template, as lines. Amber rows carry `!`. */
-export function reviewLines(summary: AgentConfigSummary, width: number): Line[] {
+export function reviewLines(raw: AgentConfigSummary, width: number): Line[] {
+  const summary = shownSummary(raw)
   const w = Math.max(20, width)
   const identity = summary.identity
   const lines: Line[] = []
@@ -195,8 +241,17 @@ export function reviewLines(summary: AgentConfigSummary, width: number): Line[] 
     wrap('This file is yours, but its keys can\'t be unlocked here: restore your seed phrase (/identity) to use it on this machine.', w).forEach(l => lines.push([seg(l, 'warn')]))
   }
   lines.push([])
-  const tier = TIER[summary.computeTier]
-  lines.push([seg('Compute    ', 'muted'), seg(tier.label, summary.computeTier === 'host' ? 'warn' : 'text', true), seg(`  ${tier.description}`, 'muted')])
+  if (summary.computeTargets) {
+    lines.push([seg('Compute', 'heading', true)])
+    if (summary.computeTargets.length === 0) lines.push([seg('  No compute target', 'muted')])
+    for (const target of summary.computeTargets) {
+      const amber = target.kind === 'host' || (target.kind === 'external' && (target.status === 'available' || target.status === 'unchecked'))
+      computeTargetText(target).flatMap(text => wrap(text, w - 2)).forEach((l, i) => lines.push([seg(`${amber && i === 0 ? '! ' : '  '}${l}`, amber ? 'warn' : 'text')]))
+    }
+  } else {
+    const tier = TIER[summary.computeTier]
+    lines.push([seg('Compute    ', 'muted'), seg(tier.label, summary.computeTier === 'host' ? 'warn' : 'text', true), seg(`  ${tier.description}`, 'muted')])
+  }
   lines.push([])
   lines.push([seg('Capabilities', 'heading', true)])
   const cap = (label: string, value: string, amber = false) => {
@@ -206,13 +261,16 @@ export function reviewLines(summary: AgentConfigSummary, width: number): Line[] 
   const enabledTools = summary.tools.filter(t => t.enabled)
   const notable = enabledTools.filter(t => t.notable)
   cap('Tools', notable.length ? `${enabledTools.length} enabled: ${notable.map(t => t.name).join(', ')}` : `${enabledTools.length} enabled`, notable.length > 0)
-  cap('MCP', summary.mcpServers.map(s => `${s.name} (${s.transport === 'http' ? 'remote' : s.runLocation === 'host' ? 'host' : 'container'})`).join(', '))
+  cap('MCP', summary.mcpServers.map(s => `${s.name} (${mcpServerNote(s)})`).join(', '), summary.mcpServers.some(s => mcpServerPlace(s) === 'host'))
+  const commands = hostCommandTexts(summary)
+  if (commands.length) lines.push([seg('! Programs of this file for this computer:', 'warn')])
+  commands.flatMap(text => wrap(text, w - 4)).forEach(l => lines.push([seg(`    ${l}`, 'warn')]))
   cap('Triggers', summary.triggers.filter(t => t.enabled).map(t => t.type).join(', '))
   if (summary.codeExecution) cap('Code', 'Code execution enabled', true)
   cap('Messaging', summary.messaging.mode)
   const provider = summary.provider
   if (provider) {
-    const label = [provider.configuredId || 'no provider set', provider.modelId].filter(Boolean).join(' / ')
+    const label = shownText([provider.configuredId || 'no provider set', provider.modelId].filter(Boolean).join(' / '))
     const gap = provider.status === 'missing' ? ': no matching provider on this daemon' : provider.status === 'unchecked' ? ': credentials not checked' : provider.status === 'ok' ? '' : `: ${provider.status}`
     cap('Provider', `${label}${gap}`, provider.status === 'missing' || provider.status === 'failed')
   }

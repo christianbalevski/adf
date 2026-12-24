@@ -433,7 +433,7 @@ export function applyEventToItems(items: TranscriptItem[], event: UmbilicalEvent
     case 'hil.requested': {
       const taskId = str(p.task_id) ?? str(p.request_id)
       if (!taskId || items.some(item => item.kind === 'hil' && item.taskId === taskId)) return items
-      return cap([...finalizeStreaming(items), { id: localId(), at, local: true, kind: 'hil', taskId, tool: str(p.tool) ?? 'tool', input: p.input, reason: str(p.reason), status: 'pending' }])
+      return cap([...finalizeStreaming(items), { id: localId(), at, local: true, kind: 'hil', taskId, tool: str(p.tool) ?? 'tool', input: p.input, reason: str(p.reason), place: str(p.description), status: 'pending' }])
     }
     case 'hil.resolved': {
       const taskId = str(p.task_id) ?? str(p.request_id)

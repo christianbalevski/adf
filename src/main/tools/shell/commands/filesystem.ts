@@ -6,6 +6,7 @@ import type { CommandHandler, CommandContext, CommandResult } from './types'
 import { ok, err, EXIT } from './types'
 import type { FileProtectionLevel } from '@shared/types/adf-v02.types'
 import { currentSourceOrUnknown } from '../../../runtime/execution-context'
+import { refusalAdvice } from '../../../runtime/owner-refusals'
 import { skillsRegistryRefusal } from '../../../adf/skill-indexer'
 import { shellReadFile, shellReadFileRow, isMediaMime, isTextRow } from './fs-read-helper'
 
@@ -274,8 +275,7 @@ const mvHandler: CommandHandler = {
           gate.command ?? `mv ${src} ${dst}`
         )
         if (!decision.approved) {
-          const fb = decision.feedback?.trim()
-          return err(`mv: cannot move "${src}": file is protected (${protection}). Override rejected by the user.${fb ? ` Feedback: ${fb}` : ''} Do not retry.`, EXIT.INTERCEPTED)
+          return err(`mv: cannot move "${src}": file is protected (${protection}). Override rejected by the user.${refusalAdvice(decision.feedback)}`, EXIT.INTERCEPTED)
         }
         bypass = 'human-approved'
       }
@@ -511,8 +511,7 @@ const chmodHandler: CommandHandler = {
           gate.command ?? `chmod ${mode} ${pathArg}`
         )
         if (!decision.approved) {
-          const fb = decision.feedback?.trim()
-          return err(`chmod: cannot change protection of "${path}": file is protected (${current}). Override rejected by the user.${fb ? ` Feedback: ${fb}` : ''} Do not retry.`, EXIT.INTERCEPTED)
+          return err(`chmod: cannot change protection of "${path}": file is protected (${current}). Override rejected by the user.${refusalAdvice(decision.feedback)}`, EXIT.INTERCEPTED)
         }
         bypass = 'human-approved'
       }

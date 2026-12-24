@@ -193,7 +193,7 @@ list is in [ADF CLI](cli.md).
 
 ```bash
 adf tasks agent-1                      # pending approvals
-adf approve agent-1 <taskId>
+adf approve agent-1 <taskId>           # prints the whole call; in a terminal it asks first (--yes skips that)
 adf deny agent-1 <taskId> "use staging"   # the reason reaches the agent as feedback
 adf asks agent-1
 adf answer agent-1 <requestId> "yes, continue"

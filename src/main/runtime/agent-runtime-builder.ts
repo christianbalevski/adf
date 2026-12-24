@@ -27,6 +27,7 @@ import { registerMcpConnector } from './mcp-connectors'
 import { createUmbilicalResources } from './umbilical-lifecycle'
 import { isolatedContainerName, containerWorkspacePath, containerAgentHome } from '../services/podman.service'
 import { resolveHostEnv } from '../services/host-exec.service'
+import { HostBindingGrants } from '../services/host-binding-grants'
 import type { WsConnectionManager } from '../services/ws-connection-manager'
 import type { PodmanService } from '../services/podman.service'
 import type { CodeSandboxService } from './code-sandbox'
@@ -35,6 +36,8 @@ import type { LLMProvider } from '../providers/provider.interface'
 import type { AgentExecutor } from './agent-executor'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { AgentConfig, McpServerConfig } from '../../shared/types/adf-v02.types'
+import type { SysUpdateConfigTool } from '../tools/built-in/sys-update-config.tool'
+import { executionTargetsFromSettings } from '../../shared/utils/execution-target-settings'
 import { buildComputeCapabilities, liveComputeCapabilities, type ComputeCapabilityInputs } from '../tools/built-in/compute-capabilities'
 import type { RuntimeSettingsStore } from './runtime-service'
 import { McpClientManager } from '../services/mcp-client-manager'
@@ -46,7 +49,7 @@ import type { UvManager } from '../services/uv-manager'
 import { PodmanStdioTransport } from '../services/podman-stdio-transport'
 import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/mcp-container-ready'
 import { containerLinkedFileReader, hostLinkedFileReader } from '../services/mcp-linked-files'
-import { shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, needsHostApproval, type ComputeSettings } from '../services/container-routing'
+import { computeRoutingSettings, shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, needsHostApproval, type ComputeSettings } from '../services/container-routing'
 import { resolveContainerCommand } from '../services/container-command-resolver'
 import { syncDiscoveredMcpTools, resyncServerTools, planMcpReconcile, isRoutableMcpServer } from '../services/mcp-tool-sync'
 import { McpTool } from '../tools/mcp-tool'
@@ -364,7 +367,7 @@ export class AgentRuntimeBuilder {
 
       // StreamBindingManager is keyed by the stable agent id (config.id), the
       // id the podman compute registry tracks.
-      streamBindingManager = this.registerStreamBindingTools(registry, workspace, config, config.id, filePath ?? config.id)
+      streamBindingManager = this.registerStreamBindingTools(registry, workspace, config, config.id, filePath ?? config.id, !!filePath)
       this.wireFetchMiddleware(registry, workspace, agentId, adfCallHandler)
       const sysGetConfigTool = registry.get('sys_get_config') as SysGetConfigTool | undefined
       sysGetConfigTool?.setToolDiscoveryProvider((ws) => buildToolDiscovery(ws.getAgentConfig(), registry))
@@ -599,6 +602,8 @@ export class AgentRuntimeBuilder {
     // Live: a compute change the agent makes mid-run applies on its next call.
     const liveCaps = liveComputeCapabilities(caps, () => workspace.getAgentConfig(), inputs, filePath ?? undefined)
 
+    const configTool = registry.get('sys_update_config') as SysUpdateConfigTool | undefined
+    if (configTool) configTool.registeredEndpoints = () => executionTargetsFromSettings(this.settings?.get('compute'))
     registry.register(new FsTransferTool(this.podmanService, liveCaps))
     registry.register(new ComputeExecTool(this.podmanService, liveCaps, liveExecutionTimeout(workspace)))
   }
@@ -609,8 +614,10 @@ export class AgentRuntimeBuilder {
     config: AgentConfig,
     agentId: string,
     agentFilePath: string,
+    hasFile: boolean,
   ): StreamBindingManager {
-    const manager = new StreamBindingManager(agentId, config.name, agentFilePath, config.stream_bind, this.wsConnectionManager, this.podmanService, workspace)
+    const hostGate = this.settings && hasFile ? HostBindingGrants.for(this.settings).gate({ agentId, filePath: agentFilePath }) : null
+    const manager = new StreamBindingManager(agentId, config.name, agentFilePath, config.stream_bind, this.wsConnectionManager, this.podmanService, workspace, hostGate)
     registry.register(new StreamBindTool(manager))
     registry.register(new StreamUnbindTool(manager))
     registry.register(new StreamBindingsTool(manager))
@@ -1437,32 +1444,7 @@ export class AgentRuntimeBuilder {
   }
 
   private getComputeRoutingSettings(): ComputeSettings {
-    const raw = this.settings?.get('compute') as Record<string, unknown> | undefined
-    // What each host-approved NAME was approved for (see hostApprovalMatches):
-    // its package, and the digest of its command in each agent.
-    const rawSources = raw?.hostApprovedSources
-    let hostApprovedSources: Record<string, string> | undefined
-    if (rawSources && typeof rawSources === 'object' && !Array.isArray(rawSources)) {
-      hostApprovedSources = {}
-      for (const [name, source] of Object.entries(rawSources as Record<string, unknown>)) {
-        if (typeof source === 'string') hostApprovedSources[name] = source
-      }
-    }
-    const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
-    const rawCommands = raw?.hostApprovedCommands
-    const hostApprovedCommands = isRecord(rawCommands)
-      ? Object.fromEntries(Object.entries(rawCommands).map(([name, byAgent]) => [name, Object.fromEntries(
-        Object.entries(isRecord(byAgent) ? byAgent : {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))]))
-      : undefined
-    return {
-      hostAccessEnabled: raw?.hostAccessEnabled === true,
-      hostApproved: Array.isArray(raw?.hostApproved)
-        ? raw.hostApproved.filter((value): value is string => typeof value === 'string')
-        : [],
-      ...(hostApprovedSources ? { hostApprovedSources } : {}),
-      ...(hostApprovedCommands ? { hostApprovedCommands } : {}),
-      ...(raw?.mcpOnHost === true ? { mcpOnHost: true } : {}),
-    }
+    return computeRoutingSettings(this.settings?.get('compute'))
   }
 
   private async registerChannelAdapters(

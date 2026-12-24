@@ -14,11 +14,13 @@ import { useRuntimeFeeds } from './hooks/useRuntimeFeeds'
 import { runtimeLabel, useRuntimesStore } from './stores/runtimes.store'
 import { requestSettingsRuntime } from './stores/settings-runtime.store'
 import { openApi } from './utils/runtime-api'
+import { agentFileMoved } from './utils/agent-file-moved'
 import { useApprovalEvents, useApprovalDeepLink } from './hooks/useApprovals'
 import { useAdfFile } from './hooks/useAdfFile'
 import { useTrackedDirs } from './hooks/useTrackedDirs'
 import { isAgentAvatarMode } from './components/orbital/agent-avatar'
 import { RemotePickerHost } from './components/common/RemotePickerDialog'
+import { ComputeReviewHost } from './components/settings/compute-review'
 import { useAgentStore } from './stores/agent.store'
 import { reportFailure, agentNameOf } from './stores/failure-notices.store'
 import { agentWindowFile, agentWindowsAvailable, isAgentWindow, openAgentWindow, windowRuntime } from './utils/window-kind'
@@ -153,9 +155,8 @@ export default function App() {
   // disk (immediate rename, or a deferred one applied after the agent stops)
   useEffect(() => {
     return window.adfApi?.onFileRenamed?.(({ oldPath, newPath }) => {
-      const store = useDocumentStore.getState()
       // This window's runtime's rename: an agent of another runtime with the same path is not it (useRuntimeFeeds follows those).
-      if (store.filePath === oldPath && (isAgentWindow || store.runtimeId === 'local')) store.setFilePath(newPath)
+      agentFileMoved(oldPath, newPath, isAgentWindow ? useDocumentStore.getState().runtimeId : 'local')
       // Queued messages follow their agent to its new path.
       useMessageQueueStore.getState().rekey(oldPath, newPath)
     })
@@ -402,6 +403,7 @@ export default function App() {
     <ErrorBoundary>
       <AppShell />
       <RemotePickerHost />
+      <ComputeReviewHost />
       <AgentSwitcher />
       <KeyboardShortcutsDialog />
     </ErrorBoundary>

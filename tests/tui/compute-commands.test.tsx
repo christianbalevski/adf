@@ -1,0 +1,118 @@
+/** /compute through the mounted terminal app: the same commands as `adf compute`. */
+import React from 'react'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { App } from '../../src/main/tui/app/App'
+import { createTheme } from '../../src/main/tui/app/theme'
+import { DaemonClient } from '../../src/main/tui/api/client'
+import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
+import { readRuntimeState } from '../../src/main/tui/views/runtime/state'
+import { runtimeCommands } from '../../src/main/tui/views/runtime/commands'
+import { COMPUTE_COMMANDS, COMPUTE_HELP } from '../../src/main/cli/compute'
+import { POLICY_DEFAULTS } from '../../src/shared/utils/compute-policy'
+import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
+import { createInspectFixture } from './fixtures/inspect-daemon'
+import { renderTui, wrapped, type RenderedTui } from './fixtures/render'
+
+let mock: MockDaemon
+let store: TuiStore
+let tui: RenderedTui
+let writes: Array<{ path: string; body: unknown }>
+let names: { agent: string }
+const INSTALL = 'winget install --exact --id RedHat.Podman --accept-package-agreements --accept-source-agreements'
+
+beforeEach(async () => {
+  mock = await startMockDaemon({ stepMs: 5 })
+  writes = []
+  names = { agent: 'agent-1' }
+  const next = createInspectFixture(mock.url).fetch
+  const answers: Record<string, unknown> = {
+    '/compute/status': { status: 'running', containerName: 'adf-mcp' },
+    '/compute/users': { users: { 'adf-mcp': ['Studio pid 42'] } },
+    '/settings/compute': { value: { executionTargets: [{ id: 't1', name: 'Build box', alias: 'docker-build', engine: 'docker', kind: 'local-container', containerRef: 'build', workdir: '/w' }] } },
+    '/compute/containers': {
+      containers: [{ id: 'c1', name: 'adf-mcp', scope: 'shared', managed: true, running: true, status: 'Up', state: 'running', image: 'node' }],
+      agents: [{ id: AGENT_1_ID, get name() { return names.agent }, workspace: 'adf-mcp', targets: ['shared', 't1'], locked: false, host: false, closed: false }], policy: POLICY_DEFAULTS,
+    },
+  }
+  const fetch: typeof globalThis.fetch = async (input, init) => {
+    const { pathname } = new URL(input instanceof Request ? input.url : input)
+    const json = (value: unknown) => new Response(JSON.stringify(value), { headers: { 'Content-Type': 'application/json' } })
+    if (init?.method === 'POST' && pathname.includes('/compute/')) {
+      const body = JSON.parse(String(init.body)) as { step?: string }
+      if (body.step !== 'check') writes.push({ path: pathname, body })
+      return json(pathname === '/compute/setup'
+        ? { success: true, availability: { available: false, prerequisites: [], installMethods: [{ label: 'winget', command: INSTALL, autoRunnable: true }] } }
+        : { success: true, transfer: { from: 'vfs', to: 'docker-build', dest_path: 'in/a b.md' } })
+    }
+    return pathname in answers ? json(answers[pathname]) : next(input, init)
+  }
+  store = createTuiStore({ client: new DaemonClient({ baseUrl: mock.url, fetch }) })
+  tui = renderTui(<App store={store} theme={createTheme({ mono: true })} />, { columns: 80, rows: 30 })
+  await store.start()
+  await tui.waitFor(() => store.getState().agentOrder.length > 0)
+})
+
+afterEach(async () => { tui.unmount(); store.stop(); await mock.close() })
+
+async function slash(command: string) {
+  store.actions.prefillPrompt('')
+  await tui.waitFor(() => store.getState().focus === 'input')
+  await tui.type(command)
+  await tui.press('\r')
+}
+const output = () => readRuntimeState(store.getState()).computeOutput
+
+describe('/compute', () => {
+  it('copies a file to a named target, with quoted names', async () => {
+    await slash('/compute cp agent-1 "vfs:notes/a b.md" "Build box:in/"')
+    await tui.waitFor('dest_path')
+    expect(writes).toEqual([{ path: `/agents/${AGENT_1_ID}/compute/transfer`, body: { from: 'vfs', to: 'docker-build', path: 'notes/a b.md', save_as: 'in/a b.md' } }])
+  }, 15000)
+
+  it('shows the whole install command at 80 columns, and runs it only with --yes', async () => {
+    await slash('/compute setup install')
+    // Without the fleet list, which stands left of each wrapped line.
+    await tui.waitFor((frame) => wrapped('--accept-source-agreements')(frame.replace(/^[^│\n]*│/gm, '')))
+    await tui.waitFor('Repeat with --yes to confirm.')
+    expect(output()).toContain(INSTALL)
+    expect(writes).toEqual([])
+    await slash('/compute setup install --yes')
+    await tui.waitFor(() => writes.length > 0)
+    expect(writes).toEqual([{ path: '/compute/setup', body: { step: 'install', installCommand: INSTALL } }])
+  }, 15000)
+
+  it('names the command as typed here in help and refusals', async () => {
+    await slash('/compute cp agent-1 vfs:a')
+    await tui.waitFor('Use /compute cp AGENT')
+    await slash('/compute help')
+    await tui.waitFor('/compute status')
+    expect(output()).toBe(COMPUTE_HELP.replaceAll('adf compute', '/compute'))
+    // Wrapped, not cut: the end of a line longer than the terminal is there.
+    await tui.waitFor(wrapped('or leave it empty to keep the path.'))
+  }, 15000)
+
+  it('the Compute page lists environments with their agents and other users', async () => {
+    tui.resize(130, 36)
+    await slash('/compute')
+    const frame = await tui.waitFor('Environments (2)')
+    expect(frame).toMatch(/adf-mcp\s+running\s+agent-1\s+Studio pid 42/)
+    expect(frame).toMatch(/docker-build\s+unknown\s+agent-1/)
+  }, 15000)
+
+  it('prints no terminal sequence from a stored name, on the page or in a result', async () => {
+    tui.resize(130, 36)
+    names.agent = 'agent-1\u001b]0;x\u0007\u009b31m\u202e'
+    await slash('/compute')
+    expect(await tui.waitFor('Environments (2)')).toMatch(/adf-mcp\s+running\s+agent-1\s+Studio pid 42/)
+    expect(JSON.stringify(readRuntimeState(store.getState()))).not.toMatch(/\\u001b|\\u0007|[\u009b\u202e]/)
+    await slash('/compute agents')
+    await tui.waitFor(() => !!output()?.includes('agent-1'))
+    expect(output()).toBe('agent-1  ' + AGENT_1_ID + '  running  adf-mcp  shared, docker-build')
+  }, 15000)
+
+  it('completes its first word', () => {
+    const command = runtimeCommands.commands?.find(c => c.name === 'compute')
+    expect(command?.complete?.('st', {} as never)).toEqual(['status', 'start', 'stop'])
+    expect(command?.args).toBe(`[${COMPUTE_COMMANDS.join('|')}]`)
+  })
+})

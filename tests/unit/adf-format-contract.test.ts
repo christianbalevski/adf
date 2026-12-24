@@ -18,11 +18,12 @@ import type { Tool } from '../../src/main/tools/tool.interface'
 const TOOL_DIRS = ['built-in', 'shell'].map((d) => join(__dirname, '../../src/main/tools', d))
 
 // Tool constructors take bound callbacks and services; the schema never
-// depends on them, so any argument works. compute_exec shapes its schema
-// from the agent's compute targets: snapshot it with every built-in target.
+// depends on them, so any argument works. compute_exec and fs_transfer shape
+// theirs from the agent's compute targets: snapshot them with every built-in target.
 const stub: unknown = new Proxy(() => undefined, { get: () => stub, apply: () => undefined })
 const CTOR_ARGS: Record<string, unknown[]> = {
   ComputeExecTool: [null, { hasIsolated: true, hasShared: true, hasHost: true }, () => undefined],
+  FsTransferTool: [null, { hasIsolated: true, hasShared: true, hasHost: true, agentId: '' }],
   ShellTool: [stub, stub, {}],
 }
 

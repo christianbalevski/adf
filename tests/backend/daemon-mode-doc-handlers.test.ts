@@ -275,7 +275,7 @@ describe('DOC_* on the open file', () => {
     expect(rawPuts.at(-1)).toMatchObject({ query: { path: 'typed.bin' }, bytes: Buffer.from([4, 5, 6]) })
   })
 
-  it('DOC_IMPORT_PATHS walks folders under their own name and lets the daemon type each file', async () => {
+  it('DOC_IMPORT_PATHS walks folders under their own name, replaces no file and lets the daemon type each one', async () => {
     const src = join(dir, 'drop')
     mkdirSync(join(src, 'sub'), { recursive: true })
     writeFileSync(join(src, 'a.md'), 'A')
@@ -283,7 +283,7 @@ describe('DOC_* on the open file', () => {
     const single = join(dir, 'c.json')
     writeFileSync(single, '{}')
     expect(await call(IPC.DOC_IMPORT_PATHS, { paths: [src, single] })).toEqual({ success: true, count: 3 })
-    expect(rawPuts.map((p) => p.query).sort((a, b) => a.path.localeCompare(b.path))).toEqual([{ path: 'c.json' }, { path: 'drop/a.md' }, { path: 'drop/sub/b.txt' }])
+    expect(rawPuts.map((p) => p.query).sort((a, b) => a.path.localeCompare(b.path))).toEqual(['c.json', 'drop/a.md', 'drop/sub/b.txt'].map((path) => ({ path, unique: 'true' })))
     expect(await call(IPC.DOC_IMPORT_PATHS, { paths: [join(dir, 'missing')] })).toEqual({ success: false, count: 0 })
   })
 

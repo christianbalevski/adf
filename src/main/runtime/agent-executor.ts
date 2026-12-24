@@ -5,7 +5,8 @@ import type { CreateMessageOptions, LLMProvider } from '../providers/provider.in
 import { toolInputRefusal } from '../providers/tool-input'
 import type { ToolRegistry } from '../tools/tool-registry'
 import { currentToolSignal, outsideToolCall, stripInternalToolFlags } from '../tools/tool-registry'
-import { RECOVERY_DEFAULTS, type AgentConfig, type LoopTokenUsage, type ModelConfig } from '../../shared/types/adf-v02.types'
+import type { ApprovalSubject } from '../tools/tool.interface'
+import { RECOVERY_DEFAULTS, type AgentConfig, type LoopTokenUsage, type ModelConfig, type TaskApprovalMeta } from '../../shared/types/adf-v02.types'
 import type { AgentSession } from './agent-session'
 import { projectMessageMedia, type MediaOmissions } from './message-media-projection'
 import { MEDIA_KINDS, effectiveMediaSupport, mediaOmissionReason, mediaRefusals, unsupportedMediaInput, type MediaKind, type MediaSupport } from '../providers/media-capabilities'
@@ -16,8 +17,10 @@ import type { FileRefRegistry } from '../adf/file-ref-registry'
 import type { ContentBlock, LLMMessage } from '../../shared/types/provider.types'
 import type { AgentExecutionEvent, ApprovalEndedBy, ApprovalMeta, ContextBreakdown, ContextBreakdownFileEntry, SystemPromptParts, ToolCallResultTargets } from '../../shared/types/ipc.types'
 import { deriveToolTargetPaths } from '../../shared/utils/document-target'
-import type { ToolProviderFormat, ToolResult, ProtectionDenial } from '../../shared/types/tool.types'
+import { withProtectionOverride, type ToolProviderFormat, type ToolResult, type ProtectionDenial } from '../../shared/types/tool.types'
+import { withoutSecretEnv } from '../../shared/utils/host-stream-bindings'
 import type { SystemScopeHandler } from './system-scope-handler'
+import { ALREADY_REFUSED, isRefused, noteHostProgramRefusal, noteRefusal, ownerWrote, refusalAdvice } from './owner-refusals'
 import { PreLlmHookError, PreLlmHookRunner, preLlmHookApplies, type PreLlmHookRequest } from './pre-llm-hook'
 import {
   type AdfEventDispatch, type AdfBatchDispatch,
@@ -30,6 +33,7 @@ import { MIN_CLAUDE_CODE_VERSION } from '../providers/claude-subscription/claude
 import { getFleetBurnService } from '../services/fleet-burn.service'
 import { getTokenCounterService } from '../services/token-counter.service'
 import { fitCompactionTranscript, buildCompactionUserMessage, COMPACTION_FOOTER } from './compaction-prompt'
+import { approvalQuestion } from '../../shared/utils/approval-text'
 import { sliceWellFormed, toWellFormed } from '../../shared/utils/well-formed'
 import { DEFAULT_COMPACTION_PROMPT, DEFAULT_DYNAMIC_PROMPTS, DEFAULT_TOOL_PROMPTS } from '../../shared/constants/adf-defaults'
 import { nanoid } from 'nanoid'
@@ -74,15 +78,26 @@ interface SystemPromptDiagnostics {
   injectedFiles: ContextBreakdownFileEntry[]
 }
 
-/** `hil.requested` fields telling an owner surface (daemon/TUI) whether
- *  "Always approve" is offered — snake_case like the rest of the payload. The
- *  server re-checks on the always-approve call; this is only the affordance. */
-function alwaysApproveEventFields(meta: ApprovalMeta): { can_always_approve: boolean; always_approve_blocked_reason?: string } {
+/** `hil.requested` fields telling an owner surface (daemon/TUI) what is asked
+ *  and whether "Always approve" is offered — snake_case like the rest of the
+ *  payload. The server re-checks on the always-approve call; this is only the affordance. */
+function approvalEventFields(meta: ApprovalMeta): { description?: string; can_always_approve: boolean; always_approve_blocked_reason?: string } {
+  const description = approvalQuestion(meta).text
   return {
+    ...(description ? { description } : {}),
     can_always_approve: meta.canAlwaysApprove,
     ...(meta.alwaysApproveBlockedReason ? { always_approve_blocked_reason: meta.alwaysApproveBlockedReason } : {}),
   }
 }
+
+/** The part of the approval metadata kept on the task's row. */
+function storedApprovalMeta(meta: ApprovalMeta): string {
+  const { reason, protection, description } = meta
+  return JSON.stringify({ reason, ...(protection ? { protection } : {}), ...(description ? { description } : {}) } satisfies TaskApprovalMeta)
+}
+
+/** A gated call as the owner's question shows it: no runtime flags, and no secret-like environment values of a stream_bind process. */
+const shownInput = (input: unknown): unknown => withoutSecretEnv(stripInternalToolFlags(input))
 
 /** True when a dispatch carries an owner-sourced inbox message (fleet map / chat rails). */
 function isOwnerInboxDispatch(dispatch: AdfEventDispatch | AdfBatchDispatch): boolean {
@@ -117,6 +132,12 @@ function isPreAppendedDispatch(dispatch: AdfEventDispatch | AdfBatchDispatch): b
   const appendedTo = typeof data?.pre_appended_loop === 'string' ? data.pre_appended_loop : MAIN_LOOP
   return appendedTo === (dispatch.loop ?? MAIN_LOOP)
 }
+/** True for what the owner sent. Another loop's message is a chat too, from `loop:<name>`. */
+function isOwnerDispatch(dispatch: AdfEventDispatch | AdfBatchDispatch): boolean {
+  const event = 'event' in dispatch ? dispatch.event : dispatch.events[0]
+  return event?.type === 'chat' ? !event.source.startsWith('loop:') : isOwnerInboxDispatch(dispatch)
+}
+
 /** Companion to isPreAppendedDispatch: the pre-appended row's seq, if any. */
 function preAppendedLoopSeq(dispatch: AdfEventDispatch | AdfBatchDispatch): number | undefined {
   if (!isPreAppendedDispatch(dispatch)) return undefined
@@ -744,15 +765,11 @@ export class AgentExecutor extends EventEmitter {
   /** `reportsCompletion`: a task-backed approval (`_async`, or a protection
    *  override raised from a task) whose resolve handler reports the task's
    *  outcome through onTaskCompleted itself. */
-  private pendingHilTasks = new Map<string, { resolve: (result: { approved: boolean; modifiedArgs?: Record<string, unknown>; feedback?: string; settled?: boolean }) => void; name: string; input: unknown; meta: ApprovalMeta; reportsCompletion?: boolean }>()
+  private pendingHilTasks = new Map<string, { resolve: (result: { approved: boolean; modifiedArgs?: Record<string, unknown>; feedback?: string; ownerText?: boolean; settled?: boolean }) => void; name: string; input: unknown; meta: ApprovalMeta; reportsCompletion?: boolean }>()
   // Pending approvals raised beside the turn (requestApproval restoreState) or
   // with no agent turn running: they block no dispatch, a chat does not deny
   // them, and the agent reads awaiting_approval (not idle) while one is open.
   private besideTurnHilTasks = new Set<string>()
-
-  // Protection denials rejected by the authorizer this turn — a retried call
-  // returns the denial directly instead of re-prompting. Cleared each turn.
-  private deniedProtectionKeys = new Set<string>()
 
   // Ask tool: pause loop and wait for human answer
   private pendingAsks = new Map<string, { resolve: (answers: AskAnswer[]) => void; questions: AskQuestion[] }>()
@@ -1175,7 +1192,7 @@ export class AgentExecutor extends EventEmitter {
   private trackPendingHilTask(
     taskId: string,
     entry: {
-      resolve: (result: { approved: boolean; modifiedArgs?: Record<string, unknown>; feedback?: string; settled?: boolean }) => void
+      resolve: (result: { approved: boolean; modifiedArgs?: Record<string, unknown>; feedback?: string; ownerText?: boolean; settled?: boolean }) => void
       name: string
       input: unknown
       meta: ApprovalMeta
@@ -1191,10 +1208,12 @@ export class AgentExecutor extends EventEmitter {
       agentName: this.config.name,
       loop: this.approvalLoopName(),
       toolName: entry.name,
-      preview: summarizeApprovalArgs(entry.input),
-      input: entry.input,
+      // The agent's own `_reason` must not stand in for what would run.
+      preview: entry.meta.protection?.kind === 'host_process' ? 'Start a program on this computer' : summarizeApprovalArgs(entry.input),
+      input: shownInput(entry.input),
       reason: entry.meta.reason,
       protection: entry.meta.protection,
+      description: entry.meta.description,
       canAlwaysApprove: entry.meta.canAlwaysApprove,
       alwaysApproveBlockedReason: entry.meta.alwaysApproveBlockedReason,
       requestedAt: Date.now(),
@@ -1351,7 +1370,7 @@ export class AgentExecutor extends EventEmitter {
         reason: 'protection',
         protection,
         canAlwaysApprove: false,
-        alwaysApproveBlockedReason: `Target is locked (${protection.level})`
+        alwaysApproveBlockedReason: protection.kind === 'host_process' ? 'Each start on this computer is approved on its own' : `Target is locked (${protection.level})`
       }
     }
     if (authorizedCodeIn(name, input, this.session.getWorkspace()) !== null) {
@@ -1361,6 +1380,18 @@ export class AgentExecutor extends EventEmitter {
       return { reason: 'restricted', canAlwaysApprove: false, alwaysApproveBlockedReason: 'Tool declaration is locked' }
     }
     return { reason: 'restricted', canAlwaysApprove: true }
+  }
+
+  /**
+   * The question about a restricted call. `approved` gives what a yes covers,
+   * from the setup at the time of the question, also for arguments the
+   * approver edited; the registry refuses the call if it would run elsewhere by then.
+   */
+  private restrictedQuestion(name: string, input: unknown): { meta: ApprovalMeta; approved: (finalInput: unknown) => ApprovalSubject | undefined } {
+    const subject = this.toolRegistry.get(name)?.approvalSubject?.(this.session.getWorkspace())
+    const meta = this.buildApprovalMeta(name, undefined, input)
+    if (subject) meta.description = subject(input).description
+    return { meta, approved: (finalInput) => subject?.(finalInput) }
   }
 
   /**
@@ -1668,7 +1699,7 @@ export class AgentExecutor extends EventEmitter {
     input: unknown,
     meta?: ApprovalMeta,
     opts?: { umbilicalReason?: string; setAwaitingState?: boolean; besideTurn?: boolean }
-  ): Promise<{ approved: boolean; taskId: string; modifiedArgs?: Record<string, unknown>; feedback?: string; settled?: boolean }> {
+  ): Promise<{ approved: boolean; taskId: string; modifiedArgs?: Record<string, unknown>; feedback?: string; ownerText?: boolean; settled?: boolean; approvedCall?: ApprovalSubject }> {
     const taskId = `task_${nanoid(12)}`
     // Raised beside the turn, or with no agent turn running (a system-scope
     // lambda's protection override): no chat of a later turn denies it.
@@ -1677,19 +1708,16 @@ export class AgentExecutor extends EventEmitter {
     const originLabel = this.config.id
       ? `hil:${this.config.name}:${this.config.id}`
       : `hil:${this.config.name}`
-    const approvalMeta = meta ?? this.buildApprovalMeta(name, undefined, input)
+    const question = meta ? undefined : this.restrictedQuestion(name, input)
+    const approvalMeta = meta ?? question!.meta
 
     // Create task: requires_authorization + executor_managed + pending_approval.
     // Persist the durable approval metadata (reason + protection, which carries
     // the plain-English description) on the row so on_task_create lambdas, the
     // tasks panel, and post-restart reads see WHAT is being approved, not just
     // tool+args. UI-derived fields (canAlwaysApprove/tooltips) stay off the row.
-    const taskApprovalMeta = JSON.stringify({
-      reason: approvalMeta.reason,
-      ...(approvalMeta.protection ? { protection: approvalMeta.protection } : {})
-    })
     const workspace = this.session.getWorkspace()
-    workspace.insertTask(taskId, name, argsStr, originLabel, true, true, taskApprovalMeta)
+    workspace.insertTask(taskId, name, argsStr, originLabel, true, true, storedApprovalMeta(approvalMeta))
     workspace.updateTaskStatus(taskId, 'pending_approval')
 
     // Fire on_task_create trigger (so lambdas can dispatch approval requests)
@@ -1699,7 +1727,7 @@ export class AgentExecutor extends EventEmitter {
     if (opts?.setAwaitingState !== false) this.setState('awaiting_approval')
     this.emitEvent({
       type: 'tool_approval_request',
-      payload: { requestId: taskId, taskId, name, input, ...approvalMeta },
+      payload: { requestId: taskId, taskId, name, input: shownInput(input), ...approvalMeta },
       timestamp: Date.now()
     })
     this.emitRuntimeEvent('hil.requested', {
@@ -1707,15 +1735,16 @@ export class AgentExecutor extends EventEmitter {
       task_id: taskId,
       tool: name,
       reason: opts?.umbilicalReason ?? approvalMeta.reason,
-      input: stripInternalToolFlags(input),
-      ...alwaysApproveEventFields(approvalMeta),
+      input: shownInput(input),
+      ...approvalEventFields(approvalMeta),
     })
 
-    return new Promise<{ approved: boolean; taskId: string; modifiedArgs?: Record<string, unknown>; feedback?: string; settled?: boolean }>((resolve) => {
+    return new Promise((resolve) => {
       this.trackPendingHilTask(taskId, {
         resolve: (r) => {
           this.besideTurnHilTasks.delete(taskId)
-          resolve({ ...r, taskId })
+          const approvedCall = r.approved ? question?.approved(r.modifiedArgs ?? input) : undefined
+          resolve({ ...r, taskId, ...(approvedCall ? { approvedCall } : {}) })
         },
         name, input, meta: approvalMeta
       })
@@ -1748,6 +1777,8 @@ export class AgentExecutor extends EventEmitter {
     const meta = this.buildApprovalMeta(name, protection)
     const priorState = this.state
     const raisedInTurn = this.currentAgentTurn()
+    // Code and shell calls of a turn share its refusals. A lambda beside it asks for itself.
+    if (raisedInTurn !== null && isRefused(this.config.id, name, protection, input)) return { approved: false, feedback: ALREADY_REFUSED }
     const promise = this.requestHilApproval(name, input, meta)
 
     // requestHilApproval registers the pending entry synchronously — find ours
@@ -1758,22 +1789,27 @@ export class AgentExecutor extends EventEmitter {
     }
 
     let timer: NodeJS.Timeout | null = null
+    let timedOut = false
     const timeoutMs = opts?.timeoutMs === undefined ? AgentExecutor.PROTECTION_APPROVAL_TIMEOUT_MS : opts.timeoutMs
     if (timeoutMs !== null && pendingTaskId !== undefined) {
       const autoDenyTaskId = pendingTaskId
       // resolveHilTask is idempotent (map check), so a late human decision is a no-op.
       timer = setTimeout(() => {
+        timedOut = true
         this.resolveHilTask(autoDenyTaskId, false, undefined, 'Auto-denied: no decision within timeout', { timedOut: true })
       }, timeoutMs)
     }
 
-    const { approved, taskId, modifiedArgs, feedback } = await promise
+    const { approved, taskId, modifiedArgs, feedback, ownerText } = await promise
     if (timer) clearTimeout(timer)
     const workspace = this.session.getWorkspace()
     if (approved) {
       workspace.updateTaskStatus(taskId, 'completed', 'approved')
     } else {
       workspace.updateTaskStatus(taskId, 'denied', undefined, feedback?.trim() || 'Rejected')
+      // Only an answer counts, not a timeout or the end of the turn.
+      const answered = !timedOut && !this._interruptRestart && !this._ownerStateTransitionRequested && this.getState() !== 'stopped'
+      if (raisedInTurn !== null && answered) noteRefusal(this.config.id, name, protection, input, ownerText)
     }
     if (this.getState() !== 'stopped') this.restoreAfterApproval(priorState, raisedInTurn)
     return { approved, modifiedArgs, feedback }
@@ -1836,6 +1872,8 @@ export class AgentExecutor extends EventEmitter {
    * Resolve a pending HIL task. Called when task_resolve approves/denies
    * an executor-managed task (routed via onHilApproved callback).
    *
+   * `byOwner`: the owner answered, not a timeout or code (task_resolve).
+   *
    * Returns true when the request was task-backed: its handler reports the
    * task's outcome (onTaskCompleted) itself, so the caller must not report it
    * again.
@@ -1845,7 +1883,7 @@ export class AgentExecutor extends EventEmitter {
     approved: boolean,
     modifiedArgs?: Record<string, unknown>,
     feedback?: string,
-    opts?: { timedOut?: boolean }
+    opts?: { timedOut?: boolean; byOwner?: boolean }
   ): boolean {
     const pending = this.pendingHilTasks.get(taskId)
     if (pending) {
@@ -1873,7 +1911,10 @@ export class AgentExecutor extends EventEmitter {
         ...(feedback ? { feedback } : {}),
         ...(opts?.timedOut ? { timed_out: true } : {}),
       })
-      pending.resolve({ approved, modifiedArgs, feedback })
+      const ownerText = !approved && opts?.byOwner === true && !!feedback?.trim()
+      if (ownerText) ownerWrote(this.config.id, 'feedback')
+      if (!approved && opts?.byOwner) noteHostProgramRefusal(this.config.id, pending.meta.protection, ownerText)
+      pending.resolve({ approved, modifiedArgs, feedback, ownerText })
       return pending.reportsCompletion === true
     }
     return false
@@ -1931,11 +1972,12 @@ export class AgentExecutor extends EventEmitter {
   }
 
   /**
+   * The owner's answer (chat card, approvals menu).
    * @deprecated Use resolveHilTask instead. Kept for backward compatibility
    * during migration — maps requestId (which is now taskId) to resolveHilTask.
    */
   resolveApproval(requestId: string, approved: boolean, feedback?: string): void {
-    this.resolveHilTask(requestId, approved, undefined, feedback)
+    this.resolveHilTask(requestId, approved, undefined, feedback, { byOwner: true })
   }
 
   /**
@@ -2017,6 +2059,7 @@ export class AgentExecutor extends EventEmitter {
         response_length: text.length,
         ...(text.length > 0 ? { preview: sliceWellFormed(text, 0, 200) } : {}),
       })
+      if (answered > 0) ownerWrote(this.config.id)
       pending.resolve(normalized)
     }
   }
@@ -2350,9 +2393,6 @@ export class AgentExecutor extends EventEmitter {
       return
     }
 
-    // Protection-override denials are final only within a turn.
-    this.deniedProtectionKeys.clear()
-
     // Extract the event type from dispatch or batch
     const eventType = 'event' in dispatch ? dispatch.event.type : dispatch.events[0]?.type
     const scope = dispatch.scope
@@ -2494,6 +2534,7 @@ export class AgentExecutor extends EventEmitter {
 
     const checkpointId = turnId ?? nanoid(10)
     this.beginTurnCheckpoint(checkpointId, dispatch, eventType, scope)
+    if (!opts?.isRecoveryRetry && isOwnerDispatch(dispatch)) ownerWrote(this.config.id)
     if (!opts?.nested) {
       this.runningTurnId = dispatch.turnId ?? null
       this.agentTurnSerial++
@@ -3109,13 +3150,13 @@ export class AgentExecutor extends EventEmitter {
               const workspace = this.session.getWorkspace()
               // Async restricted approval — persist the reason so the task row
               // is self-describing like the blocking-HIL path above.
-              workspace.insertTask(taskId, toolBlock.name, argsStr, originLabel, true, true, JSON.stringify({ reason: 'restricted' }))
+              const { meta: asyncMeta, approved: asyncApproved } = this.restrictedQuestion(toolBlock.name!, cleanInput)
+              workspace.insertTask(taskId, toolBlock.name, argsStr, originLabel, true, true, storedApprovalMeta(asyncMeta))
               workspace.updateTaskStatus(taskId, 'pending_approval')
               const asyncTask = workspace.getTask(taskId)
               if (asyncTask) this.onTaskCreated?.(asyncTask)
 
               // When approved, execute the tool asynchronously
-              const asyncMeta = this.buildApprovalMeta(toolBlock.name!, undefined, cleanInput)
               const asyncToolUseId = toolBlock.id
               // It waits on the owner without holding the agent, like an
               // approval raised beside the turn: a chat that ends another
@@ -3129,7 +3170,7 @@ export class AgentExecutor extends EventEmitter {
                     // tool.started was already emitted at enqueue (below) so the
                     // real execution suppresses its own — a tap sees exactly one
                     // started + one terminal event per tool_use id.
-                    this.executeAsyncTool(taskId, toolBlock.name, finalInput, asyncToolUseId, { suppressStarted: true })
+                    this.executeAsyncTool(taskId, toolBlock.name, finalInput, asyncToolUseId, { suppressStarted: true, approved: asyncApproved(finalInput) })
                   } else {
                     // The authorizer's feedback (Studio "Reject with feedback",
                     // daemon deny `reason`) is what the agent reads on the task.
@@ -3149,15 +3190,15 @@ export class AgentExecutor extends EventEmitter {
 
               this.emitEvent({
                 type: 'tool_approval_request',
-                payload: { requestId: taskId, taskId, name: toolBlock.name, input: cleanInput, ...asyncMeta },
+                payload: { requestId: taskId, taskId, name: toolBlock.name, input: shownInput(cleanInput), ...asyncMeta },
                 timestamp: Date.now()
               })
               // Registered directly (not via requestHilApproval) — emit the
               // request here so the eventual hil.resolved is not unpaired.
               this.emitRuntimeEvent('hil.requested', {
                 request_id: taskId, task_id: taskId, tool: toolBlock.name,
-                reason: asyncMeta.reason, input: stripInternalToolFlags(cleanInput),
-                ...alwaysApproveEventFields(asyncMeta),
+                reason: asyncMeta.reason, input: shownInput(cleanInput),
+                ...approvalEventFields(asyncMeta),
               })
 
               const resultContent = JSON.stringify({ task_id: taskId, status: 'pending_approval', tool: toolBlock.name })
@@ -3184,6 +3225,7 @@ export class AgentExecutor extends EventEmitter {
 
             // HIL: restricted + enabled tools require approval from the loop (blocking)
             let hilTaskId: string | undefined
+            let approvedCall: ApprovalSubject | undefined
             if (isRestricted) {
               const hilResult = await this.requestHilApproval(toolBlock.name, toolBlock.input)
               hilTaskId = hilResult.taskId
@@ -3221,6 +3263,7 @@ export class AgentExecutor extends EventEmitter {
               if (hilResult.modifiedArgs) {
                 toolBlock.input = hilResult.modifiedArgs
               }
+              approvedCall = hilResult.approvedCall
               this.setState('tool_use')
             }
 
@@ -3268,7 +3311,7 @@ export class AgentExecutor extends EventEmitter {
                 if (asked?.answered) ownerAnswered = true
                 rawResult = asked?.result ?? null
               } else {
-                rawResult = await this.runTurnTool(toolBlock.name!, toolBlock.input, this.session.getWorkspace(), toolBlock.id)
+                rawResult = await this.runTurnTool(toolBlock.name!, toolBlock.input, this.session.getWorkspace(), toolBlock.id, approvedCall)
                 // Still running in the registry, which reports its own end.
                 if (!rawResult) abandonedToolIds.add(toolBlock.id)
               }
@@ -3290,38 +3333,39 @@ export class AgentExecutor extends EventEmitter {
 
             // Protection denial → HIL override approval. On approve the exact
             // (possibly human-modified) call re-executes with a one-time bypass;
-            // on deny the denial is final for this turn (dedupe by tool+target).
-            if (rawResult.isError && rawResult.protection) {
-              const p = rawResult.protection
-              const dedupeKey = `${toolBlock.name}|${p.kind}|${p.target}`
-              if (this.deniedProtectionKeys.has(dedupeKey)) {
+            // on deny the denial is final until the owner writes (dedupe by tool+target).
+            let interrupted = false
+            let approvedInput: unknown = toolBlock.input
+            while (rawResult.isError && rawResult.protection) {
+              const p: ProtectionDenial = rawResult.protection
+              if (isRefused(this.config.id, toolBlock.name!, p, toolBlock.input)) {
                 rawResult = {
-                  content: `${rawResult.content} An override was already rejected by the authorizer this turn — do not retry.`,
+                  content: `${rawResult.content} ${ALREADY_REFUSED}`,
                   isError: true
                 }
               } else {
                 const hil = await this.requestHilApproval(
-                  toolBlock.name!, toolBlock.input, this.buildApprovalMeta(toolBlock.name!, p)
+                  toolBlock.name!, approvedInput, this.buildApprovalMeta(toolBlock.name!, p)
                 )
                 const workspace = this.session.getWorkspace()
                 if (!hil.approved && (this._interruptRestart || this._ownerStateTransitionRequested)) {
                   // The owner ended the turn while the override waited: the
                   // protection denial stands and the call reads interrupted.
                   workspace.updateTaskStatus(hil.taskId, 'denied', undefined, 'Turn interrupted')
+                  interrupted = true
                   break
                 }
                 if (hil.approved) {
                   this.setState('tool_use')
-                  const finalInput = {
-                    ...((hil.modifiedArgs ?? toolBlock.input) as Record<string, unknown>),
-                    _protection_override: true
-                  }
+                  approvedInput = hil.modifiedArgs ?? approvedInput
+                  const finalInput = withProtectionOverride(approvedInput, p)
                   // Second execution of the same tool_use — a second tool.*
                   // pair is correct: two executions really did happen.
                   const ran = await this.runTurnTool(toolBlock.name!, finalInput, workspace, toolBlock.id)
                   if (!ran) {
                     workspace.updateTaskStatus(hil.taskId, 'failed', undefined, 'Turn interrupted')
                     abandonedToolIds.add(toolBlock.id)
+                    interrupted = true
                     break
                   }
                   rawResult = ran
@@ -3331,12 +3375,14 @@ export class AgentExecutor extends EventEmitter {
                     rawResult.isError ? undefined : 'approved',
                     rawResult.isError ? rawResult.content : undefined
                   )
+                  // Only a tool that names its requests may ask again (what was approved changed).
+                  if (!rawResult.protection?.request) break
                 } else {
                   const fb = hil.feedback?.trim()
-                  this.deniedProtectionKeys.add(dedupeKey)
+                  noteRefusal(this.config.id, toolBlock.name!, p, toolBlock.input, hil.ownerText)
                   workspace.updateTaskStatus(hil.taskId, 'denied', undefined, fb || 'Rejected')
                   rawResult = {
-                    content: `Tool call "${toolBlock.name}" was blocked (${p.kind}: "${p.target}" is ${p.level}) and the authorizer rejected the override.${fb ? ` Feedback: ${fb}` : ''} Do not retry.`,
+                    content: `Tool call "${toolBlock.name}" was blocked (${p.kind}: "${p.target}" is ${p.level}) and the authorizer rejected the override.${refusalAdvice(fb)}`,
                     isError: true
                   }
                   // on_tool_call: notify observers of the denial (parity with restricted path)
@@ -3351,6 +3397,7 @@ export class AgentExecutor extends EventEmitter {
                 }
               }
             }
+            if (interrupted) break
 
             const { result, mediaBlocks, eventImageUrl } = this.shapeToolResult(toolBlock.name, rawResult)
 
@@ -4304,18 +4351,20 @@ export class AgentExecutor extends EventEmitter {
     let input: Record<string, unknown> = {}
     try { input = JSON.parse(task.args) as Record<string, unknown> } catch { /* keep {} */ }
     const protection = task.approval_meta?.reason === 'protection'
-    const meta = protection
-      ? this.buildApprovalMeta(task.tool, task.approval_meta?.protection as ProtectionDenial | undefined)
-      : this.buildApprovalMeta(task.tool, undefined, input)
+    // A restricted call is asked about as it would run now, not as before the restart.
+    const question = protection ? undefined : this.restrictedQuestion(task.tool, input)
+    const meta = question?.meta ?? this.buildApprovalMeta(task.tool, task.approval_meta?.protection as ProtectionDenial | undefined)
+    if (question) workspace.setTaskApprovalMeta(task.id, storedApprovalMeta(meta))
     this.besideTurnHilTasks.add(task.id)
     this.trackPendingHilTask(task.id, {
       resolve: (r) => {
         this.endTaskApproval(task.id)
         if (r.approved) {
           const finalInput = (r.modifiedArgs ?? input) as Record<string, unknown>
-          this.executeAsyncTool(task.id, task.tool, protection ? { ...finalInput, _protection_override: true } : finalInput)
+          this.executeAsyncTool(task.id, task.tool, protection ? withProtectionOverride(finalInput, meta.protection) : finalInput, undefined, { approved: question?.approved(finalInput) })
         } else {
           const fb = r.feedback?.trim() || 'Rejected'
+          if (meta.protection) noteRefusal(this.config.id, task.tool, meta.protection, input, r.ownerText)
           workspace.updateTaskStatus(task.id, 'denied', undefined, fb)
           this.onTaskCompleted?.(task.id, task.tool, 'denied', undefined, fb)
         }
@@ -4334,8 +4383,8 @@ export class AgentExecutor extends EventEmitter {
     )
     this.emitRuntimeEvent('hil.requested', {
       request_id: task.id, task_id: task.id, tool: task.tool,
-      reason: meta.reason, input: stripInternalToolFlags(input),
-      ...alwaysApproveEventFields(meta),
+      reason: meta.reason, input: shownInput(input),
+      ...approvalEventFields(meta),
     })
   }
 
@@ -4685,7 +4734,7 @@ export class AgentExecutor extends EventEmitter {
     toolName: string,
     input: unknown,
     toolUseId?: string,
-    options?: { suppressStarted?: boolean }
+    options?: { suppressStarted?: boolean; approved?: ApprovalSubject }
   ): void {
     const workspace = this.session.getWorkspace()
     runTask(workspace, taskId, toolName, (...a) => this.onTaskCompleted?.(...a), async (signal) => {
@@ -4700,19 +4749,25 @@ export class AgentExecutor extends EventEmitter {
         ...(options?.suppressStarted ? { suppressStarted: true } : {}),
         signal,
         taskId,
+        approved: options?.approved,
       })
 
       // Protection denial → convert the task to a pending override approval
       // instead of failing. Non-blocking: the loop already returned the task
       // reference; approval re-runs the call with a one-time bypass.
       if (rawResult.isError && rawResult.protection) {
+        const { protection } = rawResult
+        if (isRefused(this.config.id, toolName, protection, input)) return { content: `${rawResult.content} ${ALREADY_REFUSED}`, isError: true }
         const meta = this.buildApprovalMeta(toolName, rawResult.protection)
+        const asked = stripInternalToolFlags(input)
+        // Asked again after an approval, which may have edited the arguments.
+        if ((input as Record<string, unknown> | undefined)?._protection_override) workspace.updateTaskArgs(taskId, JSON.stringify(asked))
         // The row now asks for a protection override, not the original
         // restricted-tool approval: rewrite its durable metadata (and require
         // authorized resolvers) BEFORE it becomes pending again, so readers
         // of the row (on_task_create/remote-approval lambdas, the tasks
         // panel) never see a protection override labelled 'restricted'.
-        workspace.setTaskApprovalMeta(taskId, JSON.stringify({ reason: meta.reason, protection: meta.protection }))
+        workspace.setTaskApprovalMeta(taskId, storedApprovalMeta(meta))
         workspace.setTaskRequiresAuthorization(taskId, true)
         workspace.updateTaskStatus(taskId, 'pending_approval')
         workspace.setTaskExecutorManaged(taskId, true)
@@ -4721,34 +4776,32 @@ export class AgentExecutor extends EventEmitter {
           resolve: (r) => {
             this.endTaskApproval(taskId)
             if (r.approved) {
-              const finalInput = {
-                ...((r.modifiedArgs ?? input) as Record<string, unknown>),
-                _protection_override: true
-              }
+              const finalInput = withProtectionOverride(r.modifiedArgs ?? asked, rawResult.protection)
               // Re-run with a one-time bypass. Keep the tool_use id so the
               // authoritative tool.completed still correlates; the re-run
               // emits its own tool.started (the denied attempt already paired).
               this.executeAsyncTool(taskId, toolName, finalInput, toolUseId)
             } else {
               const fb = r.feedback?.trim() || 'Rejected'
+              noteRefusal(this.config.id, toolName, protection, input, r.ownerText)
               workspace.updateTaskStatus(taskId, 'denied', undefined, fb)
               this.onTaskCompleted?.(taskId, toolName, 'denied', undefined, fb)
             }
           },
           name: toolName,
-          input,
+          input: asked,
           meta,
           reportsCompletion: true,
         })
         this.emitEvent({
           type: 'tool_approval_request',
-          payload: { requestId: taskId, taskId, name: toolName, input, ...meta },
+          payload: { requestId: taskId, taskId, name: toolName, input: shownInput(asked), ...meta },
           timestamp: Date.now()
         })
         this.emitRuntimeEvent('hil.requested', {
           request_id: taskId, task_id: taskId, tool: toolName,
-          reason: meta.reason, input: stripInternalToolFlags(input),
-          ...alwaysApproveEventFields(meta),
+          reason: meta.reason, input: shownInput(input),
+          ...approvalEventFields(meta),
         })
         return null
       }
@@ -4777,7 +4830,6 @@ export class AgentExecutor extends EventEmitter {
     // resurrect work the agent was stopped in the middle of.
     this.systemDispatchQueue.clear()
     this.drainPendingHilTasks()
-    this.deniedProtectionKeys.clear()
     this.drainPendingAsks()
     if (this.pendingSuspend) {
       this.pendingSuspend.resolve(false)
@@ -5740,11 +5792,11 @@ export class AgentExecutor extends EventEmitter {
    * also ends the wait: a tool that ignores it finishes in the background
    * without holding the turn. Null: the turn ended before the call did.
    */
-  private async runTurnTool(name: string, input: unknown, workspace: AdfWorkspace, toolUseId: string): Promise<ToolResult | null> {
+  private async runTurnTool(name: string, input: unknown, workspace: AdfWorkspace, toolUseId: string, approved?: ApprovalSubject): Promise<ToolResult | null> {
     const signal = this.abortController?.signal
-    if (!signal) return this.toolRegistry.executeTool(name, input, workspace, { toolUseId })
+    if (!signal) return this.toolRegistry.executeTool(name, input, workspace, { toolUseId, approved })
     if (signal.aborted) return null
-    const run = this.toolRegistry.executeTool(name, input, workspace, { toolUseId, signal })
+    const run = this.toolRegistry.executeTool(name, input, workspace, { toolUseId, signal, approved })
     let onAbort: (() => void) | undefined
     const aborted = new Promise<null>((resolve) => {
       onAbort = () => resolve(null)
@@ -6847,6 +6899,7 @@ export class AgentExecutor extends EventEmitter {
   private deliverQueuedChats(delivery: 'turn_start' | 'next_step'): number {
     const chats = this.takeQueuedChats(delivery)
     if (chats.length > 0) this.noteOwnerInput()
+    if (chats.some(isOwnerDispatch)) ownerWrote(this.config.id)
     for (const chat of chats) {
       if (this.preAppendedRowAlreadyInSession(chat)) continue
       const content = this.buildTriggerContent(chat)

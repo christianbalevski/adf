@@ -50,7 +50,7 @@ describe('host access through an agent edit', () => {
   it.each(['private', 'shared'] as const)('workspace=%s keeps an MCP-only grant away from commands', async (choice) => {
     const r = runtime({}, mcpOnly)
     expect(r.commands()).not.toContain('host')
-    await r.run('agent', 'x', 'workspace=' + choice)
+    await r.run('agent', 'x', 'workspace=' + choice, '--yes')
     expect(r.state.config.compute?.host_access).toBe(true)
     expect(r.commands()).toEqual([choice === 'private' ? 'isolated' : 'shared'])
   })
@@ -67,7 +67,7 @@ describe('host access through an agent edit', () => {
     const r = runtime({}, { enabled: false })
     await expect(r.run('agent', 'x', 'host=on')).rejects.toThrow('--yes')
     await r.run('agent', 'x', 'host=on', '--yes')
-    await r.run('agent', 'x', 'workspace=private')
+    await r.run('agent', 'x', 'workspace=private', 'default=isolated')
     expect(r.commands()).toEqual(['isolated', 'host'])
     await r.run('agent', 'x', 'host=off')
     expect(r.commands()).toEqual(['isolated'])

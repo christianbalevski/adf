@@ -249,16 +249,17 @@ describe('files view', () => {
     const lists = () => fixture.requests.filter(r => /^GET \/agents\/[^/]+\/files$/.test(r)).length
     const before = lists()
     const start = Date.now()
-    for (let i = 0; i < 10; i++) {
+    for (let i = 0; i < 25; i++) {
       mock.emit({ event_type: 'file.written', agent_id: AGENT_1_ID, payload: { path: `notes/n${i}.md`, bytes: 1 } })
       await new Promise(r => setTimeout(r, 15))
     }
-    // On a slow machine the burst outlasts the reload window; each further window may add one reload.
-    const extraWindows = Math.floor((Date.now() - start) / LIVE_RELOAD_MS)
     await new Promise(r => setTimeout(r, LIVE_RELOAD_MS + 150))
+    // The first write reloads at once, then at most one reload per window. On a slow machine the
+    // writes arrive later than they are sent, so the windows are counted until now.
+    const windows = Math.ceil((Date.now() - start) / LIVE_RELOAD_MS)
     const reloads = lists() - before
     expect(reloads).toBeGreaterThanOrEqual(2)
-    expect(reloads).toBeLessThanOrEqual(2 + extraWindows)
+    expect(reloads).toBeLessThanOrEqual(1 + windows)
   })
 
   it('shows inbox, outbox and meta as read-only tabs', async () => {

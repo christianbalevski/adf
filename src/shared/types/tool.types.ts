@@ -1,4 +1,4 @@
-export type ProtectionKind = 'file_protection' | 'meta_protection' | 'config_lock'
+export type ProtectionKind = 'file_protection' | 'meta_protection' | 'config_lock' | 'host_process'
 
 /**
  * Structured detail attached to a denial caused by a data protection
@@ -8,7 +8,7 @@ export type ProtectionKind = 'file_protection' | 'meta_protection' | 'config_loc
  */
 export interface ProtectionDenial {
   kind: ProtectionKind
-  /** File path, meta key, or config dot-path that is protected. */
+  /** File path, meta key, or config dot-path that is protected; for host_process, the command. */
   target: string
   /** 'read_only' | 'no_delete' | 'readonly' | 'increment' | 'locked' | 'locked_fields' */
   level: string
@@ -21,6 +21,26 @@ export interface ProtectionDenial {
    * rejection message.
    */
   description?: string
+  /**
+   * Set by a tool that binds each approval to the one request it asked about.
+   * The approved run gets it back as `_protection_override` (in place of
+   * `true`), and may then be asked about again if that request changed.
+   */
+  request?: string
+}
+
+/**
+ * Whether a denial becomes a question to the owner. Authorized code passes
+ * file, meta and config locks on its own, but starting a program on the
+ * owner's computer is only ever the owner's to approve.
+ */
+export function asksOwner(protection: ProtectionDenial | undefined, authorized: boolean | undefined): protection is ProtectionDenial {
+  return !!protection && (!authorized || protection.kind === 'host_process')
+}
+
+/** Arguments for the run a person approved after `protection` denied the call. */
+export function withProtectionOverride(args: unknown, protection: ProtectionDenial | undefined): Record<string, unknown> {
+  return { ...(args as Record<string, unknown> | undefined), _protection_override: protection?.request ?? true }
 }
 
 export interface ToolResult {

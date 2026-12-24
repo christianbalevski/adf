@@ -104,6 +104,7 @@ export const BACKEND_SETTINGS_KEYS = [
   'agentsFolder',
   'maxDirectoryScanDepth',
   'reviewedAgents',
+  'hostStreamBindings',
   // Mesh and discovery
   'meshEnabled',
   'meshLan',

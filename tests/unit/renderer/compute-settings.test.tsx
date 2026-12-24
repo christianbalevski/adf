@@ -8,7 +8,7 @@ import { DEFAULT_AGENT_CONFIG } from '../../../src/shared/constants/adf-defaults
 import { POLICY_DEFAULTS, inheritsWorkspace } from '../../../src/shared/utils/compute-policy'
 import type { ComputeConfig } from '../../../src/shared/types/adf-v02.types'
 import type { ComputePolicy, ExecutionTarget } from '../../../src/shared/types/compute.types'
-import { mount, type HostNode, type Mounted } from './support/host-render'
+import { ELEMENT_METHODS, mount, type HostNode, type Mounted } from './support/host-render'
 
 ;(globalThis as { React?: typeof React }).React = React
 
@@ -64,7 +64,7 @@ beforeEach(() => {
   vi.stubGlobal('document', { hidden: false, addEventListener() {}, removeEventListener() {}, documentElement: { classList: { add() {}, remove() {}, toggle() {} } } })
   vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} })
   stored = { policy: { ...POLICY_DEFAULTS }, executionTargets: [], hostAccessEnabled: false }
-  inventory = async () => ({ containers: [shared, mine], agents: [agent], policy: stored.policy })
+  inventory = async () => ({ containers: [shared, mine], agents: [agent], uncheckedAgents: 0, policy: stored.policy })
   openFile.mockReset()
   api.computeRebuildContainer.mockReset()
   api.computeTestExecutionTarget.mockReset()
@@ -78,7 +78,8 @@ afterEach(() => { mounted?.unmount(); mounted = undefined; vi.useRealTimers(); v
 
 async function computeTab() {
   const { ComputeTab } = await import('../../../src/renderer/components/settings/SettingsPage')
-  const { SettingsSaveProvider } = await import('../../../src/renderer/components/settings/settings-save')
+  const { SettingsSaveProvider, SettingsToasts } = await import('../../../src/renderer/components/settings/settings-save')
+  const { ComputeReviewHost } = await import('../../../src/renderer/components/settings/compute-review')
   const noop = () => {}
   function Page() {
     const [policy, setPolicy] = React.useState(stored.policy)
@@ -91,7 +92,7 @@ async function computeTab() {
       containerMemoryMb: 4096, setContainerMemoryMb: noop, containerImage: 'node', setContainerImage: noop,
       policy, setPolicy, loaded: true, executionTargets, setExecutionTargets,
     } as unknown as React.ComponentProps<typeof ComputeTab>
-    return <SettingsSaveProvider api={api}><ComputeTab {...props} /></SettingsSaveProvider>
+    return <><SettingsSaveProvider api={api}><ComputeTab {...props} /><SettingsToasts /></SettingsSaveProvider><ComputeReviewHost /></>
   }
   mounted = mount(<Page />)
   await settle()
@@ -214,12 +215,120 @@ describe('External targets', () => {
   })
 })
 
+describe('A setting that moves where agents run commands', () => {
+  const uses = (name: string, compute: ComputeConfig) => ({ ...agent, id: name, name, targets: compute.allowed_targets ?? [], compute })
+  const noDefault = (...ids: string[]) => ({ enabled: false, host_access: true, allowed_targets: ids })
+  let agents: unknown[]
+  let uncheckedAgents: number | undefined
+  beforeEach(() => {
+    agents = []
+    uncheckedAgents = 0
+    stored.executionTargets = [endpoint('web'), endpoint('lab')]
+    inventory = async () => ({ containers: [shared], agents, uncheckedAgents, policy: stored.policy })
+  })
+  const forgetWeb = async () => {
+    await computeTab()
+    await click('Advanced')
+    ;(mounted!.find(n => n.type === 'button' && textOf(n) === 'Remove')[0].props.onClick as () => void)()
+    await settle()
+  }
+  const names = () => stored.executionTargets.map(t => t.name)
+  const write = async (compute: Record<string, unknown>) => {
+    const { writeSettings } = await import('../../../src/renderer/components/settings/settings-save')
+    const { ComputeReviewHost } = await import('../../../src/renderer/components/settings/compute-review')
+    mounted ??= mount(<ComputeReviewHost />)
+    const result = writeSettings({ compute }, api)
+    await settle()
+    return result
+  }
+
+  it('does not forget a target when that would put an agent on the host', async () => {
+    stored.hostAccessEnabled = true
+    agents = [uses('ada', noDefault('id-web', 'host')), uses('bob', noDefault('shared'))]
+    await forgetWeb()
+    expect(names()).toEqual(['web', 'lab'])
+    expect(mounted!.text()).toContain('Not saved: This would make the host the default of "ada".')
+    expect(mounted!.text()).toContain('"ada": from "web" (docker-web) to host')
+    expect(mounted!.text()).not.toContain('"bob"')
+  })
+
+  it.each([['this agent', 'shared'], ['these agents', 'host']])('names %s when it refuses, also beside one that moves elsewhere', async (who, other) => {
+    stored.hostAccessEnabled = true
+    agents = [uses('ada', noDefault('id-web', 'host')), uses('bob', noDefault('id-web', other))]
+    await forgetWeb()
+    expect(names()).toEqual(['web', 'lab'])
+    expect(mounted!.text()).toContain(`"bob": from "web" (docker-web) to ${other}`)
+    expect(mounted!.text()).toContain(`Choose another default environment for ${who} first.`)
+  })
+
+  it('names every agent, the old and the new place before it forgets a target, and keeps it on Cancel', async () => {
+    agents = [uses('ada', noDefault('id-web', 'shared')), uses('eve', { ...noDefault('id-web', 'id-lab'), default_target: 'id-web' })]
+    uncheckedAgents = 2
+    await forgetWeb()
+    expect(mounted!.text()).toContain('"ada": from "web" (docker-web) to shared')
+    expect(mounted!.text()).toContain('"eve": from "web" (docker-web) to no target (they would fail)')
+    expect(mounted!.text()).toContain('2 agents could not be checked')
+    expect(setSettings).not.toHaveBeenCalled()
+    // The page's own dialogs have a Cancel too. This one is mounted last.
+    ;(mounted!.find(n => n.type === 'button' && textOf(n) === 'Cancel').at(-1)!.props.onClick as () => void)()
+    await settle()
+    expect(mounted!.text()).toContain('Not saved: You canceled the change.')
+    expect(names()).toEqual(['web', 'lab'])
+    await click('Remove')
+    expect(mounted!.text()).toContain('This removes "web" (docker-web). This changes where commands run')
+    await click('Remove target')
+    expect(names()).toEqual(['lab'])
+    // Answered by the save that worked.
+    expect(mounted!.text()).not.toContain('Not saved')
+  })
+
+  it('asks before host access moves an agent to the host', async () => {
+    agents = [uses('ada', noDefault('host', 'id-web'))]
+    const saved = write({ hostAccessEnabled: true })
+    await settle()
+    expect(mounted!.text()).toContain('"ada": from "web" (docker-web) to host')
+    expect(stored.hostAccessEnabled).toBe(false)
+    await click('Save')
+    expect(await saved).toEqual({ ok: true })
+    expect(stored.hostAccessEnabled).toBe(true)
+  })
+
+  it('says so when the agents cannot be read, and still lets the owner decide', async () => {
+    inventory = async () => { throw new Error('podman timed out') }
+    const saved = write({ hostAccessEnabled: true })
+    await settle()
+    expect(mounted!.text()).toContain('could not be checked (podman timed out)')
+    await click('Save')
+    expect(await saved).toEqual({ ok: true })
+  })
+
+  it('asks again when an agent changed while the question was open, and saves nothing over other settings', async () => {
+    agents = [uses('ada', noDefault('host', 'id-web'))]
+    const saved = write({ hostAccessEnabled: true })
+    await settle()
+    agents = [...agents, uses('eve', noDefault('host', 'id-lab'))]
+    await click('Save')
+    expect(mounted!.text()).toContain('"eve": from "lab" (docker-lab) to host')
+    expect(setSettings).not.toHaveBeenCalled()
+    stored.executionTargets = [endpoint('web')]
+    await click('Save')
+    expect(await saved).toEqual({ ok: false, error: 'The runtime’s compute settings changed in the meantime.' })
+    expect(setSettings).not.toHaveBeenCalled()
+  })
+
+  it('does not ask about settings that move nobody', async () => {
+    agents = [uses('ada', { ...noDefault('id-web'), default_target: 'id-web' })]
+    expect(await write({ hostAccessEnabled: false, policy: { idleMinutes: 5 } })).toEqual({ ok: true })
+    expect(await write({ executionTargets: [...stored.executionTargets, endpoint('new')] })).toEqual({ ok: true })
+  })
+})
+
 describe('The agent’s Compute form', () => {
   const onChange = vi.fn()
   const form = async (compute: ComputeConfig | undefined) => {
     onChange.mockReset()
     const { AgentComputeEnvironments } = await import('../../../src/renderer/components/agent/AgentComputeEnvironments')
-    mounted = mount(<AgentComputeEnvironments config={{ ...DEFAULT_AGENT_CONFIG, id: 'bob-id', compute }} targets={[]} api={api as never} machine="this computer"
+    mounted = mount(<AgentComputeEnvironments config={{ ...DEFAULT_AGENT_CONFIG, id: 'bob-id', compute }} name="Ada" targets={[]} api={api as never} machine="this computer"
       onChange={onChange} onHostPermission={() => {}} onEnableCommands={() => {}} onSettings={() => {}} />)
     await settle()
   }
@@ -251,11 +360,57 @@ describe('The agent’s Compute form', () => {
   it('choosing a workspace never adds host commands to an MCP-only grant without asking', async () => {
     await form({ enabled: false, host_access: true, allowed_targets: ['shared'], default_target: 'shared' })
     await change(field('Workspace'), 'private')
+    await click('Change default')
     expect(onChange.mock.calls[0][0]).toMatchObject({ host_access: true, allowed_targets: ['isolated'] })
     onChange.mockReset()
     await change(field('Workspace'), 'inherit')
     expect(onChange).not.toHaveBeenCalled()
     await click('Allow host access')
     expect(onChange).toHaveBeenCalledWith({ enabled: false, host_access: true })
+  })
+
+  const ask = () => mounted!.find(n => n.type === 'dialog' && textOf(n).includes('Change where commands run'))[0]
+
+  it('unticking the default asks, names both, and saves only after a yes', async () => {
+    await form({ enabled: true, allowed_targets: ['isolated', 'shared'], default_target: 'isolated' })
+    await change(checkbox('Private Podman container'), false)
+    expect(textOf(ask())).toContain('"Ada": from isolated to shared')
+    expect(onChange).not.toHaveBeenCalled()
+    await click('Change default')
+    expect(onChange.mock.calls[0][0]).toMatchObject({ allowed_targets: ['shared'], default_target: 'shared' })
+  })
+
+  it('unticking the last target beside the host saves nothing and says why', async () => {
+    stored.hostAccessEnabled = true
+    await form({ enabled: true, host_access: true, allowed_targets: ['isolated', 'host'], default_target: 'isolated' })
+    await change(checkbox('Private Podman container'), false)
+    expect(onChange).not.toHaveBeenCalled()
+    expect(textOf(mounted!.root)).toContain('Choose it under Default environment first')
+    // The panel is long: each refusal scrolls into view, the second one too.
+    const scrolled = vi.spyOn(ELEMENT_METHODS, 'scrollIntoView')
+    for (const times of [1, 2]) {
+      await change(checkbox('Private Podman container'), false)
+      expect(scrolled).toHaveBeenCalledTimes(times)
+    }
+    scrolled.mockRestore()
+  })
+
+  it('shows the IDs of missing targets cleaned and shortened, and removes the one that was clicked', async () => {
+    const ids = ['gone\u202eevomeR', 'x'.repeat(1200)]
+    await form({ enabled: true, allowed_targets: ['isolated', ...ids], default_target: 'isolated' })
+    expect(mounted!.text()).toContain('Unavailable · gone\uFFFDevomeR')
+    expect(mounted!.text()).not.toMatch(/\u202e|x{200}/)
+    const labels = mounted!.find(n => n.type === 'button' && textOf(n) === 'Remove').map(n => String(n.props['aria-label']))
+    expect(labels[0]).toBe('Remove gone\uFFFDevomeR')
+    expect(labels[1].length).toBeLessThan(200)
+    await click(labels[1])
+    expect((onChange.mock.calls[0][0] as ComputeConfig).allowed_targets).toEqual(['isolated', ids[0]])
+  })
+
+  it('a default the owner picks is saved without a second question', async () => {
+    await form({ enabled: true, allowed_targets: ['isolated', 'shared'], default_target: 'isolated' })
+    await change(mounted!.find(n => n.type === 'select' && n.props.value === 'isolated')[0], 'shared')
+    expect(ask()).toBeUndefined()
+    expect(onChange.mock.calls[0][0]).toMatchObject({ allowed_targets: ['isolated', 'shared'], default_target: 'shared' })
   })
 })

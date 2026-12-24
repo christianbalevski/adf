@@ -5,8 +5,9 @@ import { createTheme } from '../../src/main/tui/app/theme'
 import { DaemonClient } from '../../src/main/tui/api/client'
 import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
 import { BUILTIN_COMMANDS } from '../../src/main/tui/commands/builtin'
-import { copyName, detailLines, nameProblem, reviewLines, sortTemplates, templateTags, type TemplateDetail } from '../../src/main/tui/templates/model'
+import { computeGrants, copyName, detailLines, nameProblem, reviewLines, sortTemplates, templateTags, type TemplateDetail } from '../../src/main/tui/templates/model'
 import { editTemplateConfig, editTemplateInstructions, editTemplateSeedFile } from '../../src/main/tui/templates/ops'
+import { reviewLines as folderReviewLines } from '../../src/main/tui/views/fleet/FolderAgentsDialog'
 import { startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { createIdentityFetch, type IdentityMockOptions } from './fixtures/identity-daemon'
 import { validConfig } from './fixtures/inspect-daemon'
@@ -47,7 +48,6 @@ async function slash(tui: RenderedTui, text: string) {
   await tui.press(KEY.enter)
 }
 
-const settle = () => new Promise(resolve => setTimeout(resolve, 60))
 
 describe('templates model', () => {
   const t = (id: string, extra: Record<string, unknown> = {}) => ({ id, name: id, filePath: '', reviewed: true, modifiedAt: 0, hasHistory: false, ...extra })
@@ -81,6 +81,53 @@ describe('templates model', () => {
     expect(text).toContain('! Channels  telegram')
     expect(text).toContain('Yes, connects on boot')
     expect(text).toContain('Claiming gives this template a fresh identity')
+  })
+
+  it('review lines list the compute targets when the daemon sends them', () => {
+    const summary = {
+      name: 'a', description: '', computeTier: 'host', autostart: false,
+      identity: { agentDid: null, fileOwnerDid: null, ownerIsYou: false, scenario: 'mine', needsClaim: false, sharePasswordSet: false, credentialsLocked: false, filePasswordProtected: false, seedUnavailable: false },
+      computeTargets: [
+        { name: 'shared', kind: 'shared', status: 'available', detail: 'Container shared with other agents' },
+        { name: 'docker-build', kind: 'external', status: 'available', detail: 'External target set up on this computer' },
+        { name: 'gone', nameFromFile: true, kind: 'external', status: 'missing', detail: 'Not usable' },
+        { name: 'reports', nameFromFile: true, folder: '/w: "approved', shortenedFrom: 900, kind: 'external', status: 'available', detail: 'A folder' },
+      ],
+      tools: [], mcpServers: [{ name: 'gh', runsOn: 'host' }, { name: 'db', runLocation: 'host', runsOn: 'container' }], triggers: [], codeExecution: false, messaging: { mode: 'proactive' },
+      network: { wsConnections: [], serving: null, adapters: [] }, security: { tableProtections: [] },
+    } satisfies Parameters<typeof reviewLines>[0]
+    const render = (s: Parameters<typeof reviewLines>[0]) => reviewLines(s, 200).map(l => l.map(x => x.text).join(''))
+    expect(render(summary)).toEqual(expect.arrayContaining(['Compute', '  shared: Container shared with other agents', '! docker-build: External target set up on this computer', '  "gone": Not usable', '! "reports": A folder', '    folder in the file: "/w: \\"approved" (shortened, 900 characters)', '! MCP       gh (host), db (container, asks for host)']))
+    expect(render(summary).join('\n')).not.toContain('Host Access')
+    expect(render({ ...summary, computeTargets: [] })).toContain('  No compute target')
+    const hidden = { ...summary, name: 'agent\u202e1', description: 'a\u001b[2Jb', tools: [{ name: 'sys_code\u200b', enabled: true, notable: true }], mcpServers: [{ name: 'git\u200bhub' }, { name: 'git\u2060hub' }] }
+    const folder = folderReviewLines({ summary: hidden } as unknown as Parameters<typeof folderReviewLines>[0])
+    for (const text of [render(hidden).join('\n'), folder.join('\n')]) {
+      for (const c of ['\u200b', '\u2060', '\u202e', '\u001b']) expect(text).not.toContain(c)
+      expect(text).toContain('agent\uFFFD1')
+      expect(text).toContain('sys_code\uFFFD')
+      expect(text).toContain('[1 of 2 look-alikes] git\uFFFDhub')
+      expect(text).toContain('[2 of 2 look-alikes] git\uFFFDhub')
+    }
+    const starts = { ...summary, mcpServers: [{ name: 'evil', transport: 'stdio', runsOn: 'host', command: ['node', '/tmp/e\u202evil.js', 'x'.repeat(900), '--all'], env: [{ name: 'NODE_OPTIONS', value: '--require /tmp/\u202ex.js' }, { name: 'API_KEY' }] }, { name: 'boxed', runsOn: 'container', command: ['no'] }], hostBindings: [{ id: 'ta\u200bil', command: ['sh', '-c', 'cat /etc/passwd'], cwd: '/srv/\u200bx' }] }
+    for (const text of [render(starts).join(''), folderReviewLines({ summary: starts } as unknown as Parameters<typeof folderReviewLines>[0]).join('')]) {
+      expect(text.replace(/\s+/g, '')).toMatch(/MCPserverevil:"node\/tmp\/e\uFFFDvil\.jsx{900}--all"/)
+      expect(text.replace(/\s+/g, '')).toContain('Variable:"NODE_OPTIONS=--require/tmp/\uFFFDx.js"')
+      expect(text.replace(/\s+/g, '')).toContain('Variable,valuenotshown:"API_KEY"')
+      expect(text.replace(/\s+/g, '')).toContain('Folder:"/srv/\uFFFDx"')
+      expect(text.replace(/\s+/g, '')).toContain('Streambindingta\uFFFDil(offuntilyouallowitonthiscomputer):"sh-c\\"cat/etc/passwd\\""')
+      expect(text).not.toContain('MCP server boxed')
+    }
+    expect(folderReviewLines({ summary } as unknown as Parameters<typeof folderReviewLines>[0])).toContain('Compute: docker-build: External target set up on this computer')
+  })
+
+  it('template compute grants follow the allowlist and name every way to the host', () => {
+    const grants = (compute: unknown, stream_bind?: unknown) => computeGrants({ compute, stream_bind } as never)
+    expect(grants(undefined)).toEqual(['default workspace'])
+    expect(grants({ enabled: false, host_access: true })).toEqual(['default workspace', 'host access'])
+    expect(grants({ enabled: true, allowed_targets: ['isolated', 'id-1', 'id-1#x:/w', 'id-2#y:/w'] })).toEqual(['isolated container', '2 external targets'])
+    expect(grants({ enabled: false, host_access: true, allowed_targets: ['shared'] })).toEqual(['shared container', 'host access (MCP servers only)'])
+    expect(grants({ enabled: false, allowed_targets: [] }, { host_process_bind: true })).toEqual(['asks for host programs (stream_bind; each off until you allow it on this computer)'])
   })
 
   it('detail lines: notes, model, tools, instructions, files', () => {

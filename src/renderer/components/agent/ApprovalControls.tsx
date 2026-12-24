@@ -20,6 +20,8 @@ export function ApprovalControls({
   onReject,
   alwaysApproveDisabled,
   alwaysApproveDisabledReason,
+  approveBlocked,
+  onReview,
   busy,
   compact,
   dropUp,
@@ -34,6 +36,10 @@ export function ApprovalControls({
   alwaysApproveDisabled?: boolean
   /** Why "Always approve" is unavailable; shown under the disabled item. */
   alwaysApproveDisabledReason?: string
+  /** Why the call cannot be approved yet. Shown next to the buttons. */
+  approveBlocked?: string
+  /** The call is not shown whole here: instead of approving, open the view that shows it. */
+  onReview?: () => void
   /** A decision is in flight: every button is disabled. */
   busy?: boolean
   compact?: boolean
@@ -124,11 +130,23 @@ export function ApprovalControls({
 
   return (
     <span className="relative inline-flex gap-1.5" onClick={(e) => e.stopPropagation()}>
-      {/* Approve split button */}
-      <span className="inline-flex">
+      {approveBlocked && !onReview && (
+        <span className="self-center text-[10px] text-[var(--adf-ui-text-muted)]">{approveBlocked}</span>
+      )}
+      {onReview && (
         <button
           type="button"
-          disabled={busy}
+          className={`${size} px-2 font-medium rounded border border-transparent bg-[var(--adf-ui-accent)] hover:bg-[var(--adf-ui-accent-hover)] text-[var(--adf-ui-on-accent)] transition-colors inline-flex items-center`}
+          onClick={onReview}
+        >
+          Read and approve…
+        </button>
+      )}
+      {/* Approve split button */}
+      {!onReview && <span className="inline-flex">
+        <button
+          type="button"
+          disabled={busy || !!approveBlocked}
           className={`${size} px-2 font-medium rounded-l border border-transparent bg-[var(--adf-ui-accent)] hover:bg-[var(--adf-ui-accent-hover)] text-[var(--adf-ui-on-accent)] transition-colors inline-flex items-center disabled:opacity-50`}
           onClick={onApprove}
         >
@@ -137,7 +155,7 @@ export function ApprovalControls({
         <button
           ref={approveCaretRef}
           type="button"
-          disabled={busy}
+          disabled={busy || !!approveBlocked}
           aria-haspopup="menu"
           aria-expanded={menu?.which === 'approve'}
           aria-label={`More approve options for ${toolName}`}
@@ -147,7 +165,7 @@ export function ApprovalControls({
         >
           <span aria-hidden>▾</span>
         </button>
-      </span>
+      </span>}
 
       {/* Reject split button */}
       <span className="inline-flex">

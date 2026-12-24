@@ -20,7 +20,7 @@ beforeAll(() => {
 afterAll(() => rmSync(outside, { recursive: true, force: true }))
 
 /** `podman cp` out of the container leaves whatever `build` makes at the staging path. */
-async function download(build: (staging: string) => void, opts: { protection?: Record<string, string>; input?: Record<string, unknown> } = {}) {
+async function download(build: (staging: string) => void, opts: { protection?: Record<string, string>; input?: Record<string, unknown>; approve?: boolean } = {}) {
   const written: Record<string, string> = {}
   const service = { copyFromContainer: async (_from: string, staging: string) => build(staging) } as unknown as PodmanService
   const workspace = {
@@ -29,8 +29,10 @@ async function download(build: (staging: string) => void, opts: { protection?: R
     getFileProtection: (path: string) => opts.protection?.[path] ?? 'none',
     insertLog: vi.fn(),
   }
-  const result = await new FsTransferTool(service, caps as never)
-    .execute({ from: 'shared', to: 'vfs', path: 'out', ...opts.input }, workspace as never)
+  const tool = new FsTransferTool(service, caps as never)
+  const input = { from: 'shared', to: 'vfs', path: 'out', ...opts.input }
+  let result = await tool.execute(input, workspace as never)
+  if (opts.approve) result = await tool.execute({ ...input, _protection_override: result.protection?.request ?? true }, workspace as never)
   return { result, written, log: workspace.insertLog }
 }
 
@@ -68,7 +70,7 @@ describe('fs_transfer into the agent files', () => {
     expect(refused.result.isError).toBe(true)
     expect(refused.result.protection).toMatchObject({ kind: 'file_protection', target: 'out', level: 'read_only' })
     expect(refused.written).toEqual({})
-    const approved = await download(one, { protection: { out: 'read_only' }, input: { _protection_override: true } })
+    const approved = await download(one, { protection: { out: 'read_only' }, approve: true })
     expect(approved.result.isError).toBe(false)
     expect(approved.written).toEqual({ out: 'new' })
     expect(approved.log).toHaveBeenCalledWith('warn', 'protection', 'bypass', 'out', expect.stringContaining('human-approved'))
@@ -83,7 +85,7 @@ describe('fs_transfer into the agent files', () => {
   })
 
   it('does not stretch the approval of one file to a folder', async () => {
-    const { result, written } = await download(tree({ 'locked.txt': 'new' }), { protection: { 'out/locked.txt': 'read_only' }, input: { _protection_override: true } })
+    const { result, written } = await download(tree({ 'locked.txt': 'new' }), { protection: { 'out/locked.txt': 'read_only' }, approve: true })
     expect(result.isError).toBe(true)
     expect(written).toEqual({})
   })

@@ -308,6 +308,7 @@ export const CORE_HANDLERS: DaemonHandlerTable = {
           input: i.input,
           ...(i.reason !== undefined ? { reason: i.reason } : {}),
           ...(i.protection !== undefined ? { protection: i.protection } : {}),
+          ...(i.description !== undefined ? { description: i.description } : {}),
           ...(i.canAlwaysApprove !== undefined ? { canAlwaysApprove: i.canAlwaysApprove } : {}),
           ...(i.alwaysApproveBlockedReason !== undefined ? { alwaysApproveBlockedReason: i.alwaysApproveBlockedReason } : {}),
         })),

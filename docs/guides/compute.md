@@ -168,9 +168,11 @@ The same commands work in the terminal app with /compute in place of adf compute
     adf compute agent AGENT_ID workspace=private access=locked
     adf compute help
 
+Stream bindings that run a program on this computer have their own switch, independent of host access. See [Host bindings](tools.md#host-bindings).
+
 ### External containers, servers and VMs
 
-Under **Advanced → External targets**, use a local engine or a saved Docker context or Podman connection. For a server or existing VM use an SSH host profile with a trusted host key, non-interactive authentication, a POSIX shell and an absolute working directory. Local and remote describe the location relative to the runtime. A local server also requires the agent and runtime host grants. Credentials stay in its engine or SSH configuration. ADF pins the container ID unless you choose to follow the name. Changing the saved connection can redirect future commands. Grant only accounts, mounts and containers you trust. An account with administrative rights can have the same power as host access.
+Under **Advanced → External targets**, use a local engine or a saved Docker context or Podman connection. For a server or existing VM use an SSH host profile with a trusted host key, non-interactive authentication, a POSIX shell and an absolute working directory. Local and remote describe the location relative to the runtime. A local server also requires the agent and runtime host grants. Credentials stay in its engine or SSH configuration. ADF pins the container ID unless you choose to follow the name. Changing the saved connection can redirect future commands. For SSH, ADF stores only the profile name: approvals and checks do not notice edits inside `~/.ssh/config`. Grant only accounts, mounts and containers you trust. An account with administrative rights can have the same power as host access.
 
     adf compute add Build docker builder /work farm
     adf compute add Lab ssh lab-profile /work remote-vm
@@ -179,7 +181,7 @@ Under **Advanced → External targets**, use a local engine or a saved Docker co
     adf compute agent AGENT_ID access=self-managed
     adf compute targets
 
-**Locked** uses the existing compute section lock. **Self-managed** permits changes through sys_update_config subject to its tool approvals and narrower field locks. An agent can register a named working directory within an assigned endpoint by appending ID#reports:/work/reports to compute.allowed_targets. Substitute the assigned target ID found in sys_get_config. This reuses the same account and container identity. A working directory provides no additional sandboxing. Adding a new endpoint, granting host access or leaving a private workspace requires owner approval. A registration works only while its base ID stays assigned. Unassigning the endpoint or removing it from Settings revokes all its registrations. Only managed workspaces provide MCP installation, desktop and fs_transfer integration.
+**Locked** uses the existing compute section lock. **Self-managed** permits changes through sys_update_config subject to its tool approvals and narrower field locks. An agent can register a named working directory within an assigned endpoint by appending ID#reports:/work/reports to compute.allowed_targets. Substitute the assigned target ID found in sys_get_config. Its name is the endpoint's name, two dashes and the registered name: on `ssh-lab` this one is `ssh-lab--reports`. This reuses the same account and container identity. A working directory provides no additional sandboxing. Adding a target the agent could not use before, granting host access or leaving a private workspace requires owner approval. The question names every target. An ID without a registered endpoint is refused, and an approval does not cover an endpoint registered or changed after it. This also holds for the built-in targets: an agent cannot add `host` to compute.allowed_targets, or get more targets by removing the list, on its own. A registration works only while its base ID stays assigned. Unassigning the endpoint or removing it from Settings revokes all its registrations. Only managed workspaces provide MCP installation and a desktop. `fs_transfer` works with managed workspaces and with assigned external targets, including registered working directories (see [fs_transfer](#fs_transfer)).
 
 ### Host Machine
 
@@ -230,7 +232,7 @@ Compute settings are per-agent in the agent config:
 | `enabled` | `false` | Create an isolated container for this agent |
 | `browser` | `true` | Run the visible desktop (X server, Openbox, tint2, PCManFM, noVNC, managed Chromium) in the isolated container and show the Computer tab; `false` = headless-only |
 | `host_access` | `false` | Allow host machine execution |
-| `allowed_targets` | legacy defaults | Built-in names and registered external target IDs this agent may use |
+| `allowed_targets` | legacy defaults | Built-in names and registered external target IDs that `compute_exec` and `fs_transfer` may use |
 | `default_target` | first available | Environment used when `compute_exec.target` is omitted |
 | `packages.pip` | — | Python packages to install in the managed isolated container |
 
@@ -269,22 +271,49 @@ compute_exec({ command: "ls -la", target: "shared" })
 
 ### fs_transfer
 
-Transfer files between the VFS (`adf_files`) and supported managed environments. External containers are not file-transfer endpoints in this release.
+Copy a file or folder between the VFS (`adf_files`) and a compute target, or between two compute targets.
 
 ```
 fs_transfer({ from: "vfs", to: "isolated", path: "data.csv" })
 fs_transfer({ from: "shared", to: "vfs", path: "output.json" })
+fs_transfer({ from: "vfs", to: "docker-build", path: "src", save_as: "input/src" })
 ```
 
 **Parameters:**
-- `path` — file path (relative to workspace)
-- `from` / `to` — different endpoints from `'vfs'`, `'isolated'`, `'shared'`, or `'host'`
-- `path` — relative source path
-- `save_as` — optional destination path
+- `from` / `to` — two different endpoints: `vfs`, `isolated`, `shared`, `host`, or the name of an assigned external target. External names are the ones `compute_exec` uses for `target`, including registered working directories such as `docker-build--reports`.
+- `path` — source path, relative to the source's working directory
+- `save_as` — destination path, relative to the destination's working directory. Defaults to `path`.
+
+**Allowed targets.** `compute.allowed_targets` applies to `fs_transfer` as it does to `compute_exec`. A target that is not in the list is refused, and an empty list allows no target. `vfs` is always available. Without a list, the agent has the built-in targets only: `shared`, `isolated` if it has its own container, and `host` if it has host access.
+
+**Approval.** A transfer from or to an external target needs the permission that a command there needs. If `compute_exec` is disabled, the transfer is refused. If `compute_exec` is restricted, which is the default, the owner must approve the transfer, even if `fs_transfer` itself is not restricted. The question gives the name and kind of the real target as the owner set it up, the destination path and then the source path, whether the source is a file or a folder, its size, the number of files in a folder and the number of links left out. Names and paths that the agent chose are marked as such. A long path is shortened in the middle, with its length. A source on an external target is read only after approval, so its size and contents are unknown when the owner is asked. [Authorized code](authorized-code.md) may use a restricted `compute_exec` even when it is disabled, so its transfers need no approval. Transfers between `vfs` and the built-in targets follow the setting of `fs_transfer` alone.
+
+If `fs_transfer` and `compute_exec` are both restricted, one transfer with an external target asks twice: first for the tool, then for the target.
+
+An approval covers one transfer and is used once. ADF asks again, and says why, if the target or the source changed after the question. It asks at most three times about a source that keeps changing, and then refuses the transfer. A source on an external target is not checked for changes, because it was not read before the question.
+
+**Interruption.** Interrupting a transfer stops the copy, also for containers and VMs that ADF manages. Files that were already written stay at the destination.
+
+**Links.** Links and special files inside a folder are skipped, for every source and destination. The result lists the first 20 in `skipped_links`, by the path they would have had at the destination, and gives the total in `skipped_count`. Sockets can be left out of a copy from a container without being listed. A `path` that is itself a link is refused.
+
+**Read-only files.** A transfer does not overwrite a read-only file in the VFS. For a single file, the owner can approve the overwrite. If the transfer needs approval anyway, one question covers both. A folder that would overwrite one is refused as a whole and nothing is written. Authorized code can overwrite read-only files.
+
+**External targets.** These rules apply to external containers, servers and VMs:
+
+- A copy can hold up to 256 MiB and 10,000 entries. Each copy from or to an external target must finish within 120 seconds.
+- If a copy to the target fails or is interrupted, part of it can remain there. Check the destination before you retry.
+- A file does not replace a folder on the target, or a folder a file. ADF checks every path before it writes the first file, and refuses the whole copy.
+- In a copy from an external target, a path can have up to 4,096 characters and 256 levels.
+- A hard link becomes a separate file. A sparse file is copied with its full size. Both count toward the limit in full.
+- An SSH target needs `sh` and `tar`.
+- An external container must be running. ADF does not start it. A copy into it needs `sh` and `mkdir` in the container.
+- On Windows, the Podman command cannot stream a copy. ADF then runs `tar` in the container, so the container needs `tar`.
+- Files copied into a Docker container are owned by root, whatever its default user is. In a Podman container whose default user is root, they are owned by root too.
+- The working directory is not a sandbox. Paths cannot leave it by name, but a link on the target can lead to another location that the account can read or write.
 
 ## Target Resolution
 
-When `compute_exec.target` is omitted, the configured `default_target` is used. With multiple allowed environments, the agent may explicitly choose another alias. With one allowed environment, the target field is omitted from the tool schema entirely.
+When `compute_exec.target` is omitted, the configured `default_target` is used, or else the first available target. Studio and `adf compute` name the agents and ask before a settings change moves this place, and they refuse to remove a target if that would put an agent on the host. With multiple allowed environments, the agent may explicitly choose another alias. With one allowed environment, the target field is omitted from the tool schema entirely.
 
 If the selected or default target is unavailable, the tool fails closed. It never redirects a command to another container or to the host.
 

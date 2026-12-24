@@ -2,6 +2,8 @@ import { useEffect, useId, useState } from 'react'
 import type { AgentCommand } from '../../../shared/types/adf-v02.types'
 import { agentCommandsDraftFromConfig, validateAgentCommandsDraft } from './agent-commands-config'
 import { openApi } from '../../utils/runtime-api'
+import { useDraft } from '../../hooks/useDraft'
+import { stableJson } from '../../utils/edit-conflict'
 import { Tooltip } from '../common/Tooltip'
 import { Button } from '../ui'
 import { LockBadge, WarningIcon } from './config-panel-parts'
@@ -20,6 +22,9 @@ export function AgentCommandsSection({ commands, onSave, template = false }: {
 }) {
   const [draft, setDraft] = useState(() => agentCommandsDraftFromConfig(commands))
   const [dirty, setDirty] = useState(false)
+  // An added row with nothing in it is no edit.
+  const typed = (rows: typeof draft) => stableJson(rows.filter((row) => row.name || row.description || row.lambda || row.malformed !== undefined))
+  useDraft(dirty && typed(draft) !== typed(agentCommandsDraftFromConfig(commands)) ? 'commands' : null)
   const [files, setFiles] = useState<string[] | undefined>()
   const listId = useId()
   useEffect(() => {

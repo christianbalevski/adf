@@ -139,7 +139,8 @@ export interface TuiActions {
   /** "Always approve": un-restrict the tool for this agent (persistent) and approve this call. The daemon refuses protection overrides. */
   alwaysApproveTask(agentId: string, taskId: string): Promise<boolean>
   /** Approve every pending gated call (never protection overrides) of the agent, or of one loop. */
-  approveAllTasks(agentId: string, loop?: string): Promise<void>
+  /** Approve exactly these calls, one by one: what arrived after the owner read the list still asks. */
+  approveTasks(agentId: string, taskIds: string[]): Promise<void>
   /** Send an ask's answers, one per question (`null` = skipped). */
   answerAsk(agentId: string, requestId: string, answers: AskAnswer[], loop?: string): Promise<void>
   respondSuspend(agentId: string, resume: boolean): Promise<void>
@@ -848,12 +849,10 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       return !!result
     },
 
-    async approveAllTasks(agentId, loop) {
-      const result = await run('Approve all', c => c.approveAllTasks(agentId, loop))
-      if (result) {
-        const skipped = result.skippedProtection ? ` · ${result.skippedProtection} protection override${result.skippedProtection === 1 ? '' : 's'} still need${result.skippedProtection === 1 ? 's' : ''} you one by one` : ''
-        toast(`Approved ${result.approved} call${result.approved === 1 ? '' : 's'}${skipped}`, result.skippedProtection ? 'warn' : 'success', 5000)
-      }
+    async approveTasks(agentId, taskIds) {
+      let approved = 0
+      for (const id of taskIds) if (await run('Approve', c => c.resolveTask(agentId, id, { action: 'approve' }))) approved++
+      toast(`Approved ${approved} of ${taskIds.length} call${taskIds.length === 1 ? '' : 's'}`, approved < taskIds.length ? 'warn' : 'success', 5000)
       await actions.refreshHil(agentId)
     },
 

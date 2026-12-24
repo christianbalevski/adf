@@ -23,6 +23,7 @@ import { addToApp, APP_NAMES, CONNECT_APPS, isConnectApp, type AppIo, type Conne
 import { resolveDaemonUrl } from './daemon-url'
 import type { DaemonClient } from '../../shared/daemon-client/client'
 import { DaemonError } from '../../shared/daemon-client/types'
+import { shownText } from '../../shared/utils/review-text'
 import type { LoopEntry } from '../../shared/types/adf-v02.types'
 
 /** Claude Code moves a result over 50,000 characters into a file. */
@@ -74,7 +75,7 @@ export async function withAgent<T>(options: ConnectOptions, work: (agent: OpenAg
   if (info.error || !info.agentId) throw new ConnectError(info.error ?? `${filePath} is not a readable .adf file.`)
   // Its instructions reach a model that may run commands on this computer. A running agent passed the gate at its start.
   if (!info.loaded && info.reviewed !== true) {
-    throw new ConnectError(`${info.name} has not been reviewed on this computer. Review it in ADF Studio or the terminal app (adf), then try again. Accepting can move the file into your agents folder: use its new path if so.`)
+    throw new ConnectError(`${shownText(info.name)} has not been reviewed on this computer. Review it in ADF Studio or the terminal app (adf), then try again. Accepting can move the file into your agents folder: use its new path if so.`)
   }
   const { sessionId } = await client.createClientSession({ client: 'connect', version: options.version })
   try {

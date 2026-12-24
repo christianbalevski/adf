@@ -1,4 +1,4 @@
-import { useEditorTabsStore, isAgentSwitching } from '../stores/editor-tabs.store'
+import { useEditorTabsStore, finishPanelWrites, isAgentSwitching } from '../stores/editor-tabs.store'
 import { useDocumentStore } from '../stores/document.store'
 import { saveTabContent, type SaveAnswer, type SaveBase, type SaveOutcome } from './edit-conflict'
 import { openApi } from './runtime-api'
@@ -23,7 +23,7 @@ import { reportFailure } from '../stores/failure-notices.store'
 const chains = new Map<string, Promise<unknown>>()
 /** Per file: base revision → what this window's save over it produced. */
 const produced = new Map<string, Map<number | undefined, { revision?: number; content: string }>>()
-const ownerKey = (view: AgentView): string => JSON.stringify([view.runtimeId, view.filePath, view.viewGeneration])
+const ownerKey = (view: AgentView): string => JSON.stringify([view.runtimeId, view.viewGeneration])
 
 /** The base of a save of `path` scheduled now. */
 export function captureSaveBase(path: string): SaveBase {
@@ -108,10 +108,11 @@ export async function saveFileNow(path: string): Promise<boolean> {
   return outcome?.kind === 'saved'
 }
 
-/** Drain both editor debounces before main replaces its open workspace. */
+/** Finish the panels' writes and drain both editor debounces before main replaces its open workspace. */
 export async function flushEditorsBeforeNavigation(): Promise<boolean> {
   const view = captureAgentView()
   if (isAgentSwitching()) return true // another open already owns the outgoing workspace
+  await finishPanelWrites()
   for (;;) {
     const flushed = await flushEditor?.()
     if (!isCurrentAgentView(view)) return false

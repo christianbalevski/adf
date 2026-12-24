@@ -48,6 +48,7 @@ describe('fs_transfer containment', () => {
       '/workspace/reports/result.txt',
       expect.any(String),
       'adf-agent-12345678',
+      undefined,
     )
     expect(writeFileBuffer).toHaveBeenCalledTimes(1)
     expect(writeFileBuffer.mock.calls[0][0]).toBe('reports/result.txt')

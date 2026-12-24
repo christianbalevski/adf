@@ -5,9 +5,13 @@
 import { DaemonError, MAIN_LOOP, type AgentRef } from '../../api/types'
 import { transcriptKey, type AgentEntry, type ToastLevel } from '../../state/types'
 import type { TuiStore } from '../../state/store'
+import { cjs } from '../../interop'
+import * as reviewTextNs from '../../../../shared/utils/review-text'
 import { findTracked, isTrackedKey } from '../../state/tracked'
 import { agentName, describeAgent, lockedNote } from './model'
 import { refreshFleetData } from './data'
+
+const { cleanText, shownProse } = cjs(reviewTextNs)
 
 function labelOf(store: TuiStore, agentId: string): string {
   const agent = store.getState().agents[agentId]
@@ -174,14 +178,14 @@ async function reviewAndAccept(store: TuiStore, filePath: string): Promise<boole
   try {
     const info = await store.client.review(filePath)
     const s = info.summary as unknown as Record<string, unknown>
-    const bits = [s?.name, s?.description].filter(v => typeof v === 'string' && v).join(' — ')
+    const bits = [s?.name, s?.description].filter((v): v is string => typeof v === 'string' && v !== '').map(shownProse).join(' — ')
     summary = bits ? `\n${bits}` : ''
   } catch {
     // The confirm still names the file.
   }
   const ok = await store.actions.confirm({
     title: 'Review required',
-    message: `${filePath} has not been reviewed on this daemon.${summary}\nAccept the review and load it? Accepting also locks its security-sensitive settings against the agent's own edits, as Studio does.`,
+    message: `${cleanText(filePath)} has not been reviewed on this daemon.${summary}\nAccept the review and load it? Accepting also locks its security-sensitive settings against the agent's own edits, as Studio does.`,
     confirmLabel: 'Accept + load',
     danger: true,
   })

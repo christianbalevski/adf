@@ -14,6 +14,7 @@ import { useTemplatesStore } from './useTemplates'
 import { dropConfigCaches } from '../utils/config-caches'
 import { apiFor, openAgentKey } from '../utils/runtime-api'
 import { isAgentWindow } from '../utils/window-kind'
+import { agentFileMoved } from '../utils/agent-file-moved'
 import { stashUnsavedEditors } from '../utils/edit-recovery'
 import { useDocumentStore } from '../stores/document.store'
 import { useMessageQueueStore } from '../stores/message-queue.store'
@@ -161,8 +162,7 @@ function subscribe(runtime: RuntimeView): Array<() => void> {
     api.onMeshEvent((event) => applyRuntimeMeshEvent(id, event, refreshMesh)),
     // A rename on that runtime: the open agent's path and its queues follow it.
     api.onFileRenamed(({ oldPath, newPath }) => {
-      const doc = useDocumentStore.getState()
-      if (doc.runtimeId === id && doc.filePath === oldPath) doc.setFilePath(newPath)
+      agentFileMoved(oldPath, newPath, id)
       useMessageQueueStore.getState().rekey(agentKey({ runtimeId: id, filePath: oldPath }), agentKey({ runtimeId: id, filePath: newPath }))
     }),
     () => { if (meshTimer) clearTimeout(meshTimer) },

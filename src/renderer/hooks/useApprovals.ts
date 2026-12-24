@@ -49,6 +49,7 @@ export function toPendingInteractions(notifications: PendingNotification[]): Rec
       input: n.input,
       reason: n.reason,
       protection: n.protection,
+      description: n.description,
       canAlwaysApprove: n.canAlwaysApprove,
       alwaysApproveBlockedReason: n.alwaysApproveBlockedReason
     }

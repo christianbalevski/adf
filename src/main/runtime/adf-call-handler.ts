@@ -10,7 +10,8 @@ import type { LLMProvider } from '../providers/provider.interface'
 import type { LLMMessage, ContentBlock } from '../../shared/types/provider.types'
 import { getTokenUsageService } from '../services/token-usage.service'
 import type { AdfCallResult } from './code-sandbox'
-import type { ProtectionDenial } from '../../shared/types/tool.types'
+import { asksOwner, withProtectionOverride, type ProtectionDenial } from '../../shared/types/tool.types'
+import { noteHostProgramRefusal, ownerWrote } from './owner-refusals'
 import type { LlmCallEventData } from '../../shared/types/adf-event.types'
 import { callLlmWithMetadata, getAttachedLlmCallMetadata, toLlmCallEventData } from './llm-call-metadata'
 import { emitUmbilicalEvent } from './emit-umbilical'
@@ -68,6 +69,13 @@ const CODE_EXECUTION_METHODS = new Set<keyof CodeExecutionConfig>([
   'attestation_list', 'attestation_add', 'attestation_issue'
 ])
 
+/** Which approved request a run answers is the runtime's to say, never code's, authorized or not. */
+function dropApprovedRequest(args: unknown): void {
+  if (!args || typeof args !== 'object') return
+  const record = args as Record<string, unknown>
+  if (typeof record._protection_override === 'string') delete record._protection_override
+}
+
 /**
  * Routes `adf_call` requests from sandbox code to the appropriate handler:
  * tool execution, model_invoke, sys_lambda, task_resolve, or loop_inject.
@@ -115,7 +123,7 @@ export class AdfCallHandler {
   /** HIL task approval callback — signals executor to proceed with tool execution */
   /** Returns true when the executor's request was task-backed and reports the
    *  task's outcome (onTaskCompleted) itself. */
-  onHilApproved?: (taskId: string, approved: boolean, modifiedArgs?: Record<string, unknown>, feedback?: string) => boolean | void
+  onHilApproved?: (taskId: string, approved: boolean, modifiedArgs?: Record<string, unknown>, feedback?: string, byOwner?: boolean) => boolean | void
 
   /** Blocking HIL override request for protection denials hit by unauthorized code.
    *  Absent (e.g. serving runtimes without an executor) → denial returned as a plain error. */
@@ -233,6 +241,7 @@ export class AdfCallHandler {
       delete (args as Record<string, unknown>)._authorized
       delete (args as Record<string, unknown>)._protection_override
     }
+    dropApprovedRequest(args)
     // Unauthorized code may not run or schedule authorized code (sys_lambda,
     // a timer's or a WebSocket's lambda): it would borrow the owner's
     // authority at a time it chose. Here it is refused; the loop's own call,
@@ -428,27 +437,21 @@ export class AdfCallHandler {
         : args
 
       // Execute the tool
-      const result = await this.toolRegistry.executeTool(method, toolArgs, this.workspace)
+      let result = await this.toolRegistry.executeTool(method, toolArgs, this.workspace)
 
       // Protection denial from unauthorized code → blocking HIL override
       // approval (auto-denied on timeout by the executor). Approve re-executes
       // the exact (possibly human-modified) call with a one-time bypass.
-      if (result.isError && result.protection && !authorized && this.requestProtectionApproval) {
+      let asked = args
+      while (result.isError && asksOwner(result.protection, authorized) && this.requestProtectionApproval) {
         const p = result.protection
-        const decision = await this.requestProtectionApproval(method, args, p)
+        const decision = await this.requestProtectionApproval(method, asked, p)
         if (decision.approved) {
-          const baseArgs = (decision.modifiedArgs ?? (args as Record<string, unknown> | undefined)) ?? {}
-          const retry = await this.toolRegistry.executeTool(
-            method, { ...baseArgs, _protection_override: true }, this.workspace
-          )
-          if (retry.isError) {
-            this.logCall('warn', 'call_error', method, retry.content.slice(0, 200))
-            return { error: retry.content, errorCode: 'TOOL_ERROR' }
-          }
-          if (retry.endTurn) {
-            try { this.onLambdaToolEndTurn?.(method, retry.content) } catch { /* never break the call */ }
-          }
-          return { result: retry.content }
+          asked = decision.modifiedArgs ?? asked
+          result = await this.toolRegistry.executeTool(method, withProtectionOverride(asked, p), this.workspace)
+          // Only a tool that names its requests may ask again (what was approved changed).
+          if (result.protection?.request) continue
+          break
         }
         const fb = decision.feedback?.trim()
         this.logCall('warn', 'call_rejected', method, `Protection override rejected for "${p.target}"`)
@@ -489,7 +492,7 @@ export class AdfCallHandler {
    * owner authorization without depending on a lambda file context.
    */
   async resolveTask(args: unknown): Promise<AdfCallResult> {
-    return await withAuthorization(true, () => this.handleTaskResolve(args))
+    return await withAuthorization(true, () => this.handleTaskResolve(args, true))
   }
 
   /**
@@ -812,8 +815,9 @@ export class AdfCallHandler {
 
   /**
    * Handle task_resolve — approve, deny, or modify an intercepted task.
+   * `byOwner`: the owner answers through the daemon, not code of the agent.
    */
-  private async handleTaskResolve(args: unknown): Promise<AdfCallResult> {
+  private async handleTaskResolve(args: unknown, byOwner = false): Promise<AdfCallResult> {
     const input = args as {
       task_id?: string
       action?: 'approve' | 'deny' | 'pending_approval'
@@ -821,6 +825,8 @@ export class AdfCallHandler {
       modified_args?: Record<string, unknown>
       requires_authorization?: boolean
     }
+
+    dropApprovedRequest(input.modified_args)
 
     if (!input.task_id || typeof input.task_id !== 'string') {
       return { error: 'task_resolve requires a "task_id" string parameter', errorCode: 'INVALID_INPUT' }
@@ -857,12 +863,21 @@ export class AdfCallHandler {
       }
     }
 
+    const protection = task.approval_meta?.protection as ProtectionDenial | undefined
+    if (input.action === 'approve' && protection?.kind === 'host_process' && !byOwner) {
+      this.logCall('warn', 'call_rejected', 'task_resolve', `Task "${input.task_id}" starts a host process; only the owner can approve it`)
+      return {
+        error: `Task "${input.task_id}" starts a program on the owner's computer. Only the owner can approve it, not code.`,
+        errorCode: 'OWNER_APPROVAL_REQUIRED'
+      }
+    }
+
     switch (input.action) {
       case 'approve': {
         // Executor-managed tasks (HIL): signal the executor to proceed — it executes the tool itself
         if (task.executor_managed) {
           this.workspace.updateTaskStatus(input.task_id, 'running')
-          this.onHilApproved?.(input.task_id, true, input.modified_args)
+          this.onHilApproved?.(input.task_id, true, input.modified_args, undefined, byOwner)
           return { result: JSON.stringify({ task_id: input.task_id, status: 'approved' }) }
         }
 
@@ -874,10 +889,15 @@ export class AdfCallHandler {
         let toolArgs = input.modified_args ?? storedArgs
         if (hadProtection && toolArgs != null && typeof toolArgs === 'object') {
           const { __protection: _pp, ...rest } = toolArgs as Record<string, unknown>
-          toolArgs = { ...rest, _protection_override: true }
+          toolArgs = withProtectionOverride(rest, storedArgs.__protection as ProtectionDenial | undefined)
         }
-        await runTask(this.workspace, input.task_id, task.tool, (...a) => this.onTaskCompleted?.(...a),
-          (signal) => this.toolRegistry.executeTool(task.tool, toolArgs, this.workspace, { signal, taskId: input.task_id }))
+        await runTask(this.workspace, task.id, task.tool, (...a) => this.onTaskCompleted?.(...a), async (signal) => {
+          const result = await this.toolRegistry.executeTool(task.tool, toolArgs, this.workspace, { signal, taskId: task.id })
+          // What was approved changed, or the runtime restarted since: ask again.
+          if (!hadProtection || !result.isError || !result.protection?.request) return result
+          this.parkForOverride(task.id, toolArgs, result.protection)
+          return null
+        })
         const done = this.workspace.getTask(input.task_id)
         const status = done?.status ?? 'cancelled'
         return { result: JSON.stringify({
@@ -887,6 +907,11 @@ export class AdfCallHandler {
       }
       case 'deny': {
         const reason = input.reason ?? 'Denied'
+        // The owner's no, or that of code the owner authorized to answer; not an agent that withdraws its own call.
+        const ownerText = byOwner && !!input.reason?.trim()
+        // An executor-managed one says so itself.
+        if (ownerText && !task.executor_managed) ownerWrote(this.config.id, 'feedback')
+        if (byOwner || this.effectiveAuthorization()) noteHostProgramRefusal(this.config.id, protection, ownerText)
         this.workspace.updateTaskStatus(input.task_id, 'denied', undefined, reason)
         // Executor-managed: signal the executor to reject. The reason rides
         // along as feedback so the agent sees WHY in the in-band tool error,
@@ -894,7 +919,7 @@ export class AdfCallHandler {
         // A task-backed request (_async on a restricted tool) reports its own
         // outcome from the executor; reporting it here too would wake twice.
         const reported = task.executor_managed
-          ? this.onHilApproved?.(input.task_id, false, undefined, input.reason) === true
+          ? this.onHilApproved?.(input.task_id, false, undefined, input.reason, byOwner) === true
           : false
         if (!reported) this.onTaskCompleted?.(input.task_id, task.tool, 'denied', undefined, reason)
         return { result: JSON.stringify({ task_id: input.task_id, status: 'denied', reason }) }
@@ -1321,20 +1346,28 @@ export class AdfCallHandler {
       const result = await this.toolRegistry.executeTool(method, toolArgs, this.workspace, { signal, taskId })
 
       // Protection denial from unauthorized code → park the task as a pending
-      // override approval instead of failing. The __protection marker in the
-      // stored args tells the deferred-approve branch of handleTaskResolve to
-      // inject the one-time bypass; requires_authorization stops the same
-      // unauthorized code from approving its own override.
-      if (result.isError && result.protection && !authorized) {
-        const stored = { ...((args as Record<string, unknown> | undefined) ?? {}), __protection: result.protection }
-        this.workspace.updateTaskArgs(taskId, JSON.stringify(stored))
-        this.workspace.setTaskApprovalMeta(taskId, JSON.stringify({ reason: 'protection', protection: result.protection }))
-        this.workspace.setTaskRequiresAuthorization(taskId, true)
-        this.workspace.updateTaskStatus(taskId, 'pending_approval')
+      // override approval instead of failing.
+      if (result.isError && asksOwner(result.protection, authorized)) {
+        this.parkForOverride(taskId, args, result.protection)
         return null
       }
       return result
     })
+  }
+
+  /**
+   * The __protection marker in the stored args tells the deferred-approve
+   * branch of handleTaskResolve to inject the one-time bypass;
+   * requires_authorization stops the same unauthorized code from approving its
+   * own override.
+   */
+  private parkForOverride(taskId: string, args: unknown, protection: ProtectionDenial): void {
+    const { _protection_override: _used, ...rest } = (args ?? {}) as Record<string, unknown>
+    const stored = { ...rest, __protection: protection }
+    this.workspace.updateTaskArgs(taskId, JSON.stringify(stored))
+    this.workspace.setTaskApprovalMeta(taskId, JSON.stringify({ reason: 'protection', protection }))
+    this.workspace.setTaskRequiresAuthorization(taskId, true)
+    this.workspace.updateTaskStatus(taskId, 'pending_approval')
   }
 
   /** Get the list of enabled tool names for proxy fast-fail */

@@ -12,6 +12,7 @@ import { restorePendingApproval, restorePendingAsk, type RestorableApproval, typ
 import { reportFileOperationError } from '../utils/file-operation-errors'
 import { confirmDiscardConflicts } from '../utils/edit-conflict'
 import { closeAgentWindow, isAgentWindow, openAgentWindow, windowRuntime } from '../utils/window-kind'
+import { letWindowUnload } from './useDraft'
 import { apiFor, openApi, windowAgentKey } from '../utils/runtime-api'
 import { selectBackgroundAgents } from '../stores/background-agents.store'
 import { agentKey } from '../../shared/types/agent-ref'
@@ -142,6 +143,7 @@ function applyReattach(startResult: Awaited<ReturnType<typeof window.adfApi.reat
         {
           reason: approval.reason,
           protection: approval.protection,
+          description: approval.description,
           canAlwaysApprove: approval.canAlwaysApprove,
           alwaysApproveBlockedReason: approval.alwaysApproveBlockedReason
         }
@@ -674,6 +676,7 @@ export function useAdfFile() {
     // An agent window shows one agent: closing it (Close Agent, a cancelled password,
     // owner or review dialog) closes the window. Its queued messages go to the main window.
     if (isAgentWindow) {
+      letWindowUnload()
       closeAgentWindow()
       return
     }

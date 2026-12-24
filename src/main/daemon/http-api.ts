@@ -66,6 +66,7 @@ import { parseBaseRevision } from '../runtime/resource-revisions'
 import { FILE_BATCH_BODY_LIMIT } from '../runtime/file-batch'
 import { acceptAgentReview, checkAgentReview, ReviewError } from './review-ops'
 import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE } from './provider-key-vault'
+import { HOST_BINDING_GRANTS_KEY } from '../services/host-binding-grants'
 import { SECRET_STORAGE_POLICY_KEY, SETTINGS_SECRET_KEYS, isSecretSettingsKey } from '../services/secret-storage-policy'
 import { decodeArchiveCursor } from '../adf/archived-loop-page'
 
@@ -652,6 +653,8 @@ interface ReviewAcceptBody {
 // code calls the settings store directly and is unaffected.
 const SETTINGS_WRITE_DENY_KEYS = [
   ...SETTINGS_SECRET_KEYS,
+  // Changed only through /host-bindings, which checks and pins the binding.
+  HOST_BINDING_GRANTS_KEY,
   // How Studio stores those secrets: the user's own choice in Studio, never set over HTTP.
   SECRET_STORAGE_POLICY_KEY,
   'trustedDaemonEncKeys',
@@ -736,7 +739,7 @@ function restoreRedactedProviderKeys(incoming: unknown, existing: unknown): { va
 function redactSettings(all: Record<string, unknown> | null, store: DaemonSettingsStore | undefined): Record<string, unknown> | null {
   if (!all) return all
   const redacted = { ...all }
-  for (const key of Object.keys(redacted)) if (isSecretSettingsKey(key)) delete redacted[key]
+  for (const key of Object.keys(redacted)) if (isSecretSettingsKey(key) || key === HOST_BINDING_GRANTS_KEY) delete redacted[key]
   if ('providers' in redacted) redacted.providers = redactProviders(redacted.providers, store)
   return redacted
 }
@@ -920,7 +923,7 @@ export function createDaemonHttpApi(
 
   server.get<{ Params: SettingsKeyParams }>('/settings/:key', async (request, reply) => {
     if (!opts.settingsStore) return unavailable(reply, 'Settings store is not configured.')
-    if (isSecretSettingsKey(request.params.key)) {
+    if (isSecretSettingsKey(request.params.key) || request.params.key === HOST_BINDING_GRANTS_KEY) {
       return { key: request.params.key, value: null }
     }
     const value = opts.settingsStore.get(request.params.key) ?? null
@@ -976,7 +979,7 @@ export function createDaemonHttpApi(
     for (const a of [...runtime.listAgents(), ...runtime.listOpenDocuments().filter(d => !d.needsPassword).map(d => ({ id: d.agentId, filePath: d.filePath }))]) {
       if (!agents.has(a.id)) agents.set(a.id, computeAgent(runtime.getAgentConfig(a.id).config, a.filePath))
     }
-    return { containers, agents: await includeTrackedAgents([...agents.values()], opts.settingsStore), policy: activePolicy() }
+    return { containers, ...await includeTrackedAgents([...agents.values()], runtime.listOpenDocuments().filter(d => d.needsPassword && !agents.has(d.agentId)).map(d => d.filePath), opts.settingsStore), policy: activePolicy() }
   })
 
   server.post('/compute/start', async (request, reply) => {

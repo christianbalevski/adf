@@ -8,17 +8,18 @@ import { createContext, type ReactNode } from 'react'
 import createReconciler from 'react-reconciler'
 import { DefaultEventPriority, LegacyRoot, NoEventPriority } from 'react-reconciler/constants.js'
 
-export interface HostNode { type: string; props: Record<string, unknown>; children: HostNode[]; text?: string; parent?: HostNode }
+export interface HostNode { type: string; props: Record<string, unknown>; children: HostNode[]; text?: string; parent?: HostNode; /** The props it was created with: what an uncontrolled field shows. */ initial?: Record<string, unknown> }
 
-const append = (parent: HostNode, child: HostNode) => { child.parent = parent; parent.children.push(child) }
 const remove = (parent: HostNode, child: HostNode) => { parent.children = parent.children.filter((c) => c !== child) }
+// As in the DOM, appending a child that is already there moves it to the end.
+const append = (parent: HostNode, child: HostNode) => { remove(parent, child); child.parent = parent; parent.children.push(child) }
 const before = (parent: HostNode, child: HostNode, anchor: HostNode) => {
   remove(parent, child)
   child.parent = parent
   parent.children.splice(Math.max(0, parent.children.indexOf(anchor)), 0, child)
 }
 let priority = NoEventPriority
-const ELEMENT_METHODS = { focus() {}, setAttribute() {}, blur() {}, close() {}, showModal() {}, scrollIntoView() {}, addEventListener() {}, removeEventListener() {} }
+export const ELEMENT_METHODS = { focus() {}, querySelector(): unknown { return null }, setAttribute() {}, blur() {}, close() {}, showModal() {}, scrollIntoView() {}, addEventListener() {}, removeEventListener() {} }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const reconciler = (createReconciler as any)({
@@ -30,7 +31,7 @@ const reconciler = (createReconciler as any)({
   clearContainer: () => false,
   shouldSetTextContent: () => false,
   // Element methods components call on refs (a <dialog>'s showModal/close, focus): no-ops here.
-  createInstance: (type: string, props: Record<string, unknown>): HostNode => Object.assign({ type, props, children: [] }, ELEMENT_METHODS),
+  createInstance: (type: string, props: Record<string, unknown>): HostNode => Object.assign({ type, props, children: [], initial: props }, ELEMENT_METHODS),
   createTextInstance: (text: string): HostNode => ({ type: '#text', props: {}, children: [], text }),
   resetTextContent: () => {},
   hideTextInstance: () => {},
