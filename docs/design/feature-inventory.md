@@ -526,13 +526,13 @@ Grouped by area, then category.
 - **yaml 2.6.0** — Parse/stringify YAML.
 - **date-fns 4.1.0** — Date/time manipulation and formatting.
 - **jimp 1.6.0** — Image processing (resize, crop, rotate, filters).
-- **Stdlib install** — Auto-installed to `~/.adf-studio/sandbox-stdlib/` on first launch, managed by `SandboxStdlibService`.
+- **Stdlib install** — Auto-installed to `sandbox-stdlib/` in ADF Studio's app-data folder on first launch, managed by `SandboxStdlibService`.
 
 ### Package Management System
 - **Three-tier resolution** — Standard library → runtime packages (Settings > Packages, instance-wide) → agent packages (`npm_install`, per-agent).
 - **Native addon rejection** — Packages with native addons (better-sqlite3, sharp) detected and blocked at install.
 - **WASM auto-init** — Packages exporting `initWasm()` (e.g. `@resvg/resvg-wasm`) auto-initialized on import.
-- **Shared install directory** — `~/.adf-studio/sandbox-packages/`; multiple agents sharing a package share one install.
+- **Shared install directory** — `sandbox-packages/` in ADF Studio's app-data folder; multiple agents sharing a package share one install.
 - **SandboxPackagesService** — Flat shared `node_modules`, per-agent import allowlist via `code_execution.packages`, 50MB/200MB/50-pkg limits.
 - **Promote** — Agents can promote their own installed package to instance-wide runtime scope.
 
@@ -866,7 +866,7 @@ Grouped by area, then category.
 - **`deprecated` / `advisory` registry flags** — deprecated entries stay resolvable but hidden from quick-add; advisory carries a security warning to relay.
 - **Custom server / Remote HTTP server** entry points alongside curated cards.
 - **Connect verification** — runs the real connect pipeline, shows discovered tool count or verbatim server error; unconnected servers show "Not verified".
-- **Managed package install** — npm/pypi packages download in background to `~/.adf-studio/mcp-servers/<package>/`.
+- **Managed package install** — npm/pypi packages download in background to `mcp-servers/<package>/` in ADF Studio's app-data folder.
 - **Per-server Configure / Reconnect / Re-authorize / Logs / Remove** row actions.
 - **Available to agents toggle** — lets `mcp_install` attach a Settings-registered server; default on for container/remote, off for host.
 - **Attach-over-reinstall** — `mcp_install` matching a registered name/package attaches existing config instead of installing fresh.
@@ -1336,7 +1336,7 @@ Grouped by area, then category.
 
 ### Settings — Packages / Compute / Containers
 
-- **Sandbox packages manager** — shared runtime packages installed to `~/.adf-studio/sandbox-packages/`.
+- **Sandbox packages manager** — shared runtime packages installed to `sandbox-packages/` in ADF Studio's app-data folder.
 - **Promote** — agents can promote their own packages to the shared store.
 - **Container list & detail view** — shared/isolated/external container status and phase.
 - **Container destroy dialog** — confirms rebuild vs remove, warns about interrupted active agents.
