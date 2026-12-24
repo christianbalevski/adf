@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { activePolicy, loadComputePolicy } from '../../../src/main/services/compute-policy'
+import { firecrackerImage } from '../../../src/main/services/firecracker'
 import { computeAgent } from '../../../src/main/services/compute-inventory'
 import { PodmanService } from '../../../src/main/services/podman.service'
 import { shouldIsolate, shouldContainerize } from '../../../src/main/services/container-routing'
@@ -17,7 +18,7 @@ const agent = { id: 'a', name: 'A', compute: { enabled: false } } as AgentConfig
 const target = { id: 'endpoint', kind: 'remote-vm', engine: 'ssh', connection: 'lab', name: 'Lab', workdir: '/home/user' } as const
 const settings = { executionTargets: [target] }
 
-afterEach(() => { vi.unstubAllEnvs(); loadComputePolicy({}) })
+afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); loadComputePolicy({}) })
 
 describe('runtime compute policy', () => {
   it('keeps shared as the default and aligns the workspace, MCP and commands after opting in', () => {
@@ -37,7 +38,28 @@ describe('runtime compute policy', () => {
   })
 
   it('does not activate a VM with a mutable image reference', () => {
-    expect(() => loadComputePolicy({ policy: { backend: 'vm', vmImage: 'latest' } })).toThrow('image ID')
+    vi.spyOn(console, 'error').mockImplementation(() => {})
+    loadComputePolicy({ policy: { backend: 'vm', vmImage: 'latest' } })
+    // Still a VM, so the agent cannot start instead of moving to Podman.
+    expect(activePolicy()).toMatchObject({ backend: 'vm', vmImage: '' })
+    expect(() => firecrackerImage()).toThrow('image ID')
+  })
+
+  it('starts with an invalid saved policy, keeps its valid fields and says what it ignored', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {})
+    loadComputePolicy({ policy: { workspace: 'private', warm: 99, idleMinutes: 30, vmMonitor: 'future', vmAgents: ['a', 7], containerAgents: ['a', 'b'] } })
+    expect(activePolicy()).toMatchObject({ workspace: 'private', warm: 0, idleMinutes: 30, vmMonitor: 'firecracker', vmAgents: ['a'], containerAgents: ['b'] })
+    expect(String(error.mock.calls[0])).toMatch(/warm.*vmMonitor|vmMonitor.*warm/)
+    for (const policy of [{ workspace: 'shraed' }, { workspace: null }, 'shared', ['shared']]) {
+      loadComputePolicy({ policy })
+      expect(activePolicy().workspace).toBe('private')
+    }
+    error.mockClear()
+    for (const compute of [undefined, null, {}, { policy: null }, { policy: { workspace: 'shared' } }]) {
+      loadComputePolicy(compute)
+      expect(activePolicy().workspace).toBe('shared')
+    }
+    expect(error).not.toHaveBeenCalled()
   })
 
   it('includes a single shared environment, all assignments, and unassigned endpoints', () => {
@@ -79,12 +101,25 @@ describe('runtime compute policy', () => {
 describe('registered connections', () => {
   it('executes a named workdir through the assigned endpoint and revokes it with that endpoint', () => {
     const id = 'endpoint#reports:/work/reports'
-    const config = { enabled: false, allowed_targets: ['shared', id], default_target: id }
+    const config = { enabled: false, allowed_targets: ['shared', 'endpoint', id], default_target: id }
     const resolved = resolveAgentComputeTargetSelection(settings, config)
     expect(resolved.externalTargets.reports).toMatchObject({ workdir: '/work/reports', connection: 'lab' })
     expect(resolved.defaultTarget).toBe('reports')
     const revoked = resolveAgentComputeTargetSelection({}, config)
     expect(() => resolveTarget(undefined, { ...revoked, hasShared: true } as never)).toThrow('unavailable')
+  })
+
+  it('ends a registration when its endpoint is unassigned, for that agent alone', () => {
+    const id = 'endpoint#reports:/work/reports'
+    const compute = { enabled: false, allowed_targets: ['shared', id] }
+    const selection = resolveAgentComputeTargetSelection(settings, compute)
+    expect(selection.externalTargets.reports).toBeUndefined()
+    expect(() => resolveTarget('reports', { ...selection, hasShared: true } as never)).toThrow('not available')
+    const unassigned = computeAgent({ ...agent, compute })
+    const assigned = computeAgent({ ...agent, id: 'b', name: 'B', compute: { enabled: false, allowed_targets: ['endpoint', id] } })
+    expect(environmentRows({ agents: [unassigned], containers: [] }, [target])).toHaveLength(1)
+    const row = environmentRows({ agents: [unassigned, assigned], containers: [] }, [target]).find(r => r.id === id)
+    expect(row?.assigned.map(a => a.name)).toEqual(['B'])
   })
 
   it('never treats a saved connection as a CLI option or an inline URL', () => {

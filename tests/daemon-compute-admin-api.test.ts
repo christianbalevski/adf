@@ -2,6 +2,7 @@
 // is constructed and no container is touched.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDaemonHttpApi, type DaemonHttpApiOptions } from '../src/main/daemon/http-api'
+import { FileSettingsStore } from '../src/main/daemon/file-settings-store'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
 import { getComputeBrowserInfo } from '../src/main/services/compute-browser-info'
 
@@ -57,6 +58,26 @@ describe('compute gap routes', () => {
     expect((await server.inject({ method: 'POST', url: '/compute/execution-targets/test', payload: target })).json()).toEqual({ success: true, engine: 'docker', version: '27.0' })
     expect(probe).toHaveBeenCalledWith(target)
   })
+})
+
+it('answers 400 to an invalid compute policy, on PUT and PATCH, and changes nothing', async () => {
+  const store = new FileSettingsStore()
+  const server = setup({ computeService: fakeCompute(), settingsStore: store })
+  store.set('compute', { policy: { workspace: 'private', idleMinutes: 30 } })
+  const before = JSON.stringify(store.getAll())
+  const seal = vi.spyOn(store as unknown as { sealProviderKeys(value: unknown): unknown }, 'sealProviderKeys')
+  for (const policy of [{ warm: 99 }, 'shared', []]) {
+    const put = await server.inject({ method: 'PUT', url: '/settings/compute', payload: { value: { policy } } })
+    const patch = await server.inject({ method: 'PATCH', url: '/settings', payload: { theme: 'zz', providers: [], compute: { policy } } })
+    for (const response of [put, patch]) {
+      expect(response.statusCode).toBe(400)
+      expect(response.json().code).toBe('invalid_setting')
+    }
+  }
+  expect(JSON.stringify(store.getAll())).toBe(before)
+  expect(seal).not.toHaveBeenCalled()
+  expect((await server.inject({ method: 'PUT', url: '/settings/compute', payload: { value: { policy: { warm: 1 } } } })).statusCode).toBe(200)
+  expect(store.get('compute')).toMatchObject({ policy: { workspace: 'private', idleMinutes: 30, warm: 1 } })
 })
 
 describe('Studio and terminal inventory', () => {
@@ -122,6 +143,12 @@ it('round trips an agent assignment through the terminal and daemon config revis
   await expect(runCompute(['agent', ref.id, 'host=on'], request)).rejects.toThrow('--yes')
   await runCompute(['agent', ref.id, 'access=self-managed', 'desktop=off'], request)
   expect(runtime.getAgentConfig(ref.id).config.compute?.browser).toBe(false)
+  // Choosing a registered directory assigns the endpoint it needs.
+  await runCompute(['agent', ref.id, 'targets=shared,target-stable'], request)
+  const assigned = runtime.getAgentConfig(ref.id)
+  await runtime.setAgentConfig(ref.id, { ...assigned.config, compute: { enabled: false, allowed_targets: ['target-stable', 'target-stable#logs:/logs'] } }, { baseRevision: assigned.revision })
+  await runCompute(['agent', ref.id, 'targets=shared,logs'], request)
+  expect(runtime.getAgentConfig(ref.id).config.compute?.allowed_targets).toEqual(['shared', 'target-stable', 'target-stable#logs:/logs'])
 
   // The private MCP workspace and a host grant can exist independently of command routing.
   const prior = runtime.getAgentConfig(ref.id)

@@ -4,7 +4,7 @@ import type { AgentConfig, ComputeConfig } from '../../../shared/types/adf-v02.t
 import type { ContainerPhaseEvent, ContainerSummary, ExecutionTarget, PodmanAvailability } from '../../../shared/types/compute.types'
 import { externalNetwork, guestNetwork, podmanNetwork } from '../../../shared/utils/compute-inventory'
 import { POLICY_DEFAULTS, commandTargets, inheritsWorkspace, privateWorkspace, routesHost, usesVm, withWorkspace } from '../../../shared/utils/compute-policy'
-import { assignedTargets, resolveExecutionTargetAliases, targetEndpoint } from '../../../shared/utils/compute-targets'
+import { assignedTargets, resolveExecutionTargetAliases, targetEndpoint, targetRegistration } from '../../../shared/utils/compute-targets'
 import { HOST_ACCESS_CONFIRM, useConfirm } from '../common/ConfirmDialog'
 import { InfoHint } from '../common/DocsLink'
 import { writeSettings } from '../settings/settings-save'
@@ -61,6 +61,11 @@ export function environmentStatus(id: string, allowed: boolean, agentId: string,
 export function withAllowedEnvironments(compute: ComputeConfig | undefined, next: string[], defaultTarget: string): ComputeConfig {
   const { target: _legacyTarget, ...current } = compute ?? { enabled: false }
   return { ...current, enabled: next.includes('isolated'), host_access: next.includes('host'), allowed_targets: next, default_target: next.includes(defaultTarget) ? defaultTarget : next[0] }
+}
+
+/** Unticking an endpoint also removes the working directories registered on it. */
+export function withoutEnvironment(allowed: string[], id: string): string[] {
+  return allowed.filter(other => other !== id && targetRegistration(other)?.base !== id)
 }
 
 /** The existing Compute form, with runtime status alongside its permission controls. */
@@ -200,8 +205,8 @@ export function AgentComputeEnvironments({ config, targets, api, machine, templa
     return <div key={option.id} className="rounded px-1 py-1 hover:bg-neutral-100 dark:hover:bg-neutral-800">
       <div className="flex items-start gap-2">
         <label className="flex min-w-0 flex-1 items-start gap-2">
-          <input type="checkbox" checked={checked} disabled={(checked && allowed.length === 1) || (pending && option.id !== 'host')}
-            onChange={(e) => updateAllowed(e.target.checked ? [...allowed, option.id] : allowed.filter((id) => id !== option.id))}
+          <input type="checkbox" checked={checked} disabled={(checked && withoutEnvironment(allowed, option.id).length === 0) || (pending && option.id !== 'host')}
+            onChange={(e) => updateAllowed(e.target.checked ? [...allowed, option.id] : withoutEnvironment(allowed, option.id))}
             className="mt-0.5 rounded text-blue-500" />
           <span className="min-w-0">
             <span className="block text-xs text-neutral-700 dark:text-neutral-300">{option.label}</span>

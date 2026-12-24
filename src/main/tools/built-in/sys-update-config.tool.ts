@@ -1,4 +1,7 @@
 import { targetRegistration } from '../../../shared/utils/compute-targets'
+import { privateWorkspace } from '../../../shared/utils/compute-policy'
+import { UNSAFE_KEYS, findUnsafeKey } from '../../../shared/utils/unsafe-keys'
+import { activePolicy } from '../../services/compute-policy'
 import { BUILT_IN_COMPUTE_TARGETS } from '../../../shared/types/compute.types'
 import { parseLambdaRef } from '../../../shared/utils/agent-commands'
 import { z } from 'zod'
@@ -216,6 +219,11 @@ export class SysUpdateConfigTool implements Tool {
       const action = parsed.data.action ?? 'set'
       const segments = this.parsePath(path)
 
+      // Before anything walks the path: these keys would write to a prototype
+      // shared by every agent, past the locks and the rollback below.
+      const unsafe = segments.map(String).find(seg => UNSAFE_KEYS.has(seg)) ?? findUnsafeKey(value)
+      if (unsafe) return this.err(`'${unsafe}' cannot be used in a configuration path or value.`)
+
       if (!isAuthorized && segments[0] === 'commands' && segments[segments.length - 1] === 'locked' && value === true) {
         return this.err('Only the owner can lock a command.')
       }
@@ -308,18 +316,29 @@ export class SysUpdateConfigTool implements Tool {
       // Check the resulting grant, including parent replacements and array
       // operations. A tool approval is not an owner grant for a new endpoint.
       if (segments[0] === 'compute') {
-        const bases = (c: AgentConfig['compute']) => (c?.allowed_targets ?? (c?.target ? [c.target] : []))
-          .map(id => targetRegistration(id)?.base ?? id)
-        const before = new Set<string>([...BUILT_IN_COMPUTE_TARGETS, ...bases(snapshot.compute)])
-        const added = bases(config.compute).find(id => !before.has(id))
+        const ids = (c: AgentConfig['compute']) => c?.allowed_targets ?? (c?.target ? [c.target] : [])
+        // Exact IDs: a leftover registration does not carry its endpoint's grant.
+        const before = new Set<string>([...BUILT_IN_COMPUTE_TARGETS, ...ids(snapshot.compute)])
+        const added = [...new Set(ids(config.compute))]
+          .filter(id => !before.has(id) && !before.has(targetRegistration(id)?.base ?? id))
         const host = config.compute?.host_access && !snapshot.compute?.host_access
-        if (added || host) {
-          const target = host ? 'compute.host_access' : 'compute.allowed_targets'
-          const message = host ? 'Only the owner can grant host access.' : 'Ask the owner to assign this endpoint in Agent > Compute.'
-          lockViolation = { message, target, level: 'locked_fields' }
+        // Outside a private workspace, MCP servers can run on the host (mcpOnHost).
+        const policy = activePolicy()
+        const leaves = privateWorkspace(snapshot.compute, policy) && !privateWorkspace(config.compute, policy)
+        // Name every part of the grant: approving it applies the whole change.
+        const grants = [
+          host && { target: 'compute.host_access', message: 'Only the owner can grant host access.',
+            description: 'Allow commands and MCP servers on the runtime host' },
+          added.length > 0 && { target: 'compute.allowed_targets', message: 'Ask the owner to assign this endpoint in Agent > Compute.',
+            description: `Grant access to compute target${added.length > 1 ? 's' : ''} ${added.map(id => JSON.stringify(id)).join(', ')}` },
+          leaves && { target: 'compute.enabled', message: 'Only the owner can move this agent out of its private workspace. Set compute.enabled to true to keep it.',
+            description: 'Leave the private workspace. MCP servers move to the shared container, or to the runtime host if its settings allow' },
+        ].filter(grant => !!grant)
+        if (grants.length > 0) {
+          lockViolation = { message: grants.map(g => g.message).join(' '), target: grants[0].target, level: 'locked_fields' }
           if (!isOverride) {
             restoreConfig(config, snapshot)
-            return this.errProtected(lockViolation, host ? 'Allow commands and MCP servers on the runtime host' : 'Grant access to compute target ' + added)
+            return this.errProtected(lockViolation, grants.map(g => g.description).join('; '))
           }
         }
       }

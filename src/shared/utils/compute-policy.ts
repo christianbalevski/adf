@@ -22,9 +22,36 @@ export function validatePolicy(policy: ComputePolicy): string | undefined {
     if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string' || !id.trim())) return 'Use a list of agent IDs.'
   }
   if (policy.vmAgents.some(id => policy.containerAgents.includes(id))) return 'Choose only one backend per agent.'
+  if (typeof policy.vmImage !== 'string') return 'Enter the full 64-character local VM supervisor image ID.'
   if ((policy.vmImage || policy.backend === 'vm' || policy.vmAgents.length) && !/^(sha256:)?[a-f0-9]{64}$/.test(policy.vmImage)) {
     return 'Enter the full 64-character local VM supervisor image ID.'
   }
+}
+
+/** A usable policy from a saved one: valid fields stay, each invalid one takes
+ * a safe value and is listed. An unreadable workspace becomes private. A VM
+ * without a valid image stays a VM, so its start fails instead of moving to Podman. */
+export function repairPolicy(saved: unknown): { policy: ComputePolicy; problems: string[] } {
+  const policy: ComputePolicy = { ...POLICY_DEFAULTS }
+  if (saved === undefined || saved === null) return { policy, problems: [] }
+  if (typeof saved !== 'object' || Array.isArray(saved)) return { policy: { ...policy, workspace: 'private' }, problems: ['policy is not an object'] }
+  const problems: string[] = []
+  const probe: ComputePolicy = { ...POLICY_DEFAULTS, vmImage: '0'.repeat(64) }
+  for (const [key, value] of Object.entries(saved)) {
+    if (!Object.hasOwn(POLICY_DEFAULTS, key) || value === undefined) continue
+    const error = validatePolicy({ ...probe, [key]: value })
+    if (!error) { Object.assign(policy, { [key]: value }); continue }
+    problems.push(key + ': ' + error)
+    if (key === 'workspace') policy.workspace = 'private'
+    if ((key === 'vmAgents' || key === 'containerAgents') && Array.isArray(value)) {
+      policy[key] = value.filter(id => typeof id === 'string' && id.trim())
+    }
+  }
+  if (policy.vmAgents.some(id => policy.containerAgents.includes(id))) {
+    problems.push('containerAgents: Choose only one backend per agent.')
+    policy.containerAgents = policy.containerAgents.filter(id => !policy.vmAgents.includes(id))
+  }
+  return { policy, problems }
 }
 
 export function inheritsWorkspace(c?: ComputeConfig): boolean {

@@ -2,6 +2,7 @@ import { computeAgent, includeTrackedAgents } from '../services/compute-inventor
 import { activePolicy } from '../services/compute-policy'
 // Imported, not read from disk: bundles (the npm package) carry it inline.
 import { CHAT_BODY_LIMIT_BYTES } from '../../shared/constants/chat-limits'
+import { InvalidSettingError } from '../../shared/utils/settings-migrations'
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
@@ -882,6 +883,7 @@ export function createDaemonHttpApi(
       opts.settingsStore.update(patch)
     } catch (err) {
       // A provider endpoint change while the secret store is locked (W5-D1).
+      if (err instanceof InvalidSettingError) return badRequest(reply, err.message, err.code)
       if (err instanceof ProviderKeyVaultLockedError) return conflict(reply, err.message, err.code)
       throw err
     }
@@ -921,6 +923,7 @@ export function createDaemonHttpApi(
     try {
       opts.settingsStore.set(request.params.key, incoming)
     } catch (err) {
+      if (err instanceof InvalidSettingError) return badRequest(reply, err.message, err.code)
       if (err instanceof ProviderKeyVaultLockedError) return conflict(reply, err.message, err.code)
       throw err
     }
