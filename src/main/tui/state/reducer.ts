@@ -496,7 +496,8 @@ function applyEvent(state: TuiState, event: UmbilicalEvent): TuiState {
           pendingTasks: [...agent.pendingTasks, {
             id: taskId,
             tool: typeof p.tool === 'string' ? p.tool : 'tool',
-            args: JSON.stringify(p.input ?? {}),
+            // Empty when the event has none: then they are not known.
+            args: p.input === undefined ? '' : JSON.stringify(p.input),
             status: 'pending_approval',
             created_at: event.timestamp,
             origin: loop === MAIN_LOOP ? undefined : `loop:${loop}`,

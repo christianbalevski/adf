@@ -31,7 +31,7 @@ import { MIN_CLAUDE_CODE_VERSION } from '../providers/claude-subscription/claude
 import { getFleetBurnService } from '../services/fleet-burn.service'
 import { getTokenCounterService } from '../services/token-counter.service'
 import { fitCompactionTranscript, buildCompactionUserMessage, COMPACTION_FOOTER } from './compaction-prompt'
-import { approvalText } from '../../shared/utils/approval-text'
+import { approvalQuestion } from '../../shared/utils/approval-text'
 import { sliceWellFormed, toWellFormed } from '../../shared/utils/well-formed'
 import { DEFAULT_COMPACTION_PROMPT, DEFAULT_DYNAMIC_PROMPTS, DEFAULT_TOOL_PROMPTS } from '../../shared/constants/adf-defaults'
 import { nanoid } from 'nanoid'
@@ -80,7 +80,7 @@ interface SystemPromptDiagnostics {
  *  and whether "Always approve" is offered — snake_case like the rest of the
  *  payload. The server re-checks on the always-approve call; this is only the affordance. */
 function approvalEventFields(meta: ApprovalMeta): { description?: string; can_always_approve: boolean; always_approve_blocked_reason?: string } {
-  const description = approvalText(meta)
+  const description = approvalQuestion(meta).text
   return {
     ...(description ? { description } : {}),
     can_always_approve: meta.canAlwaysApprove,
@@ -127,6 +127,21 @@ function isPreAppendedDispatch(dispatch: AdfEventDispatch | AdfBatchDispatch): b
   const appendedTo = typeof data?.pre_appended_loop === 'string' ? data.pre_appended_loop : MAIN_LOOP
   return appendedTo === (dispatch.loop ?? MAIN_LOOP)
 }
+/** True for what the owner sent. Another loop's message is a chat too, from `loop:<name>`. */
+function isOwnerDispatch(dispatch: AdfEventDispatch | AdfBatchDispatch): boolean {
+  const event = 'event' in dispatch ? dispatch.event : dispatch.events[0]
+  return event?.type === 'chat' ? !event.source.startsWith('loop:') : isOwnerInboxDispatch(dispatch)
+}
+
+/**
+ * What a refusal is about. sys_update_config names the exact grants in
+ * `request`: a no to one target is no answer about another. fs_transfer makes
+ * a new `request` for each question.
+ */
+const refusalKey = (tool: string, p: ProtectionDenial): string =>
+  [tool, p.kind, p.target, ...(tool === 'sys_update_config' && p.request ? [p.request] : [])].join('|')
+const ALREADY_REFUSED = 'The authorizer already rejected this override. It is not asked again before the owner sends the agent a message. Do not retry.'
+
 /** Companion to isPreAppendedDispatch: the pre-appended row's seq, if any. */
 function preAppendedLoopSeq(dispatch: AdfEventDispatch | AdfBatchDispatch): number | undefined {
   if (!isPreAppendedDispatch(dispatch)) return undefined
@@ -760,8 +775,9 @@ export class AgentExecutor extends EventEmitter {
   // them, and the agent reads awaiting_approval (not idle) while one is open.
   private besideTurnHilTasks = new Set<string>()
 
-  // Protection denials rejected by the authorizer this turn — a retried call
-  // returns the denial directly instead of re-prompting. Cleared each turn.
+  // Protection overrides the authorizer rejected: a retried call returns the
+  // denial instead of asking again. Only a message from the owner clears them,
+  // not the trigger that a denied task itself sets off (on_task_complete).
   private deniedProtectionKeys = new Set<string>()
 
   // Ask tool: pause loop and wait for human answer
@@ -1769,6 +1785,9 @@ export class AgentExecutor extends EventEmitter {
     const meta = this.buildApprovalMeta(name, protection)
     const priorState = this.state
     const raisedInTurn = this.currentAgentTurn()
+    // Code and shell calls of a turn share its refusals. A lambda beside it asks for itself.
+    const refusal = raisedInTurn === null ? undefined : refusalKey(name, protection)
+    if (refusal !== undefined && this.deniedProtectionKeys.has(refusal)) return { approved: false, feedback: ALREADY_REFUSED }
     const promise = this.requestHilApproval(name, input, meta)
 
     // requestHilApproval registers the pending entry synchronously — find ours
@@ -1779,11 +1798,13 @@ export class AgentExecutor extends EventEmitter {
     }
 
     let timer: NodeJS.Timeout | null = null
+    let timedOut = false
     const timeoutMs = opts?.timeoutMs === undefined ? AgentExecutor.PROTECTION_APPROVAL_TIMEOUT_MS : opts.timeoutMs
     if (timeoutMs !== null && pendingTaskId !== undefined) {
       const autoDenyTaskId = pendingTaskId
       // resolveHilTask is idempotent (map check), so a late human decision is a no-op.
       timer = setTimeout(() => {
+        timedOut = true
         this.resolveHilTask(autoDenyTaskId, false, undefined, 'Auto-denied: no decision within timeout', { timedOut: true })
       }, timeoutMs)
     }
@@ -1795,6 +1816,9 @@ export class AgentExecutor extends EventEmitter {
       workspace.updateTaskStatus(taskId, 'completed', 'approved')
     } else {
       workspace.updateTaskStatus(taskId, 'denied', undefined, feedback?.trim() || 'Rejected')
+      // Only an answer counts, not a timeout or the end of the turn.
+      const answered = !timedOut && !this._interruptRestart && !this._ownerStateTransitionRequested && this.getState() !== 'stopped'
+      if (refusal !== undefined && answered) this.deniedProtectionKeys.add(refusal)
     }
     if (this.getState() !== 'stopped') this.restoreAfterApproval(priorState, raisedInTurn)
     return { approved, modifiedArgs, feedback }
@@ -2371,9 +2395,6 @@ export class AgentExecutor extends EventEmitter {
       return
     }
 
-    // Protection-override denials are final only within a turn.
-    this.deniedProtectionKeys.clear()
-
     // Extract the event type from dispatch or batch
     const eventType = 'event' in dispatch ? dispatch.event.type : dispatch.events[0]?.type
     const scope = dispatch.scope
@@ -2515,6 +2536,7 @@ export class AgentExecutor extends EventEmitter {
 
     const checkpointId = turnId ?? nanoid(10)
     this.beginTurnCheckpoint(checkpointId, dispatch, eventType, scope)
+    if (!opts?.isRecoveryRetry && isOwnerDispatch(dispatch)) this.deniedProtectionKeys.clear()
     if (!opts?.nested) {
       this.runningTurnId = dispatch.turnId ?? null
       this.agentTurnSerial++
@@ -3313,17 +3335,15 @@ export class AgentExecutor extends EventEmitter {
 
             // Protection denial → HIL override approval. On approve the exact
             // (possibly human-modified) call re-executes with a one-time bypass;
-            // on deny the denial is final for this turn (dedupe by tool+target).
+            // on deny the denial is final until the owner writes (dedupe by tool+target).
             let interrupted = false
             let approvedInput: unknown = toolBlock.input
             while (rawResult.isError && rawResult.protection) {
               const p: ProtectionDenial = rawResult.protection
-              // sys_update_config names the exact grants in `request`: a no to one target is
-              // no answer about another. fs_transfer makes a new `request` for each question.
-              const dedupeKey = [toolBlock.name, p.kind, p.target, ...(toolBlock.name === 'sys_update_config' && p.request ? [p.request] : [])].join('|')
+              const dedupeKey = refusalKey(toolBlock.name!, p)
               if (this.deniedProtectionKeys.has(dedupeKey)) {
                 rawResult = {
-                  content: `${rawResult.content} An override was already rejected by the authorizer this turn — do not retry.`,
+                  content: `${rawResult.content} ${ALREADY_REFUSED}`,
                   isError: true
                 }
               } else {
@@ -4347,6 +4367,7 @@ export class AgentExecutor extends EventEmitter {
           this.executeAsyncTool(task.id, task.tool, protection ? withProtectionOverride(finalInput, meta.protection) : finalInput, undefined, { approved: question?.approved(finalInput) })
         } else {
           const fb = r.feedback?.trim() || 'Rejected'
+          if (meta.protection) this.deniedProtectionKeys.add(refusalKey(task.tool, meta.protection))
           workspace.updateTaskStatus(task.id, 'denied', undefined, fb)
           this.onTaskCompleted?.(task.id, task.tool, 'denied', undefined, fb)
         }
@@ -4738,6 +4759,8 @@ export class AgentExecutor extends EventEmitter {
       // instead of failing. Non-blocking: the loop already returned the task
       // reference; approval re-runs the call with a one-time bypass.
       if (rawResult.isError && rawResult.protection) {
+        const refusal = refusalKey(toolName, rawResult.protection)
+        if (this.deniedProtectionKeys.has(refusal)) return { content: `${rawResult.content} ${ALREADY_REFUSED}`, isError: true }
         const meta = this.buildApprovalMeta(toolName, rawResult.protection)
         const asked = stripInternalToolFlags(input)
         // Asked again after an approval, which may have edited the arguments.
@@ -4763,6 +4786,7 @@ export class AgentExecutor extends EventEmitter {
               this.executeAsyncTool(taskId, toolName, finalInput, toolUseId)
             } else {
               const fb = r.feedback?.trim() || 'Rejected'
+              this.deniedProtectionKeys.add(refusal)
               workspace.updateTaskStatus(taskId, 'denied', undefined, fb)
               this.onTaskCompleted?.(taskId, toolName, 'denied', undefined, fb)
             }
@@ -4809,7 +4833,6 @@ export class AgentExecutor extends EventEmitter {
     // resurrect work the agent was stopped in the middle of.
     this.systemDispatchQueue.clear()
     this.drainPendingHilTasks()
-    this.deniedProtectionKeys.clear()
     this.drainPendingAsks()
     if (this.pendingSuspend) {
       this.pendingSuspend.resolve(false)
@@ -6888,6 +6911,7 @@ export class AgentExecutor extends EventEmitter {
   private deliverQueuedChats(delivery: 'turn_start' | 'next_step'): number {
     const chats = this.takeQueuedChats(delivery)
     if (chats.length > 0) this.noteOwnerInput()
+    if (chats.some(isOwnerDispatch)) this.deniedProtectionKeys.clear()
     for (const chat of chats) {
       if (this.preAppendedRowAlreadyInSession(chat)) continue
       const content = this.buildTriggerContent(chat)

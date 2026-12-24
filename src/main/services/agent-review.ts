@@ -5,10 +5,11 @@ import type {
   ReviewComputeTarget,
   ReviewEnvelopeState,
   ReviewIdentitySummary,
+  HostProgramVariable,
 } from '../../shared/types/ipc.types'
 import { activeTargetIds, registeredEndpoint } from '../../shared/utils/compute-targets'
 import { pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
-import { serverCommand } from '../../shared/utils/review-mcp'
+import { processVariables, serverCommand, serverVariables } from '../../shared/utils/review-mcp'
 import { quotedShort } from '../../shared/utils/compute-target'
 import { fileText, shownPath } from '../../shared/utils/review-text'
 import { buildComputeCapabilities } from '../tools/built-in/compute-capabilities'
@@ -176,12 +177,16 @@ function effectiveServers(config: AgentConfig, registrations: unknown): Array<{ 
   })
 }
 
+const variables = (env: HostProgramVariable[]): { env?: HostProgramVariable[] } => env.length > 0 ? { env } : {}
+
 /** The declared stream bindings that start a program on this computer. Of repeated IDs the first one runs. */
 function hostBindings(config: AgentConfig): NonNullable<AgentConfigSummary['hostBindings']> {
   if (!config.stream_bind?.host_process_bind) return []
   return (config.stream_bindings ?? [])
     .filter((binding, i, all) => all.findIndex((other) => other.id === binding.id) === i)
-    .flatMap(({ id, a, b }) => [a, b].flatMap((end) => end?.kind === 'process' && end.isolation === 'host' && Array.isArray(end.command) ? [{ id, command: end.command }] : []))
+    .flatMap(({ id, a, b }) => [a, b].flatMap((end) => end?.kind === 'process' && end.isolation === 'host' && Array.isArray(end.command) ? [{
+      id, command: end.command, ...(end.cwd ? { cwd: String(end.cwd) } : {}), ...variables(processVariables(end.env)),
+    }] : []))
 }
 
 /** Where the runtime would run this server. */
@@ -307,7 +312,7 @@ export function buildConfigSummary(
       transport: s.transport,
       runLocation,
       ...(runsOn ? { runsOn } : {}),
-      ...(command ? { command } : {}),
+      ...(command ? { command, ...variables(serverVariables(s)) } : {}),
     }
   })
   const bindings = hostBindings(config)

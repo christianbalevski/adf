@@ -18,7 +18,8 @@ import { toDisplayState } from '../../shared/utils/display-state'
 import { gateStateOf, type GateFacts } from '../../shared/utils/trigger-gate'
 
 /** A tool call awaiting HIL approval, with why + whether "Always approve" is allowed. */
-export type PendingApprovalInfo = { requestId: string } & Partial<ApprovalMeta>
+/** `input`: the arguments as the request carried them. The row of the call can hold shortened ones. */
+export type PendingApprovalInfo = { requestId: string; input?: unknown } & Partial<ApprovalMeta>
 
 /** An `ask` awaiting the human, with what they have entered so far (it dies with the ask). */
 export interface PendingAsk {
@@ -284,7 +285,7 @@ interface AgentStoreState extends LoopSlice {
   /** Record which loop tab the user switched to. No-op guard elsewhere: a name
    *  that later stops existing falls back to main via `dropLoop`. */
   setViewedLoop: (loop: string) => void
-  addPendingApproval: (logEntryId: string, requestId: string, meta?: Partial<ApprovalMeta>, loop?: string) => void
+  addPendingApproval: (logEntryId: string, requestId: string, meta?: Omit<PendingApprovalInfo, 'requestId'>, loop?: string) => void
   removePendingApproval: (logEntryId: string, loop?: string) => void
   /** Stamp the human's decision on a renderer-synthesized (outOfBand) approval
    *  entry. Those entries never receive a tool_result — the gated call runs

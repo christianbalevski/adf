@@ -26207,7 +26207,7 @@
           },
           "mcpServers": {
             "type": "array",
-            "description": "command is the program and arguments of a server that the file starts on this computer: raw text from the file, clean it before showing it.",
+            "description": "command is the program and arguments of a server that the file starts on this computer, env the variables the file sets for it as {name, value}. value is absent for a secret. Raw text from the file: clean it before showing it.",
             "items": {
               "type": "object",
               "additionalProperties": true
@@ -26230,6 +26230,28 @@
                   "type": "array",
                   "items": {
                     "type": "string"
+                  }
+                },
+                "cwd": {
+                  "type": "string",
+                  "description": "The folder the program starts in. Absent when the file names none."
+                },
+                "env": {
+                  "type": "array",
+                  "description": "The variables the file sets for the program. value is absent for a secret.",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "name"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    }
                   }
                 }
               }

@@ -1,8 +1,8 @@
 // Inspect › Tasks: the selected agent's adf_tasks, newest first. f cycles the
 // status filter (pending · active · all), / searches, Enter opens the detail.
-// A row waiting for approval gets the chat approval card's actions: y approve,
-// a always approve (confirmed; never offered where the daemon refuses it),
-// n reject, N reject with feedback, A approve every gated call (confirmed).
+// A row waiting for approval: y shows the whole call, which is approved there
+// (once or always), n reject, N reject with feedback, A approve every gated
+// call (confirmed).
 // The list reloads on this agent's hil.* / tool / task events and on r.
 
 import { useEffect, useMemo, useState } from 'react'
@@ -18,7 +18,7 @@ import type { TaskListEntry } from '../../api/types'
 import { useDaemonData } from './hooks'
 import { useInspectState } from './state'
 import { LinesView } from './LinesView'
-import { alwaysApprove, approveAll, rejectWithFeedback } from '../chat/approvals'
+import { approveAll, readApproval, rejectWithFeedback } from '../chat/approvals'
 import {
   isAwaitingApproval, isTaskEvent, loadTasks, matchesFilter, nextFilter, searchTasks, statusTone,
   taskDetailLines, taskLoop, taskReason, taskUpdated, type TaskFilter,
@@ -81,8 +81,8 @@ export function TasksTab({ agentId, width, height, focused }: TabProps) {
     if (drifted) { actions.toast('The selected task left the list: pick a row first (↑↓)', 'warn'); return true }
     if (!isAwaitingApproval(task)) return true
     const done = () => refresh()
-    if (input === 'y') void actions.resolveTask(agentId, task.id, 'approve').then(done)
-    else if (input === 'a') void alwaysApprove(actions, agentId, agentLabel, task).then(done)
+    // The list has one line for a call: it is approved where all of it is shown.
+    if (input === 'y' || input === 'a') readApproval(actions, agentId, task)
     else if (input === 'n') void actions.resolveTask(agentId, task.id, 'deny').then(done)
     else rejectWithFeedback(actions, agentId, task)
     return true
@@ -106,14 +106,14 @@ export function TasksTab({ agentId, width, height, focused }: TabProps) {
   const status = tasks.loading ? 'refreshing…' : asOf
 
   if (detailId) {
-    const lines = shown ? taskDetailLines(shown) : []
+    const lines = shown ? taskDetailLines(shown, undefined, Math.max(8, width - 2)) : []
     const pending = isAwaitingApproval(shown)
     return (
       <Box flexDirection="column" width={width} height={height}>
         {detail.error && !shown ? <Text color={theme.color.error}>Could not load task: {detail.error}</Text> : null}
         <LinesView lines={lines} width={width} height={Math.max(1, height - 1 - (detail.error && !shown ? 1 : 0))} active={focused} emptyText={detail.loading ? 'Loading…' : 'Task not found.'} />
         <Text color={theme.color.dim} wrap="truncate-end">
-          esc back {theme.glyph.sep} {pending ? `y approve ${theme.glyph.sep} a always ${theme.glyph.sep} n reject ${theme.glyph.sep} N reject with feedback ${theme.glyph.sep} ` : ''}r refresh {status ? `${theme.glyph.sep} ${status}` : ''}
+          esc back {theme.glyph.sep} {pending ? `y read and approve ${theme.glyph.sep} n reject ${theme.glyph.sep} N reject with feedback ${theme.glyph.sep} ` : ''}r refresh {status ? `${theme.glyph.sep} ${status}` : ''}
         </Text>
       </Box>
     )
@@ -195,7 +195,7 @@ export function TasksTab({ agentId, width, height, focused }: TabProps) {
         }}
       />
       <Text color={theme.color.dim} wrap="truncate-end">
-        enter detail {theme.glyph.sep} f filter {theme.glyph.sep} / search {theme.glyph.sep} {pendingHere ? `y approve ${theme.glyph.sep} a always ${theme.glyph.sep} n reject ${theme.glyph.sep} N feedback ${theme.glyph.sep} ` : ''}{awaiting ? `A approve all ${theme.glyph.sep} ` : ''}r refresh
+        enter detail {theme.glyph.sep} f filter {theme.glyph.sep} / search {theme.glyph.sep} {pendingHere ? `y read and approve ${theme.glyph.sep} n reject ${theme.glyph.sep} N feedback ${theme.glyph.sep} ` : ''}{awaiting ? `A approve all ${theme.glyph.sep} ` : ''}r refresh
       </Text>
     </Box>
   )

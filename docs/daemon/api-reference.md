@@ -691,6 +691,13 @@ Example 200 (`application/json`):
         "id": "string",
         "command": [
           "string"
+        ],
+        "cwd": "string",
+        "env": [
+          {
+            "name": "string",
+            "value": "string"
+          }
         ]
       }
     ],
@@ -868,6 +875,13 @@ Example 200 (`application/json`):
         "id": "string",
         "command": [
           "string"
+        ],
+        "cwd": "string",
+        "env": [
+          {
+            "name": "string",
+            "value": "string"
+          }
         ]
       }
     ],
@@ -10365,6 +10379,13 @@ Example 200 (`application/json`):
         "id": "string",
         "command": [
           "string"
+        ],
+        "cwd": "string",
+        "env": [
+          {
+            "name": "string",
+            "value": "string"
+          }
         ]
       }
     ],
@@ -21787,10 +21808,14 @@ What the agent can do, as the review dialog shows it (Studio's AgentConfigSummar
 | `tools[].name` | string | yes |  |
 | `tools[].enabled` | boolean | yes |  |
 | `tools[].notable` | boolean | yes |  |
-| `mcpServers` | object[] | yes | command is the program and arguments of a server that the file starts on this computer: raw text from the file, clean it before showing it. |
+| `mcpServers` | object[] | yes | command is the program and arguments of a server that the file starts on this computer, env the variables the file sets for it as {name, value}. value is absent for a secret. Raw text from the file: clean it before showing it. |
 | `hostBindings` | object[] |  | Stream bindings of the file that start a program on this computer. Absent when there is none. Raw text from the file. |
 | `hostBindings[].id` | string | yes |  |
 | `hostBindings[].command` | string[] | yes |  |
+| `hostBindings[].cwd` | string |  | The folder the program starts in. Absent when the file names none. |
+| `hostBindings[].env` | object[] |  | The variables the file sets for the program. value is absent for a secret. |
+| `hostBindings[].env[].name` | string | yes |  |
+| `hostBindings[].env[].value` | string |  |  |
 | `triggers` | object[] | yes |  |
 | `triggers[].type` | string | yes |  |
 | `triggers[].enabled` | boolean | yes |  |

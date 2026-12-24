@@ -49,7 +49,8 @@ export interface RestorableApproval {
  * tool_call for its tool, or else on `fallback` (default: a synthesized entry)
  * appended to the log — the log may be truncated or not loaded yet.
  */
-export function restorePendingApproval(approval: RestorableApproval, meta: Partial<ApprovalMeta>, fallback?: AgentLogEntry): void {
+export function restorePendingApproval(approval: RestorableApproval, approvalMeta: Partial<ApprovalMeta>, fallback?: AgentLogEntry): void {
+  const meta = { ...approvalMeta, input: approval.input }
   const store = useAgentStore.getState()
   const slice = selectLoopSlice(store, approval.loop)
   const log = slice.log
@@ -126,7 +127,7 @@ export function rebindPendingRequests(previous: Pick<LoopSlice, 'log' | 'pending
       store.addPendingApproval(entry.id, requestId, meta, loop)
       continue
     }
-    restorePendingApproval({ requestId, name: String(entry.metadata?.name ?? 'tool'), input: entry.metadata?.input, loop }, meta, entry)
+    restorePendingApproval({ requestId, name: String(entry.metadata?.name ?? 'tool'), input: info.input, loop }, meta, entry)
   }
   for (const [entryId, ask] of previous.pendingAsks) {
     if (current.has(entryId)) continue

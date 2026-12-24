@@ -6,6 +6,7 @@ import { defaultChanges, defaultPlace, describeDefaultChanges, movesDefault, sta
 import { externalNetwork, guestNetwork, podmanNetwork } from '../../../shared/utils/compute-inventory'
 import { POLICY_DEFAULTS, commandTargets, inheritsWorkspace, privateWorkspace, routesHost, usesVm, withWorkspace } from '../../../shared/utils/compute-policy'
 import { quoted } from '../../../shared/utils/compute-target'
+import { shownList } from '../../../shared/utils/review-text'
 import { assignedTargets, registeredEndpoint, resolveExecutionTargetAliases, targetEndpoint } from '../../../shared/utils/compute-targets'
 import { HOST_ACCESS_CONFIRM, useConfirm } from '../common/ConfirmDialog'
 import { InfoHint } from '../common/DocsLink'
@@ -175,6 +176,8 @@ export function AgentComputeEnvironments({ config, name, targets, api, machine, 
   const external = resolveExecutionTargetAliases(assignedTargets(targets, allowed)).map(({ target, alias }) => ({ id: target.id, label: target.name, detail: `${alias} · user-managed ${target.engine} · ${targetEndpoint(target)} · Network · ${externalNetwork.label}` }))
   const options = [...managed, host, ...external]
   const missing = allowed.filter((id) => !options.some((o) => o.id === id))
+  // The IDs are text of the file, which can be one that is still under review.
+  const missingNames = shownList(missing)
 
   /** Every edit is saved here, so none moves the default unseen, or to the host unless the owner chose it. */
   const saveCompute = async (next: ComputeConfig, chosen?: string) => {
@@ -314,7 +317,7 @@ export function AgentComputeEnvironments({ config, name, targets, api, machine, 
       </select>
     </label>
     {!config.tools.some((t) => t.name === 'compute_exec' && t.enabled && t.visible) && <p className="text-[11px] text-[var(--adf-ui-text-muted)]">{config.tools.some((t) => t.name === 'compute_exec' && t.enabled) ? 'Command tool is hidden from the agent.' : 'Command tool is off.'} <button type="button" onClick={onEnableCommands} className="text-blue-600 hover:underline dark:text-blue-400">Enable and show compute_exec</button></p>}
-    {missing.map(id => <div key={id} className="break-all text-xs text-[var(--adf-ui-danger)]">Unavailable · {id} <button type="button" disabled={allowed.length === 1} aria-label={'Remove ' + id} className="underline" onClick={() => updateAllowed(allowed.filter(t => t !== id))}>Remove</button></div>)}
+    {missing.map((id, i) => <div key={id} className="break-all text-xs text-[var(--adf-ui-danger)]">Unavailable · {missingNames[i]} <button type="button" disabled={allowed.length === 1} aria-label={'Remove ' + missingNames[i]} className="underline" onClick={() => updateAllowed(allowed.filter(t => t !== id))}>Remove</button></div>)}
     {error && <p key={error.answers} ref={error.answers > 0 ? scrollIntoView : undefined} role="alert" className="scroll-my-4 whitespace-pre-line break-words text-[11px] text-red-500">{error.text}</p>}
     {confirmation}
   </>

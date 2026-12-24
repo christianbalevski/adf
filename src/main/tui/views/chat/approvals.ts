@@ -7,14 +7,38 @@ import type { TaskListEntry } from '../../api/types'
 import type { TuiActions } from '../../state/store'
 import * as computeNs from '../../../cli/compute'
 import * as approvalTextNs from '../../../../shared/utils/approval-text'
+import type { ApprovalView } from '../../../../shared/utils/approval-text'
 import { cjs } from '../../interop'
-import { previewJson, wrappedHeight } from '../../ui/text'
-import { parseArgs } from './model'
 
 const { printableResult } = cjs(computeNs)
-const { approvalQuestion } = cjs(approvalTextNs)
+const { approvalView, wrapRows } = cjs(approvalTextNs)
 
 export const FEEDBACK_OVERLAY = 'chat.deny'
+/** Shows the whole call, and approves it once the end was on screen. */
+export const DETAILS_OVERLAY = 'chat.approval'
+
+type ShownTask = Pick<TaskListEntry, 'tool' | 'args' | 'approval_meta'>
+const views = new WeakMap<ShownTask, { view: ApprovalView; width?: number; lines?: string[] }>()
+
+/** What the owner has to read before `task` runs. */
+export function taskView(task: ShownTask): ApprovalView {
+  let known = views.get(task)
+  if (!known) views.set(task, known = { view: approvalView({ tool: task.tool, args: task.args, meta: task.approval_meta }) })
+  return known.view
+}
+
+/** The rows of `taskView` as terminal lines. */
+export function taskLines(task: ShownTask, width: number): string[] {
+  const view = taskView(task)
+  const known = views.get(task)!
+  if (known.width !== width || !known.lines) Object.assign(known, { width, lines: wrapRows(view.rows, width) })
+  return known.lines!
+}
+
+/** Open the view with the whole call. `task` serves a list that the store does not hold. */
+export function readApproval(actions: TuiActions, agentId: string, task: TaskListEntry): void {
+  actions.pushOverlay({ kind: DETAILS_OVERLAY, props: { agentId, taskId: task.id, tool: task.tool, task } })
+}
 
 /** Why "always approve" is not offered for this call, or null when it is. */
 export function alwaysBlocked(task: Pick<TaskListEntry, 'canAlwaysApprove' | 'alwaysApproveBlockedReason'>): string | null {
@@ -44,14 +68,13 @@ const CONFIRM_COLUMNS = 48
 const CONFIRM_ROWS = 14
 
 /**
- * Approve every restricted call in `tasks` after one question that lists
- * them. The yes covers the calls it showed: what does not fit on the screen,
- * and what arrives later, is asked again. A call that the daemon does not
- * describe can be a protection override, so it is left out too. Resolves true
- * when it approved any.
+ * Approve every restricted call in `tasks` after one question that shows
+ * each of them whole. A call that does not fit, that was shortened on the way,
+ * or that the daemon does not describe (it can be a protection override) is
+ * left out, and the question says so. Resolves true when it approved any.
  */
 export async function approveAll(actions: TuiActions, agentId: string, agentLabel: string, tasks: TaskListEntry[], rows = process.stdout.rows || 24): Promise<boolean> {
-  const reason = (t: TaskListEntry) => approvalQuestion(t.approval_meta).reason
+  const reason = (t: TaskListEntry) => taskView(t).reason
   const gated = tasks.filter(t => reason(t) === 'restricted')
   const overrides = tasks.filter(t => reason(t) === 'protection').length
   const unknown = tasks.length - gated.length - overrides
@@ -64,24 +87,26 @@ export async function approveAll(actions: TuiActions, agentId: string, agentLabe
     return false
   }
   const lines: string[] = []
+  const shown: TaskListEntry[] = []
   let room = rows - CONFIRM_ROWS
   for (const task of gated) {
-    const line = `${lines.length + 1}. ${printableResult(task.tool)}: ${printableResult(approvalQuestion(task.approval_meta).text ?? previewJson(parseArgs(task.args), 160))}`
-    if ((room -= wrappedHeight(line, CONFIRM_COLUMNS)) < 0) break
-    lines.push(line)
-  }
-  const shown = gated.slice(0, lines.length)
-  if (shown.length === 0) {
-    actions.toast('The screen is too small to show the first call. Approve it alone (y), or enlarge the terminal.', 'warn', 5000)
-    return false
+    const call = taskLines(task, CONFIRM_COLUMNS - 4)
+    if (taskView(task).cut || call.length > room) continue
+    room -= call.length
+    shown.push(task)
+    lines.push(...call.map((text, i) => `${i === 0 ? `${shown.length}.`.padEnd(4) : '    '}${text}`))
   }
   const rest = gated.length - shown.length
+  if (shown.length === 0) {
+    actions.toast(`${rest === 1 ? 'The call does' : `The ${rest} calls do`} not fit here in full. Read and approve ${rest === 1 ? 'it' : 'each'} alone (v).`, 'warn', 5000)
+    return false
+  }
   const ok = await actions.confirm({
     title: 'Approve all',
     message: [
       `Approve ${shown.length === 1 ? 'this call' : `these ${shown.length} calls`} of ${printableResult(agentLabel)}?`,
       ...lines,
-      [rest > 0 && `${rest} more ${rest === 1 ? 'call does' : 'calls do'} not fit here: repeat this for ${rest === 1 ? 'it' : 'them'}.`, alone].filter(Boolean).join(' '),
+      [rest > 0 && `${rest} more ${rest === 1 ? 'call does' : 'calls do'} not fit here in full and will not be approved now.`, alone].filter(Boolean).join(' '),
     ].filter(Boolean).join('\n'),
     confirmLabel: 'Approve',
   })

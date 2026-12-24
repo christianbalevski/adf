@@ -301,8 +301,12 @@ export function ReviewContent({ summary: raw }: { summary: AgentConfigSummary })
             <div className="py-1.5 text-[11px] break-words text-amber-700 dark:text-amber-400">
               Programs of this file on this computer:
               <ul className="mt-1 space-y-1 pl-3">
-                {commands.map((c, i) => <li key={i}>{c.label}: <FileText text={c.text} shortenedFrom={c.shortenedFrom} /></li>)}
+                {commands.map((c, i) => <li key={i}>
+                  {c.label}: <FileText text={c.text} shortenedFrom={c.shortenedFrom} />
+                  {c.facts.map((f, j) => <div key={j} className="pl-3">{f.label}: <FileText text={f.text} shortenedFrom={f.shortenedFrom} /></div>)}
+                </li>)}
               </ul>
+              {commands.some((c) => [c, ...c.facts].some((f) => f.shortenedFrom !== undefined)) && <p className="mt-1">Review Config shows the shortened texts in full, under MCP Servers and Stream Bindings.</p>}
             </div>
           )}
           <CapabilityRow label="Triggers" value={triggersSummary} />

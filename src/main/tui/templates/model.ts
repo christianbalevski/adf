@@ -136,9 +136,9 @@ export function computeTargetText(target: ReviewComputeTarget): string[] {
   ]
 }
 
-/** What the file starts on this computer, one line each. The command is quoted, as in computeTargetText. */
+/** What the file starts on this computer, one line each and whole: the dialogs scroll. The texts are quoted, as in computeTargetText. */
 export function hostCommandTexts(summary: AgentConfigSummary): string[] {
-  return hostCommands(summary).map(c => `${c.label}: ${JSON.stringify(c.text)}${c.shortenedFrom ? ` (shortened, ${c.shortenedFrom} characters)` : ''}`)
+  return hostCommands(summary, true).flatMap(c => [c, ...c.facts.map(f => ({ ...f, label: `  ${f.label}` }))]).map(c => `${c.label}: ${JSON.stringify(c.text)}`)
 }
 
 // --- detail -----------------------------------------------------------------

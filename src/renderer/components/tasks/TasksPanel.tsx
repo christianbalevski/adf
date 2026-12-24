@@ -4,7 +4,7 @@ import { useTasks } from '../../hooks/useTasks'
 import { formatTime, PANEL_SELECT_CLASS } from '../logs/LogsPanel'
 import type { TaskEntry, TaskStatus } from '../../../shared/types/adf-v02.types'
 import { TASK_STATUSES } from '../../../shared/types/adf-v02.types'
-import { approvalText } from '../../../shared/utils/approval-text'
+import { approvalText, approvalView, wrapRows } from '../../../shared/utils/approval-text'
 
 const STATUS_COLORS: Record<TaskStatus, string> = {
   pending: 'text-amber-600 dark:text-yellow-400',
@@ -153,13 +153,15 @@ function TaskRow({
   )
 }
 
-function formatTaskDetails(task: TaskEntry): string {
+export function formatTaskDetails(task: TaskEntry): string {
   const parts: string[] = []
 
-  if (task.approval_meta) {
+  if (task.status === 'pending_approval') {
+    parts.push(wrapRows(approvalView({ tool: task.tool, args: task.args, meta: task.approval_meta }).rows, Infinity).join('\n'))
+  } else if (task.approval_meta) {
     parts.push(`Approval: ${approvalText(task.approval_meta) ?? `${task.approval_meta.reason} tool call`}`)
   }
-  if (task.args && task.args !== '{}') {
+  if (task.status !== 'pending_approval' && task.args && task.args !== '{}') {
     parts.push(`Args: ${formatJsonSafe(task.args)}`)
   }
   if (task.result) {

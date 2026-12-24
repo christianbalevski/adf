@@ -8,7 +8,7 @@ import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
 import { computeJson, formatCompute, runCompute } from './compute'
 import { printable } from '../services/peer-text'
-import { approvalText } from '../../shared/utils/approval-text'
+import { approvalView, wrapRows, type ApprovalView } from '../../shared/utils/approval-text'
 import { stdinPrompt, type LinePrompt } from './prompt'
 import { DEFAULT_DAEMON_URL, isLocalDaemonUrl, localProofHeaders, loopbackPort, resolveDaemonToken, resolveDaemonUrl, tunnelTokenHint } from './daemon-url'
 import {
@@ -620,10 +620,16 @@ async function resolveTask(
   const path = `/agents/${enc(agent)}/tasks/${enc(taskId)}`
   if (action === 'approve') {
     const found = await requestJson(io, options, path)
-    const call = formatApprovedCall(isRecord(found) && isRecord(found.task) ? found.task : {})
+    const task = isRecord(found) && isRecord(found.task) ? found.task : {}
+    const view = pendingCall(task)
+    const call = `Approving:\n${callLines(view).join('\n')}\n`
     // With --json, stdout holds the result alone.
     if (options.json) io.stderr(call)
     else io.stdout(call)
+    if (!yes && !view.complete) {
+      io.stderr('Nothing was approved: the call cannot be shown in full. --yes approves it anyway.\n')
+      return 1
+    }
     if (!yes && process.stdin.isTTY && !await saysYes(io, 'Approve this call? [y/N] ')) {
       io.stderr('Nothing was approved. The call still waits.\n')
       return 1
@@ -1494,11 +1500,23 @@ function formatTasks(value: JsonValue): string {
     String(task.tool ?? ''),
     truncate(String(task.origin ?? ''), 32),
     String(task.requires_authorization ?? false),
-  ])) + tasks.map(task => {
-    const question = task.status === 'pending_approval' ? approvalText(task.approval_meta) : undefined
-    return question ? `${String(task.id ?? '')} asks: ${oneLine(question)}\n` : ''
+  ])) + tasks.filter(task => task.status === 'pending_approval').map(task => {
+    const id = printable(String(task.id ?? ''))
+    const lines = callLines(pendingCall(task))
+    const more = lines.length - LISTED_LINES
+    return `\n${id} asks for approval:\n${lines.slice(0, more > 1 ? LISTED_LINES : undefined).map(text => `  ${text}\n`).join('')}`
+      + (more > 1 ? `  … ${more} more lines. \`adf approve <agent> ${id}\` shows all of them before it asks.\n` : '')
   }).join('')
 }
+
+/** Lines of one call in the list of tasks. */
+const LISTED_LINES = 20
+
+const pendingCall = (task: Record<string, JsonValue>): ApprovalView =>
+  approvalView({ tool: String(task.tool ?? 'unknown'), args: task.args, meta: task.approval_meta })
+
+/** In a terminal, wrapped here, so that the rest of a long line cannot pass for a line of its own. */
+const callLines = (view: ApprovalView): string[] => wrapRows(view.rows, Math.max(20, (process.stdout.columns ?? Infinity) - 2))
 
 function formatAsks(value: JsonValue): string {
   const asks = isRecord(value) && Array.isArray(value.asks) ? value.asks.filter(isRecord) : []
@@ -1604,18 +1622,6 @@ function formatAgentControl(action: 'start' | 'stop' | 'abort', agent: string, v
   if (action === 'abort') return `Aborted current turn for ${agent}\n`
   return `Stopped ${agent}\n`
 }
-
-/** What a yes to this task lets run: the call, and where. */
-function formatApprovedCall(task: Record<string, JsonValue>): string {
-  const question = approvalText(task.approval_meta)
-  let input: unknown = task.args ?? {}
-  if (typeof input === 'string') try { input = JSON.parse(input) } catch { /* shown as text */ }
-  const args = computeJson(input).replace(/\n\s*/g, ' ')
-  const cut = args.length > 2000 ? `${args.slice(0, 2000)}… (${args.length} characters)` : args
-  return `${oneLine(`Approving ${String(task.tool ?? 'an unknown tool')} ${cut}`)}\n` + (question ? `${oneLine(`It asks: ${question}`)}\n` : '')
-}
-
-const oneLine = (text: string): string => printable(text.replace(/\s+/g, ' '))
 
 function formatTaskResolution(action: 'approve' | 'deny', taskId: string, value: JsonValue): string {
   if (!isRecord(value)) return formatJsonPretty(value)

@@ -252,6 +252,15 @@ describe('A setting that moves where agents run commands', () => {
     expect(mounted!.text()).not.toContain('"bob"')
   })
 
+  it.each([['this agent', 'shared'], ['these agents', 'host']])('names %s when it refuses, also beside one that moves elsewhere', async (who, other) => {
+    stored.hostAccessEnabled = true
+    agents = [uses('ada', noDefault('id-web', 'host')), uses('bob', noDefault('id-web', other))]
+    await forgetWeb()
+    expect(names()).toEqual(['web', 'lab'])
+    expect(mounted!.text()).toContain(`"bob": from "web" (docker-web) to ${other}`)
+    expect(mounted!.text()).toContain(`Choose another default environment for ${who} first.`)
+  })
+
   it('names every agent, the old and the new place before it forgets a target, and keeps it on Cancel', async () => {
     agents = [uses('ada', noDefault('id-web', 'shared')), uses('eve', { ...noDefault('id-web', 'id-lab'), default_target: 'id-web' })]
     uncheckedAgents = 2
@@ -384,6 +393,18 @@ describe('The agent’s Compute form', () => {
       expect(scrolled).toHaveBeenCalledTimes(times)
     }
     scrolled.mockRestore()
+  })
+
+  it('shows the IDs of missing targets cleaned and shortened, and removes the one that was clicked', async () => {
+    const ids = ['gone\u202eevomeR', 'x'.repeat(1200)]
+    await form({ enabled: true, allowed_targets: ['isolated', ...ids], default_target: 'isolated' })
+    expect(mounted!.text()).toContain('Unavailable · gone\uFFFDevomeR')
+    expect(mounted!.text()).not.toMatch(/\u202e|x{200}/)
+    const labels = mounted!.find(n => n.type === 'button' && textOf(n) === 'Remove').map(n => String(n.props['aria-label']))
+    expect(labels[0]).toBe('Remove gone\uFFFDevomeR')
+    expect(labels[1].length).toBeLessThan(200)
+    await click(labels[1])
+    expect((onChange.mock.calls[0][0] as ComputeConfig).allowed_targets).toEqual(['isolated', ids[0]])
   })
 
   it('a default the owner picks is saved without a second question', async () => {

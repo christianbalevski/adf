@@ -7,7 +7,7 @@
  */
 import { create } from 'zustand'
 import type { ComputeInventory } from '../../../shared/types/compute.types'
-import { describeDefaultChanges, hostRefusal, removedTargets, settingsChanges, type PlaceSettings } from '../../../shared/utils/compute-defaults'
+import { describeDefaultChanges, hostRefusal, movesToHost, removedTargets, settingsChanges, type PlaceSettings } from '../../../shared/utils/compute-defaults'
 import { POLICY_DEFAULTS } from '../../../shared/utils/compute-policy'
 import { quoted } from '../../../shared/utils/compute-target'
 import { ConfirmDialog, type ConfirmOptions } from '../common/ConfirmDialog'
@@ -74,7 +74,7 @@ export async function reviewCompute(patch: PlaceSettings, api: ComputeReviewSour
     const { changes, unchecked } = settingsChanges(stored, patch, found)
     // Switching host access on names the host. No other setting may choose it.
     const refused = patch.hostAccessEnabled !== true && hostRefusal(changes, undefined, quoted)
-    if (refused) return `${refused} Choose another default environment for ${changes.length === 1 ? 'this agent' : 'these agents'} first.\n${describeDefaultChanges(changes, quoted)}`
+    if (refused) return `${refused} Choose another default environment for ${changes.filter(movesToHost).length === 1 ? 'this agent' : 'these agents'} first.\n${describeDefaultChanges(changes, quoted)}`
     const text = [changes.length > 0 && describeDefaultChanges(changes, quoted), failed ?? unchecked].filter(Boolean).join('\n')
     if (!text || text === answered) return null
     const removed = removedTargets(stored, patch, quoted)

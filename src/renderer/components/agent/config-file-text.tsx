@@ -3,7 +3,7 @@
  * its form is open before its review is accepted.
  */
 import type { McpServerConfig } from '../../../shared/types/adf-v02.types'
-import { serverCommand } from '../../../shared/utils/review-mcp'
+import { programFacts, serverCommand, serverVariables } from '../../../shared/utils/review-mcp'
 import { cleanText, shownCommand } from '../../../shared/utils/review-text'
 
 /** Under an input: its text without the characters that hide or reorder it. Nothing when it has none. */
@@ -19,15 +19,14 @@ export function HiddenTextNote({ value }: { value: string | undefined }) {
   )
 }
 
-/** The command a stdio server starts, with its arguments. */
+/** The command a stdio server starts, with its arguments and variables, whole: the import review can shorten them. */
 export function ServerCommand({ server }: { server: McpServerConfig }) {
   const command = server.transport === 'http' ? undefined : serverCommand(server)
   if (!command) return null
-  const { text, shortenedFrom } = shownCommand(command)
+  const facts = [{ label: 'Starts', ...shownCommand(command, true) }, ...programFacts({ env: serverVariables(server) }, true)]
   return (
-    <p className="text-[10px] text-[var(--adf-ui-text-subtle)]">
-      Starts: <code className="font-mono [overflow-wrap:anywhere]">{text}</code>
-      {shortenedFrom !== undefined && <span className="italic"> shortened, {shortenedFrom} characters</span>}
-    </p>
+    <div className="max-h-40 overflow-y-auto text-[10px] text-[var(--adf-ui-text-subtle)]">
+      {facts.map(({ label, text }, i) => <p key={i}>{label}: <code className="font-mono [overflow-wrap:anywhere]">{text}</code></p>)}
+    </div>
   )
 }

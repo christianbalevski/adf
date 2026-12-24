@@ -124,9 +124,12 @@ export function uncheckedAgents({ uncheckedAgents: n }: Pick<ComputeInventory, '
     : n + (n === 1 ? ' agent' : ' agents') + ' could not be checked (password-protected or unreadable) and may be affected too.'
 }
 
+/** The change puts this agent's default on the host. */
+export const movesToHost = (c: DefaultChange): boolean => !!c.to?.host && !c.from?.host
+
 /** Why a change is refused that would put a default on the host, which only its owner picks. Empty when it does not. */
 export function hostRefusal(changes: DefaultChange[], chosen: string | undefined, name: (text: string) => string): string {
-  const toHost = changes.filter(c => c.to?.host && !c.from?.host && c.to.id !== chosen)
+  const toHost = changes.filter(c => movesToHost(c) && c.to!.id !== chosen)
   if (!toHost.length) return ''
   const places = [...new Set(toHost.map(c => c.to!.id === 'host' ? 'the host' : ownerName(c.to!, name) + ', on the runtime’s own computer,'))]
   return 'This would make ' + places.join(' or ') + ' the default of ' + toHost.map(c => name(c.name)).join(', ') + '.'

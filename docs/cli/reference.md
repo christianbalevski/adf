@@ -277,7 +277,7 @@ The selected agent’s registered lambda commands also appear in completion, hel
 | `/trigger <type> [json-data]` |  | Fire an ADF event into the selected loop (bypasses trigger config) |
 | `/copy [n]` |  | Copy the last (or n-th last) reply of the selected loop to the clipboard |
 | `/thinking` |  | Expand or collapse thinking blocks in chat (t) |
-| `/approve [all\|always]` |  | Approve the selected loop’s pending tool call · all: lists every restricted call and asks once (never protection overrides) · always: always approve that tool (asks) |
+| `/approve [all\|always]` |  | Show the selected loop’s pending tool call in full, to approve it there (once or always) · all: lists the restricted calls that fit in full and asks once (never protection overrides) |
 | `/reject [feedback]` |  | Reject the selected loop’s pending tool call; the agent sees the feedback |
 
 #### Files view
@@ -581,13 +581,13 @@ Approvals and questions (the card under the transcript):
 
 | Keys | Action |
 |---|---|
-| `y` | Approve: press twice, or once on a selected approval · resume a suspended agent. Mouse mode: click the card’s buttons |
+| `y` | Approve: press twice, or once on a selected approval. A call that the card cannot show whole opens in full first · resume a suspended agent. Mouse mode: click the card’s buttons |
 | `a` | Always approve this tool for the agent (twice, then confirm; it won’t ask again). Not offered for protection overrides: those are one-time only · on a question card: answer it in the prompt |
 | `x` | On a question card: skip the questions not answered yet and send the answers |
 | `n` | Reject · shut a suspended agent down (asks) |
 | `f` | Reject with feedback: the agent sees your text |
-| `v` | Full details of the tool call |
-| `/approve` | /approve [all\|always] · /reject [feedback]: the same from the prompt |
+| `v` | The whole call. y and a there work once its end was on screen |
+| `/approve` | /approve [all]: read the call, then approve · /reject [feedback] |
 
 #### 2 Files
 
@@ -755,10 +755,11 @@ Tasks (approvals and async tool calls; also /tasks):
 | `f` | Filter: pending · active (+ running) · all |
 | `/` | Search tool, status, reason, loop, origin, args |
 | `Enter` `Esc` | Detail (args, result, error, timestamps) · back |
-| `y` `n` | Approve · reject the highlighted call waiting for approval |
-| `a` | Always approve its tool (confirmed; not offered for one-time approvals) |
+| `y` | Show the whole highlighted call; y there approves it once its end was on screen |
+| `n` | Reject the highlighted call |
+| `a` | The same view; a there always approves the tool (confirmed; not offered for one-time approvals) |
 | `N` | Reject with feedback (the agent sees the text) |
-| `A` | Approve all waiting calls (confirmed; protection overrides skipped) |
+| `A` | Approve the waiting calls that fit one question in full (protection overrides skipped) |
 
 Events (this agent’s live umbilical events; every agent: Runtime › Events):
 

@@ -6,7 +6,7 @@ import { MAIN_LOOP, type TaskListEntry, type TaskStatus, type UmbilicalEvent } f
 import type { DaemonClient } from '../../api/client'
 import { formatAgo, formatClock } from '../../ui/text'
 import { blank, heading, plain, valueLines, type Line, type Tone } from './format'
-import { alwaysBlocked } from '../chat/approvals'
+import { alwaysBlocked, taskLines } from '../chat/approvals'
 import * as approvalTextNs from '../../../../shared/utils/approval-text'
 import { cjs } from '../../interop'
 
@@ -119,8 +119,12 @@ function when(at: number | undefined, now: number): string {
   return at ? `${formatClock(at)} (${formatAgo(at, now)} ago)` : '-'
 }
 
-/** Detail view: everything the row carries. Values are redacted like every inspector value. */
-export function taskDetailLines(task: TaskListEntry, now = Date.now()): Line[] {
+/**
+ * Detail view: everything the row carries. Values are redacted like every
+ * inspector value, except in a call that waits for approval: its text is whole.
+ */
+export function taskDetailLines(task: TaskListEntry, now = Date.now(), width = 100): Line[] {
+  const waits = task.status === 'pending_approval'
   const out: Line[] = [heading(`Task ${task.id}`)]
   out.push(row('status', task.status, statusTone(task.status)))
   out.push(row('tool', task.tool, 'accent'))
@@ -130,19 +134,19 @@ export function taskDetailLines(task: TaskListEntry, now = Date.now()): Line[] {
   out.push(row(task.status === 'pending' || task.status === 'pending_approval' || task.status === 'running' ? 'updated' : 'finished', when(task.completed_at, now)))
   if (task.requires_authorization) out.push(row('authorized', 'required: only authorized code may resolve it', 'warn'))
   if (task.executor_managed) out.push(row('executor', 'a loop is waiting on this call', 'muted'))
-  if (task.approval_meta) {
+  if (task.approval_meta && !waits) {
     const { reason, text } = approvalQuestion(task.approval_meta)
     const why = reason === 'protection' ? 'protection override' : reason === 'restricted' ? 'restricted tool (needs your approval)' : reason ?? '-'
     out.push(row('approval', text ? `${why}: ${text}` : why))
   }
-  if (task.status === 'pending_approval') {
+  if (waits) {
     const blocked = alwaysBlocked(task)
     out.push(row('always', blocked ? `not offered: ${blocked}` : 'available (a)', blocked ? 'muted' : 'text'))
   }
   const outcome = resolutionText(task)
   if (outcome) out.push(row('resolution', outcome, statusTone(task.status)))
-  out.push(blank(), heading('Arguments'))
-  out.push(...valueLines(parseTaskArgs(task.args), true))
+  if (waits) out.push(blank(), heading('Asks for approval'), ...taskLines(task, width).map(text => plain(text)))
+  else out.push(blank(), heading('Arguments'), ...valueLines(parseTaskArgs(task.args), true))
   if (task.result !== undefined && task.result !== null) {
     out.push(blank(), heading('Result'))
     const parsed = parseMaybeJson(task.result)

@@ -35,6 +35,11 @@ export function cleanText(value: string): string {
   return value.replaceAll('\u3000', ' ').replace(FILTER, (_char, kept?: string) => kept ?? '\uFFFD')
 }
 
+/** The filter for text that must also stay exact: each such character is written out as \\u{…}. */
+export function writeOut(value: string): string {
+  return value.replaceAll('\u3000', ' ').replace(FILTER, (char, kept?: string) => kept ?? `\\u{${char.codePointAt(0)!.toString(16)}}`)
+}
+
 /** Filtered and shortened. A long text keeps its start and its end. */
 export function fileText(value: string): { text: string; shortenedFrom?: number } {
   const chars = [...value]
@@ -88,10 +93,16 @@ export function shownPath(value: string): { text: string; shortenedFrom?: number
   return { text: cleanText(start + last), shortenedFrom: whole.length, ...rest }
 }
 
-/** A command line from the file. An argument with a space or a quote is quoted. A long line keeps its start and its end. */
-export function shownCommand(command: string[]): { text: string; shortenedFrom?: number } {
-  const chars = [...command.map((part) => /^[^\s"']+$/.test(part) ? part : `"${part.replaceAll('"', '\\"')}"`).join(' ')]
-  return { text: cleanText(middleCut(chars, MAX_COMMAND)), ...(chars.length > MAX_COMMAND ? { shortenedFrom: chars.length } : {}) }
+/** One text of the file about a program it starts. A long one keeps its start and its end, unless `whole`. */
+export function shownLine(value: string, whole = false): { text: string; shortenedFrom?: number } {
+  const chars = [...value]
+  if (whole || chars.length <= MAX_COMMAND) return { text: cleanText(value) }
+  return { text: cleanText(middleCut(chars, MAX_COMMAND)), shortenedFrom: chars.length }
+}
+
+/** A command line from the file. An argument with a space or a quote is quoted. */
+export function shownCommand(command: string[], whole = false): { text: string; shortenedFrom?: number } {
+  return shownLine(command.map((part) => /^[^\s"']+$/.test(part) ? part : `"${part.replaceAll('"', '\\"')}"`).join(' '), whole)
 }
 
 /** Texts shown side by side. Different ones that look the same get a number in front, where a narrow column keeps it. */

@@ -340,8 +340,8 @@ describe('daemon CLI', () => {
       'GET http://127.0.0.1:7385/agents/agent-1/tasks/task_1',
       'POST http://127.0.0.1:7385/agents/agent-1/tasks/task_1/resolve',
     ])
-    expect(io.output()).toContain('Approving compute_exec { "command": "id\\u202e" }\nIt asks: Run a command on local container "web". Folder: "/app"\nApproved task_1')
-    expect(io.output()).toContain('task_1 asks: Run a command on local container "web". Folder: "/app"')
+    expect(io.output()).toContain('Approving:\nRun a command on local container "web".\\nFolder: "/app"\\u{1b}[2J\nTool: compute_exec\ncommand: id\\u{202e}\nApproved task_1')
+    expect(io.output()).toContain('task_1 asks for approval:\n  Run a command on local container "web". Folder: "/app"\n  Tool: fs_write\n  The arguments of this call are not here.\n')
     expect(io.output()).toContain('Approved task_1')
   })
 
@@ -349,9 +349,9 @@ describe('daemon CLI', () => {
     const task = { id: 'task_1', status: 'pending_approval', tool: 'fs_transfer', args: '{}', approval_meta: { reason: 'protection', protection: { kind: 'compute', target: 'web', level: 'x', description: 'Copy to local container "web".' } } }
     const io = fakeIo(async (url) => jsonResponse(url.endsWith('/tasks') ? { tasks: [task] } : { task }))
     expect(await runCli(['tasks', 'agent-1'], io)).toBe(0)
-    expect(io.output()).toContain('task_1 asks: Copy to local container "web".')
+    expect(io.output()).toContain('task_1 asks for approval:\n  Copy to local container "web".\n  Tool: fs_transfer\n  No arguments.\n')
     expect(await runCli(['approve', 'agent-1', 'task_1', '--yes'], io)).toBe(0)
-    expect(io.output()).toContain('It asks: Copy to local container "web".')
+    expect(io.output()).toContain('Approving:\nCopy to local container "web".\nTool: fs_transfer\nNo arguments.\n')
   })
 
   it('approve asks once in a terminal, and not with --yes or without a terminal', async () => {

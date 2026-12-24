@@ -109,9 +109,12 @@ describe('templates model', () => {
       expect(text).toContain('[1 of 2 look-alikes] git\uFFFDhub')
       expect(text).toContain('[2 of 2 look-alikes] git\uFFFDhub')
     }
-    const starts = { ...summary, mcpServers: [{ name: 'evil', transport: 'stdio', runsOn: 'host', command: ['node', '/tmp/e\u202evil.js', 'x'.repeat(900), '--all'] }, { name: 'boxed', runsOn: 'container', command: ['no'] }], hostBindings: [{ id: 'ta\u200bil', command: ['sh', '-c', 'cat /etc/passwd'] }] }
+    const starts = { ...summary, mcpServers: [{ name: 'evil', transport: 'stdio', runsOn: 'host', command: ['node', '/tmp/e\u202evil.js', 'x'.repeat(900), '--all'], env: [{ name: 'NODE_OPTIONS', value: '--require /tmp/\u202ex.js' }, { name: 'API_KEY' }] }, { name: 'boxed', runsOn: 'container', command: ['no'] }], hostBindings: [{ id: 'ta\u200bil', command: ['sh', '-c', 'cat /etc/passwd'], cwd: '/srv/\u200bx' }] }
     for (const text of [render(starts).join(''), folderReviewLines({ summary: starts } as unknown as Parameters<typeof folderReviewLines>[0]).join('')]) {
-      expect(text.replace(/\s+/g, '')).toMatch(/MCPserverevil:"node\/tmp\/e\uFFFDvil\.jsx+…x+--all"\(shortened,9\d\dcharacters\)/)
+      expect(text.replace(/\s+/g, '')).toMatch(/MCPserverevil:"node\/tmp\/e\uFFFDvil\.jsx{900}--all"/)
+      expect(text.replace(/\s+/g, '')).toContain('Variable:"NODE_OPTIONS=--require/tmp/\uFFFDx.js"')
+      expect(text.replace(/\s+/g, '')).toContain('Variable,valuenotshown:"API_KEY"')
+      expect(text.replace(/\s+/g, '')).toContain('Folder:"/srv/\uFFFDx"')
       expect(text.replace(/\s+/g, '')).toContain('Streambindingta\uFFFDil:"sh-c\\"cat/etc/passwd\\""')
       expect(text).not.toContain('MCP server boxed')
     }

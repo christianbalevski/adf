@@ -16,6 +16,14 @@ import {
   isRichString,
 } from './tool-presentation'
 import { formatCodeForDisplay } from './code-format'
+import type { ApprovalView } from '../../../shared/utils/approval-text'
+import { ApprovalText, useReadToEnd } from './ApprovalText'
+
+/** The formatted input: a section, or folded away below the text of a pending call. */
+function InputSection({ extra, children }: { extra: boolean; children: ReactNode }) {
+  if (!extra) return <div><div className={SECTION_LABEL}>input</div>{children}</div>
+  return <details><summary className="cursor-pointer text-[11px] text-[var(--adf-ui-text-muted)]">Formatted</summary>{children}</details>
+}
 
 /**
  * Unified tool call modal — the single inspector for tool calls across the
@@ -295,8 +303,7 @@ export const ToolCallModal = memo(function ToolCallModal({
   toolId,
   seq,
   subtitle,
-  approvalTitle,
-  inputNotice,
+  approval,
   headerLead,
   headerActions,
   approvalControls,
@@ -324,21 +331,14 @@ export const ToolCallModal = memo(function ToolCallModal({
   seq?: number
   /** Second header line (fleet: the agent's file path). */
   subtitle?: string
-  /**
-   * Plain-English title of WHAT is being approved (protection.description),
-   * shown prominently in the header for protection/lock overrides so a human
-   * sees the consequence, not raw JSON. For a gated tool: where the call
-   * would run (ApprovalMeta.description), if it says so.
-   */
-  approvalTitle?: string
-  /** One plain line about the input itself (fleet: still loading, or why it is unavailable). */
-  inputNotice?: string
+  /** The whole text of a call that waits for approval. It replaces the input, and is read to its end before the call can be approved. */
+  approval?: ApprovalView
   /** Rendered before the tool name (fleet: agent icon + "wants to call"). */
   headerLead?: ReactNode
   /** Extra header buttons, left of the close button. */
   headerActions?: ReactNode
-  /** Approve/reject controls, shown in the footer while awaiting approval. */
-  approvalControls?: ReactNode
+  /** Approve/reject controls, shown in the footer while awaiting approval. `blocked` says why the call cannot be approved yet. */
+  approvalControls?: (blocked: string | undefined) => ReactNode
   /** Payload for the Raw view; defaults to { input, result }. */
   rawPayload?: unknown
   /** fixed = app-level overlay (loop); absolute = within a positioned host (fleet map). */
@@ -359,6 +359,9 @@ export const ToolCallModal = memo(function ToolCallModal({
       window.setTimeout(() => setRawCopied(false), 1500)
     }).catch(() => { /* clipboard unavailable */ })
   }
+
+  const { box: readBox, read } = useReadToEnd(approval ? approval.rows.map((row) => row.text).join('\n') : '')
+  const blocked = approval && (approval.missing ?? (read ? undefined : 'Read to the end to approve'))
 
   const dialogRef = useRef<HTMLDivElement>(null)
   const titleId = useId()
@@ -496,7 +499,7 @@ export const ToolCallModal = memo(function ToolCallModal({
             <span id={titleId} className="text-[14px] font-mono font-semibold text-neutral-800 dark:text-neutral-100 shrink-0">
               {toolName}
             </span>
-            {target && (
+            {target && !approval && (
               <span className="min-w-0 truncate font-mono text-[11px] text-[var(--adf-ui-text-subtle)]" title={target}>
                 {target}
               </span>
@@ -530,11 +533,6 @@ export const ToolCallModal = memo(function ToolCallModal({
               ✕
             </button>
           </div>
-          {approvalTitle && (
-            <div className="mt-1 text-[13px] font-semibold leading-snug text-amber-700 dark:text-amber-300 [overflow-wrap:anywhere]">
-              {approvalTitle}
-            </div>
-          )}
           {subtitle && (
             <div className="text-[10px] text-[var(--adf-ui-text-subtle)] truncate mt-0.5" title={subtitle}>
               {subtitle}
@@ -543,7 +541,7 @@ export const ToolCallModal = memo(function ToolCallModal({
         </div>
 
         {/* Body */}
-        <div className="flex-1 min-h-0 overflow-y-auto px-4 pb-3 space-y-2.5">
+        <div ref={approval && !showRaw ? readBox : undefined} data-tool-body className="flex-1 min-h-0 overflow-y-auto px-4 pb-3 space-y-2.5">
           {showRaw ? (
             <div className="relative">
               <pre className={`${PRE_PLAIN} bg-neutral-50 dark:bg-neutral-900/70 border border-neutral-200 dark:border-neutral-700 rounded-lg p-2 pr-8 max-h-[60vh]`}>
@@ -572,15 +570,10 @@ export const ToolCallModal = memo(function ToolCallModal({
             </div>
           ) : (
             <>
-              {inputNotice && (
-                <div role="status" className="text-[12px] text-[var(--adf-ui-text-subtle)]">
-                  {inputNotice}
-                </div>
-              )}
-              {/* Input — YAML-like flowing text, no card */}
-              {hasInput && (
-                <div>
-                  <div className={SECTION_LABEL}>input</div>
+              {approval && <ApprovalText view={approval} />}
+              {/* Input — YAML-like flowing text, no card. A pending call shows it as an extra, when it has a form of its own. */}
+              {hasInput && (!approval || diff || message) && (
+                <InputSection extra={!!approval}>
                   <div className="space-y-1">
                     {reason && (
                       <div className="leading-relaxed">
@@ -625,7 +618,7 @@ export const ToolCallModal = memo(function ToolCallModal({
                       <pre className={`${PRE_PLAIN} max-h-60`}>{JSON.stringify(input, null, 2)}</pre>
                     )}
                   </div>
-                </div>
+                </InputSection>
               )}
 
               {/* Result — the one bordered "console" card marks the output zone */}
@@ -706,7 +699,7 @@ export const ToolCallModal = memo(function ToolCallModal({
               {toolId ? `${startedAt ? ' · ' : ''}${toolId}` : ''}
               {seq != null ? `${startedAt || toolId ? ' · ' : ''}S${seq}` : ''}
             </span>
-            {approvalControls}
+            {approvalControls?.(blocked)}
           </div>
         )}
       </div>

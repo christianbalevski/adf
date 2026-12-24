@@ -52,7 +52,9 @@ import { AskCard, type AskDraft } from './AskForm'
 import { askQuestions, type AskAnswer, type AskQuestion } from '../../../shared/utils/ask-form'
 import { ApprovalReviewDialog, type ReviewCall } from './ApprovalReviewDialog'
 import { submitOwnerCommand } from '../../utils/owner-command-submit'
-import { approvalText } from '../../../shared/utils/approval-text'
+import { approvalFits, approvalText, approvalView } from '../../../shared/utils/approval-text'
+import { writeOut } from '../../../shared/utils/review-text'
+import { ApprovalText, wholeOnScreen } from './ApprovalText'
 import { parseAuthorizeToken } from '../../../shared/utils/agent-commands'
 import { OwnerCommandRow } from './OwnerCommandRow'
 import { SlashCommandPalette } from './SlashCommandPalette'
@@ -362,12 +364,18 @@ const APPROVAL_ENDED_TEXT: Record<ApprovalEndedBy, string> = {
   stop: 'Ended: agent stopped',
 }
 
+/** What the approval card, and one call in the review list, show in full: width in characters, and lines. */
+const CARD_COLUMNS = 56
+const CARD_LINES = 18
+const REVIEW_COLUMNS = 80
+const REVIEW_LINES = 40
+
 /** Brand §10 "Tool calls, logs": sunken, hairline, ink-muted mono. Standalone
  *  log rows get the box; rows inside an activity group sit in the group's box. */
 const LOG_BOX = 'overflow-hidden rounded-lg border border-[var(--rule)] bg-[var(--paper-sunken)]'
 const LOG_ROW_HOVER = 'transition-colors duration-[var(--dur-fast)] ease-[var(--ease)] hover:bg-[color-mix(in_srgb,var(--rule)_55%,transparent)]'
 
-const LogEntryRow = memo(({
+export const LogEntryRow = memo(({
   entry,
   expandedThinking,
   onToggleThinking,
@@ -454,13 +462,20 @@ const LogEntryRow = memo(({
   const shellCommand = toolName === 'adf_shell'
     ? formatShellCommand(toolInputRecord?.command as string | undefined)
     : ''
-  // The question stands in full above the approval controls. A row without
-  // them has it as its title, which is one line.
-  const question = approvalText(pendingApprovalMeta)
-  const approvalDescription = pendingApprovalRequestId && onApprovalRespond ? undefined : question
-  const toolSummary = approvalDescription || toolReason || shellCommand || summarizeToolInput(toolInput)
+  // The call stands in full above the approval controls. A row without them
+  // has the question as its title, which is one line.
+  const pendingCall = useMemo(
+    () => pendingApprovalMeta && approvalView({ tool: toolName, args: pendingApprovalMeta.input, meta: pendingApprovalMeta }),
+    [pendingApprovalMeta, toolName],
+  )
+  const pendingTextRef = useRef<HTMLDivElement>(null)
+  const direct = !!pendingCall && approvalFits(pendingCall, CARD_COLUMNS, CARD_LINES)
+  // Approves only what is on screen at that moment; else it opens the whole call.
+  const approveShown = (approve: () => void) => { if (wholeOnScreen(pendingTextRef.current)) approve(); else onToolClick(entry) }
+  const approvalDescription = pendingApprovalRequestId && onApprovalRespond ? undefined : approvalText(pendingApprovalMeta)
+  const toolSummary = writeOut(approvalDescription || toolReason || shellCommand || summarizeToolInput(toolInput))
   // Only shown alongside a reason — the no-reason fallback already surfaces the input.
-  const toolTarget = !approvalDescription && toolReason ? getToolTarget(toolName, toolInputRecord) : ''
+  const toolTarget = !approvalDescription && toolReason ? writeOut(getToolTarget(toolName, toolInputRecord)) : ''
   const toolFamilyStyle = TOOL_FAMILY_STYLES[getToolFamily(toolName)]
   const toolAccent = toolResultIsError === true
     ? ERROR_TOOL_STYLE
@@ -671,9 +686,7 @@ const LogEntryRow = memo(({
             )}
             {pendingApprovalRequestId && onApprovalRespond && (
               <div className="border-t border-[color:var(--adf-ui-warning)]/15 px-1 pb-1 pt-1">
-                {question && (
-                  <div className="px-0.5 pb-1 text-[11px] leading-4 text-[var(--adf-ui-text)] [overflow-wrap:anywhere]">{question}</div>
-                )}
+                {pendingCall && <div className="px-0.5 pb-1"><ApprovalText ref={pendingTextRef} view={pendingCall} clipped={!direct} /></div>}
                 <div className="flex min-w-0 items-center justify-between gap-2">
                   <span className="flex min-w-0 items-center gap-1.5 text-[10px] font-medium text-[var(--adf-ui-warning)]">
                     {pendingApprovalMeta?.reason === 'protection' && <OverrideBadge />}
@@ -685,8 +698,9 @@ const LogEntryRow = memo(({
                       overlay
                       busy={approvalStatus?.busy}
                       toolName={toolName}
-                      onApprove={() => onApprovalRespond(pendingApprovalRequestId, true)}
-                      onAlwaysApprove={() => onAlwaysApprove?.(pendingApprovalRequestId, toolName)}
+                      onApprove={() => approveShown(() => onApprovalRespond(pendingApprovalRequestId, true))}
+                      onAlwaysApprove={() => approveShown(() => onAlwaysApprove?.(pendingApprovalRequestId, toolName))}
+                      onReview={direct ? undefined : () => onToolClick(entry)}
                       onReject={(feedback) => onApprovalRespond(pendingApprovalRequestId, false, feedback)}
                       alwaysApproveDisabled={pendingApprovalMeta?.canAlwaysApprove === false}
                       alwaysApproveDisabledReason={pendingApprovalMeta?.alwaysApproveBlockedReason}
@@ -1349,20 +1363,22 @@ function LoopStream({ loop }: { loop: string }) {
   // "Review N calls": the list is frozen when the dialog opens, and the
   // confirm approves exactly those calls, each once. Protection overrides are
   // never in it (one-time, one card at a time).
-  const [review, setReview] = useState<{ calls: ReviewCall[]; overrideCount: number; busy: boolean; error: string | null } | null>(null)
+  const [review, setReview] = useState<{ calls: ReviewCall[]; overrideCount: number; leftOut: number; busy: boolean; error: string | null } | null>(null)
   const openReview = useCallback(() => {
     const slice = selectLoopSlice(useAgentStore.getState(), loop)
     const calls: ReviewCall[] = []
     let overrideCount = 0
+    let leftOut = 0
     for (const [logEntryId, info] of slice.pendingApprovals.entries()) {
       if (info.reason === 'protection') { overrideCount++; continue }
       if (info.reason !== 'restricted') continue
       const entry = slice.log.find((e) => e.id === logEntryId)
       const toolName = (entry?.metadata?.name as string | undefined) ?? 'tool'
-      const record = entry ? getToolInputRecord(entry) : null
-      calls.push({ requestId: info.requestId, toolName, description: info.description, target: getToolTarget(toolName, record) || summarizeToolInput(entry?.metadata?.input) })
+      const view = approvalView({ tool: toolName, args: info.input, meta: info })
+      if (approvalFits(view, REVIEW_COLUMNS, REVIEW_LINES)) calls.push({ requestId: info.requestId, view })
+      else leftOut++
     }
-    setReview({ calls, overrideCount, busy: false, error: null })
+    setReview({ calls, overrideCount, leftOut, busy: false, error: null })
   }, [loop])
   const confirmReview = useCallback(async () => {
     if (!review) return
@@ -2362,6 +2378,7 @@ function LoopStream({ loop }: { loop: string }) {
         open={review !== null}
         calls={review?.calls ?? []}
         overrideCount={review?.overrideCount ?? 0}
+        leftOut={review?.leftOut ?? 0}
         busy={review?.busy ?? false}
         error={review?.error ?? null}
         onConfirm={() => void confirmReview()}
@@ -2729,21 +2746,21 @@ function LoopStream({ loop }: { loop: string }) {
         return (
           <ToolCallModal
             toolName={toolName}
-            input={call?.metadata?.input}
+            input={modalApproval ? modalApproval.input : call?.metadata?.input}
             result={result ? {
               content: result.content,
               isError: result.metadata?.isError === true,
               imageUrl: result.metadata?.imageUrl as string | undefined,
             } : null}
             awaitingApproval={!!modalApprovalRequestId}
-            approvalTitle={approvalText(modalApproval)}
+            approval={modalApproval && approvalView({ tool: toolName, args: modalApproval.input, meta: modalApproval })}
             overrideOutcome={call?.metadata?.overrideOutcome as 'approved' | 'denied' | 'completed' | undefined}
             durationMs={callDurationMs}
             startedAt={call?.timestamp}
             toolId={call?.metadata?.tool_id as string | undefined}
             seq={call?.metadata?.seq as number | undefined}
             rawPayload={{ call, result }}
-            approvalControls={modalApprovalRequestId ? (
+            approvalControls={modalApprovalRequestId ? (blocked) => (
               <>
                 {modalApproval?.reason === 'protection' && <OverrideBadge />}
                 {statusFor(modalApprovalRequestId)?.error && (
@@ -2759,6 +2776,7 @@ function LoopStream({ loop }: { loop: string }) {
                   dropUp
                   overlay
                   busy={statusFor(modalApprovalRequestId)?.busy}
+                  approveBlocked={blocked}
                   toolName={toolName}
                   onApprove={() => { void handleApprovalRespond(modalApprovalRequestId, true).then((ok) => { if (ok) setInspectedToolCall(null) }) }}
                   onAlwaysApprove={() => { void handleAlwaysApprove(modalApprovalRequestId, toolName).then((ok) => { if (ok) setInspectedToolCall(null) }) }}
