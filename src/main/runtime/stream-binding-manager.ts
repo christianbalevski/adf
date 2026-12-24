@@ -89,6 +89,18 @@ interface ActiveBinding {
   bToA: PumpQueue
 }
 
+/** A bind whose endpoint `a` is open while `b` is still opening. */
+interface OpeningBinding {
+  aConfig: StreamBindEndpoint
+  bConfig: StreamBindEndpoint
+  a: StreamEndpointRuntime
+  declaration_id?: string
+  /** The version being opened. */
+  declaration?: StreamBindingDeclaration
+  /** `a` was closed again: this bind must fail, whatever the config says by then. */
+  closed?: boolean
+}
+
 interface PendingDeclarativeBinding {
   declaration: StreamBindingDeclaration
   created_at: number
@@ -123,6 +135,7 @@ const STDERR_FLUSH_INTERVAL_MS = 1000
 
 export class StreamBindingManager {
   private bindings = new Map<string, ActiveBinding>()
+  private opening = new Set<OpeningBinding>()
   private pendingDeclarations = new Map<string, PendingDeclarativeBinding>()
   private declarations = new Map<string, StreamBindingDeclaration>()
   private stopped = false
@@ -164,7 +177,10 @@ export class StreamBindingManager {
 
     const a = await this.createEndpoint(input.a, 'a', context)
     let b: StreamEndpointRuntime | null = null
+    const opening: OpeningBinding = { aConfig: input.a, bConfig: input.b, a, declaration_id: input.declaration_id, declaration }
+    this.opening.add(opening)
     try {
+      this.assertMayOpen(opening)
       b = await this.createEndpoint(input.b, 'b', context)
       if (!a.readable) throw new Error('endpoint a is not readable')
       if (!b.writable) throw new Error('endpoint b is not writable')
@@ -172,10 +188,7 @@ export class StreamBindingManager {
         throw new Error('bidirectional bindings require both endpoints to be readable and writable')
       }
       // Opening is async: a config save or stopAll may have landed meanwhile.
-      const denied = this.refusal(input.a, input.b)
-      if (denied) throw new Error(denied)
-      const superseded = input.declaration_id !== undefined && this.declarations.get(input.declaration_id) !== declaration
-      if (this.stopped || superseded) throw new Error('Stream binding was closed while connecting')
+      this.assertMayOpen(opening)
 
       const binding: ActiveBinding = {
         binding_id,
@@ -223,6 +236,36 @@ export class StreamBindingManager {
       a.dispose()
       b?.dispose()
       throw err
+    } finally {
+      this.opening.delete(opening)
+    }
+  }
+
+  /** Throws when a save or stopAll since the bind began no longer allows it. */
+  private assertMayOpen(opening: OpeningBinding): void {
+    const denied = this.refusal(opening.aConfig, opening.bConfig)
+    if (denied) throw new Error(denied)
+    const superseded = opening.declaration_id !== undefined && this.declarations.get(opening.declaration_id) !== opening.declaration
+    if (this.stopped || superseded || opening.closed) throw new Error('Stream binding was closed while connecting')
+  }
+
+  /**
+   * Close endpoint `a` of each bind that may no longer open. Its `b` can take
+   * long to settle, and a host process must not run on until then.
+   */
+  private closeDeniedOpenings(): void {
+    for (const opening of this.opening) {
+      if (opening.closed) continue
+      try {
+        this.assertMayOpen(opening)
+      } catch {
+        opening.closed = true
+        try {
+          opening.a.dispose()
+        } catch (err) {
+          this.logEvent('binding.dispose_failed', { error: String(err instanceof Error ? err.message : err) }, 'warn')
+        }
+      }
     }
   }
 
@@ -348,6 +391,7 @@ export class StreamBindingManager {
     }
 
     this.loadDeclarations(next)
+    this.closeDeniedOpenings()
   }
 
   stopAll(reason = 'agent_stopped'): void {
@@ -356,6 +400,7 @@ export class StreamBindingManager {
       if (pending.retryTimer) clearTimeout(pending.retryTimer)
     }
     this.pendingDeclarations.clear()
+    this.closeDeniedOpenings()
     for (const binding of Array.from(this.bindings.values())) {
       this.terminate(binding, reason)
     }

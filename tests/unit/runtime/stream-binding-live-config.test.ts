@@ -364,6 +364,27 @@ describe('stream bindings follow config saves', () => {
     expect(pids(file)).toHaveLength(1)
   })
 
+  for (const change of ['revoked permission', 'removed declaration', 'agent stop'] as const) {
+    it(`${change}: a host process whose other end is still connecting ends at once`, async () => {
+      const file = join(mkdtempSync(join(tmpdir(), 'adf-stream-pid-')), 'pid')
+      const env = await startAgent({ stream_bind: { host_process_bind: true } })
+      const held = holdFirstB(env.manager)
+      env.save({ stream_bindings: [pidProc('d', file)] })
+      await waitFor(() => held.calls() === 1 && pids(file).length === 1)
+      const [pid] = pids(file)
+      if (change === 'revoked permission') env.save({ stream_bind: {} })
+      else if (change === 'removed declaration') env.save({ stream_bindings: [] })
+      else env.manager.stopAll()
+      await waitFor(() => !alive(pid))
+      await sleep(50) // its exit event has been delivered: nothing is left to end a stream bound to it
+      // Granted again before the other end answers: the dead process is not bound.
+      if (change === 'revoked permission') env.save({ stream_bind: { host_process_bind: true } })
+      held.release()
+      await sleep(20)
+      expect(env.binding('d')?.status).not.toBe('active')
+    })
+  }
+
   it('a pending declaration edited while its old attempt is connecting opens only the new version', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-stream-pid-'))
     const oldFile = join(dir, 'old')
@@ -382,7 +403,7 @@ describe('stream bindings follow config saves', () => {
     const live = env.manager.bindingsSummary()
     expect(live).toHaveLength(1)
     expect(live[0]).toMatchObject({ binding_id: 'd', status: 'active' })
-    expect(JSON.stringify(live[0].a)).toContain(newFile)
+    expect(live[0].a).toMatchObject({ command: pidProc('d', newFile).a.command })
     expect(pids(newFile).every(alive)).toBe(true)
   })
 
