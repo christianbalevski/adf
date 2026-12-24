@@ -181,6 +181,8 @@ In **Settings → Agent templates**, open a template and save **Network access**
     adf compute network AGENT_ID inherit --yes
     adf compute network AGENT_ID
 
+Run the command without `--yes` to preview a change. Clearing the last restriction restores the agent’s saved compute targets after a restart. If its default would return to this computer, Studio asks you to confirm that target. In the CLI, use `adf compute network AGENT_ID inherit --restore-host --yes` only if you intend to restore that default. A template limit still applies when you clear a runtime override.
+
 In the terminal UI, use `/compute network` with the same arguments. The Compute page shows the network for each environment. A restricted agent can copy files between its ADF filesystem and its private workspace. Host, shared and external transfer targets are unavailable.
 
 Restricted agents use a private Podman container or managed VM (Firecracker, jailer or QEMU). This overrides public VM networking and excludes the shared MCP container, host, external targets, host MCP sign-in, HTTP MCP, outbound WebSockets and stream bindings. Locally available stdio MCP programs can run inside the private workspace. A new combination of agent and policy selects a separate disk, without an unrestricted warm spare or shared npm cache. Keep files in ADF to carry them across switches. Switching back can reconnect a previous disk.

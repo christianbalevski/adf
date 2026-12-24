@@ -103,18 +103,28 @@ export function agentCompute(agent: ComputeAgent): ComputeConfig {
 }
 
 /** The runtime's settings that decide where agents' commands run. A stored policy is merged with the change. */
-export type PlaceSettings = Partial<Pick<ComputeAppSettings, 'executionTargets' | 'hostAccessEnabled'>> & { policy?: Partial<ComputePolicy> }
+export type PlaceSettings = Partial<Pick<ComputeAppSettings, 'executionTargets' | 'hostAccessEnabled' | 'networkEdit'>> & { policy?: Partial<ComputePolicy> }
 
 /** What a change of the runtime's settings does to its agents. `unchecked` is about agents that could not be read. */
 export function settingsChanges(stored: PlaceSettings, patch: PlaceSettings, found: ComputeInventory): { changes: DefaultChange[]; unchecked?: string } {
-  if (!patch.executionTargets && !patch.policy && patch.hostAccessEnabled === undefined) return { changes: [] }
+  if (!patch.networkEdit && !patch.executionTargets && !patch.policy && patch.hostAccessEnabled === undefined) return { changes: [] }
   const world = (s: PlaceSettings): ComputeWorld => ({ settings: s, policy: { ...POLICY_DEFAULTS, ...s.policy } })
   const before = world(stored)
   const after = world({ ...stored, ...patch, policy: { ...stored.policy, ...patch.policy } })
   const removes = stored.executionTargets?.some(t => !after.settings.executionTargets?.some(n => n.id === t.id))
   const affects = removes || before.policy.workspace !== after.policy.workspace || !!stored.hostAccessEnabled !== !!after.settings.hostAccessEnabled
-  const agents = (found.agents ?? []).map(a => ({ name: a.name, before: agentCompute(a), after: agentCompute(a) }))
-  return { changes: defaultChanges(agents, before, after), ...(affects && uncheckedAgents(found) && { unchecked: uncheckedAgents(found) }) }
+  // Compare both saved defaults as they would run after restart. activeNetwork
+  // can still reflect an earlier edit, and a template survives an owner reset.
+  const isolated: DefaultPlace = { id: 'isolated', alias: 'isolated', host: false }
+  const changes = (found.agents ?? []).map(agent => {
+    const compute = agentCompute(agent)
+    const edit = patch.networkEdit?.agentId === agent.id ? patch.networkEdit.rule : undefined
+    const saved = edit ? edit.mode !== 'inherit' : !!agent.savedNetwork
+    const from = agent.templateNetwork || agent.savedNetwork ? isolated : defaultPlace(compute, before)
+    const to = agent.templateNetwork || saved ? isolated : defaultPlace(compute, after)
+    return { name: agent.name, from, to, pinned: false, gains: [] }
+  }).filter(movesDefault)
+  return { changes, ...(affects && uncheckedAgents(found) && { unchecked: uncheckedAgents(found) }) }
 }
 
 /** The agents that are missing from an inventory. A daemon that does not count them leaves their number open. */

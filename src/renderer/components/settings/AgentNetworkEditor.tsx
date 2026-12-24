@@ -28,7 +28,8 @@ export function AgentNetworkEditor({ template, saved, inherited, active, save }:
   const next = intersectNetwork(inherited, draft)
   const changed = JSON.stringify(draft) !== JSON.stringify(saved)
   const apply = async (value: NetworkEdit) => {
-    if (saved && JSON.stringify(intersectNetwork(saved, draft)) !== JSON.stringify(draft)
+    // Agent changes are reviewed together with their compute defaults in reviewCompute.
+    if (template && saved && JSON.stringify(intersectNetwork(saved, draft)) !== JSON.stringify(draft)
       && !await confirm({ title: 'Change network access?', body: 'This could allow additional destinations. Review the new access before saving.', confirmLabel: 'Save', danger: true })) return
     setBusy(true)
     try { await save(value) } finally { setBusy(false) }

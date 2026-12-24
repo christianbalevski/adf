@@ -7,7 +7,8 @@
  */
 import { create } from 'zustand'
 import type { ComputeInventory } from '../../../shared/types/compute.types'
-import { describeDefaultChanges, hostRefusal, movesToHost, removedTargets, settingsChanges, type PlaceSettings } from '../../../shared/utils/compute-defaults'
+import { agentCompute, describeDefaultChanges, hostRefusal, movesToHost, removedTargets, settingsChanges, type PlaceSettings } from '../../../shared/utils/compute-defaults'
+import { intersectNetwork } from '../../../shared/utils/agent-network'
 import { POLICY_DEFAULTS } from '../../../shared/utils/compute-policy'
 import { quoted } from '../../../shared/utils/compute-target'
 import { ConfirmDialog, type ConfirmOptions } from '../common/ConfirmDialog'
@@ -60,7 +61,8 @@ async function agentsOf(api: ComputeReviewSource): Promise<{ found: ComputeInven
 
 /** Null when `patch` may be saved, else the reason why not. */
 export async function reviewCompute(patch: PlaceSettings, api: ComputeReviewSource): Promise<string | null> {
-  if (!patch.executionTargets && !patch.policy && patch.hostAccessEnabled === undefined) return null
+  const edit = patch.networkEdit
+  if (!edit && !patch.executionTargets && !patch.policy && patch.hostAccessEnabled === undefined) return null
   if (!api.getSettings) return 'The runtime’s compute settings could not be read.'
   let first: string | undefined
   let answered: string | undefined
@@ -69,19 +71,37 @@ export async function reviewCompute(patch: PlaceSettings, api: ComputeReviewSour
     const stored = (await api.getSettings()).compute ?? {}
     first ??= places(stored)
     if (places(stored) !== first) return 'The runtime’s compute settings changed in the meantime.'
-    if (places({ ...stored, ...patch, policy: { ...stored.policy, ...patch.policy } }) === first) return null
+    if (!edit && places({ ...stored, ...patch, policy: { ...stored.policy, ...patch.policy } }) === first) return null
     const { found, failed } = await agentsOf(api)
     const { changes, unchecked } = settingsChanges(stored, patch, found)
-    // Switching host access on names the host. No other setting may choose it.
-    const refused = patch.hostAccessEnabled !== true && hostRefusal(changes, undefined, quoted)
+    const agent = edit && found.agents?.find(a => a.id === edit.agentId)
+    if (edit && !agent) return failed ?? 'The agent could not be checked. Refresh the agent list and try again.'
+    const restore = edit?.rule.mode === 'inherit' && !!agent?.savedNetwork && !agent.templateNetwork
+    // Restoring a saved host default requires an explicit choice in the dialog.
+    const restoreHost = restore && changes.some(movesToHost) && !patch.executionTargets && !patch.policy
+    const refused = !restoreHost && patch.hostAccessEnabled !== true && hostRefusal(changes, undefined, quoted)
     if (refused) return `${refused} Choose another default environment for ${changes.filter(movesToHost).length === 1 ? 'this agent' : 'these agents'} first.\n${describeDefaultChanges(changes, quoted)}`
-    const text = [changes.length > 0 && describeDefaultChanges(changes, quoted), failed ?? unchecked].filter(Boolean).join('\n')
+    let network = ''
+    if (agent && edit) {
+      const before = intersectNetwork(agent.templateNetwork, agent.savedNetwork)
+      const after = intersectNetwork(agent.templateNetwork, edit.rule.mode === 'inherit' ? undefined : edit.rule)
+      if (restore) {
+        network = `After restart, ${quoted(agent.name)} will use the runtime’s network defaults and regain access to its saved compute targets.`
+        if (stored.hostAccessEnabled && agentCompute(agent).host_access) network += ' The saved host access grant will apply again.'
+      } else if (after?.mode === 'allowlist' && before && after.domains.some(d => before.mode === 'offline' || !before.domains.includes(d))) {
+        network = `After restart, ${quoted(agent.name)} can visit ${after.domains.join(', ')}.`
+      } else if (changes.length) {
+        network = 'The new network limit takes effect after restart.'
+      }
+    }
+    const text = [network, changes.length > 0 && describeDefaultChanges(changes, quoted), failed ?? unchecked].filter(Boolean).join('\n')
     if (!text || text === answered) return null
     const removed = removedTargets(stored, patch, quoted)
+    const title = restore ? 'Restore saved access?' : network ? 'Change network access?' : 'Change where commands run'
     if (!await ask({
-      title: removed.length > 0 ? 'Remove compute target' : 'Change where commands run',
+      title: removed.length > 0 ? 'Remove compute target' : title,
       body: <span className="whitespace-pre-line break-words">{removed.length > 0 ? `This removes ${removed.join(', ')}.\n${text}` : text}</span>,
-      confirmLabel: removed.length > 0 ? 'Remove target' : 'Save',
+      confirmLabel: removed.length > 0 ? 'Remove target' : restoreHost ? 'Restore host default' : restore ? 'Restore access' : 'Save',
       danger: true,
     })) return 'You canceled the change.'
     answered = text

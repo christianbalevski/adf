@@ -93,6 +93,7 @@ describe('Owner network limits', () => {
     let settings: unknown = { networks: { other: { mode: 'offline' } } }
     const request = vi.fn(async (method: string, path: string, body?: unknown) => {
       if (path.startsWith('/compute/containers')) return { agents: [config] }
+      if (path === '/settings/compute' && method === 'GET') return { value: settings }
       if (path === '/settings/compute') settings = mergeSettingsValue(settings, 'compute', (body as { value: unknown }).value)
       return { contents: { network: rule } }
     })

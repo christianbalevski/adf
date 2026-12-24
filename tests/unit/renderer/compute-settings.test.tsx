@@ -242,6 +242,61 @@ describe('A setting that moves where agents run commands', () => {
     return result
   }
 
+  const inherit = { networkEdit: { agentId: 'ada', rule: { mode: 'inherit' } } }
+  const limited = (...ids: string[]) => ({ ...uses('ada', noDefault(...ids)), savedNetwork: { mode: 'offline' } })
+
+  it('reviews network and host restoration once in the agent editor', async () => {
+    stored.hostAccessEnabled = true
+    agents = [limited('host')]
+    await computeTab()
+    await click('Agents (1)')
+    await click('Network access for ada')
+    await change(field('Network access'), 'inherit')
+    await click('Save network')
+    expect(mounted!.text()).toContain('Restore saved access?')
+    expect(mounted!.text()).toContain('"ada": from isolated to host')
+    expect(setSettings).not.toHaveBeenCalled()
+    await click('Restore host default')
+    expect(setSettings).toHaveBeenCalledExactlyOnceWith({ compute: inherit })
+  })
+
+  it('reviews a newly restored host default again before saving', async () => {
+    stored.hostAccessEnabled = true
+    agents = [limited('shared')]
+    const result = write(inherit)
+    await settle()
+    expect(mounted!.text()).toContain('from isolated to shared')
+    agents = [limited('host')]
+    await click('Restore access')
+    expect(mounted!.text()).toContain('from isolated to host')
+    await click('Cancel')
+    expect(await result).toEqual({ ok: false, error: 'You canceled the change.' })
+    expect(setSettings).not.toHaveBeenCalled()
+  })
+
+  it('warns about restored access even when the default remains isolated', async () => {
+    stored.hostAccessEnabled = true
+    agents = [{ ...limited('isolated', 'host'), compute: { ...noDefault('isolated', 'host'), enabled: true } }]
+    const saved = write(inherit)
+    await settle()
+    expect(mounted!.text()).toContain('regain access')
+    expect(mounted!.text()).toContain('host access grant')
+    await click('Restore access')
+    expect(await saved).toEqual({ ok: true })
+  })
+
+  it('keeps template limits and only asks about newly allowed sites', async () => {
+    agents = [{ ...limited('host'), templateNetwork: { mode: 'allowlist', domains: ['example.org'] } }]
+    const saved = write(inherit)
+    await settle()
+    expect(mounted!.text()).toContain('example.org')
+    expect(mounted!.text()).not.toContain('host')
+    await click('Save')
+    expect(await saved).toEqual({ ok: true })
+    agents = [{ ...limited('host'), templateNetwork: { mode: 'offline' } }]
+    expect(await write(inherit)).toEqual({ ok: true })
+  })
+
   it('does not forget a target when that would put an agent on the host', async () => {
     stored.hostAccessEnabled = true
     agents = [uses('ada', noDefault('id-web', 'host')), uses('bob', noDefault('shared'))]

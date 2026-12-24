@@ -7,13 +7,13 @@ import { POLICY_DEFAULTS, withWorkspace } from '../../../src/shared/utils/comput
 import { digestCovers } from '../../../src/shared/utils/mcp-host-approval'
 import { mergeSettingsValue } from '../../../src/shared/utils/settings-migrations'
 import type { AgentConfig, ComputeConfig } from '../../../src/shared/types/adf-v02.types'
-import type { ComputeAppSettings, ExecutionTarget } from '../../../src/shared/types/compute.types'
+import type { ComputeAgent, ComputeAppSettings, ExecutionTarget } from '../../../src/shared/types/compute.types'
 
 const agents = [{ id: 'agent-id-1', name: 'researcher', workspace: 'adf-mcp', targets: ['shared'], locked: false, host: false, closed: true }]
 const containers = [{ id: 'c1', name: 'adf-mcp', scope: 'shared', managed: true, running: true, status: 'Up', state: 'running', image: 'node' }]
 const endpoint = (name: string): ExecutionTarget => ({ id: 'id-' + name, name, engine: 'docker', kind: 'local-container', containerRef: name, workdir: '/w' })
 
-function runtime(settings: Partial<ComputeAppSettings> = {}, compute?: ComputeConfig) {
+function runtime(settings: Partial<ComputeAppSettings> = {}, compute?: ComputeConfig, inventory: Partial<ComputeAgent>[] = agents) {
   const state = {
     settings: { hostApproved: [], executionTargets: [], ...settings } as unknown as ComputeAppSettings,
     config: { id: 'x', name: 'x', compute } as AgentConfig,
@@ -25,7 +25,7 @@ function runtime(settings: Partial<ComputeAppSettings> = {}, compute?: ComputeCo
     restart: (): unknown => ({ location: 'host' }),
   }
   const request = async (method: string, path: string, body?: unknown): Promise<unknown> => {
-    if (path.startsWith('/compute/containers')) return { containers, agents, policy: POLICY_DEFAULTS }
+    if (path.startsWith('/compute/containers')) return { containers, agents: inventory, policy: POLICY_DEFAULTS }
     if (path === '/compute/execution-targets/test') { state.onProbe(); return { success: true, containerId: 'a'.repeat(64) } }
     if (path === '/settings/compute') {
       if (method === 'GET') return { value: structuredClone(state.settings) }
@@ -42,6 +42,31 @@ function runtime(settings: Partial<ComputeAppSettings> = {}, compute?: ComputeCo
   const commands = () => availableTargets(buildComputeCapabilities(state.config, { podmanService: {} as never, computeSettings: {}, runtimeHostAllowed: true }))
   return { state, commands, run: (...args: string[]) => runCompute(args, request) }
 }
+
+describe('network changes to command defaults', () => {
+  const agent = agents[0]
+  it('previews isolation before writing an individual rule', async () => {
+    const r = runtime()
+    await expect(r.run('network', agent.id, 'offline')).rejects.toThrow(/researcher: from shared to isolated[\s\S]*--yes/)
+    expect(r.state.settingsWrites).toEqual([])
+    await r.run('network', agent.id, 'offline', '--yes')
+    expect(r.state.settingsWrites).toEqual([{ networkEdit: { agentId: agent.id, rule: { mode: 'offline' } } }])
+  })
+
+  it('requires both flags to restore a host default', async () => {
+    const rule = { mode: 'offline' } as const
+    const r = runtime({ networks: { [agent.id]: rule }, hostAccessEnabled: true }, undefined, [
+      { ...agent, targets: ['isolated'], activeNetwork: rule, savedNetwork: rule,
+        compute: { enabled: false, allowed_targets: ['host'], default_target: 'host', host_access: true } },
+    ])
+    const args = ['network', agent.id, 'inherit']
+    await expect(r.run(...args, '--yes')).rejects.toThrow(/researcher: from isolated to host[\s\S]*--restore-host --yes/)
+    await expect(r.run(...args, '--restore-host')).rejects.toThrow(/--yes/)
+    expect(r.state.settingsWrites).toEqual([])
+    await r.run(...args, '--restore-host', '--yes')
+    expect(r.state.settingsWrites).toEqual([{ networkEdit: { agentId: agent.id, rule: { mode: 'inherit' } } }])
+  })
+})
 
 describe('host access through an agent edit', () => {
   // host_access without a host target: approved for MCP servers, not for commands.

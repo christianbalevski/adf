@@ -11,7 +11,7 @@ import { environmentRows, environmentSearch, matchesInventory } from '../../shar
 import { dedupeToolDeclarations } from '../../shared/utils/tool-declarations'
 import { UNSAFE_DISPLAY_CHARS } from '../daemon/remote-access/config'
 import { printable } from '../services/peer-text'
-import { defaultChanges, describeDefaultChanges, hostRefusal, settingsChanges, standingDefault, uncheckedAgents, type ComputeWorld, type DefaultChange } from '../../shared/utils/compute-defaults'
+import { defaultChanges, describeDefaultChanges, hostRefusal, movesToHost, settingsChanges, standingDefault, uncheckedAgents, type ComputeWorld, type DefaultChange } from '../../shared/utils/compute-defaults'
 import { parseTransfer } from './compute-paths'
 
 const INVENTORY_STATES = ['all', 'running', 'stopped', 'failed', 'absent', 'unknown']
@@ -51,6 +51,7 @@ export const COMPUTE_HELP = [
   'adf compute network [--template] ID [offline|allowlist DOMAIN,...|inherit] [--yes]',
   '  Exact public HTTPS domains. Restricted agents use private compute only. Changes require --yes.',
   '  Templates apply to new agents. Restart the runtime for individual agent edits.',
+  '  If inherit restores a host default, use adf compute network ID inherit --restore-host --yes.',
   'adf compute approve AGENT_ID SERVER [DIGEST --yes]  (show what an agent’s MCP server runs, then approve exactly that for the host, and reconnect it)',
   'adf compute targets | test ALIAS | forget ALIAS --yes',
   'adf compute add NAME docker|podman CONTAINER /cwd [CONTEXT] [--follow-name]',
@@ -179,12 +180,15 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
   const settings = async () => (await call<{ value: ComputeAppSettings }>('GET', '/settings/compute')).value
   // The runtime merges a partial policy into the stored one, so send only what was named.
   type Patch = Partial<Omit<ComputeAppSettings, 'policy'>> & { policy?: Partial<ComputePolicy>; hostApprovals?: Record<string, HostApprovalChange> }
-  async function save(value: Patch, opts: { base?: ComputeAppSettings; host?: boolean; hint?: string } = {}) {
+  async function save(value: Patch, opts: { base?: ComputeAppSettings; found?: ComputeInventory; host?: boolean; hint?: string } = {}) {
     let changes: DefaultChange[] = []
-    if (value.executionTargets || value.policy || value.hostAccessEnabled !== undefined) {
-      const result = settingsChanges(opts.base ?? current, value, await inventory())
+    if (value.networkEdit || value.executionTargets || value.policy || value.hostAccessEnabled !== undefined) {
+      const result = settingsChanges(opts.base ?? current, value, opts.found ?? await inventory())
       if (result.unchecked) ask(result.unchecked)
       changes = result.changes
+      if (value.networkEdit && !opts.host && changes.some(movesToHost)) {
+        throw new Error(describeDefaultChanges(changes, shown) + '\nTo restore the host default after restart, repeat with --restore-host --yes.')
+      }
     }
     approve(changes, { host: opts.host, hint: opts.hint ?? 'To keep an agent where it is, set its own target with adf compute agent AGENT default=ALIAS.' })
     const saved = await call<{ value?: unknown }>('PUT', '/settings/compute', { value })
@@ -193,20 +197,28 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
   }
   if (op === 'network') {
     const template = name === '--template'
-    const [id, mode, domains, ...extra] = template ? rest : args
+    const restoreHost = args.includes('--restore-host')
+    const [id, mode, domains, ...extra] = template ? rest : args.filter(arg => arg !== '--restore-host')
+    if (restoreHost && (template || mode !== 'inherit')) throw new Error('Use --restore-host only with adf compute network ID inherit.')
     if (!id || id.startsWith('--') || extra.length) throw new Error('Choose an agent or template ID. See adf compute help.')
     const edit = mode ? networkEdit(mode, domains) : undefined
-    if (edit) confirm()
     if (template) {
+      if (edit) confirm()
       const path = '/templates/' + encodeURIComponent(id)
       if (edit?.mode === 'inherit') await call('DELETE', path + '/files?path=' + encodeURIComponent(NETWORK_FILE))
       else if (edit) await call('PUT', path + '/files', { path: NETWORK_FILE, content: JSON.stringify(edit) })
       const result = await call<{ contents: { network?: NetworkRule } }>('GET', path)
       return { template: id, network: result.contents.network ?? 'inherit', appliesTo: 'New agents' }
     }
-    const agent = (await inventory()).agents?.find(a => a.id === id)
+    const found = await inventory()
+    const agent = found.agents?.find(a => a.id === id)
     if (!agent) throw new Error('Choose an agent ID from adf compute agents.')
-    if (edit) await save({ networkEdit: { agentId: id, rule: edit } })
+    if (edit) {
+      ask('Change the network for ' + shown(agent.name) + ' to ' + (edit.mode === 'inherit' ? 'inherit' : networkLabel(edit)) + ' after restart.')
+      await save({ networkEdit: { agentId: id, rule: edit } }, {
+        base: await settings(), found, host: restoreHost, hint: 'The new default takes effect after the runtime restarts.',
+      })
+    }
     const saved = edit ? (edit.mode === 'inherit' ? undefined : edit) : agent.savedNetwork
     const next = intersectNetwork(agent.templateNetwork, saved)
     return { id, inherited: agent.templateNetwork, saved: saved ?? 'inherit', active: agent.activeNetwork ?? 'default',
