@@ -33,7 +33,7 @@ const resolve = (bound: Bound): number => (typeof bound === 'function' ? bound()
 /**
  * Mousedown handler for a panel resize handle. Owns the gesture bookkeeping
  * every handle needs: the body cursor, text-selection lock, the
- * `panel-resizing` class that keeps webviews from swallowing the drag, and the
+ * `panel-resizing` class that keeps the Computer tab from swallowing the drag, and the
  * rAF throttle between pointer moves and paints.
  */
 export function useDragResize(options: DragResizeOptions): (e: React.MouseEvent) => void {

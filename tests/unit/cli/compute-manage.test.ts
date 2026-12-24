@@ -329,7 +329,7 @@ describe('status, desktop and who uses an environment', () => {
   it('prints the desktop address once there is one', async () => {
     const agents = [agent('a1', 'researcher', { desktop: true }), agent('a2', 'writer')]
     const ready = runtime({ agents, reply: { '/compute/browser-info': { containerName: 'adf-x', hostPort: 6081, phase: 'ready' } } })
-    await expect(ready.run('desktop', 'researcher')).resolves.toMatchObject({ url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:6081\/vnc\.html/) })
+    await expect(ready.run('desktop', 'researcher')).resolves.toMatchObject({ url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:6081\/vnc\.html/), note: expect.stringContaining('The agent can change this page.') })
     await expect(ready.run('desktop', 'writer')).rejects.toThrow('no desktop')
     const starting = runtime({ agents, reply: { '/compute/browser-info': { containerName: 'adf-x', hostPort: null, phase: 'absent' } } })
     await expect(starting.run('desktop', 'a1')).resolves.toMatchObject({ url: null, phase: 'absent' })

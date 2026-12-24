@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from 'react'
 import type { EditorTab } from '../../stores/editor-tabs.store'
 import { useAppStore } from '../../stores/app.store'
+import { useDesktopClipboardActions } from './DesktopClipboard'
 import { Tooltip } from '../common/Tooltip'
 import { ContextMenu, type ContextMenuItem } from '../common/ContextMenu'
 import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
@@ -53,6 +54,9 @@ const TAB_IDLE =
   'text-[var(--adf-ui-text-muted)] hover:bg-neutral-500/10 hover:text-[var(--adf-ui-text)]'
 const TAB_ICON_BUTTON =
   'w-4 h-4 flex items-center justify-center rounded-sm hover:bg-neutral-500/20'
+
+const TAB_TEXT_BUTTON =
+  'px-1 text-[10px] leading-4 rounded-sm opacity-60 hover:opacity-100 hover:bg-neutral-500/20'
 
 function CloseGlyph() {
   return (
@@ -109,6 +113,7 @@ export function TabBar({ tabs, activeTabPath, onSelect, onClose, onReload, chatT
   const [picker, setPicker] = useState<{ x: number; y: number } | null>(null)
   const computerMatchTab = useAppStore((s) => s.computerMatchTab)
   const setComputerMatchTab = useAppStore((s) => s.setComputerMatchTab)
+  const clipboard = useDesktopClipboardActions((s) => s.actions)
   const [menu, setMenu] = useState<{ tab: EditorTab; x: number; y: number } | null>(null)
   const [renaming, setRenaming] = useState<string | null>(null)
   const closeMenu = useCallback(() => setMenu(null), [])
@@ -132,6 +137,7 @@ export function TabBar({ tabs, activeTabPath, onSelect, onClose, onReload, chatT
     const actions = selected && menuItems ? menuItems(selected, () => setRenaming(selected.path)) : []
     if (selected?.kind === 'browser') {
       actions.unshift({ label: computerMatchTab ? 'Use original screen size' : 'Fit computer to tab', onSelect: () => setComputerMatchTab(!computerMatchTab) })
+      if (clipboard) actions.unshift({ label: 'Paste into computer', onSelect: () => void clipboard.paste() }, { label: 'Copy from computer', onSelect: () => void clipboard.copy() })
       if (onReload) actions.unshift({ label: 'Reload computer', onSelect: () => onReload(selected.path) })
     }
     if (chatTab.active && !tabs.length) return null
@@ -232,6 +238,16 @@ export function TabBar({ tabs, activeTabPath, onSelect, onClose, onReload, chatT
                 <RenameField path={tab.path} onCommit={(to) => onRename(tab.path, to)} onCancel={() => setRenaming(null)} />
               ) : (
                 <span className="truncate max-w-[150px]" title={hoverTitle}>{fileName}</span>
+              )}
+              {isBrowser && isActive && clipboard && (
+                <>
+                  <Tooltip tip="Send the text on your clipboard to the desktop's clipboard.">
+                    <span onClick={(e) => { e.stopPropagation(); void clipboard.paste() }} className={TAB_TEXT_BUTTON}>Paste</span>
+                  </Tooltip>
+                  <Tooltip tip="Take the text last copied in the desktop to your clipboard.">
+                    <span onClick={(e) => { e.stopPropagation(); void clipboard.copy() }} className={TAB_TEXT_BUTTON}>Copy</span>
+                  </Tooltip>
+                </>
               )}
               {isBrowser && (
                 <Tooltip tip={computerMatchTab

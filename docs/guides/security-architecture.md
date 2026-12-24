@@ -54,7 +54,7 @@ The Electron renderer is treated as untrusted. Even though it's our own React ap
   - `script-src 'self'` — blocks inline scripts and `eval()`
   - `worker-src 'self' blob:` — allows sandbox workers
   - `connect-src` restricted to localhost — all AI provider calls go through main process IPC, so the renderer has no reason to connect externally
-  - `frame-src 'none'`, `object-src 'none'` — blocks iframes and plugins
+  - `frame-src adf-desktop:`, `object-src 'none'` — blocks plugins and every iframe but Studio's own display page of the Computer tab, which runs in a separate process without Studio's API; `<webview>` is off
 - DOMPurify sanitization on all markdown rendered from LLM output and tool results
 - `will-navigate` handler blocks renderer navigation to external pages
 - `shell.openExternal` validates URL protocol (`https:`, `http:`, `mailto:` only)

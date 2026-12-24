@@ -508,6 +508,11 @@ body,
 
 /* Loading indicator used by the fleet map while it is being prepared. */
 /* In-app notices under the bell: fade in on arrival. */
+/* The Computer tab's clipboard notice, gone by itself: clicks in the desktop do not reach the page.
+   !important: the reduced-motion rule below would end it at once. */
+.adf-desktop-notice { animation: adf-desktop-notice 8s forwards !important; }
+@keyframes adf-desktop-notice { 95% { opacity: 1; } to { opacity: 0; } }
+
 @keyframes bell-notice-in {
   from { opacity: 0; transform: translateY(-4px); }
   to { opacity: 1; transform: none; }
@@ -945,11 +950,18 @@ textarea.home-composer-input:focus-visible {
   }
 }
 
-/* Webviews (agent browser) run their own guest process and swallow pointer
-   events mid-drag, so a panel-resize gesture dies the moment the cursor
-   crosses one. Dragging code stamps this class on <body> for the duration. */
-body.panel-resizing webview {
+/* The Computer tab's display swallows mouse events, so a panel-resize
+   gesture dies the moment the cursor crosses it. Dragging code stamps this
+   class on <body> for the duration. */
+body.panel-resizing [data-agent-desktop] {
   pointer-events: none;
+}
+
+/* Browser Studio: on a touch screen noVNC draws the remote pointer on a canvas over the whole
+   page, at the size the container says: keep it the size of a pointer. */
+body > canvas {
+  max-width: 128px;
+  max-height: 128px;
 }
 
 /* AgentLoop activity — the latest step glimmers while the agent continues.

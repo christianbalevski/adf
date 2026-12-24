@@ -172,6 +172,8 @@ export interface ContainerPhaseEvent {
 export interface BrowserSessionInfo {
   containerName: string
   hostPort: number | null
+  /** Set by Studio's relay to a remote runtime (desktop-relay.ts): where the VNC stream is on hostPort, instead of /websockify. */
+  streamPath?: string
   phase: ContainerPhase
   /** Phase detail, or the browser bring-up error when the container is ready but its display is not. */
   detail?: string

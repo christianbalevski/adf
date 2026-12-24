@@ -1,12 +1,15 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState, type ComponentProps } from 'react'
 import { useAppStore } from '../../stores/app.store'
 import type { BrowserTabMeta } from '../../stores/editor-tabs.store'
-import type { ContainerPhase, ContainerPhaseEvent } from '../../../shared/types/compute.types'
+import type { BrowserSessionInfo, ContainerPhaseEvent } from '../../../shared/types/compute.types'
 import { openApi, useOpenRuntime } from '../../utils/runtime-api'
-import { desktopStreamUrl } from '../../utils/desktop-stream'
+import { desktopOpener } from '../../utils/desktop-opener'
+import DesktopView from './DesktopView'
 
-// Browser Studio only; its own chunk, so the desktop app never loads noVNC.
-const WebDesktopView = lazy(() => import('./WebDesktopView'))
+const Desktop = lazy(async () => {
+  const open = await desktopOpener()
+  return { default: (props: Omit<ComponentProps<typeof DesktopView>, 'open'>) => <DesktopView open={open} {...props} /> }
+})
 
 interface Props {
   meta: BrowserTabMeta
@@ -14,67 +17,44 @@ interface Props {
   reloadNonce?: number
 }
 
-interface WebviewElement extends HTMLElement {
-  reload: () => void
-}
-
-interface ViewerState {
-  phase: ContainerPhase
-  detail?: string
-  hostPort: number | null
-  /** From the last answer: a restored tab opens without it (useAdfFile). */
-  containerName: string
+/** What the tab knows of its container when it opens; a restored tab has no container name yet (useAdfFile). */
+function sessionOf({ containerName, hostPort, streamPath, phase, detail }: BrowserTabMeta): BrowserSessionInfo {
+  return { containerName, hostPort, streamPath, phase: phase ?? (hostPort != null ? 'ready' : 'absent'), detail }
 }
 
 /**
- * Live view of an agent's container desktop (the Computer tab): a <webview>
- * hosting the noVNC page published on host loopback (browser Studio:
- * WebDesktopView, through the daemon). The user watches and
- * interacts with the same X display (:99) the agent's automation drives —
- * Openbox/tint2 desktop, managed Chromium, and whatever else the agent launches.
+ * Live view of an agent's container desktop (the Computer tab, drawn by
+ * DesktopView). The user watches and interacts with the same X display (:99)
+ * the agent's automation drives — Openbox/tint2 desktop, managed Chromium,
+ * and whatever else the agent launches.
  *
- * The webview mounts only once the container is ready and its port is known.
+ * The display mounts only once the container is ready and its port is known.
  * Until then the tab explains the container's phase (provisioning, stopped,
  * failed) and follows live phase events, so a rebuild started in Settings or
  * an agent start turns into the desktop without reopening the tab.
- *
- * The screen size belongs to the agent: by default the viewer uses
- * resize=scale, so dragging the panel only zooms the picture and the agent's
- * coordinates stay put (it sets the size itself with `xrandr --fb WxH`).
- * "Match tab size" (a button on the tab itself) switches to resize=remote,
- * where Xtigervnc resizes the desktop to fill the tab — for when the user
- * takes the desktop over.
- * quality=9/compression=0: the stream is loopback-only, so JPEG at noVNC's
- * default quality 6 saved nothing and smeared text.
- * reconnect=1 retries every 2s while the display stack is down, so a restart
- * reattaches by itself.
  */
 export function BrowserViewer({ meta, reloadNonce }: Props) {
-  const [state, setState] = useState<ViewerState>(() => ({
-    phase: meta.phase ?? (meta.hostPort != null ? 'ready' : 'absent'),
-    detail: meta.detail,
-    hostPort: meta.hostPort,
-    containerName: meta.containerName,
-  }))
+  const [state, setState] = useState(() => sessionOf(meta))
 
   // Re-query the port when the container becomes ready: the phase event does
   // not carry it, and the browser stack bring-up is awaited by the query.
+  const query = useCallback(() => openApi()?.getBrowserSessionInfo({ agentName: meta.agentName, agentId: meta.agentId }).catch(() => null), [meta.agentName, meta.agentId])
   const fetchPort = useCallback(async () => {
     // A failed query leaves the placeholder up, with Check again.
-    const info = await openApi()?.getBrowserSessionInfo({ agentName: meta.agentName, agentId: meta.agentId }).catch(() => null)
-    if (!info) return
-    setState({ phase: info.phase, detail: info.detail, hostPort: info.hostPort, containerName: info.containerName })
-  }, [meta.agentName, meta.agentId])
+    const info = await query()
+    if (info) setState(info)
+  }, [query])
+  // The display does not answer: its port may be another by now (a relay to a
+  // remote runtime closes when idle). No port leaves the display retrying.
+  const findPort = useCallback(async () => {
+    const info = await query()
+    if (info?.hostPort != null) setState(info)
+  }, [query])
 
   useEffect(() => {
-    setState({
-      phase: meta.phase ?? (meta.hostPort != null ? 'ready' : 'absent'),
-      detail: meta.detail,
-      hostPort: meta.hostPort,
-      containerName: meta.containerName,
-    })
+    setState(sessionOf(meta))
     if (meta.phase === 'ready' && meta.hostPort == null) void fetchPort()
-  }, [meta.phase, meta.detail, meta.hostPort, meta.containerName, fetchPort])
+  }, [meta.phase, meta.detail, meta.hostPort, meta.streamPath, meta.containerName, fetchPort])
 
   const runtime = useOpenRuntime()
   useEffect(() => {
@@ -91,54 +71,17 @@ export function BrowserViewer({ meta, reloadNonce }: Props) {
   }, [state.containerName, fetchPort, runtime])
 
   if (state.phase === 'ready' && state.hostPort != null) {
-    // Browser Studio streams through the daemon (WebDesktopView): there the port, on the
-    // daemon host, only says the display is up.
-    const stream = desktopStreamUrl(state.containerName)
-    return stream
-      ? <Suspense fallback={null}><WebDesktopView url={stream} reloadNonce={reloadNonce} /></Suspense>
-      : <DesktopWebview hostPort={state.hostPort} reloadNonce={reloadNonce} />
+    const { containerName, hostPort, streamPath } = state
+    return (
+      <Suspense fallback={null}>
+        <Desktop {...{ containerName, hostPort, streamPath, reloadNonce }} onUnreachable={findPort} />
+      </Suspense>
+    )
   }
   return <PhasePlaceholder agentName={meta.agentName} state={state} onRetry={fetchPort} />
 }
 
-function DesktopWebview({ hostPort, reloadNonce }: { hostPort: number; reloadNonce?: number }) {
-  // Toggled from the tab's own button (TabBar); one choice for every agent.
-  const matchTab = useAppStore((s) => s.computerMatchTab)
-  const webviewRef = useRef<WebviewElement | null>(null)
-  // reload() throws until the webview is attached and dom-ready has fired
-  // (e.g. on StrictMode remount, or a reload click during initial load —
-  // skipping is fine there, a fresh load is already in progress).
-  const domReadyRef = useRef(false)
-  const src = `http://127.0.0.1:${hostPort}/vnc.html?autoconnect=1&resize=${matchTab ? 'remote' : 'scale'}&reconnect=1&reconnect_delay=2000&quality=9&compression=0`
-
-  useEffect(() => {
-    const webview = webviewRef.current
-    if (!webview) return
-    domReadyRef.current = false
-    const onDomReady = () => { domReadyRef.current = true }
-    webview.addEventListener('dom-ready', onDomReady)
-    return () => {
-      domReadyRef.current = false
-      webview.removeEventListener('dom-ready', onDomReady)
-    }
-  }, [hostPort])
-
-  useEffect(() => {
-    if (reloadNonce && domReadyRef.current) webviewRef.current?.reload()
-  }, [reloadNonce])
-
-  return (
-    <webview
-      key={hostPort}
-      ref={webviewRef}
-      src={src}
-      partition="agent-browser"
-      className="h-full w-full"
-    />
-  )
-}
-
-function PhasePlaceholder({ agentName, state, onRetry }: { agentName: string; state: ViewerState; onRetry: () => void }) {
+function PhasePlaceholder({ agentName, state, onRetry }: { agentName: string; state: BrowserSessionInfo; onRetry: () => void }) {
   const openSettingsAt = useAppStore((s) => s.openSettingsAt)
   const { phase, detail } = state
   const busy = phase === 'provisioning' || phase === 'starting'
