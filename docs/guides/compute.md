@@ -179,7 +179,7 @@ Under **Advanced → External targets**, use a local engine or a saved Docker co
     adf compute agent AGENT_ID access=self-managed
     adf compute targets
 
-**Locked** uses the existing compute section lock. **Self-managed** permits changes through sys_update_config subject to its tool approvals and narrower field locks. An agent can register a named working directory within an assigned endpoint by appending ID#reports:/work/reports to compute.allowed_targets. Substitute the assigned target ID found in sys_get_config. Its name is the endpoint's name, two dashes and the registered name: on `ssh-lab` this one is `ssh-lab--reports`. This reuses the same account and container identity. A working directory provides no additional sandboxing. Adding a new endpoint, granting host access or leaving a private workspace requires owner approval. A registration works only while its base ID stays assigned. Unassigning the endpoint or removing it from Settings revokes all its registrations. Only managed workspaces provide MCP installation, desktop and fs_transfer integration.
+**Locked** uses the existing compute section lock. **Self-managed** permits changes through sys_update_config subject to its tool approvals and narrower field locks. An agent can register a named working directory within an assigned endpoint by appending ID#reports:/work/reports to compute.allowed_targets. Substitute the assigned target ID found in sys_get_config. Its name is the endpoint's name, two dashes and the registered name: on `ssh-lab` this one is `ssh-lab--reports`. This reuses the same account and container identity. A working directory provides no additional sandboxing. Adding a new endpoint, granting host access or leaving a private workspace requires owner approval. A registration works only while its base ID stays assigned. Unassigning the endpoint or removing it from Settings revokes all its registrations. Only managed workspaces provide MCP installation and a desktop. `fs_transfer` works with managed workspaces and with assigned external targets, including registered working directories (see [fs_transfer](#fs_transfer)).
 
 ### Host Machine
 
@@ -230,7 +230,7 @@ Compute settings are per-agent in the agent config:
 | `enabled` | `false` | Create an isolated container for this agent |
 | `browser` | `true` | Run the visible desktop (X server, Openbox, tint2, PCManFM, noVNC, managed Chromium) in the isolated container and show the Computer tab; `false` = headless-only |
 | `host_access` | `false` | Allow host machine execution |
-| `allowed_targets` | legacy defaults | Built-in names and registered external target IDs this agent may use |
+| `allowed_targets` | legacy defaults | Built-in names and registered external target IDs that `compute_exec` and `fs_transfer` may use |
 | `default_target` | first available | Environment used when `compute_exec.target` is omitted |
 | `packages.pip` | — | Python packages to install in the managed isolated container |
 
@@ -269,18 +269,33 @@ compute_exec({ command: "ls -la", target: "shared" })
 
 ### fs_transfer
 
-Transfer files between the VFS (`adf_files`) and supported managed environments. External containers are not file-transfer endpoints in this release.
+Copy a file or folder between the VFS (`adf_files`) and a compute target, or between two compute targets.
 
 ```
 fs_transfer({ from: "vfs", to: "isolated", path: "data.csv" })
 fs_transfer({ from: "shared", to: "vfs", path: "output.json" })
+fs_transfer({ from: "vfs", to: "docker-build", path: "src", save_as: "input/src" })
 ```
 
 **Parameters:**
-- `path` — file path (relative to workspace)
-- `from` / `to` — different endpoints from `'vfs'`, `'isolated'`, `'shared'`, or `'host'`
-- `path` — relative source path
-- `save_as` — optional destination path
+- `from` / `to` — two different endpoints: `vfs`, `isolated`, `shared`, `host`, or the name of an assigned external target. External names are the ones `compute_exec` uses for `target`, including registered working directories.
+- `path` — source path, relative to the endpoint's working directory
+- `save_as` — destination path, relative to the destination's working directory. Defaults to `path`.
+
+**Allowed targets.** `compute.allowed_targets` applies to `fs_transfer` as it does to `compute_exec`. A target that is not in the list is refused. `vfs` is always available. Without a list, the agent has the built-in targets only.
+
+**Approval.** A transfer from or to an external target needs approval whenever `compute_exec` is restricted for the agent, which is the default. This applies even if `fs_transfer` itself is not restricted.
+
+**Links.** Links and special files inside a folder are skipped. The result lists them in `skipped_links` (the first 20) and gives the total in `skipped_count`. A `path` that is itself a link is refused.
+
+**Read-only files.** A transfer does not overwrite a read-only file in the VFS. For a single file, the owner can approve the overwrite. A folder that contains one is refused as a whole and nothing is written.
+
+**External targets.** These rules apply to external containers, servers and VMs:
+
+- One transfer can hold up to 256 MiB and 10,000 entries, and must finish within 120 seconds.
+- If an upload fails, part of it can remain on the target. Check the destination before you retry.
+- An SSH target needs `sh` and `tar`.
+- The working directory is not a sandbox. Paths cannot leave it by name, but a link on the target can lead to another location that the account can read or write.
 
 ## Target Resolution
 
