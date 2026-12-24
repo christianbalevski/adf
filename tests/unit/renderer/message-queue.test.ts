@@ -71,6 +71,56 @@ beforeEach(() => {
   main.duringOpen = (next, previous) => backgroundOnSwitch(next, previous)
 })
 
+describe('loop composer delivery', () => {
+  it('sends a follow-up to the working loop now and leaves queued work for idle', async () => {
+    main.agents.set(AGENT_1, { state: 'idle', loopStates: { critic: 'active' } })
+    await main.openFile(AGENT_1)
+    const target = { filePath: AGENT_1, loop: 'critic', loopState: 'active', agentState: 'idle' }
+    const later: ContentBlock[] = [{ type: 'text', text: 'next task' }]
+    await sendComposerMessage({ ...target, delivery: 'queue' }, 'next task', later, [])
+    expect(main.invokeAgent).not.toHaveBeenCalled()
+
+    const now: ContentBlock[] = [{ type: 'text', text: 'use this' }, { type: 'image_url', image_url: { url: 'adf-file://agent-1/a.png' } }]
+    await sendComposerMessage(target, 'use this', now, ['adf-file://agent-1/a.png'])
+    expect(main.invokeAgent).toHaveBeenCalledTimes(1)
+    expect(main.invokeAgent).toHaveBeenCalledWith('use this', AGENT_1, now, 'critic')
+    expect(queued(AGENT_1, 'critic').map(m => m.text)).toEqual(['next task'])
+    expect(selectLoopSlice(useAgentStore.getState(), 'critic').log.at(-1)?.metadata?.imagePreviewUrls).toEqual(['adf-file://agent-1/a.png'])
+
+    main.pushForeground(idle())
+    expect(main.invokeAgent).toHaveBeenCalledTimes(1)
+    main.pushForeground(idle('critic'))
+    expect(main.invokeAgent).toHaveBeenCalledTimes(2)
+    expect(main.invokeAgent).toHaveBeenLastCalledWith('next task', AGENT_1, later, 'critic')
+    expect(queued(AGENT_1, 'critic')).toEqual([])
+  })
+
+  it('keeps a queued task separate from a follow-up sent during an approval wait', async () => {
+    main.agents.set(AGENT_1, { state: 'suspended' })
+    await main.openFile(AGENT_1)
+    const content: ContentBlock[] = [{ type: 'text', text: 'later' }]
+    const target = { filePath: AGENT_1, loop: 'main', loopState: 'suspended', agentState: 'suspended' }
+    await sendComposerMessage({ ...target, delivery: 'queue' }, 'later', content, [])
+    expect(main.invokeAgent).not.toHaveBeenCalled()
+
+    const followUp: ContentBlock[] = [{ type: 'text', text: 'change approach' }]
+    await sendComposerMessage(target, 'change approach', followUp, [])
+    expect(main.invokeAgent).toHaveBeenCalledTimes(1)
+    expect(main.invokeAgent).toHaveBeenCalledWith('change approach', AGENT_1, followUp, 'main')
+    expect(queued(AGENT_1).map(m => m.text)).toEqual(['later'])
+    main.pushForeground(idle())
+    expect(main.invokeAgent).toHaveBeenLastCalledWith('later', AGENT_1, content, 'main')
+  })
+
+  it('sends immediately when there is no running turn to wait for', async () => {
+    await main.openFile(AGENT_2)
+    const content: ContentBlock[] = [{ type: 'text', text: 'start' }]
+    await sendComposerMessage({ filePath: AGENT_2, loop: 'main', loopState: 'idle', agentState: 'idle', delivery: 'queue' }, 'start', content, [])
+    expect(main.invokeAgent).toHaveBeenCalledWith('start', AGENT_2, content, 'main')
+    expect(queued(AGENT_2)).toEqual([])
+  })
+})
+
 describe('message queue across agent switches', () => {
   it('still shows a queued message after navigating away and back', async () => {
     await main.openFile(AGENT_1)
@@ -301,8 +351,7 @@ describe('inner-loop queues', () => {
   })
 })
 
-describe('a new message never jumps ahead of older queued ones', () => {
-  /** What the composer does on submit, with the open loop's current states. */
+describe('messages added to the queue keep their order', () => {
   const send = (text: string, loop = 'main') => {
     const store = useAgentStore.getState()
     return queueOwnerMessage(useDocumentStore.getState().filePath, loop, selectLoopSlice(store, loop).state, store.state, { text })
@@ -755,6 +804,17 @@ describe('an unsent message lives in one place', () => {
   beforeEach(() => {
     vi.spyOn(console, 'warn').mockImplementation(() => {})
     vi.spyOn(console, 'info').mockImplementation(() => {})
+  })
+
+  it('a refused mid-turn send stays in the queue once and leaves the running turn active', async () => {
+    await main.openFile(AGENT_1)
+    main.invokeAgent.mockResolvedValueOnce({ success: false, error: 'Too large' })
+    const restore = vi.fn()
+    await submit('follow-up', restore)
+    expect(useAgentStore.getState().state).toBe('active')
+    expect(queued(AGENT_1).map(m => [m.text, m.error])).toEqual([['follow-up', 'Too large']])
+    expect(userBubble('follow-up')).toBe(false)
+    expect(restore).not.toHaveBeenCalled()
   })
 
   describe('agent off, nothing queued: the queue holds it', () => {

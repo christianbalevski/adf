@@ -44,7 +44,7 @@ export function deliverQueuedMessages(filePath: string, loop: string, opts: { au
 }
 
 /**
- * Send messages already taken off a queue as one chat. Only the open agent
+ * Send a batch from the queue or a single mid-turn message. Only the open agent
  * gets the optimistic user bubble; a background agent's message is in its
  * loop history when the owner opens it again.
  *
@@ -205,11 +205,12 @@ export function sendOwnerMessage(filePath: string | null, loop: string, text: st
   )
 }
 
+export type ComposerDelivery = 'send' | 'queue'
+
 /**
- * Route a message the owner just sent from the composer. It is queued while
- * the loop is mid-turn, and also while older queued messages still wait (a
- * send that failed, a loop held on an approval), so it can never jump ahead of
- * them. On an idle loop the whole queue then goes now, oldest first.
+ * Hold an explicit queue request until the turn ends, including while the
+ * loop waits on an approval. Otherwise keep older waiting messages first.
+ * On an idle loop the whole queue goes now, oldest first.
  *
  * A stopped agent can still have a queue (one kept when it was closed while
  * running, or a send that failed). The new message then joins it and the
@@ -231,7 +232,8 @@ export function queueOwnerMessage(
 ): boolean {
   if (!filePath) return false
   const waiting = selectQueue(useMessageQueueStore.getState(), filePath, loop).length > 0
-  if (loopState !== 'active' && !waiting) return false
+  const hold = loopState === 'active' || loopState === 'suspended'
+  if (!hold && !waiting) return false
   // The owner is sending again: older messages held after repeated failures
   // get their retries back and go first, at this loop's next turn end.
   useMessageQueueStore.getState().releaseHold(filePath, loop)

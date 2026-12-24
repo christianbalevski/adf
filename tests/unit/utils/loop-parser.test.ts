@@ -29,6 +29,17 @@ describe('loop-parser file references', () => {
     expect(display).toEqual([expect.objectContaining({ type: 'user', content: '', metadata: expect.objectContaining({ attachments: [expect.objectContaining({ path: 'a.png' })] }) })])
   })
 
+  it('links a restored image to its current file path even after a rename', () => {
+    const entries: LoopEntry[] = [
+      { seq: 1, role: 'assistant', content_json: [{ type: 'tool_use', id: 't1', name: 'fs_read', input: { path: 'old.png' } }], created_at: 1 },
+      userEntry([{ type: 'tool_result', tool_use_id: 't1', content: '[image: old.png (image/png)]' }, ref('figures/100% #1.png')], 2),
+    ]
+    for (const parse of [parseLoopToDisplay, parseLoopWithToolPairs]) {
+      const result = parse(entries).find(e => e.type === 'tool_result')!
+      expect(result.metadata?.imageUrl).toBe('adf-file://figures/100%25%20%231.png')
+    }
+  })
+
   it('a tool result whose image was deleted has no preview, and says so', () => {
     const entries: LoopEntry[] = [
       { seq: 1, role: 'assistant', content_json: [{ type: 'tool_use', id: 't1', name: 'fs_read', input: { path: 'a.png' } }], created_at: 1 },

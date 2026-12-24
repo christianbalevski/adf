@@ -229,7 +229,7 @@ marked.use({
   },
 })
 
-export function renderMarkdownToSafeHtml(source: string): string {
+export function renderMarkdownToSafeHtml(source: string, options: { linkFileImages?: boolean } = {}): string {
   const blocks: string[] = []
   pendingBlocks = blocks
   placeholderNonce = `adf-code-${randomToken()}`
@@ -239,11 +239,29 @@ export function renderMarkdownToSafeHtml(source: string): string {
   } finally {
     pendingBlocks = null
   }
-  const safe = resolveHtmlMediaUrls(DOMPurify.sanitize(raw, {
+  const policy = {
     ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|adf-file):|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i,
     FORBID_TAGS: ['style', 'form', 'input', 'textarea', 'select'],
     FORBID_ATTR: ['style'],
-  }))
+  }
+  let html: string
+  if (options.linkFileImages && raw.includes('adf-file://') && raw.includes('<img')) {
+    // Wrap standalone images before web rewrites src. Keep authored links intact.
+    const body = DOMPurify.sanitize(raw, { ...policy, RETURN_DOM: true }) as HTMLElement
+    for (const image of body.querySelectorAll('img[src^="adf-file://"]')) {
+      if (image.closest('a, button')) continue
+      const link = body.ownerDocument.createElement('a')
+      link.setAttribute('href', image.getAttribute('src')!)
+      link.setAttribute('aria-label', `Open ${image.getAttribute('alt') || 'image'} in a tab`)
+      link.className = 'cursor-zoom-in'
+      image.replaceWith(link)
+      link.append(image)
+    }
+    html = body.innerHTML
+  } else {
+    html = DOMPurify.sanitize(raw, policy)
+  }
+  const safe = resolveHtmlMediaUrls(html)
   if (blocks.length === 0) return safe
   const nonce = placeholderNonce
   return safe.replace(

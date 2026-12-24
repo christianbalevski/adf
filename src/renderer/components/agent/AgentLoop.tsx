@@ -9,7 +9,7 @@ import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
 import { lacksSeq, pickOldestSeq } from '../../hooks/live-seq'
 import { rebindPendingRequests } from '../../hooks/approval-target'
 import { captureAgentView, isCurrentAgentView } from '../../utils/agent-view'
-import { sendQueuedMessages } from '../../utils/queued-delivery'
+import { sendQueuedMessages, type ComposerDelivery } from '../../utils/queued-delivery'
 import { sendComposerMessage, type SendRoute } from '../../utils/composer-send'
 import { composerMedia, gateAttachments, type RefusedAttachment } from '../../utils/attachment-gate'
 import type { LoopMedia } from '../../../shared/types/media.types'
@@ -45,7 +45,9 @@ import type { AgentConfig, LoopConfig } from '../../../shared/types/adf-v02.type
 import { ContextMenu, type ContextMenuItem } from '../common/ContextMenu'
 import { useConfirm } from '../common/ConfirmDialog'
 import { useKeyboardContextMenu } from '../../hooks/useKeyboardContextMenu'
-import { escStopsTurn } from '../../utils/keyboard'
+import { composerEnter, escStopsTurn } from '../../utils/keyboard'
+import { IS_MAC } from '../../utils/platform'
+import { formatKey, QUEUE_MESSAGE } from '../../../shared/constants/keyboard-shortcuts'
 import { interruptOpenTurn } from '../../utils/turn-interrupt'
 import { ApprovalControls, OverrideBadge } from './ApprovalControls'
 import { AskCard, type AskDraft } from './AskForm'
@@ -1680,9 +1682,9 @@ function LoopStream({ loop }: { loop: string }) {
    * target agent and the loop's states are captured at submit time, so
    * navigation can't redirect the message. Callers clear the composer first.
    */
-  const sendUserMessage = async (message: string, content: ContentBlock[], previews: string[]): Promise<SendRoute> => {
+  const sendUserMessage = async (message: string, content: ContentBlock[], previews: string[], delivery: ComposerDelivery = 'send'): Promise<SendRoute> => {
     pinToBottom()
-    return sendComposerMessage({ filePath, runtimeId: openRuntime, loop, loopState: state, agentState }, message, content, previews)
+    return sendComposerMessage({ filePath, runtimeId: openRuntime, loop, loopState: state, agentState, delivery }, message, content, previews)
   }
 
   // A failed send puts what the owner wrote back in the composer (this tab's
@@ -1712,11 +1714,11 @@ function LoopStream({ loop }: { loop: string }) {
    * lives in the queue, a refused or thrown one comes back here.
    */
   const sendFromComposer = (
-    text: string, content: ContentBlock[], previews: string[], items: PendingAttachment[],
+    delivery: ComposerDelivery, text: string, content: ContentBlock[], previews: string[], items: PendingAttachment[],
     // A send with selection comments gives back the typed text and the chips, not the composed message.
     typed: string = text, comments: SelectionComment[] = [],
   ) =>
-    sendWithRecovery(filePath, loop, () => sendUserMessage(text, content, previews), () => restoreFailedSend(typed, items, comments))
+    sendWithRecovery(filePath, loop, () => sendUserMessage(text, content, previews, delivery), () => restoreFailedSend(typed, items, comments))
 
   // A message typed into the home composer arrives here once the agent it
   // created is the open one and its config has loaded. It goes through
@@ -1763,7 +1765,7 @@ function LoopStream({ loop }: { loop: string }) {
    * `agents/openai.yaml`, composes a sentence, and sends it as an ordinary user
    * message — no execution, no tools, no config.
    */
-  const runSlashCommand = async (command: SlashCommand, args: string) => {
+  const runSlashCommand = async (command: SlashCommand, args: string, delivery: ComposerDelivery = 'send') => {
     setInput('')
     if (command.kind === 'agent') {
       const api = openApi()
@@ -1782,7 +1784,7 @@ function LoopStream({ loop }: { loop: string }) {
       const previews = imagePreviewUrls
       const items = attachments
       setAttachments([])
-      await sendFromComposer(message, content, previews, items)
+      await sendFromComposer(delivery, message, content, previews, items)
       return
     }
 
@@ -1840,9 +1842,12 @@ function LoopStream({ loop }: { loop: string }) {
     }
   }
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if ((!input.trim() && attachments.length === 0 && selectionComments.length === 0) || starting || uploadingFiles) return
+  // A pending ask is answered in its card above. Both send actions wait.
+  const canSubmit = !askPending && !starting && !uploadingFiles
+    && (input.trim().length > 0 || attachments.length > 0 || selectionComments.length > 0)
+
+  const handleSubmit = async (delivery: ComposerDelivery) => {
+    if (!canSubmit) return
     const typed = input.trim()
 
     // A `/` line is a command first and a message second. One that matches
@@ -1851,7 +1856,7 @@ function LoopStream({ loop }: { loop: string }) {
     // open, so a line the palette never offered can never run either.
     const command = matchSlashCommand(input, slashCommands)
     if (command) {
-      await runSlashCommand(command.command, command.args)
+      await runSlashCommand(command.command, command.args, delivery)
       return
     }
 
@@ -1865,7 +1870,7 @@ function LoopStream({ loop }: { loop: string }) {
     setInput('')
     setAttachments([])
     setEditingComment(null)
-    await sendFromComposer(message, content, previews, sentAttachments, typed, comments)
+    await sendFromComposer(delivery, message, content, previews, sentAttachments, typed, comments)
   }
 
   // An error row's action. Each is the owner's click, and each is visible:
@@ -1902,7 +1907,9 @@ function LoopStream({ loop }: { loop: string }) {
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.nativeEvent.isComposing) return
     // The palette owns Arrow/Tab/Escape, and Enter while a row is highlighted.
-    if (slashOpen && slashRows.length > 0) {
+    const hasSelection = slashOpen && slashRows.length > 0
+    const delivery = composerEnter(e, IS_MAC, compactComposer && !hasSelection)
+    if (hasSelection) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
         setSlashActive((i) => (Math.min(i, slashRows.length - 1) + 1) % slashRows.length)
@@ -1923,7 +1930,7 @@ function LoopStream({ loop }: { loop: string }) {
         completeSlashCommand(slashRows[slashIndex])
         return
       }
-      if (e.key === 'Enter' && !e.shiftKey) {
+      if (delivery) {
         e.preventDefault()
         const picked = slashRows[slashIndex]
         // A skill row ends in a send, so it obeys the composer's own gates.
@@ -1932,15 +1939,13 @@ function LoopStream({ loop }: { loop: string }) {
         const args = typed?.command.key === picked.key ? typed.args : ''
         // A row that still wants an argument is completed, not run.
         if (needsArgument(picked, args)) completeSlashCommand(picked)
-        else void runSlashCommand(picked, args)
+        else void runSlashCommand(picked, args, delivery)
         return
       }
     }
-    // Keep Return available for a newline on the phone keyboard.
-    if (e.key === 'Enter' && !e.shiftKey && (!compactComposer || e.metaKey || e.ctrlKey)) {
+    if (delivery) {
       e.preventDefault()
-      // Submit through the form so handleInputSubmit applies the composer's gates
-      e.currentTarget.form?.requestSubmit()
+      void handleSubmit(delivery)
     }
   }
 
@@ -2410,25 +2415,13 @@ function LoopStream({ loop }: { loop: string }) {
             </Button>
           </div>
         </div>
-      ) : (() => {
-        // A pending ask is answered in its card above; the composer waits.
-        const handleInputSubmit = (e: React.FormEvent) => {
-          if (askPending) {
-            e.preventDefault()
-            return
-          }
-          handleSubmit(e)
-        }
-
-        const canSubmit = !askPending
-          && (input.trim().length > 0 || attachments.length > 0 || selectionComments.length > 0) && !starting && !uploadingFiles
-
-        return (
-          // No divider above the composer: it reads as a floating card
-          // (raised surface + shadow) rather than a panel with a hairline.
-          <div className="pt-1">
+      ) : (
+        <div className="pt-1">
           <form
-            onSubmit={handleInputSubmit}
+            onSubmit={(e) => {
+              e.preventDefault()
+              void handleSubmit('send')
+            }}
             onDrop={askPending ? undefined : handleInputDrop}
             onDragOver={askPending ? undefined : handleInputDragOver}
             onDragLeave={askPending ? undefined : handleInputDragLeave}
@@ -2447,8 +2440,8 @@ function LoopStream({ loop }: { loop: string }) {
                         <span
                           className="shrink-0 text-[10px] text-[var(--status-deprecated)]"
                           title={(msg.failures ?? 0) >= MAX_AUTOMATIC_SENDS
-                            ? `Not sent: ${msg.error}. Sending failed ${msg.failures} times, so it is no longer retried when the turn ends: use Send now, or send another message and this one goes first.`
-                            : `Not sent: ${msg.error}. It stays queued and goes with the next send.`}
+                            ? `Not sent: ${msg.error}. Automatic retries stopped after ${msg.failures} attempts. Use Send now to try again.`
+                            : `Not sent: ${msg.error}. It stays queued for the next turn.`}
                         >
                           Not sent
                         </span>
@@ -2604,7 +2597,7 @@ function LoopStream({ loop }: { loop: string }) {
                   ))}
                 </div>
               )}
-              {/* Single-row composer: "+" | textarea | send. items-end keeps the
+              {/* Single-row composer: "+" | textarea | actions. items-end keeps the
                   buttons pinned to the bottom corners as the textarea grows. */}
               <div className="flex items-end gap-1.5 px-2 py-1.5">
                 <input
@@ -2641,8 +2634,8 @@ function LoopStream({ loop }: { loop: string }) {
                   title={askPending ? 'Answer the questions above' : undefined}
                   placeholder={
                     askPending ? 'Answer the questions above'
-                    : compactComposer ? state === 'active' ? 'Queue a message' : 'Message'
-                    : state === 'active' ? `Queue a message for ${agentName}`
+                    : compactComposer ? 'Message'
+                    : isActive ? `Message ${agentName}`
                     : `What should ${agentName} do?`
                   }
                   rows={1}
@@ -2665,23 +2658,39 @@ function LoopStream({ loop }: { loop: string }) {
                     </Button>
                   </Tooltip>
                 )}
-                <Button
-                  type="submit"
-                  disabled={!canSubmit}
-                  size="default"
-                  variant={state === 'active' ? 'secondary' : 'primary'}
-                  className="mb-1 w-[var(--adf-ui-control-height)] shrink-0 px-0 [&_svg]:shrink-0"
-                  title={state === 'active' ? 'Queue message' : agentState === 'off' ? 'Start agent' : 'Send'}
-                  aria-label={state === 'active' ? 'Queue message' : agentState === 'off' ? 'Start agent' : 'Send'}
+                {turnRunning && (
+                  <Tooltip tip="Queue for after this turn" shortcut={formatKey(QUEUE_MESSAGE, IS_MAC)} className="mb-1 flex shrink-0">
+                    <Button
+                      type="button"
+                      onClick={() => void handleSubmit('queue')}
+                      disabled={!canSubmit}
+                      variant="secondary"
+                      className="w-[var(--adf-ui-control-height)] px-0 [&_svg]:shrink-0"
+                      aria-label="Queue message"
+                    >
+                      <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                        <path d="M4 5.25h12M4 10h12M4 14.75h7.5" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" />
+                      </svg>
+                    </Button>
+                  </Tooltip>
+                )}
+                <Tooltip
+                  tip={isActive ? 'Send at the next safe step' : agentState === 'off' ? 'Start agent' : 'Send'}
+                  shortcut={compactComposer ? undefined : 'Enter'}
+                  className="mb-1 flex shrink-0"
                 >
-                  <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
-                    {state === 'active' ? (
-                      <path d="M4 5.25h12M4 10h12M4 14.75h7.5" stroke="currentColor" strokeWidth="1.85" strokeLinecap="round" />
-                    ) : (
+                  <Button
+                    type="submit"
+                    disabled={!canSubmit}
+                    variant="primary"
+                    className="w-[var(--adf-ui-control-height)] px-0 [&_svg]:shrink-0"
+                    aria-label={agentState === 'off' ? 'Start agent' : 'Send'}
+                  >
+                    <svg width="19" height="19" viewBox="0 0 20 20" fill="none" aria-hidden="true">
                       <path d="M10 16V4m0 0L5.25 8.75M10 4l4.75 4.75" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" />
-                    )}
-                  </svg>
-                </Button>
+                    </svg>
+                  </Button>
+                </Tooltip>
               </div>
               {uploadingFiles && (
                 <div className="px-3 pb-1.5 text-[11px] text-[var(--ink-faint)]">Uploading</div>
@@ -2689,9 +2698,8 @@ function LoopStream({ loop }: { loop: string }) {
             </div>
             </div>
           </form>
-          </div>
-        )
-      })()}
+        </div>
+      )}
 
       <Suspense fallback={null}>
       {/* Error Inspector Modal — full provider/turn error, copyable */}
