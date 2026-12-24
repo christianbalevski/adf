@@ -155,7 +155,7 @@ describe('AdfDatabase.snapshotForSend', () => {
     const dest = join(dir, 'sent.adf')
     seedIdentity(source)
 
-    await AdfDatabase.snapshotForSend(source, dest)
+    await AdfDatabase.snapshotForSend(source, dest, 'full')
 
     const copy = new BetterSqlite3(dest, { readonly: true })
     try {

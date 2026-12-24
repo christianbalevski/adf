@@ -4,7 +4,7 @@ import type { McpServerRegistration, McpServerStatusEvent } from '../../../share
 import { findEntryIn } from '../../../shared/constants/mcp-registry'
 import { useMcpRegistryStore } from '../../stores/mcp-registry.store'
 import { BrandIcon } from './BrandIcon'
-import { isRegistrationAgentVisible, sameExecutableIdentity } from '../../../shared/utils/mcp-config'
+import { isRegistrationAgentVisible, ownerClientFile, sameExecutableIdentity } from '../../../shared/utils/mcp-config'
 import { McpAddServerModal, HOST_BOUNDARY_TEXT, authNeedsSignIn, hasEmptyRequiredKeys, registryEntryFor, isOAuthEntry, oauthNeedsSignIn } from './McpAddServerModal'
 import { builtInManagedServer, installManagedMcpPackage } from './runtime-mcp-servers'
 import { ComputeNeededSheet } from './ComputeNeededSheet'
@@ -102,6 +102,8 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
    * → render nothing rather than a wrong state.
    */
   const [oauthSignedIn, setOauthSignedIn] = useState<Record<string, boolean>>({})
+  /** Whether an OAuth row's client is stored, per server id (missing = unknown). */
+  const [oauthHasClient, setOauthHasClient] = useState<Record<string, boolean>>({})
   /**
    * Monotonic generation for OAuth-status refreshes. Each refreshOAuthStatus
    * call claims the next number; only answers whose generation is still
@@ -129,8 +131,11 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
       const byUrl = httpOAuthRow(s)
       const saved = byUrl || await flushed
       let signedIn: boolean | undefined
+      let hasClient: boolean | undefined
       try {
-        if (saved) signedIn = signedInAnswer(byUrl, await api?.mcpOAuthStatus(byUrl ? { name: s.name, url: s.url! } : { name: s.name }))
+        const answer = saved ? await api?.mcpOAuthStatus(byUrl ? { name: s.name, url: s.url! } : { name: s.name }) : undefined
+        signedIn = saved ? signedInAnswer(byUrl, answer) : undefined
+        hasClient = byUrl ? answer?.hasClient : undefined
       } catch { /* unknown */ }
       // Each answer is applied as it lands, unless a newer refresh (e.g. the one
       // handleOAuthSignOut fires after invalidating the token) superseded it.
@@ -139,6 +144,12 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
         const next = { ...prev }
         if (signedIn === undefined) delete next[s.id]
         else next[s.id] = signedIn
+        return next
+      })
+      setOauthHasClient((prev) => {
+        const next = { ...prev }
+        if (hasClient === undefined) delete next[s.id]
+        else next[s.id] = hasClient
         return next
       })
     }))
@@ -366,6 +377,7 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
         onRemove={handleRemove}
         onOAuthChanged={refreshOAuthStatus}
         signedIn={editingServer ? oauthSignedIn[editingServer.id] : undefined}
+        hasClient={editingServer ? oauthHasClient[editingServer.id] : undefined}
         onComputeNeeded={(name, actions) => setComputeSheet({ name, pinnedToContainer: actions.pinnedToContainer, retry: actions.retry, runOnHost: actions.runOnHost })}
         onEnableHostAccessNow={onEnableHostAccessNow ? () => afterComputeChange(onEnableHostAccessNow) : undefined}
         mcpOnHost={mcpOnHost}
@@ -477,7 +489,7 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
                         any non-OAuth row, falls through to the keys/verified
                         logic below; unknown status shows nothing. */}
                     {isOAuthRow && signedIn === true ? (
-                      <Tooltip tip="Signed in via browser OAuth. Use Sign out to clear the stored token.">
+                      <Tooltip tip={`Signed in via browser OAuth. Use Sign out to clear the stored token${ownerClientFile(reg) ? ' and OAuth client file' : ''}.`}>
                         <span className="text-[9px] px-1 py-0.5 bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 rounded font-medium">
                           Signed in
                         </span>
@@ -502,7 +514,7 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
                   </div>
                   <div className="flex items-center shrink-0">
                     {isOAuthRow && signedIn === true && (
-                      <Tooltip tip="Sign out. Clears the stored token.">
+                      <Tooltip tip={`Sign out. Clears the stored token${ownerClientFile(reg) ? ' and OAuth client file' : ''}.`}>
                         <button
                           onClick={(e) => { e.stopPropagation(); handleOAuthSignOut(reg) }}
                           className="p-1 text-[var(--adf-ui-text-subtle)] hover:text-neutral-600 dark:hover:text-neutral-200"

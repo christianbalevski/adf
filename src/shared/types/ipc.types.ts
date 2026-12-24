@@ -154,6 +154,10 @@ export interface McpServerRegistration {
   url?: string                    // for Streamable HTTP servers
   /** Remote HTTP endpoint uses interactive OAuth (browser sign-in) instead of a static bearer/header token. */
   oauth?: boolean
+  /** Pre-registered OAuth client id (skips dynamic registration). */
+  oauthClientId?: string
+  /** OAuth scopes to request at sign-in; absent = the SDK's default. */
+  oauthScopes?: string[]
   headers?: { key: string; value: string }[]
   headerEnv?: { key: string; value: string }[] // header name -> env var name
   bearerTokenEnvVar?: string
@@ -1092,10 +1096,19 @@ export interface AgentTemplateContents {
   extra: { path: string; size: number; mime: string }[]
 }
 
+/**
+ * What a shared copy of an agent carries: `agent` leaves out its history
+ * (conversations, messages, tasks, logs, audit), `full` keeps it. Neither
+ * carries the agent's identity.
+ */
+export type ShareContents = 'agent' | 'full'
+
 export interface FileSharePrepareResult {
   success: boolean
   /** Opaque handle for FILE_SHARE_DRAG_START; the snapshot behind it lives in a temp dir. */
   token?: string
+  /** The copy records, signed, the agent it was made from. */
+  lineage?: boolean
   error?: string
 }
 

@@ -90,6 +90,8 @@ import { setWorkspaceIdentityHooks, unlockWorkspaceEnvelopes } from '../runtime/
 import { setChildTrustRegistrar } from '../runtime/child-trust'
 import { openSharedMnemonicStore } from '../services/owner-secret-store'
 import { AdfDatabase } from '../adf/adf-database'
+import { shareLineageSigner } from '../adf/share-lineage'
+import { shareOmit } from '../adf/share-tables'
 import { AgentVitalsService, overlayLiveStates } from '../services/agent-vitals'
 import type { AgentActivity, AgentVitals } from '../../shared/types/agent-vitals.types'
 import { resolveDefaultProvider } from '../adf/apply-default-provider'
@@ -104,12 +106,13 @@ import { withSource } from '../runtime/execution-context'
 import { AGENT_WRITER, configRevision, documentRevision, fileRevision, fileRevisionKey, observeRevision, runAsWriter } from '../runtime/resource-revisions'
 import { atomicBatchFailure, commitFileBatch } from '../runtime/file-batch'
 import { isValidAgentFileName } from '../../shared/utils/agent-file-name'
+import { shareContents } from '../../shared/utils/share-contents'
 import { STUDIO_WRITER, baseRevisionArg, conflictAnswer } from '../backend/edit-conflicts'
 import { assembleAgent, type AgentHostBindings, type AssembledAgent, type HostAttachment } from '../runtime/assemble-agent'
 import type { AgentProfileName } from '../runtime/agent-capability-profiles'
 import { KILL_IN_PROGRESS_ERROR, RuntimeGate } from '../runtime/runtime-gate'
 import { MeshManager } from '../runtime/mesh-manager'
-import { BackgroundAgentManager, toDisplayState } from '../runtime/background-agent-manager'
+import { BackgroundAgentManager, toDisplayState, type McpHttpOAuthSignInContext } from '../runtime/background-agent-manager'
 import { LeasedStartTracker, openHereOrLeasedElsewhere, processAgentLeases } from '../runtime/agent-lease'
 import { appendOwnerMessageUnderLease } from '../runtime/owner-message-append'
 import { agentFileBusy, describeEnvelopeSweep } from '../services/owner-identity.service'
@@ -120,7 +123,7 @@ import { approvalHub } from '../runtime/approval-hub'
 import { NativeNotifier, notificationPreferences, type NativeNotifierPlatform, type NativeToastHandle } from '../runtime/native-notifier'
 import { MenuBarController } from '../tray/menu-bar'
 import type { MenuBarAction, MenuBarAgent, MenuBarSnapshot } from '../tray/menu-bar-model'
-import type { AgentExecutionEvent, AgentState, ChatAppendedPayload, FleetPendingInteraction, FleetStatusResult, FleetMessageResult, FleetStateResult, FleetSettableState, NotificationsSnapshot } from '../../shared/types/ipc.types'
+import type { AgentExecutionEvent, AgentState, ChatAppendedPayload, FleetPendingInteraction, FleetStatusResult, FleetMessageResult, FleetStateResult, FleetSettableState, NotificationsSnapshot, ShareContents } from '../../shared/types/ipc.types'
 import { agentProviderKeySource, createProvider, resolveAgentProviderConfig } from '../providers/provider-factory'
 import { providerSelectionChanged } from '../providers/provider-selection'
 import { listProviderModelCatalog } from '../providers/model-catalog'
@@ -156,7 +159,7 @@ import { mcpContainerHomeEnv, mcpHostHomeEnv, mcpServerContainerHome, mcpServerC
 import { inheritableEnv } from '../utils/child-env'
 import { AppSettingsOAuthStore, AgentKeystoreOAuthStore, resolveOAuthStoreForConnect, captureOAuthToAgent } from '../services/mcp-oauth-store'
 import { buildOAuthProviderFactory, gateInteractiveOAuthSignIn } from '../services/mcp-oauth-connect'
-import { runMcpHttpOAuthFlow, type McpHttpOAuthIO } from '../services/mcp-http-oauth'
+import { ownerClientReady, runMcpHttpOAuthFlow, type McpHttpOAuthIO } from '../services/mcp-http-oauth'
 import { mapWithConcurrency, withDeadline } from '../utils/concurrency'
 import { readComputeSettings } from '../../shared/constants/compute-defaults'
 import { killAllHostExecs } from '../services/host-exec.service'
@@ -177,7 +180,7 @@ import { resolveContainerCommand } from '../services/container-command-resolver'
 import { ExternalExecutionService } from '../services/external-execution.service'
 import { syncDiscoveredMcpTools, resyncServerTools, diffMcpServerNames } from '../services/mcp-tool-sync'
 import { pickFresherConfig } from '../runtime/config-freshness'
-import { pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
+import { oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
 import type { AdapterAgentStatus } from '../../shared/types/channel-adapter.types'
 import { WsConnectionManager } from '../services/ws-connection-manager'
@@ -1907,12 +1910,9 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   // exactly as in foreground. The manager raises the blocking HIL approval;
   // this runner only performs the browser flow + keystore seal once approved
   // (mirrors setMcpAuthPreflight injection — Electron wiring stays in ipc).
-  backgroundAgentManager.setMcpHttpOAuthSignIn(async (ctx) => {
+  backgroundAgentManager.setMcpHttpOAuthSignIn(Object.assign(async (ctx: McpHttpOAuthSignInContext) => {
     const appStore = getAppOAuthStore().forServer(ctx.serverName)
-    const flow = await runMcpHttpOAuthFlow(ctx.url, appStore, studioOAuthIO, {
-      clientId: ctx.oauthClientId,
-      scopes: ctx.oauthScopes,
-    })
+    const flow = await runMcpHttpOAuthFlow(ctx.url, appStore, studioOAuthIO, ctx.oauth)
     if (!flow.authorized) {
       console.warn(`[MCP] Background OAuth sign-in for "${ctx.serverName}" did not complete: ${flow.error ?? 'unknown'}`)
       return false
@@ -1921,7 +1921,10 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
     // connect factory finds it (and it travels with the .adf).
     await captureOAuthToAgent(appStore, ctx.agentStore, ctx.url)
     return true
-  })
+  }, {
+    // Answered from the store the flow signs in with.
+    canSignIn: (ctx: Omit<McpHttpOAuthSignInContext, 'agentStore'>) => ownerClientReady(getAppOAuthStore().forServer(ctx.serverName), ctx.url, ctx.oauth),
+  }))
   backgroundAgentManager.onAgentOff = handleAgentOff
   // A2: the foreground agent lives outside the manager's agents map, so its
   // side-loop sessions were never idle-swept. Hand the manager's sweep a live
@@ -3838,9 +3841,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       try {
         if (getMainWindow()) {
           const regs = (settings.get('mcpServers') as McpServerRegistration[] | undefined) ?? []
-          const reg = regs.find((r) => r.name === cfg.name) as
-            | { oauthClientId?: string; oauthScopes?: string[] }
-            | undefined
+          const reg = regs.find((r) => r.name === cfg.name)
           const url = cfg.url
           await gateInteractiveOAuthSignIn({
             server: { name: cfg.name, url },
@@ -3848,12 +3849,10 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
             // hot mcp_restart/mcp_install call, null during initial-startup connect).
             executor: agentExecutor,
             isAlreadySignedIn: async () => !!(await appStore.get(url))?.tokens,
+            ...(ownerClientFile(reg) ? { canSignIn: () => ownerClientReady(appStore, url, oauthClientOpts(reg)) } : {}),
             runInteractiveFlow: async () => {
               console.log(`[MCP] OAuth sign-in approved for "${cfg.name}" — opening browser for authorization.`)
-              const flow = await runMcpHttpOAuthFlow(url, appStore, studioOAuthIO, {
-                clientId: reg?.oauthClientId,
-                scopes: reg?.oauthScopes,
-              })
+              const flow = await runMcpHttpOAuthFlow(url, appStore, studioOAuthIO, oauthClientOpts(reg))
               if (!flow.authorized) {
                 console.warn(`[MCP] OAuth sign-in for "${cfg.name}" did not complete: ${flow.error ?? 'unknown'}`)
                 return false
@@ -4330,6 +4329,8 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
         agentStore: new AgentKeystoreOAuthStore(capturedWorkspace, cfg.name, capturedDerivedKey),
         appStore: getAppOAuthStore().forServer(cfg.name),
       }),
+      undefined,
+      ownerClientResolver(getMcpRegistrationsForAttach),
     )
     const mcpManager = new McpClientManager(newScratchDir, mcpOAuthProviderFactory)
     // The owner's restart takes the agent's own reconnect path, so a server
@@ -6801,7 +6802,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   // drag threshold is crossed) and sends the token on dragstart. Two calls
   // because the snapshot is async and a native drag must start inside the
   // OS drag session the renderer's dragstart opened.
-  ipcMain.handle(IPC.FILE_SHARE_PREPARE, async (_event, args: { filePath: string }) => {
+  ipcMain.handle(IPC.FILE_SHARE_PREPARE, async (_event, args: { filePath: string; contents?: ShareContents; lineage?: boolean; omit?: string[] }) => {
     const fp = args?.filePath
     if (typeof fp !== 'string' || !fp.toLowerCase().endsWith('.adf') || !existsSync(fp)) {
       return { success: false, error: 'Not an .adf file' }
@@ -6819,7 +6820,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       const snapshot = join(dir, basename(fp))
       // Identity-free copy: see AdfDatabase.snapshotForSend for exactly what
       // is stripped. The Share dialog states the same lists to the user.
-      await AdfDatabase.snapshotForSend(fp, snapshot)
+      const { lineage } = await AdfDatabase.snapshotForSend(fp, snapshot, shareContents(args.contents), args.lineage === true ? shareLineageSigner(settings.getOwnerIdentity()) : undefined, shareOmit(args.omit))
       let icon: Electron.NativeImage
       try {
         icon = await app.getFileIcon(snapshot, { size: 'normal' })
@@ -6830,7 +6831,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       const timer = setTimeout(() => discardShareSnapshot(token), SHARE_SNAPSHOT_TTL_MS)
       timer.unref?.()
       shareSnapshots.set(token, { path: snapshot, dir, icon, timer, used: false })
-      return { success: true, token }
+      return { success: true, token, lineage }
     } catch (error) {
       try { rmSync(dir, { recursive: true, force: true }) } catch { /* best-effort */ }
       return { success: false, error: error instanceof Error ? error.message : String(error) }
@@ -6860,7 +6861,7 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
   // "Save a copy…": the same identity-free snapshot, written straight to a
   // path the user picks. Built on a .partial so a failure or a cancelled
   // write never leaves a half-copied .adf where the user asked for an agent.
-  ipcMain.handle(IPC.FILE_SHARE_SAVE_AS, async (_event, args: { filePath: string }) => {
+  ipcMain.handle(IPC.FILE_SHARE_SAVE_AS, async (_event, args: { filePath: string; contents?: ShareContents; lineage?: boolean; omit?: string[] }) => {
     const fp = args?.filePath
     if (typeof fp !== 'string' || !fp.toLowerCase().endsWith('.adf') || !existsSync(fp)) {
       return { success: false, error: 'Not an .adf file' }
@@ -6881,10 +6882,10 @@ export function registerAllIpcHandlers(hooks: IpcHostHooks = {}): void {
       for (const suffix of ['', '-wal', '-shm']) {
         try { unlinkSync(`${partial}${suffix}`) } catch { /* none */ }
       }
-      await AdfDatabase.snapshotForSend(fp, partial)
+      const { lineage } = await AdfDatabase.snapshotForSend(fp, partial, shareContents(args.contents), args.lineage === true ? shareLineageSigner(settings.getOwnerIdentity()) : undefined, shareOmit(args.omit))
       if (existsSync(dest)) unlinkSync(dest)
       renameSync(partial, dest)
-      return { success: true, filePath: dest }
+      return { success: true, filePath: dest, lineage }
     } catch (error) {
       for (const suffix of ['', '-wal', '-shm']) {
         try { unlinkSync(`${partial}${suffix}`) } catch { /* none */ }

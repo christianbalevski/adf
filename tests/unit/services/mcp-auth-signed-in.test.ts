@@ -99,9 +99,9 @@ describe('mcpOAuthStatus for a server that signs in with its own auth command (b
     const view = { get: vi.fn(async () => ({ tokens: { access_token: 'x', token_type: 'bearer' }, updatedAt: 1 })), save: vi.fn(), invalidate: vi.fn(async () => {}) }
     const store = { forServer: vi.fn(() => view) }
     const settings = settingsWith([{ id: 'r', name: 'remote', type: 'http', url: 'https://mcp.example.test/mcp', oauth: true }])
-    expect(await mcpOAuthStatus(store, { name: 'remote', url: 'https://mcp.example.test/mcp' }, settings)).toEqual({ signedIn: true })
+    expect(await mcpOAuthStatus(store, { name: 'remote', url: 'https://mcp.example.test/mcp' }, settings)).toEqual({ signedIn: true, hasClient: false })
     view.get.mockResolvedValueOnce(undefined as never)
-    expect(await mcpOAuthStatus(store, { name: 'remote', url: 'https://mcp.example.test/mcp' }, settings)).toEqual({ signedIn: false })
+    expect(await mcpOAuthStatus(store, { name: 'remote', url: 'https://mcp.example.test/mcp' }, settings)).toEqual({ signedIn: false, hasClient: false })
     expect(await mcpOAuthStatus(store, {}, settings)).toEqual({ signedIn: false })
   })
 })

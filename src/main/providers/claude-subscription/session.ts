@@ -272,6 +272,27 @@ function toCallToolResult(outcome: ToolOutcome): CallToolResult {
 
 type State = 'running' | 'awaiting_tools' | 'idle' | 'closed'
 
+/**
+ * While a session is 'running' (a request of ours is in flight), Claude Code
+ * must send some SDK message at least this often, or the session fails with a
+ * transient error the executor retries. Waiting on ADF ('awaiting_tools':
+ * tools, owner approval) and idleness are never limited. The longest healthy
+ * silence found is a stream that sends headers and then nothing: a silent
+ * stream retry at 300 s, then the non-streaming fallback at 600 s. On Claude
+ * Code 2.1.309 the fallback's first ping comes at 630 s. Without that
+ * heartbeat (2.1.248, or 2.1.309 with CLAUDE_ENABLE_BYTE_WATCHDOG=0) the
+ * fallback is cut at 300 s and the first message comes at about 900 s.
+ */
+export const SILENCE_LIMIT_MS = 20 * 60_000
+
+/**
+ * Why a session closed, as logged. A fixed set: failures are named by their
+ * status, never their message (it can carry provider detail).
+ */
+export type CloseReason =
+  | 'idle timeout' | 'evicted' | 'superseded' | 'aborted' | 'silent'
+  | `failed (status ${number})` | 'exited' | 'crashed' | 'truncated or refused' | 'shutdown'
+
 export class ClaudeCodeSession {
   /** Fingerprints of the ADF messages this session's conversation contains. */
   readonly fingerprints: string[] = []
@@ -282,6 +303,8 @@ export class ClaudeCodeSession {
   private query!: Query
   private input = new InputQueue()
   private builder: MessageBuilder | null = null
+  /** A response that ended without a stop reason or marker, until Claude Code shows whether it kept it. */
+  private held: MessageBuilder | null = null
   /** Tool calls of the response last handed to ADF. */
   private deliveredToolIds: string[] = []
   /** Handlers Claude Code called, waiting for ADF's result. */
@@ -297,6 +320,8 @@ export class ClaudeCodeSession {
   private pendingContext: string | undefined
   private lastCallContext: string | undefined
   private lastUsed = Date.now()
+  /** Restarted by every request and every SDK message; see SILENCE_LIMIT_MS. */
+  private silence!: ReturnType<typeof setTimeout>
   private injections: string[] = []
   private syntheticNoted = new Set<string>()
   private prefixNoted = false
@@ -390,6 +415,10 @@ export class ClaudeCodeSession {
         stderr: (data) => logger.debug(`[ClaudeCode] ${data.trim()}`, { category: 'Provider' }),
       },
     })
+    this.silence = setTimeout(() => {
+      if (this.state === 'running') this.fail(new ClaudeProviderError(`Claude Code sent nothing for ${SILENCE_LIMIT_MS / 60_000} minutes.`, 504), 'silent')
+    }, SILENCE_LIMIT_MS)
+    this.silence.unref?.()
     void this.pump()
   }
 
@@ -459,7 +488,23 @@ export class ClaudeCodeSession {
     if (this.state === 'closed') {
       return Promise.resolve({ content: [{ type: 'text', text: 'Cancelled.' }], isError: true })
     }
-    return new Promise((resolve) => { this.parked.set(toolUseId, resolve) })
+    const parked = new Promise<CallToolResult>((resolve) => { this.parked.set(toolUseId, resolve) })
+    // Claude Code calls a tool when its block ends; if it calls one from the
+    // held response, it is waiting on ADF and nothing else will come.
+    if (this.held && this.callsParked(this.held)) this.acceptHeld()
+    return parked
+  }
+
+  private callsParked(msg: MessageBuilder): boolean {
+    return msg.toolUseIds().some((id) => this.parked.has(id))
+  }
+
+  /** Claude Code kept the held response: it is the reply. */
+  private acceptHeld(): void {
+    const held = this.held
+    if (!held) return
+    logger.info('[ClaudeSubscription] message_stop without a stop reason; kept as the reply', { category: 'Provider' })
+    this.complete(held)
   }
 
   /** Tool calls ADF must answer before this session can continue. */
@@ -538,9 +583,10 @@ export class ClaudeCodeSession {
   private awaitTurn(callbacks: TurnCallbacks, signal?: AbortSignal): Promise<TurnResult> {
     if (this.failure) return Promise.reject(this.failure)
     this.lastUsed = Date.now()
+    this.silence.refresh()
     return new Promise<TurnResult>((resolve, reject) => {
       const onAbort = () => {
-        this.close()
+        this.close('aborted')
         reject(Object.assign(new Error('Request aborted'), { name: 'AbortError' }))
       }
       const done = () => signal?.removeEventListener('abort', onAbort)
@@ -558,10 +604,13 @@ export class ClaudeCodeSession {
 
   private async pump(): Promise<void> {
     try {
-      for await (const msg of this.query) this.handle(msg)
-      this.fail(new ClaudeProviderError('Claude Code exited unexpectedly.', 500))
+      for await (const msg of this.query) {
+        this.silence.refresh()
+        this.handle(msg)
+      }
+      this.fail(new ClaudeProviderError('Claude Code exited unexpectedly.', 500), 'exited')
     } catch (err) {
-      this.fail(new ClaudeProviderError(`Claude Code failed: ${err instanceof Error ? err.message : String(err)}`, 500))
+      this.fail(new ClaudeProviderError(`Claude Code failed: ${err instanceof Error ? err.message : String(err)}`, 500), 'crashed')
     }
     void this.cleanup()
   }
@@ -569,7 +618,10 @@ export class ClaudeCodeSession {
   private handle(msg: SDKMessage): void {
     switch (msg.type) {
       case 'stream_event':
-        if (msg.parent_tool_use_id === null) this.handleStreamEvent(msg.event as unknown as StreamEvent)
+        if (msg.parent_tool_use_id === null) {
+          // `abandoned_blocks`: see the message_stop gate.
+          this.handleStreamEvent(msg.event as unknown as StreamEvent, 'abandoned_blocks' in msg)
+        }
         return
       case 'assistant': {
         if (msg.parent_tool_use_id !== null) return
@@ -611,6 +663,11 @@ export class ClaudeCodeSession {
         return
       case 'result': {
         const errorText = msg.subtype === 'success' ? (msg.is_error ? msg.result : null) : msg.errors.join('; ')
+        // The turn ended cleanly after a held response: Claude Code kept it.
+        // (An API error reported earlier in the turn belongs to a request
+        // Claude Code then retried.) On an error result the held response is
+        // dropped and the turn fails below.
+        if (!errorText) this.acceptHeld()
         const failure = errorText || this.apiError
           ? this.toError(this.apiError ?? errorText ?? 'Claude request failed')
           : this.waiter
@@ -633,10 +690,16 @@ export class ClaudeCodeSession {
     }
   }
 
-  private handleStreamEvent(e: StreamEvent): void {
+  private handleStreamEvent(e: StreamEvent, abandoned: boolean): void {
     const cb = this.waiter?.callbacks
     switch (e.type) {
       case 'message_start': {
+        // A new request after a held response: Claude Code is retrying, so
+        // the held response was cut short (see message_stop).
+        if (this.held) {
+          this.fail(new ClaudeProviderError('Claude Code lost the response partway through.', 500))
+          return
+        }
         this.builder = new MessageBuilder()
         this.builder.id = e.message.id
         const u = e.message.usage ?? {}
@@ -684,12 +747,38 @@ export class ClaudeCodeSession {
           if (typeof e.usage.cache_creation_input_tokens === 'number') this.builder.usage.cacheWrite = e.usage.cache_creation_input_tokens
         }
         return
-      case 'message_stop':
-        if (!this.builder) return
-        this.streamedIds.add(this.builder.id)
-        this.complete(this.builder)
+      case 'message_stop': {
+        const message = this.builder
+        if (!message) return
         this.builder = null
+        this.streamedIds.add(message.id)
+        // `abandoned_blocks` marks a message_stop Claude Code made up after the
+        // API's stream failed, stalled or ended early: what streamed is a
+        // partial it may already have run tools from. The field is
+        // undocumented (not in the SDK types). It was seen on Claude Code
+        // 2.1.309, 2.1.322 and 2.1.335 and is absent on 2.1.248. Fail now:
+        // closing answers the tool calls Claude Code waits on, and the retry
+        // starts from ADF's own history.
+        if (abandoned) {
+          this.fail(new ClaudeProviderError('Claude Code lost the response partway through.', 500))
+          return
+        }
+        if (message.stopReason) {
+          this.complete(message)
+          return
+        }
+        // No stop reason and no marker (always so on 2.1.248): a clean finish
+        // without a message_delta, or a cut-off. Hold it, so nothing from it
+        // reaches ADF, and let Claude Code's next move decide. A new
+        // message_start means it is retrying (fail). A clean result means it
+        // kept the response (complete). So does calling a tool from it: it
+        // then waits on ADF, and no further event comes. If a later version
+        // drops the marker, a cut-off whose tool call Claude Code already made
+        // would be taken as the reply, without any error.
+        this.held = message
+        if (this.callsParked(message)) this.acceptHeld()
         return
+      }
       default:
         return
     }
@@ -701,6 +790,9 @@ export class ClaudeCodeSession {
    * one at a time, so waiting for every call first would deadlock.
    */
   private complete(msg: MessageBuilder): void {
+    // Whatever ADF takes as the reply ends a hold, including a whole message
+    // (the non-streaming fallback) that follows a held stop.
+    this.held = null
     const w = this.waiter
     if (!w) return
     this.waiter = null
@@ -726,7 +818,7 @@ export class ClaudeCodeSession {
     })
     // A truncated or refused response makes Claude Code act on its own
     // (continue, retry, fall back); the session can no longer mirror ADF.
-    if (stop === 'max_tokens' || stop === 'model_context_window_exceeded' || stop === 'refusal') this.close()
+    if (stop === 'max_tokens' || stop === 'model_context_window_exceeded' || stop === 'refusal') this.close('truncated or refused')
   }
 
   private toError(raw: string): ClaudeProviderError {
@@ -760,15 +852,19 @@ export class ClaudeCodeSession {
     }
   }
 
-  private fail(err: Error): void {
+  private fail(err: ClaudeProviderError, reason: CloseReason = `failed (status ${err.status ?? 500})`): void {
     if (this.state === 'closed') return
     this.failure = err
-    this.close()
+    this.close(reason)
   }
 
-  close(): void {
+  close(reason: CloseReason): void {
     if (this.state === 'closed') return
+    const was = this.state
     this.state = 'closed'
+    this.held = null
+    logger.info(`[ClaudeSubscription] Claude Code session closed: ${reason} (was ${was})`, { category: 'Provider' })
+    clearTimeout(this.silence)
     this.failure ??= new ClaudeProviderError('Claude Code session closed.')
     for (const resolve of this.parked.values()) {
       resolve({ content: [{ type: 'text', text: 'Cancelled.' }], isError: true })
