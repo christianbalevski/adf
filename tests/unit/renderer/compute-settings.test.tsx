@@ -219,7 +219,7 @@ describe('The agent’s Compute form', () => {
   const form = async (compute: ComputeConfig | undefined) => {
     onChange.mockReset()
     const { AgentComputeEnvironments } = await import('../../../src/renderer/components/agent/AgentComputeEnvironments')
-    mounted = mount(<AgentComputeEnvironments config={{ ...DEFAULT_AGENT_CONFIG, id: 'bob-id', compute }} targets={[]} api={api as never} machine="this computer"
+    mounted = mount(<AgentComputeEnvironments config={{ ...DEFAULT_AGENT_CONFIG, id: 'bob-id', compute }} name="Ada" targets={[]} api={api as never} machine="this computer"
       onChange={onChange} onHostPermission={() => {}} onEnableCommands={() => {}} onSettings={() => {}} />)
     await settle()
   }
@@ -251,11 +251,38 @@ describe('The agent’s Compute form', () => {
   it('choosing a workspace never adds host commands to an MCP-only grant without asking', async () => {
     await form({ enabled: false, host_access: true, allowed_targets: ['shared'], default_target: 'shared' })
     await change(field('Workspace'), 'private')
+    await click('Change default')
     expect(onChange.mock.calls[0][0]).toMatchObject({ host_access: true, allowed_targets: ['isolated'] })
     onChange.mockReset()
     await change(field('Workspace'), 'inherit')
     expect(onChange).not.toHaveBeenCalled()
     await click('Allow host access')
     expect(onChange).toHaveBeenCalledWith({ enabled: false, host_access: true })
+  })
+
+  const ask = () => mounted!.find(n => n.type === 'dialog' && textOf(n).includes('Change where commands run'))[0]
+
+  it('unticking the default asks, names both, and saves only after a yes', async () => {
+    await form({ enabled: true, allowed_targets: ['isolated', 'shared'], default_target: 'isolated' })
+    await change(checkbox('Private Podman container'), false)
+    expect(textOf(ask())).toContain('"Ada": from isolated to shared')
+    expect(onChange).not.toHaveBeenCalled()
+    await click('Change default')
+    expect(onChange.mock.calls[0][0]).toMatchObject({ allowed_targets: ['shared'], default_target: 'shared' })
+  })
+
+  it('unticking the last target beside the host saves nothing and says why', async () => {
+    stored.hostAccessEnabled = true
+    await form({ enabled: true, host_access: true, allowed_targets: ['isolated', 'host'], default_target: 'isolated' })
+    await change(checkbox('Private Podman container'), false)
+    expect(onChange).not.toHaveBeenCalled()
+    expect(textOf(mounted!.root)).toContain('Choose it under Default environment first')
+  })
+
+  it('a default the owner picks is saved without a second question', async () => {
+    await form({ enabled: true, allowed_targets: ['isolated', 'shared'], default_target: 'isolated' })
+    await change(mounted!.find(n => n.type === 'select' && n.props.value === 'isolated')[0], 'shared')
+    expect(ask()).toBeUndefined()
+    expect(onChange.mock.calls[0][0]).toMatchObject({ allowed_targets: ['isolated', 'shared'], default_target: 'shared' })
   })
 })

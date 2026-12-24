@@ -1,14 +1,20 @@
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { AgentComputeEnvironments, environmentStatus, withAllowedEnvironments, withoutEnvironment } from '../../../src/renderer/components/agent/AgentComputeEnvironments'
+import { AgentComputeEnvironments, allowOnly, environmentStatus, reviewEdit, withoutEnvironment } from '../../../src/renderer/components/agent/AgentComputeEnvironments'
+import { POLICY_DEFAULTS } from '../../../src/shared/utils/compute-policy'
 import { DEFAULT_AGENT_CONFIG } from '../../../src/shared/constants/adf-defaults'
-import type { ContainerSummary, PodmanAvailability } from '../../../src/shared/types/compute.types'
+import type { ComputeConfig } from '../../../src/shared/types/adf-v02.types'
+import type { ContainerSummary, ExecutionTarget, PodmanAvailability } from '../../../src/shared/types/compute.types'
 
 ;(globalThis as { React?: typeof React }).React = React
 
 const availability: PodmanAvailability = { available: true, machineRequired: true, machineRunning: true, machineExists: true, platform: 'darwin', installMethods: [], prerequisites: [] }
 const shared: ContainerSummary = { id: 'shared-id', name: 'adf-mcp', scope: 'shared', managed: true, running: true, status: 'Up', state: 'running', image: 'test' }
+const box: ExecutionTarget = { id: 'box', name: 'Box', alias: 'docker-box', kind: 'local-container', engine: 'docker', containerRef: 'box', workdir: '/w' }
+/** SSH to the runtime's own computer: the host by another name. */
+const lab: ExecutionTarget = { id: 'lab', name: 'Lab', alias: 'ssh-lab', kind: 'local-server', engine: 'ssh', connection: 'lab', workdir: '/home/me' }
+const world = (hostAccessEnabled = true) => ({ settings: { executionTargets: [box, lab], hostAccessEnabled }, policy: POLICY_DEFAULTS })
 const snapshot = { availability, containers: [shared], hostAllowed: false }
 
 describe('Compute environment status', () => {
@@ -41,6 +47,44 @@ describe('Compute environment status', () => {
   })
 })
 
+describe('Edits that move where an agent’s commands run', () => {
+  const agent = (compute?: ComputeConfig) => ({ name: 'Ada', compute })
+  const onBox: ComputeConfig = { enabled: false, host_access: true, allowed_targets: ['box', 'host', 'shared'], default_target: 'box' }
+
+  it('names the agent, the old and the new default', () => {
+    const next = allowOnly(onBox, ['host', 'shared'], world())!
+    expect(next.default_target).toBe('shared')
+    expect(reviewEdit(agent(onBox), next, world())).toEqual({ ask: 'This changes where commands run when they name no target:\n  "Ada": from docker-box to shared' })
+  })
+
+  it('never falls back to the host, under either of its names', () => {
+    expect(allowOnly(onBox, ['host'], world())).toBeNull()
+    expect(allowOnly({ ...onBox, allowed_targets: ['box', 'lab'] }, ['lab'], world())).toBeNull()
+    expect(allowOnly({ ...onBox, allowed_targets: ['box', 'host', 'lab', 'shared'] }, ['host', 'lab', 'shared'], world())?.default_target).toBe('shared')
+    expect(reviewEdit(agent(onBox), { ...onBox, allowed_targets: ['host'], default_target: 'host' }, world()).refused).toContain('Choose it under Default environment first')
+  })
+
+  it('takes the host when the owner picks it, and keeps it when it was picked before', () => {
+    const host = { ...onBox, default_target: 'host' }
+    expect(reviewEdit(agent(onBox), host, world(), 'host')).toEqual({})
+    expect(allowOnly(host, ['host', 'shared'], world())?.default_target).toBe('host')
+    expect(reviewEdit(agent(host), allowOnly(host, ['host', 'shared'], world())!, world())).toEqual({})
+  })
+
+  it('says so when a picked default cannot be used', () => {
+    expect(reviewEdit(agent(onBox), { ...onBox, default_target: 'host' }, world(false), 'host').ask).toContain('from docker-box to no target (they would fail)')
+  })
+
+  it('asks when an edit stops the agent following the runtime’s default, and not when nothing moves', () => {
+    expect(reviewEdit(agent(undefined), allowOnly(undefined, ['shared', 'box'], world())!, world()).ask).toContain('stays on shared, and no longer follows the runtime’s default')
+    expect(reviewEdit(agent(onBox), allowOnly(onBox, ['box', 'shared'], world())!, world())).toEqual({})
+  })
+
+  it('writes a strange agent name out', () => {
+    expect(reviewEdit({ name: 'A\u202Eda', compute: onBox }, { ...onBox, default_target: 'shared' }, world()).ask).toContain('"A\\u{202e}da"')
+  })
+})
+
 describe('Existing compute form', () => {
   it('unticks an endpoint together with the directories registered on it', () => {
     const allowed = ['shared', 'lab', 'lab#logs:/logs', 'farm', 'farm#lab:/x']
@@ -51,14 +95,14 @@ describe('Existing compute form', () => {
 
   it('preserves existing compute options and chooses a permitted default when one is removed', () => {
     const original = { enabled: true, host_access: false, browser: false, packages: { pip: ['numpy'] }, allowed_targets: ['isolated', 'shared'], default_target: 'isolated' }
-    expect(withAllowedEnvironments(original, ['shared', 'host'], 'isolated')).toEqual({ ...original, enabled: false, host_access: true, allowed_targets: ['shared', 'host'], default_target: 'shared' })
+    expect(allowOnly(original, ['shared', 'host'], world())).toEqual({ ...original, enabled: false, host_access: true, allowed_targets: ['shared', 'host'], default_target: 'shared' })
     expect(original.default_target).toBe('isolated')
-    expect(withAllowedEnvironments({ enabled: false, target: 'external-python' }, ['external-python', 'host'], 'external-python')).toEqual({ enabled: false, host_access: true, allowed_targets: ['external-python', 'host'], default_target: 'external-python' })
+    expect(allowOnly({ enabled: false, target: 'external-python' }, ['external-python', 'host'], world())).toEqual({ enabled: false, host_access: true, allowed_targets: ['external-python', 'host'], default_target: 'external-python' })
   })
 
   it.each([false, true])('shows Advanced only for registered external containers (registered: %s)', (registered) => {
     const targets = registered ? [{ id: 'python', name: 'Python', kind: 'local-container' as const, engine: 'docker' as const, containerRef: 'python-tools', workdir: '/workspace' }] : []
-    const html = renderToStaticMarkup(<AgentComputeEnvironments config={DEFAULT_AGENT_CONFIG} targets={targets} machine="Home server" template onChange={() => {}} onHostPermission={() => {}} onEnableCommands={() => {}} onSettings={() => {}} />)
+    const html = renderToStaticMarkup(<AgentComputeEnvironments config={DEFAULT_AGENT_CONFIG} name="Ada" targets={targets} machine="Home server" template onChange={() => {}} onHostPermission={() => {}} onEnableCommands={() => {}} onSettings={() => {}} />)
     if (registered) {
       expect(html.indexOf('Host machine')).toBeLessThan(html.indexOf('<details'))
       expect(html).toContain('Advanced · External containers')

@@ -9,6 +9,7 @@ import { useAgentStore } from '../../stores/agent.store'
 import { useComputeSetupStore } from '../../stores/compute-setup.store'
 import { useAppStore } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
+import { agentNameOf } from '../../stores/failure-notices.store'
 import { useEditorTabsStore, registerPreSwitchFlush } from '../../stores/editor-tabs.store'
 import { useTrackedDirsStore } from '../../stores/tracked-dirs.store'
 import { useRowKeys, useRowKeysGroup } from '../../hooks/useRowKeys'
@@ -2721,6 +2722,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
             <AgentComputeEnvironments
               key={`${openRuntime}:${template ? 'template' : local.id}`}
               config={local}
+              name={filePath ? agentNameOf(filePath) : 'New agents'}
               targets={executionTargets}
               api={typeof window !== 'undefined' ? openApi() : undefined}
               machine={runtime?.name ?? 'this runtime’s host'}
