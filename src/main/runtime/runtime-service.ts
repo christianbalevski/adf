@@ -2206,20 +2206,40 @@ export class RuntimeService extends EventEmitter {
   /**
    * Run `work` on an agent's workspace (running here, or an open document)
    * and keep its file open until it ends, whichever client session that
-   * opened it goes away and whether or not the agent stops meanwhile.
+   * opened it goes away and whether or not the agent stops meanwhile. It
+   * holds the agent's lease too, as an upload does, so no other runtime can
+   * start the agent while `work` may still write its file.
+   *
+   * A move, a delete and a shutdown close the workspace all the same: `lost`
+   * then says which, and null while the workspace is open.
    */
-  async withWorkspaceHeld<T>(identifier: string, work: (agent: RuntimeAgentWorkspace) => Promise<T>): Promise<T> {
+  async withWorkspaceHeld<T>(identifier: string, work: (agent: RuntimeAgentWorkspace, lost: () => string | null) => Promise<T>): Promise<T> {
     const agent = this.getAgentWorkspace(identifier)
     if (!agent) throw new RuntimeLoopError(`No running agent or open document "${identifier}"`, 404, 'not_found')
-    if (!agent.filePath) return work(agent)
+    const filePath = agent.filePath
+    if (!filePath) return work(agent, () => null)
     const holder = randomUUID()
     this.workHolders.add(holder)
+    const releaseProbe = this.agentLeases?.addHostedPathsProbe(() => [filePath])
     try {
-      const { agentId } = await this.openDocument(agent.filePath, { holder })
-      return await work(this.getAgentWorkspace(agentId) ?? agent)
+      const lease = await this.agentLeases?.acquire(filePath)
+      if (lease && !lease.ok) throw new RuntimeLoopError(lease.message, 409, AGENT_LEASED_CODE, { holder: lease.record.holder })
+      const { agentId } = await this.openDocument(filePath, { holder })
+      const doc = this.documentFor(agentId)
+      const held = this.getAgentWorkspace(agentId) ?? agent
+      return await work(held, () => {
+        if (isWorkspaceOpen(held.workspace)) return null
+        if (RuntimeGate.tearingDown) return 'ADF is shutting down'
+        if (doc && (this.movingDocs.has(doc) || this.documents.get(doc.filePath) === doc)) return 'the agent’s file was moved'
+        return existsSync(filePath) ? 'the agent’s file was closed' : 'the agent’s file was deleted'
+      })
     } finally {
       this.workHolders.delete(holder)
       await this.releaseDocumentHolder(holder)
+      if (releaseProbe) {
+        releaseProbe()
+        await this.agentLeases?.reconcile(filePath)
+      }
     }
   }
 

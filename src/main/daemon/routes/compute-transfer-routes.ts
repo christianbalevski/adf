@@ -17,7 +17,6 @@
 // after 300 s without headers or data. A copy that fails after that point
 // answers 200 with success false. A client that hangs up stops the copy.
 
-import type { ServerResponse } from 'node:http'
 import { PassThrough } from 'node:stream'
 import type { FastifyInstance } from 'fastify'
 import type { ToolResult } from '../../../shared/types/tool.types'
@@ -25,6 +24,8 @@ import type { DaemonRouteContext } from './index'
 import { badRequest, notFound, stringParam, unavailable } from './route-helpers'
 
 const KEEP_ALIVE_MS = 15_000
+/** How long a shutdown waits for a client to take its last answer. */
+const LAST_ANSWER_MS = 500
 
 export interface ComputeTransferInput {
   /** `vfs`, `isolated`, `shared`, `host` or an external target's alias. */
@@ -46,9 +47,9 @@ function transferDetails(content: string): Record<string, unknown> {
 }
 
 export function registerComputeTransferRoutes(server: FastifyInstance, ctx: DaemonRouteContext): void {
-  const open = new Set<ServerResponse>()
-  // The server's close waits for open answers. Ending them also stops their copies.
-  server.addHook('preClose', async () => { for (const raw of open) raw.destroy() })
+  const open = new Set<() => Promise<void>>()
+  // The server's close cuts open answers off. End them with a reason first; that also stops their copies.
+  server.addHook('preClose', async () => { await Promise.all([...open].map(end => end())) })
 
   server.post<{ Params: { id: string }; Body: unknown }>('/agents/:id/compute/transfer', async (request, reply) => {
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
@@ -61,20 +62,30 @@ export function registerComputeTransferRoutes(server: FastifyInstance, ctx: Daem
     const transfer = ctx.options.routes?.computeTransfer
     if (!transfer) return unavailable(reply, 'File transfer is not configured on this daemon.')
     const copy = new AbortController()
-    open.add(reply.raw)
-    // Also runs after a complete answer, when nothing is left to stop.
-    reply.raw.once('close', () => { open.delete(reply.raw); copy.abort() })
     const answer = new PassThrough()
     answer.write(' ')
     const keepAlive = setInterval(() => { if (!answer.destroyed) answer.write(' ') }, KEEP_ALIVE_MS)
+    /** The first answer counts. */
+    const finish = (body: object) => {
+      clearInterval(keepAlive)
+      if (!answer.destroyed && !answer.writableEnded) answer.end(JSON.stringify(body))
+    }
+    const closed = new Promise<void>(resolve => { reply.raw.once('close', () => resolve()) })
+    const end = async () => {
+      finish({ success: false, error: 'The copy did not finish: the daemon is shutting down.' })
+      copy.abort()
+      const late = setTimeout(() => reply.raw.destroy(), LAST_ANSWER_MS)
+      await closed
+      clearTimeout(late)
+    }
+    open.add(end)
+    // Also runs after a complete answer, when nothing is left to stop.
+    void closed.then(() => { open.delete(end); copy.abort() })
     void transfer(agent.id, { from, to, path, ...(saveAs && { save_as: saveAs }) }, { signal: copy.signal })
       .then(
         result => result.isError ? { success: false, error: result.content } : { success: true, transfer: transferDetails(result.content) },
         (err: unknown) => ({ success: false, error: err instanceof Error ? err.message : String(err) }))
-      .then(body => {
-        clearInterval(keepAlive)
-        if (!answer.destroyed) answer.end(JSON.stringify(body))
-      })
+      .then(finish)
     return reply.type('application/json; charset=utf-8').send(answer)
   })
 }

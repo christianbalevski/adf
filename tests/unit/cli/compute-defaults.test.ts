@@ -1,0 +1,184 @@
+/**
+ * No `adf compute` command moves the target an agent's commands run on by
+ * default without naming the agent, the old and the new target. Judged with
+ * the runtime's own capabilities and resolver, for every command there is.
+ */
+import { afterEach, describe, expect, it } from 'vitest'
+import { COMPUTE_COMMANDS, runCompute } from '../../../src/main/cli/compute'
+import { agentCompute, defaultPlace } from '../../../src/main/cli/compute-defaults'
+import { computeAgent } from '../../../src/main/services/compute-inventory'
+import { loadComputePolicy } from '../../../src/main/services/compute-policy'
+import { buildComputeCapabilities } from '../../../src/main/tools/built-in/compute-capabilities'
+import { resolveTarget } from '../../../src/main/tools/built-in/compute-target'
+import { inheritsWorkspace, POLICY_DEFAULTS } from '../../../src/shared/utils/compute-policy'
+import type { AgentConfig, ComputeConfig } from '../../../src/shared/types/adf-v02.types'
+import type { ComputeAppSettings, ComputePolicy, ExecutionTarget } from '../../../src/shared/types/compute.types'
+
+afterEach(() => loadComputePolicy({}))
+
+const LOGS = 'id-box#logs:/logs'
+const AGENTS: Record<string, ComputeConfig | undefined> = {
+  follows: undefined,
+  followsWithHost: { enabled: false, host_access: true },
+  onBox: { enabled: false, allowed_targets: ['shared', 'id-box'], default_target: 'id-box' },
+  boxThenHost: { enabled: false, host_access: true, allowed_targets: ['id-box', 'host'] },
+  hostThenShared: { enabled: false, host_access: true, allowed_targets: ['host', 'shared'] },
+  hostThenUnknown: { enabled: false, host_access: true, allowed_targets: ['host', 'shared'], default_target: 'gone' },
+  onHost: { enabled: false, host_access: true, allowed_targets: ['host', 'shared'], default_target: 'host' },
+  unknown: { enabled: false, allowed_targets: ['shared'], default_target: 'gone' },
+  onLogs: { enabled: false, host_access: true, allowed_targets: ['host', 'id-box', LOGS], default_target: LOGS },
+  older: { enabled: false, target: 'id-box' },
+  ownPrivate: { enabled: true },
+}
+const EACH_AGENT = [
+  ...['workspace=shared', 'workspace=private', 'workspace=inherit', 'targets=shared', 'targets=host,shared', 'targets=docker-box', 'targets=host',
+    'host=on', 'host=off', 'default=shared', 'default=host', 'default=docker-box', 'access=locked', 'desktop=on', 'pip=requests'].map(change => ['agent', '*', change]),
+  ['agent', '*', 'workspace=private', 'default=isolated'], ['agent', '*', 'targets=host,shared', 'default=host'], ['agent', '*'],
+  ['workdir', '*'], ['workdir', '*', 'add', 'docker-box', 'tmp', '/tmp'], ['workdir', '*', 'add', 'docker-box', 'tmp', '/tmp', 'default=tmp'],
+  ['workdir', '*', 'remove', 'logs'], ['workdir', '*', 'remove', 'logs', 'default=host'],
+  ['tools', '*'], ['tools', '*', 'compute_exec=on'],
+  ['cp', '*', 'vfs:a', 'docker-box:a'], ['desktop', '*'],
+]
+/** Every way each command writes. A new command has to be listed. */
+const COMMANDS: Record<string, string[][]> = {
+  help: [['help']], list: [['list']], agents: [['agents']], status: [['status']], show: [['show', 'docker-box']], targets: [['targets']], test: [['test', 'docker-box']],
+  agent: EACH_AGENT.filter(a => a[0] === 'agent'), workdir: EACH_AGENT.filter(a => a[0] === 'workdir'), tools: EACH_AGENT.filter(a => a[0] === 'tools'),
+  cp: EACH_AGENT.filter(a => a[0] === 'cp'), desktop: EACH_AGENT.filter(a => a[0] === 'desktop'),
+  settings: [['settings'], ...['workspace=private', 'workspace=shared', 'hostAccessEnabled=on', 'hostAccessEnabled=off', 'mcpOnHost=on', 'warm=1', 'machineCpus=2'].map(change => ['settings', change])],
+  add: [['add', 'Two', 'docker', 'two', '/w'], ['add', 'gone', 'docker', 'gone', '/w']],
+  edit: [['edit', 'docker-box', 'name=Other'], ['edit', 'docker-box', 'cwd=/srv']],
+  forget: [['forget', 'docker-box']],
+  setup: [['setup', 'machine_start']],
+  ...Object.fromEntries(['start', 'stop', 'restart', 'rebuild', 'remove'].map(op => [op, [[op, 'adf-agent-x']]])),
+}
+/** Commands that name the host. */
+const NAMES_HOST = ['default=host', 'hostAccessEnabled=on', 'mcpOnHost=on']
+
+function world(settings: Partial<ComputeAppSettings>, agents = AGENTS, older = false) {
+  const box = { id: 'id-box', name: 'box', alias: 'docker-box', engine: 'docker', kind: 'local-container', containerRef: 'box', workdir: '/w' } as ExecutionTarget
+  const state = {
+    settings: { executionTargets: [box], policy: POLICY_DEFAULTS, ...settings } as unknown as ComputeAppSettings,
+    configs: Object.fromEntries(Object.entries(agents).map(([name, compute]) => [name, { id: name, name, tools: [], compute } as unknown as AgentConfig])),
+    writes: 0,
+  }
+  const policy = () => ({ ...POLICY_DEFAULTS, ...state.settings.policy }) as ComputePolicy
+  const request = async (method: string, path: string, body?: unknown): Promise<unknown> => {
+    if (path.startsWith('/compute/containers?')) {
+      const inventory = Object.values(state.configs).map(c => computeAgent(structuredClone(c)))
+      if (older) for (const a of inventory) delete a.compute
+      return { containers: [{ id: 'c', name: 'adf-agent-x', scope: 'isolated', managed: true, running: false, state: 'exited', status: '', image: 'node' }], agents: inventory, policy: policy() }
+    }
+    if (path === '/settings/compute') {
+      if (method === 'GET') return { value: structuredClone(state.settings) }
+      const { value } = body as { value: Partial<ComputeAppSettings> }
+      state.writes++
+      state.settings = { ...state.settings, ...value, policy: { ...policy(), ...value.policy } }
+      loadComputePolicy(state.settings)
+      return {}
+    }
+    const id = /^\/agents\/([^/]+)\/config/.exec(path)?.[1]
+    if (id && method === 'PUT') { state.writes++; state.configs[id] = structuredClone(body as AgentConfig) }
+    if (id) return { config: structuredClone(state.configs[id]), revision: 1 }
+    return { success: true, containerId: 'a'.repeat(64), transfer: {} }
+  }
+  loadComputePolicy(state.settings)
+  /** Where compute_exec would run now, by target ID. */
+  const places = () => Object.fromEntries(Object.values(state.configs).map(config => {
+    const caps = buildComputeCapabilities(config, { podmanService: {} as never, computeSettings: state.settings, runtimeHostAllowed: state.settings.hostAccessEnabled === true })
+    let at: string | null = null
+    try { at = resolveTarget(undefined, caps) } catch { /* fails closed */ }
+    return [config.name, { at: at && (caps.externalTargets?.[at]?.id ?? at), alias: at, follows: inheritsWorkspace(config.compute) }]
+  }))
+  return { state, places, policy, run: (...args: string[]) => runCompute(args, request).then(() => null, (err: Error) => err.message) }
+}
+
+const WORLDS = [true, false].flatMap(hostAccessEnabled => (['shared', 'private'] as const).map(workspace => ({ hostAccessEnabled, policy: { ...POLICY_DEFAULTS, workspace } })))
+
+it('lists every command', () => { expect(Object.keys(COMMANDS).sort()).toEqual([...COMPUTE_COMMANDS].sort()) })
+
+describe.each(Object.entries(COMMANDS))('%s', (_command, forms) => {
+  const cases = forms.flatMap(form => form.includes('*') ? Object.keys(AGENTS).map(name => form.map(arg => arg === '*' ? name : arg)) : [form])
+
+  it.each(WORLDS)('moves no default unseen (host access $hostAccessEnabled, runtime default $policy.workspace)', async (settings) => {
+    for (const args of cases) {
+      const label = args.join(' ')
+      const chosen = args.find(a => a.startsWith('default='))?.slice('default='.length)
+      const moved = (before: ReturnType<ReturnType<typeof world>['places']>, after: typeof before) =>
+        Object.keys(before).filter(name => before[name].at !== after[name].at || (before[name].follows && !after[name].follows))
+
+      const asked = world(settings)
+      const start = asked.places()
+      const refusal = await asked.run(...args)
+      const unconfirmed = asked.places()
+      for (const name of moved(start, unconfirmed)) expect([label, name, unconfirmed[name].alias]).toEqual([label, args[1], chosen])
+      if (refusal) expect([label, asked.state.writes]).toEqual([label, 0])
+
+      const confirmed = world(settings)
+      await confirmed.run(...args, '--yes')
+      const end = confirmed.places()
+      for (const name of moved(start, end)) {
+        if (end[name].at === 'host' && start[name].at !== 'host') expect(NAMES_HOST.some(word => args.includes(word)), label + ' put ' + name + ' on the host').toBe(true)
+        if (chosen && end[name].alias === chosen) continue
+        const line = refusal?.split('\n').find(l => l.startsWith('  ') && l.split(':')[0].split(/[ ,]+/).includes(name))
+        expect(line, label + ' does not name ' + name + ':\n' + refusal).toBeTruthy()
+        expect(line, label).toContain(start[name].alias ?? 'no target')
+        expect(line, label).toContain(end[name].alias ?? 'no target')
+        if (start[name].follows && !end[name].follows) expect(line, label).toContain('no longer follows')
+      }
+    }
+  })
+})
+
+it('resolves as the runtime does', () => {
+  for (const settings of WORLDS) {
+    const w = world(settings)
+    for (const [name, place] of Object.entries(w.places())) {
+      expect(defaultPlace(AGENTS[name], { settings: w.state.settings, policy: w.policy() })?.alias ?? null, name).toBe(place.alias)
+    }
+  }
+})
+
+describe('the reported cases', () => {
+  const on = { hostAccessEnabled: true }
+
+  it('workspace= names the move and takes default=', async () => {
+    const w = world(on)
+    expect(await w.run('agent', 'onBox', 'workspace=shared')).toMatch(/onBox: from docker-box to shared\nName another with default=ALIAS\.\nRepeat with --yes/)
+    expect(await w.run('agent', 'onBox', 'workspace=shared', 'default=docker-box')).toBeNull()
+    expect(w.places().onBox.at).toBe('id-box')
+  })
+
+  it('an unknown saved default never becomes the host', async () => {
+    for (const args of [['workdir', 'hostThenUnknown', 'add', 'docker-box', 'tmp', '/tmp'], ['agent', 'hostThenUnknown', 'targets=host,shared']]) {
+      const w = world(on)
+      expect(await w.run(...args)).toContain('hostThenUnknown: from no target (they fail now) to shared')
+      expect(await w.run(...args, '--yes')).toBeNull()
+      expect(w.places().hostThenUnknown.at).toBe('shared')
+    }
+  })
+
+  it('workdir add says that the agent stops following the runtime’s default, along with the grant', async () => {
+    const w = world(on)
+    const refusal = await w.run('workdir', 'follows', 'add', 'docker-box', 'tmp', '/tmp')
+    expect(refusal).toContain('lets the agent run commands on docker-box')
+    expect(refusal).toContain('follows: stays on shared, and no longer follows the runtime’s default')
+    // default= answers the second question only.
+    expect(await w.run('workdir', 'follows', 'add', 'docker-box', 'tmp', '/tmp', 'default=tmp')).not.toContain('stays on')
+  })
+
+  it('forget names its agents, and refuses to leave one on the host', async () => {
+    const without = Object.fromEntries(Object.entries(AGENTS).filter(([name]) => name !== 'boxThenHost'))
+    const w = world(on, without)
+    expect(await w.run('forget', 'docker-box')).toMatch(/Agents that use it: onBox, onLogs, older\. Password-protected[\s\S]*onBox, onLogs, older: from (docker-box|logs) to no target|onBox, older: from docker-box to no target/)
+    const refused = world(on)
+    expect(await refused.run('forget', 'docker-box', '--yes')).toMatch(/make the host the default of boxThenHost\..*adf compute agent AGENT default=ALIAS/)
+    expect(refused.state.writes).toBe(0)
+    expect(await refused.run('agent', 'boxThenHost', 'default=host')).toBeNull()
+    expect(await refused.run('forget', 'docker-box', '--yes')).toBeNull()
+  })
+
+  it('asks on the safe side when an older daemon does not say whether the default is saved', async () => {
+    expect(await world(on, AGENTS, true).run('forget', 'docker-box', '--yes')).toContain('boxThenHost')
+    expect(agentCompute({ ...computeAgent({ id: 'a', name: 'a', compute: AGENTS.onBox } as AgentConfig), compute: undefined })).toEqual({ ...AGENTS.onBox, host_access: false })
+  })
+})

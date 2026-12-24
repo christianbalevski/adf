@@ -4,7 +4,7 @@
  * real agent files. Only Podman and the external targets are faked.
  */
 import { EventEmitter } from 'node:events'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
@@ -35,6 +35,7 @@ import { createDaemonClientSessions } from '../src/main/daemon/client-wiring'
 import { createDaemonHttpApi } from '../src/main/daemon/http-api'
 import { AgentRuntimeBuilder } from '../src/main/runtime/agent-runtime-builder'
 import { createHeadlessAgent, MockLLMProvider } from '../src/main/runtime/headless'
+import { AgentLeaseRegistry, processAgentLeases } from '../src/main/runtime/agent-lease'
 import { RuntimeGate } from '../src/main/runtime/runtime-gate'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
 import { clearAllUmbilicalBuses } from '../src/main/runtime/umbilical-bus'
@@ -241,6 +242,80 @@ describe('ending a copy early', () => {
     await until(() => signals.length === 1, 'the copy to start')
     await d.server.close()
     await until(() => signals[0].aborted, 'the copy to stop')
-    expect(await run).toMatchObject({ code: 1, err: expect.stringContaining('ended before its answer was complete') })
+    expect(await run).toMatchObject({ code: 1, err: 'The copy did not finish: the daemon is shutting down.\n' })
+  })
+})
+
+describe('when the agent’s file goes away during a copy', () => {
+  const during = async (change: (d: Awaited<ReturnType<typeof daemon>>) => unknown) => {
+    slowCopy()
+    const d = await daemon()
+    const run = d.cli('cp', 'research', 'docker-box:out.txt', 'vfs:b.md')
+    await until(() => finishCopy !== null, 'the copy to start')
+    await change(d)
+    finishCopy!()
+    return { d, result: await run }
+  }
+
+  it('says that it was moved', async () => {
+    const { d, result } = await during(d => d.runtime.withDocumentMoved(d.filePath, async () => {
+      renameSync(d.filePath, d.filePath + '.moved.adf')
+      return { value: null, movedTo: d.filePath + '.moved.adf' }
+    }))
+    expect(result).toEqual({ code: 1, out: '', err: 'The copy did not finish: the agent’s file was moved.\n' })
+    expect(d.runtime.documentHolders(d.agentId)).toEqual([])
+  })
+
+  it('says that it was deleted, and does not bring it back', async () => {
+    const { d, result } = await during(d => { d.runtime.closeDocument(d.filePath); rmSync(d.filePath) })
+    expect(result).toEqual({ code: 1, out: '', err: 'The copy did not finish: the agent’s file was deleted.\n' })
+    expect(() => readFileSync(d.filePath)).toThrow('ENOENT')
+  })
+
+  it('says that ADF is shutting down', async () => {
+    const { result } = await during(d => d.runtime.shutdownAll())
+    expect(result).toEqual({ code: 1, out: '', err: 'The copy did not finish: ADF is shutting down.\n' })
+  })
+})
+
+describe('the agent’s lease', () => {
+  const otherRuntime = () => {
+    const other = new AgentLeaseRegistry({ dir: processAgentLeases().dir, kind: 'studio-embedded', settingsPath: join(tmpdir(), 'other-settings.json') })
+    cleanups.push(() => other.close())
+    return other
+  }
+
+  it('is held for the copy, so no other runtime starts the agent meanwhile', async () => {
+    slowCopy()
+    const d = await daemon()
+    const run = d.cli('cp', 'research', 'docker-box:out.txt', 'vfs:b.md')
+    await until(() => finishCopy !== null, 'the copy to start')
+    const other = otherRuntime()
+    expect((await other.acquire(d.filePath)).ok).toBe(false)
+    finishCopy!()
+    expect(await run).toMatchObject({ code: 0, err: '' })
+    expect((await other.acquire(d.filePath)).ok).toBe(true)
+  })
+
+  it('stays with an agent that keeps running, and goes when it stopped during the copy', async () => {
+    const d = await daemon()
+    await d.runtime.loadAgent(d.filePath)
+    expect(await d.cli('cp', 'research', 'vfs:a.md', 'docker-box:')).toMatchObject({ code: 0 })
+    expect(await processAgentLeases().isHeld(d.filePath)).toBe(true)
+    slowCopy()
+    const run = d.cli('cp', 'research', 'docker-box:out.txt', 'vfs:b.md')
+    await until(() => finishCopy !== null, 'the copy to start')
+    await d.runtime.unloadAgent(d.agentId)
+    expect(await processAgentLeases().isHeld(d.filePath)).toBe(true)
+    finishCopy!()
+    expect(await run).toMatchObject({ code: 0, err: '' })
+    expect(await processAgentLeases().isHeld(d.filePath)).toBe(false)
+  })
+
+  it('held by another runtime refuses the copy', async () => {
+    const d = await daemon()
+    await otherRuntime().acquire(d.filePath)
+    expect(await d.cli('cp', 'research', 'docker-box:out.txt', 'vfs:b.md')).toMatchObject({ code: 1, err: expect.stringContaining('already running in another ADF Studio') })
+    expect(external.copyFrom).not.toHaveBeenCalled()
   })
 })

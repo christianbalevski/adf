@@ -34,7 +34,7 @@ function runtime(opts: { targets?: ExecutionTarget[]; agents?: object[]; availab
     }
     if (path === '/compute/execution-targets/test') return { success: true, containerId: 'a'.repeat(64) }
     if (path === '/settings/compute') {
-      if (method === 'GET') return { value: { executionTargets: structuredClone(state.targets) } }
+      if (method === 'GET') return { value: { executionTargets: structuredClone(state.targets), hostAccessEnabled: true } }
       state.targets = (body as { value: { executionTargets: ExecutionTarget[] } }).value.executionTargets
       return {}
     }
@@ -212,7 +212,7 @@ describe('workdir', () => {
 
     it('asks and names the new default, or takes it from default=', async () => {
       const r = withDefault('host', 'id-box', logs, 'shared')
-      await expect(r.run('workdir', 'a1', 'remove', 'logs')).rejects.toThrow(/removes logs, where researcher runs commands by default\. They would run on docker-box instead[\s\S]*--yes/)
+      await expect(r.run('workdir', 'a1', 'remove', 'logs')).rejects.toThrow(/researcher: from logs to docker-box\nName another with default=ALIAS[\s\S]*--yes/)
       expect(r.writes()).toEqual([])
       await r.run('workdir', 'a1', 'remove', 'logs', 'default=shared')
       expect(r.state.config.compute?.default_target).toBe('shared')
@@ -229,13 +229,14 @@ describe('workdir', () => {
       expect(r.state.config.compute?.default_target).toBe('host')
     })
 
-    it('also for targets= and host=off, unless one place is named', async () => {
+    it('also for targets= and host=off', async () => {
       const r = withDefault('host', 'id-box', logs)
-      await expect(r.run('agent', 'a1', 'targets=shared,docker-box')).rejects.toThrow('They would run on shared')
-      await r.run('agent', 'a1', 'targets=docker-box')
+      await expect(r.run('agent', 'a1', 'targets=shared,docker-box')).rejects.toThrow('from logs to shared')
+      await expect(r.run('agent', 'a1', 'targets=docker-box')).rejects.toThrow('from logs to docker-box')
+      await r.run('agent', 'a1', 'targets=docker-box', '--yes')
       expect(r.state.config.compute?.default_target).toBe('id-box')
       const host = runtime({ config: { compute: { enabled: false, host_access: true, allowed_targets: ['host', 'shared'], default_target: 'host' } } })
-      await expect(host.run('agent', 'a1', 'host=off')).rejects.toThrow('They would run on shared')
+      await expect(host.run('agent', 'a1', 'host=off')).rejects.toThrow('from host to shared')
       await host.run('agent', 'a1', 'host=off', '--yes')
       expect(host.state.config.compute).toMatchObject({ allowed_targets: ['shared'], default_target: 'shared', host_access: false })
     })
@@ -245,7 +246,7 @@ describe('workdir', () => {
       await r.run('workdir', 'a1', 'remove', 'tmp')
       expect(r.state.config.compute?.default_target).toBe(logs)
       await expect(r.run('workdir', 'a1', 'remove', 'logs', 'default=shared')).rejects.toThrow('must be assigned')
-      await expect(r.run('workdir', 'a1', 'remove', 'logs', 'targets=shared')).rejects.toThrow('remove NAME [default=ALIAS]')
+      await expect(r.run('workdir', 'a1', 'remove', 'logs', 'targets=shared')).rejects.toThrow('remove NAME] [default=ALIAS]')
     })
   })
 

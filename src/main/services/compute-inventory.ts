@@ -16,6 +16,7 @@ export function computeAgent(config: AgentConfig, filePath?: string | null): Com
     id: config.id, name: config.name, filePath, targets,
     workspace: isolated ? isolatedContainerName(config.name, config.id) : 'adf-mcp',
     defaultTarget: c?.default_target ?? c?.target ?? targets[0],
+    compute: { enabled: c?.enabled === true, host_access: c?.host_access, target: c?.target, allowed_targets: c?.allowed_targets, default_target: c?.default_target },
     locked: !!config.locked_fields?.includes('compute'), host: c?.host_access === true,
     desktop: isolated && c?.browser !== false,
   }
