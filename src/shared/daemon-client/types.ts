@@ -157,6 +157,8 @@ export interface ChatHistory {
 export interface AgentConfigResult {
   agentId: string
   config: AgentConfig
+  /** A save only: it is saved, but requests still go to the old model (why, as a sentence). */
+  notInEffect?: string
 }
 
 /** GET /agents/:id/tools: one catalog entry (same shape sys_get_config gives the agent). */

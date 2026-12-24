@@ -258,6 +258,18 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     expect(last.is_error).toBe(false)
   })
 
+  it.each([
+    ['model', (c: AgentConfig) => ({ ...c.model, temperature: 0.3 })],
+    ['model.params', () => [{ key: 'seed', value: '7' }]],
+  ])('setting %s, which names what is not in effect, is an error', async (path, value) => {
+    const d = await brokenByAgent()
+    script = [toolUse('sys_update_config', { path, value: value(d.runtime.getAgentConfig(d.ref.id).config) })]
+    await d.chat('set', 4)
+    const last = toolResults.at(-1)!
+    expect(last.is_error).toBe(true)
+    expect(String(last.content)).toContain(`Saved ${path}, but requests still go to model-old`)
+  })
+
   it('setting the same unbuildable model again is an error both times', async () => {
     const d = await brokenByAgent()
     const first = toolResults.at(-1)!

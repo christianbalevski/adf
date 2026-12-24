@@ -235,26 +235,26 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
       saved = await client.request<typeof saved>('PUT', `/agents/${enc(id)}/config`, { body: config, ...(baseRevision !== undefined ? { query: { baseRevision } } : {}) })
     } catch (err) {
       const stale = staleRevisionOf(err)
-      const body = err instanceof DaemonError ? err.body as { code?: unknown; revision?: number } | null : null
       if (stale) {
         const now = await client.request<{ config: AgentConfig }>('GET', `/agents/${enc(id)}/config`).catch(() => null)
         return conflictAnswer({ resource: 'config', ...stale, config: now?.config ?? null })
       }
       // The config is saved: the panel shows the reason, not a failed save.
+      const body = err instanceof DaemonError ? err.body as typeof saved & { code?: unknown } | null : null
       if (body?.code !== 'saved_not_in_effect') throw err
-      saved = { revision: body.revision, notInEffect: (err as DaemonError).message }
+      saved = body
     }
-    const { revision, notInEffect } = saved
+    const answer = { success: true as const, revision: saved.revision, notInEffect: saved.notInEffect }
     const filePath = ctx.session.filePath
-    if (!filePath || config.name === previous.name) return { success: true, revision, notInEffect }
+    if (!filePath || config.name === previous.name) return answer
     if (saved.filePath) {
       ctx.session.rekey(filePath, saved.filePath)
-      return { success: true, filePath: saved.filePath, revision, notInEffect }
+      return { ...answer, filePath: saved.filePath }
     }
-    if (saved.renameDeferred) return { success: true, renameDeferred: true, revision, notInEffect }
+    if (saved.renameDeferred) return { ...answer, renameDeferred: true }
     const info = await client.request<{ pendingName?: string }>('GET', '/files/agent', { query: { path: filePath } })
-    if (info.pendingName === config.name) return { success: true, renameDeferred: true, revision, notInEffect }
-    return { success: true, revision, notInEffect }
+    if (info.pendingName === config.name) return { ...answer, renameDeferred: true }
+    return answer
   }),
 
   // --- Chat -----------------------------------------------------------------------

@@ -1407,7 +1407,7 @@
             "$ref": "#/components/responses/StaleRevision"
           },
           "422": {
-            "description": "`saved_not_in_effect`: the config is saved (`revision`), but this save changed the model or its provider and the provider can't be built, so requests still go to the old model (`error` says why).",
+            "description": "`saved_not_in_effect`: the config is saved, but this save changed the model or its provider and the provider can't be built, so requests still go to the old model. `error` says why; `revision` and `notInEffect` as in the 200 answer.",
             "content": {
               "application/json": {
                 "schema": {

@@ -361,8 +361,8 @@ export class SysUpdateConfigTool implements Tool {
       }
 
       // The model's provider could not be built: setting what selects it (the
-      // model fields of providerSelectionChanged) is an error, also when
-      // repeated (it changes nothing). Any other change took, so it succeeds
+      // model fields of providerSelectionChanged, or `model` with them) is an
+      // error, also when repeated (it changes nothing). Any other change took, so it succeeds
       // and says first where requests still go: a retried append would add its
       // item twice.
       if (applyError && action === 'set' && /^model(\.(provider|model_id|params)\b|$)/.test(path)) {

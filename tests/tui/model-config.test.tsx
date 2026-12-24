@@ -3,7 +3,7 @@
 // line (host access, status line, schedule without timer ids, priorities).
 
 import React from 'react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/main/tui/app/App'
 import { createTheme } from '../../src/main/tui/app/theme'
 import { DaemonClient } from '../../src/main/tui/api/client'
@@ -79,6 +79,16 @@ describe('/model', () => {
     // Only the model moved: the rest of the config (serving) is intact.
     expect(mock.agents.get(AGENT_1_ID)!.serving?.public?.enabled).toBe(true)
     await tui.waitFor(f => f.split('\n').at(-1)!.includes('mock-large'))
+  })
+
+  it('says a saved model is not in effect instead of that it runs', async () => {
+    const put = vi.spyOn(DaemonClient.prototype, 'putConfig')
+      .mockResolvedValue({ agentId: AGENT_1_ID, success: true, config: {} as never, notInEffect: 'Saved, but requests still go to model-old.' })
+    const tui = await mount()
+    await slash(tui, '/model mock/mock-large')
+    const frame = await tui.waitFor('Saved, but requests still go to model-old.')
+    expect(frame).not.toContain('now runs')
+    put.mockRestore()
   })
 
   it('no argument opens the picker: provider (access shown, current marked), then model with type-to-filter', async () => {

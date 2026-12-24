@@ -107,7 +107,8 @@ export async function applyModel(store: TuiStore, agentId: string, loop: string,
   const saved = await actions.run('Model', c => c.putConfig(agentId, next))
   if (!saved) return false
   await actions.loadConfig(agentId)
-  actions.toast(`${who} now runs ${choice.provider}/${choice.model}`, 'success')
+  if (saved.notInEffect) actions.toast(saved.notInEffect, 'warn')
+  else actions.toast(`${who} now runs ${choice.provider}/${choice.model}`, 'success')
   return true
 }
 

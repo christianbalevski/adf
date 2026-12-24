@@ -190,7 +190,7 @@ describe('DOC_* on the open file', () => {
       return call(IPC.DOC_SET_AGENT_CONFIG, { id: AGENT, name: 'agent-1' })
     }
     const notInEffect = 'Saved, but requests still go to model-old.'
-    expect(await put({ status: 422, body: { error: notInEffect, code: 'saved_not_in_effect', revision: 8 } })).toEqual({ success: true, revision: 8, notInEffect })
+    expect(await put({ status: 422, body: { error: notInEffect, code: 'saved_not_in_effect', revision: 8, notInEffect } })).toEqual({ success: true, revision: 8, notInEffect })
     expect(await put({ agentId: AGENT, success: true, revision: 9, notInEffect })).toEqual({ success: true, revision: 9, notInEffect })
     await expect(put({ status: 500, body: { error: 'disk full', code: 'internal_error' } })).rejects.toThrow('disk full')
   })

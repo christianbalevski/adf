@@ -2782,7 +2782,7 @@ export class RuntimeService extends EventEmitter {
     if (!providerError) return { agentId: managed.id, success: true, config, revision }
     const notInEffect = `Saved, but ${providerError.message}`
     console.warn(`[RuntimeService] ${config.name}: ${notInEffect}`)
-    if (providerSelectionChanged(before, config)) throw new RuntimeLoopError(notInEffect, 422, 'saved_not_in_effect', { revision })
+    if (providerSelectionChanged(before, config)) throw new RuntimeLoopError(notInEffect, 422, 'saved_not_in_effect', { revision, notInEffect })
     return { agentId: managed.id, success: true, config, revision, notInEffect }
   }
 

@@ -233,6 +233,7 @@ describe('a failed build result with keys set', () => {
     script = [updateConfig('model.provider', 'nowhere'), text('noted')]
     await turn('switch', 2)
     const result = updateCalls(requests[1]).results[0]
+    expect(result.is_error).toBe(true)
     expect(String(result.content)).toContain('not nowhere/model-old: Provider "nowhere" not found')
     expect(JSON.stringify(result)).not.toContain(appKey)
     expect(JSON.stringify(result)).not.toContain(fileKey)
