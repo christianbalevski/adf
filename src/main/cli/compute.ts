@@ -422,7 +422,8 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     const session = '/client/sessions/' + encodeURIComponent(sessionId)
     try {
       const held = await call<{ agentId: string; needsPassword?: boolean }>('POST', session + '/documents', { filePath: agent.filePath })
-      if (held.agentId !== agent.id || held.needsPassword) throw new Error('Open and unlock this agent in Studio first.')
+      // A running agent works without its file password.
+      if (held.agentId !== agent.id || (held.needsPassword && agent.closed)) throw new Error('Open and unlock this agent in Studio first.')
       return await work(agent.id)
     } finally {
       // Only tidies up: the daemon closes the file when the session ends or

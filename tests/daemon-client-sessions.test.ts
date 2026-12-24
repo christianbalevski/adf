@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ClientSessionRegistry,
+  DOCUMENT_OPEN_LIMIT_MS,
   runAsClientWrite,
   wireApprovalsToClientSessions,
   wireComputeToClientSessions,
@@ -347,6 +348,22 @@ describe('client sessions: expiry, documents and the orphan rule', () => {
       await vi.advanceTimersByTimeAsync(90)
       expect(sessions.has(sessionId)).toBe(true)
       await vi.advanceTimersByTimeAsync(20)
+      expect(sessions.has(sessionId)).toBe(false)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('a second, fast open does not start the clock while a slow one lasts, and an open that never ends does not keep the session', async () => {
+    vi.useFakeTimers()
+    try {
+      const docs = documents()
+      const sessions = registry({ expiryMs: 100, documents: { ...docs.host, hold: (id, request) =>
+        request.agentId === AGENT_1 ? new Promise(() => {}) : docs.host.hold(id, request) } })
+      const { sessionId } = sessions.create({ client: 'test', version: '1' })
+      void sessions.holdDocument(sessionId, { agentId: AGENT_1 })
+      await sessions.holdDocument(sessionId, { agentId: AGENT_2 })
+      await vi.advanceTimersByTimeAsync(DOCUMENT_OPEN_LIMIT_MS - 1)
+      expect(sessions.has(sessionId)).toBe(true)
+      await vi.advanceTimersByTimeAsync(1)
       expect(sessions.has(sessionId)).toBe(false)
     } finally { vi.useRealTimers() }
   })

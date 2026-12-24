@@ -29,8 +29,8 @@
 //   epoch, gets `stream.gap` too. One frame over MAX_FRAME_CHARS is not kept:
 //   the session that would get it sees `stream.gap` reason `oversized`.
 // - A session expires CLIENT_SESSION_EXPIRY_MS after its stream disconnects
-//   (or after creation, if it never connects). Opening a document stops that
-//   clock and starts it again at the end. Expiry releases its documents
+//   (or after creation, if it never connects). While a document
+//   opens the limit is DOCUMENT_OPEN_LIMIT_MS; the clock starts again at the end. Expiry releases its documents
 //   through the ClientDocumentHost and tells onSessionEnded listeners. An
 //   expired `exitDaemonWhenClosed` session stops a Studio-started daemon when
 //   no other session is open; otherwise the shutdown waits for the last
@@ -77,6 +77,8 @@ export const CLIENT_RING_FRAMES = 4096
 /** Ring budget in serialized characters (about bytes for JSON). The newest frame always stays. */
 export const CLIENT_RING_CHARS = 32 * 1024 * 1024
 export const CLIENT_SESSION_EXPIRY_MS = 60_000
+/** How long a session without a stream may wait for a document to open. An open that never ends must not keep it. */
+export const DOCUMENT_OPEN_LIMIT_MS = 5 * 60_000
 /** Socket writes are cut at about this size, so a slow client holds at most one chunk beyond the socket's own buffer. */
 const WRITE_CHUNK_CHARS = 64 * 1024
 const HEARTBEAT_MS = 30_000
@@ -495,6 +497,8 @@ class ClientSession {
   nextCursor = 1
   connection: SessionConnection | null = null
   expiryTimer: ReturnType<typeof setTimeout> | null = null
+  /** Documents that are being opened for this session now. */
+  opening = 0
   dropped = 0
   flushQueued = false
   /** Also carries umbilical frames (ClientUmbilicalFrame). */
@@ -780,13 +784,15 @@ export class ClientSessionRegistry {
     if (!this.documentHost) throw new ClientSessionError('Open documents are not available on this daemon.', 405, 'not_supported')
     // A session without a stream (one CLI command) is in use while its file
     // opens: a slow open must not leave it no time for the request that follows.
-    if (session.expiryTimer) clearTimeout(session.expiryTimer)
-    session.expiryTimer = null
+    const arm = () => { if (this.sessions.get(session.id) === session && !session.connection) this.armExpiry(session) }
     let held: ClientHeldDocument
+    session.opening++
+    arm()
     try {
       held = await this.documentHost.hold(session.id, request)
     } finally {
-      if (this.sessions.get(session.id) === session && !session.connection) this.armExpiry(session)
+      session.opening--
+      arm()
     }
     // The session may have ended while the host opened the file.
     if (!this.sessions.has(session.id)) {
@@ -1157,7 +1163,7 @@ export class ClientSessionRegistry {
       session.expiryTimer = null
       if (this.sessions.get(session.id) !== session || session.connection) return
       void this.finish(session, 'expired')
-    }, this.expiryMs)
+    }, session.opening > 0 ? Math.max(this.expiryMs, DOCUMENT_OPEN_LIMIT_MS) : this.expiryMs)
     session.expiryTimer.unref?.()
   }
 

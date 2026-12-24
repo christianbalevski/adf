@@ -243,6 +243,18 @@ describe.each(['is closed by the client that had it open', 'stops'])('an agent t
   })
 })
 
+it.each([['running', 0, ''], ['closed', 1, 'Open and unlock this agent in Studio first.']] as const)('a %s agent without its file password: exit code %i', async (state, code, message) => {
+  const d = await daemon()
+  if (state === 'running') await d.runtime.loadAgent(d.filePath)
+  const result = await d.cliVia(async (input, init) => {
+    const response = await fetch(input, init)
+    if (!String(input).endsWith('/documents')) return response
+    return new Response(JSON.stringify({ ...await response.json(), needsPassword: true }), { status: response.status, headers: response.headers })
+  }, 'cp', 'research', 'vfs:a.md', 'docker-box:')
+  expect(result).toMatchObject({ code, err: expect.stringContaining(message) })
+  expect(received).toHaveLength(code === 0 ? 1 : 0)
+})
+
 it('an agent stopped during its copy keeps the file open until the copy ends', async () => {
   slowCopy()
   const d = await daemon()
