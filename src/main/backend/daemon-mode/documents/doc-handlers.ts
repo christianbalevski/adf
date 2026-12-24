@@ -4,7 +4,8 @@ import { basename, join } from 'node:path'
 import { IPC } from '../../../../shared/constants/ipc-channels'
 import { DaemonError, type DaemonClient } from '../../../../shared/daemon-client'
 import type { AgentConfig, InboxCounts, InboxMessage, OutboxMessage, TaskEntry, Timer } from '../../../../shared/types/adf-v02.types'
-import type { Inbox, InboxQuery } from '../../../../shared/types/adf.types'
+import { matchesInboxSearch, matchesOutboxSearch } from '../../../../shared/utils/inbox-search'
+import type { Inbox, InboxQuery, OutboxQuery } from '../../../../shared/types/adf.types'
 import { enc, isNotFound, type DaemonHandlerTable, type DaemonModeContext } from '../context'
 import { errorString, isAgentGone, onOpenFile } from './open-file'
 import { baseRevisionArg, conflictAnswer } from '../../edit-conflicts'
@@ -305,17 +306,32 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
 
   [IPC.DOC_GET_INBOX]: (ctx, _event, query?: InboxQuery | null) => onOpenFile(ctx, 'Reading the open agent\'s inbox', { inbox: null } as { inbox: Inbox | null }, async (client, id): Promise<{ inbox: Inbox }> => {
     // An omitted filter in the web IPC argument array arrives as JSON null.
-    const { status, limit } = query ?? {}
+    const { status, limit, offset = 0, search, preview } = query ?? {}
     const path = `/agents/${enc(id)}/inbox`
     const count = (status?: InboxMessage['status']) => client.request<{ count: number; counts?: InboxCounts }>('GET', path, { query: { countOnly: 1, status } })
-    const [total, page] = await Promise.all([
-      count(),
-      limit ? client.request<{ messages: InboxMessage[] }>('GET', path, { query: { status, limit, includeOriginal: 0 } }) : null,
-    ])
+    const page = limit ? await client.request<{ messages: InboxMessage[]; hasMore?: boolean }>('GET', path, {
+      query: { status, limit, includeOriginal: 0, offset: offset || undefined, search, preview: preview ? 1 : undefined },
+    }) : null
+    // AppShell maintains the badge counts. Scrolling should only fetch previews.
+    if (preview && page?.hasMore !== undefined) {
+      return { inbox: { version: 1, messages: page.messages, hasMore: page.hasMore } }
+    }
+    const total = await count()
     // A daemon older than per-status counts answers one count per status.
     const counts = total.counts ?? Object.fromEntries(await Promise.all(
       (['unread', 'read', 'archived'] as const).map(async (s) => [s, (await count(s)).count])
     )) as InboxCounts
+    // Older daemons ignore offset and search. Slice their newest-first
+    // result here so scrolling never appends the first page twice.
+    if (preview && limit && page) {
+      const size = status ? counts[status] : total.count
+      const needed = search ? size : Math.min(size, offset + limit)
+      const rows = needed > page.messages.length
+        ? (await client.request<{ messages: InboxMessage[] }>('GET', path, { query: { status, limit: needed, includeOriginal: 0 } })).messages
+        : page.messages
+      const matches = search ? rows.filter(m => matchesInboxSearch(m, search)) : rows
+      return { inbox: { version: 1, counts, messages: matches.slice(offset, offset + limit), hasMore: offset + limit < (search ? matches.length : size) } }
+    }
     return { inbox: { version: 1, messages: page?.messages ?? [], counts } }
   }),
 
@@ -335,11 +351,23 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
     return { success: true }
   }),
 
-  // Without the routing and payload columns.
-  [IPC.DOC_GET_OUTBOX]: (ctx) => onOpenFile(ctx, 'Reading the open agent\'s outbox', { outbox: null } as { outbox: { messages: unknown[] } | null }, async (client, id) => {
-    const { messages } = await client.request<{ messages: OutboxMessage[] }>('GET', `/agents/${enc(id)}/outbox`)
+  [IPC.DOC_GET_OUTBOX]: (ctx, _event, query?: OutboxQuery | null) => onOpenFile(ctx, 'Reading the open agent\'s outbox', { outbox: null } as { outbox: { messages: unknown[]; count?: number; hasMore?: boolean } | null }, async (client, id) => {
+    const { countOnly, limit, offset = 0, search, preview, messageId } = query ?? {}
+    const result = await client.request<{ messages?: OutboxMessage[]; count?: number; hasMore?: boolean }>('GET', `/agents/${enc(id)}/outbox`, {
+      query: { countOnly: countOnly ? 1 : undefined, limit, offset: offset || undefined, search, preview: preview ? 1 : undefined, messageId },
+    })
+    let { messages = [], hasMore } = result
+    // An older daemon returns the whole outbox for every query.
+    if (countOnly) return { outbox: { messages: [], count: result.count ?? messages.length } }
+    if (messageId !== undefined) messages = messages.filter(m => m.id === messageId)
+    if (preview && limit && hasMore === undefined) {
+      if (search) messages = messages.filter(m => matchesOutboxSearch(m, search))
+      hasMore = offset + limit < messages.length
+      messages = messages.slice(offset, offset + limit)
+    }
     return {
       outbox: {
+        hasMore,
         messages: messages.map(({ original_message, address, network, attachments, meta, ...rest }) => rest),
       },
     }

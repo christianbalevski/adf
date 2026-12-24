@@ -19,6 +19,7 @@ import { brotliDecompressSync } from 'zlib'
 import { assertSafeBrotliRuntime } from '../utils/brotli-runtime-guard'
 import { basename, dirname, join, resolve, sep } from 'path'
 import type { ContentBlock, LLMMessage } from '../../shared/types/provider.types'
+import type { MailboxQuery, OutboxQuery } from '../../shared/types/adf.types'
 import type { ShareContents } from '../../shared/types/ipc.types'
 import { stripHistory } from './agent-history'
 import { omitShareTables } from './share-tables'
@@ -572,8 +573,9 @@ export class AdfDatabase {
     return [...AdfDatabase.openCounts.keys()]
   }
 
-  /** readInboxMessages' statements, by SQL. */
-  private readonly inboxListStmts = new Map<string, Database.Statement>()
+  private registeredMailSearch = false
+  /** Reuse the finite set of mailbox queries across pages and search terms. */
+  private readonly mailboxStmts = new Map<string, Database.Statement>()
 
   private readonly stmts: Partial<Record<keyof typeof AdfDatabase.queries, Database.Statement>> = {}
 
@@ -3364,6 +3366,8 @@ export class AdfDatabase {
     ),
 
     // Outbox
+    getOutboxCount: db => db.prepare('SELECT COUNT(*) AS count FROM adf_outbox'),
+    getOutboxCountByStatus: db => db.prepare('SELECT COUNT(*) AS count FROM adf_outbox WHERE status = ?'),
     getOutboxMessages: db => db.prepare(
       'SELECT * FROM adf_outbox ORDER BY created_at DESC'
     ),
@@ -4427,22 +4431,86 @@ export class AdfDatabase {
     // that many rows from the end.
     const end = limit ? Math.trunc(limit) : Infinity
     const limited = end >= 0 && Number.isSafeInteger(end)
-    const where = status ? 'WHERE status = ?' : ''
-    // Limited: sort only row IDs and timestamps before reading the payloads.
-    const rowFilter = limited
-      ? `WHERE rowid IN (SELECT rowid FROM adf_inbox ${where} ORDER BY received_at DESC, rowid LIMIT ?)`
-      : where
-    const sql = `SELECT ${includeOriginal ? '*' : INBOX_READ_COLUMNS} FROM adf_inbox ${rowFilter} ORDER BY received_at DESC, rowid`
-    let stmt = this.inboxListStmts.get(sql)
+    const rows = this.mailboxRows('inbox', status, { limit: limited ? end : undefined }, includeOriginal ? '*' : INBOX_READ_COLUMNS)
+    return (end < 0 ? rows.slice(0, end) : rows).map(row => this.rowToInboxMessage(row))
+  }
+
+  /** Page row IDs before reading bodies. The rowid tie-breaker keeps equal
+   * timestamps stable across pages, including batches with a single timestamp. */
+  private mailboxRows(
+    box: 'inbox' | 'outbox', status: InboxStatus | OutboxStatus | undefined,
+    { limit, offset = 0, search }: MailboxQuery, columns: string,
+    messageId?: string,
+  ): Array<Record<string, unknown>> {
+    const sent = box === 'outbox'
+    const table = sent ? 'adf_outbox' : 'adf_inbox'
+    const order = sent ? 'created_at DESC, rowid DESC' : 'received_at DESC, rowid'
+    const filters: string[] = []
+    const params: unknown[] = []
+    if (status) {
+      filters.push('status = ?')
+      params.push(status)
+    }
+    if (messageId !== undefined) {
+      filters.push('id = ?')
+      params.push(messageId)
+    }
+    const term = search?.trim().toLowerCase()
+    if (term) {
+      // SQLite lower() only folds ASCII. Keep the panel's Unicode substring
+      // matching and treat % and _ literally, even beyond the preview.
+      if (!this.registeredMailSearch) {
+        // One SQLite-to-JS call per candidate, even for a no-match search.
+        this.db.function('adf_mail_matches', { deterministic: true, directOnly: true },
+          (address, alias, subject, content, needle) => Number([address, alias, subject, content].some(
+            value => typeof value === 'string' && value.toLowerCase().includes(needle as string)
+          )))
+        this.registeredMailSearch = true
+      }
+      const party = sent ? '"to", recipient_alias' : '"from", sender_alias'
+      filters.push(`adf_mail_matches(${party}, subject, content, ?)`)
+      params.push(term)
+    }
+    const where = filters.length ? 'WHERE ' + filters.join(' AND ') : ''
+    let rowFilter = where
+    if (limit !== undefined || offset) {
+      rowFilter = `WHERE rowid IN (SELECT rowid FROM ${table} ${where} ORDER BY ${order} LIMIT ? OFFSET ?)`
+      params.push(limit ?? -1, offset)
+    }
+    const sql = `SELECT ${columns} FROM ${table} ${rowFilter} ORDER BY ${order}`
+    let stmt = this.mailboxStmts.get(sql)
     if (!stmt) {
       stmt = this.db.prepare(sql)
-      this.inboxListStmts.set(sql, stmt)
+      this.mailboxStmts.set(sql, stmt)
     }
-    const params: unknown[] = status ? [status] : []
-    if (limited) params.push(end)
-    let rows = stmt.all(...params) as Array<Record<string, unknown>>
-    if (end < 0) rows = rows.slice(0, end)
-    return rows.map((row) => this.rowToInboxMessage(row))
+    return stmt.all(...params) as Array<Record<string, unknown>>
+  }
+
+  readInboxPage(status: InboxStatus | undefined, query: MailboxQuery, includeOriginal: boolean): InboxMessage[] {
+    // Only the signature badge needs metadata. The JSON arrow preserves booleans.
+    const columns = query.preview
+      ? `id, "from", sender_alias, substr(subject, 1, 240) AS subject, substr(content, 1, 240) AS content,
+         source, received_at, status, CASE WHEN meta IS NOT NULL THEN json_object(
+           'message_verified', meta -> 'message_verified', 'payload_verified', meta -> 'payload_verified'
+         ) END AS meta`
+      : includeOriginal ? '*' : INBOX_READ_COLUMNS
+    return this.mailboxRows('inbox', status, query, columns).map(row => this.rowToInboxMessage(row))
+  }
+
+  readOutboxPage(status: OutboxStatus | undefined, query: OutboxQuery): OutboxMessage[] {
+    if (!query.limit && !query.offset && !query.search && query.messageId === undefined && !query.preview) {
+      return this.getOutboxMessages(status)
+    }
+    const columns = query.preview
+      ? `id, "from", "to", recipient_alias, substr(subject, 1, 240) AS subject,
+         substr(content, 1, 240) AS content, created_at, status, status_code`
+      : '*'
+    return this.mailboxRows('outbox', status, query, columns, query.messageId).map(row => this.rowToOutboxMessage(row))
+  }
+
+  getOutboxCount(status?: OutboxStatus): number {
+    const row = status ? this.statement('getOutboxCountByStatus').get(status) : this.statement('getOutboxCount').get()
+    return (row as { count: number }).count
   }
 
   getInboxMessageById(id: string): InboxMessage | null {

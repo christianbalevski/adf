@@ -2,7 +2,7 @@ import { IPC } from './constants/ipc-channels'
 import type { RuntimeIpc } from './runtime-ipc'
 import type { AppSettings, AppUpdateState, FleetSettableState, NotificationsSnapshot, QueueHandoverEntry, ShareContents } from './types/ipc.types'
 import type { AgentConfig } from './types/adf-v02.types'
-import type { InboxQuery } from './types/adf.types'
+import type { InboxQuery, OutboxQuery } from './types/adf.types'
 import type { SubscriptionUsageHistoryRequest, SubscriptionUsageState } from './types/subscription-usage.types'
 import type { ResourceWriter } from './types/resource-revision.types'
 import type { InternalFileBatchInput } from './types/file-batch.types'
@@ -99,7 +99,7 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
   getInbox: (query?: InboxQuery) => ipcRenderer.invoke(IPC.DOC_GET_INBOX, query),
   getInboxMessage: (id: string) => ipcRenderer.invoke(IPC.DOC_GET_INBOX_MESSAGE, { id }),
   clearInbox: () => ipcRenderer.invoke(IPC.DOC_CLEAR_INBOX),
-  getOutbox: () => ipcRenderer.invoke(IPC.DOC_GET_OUTBOX),
+  getOutbox: (query?: OutboxQuery) => ipcRenderer.invoke(IPC.DOC_GET_OUTBOX, query),
   getBatch: () => ipcRenderer.invoke(IPC.DOC_GET_BATCH),
   getHeader: () => ipcRenderer.invoke(IPC.DOC_GET_HEADER),
 

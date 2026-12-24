@@ -9,7 +9,7 @@ import { parseOwnerCommandRow } from './owner-command-row'
 
 import type { ContentBlock } from '../types/provider.types'
 import type { LoopEntry, DisplayEntry } from '../types/adf-v02.types'
-import { attachmentsOf, displayAttachment, isFileRefBlock, splitLegacyUploads, type DisplayAttachment } from './file-ref'
+import { adfFileUrl, attachmentsOf, displayAttachment, isFileRefBlock, splitLegacyUploads, type DisplayAttachment } from './file-ref'
 
 /**
  * Detect the inter-loop provenance stamp `[from loop:<name>] ` that
@@ -135,7 +135,7 @@ export function classifyInjectedText(text: string): { content: string; metadata:
 /** Extract the first image VFS path from tool result text and return an adf-file:// URL. */
 function extractImageUrl(content: string): string | null {
   const match = content.match(/\[image: ([^\s]+) \(/)
-  return match ? `adf-file://${match[1]}` : null
+  return match ? adfFileUrl(match[1]) : null
 }
 
 /**
@@ -166,7 +166,10 @@ function toolResultAttachments(blocks: ContentBlock[], index: number): DisplayAt
 function withToolAttachments(meta: Record<string, unknown>, attachments: DisplayAttachment[]): Record<string, unknown> {
   if (attachments.length === 0) return meta
   const next: Record<string, unknown> = { ...meta, attachments }
-  if (attachments.some(a => a.deleted && a.kind === 'image')) delete next.imageUrl
+  // A file reference follows renames and preserves the exact path, including spaces.
+  const image = attachments.find(a => a.kind === 'image')
+  if (image?.deleted) delete next.imageUrl
+  else if (image) next.imageUrl = adfFileUrl(image.path)
   return next
 }
 

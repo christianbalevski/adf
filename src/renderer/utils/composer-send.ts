@@ -3,7 +3,7 @@ import { useAgentStore, selectLoopSlice } from '../stores/agent.store'
 import { useDocumentStore } from '../stores/document.store'
 import { useMessageQueueStore, sameAgentPath, type QueuedMessage } from '../stores/message-queue.store'
 import { startForegroundAgent } from './start-agent'
-import { queueOwnerMessage, sendOwnerMessage } from './queued-delivery'
+import { queueOwnerMessage, sendOwnerMessage, sendQueuedMessages, type ComposerDelivery } from './queued-delivery'
 import type { ContentBlock } from '../../shared/types/provider.types'
 import { attachmentMetadata, attachmentsOf } from '../../shared/utils/file-ref'
 import { openAgentKey, windowAgentKey } from './runtime-api'
@@ -23,13 +23,14 @@ export interface ComposerTarget {
   loop: string
   loopState: string
   agentState: string
+  /** During a turn, send at the next safe step by default or wait for idle. */
+  delivery?: ComposerDelivery
 }
 
 /**
- * Who holds a message after the composer's send. `queued`: the loop's queue
- * (queued behind a turn or older messages, or a start that did not happen put
- * it there marked "Not sent" with the reason). `direct`: no queue holds it; it
- * went to the agent, and a refusal ends in the chat's "Not sent" row.
+ * Who handles a refusal. `queued`: the loop's queue keeps the message if
+ * delivery fails, including a mid-turn Send now. `direct`: a refusal ends
+ * in the chat's "Not sent" row and the composer gets the message back.
  */
 export type SendRoute = 'queued' | 'direct'
 
@@ -57,25 +58,30 @@ export async function sendComposerMessage(target: ComposerTarget, message: strin
     return outcome.success
   }
 
-  // Mid-turn, or older messages still queued: the queue is keyed by agent
-  // and loop, so a message typed into an inner loop's tab is sent to that
-  // loop, and it is still there (and still sent) after the owner switches
-  // agents. Older queued messages go first: this one never jumps ahead of
-  // them. A stopped agent with a queue is started the same way as below,
-  // then sent it.
-  // A start that does not happen leaves the queue where it is, marked "Not
-  // sent" with the reason, the same as the direct path below.
+  const text = queuedText(message, content)
+  const item = { text, content, imagePreviewUrls: previews }
+  // Same as "Send now": the runtime inserts this message between steps.
+  // Leave messages meant for after the turn alone. On refusal the queue
+  // keeps this one too, without resetting a working loop to idle.
+  // When waiting for approval, a chat ends the wait as usual. An older
+  // queued message must not silently change that choice.
+  const turnRunning = loopState === 'active' || loopState === 'suspended'
+  if (key && turnRunning && agentState !== 'off' && target.delivery !== 'queue') {
+    sendQueuedMessages(key, loop, [{ id: nanoid(), ...item }])
+    return 'queued'
+  }
+
+  // A stopped agent with a queue must start before sending it, oldest first.
   const startForQueue = async () => {
     const started = await start()
     if (!started && key) markQueueNotSent(key, loop, startError ?? 'the agent did not start')
     return started
   }
-  if (queueOwnerMessage(key, loop, loopState, agentState, { text: queuedText(message, content), content, imagePreviewUrls: previews }, startForQueue)) {
+  if (queueOwnerMessage(key, loop, loopState, agentState, item, startForQueue)) {
     return 'queued'
   }
 
   const agentStore = useAgentStore.getState()
-  const text = queuedText(message, content)
   // Show the user message immediately: the text as typed, attachments as chips.
   const bubbleId = nanoid()
   agentStore.addLogEntry({

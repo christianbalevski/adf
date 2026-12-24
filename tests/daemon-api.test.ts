@@ -1431,6 +1431,53 @@ describe('daemon HTTP API', () => {
     expect(JSON.stringify(identities.json())).not.toContain('secret-token')
   })
 
+  it('pages lightweight inbox and outbox previews, searches full bodies and reads one sent message', async () => {
+    const filePath = join(mkdtempSync(join(tmpdir(), 'adf-mail-pages-')), 'mail.adf')
+    const seeded = createHeadlessAgent({ filePath, name: 'mail', provider: new MockLLMProvider() })
+    const content = 'x'.repeat(500) + 'héllo%_'
+    const incoming: string[] = []
+    const outgoing: string[] = []
+    for (let i = 0; i < 3; i++) {
+      const common = { from: 'sender', to: 'recipient', content: i ? `body ${i}` : content, original_message: 'raw' }
+      incoming.push(seeded.workspace.addToInbox({
+        ...common, received_at: 100, status: i === 1 ? 'read' : 'unread', sender_alias: 'alias',
+        source_context: { chat: 1 }, meta: { message_verified: true },
+      }))
+      outgoing.push(seeded.workspace.addToOutbox({
+        ...common, created_at: 100, status: i === 1 ? 'failed' : 'sent', recipient_alias: 'alias', meta: { large: true },
+      }))
+    }
+    seeded.dispose()
+    const runtime = new RuntimeService({ enforceReviewGate: false, providerFactory: () => new MockLLMProvider() })
+    const ref = await runtime.loadAgent(filePath)
+    const server = createDaemonHttpApi(runtime)
+    servers.push(server)
+    const get = (path: string) => server.inject({ method: 'GET', url: `/agents/${ref.id}/${path}` })
+    expect((await get('outbox?countOnly=1')).json()).toEqual({ agentId: ref.id, count: 3 })
+    expect((await get('outbox?status=sent&countOnly=true')).json()).toEqual({ agentId: ref.id, count: 2 })
+    for (const [box, ids] of [['inbox', incoming], ['outbox', [...outgoing].reverse()]] as const) {
+      const list = `${box}?preview=1&limit=2`
+      const first = (await get(list)).json()
+      expect(first).toMatchObject({ hasMore: true, messages: [{ id: ids[0] }, { id: ids[1] }] })
+      expect((await get(list + '&offset=2')).json()).toMatchObject({ hasMore: false, messages: [{ id: ids[2] }] })
+      expect((await get(list + '&search=ALIAS&offset=1')).json()).toMatchObject({ messages: [{ id: ids[1] }, { id: ids[2] }] })
+      const hit = (await get(list + '&search=' + encodeURIComponent('HÉLLO%_'))).json()
+      expect(hit).toMatchObject({ hasMore: false, messages: [{ content: 'x'.repeat(240) }] })
+      expect(hit.messages[0]).not.toHaveProperty('original_message')
+      expect(hit.messages[0]).not.toHaveProperty('source_context')
+      if (box === 'inbox') expect(hit.messages[0].meta.message_verified).toBe(true)
+      else expect(hit.messages[0]).not.toHaveProperty('meta')
+      for (const invalid of ['offset=-1', 'offset=abc', 'limit=0', 'preview=yes', 'preview=1', 'countOnly=x']) {
+        expect((await get(`${box}?${invalid}`)).statusCode).toBe(400)
+      }
+    }
+    expect((await get('inbox?status=unread&limit=1&offset=1')).json()).toMatchObject({ messages: [{ id: incoming[2] }] })
+    expect((await get(`outbox?messageId=${outgoing[0]}`)).json()).toMatchObject({
+      messages: [{ id: outgoing[0], content, original_message: 'raw' }],
+    })
+    expect((await get('outbox?messageId=missing')).json()).toMatchObject({ messages: [] })
+  })
+
   it('mutates persistent ADF resources through daemon endpoints', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-api-crud-'))
     const filePath = join(dir, 'crud-agent.adf')
