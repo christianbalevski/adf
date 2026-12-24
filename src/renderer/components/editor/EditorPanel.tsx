@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback, useState } from 'react'
+import { lazy, Suspense, useEffect, useRef, useCallback, useState } from 'react'
 import { useEditorTabsStore, isAgentSwitching } from '../../stores/editor-tabs.store'
 import { useDocumentStore } from '../../stores/document.store'
 import { useAppStore, selectChatInCenter, type AppState } from '../../stores/app.store'
@@ -8,7 +8,6 @@ import { DEFAULT_OPEN_TABS } from '../../hooks/useAdfFile'
 import { saveTabState } from '../../utils/editor-tab-persistence'
 import { openTabsKey } from '../../hooks/useAdfFile'
 import { TabBar } from './TabBar'
-import { MarkdownEditor } from './MarkdownEditor'
 import { SourceEditor } from './SourceEditor'
 import { BinaryFilePlaceholder } from './BinaryFilePlaceholder'
 import { BrowserViewer } from './BrowserViewer'
@@ -27,6 +26,9 @@ import { useCompactNavigationStore } from '../../stores/compact-navigation.store
 import type { ContextMenuItem } from '../common/ContextMenu'
 import { adfFileUrl } from '../../../shared/utils/file-ref'
 import { CORE_FILES, deleteAgentFile, downloadAgentFile, duplicateAgentFile, renameAgentFile } from '../../utils/agent-file-actions'
+
+// The chat shares this chunk: it must not wait for the rich-text editor.
+const MarkdownEditor = lazy(() => import('./MarkdownEditor').then((m) => ({ default: m.MarkdownEditor })))
 
 const MD_EXTENSIONS = new Set(['md', 'markdown'])
 
@@ -483,15 +485,17 @@ export function EditorPanel() {
         ) : activeTab.isBinary ? (
           <BinaryFilePlaceholder filePath={activeTab.path} />
         ) : isMarkdown ? (
-          <MarkdownEditor
-            key={activeTab.path}
-            mobileActions={mobileMarkdown ? markdownActions : undefined}
-            filePath={activeTab.path}
-            content={activeTab.content}
-            flushRef={editorFlushRef}
-            selectionRef={editorSelectionRef}
-            onChange={(content) => handleChange(activeTab.path, content)}
-          />
+          <Suspense fallback={<div className="h-full bg-white dark:bg-neutral-900" />}>
+            <MarkdownEditor
+              key={activeTab.path}
+              mobileActions={mobileMarkdown ? markdownActions : undefined}
+              filePath={activeTab.path}
+              content={activeTab.content}
+              flushRef={editorFlushRef}
+              selectionRef={editorSelectionRef}
+              onChange={(content) => handleChange(activeTab.path, content)}
+            />
+          </Suspense>
         ) : (
           <div className="relative h-full">
             <SourceEditor

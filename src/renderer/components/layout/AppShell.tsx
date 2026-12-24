@@ -29,7 +29,7 @@ import { RIGHT_PANEL_WIDTH_KEY, loadStoredSize, saveStoredSize } from '../../uti
 import { useEffect, useState, useCallback, useRef, lazy, Suspense } from 'react'
 import { isAgentWindow } from '../../utils/window-kind'
 import { AgentWindowStatus } from './AgentWindowStatus'
-import { useCompactWebLayout } from '../../hooks/useCompactWebLayout'
+import { isCompactWebLayout, useCompactWebLayout } from '../../hooks/useCompactWebLayout'
 import { CompactOverlay } from './CompactOverlay'
 import { useCompactNavigationStore } from '../../stores/compact-navigation.store'
 
@@ -146,6 +146,8 @@ export function AppShell() {
   useEffect(() => {
     const warm = () => {
       void import('../editor/EditorPanel')
+      // A phone opens on the chat; the rich-text editor loads with its first document.
+      if (!isCompactWebLayout()) void import('../editor/MarkdownEditor')
       void import('../agent/overview/AgentOverview')
     }
     const ric = (window as unknown as {
