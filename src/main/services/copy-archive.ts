@@ -6,11 +6,26 @@
  * existing file or a name that this filesystem folds onto another one.
  */
 import { constants, type BigIntStats } from 'node:fs'
-import { lstat, mkdir, open, readdir, rm, type FileHandle } from 'node:fs/promises'
+import { copyFile, lstat, mkdir, open, readdir, rm, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
 
 export interface CopyLimits { bytes: number; entries: number }
 export const COPY_LIMITS: CopyLimits = { bytes: 256 * 1024 * 1024, entries: 10_000 }
+
+/** What a copy left out: links and special files, as paths below the copied root. */
+export interface CopyReport {
+  /** The first MAX_SKIPPED paths. */
+  skipped: string[]
+  skippedCount: number
+}
+const MAX_SKIPPED = 1000
+/** Longest path Linux accepts; a longer one can only come from a made-up archive. */
+const MAX_PATH = 4096
+
+export function addSkipped(report: CopyReport, path: string): void {
+  report.skippedCount++
+  if (report.skipped.length < MAX_SKIPPED) report.skipped.push(path.slice(0, MAX_PATH))
+}
 
 const BLOCK = 512
 const CHUNK = 64 * 1024
@@ -46,40 +61,47 @@ export interface PackItem {
 }
 
 /**
- * What a copy of `hostPath` sends. Links and special files are left out. A file
- * is sent as `fileName`, a directory as its contents. Of the directories only
- * empty ones are listed: tar creates the parents it needs, and an entry for a
- * directory that already exists on the target would change its mode.
+ * What a copy of `hostPath` sends. Links and special files are left out and
+ * reported. A file is sent as `fileName`, a directory as its contents. Only
+ * directories from which nothing else is sent are listed: tar creates the
+ * parents it needs, and an entry for a directory that already exists on the
+ * target would change its mode.
  */
 export async function listForCopy(
   hostPath: string, fileName: string, limits = COPY_LIMITS,
-): Promise<{ directory: boolean; items: PackItem[] }> {
+): Promise<{ directory: boolean; items: PackItem[]; report: CopyReport }> {
+  const report: CopyReport = { skipped: [], skippedCount: 0 }
   try {
     const root = await lstat(hostPath, { bigint: true })
     if (root.isFile()) {
       checkLimits(Number(root.size), 1, limits)
-      return { directory: false, items: [{ name: fileName, path: hostPath, directory: false, stat: root }] }
+      return { directory: false, items: [{ name: fileName, path: hostPath, directory: false, stat: root }], report }
     }
     if (!root.isDirectory()) throw new CopyError('The source is a link or a special file.')
 
     const items: PackItem[] = []
-    const pending = [{ name: '', path: hostPath }]
+    const pending = [{ name: '', path: hostPath, stat: root }]
     let bytes = 0
     let entries = 0
     for (let dir = pending.pop(); dir; dir = pending.pop()) {
+      let bare = true
       for (const child of (await readdir(dir.path)).sort()) {
         const path = join(dir.path, child)
         const name = dir.name ? `${dir.name}/${child}` : child
         const stat = await lstat(path, { bigint: true })
-        if (!stat.isFile() && !stat.isDirectory()) continue
+        if (!stat.isFile() && !stat.isDirectory()) {
+          addSkipped(report, name)
+          continue
+        }
+        bare = false
         if (stat.isFile()) bytes += Number(stat.size)
         checkLimits(bytes, ++entries, limits)
         if (stat.isFile()) items.push({ name, path, directory: false, stat })
-        else if ((await readdir(path)).length === 0) items.push({ name, path, directory: true, stat })
-        else pending.push({ name, path })
+        else pending.push({ name, path, stat })
       }
+      if (bare && dir.name) items.push({ ...dir, directory: true })
     }
-    return { directory: true, items }
+    return { directory: true, items, report }
   } catch (err) {
     if (err instanceof CopyError) throw err
     throw new CopyError(`Could not read the local copy (${errorCode(err)}).`)
@@ -168,41 +190,48 @@ function checksum(block: Buffer): number {
  * Unpacks the stream to `hostPath`, which must not exist, and removes what it
  * made when it fails. With `stripRoot` the archive holds one file or directory
  * and that becomes `hostPath`; without it, the entries are the contents of
- * directory `hostPath`. Links and devices are skipped.
+ * directory `hostPath`. Links and devices are skipped and reported, except a
+ * hard link to a file unpacked earlier, which becomes a copy of that file.
  */
 export async function unpackTar(
-  stream: AsyncIterable<Buffer>, hostPath: string, stripRoot: boolean, limits = COPY_LIMITS,
-): Promise<void> {
+  stream: AsyncIterable<Buffer>, hostPath: string, stripRoot: boolean,
+  { limits = COPY_LIMITS, platform = process.platform }: { limits?: CopyLimits; platform?: NodeJS.Platform } = {},
+): Promise<CopyReport> {
   const iterator = stream[Symbol.asyncIterator]()
   const tree = new NewTree(hostPath, limits)
+  const report: CopyReport = { skipped: [], skippedCount: 0 }
   try {
     const source = new ByteSource(iterator, limits.bytes + MAX_OVERHEAD)
     let root: string | undefined
     let bytes = 0
-    let skipped = 0
     if (!stripRoot) await tree.directory([])
 
     for (let entry = await nextEntry(source); entry; entry = await nextEntry(source)) {
-      if (entry.kind === 'skip') {
-        if (stripRoot && root === undefined) throw new CopyError('The source is a link or a special file.')
-        checkLimits(bytes, tree.entries + ++skipped, limits)
-        continue
-      }
       const path = segmentsOf(entry.name)
       if (stripRoot) {
         const first = path.shift()
         root ??= first
         if (first === undefined || first !== root) throw malformed('it holds more than the requested path')
       }
+      const original = entry.linkTarget === undefined ? undefined : linkedFile(tree, entry.linkTarget, stripRoot ? root : undefined, path)
+      if (entry.kind === 'skip' && !original) {
+        if (path.length === 0) throw new CopyError('The source is a link or a special file.')
+        addSkipped(report, path.join('/'))
+        checkLimits(bytes, tree.entries + report.skippedCount, limits)
+        continue
+      }
       // After the root is gone: its name is the target's own and is not used here.
-      refuseUnsafe(path, entry.name)
-      bytes += entry.size
-      checkLimits(bytes, tree.entries + skipped, limits)
-      if (entry.kind === 'directory') await tree.directory(path)
-      else await tree.file(path, entry.mode, source.body(entry.size))
+      if (path.some((segment) => !isLocalName(segment, platform))) throw unsafe(entry.name)
+      const size = original?.size ?? entry.size
+      bytes += size
+      checkLimits(bytes, tree.entries + report.skippedCount, limits)
+      if (original) await tree.duplicate(original.path, path, size)
+      else if (entry.kind === 'directory') await tree.directory(path)
+      else await tree.file(path, entry.mode, size, source.body(size))
       await source.exactly(padding(entry.size))
     }
     if (stripRoot && root === undefined) throw new IncompleteArchiveError('The target sent an empty archive.')
+    return report
   } catch (err) {
     await tree.remove()
     throw err
@@ -211,9 +240,22 @@ export async function unpackTar(
   }
 }
 
+/**
+ * The file a hard link names, only if this unpack made it. The target is looked
+ * up in the list of made files and never resolved, so it cannot lead elsewhere.
+ */
+function linkedFile(tree: NewTree, target: string, root: string | undefined, link: string[]): { path: string[]; size: number } | undefined {
+  if (!isInside(target)) return undefined
+  const path = target.split('/').filter(isSegment)
+  if (root !== undefined && path.shift() !== root) return undefined
+  const size = tree.fileSize(path)
+  return size === undefined || path.join('/') === link.join('/') ? undefined : { path, size }
+}
+
 /** Creates files and directories below a path that did not exist before. */
 class NewTree {
-  private readonly made = new Map<string, 'file' | 'directory'>()
+  /** The size of each file; directories have none. */
+  private readonly made = new Map<string, number | 'directory'>()
 
   constructor(private readonly root: string, private readonly limits: CopyLimits) {}
 
@@ -225,15 +267,26 @@ class NewTree {
       const part = path.slice(0, depth)
       const existing = this.made.get(part.join('/'))
       if (existing === 'directory') continue
-      if (existing) throw this.collision(part)
+      if (existing !== undefined) throw this.collision(part)
       await this.create(part, 'directory', () => mkdir(join(this.root, ...part)))
     }
   }
 
-  async file(path: string[], mode: number, body: AsyncIterable<Buffer>): Promise<void> {
+  fileSize(path: string[]): number | undefined {
+    const existing = this.made.get(path.join('/'))
+    return existing === 'directory' ? undefined : existing
+  }
+
+  /** Both paths lie in directories made here, which hold no links, and the new file is created exclusively. */
+  async duplicate(from: string[], path: string[], size: number): Promise<void> {
+    await this.directory(path.slice(0, -1))
+    await this.create(path, size, () => copyFile(join(this.root, ...from), join(this.root, ...path), constants.COPYFILE_EXCL))
+  }
+
+  async file(path: string[], mode: number, size: number, body: AsyncIterable<Buffer>): Promise<void> {
     if (path.length > 0) await this.directory(path.slice(0, -1))
     // Owner access stays on, so the copy can be read and removed again.
-    const file = await this.create(path, 'file', () => open(join(this.root, ...path), 'wx', (mode & 0o777) | 0o600))
+    const file = await this.create(path, size, () => open(join(this.root, ...path), 'wx', (mode & 0o777) | 0o600))
     try {
       for await (const chunk of body) await this.attempt(path, () => file.appendFile(chunk))
     } finally {
@@ -246,7 +299,7 @@ class NewTree {
   }
 
   /** Creation is exclusive, so the filesystem itself reports duplicates, case folding and short names. */
-  private async create<T>(path: string[], kind: 'file' | 'directory', make: () => Promise<T>): Promise<T> {
+  private async create<T>(path: string[], kind: number | 'directory', make: () => Promise<T>): Promise<T> {
     checkLimits(0, this.made.size, this.limits)
     const result = await this.attempt(path, make)
     this.made.set(path.join('/'), kind)
@@ -270,31 +323,39 @@ class NewTree {
 }
 
 const unsafe = (name: string): CopyError => new CopyError(`The copy contains a path that cannot be stored safely: ${show(name)}.`)
+const isSegment = (part: string): boolean => part !== '' && part !== '.'
+const isInside = (name: string): boolean => !name.startsWith('/') && !name.includes('\0') && !name.split('/').includes('..')
 
 function segmentsOf(name: string): string[] {
-  const segments = name.split('/').filter((s) => s !== '' && s !== '.')
-  if (name.startsWith('/') || segments.includes('..')) throw unsafe(name)
-  return segments
+  if (!isInside(name)) throw unsafe(name)
+  return name.split('/').filter(isSegment)
 }
 
-/** Refuses names that mean something else on Windows, on every system: the copy may move on to one. */
-function refuseUnsafe(path: string[], name: string): void {
-  for (const segment of path) {
-    if (/[<>:"|?*\\]|\p{Cc}|[. ]$/u.test(segment)) throw unsafe(name)
-    if (/^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9¹²³]) *(\.|$)/iu.test(segment)) throw unsafe(name)
-  }
+/** Whether a name means just itself here. Windows gives some names, characters and endings another meaning. */
+export function isLocalName(name: string, platform: NodeJS.Platform = process.platform): boolean {
+  if (platform !== 'win32') return true
+  return !/[<>:"|?*\\]|\p{Cc}|[. ]$/u.test(name)
+    && !/^(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9¹²³]) *(\.|$)/iu.test(name)
 }
 
-interface TarEntry { kind: 'file' | 'directory' | 'skip'; name: string; size: number; mode: number }
+interface TarEntry {
+  kind: 'file' | 'directory' | 'skip'
+  name: string
+  size: number
+  mode: number
+  /** Hard links only. */
+  linkTarget?: string
+}
 
 /** The next entry, or null once the end marker was read and the stream is drained. */
 async function nextEntry(source: ByteSource): Promise<TarEntry | null> {
   let longName: string | undefined
+  let longLink: string | undefined
   let pax: Map<string, string> | undefined
   for (;;) {
     const block = await source.exactly(BLOCK)
     if (block.every((b) => b === 0)) {
-      if (longName !== undefined || pax || !(await source.exactly(BLOCK)).every((b) => b === 0)) throw malformed('bad end marker')
+      if (longName !== undefined || longLink !== undefined || pax || !(await source.exactly(BLOCK)).every((b) => b === 0)) throw malformed('bad end marker')
       await source.drain()
       return null
     }
@@ -307,17 +368,14 @@ async function nextEntry(source: ByteSource): Promise<TarEntry | null> {
       const record = await source.exactly(size)
       await source.exactly(padding(size))
       if (type === 'L') longName = text(untilNul(record))
+      else if (type === 'K') longLink = untilNul(record).toString('utf8')
       else if (type === 'x') pax = paxRecords(record)
-      else if (type === 'g' && ['path', 'size'].some((key) => paxRecords(record).has(key))) throw malformed('unsupported global record')
+      else if (type === 'g' && ['path', 'linkpath', 'size'].some((key) => paxRecords(record).has(key))) throw malformed('unsupported global record')
       continue
     }
 
     const mode = number(block, 100, 8)
     if ([...(pax?.keys() ?? [])].some((key) => key.startsWith('GNU.sparse.'))) throw malformed('unsupported sparse file')
-    if ('12346'.includes(type)) {
-      if (size !== 0) throw malformed('a link or device with data')
-      return { kind: 'skip', name: '', size: 0, mode }
-    }
     // Only the POSIX header has a name prefix; GNU keeps timestamps there.
     const prefix = block.toString('latin1', 257, 263) === 'ustar\0' ? text(untilNul(block.subarray(345, 500))) : ''
     const short = (): string => (prefix ? `${prefix}/` : '') + text(untilNul(block.subarray(0, 100)))
@@ -325,6 +383,11 @@ async function nextEntry(source: ByteSource): Promise<TarEntry | null> {
     const paxSize = pax?.get('size')
     if (paxSize !== undefined && !/^\d{1,15}$/.test(paxSize)) throw malformed('bad size')
     const bytes = paxSize === undefined ? size : Number(paxSize)
+    if ('12346'.includes(type)) {
+      if (bytes !== 0) throw malformed('a link or device with data')
+      const linkTarget = type === '1' ? pax?.get('linkpath') ?? longLink ?? untilNul(block.subarray(157, 257)).toString('utf8') : undefined
+      return { kind: 'skip', name, size: 0, mode, linkTarget }
+    }
     if (type === '5') {
       if (bytes !== 0) throw malformed('a directory with data')
       return { kind: 'directory', name, size: 0, mode }
@@ -378,8 +441,10 @@ function paxRecords(data: Buffer): Map<string, string> {
     }
     const key = data.toString('latin1', space + 1, equals)
     // Other values, such as extended attributes, may be binary and are not used.
-    if (key === 'path' || key === 'size') {
-      const value = text(data.subarray(equals + 1, end - 1))
+    if (key === 'path' || key === 'linkpath' || key === 'size') {
+      const bytes = data.subarray(equals + 1, end - 1)
+      // A link target is only compared with paths made here, so it may be anything.
+      const value = key === 'linkpath' ? bytes.toString('utf8') : text(bytes)
       if (value) records.set(key, value)
       else records.delete(key)
     } else records.set(key, '')

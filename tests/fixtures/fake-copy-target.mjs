@@ -30,7 +30,7 @@ else if (fake.shell) {
 } else {
   if (fake.send) await pipeline(createReadStream(fake.send), process.stdout)
   if (fake.receive) await pipeline(process.stdin, createWriteStream(fake.receive))
-  if (fake.code) fail(fake.stderr ?? '', fake.code)
+  if (fake.stderr) fail(fake.stderr, fake.code ?? 0)
   // Without this, unread input would keep the process alive.
   process.stdin.destroy()
 }

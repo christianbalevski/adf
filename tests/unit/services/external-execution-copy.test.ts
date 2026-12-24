@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -156,6 +156,19 @@ describe('ssh copies', () => {
     expect(readFileSync(at('back/sub/a.txt'), 'utf8')).toBe('hello')
   })
 
+  it('reports what it leaves out in both directions', async () => {
+    symlinkSync(at('src/sub'), at('src/link'), 'junction')
+    fake({ receive: at('received.tar') })
+    const left = { skipped: ['link'], skippedCount: 1 }
+    expect(await service.copyTo(ssh, at('src'), 'out')).toEqual(left)
+    expect(await service.copyTo(docker, at('src'), 'out')).toEqual(left)
+    expect(await service.copyTo(ssh, at('file'), 'f')).toEqual({ skipped: [], skippedCount: 0 })
+
+    // Tar succeeds without its sockets and says so only on stderr.
+    fake({ send: await archiveOf(at('src'), './in'), stderr: 'Welcome\ntar: ./in/run/a: b.sock: socket ignored\n' })
+    expect(await service.copyFrom(ssh, 'in', at('back'))).toEqual({ skipped: ['run/a: b.sock'], skippedCount: 1 })
+  })
+
   it('returns binary data over 2 MiB unchanged', async () => {
     const data = Buffer.alloc(5 * 1024 * 1024 + 7).map((_, i) => (i * 7) % 256)
     writeFileSync(at('big'), data)
@@ -209,6 +222,7 @@ describe('ssh copies', () => {
     mkdirSync(at(`src/${'deep-directory/'.repeat(8)}`), { recursive: true })
     writeFileSync(at(`src/${'deep-directory/'.repeat(8)}f`), 'deep')
 
+    linkSync(at('src/sub/a.txt'), at('src/hard'))
     await service.copyTo(target, at('src'), `-p/${NASTY}`)
     await service.copyTo(target, at('file'), `-p/${NASTY}/-file $HOME`)
     await service.copyTo(target, at('src'), `-p/${NASTY}`)
@@ -221,6 +235,12 @@ describe('ssh copies', () => {
     expect(readFileSync(at('one'), 'utf8')).toBe('one file')
     await expect(service.copyFrom(target, 'missing', at('none'))).rejects.toThrow('missing')
     expect(existsSync(at('none'))).toBe(false)
+
+    // The original tree still has its hard link, which tar sends as a link.
+    const here = { ...ssh, workdir: real }
+    expect(await service.copyFrom(here, 'src', at('linked'))).toEqual({ skipped: [], skippedCount: 0 })
+    expect(readFileSync(at('linked/hard'), 'utf8')).toBe('hello')
+    expect(readFileSync(at('linked/sub/a.txt'), 'utf8')).toBe('hello')
     expect(readdirSync(at("it's $(work)"))).toEqual(['-p'])
   })
 })

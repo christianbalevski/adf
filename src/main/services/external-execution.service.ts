@@ -5,8 +5,8 @@ import { rm } from 'node:fs/promises'
 import { platform } from 'node:os'
 import { posix } from 'node:path'
 import { killedByTimeout } from '../utils/exec-timeout'
-import { CopyError, listForCopy, packTar, unpackTar, type PackItem } from './copy-archive'
-import { publicReason, runCopyProcess, sshFailure } from './copy-process'
+import { addSkipped, CopyError, listForCopy, packTar, unpackTar, type CopyReport, type PackItem } from './copy-archive'
+import { publicReason, runCopyProcess, specialFilesLeftOut, sshFailure } from './copy-process'
 import type {
   ContainerEngine,
   ExecutionTargetProbeResult,
@@ -120,14 +120,14 @@ export class ExternalExecutionService {
   /**
    * Copies a file or a directory from this computer to `relPath` below the
    * target's working directory. A file lands exactly there; the contents of a
-   * directory are merged into it. Links are left out. After a failure, part of
-   * the copy may stay on the target.
+   * directory are merged into it. Links and special files are left out and
+   * reported. After a failure, part of the copy may stay on the target.
    */
-  async copyTo(target: ExecutionTarget, hostPath: string, relPath: string, opts: CopyOptions = {}): Promise<void> {
-    await withCopyDeadline(hostPath, opts, async (signal) => {
+  async copyTo(target: ExecutionTarget, hostPath: string, relPath: string, opts: CopyOptions = {}): Promise<CopyReport> {
+    return withCopyDeadline(hostPath, opts, async (signal) => {
       validateTarget(target)
       const path = copyPath(relPath)
-      const { directory, items } = await listForCopy(hostPath, posix.basename(path))
+      const { directory, items, report } = await listForCopy(hostPath, posix.basename(path))
       if (!directory && path === '.') throw new CopyError('A file needs a destination file name.')
       const into = directory ? path : posix.dirname(path)
       if (target.engine === 'ssh') {
@@ -137,41 +137,51 @@ export class ExternalExecutionService {
       } else {
         await this.copyToContainer(target, hostPath, posix.join(target.workdir, into), items, signal)
       }
+      return report
     })
   }
 
   /**
    * Copies `relPath` below the target's working directory to `hostPath`, which
-   * must not exist and does not exist after a failure. Links are left out.
+   * must not exist and does not exist after a failure. Links and special files
+   * are left out and reported; hard links within the copy become files.
    */
-  async copyFrom(target: ExecutionTarget, relPath: string, hostPath: string, opts: CopyOptions = {}): Promise<void> {
-    await withCopyDeadline(hostPath, opts, async (signal) => {
+  async copyFrom(target: ExecutionTarget, relPath: string, hostPath: string, opts: CopyOptions = {}): Promise<CopyReport> {
+    return withCopyDeadline(hostPath, opts, async (signal) => {
       validateTarget(target)
       const path = copyPath(relPath)
       const parent = posix.dirname(path)
       const name = `./${posix.basename(path)}`
-      let unpacked = false
+      let report: CopyReport | undefined
       const output = async (stdout: AsyncIterable<Buffer>): Promise<void> => {
-        await unpackTar(stdout, hostPath, path !== '.')
-        unpacked = true
+        report = await unpackTar(stdout, hostPath, path !== '.')
+      }
+      const finish = (result: { code: number; stderr: string }, tarRan: boolean): CopyReport => {
+        checkCopy(target.engine, result, hostPath)
+        if (!report) throw new CopyError('The target sent no archive.')
+        for (const left of tarRan ? specialFilesLeftOut(result.stderr) : []) {
+          const parts = left.split('/').filter((part) => part !== '' && part !== '.')
+          addSkipped(report, parts.slice(path === '.' ? 0 : 1).join('/'))
+        }
+        return report
       }
       try {
         if (target.engine === 'ssh') {
-          // macOS tar would otherwise add a `._` file for every extended attribute.
-          const command = `COPYFILE_DISABLE=1; export COPYFILE_DISABLE; exec tar -cf - -C ${shellQuote(`./${parent}`)} ${shellQuote(name)}`
-          checkCopy('ssh', await runCopyProcess('ssh', sshArgs(target, command), signal, { output }), hostPath)
-          return
+          // macOS tar would otherwise add a `._` file for every extended attribute,
+          // and specialFilesLeftOut reads English warnings.
+          const command = `COPYFILE_DISABLE=1 LC_MESSAGES=C; export COPYFILE_DISABLE LC_MESSAGES; exec tar -cf - -C ${shellQuote(`./${parent}`)} ${shellQuote(name)}`
+          return finish(await runCopyProcess('ssh', sshArgs(target, command), signal, { output }), true)
         }
         const { bin, containerId } = await this.runningContainer(target, signal)
         // `/.` asks for the contents; posix.join would drop it.
         const source = path === '.' ? `${target.workdir.replace(/\/+$/, '')}/.` : posix.join(target.workdir, path)
         const result = await runCopyProcess(bin, [...connectionArgs(target), 'cp', `${containerId}:${source}`, '-'], signal, { output })
-        if (!needsTarInContainer(target, result)) return checkCopy(target.engine, result, hostPath)
-        checkCopy(target.engine, await runCopyProcess(bin, [
+        if (!needsTarInContainer(target, result)) return finish(result, false)
+        return finish(await runCopyProcess(bin, [
           ...connectionArgs(target), 'exec', containerId, 'tar', '-cf', '-', '-C', posix.join(target.workdir, parent), name,
-        ], signal, { output }), hostPath)
+        ], signal, { output }), true)
       } catch (err) {
-        if (unpacked) await rm(hostPath, { recursive: true, force: true, maxRetries: 5 })
+        if (report) await rm(hostPath, { recursive: true, force: true, maxRetries: 5 })
         throw err
       }
     })
@@ -272,7 +282,11 @@ export function validateTarget(target: ExecutionTarget): void {
   if (!isExecutionTarget(target)) throw new Error('Execution target is invalid. Check the profile, container name and working directory.')
 }
 
-/** The caller normalises paths; this repeats the check at the boundary that builds commands from them. */
+/**
+ * The caller normalises paths; this repeats the check at the boundary that
+ * builds commands from them. No backslash on any system: GNU tar reads `\t` in
+ * a file argument as a tab and would send another file.
+ */
 function copyPath(relPath: string): string {
   if (!relPath || /[\0\\]/.test(relPath) || relPath.startsWith('/') || relPath.split('/').includes('..')) {
     throw new CopyError('Copy paths must be relative to the working directory of the target and stay inside it.')
@@ -281,7 +295,7 @@ function copyPath(relPath: string): string {
 }
 
 /** Gives a copy one deadline over all its steps, and errors that are safe to show an agent. */
-async function withCopyDeadline(hostPath: string, opts: CopyOptions, copy: (signal: AbortSignal) => Promise<void>): Promise<void> {
+async function withCopyDeadline<T>(hostPath: string, opts: CopyOptions, copy: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const { signal, timeoutMs = COPY_TIMEOUT_MS } = opts
   const stop = new AbortController()
   const onAbort = (): void => stop.abort(new CopyError('The copy was cancelled.'))
@@ -290,7 +304,7 @@ async function withCopyDeadline(hostPath: string, opts: CopyOptions, copy: (sign
   const timer = setTimeout(() => stop.abort(new CopyError(`The copy timed out after ${timeoutMs / 1000} s.`)), timeoutMs)
   try {
     stop.signal.throwIfAborted()
-    await copy(stop.signal)
+    return await copy(stop.signal)
   } catch (err) {
     if (err instanceof CopyError) throw err
     throw new CopyError(publicReason(err instanceof Error ? err.message : String(err), hostPath))

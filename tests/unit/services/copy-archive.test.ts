@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { COPY_LIMITS, listForCopy, packTar, unpackTar } from '../../../src/main/services/copy-archive'
+import { COPY_LIMITS, isLocalName, listForCopy, packTar, unpackTar, type CopyReport } from '../../../src/main/services/copy-archive'
 
 let dir: string
 beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'adf-copy-archive-')) })
@@ -41,7 +41,7 @@ async function* chunks(data: Buffer, size = 700): AsyncGenerator<Buffer> {
   for (let i = 0; i < data.length; i += size) yield data.subarray(i, i + size)
 }
 const out = (): string => join(dir, 'out')
-const unpack = (data: Buffer, stripRoot = false): Promise<void> => unpackTar(chunks(data), out(), stripRoot)
+const unpack = (data: Buffer, stripRoot = false, platform = process.platform): Promise<CopyReport> => unpackTar(chunks(data), out(), stripRoot, { platform })
 async function collect(stream: AsyncIterable<Buffer>): Promise<Buffer> {
   const parts: Buffer[] = []
   for await (const part of stream) parts.push(part)
@@ -92,7 +92,7 @@ describe('copy archive round trip', () => {
     expect(statSync(out()).mode & 0o7777).toBe(0o755 & ~process.umask())
   })
 
-  it('leaves out local links', async () => {
+  it('leaves out and reports local links', async () => {
     const src = join(dir, 'src')
     mkdirSync(join(dir, 'secret'))
     writeFileSync(join(dir, 'secret/key'), 'secret')
@@ -100,8 +100,11 @@ describe('copy archive round trip', () => {
     writeFileSync(join(src, 'ok'), 'ok')
     // A junction needs no privilege on Windows; elsewhere the type is ignored.
     symlinkSync(join(dir, 'secret'), join(src, 'link'), 'junction')
-    const { items } = await listForCopy(src, '')
-    expect(items.map((i) => i.name)).toEqual(['ok'])
+    mkdirSync(join(src, 'only-links'))
+    symlinkSync(join(dir, 'secret'), join(src, 'only-links/link'), 'junction')
+    const { items, report } = await listForCopy(src, '')
+    expect(items.map((i) => i.name)).toEqual(['ok', 'only-links'])
+    expect(report).toEqual({ skipped: ['link', 'only-links/link'], skippedCount: 2 })
     await expect(listForCopy(join(src, 'link'), 'x')).rejects.toThrow('link or a special file')
   })
 
@@ -174,29 +177,49 @@ describe('unpacking other writers', () => {
 describe('unpacking a hostile archive', () => {
   afterEach(() => { expect(readdirSync(dir).filter((n) => n !== 'out' && n !== 'host')).toEqual([]) })
 
+  const refused = async (name: string, platform: NodeJS.Platform): Promise<void> => {
+    for (const bad of [[entry({ name, body: 'bad' })], [pax('path', name), entry({ body: 'bad' })]]) {
+      const error = String(await unpack(archive(entry({ name: 'ok', body: 'ok' }), ...bad), false, platform).catch((e: Error) => e))
+      expect(error).toContain(`cannot be stored safely: ${JSON.stringify(name)}`)
+      expect(existsSync(out())).toBe(false)
+    }
+  }
+
+  it.each(['/etc/passwd', '../escape', 'a/../../escape', 'a/..'])('refuses the path %j on every system', async (name) => {
+    for (const platform of ['linux', 'darwin', 'win32'] as const) await refused(name, platform)
+    await expect(unpack(archive(entry({ name, type: '2' })), false, 'linux')).rejects.toThrow('cannot be stored safely')
+  })
+
   it.each([
-    '/etc/passwd', '../escape', 'a/../../escape', 'a/..', '..\\escape', 'a\\b', 'C:\\escape', 'C:escape', 'file:stream',
-    'CON', 'nul.txt', 'a/Com1.log', 'lpt¹', 'aux .txt', 'conin$', 'trailing.', 'trailing ', 'a /b', 'what?', 'new\nline', '<x>',
-  ])('refuses the name %j', async (name) => {
-    await expect(unpack(archive(entry({ name: 'ok', body: 'ok' }), entry({ name, body: 'bad' })))).rejects.toThrow('cannot be stored safely')
-    expect(existsSync(out())).toBe(false)
-    await expect(unpack(archive(pax('path', name), entry({ body: 'bad' })))).rejects.toThrow('cannot be stored safely')
-    expect(existsSync(out())).toBe(false)
+    '..\\escape', 'a\\b', 'C:\\escape', 'C:escape', 'file:stream', '10:30.log', 'CON', 'nul.txt', 'a/Com1.log', 'lpt¹', 'aux .txt',
+    'conin$', 'trailing.', 'trailing ', 'a /b', 'what?', 'new\nline', '<x>',
+  ])('refuses the name %j only on Windows', async (name) => {
+    await refused(name, 'win32')
+    expect(name.split('/').every((part) => isLocalName(part, 'win32'))).toBe(false)
+    expect(name.split('/').every((part) => isLocalName(part, 'linux') && isLocalName(part, 'darwin'))).toBe(true)
+    if (process.platform === 'win32') return
+    await unpack(archive(entry({ name, body: 'normal' })))
+    expect(readFileSync(`${out()}/${name}`, 'utf8')).toBe('normal')
+    expect(readdirSync(out())).toEqual([name.split('/')[0]])
+  })
+
+  it('accepts names that only look like the refused ones', () => {
+    for (const name of ['console', 'com10', '.env', 'a..b', 'nul-l', 'ünï 日本']) expect(isLocalName(name, 'win32')).toBe(true)
   })
 
   it('refuses a NUL or invalid UTF-8 in a name', async () => {
-    await expect(unpack(archive(pax('path', 'a\0b'), entry({})))).rejects.toThrow('cannot be stored safely')
+    for (const platform of ['linux', 'win32'] as const) await expect(unpack(archive(pax('path', 'a\0b'), entry({})), false, platform)).rejects.toThrow('cannot be stored safely')
     const latin1 = entry({ name: 'caf?' })
     latin1[3] = 0xe9
     latin1.write((latin1.subarray(0, 512).reduce((a, b, i) => a + (i >= 148 && i < 156 ? 32 : b), 0)).toString(8).padStart(6, '0'), 148)
     await expect(unpack(archive(latin1))).rejects.toThrow('not UTF-8')
   })
 
-  it('skips links and devices, and never writes or reads through them', async () => {
+  it('skips and reports links and devices, and never writes or reads through them', async () => {
     const host = join(dir, 'host')
     mkdirSync(host)
     writeFileSync(join(host, 'secret'), 'secret')
-    await unpack(archive(
+    const report = await unpack(archive(
       entry({ name: 'link', type: '2', link: host }),
       entry({ name: 'link/planted', body: 'inside' }),
       entry({ name: 'hard', type: '1', link: join(host, 'secret') }),
@@ -204,9 +227,56 @@ describe('unpacking a hostile archive', () => {
       entry({ name: 'null', type: '3' }), entry({ name: 'disk', type: '4' }), entry({ name: 'fifo', type: '6' }),
       entry({ name: 'ok', body: 'ok' }),
     ))
+    expect(report).toEqual({ skipped: ['link', 'hard', 'hard-up', 'null', 'disk', 'fifo'], skippedCount: 6 })
     expect(readdirSync(host)).toEqual(['secret'])
     expect(readdirSync(out()).sort()).toEqual(['link', 'ok'])
     expect(readFileSync(join(out(), 'link/planted'), 'utf8')).toBe('inside')
+  })
+
+  it('copies a hard link only from a file it unpacked itself', async () => {
+    const host = join(dir, 'host')
+    mkdirSync(host)
+    writeFileSync(join(host, 'secret'), 'secret')
+    const long = `src/${'n'.repeat(150)}`
+    const hard = (name: string, link: string): Buffer => entry({ name: `src/${name}`, type: '1', link })
+    const report = await unpack(archive(
+      entry({ name: 'src/', type: '5' }), entry({ name: 'src/d/a', body: 'shared' }), entry({ name: 'src/zero' }),
+      pax('path', long), entry({ body: 'long' }),
+      hard('new/second', 'src/d/a'), hard('third', './src/new/second'), hard('empty', 'src/zero'),
+      pax('linkpath', long), hard('by-pax', 'cut'), entry({ type: 'K', body: `${long}\0` }), hard('by-gnu', 'cut'),
+      entry({ name: 'src/sym', type: '2', link: join(host, 'secret') }),
+      hard('x-outside', '../host/secret'), hard('x-inner-up', 'src/d/../d/a'), hard('x-absolute', join(host, 'secret').slice(0, 99)),
+      hard('x-root', '/src/d/a'), hard('x-no-root', 'd/a'), hard('x-later', 'src/late'), hard('x-dir', 'src/d'), hard('x-top', 'src'),
+      hard('x-sym', 'src/sym'), hard('x-self', 'src/x-self'), hard('d/a', 'src/d/a'), hard('x-none', ''),
+      entry({ name: 'src/late', body: 'late' }),
+    ), true)
+    const read = (name: string): string => readFileSync(join(out(), name), 'utf8')
+    expect(['new/second', 'third', 'empty', 'by-pax', 'by-gnu', 'd/a', 'late'].map(read)).toEqual(['shared', 'shared', '', 'long', 'long', 'shared', 'late'])
+    const left = ['sym', 'x-outside', 'x-inner-up', 'x-absolute', 'x-root', 'x-no-root', 'x-later', 'x-dir', 'x-top', 'x-sym', 'x-self', 'd/a', 'x-none']
+    expect(report).toEqual({ skipped: left, skippedCount: left.length })
+    expect(readdirSync(out()).sort()).toEqual(['by-gnu', 'by-pax', 'd', 'empty', 'late', 'new', 'n'.repeat(150), 'third', 'zero'])
+    // A copy, not a second name: writing to one leaves the other alone.
+    writeFileSync(join(out(), 'third'), 'changed')
+    expect(read('d/a')).toBe('shared')
+  })
+
+  it('counts copied hard links against both limits', async () => {
+    const link = (name: string): Buffer => entry({ name, type: '1', link: 'a' })
+    const file = entry({ name: 'a', body: '12345' })
+    const two = archive(file, link('b'))
+    await expect(unpackTar(chunks(two), out(), false, { limits: { bytes: 9, entries: 9 } })).rejects.toThrow('larger than the limit')
+    await expect(unpackTar(chunks(two), out(), false, { limits: { bytes: 99, entries: 1 } })).rejects.toThrow('more than 1 files')
+    expect(existsSync(out())).toBe(false)
+    await unpackTar(chunks(two), out(), false, { limits: { bytes: 10, entries: 2 } })
+    rmSync(out(), { recursive: true })
+    await expect(unpack(archive(file, entry({ name: 'b', body: '1' }), link('b')))).rejects.toThrow('same path')
+    expect(existsSync(out())).toBe(false)
+  })
+
+  it('reports 1000 skipped paths and the exact count', async () => {
+    const many = Array.from({ length: 1500 }, (_, i) => entry({ name: `l${i}`, type: '2', link: 'x' }))
+    const { skipped, skippedCount } = await unpack(archive(...many))
+    expect([skipped.length, skipped.at(-1), skippedCount]).toEqual([1000, 'l999', 1500])
   })
 
   it('refuses a link as the requested path', async () => {
@@ -280,9 +350,9 @@ describe('unpacking a hostile archive', () => {
     const skipped = entry({ name: 'l', type: '2', link: 'x' })
     await expect(unpack(archive(...Array<Buffer>(COPY_LIMITS.entries + 1).fill(skipped)))).rejects.toThrow('more than 10000')
     const small = { bytes: 100, entries: 3 }
-    await expect(unpackTar(chunks(archive(entry({ name: 'a/b/c/d' }))), out(), false, small)).rejects.toThrow('more than 3')
+    await expect(unpackTar(chunks(archive(entry({ name: 'a/b/c/d' }))), out(), false, { limits: small })).rejects.toThrow('more than 3')
     expect(existsSync(out())).toBe(false)
-    await unpackTar(chunks(archive(entry({ name: 'a/b/c' }))), out(), false, small)
+    await unpackTar(chunks(archive(entry({ name: 'a/b/c' }))), out(), false, { limits: small })
     expect(existsSync(join(out(), 'a/b/c'))).toBe(true)
   })
 })

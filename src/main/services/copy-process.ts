@@ -5,7 +5,7 @@ import type { Readable, Writable } from 'node:stream'
 import { killTree, trackChild } from '../utils/child-registry'
 import { IncompleteArchiveError, CopyError } from './copy-archive'
 
-const STDERR_TAIL = 16 * 1024
+const STDERR_TAIL = 256 * 1024
 /** A process the child left behind can hold stderr open after the child exits. */
 const STDERR_GRACE_MS = 250
 
@@ -97,6 +97,14 @@ async function receive(
     if (err instanceof IncompleteArchiveError) return err
     throw err
   }
+}
+
+/**
+ * Tar cannot store sockets: GNU, BusyBox and BSD tar leave them out with a
+ * warning and still succeed. Returns the names in those warnings.
+ */
+export function specialFilesLeftOut(stderr: string): string[] {
+  return [...stderr.matchAll(/^\S*tar: (.+): [^:\n]*(?:socket|(?:file|door) ignored)[^:\n]*$/gm)].map((match) => match[1])
 }
 
 /** A child's message for the agent, without local paths, addresses or sign-in names. */
