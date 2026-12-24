@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   ClientSessionRegistry,
+  DOCUMENT_OPEN_LIMIT_MS,
   runAsClientWrite,
   wireApprovalsToClientSessions,
   wireComputeToClientSessions,
@@ -328,6 +329,43 @@ describe('client sessions: expiry, documents and the orphan rule', () => {
     await sessions.end(sessionId)
     expect(docs.released).toEqual([`${sessionId}:${AGENT_1}`, `${sessionId}:${AGENT_2}`])
     await expect(sessions.end(sessionId)).rejects.toMatchObject({ status: 404, code: 'session_not_found' })
+  })
+
+  it('the expiry clock stands still while a document opens and starts again after it', async () => {
+    vi.useFakeTimers()
+    try {
+      const docs = documents()
+      let opened = () => {}
+      const sessions = registry({ expiryMs: 100, documents: { ...docs.host, hold: async (id, request) => {
+        await new Promise<void>(resolve => { opened = resolve })
+        return docs.host.hold(id, request)
+      } } })
+      const { sessionId } = sessions.create({ client: 'test', version: '1' })
+      const held = sessions.holdDocument(sessionId, { agentId: AGENT_1 })
+      await vi.advanceTimersByTimeAsync(500)
+      opened()
+      await held
+      await vi.advanceTimersByTimeAsync(90)
+      expect(sessions.has(sessionId)).toBe(true)
+      await vi.advanceTimersByTimeAsync(20)
+      expect(sessions.has(sessionId)).toBe(false)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('a second, fast open does not start the clock while a slow one lasts, and an open that never ends does not keep the session', async () => {
+    vi.useFakeTimers()
+    try {
+      const docs = documents()
+      const sessions = registry({ expiryMs: 100, documents: { ...docs.host, hold: (id, request) =>
+        request.agentId === AGENT_1 ? new Promise(() => {}) : docs.host.hold(id, request) } })
+      const { sessionId } = sessions.create({ client: 'test', version: '1' })
+      void sessions.holdDocument(sessionId, { agentId: AGENT_1 })
+      await sessions.holdDocument(sessionId, { agentId: AGENT_2 })
+      await vi.advanceTimersByTimeAsync(DOCUMENT_OPEN_LIMIT_MS - 1)
+      expect(sessions.has(sessionId)).toBe(true)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(sessions.has(sessionId)).toBe(false)
+    } finally { vi.useRealTimers() }
   })
 
   it('orphan rule: an expired exitDaemonWhenClosed session stops a Studio-started daemon when it is the last', async () => {
