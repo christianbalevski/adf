@@ -159,11 +159,16 @@ describe.each(['running', 'closed'] as const)('a %s agent', (state) => {
   it('refuses a target the agent may not use, the host and a read-only file', async () => {
     const d = await daemon()
     await start(d)
-    expect(await d.cli('cp', 'research', 'vfs:a.md', 'docker-other:a.md')).toMatchObject({ code: 1, err: expect.stringContaining("Target 'docker-other' is not available") })
-    expect(await d.cli('cp', 'research', 'vfs:a.md', 'host:a.md')).toMatchObject({ code: 1, err: expect.stringContaining("Target 'host' is not available") })
+    const refused = await d.cli('cp', 'research', 'vfs:a.md', 'docker-other:a.md')
+    expect(refused).toMatchObject({ code: 1, err: expect.stringContaining("This agent may not use the target 'docker-other' now.") })
+    expect(await d.cli('cp', 'research', 'vfs:a.md', 'host:a.md')).toMatchObject({ code: 1, err: expect.stringMatching(/target 'host' now\..* adf compute agent \S+ host=on, /) })
     expect(await d.cli('cp', 'research', 'docker-box:x', 'vfs:kept.md')).toMatchObject({ code: 1, err: expect.stringContaining('Cannot write to "kept.md": read-only') })
     expect(d.read('kept.md')).toBe('kept')
     expect(external.copyTo).not.toHaveBeenCalled()
+    // The command it gives works as it stands.
+    const fix = /adf compute (agent \S+ targets=\S+)$/.exec(refused.err.trim())![1]
+    expect(await d.cli(...fix.split(' '))).toMatchObject({ code: 0 })
+    expect(await d.cli('cp', 'research', 'vfs:a.md', 'docker-other:a.md')).toMatchObject({ code: 0, err: '' })
   })
 
   it('works for the owner while the agent’s fs_transfer and compute_exec are off', async () => {

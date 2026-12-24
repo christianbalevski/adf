@@ -89,26 +89,40 @@ export function liveComputeCapabilities(
 
 /** Run after target approval. Reading capabilities alone never starts compute. */
 export function withIsolatedCompute<T>(
-  podman: PodmanService, caps: ComputeCapabilities, display: boolean, work: () => Promise<T>,
+  podman: PodmanService, caps: ComputeCapabilities, display: boolean, work: () => Promise<T>, describe = describeNotReady,
 ): Promise<T> {
   const { isolatedContainerName: name, agentName, agentId, pipPackages = [], agentFilePath } = caps
   if (!name || !agentName) throw new Error('Isolated container not available.')
   return podman.useIsolated(name, async () => {
     const { phase, detail } = await podman.containerPhase(name)
     if (phase === 'failed' || phase === 'starting' || phase === 'provisioning') {
-      throw new Error(describeNotReady(phase, detail) ?? detail)
+      throw new Error(describe(phase, detail) ?? detail)
     }
     if (phase !== 'ready' || !podman.isPrepared(name, pipPackages, display)) {
       try {
         await podman.ensureIsolatedRunning(agentName, agentId, pipPackages, agentFilePath, display)
       } catch (err) {
         const after = await podman.containerPhase(name)
-        if (after.phase === 'failed') throw new Error(describeNotReady(after.phase, after.detail) ?? after.detail)
+        if (after.phase === 'failed') throw new Error(describe(after.phase, after.detail) ?? after.detail)
         throw err
       }
     }
     return work()
   })
+}
+
+/** What the agent's owner reads instead of describeNotReady. */
+export function describeNotReadyToOwner(phase: ContainerPhase, detail?: string): string | null {
+  const why = detail ? ` (${detail})` : ''
+  switch (phase) {
+    case 'ready':
+      return null
+    case 'provisioning':
+    case 'starting':
+      return `The agent's private workspace is still being set up${why}. Wait about a minute and retry.`
+    default:
+      return `The agent's private workspace is not ready: ${phase}${why}. See adf compute list, and rebuild it with adf compute rebuild NAME.`
+  }
 }
 
 /** Agent-facing wording for a container that cannot run a command right now. */

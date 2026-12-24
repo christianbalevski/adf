@@ -51,7 +51,7 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 | `adf timers <agent>` | List timers |
 | `adf tasks <agent>` | List tasks and pending approvals |
 | `adf task <agent> <taskId>` | Show one task |
-| `adf approve <agent> <taskId>` | Approve a pending task |
+| `adf approve <agent> <taskId>` | Show and approve a pending task |
 | `adf deny <agent> <taskId> [reason]` | Deny a pending task |
 | `adf asks <agent>` | List pending ask requests |
 | `adf answer <agent> <requestId> [--loop <name>] <answer>` | Answer a pending one-question ask |
@@ -277,7 +277,7 @@ The selected agent’s registered lambda commands also appear in completion, hel
 | `/trigger <type> [json-data]` |  | Fire an ADF event into the selected loop (bypasses trigger config) |
 | `/copy [n]` |  | Copy the last (or n-th last) reply of the selected loop to the clipboard |
 | `/thinking` |  | Expand or collapse thinking blocks in chat (t) |
-| `/approve [all\|always]` |  | Approve the selected loop’s pending tool call · all: every gated call (never protection overrides) · always: always approve that tool (asks) |
+| `/approve [all\|always]` |  | Approve the selected loop’s pending tool call · all: lists every restricted call and asks once (never protection overrides) · always: always approve that tool (asks) |
 | `/reject [feedback]` |  | Reject the selected loop’s pending tool call; the agent sees the feedback |
 
 #### Files view

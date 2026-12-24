@@ -18,7 +18,7 @@ import type { TaskListEntry } from '../../api/types'
 import { useDaemonData } from './hooks'
 import { useInspectState } from './state'
 import { LinesView } from './LinesView'
-import { alwaysApprove, rejectWithFeedback } from '../chat/approvals'
+import { alwaysApprove, approveAll, rejectWithFeedback } from '../chat/approvals'
 import {
   isAwaitingApproval, isTaskEvent, loadTasks, matchesFilter, nextFilter, searchTasks, statusTone,
   taskDetailLines, taskLoop, taskReason, taskUpdated, type TaskFilter,
@@ -75,7 +75,7 @@ export function TasksTab({ agentId, width, height, focused }: TabProps) {
 
   /** y / a / n / N / A on a task. True when the key was an approval key (consumed). */
   const act = (input: string, task: TaskListEntry | undefined, drifted = false): boolean => {
-    if (input === 'A') { void approveAll(); return true }
+    if (input === 'A') { void approveListed(); return true }
     if (!['y', 'a', 'n', 'N'].includes(input)) return false
     // Only on the row the owner picked, and only while it waits for approval.
     if (drifted) { actions.toast('The selected task left the list: pick a row first (↑↓)', 'warn'); return true }
@@ -88,18 +88,10 @@ export function TasksTab({ agentId, width, height, focused }: TabProps) {
     return true
   }
 
-  const approveAll = async () => {
-    const pending = all.filter(isAwaitingApproval).length
-    if (pending === 0) { actions.toast('Nothing is waiting for approval', 'info'); return }
-    const places = all.filter(isAwaitingApproval).map(t => t.approval_meta?.description).filter(Boolean)
-    const ok = await actions.confirm({
-      title: 'Approve all',
-      message: [`Approve every tool call of ${agentLabel} waiting for approval (${pending} listed)? Protection overrides are skipped: approve those one by one.`, ...places].join('\n'),
-      confirmLabel: 'Approve all',
-    })
-    if (!ok) return
-    await actions.approveAllTasks(agentId)
-    refresh()
+  const approveListed = async () => {
+    const pending = all.filter(isAwaitingApproval)
+    if (pending.length === 0) { actions.toast('Nothing is waiting for approval', 'info'); return }
+    if (await approveAll(actions, agentId, agentLabel, pending)) refresh()
   }
 
   // The detail view's keys (the list's are on the List below).

@@ -26,7 +26,7 @@ const settings = {
   },
 }
 const DOWN = { from: 'docker-web', to: 'vfs', path: 'a.txt' }
-const QUESTION = 'Copy from local container "web" to the agent\'s files. The source was not read yet: its size and contents are unknown. Chosen by the agent: source "/app/a.txt", destination "a.txt".'
+const QUESTION = 'Copy from local container "web" to the agent\'s files. The source was not read yet: its size and contents are unknown. Chosen by the agent: destination "a.txt", source "/app/a.txt".'
 
 /** Calls the tool once, then ends the turn. */
 class OneCall implements LLMProvider {
@@ -324,8 +324,13 @@ describe('what an agent can add to compute.allowed_targets itself', () => {
   it('a new name for an assigned endpoint, not another target', async () => {
     const { agent, workspace } = await build(restricted)
     const append = (value: string) => agent.registry.executeTool('sys_update_config', { path: 'compute.allowed_targets', action: 'append', value }, workspace)
-    for (const id of ['db', 'db#x:/etc', 'shared', 'isolated', 'host']) {
+    for (const id of ['shared', 'isolated', 'host']) {
       expect((await append(id)).protection?.description).toContain(`Grant access to compute target "${id}"`)
+    }
+    for (const id of ['db', 'db#x:/etc']) {
+      const refused = await append(id)
+      expect(refused.content).toContain(`No registered endpoint has this ID: "${id}"`)
+      expect(refused.protection).toBeUndefined()
     }
     expect((await append('web#my-sandbox:/etc')).isError).toBe(false)
     expect(workspace.getAgentConfig().compute?.allowed_targets).toEqual(['web', 'web#my-sandbox:/etc'])
@@ -353,7 +358,7 @@ describe('a question about a restricted tool, and the target it named', () => {
   const SEND = { from: 'vfs', to: 'docker-web--x', path: 'up.txt' }
   const FOLDER = 'the name "docker-web--x" for local container "web".'
   const asks = { compute_exec: `Run a command on local container "web". Chosen by the agent: folder "/tmp/scratch", ${FOLDER}`,
-    fs_transfer: `Copy from the agent's files to local container "web". Chosen by the agent: source "up.txt", destination "/tmp/scratch/up.txt", ${FOLDER}` }
+    fs_transfer: `Copy from the agent's files to local container "web". Chosen by the agent: destination "/tmp/scratch/up.txt", source "up.txt", ${FOLDER}` }
   const inputs = { compute_exec: COMMAND, fs_transfer: SEND }
   type Name = keyof typeof inputs
   const original = structuredClone(settings.compute.executionTargets)
@@ -543,7 +548,7 @@ describe('Kill while a question is open', () => {
   })
 })
 
-describe('a yes to the tools that ask without a request of their own', () => {
+describe('a yes to the other tools that ask about a protection', () => {
   it('still reaches fs_delete, sys_set_meta, sys_delete_meta and sys_update_config', async () => {
     const enabled = { enabled: true, restricted: false }
     const { agent, workspace } = await build({ fs_delete: enabled, sys_set_meta: enabled, sys_delete_meta: enabled, sys_update_config: enabled })
@@ -553,7 +558,7 @@ describe('a yes to the tools that ask without a request of their own', () => {
     const approved = async (tool: string, args: Record<string, unknown>) => {
       const call = agent.adfCallHandler!.handleCall(tool, args)
       const asked = await question(agent.executor)
-      expect(asked.protection?.request).toBeUndefined()
+      expect(typeof asked.protection?.request).toBe(tool === 'sys_update_config' ? 'string' : 'undefined')
       agent.executor.resolveApproval(asked.requestId, true)
       expect((await call).error).toBeUndefined()
     }

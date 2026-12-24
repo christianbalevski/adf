@@ -64,7 +64,7 @@ beforeEach(() => {
   vi.stubGlobal('document', { hidden: false, addEventListener() {}, removeEventListener() {}, documentElement: { classList: { add() {}, remove() {}, toggle() {} } } })
   vi.stubGlobal('localStorage', { getItem: () => null, setItem() {}, removeItem() {} })
   stored = { policy: { ...POLICY_DEFAULTS }, executionTargets: [], hostAccessEnabled: false }
-  inventory = async () => ({ containers: [shared, mine], agents: [agent], policy: stored.policy })
+  inventory = async () => ({ containers: [shared, mine], agents: [agent], uncheckedAgents: 0, policy: stored.policy })
   openFile.mockReset()
   api.computeRebuildContainer.mockReset()
   api.computeTestExecutionTarget.mockReset()
@@ -78,7 +78,8 @@ afterEach(() => { mounted?.unmount(); mounted = undefined; vi.useRealTimers(); v
 
 async function computeTab() {
   const { ComputeTab } = await import('../../../src/renderer/components/settings/SettingsPage')
-  const { SettingsSaveProvider } = await import('../../../src/renderer/components/settings/settings-save')
+  const { SettingsSaveProvider, SettingsToasts } = await import('../../../src/renderer/components/settings/settings-save')
+  const { ComputeReviewHost } = await import('../../../src/renderer/components/settings/compute-review')
   const noop = () => {}
   function Page() {
     const [policy, setPolicy] = React.useState(stored.policy)
@@ -91,7 +92,7 @@ async function computeTab() {
       containerMemoryMb: 4096, setContainerMemoryMb: noop, containerImage: 'node', setContainerImage: noop,
       policy, setPolicy, loaded: true, executionTargets, setExecutionTargets,
     } as unknown as React.ComponentProps<typeof ComputeTab>
-    return <SettingsSaveProvider api={api}><ComputeTab {...props} /></SettingsSaveProvider>
+    return <><SettingsSaveProvider api={api}><ComputeTab {...props} /><SettingsToasts /></SettingsSaveProvider><ComputeReviewHost /></>
   }
   mounted = mount(<Page />)
   await settle()
@@ -211,6 +212,102 @@ describe('External targets', () => {
     stored.executionTargets = [endpoint('one'), endpoint('three')]
     await click('Remove')
     expect(stored.executionTargets.map(t => t.name)).toEqual(['three'])
+  })
+})
+
+describe('A setting that moves where agents run commands', () => {
+  const uses = (name: string, compute: ComputeConfig) => ({ ...agent, id: name, name, targets: compute.allowed_targets ?? [], compute })
+  const noDefault = (...ids: string[]) => ({ enabled: false, host_access: true, allowed_targets: ids })
+  let agents: unknown[]
+  let uncheckedAgents: number | undefined
+  beforeEach(() => {
+    agents = []
+    uncheckedAgents = 0
+    stored.executionTargets = [endpoint('web'), endpoint('lab')]
+    inventory = async () => ({ containers: [shared], agents, uncheckedAgents, policy: stored.policy })
+  })
+  const forgetWeb = async () => {
+    await computeTab()
+    await click('Advanced')
+    ;(mounted!.find(n => n.type === 'button' && textOf(n) === 'Remove')[0].props.onClick as () => void)()
+    await settle()
+  }
+  const names = () => stored.executionTargets.map(t => t.name)
+  const write = async (compute: Record<string, unknown>) => {
+    const { writeSettings } = await import('../../../src/renderer/components/settings/settings-save')
+    const { ComputeReviewHost } = await import('../../../src/renderer/components/settings/compute-review')
+    mounted ??= mount(<ComputeReviewHost />)
+    const result = writeSettings({ compute }, api)
+    await settle()
+    return result
+  }
+
+  it('does not forget a target when that would put an agent on the host', async () => {
+    stored.hostAccessEnabled = true
+    agents = [uses('ada', noDefault('id-web', 'host')), uses('bob', noDefault('shared'))]
+    await forgetWeb()
+    expect(names()).toEqual(['web', 'lab'])
+    expect(mounted!.text()).toContain('Not saved: This would make the host the default of "ada".')
+    expect(mounted!.text()).toContain('"ada": from docker-web to host')
+    expect(mounted!.text()).not.toContain('"bob"')
+  })
+
+  it('names every agent, the old and the new place before it forgets a target, and keeps it on Cancel', async () => {
+    agents = [uses('ada', noDefault('id-web', 'shared')), uses('eve', { ...noDefault('id-web', 'id-lab'), default_target: 'id-web' })]
+    uncheckedAgents = 2
+    await forgetWeb()
+    expect(mounted!.text()).toContain('"ada": from docker-web to shared')
+    expect(mounted!.text()).toContain('"eve": from docker-web to no target (they would fail)')
+    expect(mounted!.text()).toContain('2 agents could not be checked')
+    expect(setSettings).not.toHaveBeenCalled()
+    // The page's own dialogs have a Cancel too. This one is mounted last.
+    ;(mounted!.find(n => n.type === 'button' && textOf(n) === 'Cancel').at(-1)!.props.onClick as () => void)()
+    await settle()
+    expect(mounted!.text()).toContain('Not saved: You canceled the change.')
+    expect(names()).toEqual(['web', 'lab'])
+    await click('Remove')
+    await click('Save')
+    expect(names()).toEqual(['lab'])
+  })
+
+  it('asks before host access moves an agent to the host', async () => {
+    agents = [uses('ada', noDefault('host', 'id-web'))]
+    const saved = write({ hostAccessEnabled: true })
+    await settle()
+    expect(mounted!.text()).toContain('"ada": from docker-web to host')
+    expect(stored.hostAccessEnabled).toBe(false)
+    await click('Save')
+    expect(await saved).toEqual({ ok: true })
+    expect(stored.hostAccessEnabled).toBe(true)
+  })
+
+  it('says so when the agents cannot be read, and still lets the owner decide', async () => {
+    inventory = async () => { throw new Error('podman timed out') }
+    const saved = write({ hostAccessEnabled: true })
+    await settle()
+    expect(mounted!.text()).toContain('could not be checked (podman timed out)')
+    await click('Save')
+    expect(await saved).toEqual({ ok: true })
+  })
+
+  it('asks again when an agent changed while the question was open, and saves nothing over other settings', async () => {
+    agents = [uses('ada', noDefault('host', 'id-web'))]
+    const saved = write({ hostAccessEnabled: true })
+    await settle()
+    agents = [...agents, uses('eve', noDefault('host', 'id-lab'))]
+    await click('Save')
+    expect(mounted!.text()).toContain('"eve": from docker-lab to host')
+    expect(setSettings).not.toHaveBeenCalled()
+    stored.executionTargets = [endpoint('web')]
+    await click('Save')
+    expect(await saved).toEqual({ ok: false, error: 'The runtime’s compute settings changed in the meantime.' })
+    expect(setSettings).not.toHaveBeenCalled()
+  })
+
+  it('does not ask about settings that move nobody', async () => {
+    agents = [uses('ada', { ...noDefault('id-web'), default_target: 'id-web' })]
+    expect(await write({ hostAccessEnabled: false, policy: { idleMinutes: 5 } })).toEqual({ ok: true })
+    expect(await write({ executionTargets: [...stored.executionTargets, endpoint('new')] })).toEqual({ ok: true })
   })
 })
 

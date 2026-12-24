@@ -9,6 +9,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { saveErrorMessage } from '../providers/provider-save'
 import { UndoToast } from '../agent/config-panel-parts'
+import { reviewCompute, type ComputeReviewSource } from './compute-review'
 
 export type SettingsWriteOutcome = { ok: true } | { ok: false; error: string }
 
@@ -27,7 +28,8 @@ export function notSavedMessage(reason: string): string {
 }
 
 /**
- * Write a settings patch through the preload bridge. Reached through
+ * Write a settings patch through the preload bridge. One that would move
+ * where agents run their commands asks first (compute-review.tsx). Reached through
  * `globalThis` because the web tsconfig does not include the preload's Window
  * augmentation (same accessor pattern as approvals.store.ts).
  */
@@ -35,6 +37,8 @@ export async function writeSettings(patch: Record<string, unknown>, surface?: Se
   const api = surface ?? (globalThis as { adfApi?: SettingsWriter }).adfApi
   if (!api?.setSettings) return { ok: false, error: 'Studio is not connected.' }
   try {
+    const refused = patch.compute ? await reviewCompute(patch.compute, api) : null
+    if (refused) return { ok: false, error: refused }
     return settingsWriteOutcome(await api.setSettings(patch))
   } catch (err) {
     return { ok: false, error: saveErrorMessage(err) }
@@ -42,7 +46,7 @@ export async function writeSettings(patch: Record<string, unknown>, surface?: Se
 }
 
 /** What a settings write needs of an adfApi surface. */
-export interface SettingsWriter {
+export interface SettingsWriter extends ComputeReviewSource {
   setSettings?: (patch: Record<string, unknown>) => Promise<unknown>
 }
 

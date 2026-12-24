@@ -35,6 +35,8 @@ import type { LLMProvider } from '../providers/provider.interface'
 import type { AgentExecutor } from './agent-executor'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { AgentConfig, McpServerConfig } from '../../shared/types/adf-v02.types'
+import type { SysUpdateConfigTool } from '../tools/built-in/sys-update-config.tool'
+import { executionTargetsFromSettings } from '../../shared/utils/execution-target-settings'
 import { buildComputeCapabilities, liveComputeCapabilities, type ComputeCapabilityInputs } from '../tools/built-in/compute-capabilities'
 import type { RuntimeSettingsStore } from './runtime-service'
 import { McpClientManager } from '../services/mcp-client-manager'
@@ -595,6 +597,8 @@ export class AgentRuntimeBuilder {
     // Live: a compute change the agent makes mid-run applies on its next call.
     const liveCaps = liveComputeCapabilities(caps, () => workspace.getAgentConfig(), inputs, filePath ?? undefined)
 
+    const configTool = registry.get('sys_update_config') as SysUpdateConfigTool | undefined
+    if (configTool) configTool.registeredEndpoints = () => executionTargetsFromSettings(this.settings?.get('compute'))
     registry.register(new FsTransferTool(this.podmanService, liveCaps))
     registry.register(new ComputeExecTool(this.podmanService, liveCaps, liveExecutionTimeout(workspace)))
   }

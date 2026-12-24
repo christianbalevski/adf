@@ -87,6 +87,25 @@ export function unavailableTargetMessage(requested: ComputeTarget, caps: Compute
   return `Target '${requested}' is not available. ${hint} Available: ${available.join(', ')}.`
 }
 
+/** The same for the agent's owner, with the command that allows it. */
+export function ownerUnavailableTargetMessage(requested: ComputeTarget, caps: ComputeCapabilities, available: ComputeTarget[]): string {
+  const agent = `adf compute agent ${caps.agentId}`
+  const external = externalTarget(requested, caps)
+  const registered = available.filter(name => registeredName(name) === requested)
+  // `targets=` replaces the list, so it repeats what the agent has.
+  const current = (caps.allowedTargets ?? ['shared', ...availableTargets(caps)])
+    .filter(name => name === 'isolated' || name === 'shared' || name === 'host' || externalTarget(name, caps))
+  const fix =
+    registered.length > 0 ? `Use the full name: ${registered.map(name => `'${name}'`).join(' or ')}.` :
+    !caps.hasHost && (requested === 'host' || external?.kind === 'local-server')
+      ? `Allow the host for this agent with: ${agent} host=on, and on this runtime with: adf compute settings hostAccessEnabled=on.` :
+    requested === 'isolated' && !caps.hasIsolated
+      ? `Give the agent a private workspace with: ${agent} workspace=private. It needs Podman, see: adf compute status.` :
+    requested === 'shared' && !caps.hasShared ? 'Podman is not running, see: adf compute status.' :
+    `Allow it with: ${agent} targets=${[...new Set([...current, requested])].join(',')}`
+  return `This agent may not use the target '${requested}' now. It can use: ${available.join(', ')}. ${fix}`
+}
+
 /**
  * Resolve the effective target for a tool invocation.
  *
@@ -144,7 +163,12 @@ export function machine(ep: string, caps: ComputeCapabilities): string {
   }
   const id = registeredEndpoint(target.id)
   const owned = Object.values(caps.externalTargets ?? {}).find((t) => t.id === id) ?? target
-  return `${TARGET_KINDS[owned.kind]} ${quoted(owned.name)}`
+  return describeEndpoint(owned)
+}
+
+/** An endpoint as the owner registered it. */
+export function describeEndpoint(target: ExecutionTarget): string {
+  return `${TARGET_KINDS[target.kind]} ${quotedShort(target.name, 80)}`
 }
 
 /** For the "Chosen by the agent" part of a question: the name it gave to a folder on an endpoint. */
@@ -153,7 +177,25 @@ export function registeredNote(ep: string, caps: ComputeCapabilities): string {
   return target && registeredEndpoint(target.id) !== target.id ? `, the name ${quoted(ep)} for ${machine(ep, caps)}` : ''
 }
 
-/** In quotes, with every character that is invisible or changes the layout written out. */
+/** Invisible, changes the layout, or looks like the quote that ends the text. */
+const UNCLEAR = /(?! )[\p{C}\p{Z}“”„‟«»＂〝〞〟ʺˮ\u2033-\u2037❝❞🙶🙷🙸]/gu
+
+/** In quotes that nothing inside can close, with every unclear character written out. */
 export function quoted(text: string): string {
-  return JSON.stringify(text).replace(/(?! )[\p{C}\p{Z}]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`)
+  return JSON.stringify(text).replace(UNCLEAR, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`)
+}
+
+/** `quoted`, without the middle of a text that takes more than `max` characters. The note is outside the quotes, so a text cannot fake it. */
+export function quotedShort(text: string, max = 160): string {
+  const whole = quoted(text)
+  if (whole.length - 2 <= max) return whole
+  const chars = Array.from(text.length > 2 * max ? text.slice(0, max) + text.slice(-max) : text)
+  const take = (from: string[]): number => {
+    let count = 0
+    for (let room = (max - 1) / 2; count < from.length; count++) if ((room -= quoted(from[count]).length - 2) < 0) break
+    return count
+  }
+  const head = take(chars)
+  const tail = take([...chars].reverse())
+  return `"${quoted(chars.slice(0, head).join('')).slice(1, -1)}…${quoted(chars.slice(chars.length - tail).join('')).slice(1, -1)}" (shortened, ${text.length} characters)`
 }

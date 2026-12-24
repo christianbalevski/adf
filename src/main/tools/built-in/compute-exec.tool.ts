@@ -20,7 +20,7 @@ import { PodmanService } from '../../services/podman.service'
 import { describeNotReady, withIsolatedCompute } from './compute-capabilities'
 export { describeNotReady } from './compute-capabilities'
 import {
-  availableTargets, externalTarget, machine, quoted, registeredNote, resolveTarget, type ComputeCapabilities, type ComputeTarget,
+  availableTargets, externalTarget, machine, quotedShort, registeredNote, resolveTarget, type ComputeCapabilities, type ComputeTarget,
 } from './compute-target'
 import { hostExec, ensureHostWorkspace, hostWorkspacePath } from '../../services/host-exec.service'
 import { ExternalExecutionService } from '../../services/external-execution.service'
@@ -113,7 +113,7 @@ export class ComputeExecTool implements Tool {
       try {
         target = resolveTarget(requested ? String(requested) : undefined, caps)
       } catch {
-        return { description: `${requested ? quoted(String(requested)) : 'The compute target'} is not available, so this command cannot run.`, binding: 'unavailable' }
+        return { description: `${requested ? quotedShort(String(requested)) : 'The compute target'} is not available, so this command cannot run.`, binding: 'unavailable' }
       }
       const external = externalTarget(target, caps)
       return { description: describeCommand(target, caps), binding: JSON.stringify([external ?? target, external ? undefined : folderOf(target, caps)]) }
@@ -252,7 +252,7 @@ function describeCommand(target: ComputeTarget, caps: ComputeCapabilities): stri
   const external = externalTarget(target, caps)
   if (!external) return `${place} Folder: ${folderOf(target, caps)}`
   const name = registeredNote(target, caps)
-  return name ? `${place} Chosen by the agent: folder ${quoted(external.workdir)}${name}.` : `${place} Folder: ${quoted(external.workdir)}`
+  return name ? `${place} Chosen by the agent: folder ${quotedShort(external.workdir)}${name}.` : `${place} Folder: ${quotedShort(external.workdir)}`
 }
 
 function truncate(text: string, maxBytes: number): string {

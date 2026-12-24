@@ -318,6 +318,9 @@ describe('daemon CLI', () => {
           tasks: [{ id: 'task_1', status: 'pending_approval', tool: 'fs_write', origin: 'hil:test', requires_authorization: true, approval_meta: { reason: 'restricted', description: 'Run a command on local container "web". Folder: "/app"' } }],
         })
       }
+      if (url.endsWith('/tasks/task_1')) {
+        return jsonResponse({ task: { id: 'task_1', status: 'pending_approval', tool: 'compute_exec', args: '{"command":"id\u202e"}', approval_meta: { reason: 'restricted', description: 'Run a command on local container "web".\nFolder: "/app"\u001b[2J' } } })
+      }
       expect(JSON.parse(String(init?.body))).toEqual({ action: 'approve' })
       return jsonResponse({
         agentId: '00000000-0000-0000-0000-000000000001',
@@ -334,9 +337,10 @@ describe('daemon CLI', () => {
     expect(approveCode).toBe(0)
     expect(calls).toEqual([
       'GET http://127.0.0.1:7385/agents/agent-1/tasks',
+      'GET http://127.0.0.1:7385/agents/agent-1/tasks/task_1',
       'POST http://127.0.0.1:7385/agents/agent-1/tasks/task_1/resolve',
     ])
-    expect(io.output()).toContain('task_1')
+    expect(io.output()).toContain('Approving compute_exec { "command": "id\\u202e" }\nIt asks: Run a command on local container "web". Folder: "/app"\nApproved task_1')
     expect(io.output()).toContain('task_1 asks: Run a command on local container "web". Folder: "/app"')
     expect(io.output()).toContain('Approved task_1')
   })

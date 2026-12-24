@@ -7,8 +7,8 @@
 // owner may change anything — so the same guards Studio applies live here.
 
 import type { AgentConfig, AgentToolEntry, LoopEntry } from '../../api/types'
-import * as computeDefaultsNs from '../../../cli/compute-defaults'
-import type { ComputeWorld } from '../../../cli/compute-defaults'
+import * as computeDefaultsNs from '../../../../shared/utils/compute-defaults'
+import type { ComputeWorld } from '../../../../shared/utils/compute-defaults'
 import * as computeNs from '../../../cli/compute'
 import { cjs } from '../../interop'
 

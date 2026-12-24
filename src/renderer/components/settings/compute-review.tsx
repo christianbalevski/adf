@@ -1,0 +1,88 @@
+/**
+ * The question before a compute setting moves the place where agents run
+ * their commands when they name no target: every agent, the old and the new
+ * place, as `adf compute settings` and `adf compute forget` ask it. Every
+ * writer in Studio goes through writeSettings (settings-save.tsx), which
+ * calls reviewCompute.
+ */
+import { create } from 'zustand'
+import type { ComputeInventory } from '../../../shared/types/compute.types'
+import { describeDefaultChanges, hostRefusal, settingsChanges, type PlaceSettings } from '../../../shared/utils/compute-defaults'
+import { POLICY_DEFAULTS } from '../../../shared/utils/compute-policy'
+import { quoted } from '../../../shared/utils/compute-target'
+import { ConfirmDialog, type ConfirmOptions } from '../common/ConfirmDialog'
+import { saveErrorMessage } from '../providers/provider-save'
+
+/** What the check reads of an adfApi surface. */
+export interface ComputeReviewSource {
+  getSettings?: () => Promise<{ compute?: PlaceSettings }>
+  computeListContainers?: (inventory?: boolean) => Promise<ComputeInventory>
+}
+
+interface Question {
+  options: ConfirmOptions
+  answer: (confirmed: boolean) => void
+}
+
+const useQuestions = create<{ open: Question[] }>(() => ({ open: [] }))
+
+function ask(options: ConfirmOptions): Promise<boolean> {
+  return new Promise((resolve) => {
+    const question: Question = {
+      options,
+      answer: (confirmed) => {
+        useQuestions.setState(({ open }) => ({ open: open.filter(q => q !== question) }))
+        resolve(confirmed)
+      },
+    }
+    useQuestions.setState(({ open }) => ({ open: [...open, question] }))
+  })
+}
+
+/** Mounted once at the app root: a settings write can start on any page. */
+export function ComputeReviewHost() {
+  const question = useQuestions(s => s.open[0])
+  return <ConfirmDialog options={question?.options ?? null} onAnswer={(confirmed) => question?.answer(confirmed)} />
+}
+
+const places = ({ executionTargets, hostAccessEnabled, policy }: PlaceSettings) =>
+  JSON.stringify([executionTargets ?? [], !!hostAccessEnabled, policy?.workspace ?? POLICY_DEFAULTS.workspace])
+
+async function agentsOf(api: ComputeReviewSource): Promise<{ found: ComputeInventory; failed?: string }> {
+  try {
+    const found = await api.computeListContainers!(true)
+    if (found.agents) return { found }
+    return { found, failed: 'The agents on this runtime could not be checked. They may be affected.' }
+  } catch (err) {
+    return { found: { containers: [] }, failed: `The agents on this runtime could not be checked (${saveErrorMessage(err)}). They may be affected.` }
+  }
+}
+
+/** Null when `patch` may be saved, else the reason why not. */
+export async function reviewCompute(patch: PlaceSettings, api: ComputeReviewSource): Promise<string | null> {
+  if (!patch.executionTargets && !patch.policy && patch.hostAccessEnabled === undefined) return null
+  if (!api.getSettings) return 'The runtime’s compute settings could not be read.'
+  let first: string | undefined
+  let answered: string | undefined
+  // Agents and settings can change while the question is open. A yes covers only what it said.
+  for (;;) {
+    const stored = (await api.getSettings()).compute ?? {}
+    first ??= places(stored)
+    if (places(stored) !== first) return 'The runtime’s compute settings changed in the meantime.'
+    if (places({ ...stored, ...patch, policy: { ...stored.policy, ...patch.policy } }) === first) return null
+    const { found, failed } = await agentsOf(api)
+    const { changes, unchecked } = settingsChanges(stored, patch, found)
+    // Switching host access on names the host. No other setting may choose it.
+    const refused = patch.hostAccessEnabled !== true && hostRefusal(changes, undefined, quoted)
+    if (refused) return `${refused} Choose another default environment for ${changes.length === 1 ? 'this agent' : 'these agents'} first.\n${describeDefaultChanges(changes, quoted)}`
+    const text = [changes.length > 0 && describeDefaultChanges(changes, quoted), failed ?? unchecked].filter(Boolean).join('\n')
+    if (!text || text === answered) return null
+    if (!await ask({
+      title: 'Change where commands run',
+      body: <span className="whitespace-pre-line break-words">{text}</span>,
+      confirmLabel: 'Save',
+      danger: true,
+    })) return 'You canceled the change.'
+    answered = text
+  }
+}

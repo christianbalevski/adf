@@ -26,9 +26,9 @@ import type { ApprovalSubject, Tool, ToolCallContext } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import type { PodmanService } from '../../services/podman.service'
-import { withIsolatedCompute } from './compute-capabilities'
+import { describeNotReady, describeNotReadyToOwner, withIsolatedCompute } from './compute-capabilities'
 import {
-  availableTargets, externalTarget, machine, quoted, registeredNote, unavailableTargetMessage, type ComputeCapabilities,
+  availableTargets, externalTarget, machine, ownerUnavailableTargetMessage, quotedShort, registeredNote, unavailableTargetMessage, type ComputeCapabilities,
 } from './compute-target'
 import type { ExecutionTarget } from '../../../shared/types/compute.types'
 import { ensureHostWorkspace, hostWorkspacePath } from '../../services/host-exec.service'
@@ -146,7 +146,7 @@ export class FsTransferTool implements Tool {
       try {
         const { from, to, path, save_as } = InputSchema.parse(input)
         const missing = [from, to].find((ep) => this.validateEndpoint(ep, caps))
-        if (missing) return { description: `${quoted(missing)} is not available, so this transfer cannot run.`, binding: 'unavailable' }
+        if (missing) return { description: `${quotedShort(missing)} is not available, so this transfer cannot run.`, binding: 'unavailable' }
         const transfer = { from, to, sourcePath: safeRelativePath(path), destPath: safeRelativePath(save_as ?? path) }
         return {
           description: describeTransfer(transfer, caps, replacesReadOnly(transfer, workspace)),
@@ -183,7 +183,7 @@ export class FsTransferTool implements Tool {
 
     const readCaps = () => this.readCapabilities(workspace.getLoopName?.())
     const caps = readCaps()
-    const err = this.validateEndpoint(from, caps) ?? this.validateEndpoint(to, caps)
+    const err = this.validateEndpoint(from, caps, authority) ?? this.validateEndpoint(to, caps, authority)
     if (err) return { content: err, isError: true }
     if (to === 'vfs') {
       // Before anyone is asked to approve a write that cannot happen.
@@ -211,7 +211,7 @@ export class FsTransferTool implements Tool {
     const recheck = (): ComputeCapabilities => {
       if (authority.signal?.aborted) throw new Error('Interrupted. Nothing was written.')
       const now = readCaps()
-      const reason = this.validateEndpoint(from, now) ?? this.validateEndpoint(to, now)
+      const reason = this.validateEndpoint(from, now, authority) ?? this.validateEndpoint(to, now, authority)
         ?? this.externalAccess(transfer, now, authority, covers)?.content
         ?? [from, to].filter((ep) => !sameTarget(externalTarget(ep, caps), externalTarget(ep, now)))
           .map((ep) => `Target '${ep}' was changed.`)[0]
@@ -225,7 +225,7 @@ export class FsTransferTool implements Tool {
       try {
         // Materialize source into tmpDir
         const links: CopyReport = { skipped: [], skippedCount: 0 }
-        await this.pull(from, sourcePath, tmpDir, workspace, caps, links, authority.signal)
+        await this.pull(from, sourcePath, tmpDir, workspace, caps, links, authority)
         const payload = await lstat(join(tmpDir, 'payload'))
         if (!payload.isFile() && !payload.isDirectory()) {
           return done({ content: `Cannot transfer "${sourcePath}": it is a link or a special file.`, isError: true })
@@ -247,7 +247,7 @@ export class FsTransferTool implements Tool {
 
         // Push from tmpDir into destination
         const bypass = authority.authorized ? 'authorized' : covers.readOnly ? 'approved' : null
-        const refused = await this.push(to, destPath, tmpDir, workspace, recheck, bypass, links, authority.signal)
+        const refused = await this.push(to, destPath, tmpDir, workspace, recheck, bypass, links, authority)
         if (refused) {
           if (authority.owner || !refused.protection) return done(refused)
           // The file became read-only after the person was asked about the
@@ -280,9 +280,10 @@ export class FsTransferTool implements Tool {
   // Validate that an endpoint is available given agent capabilities
   // ---------------------------------------------------------------------------
 
-  private validateEndpoint(ep: string, caps: ComputeCapabilities): string | null {
-    if (ep === 'vfs') return null
-    return availableTargets(caps).includes(ep) ? null : unavailableTargetMessage(ep, caps, ['vfs', ...usableTargets(caps)])
+  private validateEndpoint(ep: string, caps: ComputeCapabilities, { owner }: TransferAuthority = {}): string | null {
+    if (ep === 'vfs' || availableTargets(caps).includes(ep)) return null
+    return owner ? ownerUnavailableTargetMessage(ep, caps, ['vfs', ...availableTargets(caps)])
+      : unavailableTargetMessage(ep, caps, ['vfs', ...usableTargets(caps)])
   }
 
   /**
@@ -391,7 +392,8 @@ export class FsTransferTool implements Tool {
   // ---------------------------------------------------------------------------
 
   private async pull(
-    ep: string, path: string, tmpDir: string, workspace: AdfWorkspace, caps: ComputeCapabilities, links: CopyReport, signal?: AbortSignal,
+    ep: string, path: string, tmpDir: string, workspace: AdfWorkspace, caps: ComputeCapabilities, links: CopyReport,
+    { owner, signal }: TransferAuthority,
   ): Promise<void> {
     const staging = join(tmpDir, 'payload')
 
@@ -417,7 +419,7 @@ export class FsTransferTool implements Tool {
     const containerName = this.containerName(ep, caps)
     const containerPath = posix.join(this.containerWorkspaceRoot(ep, caps), path)
     const copy = () => this.podmanService!.copyFromContainer(containerPath, staging, containerName, signal)
-    if (ep === 'isolated') await withIsolatedCompute(this.podmanService!, caps, false, copy)
+    if (ep === 'isolated') await withIsolatedCompute(this.podmanService!, caps, false, copy, owner ? describeNotReadyToOwner : describeNotReady)
     else await copy()
   }
 
@@ -428,13 +430,13 @@ export class FsTransferTool implements Tool {
   /** `recheck` returns the current capabilities, or throws when the transfer is no longer allowed. */
   private async push(
     ep: string, destPath: string, tmpDir: string, workspace: AdfWorkspace, recheck: () => ComputeCapabilities,
-    bypass: ReadOnlyBypass, links: CopyReport, signal?: AbortSignal,
+    bypass: ReadOnlyBypass, links: CopyReport, { owner, signal }: TransferAuthority,
   ): Promise<ToolResult | null> {
     const staging = join(tmpDir, 'payload')
     const isDirectory = (await lstat(staging)).isDirectory()
     const caps = recheck()
 
-    if (ep === 'vfs') return this.pushVfs(destPath, staging, workspace, bypass)
+    if (ep === 'vfs') return this.pushVfs(destPath, staging, workspace, bypass, owner)
 
     const target = externalTarget(ep, caps)
     if (target) {
@@ -458,7 +460,7 @@ export class FsTransferTool implements Tool {
     const source = isDirectory ? `${staging}${sep}.` : staging
     const copy = () => this.podmanService!.copyToContainer(source, containerDest, containerName, signal)
     // Bringing the isolated container up can take minutes, so check once more.
-    if (ep === 'isolated') await withIsolatedCompute(this.podmanService!, caps, false, () => { recheck(); return copy() })
+    if (ep === 'isolated') await withIsolatedCompute(this.podmanService!, caps, false, () => { recheck(); return copy() }, owner ? describeNotReadyToOwner : describeNotReady)
     else await copy()
     return null
   }
@@ -506,11 +508,13 @@ export class FsTransferTool implements Tool {
    * because its contents may change between the question and the answer. An
    * approval to use an external target therefore covers no read-only folder.
    */
-  private async pushVfs(destPath: string, staging: string, workspace: AdfWorkspace, bypass: ReadOnlyBypass): Promise<ToolResult | null> {
+  private async pushVfs(destPath: string, staging: string, workspace: AdfWorkspace, bypass: ReadOnlyBypass, owner = false): Promise<ToolResult | null> {
     const files: Array<{ vfsPath: string; source: string }> = []
     const target = destPath.replace(/\/$/, '')
     const single = (await lstat(staging)).isFile()
-    if (single && target === '.') return { content: "A single file needs a file name: set 'save_as'.", isError: true }
+    if (single && target === '.') {
+      return { content: owner ? 'A single file needs a file name at the destination, as in vfs:notes/a.md.' : "A single file needs a file name: set 'save_as'.", isError: true }
+    }
     if (single) files.push({ vfsPath: target, source: staging })
     else await this.walkDir(staging, target === '.' ? '' : `${target}/`, files)
 
@@ -529,7 +533,7 @@ export class FsTransferTool implements Tool {
         ...(single ? {
           protection: {
             kind: 'file_protection' as const, target, level: 'read_only' as const,
-            description: `Overwrite ${quoted(target)} — file is read-only`,
+            description: `Overwrite ${quotedShort(target)} — file is read-only`,
           },
         } : {}),
       }
@@ -607,14 +611,14 @@ function usableTargets(caps: ComputeCapabilities): string[] {
 
 function fullPath(ep: string, path: string, caps: ComputeCapabilities): string {
   const target = externalTarget(ep, caps)
-  return quoted(target ? posix.join(target.workdir, path) : path)
+  return quotedShort(target ? posix.join(target.workdir, path) : path)
 }
 
 /** What the owner is asked. Everything the agent chose is quoted and comes after "Chosen by the agent". */
 function describeTransfer({ from, to, sourcePath, destPath }: Transfer, caps: ComputeCapabilities, replaces: boolean, source = ''): string {
   const names = [from, to].map((ep) => registeredNote(ep, caps))
   return `Copy from ${machine(from, caps)} to ${machine(to, caps)}${replaces ? ' and replace a read-only file' : ''}. ${source && `${source} `}`
-    + `Chosen by the agent: source ${fullPath(from, sourcePath, caps)}, destination ${fullPath(to, destPath, caps)}${names.join('')}.`
+    + `Chosen by the agent: destination ${fullPath(to, destPath, caps)}, source ${fullPath(from, sourcePath, caps)}${names.join('')}.`
 }
 
 function describeSource(staged: Staged | undefined): string {

@@ -4,8 +4,8 @@
  * change cannot move an agent's commands without its owner reading where to.
  */
 import type { ComputeConfig } from '../types/adf-v02.types'
-import type { ComputeAppSettings, ComputePolicy } from '../types/compute.types'
-import { commandTargets, inheritsWorkspace, privateWorkspace } from './compute-policy'
+import type { ComputeAgent, ComputeAppSettings, ComputeInventory, ComputePolicy } from '../types/compute.types'
+import { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, privateWorkspace } from './compute-policy'
 import { resolveTarget } from './compute-target'
 import { registeredEndpoint } from './compute-targets'
 import { resolveAgentComputeTargetSelection } from './execution-target-settings'
@@ -63,6 +63,44 @@ export function defaultChanges(
     name: a.name, from: defaultPlace(a.before, before), to: defaultPlace(a.after, after),
     pinned: inheritsWorkspace(a.before) && !inheritsWorkspace(a.after),
   })).filter(c => c.pinned || c.from?.id !== c.to?.id)
+}
+
+/** An older daemon does not send `compute`: without a sure saved default, count it as unsaved. */
+export function agentCompute(agent: ComputeAgent): ComputeConfig {
+  return agent.compute ?? {
+    enabled: agent.targets.includes('isolated'), host_access: agent.host, allowed_targets: agent.targets,
+    ...(agent.defaultTarget !== agent.targets[0] && { default_target: agent.defaultTarget }),
+  }
+}
+
+/** The runtime's settings that decide where agents' commands run. A stored policy is merged with the change. */
+export type PlaceSettings = Partial<Pick<ComputeAppSettings, 'executionTargets' | 'hostAccessEnabled'>> & { policy?: Partial<ComputePolicy> }
+
+/** What a change of the runtime's settings does to its agents. `unchecked` is about agents that could not be read. */
+export function settingsChanges(stored: PlaceSettings, patch: PlaceSettings, found: ComputeInventory): { changes: DefaultChange[]; unchecked?: string } {
+  if (!patch.executionTargets && !patch.policy && patch.hostAccessEnabled === undefined) return { changes: [] }
+  const world = (s: PlaceSettings): ComputeWorld => ({ settings: s, policy: { ...POLICY_DEFAULTS, ...s.policy } })
+  const before = world(stored)
+  const after = world({ ...stored, ...patch, policy: { ...stored.policy, ...patch.policy } })
+  const removes = stored.executionTargets?.some(t => !after.settings.executionTargets?.some(n => n.id === t.id))
+  const affects = removes || before.policy.workspace !== after.policy.workspace || !!stored.hostAccessEnabled !== !!after.settings.hostAccessEnabled
+  const agents = (found.agents ?? []).map(a => ({ name: a.name, before: agentCompute(a), after: agentCompute(a) }))
+  return { changes: defaultChanges(agents, before, after), ...(affects && uncheckedAgents(found) && { unchecked: uncheckedAgents(found) }) }
+}
+
+/** The agents that are missing from an inventory. A daemon that does not count them leaves their number open. */
+export function uncheckedAgents({ uncheckedAgents: n }: Pick<ComputeInventory, 'uncheckedAgents'>): string {
+  if (n === 0) return ''
+  return n === undefined ? 'Password-protected agents could not be checked. They may be affected too.'
+    : n + (n === 1 ? ' agent' : ' agents') + ' could not be checked (password-protected or unreadable) and may be affected too.'
+}
+
+/** Why a change is refused that would put a default on the host, which only its owner picks. Empty when it does not. */
+export function hostRefusal(changes: DefaultChange[], chosen: string | undefined, name: (text: string) => string): string {
+  const toHost = changes.filter(c => c.to?.host && !c.from?.host && c.to.id !== chosen)
+  if (!toHost.length) return ''
+  const places = [...new Set(toHost.map(c => c.to!.id === 'host' ? 'the host' : c.to!.alias + ', on the runtime’s own computer,'))]
+  return 'This would make ' + places.join(' or ') + ' the default of ' + toHost.map(c => name(c.name)).join(', ') + '.'
 }
 
 const placeName = (place: DefaultPlace) => place.alias + (place.host && place.id !== 'host' ? ' (the runtime’s own computer)' : '')

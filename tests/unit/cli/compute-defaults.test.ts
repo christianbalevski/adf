@@ -5,7 +5,7 @@
  */
 import { afterEach, describe, expect, it } from 'vitest'
 import { COMPUTE_COMMANDS, runCompute } from '../../../src/main/cli/compute'
-import { agentCompute, defaultPlace } from '../../../src/main/cli/compute-defaults'
+import { agentCompute, defaultPlace } from '../../../src/shared/utils/compute-defaults'
 import { computeAgent } from '../../../src/main/services/compute-inventory'
 import { loadComputePolicy } from '../../../src/main/services/compute-policy'
 import { buildComputeCapabilities } from '../../../src/main/tools/built-in/compute-capabilities'

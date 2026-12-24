@@ -1,5 +1,7 @@
-import { targetRegistration } from '../../../shared/utils/compute-targets'
-import { quoted } from '../../../shared/utils/compute-target'
+import { createHash } from 'node:crypto'
+import { resolveExecutionTargetAliases, targetRegistration } from '../../../shared/utils/compute-targets'
+import { describeEndpoint, quoted, quotedShort } from '../../../shared/utils/compute-target'
+import type { ExecutionTarget } from '../../../shared/types/compute.types'
 import { privateWorkspace } from '../../../shared/utils/compute-policy'
 import { UNSAFE_KEYS, findUnsafeKey } from '../../../shared/utils/unsafe-keys'
 import { activePolicy } from '../../services/compute-policy'
@@ -108,14 +110,17 @@ function reachableTargets(c: ComputeConfig | undefined): string[] {
  * compares the results, so it holds for parent replacements, array operations
  * and a removed list alike. A tool approval is not such a grant.
  */
-function ownerGrants(before: ComputeConfig | undefined, after: ComputeConfig | undefined): { grants: Array<{ target: string; message: string; description: string }>; invalid?: string } {
+function ownerGrants(before: ComputeConfig | undefined, after: ComputeConfig | undefined, endpoints: ExecutionTarget[]): OwnerGrants {
   // Exact IDs: a leftover registration does not carry its endpoint's grant.
   const had = new Set(reachableTargets(before))
   const host = !!after?.host_access && !before?.host_access
   const added = [...new Set(reachableTargets(after))]
     .filter(id => !had.has(id) && !had.has(targetRegistration(id)?.base ?? id) && !(host && id === 'host'))
-  const invalid = added.find(id => !TARGET_ID.test(targetRegistration(id)?.base ?? id))
-  if (invalid !== undefined) return { grants: [], invalid: shortId(invalid) }
+  const registered = resolveExecutionTargetAliases(endpoints)
+  const granted = added.map(id => ({ id, endpoint: registered.find(e => e.target.id === (targetRegistration(id)?.base ?? id)) }))
+  // Nobody can judge an ID without an endpoint, and one that gets an endpoint later would be a grant already.
+  const unknown = granted.filter(({ id, endpoint }) => !endpoint && !BUILT_IN_ORDER.includes(id)).map(({ id }) => id)
+  if (unknown.length > 0) return { grants: [], refused: notRegistered(unknown) }
   // Outside a private workspace, MCP servers can run on the host (mcpOnHost).
   const policy = activePolicy()
   const leaves = privateWorkspace(before, policy) && !privateWorkspace(after, policy)
@@ -124,36 +129,37 @@ function ownerGrants(before: ComputeConfig | undefined, after: ComputeConfig | u
     host && { target: 'compute.host_access', message: 'Only the owner can grant host access.',
       description: 'Allow commands and MCP servers on the runtime host' },
     added.length > 0 && { target: 'compute.allowed_targets', message: 'Only the owner can add a target, in Agent > Compute or by approving this call.',
-      description: describeTargets(added) },
+      description: describeTargets(added, [...new Set(granted.flatMap(({ endpoint }) => endpoint ?? []))]) },
     leaves && { target: 'compute.enabled', message: 'Only the owner can move this agent out of its private workspace. Set compute.enabled to true to keep it.',
       description: 'Leave the private workspace. MCP servers move to the shared container, or to the runtime host if its settings allow' },
   ].filter(grant => !!grant)
-  return { grants }
+  if (grants.length === 0) return { grants }
+  return { grants, request: createHash('sha256').update(JSON.stringify([grants, granted])).digest('hex') }
 }
 
-/** Longer or stranger than any ID the runtime makes is not an ID. */
-const TARGET_ID = /^[\w.:@/-]{1,128}$/
+interface OwnerGrants {
+  grants: Array<{ target: string; message: string; description: string }>
+  /** Exactly these grants, with the endpoints as they are now: what a yes is for. */
+  request?: string
+  /** The change names something the owner cannot grant. Nobody is asked. */
+  refused?: string
+}
+
 const BUILT_IN_ORDER = ['host', 'isolated', 'shared']
-const MAX_NAMED_TARGETS = 5
 
-function shortId(id: string): string {
-  return quoted(id.length > 64 ? `${id.slice(0, 63)}…` : id)
+function notRegistered(ids: string[]): string {
+  const named = ids.slice(0, 20).map(id => quotedShort(id, 60)).join(', ') + (ids.length > 20 ? ` and ${ids.length - 20} more` : '')
+  return `Nothing was changed. No registered endpoint has ${ids.length > 1 ? 'these IDs' : 'this ID'}: ${named}. `
+    + "Use 'isolated', 'shared', 'host' or the ID of an endpoint your principal registered in Settings > Compute."
 }
 
-function notATarget(id: string): string {
-  return `${id} is not a compute target ID. Use 'isolated', 'shared', 'host' or the ID of an endpoint the owner added.`
-}
-
-/** The host comes first: nothing the agent adds can push it out of sight. */
-function describeTargets(added: string[]): string {
-  const builtIn = BUILT_IN_ORDER.filter(id => added.includes(id))
-  const others = added.filter(id => !builtIn.includes(id))
+/** Names every target. The host comes first: nothing the agent adds can push it out of sight. */
+function describeTargets(added: string[], endpoints: Array<{ alias: string; target: ExecutionTarget }>): string {
   const names = [
-    ...builtIn.map(id => quoted(id) + (id === 'host' ? ' (commands and file transfers on the runtime host)' : '')),
-    ...others.slice(0, MAX_NAMED_TARGETS).map(shortId),
+    ...BUILT_IN_ORDER.filter(id => added.includes(id)).map(id => quoted(id) + (id === 'host' ? ' (commands and file transfers on the runtime host)' : '')),
+    ...endpoints.map(({ alias, target }) => `${quoted(alias)} (${describeEndpoint(target)})`),
   ]
-  const more = others.length - MAX_NAMED_TARGETS
-  return `Grant access to compute target${added.length > 1 ? 's' : ''} ${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}`
+  return `Grant access to compute target${names.length > 1 ? 's' : ''} ${names.join(', ')}`
 }
 
 /** Restriction baseline for a tool: current declaration, else the built-in default. */
@@ -243,10 +249,14 @@ export class SysUpdateConfigTool implements Tool {
   /** The host's fan-out of a saved change. An error it returns (the new
    *  provider could not be built) goes into the result: the change is saved. */
   onConfigChanged?: (config: AgentConfig) => Error | undefined | void
+  /** The endpoints the owner registered on this runtime. Without it an agent can get none. */
+  registeredEndpoints: () => ExecutionTarget[] = () => []
 
   async execute(input: unknown, workspace: AdfWorkspace): Promise<ToolResult> {
     const isAuthorized = (input as Record<string, unknown> | undefined)?._authorized === true
-    const isOverride = (input as Record<string, unknown> | undefined)?._protection_override === true
+    /** `true` for a lock alone, or the grants the owner was asked about (OwnerGrants.request). */
+    const override = (input as Record<string, unknown> | undefined)?._protection_override
+    const isOverride = !!override
 
     // LLMs sometimes serialize nested objects as JSON strings — coerce them back
     if (input && typeof input === 'object') {
@@ -343,10 +353,10 @@ export class SysUpdateConfigTool implements Tool {
       if (lockViolation && !isAuthorized && !isOverride) {
         const after = cloneConfig(config)
         // One approval covers the lock and the grant, so it names both.
-        const { grants, invalid } = segments[0] === 'compute' && !this.applyChange(after, resolved, value, action, index, true)
-          ? ownerGrants(config.compute, after.compute) : { grants: [] }
-        if (invalid !== undefined) return this.err(notATarget(invalid))
-        return this.errProtected(lockViolation, [this.lockDescription(path, value, action), ...grants.map(g => g.description)].join('; '))
+        const { grants, request, refused }: OwnerGrants = segments[0] === 'compute' && !this.applyChange(after, resolved, value, action, index, true)
+          ? ownerGrants(config.compute, after.compute, this.registeredEndpoints()) : { grants: [] }
+        if (refused) return this.err(refused)
+        return this.errProtected(lockViolation, [this.lockDescription(path, value, action), ...grants.map(g => g.description)].join('; '), request)
       }
 
       // Field-specific validation (uses original path for pattern matching)
@@ -380,18 +390,20 @@ export class SysUpdateConfigTool implements Tool {
       }
 
       if (segments[0] === 'compute') {
-        const { grants, invalid } = ownerGrants(snapshot.compute, config.compute)
-        if (invalid !== undefined) {
+        const { grants, request, refused } = ownerGrants(snapshot.compute, config.compute, this.registeredEndpoints())
+        if (refused) {
           restoreConfig(config, snapshot)
-          return this.err(notATarget(invalid))
+          return this.err(refused)
         }
         if (grants.length > 0) {
+          const locked = lockViolation && this.lockDescription(path, value, action)
           lockViolation = { message: grants.map(g => g.message).join(' '), target: grants[0].target, level: 'locked_fields' }
-          if (!isOverride) {
+          if (override !== request) {
             restoreConfig(config, snapshot)
             // On purpose also for authorized code: only a person gives an agent more places to run in.
             if (isAuthorized) lockViolation.message += ' Authorized code cannot do this, and nobody was asked. Make this sys_update_config call yourself, outside code: then the owner is asked.'
-            return this.errProtected(lockViolation, grants.map(g => g.description).join('; '))
+            return this.errProtected(lockViolation, (override ? 'What this gives changed after the last question. ' : '')
+              + [...(locked ? [locked] : []), ...grants.map(g => g.description)].join('; '), request)
           }
         }
       }
@@ -936,11 +948,11 @@ export class SysUpdateConfigTool implements Tool {
   }
 
   /** A human-overridable lock denial: carries structured protection detail so callers can start HIL. */
-  private errProtected(v: LockViolation, description?: string): ToolResult {
+  private errProtected(v: LockViolation, description?: string, request?: string): ToolResult {
     return {
       content: v.message + HINT,
       isError: true,
-      protection: { kind: 'config_lock', target: v.target, level: v.level, description }
+      protection: { kind: 'config_lock', target: v.target, level: v.level, description, ...(request ? { request } : {}) }
     }
   }
 

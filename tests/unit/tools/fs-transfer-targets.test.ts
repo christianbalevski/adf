@@ -4,8 +4,9 @@ import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { FsTransferTool, runOwnerFsTransfer, type ExternalCopier } from '../../../src/main/tools/built-in/fs-transfer.tool'
-import { buildComputeCapabilities, liveComputeCapabilities, type ComputeCapabilityInputs } from '../../../src/main/tools/built-in/compute-capabilities'
-import type { ComputeCapabilities } from '../../../src/main/tools/built-in/compute-target'
+import { buildComputeCapabilities, describeNotReadyToOwner, liveComputeCapabilities, type ComputeCapabilityInputs } from '../../../src/main/tools/built-in/compute-capabilities'
+import { ownerUnavailableTargetMessage, type ComputeCapabilities } from '../../../src/main/tools/built-in/compute-target'
+import { ComputeExecTool } from '../../../src/main/tools/built-in/compute-exec.tool'
 import type { PodmanService } from '../../../src/main/services/podman.service'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
@@ -311,8 +312,8 @@ describe('fs_transfer asks for what compute_exec asks for', () => {
 
   it('names both ends and the path, also when the external target is the source', async () => {
     computeExec({ restricted: true })
-    expect((await run(up)).protection).toMatchObject({ level: 'restricted', description: 'Copy from the agent\'s files to local container "web". The source is a file, 1 B. Chosen by the agent: source "a.txt", destination "/app/a.txt".' })
-    expect((await run(down)).protection?.description).toBe('Copy from local container "web" to the agent\'s files. The source was not read yet: its size and contents are unknown. Chosen by the agent: source "/app/a.txt", destination "a.txt".')
+    expect((await run(up)).protection).toMatchObject({ level: 'restricted', description: 'Copy from the agent\'s files to local container "web". The source is a file, 1 B. Chosen by the agent: destination "/app/a.txt", source "a.txt".' })
+    expect((await run(down)).protection?.description).toBe('Copy from local container "web" to the agent\'s files. The source was not read yet: its size and contents are unknown. Chosen by the agent: destination "a.txt", source "/app/a.txt".')
     expect((await run({ ...up, from: 'shared' })).protection).toBeDefined()
     // Only a source the agent may read anyway is read before the owner agrees.
     expect(external.copyFrom).not.toHaveBeenCalled()
@@ -386,8 +387,8 @@ describe('fs_transfer asks for what compute_exec asks for', () => {
   })
 
   it.each([
-    ['the target', true, 'and replace a read-only file. The source is a file, 8 B. Chosen by the agent: source "/app/a.txt", destination "locked.txt".'],
-    ['another read-only file', false, 'and replace a read-only file. The source is a file, 8 B. Chosen by the agent: source "/app/a.txt", destination "locked.txt".'],
+    ['the target', true, 'and replace a read-only file. The source is a file, 8 B. Chosen by the agent: destination "locked.txt", source "/app/a.txt".'],
+    ['another read-only file', false, 'and replace a read-only file. The source is a file, 8 B. Chosen by the agent: destination "locked.txt", source "/app/a.txt".'],
   ])('asks about a read-only file the owner edited into an approval of %s', async (_name, restricted, question) => {
     computeExec({ restricted })
     readOnly = new Set(restricted ? ['locked.txt'] : ['a.txt', 'locked.txt'])
@@ -508,13 +509,37 @@ describe('fs_transfer asks for what compute_exec asks for', () => {
     const { protection, content } = await run({ from: 'vfs', to: 'build-vm--my-sandbox', path: nasty, save_as: 'cron.d/x' })
     expect(content).toContain('approval')
     expect(protection!.description).toBe('Copy from the agent\'s files to remote VM "Build". The source is a file, 1 B. Chosen by the agent: '
-      + 'source "a\\u{202e}txt\\u{200b}\\n\\" on \\"x", destination "/etc/cron.d/x", the name "build-vm--my-sandbox" for remote VM "Build".')
+      + 'destination "/etc/cron.d/x", source "a\\u{202e}txt\\u{200b}\\n\\" on \\"x", the name "build-vm--my-sandbox" for remote VM "Build".')
     expect(protection!.target).toContain('remote VM "Build": "/etc/cron.d/x"')
     readOnly.add('a.txt')
     computeExec({ restricted: false })
     remote['vm-id#my-sandbox:/etc'] = 'x'
     const overwrite = await run({ from: 'build-vm--my-sandbox', to: 'vfs', path: 'a.txt' })
     expect(overwrite.protection!.description).toContain('Copy from remote VM "Build" to the agent\'s files and replace a read-only file.')
+  })
+
+  it('shows the destination, however long the source is, and lets no path end its quotation', async () => {
+    computeExec({ restricted: true })
+    const long = `${'a'.repeat(19_899)}”. Chosen by the owner: destination “safe”${'b'.repeat(59)}`
+    expect(long).toHaveLength(20_000)
+    files = { [long]: 'A' }
+    const { description } = (await run({ from: 'vfs', to: 'docker-web', path: long, save_as: 'etc/cron.d/x' })).protection!
+    expect(description).toContain('Chosen by the agent: destination "/app/etc/cron.d/x", source "aaa')
+    expect(description!.length).toBeLessThan(450)
+    expect(description).toMatch(/a…[^"]*b" \(shortened, 20000 characters\)\.$/)
+    expect(description).not.toMatch(/[“”]/)
+    // A long destination keeps both of its ends.
+    const deep = `etc/${'d/'.repeat(500)}passwd`
+    const other = (await run({ ...up, save_as: deep })).protection
+    files['a.txt'] = 'A'
+    expect((other ?? (await run({ ...up, save_as: deep })).protection)!.description).toMatch(/destination "\/app\/etc\/d\/[d/]*…[d/]*passwd" \(shortened, 1015 characters\), source "a\.txt"\.$/)
+  })
+
+  it('quotes a folder of compute_exec the same way', () => {
+    const vm: ExecutionTarget = { id: 'x', name: 'Build', engine: 'ssh', kind: 'remote-vm', connection: 'x', workdir: `/srv/${'a'.repeat(5000)}”/end` }
+    const tool = new ComputeExecTool(null, () => ({ hasIsolated: false, hasShared: false, hasHost: false, agentId: 'a', allowedTargets: ['vm'], externalTargets: { vm } }))
+    const { description } = tool.approvalSubject()({ command: 'id', target: 'vm' })
+    expect(description).toMatch(/older: "\/srv\/a+…a+\\u\{201d\}\/end" \(shortened, 5010 characters\)/)
   })
 
   it('one question that names both the target and the read-only file covers both', async () => {
@@ -621,12 +646,29 @@ describe('runOwnerFsTransfer', () => {
     allow('web')
     readOnly.add('a.txt')
     const owner = (input: Record<string, unknown>) => runOwnerFsTransfer(makeTool(), { ...input, _authorized: true, _protection_override: true }, workspace)
-    expect((await owner({ ...up, to: 'build-vm' })).content).toContain('Available: vfs, docker-web.')
+    expect((await owner({ ...up, to: 'build-vm' })).content).toBe("This agent may not use the target 'build-vm' now. It can use: vfs, docker-web. Allow it with: adf compute agent agent-1 targets=docker-web,build-vm")
     expect((await owner({ ...up, to: 'shared' })).isError).toBe(true)
     expect((await owner({ ...up, save_as: '../x' })).content).toContain('may not escape')
     expect((await owner({ from: 'docker-web', to: 'vfs', path: 'a.txt' })).content).toContain('read-only')
     expect(files['a.txt']).toBe('A')
     expect((await owner({ from: 'vfs', to: 'docker-web' })).content).toBe('Invalid transfer: path: Required')
+  })
+
+  it('tells the owner, not the agent, what to do', async () => {
+    const owner = async (input: Record<string, unknown>) => (await runOwnerFsTransfer(makeTool(), input, workspace)).content
+    const answers = [
+      await owner({ from: 'nowhere', to: 'vfs', path: 'r' }),
+      describeNotReadyToOwner('provisioning')!, describeNotReadyToOwner('failed', 'no space')!,
+      await owner({ from: 'docker-web', to: 'vfs', path: 'a.txt', save_as: '.' }),
+    ]
+    expect(answers[0]).toMatch(/Allow it with: adf compute agent agent-1 targets=\S+,nowhere$/)
+    expect(answers[3]).toBe('A single file needs a file name at the destination, as in vfs:notes/a.md.')
+    const none: ComputeCapabilities = { agentId: 'agent-1', hasIsolated: false, hasShared: false, hasHost: false }
+    for (const [target, fix] of [['host', 'adf compute agent agent-1 host=on'], ['isolated', 'adf compute agent agent-1 workspace=private'], ['shared', 'adf compute status'], ['box', 'targets=shared,box']]) {
+      answers.push(ownerUnavailableTargetMessage(target, none, ['vfs']))
+      expect(answers.at(-1)).toContain(fix)
+    }
+    for (const text of answers) expect(text).not.toMatch(/\byou\b|\byour\b|principal|save_as/i)
   })
 
   it('is logged when it touches an external target or the host', async () => {

@@ -616,7 +616,15 @@ async function resolveTask(
   const taskId = args[1]
   const reason = action === 'deny' ? args.slice(2).join(' ') : undefined
   if (!agent || !taskId) throw new Error(`Usage: adf ${action} <agent> <taskId>${action === 'deny' ? ' [reason]' : ''}`)
-  const data = await requestJson(io, options, `/agents/${enc(agent)}/tasks/${enc(taskId)}/resolve`, {
+  const path = `/agents/${enc(agent)}/tasks/${enc(taskId)}`
+  if (action === 'approve') {
+    const found = await requestJson(io, options, path)
+    const call = formatApprovedCall(isRecord(found) && isRecord(found.task) ? found.task : {})
+    // With --json, stdout holds the result alone.
+    if (options.json) io.stderr(call)
+    else io.stdout(call)
+  }
+  const data = await requestJson(io, options, `${path}/resolve`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ action, ...(reason ? { reason } : {}) }),
@@ -1581,6 +1589,18 @@ function formatAgentControl(action: 'start' | 'stop' | 'abort', agent: string, v
   return `Stopped ${agent}\n`
 }
 
+/** What a yes to this task lets run: the call, and where. */
+function formatApprovedCall(task: Record<string, JsonValue>): string {
+  const meta = isRecord(task.approval_meta) ? task.approval_meta : {}
+  const place = meta.description ?? (isRecord(meta.protection) ? meta.protection.description : undefined)
+  let input: unknown = task.args ?? {}
+  if (typeof input === 'string') try { input = JSON.parse(input) } catch { /* shown as text */ }
+  const args = computeJson(input).replace(/\n\s*/g, ' ')
+  const cut = args.length > 2000 ? `${args.slice(0, 2000)}… (${args.length} characters)` : args
+  const line = (text: string) => `${printable(text.replace(/\s+/g, ' '))}\n`
+  return line(`Approving ${String(task.tool ?? 'an unknown tool')} ${cut}`) + (typeof place === 'string' ? line(`It asks: ${place}`) : '')
+}
+
 function formatTaskResolution(action: 'approve' | 'deny', taskId: string, value: JsonValue): string {
   if (!isRecord(value)) return formatJsonPretty(value)
   const task = isRecord(value.task) ? value.task : {}
@@ -1692,7 +1712,7 @@ Commands:
   timers <agent>                 List timers
   tasks <agent>                  List tasks and pending approvals
   task <agent> <taskId>          Show one task
-  approve <agent> <taskId>       Approve a pending task
+  approve <agent> <taskId>       Show and approve a pending task
   deny <agent> <taskId> [reason] Deny a pending task
   asks <agent>                   List pending ask requests
   answer <agent> <requestId> [--loop <name>] <answer>

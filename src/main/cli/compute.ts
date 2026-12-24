@@ -8,7 +8,7 @@ import { environmentRows, environmentSearch, matchesInventory } from '../../shar
 import { dedupeToolDeclarations } from '../../shared/utils/tool-declarations'
 import { UNSAFE_DISPLAY_CHARS } from '../daemon/remote-access/config'
 import { printable } from '../services/peer-text'
-import { agentCompute, defaultChanges, describeDefaultChanges, standingDefault, type ComputeWorld, type DefaultChange } from './compute-defaults'
+import { defaultChanges, describeDefaultChanges, hostRefusal, settingsChanges, standingDefault, uncheckedAgents, type ComputeWorld, type DefaultChange } from '../../shared/utils/compute-defaults'
 import { parseTransfer } from './compute-paths'
 
 const INVENTORY_STATES = ['all', 'running', 'stopped', 'failed', 'absent', 'unknown']
@@ -125,11 +125,8 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
   const ask = (what = 'Review the selected runtime and targets.') => { asks.push(what) }
   /** Both writers come through here, so no command moves an agent's default target unseen. */
   function approve(changes: DefaultChange[], opts: { chosen?: string; host?: boolean; hint: string }) {
-    const toHost = changes.filter(c => c.to?.host && !c.from?.host && c.to.id !== opts.chosen)
-    if (toHost.length && !opts.host) {
-      const places = [...new Set(toHost.map(c => c.to!.id === 'host' ? 'the host' : c.to!.alias + ', on the runtime’s own computer,'))]
-      throw new Error('This would make ' + places.join(' or ') + ' the default of ' + list(toHost.map(c => c.name)) + '. The host is never chosen unless you name it. ' + opts.hint)
-    }
+    const refused = !opts.host && hostRefusal(changes, opts.chosen, shown)
+    if (refused) throw new Error(refused + ' The host is never chosen unless you name it. ' + opts.hint)
     const open = changes.filter(c => !opts.chosen || c.to?.id !== opts.chosen)
     if (open.length) ask(describeDefaultChanges(open, shown) + '\n' + opts.hint)
     if (asks.length) confirm(asks.join('\n'))
@@ -179,16 +176,9 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     const base = opts.base ?? current
     let changes: DefaultChange[] = []
     if (value.executionTargets || value.policy || value.hostAccessEnabled !== undefined) {
-      const world = (policy: Partial<ComputePolicy> | undefined, from: ComputeWorld['settings']) => ({ settings: from, policy: { ...POLICY_DEFAULTS, ...base.policy, ...policy } })
-      const found = await inventory()
-      const removes = value.executionTargets && base.executionTargets?.some(t => !value.executionTargets!.some(n => n.id === t.id))
-      if (removes || (value.policy?.workspace ?? base.policy?.workspace ?? POLICY_DEFAULTS.workspace) !== (base.policy?.workspace ?? POLICY_DEFAULTS.workspace)
-        || (value.hostAccessEnabled !== undefined && value.hostAccessEnabled !== !!base.hostAccessEnabled)) {
-        const text = unchecked(found)
-        if (text) ask(text)
-      }
-      const agents = (found.agents ?? []).map(a => ({ name: a.name, before: agentCompute(a), after: agentCompute(a) }))
-      changes = defaultChanges(agents, world(undefined, base), world(value.policy, { executionTargets: base.executionTargets, hostAccessEnabled: base.hostAccessEnabled, ...value }))
+      const result = settingsChanges(base, value, await inventory())
+      if (result.unchecked) ask(result.unchecked)
+      changes = result.changes
     }
     approve(changes, { host: opts.host, hint: opts.hint ?? 'To keep an agent where it is, set its own target with adf compute agent AGENT default=ALIAS.' })
     return call('PUT', '/settings/compute', { value })
@@ -357,18 +347,11 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     if (edited.workdir !== target.workdir) {
       const found = await inventory()
       confirm('This moves the working directory of ' + alias + ' from ' + shown(target.workdir) + ' to ' + shown(edited.workdir) + '.\n'
-        + [usersOf(target, found), unchecked(found)].filter(Boolean).join('\n'))
+        + [usersOf(target, found), uncheckedAgents(found)].filter(Boolean).join('\n'))
       await call('POST', '/compute/execution-targets/test', edited)
     }
     await replaceTarget(target, edited)
     return edited
-  }
-
-  /** Agents this command cannot see. A daemon that does not count them leaves their number open. */
-  function unchecked({ uncheckedAgents: n }: ComputeInventory): string {
-    if (n === 0) return ''
-    return n === undefined ? 'Password-protected agents could not be checked. They may be affected too.'
-      : n + (n === 1 ? ' agent' : ' agents') + ' could not be checked (password-protected or unreadable) and may be affected too.'
   }
 
   function usersOf(target: ExecutionTarget, found: ComputeInventory): string {

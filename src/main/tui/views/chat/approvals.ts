@@ -5,6 +5,12 @@
 
 import type { TaskListEntry } from '../../api/types'
 import type { TuiActions } from '../../state/store'
+import * as computeNs from '../../../cli/compute'
+import { cjs } from '../../interop'
+import { previewJson, wrappedHeight } from '../../ui/text'
+import { parseArgs } from './model'
+
+const { printableResult } = cjs(computeNs)
 
 export const FEEDBACK_OVERLAY = 'chat.deny'
 
@@ -28,6 +34,52 @@ export async function alwaysApprove(actions: TuiActions, agentId: string, agentL
   })
   if (!ok) return false
   return actions.alwaysApproveTask(agentId, task.id)
+}
+
+/** Columns of a confirm's text (Modal: 60, less its border and padding), less a few that word wrap leaves empty. */
+const CONFIRM_COLUMNS = 48
+/** Rows a confirm needs around the list: frame, title, hints, the first and the last sentence. */
+const CONFIRM_ROWS = 14
+
+/**
+ * Approve every restricted call in `tasks` after one question that lists
+ * them. The yes covers the calls it showed: what does not fit on the screen,
+ * and what arrives later, is asked again. Resolves true when it approved any.
+ */
+export async function approveAll(actions: TuiActions, agentId: string, agentLabel: string, tasks: TaskListEntry[], rows = process.stdout.rows || 24): Promise<boolean> {
+  const reason = (t: TaskListEntry) => t.approval_meta as { reason?: string; description?: string } | undefined
+  const gated = tasks.filter(t => reason(t)?.reason !== 'protection')
+  const overrides = tasks.length - gated.length
+  const alone = overrides ? `${overrides} protection override${overrides === 1 ? '' : 's'} must be approved one by one.` : ''
+  if (gated.length === 0) {
+    actions.toast(['Nothing to approve together.', alone].filter(Boolean).join(' '), overrides ? 'warn' : 'info')
+    return false
+  }
+  const lines: string[] = []
+  let room = rows - CONFIRM_ROWS
+  for (const task of gated) {
+    const line = `${lines.length + 1}. ${printableResult(task.tool)}: ${printableResult(reason(task)?.description ?? previewJson(parseArgs(task.args), 160))}`
+    if ((room -= wrappedHeight(line, CONFIRM_COLUMNS)) < 0) break
+    lines.push(line)
+  }
+  const shown = gated.slice(0, lines.length)
+  if (shown.length === 0) {
+    actions.toast('The screen is too small to show the first call. Approve it alone (y), or enlarge the terminal.', 'warn', 5000)
+    return false
+  }
+  const rest = gated.length - shown.length
+  const ok = await actions.confirm({
+    title: 'Approve all',
+    message: [
+      `Approve ${shown.length === 1 ? 'this call' : `these ${shown.length} calls`} of ${printableResult(agentLabel)}?`,
+      ...lines,
+      [rest > 0 && `${rest} more ${rest === 1 ? 'call does' : 'calls do'} not fit here: repeat this for ${rest === 1 ? 'it' : 'them'}.`, alone].filter(Boolean).join(' '),
+    ].filter(Boolean).join('\n'),
+    confirmLabel: 'Approve',
+  })
+  if (!ok) return false
+  await actions.approveTasks(agentId, shown.map(t => t.id))
+  return true
 }
 
 /** Reject with feedback: a text box; the agent sees the text. */

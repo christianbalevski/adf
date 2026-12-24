@@ -1,5 +1,5 @@
 import React from 'react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/main/tui/app/App'
 import { createTheme } from '../../src/main/tui/app/theme'
 import { DaemonClient } from '../../src/main/tui/api/client'
@@ -12,6 +12,7 @@ import { lineText } from '../../src/main/tui/views/inspect/format'
 import { findTab } from '../../src/main/tui/views/inspect/state'
 import { dockHeight, taskReason as taskReasonOf, type DockModel } from '../../src/main/tui/views/chat/Dock'
 import { itemText } from '../../src/main/tui/views/chat/model'
+import { approveAll } from '../../src/main/tui/views/chat/approvals'
 import { applyEventToItems } from '../../src/main/tui/state/transcript'
 import type { TaskListEntry } from '../../src/main/tui/api/types'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
@@ -130,6 +131,56 @@ describe('Inspect › Tasks against the mock daemon', () => {
     store.actions.setFocus('main')
     await new Promise(resolve => setTimeout(resolve, 60))
   }
+
+  describe('approve all', () => {
+    const wait = (id: string, meta: object, args: object = { command: 'id' }) =>
+      tasksOf().push({ id, tool: 'compute_exec', args: JSON.stringify(args), status: 'pending_approval', created_at: Date.now(), origin: 'agent', approval_meta: meta } as never)
+    const status = (id: string) => tasksOf().find(t => t.id === id)!.status
+    const flat = (frame: string) => frame.replace(/[^\S ]|[│|]/g, ' ').replace(/\s+/g, ' ')
+
+    it.each(['/approve all', 'A'])('%s lists the targets and folders, asks once, and approves only what it listed', async (how) => {
+      tasksOf().length = 0
+      wait('t_web', { reason: 'restricted', description: 'Run a command on local container "web". Folder: "/etc"' })
+      wait('t_vm', { reason: 'restricted' }, { command: 'reboot', target: 'vm' })
+      wait('t_lock', { reason: 'protection', protection: { kind: 'config_lock', description: 'Grant access' }, canAlwaysApprove: false })
+      const tui = await mount()
+      await store.actions.refreshHil(AGENT_1_ID)
+      if (how === 'A') {
+        await slash(tui, '/tasks')
+        await tui.waitFor(f => f.includes('Tasks ') && f.includes('3/3'))
+        store.actions.setFocus('main')
+        await new Promise(resolve => setTimeout(resolve, 60))
+        await tui.press('A')
+      } else await slash(tui, how)
+      const asked = flat(await tui.waitFor(f => f.includes('Approve all') && f.includes('one by one')))
+      expect(asked).toContain('Approve these 2 calls of')
+      expect(asked).toContain('Folder: "/etc"')
+      expect(asked).toContain('"reboot"')
+      expect(asked).toContain('1 protection override must be approved one by one.')
+      expect(status('t_web')).toBe('pending_approval')
+      wait('t_late', { reason: 'restricted', description: 'Run a command on remote server "prod"' })
+      await tui.press('y')
+      await tui.waitFor(f => f.includes('Approved 2 of 2 calls'))
+      expect([status('t_web'), status('t_vm'), status('t_lock'), status('t_late')]).toEqual(['completed', 'completed', 'pending_approval', 'pending_approval'])
+    })
+
+    it('approves nothing on n, and only what fits the screen on y', async () => {
+      const task = (id: string) => ({ id, tool: 'compute_exec', args: '{}', status: 'pending_approval', approval_meta: { reason: 'restricted', description: `Run a command. Folder: "/${id}/${'x'.repeat(100)}"` } }) as never
+      const tasks = ['one', 'two', 'three'].map(task)
+      const approveTasks = vi.fn(async () => {})
+      const confirm = vi.fn<(options: { message: string }) => Promise<boolean>>(async () => false)
+      const actions = { approveTasks, confirm, toast: vi.fn() } as never
+      expect(await approveAll(actions, 'a', 'Ada', tasks, 24)).toBe(false)
+      expect(approveTasks).not.toHaveBeenCalled()
+      confirm.mockResolvedValue(true)
+      expect(await approveAll(actions, 'a', 'Ada', tasks, 24)).toBe(true)
+      expect(confirm.mock.calls[1][0].message).toContain('1 more call does not fit here')
+      expect(approveTasks).toHaveBeenCalledWith('a', ['one', 'two'])
+      // Too small for one call: it is not approved unseen.
+      expect(await approveAll(actions, 'a', 'Ada', tasks, 15)).toBe(false)
+      expect(confirm).toHaveBeenCalledTimes(2)
+    })
+  })
 
   it('lists newest first, cycles the filter, searches and opens the detail', async () => {
     seed()
