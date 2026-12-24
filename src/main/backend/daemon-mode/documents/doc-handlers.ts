@@ -244,7 +244,7 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
       if (body?.code !== 'saved_not_in_effect') throw err
       saved = body
     }
-    const answer = { success: true as const, revision: saved.revision, notInEffect: saved.notInEffect }
+    const answer = { success: true as const, revision: saved.revision, ...(saved.notInEffect ? { notInEffect: saved.notInEffect } : {}) }
     const filePath = ctx.session.filePath
     if (!filePath || config.name === previous.name) return answer
     if (saved.filePath) {

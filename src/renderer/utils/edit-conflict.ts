@@ -110,7 +110,7 @@ export interface ConfigConflict {
 }
 
 export type ConfigSaveOutcome =
-  | { kind: 'saved'; revision?: number }
+  | { kind: 'saved'; revision?: number; notInEffect?: string }
   | { kind: 'retry'; baseRevision: number }
   | { kind: 'conflict'; conflict: ConfigConflict }
 
@@ -121,7 +121,7 @@ export type ConfigSaveOutcome =
  */
 export function classifyConfigSave(answer: SaveAnswer, baseConfig: unknown, sent: unknown): ConfigSaveOutcome {
   const conflict = answer?.conflict
-  if (!conflict) return { kind: 'saved', revision: answer?.revision }
+  if (!conflict) return { kind: 'saved', revision: answer?.revision, notInEffect: answer?.notInEffect }
   const theirs = conflict.config
   if (theirs != null && configFingerprint(theirs) === configFingerprint(sent)) return { kind: 'saved', revision: conflict.revision }
   if (theirs != null && baseConfig != null && configFingerprint(theirs) === configFingerprint(baseConfig)) return { kind: 'retry', baseRevision: conflict.revision }

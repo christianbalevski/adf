@@ -1026,11 +1026,11 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
             lastSavedSeqRef.current = Math.max(lastSavedSeqRef.current, seq)
             failedSaveRef.current = null
             // Still "Saving…" while a later edit waits for its own write.
-            if (!pendingSaveRef.current) setSaveStatus({ kind: 'saved', notInEffect: res?.notInEffect })
+            if (!pendingSaveRef.current) setSaveStatus(outcome)
           }
           if (refused) failSave(res)
         })
-        .catch((err) => failSave(failureReason(err)))
+        .catch((err) => failSave(failureReason(err) || 'The save failed'))
 
       // Refused or failed: the panel keeps the draft and says so, with Retry.
       // A re-sync from the backend here would silently drop the edit.
