@@ -173,6 +173,9 @@ describe('POST /runtime/providers', () => {
     } finally {
       warn.mockRestore()
     }
+    const removal = await server.inject({ method: 'DELETE', url: `/runtime/providers/${encodeURIComponent(made.id)}` })
+    expect(removal.statusCode).toBe(409)
+    expect(removal.json()).toMatchObject({ code: 'secret_store_locked' })
     unlocked = true
     expect(settings.getProvider(made.id)).toMatchObject({ name: 'renamed', baseUrl: 'https://llm.example.com/v1', type: 'openai-compatible', apiKey: KEY })
   })

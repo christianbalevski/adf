@@ -8008,6 +8008,7 @@ Operation `removeRuntimeProvider` · bearer token
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown provider (`not_found`) |
 | 405 | [ErrorResponse](#schema-errorresponse) | Settings store is read-only (`read_only`) |
+| 409 | [ErrorResponse](#schema-errorresponse) | The secret store is locked (`secret_store_locked`): the stored key could not be removed |
 
 Example 200 (`application/json`):
 
