@@ -127,24 +127,33 @@ jobs:
             online=(ADF_FIRECRACKER_NETWORK=public ADF_SMOKE_LIVE_OAUTH=1)
           fi
           sudo -n ADF_FIRECRACKER_VMM="$ADF_FIRECRACKER_VMM" ADF_FIRECRACKER_IMAGE="$image" "${online[@]}" "$(command -v node)" --import tsx scripts/firecracker/smoke.ts
-      - name: Drive Studio against a real rootless Podman container
-        if: ${{ !cancelled() && matrix.monitor == 'firecracker' }}
+
+  # Keep rootless crun state separate from the rootful KVM engine.
+  linux-podman:
+    if: ${{ !inputs.live_oauth }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '^22.23.4'
+      - run: npm ci --ignore-scripts
+      - name: Prepare the runner user bus for rootless build scopes
         run: |
-          node node_modules/electron/install.js
-          npm run build
-          # Rootless crun needs the runner's user bus to create build scopes.
-          # A temporary XDG_RUNTIME_DIR hides it and falls back to the system bus.
           uid=$(id -u)
           sudo -n loginctl enable-linger "$uid"
           sudo -n systemctl start "user@$uid.service"
           export XDG_RUNTIME_DIR="/run/user/$uid"
           export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
           systemctl --user start dbus.socket
+          echo "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          echo "DBUS_SESSION_BUS_ADDRESS=$DBUS_SESSION_BUS_ADDRESS" >> "$GITHUB_ENV"
+          podman info --format '{{.Host.CgroupManager}}'
+      - name: Drive Studio against a real rootless Podman container
+        run: |
+          node node_modules/electron/install.js
+          npm run build
           xvfb-run -a node scripts/firecracker/studio.mjs
       - name: Test allowed sites in a rootless Podman workspace
-        if: ${{ !cancelled() && matrix.monitor == 'firecracker' }}
-        run: |
-          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
-          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-          podman info --format '{{.Host.CgroupManager}}'
-          node --import tsx scripts/firecracker/network.ts
+        run: node --import tsx scripts/firecracker/network.ts
