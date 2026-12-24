@@ -70,6 +70,9 @@ function resolveProvider(email: string): ProviderSettings {
 /** UIDs per envelope FETCH, so the command line stays short. */
 const ENVELOPE_BATCH = 500
 
+/** Full messages held in memory at once. */
+const SOURCE_BATCH = 5
+
 /**
  * Email adapter using IMAP (inbound) and SMTP (outbound).
  *
@@ -618,52 +621,57 @@ export class EmailAdapter implements ChannelAdapter {
       this.backlogPending = false
       return
     }
-    // Finish FETCH before processing and sending STORE on the same connection.
-    const collected: FetchMessageObject[] = []
-    try {
-      for await (const msg of client.fetch(selectedUids.join(','), {
-        envelope: true,
-        source: true,
-        bodyStructure: true,
-        uid: true
-      }, { uid: true })) {
-        collected.push(msg)
-      }
-    } catch (err) {
-      if (!(err instanceof Error && err.message.includes('Nothing to fetch'))) throw err
-    }
-    if (client !== this.client) return
-    if (collected.length === 0) return
-    this.ctx.log('info', `Found ${collected.length} unseen message(s)`)
+    this.ctx.log('info', `Found ${selectedUids.length} unseen message(s)`)
 
     // Initial drains run as a catch-up phase: rows land in the inbox
     // immediately but the host wakes the agent once at the end, not per message.
     if (initial) this.ctx.beginCatchUp?.()
     try {
-      // Process each message, then mark as seen
-      const processedUids: number[] = []
-      for (const msg of collected) {
+      let processedCount = 0
+      for (let i = 0; i < selectedUids.length; i += SOURCE_BATCH) {
+        // Finish FETCH before processing and sending STORE on the same connection.
+        const collected: FetchMessageObject[] = []
         try {
-          await this.processMessage(msg, policy, maxAttachmentSize)
-          processedUids.push(msg.uid)
-        } catch (err: any) {
-          const stack = err?.stack ?? String(err)
-          this.ctx?.log('error', `Error processing message UID ${msg.uid}: ${stack}`)
-        }
-      }
-
-      if (overflow === 0 && processedUids.length === selectedUids.length) this.backlogPending = false
-
-      // Mark all processed messages as seen in one batch
-      if (processedUids.length > 0 && client === this.client) {
-        try {
-          const uidRange = processedUids.join(',')
-          await client.messageFlagsAdd(uidRange, ['\\Seen'], { uid: true })
-          this.ctx?.log('info', `Marked ${processedUids.length} message(s) as seen`)
+          for await (const msg of client.fetch(selectedUids.slice(i, i + SOURCE_BATCH).join(','), {
+            envelope: true,
+            source: true,
+            bodyStructure: true,
+            uid: true
+          }, { uid: true })) {
+            collected.push(msg)
+          }
         } catch (err) {
-          this.ctx?.log('warn', `Failed to mark messages as seen: ${err instanceof Error ? err.message : err}`)
+          if (!(err instanceof Error && err.message.includes('Nothing to fetch'))) throw err
+        }
+
+        // Process each message, then mark the batch as seen
+        const processedUids: number[] = []
+        for (const msg of collected) {
+          // The rest stays unread and is fetched again after the reconnect.
+          if (client !== this.client) return
+          try {
+            await this.processMessage(msg, policy, maxAttachmentSize)
+            processedUids.push(msg.uid)
+          } catch (err: any) {
+            const stack = err?.stack ?? String(err)
+            this.ctx?.log('error', `Error processing message UID ${msg.uid}: ${stack}`)
+          }
+        }
+        if (client !== this.client) return
+
+        if (processedUids.length > 0) {
+          processedCount += processedUids.length
+          try {
+            const uidRange = processedUids.join(',')
+            await client.messageFlagsAdd(uidRange, ['\\Seen'], { uid: true })
+            this.ctx?.log('info', `Marked ${processedUids.length} message(s) as seen`)
+          } catch (err) {
+            this.ctx?.log('warn', `Failed to mark messages as seen: ${err instanceof Error ? err.message : err}`)
+          }
+          if (client !== this.client) return
         }
       }
+      if (overflow === 0 && processedCount === selectedUids.length) this.backlogPending = false
     } finally {
       if (initial) this.ctx?.endCatchUp?.()
     }

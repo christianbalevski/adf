@@ -486,3 +486,78 @@ describe('EmailAdapter unread search', () => {
     await adapter.stop()
   })
 })
+
+describe('EmailAdapter body batches', () => {
+  type Invokable = { fetchUnseen: (initial?: boolean) => Promise<void>; client: unknown }
+  const twelve = () => Array.from({ length: 12 }, (_, i) => makeEmail({ uid: i + 1, messageId: `<${i + 1}>` }))
+  const ingestedIds = (ctx: TestCtx) => ctx.ingest.mock.calls.map(call => call[0].messageId)
+  const ids = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => `<${from + i}>`)
+
+  it('processes and flags each batch before fetching the next, in order, in one catch-up phase', async () => {
+    const adapter = new EmailAdapter()
+    const ctx = makeCtx()
+    await adapter.start(ctx)
+    const steps: string[] = []
+    const client = imapClientOf(adapter)
+    const fetch = client.fetch.getMockImplementation()!
+    client.fetch.mockImplementation((range, query, options) => {
+      if (query.source) steps.push(`fetch ${range}`)
+      return fetch(range, query, options)
+    })
+    client.messageFlagsAdd.mockImplementation(async (range: string) => { steps.push(`seen ${range}`) })
+    ctx.ingest.mockImplementation(msg => { steps.push(msg.messageId); return 'row-id' })
+    globalThis.__emailCatchupMocks.fetchMessages = twelve()
+    await new Promise(r => setTimeout(r, 0))
+    await (adapter as unknown as Invokable).fetchUnseen(true)
+    expect(steps).toEqual([
+      'fetch 1,2,3,4,5', ...ids(1, 5), 'seen 1,2,3,4,5',
+      'fetch 6,7,8,9,10', ...ids(6, 10), 'seen 6,7,8,9,10',
+      'fetch 11,12', ...ids(11, 12), 'seen 11,12'
+    ])
+    expect(ctx.beginCatchUp).toHaveBeenCalledTimes(1)
+    expect(ctx.endCatchUp).toHaveBeenCalledTimes(1)
+    await adapter.stop()
+  })
+
+  it('leaves the unprocessed rest unread when a fetch fails midway, and ingests it next cycle', async () => {
+    const adapter = new EmailAdapter()
+    const ctx = makeCtx()
+    await startAndDrain(adapter, ctx)
+    const client = imapClientOf(adapter)
+    const fetch = client.fetch.getMockImplementation()!
+    client.fetch.mockImplementation((range, query, options) => {
+      if (query.source && range.startsWith('6,')) throw new Error('Connection closed')
+      return fetch(range, query, options)
+    })
+    globalThis.__emailCatchupMocks.fetchMessages = twelve()
+    const invoke = adapter as unknown as Invokable
+    await expect(invoke.fetchUnseen(true)).rejects.toThrow('Connection closed')
+    expect(ingestedIds(ctx)).toEqual(ids(1, 5))
+    expect(client.messageFlagsAdd.mock.calls.map(call => call[0])).toEqual(['1,2,3,4,5'])
+    expect(ctx.endCatchUp).toHaveBeenCalledTimes(1)
+
+    client.fetch.mockImplementation(fetch)
+    globalThis.__emailCatchupMocks.fetchMessages.splice(0, 5)
+    await invoke.fetchUnseen()
+    expect(ingestedIds(ctx)).toEqual(ids(1, 12))
+    await adapter.stop()
+  })
+
+  it('stops after the current message when the client is replaced', async () => {
+    const adapter = new EmailAdapter()
+    const ctx = makeCtx()
+    await startAndDrain(adapter, ctx)
+    const client = imapClientOf(adapter)
+    const invoke = adapter as unknown as Invokable
+    ctx.ingest.mockImplementation(msg => {
+      if (msg.messageId === '<2>') invoke.client = { removeAllListeners() {}, close() {} }
+      return 'row-id'
+    })
+    globalThis.__emailCatchupMocks.fetchMessages = twelve()
+    await invoke.fetchUnseen(true)
+    expect(ingestedIds(ctx)).toEqual(ids(1, 2))
+    expect(client.messageFlagsAdd).not.toHaveBeenCalled()
+    expect(ctx.endCatchUp).toHaveBeenCalledTimes(1)
+    await adapter.stop()
+  })
+})
