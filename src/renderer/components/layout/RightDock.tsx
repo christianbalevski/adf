@@ -55,6 +55,8 @@ export function RightDock({ reserveWindowControls = false, compact = false, prev
   const setAgentSubTab = storedSetSubTab
   const toggleRightPanel = useAppStore((s) => s.toggleRightPanel)
   const filePath = useDocumentStore((s) => s.filePath)
+  // A panel belongs to one opened document: what is typed or shown in it never carries over to another agent.
+  const openDocument = useDocumentStore((s) => s.viewGeneration)
   const agentKey = useOpenAgentKey()
   const unreadInboxCount = useInboxStore((s) => s.counts.unread)
   const contentRef = useRef<HTMLDivElement>(null)
@@ -157,13 +159,13 @@ export function RightDock({ reserveWindowControls = false, compact = false, prev
           {/* Keyed by placement as well as agent: moving the chat remounts it so
               the virtualised stream re-measures at the new panel width. */}
           {rightPanel === 'overview' && <AgentOverview key={agentKey} compact={compact} preview={previewOverview} />}
-          {rightPanel === 'loop' && <AgentLoop key={`side:${filePath ?? ''}`} />}
-          {rightPanel === 'inbox' && <InboxPanel />}
-          {rightPanel === 'files' && <AgentFiles />}
+          {rightPanel === 'loop' && <AgentLoop key={`side:${openDocument}`} />}
+          {rightPanel === 'inbox' && <InboxPanel key={openDocument} />}
+          {rightPanel === 'files' && <AgentFiles key={openDocument} />}
           {rightPanel === 'agent' && agentSubTab === 'config' && <AgentConfig />}
-          {rightPanel === 'agent' && agentSubTab === 'timers' && <AgentTimers />}
-          {rightPanel === 'agent' && agentSubTab === 'identity' && <IdentityPanel />}
-          {rightPanel === 'agent' && agentSubTab === 'skills' && <SkillsPanel />}
+          {rightPanel === 'agent' && agentSubTab === 'timers' && <AgentTimers key={openDocument} />}
+          {rightPanel === 'agent' && agentSubTab === 'identity' && <IdentityPanel key={openDocument} />}
+          {rightPanel === 'agent' && agentSubTab === 'skills' && <SkillsPanel key={openDocument} />}
         </Suspense>
       </div>
       {/* A cancelled pull must not unmount an existing form or reset its scroll. */}

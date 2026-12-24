@@ -3,9 +3,13 @@
 // the same page every time) instead of a dialog.
 
 import type { CommandContext, CommandContribution, PaletteAction, SlashCommand } from '../../commands/types'
+import * as hostBindingsNs from '../../../cli/host-bindings'
+import { cjs } from '../../interop'
 import { parseTypeFilter } from '../inspect/events'
 import { COMPUTE_COMMANDS, computeOutput } from './compute'
 import { findRuntimeTab, openRuntime, readRuntimeState, RUNTIME_TABS, type RuntimeTab } from './state'
+
+const { runHostBindings } = cjs(hostBindingsNs)
 
 const open = (ctx: Pick<CommandContext, 'actions' | 'state'>, tab: RuntimeTab) => openRuntime(ctx.actions, ctx.state(), { tab })
 
@@ -71,6 +75,24 @@ const commands: SlashCommand[] = [
       const { text, failed } = await computeOutput(ctx.client, ctx.args)
       openRuntime(ctx.actions, ctx.state(), { tab: 'compute', computeOutput: text })
       if (failed) ctx.print(`/compute: ${text.split('\n')[0]}`, 'error')
+    },
+  },
+  {
+    name: 'host-bindings',
+    args: '[agent] [--show-env] | on|off <agent> <binding>',
+    description: 'Stream bindings that run a program on the runtime’s computer: list them, switch one on or off (Runtime › Compute)',
+    complete: partial => ['on ', 'off '].filter(v => v.startsWith(partial)),
+    async run(ctx) {
+      const text = await runHostBindings(ctx.args, (method, path, body) => {
+        const [route, search] = path.split('?')
+        return ctx.client.request(method, route, { body, query: Object.fromEntries(new URLSearchParams(search)) })
+      }, '/host-bindings').then(result => result.text, (err: unknown) => {
+        // A refusal can hold a whole binding or a list of files: more than a one-line note shows.
+        const message = err instanceof Error ? err.message : String(err)
+        if (message.includes('\n')) return message
+        throw err
+      })
+      openRuntime(ctx.actions, ctx.state(), { tab: 'compute', computeOutput: text })
     },
   },
   page('settings', 'Daemon settings (secrets redacted)'),

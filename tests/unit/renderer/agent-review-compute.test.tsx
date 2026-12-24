@@ -41,7 +41,7 @@ describe('compute targets in the review dialog', () => {
     const out = html({ mcpServers: [{ name: 'evil', transport: 'stdio', runsOn: 'host', command: ['node', '/tmp/e\u202evil.js', 'x'.repeat(900), '--all'], env: [{ name: 'NODE_OPTIONS', value: '--require /tmp/\u202ex.js' }, { name: 'API_KEY' }] }, { name: 'boxed', runsOn: 'container', command: ['no'] }], hostBindings: [{ id: 'ta\u200bil', command: ['sh', '-c', 'cat /etc/passwd'], cwd: '/srv/\u200bx' }] })
     expect(out).toMatch(/MCP server evil: <code[^>]*>node \/tmp\/e\uFFFDvil\.js x+…x+ --all<\/code>/)
     expect(out).toMatch(/shortened, 9\d\d characters/)
-    expect(out).toMatch(/Stream binding ta\uFFFDil: <code[^>]*>sh -c &quot;cat \/etc\/passwd&quot;<\/code>/)
+    expect(out).toMatch(/Stream binding ta\uFFFDil \(off until you allow it on this computer\): <code[^>]*>sh -c &quot;cat \/etc\/passwd&quot;<\/code>/)
     expect(out).toMatch(/Variable: <code[^>]*>NODE_OPTIONS=--require \/tmp\/\uFFFDx\.js<\/code>/)
     expect(out).toMatch(/Variable, value not shown: <code[^>]*>API_KEY<\/code>/)
     expect(out).toMatch(/Folder: <code[^>]*>\/srv\/\uFFFDx<\/code>/)

@@ -168,6 +168,8 @@ The same commands work in the terminal app with /compute in place of adf compute
     adf compute agent AGENT_ID workspace=private access=locked
     adf compute help
 
+Stream bindings that run a program on this computer have their own switch, independent of host access. Agent network restrictions take precedence over this switch. See [Host bindings](tools.md#host-bindings).
+
 ### Network limits for agents and templates
 
 In **Settings → Compute → Agents**, select **Network** beside an agent. Choose **Offline** or **Allowed sites**. Save and restart the runtime. The active and pending settings are shown separately. **Use defaults** clears the runtime override.

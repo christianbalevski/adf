@@ -176,7 +176,7 @@ export function EditorPanel() {
     const owner = useDocumentStore.getState().filePath
     const view = captureAgentView()
     const previous = pendingSaveRef.current
-    const base = previous && previous.path === path && previous.owner === owner ? previous.base : captureSaveBase(path)
+    const base = previous && previous.path === path && previous.view.viewGeneration === view.viewGeneration ? previous.base : captureSaveBase(path)
     pendingSaveRef.current = { path, content, owner, base, view }
     saveTimerRef.current = setTimeout(() => {
       pendingSaveRef.current = null
@@ -410,7 +410,7 @@ export function EditorPanel() {
       <div className="h-full flex flex-col">
         {!compact && files}
         <div className="flex-1 min-h-0">
-          <AgentLoop key={`center:${agentFilePath ?? ''}`} files={compact ? files : undefined} />
+          <AgentLoop key={`center:${viewGeneration}`} files={compact ? files : undefined} />
         </div>
       </div>
     )

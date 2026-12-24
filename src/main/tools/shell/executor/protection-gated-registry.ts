@@ -15,7 +15,7 @@
 
 import type { ToolExecutionContext, ToolRegistry } from '../../tool-registry'
 import type { AdfWorkspace } from '../../../adf/adf-workspace'
-import { withProtectionOverride, type ToolResult } from '../../../../shared/types/tool.types'
+import { asksOwner, withProtectionOverride, type ToolResult } from '../../../../shared/types/tool.types'
 import { refusalAdvice } from '../../../runtime/owner-refusals'
 import type { ShellGate } from '../commands/types'
 
@@ -27,7 +27,7 @@ export function protectionGatedRegistry(registry: ToolRegistry, gate: ShellGate)
           let result = await target.executeTool(name, input, ws, context)
           let args = (input ?? {}) as Record<string, unknown>
           while (result.isError && result.protection) {
-            if (gate.authorized || !gate.onProtectionBlocked) return result
+            if (!asksOwner(result.protection, gate.authorized) || !gate.onProtectionBlocked) return result
 
             const decision = await gate.onProtectionBlocked(name, args, result.protection, gate.command ?? name)
             if (!decision.approved) {

@@ -13,6 +13,7 @@ import type { TrackedDirEntry } from '../../../shared/types/ipc.types'
 
 import { formatTokenCount as formatTokens } from '../../utils/token-estimate'
 import type { DashboardData } from './useDashboardData'
+import { HostBindingsWaiting } from '../common/HostBindings'
 
 function trackedFilePaths(filesByDir: Record<string, TrackedDirEntry[]>): Set<string> {
   const out = new Set<string>()
@@ -144,6 +145,7 @@ export function HomeStatusLine({ data }: { data: DashboardData }) {
             </button>
           </>
         )}
+        <HostBindingsWaiting onOpen={() => openSettingsAt('compute')} />
         <span className="flex-1" />
         <button
           type="button"

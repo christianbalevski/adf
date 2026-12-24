@@ -47,6 +47,7 @@ import { registerFsFolderRoutes } from './fs-folder-routes'
 import { registerIdentityTrustRoutes } from './identity-trust-routes'
 import { registerRemoteAccessRoutes } from './remote-access-routes'
 import type { RemoteAccessService } from '../remote-access/service'
+import { registerHostBindingRoutes } from './host-binding-routes'
 
 /** Dependencies of route modules that DaemonHttpApiOptions does not carry. Every field is optional. */
 export interface DaemonRouteDeps {
@@ -110,6 +111,7 @@ export const DAEMON_ROUTE_MODULES: readonly DaemonRouteModule[] = [
   registerIdentityTrustRoutes,
   registerRemoteAccessRoutes,
   registerComputeTransferRoutes,
+  registerHostBindingRoutes,
 ]
 
 export function registerDaemonRoutes(server: FastifyInstance, ctx: DaemonRouteContext): void {

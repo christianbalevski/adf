@@ -28,6 +28,7 @@ import { registerMcpConnector } from './mcp-connectors'
 import { createUmbilicalResources } from './umbilical-lifecycle'
 import { isolatedContainerName, containerWorkspacePath, containerAgentHome } from '../services/podman.service'
 import { resolveHostEnv } from '../services/host-exec.service'
+import { HostBindingGrants } from '../services/host-binding-grants'
 import type { WsConnectionManager } from '../services/ws-connection-manager'
 import type { PodmanService } from '../services/podman.service'
 import type { CodeSandboxService } from './code-sandbox'
@@ -367,7 +368,7 @@ export class AgentRuntimeBuilder {
 
       // StreamBindingManager is keyed by the stable agent id (config.id), the
       // id the podman compute registry tracks.
-      streamBindingManager = this.registerStreamBindingTools(registry, workspace, config, config.id, filePath ?? config.id)
+      streamBindingManager = this.registerStreamBindingTools(registry, workspace, config, config.id, filePath ?? config.id, !!filePath)
       this.wireFetchMiddleware(registry, workspace, agentId, adfCallHandler)
       const sysGetConfigTool = registry.get('sys_get_config') as SysGetConfigTool | undefined
       sysGetConfigTool?.setToolDiscoveryProvider((ws) => buildToolDiscovery(ws.getAgentConfig(), registry))
@@ -614,8 +615,10 @@ export class AgentRuntimeBuilder {
     config: AgentConfig,
     agentId: string,
     agentFilePath: string,
+    hasFile: boolean,
   ): StreamBindingManager {
-    const manager = new StreamBindingManager(agentId, config.name, agentFilePath, config.stream_bind, this.wsConnectionManager, this.podmanService, workspace)
+    const hostGate = this.settings && hasFile ? HostBindingGrants.for(this.settings).gate({ agentId, filePath: agentFilePath }) : null
+    const manager = new StreamBindingManager(agentId, config.name, agentFilePath, config.stream_bind, this.wsConnectionManager, this.podmanService, workspace, hostGate)
     registry.register(new StreamBindTool(manager))
     registry.register(new StreamUnbindTool(manager))
     registry.register(new StreamBindingsTool(manager))

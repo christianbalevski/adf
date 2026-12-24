@@ -353,6 +353,29 @@ describe('daemon CLI', () => {
     expect(io.output()).toContain('Approved task_1')
   })
 
+  it('shows what a host process question would start, without environment values', async () => {
+    const task = {
+      id: 'task_1', status: 'pending_approval', tool: 'stream_bind', args: JSON.stringify({ a: { kind: 'process', env: { API_KEY: 's3cret' } }, b: {} }),
+      approval_meta: { protection: { kind: 'host_process', description: 'Start a program on this computer\nCommand: node x.js\nSends to: TCP h:1' } },
+    }
+    const io = fakeIo(async url => jsonResponse(url.endsWith('/tasks') ? { tasks: [task] } : { task }))
+    expect(await runCli(['tasks', 'agent-1'], io)).toBe(0)
+    expect(io.output()).toContain('task_1 asks for approval:\n  Start a program on this computer\n    Command: node x.js\n    Sends to: TCP h:1\n  Tool: stream_bind\n')
+    expect(await runCli(['approve', 'agent-1', 'task_1', '--yes'], io)).toBe(0)
+    expect(await runCli(['task', 'agent-1', 'task_1'], io)).toBe(0)
+    expect(io.output()).toContain('API_KEY')
+    expect(io.output()).not.toContain('s3cret')
+  })
+
+  it('exits with 1 when host-bindings on only showed the binding', async () => {
+    const row = { agentId: 'a', agentName: 'agent-1', filePath: '/a/agent-1.adf', bindingId: 'pipe', allowed: false, changed: false, requested: true, status: 'waiting', details: [{ label: 'Command', value: 'node x.js' }], revision: 'abc' }
+    const io = fakeIo(async (_url, init) => jsonResponse(init?.method === 'PUT' ? { binding: { ...row, allowed: true } } : { bindings: [row], unchecked: [] }))
+    expect(await runCli(['host-bindings', 'on', 'agent-1', 'pipe'], io)).toBe(1)
+    expect(io.output()).toContain('adf host-bindings on /a/agent-1.adf pipe abc --yes')
+    expect(await runCli(['host-bindings', 'on', 'agent-1', 'pipe', 'abc', '--yes'], io)).toBe(0)
+    expect(await runCli(['host-bindings', '--show-env'], io)).toBe(0)
+  })
+
   it('shows the question of a protection override in tasks and approve', async () => {
     const task = { id: 'task_1', status: 'pending_approval', tool: 'fs_transfer', args: '{}', approval_meta: { reason: 'protection', protection: { kind: 'compute', target: 'web', level: 'x', description: 'Copy to local container "web".' } } }
     const io = fakeIo(async (url) => jsonResponse(url.endsWith('/tasks') ? { tasks: [task] } : { task }))

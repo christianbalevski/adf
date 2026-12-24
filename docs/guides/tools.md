@@ -292,7 +292,7 @@ Security is config-gated by the agent's `stream_bind` config — TCP, host proce
 |------------|-------|
 | `allow_tcp_bind` | Whether `tcp` endpoints are permitted at all |
 | `tcp_allowlist` | The `host`/`port` rules a `tcp` endpoint must match (supports `port`, `ports`, `min_port`/`max_port`) |
-| `host_process_bind` | `process` endpoints with `isolation: host` |
+| `host_process_bind` | `process` endpoints with `isolation: host`. It says that the agent wants them; the owner allows each one, see [Host bindings](#host-bindings) |
 | `container_shared_bind` | `process` endpoints in the shared container |
 | `container_isolated_bind` | `process` endpoints in a per-binding isolated container |
 
@@ -301,6 +301,43 @@ Security is config-gated by the agent's `stream_bind` config — TCP, host proce
 These gates apply when the config is saved, from the config panel or `sys_update_config`, with no restart. A stream stays open only while the saved config would let it open again; when a save removes its permission it closes at once (reason `permission_revoked`), and a declared stream stays pending with the reason until the permission is back. A closed container-process stream only closes the runtime's side of the pipe; the process inside the container may still be running, and the agent log says so.
 
 > Bindings can also be declared statically in the agent's `stream_bindings` config (with optional `reconnect`), which the runtime materializes on start and on every save: an added declaration opens, a removed one closes, and an edited one reopens with the new version (reason `declaration_changed`). One that cannot open stays pending with the reason; the save still succeeds. A save that leaves a declaration's meaning unchanged (key order, a default written out) does not touch its stream. A declared stream that has ended (it finished, was unbound, or hit a limit) stays ended until its declaration is edited or the agent restarts. The tools below are the imperative equivalent for setting bindings up and tearing them down at runtime.
+
+### Host bindings
+
+A `process` endpoint with `isolation: host` runs a program directly on the computer of the runtime, with the owner's permissions. `host_process_bind` in the agent file is not enough for that: the owner allows each binding on its own, and every binding is off until then. This does not need the **Host access** setting and gives the agent no other access to the computer.
+
+**Declared bindings.** Each one in `stream_bindings` has the switch **Allow on this computer**, off by default. Until it is on, the binding stays pending with the reason. It starts when you switch it on, without a restart, and switching it off stops the program and the programs it started. The switch is in three places:
+
+- Studio: **Agent → Config → Stream Bindings**, or **Settings → Compute → Host bindings** for all agents. When the text of a binding is not whole on screen, the switch asks in a dialog, which takes a yes only after its end was on screen. The home page says how many are not allowed.
+- CLI: `adf host-bindings` lists them. `adf host-bindings on AGENT BINDING` shows one in full and prints the command that allows exactly that binding in that file, `adf host-bindings on AGENT BINDING REVISION --yes`; it switches nothing on itself and exits with 1. `adf host-bindings off AGENT BINDING` switches one off.
+- Terminal app: `/host-bindings` with the same arguments.
+
+AGENT is an id, a name or a full file path. When more than one agent file answers to an id or name, nothing is chosen: the files are listed and you name one by its path. An agent file that could not be read is listed as not checked, and so is one with more than 1000 stream bindings. Studio shows the file path when several agents have the same name or id. A device you paired with this runtime can change these switches too, like the other compute settings.
+
+An entry of `stream_bindings` that is damaged (no id, a missing end, an unknown kind, a field of the wrong type) is listed as not readable with the reason. It never runs and cannot be allowed, and the other entries work as before. When two entries have the same id, only the first one is used. The agent log names the entries that are not used.
+
+The switch covers exactly the binding you saw. A change to any of these switches it off, and you decide again:
+
+- the binding's id
+- for both ends: the kind and every field: command and arguments, folder, environment (names and values), isolation, image, host, port, event filter
+- what a WebSocket `connection_id` leads to: direction, URL and peer DID
+- `bidirectional`, `reconnect` and every option
+- the folder of the runtime, when the binding names none
+- the real path of the folder and of the program file: what a link leads to, and what a bare name finds on the `PATH`
+
+These paths are looked up again right before each start and compared. The program is started from exactly those real paths, so a link that is moved after the comparison has no effect. As soon as the runtime sees a difference, the switch is off for good: it stays off when the change is taken back. An update that puts a program in a new folder also switches the binding off.
+
+**The content of the program is not covered**, nor that of scripts and other files it reads. Whoever can write those files decides what runs. The list and the question show a warning when the program, a file named in an argument, or the folder is in the agent's host workspace, next to the agent file, reached through a link, or on another computer.
+
+**Environment variables.** A host binding may not set variables that can decide which code runs, such as `PATH`, `NODE_OPTIONS`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_*`, `PYTHONPATH`, `PERL5OPT`, `RUBYOPT`, `BASH_ENV`, `PS1`, `MAKEFLAGS`, `PAGER`, `*_COMMAND`, `DOTNET_*`, `DOCKER_HOST`, most of `GIT_*` and `HOME`, in upper or lower case. Such a binding cannot be allowed; put the setting in the command. No list of such variables is complete, so read the others: the list and the question show each variable that the file sets, with its whole value. When the name ends in the word KEY, TOKEN, SECRET, PASSWORD, PASSWD, PASSPHRASE or CREDENTIALS (like `API_KEY`), the value is hidden and its length is shown. **Show environment values** in Studio and `--show-env` in the CLI and terminal app show those values too. For the question of a `stream_bind` call, `adf task AGENT TASK --json` shows them.
+
+The switch is saved in the settings of the runtime, not in the agent file. It belongs to this agent id at this file path, so a copy, a clone or a file from someone else starts with everything off. A rename or move in ADF keeps it, whether the agent runs or not; a move outside ADF does not. Environment values are saved as a keyed digest only.
+
+**`stream_bind` calls.** A call that would start a host process asks you each time, also from code, from authorized code and when an identical binding is declared and allowed. The question shows the command, folder, warnings and other end; `adf tasks AGENT` prints it too. As with every pending call, you can approve it directly only where all of it is on screen. One approval is good for one start of exactly that request. After a no, the same request is refused without a question until you send the agent a message or answer a question it asked with `ask`. After three times no, so is every other one. A no with a text for the agent does not count and starts the count again. A restart of the agent does not. A question that ran out of time or ended with Stop does not count. With nobody to answer, nothing starts. Code cannot approve it with `task_resolve`.
+
+**Stopping on Windows.** Switching off stops the program and the programs under it. A program that detached itself and whose parent has already ended is no longer found on Windows and keeps running; end it in Task Manager. On macOS and Linux the whole process group is stopped; a program that left the group keeps running.
+
+**After an update from a version without the switch,** all host bindings are off. `adf host-bindings` or **Settings → Compute → Host bindings** lists them, and the log of each running agent says which ones wait.
 
 ### stream_bind
 

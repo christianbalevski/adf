@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useDraft } from '../../hooks/useDraft'
 import type { AdfProviderConfig, AgentConfig } from '../../../shared/types/adf-v02.types'
 import type { AgentProviderKeySource, ProviderConfig } from '../../../shared/types/ipc.types'
 import { invalidateProviderModels, useProviderModels } from '../../hooks/useProviderModels'
@@ -173,6 +174,7 @@ export function AgentProvidersList({ filePath, config, appProviders, save }: {
   const [sources, setSources] = useState<Record<string, AgentProviderKeySource>>({})
   const [keyEditing, setKeyEditing] = useState<string | null>(null)
   const [keyDraft, setKeyDraft] = useState('')
+  useDraft(keyEditing && keyDraft ? `key for ${keyEditing}` : null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [adding, setAdding] = useState('')

@@ -6,6 +6,7 @@ import { StreamBindingManager } from '../../../src/main/runtime/stream-binding-m
 import { clearAllUmbilicalBuses, ensureUmbilicalBus } from '../../../src/main/runtime/umbilical-bus'
 import { StreamBindingDeclarationSchema } from '../../../src/main/adf/adf-schema'
 import { WsConnectionManager, type WsManagerDelegate } from '../../../src/main/services/ws-connection-manager'
+import { approvedRequest, openGate } from '../../fixtures/host-bindings'
 
 async function createTcpSink(expected: string): Promise<{
   host: string
@@ -150,7 +151,10 @@ function createManager(
   podman: unknown = null,
   workspace: ConstructorParameters<typeof StreamBindingManager>[6] = null,
 ): StreamBindingManager {
-  return new StreamBindingManager('00000000-0000-0000-0000-000000000001', 'Test Agent', '/tmp/agent.adf', config, ws, podman as never, workspace)
+  const manager = new StreamBindingManager('00000000-0000-0000-0000-000000000001', 'Test Agent', '/tmp/agent.adf', config, ws, podman as never, workspace, openGate)
+  const bind = manager.bind.bind(manager)
+  manager.bind = async input => bind(await approvedRequest({ bind }, input))
+  return manager
 }
 
 function createFakePodman(): {
@@ -533,7 +537,7 @@ describe('StreamBindingManager', () => {
       })
 
       const { binding_id } = await manager.bind({
-        a: { kind: 'process', isolation: 'host', command: ['/bin/sh', '-c', 'sleep 30'] },
+        a: { kind: 'process', isolation: 'host', command: [process.execPath, '-e', 'setTimeout(() => {}, 30_000)'] },
         b: { kind: 'tcp', host: sink.host, port: sink.port },
         options: { flow_summary_interval_ms: 100 }
       })

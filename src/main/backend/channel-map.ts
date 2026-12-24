@@ -380,6 +380,10 @@ export const CHANNEL_MAP = {
   }),
   [IPC.SKILLS_PACKAGE_GET]: proxied('invoke', ['GET /catalog/skills/package']),
 
+  // --- Host bindings ---------------------------------------------------------
+  [IPC.HOST_BINDINGS_LIST]: proxied('invoke', ['GET /host-bindings']),
+  [IPC.HOST_BINDINGS_SET]: proxied('invoke', ['PUT /host-bindings']),
+
   // --- Compute ---------------------------------------------------------------
   [IPC.COMPUTE_STATUS]: proxied('invoke', ['GET /compute/status']),
   [IPC.COMPUTE_INIT]: proxied('invoke', ['POST /compute/start']),

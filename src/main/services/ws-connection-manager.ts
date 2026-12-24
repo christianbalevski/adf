@@ -18,6 +18,7 @@ import { permits, type Scope } from '../runtime/scope-resolver'
 import WebSocket from 'ws'
 import { randomBytes } from 'crypto'
 import { nanoid } from 'nanoid'
+import type { StreamWsTarget } from '../../shared/utils/host-stream-bindings'
 import type {
   AgentConfig,
   WsConnectionConfig,
@@ -85,6 +86,8 @@ interface ManagedConnection {
   socket: WebSocket
   direction: 'inbound' | 'outbound'
   remoteDid?: string
+  /** Outbound: the address this connection was opened to. */
+  url?: string
   authenticated: boolean
   configId?: string
   lambdaRef?: string
@@ -407,6 +410,7 @@ export class WsConnectionManager {
         agentId: agent.id,
         socket,
         direction: 'outbound',
+        url: config.url,
         authenticated: false,
         configId: config.id,
         lambdaRef: config.lambda,
@@ -898,6 +902,13 @@ export class WsConnectionManager {
       this.closeConnection(connId, code ?? 1000, reason)
     }
     return targets.length
+  }
+
+  /** What a live connection of this agent leads to; null when there is none with this id. */
+  describeConnection(agentFilePath: string, connectionId: string): StreamWsTarget | null {
+    const conn = this.connections.get(connectionId)
+    if (!conn || conn.closed || conn.agentFilePath !== agentFilePath) return null
+    return { direction: conn.direction, url: conn.url ?? null, did: conn.remoteDid ?? null }
   }
 
   bindRawConnection(connectionId: string, callbacks: WsRawBindingCallbacks): { handle?: WsRawBindingHandle; error?: string } {
