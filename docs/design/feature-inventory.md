@@ -464,7 +464,7 @@ Grouped by area, then category.
 
 ### Compute Tools
 - **compute_exec** — Run a shell command in an authorized compute environment (`isolated`/`shared`/external/`host`); `restricted: true` by default.
-- **fs_transfer (compute)** — Copy files between VFS and `isolated`/`shared`/external/`host` working directories; follows `compute.allowed_targets`; external targets need `compute_exec` enabled, and approval while it is restricted.
+- **fs_transfer (compute)** — Copy files between VFS and `isolated`/`shared`/external/`host` working directories; follows `compute.allowed_targets`; external targets need `compute_exec` enabled, and one approval per transfer while it is restricted.
 
 ### Timer Tools
 - **sys_set_timer** — Create once/interval/cron timers with `scope`, optional `lambda`, `warm` sandbox persistence.

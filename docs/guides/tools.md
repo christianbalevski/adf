@@ -527,9 +527,10 @@ Copy files or folders between the VFS (`adf_files`) and a compute target, or bet
 
 - `from` and `to` are two different endpoints: `vfs`, `isolated`, `shared`, `host`, or the name of an assigned external target, such as `docker-python-tools`
 - `compute.allowed_targets` applies, as it does for `compute_exec`
-- a transfer from or to an external target needs `compute_exec` to be enabled, and needs approval whenever `compute_exec` is restricted for the agent
+- a transfer from or to an external target needs `compute_exec` to be enabled, and needs approval whenever `compute_exec` is restricted for the agent; an approval covers one transfer, and the owner is asked again if the source or the target changed
 - links are skipped and listed in the result; a read-only VFS file is not overwritten without approval
 - a copy from or to an external target is limited to 256 MiB, 10,000 entries and 120 seconds, and a failed copy to it can leave part of the files there
+- a file never replaces a folder on an external target, or a folder a file
 
 See [fs_transfer in the compute guide](compute.md#fs_transfer) for the details.
 
@@ -537,7 +538,7 @@ See [fs_transfer in the compute guide](compute.md#fs_transfer) for the details.
 
 - `isolated`: `/workspace`
 - `shared`: `/workspace/{agentId}`
-- an external target: its configured working directory, or the folder of a registered working directory
+- an external target: its configured working directory, or the folder of a registered working directory (`<target>--<name>`)
 - `host`: `workspaces/{agentId}` inside ADF Studio's app-data folder, which is `%APPDATA%\ADF Studio` on Windows, `~/Library/Application Support/ADF Studio` on macOS and `~/.config/ADF Studio` on Linux. Development builds, and the `adf` command on a computer without ADF Studio, use `adf-studio` instead of `ADF Studio`.
 
 The `save_as` parameter allows a different destination path than the source.
