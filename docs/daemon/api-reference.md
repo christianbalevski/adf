@@ -13562,7 +13562,7 @@ Example 200 (`application/json`):
 
 **List stream bindings that run a program on this computer**
 
-Every declared stream binding with a `process` end and `isolation: host`, of running agents, open documents and .adf files in tracked folders. Agent files that could not be read are named in `unchecked`. Names from agent files have control and invisible characters replaced; `details` has them written out and nothing shortened, without environment values whose name looks like a secret. `environment=true` adds all values. A WebSocket URL is shown without credentials, query and fragment.
+Every declared stream binding with a `process` end and `isolation: host`, of running agents, open documents and .adf files in tracked folders. Agent files that could not be read are named in `unchecked`. Damaged entries of any kind are listed with `unreadable`. Names from agent files have control and invisible characters replaced; `details` has them written out and nothing shortened, without environment values whose name looks like a secret. `environment=true` adds all values. A WebSocket URL is shown without credentials, query and fragment.
 
 Operation `listHostBindings` · bearer token
 
@@ -13594,6 +13594,7 @@ Example 200 (`application/json`):
       "agentName": "string",
       "filePath": "string",
       "bindingId": "string",
+      "unreadable": true,
       "allowed": true,
       "changed": true,
       "requested": true,
@@ -13675,6 +13676,7 @@ Example 200 (`application/json`):
     "agentName": "string",
     "filePath": "string",
     "bindingId": "string",
+    "unreadable": true,
     "allowed": true,
     "changed": true,
     "requested": true,
@@ -23698,7 +23700,8 @@ Only the id and the public DID; the private key stays in the daemon
 | `agentId` | string | yes |  |
 | `agentName` | string | yes |  |
 | `filePath` | string | yes |  |
-| `bindingId` | string | yes |  |
+| `bindingId` | string | yes | The id in the agent file; for an unreadable entry without one, its place in the list |
+| `unreadable` | boolean |  | Only when true: the entry is damaged, `reason` says how. It never runs and cannot be allowed |
 | `allowed` | boolean | yes | The owner allowed exactly this binding on this computer |
 | `changed` | boolean | yes | It was allowed, and its content changed after that: off until it is allowed again |
 | `requested` | boolean | yes | The agent's `stream_bind.host_process_bind`; without it nothing runs |

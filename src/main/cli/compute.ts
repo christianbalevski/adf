@@ -410,15 +410,20 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     return agent ?? named[0]
   }
 
-  /** A closed file is opened for this command only. */
+  /**
+   * Runs `work` with the agent's file held open by this command. Also when it is
+   * open already: whoever has it open can close it, and a running agent can stop,
+   * between the inventory and the requests of `work`.
+   */
   async function withAgent<T>(key: string, work: (id: string) => Promise<T>): Promise<T> {
     const agent = pickAgent(key)
-    if (!agent?.closed) return work(agent?.id ?? key)
+    if (!agent?.filePath) return work(agent?.id ?? key)
     const { sessionId } = await call<{ sessionId: string }>('POST', '/client/sessions', { client: 'adf compute', version: '1' })
     const session = '/client/sessions/' + encodeURIComponent(sessionId)
     try {
       const held = await call<{ agentId: string; needsPassword?: boolean }>('POST', session + '/documents', { filePath: agent.filePath })
-      if (held.agentId !== agent.id || held.needsPassword) throw new Error('Open and unlock this agent in Studio first.')
+      // A running agent works without its file password.
+      if (held.agentId !== agent.id || (held.needsPassword && agent.closed)) throw new Error('Open and unlock this agent in Studio first.')
       return await work(agent.id)
     } finally {
       // Only tidies up: the daemon closes the file when the session ends or

@@ -6,6 +6,8 @@ export interface HostBindingRow {
   agentName: string
   filePath: string
   bindingId: string
+  /** The entry is damaged: `reason` says how. It never runs and cannot be allowed. `bindingId` is its place in the list when it has no id. */
+  unreadable?: true
   /** The owner's switch is on for the binding as it is now. */
   allowed: boolean
   /** It was on, and the binding changed since: off again. */

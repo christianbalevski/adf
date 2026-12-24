@@ -8,6 +8,7 @@ import { readRuntimeState } from '../../src/main/tui/views/runtime/state'
 import type { TuiState } from '../../src/main/tui/state/types'
 import type { HostBindingRow } from '../../src/shared/types/host-bindings.types'
 import { approvalText, approvalView, wrapText } from '../../src/shared/utils/approval-text'
+import { withoutSecretEnv } from '../../src/shared/utils/host-stream-bindings'
 
 const row: HostBindingRow = {
   agentId: 'id-1', agentName: 'agent', filePath: '/a/agent.adf', bindingId: 'pipe', allowed: false, changed: false, requested: true, status: 'waiting',
@@ -57,6 +58,8 @@ describe('the text of a host process', () => {
     ])
     expect(JSON.stringify(rows)).not.toContain('s3cret')
     expect(JSON.stringify(rows)).toContain('(hidden, 6 characters)')
+    // The daemon sends the arguments with the value hidden already.
+    expect(JSON.stringify(approvalView({ tool: 'stream_bind', args: withoutSecretEnv(args), meta: meta() }).rows)).toContain('(hidden, 6 characters)')
     expect({ cut, complete }).toEqual({ cut: false, complete: true })
     // Another question can hold a line break of the agent.
     expect(approvalView({ tool: 'stream_bind', args, meta: meta('config_lock') }).rows[1]).toEqual({ indent: 0, text: 'Tool: stream_bind' })

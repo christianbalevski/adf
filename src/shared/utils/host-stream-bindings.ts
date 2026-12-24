@@ -2,6 +2,7 @@ import type {
   AgentConfig,
   BindOptions,
   StreamBindEndpoint,
+  StreamBindingDeclaration,
   WsConnectionConfig,
 } from '../types/adf-v02.types'
 import { isCodeLoadingEnv, isSecretEnv } from './mcp-host-env'
@@ -78,12 +79,102 @@ export interface HostBindingDetail {
 
 type ProcessEndpoint = Extract<StreamBindEndpoint, { kind: 'process' }>
 
+/** Above these an agent file's bindings are not used: they are read at every check. */
+const MAX_BINDINGS = 1000
+const MAX_BINDING_CHARACTERS = 100_000
+
+const plainObject = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+const quoted = (value: unknown): string => quoteArgument(typeof value === 'string' ? value.slice(0, 100) : typeof value)
+
+/** Why one side of a binding cannot be used, or null. An agent file can hold anything. */
+export function endpointProblem(endpoint: unknown, side: 'a' | 'b' = 'a'): string | null {
+  if (!plainObject(endpoint)) return 'It must be an object with a kind.'
+  const { kind, isolation, image, command, env, cwd, filter } = endpoint
+  if (kind === 'ws') return typeof endpoint.connection_id === 'string' && endpoint.connection_id ? null : 'Its connection_id must be a text.'
+  if (kind === 'tcp') {
+    if (typeof endpoint.host !== 'string' || !endpoint.host) return 'Its host must be a text.'
+    return Number.isInteger(endpoint.port) && (endpoint.port as number) >= 1 && (endpoint.port as number) <= 65535 ? null : 'Its port must be a number from 1 to 65535.'
+  }
+  if (kind === 'umbilical') {
+    if (side === 'b') return 'umbilical can only be read, so it can only be side a.'
+    return filter === undefined || (plainObject(filter) && (filter.event_types === undefined || texts(filter.event_types))) ? null : 'Its filter must be an object, with event_types as a list of texts.'
+  }
+  if (kind !== 'process') return `Its kind is ${quoted(kind)}. It must be process, tcp, ws or umbilical.`
+  if (isolation !== 'host' && isolation !== 'container_shared' && isolation !== 'container_isolated') {
+    return `Its isolation is ${quoted(isolation)}. It must be host, container_shared or container_isolated.`
+  }
+  if (!texts(command) || !command[0]) return 'Its command must be a list of texts that begins with a program.'
+  if (cwd !== undefined && typeof cwd !== 'string') return 'Its cwd must be a text.'
+  if (isolation === 'container_isolated' && (typeof image !== 'string' || !image)) return 'Its image must be a text.'
+  if (env !== undefined && !(plainObject(env) && Object.values(env).every(value => ['string', 'number', 'boolean'].includes(typeof value)))) return 'Its env must be an object of texts.'
+  const parts = [...command, cwd ?? '', ...Object.entries(env ?? {}).flat()]
+  return parts.some(part => String(part).includes('\0')) ? 'It has a NUL character, so it cannot be started.' : null
+}
+
+function texts(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every(part => typeof part === 'string')
+}
+
+/** Why a request cannot be opened as it is written, or null. */
+export function requestProblem(request: unknown): string | null {
+  if (!plainObject(request)) return 'It is not an object.'
+  for (const side of ['a', 'b'] as const) {
+    const problem = request[side] === undefined ? 'It is missing.' : endpointProblem(request[side], side)
+    if (problem) return `Side ${side}: ${problem}`
+  }
+  const { options } = request
+  if (options !== undefined && options !== null) {
+    if (!plainObject(options)) return 'Its options must be an object.'
+    for (const [name, preset] of Object.entries(STREAM_BIND_DEFAULTS)) {
+      if (options[name] !== undefined && typeof options[name] !== typeof preset) return `Its option ${name} must be a ${typeof preset}.`
+    }
+  }
+  try {
+    if (stableJson(request).length > MAX_BINDING_CHARACTERS) return `It is longer than ${MAX_BINDING_CHARACTERS} characters.`
+  } catch {
+    return 'It is nested too deeply.'
+  }
+  return null
+}
+
+/** An entry that is not used, and why. `name` is its id, or its place when it has none. */
+export interface DamagedBinding {
+  index: number
+  name: string
+  problem: string
+}
+
+export interface StreamBindingEntries {
+  usable: StreamBindingDeclaration[]
+  damaged: DamagedBinding[]
+  /** Why none of them is used. */
+  refused?: string
+}
+
+/** A file's `stream_bindings`: the entries that can be used, as they are in it, and why each other one is not. */
+export function readStreamBindings(value: unknown): StreamBindingEntries {
+  const entries: StreamBindingEntries = { usable: [], damaged: [] }
+  if (value === undefined || value === null) return entries
+  if (!Array.isArray(value)) return { ...entries, refused: 'Its stream_bindings is not a list, so none is used.' }
+  if (value.length > MAX_BINDINGS) return { ...entries, refused: `It has ${value.length} stream bindings. With more than ${MAX_BINDINGS}, none is used.` }
+  const ids = new Set<string>()
+  value.forEach((entry: unknown, i) => {
+    const id = plainObject(entry) && typeof entry.id === 'string' ? entry.id : ''
+    const problem = ids.has(id) ? 'An entry before it has the same id. Only that one is used.'
+      : requestProblem(entry) ?? (id ? null : 'It has no id.')
+    if (id) ids.add(id)
+    if (problem) entries.damaged.push({ index: i, name: id.slice(0, 200) || `Entry ${i + 1}`, problem })
+    else entries.usable.push(entry as StreamBindingDeclaration)
+  })
+  return entries
+}
+
 export function isHostProcess(endpoint: StreamBindEndpoint | undefined): endpoint is ProcessEndpoint & { isolation: 'host' } {
   return endpoint?.kind === 'process' && endpoint.isolation === 'host'
 }
 
-export function usesHostProcess(request: Pick<StreamBindRequest, 'a' | 'b'>): boolean {
-  return isHostProcess(request.a) || isHostProcess(request.b)
+export function usesHostProcess(request: Pick<StreamBindRequest, 'a' | 'b'> | null | undefined): boolean {
+  return isHostProcess(request?.a) || isHostProcess(request?.b)
 }
 
 /**
@@ -106,7 +197,7 @@ export function resolveStreamWs(
 ): StreamWsTarget | null {
   if (live) return live
   const config = Array.isArray(configured) ? configured.find(c => c?.id === connectionId) : undefined
-  return config && typeof config.url === 'string' ? { direction: 'outbound', url: config.url, did: config.did ?? null } : null
+  return config && typeof config.url === 'string' ? { direction: 'outbound', url: config.url, did: typeof config.did === 'string' ? config.did : null } : null
 }
 
 /** The real paths a host process is started with. */
@@ -131,6 +222,8 @@ export interface PinnedHostBinding {
  * paths and looks nothing up again.
  */
 export function pinHostBinding(request: StreamBindRequest, context: HostBindingContext): PinnedHostBinding | { error: string } {
+  const problem = requestProblem(request)
+  if (problem) return { error: problem }
   const ends: unknown[] = []
   const programs = new Map<StreamBindEndpoint, HostStart>()
   for (const endpoint of [request.a, request.b]) {
@@ -228,24 +321,29 @@ export function listHostBindings(
     resolveFolder: cwd => cwd ?? '.',
   },
 ): HostBindingListing[] {
-  const seen = new Set<string>()
-  const listed: HostBindingListing[] = []
-  for (const declaration of Array.isArray(config.stream_bindings) ? config.stream_bindings : []) {
-    // Repeated ids: the runtime opens the first one only.
-    if (!declaration || typeof declaration.id !== 'string' || seen.has(declaration.id)) continue
-    seen.add(declaration.id)
-    if (!isWellFormed(declaration.a) || !isWellFormed(declaration.b) || !usesHostProcess(declaration)) continue
-    const { a, b, bidirectional, reconnect, options } = declaration
-    const request = { a, b, bidirectional, reconnect, options }
-    listed.push({ id: declaration.id, request, details: describeHostBinding(request, context) })
-  }
-  return listed
+  return readStreamBindings(config.stream_bindings).usable.filter(usesHostProcess).map((declaration) => {
+    const request = declaredRequest(declaration)
+    return { id: declaration.id, request, details: describeHostBinding(request, context) }
+  })
 }
+
+/** What a declaration opens. */
+export function declaredRequest({ a, b, bidirectional, reconnect, options }: StreamBindingDeclaration): StreamBindRequest {
+  return { a, b, bidirectional, reconnect, options }
+}
+
+/** In place of a secret value. A value that was replaced before stays as it is, so the number is that of the value. */
+export function hiddenValue(value: unknown): string {
+  const text = String(value)
+  return isHiddenValue(text) ? text : `(hidden, ${[...text].length} characters)`
+}
+
+export const isHiddenValue = (text: string): boolean => /^\(hidden, \d+ characters\)$/.test(text)
 
 /** JSON.stringify replacer: in `env` objects, values whose name looks like a secret are hidden. */
 export function hideSecretEnv(key: string, value: unknown): unknown {
   return key === 'env' && value && typeof value === 'object'
-    ? Object.fromEntries(Object.entries(value).map(([name, v]) => [name, isSecretEnv(name) ? `(hidden, ${[...String(v)].length} characters)` : v]))
+    ? Object.fromEntries(Object.entries(value).map(([name, v]) => [name, isSecretEnv(name) ? hiddenValue(v) : v]))
     : value
 }
 
@@ -329,20 +427,6 @@ function isBidirectional(request: StreamBindRequest): boolean {
 
 function definedOnly(options: BindOptions | undefined): Partial<BindOptions> {
   return Object.fromEntries(Object.entries(options ?? {}).filter(([, value]) => value !== undefined))
-}
-
-/** A file read without schema validation can hold anything. */
-function isWellFormed(endpoint: unknown): endpoint is StreamBindEndpoint {
-  if (!endpoint || typeof endpoint !== 'object') return false
-  const e = endpoint as Record<string, unknown>
-  if (e.kind === 'ws') return typeof e.connection_id === 'string'
-  if (e.kind === 'tcp') return typeof e.host === 'string' && typeof e.port === 'number'
-  if (e.kind === 'umbilical') return true
-  if (e.kind !== 'process') return false
-  const env = e.env
-  return Array.isArray(e.command) && e.command.every(part => typeof part === 'string')
-    && (e.cwd === undefined || typeof e.cwd === 'string')
-    && (env === undefined || (!!env && typeof env === 'object' && !Array.isArray(env)))
 }
 
 /** JSON with sorted keys and no undefined fields. */

@@ -34,7 +34,7 @@ export function hostBindingStatus(row: HostBindingRow): string {
 
 /** Bindings that ask to run and wait for the owner. */
 export function waitingHostBindings(rows: HostBindingRow[]): HostBindingRow[] {
-  return rows.filter(row => row.requested && !row.allowed)
+  return rows.filter(row => row.requested && !row.allowed && !row.unreadable)
 }
 
 function useHostBindings(api: HostBindingsApi | undefined, agent: string | undefined, everyMs: number, enabled = true) {
@@ -73,7 +73,7 @@ function EnvironmentValues({ row, api }: { row: HostBindingRow; api: HostBinding
   const [error, setError] = useState<string | null>(null)
   const show = async (): Promise<void> => {
     try {
-      const found = (await api.listHostBindings({ agent: row.filePath, environment: true })).bindings.find(r => r.bindingId === row.bindingId)
+      const found = (await api.listHostBindings({ agent: row.filePath, environment: true })).bindings.find(r => r.bindingId === row.bindingId && !r.unreadable)
       setValues(found ? { revision: found.revision, details: found.environment ?? [] } : null)
       setError(found ? null : 'The binding is not there now.')
     } catch (err) {
@@ -93,8 +93,32 @@ function EnvironmentValues({ row, api }: { row: HostBindingRow; api: HostBinding
   )
 }
 
+/** Another agent file has the same name or id, so only the path tells them apart: a copy keeps both. */
+export function needsPath(row: HostBindingRow, rows: HostBindingRow[]): boolean {
+  return rows.some(other => other.filePath !== row.filePath && (other.agentId === row.agentId || cleanText(other.agentName) === cleanText(row.agentName)))
+}
+
+function BindingName({ row, path }: { row: HostBindingRow; path?: boolean }) {
+  return (
+    <div className="break-all" title={cleanText(row.filePath)}>
+      <strong className="font-semibold">{cleanText(row.agentName)}</strong> · <span className="font-mono">{cleanText(row.bindingId)}</span>
+      {path && <div dir="ltr" className="font-mono text-[var(--adf-ui-text-muted)]">{cleanText(row.filePath)}</div>}
+    </div>
+  )
+}
+
+/** An entry of an agent file that cannot be used: there is nothing to allow. */
+function UnreadableBinding({ row, named, path }: { row: HostBindingRow; named?: boolean; path?: boolean }) {
+  return (
+    <div className="space-y-1 text-xs text-[var(--adf-ui-text)]">
+      {named && <BindingName row={row} path={path} />}
+      <p className="break-words text-[var(--adf-ui-warning)]">Not readable, so it never runs: {cleanText(row.reason ?? '')}</p>
+    </div>
+  )
+}
+
 /** One binding: its switch, and in full what it runs and where the data goes. */
-export function HostBindingItem({ row, api, onChanged, named }: { row: HostBindingRow; api: HostBindingsApi; onChanged: () => void; named?: boolean }) {
+export function HostBindingItem({ row, api, onChanged, named, path }: { row: HostBindingRow; api: HostBindingsApi; onChanged: () => void; named?: boolean; path?: boolean }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const shown = useWholeOnScreen()
@@ -115,18 +139,14 @@ export function HostBindingItem({ row, api, onChanged, named }: { row: HostBindi
     if (shown.now() || await confirm({
       title: 'Allow on this computer',
       body: 'This program runs on the computer of the runtime, with your permissions.',
-      hostCommands: [`Agent: ${cleanText(row.agentName)}`, `Binding: ${cleanText(row.bindingId)}`, ...hostBindingView(row.details).rows.map((r) => r.text)],
+      hostCommands: [`Agent: ${cleanText(row.agentName)}`, ...(path ? [`File: ${cleanText(row.filePath)}`] : []), `Binding: ${cleanText(row.bindingId)}`, ...hostBindingView(row.details).rows.map((r) => r.text)],
       confirmLabel: 'Allow',
       danger: true,
     })) await change(true)
   }
   return (
     <div className="space-y-1 text-xs text-[var(--adf-ui-text)]">
-      {named && (
-        <div className="break-all" title={cleanText(row.filePath)}>
-          <strong className="font-semibold">{cleanText(row.agentName)}</strong> · <span className="font-mono">{cleanText(row.bindingId)}</span>
-        </div>
-      )}
+      {named && <BindingName row={row} path={path} />}
       <div ref={shown.ref}><Details details={row.details} /></div>
       {row.details.some(detail => detail.label.startsWith('Environment')) && <EnvironmentValues row={row} api={api} />}
       <label className="flex items-center gap-2">
@@ -152,7 +172,7 @@ export function HostBindingToggle({ binding, filePath, api }: { binding: StreamB
   const { rows, unchecked, error: failed, load } = useHostBindings(api, filePath ?? undefined, POLL_MS, host && !!filePath)
   if (!host) return null
   const error = failed ?? unchecked[0]?.reason
-  const row = rows?.find(r => r.bindingId === binding.id)
+  const row = rows?.find(r => r.bindingId === binding.id && !r.unreadable)
   return (
     <div className="border-t border-neutral-200 pt-1.5 dark:border-neutral-700">
       {row && api
@@ -175,7 +195,9 @@ export function HostBindingsSettings() {
     <SettingsGroup title="Host bindings" description="Stream bindings that run a program directly on this computer. Each one is off until you allow it, and off again when it changes.">
       <div className="space-y-4 px-4 pb-4">
         {error && <p role="alert" className="break-words text-xs text-[var(--adf-ui-danger)]">{error}</p>}
-        {(rows ?? []).map(row => <HostBindingItem key={JSON.stringify([row.filePath, row.bindingId])} named row={row} api={api} onChanged={() => { void load() }} />)}
+        {(rows ?? []).map((row, i, all) => row.unreadable
+          ? <UnreadableBinding key={JSON.stringify([row.filePath, 'not readable', i])} named path={needsPath(row, all)} row={row} />
+          : <HostBindingItem key={JSON.stringify([row.filePath, row.bindingId])} named path={needsPath(row, all)} row={row} api={api} onChanged={() => { void load() }} />)}
         {unchecked.length > 0 && (
           <div className="text-xs text-[var(--adf-ui-text)]">
             <p>These agent files could not be checked:</p>

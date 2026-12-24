@@ -16242,7 +16242,7 @@
           "Compute"
         ],
         "summary": "List stream bindings that run a program on this computer",
-        "description": "Every declared stream binding with a `process` end and `isolation: host`, of running agents, open documents and .adf files in tracked folders. Agent files that could not be read are named in `unchecked`. Names from agent files have control and invisible characters replaced; `details` has them written out and nothing shortened, without environment values whose name looks like a secret. `environment=true` adds all values. A WebSocket URL is shown without credentials, query and fragment.",
+        "description": "Every declared stream binding with a `process` end and `isolation: host`, of running agents, open documents and .adf files in tracked folders. Agent files that could not be read are named in `unchecked`. Damaged entries of any kind are listed with `unreadable`. Names from agent files have control and invisible characters replaced; `details` has them written out and nothing shortened, without environment values whose name looks like a secret. `environment=true` adds all values. A WebSocket URL is shown without credentials, query and fragment.",
         "operationId": "listHostBindings",
         "parameters": [
           {
@@ -31273,7 +31273,12 @@
             "type": "string"
           },
           "bindingId": {
-            "type": "string"
+            "type": "string",
+            "description": "The id in the agent file; for an unreadable entry without one, its place in the list"
+          },
+          "unreadable": {
+            "type": "boolean",
+            "description": "Only when true: the entry is damaged, `reason` says how. It never runs and cannot be allowed"
           },
           "allowed": {
             "type": "boolean",

@@ -14,7 +14,7 @@ import { HostApprovalRequiredError, StreamBindingManager } from '../../../src/ma
 import { hostBindingContext } from '../../../src/main/services/host-binding-files'
 import { HOST_BINDING_GRANTS_KEY, HostBindingGrants, type HostBindingSettings } from '../../../src/main/services/host-binding-grants'
 import {
-  describeHostBinding, hostBindingEnvironment, listHostBindings, pinHostBinding, quoteArgument, resolveStreamWs, WARNING, withoutSecretEnv,
+  describeHostBinding, hostBindingEnvironment, listHostBindings, pinHostBinding, quoteArgument, readStreamBindings, resolveStreamWs, WARNING, withoutSecretEnv,
   type HostBindingContext, type HostProcessFacts, type StreamBindRequest,
 } from '../../../src/shared/utils/host-stream-bindings'
 import type { StreamBindingDeclaration, StreamBindConfig, WsConnectionConfig } from '../../../src/shared/types/adf-v02.types'
@@ -105,6 +105,30 @@ describe('a declared host binding', () => {
     await ended(pid)
     await vi.waitFor(() => expect(agent.status()).toMatchObject({ status: 'pending' }))
     expect(agent.logs.filter(l => l.startsWith('binding.waiting_for_owner')).length).toBeGreaterThan(1)
+  })
+
+  it('starts next to entries that are damaged, also when a save brings them', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const damaged = [null, { id: 'bare' }, { ...declared('odd', marker('odd')), b: { kind: 'nonsense' } }, declared('pipe', marker('second'))] as never[]
+    const agent = start([...damaged.slice(0, 3), declared(), damaged[3]])
+    agent.allow()
+    await started()
+    expect(agent.manager.bindingsSummary().map(b => b.declaration_id)).toEqual(['pipe'])
+    const said = () => agent.logs.filter(l => l.startsWith('binding.not_readable'))
+    expect(said()).toHaveLength(1)
+    for (const part of ['"Entry 1"', '"bare": Side a: It is missing.', 'Its kind is nonsense.', 'same id']) expect(said()[0]).toContain(part)
+    const next = [...damaged.slice(0, 3), declared(), damaged[3]]
+    agent.manager.applyConfig(WANTS, next)
+    expect(said()).toHaveLength(1)
+    agent.manager.applyConfig(WANTS, [declared()])
+    await vi.waitFor(() => expect(agent.status()?.status).toBe('active'))
+    // A damaged version of it ends it.
+    agent.manager.applyConfig(WANTS, [{ ...declared(), b: { kind: 'nonsense' } }])
+    await vi.waitFor(() => expect(agent.manager.bindingsSummary()).toEqual([]))
+    expect(said()).toHaveLength(2)
+    for (const huge of [Array(1001).fill(declared()), 'text']) agent.manager.applyConfig(WANTS, huge)
+    expect(agent.manager.bindingsSummary()).toEqual([])
+    expect(ran(marker('second')) || ran(marker('odd'))).toBe(false)
   })
 
   it('needs the agent to want host bindings as well', async () => {
@@ -559,6 +583,20 @@ describe('what is shown', () => {
   it('lists a config that was never validated without failing', () => {
     const config = { stream_bindings: [null, { id: 'x' }, { id: 'y', a: { kind: 'process', isolation: 'host', command: 'rm' }, b: {} }, declared('ok'), declared('ok')] }
     expect(listHostBindings(config as never).map(b => b.id)).toEqual(['ok'])
+    let nested: unknown = []
+    for (let i = 0; i < 40_000; i++) nested = [nested]
+    const deep = { ...declared('deep'), extra: nested }
+    expect(readStreamBindings([deep, declared('ok')])).toMatchObject({ usable: [{ id: 'ok' }], damaged: [{ name: 'deep' }] })
+    expect(pinHostBinding(deep, hostBindingContext({ agentId: 'a', filePath: join(dir, 'a.adf') }, () => null))).toHaveProperty('error')
+  })
+
+  it('has the length of a secret value, also when it is hidden twice', () => {
+    for (const secret of ['hunter2-abc', 'a"b\\c\n\u202e\u{1f600}23456'.slice(0, 12)]) {
+      const input = { a: { kind: 'process', env: { API_KEY: secret } } }
+      const once = withoutSecretEnv(input)
+      expect(once).toEqual({ a: { kind: 'process', env: { API_KEY: '(hidden, 11 characters)' } } })
+      expect(withoutSecretEnv(once)).toEqual(once)
+    }
   })
 })
 

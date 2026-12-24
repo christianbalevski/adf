@@ -23,8 +23,11 @@ import type { ProtectionDenial } from '../../shared/types/tool.types'
 import {
   commandText,
   describeHostBinding,
+  declaredRequest,
   isHostProcess,
   pinHostBinding,
+  readStreamBindings,
+  requestProblem,
   resolveStreamWs,
   STREAM_BIND_DEFAULTS as DEFAULT_OPTIONS,
   usesHostProcess,
@@ -166,6 +169,9 @@ const QUESTION_REVEAL = 'shown by adf task AGENT TASK --json'
 const MATERIALIZE_BASE_RETRY_MS = 1000
 const MATERIALIZE_MAX_RETRY_MS = 60_000
 
+/** Declarations that cannot be used, named in one log entry. */
+const MAX_PROBLEMS_LOGGED = 20
+
 /** Process stderr is drained into agent logs, bounded by these. */
 const STDERR_MAX_LINE_CHARS = 1000
 const STDERR_MAX_BUFFERED_LINES = 50
@@ -177,6 +183,7 @@ export class StreamBindingManager {
   private pendingDeclarations = new Map<string, PendingDeclarativeBinding>()
   private declarations = new Map<string, StreamBindingDeclaration>()
   private stopped = false
+  private problemsSaid = ''
   /** By endpoint object: each bind and each pending declaration has its own. */
   private readonly hostRequests = new WeakMap<StreamBindEndpoint, HostRequest>()
   /** ProtectionDenial.request → the exact content the owner is asked about. Used once; gone after a restart. */
@@ -220,6 +227,8 @@ export class StreamBindingManager {
   }): Promise<{ binding_id: string }> {
     // Its own copy: what is checked is what is opened.
     input = { ...input, a: structuredClone(input.a), b: structuredClone(input.b), options: { ...input.options } }
+    const problem = requestProblem({ a: input.a, b: input.b, options: input.options })
+    if (problem) throw new Error(`This stream binding cannot be opened. ${problem}`)
     if (usesHostProcess(input)) this.checkHostRequest(input)
     if (input.b.kind === 'umbilical') {
       throw new Error('umbilical endpoints are read-only and cannot appear as b')
@@ -363,7 +372,11 @@ export class StreamBindingManager {
       clearTimeout(pending.retryTimer)
       pending.retryTimer = undefined
     }
-    if (pending) pending.waitLogged = !on
+    if (pending) {
+      pending.waitLogged = !on
+      // Why it waited until now is not why it waits after this.
+      pending.last_error = undefined
+    }
     this.scheduleMaterialization(declaration, 0, false)
   }
 
@@ -434,9 +447,26 @@ export class StreamBindingManager {
     return [...active, ...pending]
   }
 
-  loadDeclarations(declarations: StreamBindingDeclaration[]): void {
-    // Repeated ids: the first one wins, as at start.
-    declarations = declarations.filter((d, i, all) => all.findIndex(x => x.id === d.id) === i)
+  loadDeclarations(declared: unknown): void {
+    this.load(this.readDeclarations(declared))
+  }
+
+  /** The declarations that can be used. The others are not opened, and the agent's log says why, once. */
+  private readDeclarations(declared: unknown): StreamBindingDeclaration[] {
+    const { usable, damaged, refused } = readStreamBindings(declared)
+    const problems = refused ? [refused] : damaged.map(({ name, problem }) => `"${cleanText(name)}": ${problem}`)
+    const said = problems.join('\n')
+    if (said !== this.problemsSaid) {
+      this.problemsSaid = said
+      if (problems.length > 0) {
+        const more = problems.length > MAX_PROBLEMS_LOGGED ? `\n${problems.length - MAX_PROBLEMS_LOGGED} more` : ''
+        this.logEvent('binding.not_readable', { count: problems.length }, 'warn', `Stream bindings that cannot be used:\n${problems.slice(0, MAX_PROBLEMS_LOGGED).join('\n')}${more}`)
+      }
+    }
+    return usable
+  }
+
+  private load(declarations: StreamBindingDeclaration[]): void {
     this.hostGate?.keepOnly(declarations.filter(usesHostProcess).map(d => d.id))
     const nextIds = new Set(declarations.map(declaration => declaration.id))
     for (const [id, pending] of this.pendingDeclarations) {
@@ -472,8 +502,9 @@ export class StreamBindingManager {
    * Apply a saved config. A stream stays open only while the new config would
    * let it be opened again; a declaration equal in meaning is left untouched.
    */
-  applyConfig(streamBind: StreamBindConfig | undefined, declarations: StreamBindingDeclaration[]): void {
+  applyConfig(streamBind: StreamBindConfig | undefined, declared: unknown): void {
     if (this.stopped) return
+    const declarations = this.readDeclarations(declared)
     const refusedBefore = new Set(Array.from(this.pendingDeclarations.values())
       .filter(p => this.refusal(p.declaration.a, p.declaration.b))
       .map(p => p.declaration.id))
@@ -517,7 +548,7 @@ export class StreamBindingManager {
       }
     }
 
-    this.loadDeclarations(next)
+    this.load(next)
     this.closeDeniedOpenings()
     // Every save is compared, also one that is taken back before anything opens.
     for (const declaration of this.declarations.values()) if (usesHostProcess(declaration)) this.waitsForOwner(declaration)
@@ -773,8 +804,7 @@ export class StreamBindingManager {
       pending.declaration = declaration
     }
     if (usesHostProcess(declaration)) {
-      const { a, b, bidirectional, reconnect, options } = declaration
-      this.trackHostRequest({ request: { a, b, bidirectional, reconnect, options }, declarationId: declaration.id })
+      this.trackHostRequest({ request: declaredRequest(declaration), declarationId: declaration.id })
     }
     if (emitPending && !pending.pendingEmitted) {
       pending.pendingEmitted = true

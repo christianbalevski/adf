@@ -263,7 +263,7 @@ export function reviewLines(raw: AgentConfigSummary, width: number): Line[] {
   cap('Tools', notable.length ? `${enabledTools.length} enabled: ${notable.map(t => t.name).join(', ')}` : `${enabledTools.length} enabled`, notable.length > 0)
   cap('MCP', summary.mcpServers.map(s => `${s.name} (${mcpServerNote(s)})`).join(', '), summary.mcpServers.some(s => mcpServerPlace(s) === 'host'))
   const commands = hostCommandTexts(summary)
-  if (commands.length) lines.push([seg('! Programs of this file on this computer:', 'warn')])
+  if (commands.length) lines.push([seg('! Programs of this file for this computer:', 'warn')])
   commands.flatMap(text => wrap(text, w - 4)).forEach(l => lines.push([seg(`    ${l}`, 'warn')]))
   cap('Triggers', summary.triggers.filter(t => t.enabled).map(t => t.type).join(', '))
   if (summary.codeExecution) cap('Code', 'Code execution enabled', true)

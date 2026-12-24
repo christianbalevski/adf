@@ -148,8 +148,8 @@ describe('compute access in the review', () => {
       { name: 'web', transport: 'http', url: 'https://x.test', run_location: 'host' },
     ] as unknown as McpServerConfig[]
     const bindings = [
-      { id: 'tail', a: { kind: 'process', isolation: 'host', command: ['tail', '-f', '/var/log/x'], cwd: '/srv', env: { LD_PRELOAD: '/tmp/x.so', DB_PASSWORD: 'secret-2' } }, b: { kind: 'umbilical' } },
-      { id: 'in', a: { kind: 'process', isolation: 'container_shared', command: ['cat'] }, b: { kind: 'umbilical' } },
+      { id: 'tail', a: { kind: 'process', isolation: 'host', command: ['tail', '-f', '/var/log/x'], cwd: '/srv', env: { LD_PRELOAD: '/tmp/x.so', DB_PASSWORD: 'secret-2' } }, b: { kind: 'ws', connection_id: 'c' } },
+      { id: 'in', a: { kind: 'process', isolation: 'container_shared', command: ['cat'] }, b: { kind: 'ws', connection_id: 'c' } },
     ]
     const summary = (stream_bind?: object) => buildConfigSummary({ ...agent({ enabled: false, host_access: true }), mcp: { servers }, stream_bindings: bindings, stream_bind } as unknown as AgentConfig,
       identity, { compute: { ...HOST_ON, hostApproved: ['evil'] }, mcpServers: undefined })

@@ -141,6 +141,31 @@ describe('the list in Settings', () => {
     expect(mounted.find(n => n.props.type === 'checkbox')).toHaveLength(2)
   })
 
+  it('shows the path of agents that have the same name or id, also in the dialog', async () => {
+    textAt(700, 900)
+    const copy = { filePath: '/a/copy/agent.adf' }
+    vi.stubGlobal('window', { ...window, adfApi: api([row(), row(copy), row({ agentId: 'id-3', agentName: 'third', filePath: '/a/third.adf' })]) })
+    mounted = mount(<HostBindingsSettings />)
+    await settle()
+    for (const path of ['/a/agent.adf', '/a/copy/agent.adf']) expect(mounted.text()).toContain(path)
+    expect(mounted.text()).not.toContain('/a/third.adf')
+    await toggle(true)
+    expect(mounted.text()).toContain('File: /a/agent.adf')
+    expect(mounted.errors).toEqual([])
+  })
+
+  it('names an entry that is damaged, with no switch', async () => {
+    const damaged = { unreadable: true as const, details: [], revision: null, reason: 'Side b: Its kind is non\u202esense.' }
+    const rows = [row(), row({ ...damaged }), row({ ...damaged, bindingId: 'Entry 3' })]
+    vi.stubGlobal('window', { ...window, adfApi: api(rows) })
+    mounted = mount(<HostBindingsSettings />)
+    await settle()
+    expect(mounted.text()).toContain('Entry 3')
+    expect(mounted.text()).toContain('Not readable, so it never runs: Side b: Its kind is non\ufffdsense.')
+    expect(mounted.find(n => n.props.type === 'checkbox')).toHaveLength(1)
+    expect(waitingHostBindings(rows)).toHaveLength(1)
+  })
+
   it('names the agent files that could not be checked', async () => {
     const runtime = api([])
     runtime.state.unchecked = [{ filePath: '/a/bro\u202eken.adf', reason: 'file is not a database' }]

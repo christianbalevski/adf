@@ -23,7 +23,7 @@ import { reportFailure } from '../stores/failure-notices.store'
 const chains = new Map<string, Promise<unknown>>()
 /** Per file: base revision → what this window's save over it produced. */
 const produced = new Map<string, Map<number | undefined, { revision?: number; content: string }>>()
-const ownerKey = (view: AgentView): string => JSON.stringify([view.runtimeId, view.filePath, view.viewGeneration])
+const ownerKey = (view: AgentView): string => JSON.stringify([view.runtimeId, view.viewGeneration])
 
 /** The base of a save of `path` scheduled now. */
 export function captureSaveBase(path: string): SaveBase {

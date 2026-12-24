@@ -37,10 +37,13 @@ const STATUS: Record<HostBindingRow['status'], string> = {
 
 /** One binding in full: nothing is shortened, agent text is escaped, and the rest of a line wider than `columns` is indented more. */
 export function formatHostBinding(row: HostBindingRow, columns = Infinity): string {
-  const state = row.allowed ? 'on' : row.changed ? 'off, it changed after you switched it on' : 'off'
-  const { rows } = hostBindingView([
+  const place = [
     { label: 'Agent', value: `${cleanText(row.agentName)} (${cleanText(row.agentId)})` },
     { label: 'File', value: cleanText(row.filePath) },
+  ]
+  const state = row.allowed ? 'on' : row.changed ? 'off, it changed after you switched it on' : 'off'
+  const { rows } = hostBindingView(row.unreadable ? [...place, { label: 'Not readable', value: cleanText(row.reason ?? '') }] : [
+    ...place,
     ...row.details,
     ...(row.environment ?? []).map(d => ({ label: `Environment ${d.label}`, value: d.value })),
     { label: 'Allowed on this computer', value: state },
@@ -52,13 +55,14 @@ export function formatHostBinding(row: HostBindingRow, columns = Infinity): stri
 }
 
 export function formatHostBindings({ bindings: rows, unchecked }: HostBindingList, program = PROGRAM, columns = Infinity): string {
-  const off = rows.filter(r => !r.allowed).length
+  const readable = rows.filter(r => !r.unreadable)
+  const off = readable.filter(r => !r.allowed).length
   return [
     ...rows.map(row => formatHostBinding(row, columns)),
     ...(unchecked.length > 0 ? [['Could not be checked:', ...unchecked.map(u => `  ${cleanText(u.filePath)}: ${cleanText(u.reason)}`)].join('\n')] : []),
-    rows.length === 0
-      ? `No ${unchecked.length > 0 ? 'other ' : ''}agent has a stream binding that runs a program on this computer.`
-      : `${rows.length} host binding${rows.length === 1 ? '' : 's'}, ${off} off. Look at one before you allow it: ${program} on AGENT BINDING`,
+    readable.length === 0
+      ? `No ${unchecked.length + rows.length > 0 ? 'other ' : ''}agent has a stream binding that runs a program on this computer.`
+      : `${readable.length} host binding${readable.length === 1 ? '' : 's'}, ${off} off. Look at one before you allow it: ${program} on AGENT BINDING`,
   ].join('\n\n')
 }
 
@@ -136,7 +140,9 @@ async function findBinding(op: string, args: string[], revision: string | undefi
   if (!agent || bindingId === undefined || extra !== undefined) throw new Error(HOST_BINDINGS_HELP)
   const { bindings, unchecked } = await list(agent)
   if (unchecked.length > 0) throw new Error(`${cleanText(unchecked[0].filePath)} could not be checked: ${cleanText(unchecked[0].reason)}`)
-  const [row, ...others] = bindings.filter(r => r.bindingId === bindingId)
+  const named = bindings.filter(r => r.bindingId === bindingId)
+  const [row, ...others] = named.filter(r => !r.unreadable)
+  if (!row && named.length > 0) throw new Error(`"${cleanText(bindingId)}" is not readable, so it never runs and cannot be switched: ${cleanText(named[0].reason ?? '')}`)
   if (others.length > 0) throw new Error(`More than one host binding is called "${cleanText(bindingId)}" there. Nothing was changed. Name the agent file with its full path.`)
   if (!row) throw new Error(`Agent "${agent}" has no host binding "${bindingId}". List them with: adf host-bindings ${agent}`)
   return row

@@ -1,4 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
+import { useDraft } from '../../hooks/useDraft'
+import { agentIsSettled } from '../../utils/agent-view'
 import { Dialog } from '../common/Dialog'
 import { usePollWhenVisible } from '../../hooks/usePollWhenVisible'
 import { useAgentStore } from '../../stores/agent.store'
@@ -255,6 +257,7 @@ function TimerDialog({ open, onClose, onSaved, editTimer }: {
 
   const handleSubmit = async () => {
     setError('')
+    if (!agentIsSettled('Timer')) return
 
     setSaving(true)
     try {
@@ -610,6 +613,7 @@ export function AgentTimers() {
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editingTimer, setEditingTimer] = useState<Timer | undefined>()
   const [showExpired, setShowExpired] = useState(false)
+  useDraft(dialogOpen ? 'timer' : null)
   // The on_timer trigger gates every timer (trigger-evaluator): off, none fire.
   const blocked = useAgentStore((s) => timersBlocked(s.config))
   const gate = useGateFacts()

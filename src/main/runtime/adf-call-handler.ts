@@ -11,7 +11,7 @@ import type { LLMMessage, ContentBlock } from '../../shared/types/provider.types
 import { getTokenUsageService } from '../services/token-usage.service'
 import type { AdfCallResult } from './code-sandbox'
 import { asksOwner, withProtectionOverride, type ProtectionDenial } from '../../shared/types/tool.types'
-import { noteHostProgramRefusal } from './owner-refusals'
+import { noteHostProgramRefusal, ownerWrote } from './owner-refusals'
 import type { LlmCallEventData } from '../../shared/types/adf-event.types'
 import { callLlmWithMetadata, getAttachedLlmCallMetadata, toLlmCallEventData } from './llm-call-metadata'
 import { emitUmbilicalEvent } from './emit-umbilical'
@@ -908,7 +908,10 @@ export class AdfCallHandler {
       case 'deny': {
         const reason = input.reason ?? 'Denied'
         // The owner's no, or that of code the owner authorized to answer; not an agent that withdraws its own call.
-        if (byOwner || this.effectiveAuthorization()) noteHostProgramRefusal(this.config.id, protection, byOwner && !!input.reason?.trim())
+        const ownerText = byOwner && !!input.reason?.trim()
+        // An executor-managed one says so itself.
+        if (ownerText && !task.executor_managed) ownerWrote(this.config.id, 'feedback')
+        if (byOwner || this.effectiveAuthorization()) noteHostProgramRefusal(this.config.id, protection, ownerText)
         this.workspace.updateTaskStatus(input.task_id, 'denied', undefined, reason)
         // Executor-managed: signal the executor to reject. The reason rides
         // along as feedback so the agent sees WHY in the in-band tool error,

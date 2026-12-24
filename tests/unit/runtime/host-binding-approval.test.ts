@@ -232,6 +232,25 @@ describe('stream_bind with a host process, called in a turn', () => {
     expect((await adfCallHandler!.handleCall('stream_bind', bind('seven'))).error).toContain('The owner refused 3 requests')
   })
 
+  it('starts the count again at a no with a text to a call that runs as a task', async () => {
+    const { agent, workspace } = await build()
+    const { executor, adfCallHandler } = agent
+    const refuse = async (name: string) => {
+      const call = adfCallHandler!.handleCall('stream_bind', bind(name))
+      executor.resolveApproval((await question(executor)).requestId, false)
+      await call
+    }
+    await refuse('one')
+    await refuse('two')
+    const { result } = await adfCallHandler!.handleCall('stream_bind', { ...bind('three'), _async: true })
+    const { task_id } = JSON.parse(String(result)) as { task_id: string }
+    await vi.waitFor(() => expect(workspace.getTask(task_id)?.status).toBe('pending_approval'))
+    await adfCallHandler!.resolveTask({ task_id, action: 'deny', reason: 'use another folder' })
+    expect((await adfCallHandler!.handleCall('stream_bind', bind('three'))).error).toContain('The owner refused this exact request')
+    for (const name of ['four', 'five', 'six']) await refuse(name)
+    expect((await adfCallHandler!.handleCall('stream_bind', bind('seven'))).error).toContain('The owner refused 3 requests')
+  })
+
   it.each([
     ['another loop', () => createEvent({ type: 'chat', source: 'loop:other', data: { message: { seq: 0, role: 'user', content_json: [{ type: 'text', text: 'again' }], created_at: 1 } } } as never)],
     ['another agent', () => createEvent({ type: 'inbox', source: 'agent:agent-2', data: { message: { id: 'm1', from: 'agent-2', content: 'again', received_at: 1 } } } as never)],

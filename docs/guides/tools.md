@@ -312,7 +312,9 @@ A `process` endpoint with `isolation: host` runs a program directly on the compu
 - CLI: `adf host-bindings` lists them. `adf host-bindings on AGENT BINDING` shows one in full and prints the command that allows exactly that binding in that file, `adf host-bindings on AGENT BINDING REVISION --yes`; it switches nothing on itself and exits with 1. `adf host-bindings off AGENT BINDING` switches one off.
 - Terminal app: `/host-bindings` with the same arguments.
 
-AGENT is an id, a name or a full file path. When more than one agent file answers to an id or name, nothing is chosen: the files are listed and you name one by its path. An agent file that could not be read is listed as not checked. A device you paired with this runtime can change these switches too, like the other compute settings.
+AGENT is an id, a name or a full file path. When more than one agent file answers to an id or name, nothing is chosen: the files are listed and you name one by its path. An agent file that could not be read is listed as not checked, and so is one with more than 1000 stream bindings. Studio shows the file path when several agents have the same name or id. A device you paired with this runtime can change these switches too, like the other compute settings.
+
+An entry of `stream_bindings` that is damaged (no id, a missing end, an unknown kind, a field of the wrong type) is listed as not readable with the reason. It never runs and cannot be allowed, and the other entries work as before. When two entries have the same id, only the first one is used. The agent log names the entries that are not used.
 
 The switch covers exactly the binding you saw. A change to any of these switches it off, and you decide again:
 

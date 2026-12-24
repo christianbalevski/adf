@@ -24,6 +24,8 @@ function createBootHarness() {
     setWindowOpenHandler = () => {}
     isDestroyed = () => false
     isLoading = () => false
+    /** The page's answer to a quit (settleUnsavedEdits): nothing unsaved. */
+    executeJavaScript = async () => true
   }
   class FakeBrowserWindow {
     static getAllWindows = () => state.windows

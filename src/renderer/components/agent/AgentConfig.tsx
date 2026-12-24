@@ -4,14 +4,14 @@ import { requestSettingsRuntime } from '../../stores/settings-runtime.store'
 import { AgentCommandsSection } from './AgentCommandsSection'
 import { HostBindingToggle } from '../common/HostBindings'
 import { AGENT_COMMANDS_SECTION_LOCK, agentCommandsSaveError } from './agent-commands-config'
-import { useState, useEffect, useCallback, useRef, createContext, useContext } from 'react'
+import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, createContext, useContext } from 'react'
 import { shallow } from 'zustand/shallow'
 import { useAgentStore } from '../../stores/agent.store'
 import { useComputeSetupStore } from '../../stores/compute-setup.store'
 import { useAppStore } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
 import { agentNameOf } from '../../stores/failure-notices.store'
-import { useEditorTabsStore, registerPreSwitchFlush } from '../../stores/editor-tabs.store'
+import { useEditorTabsStore, isAgentSwitching, registerPreSwitchFlush } from '../../stores/editor-tabs.store'
 import { useTrackedDirsStore } from '../../stores/tracked-dirs.store'
 import { useRowKeys, useRowKeysGroup } from '../../hooks/useRowKeys'
 import { START_IN_STATES, MESSAGING_MODES, VISIBILITY_VALUES, LOG_LEVELS, CODE_EXECUTION_DEFAULTS, META_PROTECTION_LEVELS, TABLE_PROTECTION_LEVELS, RECOVERY_DEFAULTS, BUILT_IN_TOOLS, hasLoopGoal } from '../../../shared/types/adf-v02.types'
@@ -37,7 +37,9 @@ import { ConfigNavProvider, useConfigNavEntry, CONFIG_NAV_OFFSET_CLASS } from '.
 import { DOCS } from '../../../shared/constants/docs-links'
 import type { ExecutionTarget } from '../../../shared/types/compute.types'
 import { preLlmHookDraftFromConfig, validatePreLlmHookDraft, PRE_LLM_HOOK_MAIN_TARGET, type PreLlmHookDraft } from './pre-llm-hook-config'
-import { classifyConfigSave } from '../../utils/edit-conflict'
+import { classifyConfigSave, conflictMessage, stableJson } from '../../utils/edit-conflict'
+import { agentFileMoved } from '../../utils/agent-file-moved'
+import { commitDrafts, DraftScopeContext, leaveDrafts, quoted, useDraft, wasDiscarded, type DraftScope } from '../../hooks/useDraft'
 import { ChangedElsewhereNotice } from '../editor/ChangedElsewhereNotice'
 import { McpServerLogs } from '../mcp/McpServerLogs'
 import {
@@ -226,6 +228,8 @@ import { addAgentServerToRuntime } from '../mcp/runtime-mcp-servers'
 import { RuntimeCopyNotes } from '../mcp/RuntimeCopyNotes'
 import { cleanText, shownText } from '../../../shared/utils/review-text'
 import { EndpointField, HiddenTextNote, ServerCommand, shownEndpoint } from './config-file-text'
+import { readStreamBindings } from '../../../shared/utils/host-stream-bindings'
+import { commaList, CommaSepInput, NumberInput, SavedTextField } from './saved-text-field'
 import { reportFailure } from '../../stores/failure-notices.store'
 import { useMcpRegistryStore } from '../../stores/mcp-registry.store'
 import { OpenAgentRuntimeProvider } from '../settings/settings-runtime'
@@ -668,7 +672,27 @@ export interface AgentConfigTemplateProps {
 /** True while rendering in template mode — jump-to-section requests are ignored. */
 const TemplateModeContext = createContext(false)
 
+/** Which sections were opened or closed by hand, by title: they stay so when another agent is opened. */
+const SectionsContext = createContext<Map<string, boolean> | null>(null)
+
+/** The form belongs to one opened document: another one gets a new form, so nothing typed or shown carries over. */
 export function AgentConfig({ template }: { template?: AgentConfigTemplateProps } = {}) {
+  // Stays when the file is renamed, and differs for two copies of an agent.
+  const openDocument = useDocumentStore((s) => s.viewGeneration)
+  const [sections] = useState(() => new Map<string, boolean>())
+  return (
+    <SectionsContext.Provider value={sections}>
+      <AgentConfigForm key={template ? 'template' : openDocument} document={openDocument} template={template} />
+    </SectionsContext.Provider>
+  )
+}
+
+const draftOf = (config: AgentConfigType): AgentConfigType => ({ ...structuredClone(config), tools: ensureRuntimeTools(config.tools) })
+
+/** True while `document` is the open one. */
+const isOpen = (document: number) => useDocumentStore.getState().viewGeneration === document
+
+function AgentConfigForm({ template, document: openDocument }: { template?: AgentConfigTemplateProps; document: number }) {
   const agentAvatars = useAppStore((s) => s.agentAvatars)
   const storeConfig = useAgentStore((s) => s.config)
   const agentRunning = useAgentStore((s) => s.state !== 'off')
@@ -681,20 +705,18 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
   // The open agent's runtime: its pushes come from there (multi-runtime.md §4.1).
   const openRuntime = useOpenRuntime()
   const runtime = useRuntime(openRuntime)
-  const setFilePath = useDocumentStore((s) => s.setFilePath)
   const templateRef = useRef(template)
   templateRef.current = template
-  const [local, setLocal] = useState<AgentConfigType | null>(() =>
-    template ? { ...structuredClone(template.value), tools: ensureRuntimeTools(template.value.tools) } : null
-  )
+  const [local, setLocal] = useState<AgentConfigType | null>(() => config ? draftOf(config) : null)
   const [providers, setProviders] = useState<ProviderConfig[]>([])
-  /** Model "Advanced" fold, toggled by hand for this file; otherwise it follows whether anything is non-default. */
-  const [advancedOpen, setAdvancedOpen] = useState<{ file: string | null; open: boolean } | null>(null)
+  /** Model "Advanced" fold, toggled by hand; otherwise it follows whether anything is non-default. */
+  const [advancedOpen, setAdvancedOpen] = useState<boolean | null>(null)
   /** The agent file, when `providerId` is stored on it (lists models with the agent's key). */
   const carriedFilePath = (providerId: string | undefined): string | undefined =>
     filePath && providerId && local?.providers?.some((p) => p.id === providerId) ? filePath : undefined
   const [editingName, setEditingName] = useState<string | null>(null)
   const [nameError, setNameError] = useState<string | null>(null)
+  const [renaming, setRenaming] = useState(false)
   const [knownAgents, setKnownAgents] = useState<{ did: string; label: string }[]>([])
   const [allowListInput, setAllowListInput] = useState('')
   const [blockListInput, setBlockListInput] = useState('')
@@ -712,7 +734,15 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
     preLlmHookDraftFromConfig((template ? template.value : storeConfig)?.pre_llm_hook)
   )
   const [preLlmHookErrors, setPreLlmHookErrors] = useState<string[]>([])
-  const preLlmHookDraftOwnerRef = useRef<string | null>(null)
+  /** The draft before it was edited. */
+  const [preLlmHookBase, setPreLlmHookBase] = useState(preLlmHookDraft)
+  const resetPreLlmHookDraft = useCallback((hook?: AgentConfigType['pre_llm_hook']) => {
+    const draft = preLlmHookDraftFromConfig(hook)
+    setPreLlmHookBase(draft)
+    setPreLlmHookDraft(draft)
+    setPreLlmHookErrors([])
+  }, [])
+  const preLlmHookOwnerRef = useRef<string | undefined>(config?.id)
   const [mcpRegistrations, setMcpRegistrations] = useState<McpServerRegistration[]>([])
   // Per-server tool lists are collapsed to an enabled/total count by default —
   // some servers expose dozens of tools.
@@ -761,12 +791,19 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
   const [runtimeDefaultProviderId, setRuntimeDefaultProviderId] = useState<string | undefined>(undefined)
   const [executionTargets, setExecutionTargets] = useState<ExecutionTarget[]>([])
   const nameInputRef = useRef<HTMLInputElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
+  /** What is typed in the form's fields and not saved yet. */
+  const [drafts] = useState<DraftScope>(() => ({ entries: new Set(), agent: '' }))
   const savingRef = useRef(false)
   // Debounced config write — see `save` below. `baseRevision` / `baseConfig`
   // (W3-F): the config revision and config the burst of edits started from,
   // so the write is refused if someone else changed the config meanwhile.
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const pendingSaveRef = useRef<{ config: AgentConfigType; owner: string | null; baseRevision?: number; baseConfig: AgentConfigType | null } | null>(null)
+  const pendingSaveRef = useRef<{ config: AgentConfigType; baseRevision?: number; baseConfig: AgentConfigType | null } | null>(null)
+  /** The last write, until it is answered. */
+  const writeRef = useRef<Promise<void> | null>(null)
+  /** The form is gone: what is not saved is said in a notice. */
+  const leftRef = useRef(false)
   /**
    * W3-F: a save refused because the config changed elsewhere; the notice
    * offers Reload or Overwrite. In the agent store, so an agent switch or a
@@ -777,12 +814,12 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
   /** Header save line. A refused save keeps the draft and offers Retry. */
   const [saveStatus, setSaveStatus] = useState<ConfigSaveStatus>({ kind: 'idle' })
   /** The refused save Retry sends again; a later edit takes over its base. */
-  const failedSaveRef = useRef<{ config: AgentConfigType; owner: string | null; baseRevision?: number; baseConfig: AgentConfigType | null } | null>(null)
+  const failedSaveRef = useRef<{ config: AgentConfigType; baseRevision?: number; baseConfig: AgentConfigType | null; error: string } | null>(null)
   /** Write order: a later write carries the whole config, so an older refusal it outran is moot. */
   const saveSeqRef = useRef(0)
   const lastSavedSeqRef = useRef(0)
   /** Undo for a bulk change that removed approval gates. */
-  const [approvalUndo, setApprovalUndo] = useState<{ names: string[]; owner: string | null } | null>(null)
+  const [approvalUndo, setApprovalUndo] = useState<string[] | null>(null)
   const [toolFilter, setToolFilter] = useState('')
   /** Live MCP server states for the open agent (status, last error). */
   const [mcpStates, setMcpStates] = useState<Record<string, { status: McpServerStatus; error?: string; hostDenied?: string }>>({})
@@ -794,23 +831,17 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
       savingRef.current = false
       return
     }
-    if (config) {
-      const clone = structuredClone(config)
-      clone.tools = ensureRuntimeTools(clone.tools)
-      setLocal(clone)
-    }
+    if (config) setLocal(draftOf(config))
   }, [config])
 
-  // A new agent/file gets a fresh draft. Deliberately do not key this effect
-  // on `config.pre_llm_hook`: store synchronization can arrive while a user is
-  // editing, and must not erase an incomplete draft before Save is pressed.
+  // The agent's config can arrive after the form. Deliberately do not key this
+  // effect on `config.pre_llm_hook`: store synchronization can arrive while a
+  // user is editing, and must not erase an incomplete draft before Save is pressed.
   useEffect(() => {
-    const owner = `${filePath ?? 'template'}:${config?.id ?? ''}`
-    if (preLlmHookDraftOwnerRef.current === owner) return
-    preLlmHookDraftOwnerRef.current = owner
-    setPreLlmHookDraft(preLlmHookDraftFromConfig(config?.pre_llm_hook))
-    setPreLlmHookErrors([])
-  }, [filePath, config?.id])
+    if (preLlmHookOwnerRef.current === config?.id) return
+    preLlmHookOwnerRef.current = config?.id
+    resetPreLlmHookDraft(config?.pre_llm_hook)
+  }, [config?.id])
 
   // Fetch custom providers from settings (cached per runtime — invalidated on settings save)
   useEffect(() => {
@@ -989,14 +1020,34 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
 
   const updateFileEntry = useTrackedDirsStore((s) => s.updateFileEntry)
 
+  /** Show the backend's config again, with its revision, so the next save is based on it. */
+  const reloadConfig = useCallback(() => {
+    void openApi()?.getAgentConfigWithRevision().then(({ config: authoritative, revision }) => {
+      if (!authoritative || !isOpen(openDocument)) return
+      useAgentStore.getState().setConfigRevision(revision)
+      setConfig(authoritative as AgentConfigType)
+    })
+  }, [openDocument, setConfig])
+
+  /** An edit that was not saved after the form was left: said, and not shown as if it was. */
+  const reportLost = useCallback((agent: string, error: string) => {
+    reportFailure(`${agent}: settings not saved`, error)
+    if (!templateRef.current && isOpen(openDocument) && !isAgentSwitching()) reloadConfig()
+  }, [openDocument, reloadConfig])
+
   /** The actual write: SQLite + side-loop/MCP reconcile on the main side. */
   const persistConfig = useCallback(
-    (updated: AgentConfigType, owner: string | null, baseRevision?: number, baseConfig: AgentConfigType | null = null) => {
+    (updated: AgentConfigType, baseRevision?: number, baseConfig: AgentConfigType | null = null) => {
+      const { agent } = drafts
       const commandsError = agentCommandsSaveError(updated.commands)
-      if (commandsError) { setSaveStatus({ kind: 'error', error: commandsError }); return }
+      if (commandsError) {
+        failedSaveRef.current = { config: updated, baseRevision, baseConfig, error: commandsError }
+        setSaveStatus({ kind: 'error', error: commandsError })
+        return
+      }
       // The agent moved on between scheduling and delivery — writing now would
       // put one agent's config into another agent's workspace.
-      if (owner !== useDocumentStore.getState().filePath) return
+      if (!isOpen(openDocument)) { reportFailure(`${agent}: settings not saved`, 'Another agent was opened.'); return }
       // Never fire-and-forget: a refused save (no workspace open, or the
       // backend switched to a different agent file) would otherwise leave the
       // panel showing state that was never persisted — e.g. a tool displayed
@@ -1004,7 +1055,8 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
       // On failure the draft stays and the header says "Not saved" (Retry,
       // Discard), so the edit is neither lost nor passed off as saved.
       const seq = ++saveSeqRef.current
-      void Promise.resolve(openApi()?.setAgentConfig(updated, baseRevision !== undefined ? { baseRevision } : undefined))
+      if (isAgentSwitching()) { failSave('Another agent is being opened.'); return }
+      writeRef.current = Promise.resolve(openApi()?.setAgentConfig(updated, baseRevision !== undefined ? { baseRevision } : undefined))
         .then((res) => {
           // W3-F: someone else saved the config since this edit started.
           // Only the revision moved (the config is what the edit started
@@ -1012,22 +1064,30 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
           const outcome = classifyConfigSave(res, baseConfig, updated)
           if (outcome.kind === 'retry') {
             console.info(`[Config] Revision moved without a change to the config; saving over ${outcome.baseRevision}`)
-            persistConfig(updated, owner, outcome.baseRevision)
-            return
+            const { name } = outcome
+            // Renamed meanwhile: the new name stays.
+            if (name && isOpen(openDocument)) {
+              const current = useAgentStore.getState().config
+              if (current) setConfig({ ...current, name })
+            }
+            persistConfig(name ? { ...updated, name } : updated, outcome.baseRevision)
+            return writeRef.current ?? undefined
           }
           if (outcome.kind === 'conflict') {
             // A later write already saved over it: this refusal is moot.
-            if (owner !== useDocumentStore.getState().filePath || seq < lastSavedSeqRef.current) return
+            if (seq < lastSavedSeqRef.current) return
+            if (leftRef.current) reportFailure(`${agent}: settings not saved`, conflictMessage('The config', outcome.conflict.writer))
+            if (!isOpen(openDocument)) return
             // The notice says what happened; "Saving…" would never end. A later edit still waiting keeps it.
             if (!pendingSaveRef.current) setSaveStatus({ kind: 'idle' })
-            setConfigConflict({ mine: updated, theirs: outcome.conflict.theirs as AgentConfigType | null, revision: outcome.conflict.revision, writer: outcome.conflict.writer, owner })
+            setConfigConflict({ mine: updated, theirs: outcome.conflict.theirs as AgentConfigType | null, revision: outcome.conflict.revision, writer: outcome.conflict.writer, owner: useDocumentStore.getState().filePath })
             return
           }
           // A refusal classified as saved (what is there now is this edit) is
           // a save: take its revision. Treating it as refused left the panel
           // on a stale base, so Retry was refused the same way forever.
           const refused = !res?.conflict && res?.success === false
-          if (!refused && owner === useDocumentStore.getState().filePath) {
+          if (!refused && isOpen(openDocument)) {
             if (outcome.revision !== undefined) useAgentStore.getState().setConfigRevision(outcome.revision)
             // A later edit saved over the current config: an older notice no longer applies.
             setConfigConflict(null)
@@ -1043,23 +1103,26 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
       // Refused or failed: the panel keeps the draft and says so, with Retry.
       // A re-sync from the backend here would silently drop the edit.
       function failSave(answer: unknown): void {
-        if (owner !== useDocumentStore.getState().filePath || seq < lastSavedSeqRef.current) return
-        failedSaveRef.current = { config: updated, owner, baseRevision, baseConfig }
-        setSaveStatus({ kind: 'error', error: saveFailureReason(answer) })
+        if (seq < lastSavedSeqRef.current) return
+        const error = saveFailureReason(answer)
+        if (leftRef.current) { reportLost(agent, error); return }
+        failedSaveRef.current = { config: updated, baseRevision, baseConfig, error }
+        setSaveStatus({ kind: 'error', error })
       }
 
       // Sync sidebar-visible fields to tracked dirs store so they
       // persist when this file is no longer the foreground agent
       // (the open agent's runtime's slice: an agent of another runtime with the same path is not it).
-      if (owner) {
-        updateFileEntry(owner, {
+      const path = useDocumentStore.getState().filePath
+      if (path) {
+        updateFileEntry(path, {
           autonomous: updated.autonomous ?? false,
           canReceive: updated.triggers?.on_inbox?.enabled ?? false,
           sendMode: updated.messaging?.mode
         }, openSliceRuntime())
       }
     },
-    [setConfig, updateFileEntry]
+    [openDocument, reportLost, setConfig, updateFileEntry]
   )
 
   /** Write any debounced edit through right now (blur, unmount, file switch). */
@@ -1070,7 +1133,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
     }
     const pending = pendingSaveRef.current
     pendingSaveRef.current = null
-    if (pending) persistConfig(pending.config, pending.owner, pending.baseRevision, pending.baseConfig)
+    if (pending) persistConfig(pending.config, pending.baseRevision, pending.baseConfig)
   }, [persistConfig])
   const flushSaveRef = useRef(flushSave)
   flushSaveRef.current = flushSave
@@ -1081,17 +1144,8 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
     if (!failed) return
     failedSaveRef.current = null
     setSaveStatus({ kind: 'saving' })
-    persistConfig(failed.config, failed.owner, failed.baseRevision, failed.baseConfig)
+    persistConfig(failed.config, failed.baseRevision, failed.baseConfig)
   }, [persistConfig])
-
-  /** Show the backend's config again, with its revision, so the next save is based on it. */
-  const reloadConfig = useCallback(() => {
-    void openApi()?.getAgentConfigWithRevision().then(({ config: authoritative, revision }) => {
-      if (!authoritative) return
-      useAgentStore.getState().setConfigRevision(revision)
-      setConfig(authoritative as AgentConfigType)
-    })
-  }, [setConfig])
 
   /** Drop the refused draft: the panel shows the backend's config again. */
   const discardFailedSave = useCallback(() => {
@@ -1099,15 +1153,6 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
     setSaveStatus({ kind: 'idle' })
     reloadConfig()
   }, [reloadConfig])
-
-  // Status, undo and MCP views belong to one agent.
-  useEffect(() => {
-    failedSaveRef.current = null
-    setSaveStatus({ kind: 'idle' })
-    setApprovalUndo(null)
-    setMcpLogsFor(null)
-    setMcpLogs([])
-  }, [filePath])
 
   // The undo offer stays a short while; it changes nothing on its own.
   useEffect(() => {
@@ -1150,8 +1195,18 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
   // rest of the UI stay instantly responsive; only the write is coalesced.
   const save = useCallback(
     (updated: AgentConfigType) => {
+      // A dialog of this form can answer after another agent was opened.
+      if (!templateRef.current && !isOpen(openDocument)) {
+        reportFailure(`${drafts.agent}: settings not saved`, 'Another agent was opened.')
+        return
+      }
       const commandsError = agentCommandsSaveError(updated.commands)
-      if (commandsError) { setSaveStatus({ kind: 'error', error: commandsError }); return }
+      if (commandsError) {
+        const store = useAgentStore.getState()
+        failedSaveRef.current = { baseRevision: store.configRevision, baseConfig: store.config, ...failedSaveRef.current, config: updated, error: commandsError }
+        setSaveStatus({ kind: 'error', error: commandsError })
+        return
+      }
       savingRef.current = true
       setLocal(updated)
       if (templateRef.current) {
@@ -1160,9 +1215,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
       }
       // The base of a burst of edits is the config before its first edit. A
       // refused save's draft is still unsaved: an edit over it keeps its base.
-      const previous = pendingSaveRef.current && pendingSaveRef.current.owner === filePath
-        ? pendingSaveRef.current
-        : failedSaveRef.current && failedSaveRef.current.owner === filePath ? failedSaveRef.current : null
+      const previous = pendingSaveRef.current ?? failedSaveRef.current
       failedSaveRef.current = null
       const agentStore = useAgentStore.getState()
       const base = previous
@@ -1170,16 +1223,16 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
         : { baseRevision: agentStore.configRevision, baseConfig: agentStore.config }
       setSaveStatus((st) => (st.kind === 'saving' ? st : { kind: 'saving' }))
       setConfig(updated)
-      pendingSaveRef.current = { config: updated, owner: filePath, ...base }
+      pendingSaveRef.current = { config: updated, ...base }
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       saveTimerRef.current = setTimeout(() => {
         saveTimerRef.current = null
         const pending = pendingSaveRef.current
         pendingSaveRef.current = null
-        if (pending) persistConfig(pending.config, pending.owner, pending.baseRevision, pending.baseConfig)
+        if (pending) persistConfig(pending.config, pending.baseRevision, pending.baseConfig)
       }, SAVE_DEBOUNCE_MS)
     },
-    [setConfig, filePath, persistConfig]
+    [setConfig, openDocument, persistConfig]
   )
 
   /** Validate and commit the hook as one optional top-level config object. */
@@ -1189,8 +1242,8 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
     setPreLlmHookErrors(result.errors)
     if (!result.config) return
     save({ ...local, pre_llm_hook: result.config })
-    setPreLlmHookDraft(preLlmHookDraftFromConfig(result.config))
-  }, [local, preLlmHookDraft, save])
+    resetPreLlmHookDraft(result.config)
+  }, [local, preLlmHookDraft, resetPreLlmHookDraft, save])
 
   /** Remove the optional field entirely rather than leaving an enabled flag. */
   const removePreLlmHook = useCallback(() => {
@@ -1198,24 +1251,39 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
     const next = structuredClone(local)
     delete next.pre_llm_hook
     save(next)
-    setPreLlmHookDraft(preLlmHookDraftFromConfig())
-    setPreLlmHookErrors([])
-  }, [local, save])
+    resetPreLlmHookDraft()
+  }, [local, resetPreLlmHookDraft, save])
 
-  // Nothing may outlive the panel or the open file with an unwritten edit.
-  // The cleanup runs before `filePath` takes its new value here, and the
-  // pending entry carries its own owner, so a late flush can never land in the
-  // wrong workspace.
-  useEffect(() => () => flushSaveRef.current(), [filePath])
-  useEffect(() => {
-    const flush = () => flushSaveRef.current()
+  // However the form is left (another tab or agent, a closed panel, a closed
+  // window), what is typed is written to this agent or said not to be saved.
+  drafts.agent = template ? 'Template' : filePath ? agentNameOf(filePath) : ''
+  useDraft(editingName !== null && !renaming && editingName.trim() && editingName.trim() !== local?.name ? `name ${quoted(editingName)}` : null, undefined, drafts)
+  useDraft(allowListInput.trim() ? `allow list entry ${quoted(allowListInput)}` : null, undefined, drafts)
+  useDraft(blockListInput.trim() ? `block list entry ${quoted(blockListInput)}` : null, undefined, drafts)
+  useDraft(stableJson(preLlmHookDraft) !== stableJson(preLlmHookBase) ? 'pre-LLM hook' : null, undefined, drafts)
+  useDraft(viewingMeta && editingMetaValue !== viewingMeta.value ? `value of ${viewingMeta.key}`
+    : addingMeta && (newMetaKey || newMetaValue) ? `meta key ${quoted(newMetaKey)}` : null, undefined, drafts)
+  // A refused save ("Not saved", Retry): asked about like typed text, said by reportLost with its reason.
+  const refused = useDraft(!template && saveStatus.kind === 'error' ? 'settings' : null, undefined, drafts)
+  refused.saidByForm = true
+  useLayoutEffect(() => {
+    leftRef.current = false
+    const flush = () => {
+      commitDrafts(drafts)
+      flushSaveRef.current()
+    }
     window.addEventListener('beforeunload', flush)
     const unregister = registerPreSwitchFlush(flush)
     return () => {
       window.removeEventListener('beforeunload', flush)
       unregister()
+      leftRef.current = true
+      leaveDrafts(drafts, !!templateRef.current || (isOpen(openDocument) && !isAgentSwitching()))
+      flushSaveRef.current()
+      const failed = failedSaveRef.current
+      if (failed && !wasDiscarded(refused)) reportLost(drafts.agent, failed.error)
     }
-  }, [])
+  }, [drafts, openDocument, refused, reportLost])
 
   /**
    * A section lock is one or more top-level config keys in `locked_fields` —
@@ -1276,16 +1344,16 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
       if (!local) return
       const removed = approvalRemoved(local.tools, tools)
       save({ ...local, tools })
-      if (removed.length > 0) setApprovalUndo({ names: removed, owner: filePath })
+      if (removed.length > 0) setApprovalUndo(removed)
     },
-    [local, save, filePath]
+    [local, save]
   )
 
   const undoApprovalRemoval = useCallback(() => {
-    if (!local || !approvalUndo || approvalUndo.owner !== filePath) return
-    save({ ...local, tools: restoreApproval(local.tools, approvalUndo.names) })
+    if (!local || !approvalUndo) return
+    save({ ...local, tools: restoreApproval(local.tools, approvalUndo) })
     setApprovalUndo(null)
-  }, [local, approvalUndo, filePath, save])
+  }, [local, approvalUndo, save])
 
   const setTableProtection = useCallback(
     (table: string, protection: TableProtectionLevel) => {
@@ -1314,39 +1382,55 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
       setNameError(null)
       return
     }
-    const result = await openApi().renameFile(filePath, trimmed)
-    if (result.success && result.filePath) {
-      setFilePath(result.filePath)
-      setLocal({ ...local, name: trimmed })
-      setConfig({ ...local, name: trimmed })
+    const runtimeId = openSliceRuntime()
+    const api = openApi()
+    setRenaming(true)
+    try {
+      // An edit made just before is written before the file moves.
+      flushSaveRef.current()
+      await writeRef.current
+      const result = await api.renameFile(filePath, trimmed)
+      if (!result.success || !result.filePath) throw new Error(result.error ?? 'Rename failed')
       // Deferred rename (agent running): the file keeps its old name until
       // the agent stops, so the sidebar row keeps it too and shows the new
       // name as pending.
-      if (result.renameDeferred) updateFileEntry(result.filePath, { pendingName: trimmed }, openSliceRuntime())
+      if (result.renameDeferred) updateFileEntry(result.filePath, { pendingName: trimmed }, runtimeId)
+      agentFileMoved(filePath, result.filePath, openRuntime)
+      if (!isOpen(openDocument)) return
+      const current = useAgentStore.getState().config
+      if (current) setConfig({ ...current, name: trimmed })
+      if (pendingSaveRef.current) pendingSaveRef.current.config = { ...pendingSaveRef.current.config, name: trimmed }
+      setLocal((l) => (l ? { ...l, name: trimmed } : l))
       setEditingName(null)
       setNameError(null)
-    } else {
-      setNameError(result.error ?? 'Rename failed')
+    } catch (err) {
+      const error = err instanceof Error ? err.message : String(err)
+      if (leftRef.current) reportFailure(`${shownText(local.name)} was not renamed to ${quoted(trimmed)}`, error)
+      else setNameError(error)
+    } finally {
+      setRenaming(false)
     }
-  }, [editingName, filePath, local, setFilePath, setConfig, updateFileEntry])
+  }, [editingName, filePath, openRuntime, openDocument, local, setConfig, updateFileEntry])
 
   // Stable row keys for the editable lists below. Every field in those rows is
   // rewritten per keystroke, so nothing in the item can be the key; an index
   // key hands a removed row's DOM node, focus and local state to its
-  // successor. Keyed on the open file, so switching agent starts clean.
-  const paramKeys = useRowKeys(local?.model.params, filePath)
-  const loopKeys = useRowKeys(local?.loops, filePath)
-  const inboxMwKeys = useRowKeys(local?.security?.middleware?.inbox, filePath)
-  const outboxMwKeys = useRowKeys(local?.security?.middleware?.outbox, filePath)
-  const fetchMwKeys = useRowKeys(local?.security?.fetch_middleware, filePath)
-  const apiRouteKeys = useRowKeys(local?.serving?.api, filePath)
-  const routeMwKeys = useRowKeysGroup(filePath)
-  const triggerTargetKeys = useRowKeysGroup(filePath)
-  const wsConnKeys = useRowKeys(local?.ws_connections, filePath)
-  const bindingKeys = useRowKeys(local?.stream_bindings, filePath)
-  const tapKeys = useRowKeys(local?.umbilical_taps, filePath)
-  const logRuleKeys = useRowKeys(local?.logging?.rules, filePath)
-  const scrollRef = useRef<HTMLDivElement>(null)
+  // successor. The form is one document's, so switching agent starts clean.
+  const paramKeys = useRowKeys(local?.model.params)
+  const loopKeys = useRowKeys(local?.loops)
+  const inboxMwKeys = useRowKeys(local?.security?.middleware?.inbox)
+  const outboxMwKeys = useRowKeys(local?.security?.middleware?.outbox)
+  const fetchMwKeys = useRowKeys(local?.security?.fetch_middleware)
+  const apiRouteKeys = useRowKeys(local?.serving?.api)
+  const routeMwKeys = useRowKeysGroup()
+  const triggerTargetKeys = useRowKeysGroup()
+  const wsConnKeys = useRowKeys(local?.ws_connections)
+  // A file can hold anything here.
+  const streamBindings = Array.isArray(local?.stream_bindings) ? local.stream_bindings : []
+  const bindingEntries = useMemo(() => readStreamBindings(local?.stream_bindings), [local?.stream_bindings])
+  const bindingKeys = useRowKeys(streamBindings)
+  const tapKeys = useRowKeys(local?.umbilical_taps)
+  const logRuleKeys = useRowKeys(local?.logging?.rules)
 
   if (!local) {
     return (
@@ -1363,6 +1447,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
   const availableTablesForProtection = localTableNames.filter((name) => !protectedTableNames.has(name))
 
   return (
+    <DraftScopeContext.Provider value={drafts}>
     <TemplateModeContext.Provider value={!!template}>
     {/* Leaving any field writes the pending edit through immediately, so a
         click that switches agent or starts one never races the debounce. */}
@@ -1386,13 +1471,13 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
               }
             }}
             onKeep={() => {
-              const { mine, revision, owner } = configConflict
+              const { mine, revision } = configConflict
               setConfigConflict(null)
               setSaveStatus({ kind: 'saving' })
               savingRef.current = true
               setLocal(mine)
               setConfig(mine)
-              persistConfig(mine, owner, revision)
+              persistConfig(mine, revision)
             }}
           />
         ) : null}
@@ -1686,7 +1771,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
             // Opens by itself when anything is set, so a stored value is never
             // hidden behind the fold.
             const nonDefault = temperature != null || maxTokens !== 0 || paramCount > 0
-            const open = advancedOpen?.file === filePath ? advancedOpen.open : nonDefault
+            const open = advancedOpen ?? nonDefault
             const summary = [
               ...(temperature != null ? [`temp ${temperature}`] : []),
               `output limit ${maxTokens === 0 ? 'none' : maxTokens.toLocaleString()}`,
@@ -1696,7 +1781,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
           <div>
             <button
               type="button"
-              onClick={() => setAdvancedOpen({ file: filePath, open: !open })}
+              onClick={() => setAdvancedOpen(!open)}
               className="flex w-full items-center gap-1.5 text-left text-xs text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
               aria-expanded={open}
             >
@@ -2837,11 +2922,11 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                 {/* Packages */}
                 <div className="mt-2">
                   <label className="block text-xs">Python packages
-                    <input key={local.id + JSON.stringify(local.compute?.packages?.pip)} className="field-input mt-1 text-xs" placeholder="Comma-separated pip packages"
-                      defaultValue={local.compute?.packages?.pip?.join(', ') ?? ''} onBlur={e => {
-                        const pip = e.target.value.split(',').map(v => v.trim()).filter(Boolean)
+                    <SavedTextField className="field-input mt-1 text-xs" placeholder="Comma-separated pip packages"
+                      value={local.compute?.packages?.pip?.join(', ') ?? ''} onSave={text => {
+                        const pip = commaList(text)
                         if (pip.join(',') === (local.compute?.packages?.pip ?? []).join(',')) return
-                        if (pip.length > 100) { setHostAllowError('Choose up to 100 Python packages.'); return }
+                        if (pip.length > 100) throw new Error('Not saved. Choose up to 100 Python packages.')
                         save({ ...local, compute: { ...(local.compute ?? { enabled: false }), packages: { ...local.compute?.packages, pip } } })
                       }} />
                   </label>
@@ -2945,7 +3030,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                   mcpOnHost={runtimeMcpOnHost}
                   onAttach={(reg) => {
                     // May land after the runtime write: the agent's latest config, and only while it is still the open one.
-                    if (useDocumentStore.getState().filePath !== docFilePath) return
+                    if (!isOpen(openDocument)) return
                     attachMcpRef.current?.(reg)
                   }}
                   onRuntimeChanged={() => setRuntimeSettingsEpoch((n) => n + 1)}
@@ -4392,7 +4477,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
           title="Stream Bindings"
           locked={isSectionLocked('stream_bind') || isSectionLocked('stream_bindings')}
           onToggleLock={() => toggleFieldLock('stream_bind', ['stream_bindings'])}
-          summary={`${(local.stream_bindings ?? []).length} declarations`}
+          summary={`${streamBindings.length} declarations`}
           defaultCollapsed
         >
 
@@ -4426,10 +4511,11 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
           {local.stream_bind?.allow_tcp_bind && (
             <div className="mb-2">
               <label className="block text-xs text-neutral-500 dark:text-neutral-400 mb-0.5">TCP allowlist</label>
-              <textarea
-                defaultValue={formatTcpAllowlist(local.stream_bind?.tcp_allowlist)}
-                onBlur={(e) => {
-                  const rules = parseTcpAllowlist(e.target.value)
+              <SavedTextField
+                multiline
+                value={formatTcpAllowlist(local.stream_bind?.tcp_allowlist)}
+                onSave={(text) => {
+                  const rules = parseTcpAllowlist(text)
                   save({
                     ...local,
                     stream_bind: {
@@ -4451,7 +4537,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
               onClick={() => {
                 const chars = 'abcdefghijklmnopqrstuvwxyz0123456789'
                 const suffix = Array.from({ length: 4 }, () => chars[Math.floor(Math.random() * chars.length)]).join('')
-                const bindings = [...(local.stream_bindings ?? []), {
+                const bindings = [...streamBindings, {
                   id: `binding-${suffix}`,
                   a: { kind: 'umbilical', filter: { event_types: ['tool.failed'] } },
                   b: { kind: 'ws', connection_id: 'observatory' },
@@ -4468,15 +4554,19 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
             </button>
           </div>
 
-          {(local.stream_bindings ?? []).map((binding, i) => (
+          {bindingEntries.refused && <p role="alert" className="mb-2 text-xs text-[var(--adf-ui-danger)]">{bindingEntries.refused}</p>}
+          {!bindingEntries.refused && streamBindings.map((entry, i) => {
+            const problem = bindingEntries.damaged.find((d) => d.index === i)?.problem
+            const binding = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : {} as StreamBindingDeclaration
+            return (
             <div key={bindingKeys.keys[i]} className="mb-2 p-2 rounded border border-neutral-200 dark:border-neutral-700 space-y-1.5">
               <div className="flex gap-1.5 items-center">
                 <input
                   type="text"
-                  value={binding.id}
+                  value={typeof binding.id === 'string' ? binding.id : ''}
                   onChange={(e) => {
-                    const bindings = [...(local.stream_bindings ?? [])]
-                    bindings[i] = { ...bindings[i], id: e.target.value }
+                    const bindings = [...streamBindings]
+                    bindings[i] = { ...binding, id: e.target.value }
                     save({ ...local, stream_bindings: bindings })
                   }}
                   placeholder="binding-id"
@@ -4484,7 +4574,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                 />
                 <button
                   onClick={() => {
-                    const bindings = (local.stream_bindings ?? []).filter((_, j) => j !== i)
+                    const bindings = streamBindings.filter((_, j) => j !== i)
                     bindingKeys.removeAt(i)
                     save({ ...local, stream_bindings: bindings.length > 0 ? bindings : undefined })
                   }}
@@ -4493,16 +4583,18 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                   &times;
                 </button>
               </div>
+              {problem && <p role="alert" className="text-[10px] text-[var(--adf-ui-danger)] [overflow-wrap:anywhere]">Not used: {problem}</p>}
               <HiddenTextNote value={JSON.stringify({ ...binding, a: shownEndpoint(binding.a), b: shownEndpoint(binding.b) })} />
               <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
                 {(['a', 'b'] as const).map((side) => (
                   <EndpointField
                     key={side}
                     label={side}
+                    entry={String(binding.id)}
                     endpoint={binding[side]}
                     onSave={(endpoint) => {
-                      const bindings = [...(local.stream_bindings ?? [])]
-                      bindings[i] = { ...bindings[i], [side]: endpoint }
+                      const bindings = [...streamBindings]
+                      bindings[i] = { ...binding, [side]: endpoint }
                       save({ ...local, stream_bindings: bindings })
                     }}
                   />
@@ -4513,10 +4605,10 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                   <input
                     type="checkbox"
                     checked={binding.bidirectional ?? false}
-                    disabled={binding.a.kind === 'umbilical'}
+                    disabled={binding.a?.kind === 'umbilical'}
                     onChange={(e) => {
-                      const bindings = [...(local.stream_bindings ?? [])]
-                      bindings[i] = { ...bindings[i], bidirectional: e.target.checked }
+                      const bindings = [...streamBindings]
+                      bindings[i] = { ...binding, bidirectional: e.target.checked }
                       save({ ...local, stream_bindings: bindings })
                     }}
                     className="rounded text-blue-500"
@@ -4528,8 +4620,8 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                     type="checkbox"
                     checked={binding.reconnect ?? false}
                     onChange={(e) => {
-                      const bindings = [...(local.stream_bindings ?? [])]
-                      bindings[i] = { ...bindings[i], reconnect: e.target.checked }
+                      const bindings = [...streamBindings]
+                      bindings[i] = { ...binding, reconnect: e.target.checked }
                       save({ ...local, stream_bindings: bindings })
                     }}
                     className="rounded text-blue-500"
@@ -4545,11 +4637,11 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                     value={binding.options?.flow_summary_interval_ms ?? ''}
                     onChange={(e) => {
                       const val = parseInt(e.target.value, 10)
-                      const bindings = [...(local.stream_bindings ?? [])]
+                      const bindings = [...streamBindings]
                       bindings[i] = {
-                        ...bindings[i],
+                        ...binding,
                         options: {
-                          ...(bindings[i].options ?? {}),
+                          ...(binding.options ?? {}),
                           flow_summary_interval_ms: val > 0 ? val : undefined,
                         }
                       }
@@ -4561,9 +4653,10 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                   <span className="text-[10px] text-[var(--adf-ui-text-subtle)]">ms</span>
                 </label>
               </div>
-              {!template && <HostBindingToggle binding={binding} filePath={filePath} api={openApi()} />}
+              {!template && !problem && <HostBindingToggle binding={binding} filePath={filePath} api={openApi()} />}
             </div>
-          ))}
+            )
+          })}
         </Section>
 
         <GroupDivider label="Automation" />
@@ -5220,7 +5313,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
           hint="Slash commands the owner can run from the composer. Each runs one of this agent's lambdas, with no model turn."
           locked={isSectionLocked(AGENT_COMMANDS_SECTION_LOCK)} onToggleLock={() => toggleSectionLock(AGENT_COMMANDS_SECTION_LOCK)}
           summary={`${local.commands?.length ?? 0} commands`}>
-          <AgentCommandsSection key={`${filePath ?? 'template'}:${local.id}`} commands={local.commands} template={!!template}
+          <AgentCommandsSection key={local.id} commands={local.commands} template={!!template}
             onSave={(commands) => save({ ...local, commands })} />
         </Section>
 
@@ -5585,9 +5678,9 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
         )}
       </div>
       </MaybeConfigNav>
-      {!template && approvalUndo && approvalUndo.owner === filePath && (
+      {!template && approvalUndo && (
         <UndoToast
-          message={approvalRemovedMessage(approvalUndo.names.length)}
+          message={approvalRemovedMessage(approvalUndo.length)}
           onUndo={undoApprovalRemoval}
           onDismiss={() => setApprovalUndo(null)}
         />
@@ -5788,44 +5881,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
       </Dialog>
     </div>
     </TemplateModeContext.Provider>
-  )
-}
-
-/** Comma-separated input that holds local string state so commas don't vanish mid-edit. */
-function CommaSepInput({ value, onChange, className, placeholder }: {
-  value: string[]
-  onChange: (v: string[]) => void
-  className?: string
-  placeholder?: string
-}) {
-  const [local, setLocal] = useState(value.join(', '))
-  const committed = useRef(value)
-
-  // Sync from parent only when the underlying array actually changed
-  useEffect(() => {
-    const joined = value.join(', ')
-    if (joined !== committed.current.join(', ')) {
-      committed.current = value
-      setLocal(joined)
-    }
-  }, [value])
-
-  const commit = (raw: string) => {
-    const parsed = raw.split(',').map(s => s.trim()).filter(Boolean)
-    committed.current = parsed
-    onChange(parsed)
-  }
-
-  return (
-    <input
-      type="text"
-      className={className}
-      placeholder={placeholder}
-      value={local}
-      onChange={(e) => setLocal(e.target.value)}
-      onBlur={(e) => commit(e.target.value)}
-      onKeyDown={(e) => { if (e.key === 'Enter') commit((e.target as HTMLInputElement).value) }}
-    />
+    </DraftScopeContext.Provider>
   )
 }
 
@@ -5965,7 +6021,12 @@ function Section({
   action?: React.ReactNode
   children: React.ReactNode
 }) {
-  const [collapsed, setCollapsed] = useState(defaultCollapsed)
+  const sections = useContext(SectionsContext)
+  const [collapsed, setCollapsedNow] = useState(() => (typeof title === 'string' ? sections?.get(title) : undefined) ?? defaultCollapsed)
+  const setCollapsed = (next: boolean) => {
+    if (typeof title === 'string') sections?.set(title, next)
+    setCollapsedNow(next)
+  }
   const rootRef = useRef<HTMLDivElement>(null)
   const inTemplate = useContext(TemplateModeContext)
   // The overview's stat popovers ask for a section by title: open it, bring
@@ -6087,51 +6148,6 @@ function ReasoningField({ model, providerType, filePath, onChange }: {
         </>
       )}
     </div>
-  )
-}
-
-/** Number input that allows empty field while typing; commits on blur. */
-function NumberInput({
-  value,
-  onChange,
-  min,
-  max,
-  step,
-  placeholder,
-  className,
-  float
-}: {
-  value: number
-  onChange: (v: number) => void
-  min?: number
-  max?: number
-  step?: number
-  placeholder?: string
-  className?: string
-  float?: boolean
-}) {
-  const [text, setText] = useState('')
-  const [focused, setFocused] = useState(false)
-
-  return (
-    <input
-      type="number"
-      min={min}
-      max={max}
-      step={step}
-      value={focused ? text : value}
-      placeholder={placeholder}
-      onFocus={() => { setFocused(true); setText(String(value)) }}
-      onChange={(e) => setText(e.target.value)}
-      onBlur={() => {
-        setFocused(false)
-        const parsed = float ? parseFloat(text) : parseInt(text)
-        if (!isNaN(parsed)) {
-          onChange(Math.max(min ?? -Infinity, Math.min(max ?? Infinity, parsed)))
-        }
-      }}
-      className={className ?? 'field-input w-24'}
-    />
   )
 }
 

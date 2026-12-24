@@ -163,6 +163,56 @@ describe('the host bindings routes', () => {
     await expect(t.cli('on', 'broken', 'one')).rejects.toThrow('could not be checked')
   })
 
+  it('list a damaged entry with its reason, never allow it, and hide no other one', async () => {
+    const t = setup()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const good = t.binding('good')
+    const damaged: Array<[string, unknown, string]> = [
+      ['Entry 2', null, 'not an object'], ['Entry 3', 'text', 'not an object'], ['Entry 4', { a: good.a, b: good.b }, 'no id'],
+      ['bare', { id: 'bare' }, 'Side a: It is missing'],
+      ['kind', { ...good, id: 'kind', b: { ...good.b, kind: 'nonsense' } }, 'Its kind is nonsense. It must be process, tcp, ws or umbilical.'],
+      ['command', { ...good, id: 'command', b: { ...good.b, command: 'rm -rf /' } }, 'command must be a list'],
+      ['nul', { ...good, id: 'nul', b: { ...good.b, command: ['node\0'] } }, 'NUL character'],
+      ['env', { ...good, id: 'env', b: { ...good.b, env: { API_KEY: { x: 1 } } } }, 'env must be an object of texts'],
+      ['port', { ...good, id: 'port', a: { kind: 'tcp', host: 'h', port: '80' } }, 'port must be a number'],
+      ['long', { ...good, id: 'long', b: { ...good.b, command: Array(60_000).fill('x') } }, 'longer than'],
+      ['good', t.binding('good', 'second'), 'An entry before it has the same id'],
+    ]
+    const agent = t.file('agent', [good, ...damaged.map(d => d[1])] as never)
+    t.file('huge', Array(1001).fill(0).map((_, i) => t.binding(`b${i}`)))
+    t.file('object', { a: 1 } as never)
+    const check = async () => {
+      const res = await t.get()
+      expect(res.statusCode, res.body.slice(0, 300)).toBe(200)
+      const { bindings, unchecked } = res.json() as HostBindingList
+      expect(bindings.filter(r => !r.unreadable).map(r => r.bindingId)).toEqual(['good'])
+      const bad = bindings.filter(r => r.unreadable)
+      expect(bad.map(r => r.bindingId)).toEqual(damaged.map(d => d[0]))
+      bad.forEach((r, i) => {
+        expect(r.reason).toContain(damaged[i][2])
+        expect(r).toMatchObject({ allowed: false, revision: null, details: [] })
+      })
+      expect(unchecked.map(u => u.reason).sort()).toEqual([
+        'It has 1001 stream bindings. With more than 1000, none is used.', 'Its stream_bindings is not a list, so none is used.',
+      ])
+      return bindings
+    }
+    const [, ...rest] = await check()
+    for (const row of rest.filter(r => r.bindingId !== 'good')) {
+      expect((await t.put({ agentId: row.agentId, filePath: row.filePath, bindingId: row.bindingId, allowed: true, revision: 'x' })).statusCode, row.bindingId).toBe(404)
+    }
+    // The same while the agent runs, and the usable one still starts.
+    await t.runtime.loadAgent(agent.filePath)
+    const [row] = await check()
+    expect((await t.change(row, true)).json().binding).toMatchObject({ allowed: true, status: 'running' })
+    await vi.waitFor(() => expect(existsSync(t.marker('good'))).toBe(true), { timeout: 10_000 })
+    expect(existsSync(t.marker('second'))).toBe(false)
+    const { text } = await t.cli('agent')
+    expect(text).toContain('Not readable: Side b: Its kind is nonsense.')
+    expect(text).toContain('1 host binding, 0 off')
+    await expect(t.cli('on', 'agent', 'kind')).rejects.toThrow('not readable, so it never runs and cannot be switched')
+  }, 30_000)
+
   it('show environment values only when asked', async () => {
     const t = setup()
     t.file('agent', [t.binding('one')])
@@ -227,6 +277,22 @@ describe('the host bindings routes', () => {
 })
 
 describe('adf host-bindings', () => {
+  it('prints the state after a switch, not the reason from before it', async () => {
+    const t = setup()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const agent = t.file('live', [t.binding('one')])
+    await t.runtime.loadAgent(agent.filePath)
+    await vi.waitFor(async () => expect((await t.list('live'))[0].reason).toContain('not allowed on this computer'))
+    const [{ revision }] = await t.list('live')
+    const on = (await t.cli('on', 'live', 'one', revision!, '--yes')).text
+    expect(on).toContain('Allowed on this computer: on')
+    expect(on).toContain('Status: running')
+    expect(on).not.toContain('Reason')
+    const off = (await t.cli('off', 'live', 'one')).text
+    expect(off).toContain('Allowed on this computer: off')
+    expect(off).toContain('Status: waiting')
+  })
+
   it('lists, shows everything and the command first, switches on and off', async () => {
     const t = setup()
     const alpha = t.file('alpha', [t.binding('one')])

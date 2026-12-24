@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from 'react'
 import type { AgentCommand } from '../../../shared/types/adf-v02.types'
 import { agentCommandsDraftFromConfig, validateAgentCommandsDraft } from './agent-commands-config'
 import { openApi } from '../../utils/runtime-api'
+import { useDraft } from '../../hooks/useDraft'
 import { Tooltip } from '../common/Tooltip'
 import { Button } from '../ui'
 import { LockBadge, WarningIcon } from './config-panel-parts'
@@ -20,6 +21,7 @@ export function AgentCommandsSection({ commands, onSave, template = false }: {
 }) {
   const [draft, setDraft] = useState(() => agentCommandsDraftFromConfig(commands))
   const [dirty, setDirty] = useState(false)
+  useDraft(dirty ? 'commands' : null)
   const [files, setFiles] = useState<string[] | undefined>()
   const listId = useId()
   useEffect(() => {

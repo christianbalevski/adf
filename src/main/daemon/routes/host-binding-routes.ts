@@ -4,7 +4,8 @@
 //                               every declared binding that runs a program on
 //                               this computer: running agents, open documents
 //                               and .adf files in tracked folders; the files
-//                               that could not be read are named (unchecked)
+//                               that could not be read are named (unchecked),
+//                               and so are damaged entries (unreadable)
 //   PUT /host-bindings          switch one on or off (body: HostBindingChange)
 //
 // Owner only, by the daemon's token like the compute routes. Switching on
@@ -17,7 +18,7 @@ import { basename, isAbsolute } from 'node:path'
 import type { FastifyInstance } from 'fastify'
 import type { AgentConfig } from '../../../shared/types/adf-v02.types'
 import type { HostBindingChange, HostBindingList, HostBindingRow, UncheckedAgentFile } from '../../../shared/types/host-bindings.types'
-import { hostBindingEnvironment, listHostBindings, pinHostBinding, resolveStreamWs } from '../../../shared/utils/host-stream-bindings'
+import { declaredRequest, describeHostBinding, hostBindingEnvironment, pinHostBinding, readStreamBindings, resolveStreamWs, usesHostProcess } from '../../../shared/utils/host-stream-bindings'
 import { cleanText } from '../../../shared/utils/review-text'
 import { hostBindingContext } from '../../services/host-binding-files'
 import { HostBindingGrants } from '../../services/host-binding-grants'
@@ -38,6 +39,12 @@ const REVISION_KEY = randomBytes(32)
 const revisionOf = (filePath: string, agentId: string, bindingId: string, content: string): string =>
   createHmac('sha256', REVISION_KEY).update(JSON.stringify([canonicalizePath(filePath), agentId, bindingId, content])).digest('hex').slice(0, 16)
 
+const reasonOf = (err: unknown): string => (err instanceof Error ? err.message : String(err))
+
+/** How long the answer to a switch waits for the binding to start. */
+const SETTLE_TRIES = 20
+const SETTLE_MS = 50
+
 export function registerHostBindingRoutes(server: FastifyInstance, ctx: DaemonRouteContext): void {
   const { runtime } = ctx
   const settings = ctx.options.settingsStore
@@ -56,23 +63,34 @@ export function registerHostBindingRoutes(server: FastifyInstance, ctx: DaemonRo
   const allAgents = async (): Promise<{ agents: AgentFile[]; unchecked: UncheckedAgentFile[] }> => {
     const files = new Map<string, AgentFile>()
     const unchecked: UncheckedAgentFile[] = []
-    for (const a of runtime.listLiveAgents()) files.set(canonicalizePath(a.filePath), { config: a.getConfig?.() ?? a.workspace.getAgentConfig(), filePath: a.filePath })
-    const saved = [
-      // A document that waits for its password has no config yet; its file does.
-      ...runtime.listOpenDocuments().filter(d => {
-        if (!d.needsPassword && !files.has(canonicalizePath(d.filePath))) files.set(canonicalizePath(d.filePath), { config: runtime.getAgentConfig(d.agentId).config, filePath: d.filePath })
-        return d.needsPassword
-      }).map(d => d.filePath),
-    ]
-    for (const root of settings ? storedDirs(settings) : []) saved.push(...await listAdfFilesCached(root, maxDepthOf(settings!)))
-    const seen = new Set(files.keys())
-    for (const filePath of saved) {
+    const seen = new Set<string>()
+    /** A file that cannot be read is named, and hides no other one. */
+    const add = async (filePath: string, read: () => unknown): Promise<void> => {
       const canonical = canonicalizePath(filePath)
-      if (seen.has(canonical)) continue
+      if (seen.has(canonical)) return
       seen.add(canonical)
-      const { config, error } = await peekBootStatusCachedAsync(filePath)
-      if (config && typeof config.id === 'string' && config.id && typeof config.name === 'string') files.set(canonical, { config, filePath })
-      else unchecked.push({ filePath, reason: error ?? 'The file holds no agent config.' })
+      try {
+        const config = await read() as AgentConfig | null | undefined
+        if (!config || typeof config.id !== 'string' || !config.id || typeof config.name !== 'string') throw new Error('The file holds no agent config.')
+        files.set(canonical, { config, filePath })
+      } catch (err) {
+        unchecked.push({ filePath, reason: reasonOf(err) })
+      }
+    }
+    for (const a of runtime.listLiveAgents()) await add(a.filePath, () => a.getConfig?.() ?? a.workspace.getAgentConfig())
+    const saved: string[] = []
+    for (const d of runtime.listOpenDocuments()) {
+      // A document that waits for its password has no config yet; its file does.
+      if (d.needsPassword) saved.push(d.filePath)
+      else await add(d.filePath, () => runtime.getAgentConfig(d.agentId).config)
+    }
+    for (const root of settings ? storedDirs(settings) : []) saved.push(...await listAdfFilesCached(root, maxDepthOf(settings!)))
+    for (const filePath of saved) {
+      await add(filePath, async () => {
+        const { config, error } = await peekBootStatusCachedAsync(filePath)
+        if (!config && error) throw new Error(error)
+        return config
+      })
     }
     return { agents: [...files.values()], unchecked }
   }
@@ -82,32 +100,58 @@ export function registerHostBindingRoutes(server: FastifyInstance, ctx: DaemonRo
     const who = { agentId: config.id, filePath }
     const live = grants.running(who)
     const context = live?.context ?? hostBindingContext(who, id => resolveStreamWs(id, null, config.ws_connections))
-    const listed = listHostBindings(config, context)
-    grants.keepOnly(who, listed.map(b => b.id))
+    const { usable, damaged, refused } = readStreamBindings(config.stream_bindings)
+    const declared = usable.filter(usesHostProcess)
+    grants.keepOnly(who, declared.map(b => b.id))
+    if (refused) throw new Error(refused)
     const states = new Map((live?.bindings() ?? []).map(b => [b.declaration_id ?? '', b]))
-    return listed.map(({ id, request, details }) => {
-      const pinned = pinHostBinding(request, context)
-      const content = 'content' in pinned ? pinned.content : null
-      const state = content === null ? 'off' : grants.state(who, id, content)
-      const running = states.get(id)
-      const requested = config.stream_bind?.host_process_bind === true
-      const status = !live ? 'agent_stopped' : !running ? 'ended' : running.status === 'pending' ? 'waiting' : 'running'
-      const reason = 'error' in pinned ? pinned.error
-        : !requested ? 'The agent’s stream_bind.host_process_bind is off, so this binding cannot start.'
-          : status === 'waiting' ? running?.last_error
-            : undefined
-      return {
-        content,
-        row: {
-          agentId: config.id, agentName: config.name, filePath, bindingId: id,
-          allowed: state === 'on', changed: state === 'changed', requested, status,
-          ...(reason ? { reason } : {}),
-          details,
-          ...(withEnvironment ? { environment: hostBindingEnvironment(request) } : {}),
-          revision: content === null ? null : revisionOf(filePath, config.id, id, content),
-        },
+    const requested = config.stream_bind?.host_process_bind === true
+    const unreadable = (bindingId: string, reason: string): { row: HostBindingRow; content: null } => ({
+      content: null,
+      row: {
+        agentId: config.id, agentName: config.name, filePath, bindingId, unreadable: true,
+        allowed: false, changed: false, requested, status: live ? 'ended' : 'agent_stopped', reason, details: [], revision: null,
+      },
+    })
+    const rows = declared.map((declaration) => {
+      const { id } = declaration
+      const request = declaredRequest(declaration)
+      try {
+        const details = describeHostBinding(request, context)
+        const pinned = pinHostBinding(request, context)
+        const content = 'content' in pinned ? pinned.content : null
+        const state = content === null ? 'off' : grants.state(who, id, content)
+        const running = states.get(id)
+        const status = !live ? 'agent_stopped' : !running ? 'ended' : running.status === 'pending' ? 'waiting' : 'running'
+        const reason = 'error' in pinned ? pinned.error
+          : !requested ? 'The agent’s stream_bind.host_process_bind is off, so this binding cannot start.'
+            : status === 'waiting' ? running?.last_error
+              : undefined
+        return {
+          content,
+          row: {
+            agentId: config.id, agentName: config.name, filePath, bindingId: id,
+            allowed: state === 'on', changed: state === 'changed', requested, status,
+            ...(reason ? { reason } : {}),
+            details,
+            ...(withEnvironment ? { environment: hostBindingEnvironment(request) } : {}),
+            revision: content === null ? null : revisionOf(filePath, config.id, id, content),
+          } satisfies HostBindingRow,
+        }
+      } catch (err) {
+        return unreadable(id, reasonOf(err))
       }
     })
+    return [...rows, ...damaged.map(({ name, problem }) => unreadable(name, problem))]
+  }
+
+  /** After a switch: once the binding runs, or says why not. */
+  const settledRow = async (agent: AgentFile, grants: HostBindingGrants, bindingId: string): Promise<HostBindingRow | null> => {
+    for (let tries = 0; ; tries++) {
+      const row = rowsOf(agent, grants).find(r => r.row.bindingId === bindingId && !r.row.unreadable)?.row ?? null
+      if (row?.status !== 'waiting' || row.reason || tries >= SETTLE_TRIES) return row
+      await new Promise(resolve => setTimeout(resolve, SETTLE_MS))
+    }
   }
 
   server.get<{ Querystring: { agent?: string; environment?: string } }>('/host-bindings', async (request, reply) => {
@@ -133,10 +177,15 @@ export function registerHostBindingRoutes(server: FastifyInstance, ctx: DaemonRo
         })
       }
     }
-    return {
-      bindings: agents.flatMap(a => rowsOf(a, grants, request.query.environment === 'true').map(r => r.row)),
-      unchecked,
-    } satisfies HostBindingList
+    const bindings: HostBindingRow[] = []
+    for (const a of agents) {
+      try {
+        for (const { row } of rowsOf(a, grants, request.query.environment === 'true')) bindings.push(row)
+      } catch (err) {
+        unchecked.push({ filePath: a.filePath, reason: reasonOf(err) })
+      }
+    }
+    return { bindings, unchecked } satisfies HostBindingList
   })
 
   server.put<{ Body: Partial<HostBindingChange> | undefined }>('/host-bindings', async (request, reply) => {
@@ -154,8 +203,8 @@ export function registerHostBindingRoutes(server: FastifyInstance, ctx: DaemonRo
         console.log(`[HostBindings] Off: ${JSON.stringify(bindingId)} of agent ${agentId}`)
       }
       const agent = (await allAgents()).agents.find(a => a.config.id === agentId && canonicalizePath(a.filePath) === canonicalizePath(filePath!))
-      const found = agent && rowsOf(agent, grants).find(r => r.row.bindingId === bindingId)
-      if (!allowed) return { binding: found?.row ?? null }
+      if (!allowed) return { binding: agent ? await settledRow(agent, grants, bindingId).catch(() => null) : null }
+      const found = agent && rowsOf(agent, grants).find(r => r.row.bindingId === bindingId && !r.row.unreadable)
       if (!agent || !found) return notFound(reply, 'This agent has no such host binding.')
       if (found.content === null) return reply.code(409).send({ error: found.row.reason, code: 'not_checkable' })
       if (!revision) return badRequest(reply, 'revision is required to switch a host binding on')
@@ -164,7 +213,7 @@ export function registerHostBindingRoutes(server: FastifyInstance, ctx: DaemonRo
       }
       grants.allow({ agentId: agent.config.id, filePath: agent.filePath }, bindingId, found.content)
       console.log(`[HostBindings] On: ${JSON.stringify(bindingId)} of agent ${agentId}`)
-      return { binding: rowsOf(agent, grants).find(r => r.row.bindingId === bindingId)?.row ?? null }
+      return { binding: await settledRow(agent, grants, bindingId) }
     } catch (err) {
       return serverError(reply, err)
     }

@@ -32,10 +32,16 @@ describe('text of the file in the config form', () => {
 
   it('says why a side of a stream binding was not saved', async () => {
     vi.stubGlobal('document', { activeElement: null })
+    vi.stubGlobal('window', new EventTarget())
     const side = { kind: 'process' as const, isolation: 'host' as const, command: ['psql'], env: { DB_PASSWORD: 'hunter2' } }
     const onSave = vi.fn()
-    const form = mount(<EndpointField label="a" endpoint={side} onSave={onSave} />)
-    const leave = async (value: string) => { (form.find((n) => n.type === 'textarea')[0].props.onBlur as (e: unknown) => void)({ target: { value } }); await new Promise((r) => setTimeout(r, 5)) }
+    const form = mount(<EndpointField label="a" entry="pipe" endpoint={side} onSave={onSave} />)
+    const leave = async (value: string) => {
+      for (const handler of ['onChange', 'onBlur']) {
+        ;(form.find((n) => n.type === 'textarea')[0].props[handler] as (e: unknown) => void)({ target: { value } })
+        await new Promise((r) => setTimeout(r, 5))
+      }
+    }
     const shown = shownEndpoint(side)
     await leave(JSON.stringify({ ...shown, env: { DB_PASS: shown.env!.DB_PASSWORD } }))
     expect(form.text()).toContain('Not saved. Type the value of DB_PASS: a hidden value stays only with the name it had.')

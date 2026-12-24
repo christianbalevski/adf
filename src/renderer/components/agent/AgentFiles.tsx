@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useMemo, useRef, memo } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useDocumentStore } from '../../stores/document.store'
+import { quoted, useDraft } from '../../hooks/useDraft'
+import { agentIsSettled, captureAgentView } from '../../utils/agent-view'
 import { useEditorTabsStore } from '../../stores/editor-tabs.store'
 import { Dialog } from '../common/Dialog'
 import { DocsLink } from '../common/DocsLink'
@@ -213,6 +215,9 @@ export function AgentFiles() {
   const [expandedDirs, setExpandedDirs] = useDockPanelState<Set<string>>('files', 'expanded', new Set())
   const [creatingFile, setCreatingFile] = useState(false)
   const [newFilePath, setNewFilePath] = useState('')
+  useDraft(creatingFile && newFilePath.trim() ? `new file ${quoted(newFilePath)}` : null)
+  useDraft(editingPath && editValue !== editingPath ? `new name ${quoted(editValue)}` : null)
+  useDraft(renamingFolder && folderRenameValue !== renamingFolder.slice(renamingFolder.lastIndexOf('/') + 1) ? `new name ${quoted(folderRenameValue)}` : null)
   const [fileFilter, setFileFilter] = useDockPanelState('files', 'filter', '')
   const [sort, setSortState] = useState<FilesSort>(loadFilesSort)
   const setSort = useCallback((next: FilesSort) => { setSortState(next); saveFilesSort(next) }, [])
@@ -329,6 +334,7 @@ export function AgentFiles() {
       setNewFilePath('')
       return
     }
+    if (!agentIsSettled(`New file ${quoted(trimmed)}`)) return
     await openApi()?.uploadFile(trimmed, new Uint8Array(), undefined)
     setCreatingFile(false)
     setNewFilePath('')
@@ -339,6 +345,16 @@ export function AgentFiles() {
     e.preventDefault()
     dragDepthRef.current = 0
     setDragOver(false)
+
+    // Reading takes time: what is left when another agent is opened is not added to that one.
+    const view = captureAgentView()
+    const add = async (path: string, file: File): Promise<boolean> => {
+      const content = new Uint8Array(await file.arrayBuffer())
+      if (!agentIsSettled(`Files from ${quoted(path)} on`, view)) return false
+      // Choose collision-free names in the backend, including across concurrent drops.
+      await openApi()?.uploadFile(path, content, file.type || undefined, { unique: true })
+      return true
+    }
 
     // Collect all files with relative paths (handles directories)
     const items = Array.from(e.dataTransfer.items)
@@ -372,13 +388,12 @@ export function AgentFiles() {
       }
       for (const entry of entries) await readEntry(entry, '')
       for (const { path, file } of allFiles) {
-        // Choose collision-free names in the backend, including across concurrent drops.
-        await openApi()?.uploadFile(path, new Uint8Array(await file.arrayBuffer()), file.type || undefined, { unique: true })
+        if (!await add(path, file)) return
       }
     } else {
       // Fallback for browsers without webkitGetAsEntry
       for (const file of Array.from(e.dataTransfer.files)) {
-        await openApi()?.uploadFile(file.name, new Uint8Array(await file.arrayBuffer()), file.type || undefined, { unique: true })
+        if (!await add(file.name, file)) return
       }
     }
     fetchFiles()

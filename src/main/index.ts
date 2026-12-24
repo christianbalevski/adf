@@ -13,6 +13,7 @@ import { installMainLogFile } from './utils/main-log-file'
 import { startStallMonitor, stopStallMonitor } from './utils/stall-monitor'
 import { resolveLoginShellPath } from './utils/login-shell-path'
 import { showOrCreateMainWindow } from './utils/main-window'
+import { askBeforeUnload, QuitQuestions, settleUnsavedEdits } from './utils/unsaved-edits'
 import { BootDialogDismissedError, closeBootWindow, dismissBootDialogs, noteMainWindowClosed } from './utils/boot-window'
 import { showWindowlessMessageBox } from './utils/windowless-dialog'
 import { keyringAvailable, studioSecretCipher } from './utils/studio-safe-storage'
@@ -143,16 +144,12 @@ const queueHandover = new QueueHandover()
 let remoteAccess: RemoteAccessIpc | null = null
 // A quit from a signal is not held for the question about connected computers.
 let quitUnasked = false
-/**
- * Owner decision 5 (remote-access.md §3.6): a quit while other computers are
- * connected to the daemon Studio would stop asks first. Not for a signal, an
- * update or a restart (they have their own dialogs, or none can be shown).
- * True: go on now; false: held, `resume` runs after the answer.
- */
-function remoteQuitHold(resume: () => void): boolean {
-  if (!remoteAccess || quitUnasked || quittingForUpdate || isRelaunching()) return true
-  return remoteAccess.quitGate.hold(resume)
-}
+/** What the owner is asked before a quit, also one by closing the main window (Windows, Linux). */
+const quitQuestions = new QuitQuestions({
+  unasked: () => quitUnasked || quittingForUpdate || isRelaunching(),
+  settle: () => settleUnsavedEdits([...studioWindows], dialog.showMessageBoxSync),
+  gate: () => remoteAccess?.quitGate ?? null,
+})
 // Set at the end of the whenReady continuation, once IPC handlers and the
 // adf-file protocol exist. app.isReady() flips earlier, on the 'ready' event.
 let startupComplete = false
@@ -435,10 +432,10 @@ function createWindow(): BrowserWindow {
   for (const rt of daemonMode?.runtimes.runtimes() ?? []) rt.session.setWindowOpen(true)
   mainWindow.on('close', (event) => {
     console.log('[App] Main window close requested (user, OS, or WM_CLOSE from another process)')
-    // Windows and Linux: closing the window quits, so computers connected to the daemon are asked about first.
-    if (process.platform !== 'darwin' && !shutdownCleanup && !remoteQuitHold(() => { if (!createdWindow.isDestroyed()) createdWindow.close() })) {
+    // Windows and Linux: closing the window quits, so the quit's questions come first.
+    if (process.platform !== 'darwin' && !shutdownCleanup && !quitQuestions.settled) {
       event.preventDefault()
-      console.log('[App] Main window close held: asking about the computers connected to the ADF daemon')
+      quitQuestions.ask(() => { if (!createdWindow.isDestroyed()) createdWindow.close() })
     }
   })
   mainWindow.on('closed', () => {
@@ -573,9 +570,15 @@ function notifyQueueHandover(): void {
 }
 
 /** What every Studio window registers: webview and navigation rules, text context menu, renderer log, fullscreen and title bar colours. */
+/** The main window and the agent windows. */
+const studioWindows = new Set<BrowserWindow>()
+
 function prepareStudioWindow(win: BrowserWindow): void {
   const isMac = process.platform === 'darwin'
   attachContextMenu(win.webContents)
+  askBeforeUnload(win, dialog.showMessageBoxSync, () => !!shutdownCleanup || quitQuestions.settled)
+  studioWindows.add(win)
+  win.once('closed', () => studioWindows.delete(win))
   // Webview guests may only load the local agent-browser (noVNC) pages, with
   // no preload and no node access.
   win.webContents.on('will-attach-webview', (event, webPreferences, params) => {
@@ -1046,8 +1049,10 @@ app.whenReady().then(async () => {
       // Same teardown as a normal quit (also raises the renderer's shutdown
       // overlay), then let the updater's own app.quit() run to completion —
       // on macOS Squirrel's ShipIt must see the process exit on its terms.
+      if (!await settleUnsavedEdits([...studioWindows], dialog.showMessageBoxSync)) return false
       await runShutdownCleanup()
       quittingForUpdate = true
+      return true
     }
   })
 
@@ -1077,12 +1082,13 @@ app.on('before-quit', (event) => {
   if (quittingForUpdate) return
   event.preventDefault()
   if (shutdownCleanup) return
-  if (!remoteQuitHold(() => app.quit())) {
-    console.log('[App] before-quit held: asking about the computers connected to the ADF daemon')
-    return
-  }
+  quitQuestions.ask(quitNow)
+})
+
+function quitNow(): void {
+  if (shutdownCleanup) return
   console.log('[App] before-quit — starting shutdown cleanup')
   // A boot dialog still open (macOS keeps one after its window closed) is no answer: nothing restarts from it.
   dismissBootDialogs('Studio is quitting')
   void runShutdownCleanup().finally(() => app.exit(0))
-})
+}

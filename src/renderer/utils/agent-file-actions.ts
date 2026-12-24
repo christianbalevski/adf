@@ -1,6 +1,6 @@
 import { useEditorTabsStore } from '../stores/editor-tabs.store'
 import { reportFailure } from '../stores/failure-notices.store'
-import { captureAgentView, isCurrentAgentView } from './agent-view'
+import { captureAgentView, isCurrentAgentView, type AgentView } from './agent-view'
 import { saveFileNow } from './editor-save'
 import { openApi } from './runtime-api'
 import { MAX_INLINE_BINARY_BYTES } from '../../shared/utils/image-files'
@@ -18,6 +18,11 @@ import { MAX_INLINE_BINARY_BYTES } from '../../shared/utils/image-files'
 export const CORE_FILES: ReadonlySet<string> = new Set(['README.md', 'mind.md'])
 
 const UNSAVED = 'its unsaved text could not be saved first'
+
+/** The calls name no agent: they reach the one main has open, which changes before the panels do. */
+function stillOpen(view: AgentView): void {
+  if (!isCurrentAgentView(view)) throw new Error('another agent was opened')
+}
 
 async function attempt(what: string, run: () => Promise<boolean | void>): Promise<boolean> {
   try {
@@ -77,8 +82,10 @@ export function duplicateAgentFile(path: string): Promise<boolean> {
 /** Deletes the file and closes its tab. */
 export function deleteAgentFile(path: string): Promise<boolean> {
   return attempt(`Could not delete ${path}`, async () => {
+    const view = captureAgentView()
     // The save before a delete is only there to leave nothing pending; a refused one does not stop it.
     await saveFileNow(path)
+    stillOpen(view)
     const result = await openApi()?.deleteInternalFile(path)
     if (!result?.success) throw new Error('it is protected or no longer exists. Protection can be changed in Files.')
     useEditorTabsStore.getState().closeTab(path)
@@ -90,11 +97,12 @@ export function renameAgentFile(from: string, to: string): Promise<boolean> {
   return attempt(`Could not rename ${from}`, async () => {
     const api = openApi()
     if (!api) return false
+    const view = captureAgentView()
     if (!await saveFileNow(from)) throw new Error(UNSAVED)
     // A tab left open on the destination gives way to the moved one; not with text that was never saved.
     const there = useEditorTabsStore.getState().tabs.find((t) => t.path === to && t.kind === 'file')
     if (there?.isDirty || there?.conflict) throw new Error(`${to} is open with unsaved text. Close its tab first.`)
-    const view = captureAgentView()
+    stillOpen(view)
     const result = await api.renameInternalFile(from, to)
     // The answer is String(err): "Error: File already exists: …".
     if (!result.success) throw new Error(result.error?.replace(/^Error: /, '') || 'the rename was refused')
@@ -109,9 +117,10 @@ export function renameAgentFolder(from: string, to: string): Promise<boolean> {
   return attempt(`Could not rename ${from}`, async () => {
     const api = openApi()
     if (!api) return false
+    const view = captureAgentView()
     const inside = useEditorTabsStore.getState().tabs.filter((t) => t.kind === 'file' && t.path.startsWith(`${from}/`))
     for (const tab of inside) if (!await saveFileNow(tab.path)) throw new Error(`the unsaved text of ${tab.path} could not be saved first`)
-    const view = captureAgentView()
+    stillOpen(view)
     const result = await api.renameFolder(from, to)
     if (!result.success) throw new Error('the rename was refused')
     if (!isCurrentAgentView(view)) return
