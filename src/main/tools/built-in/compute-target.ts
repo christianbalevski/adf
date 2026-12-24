@@ -21,6 +21,9 @@ export interface ComputeCapabilities {
   externalTargets?: Record<string, ExecutionTarget>
   /** Exact target aliases this agent may use. Undefined preserves legacy built-in behavior. */
   allowedTargets?: ComputeTarget[]
+  /** The caller's compute_exec declaration. fs_transfer asks for the same
+   *  permission on external targets; unset, it asks the owner. */
+  computeExec?: { enabled: boolean; restricted: boolean }
   /** Configured target used when compute_exec.target is omitted. */
   defaultTarget?: ComputeTarget
   /** Isolated container name (e.g. adf-{name}-{shortid}), set when hasIsolated */
@@ -64,6 +67,16 @@ export function availableTargets(caps: ComputeCapabilities): ComputeTarget[] {
   return [...new Set(caps.allowedTargets)].filter(target => available.has(target))
 }
 
+/** Why `requested` cannot be used, with the names that can. */
+export function unavailableTargetMessage(requested: ComputeTarget, caps: ComputeCapabilities, available: ComputeTarget[]): string {
+  const hint =
+    requested === 'isolated' && !caps.hasIsolated ? 'Set compute.enabled to true.' :
+    requested === 'host' && !caps.hasHost ? 'Ask your principal to grant host access in Agent > Compute.' :
+    requested === 'shared' && !caps.hasShared ? 'Ensure Podman is running.' :
+    'Authorize this registered target in Agent > Compute.'
+  return `Target '${requested}' is not available. ${hint} Available: ${available.join(', ')}.`
+}
+
 /**
  * Resolve the effective target for a tool invocation.
  *
@@ -83,14 +96,7 @@ export function resolveTarget(
   }
 
   if (requested) {
-    if (!available.includes(requested)) {
-      const hint =
-        requested === 'isolated' ? 'Set compute.enabled to true.' :
-        requested === 'host' ? 'Ask your principal to grant host access in Agent > Compute.' :
-        requested === 'shared' ? 'Ensure Podman is running.' :
-        'Authorize this registered target in Agent > Compute.'
-      throw new Error(`Target '${requested}' is not available. ${hint} Available: ${available.join(', ')}.`)
-    }
+    if (!available.includes(requested)) throw new Error(unavailableTargetMessage(requested, caps, available))
     return requested
   }
 

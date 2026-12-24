@@ -11,6 +11,8 @@ import type { ContainerPhase } from '../../../shared/types/compute.types'
 import type { AgentConfig } from '../../../shared/types/adf-v02.types'
 import { isolatedContainerName, type PodmanService } from '../../services/podman.service'
 import { resolveAgentComputeTargetSelection } from '../../services/execution-target-settings'
+import { deriveLoopConfig, MAIN_LOOP } from '../../adf/derive-loop-config'
+import { dedupeToolDeclarations } from '../../../shared/utils/tool-declarations'
 import type { ComputeCapabilities } from './compute-target'
 
 export interface ComputeCapabilityInputs {
@@ -29,6 +31,7 @@ export function buildComputeCapabilities(config: AgentConfig, inputs: ComputeCap
     hasShared: !!inputs.podmanService,
     hasHost: hostAllowed,
     ...resolveAgentComputeTargetSelection(inputs.computeSettings, config.compute),
+    computeExec: computeExecDeclaration(config),
     isolatedContainerName: shouldIsolate(config) ? isolatedContainerName(config.name, config.id) : undefined,
     agentName: config.name,
     pipPackages: config.compute?.packages?.pip,
@@ -38,23 +41,38 @@ export function buildComputeCapabilities(config: AgentConfig, inputs: ComputeCap
   }
 }
 
+/** Read as the executor and the call handler read it. An undeclared tool is disabled. */
+function computeExecDeclaration(config: AgentConfig): ComputeCapabilities['computeExec'] {
+  const declared = dedupeToolDeclarations(config.tools ?? []).deduped.find(t => t.name === 'compute_exec')
+  return { enabled: !!declared?.enabled, restricted: !!declared?.restricted }
+}
+
+/** A side loop shares the agent's targets but has its own tool list. */
+function forSideLoop(caps: ComputeCapabilities, config: AgentConfig, name: string): ComputeCapabilities {
+  const loop = config.loops?.find(l => l.name === name)
+  return { ...caps, computeExec: loop ? computeExecDeclaration(deriveLoopConfig(config, loop)) : { enabled: false, restricted: false } }
+}
+
 /**
  * A capabilities source that re-reads the agent config on every use.
+ * `loopName` is the loop that makes the call; unset or `main` for the agent's own.
  */
 export function liveComputeCapabilities(
   initial: ComputeCapabilities,
   getConfig: () => AgentConfig,
   getInputs: () => ComputeCapabilityInputs,
   agentFilePath?: string,
-): () => ComputeCapabilities {
+): (loopName?: string) => ComputeCapabilities {
   let last = initial
   let hostInfo = initial.hostInfo
-  return () => {
+  return (loopName) => {
+    const sideLoop = loopName && loopName !== MAIN_LOOP ? loopName : undefined
     let config: AgentConfig
     try {
       config = getConfig()
     } catch {
-      return last // workspace closed mid-call: keep the last known state
+      // workspace closed mid-call: keep the last known state
+      return sideLoop ? { ...last, computeExec: undefined } : last
     }
     const inputs = getInputs()
     // describeHost probes the shell once; the host does not change mid-run.
@@ -64,7 +82,7 @@ export function liveComputeCapabilities(
     })
     next.agentFilePath = agentFilePath
     last = next
-    return next
+    return sideLoop ? forSideLoop(next, config, sideLoop) : next
   }
 }
 

@@ -4,6 +4,9 @@ import {
 } from '../types/compute.types'
 
 const BUILT_INS = new Set<string>(BUILT_IN_COMPUTE_TARGETS)
+/** fs_transfer's name for the agent's own files: never the name of a target. */
+const AGENT_FILES = 'vfs'
+const RESERVED = new Set<string>([...BUILT_INS, AGENT_FILES])
 const VALID_ALIAS = /^[a-z][a-z0-9-]{0,47}$/
 
 function slug(value: string): string {
@@ -22,15 +25,22 @@ export function baseExecutionTargetAlias(name: string, engine: ExecutionTarget['
 export function resolveExecutionTargetAliases(
   targets: ExecutionTarget[],
 ): Array<{ alias: string; target: ExecutionTarget }> {
-  const used = new Set<string>(BUILT_INS)
-  return targets.map((target) => {
+  const wantedName = (target: ExecutionTarget): string => {
     const requested = target.alias?.trim()
-    const base = requested && VALID_ALIAS.test(requested) && !BUILT_INS.has(requested)
+    return requested && VALID_ALIAS.test(requested) && !RESERVED.has(requested)
       ? requested
       : baseExecutionTargetAlias(target.name, target.engine)
+  }
+  // A target saved as `vfs` before that name was reserved gets another one,
+  // and must not take it from the target that already has it.
+  const isRenamed = (target: ExecutionTarget): boolean => target.alias?.trim() === AGENT_FILES
+  const kept = new Set(targets.filter(target => !isRenamed(target)).map(wantedName))
+  const used = new Set<string>(RESERVED)
+  return targets.map((target) => {
+    const base = wantedName(target)
     let alias = base
     let suffix = 2
-    while (used.has(alias)) alias = `${base.slice(0, 44)}-${suffix++}`
+    while (used.has(alias) || (isRenamed(target) && kept.has(alias))) alias = `${base.slice(0, 44)}-${suffix++}`
     used.add(alias)
     return { alias, target }
   })
@@ -45,7 +55,7 @@ export function nextExecutionTargetAlias(
   const base = baseExecutionTargetAlias(name, engine)
   let alias = base
   let suffix = 2
-  while (existing.has(alias) || BUILT_INS.has(alias)) alias = `${base.slice(0, 44)}-${suffix++}`
+  while (existing.has(alias) || RESERVED.has(alias)) alias = `${base.slice(0, 44)}-${suffix++}`
   return alias
 }
 
@@ -73,6 +83,13 @@ export function isExecutionTarget(value: unknown): value is ExecutionTarget {
 /** Agent registrations are scoped to an existing assignment. The suffix
  * selects a name and cwd, never a new engine, container, SSH user or profile. */
 export function targetRegistration(id: string) {
+  const registration = savedRegistration(id)
+  return registration?.alias === AGENT_FILES ? undefined : registration
+}
+
+/** Also reads a registration saved as `vfs` before that name was reserved: it
+ * keeps working, under the name resolveExecutionTargetAliases gives it. */
+function savedRegistration(id: string) {
   const match = /^([^#]+)#([a-z][a-z0-9-]{0,47}):(\/[^\0\r\n]{0,1023})$/.exec(id)
   if (match && !BUILT_INS.has(match[2]) && !BUILT_INS.has(match[1])) {
     return { base: match[1], alias: match[2], workdir: match[3] }
@@ -81,12 +98,12 @@ export function targetRegistration(id: string) {
 
 /** The IDs in effect: a registration counts only while its endpoint is itself assigned. */
 export function activeTargetIds(ids: string[]): string[] {
-  return ids.filter(id => ids.includes(targetRegistration(id)?.base ?? id))
+  return ids.filter(id => ids.includes(savedRegistration(id)?.base ?? id))
 }
 
 /** For an owner's explicit choice: add the endpoint each registration needs. */
 export function withRegistrationBases(ids: string[]): string[] {
-  return [...new Set(ids.flatMap(id => [targetRegistration(id)?.base ?? id, id]))]
+  return [...new Set(ids.flatMap(id => [savedRegistration(id)?.base ?? id, id]))]
 }
 
 /** `ids` is one agent's assignment. */
@@ -94,7 +111,7 @@ export function assignedTargets(targets: ExecutionTarget[], ids: string[]): Exec
   const byId = new Map(targets.map(t => [t.id, t]))
   const scoped: ExecutionTarget[] = []
   for (const id of new Set(activeTargetIds(ids))) {
-    const reg = targetRegistration(id)
+    const reg = savedRegistration(id)
     const base = reg && byId.get(reg.base)
     if (reg && base) scoped.push({ ...base, id, alias: reg.alias, name: reg.alias, workdir: reg.workdir })
   }
