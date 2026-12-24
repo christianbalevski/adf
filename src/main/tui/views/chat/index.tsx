@@ -658,7 +658,7 @@ const chat: ViewDefinition = {
     if (state.focus === 'main') {
       const pending = pendingTasksFor(agent, scope.loop).length > 0
       return [
-        ...(pending ? [{ keys: 'y', label: 'approve' }] : []),
+        ...(pending ? [{ keys: 'y', label: 'read or approve' }] : []),
         { keys: 'up down', label: 'select' },
         { keys: 'enter', label: 'expand' },
         { keys: 'c', label: 'copy' },

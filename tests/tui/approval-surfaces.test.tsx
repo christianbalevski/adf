@@ -150,6 +150,29 @@ describe('Studio', () => {
       press('Approve')
       expect(resolved).toHaveBeenCalledTimes(1)
     })
+
+    it('names the button for what it does while the text scrolls', async () => {
+      const c = CASES.find((k) => k.fits)!
+      const observers: Array<() => void> = []
+      vi.stubGlobal('IntersectionObserver', class { constructor(run: () => void) { observers.push(run) } observe() {} disconnect() {} })
+      try {
+        const opened = vi.fn()
+        load = async () => c.args
+        surface = mount(await render(c, opened))
+        for (const [rect, label, other] of [[{ top: 700, bottom: 900 }, 'Read and approve…', 'Approve'], [{ top: 100, bottom: 300 }, 'Approve', 'Read and approve…']] as const) {
+          const [text] = surface.find((n) => 'data-approval-text' in n.props)
+          Object.assign(text, { getBoundingClientRect: () => ({ left: 0, right: 300, height: 200, ...rect }) })
+          observers.forEach((run) => run())
+          await settle()
+          expect(button(other)).toBeUndefined()
+          // The text does not change its size with the button.
+          expect(surface.text()).not.toContain('Not shown in full.')
+          press(label)
+        }
+        expect(opened).toHaveBeenCalledTimes(1)
+        expect(resolved).toHaveBeenCalledTimes(1)
+      } finally { vi.stubGlobal('IntersectionObserver', undefined) }
+    })
   })
 
   it('bell and map tile do not approve while the arguments are not there', async () => {
@@ -171,7 +194,8 @@ describe('Studio', () => {
     const { ApprovalControls } = await import('../../src/renderer/components/agent/ApprovalControls')
     const scrolls: Array<() => void> = []
     element.addEventListener = (type: string, listener: () => void) => { if (type === 'scroll') scrolls.push(listener) }
-    Object.assign(element, { clientHeight: 300, scrollHeight: 900, scrollTop: 0 })
+    const focused = vi.fn()
+    Object.assign(element, { clientHeight: 300, scrollHeight: 900, scrollTop: 0, querySelector: (s: string) => (s === '[data-tool-body]' ? { focus: focused } : null) })
     try {
       surface = mount(
         <ToolCallModal toolName={c.tool} input={c.args} awaitingApproval approval={view(c)} onClose={() => {}}
@@ -183,6 +207,9 @@ describe('Studio', () => {
       expect(button('Reject').props.disabled).toBeFalsy()
       expect(surface.text()).toContain('Read to the end to approve')
       const [body] = surface.find((n) => 'data-tool-body' in n.props)
+      // It has the focus when the window opens, for PageDown.
+      expect(focused).toHaveBeenCalledTimes(1)
+      expect(body.props.tabIndex).toBe(0)
       // The text scrolls; the buttons do not scroll with it.
       expect(body.props.className).toMatch(/min-h-0 overflow-y-auto/)
       expect(textOf(body)).not.toContain('Reject')
@@ -192,6 +219,7 @@ describe('Studio', () => {
       expect(button('Approve').props.disabled).toBeFalsy()
     } finally {
       element.addEventListener = () => {}
+      element.querySelector = () => null
       for (const key of ['clientHeight', 'scrollHeight', 'scrollTop']) delete element[key]
     }
   })
@@ -300,6 +328,8 @@ describe('TUI at 80x24', () => {
     if (c.fits) return expectWhole(frame, c)
     if (!c.name.includes('shortened')) expect(frame).toMatch(/\d+ more lines?/)
     store.actions.setFocus('main')
+    // The status bar does not know the card's size: y opens this call.
+    expect(await tui!.waitFor((f) => f.includes('y read or approve'))).not.toContain('y approve')
     await new Promise((r) => setTimeout(r, 60))
     await tui!.press('y')
     expect(tasks()[0].status).toBe('pending_approval')

@@ -15,7 +15,9 @@ import { assembleAgent } from '../../../src/main/runtime/assemble-agent'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import { createDispatch, createEvent } from '../../../src/shared/types/adf-event.types'
 import type { CreateMessageOptions, LLMProvider } from '../../../src/main/providers/provider.interface'
-import type { LLMResponse } from '../../../src/shared/types/provider.types'
+import type { ContentBlock, LLMResponse } from '../../../src/shared/types/provider.types'
+import { AdfCallHandler } from '../../../src/main/runtime/adf-call-handler'
+import type { AgentExecutor } from '../../../src/main/runtime/agent-executor'
 
 /** Makes the same call twice in a turn, then ends the turn, while it has `tries`. */
 class Insists implements LLMProvider {
@@ -139,5 +141,117 @@ describe('an override that the owner refused', () => {
     await settled()
     expect(answers).toMatchObject([{ approved: false, feedback: 'no' }, { approved: false, feedback: expect.stringContaining('already rejected') }, { approved: false, feedback: 'no' }])
     expect(asked).toHaveLength(2)
+  })
+})
+
+/** Answers each request with the next call of `script`, then ends the turn. */
+class Scripted implements LLMProvider {
+  readonly name = 'scripted'
+  readonly modelId = 'scripted-v1'
+  script: Array<{ name: string; input: Record<string, unknown> }> = []
+  seen = ''
+  private n = 0
+  async createMessage(opts: CreateMessageOptions): Promise<LLMResponse> {
+    this.seen += JSON.stringify(opts.messages.at(-1))
+    const call = this.script.shift()
+    const content: ContentBlock[] = call ? [{ type: 'tool_use', id: `c${++this.n}`, ...call }] : [{ type: 'text', text: 'done' }]
+    return { id: `r${++this.n}`, content, stop_reason: call ? 'tool_use' : 'end_turn', usage: { input_tokens: 10, output_tokens: 1 } }
+  }
+  async validateConfig() { return { valid: true } }
+}
+
+describe('the owner writes', () => {
+  type Deny = (taskId: string, executor: AgentExecutor) => unknown
+  const plainNo: Deny = (id, executor) => executor.resolveApproval(id, false)
+  const write = (content: string) => ({ name: 'fs_write', input: { mode: 'write', path: 'locked.md', content } })
+
+  async function live() {
+    const dir = mkdtempSync(join(tmpdir(), 'adf-owner-wrote-'))
+    const workspace = AdfWorkspace.create(join(dir, 'agent.adf'), { name: 'agent-1', start_in_state: 'idle' })
+    workspace.writeFile('locked.md', 'old')
+    workspace.setFileProtection('locked.md', 'read_only')
+    const config = workspace.getAgentConfig()
+    config.tools = [...config.tools.filter((t) => !['fs_write', 'ask'].includes(t.name)), ...['fs_write', 'ask'].map((name) => ({ name, enabled: true, visible: true }))]
+    workspace.setAgentConfig(config)
+    const provider = new Scripted()
+    const registry = new ToolRegistry()
+    registerBuiltInTools(registry)
+    const agent = assembleAgent({ profile: 'headlessLive', workspace, config, provider, registry, adfCallHandler: new AdfCallHandler({ toolRegistry: registry, workspace, config, provider }) })
+    await agent.start()
+    await agent.loopPool.createLoop({ name: 'reflector', goal: 'Notice things.', enabled: true, tools: ['fs_write', 'ask'] })
+    dispose = async () => {
+      await agent.disposeAsync()
+      try { workspace.close() } catch { /* disposed with the agent */ }
+      rmSync(dir, { recursive: true, force: true })
+    }
+    const loop = agent.loopPool.getRuntime('reflector')!.executor
+    const asked: string[] = []
+    let deny: Deny = plainNo
+    let answers: unknown = null
+    for (const executor of [agent.executor, loop]) {
+      executor.on('event', (e: { type: string; payload: { requestId: string; input?: { content?: string } } }) => {
+        const { requestId } = e.payload
+        if (e.type === 'ask_request') setTimeout(() => executor.resolveAsk(requestId, answers), 0)
+        if (e.type !== 'tool_approval_request') return
+        asked.push(e.payload.input!.content!)
+        setTimeout(() => deny(requestId, executor), 0)
+      })
+    }
+    /** One turn with these calls. Returns the texts the owner was asked about. */
+    const turn = async (calls: Scripted['script'], opts: { by?: 'timer' | 'owner'; in?: AgentExecutor; deny?: Deny; answers?: unknown } = {}) => {
+      asked.length = 0
+      deny = opts.deny ?? plainNo
+      answers = opts.answers
+      provider.script = [...calls]
+      await (opts.in ?? agent.executor).executeTurn(opts.by === 'owner' ? chat('user') : event('timer', 'system', { timer: { id: 1, payload: null } }))
+      // A denied task can start a turn of its own: then this one waits for it.
+      await vi.waitFor(() => { expect(provider.script).toEqual([]); expect((opts.in ?? agent.executor).isTurnActive()).toBe(false) }, { timeout: 5000 })
+      return [...asked]
+    }
+    return { agent, loop, provider, turn, workspace }
+  }
+
+  it.each<[string, (agent: Awaited<ReturnType<typeof live>>['agent']) => Deny]>([
+    ['the approvals menu', () => (id, executor) => executor.resolveApproval(id, false, 'use b')],
+    ['the task route of the daemon', (agent) => (id) => agent.adfCallHandler!.resolveTask({ task_id: id, action: 'deny', reason: 'use b' })],
+  ])('with a refusal in %s: a corrected call is asked, the same call is not', async (_name, by) => {
+    const { agent, turn, provider } = await live()
+    const deny = by(agent)
+    expect(await turn([write('a'), write('a'), write('b'), write('a'), { name: 'fs_write', input: { content: 'b', path: 'locked.md', mode: 'write' } }], { deny })).toEqual(['a', 'b'])
+    expect(provider.seen).toContain('already rejected this override')
+    // Also in a later turn that the owner did not start.
+    expect(await turn([write('a'), write('c')], { deny })).toEqual(['c'])
+    expect(await turn([write('a')], { by: 'owner', deny })).toEqual(['a'])
+  })
+
+  it('a refusal without a text, or by code or a timeout, is no message', async () => {
+    const { agent, turn } = await live()
+    for (const deny of [plainNo, (id, executor) => executor.resolveApproval(id, false, '  '),
+      // task_resolve from a lambda of the agent.
+      (id) => agent.adfCallHandler!.handleCall('task_resolve', { task_id: id, action: 'deny', reason: 'use b' }),
+      (id, executor) => executor.resolveHilTask(id, false, undefined, 'Auto-denied', { timedOut: true }),
+    ] satisfies Deny[]) {
+      expect(await turn([write('a'), write('b')], { by: 'owner', deny })).toEqual(['a'])
+      expect(await turn([write('b')], { deny })).toEqual([])
+    }
+  })
+
+  it('an answer to `ask` counts, a skipped question does not', async () => {
+    const { turn } = await live()
+    const ask = { name: 'ask', input: { questions: [{ question: 'Which file?' }] } }
+    expect(await turn([write('a'), ask, write('a')], { by: 'owner', answers: [null] })).toEqual(['a'])
+    expect(await turn([ask, write('a')], { answers: ['locked.md, please'] })).toEqual(['a'])
+  })
+
+  it('a refusal, and its end, are for all loops of the agent', async () => {
+    const { agent, loop, turn } = await live()
+    for (const [here, there] of [[agent.executor, loop], [loop, agent.executor]]) {
+      expect(await turn([write('a')], { by: 'owner', in: here })).toEqual(['a'])
+      expect(await turn([write('b')], { in: there })).toEqual([])
+      expect(await turn([write('b')], { by: 'owner', in: there })).toEqual(['b'])
+      expect(await turn([write('b')], { in: here })).toEqual([])
+      expect(await turn([], { by: 'owner', in: there })).toEqual([])
+      expect(await turn([write('b')], { in: here })).toEqual(['b'])
+    }
   })
 })

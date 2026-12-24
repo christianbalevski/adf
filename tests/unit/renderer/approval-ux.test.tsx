@@ -125,13 +125,16 @@ describe('Review N calls', () => {
           { requestId: 'task_2', view: view('sys_fetch', { url: 'example.com/a' }) },
         ]}
         overrideCount={1}
+        leftOut={1}
         busy={false}
         error={null}
         onConfirm={() => {}}
         onClose={() => {}}
       />
     )
-    expect(html).toContain('Review 2 calls')
+    // As the button that opens it, which counts the long call too.
+    expect(html).toContain('Review 3 calls')
+    expect(html).toContain('1 call is too long to show here and not included.')
     expect(html).toContain('notes.md')
     expect(html).toContain('example.com/a')
     expect(html).toContain('Approve 2 calls')

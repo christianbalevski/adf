@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, memo, lazy, Suspense } from 'react'
+import { useState, useRef, useEffect, useLayoutEffect, useCallback, useMemo, memo, lazy, Suspense, type RefObject } from 'react'
 import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/react-virtual'
 import { useAgentStore, selectLoopSlice, liveHeadOf, MAIN_LOOP, type AgentLogEntry, type PendingApprovalInfo, type PendingAsk } from '../../stores/agent.store'
 import { useDocumentStore } from '../../stores/document.store'
@@ -56,7 +56,7 @@ import { ApprovalReviewDialog, type ReviewCall } from './ApprovalReviewDialog'
 import { submitOwnerCommand } from '../../utils/owner-command-submit'
 import { approvalFits, approvalText, approvalView } from '../../../shared/utils/approval-text'
 import { writeOut } from '../../../shared/utils/review-text'
-import { ApprovalText, wholeOnScreen } from './ApprovalText'
+import { ApprovalText, useWholeOnScreen } from './ApprovalText'
 import { parseAuthorizeToken } from '../../../shared/utils/agent-commands'
 import { OwnerCommandRow } from './OwnerCommandRow'
 import { SlashCommandPalette } from './SlashCommandPalette'
@@ -371,6 +371,14 @@ const CARD_COLUMNS = 56
 const CARD_LINES = 18
 const REVIEW_COLUMNS = 80
 const REVIEW_LINES = 40
+/** Height kept free for the "Review N calls" bar, and of the line above the first row. */
+const REVIEW_BAR_ROOM = 48
+const BOUNDARY_HEIGHT = 28
+
+/** Runs `step` now and in the next `frames` frames, until it returns false: new rows have estimated heights until they are measured. */
+function settleOver(frame: RefObject<number | null>, frames: number, step: () => boolean): void {
+  frame.current = step() && frames > 0 ? requestAnimationFrame(() => settleOver(frame, frames - 1, step)) : null
+}
 
 /** Brand §10 "Tool calls, logs": sunken, hairline, ink-muted mono. Standalone
  *  log rows get the box; rows inside an activity group sit in the group's box. */
@@ -470,10 +478,10 @@ export const LogEntryRow = memo(({
     () => pendingApprovalMeta && approvalView({ tool: toolName, args: pendingApprovalMeta.input, meta: pendingApprovalMeta }),
     [pendingApprovalMeta, toolName],
   )
-  const pendingTextRef = useRef<HTMLDivElement>(null)
-  const direct = !!pendingCall && approvalFits(pendingCall, CARD_COLUMNS, CARD_LINES)
+  const shown = useWholeOnScreen()
+  const fits = !!pendingCall && approvalFits(pendingCall, CARD_COLUMNS, CARD_LINES)
   // Approves only what is on screen at that moment; else it opens the whole call.
-  const approveShown = (approve: () => void) => { if (wholeOnScreen(pendingTextRef.current)) approve(); else onToolClick(entry) }
+  const approveShown = (approve: () => void) => { if (shown.now()) approve(); else onToolClick(entry) }
   const approvalDescription = pendingApprovalRequestId && onApprovalRespond ? undefined : approvalText(pendingApprovalMeta)
   const toolSummary = writeOut(approvalDescription || toolReason || shellCommand || summarizeToolInput(toolInput))
   // Only shown alongside a reason — the no-reason fallback already surfaces the input.
@@ -688,7 +696,7 @@ export const LogEntryRow = memo(({
             )}
             {pendingApprovalRequestId && onApprovalRespond && (
               <div className="border-t border-[color:var(--adf-ui-warning)]/15 px-1 pb-1 pt-1">
-                {pendingCall && <div className="px-0.5 pb-1"><ApprovalText ref={pendingTextRef} view={pendingCall} clipped={!direct} /></div>}
+                {pendingCall && <div className="px-0.5 pb-1"><ApprovalText ref={shown.ref} view={pendingCall} clipped={!fits} /></div>}
                 <div className="flex min-w-0 items-center justify-between gap-2">
                   <span className="flex min-w-0 items-center gap-1.5 text-[10px] font-medium text-[var(--adf-ui-warning)]">
                     {pendingApprovalMeta?.reason === 'protection' && <OverrideBadge />}
@@ -702,7 +710,7 @@ export const LogEntryRow = memo(({
                       toolName={toolName}
                       onApprove={() => approveShown(() => onApprovalRespond(pendingApprovalRequestId, true))}
                       onAlwaysApprove={() => approveShown(() => onAlwaysApprove?.(pendingApprovalRequestId, toolName))}
-                      onReview={direct ? undefined : () => onToolClick(entry)}
+                      onReview={fits && shown.whole ? undefined : () => onToolClick(entry)}
                       onReject={(feedback) => onApprovalRespond(pendingApprovalRequestId, false, feedback)}
                       alwaysApproveDisabled={pendingApprovalMeta?.canAlwaysApprove === false}
                       alwaysApproveDisabledReason={pendingApprovalMeta?.alwaysApproveBlockedReason}
@@ -1208,8 +1216,25 @@ function LoopStream({ loop }: { loop: string }) {
     }
     return indexes
   }, [rows, focusedStep])
+  // Batched approvals fatigue the user one-by-one. "Review N calls" resolves
+  // the pending GATED (restricted) approvals at once; protection/lock overrides
+  // are excluded server-side and still require individual review.
+  const gatedPendingCount = useMemo(() => {
+    let count = 0
+    for (const info of pendingApprovals.values()) {
+      if (info.reason === 'restricted') count++
+    }
+    return count
+  }, [pendingApprovals])
+  // Room for "Review N calls", which floats over the end of the log.
+  const reviewBar = gatedPendingCount >= 2 ? REVIEW_BAR_ROOM : 0
+  const archiveBoundary = archive.hasMore === true || archive.error !== null || archive.unreadable > 0
+  const hasBoundary = earlierCount > 0 || archiveBoundary
   const virtualizer = useVirtualizer({
     count: rows.count,
+    paddingEnd: reviewBar,
+    // Offsets count from the list, which starts below the boundary line.
+    scrollPaddingEnd: (hasBoundary ? BOUNDARY_HEIGHT : 0) + (reviewBar || 8),
     getScrollElement: () => scrollRef.current,
     estimateSize: (index) => rows.rowAt(index)?.child === undefined ? 60 : 28,
     getItemKey: getVirtualItemKey,
@@ -1251,17 +1276,17 @@ function LoopStream({ loop }: { loop: string }) {
     let index = rows.indexOf(anchor.key)
     if (index < 0 && anchor.firstStep !== undefined) index = rows.indexOf(anchor.firstStep)
     if (index < 0) return
-    const restore = (frames: number) => {
+    const restore = () => {
       const offset = virtualizer.getOffsetForIndex(index, 'start')
       const scroller = scrollRef.current
-      if (!offset || !scroller || userDragging.current) return
+      if (!offset || !scroller || userDragging.current) return false
       const top = offset[0] + listOffset() + anchor.offset
       if (Math.abs(top - scroller.scrollTop) > 1) virtualizer.scrollToOffset(top)
-      anchorFrame.current = frames > 0 ? requestAnimationFrame(() => restore(frames - 1)) : null
+      return true
     }
     // The new rows start with estimated heights. Correct the anchor after
     // their ResizeObserver measurements land, while the scroll settles.
-    restore(3)
+    settleOver(anchorFrame, 3, restore)
     return cancelAnchorCorrection
   }, [rows, listOffset, virtualizer, cancelAnchorCorrection])
 
@@ -1287,30 +1312,53 @@ function LoopStream({ loop }: { loop: string }) {
     setAtTop(el.scrollTop < 40)
   }, [])
 
+  // Brings the end of an approval card, with its buttons, into view. A gesture
+  // of the user ends it.
+  const approvalFrame = useRef<number | null>(null)
+  const cancelApprovalScroll = useCallback(() => {
+    if (approvalFrame.current !== null) cancelAnimationFrame(approvalFrame.current)
+    approvalFrame.current = null
+  }, [])
+  const scrollToApproval = useCallback((logEntryId: string) => {
+    cancelApprovalScroll()
+    // Stop pinning. Landing at the bottom (the usual case) resumes following.
+    followTail.current = false
+    settleOver(approvalFrame, 10, () => {
+      const scroller = scrollRef.current
+      const index = committedRows.current.indexOf(logEntryId)
+      const end = index < 0 ? scroller?.scrollHeight : virtualizer.getOffsetForIndex(index, 'end')?.[0]
+      if (scroller && end !== undefined && Math.abs(end - scroller.scrollTop) > 1) scroller.scrollTop = end
+      return true
+    })
+  }, [cancelApprovalScroll, virtualizer])
+
   // The user's own scroll gestures — the only things that stop following.
   const handleWheel = useCallback((e: React.WheelEvent) => {
     cancelAnchorCorrection()
+    cancelApprovalScroll()
     const el = scrollRef.current
     if (e.deltaY < 0 && el && el.scrollTop > 0) followTail.current = false
-  }, [cancelAnchorCorrection])
+  }, [cancelAnchorCorrection, cancelApprovalScroll])
   const handleScrollKey = useCallback((e: React.KeyboardEvent) => {
     const target = e.target as HTMLElement
     if (target.isContentEditable || target.tagName === 'INPUT' || target.tagName === 'TEXTAREA') return
     if (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home' || (e.key === ' ' && e.shiftKey)) {
       cancelAnchorCorrection()
+      cancelApprovalScroll()
       followTail.current = false
     }
-  }, [cancelAnchorCorrection])
+  }, [cancelAnchorCorrection, cancelApprovalScroll])
   // A scrollbar drag or touch pan: scroll events while it lasts are the user's.
   // A press on the scrollbar targets the scroller itself; one on a row (a
   // block header click) targets the row and is not a scroll gesture.
   const startUserDrag = useCallback(() => {
     cancelAnchorCorrection()
+    cancelApprovalScroll()
     userDragging.current = true
     const end = (): void => { userDragging.current = false }
     window.addEventListener('pointerup', end, { once: true })
     window.addEventListener('touchend', end, { once: true })
-  }, [cancelAnchorCorrection])
+  }, [cancelAnchorCorrection, cancelApprovalScroll])
   const handleScrollbarPointerDown = useCallback((e: React.PointerEvent) => {
     if (e.target === e.currentTarget) startUserDrag()
   }, [startUserDrag])
@@ -1329,37 +1377,26 @@ function LoopStream({ loop }: { loop: string }) {
   }, [liveProjection, log, structuralVersion, pendingApprovals])
 
   const lastScrolledApprovalRef = useRef<string | undefined>(undefined)
+  const lastReviewBarRef = useRef(0)
   useEffect(() => {
+    const barCame = reviewBar > lastReviewBarRef.current
+    lastReviewBarRef.current = reviewBar
     if (!activeApproval) {
       lastScrolledApprovalRef.current = undefined
       return
     }
-    if (lastScrolledApprovalRef.current === activeApproval.requestId) return
+    if (lastScrolledApprovalRef.current === activeApproval.requestId) {
+      // The bar that just came covers the end of the card: move by its height.
+      const index = barCame ? rows.indexOf(activeApproval.logEntryId) : -1
+      const end = index >= 0 ? virtualizer.getOffsetForIndex(index, 'end')?.[0] : undefined
+      const under = end === undefined ? 0 : end - (scrollRef.current?.scrollTop ?? 0)
+      if (under > 0 && under <= reviewBar) scrollToApproval(activeApproval.logEntryId)
+      return
+    }
     lastScrolledApprovalRef.current = activeApproval.requestId
-    // A deliberate move to the approval: stop pinning so the smooth scroll is
-    // not fought. Landing at the bottom (the usual case) resumes following.
-    followTail.current = false
     cancelAnchorCorrection()
-    const index = rows.indexOf(activeApproval.logEntryId)
-    if (index >= 0) {
-      // A windowed child may be thousands of rows away and still estimated.
-      // Jump to it so the virtualizer can measure and correct its position.
-      const behavior = rows.rowAt(index)?.child === undefined ? 'smooth' : 'auto'
-      virtualizer.scrollToIndex(index, { align: 'center', behavior })
-    }
-    else if (scrollRef.current) scrollRef.current.scrollTo({ top: scrollRef.current.scrollHeight, behavior: 'smooth' })
-  }, [activeApproval, rows, virtualizer, cancelAnchorCorrection])
-
-  // Batched approvals fatigue the user one-by-one. "Approve all" resolves every
-  // pending GATED (restricted) approval at once; protection/lock overrides are
-  // excluded server-side and still require individual review.
-  const gatedPendingCount = useMemo(() => {
-    let count = 0
-    for (const info of pendingApprovals.values()) {
-      if (info.reason === 'restricted') count++
-    }
-    return count
-  }, [pendingApprovals])
+    scrollToApproval(activeApproval.logEntryId)
+  }, [activeApproval, rows, reviewBar, virtualizer, cancelAnchorCorrection, scrollToApproval])
 
   const [approveAllNote, setApproveAllNote] = useState<string | null>(null)
   // "Review N calls": the list is frozen when the dialog opens, and the
@@ -1465,7 +1502,8 @@ function LoopStream({ loop }: { loop: string }) {
   useEffect(() => () => {
     if (pinFrame.current !== null) cancelAnimationFrame(pinFrame.current)
     pinFrame.current = null
-  }, [])
+    cancelApprovalScroll()
+  }, [cancelApprovalScroll])
 
   // Auto-scroll to bottom when new content arrives
   useEffect(() => {
@@ -2196,9 +2234,6 @@ function LoopStream({ loop }: { loop: string }) {
     void handleInterrupt()
   }
 
-  const archiveBoundary = archive.hasMore === true || archive.error !== null || archive.unreadable > 0
-  const hasBoundary = earlierCount > 0 || archiveBoundary
-
   return (
     <div className="flex flex-col h-full" data-mobile-loop={compactComposer || undefined} onKeyDown={handleLoopKeyDown}>
       {/* Log */}
@@ -2263,7 +2298,7 @@ function LoopStream({ loop }: { loop: string }) {
         className="absolute inset-0 overflow-y-auto"
       >
       <div className={columnClass}>
-        {hasBoundary && <div className="h-7" aria-hidden />}
+        {hasBoundary && <div style={{ height: BOUNDARY_HEIGHT }} aria-hidden />}
         {rows.count === 0 && !isActive && !starting && (
           <p className="mt-8 text-center text-sm text-[var(--ink-faint)]">
             No messages yet.

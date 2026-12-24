@@ -127,7 +127,7 @@ export interface LoopPoolDeps {
    * request or another loop's, just as main's may answer a loop's. Returns true
    * when the holder reports the task's outcome itself (AgentExecutor.resolveHilTask).
    */
-  resolveHilTask: (taskId: string, approved: boolean, modifiedArgs?: Record<string, unknown>, feedback?: string) => boolean
+  resolveHilTask: (taskId: string, approved: boolean, modifiedArgs?: Record<string, unknown>, feedback?: string, byOwner?: boolean) => boolean
   /**
    * Main, as the pool sees it. Main is a peer in `loop_send` — any loop may
    * address any other and main is not a bus (§7.2) — but its executor belongs

@@ -630,8 +630,8 @@ async function resolveTask(
       io.stderr('Nothing was approved: the call cannot be shown in full. --yes approves it anyway.\n')
       return 1
     }
-    if (!yes && process.stdin.isTTY && !await saysYes(io, 'Approve this call? [y/N] ')) {
-      io.stderr('Nothing was approved. The call still waits.\n')
+    if (!yes && process.stdin.isTTY && !await saysYes(io, 'Approve this call? --yes skips this question. [y/N] ')) {
+      io.stderr('Nothing was approved. The call still waits. --yes approves it without this question.\n')
       return 1
     }
   }

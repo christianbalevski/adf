@@ -366,10 +366,11 @@ export const ToolCallModal = memo(function ToolCallModal({
   const dialogRef = useRef<HTMLDivElement>(null)
   const titleId = useId()
 
-  // Initial focus on the dialog; focus goes back to the opener on close.
+  // Initial focus on the text, for the scrolling keys; focus goes back to the opener on close.
   useEffect(() => {
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
-    dialogRef.current?.focus()
+    const dialog = dialogRef.current
+    ;(dialog?.querySelector<HTMLElement>('[data-tool-body]') ?? dialog)?.focus()
     return () => {
       if (opener && opener.isConnected) opener.focus()
     }
@@ -541,7 +542,7 @@ export const ToolCallModal = memo(function ToolCallModal({
         </div>
 
         {/* Body */}
-        <div ref={approval && !showRaw ? readBox : undefined} data-tool-body className="flex-1 min-h-0 overflow-y-auto px-4 pb-3 space-y-2.5">
+        <div ref={approval && !showRaw ? readBox : undefined} data-tool-body tabIndex={0} className="flex-1 min-h-0 overflow-y-auto px-4 pb-3 space-y-2.5">
           {showRaw ? (
             <div className="relative">
               <pre className={`${PRE_PLAIN} bg-neutral-50 dark:bg-neutral-900/70 border border-neutral-200 dark:border-neutral-700 rounded-lg p-2 pr-8 max-h-[60vh]`}>

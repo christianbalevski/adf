@@ -115,7 +115,7 @@ export class AdfCallHandler {
   /** HIL task approval callback — signals executor to proceed with tool execution */
   /** Returns true when the executor's request was task-backed and reports the
    *  task's outcome (onTaskCompleted) itself. */
-  onHilApproved?: (taskId: string, approved: boolean, modifiedArgs?: Record<string, unknown>, feedback?: string) => boolean | void
+  onHilApproved?: (taskId: string, approved: boolean, modifiedArgs?: Record<string, unknown>, feedback?: string, byOwner?: boolean) => boolean | void
 
   /** Blocking HIL override request for protection denials hit by unauthorized code.
    *  Absent (e.g. serving runtimes without an executor) → denial returned as a plain error. */
@@ -483,7 +483,7 @@ export class AdfCallHandler {
    * owner authorization without depending on a lambda file context.
    */
   async resolveTask(args: unknown): Promise<AdfCallResult> {
-    return await withAuthorization(true, () => this.handleTaskResolve(args))
+    return await withAuthorization(true, () => this.handleTaskResolve(args, true))
   }
 
   /**
@@ -806,8 +806,9 @@ export class AdfCallHandler {
 
   /**
    * Handle task_resolve — approve, deny, or modify an intercepted task.
+   * `byOwner`: the owner answers through the daemon, not code of the agent.
    */
-  private async handleTaskResolve(args: unknown): Promise<AdfCallResult> {
+  private async handleTaskResolve(args: unknown, byOwner = false): Promise<AdfCallResult> {
     const input = args as {
       task_id?: string
       action?: 'approve' | 'deny' | 'pending_approval'
@@ -856,7 +857,7 @@ export class AdfCallHandler {
         // Executor-managed tasks (HIL): signal the executor to proceed — it executes the tool itself
         if (task.executor_managed) {
           this.workspace.updateTaskStatus(input.task_id, 'running')
-          this.onHilApproved?.(input.task_id, true, input.modified_args)
+          this.onHilApproved?.(input.task_id, true, input.modified_args, undefined, byOwner)
           return { result: JSON.stringify({ task_id: input.task_id, status: 'approved' }) }
         }
 
@@ -893,7 +894,7 @@ export class AdfCallHandler {
         // A task-backed request (_async on a restricted tool) reports its own
         // outcome from the executor; reporting it here too would wake twice.
         const reported = task.executor_managed
-          ? this.onHilApproved?.(input.task_id, false, undefined, input.reason) === true
+          ? this.onHilApproved?.(input.task_id, false, undefined, input.reason, byOwner) === true
           : false
         if (!reported) this.onTaskCompleted?.(input.task_id, task.tool, 'denied', undefined, reason)
         return { result: JSON.stringify({ task_id: input.task_id, status: 'denied', reason }) }

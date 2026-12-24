@@ -12,7 +12,7 @@ import { apiFor } from '../../utils/runtime-api'
 import { noticeKey } from '../../../shared/runtime-tag'
 import { approvalFits, approvalView } from '../../../shared/utils/approval-text'
 import { writeOut } from '../../../shared/utils/review-text'
-import { ApprovalText, wholeOnScreen } from '../agent/ApprovalText'
+import { ApprovalText, useWholeOnScreen } from '../agent/ApprovalText'
 import { approvalInputNotice, useApprovalInput } from '../../hooks/use-approval-input'
 import { loopColor } from '../../utils/loop-color'
 import { ApprovalControls, OverrideBadge } from '../agent/ApprovalControls'
@@ -140,9 +140,10 @@ export function ApprovalRow({
   const isProtection = approval.reason === 'protection'
   const target = isProtection && approval.protection?.target ? writeOut(approval.protection.target) : undefined
   const { view } = usePendingCall(approval)
-  const textRef = useRef<HTMLDivElement>(null)
+  const shown = useWholeOnScreen()
   // Too long to read in a menu: then it is approved in the full request.
-  const direct = approvalFits(view, MENU_COLUMNS, MENU_LINES)
+  const fits = approvalFits(view, MENU_COLUMNS, MENU_LINES)
+  const direct = fits && shown.whole
   // An ask is answered in the agent's chat; an approval opens in full here.
   const open = () => (isAsk ? onJump(approval.filePath, approval.runtimeId) : onInspect(noticeKey(approval.runtimeId, approval.id)))
 
@@ -208,7 +209,7 @@ export function ApprovalRow({
           title={approval.question ?? approval.preview}
         >
           {approval.preview}
-        </div> : <ApprovalText ref={textRef} view={view} clipped={!direct} />}
+        </div> : <ApprovalText ref={shown.ref} view={view} clipped={!fits} />}
       </div>
 
       {error && (
@@ -228,7 +229,7 @@ export function ApprovalRow({
         ) : (
           <>
             <button
-              onClick={() => { if (direct && wholeOnScreen(textRef.current)) void respond(true); else open() }}
+              onClick={() => { if (direct && shown.now()) void respond(true); else open() }}
               disabled={direct && (busy || down)}
               className="h-6 px-2 rounded text-[11px] font-medium border border-transparent bg-[var(--adf-ui-accent)] text-[var(--adf-ui-on-accent)] hover:bg-[var(--adf-ui-accent-hover)] disabled:opacity-50"
             >

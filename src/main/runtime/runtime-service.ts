@@ -3329,13 +3329,13 @@ export class RuntimeService extends EventEmitter {
       const executor = findApprovalHolder(managed.agent.executor, managed.agent.loopPool, taskId)?.executor ?? managed.agent.executor
       if (opts.action === 'approve') {
         managed.agent.workspace.updateTaskStatus(taskId, 'running')
-        executor.resolveHilTask(taskId, true, opts.modifiedArgs)
+        executor.resolveHilTask(taskId, true, opts.modifiedArgs, undefined, { byOwner: true })
         resolution = { task_id: taskId, status: 'approved' }
       } else if (opts.action === 'deny') {
         const reason = opts.reason ?? 'Denied'
         managed.agent.workspace.updateTaskStatus(taskId, 'denied', undefined, reason)
         // Reason rides along as feedback: the agent reads it in the tool error.
-        executor.resolveHilTask(taskId, false, undefined, opts.reason)
+        executor.resolveHilTask(taskId, false, undefined, opts.reason, { byOwner: true })
         resolution = { task_id: taskId, status: 'denied', reason }
       } else {
         managed.agent.workspace.updateTaskStatus(taskId, 'pending_approval')

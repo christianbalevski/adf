@@ -1,7 +1,7 @@
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { HiddenTextNote, ServerCommand } from '../../../src/renderer/components/agent/config-file-text'
+import { HiddenTextNote, savedEndpoint, ServerCommand, shownEndpoint } from '../../../src/renderer/components/agent/config-file-text'
 
 ;(globalThis as { React?: typeof React }).React = React
 
@@ -12,6 +12,19 @@ describe('text of the file in the config form', () => {
     expect(note(undefined)).toBe('')
     expect(note('lab\u202Etsoh')).toContain('lab\uFFFDtsoh')
     expect(note('lab\u202Etsoh')).not.toContain('\u202E')
+  })
+
+  it('hides the secret variables of a stream binding, and keeps them when the text is saved', () => {
+    const side = { kind: 'process' as const, isolation: 'host' as const, command: ['psql'], env: { DB_PASSWORD: 'hunter2', LANG: 'C' } }
+    const shown = shownEndpoint(side)
+    expect(shown.env).toEqual({ DB_PASSWORD: '(hidden, 7 characters)', LANG: 'C' })
+    expect(savedEndpoint({ ...shown, command: ['psql', '-q'] }, side)).toEqual({ ...side, command: ['psql', '-q'] })
+    expect(savedEndpoint({ ...shown, env: { DB_PASSWORD: 'new' } }, side).env).toEqual({ DB_PASSWORD: 'new' })
+    // The placeholder is never saved as a value.
+    expect(() => savedEndpoint({ ...shown, env: { DB_PASS: shown.env!.DB_PASSWORD } }, side)).toThrow('DB_PASS')
+    expect(() => savedEndpoint(shown, { kind: 'umbilical' })).toThrow('DB_PASSWORD')
+    const tcp = { kind: 'tcp' as const, host: 'h', port: 1 }
+    expect(savedEndpoint(shownEndpoint(tcp), side)).toBe(tcp)
   })
 
   it('shows what a stdio server starts, whole and with its variables', () => {

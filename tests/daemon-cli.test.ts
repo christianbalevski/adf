@@ -376,7 +376,7 @@ describe('daemon CLI', () => {
     }
     try {
       expect(await run(true, 'y')).toMatchObject({ code: 0, asked: 1, sent: [{ action: 'approve' }] })
-      for (const answer of ['', 'n']) expect(await run(true, answer)).toMatchObject({ code: 1, asked: 1, sent: [], error: expect.stringContaining('Nothing was approved.') })
+      for (const answer of ['', 'n']) expect(await run(true, answer)).toMatchObject({ code: 1, asked: 1, sent: [], error: expect.stringMatching(/Nothing was approved\..*--yes/) })
       expect(await run(true, 'n', '--yes')).toMatchObject({ code: 0, asked: 0, sent: [{ action: 'approve' }] })
       expect(await run(false, 'n')).toMatchObject({ code: 0, asked: 0, sent: [{ action: 'approve' }] })
     } finally {

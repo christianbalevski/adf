@@ -9,7 +9,7 @@ import { ApprovalControls } from '../agent/ApprovalControls'
 import { useJumpToAgent } from '../../hooks/useJumpToAgent'
 import { summarizeAsk } from '../../../shared/utils/ask-form'
 import { approvalFits, approvalView } from '../../../shared/utils/approval-text'
-import { ApprovalText, wholeOnScreen } from '../agent/ApprovalText'
+import { ApprovalText, useWholeOnScreen } from '../agent/ApprovalText'
 import { useMapApprovalInput } from './map-approval-input'
 import { approvalInputNotice } from '../../hooks/use-approval-input'
 import type { AgentState } from '../../../shared/types/ipc.types'
@@ -436,7 +436,7 @@ export function PendingInteractionUI({ filePath, pending }: { filePath: string; 
     () => call && approvalView({ tool: call.toolName ?? 'tool', args: inputFetch.status === 'loaded' ? inputFetch.input : undefined, meta: call, missing: approvalInputNotice(inputFetch) }),
     [call, inputFetch],
   )
-  const textRef = useRef<HTMLDivElement>(null)
+  const shown = useWholeOnScreen()
 
   if (pending.type === 'ask') {
     return (
@@ -480,11 +480,11 @@ export function PendingInteractionUI({ filePath, pending }: { filePath: string; 
 
   // A tile approves only a call that is whole on it; a longer one is read in
   // the FleetApprovalModal.
-  const direct = !!view && approvalFits(view, TILE_COLUMNS, TILE_LINES)
-  const approveShown = (approve: () => void) => { if (wholeOnScreen(textRef.current)) approve(); else setHilModal(filePath) }
+  const fits = !!view && approvalFits(view, TILE_COLUMNS, TILE_LINES)
+  const approveShown = (approve: () => void) => { if (shown.now()) approve(); else setHilModal(filePath) }
   return (
     <div className="px-3 py-2 space-y-1.5">
-      {view && <ApprovalText ref={textRef} view={view} clipped={!direct} />}
+      {view && <ApprovalText ref={shown.ref} view={view} clipped={!fits} />}
       <button
         onClick={(e) => { e.stopPropagation(); setHilModal(filePath) }}
         className="block w-full text-center text-[10px] text-blue-500 dark:text-blue-400 hover:underline"
@@ -497,7 +497,7 @@ export function PendingInteractionUI({ filePath, pending }: { filePath: string; 
           toolName={pending.toolName ?? 'tool'}
           onApprove={() => approveShown(() => handleApproval(true))}
           onAlwaysApprove={() => approveShown(() => void handleAlwaysApprove(pending.toolName ?? 'tool'))}
-          onReview={direct ? undefined : () => setHilModal(filePath)}
+          onReview={fits && shown.whole ? undefined : () => setHilModal(filePath)}
           onReject={(feedback) => handleApproval(false, feedback)}
           alwaysApproveDisabled={pending.canAlwaysApprove === false}
           alwaysApproveDisabledReason={pending.alwaysApproveBlockedReason}

@@ -224,7 +224,7 @@ import { AgentMcpAddDialog } from '../mcp/AgentMcpAddDialog'
 import { addAgentServerToRuntime } from '../mcp/runtime-mcp-servers'
 import { RuntimeCopyNotes } from '../mcp/RuntimeCopyNotes'
 import { cleanText, shownText } from '../../../shared/utils/review-text'
-import { HiddenTextNote, ServerCommand } from './config-file-text'
+import { HiddenTextNote, savedEndpoint, ServerCommand, shownEndpoint } from './config-file-text'
 import { reportFailure } from '../../stores/failure-notices.store'
 import { useMcpRegistryStore } from '../../stores/mcp-registry.store'
 import { OpenAgentRuntimeProvider } from '../settings/settings-runtime'
@@ -4492,15 +4492,15 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                   &times;
                 </button>
               </div>
-              <HiddenTextNote value={JSON.stringify(binding)} />
+              <HiddenTextNote value={JSON.stringify({ ...binding, a: shownEndpoint(binding.a), b: shownEndpoint(binding.b) })} />
               <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
                 <div>
                   <label className="block text-[10px] text-[var(--adf-ui-text-subtle)] mb-0.5">a</label>
                   <textarea
-                    defaultValue={JSON.stringify(binding.a, null, 2)}
+                    defaultValue={JSON.stringify(shownEndpoint(binding.a), null, 2)}
                     onBlur={(e) => {
                       try {
-                        const parsed = JSON.parse(e.target.value) as StreamBindingDeclaration['a']
+                        const parsed = savedEndpoint(JSON.parse(e.target.value) as StreamBindingDeclaration['a'], binding.a)
                         const bindings = [...(local.stream_bindings ?? [])]
                         bindings[i] = { ...bindings[i], a: parsed }
                         save({ ...local, stream_bindings: bindings })
@@ -4512,10 +4512,10 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                 <div>
                   <label className="block text-[10px] text-[var(--adf-ui-text-subtle)] mb-0.5">b</label>
                   <textarea
-                    defaultValue={JSON.stringify(binding.b, null, 2)}
+                    defaultValue={JSON.stringify(shownEndpoint(binding.b), null, 2)}
                     onBlur={(e) => {
                       try {
-                        const parsed = JSON.parse(e.target.value) as StreamBindingDeclaration['b']
+                        const parsed = savedEndpoint(JSON.parse(e.target.value) as StreamBindingDeclaration['b'], binding.b)
                         const bindings = [...(local.stream_bindings ?? [])]
                         bindings[i] = { ...bindings[i], b: parsed }
                         save({ ...local, stream_bindings: bindings })

@@ -37,9 +37,11 @@ export function ApprovalReviewDialog({
   onClose: () => void
 }) {
   const n = calls.length
+  // As many as the button that opens it counts.
+  const all = n + leftOut
   const { box, read } = useReadToEnd(calls.map((call) => call.requestId).join(' '))
   return (
-    <Dialog open={open} onClose={onClose} title={`Review ${n} call${n === 1 ? '' : 's'}`} preventClose={busy} wide>
+    <Dialog open={open} onClose={onClose} title={`Review ${all} call${all === 1 ? '' : 's'}`} preventClose={busy} wide>
       <div ref={box} tabIndex={0} className="max-h-[50vh] overflow-y-auto rounded-[var(--adf-ui-container-radius)] border border-[var(--adf-ui-border)]">
         <ul className="divide-y divide-[var(--adf-ui-border)]">
           {calls.map((call) => (

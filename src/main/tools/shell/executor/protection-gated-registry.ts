@@ -16,6 +16,7 @@
 import type { ToolExecutionContext, ToolRegistry } from '../../tool-registry'
 import type { AdfWorkspace } from '../../../adf/adf-workspace'
 import { withProtectionOverride, type ToolResult } from '../../../../shared/types/tool.types'
+import { refusalAdvice } from '../../../runtime/owner-refusals'
 import type { ShellGate } from '../commands/types'
 
 export function protectionGatedRegistry(registry: ToolRegistry, gate: ShellGate): ToolRegistry {
@@ -30,9 +31,8 @@ export function protectionGatedRegistry(registry: ToolRegistry, gate: ShellGate)
 
             const decision = await gate.onProtectionBlocked(name, args, result.protection, gate.command ?? name)
             if (!decision.approved) {
-              const fb = decision.feedback?.trim()
               return {
-                content: `${result.content} Override rejected by the user.${fb ? ` Feedback: ${fb}` : ''} Do not retry.`,
+                content: `${result.content} Override rejected by the user.${refusalAdvice(decision.feedback)}`,
                 isError: true
               }
             }

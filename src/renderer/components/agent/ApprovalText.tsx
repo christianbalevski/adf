@@ -1,4 +1,4 @@
-import { useCallback, useState, type Ref, type RefCallback } from 'react'
+import { useCallback, useRef, useState, type Ref, type RefCallback } from 'react'
 import type { ApprovalView } from '../../../shared/utils/approval-text'
 
 /**
@@ -37,6 +37,26 @@ export function wholeOnScreen(element: HTMLElement | null): boolean {
     if ((overflowX !== 'visible' || overflowY !== 'visible') && !inside(parent.getBoundingClientRect())) return false
   }
   return true
+}
+
+/**
+ * Whether the text that gets `ref` is whole on screen: `whole` for what a
+ * button says, followed while the text scrolls; `now` to decide a click.
+ */
+export function useWholeOnScreen(): { ref: RefCallback<HTMLDivElement>; whole: boolean; now: () => boolean } {
+  const text = useRef<HTMLDivElement | null>(null)
+  const [whole, setWhole] = useState(true)
+  const ref = useCallback((element: HTMLDivElement | null) => {
+    text.current = element
+    if (!element || typeof IntersectionObserver === 'undefined') return
+    const seen = new IntersectionObserver(() => setWhole(wholeOnScreen(element)), { threshold: [0, 0.98, 0.985, 0.99, 0.995, 1] })
+    seen.observe(element)
+    return () => {
+      text.current = null
+      seen.disconnect()
+    }
+  }, [])
+  return { ref, whole, now: useCallback(() => wholeOnScreen(text.current), []) }
 }
 
 /**

@@ -45,8 +45,8 @@ export function ConfirmDialog({ options, onAnswer }: { options: ConfirmOptions |
             <span>{options.acknowledge}</span>
           </label>
         )}
-        <div className="flex items-center justify-end gap-2">
-          {unread && <span className="text-[12px] text-[var(--adf-ui-text-muted)]">Read to the end to allow</span>}
+        <div className="flex justify-end gap-2">
+          {unread && <span className="self-center text-[12px] text-[var(--adf-ui-text-muted)]">Read to the end to allow</span>}
           <Button onClick={() => onAnswer(false)} variant="ghost">Cancel</Button>
           <Button onClick={() => onAnswer(true)} variant={options?.danger ? 'danger' : 'primary'} disabled={blocked} autoFocus={!options?.acknowledge}>
             {options?.confirmLabel}
