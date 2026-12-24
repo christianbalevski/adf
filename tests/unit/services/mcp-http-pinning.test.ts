@@ -1,6 +1,7 @@
 // MCP HTTP transports and the egress guard (tracker §6, W4-B follow-up
 // owned by W5-A). Written first as a characterization (E3); the fix commit
 // flips the row.
+import { createServer, type IncomingHttpHeaders } from 'node:http'
 import { describe, expect, it, vi } from 'vitest'
 import type { McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 
@@ -46,5 +47,37 @@ describe('MCP HTTP transport', () => {
     await expect(fetchFn('http://10.255.255.1:9/', { signal: AbortSignal.timeout(200) })).rejects.not.toThrow(/Blocked/)
     expect(MCP_HTTP_EGRESS()).toMatchObject({ allowLocal: true, allowLinkLocal: true })
     await mgr.disconnectAll()
+  })
+
+  it('a redirect drops credential headers when the origin changes, and keeps them within it', async () => {
+    const seen: Record<string, IncomingHttpHeaders> = {}
+    const listen = async (redirects: Record<string, string>) => {
+      const server = createServer((req, res) => {
+        const path = req.url ?? ''
+        seen[path] = req.headers
+        if (redirects[path]) res.writeHead(302, { location: redirects[path] })
+        res.end()
+      })
+      await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
+      return { server, url: `http://127.0.0.1:${(server.address() as { port: number }).port}` }
+    }
+    const other = await listen({})
+    const first = await listen({ '/leave': `${other.url}/other`, '/stay': '/same' })
+    const mgr = new TestManager()
+    try {
+      await mgr.connect(config)
+      const fetchFn = mgr.httpOpts[0].fetch as typeof fetch
+      const credentials = { authorization: 'Bearer t', cookie: 'a=1', 'proxy-authorization': 'Basic p' }
+      const headers = { ...credentials, 'x-api-key': 'k' }
+      for (const path of ['/leave', '/stay']) await (await fetchFn(first.url + path, { headers })).text()
+      expect(seen['/leave']).toMatchObject(headers)
+      expect(seen['/same']).toMatchObject(headers)
+      expect(seen['/other']).toMatchObject({ 'x-api-key': 'k' })
+      for (const name of Object.keys(credentials)) expect(seen['/other'], name).not.toHaveProperty(name)
+    } finally {
+      await mgr.disconnectAll()
+      first.server.close()
+      other.server.close()
+    }
   })
 })
