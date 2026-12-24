@@ -26,6 +26,8 @@ export interface ExecutionContext {
   loop?: string
   /** Turn correlation id stamped on umbilical events as `turn_id` (see withTurn). */
   turnId?: string
+  /** Lambda sources that called this one through sys_lambda (see lambdaOrigins). */
+  origins?: string[]
 }
 
 const store = new AsyncLocalStorage<ExecutionContext>()
@@ -55,6 +57,18 @@ export function withLoop<T>(loop: string, fn: () => T): T {
 export function withTurn<T>(turnId: string, fn: () => T): T {
   const parent = store.getStore()
   return store.run({ ...parent, source: parent?.source ?? 'system:unknown', turnId }, fn)
+}
+
+/** withSource for sys_lambda only: the callee keeps the calling lambda, and its callers, as origins. */
+export function withCalledLambda<T>(source: string, agentId: string | undefined, fn: () => T): T {
+  const parent = store.getStore()
+  const origins = parent?.source.startsWith('lambda:') && parent.agentId === agentId ? [...(parent.origins ?? []), parent.source] : undefined
+  return withSource(source, agentId, () => origins ? store.run({ ...store.getStore()!, origins }, fn) : fn())
+}
+
+/** The lambda sources that called the current one through sys_lambda. */
+export function lambdaOrigins(): readonly string[] {
+  return store.getStore()?.origins ?? []
 }
 
 export function currentTurnId(): string | undefined {

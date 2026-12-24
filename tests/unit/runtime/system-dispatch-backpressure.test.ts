@@ -122,6 +122,7 @@ function makeLambdaHandler(limits: Record<string, unknown> = {}) {
     isFileAuthorized: () => false,
     getAgentConfig: () => ({ limits } as unknown as AgentConfig),
     insertLog: () => {},
+    ownAgentId: () => 'agent-1',
   }
   const sandbox = { execute, executeIsolated: execute, destroy: vi.fn() }
   const callHandler = {

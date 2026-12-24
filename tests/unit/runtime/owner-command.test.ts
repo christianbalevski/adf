@@ -7,7 +7,7 @@ import { CodeSandboxService } from '../../../src/main/runtime/code-sandbox'
 function fixture(source = 'export function run(x) { return x }', fileAuthorized = false) {
   const record = vi.fn((_text: string) => ({ deferred: false, seq: 4 }))
   const handler = { getEnabledToolNames: () => ['sys_update_config'], getHilToolNames: () => ['sys_update_config'], setAuthorizationContext: vi.fn(), handleCall: vi.fn(async () => ({ result: 'updated' })) }
-  const workspace = { getAgentConfig: () => ({ id: 'command-test', commands: [{ name: 'test', lambda: 'lib/cmd.ts:run' }], limits: { execution_timeout_ms: 3000 } }), readFile: () => source, isFileAuthorized: () => fileAuthorized, insertLog: vi.fn() }
+  const workspace = { getAgentConfig: () => ({ id: 'command-test', commands: [{ name: 'test', lambda: 'lib/cmd.ts:run' }], limits: { execution_timeout_ms: 3000 } }), readFile: () => source, isFileAuthorized: () => fileAuthorized, insertLog: vi.fn(), ownAgentId: () => 'command-test' }
   const sandbox = new CodeSandboxService()
   const executor = { getState: () => 'idle', recordOwnerCommand: record, boundToolResult: (s: string) => s }
   const host = { workspace, executor, adfCallHandler: handler, codeSandboxService: sandbox, loopPool: { hasLoop: (s: string) => s === 'main', getRuntime: () => null } } as unknown as OwnerCommandHost

@@ -66,7 +66,7 @@ Fields:
 | `filter.event_types` | No | `["*"]` | Exact match or prefix (`"tool.*"`). `"*"` and bare prefixes require `allow_wildcard: true` |
 | `filter.when` | No | — | Expression over `event`; same semantics as trigger `when` |
 | `filter.allow_wildcard` | No | `false` | Explicit opt-in for wildcard filters |
-| `exclude_own_origin` | No | `true` | Suppress dispatch when `event.source` equals `"lambda:<this tap's lambda>"` |
+| `exclude_own_origin` | No | `true` | Suppress events from this tap's lambda and the lambdas it calls through `sys_lambda` (see Loop protection) |
 | `max_rate_per_sec` | No | `100` | Token-bucket cap; overruns drop and log |
 
 Taps are **warm**. The lambda sandbox persists for the agent's lifetime and
@@ -110,12 +110,26 @@ interface UmbilicalEvent {
 Taps that act on events generate new events. Three layered mechanisms stop
 infinite loops:
 
-1. **`exclude_own_origin` (default `true`).** When the tap's own action
-   produces an event, the bus suppresses redelivery to the same tap by
-   comparing `event.source` to `"lambda:<this tap's lambda>"`.
+1. **`exclude_own_origin` (default `true`).** An event the tap's own lambda
+   produces is not delivered back to that tap. Neither is any event sent by a
+   lambda it calls through `sys_lambda`, at any depth: database, file,
+   message, config, `tool.*`, `llm.*`, `lambda.*` and custom events,
+   including later ones from work it left running, such as a write in a
+   `setTimeout`. The agent's other taps and its stream bindings still get
+   them. Only `sys_lambda` carries the exclusion; any other lambda starts new
+   work, and its events reach the tap: a turn the tap wakes, a timer or a
+   trigger, another tap's dispatch, a WebSocket handler for a connection the
+   tap opened, or middleware.
+
+   Limits: an event the runtime sends from the called lambda's context
+   without a source of its own counts as that lambda's. One case is
+   `message.received` on a WebSocket connection it opened without a handler
+   lambda. And the rule compares lambda names, not agents: when the tap's
+   lambda, or one it calls, messages another agent on the same runtime, a tap
+   there with the same `lambda` value does not get `message.received`.
 2. **`max_rate_per_sec` token bucket.** Backstop for multi-hop loops
-   (tap A fires tap B fires tap A) and for filter mistakes. Overruns are
-   dropped and logged.
+   (tap A fires tap B fires tap A, or a turn the tap wakes) and for filter
+   mistakes. Overruns are dropped and logged.
 3. **Wildcard opt-in.** `"*"` or bare-prefix filters (`"tool.*"`) require
    `allow_wildcard: true` explicitly. This is a code-review signal, not a
    functional guard.
@@ -124,9 +138,10 @@ infinite loops:
 
 A tap subscribed to `"*"` or `"lambda.*"` matches its own invocation because
 tap invocations produce `lambda.started/completed/failed` events.
-`exclude_own_origin` catches the direct case — but if the tap does something
-that causes another lambda to run, that lambda's events pass the filter and
-fan back through the rate limiter.
+`exclude_own_origin` covers the tap's lambda and the lambdas it calls
+through `sys_lambda` — but if the tap starts other work (wakes a turn, sets
+off a trigger or another tap, opens a WebSocket), the lambdas that work runs
+pass the filter and fan back through the rate limiter.
 
 The safe pattern is to exclude `lambda.*` explicitly in your `when` clause:
 
