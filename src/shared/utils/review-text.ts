@@ -27,11 +27,17 @@ const PART_OF_TEXT = [
 ].join('|')
 const FILTER = new RegExp(`(${PART_OF_TEXT})|${UNSAFE}`, 'gu')
 const MAX_FILE_TEXT = 80
+const MAX_COMMAND = 200
 
 /** The filter alone, for text that must stay whole, such as a path or instructions. */
 export function cleanText(value: string): string {
   // The wide space of Chinese and Japanese text.
   return value.replaceAll('\u3000', ' ').replace(FILTER, (_char, kept?: string) => kept ?? '\uFFFD')
+}
+
+/** The filter for text that must also stay exact: each such character is written out as \\u{…}. */
+export function writeOut(value: string): string {
+  return value.replaceAll('\u3000', ' ').replace(FILTER, (char, kept?: string) => kept ?? `\\u{${char.codePointAt(0)!.toString(16)}}`)
 }
 
 /** Filtered and shortened. A long text keeps its start and its end. */
@@ -87,6 +93,18 @@ export function shownPath(value: string): { text: string; shortenedFrom?: number
   return { text: cleanText(start + last), shortenedFrom: whole.length, ...rest }
 }
 
+/** One text of the file about a program it starts. A long one keeps its start and its end, unless `whole`. */
+export function shownLine(value: string, whole = false): { text: string; shortenedFrom?: number } {
+  const chars = [...value]
+  if (whole || chars.length <= MAX_COMMAND) return { text: cleanText(value) }
+  return { text: cleanText(middleCut(chars, MAX_COMMAND)), shortenedFrom: chars.length }
+}
+
+/** A command line from the file. An argument with a space or a quote is quoted. */
+export function shownCommand(command: string[], whole = false): { text: string; shortenedFrom?: number } {
+  return shownLine(command.map((part) => /^[^\s"']+$/.test(part) ? part : `"${part.replaceAll('"', '\\"')}"`).join(' '), whole)
+}
+
 /** Texts shown side by side. Different ones that look the same get a number in front, where a narrow column keeps it. */
 export function shownNames(values: string[]): string[] {
   const alike = new Map<string, Set<string>>()
@@ -117,6 +135,7 @@ export function shownSummary(summary: AgentConfigSummary): AgentConfigSummary {
   // The folder dialog names a server by its package.
   const packages = shownList(summary.mcpServers.map((s) => s.npmPackage || s.pypiPackage || ''))
   const triggers = shownList(summary.triggers.map((t) => t.type))
+  const bindings = summary.hostBindings && shownList(summary.hostBindings.map((b) => b.id))
   const ws = summary.network.wsConnections
   const wsUrls = shownList(ws.map((c) => c.url))
   const wsDids = shownList(ws.map((c) => c.did ?? ''))
@@ -133,6 +152,7 @@ export function shownSummary(summary: AgentConfigSummary): AgentConfigSummary {
       name: servers[i],
       ...(s.npmPackage ? { npmPackage: packages[i] } : s.pypiPackage ? { pypiPackage: packages[i] } : {}),
     })),
+    ...(bindings ? { hostBindings: summary.hostBindings!.map((b, i) => ({ ...b, id: bindings[i] })) } : {}),
     triggers: summary.triggers.map((t, i) => ({ ...t, type: triggers[i] })),
     messaging: { ...summary.messaging, mode: shownText(summary.messaging.mode) },
     network: {

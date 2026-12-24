@@ -5,6 +5,7 @@
 import type { DaemonClient } from '../../api/client'
 import { MAIN_LOOP } from '../../api/types'
 import type { TuiState } from '../../state/types'
+import { computeRows } from '../../views/runtime/compute'
 import { SERVER_STOPPED_TEXT, parseServer, servedText, serverText, siteOf } from '../../web/model'
 import {
   blank,
@@ -209,22 +210,21 @@ export const REPORTS: Record<ReportKind, Report> = {
   compute: {
     title: 'Compute',
     async load(client) {
-      const [status, containers] = await Promise.all([settle(client.computeStatus()), settle(client.computeContainers())])
+      const [status, list] = await Promise.all([settle(client.computeStatus()), settle(computeRows(client))])
       const lines: Line[] = [heading('Container runtime')]
       if (status.value) lines.push(...treeLines(redactSecrets(status.value), 2))
       else lines.push(indent(plain(`Not available: ${status.error ?? 'unknown'}`, 'muted')))
-      const list = containers.value?.containers ?? []
-      lines.push(blank(), heading(`Containers (${list.length})`))
-      if (list.length) {
+      const rows = list.value ?? []
+      lines.push(blank(), heading(`Environments (${rows.length})`))
+      if (rows.length) {
         lines.push(...tableLines(
-          ['name', 'state', 'image', 'agent'],
-          list.map(c => [String(c.name ?? c.id ?? '-'), String(c.state ?? c.status ?? '-'), String(c.image ?? '-'), String(c.agent ?? c.agentName ?? c.owner ?? '-')]),
+          ['name', 'state', 'agents', 'also used by', 'kind', 'network'],
+          rows.map(r => [r.name, r.state, r.assigned.map(a => a.name).join(', ') || '-', r.users?.join(', ') || '-', r.kind, r.network.label]),
           { maxWidth: 40 },
         ).map(indent))
-      } else if (containers.error) lines.push(indent(plain(containers.error, 'muted')))
-      else lines.push(indent(plain('None running.', 'muted')))
-      lines.push(blank(), plain('/compute agents · /compute show NAME activity · /compute targets · /compute help', 'muted'))
-      return { data: { status: status.value ?? status.error, containers: containers.value?.containers ?? containers.error }, lines }
+      } else lines.push(indent(plain(list.error ?? 'None.', 'muted')))
+      lines.push(blank(), plain('/compute agents · /compute network · /compute cp · /compute show NAME activity · /compute targets · /compute help', 'muted'))
+      return { data: { status: status.value ?? status.error, environments: list.value ?? list.error }, lines }
     },
   },
 

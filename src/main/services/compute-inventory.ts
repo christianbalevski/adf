@@ -2,7 +2,7 @@ import { agentNetwork, bindRule, templateNetwork } from './agent-network'
 import { listAdfFilesCached } from '../utils/adf-file-scan'
 import { maxDepthOf, peekBootStatusCachedAsync, storedDirs, type TrackedDirsSettings } from '../daemon/tracked-dirs'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
-import type { ComputeAgent } from '../../shared/types/compute.types'
+import type { ComputeAgent, ComputeInventory } from '../../shared/types/compute.types'
 import { commandTargets, privateWorkspace } from '../../shared/utils/compute-policy'
 import { activePolicy } from './compute-policy'
 import { isolatedContainerName } from './podman.service'
@@ -20,14 +20,20 @@ export function computeAgent(config: AgentConfig, filePath?: string | null): Com
     ...(activeNetwork && { activeNetwork, templateNetwork: templateNetwork(config.id) }),
     defaultTarget: activeNetwork ? 'isolated' : c?.default_target ?? c?.target ?? targets[0],
     locked: !!config.locked_fields?.includes('compute'), host: !activeNetwork && c?.host_access === true,
+    compute: { enabled: c?.enabled === true, host_access: c?.host_access, target: c?.target, allowed_targets: c?.allowed_targets, default_target: c?.default_target },
     desktop: isolated && c?.browser !== false,
   }
 }
 
 /** Include stopped agents without opening a document, starting an agent or
- * migrating a file. The sidebar's WAL-aware cache keeps refreshes cheap. */
-export async function includeTrackedAgents(open: ComputeAgent[], settings?: TrackedDirsSettings): Promise<ComputeAgent[]> {
-  if (!settings) return open
+ * migrating a file. The sidebar's WAL-aware cache keeps refreshes cheap.
+ * `locked` are open files that wait for their password. They and every tracked
+ * file that cannot be read are only counted. */
+export async function includeTrackedAgents(
+  open: ComputeAgent[], locked: string[], settings?: TrackedDirsSettings,
+): Promise<Required<Pick<ComputeInventory, 'agents' | 'uncheckedAgents'>>> {
+  const unchecked = new Set(locked)
+  if (!settings) return { agents: open, uncheckedAgents: unchecked.size }
   const agents = new Map(open.map(a => [a.id, a]))
   const seen = new Set(open.map(a => a.filePath))
   for (const root of storedDirs(settings)) {
@@ -35,15 +41,19 @@ export async function includeTrackedAgents(open: ComputeAgent[], settings?: Trac
       if (seen.has(path)) continue
       seen.add(path)
       const peek = await peekBootStatusCachedAsync(path)
-      if (!peek.status || !peek.config || agents.has(peek.config.id) || peek.status.hasEncryptedIdentity) continue
+      if (peek.config && agents.has(peek.config.id)) continue
       const config = peek.config
-      if (typeof config.id !== 'string' || !config.id || typeof config.name !== 'string') continue
-      if (config.locked_fields && !Array.isArray(config.locked_fields)) continue
-      const ids = config.compute?.allowed_targets
-      if (ids && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string'))) continue
+      const ids = config?.compute?.allowed_targets
+      if (!peek.status || !config || peek.status.hasEncryptedIdentity
+        || typeof config.id !== 'string' || !config.id || typeof config.name !== 'string'
+        || (config.locked_fields && !Array.isArray(config.locked_fields))
+        || (ids && (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')))) {
+        unchecked.add(path)
+        continue
+      }
       bindRule(config.id, peek.network)
       agents.set(config.id, { ...computeAgent(config, path), closed: true })
     }
   }
-  return [...agents.values()]
+  return { agents: [...agents.values()], uncheckedAgents: unchecked.size }
 }

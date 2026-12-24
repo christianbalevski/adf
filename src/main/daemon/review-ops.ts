@@ -110,7 +110,7 @@ function summaryParts(workspace: AdfWorkspace, filePath: string, deps: ReviewDep
     appProviders.find((p) => p.id === config.model.provider) ??
     (embedded ? appProviders.find((p) => p.type === embedded.type) : undefined)
   return {
-    base: buildConfigSummary(config, identity),
+    base: buildConfigSummary(config, identity, deps.settings && { compute: deps.settings.get('compute'), mcpServers: deps.settings.get('mcpServers') }),
     provider: {
       configuredId: config.model.provider,
       configuredType: embedded?.type,

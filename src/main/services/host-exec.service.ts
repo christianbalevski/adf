@@ -301,8 +301,12 @@ export function liveHostExecCount(owner?: string): number {
   return [...liveHostExecs].filter((c) => ownerOf.get(c) === owner).length
 }
 
+export function hostWorkspacePath(agentId: string): string {
+  return join(getUserDataPath(), 'workspaces', agentId)
+}
+
 export function ensureHostWorkspace(agentId: string): string {
-  const dir = join(getUserDataPath(), 'workspaces', agentId)
+  const dir = hostWorkspacePath(agentId)
   mkdirSync(dir, { recursive: true })
   return dir
 }

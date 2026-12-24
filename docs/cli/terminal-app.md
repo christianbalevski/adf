@@ -167,17 +167,23 @@ of the loop that asked, and as `!n` in the header, sidebar and Fleet.
 
 | Key | Action |
 |---|---|
-| `y` | Approve. Press twice, or once when that approval is selected in the transcript, so typed text never approves by accident |
+| `y` | Approve. Press twice, or once when that approval is selected in the transcript, so typed text never approves by accident. If the card cannot show the whole call, `y` opens it in full instead |
 | `a` | Always approve this tool for this agent (twice, then confirm). Not offered for protection overrides and other one-time approvals |
 | `n` | Reject |
 | `f` | Reject with feedback: the agent sees your text |
-| `v` | Full details of the call |
+| `v` | The whole call. `y` and `a` work there once its end was on screen |
 
-`/approve [all|always]` and `/reject [feedback]` do the same from the prompt.
+From the prompt, `/approve` and `/approve always` open the whole call, and
+`/reject [feedback]` rejects it. `/approve all` shows the restricted calls in
+full, asks once, and approves only the calls it showed. It says how many it
+leaves out: calls that do not fit, protection overrides, and calls that an
+older daemon does not describe.
 When the agent asks you a question, the card shows it and what you type next
 is sent as the answer. Inspect › Tasks (`/tasks`) lists every pending and
-past approval. One-shot: `adf tasks`, `adf approve`, `adf deny`, `adf asks`,
-`adf answer`.
+past approval; `y` there opens the whole call. One-shot: `adf tasks`, `adf approve`, `adf deny`, `adf asks`,
+`adf answer`. `adf approve` prints the whole call. In a terminal it then asks;
+`--yes` skips the question. A call that the daemon does not send in full is
+approved only with `--yes`.
 
 ### Interrupt vs stop
 

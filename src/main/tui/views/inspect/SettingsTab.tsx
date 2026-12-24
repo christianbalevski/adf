@@ -9,6 +9,9 @@ import { useTheme } from '../../app/theme'
 import { useKeys } from '../../app/keys'
 import { useActions, useClient } from '../../state/store'
 import { useAgent } from '../../state/hooks'
+import type { ComputeAppSettings } from '../../../../shared/types/compute.types'
+import * as computePolicyNs from '../../../../shared/utils/compute-policy'
+import { cjs } from '../../interop'
 import { List } from '../../ui/List'
 import { truncate } from '../../ui/text'
 import { MAIN_LOOP } from '../../api/types'
@@ -21,6 +24,8 @@ import {
   settingRows, toggleSectionLock, type SettingRow, type SettingsExtras,
 } from './settings-model'
 import { applyChange } from './settings-ops'
+
+const { POLICY_DEFAULTS } = cjs(computePolicyNs)
 
 export const TOOLS_OVERLAY = 'inspect.tools'
 export const INSTRUCTIONS_OVERLAY = 'inspect.instructions'
@@ -67,13 +72,24 @@ export async function actOnSetting(actions: TuiActions, agentId: string, row: Se
     case 'mcp-approval': await applyChange(actions, agentId, cfg => setNewMcpToolsRestricted(cfg, cfg.mcp?.new_tools_restricted === false)); return
     case 'host': {
       const on = !row.on
+      const runtime = await actions.run('Settings', c => c.setting('compute'))
+      if (!runtime) return
+      const settings = (runtime.value ?? {}) as Partial<ComputeAppSettings>
+      const world = { settings, policy: { ...POLICY_DEFAULTS, ...settings.policy } }
+      const planned = setHostAccess(config, on, world)
+      if (!planned.ok) { actions.toast(planned.error, 'warn'); return }
+      const moves = planned.moves ? '\n\n' + planned.moves : ''
+      if (!on && moves && !await actions.confirm({ title: 'Take away host access?', message: planned.moves!, confirmLabel: 'Take it away' })) return
       if (on && !await actions.confirm({
         title: 'Give the agent host access?',
-        message: 'Host access lets the agent run MCP servers and compute_exec directly on this machine, outside container isolation: it can read and change your files and run programs as you. The daemon’s own host access setting (Settings › Compute) must be on too. Restart the agent afterwards so its tools see the change.',
+        message: 'Host access lets the agent run MCP servers and compute_exec directly on this machine, outside container isolation: it can read and change your files and run programs as you. The daemon’s own host access setting (Settings › Compute) must be on too. Restart the agent afterwards so its tools see the change.' + moves,
         confirmLabel: 'Allow host access',
         danger: true,
       })) return
-      await applyChange(actions, agentId, cfg => setHostAccess(cfg, on))
+      await applyChange(actions, agentId, cfg => {
+        const change = setHostAccess(cfg, on, world)
+        return change.ok && change.moves !== planned.moves ? { ok: false, error: 'The agent’s compute settings changed meanwhile. Nothing saved, try again' } : change
+      })
       return
     }
   }

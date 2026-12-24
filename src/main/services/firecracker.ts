@@ -69,7 +69,7 @@ export function containerExec(name: string, command: string[], opts: {
   return [...args, ...command]
 }
 
-type Run = (args: string[], timeout?: number) => Promise<{ code: number; stderr: string; stdout: string; timedOut?: boolean }>
+type Run = (args: string[], timeout?: number, signal?: AbortSignal) => Promise<{ code: number; stderr: string; stdout: string; timedOut?: boolean }>
 
 /** Time for the guest to end its processes and flush its disk. vm.py gives
  * up a little earlier, so that it can report a flush that did not finish. */
@@ -300,21 +300,29 @@ export async function readyVm(run: Run, name: string): Promise<void> {
   }
 }
 
+/** Interrupting `podman exec` leaves the client it started running in the
+ * supervisor. The staging path is unique, so it finds that one process; the
+ * guest stops when its connection closes. */
+const STOP_VM_COPY = 'for p in /proc/[0-9]*; do tr "\\0" "\\n" <"$p/cmdline" 2>/dev/null | grep -qxF "$1/data" && kill -9 "${p#/proc/}"; done; rm -rf "$1"'
+
 /** Podman cp sees only a disposable supervisor staging directory. The
  * guest never chooses a supervisor path. No archives are unpacked on host. */
-export async function vmCopy(run: Run, name: string, host: string, guest: string, upload: boolean): Promise<void> {
+export async function vmCopy(run: Run, name: string, host: string, guest: string, upload: boolean, signal?: AbortSignal): Promise<void> {
   const dir = '/tmp/adf-' + randomUUID()
   const file = dir + '/data'
   const checked = async (args: string[]) => {
-    const result = await run(args, 120_000)
+    const result = await run(args, 120_000, signal)
     if (result.code) throw new Error('VM transfer failed. ' + result.stderr.slice(-300))
   }
   await checked(['exec', name, 'mkdir', '-m', '700', dir])
+  let complete = false
   try {
     if (upload) await checked(['cp', host, name + ':' + file])
     await checked(['exec', name, ...vmClient, upload ? 'put' : 'get', file, guest])
     if (!upload) await checked(['cp', name + ':' + file, host])
+    complete = true
   } finally {
-    await run(['exec', name, 'rm', '-rf', dir])
+    // Without the signal: an interrupted copy is cleaned up too.
+    await run(['exec', name, ...(complete ? ['rm', '-rf', dir] : ['sh', '-c', STOP_VM_COPY, 'sh', dir])])
   }
 }

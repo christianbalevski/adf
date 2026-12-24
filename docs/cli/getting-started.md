@@ -114,7 +114,8 @@ transcript.
   press `y` twice while the confirmation hint is visible. `n` rejects, `f` rejects
   with feedback, and `a` follows the same selection/two-press rule before
   asking you to confirm always approving that tool. In the prompt, typed
-  `y` is text; use `/approve` to approve from there.
+  `y` is text; use `/approve` from there. A call that the card cannot show whole
+  opens in full: read to its end, then press `y`.
 - **Stop a turn:** `Esc` interrupts the running turn; the agent stays up and
   keeps accepting work.
 

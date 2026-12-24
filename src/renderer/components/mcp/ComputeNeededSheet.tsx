@@ -14,7 +14,7 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import { Dialog } from '../common/Dialog'
-import { HOST_ACCESS_CONFIRM, HostCommandLines, MCP_ON_HOST_CONFIRM, useConfirm } from '../common/ConfirmDialog'
+import { HOST_ACCESS_CONFIRM, MCP_ON_HOST_CONFIRM, useConfirm } from '../common/ConfirmDialog'
 import { Button } from '../ui'
 import type { ComputeSetupResult } from '../../../shared/types/compute.types'
 import { computeSetupPlan, type ComputeSetupPlan } from './compute-setup-plan'
@@ -98,10 +98,10 @@ export function ComputeNeededSheet({ open, servers, api, onClose, onResolved, ru
       body: (
         <>
           <p>{named} will run directly on {place} instead of in a container, with its files and network. Servers set up in Settings → MCP servers run on the host for every agent that uses them.</p>
-          {hostCommands && <HostCommandLines lines={hostCommands} />}
           <p className="mt-2">This turns on Host access if it is off. {HOST_ACCESS_CONFIRM.body}</p>
         </>
       ),
+      hostCommands,
       confirmLabel: 'Run on the host',
       danger: true,
     })

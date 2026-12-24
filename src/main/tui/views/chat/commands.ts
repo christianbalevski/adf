@@ -5,7 +5,7 @@ import type { CommandContext, CommandContribution, CommandScope } from '../../co
 import { transcriptKey } from '../../state/types'
 import { oneLine, truncate } from '../../ui/text'
 import { CHAT_VIEW, INITIAL_CHAT_STATE, copyToClipboard, loopTabs, cycleLoop, pendingTasksFor, type ChatState } from './model'
-import { alwaysApprove } from './approvals'
+import { approveAll, readApproval } from './approvals'
 import { agentCommand } from '../../commands/agent-commands'
 
 /** Dispatchable ADF event types (docs/daemon/http-api.md, POST /agents/:id/trigger). */
@@ -55,17 +55,17 @@ function agentName(ctx: CommandContext): string {
   return summary?.handle || summary?.name || ctx.agentId || ''
 }
 
-/** /approve [all|always]: the selected loop's first pending approval (typing the command is the explicit act). */
+/** /approve [all]: the selected loop's first pending approval, shown whole: it is approved there. */
 async function approveCommand(ctx: CommandContext) {
   const agentId = ctx.agentId
   if (!agentId) return
   const mode = ctx.args[0]?.toLowerCase()
-  if (mode === 'all') { await ctx.actions.approveAllTasks(agentId, ctx.loop); return }
-  const task = pendingTasksFor(ctx.state().agents[agentId], ctx.loop)[0]
+  const pending = pendingTasksFor(ctx.state().agents[agentId], ctx.loop)
+  if (mode === 'all' && pending.length > 0) { await approveAll(ctx.actions, agentId, agentName(ctx), pending); return }
+  const task = pending[0]
   if (!task) { ctx.print(`Nothing waiting for approval in ${ctx.loop}`, 'info'); return }
-  if (mode === 'always') { await alwaysApprove(ctx.actions, agentId, agentName(ctx), task); return }
-  if (mode) { ctx.print('Usage: /approve [all|always]', 'warn'); return }
-  await ctx.actions.resolveTask(agentId, task.id, 'approve')
+  if (mode && mode !== 'always') { ctx.print('Usage: /approve [all|always]', 'warn'); return }
+  readApproval(ctx.actions, agentId, task)
 }
 
 /** /reject [feedback]: reject the selected loop's first pending approval; the agent sees the feedback. */
@@ -135,7 +135,7 @@ export const chatCommands: CommandContribution = {
     {
       name: 'approve',
       args: '[all|always]',
-      description: 'Approve the selected loop’s pending tool call · all: every gated call (never protection overrides) · always: always approve that tool (asks)',
+      description: 'Show the selected loop’s pending tool call in full, to approve it there (once or always) · all: lists the restricted calls that fit in full and asks once (never protection overrides)',
       available: hasAgent,
       complete: partial => ['all', 'always'].filter(v => v.startsWith(partial.trim())),
       run: approveCommand,

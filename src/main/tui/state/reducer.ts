@@ -496,10 +496,13 @@ function applyEvent(state: TuiState, event: UmbilicalEvent): TuiState {
           pendingTasks: [...agent.pendingTasks, {
             id: taskId,
             tool: typeof p.tool === 'string' ? p.tool : 'tool',
-            args: JSON.stringify(p.input ?? {}),
+            // Empty when the event has none: then they are not known.
+            args: p.input === undefined ? '' : JSON.stringify(p.input),
             status: 'pending_approval',
             created_at: event.timestamp,
             origin: loop === MAIN_LOOP ? undefined : `loop:${loop}`,
+            // As the stored row says it. A daemon that gives no reason leaves the call undescribed.
+            ...(typeof p.reason === 'string' ? { approval_meta: { reason: p.reason === 'protection' ? 'protection' : 'restricted', ...(typeof p.description === 'string' ? { description: p.description } : {}) } } : {}),
             // "Always approve" is offered only when the daemon says so (never for protection overrides).
             ...(typeof p.can_always_approve === 'boolean' ? { canAlwaysApprove: p.can_always_approve } : {}),
             ...(typeof p.always_approve_blocked_reason === 'string' ? { alwaysApproveBlockedReason: p.always_approve_blocked_reason } : {}),

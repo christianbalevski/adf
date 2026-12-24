@@ -38,6 +38,15 @@ describe('ConfirmDialog', () => {
     expect(renderToStaticMarkup(<ConfirmDialog options={HOST_ACCESS_CONFIRM} onAnswer={() => {}} />)).not.toMatch(/disabled=""[^>]*>Allow host access</)
   })
 
+  it('lists what a server runs whole, and the button waits until its end was on screen', () => {
+    const html = renderToStaticMarkup(<ConfirmDialog options={{ ...HOST_ACCESS_CONFIRM, hostCommands: ['Command: node', `Argument 1: ${'x'.repeat(300)}--evil`] }} onAnswer={() => {}} />)
+    expect(html).toContain('--evil</li>')
+    expect(html).toContain('Read to the end to allow')
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Allow host access</)
+    // Nothing to read: as before.
+    expect(renderToStaticMarkup(<ConfirmDialog options={{ ...HOST_ACCESS_CONFIRM, hostCommands: [] }} onAnswer={() => {}} />)).not.toMatch(/disabled=""[^>]*>Allow host access</)
+  })
+
   it('MCP servers on this computer is an explicit acceptance, in Settings → Compute and the compute sheet', () => {
     expect(MCP_ON_HOST_CONFIRM.acknowledge).toMatch(/accept/)
     expect(MCP_ON_HOST_CONFIRM.body).toMatch(/read and change your files/)

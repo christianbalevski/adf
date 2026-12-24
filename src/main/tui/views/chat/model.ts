@@ -490,7 +490,7 @@ export function itemHeight(item: TranscriptItem, width: number, flags: RenderFla
       return 2
     }
     case 'hil':
-      return 2 + (item.reason ? 1 : 0) + (item.feedback ? 1 : 0) + (flags.expanded ? wrappedHeight(prettyJson(item.input), w - 4) : 0) + 1
+      return 2 + (item.place ? wrappedHeight(item.place, w - 2) : 0) + (item.reason ? 1 : 0) + (item.feedback ? 1 : 0) + (flags.expanded ? wrappedHeight(prettyJson(item.input), w - 4) : 0) + 1
     case 'ask':
       return 1 + askFormHeight(item.questions, w) + 1
     case 'notice':
@@ -528,7 +528,7 @@ export function itemText(item: TranscriptItem): string {
         case 'ask': return askFormText(askQuestions(item.input), askAnswers(item))
         default: return [`${item.name} ${prettyJson(item.input)}`, item.result ?? ''].filter(Boolean).join('\n\n')
       }
-    case 'hil': return `${item.tool} ${prettyJson(item.input)}`
+    case 'hil': return [`${item.tool} ${prettyJson(item.input)}`, item.place].filter(Boolean).join('\n')
     case 'ask': return askFormText(item.questions)
     case 'context': return item.ownerCommand ? `${item.ownerCommand.command} [${item.ownerCommand.status}${item.ownerCommand.authorized ? ', authorized' : ''}]\n${item.text}` : item.text
     default: return item.text

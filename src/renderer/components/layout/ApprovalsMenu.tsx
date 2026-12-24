@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { nanoid } from 'nanoid'
 import { approvalsBridge, unreadFinished, useApprovalsStore } from '../../stores/approvals.store'
@@ -10,6 +10,10 @@ import { runtimeDown, runtimeLabel, runtimeName, runtimeRemote, useRuntimeLabel,
 import { RemoteMark } from '../common/RemoteMark'
 import { apiFor } from '../../utils/runtime-api'
 import { noticeKey } from '../../../shared/runtime-tag'
+import { approvalFits, approvalView } from '../../../shared/utils/approval-text'
+import { writeOut } from '../../../shared/utils/review-text'
+import { ApprovalText, useWholeOnScreen } from '../agent/ApprovalText'
+import { approvalInputNotice, useApprovalInput } from '../../hooks/use-approval-input'
 import { loopColor } from '../../utils/loop-color'
 import { ApprovalControls, OverrideBadge } from '../agent/ApprovalControls'
 import { useCompactNavigationStore } from '../../stores/compact-navigation.store'
@@ -94,6 +98,25 @@ function AskIcon() {
   )
 }
 
+/** What a row of the menu shows in full: its width in characters, and lines. */
+const MENU_COLUMNS = 42
+const MENU_LINES = 14
+
+/** The call of a pending approval, with its arguments, which the snapshot leaves out. */
+function usePendingCall(approval: PendingNotification) {
+  const fetch = useApprovalInput(
+    approval.kind === 'approval' ? noticeKey(approval.runtimeId, approval.id) : null,
+    () => approvalsBridge(approval.runtimeId)?.getApprovalInput?.(approval.filePath, approval.id),
+  )
+  const notice = approvalInputNotice(fetch)
+  const input = fetch.status === 'loaded' ? fetch.input : approval.input
+  const view = useMemo(
+    () => approvalView({ tool: approval.toolName ?? 'tool', args: input, meta: approval, missing: notice }),
+    [approval, input, notice],
+  )
+  return { input, view }
+}
+
 export function ApprovalRow({
   approval,
   now,
@@ -115,6 +138,12 @@ export function ApprovalRow({
   const colors = loopColor(approval.loop)
   const isAsk = approval.kind === 'ask'
   const isProtection = approval.reason === 'protection'
+  const target = isProtection && approval.protection?.target ? writeOut(approval.protection.target) : undefined
+  const { view } = usePendingCall(approval)
+  const shown = useWholeOnScreen()
+  // Too long to read in a menu: then it is approved in the full request.
+  const fits = approvalFits(view, MENU_COLUMNS, MENU_LINES)
+  const direct = fits && shown.whole
   // An ask is answered in the agent's chat; an approval opens in full here.
   const open = () => (isAsk ? onJump(approval.filePath, approval.runtimeId) : onInspect(noticeKey(approval.runtimeId, approval.id)))
 
@@ -168,19 +197,19 @@ export function ApprovalRow({
         {!isAsk && (
           <div
             className="mt-0.5 text-[11px] font-mono text-neutral-600 dark:text-neutral-300 truncate"
-            title={isProtection && approval.protection?.target ? approval.protection.target : undefined}
+            title={target}
           >
             {approval.toolName}
             {/* An override names what it unlocks. */}
-            {isProtection && approval.protection?.target ? ` · ${approval.protection.target}` : ''}
+            {target ? ` · ${target}` : ''}
           </div>
         )}
-        <div
-          className={`text-[11px] truncate ${isAsk ? 'mt-0.5 text-neutral-600 dark:text-neutral-300' : 'text-neutral-500 dark:text-neutral-400'}`}
+        {isAsk ? <div
+          className="mt-0.5 text-[11px] truncate text-neutral-600 dark:text-neutral-300"
           title={approval.question ?? approval.preview}
         >
           {approval.preview}
-        </div>
+        </div> : <ApprovalText ref={shown.ref} view={view} clipped={!fits} />}
       </div>
 
       {error && (
@@ -200,11 +229,11 @@ export function ApprovalRow({
         ) : (
           <>
             <button
-              onClick={() => void respond(true)}
-              disabled={busy || down}
+              onClick={() => { if (direct && shown.now()) void respond(true); else open() }}
+              disabled={direct && (busy || down)}
               className="h-6 px-2 rounded text-[11px] font-medium border border-transparent bg-[var(--adf-ui-accent)] text-[var(--adf-ui-on-accent)] hover:bg-[var(--adf-ui-accent-hover)] disabled:opacity-50"
             >
-              Approve
+              {direct ? 'Approve' : 'Read and approve…'}
             </button>
             <button
               onClick={() => void respond(false)}
@@ -516,21 +545,13 @@ function ApprovalDetailModal({
   onClose: () => void
 }) {
   const runtimeLabel = useRuntimeLabel(approval.runtimeId)
-  const [input, setInput] = useState<unknown>(undefined)
+  const { input, view } = usePendingCall(approval)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const foregroundFilePath = useDocumentStore((s) => s.filePath)
   const foregroundRuntime = useDocumentStore((s) => s.runtimeId)
   const toolName = approval.toolName ?? 'tool'
   const colors = loopColor(approval.loop)
-
-  useEffect(() => {
-    let cancelled = false
-    void approvalsBridge(approval.runtimeId)?.getApprovalInput?.(approval.filePath, approval.id)
-      .then((value) => { if (!cancelled && value != null) setInput(value) })
-      .catch(() => { /* input unavailable: the modal shows what the snapshot has */ })
-    return () => { cancelled = true }
-  }, [approval.filePath, approval.id, approval.runtimeId])
 
   const respond = async (approved: boolean, feedback?: string) => {
     setBusy(true)
@@ -586,9 +607,9 @@ function ApprovalDetailModal({
   return (
     <ToolCallModal
       toolName={toolName}
-      input={input ?? approval.input}
+      input={input}
       awaitingApproval
-      approvalTitle={approval.protection?.description}
+      approval={view}
       subtitle={approval.filePath}
       startedAt={approval.requestedAt}
       headerLead={
@@ -612,7 +633,7 @@ function ApprovalDetailModal({
           Open agent
         </button>
       }
-      approvalControls={
+      approvalControls={(blocked) => (
         <>
           {error && (
             <span role="alert" className="min-w-0 truncate text-[11px] text-[var(--adf-ui-danger)]" title={error}>
@@ -623,6 +644,7 @@ function ApprovalDetailModal({
             dropUp
             overlay
             busy={busy}
+            approveBlocked={blocked}
             toolName={toolName}
             onApprove={() => void respond(true)}
             onAlwaysApprove={() => void alwaysApprove()}
@@ -631,7 +653,7 @@ function ApprovalDetailModal({
             alwaysApproveDisabledReason={approval.alwaysApproveBlockedReason}
           />
         </>
-      }
+      )}
       onClose={onClose}
     />
   )

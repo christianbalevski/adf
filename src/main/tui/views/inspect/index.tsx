@@ -97,9 +97,8 @@ const inspect: ViewDefinition = {
       return [
         { keys: 'enter', label: 'detail' },
         { keys: 'f', label: 'filter' },
-        { keys: 'y', label: 'approve' },
+        { keys: 'y', label: 'read and approve' },
         { keys: 'n', label: 'reject' },
-        { keys: 'a', label: 'always' },
       ]
     }
     return [
@@ -164,10 +163,11 @@ const inspect: ViewDefinition = {
         { keys: 'f', label: 'Filter: pending · active (+ running) · all' },
         { keys: '/', label: 'Search tool, status, reason, loop, origin, args' },
         { keys: 'enter esc', label: 'Detail (args, result, error, timestamps) · back' },
-        { keys: 'y n', label: 'Approve · reject the highlighted call waiting for approval' },
-        { keys: 'a', label: 'Always approve its tool (confirmed; not offered for one-time approvals)' },
+        { keys: 'y', label: 'Show the whole highlighted call; y there approves it once its end was on screen' },
+        { keys: 'n', label: 'Reject the highlighted call' },
+        { keys: 'a', label: 'The same view; a there always approves the tool (confirmed; not offered for one-time approvals)' },
         { keys: 'N', label: 'Reject with feedback (the agent sees the text)' },
-        { keys: 'A', label: 'Approve all waiting calls (confirmed; protection overrides skipped)' },
+        { keys: 'A', label: 'Approve the waiting calls that fit one question in full (protection overrides skipped)' },
       ],
     },
     {

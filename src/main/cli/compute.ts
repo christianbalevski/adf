@@ -1,22 +1,48 @@
 import { NETWORK_FILE, networkEdit, networkLabel, intersectNetwork, type NetworkRule } from '../../shared/utils/agent-network'
 import { randomUUID } from 'node:crypto'
-import type { AgentConfig } from '../../shared/types/adf-v02.types'
-import { COMPUTE_TABS, BUILT_IN_COMPUTE_TARGETS, type ComputeAppSettings, type ComputeInventory, type ComputePolicy, type ExecutionTarget, type ExecutionTargetProbeResult } from '../../shared/types/compute.types'
+import type { AgentConfig, ToolDeclaration } from '../../shared/types/adf-v02.types'
+import { COMPUTE_TABS, BUILT_IN_COMPUTE_TARGETS, type BrowserSessionInfo, type ComputeAgent, type ComputeAppSettings, type ComputeInventory, type ComputePolicy, type ComputeSetupResult, type ExecutionTarget, type ExecutionTargetProbeResult } from '../../shared/types/compute.types'
 import { effectiveContainerMemoryMb } from '../../shared/constants/compute-defaults'
 import { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, privateWorkspace, routesHost, validatePolicy, withWorkspace } from '../../shared/utils/compute-policy'
-import { isExecutionTarget, nextExecutionTargetAlias, resolveExecutionTargetAliases, withRegistrationBases } from '../../shared/utils/compute-targets'
+import { assignedTargets, isExecutionTarget, nextExecutionTargetAlias, registeredEndpoint, registeredName, resolveExecutionTargetAliases, targetRegistration, withRegistrationBases } from '../../shared/utils/compute-targets'
 import { approveCommand, approvedExactly, describeHostCommand, digestCovers, hostApprovalDigest, hostApprovalsNotSaved, hostApprovalWrite, type HostApprovalChange } from '../../shared/utils/mcp-host-approval'
 import { allowHostPatch } from '../../shared/utils/mcp-host-placement'
 import { environmentRows, environmentSearch, matchesInventory } from '../../shared/utils/compute-inventory'
+import { dedupeToolDeclarations } from '../../shared/utils/tool-declarations'
+import { UNSAFE_DISPLAY_CHARS } from '../daemon/remote-access/config'
+import { printable } from '../services/peer-text'
+import { defaultChanges, describeDefaultChanges, hostRefusal, settingsChanges, standingDefault, uncheckedAgents, type ComputeWorld, type DefaultChange } from '../../shared/utils/compute-defaults'
+import { parseTransfer } from './compute-paths'
 
 const INVENTORY_STATES = ['all', 'running', 'stopped', 'failed', 'absent', 'unknown']
+const SETUP_STEPS = ['check', 'install', 'machine_init', 'machine_start']
+const AGENT_TOOLS = ['compute_exec', 'fs_transfer']
+/** What an agent's compute_exec or fs_transfer declaration allows. `off` keeps
+ *  the approval flag, which lets authorized code call a disabled tool
+ *  (adf-call-handler.ts); `blocked` clears it. */
+const TOOL_STATES = {
+  blocked: 'off for the agent and for authorized code',
+  off: 'off for the agent; authorized code can still use it',
+  approval: 'asks you before each call the model makes; authorized code can use it without asking',
+  on: 'on without asking',
+}
+/** Longer than a copy's own limits: 2 minutes each way, after an isolated container is set up. */
+const TRANSFER_TIMEOUT_MS = 30 * 60_000
+
+/** First words of /compute, for the terminal app's completion and usage line. */
+export const COMPUTE_COMMANDS = ['help', 'list', 'agents', 'status', 'show', 'cp', 'agent', 'workdir', 'tools', 'desktop', 'settings', 'network', 'approve', 'targets', 'add', 'edit', 'test', 'forget', 'setup', 'start', 'stop', 'restart', 'rebuild', 'remove']
 
 export const COMPUTE_HELP = [
   'adf compute [list|agents] [search] [--state ' + INVENTORY_STATES.join('|') + ']',
+  'adf compute status  (the runtime’s container service)',
   'adf compute show NAME [' + COMPUTE_TABS.join('|') + ']',
+  'adf compute cp AGENT ENVIRONMENT:PATH ENVIRONMENT:PATH',
+  '  ENVIRONMENT is vfs, isolated, shared, host or a target from adf compute targets.',
+  '  PATH is relative to it. End the second with / to copy into a folder, or leave it empty to keep the path.',
+  '  The agent must be allowed to use both. host is its folder on the runtime’s computer.',
   'adf compute start|stop|restart NAME... [--yes]  (confirm stop, restart and bulk actions)',
   'adf compute rebuild|remove NAME --yes  (erases workspace and browser data)',
-  'adf compute setup [check|install|machine_init|machine_start] [--yes]',
+  'adf compute setup [' + SETUP_STEPS.join('|') + '] [--yes]  (install shows its command first)',
   'adf compute settings [key=value ...] [--yes]',
   '  workspace=shared|private backend=podman|vm vmMonitor=firecracker|jailer|qemu',
   '  vmImage=ID vmNetwork=none|public vmAgents=ID,... containerAgents=ID,...',
@@ -29,12 +55,25 @@ export const COMPUTE_HELP = [
   'adf compute targets | test ALIAS | forget ALIAS --yes',
   'adf compute add NAME docker|podman CONTAINER /cwd [CONTEXT] [--follow-name]',
   'adf compute add NAME ssh PROFILE /cwd local-server|remote-server|local-vm|remote-vm',
+  'adf compute edit ALIAS [name=NAME] [cwd=/path] [--yes]  (the alias and agent assignments stay)',
   'adf compute agent ID [workspace=inherit|shared|private] [access=locked|self-managed]',
   '  [targets=isolated,shared,ALIAS] [default=ALIAS] [host=on|off] [desktop=on|off] [pip=a,b] [--yes]',
-  'Host grants and public VM networking require --yes. External endpoints use the runtime owner’s credentials.',
+  'adf compute workdir AGENT [add ALIAS NAME /path | remove NAME] [default=ALIAS] [--yes]',
+  '  Gives the agent another working directory on a target. It is then called ALIAS--NAME.',
+  'adf compute tools AGENT [compute_exec=STATE] [fs_transfer=STATE] [--yes]',
+  ...Object.entries(TOOL_STATES).map(([state, effect]) => '  ' + state + ': ' + effect),
+  'adf compute desktop AGENT  (address of its desktop, for a browser on the runtime’s computer)',
+  'AGENT is an ID or name. Quote key=value when the value has spaces: "name=Build box".',
+  'Any command that changes where an agent’s commands run by default names the agent, the old and the new target,',
+  '  and needs --yes or default=ALIAS. The host is never chosen unless you name it.',
+  'Host grants, tool grants and public VM networking require --yes. External endpoints use the runtime owner’s credentials.',
 ].join('\n')
 
-type Request = (method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown) => Promise<unknown>
+/** `timeoutMs` is set for a request that can take longer than the caller's usual limit. */
+type Request = (method: 'GET' | 'POST' | 'PUT' | 'DELETE', path: string, body?: unknown, timeoutMs?: number) => Promise<unknown>
+/** A stored name on one line, without anything a terminal acts on. */
+const shown = (text: string) => printable(text.replace(/\s+/g, ' ')).trim()
+const list = (names: string[]) => names.map(shown).join(', ')
 const csv = (s: string) => s.split(',').map(t => t.trim()).filter(Boolean)
 function toggle(value: string) {
   if (['on', 'true'].includes(value)) return true
@@ -74,19 +113,41 @@ function inventoryFilter(args: string[]): { query: string; state: string } {
 
 /** Both terminal surfaces use the current runtime connection and its owner APIs. */
 export async function runCompute(argv: string[], request: Request): Promise<unknown> {
+  try {
+    return await dispatch(argv, request)
+  } catch (err) {
+    // The daemon's reasons quote file, agent and target names too.
+    if (err instanceof Error) err.message = printable(err.message)
+    throw err
+  }
+}
+
+async function dispatch(argv: string[], request: Request): Promise<unknown> {
   const yes = argv.includes('--yes')
   const [op = 'list', ...args] = argv.filter(a => a !== '--yes')
   const [name, ...rest] = args
-  const confirm = () => { if (!yes) throw new Error('Review the selected runtime and targets, then repeat with --yes to confirm.') }
-  async function call<T>(method: Parameters<Request>[0], path: string, body?: unknown): Promise<T> {
-    const result = await request(method, path, body) as T & { success?: boolean; error?: string }
+  const confirm = (what = 'Review the selected runtime and targets.') => { if (!yes) throw new Error(what + '\nRepeat with --yes to confirm.') }
+  /** What the next write has to confirm. `save` and an agent's `write` ask for all of it at once. */
+  const asks: string[] = []
+  const ask = (what = 'Review the selected runtime and targets.') => { asks.push(what) }
+  /** Both writers come through here, so no command moves an agent's default target unseen. */
+  function approve(changes: DefaultChange[], opts: { chosen?: string; host?: boolean; hint: string }) {
+    const refused = !opts.host && hostRefusal(changes, opts.chosen, shown)
+    if (refused) throw new Error(refused + ' The host is never chosen unless you name it. ' + opts.hint)
+    const open = changes.filter(c => !opts.chosen || c.to?.id !== opts.chosen)
+    if (open.length) ask(describeDefaultChanges(open, shown) + '\n' + opts.hint)
+    if (asks.length) confirm(asks.join('\n'))
+  }
+  async function call<T>(method: Parameters<Request>[0], path: string, body?: unknown, timeoutMs?: number): Promise<T> {
+    const result = await request(method, path, body, timeoutMs) as T & { success?: boolean; error?: string }
     if (result?.success === false) throw new Error(result.error || 'Compute operation failed on ' + path)
     return result
   }
   if (['help', '--help', '-h'].includes(op)) return COMPUTE_HELP
-  if (op === 'setup') {
-    if (name && name !== 'check') confirm()
-    return call('POST', '/compute/setup', { step: name || 'check' })
+  if (op === 'setup') return setup(name || 'check')
+  if (op === 'status') {
+    if (name) throw new Error('adf compute status takes no name. Use adf compute show NAME.')
+    return call('GET', '/compute/status')
   }
   const inventory = () => call<ComputeInventory>('GET', '/compute/containers?inventory=1')
   if (['start', 'stop', 'restart', 'remove', 'rebuild'].includes(op) && name) {
@@ -118,7 +179,14 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
   const settings = async () => (await call<{ value: ComputeAppSettings }>('GET', '/settings/compute')).value
   // The runtime merges a partial policy into the stored one, so send only what was named.
   type Patch = Partial<Omit<ComputeAppSettings, 'policy'>> & { policy?: Partial<ComputePolicy>; hostApprovals?: Record<string, HostApprovalChange> }
-  const save = async (value: Patch) => {
+  async function save(value: Patch, opts: { base?: ComputeAppSettings; host?: boolean; hint?: string } = {}) {
+    let changes: DefaultChange[] = []
+    if (value.executionTargets || value.policy || value.hostAccessEnabled !== undefined) {
+      const result = settingsChanges(opts.base ?? current, value, await inventory())
+      if (result.unchecked) ask(result.unchecked)
+      changes = result.changes
+    }
+    approve(changes, { host: opts.host, hint: opts.hint ?? 'To keep an agent where it is, set its own target with adf compute agent AGENT default=ALIAS.' })
     const saved = await call<{ value?: unknown }>('PUT', '/settings/compute', { value })
     const problem = hostApprovalsNotSaved(value, saved?.value)
     if (problem) throw new Error(problem)
@@ -156,11 +224,11 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
       if (Object.hasOwn(policy, key)) {
         const original = policy[key as keyof typeof policy]
         const change = { [key]: Array.isArray(original) ? csv(value) : typeof original === 'number' ? whole(key, value) : value }
-        if (key === 'vmNetwork' && value === 'public') confirm()
+        if (key === 'vmNetwork' && value === 'public') ask()
         Object.assign(policy, change)
         patch.policy = { ...patch.policy, ...change }
       } else if (key === 'hostAccessEnabled' || key === 'mcpOnHost') {
-        if (toggle(value)) confirm()
+        if (toggle(value)) ask()
         patch[key] = toggle(value)
         if (key === 'mcpOnHost' && patch[key]) patch.hostAccessEnabled = true
       } else if (key === 'revoke') {
@@ -168,7 +236,7 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
         const approved = current.hostApproved ?? []
         const missing = names.filter(v => !approved.includes(v))
         if (!names.length || missing.length) {
-          throw new Error('Not approved for the host: ' + (missing.join(', ') || '(no name given)') + '. Approved: ' + (approved.join(', ') || 'none') + '.')
+          throw new Error('Not approved for the host: ' + (missing.join(', ') || '(no name given)') + '. Approved: ' + (list(approved) || 'none') + '.')
         }
         patch.hostApprovals = Object.fromEntries(names.map(v => [v, null]))
       } else if (key === 'containerPackages') patch.containerPackages = csv(value)
@@ -182,7 +250,7 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
     }
     const error = validatePolicy(policy)
     if (error) throw new Error(error)
-    await save(patch)
+    await save(patch, { host: patch.hostAccessEnabled })
     return { saved: patch, restartRequired: !!patch.policy, ...(patch.hostApprovals ? { stopped: 'MCP servers that ran on the host by these approvals are stopped.' } : {}) }
   }
   if (op === 'approve' && name && rest[0]) {
@@ -193,14 +261,14 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
     const server = config.mcp?.servers?.find(s => s.name === serverName)
     if (!server || server.transport !== 'stdio') throw new Error('This agent has no local MCP server named ' + serverName + '.')
     const approvals = { ...current, hostAccessEnabled: current.hostAccessEnabled === true, hostApproved: current.hostApproved ?? [] }
-    const shown = { server: serverName, runs: describeHostCommand(server) }
+    const program = { server: serverName, runs: describeHostCommand(server) }
     if (!digest) {
       const now = hostApprovalDigest(server)
-      return { ...shown, digest: now, approved: approvedExactly(serverName, server, approvals, config.id),
+      return { ...program, digest: now, approved: approvedExactly(serverName, server, approvals, config.id),
         approve: [approveCommand(name, serverName), now, '--yes'].join(' ') }
     }
     if (!digestCovers(digest, server)) throw new Error('The server is not the one with this digest. It may have changed: run adf compute approve ' + name + ' ' + serverName + ' and review it again.')
-    confirm()
+    ask('This lets the MCP server ' + shown(serverName) + ' of ' + shown(config.name) + ' run on the host:\n' + program.runs.map(l => '  ' + l).join('\n'))
     // Approves the server only; the Host access switch stays as it is.
     const { hostAccessEnabled: _, ...patch } = hostApprovalWrite(approvals, allowHostPatch(serverName, { agentId: config.id, entry: server }, true, approvals, digest))
     await save(patch)
@@ -210,7 +278,7 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
       : await call<{ location?: string; error?: string }>('POST', '/agents/' + encodeURIComponent(name) + '/mcp/servers/' + encodeURIComponent(serverName) + '/restart')
         .then(r => r.error ? 'Restarted, but it did not connect: ' + r.error : 'Restarted. It runs in: ' + (r.location ?? 'unknown') + '.',
           (err: unknown) => 'Not restarted: ' + (err instanceof Error ? err.message : String(err)) + ' The approval applies when the server starts next.')
-    return { ...shown, digest, approved: true, hostAccessEnabled, restart }
+    return { ...program, digest, approved: true, hostAccessEnabled, restart }
   }
   if (op === 'targets') return aliases
   if (op === 'add' && name) {
@@ -226,30 +294,37 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
       target.expectedContainerId = probe.containerId
     }
     // The probe can take a while. Another client may have added or removed targets since.
-    const latest = (await settings()).executionTargets ?? []
+    const now = await settings()
+    const latest = now.executionTargets ?? []
     target.alias = nextExecutionTargetAlias(name, target.engine, latest)
-    await save({ executionTargets: [...latest, target] })
+    await save({ executionTargets: [...latest, target] }, { base: now })
     return target
   }
   if (op === 'test' || op === 'forget') {
     const target = find(name)
     if (!target) throw new Error('Choose an alias from adf compute targets.')
     if (op === 'test') return call('POST', '/compute/execution-targets/test', target)
-    confirm()
-    await save({ executionTargets: targets.filter(t => t.id !== target.id) })
+    ask('This removes ' + shown(target.name) + ' (' + aliases.find(t => t.target.id === target.id)!.alias + ').\n' + usersOf(target, await inventory()))
+    await replaceTarget(target)
     return { removed: target.id }
   }
+  if (op === 'edit' && name) return editTarget()
   const listing = op === 'list' || op === 'agents' ? inventoryFilter(args) : undefined
   const fleet = await inventory()
+  if (op === 'list' || op === 'show') await addUsers(fleet)
   const rows = environmentRows(fleet, targets)
   if (listing) {
     const matches = (text: string, status: string) => matchesInventory(text, status, listing.query, listing.state)
     if (op === 'list') return rows.filter(r => matches(environmentSearch(r), r.state))
-    return (fleet.agents ?? []).map(a => ({ ...a, state: rows.find(r => r.name === a.workspace)?.state ?? 'absent' }))
-      .filter(a => matches([a.name, a.id, a.workspace, networkLabel(a.activeNetwork), ...a.targets].join(' '), a.state))
+    return (fleet.agents ?? []).map(a => {
+      const names = targetNames(a.targets)
+      return { ...a, targetNames: a.targets.map(t => names.get(t) ?? t), state: rows.find(r => r.name === a.workspace)?.state ?? 'absent' }
+    }).filter(a => matches([a.name, a.id, a.workspace, networkLabel(a.activeNetwork), ...a.targets, ...a.targetNames].join(' '), a.state))
   }
   if (op === 'show' && name) {
-    const row = rows.find(r => r.name === name || r.id === name)
+    const named = rows.filter(r => r.name === name)
+    if (named.length > 1) throw new Error('Several environments are named ' + name + '. Use an ID: ' + named.map(r => r.id).join(', '))
+    const row = named[0] ?? rows.find(r => r.id === name)
     if (!row) throw new Error('Choose a name from adf compute list.')
     const tab = rest[0] ?? 'summary'
     if (!COMPUTE_TABS.some(t => t === tab)) throw new Error(COMPUTE_HELP)
@@ -261,26 +336,227 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
     const detail = await call<Record<string, unknown>>('GET', '/compute/containers/' + encodeURIComponent(row.name) + '?tab=' + tab)
     return tab === 'summary' ? { ...row, overview: detail.overview } : detail[tab]
   }
-  if (op === 'agent' && name) {
-    const agent = fleet.agents?.find(a => a.id === name)
-    if (!agent?.closed) return editAgent()
+  if (op === 'agent' && name) return withAgent(name, id => editAgent(id, fields(rest)))
+  if (op === 'cp' && name) {
+    const [from, to, extra] = rest
+    if (!from || !to || extra) throw new Error('Use adf compute cp AGENT ENVIRONMENT:PATH ENVIRONMENT:PATH.')
+    const assigned = pickAgent(name)?.targets ?? []
+    const body = parseTransfer(from, to, resolveExecutionTargetAliases(assignedTargets(targets, assigned)))
+    const { transfer } = await withAgent(name, id => call<{ transfer: Record<string, unknown> }>('POST', '/agents/' + encodeURIComponent(id) + '/compute/transfer', body, TRANSFER_TIMEOUT_MS))
+    return { transfer }
+  }
+  if (op === 'workdir' && name) return withAgent(name, id => editWorkdirs(id))
+  if (op === 'tools' && name) return withAgent(name, id => editTools(id, fields(rest)))
+  if (op === 'desktop' && name) {
+    const agent = pickAgent(name)
+    if (!agent || rest.length) throw new Error('Choose one agent from adf compute agents.')
+    if (!agent.desktop) throw new Error(shown(agent.name) + ' has no desktop. It needs workspace=private and desktop=on.')
+    const info = await call<BrowserSessionInfo>('GET', '/compute/browser-info?' + new URLSearchParams({ agentName: agent.name, agentId: agent.id }))
+    return { ...info, url: info.hostPort === null ? null : 'http://127.0.0.1:' + info.hostPort + '/vnc.html?autoconnect=1&resize=scale&reconnect=1',
+      note: 'Open it in a browser on the runtime’s computer. The address is not reachable from other computers.' }
+  }
+  throw new Error(COMPUTE_HELP)
+
+  /** The command is the runtime's own offer. Podman's setup refuses any other. */
+  async function setup(step: string) {
+    if (rest.length || !SETUP_STEPS.includes(step)) throw new Error('Use adf compute setup ' + SETUP_STEPS.join('|') + '.')
+    const run = (body: object) => call<ComputeSetupResult>('POST', '/compute/setup', body)
+    if (step === 'check') return run({ step })
+    if (step !== 'install') { confirm(); return run({ step }) }
+    const check = await run({ step: 'check' })
+    const found = check.availability
+    if (!found) throw new Error('The runtime did not report how to install Podman.')
+    if (found.available) return check
+    const missing = found.prerequisites.find(p => !p.installed)
+    if (missing) {
+      throw new Error('Podman needs ' + missing.name + ' first. Set it up on the runtime’s computer'
+        + (missing.requiresReboot ? ' and restart it' : '') + ': ' + (missing.installCommand ?? missing.docsUrl ?? missing.name))
+    }
+    const method = found.installMethods.find(m => m.autoRunnable && m.command)
+    if (!method) {
+      throw new Error('ADF cannot install Podman on this runtime. On its computer: '
+        + (found.installMethods.map(m => m.command || m.url).filter(Boolean).join(' or ') || 'install Podman') + '.')
+    }
+    confirm('This runs on the runtime’s computer:\n  ' + method.command)
+    return { command: method.command, ...await run({ step, installCommand: method.command }) }
+  }
+
+  /** Other runtimes on that computer using a container. An older daemon has no such route. */
+  async function addUsers(found: ComputeInventory) {
+    const names = found.containers.filter(c => c.managed).map(c => c.name)
+    if (!names.length) return
+    const { users } = await call<{ users?: Record<string, string[]> }>('GET', '/compute/users?names=' + encodeURIComponent(names.join(','))).catch(() => ({ users: undefined }))
+    for (const c of found.containers) if (users?.[c.name]?.length) c.users = users[c.name]
+  }
+
+  async function editTarget() {
+    const target = find(name)
+    if (!target) throw new Error('Choose an alias from adf compute targets.')
+    const changes = fields(rest)
+    if (!rest.length || Object.keys(changes).some(k => k !== 'name' && k !== 'cwd')) throw new Error('Use adf compute edit ALIAS [name=NAME] [cwd=/path].')
+    // Assignments hold the ID. Pin the alias too: without a stored one it follows the name.
+    const alias = aliases.find(t => t.target.id === target.id)!.alias
+    const edited: ExecutionTarget = { ...target, alias,
+      ...(changes.name !== undefined && { name: changes.name.trim() }), ...(changes.cwd !== undefined && { workdir: changes.cwd }) }
+    if (!isExecutionTarget(edited)) throw new Error('Use a name that is not empty and an absolute path such as cwd=/work.')
+    if (edited.workdir !== target.workdir) {
+      const found = await inventory()
+      confirm('This moves the working directory of ' + shown(target.name) + ' (' + alias + ') from ' + shown(target.workdir) + ' to ' + shown(edited.workdir) + '.\n'
+        + [usersOf(target, found), uncheckedAgents(found)].filter(Boolean).join('\n'))
+      await call('POST', '/compute/execution-targets/test', edited)
+    }
+    await replaceTarget(target, edited)
+    return edited
+  }
+
+  function usersOf(target: ExecutionTarget, found: ComputeInventory): string {
+    const users = (found.agents ?? []).filter(a => a.targets.some(t => registeredEndpoint(t) === target.id)).map(a => a.name)
+    return users.length ? 'Agents that use it: ' + list(users) + '.' : 'No agent is known to use it.'
+  }
+
+  /** Settings store the whole list and have no revision: read it again right before the write. */
+  async function replaceTarget(target: ExecutionTarget, next?: ExecutionTarget) {
+    const now = await settings()
+    const latest = now.executionTargets ?? []
+    const stored = latest.find(t => t.id === target.id)
+    if (JSON.stringify(stored) !== JSON.stringify(target)) {
+      throw new Error('Another client ' + (stored ? 'changed ' : 'removed ') + shown(target.name) + ' in the meantime. Nothing was saved. See adf compute targets.')
+    }
+    await save({ executionTargets: latest.flatMap(t => t.id !== target.id ? [t] : next ? [next] : []) },
+      { base: now, hint: 'To choose another, first use adf compute agent AGENT default=ALIAS.' })
+  }
+
+  function pickAgent(key: string): ComputeAgent | undefined {
+    const agents = fleet.agents ?? []
+    const named = agents.filter(a => a.name === key)
+    const agent = agents.find(a => a.id === key)
+    if (!agent && named.length > 1) throw new Error('Several agents are named ' + key + '. Use an ID: ' + named.map(a => a.id).join(', '))
+    return agent ?? named[0]
+  }
+
+  /** A closed file is opened for this command only. */
+  async function withAgent<T>(key: string, work: (id: string) => Promise<T>): Promise<T> {
+    const agent = pickAgent(key)
+    if (!agent?.closed) return work(agent?.id ?? key)
     const { sessionId } = await call<{ sessionId: string }>('POST', '/client/sessions', { client: 'adf compute', version: '1' })
     const session = '/client/sessions/' + encodeURIComponent(sessionId)
     try {
       const held = await call<{ agentId: string; needsPassword?: boolean }>('POST', session + '/documents', { filePath: agent.filePath })
-      if (held.agentId !== name || held.needsPassword) throw new Error('Open and unlock this agent in Studio first.')
-      return await editAgent()
+      if (held.agentId !== agent.id || held.needsPassword) throw new Error('Open and unlock this agent in Studio first.')
+      return await work(agent.id)
     } finally {
-      await call('DELETE', session)
+      // Only tidies up: the daemon closes the file when the session ends or
+      // expires, and a long copy outlives it. A failure here says nothing about the work.
+      await call('DELETE', session).catch(() => {})
     }
   }
-  throw new Error(COMPUTE_HELP)
 
-  async function editAgent() {
-    const url = '/agents/' + encodeURIComponent(name) + '/config'
+  /** The names one agent uses for the external targets among `ids`, by ID, as the runtime resolves them. */
+  function targetNames(ids: string[]): Map<string, string> {
+    return new Map(resolveExecutionTargetAliases(assignedTargets(targets, ids)).map(({ alias, target }) => [target.id, alias]))
+  }
+
+  function agentWorld(): ComputeWorld {
+    return { settings: current, policy: fleet.policy ?? POLICY_DEFAULTS }
+  }
+
+  async function agentConfig(id: string) {
+    const url = '/agents/' + encodeURIComponent(id) + '/config'
     const { config, revision } = await call<{ config: AgentConfig; revision: number }>('GET', url)
-    if (rest.length && !Number.isInteger(revision)) throw new Error('Update the daemon before editing agent settings safely.')
-    const changes = fields(rest)
+    const before = config.compute
+    /** `chosen` is the owner's default=. */
+    return { config, write: (next: AgentConfig, chosen?: string) => {
+      if (!Number.isInteger(revision)) throw new Error('Update the daemon before editing agent settings safely.')
+      approve(defaultChanges([{ name: config.name, before, after: next.compute }], agentWorld(), agentWorld()), { chosen, hint: 'Name another with default=ALIAS.' })
+      return call('PUT', url + '?baseRevision=' + revision, next)
+    } }
+  }
+
+  async function editTools(id: string, changes: Record<string, string>) {
+    for (const [tool, state] of Object.entries(changes)) {
+      if (!AGENT_TOOLS.includes(tool) || !Object.hasOwn(TOOL_STATES, state)) throw new Error('Use compute_exec or fs_transfer = ' + Object.keys(TOOL_STATES).join('|') + '.')
+    }
+    const { config, write } = await agentConfig(id)
+    const granted: string[] = []
+    const { deduped } = dedupeToolDeclarations(config.tools ?? [])
+    const tools = AGENT_TOOLS.map((tool): ToolDeclaration => {
+      const before = deduped.find(t => t.name === tool) ?? { name: tool, enabled: false, visible: false }
+      const state = changes[tool]
+      if (state === undefined) return before
+      const enabled = state === 'on' || state === 'approval'
+      if (before.locked && enabled !== before.enabled) throw new Error(tool + ' is locked. Unlock it in Studio or with /tools in the terminal app first.')
+      const after = enabled ? { ...before, enabled, visible: before.locked ? before.visible : true, restricted: state === 'approval' || undefined }
+        : { ...before, enabled, restricted: state === 'off' ? before.restricted : undefined }
+      if (enabled && (!before.enabled || (after.visible && !before.visible) || (before.restricted && !after.restricted))) granted.push(tool + '=' + state)
+      return after
+    })
+    if (granted.length) ask('This gives ' + shown(config.name) + ' more access: ' + granted.join(', ') + '.')
+    if (Object.keys(changes).length) {
+      const declared = config.tools ?? []
+      const changed = tools.filter(t => Object.hasOwn(changes, t.name))
+      await write({ ...config, tools: [
+        ...declared.map(t => changed.find(n => n.name === t.name) ?? t),
+        ...changed.filter(t => !declared.some(d => d.name === t.name)),
+      ] })
+    }
+    return { id: config.id, tools: Object.fromEntries(tools.map(t => {
+      const state = t.enabled ? t.restricted ? 'approval' : 'on' : t.restricted ? 'off' : 'blocked'
+      return [t.name, { state, effect: TOOL_STATES[state], visible: !!t.visible, locked: !!t.locked }]
+    })) }
+  }
+
+  async function editWorkdirs(id: string) {
+    const [action, key, ...more] = rest
+    const usage = 'Use adf compute workdir AGENT [add ALIAS NAME /path | remove NAME] [default=ALIAS].'
+    // One whose endpoint is gone has no name: only its ID finds it.
+    const registered = (ids: string[]) => {
+      const names = targetNames(ids)
+      return ids.filter(t => registeredEndpoint(t) !== t)
+        .map(t => ({ id: t, base: registeredEndpoint(t), alias: names.get(t) ?? t, workdir: t.slice(t.indexOf(':/') + 1) }))
+    }
+    if (!action) {
+      const { config } = await agentConfig(id)
+      return { id: config.id, workdirs: registered(config.compute?.allowed_targets ?? []) }
+    }
+    const words = action === 'add' ? more.splice(0, 2) : []
+    const changes = fields(more)
+    if (Object.keys(changes).some(k => k !== 'default')) throw new Error(usage)
+    if (action === 'add' && key && words.length === 2) {
+      const [alias, path] = words
+      const target = find(key)
+      if (!target) throw new Error('Choose an alias from adf compute targets.')
+      if (alias === 'vfs') throw new Error('vfs is the name of the agent’s own files. Use another name.')
+      const added = target.id + '#' + alias + ':' + path
+      if (changes.default === alias) changes.default = added
+      if (!targetRegistration(added)) throw new Error('Use a name of lowercase letters, digits and dashes, and an absolute path such as /logs.')
+      const result = await editAgent(id, changes, ids => {
+        // The resolver numbers a name that is taken: then it differs from the one this directory gets alone.
+        const name = targetNames([target.id, added]).get(added)
+        if (ids.includes(added) || targetNames([...ids, target.id, added]).get(added) !== name) throw new Error('The name ' + name + ' is already in use for this agent.')
+        if (!ids.includes(target.id)) ask('This also lets the agent run commands on ' + shown(target.name) + ' (' + targetNames([target.id]).get(target.id) + ').')
+        return withRegistrationBases([...ids, added])
+      })
+      return { ...result, workdirs: registered(result.compute.allowed_targets ?? []) }
+    }
+    if (action === 'remove' && key) {
+      return editAgent(id, changes, ids => {
+        const exact = registered(ids).filter(r => r.alias === key || r.id === key)
+        const matches = exact.length ? exact : registered(ids).filter(r => registeredName(r.alias) === key)
+        if (matches.length > 1) throw new Error('Several working directories are named ' + key + '. Use one of ' + matches.map(r => r.alias).join(', ') + '.')
+        if (!matches.length) throw new Error('No working directory named ' + key + '. Registered: ' + (registered(ids).map(r => r.alias).join(', ') || 'none') + '.')
+        return ids.filter(t => t !== matches[0].id)
+      })
+    }
+    throw new Error(usage)
+  }
+
+  async function editAgent(id: string, changes: Record<string, string>, editTargets?: (ids: string[]) => string[]) {
+    const restricted = fleet.agents?.find(a => a.id === id && a.activeNetwork)
+    if (restricted && (editTargets || ['workspace', 'targets', 'default', 'host'].some(key => changes[key] !== undefined))) {
+      throw new Error(shown(restricted.name) + ' uses private compute only. Review adf compute network ' + shown(id) + ' before changing assignments.')
+    }
+    const { config, write } = await agentConfig(id)
+    const editing = !!editTargets || Object.keys(changes).length > 0
     for (const k of Object.keys(changes)) {
       if (!['workspace', 'access', 'targets', 'default', 'host', 'desktop', 'pip'].includes(k)) throw new Error('Unknown agent setting ' + k)
     }
@@ -296,28 +572,36 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
       if (w !== 'shared' && w !== 'private' && w !== 'inherit') throw new Error(COMPUTE_HELP)
       c = withWorkspace(c, w)
     }
-    const resolve = (key: string) => {
+    const own = resolveExecutionTargetAliases(assignedTargets(targets, original?.allowed_targets ?? []))
+    const resolve = (key: string, named = own) => {
       if (BUILT_IN_COMPUTE_TARGETS.some(t => t === key)) return key
-      const target = find(key) ?? rows.find(r => r.external && (r.id === key || r.name === key))?.external
+      const listed = rows.filter(r => r.external && (r.id === key || r.name === key))
+      const target = named.find(t => t.alias === key || t.target.id === key)?.target ?? listed[0]?.external
+      if (listed.length > 1 && !named.some(t => t.target === target)) throw new Error('Several environments are named ' + key + '. Use an ID: ' + listed.map(r => r.id).join(', '))
       if (!target) throw new Error('Unknown target ' + key)
       return target.id
     }
     if (changes.host !== undefined && changes.targets === undefined && changes.default === undefined && inheritsWorkspace(c)) {
       c.host_access = toggle(changes.host)
-    } else if (changes.targets !== undefined || changes.default !== undefined || changes.host !== undefined) {
-      const policy = fleet.policy ?? POLICY_DEFAULTS
+    } else if (editTargets || changes.targets !== undefined || changes.default !== undefined || changes.host !== undefined) {
+      const { policy } = agentWorld()
       const previous = commandTargets(c, policy)
-      let ids = changes.targets === undefined ? previous : withRegistrationBases(csv(changes.targets).map(resolve))
+      let ids = changes.targets === undefined ? previous : withRegistrationBases(csv(changes.targets).map(t => resolve(t)))
+      if (editTargets) ids = editTargets(ids)
       if (changes.host !== undefined) ids = toggle(changes.host) ? [...ids, 'host'] : ids.filter(t => t !== 'host')
       ids = [...new Set(ids)]
       const hostChanged = changes.host !== undefined || previous.includes('host') !== ids.includes('host')
       const hostAccess = hostChanged ? ids.includes('host') : c.host_access
       if (!ids.length || ids.length > 20) throw new Error('Choose 1–20 targets.')
-      const preferred = changes.default === undefined ? c.default_target ?? c.target : resolve(changes.default)
-      if (changes.default !== undefined && !ids.includes(preferred!)) throw new Error('Default must be assigned.')
+      const defaultTarget = changes.default === undefined ? standingDefault(original, c.default_target ?? c.target, ids, agentWorld())
+        : resolve(changes.default, [...resolveExecutionTargetAliases(assignedTargets(targets, ids)), ...own])
+      if (!defaultTarget) {
+        const left = list(ids.map(t => targetNames(ids).get(t) ?? t))
+        throw new Error('Only targets on the runtime’s own computer are left: ' + left + '. To run commands there by default, name one, as in default=' + shown(targetNames(ids).get(ids[0]) ?? ids[0]) + '.')
+      }
+      if (!ids.includes(defaultTarget)) throw new Error('Default must be assigned.')
       const enabled = changes.targets === undefined ? privateWorkspace(c, policy) : ids.includes('isolated')
-      c = { ...c, enabled, host_access: hostAccess, allowed_targets: ids,
-        default_target: preferred && ids.includes(preferred) ? preferred : ids[0] }
+      c = { ...c, enabled, host_access: hostAccess, allowed_targets: ids, default_target: defaultTarget }
       delete c.target
     }
     if (changes.desktop !== undefined) c.browser = toggle(changes.desktop)
@@ -328,19 +612,38 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
     }
     if ((c.allowed_targets?.length ?? 0) > 20) throw new Error('Choose up to 20 targets.')
     // One check for every edit above: a new grant, or an MCP-only grant that now reaches commands.
-    if ((c.host_access && !original?.host_access) || (routesHost(c) && !routesHost(original))) confirm()
-    if (rest.length) await call('PUT', url + '?baseRevision=' + revision, { ...config, compute: c })
-    return { id: config.id, compute: c, access: config.locked_fields?.includes('compute') ? 'locked' : 'self-managed' }
+    if ((c.host_access && !original?.host_access) || (routesHost(c) && !routesHost(original))) ask()
+    if (editing) await write({ ...config, compute: c }, changes.default === undefined ? undefined : c.default_target)
+    const shared = editing ? [] : rows.filter(r => r.assigned.length > 1 && r.assigned.some(a => a.id === config.id))
+    return { id: config.id, compute: c,
+      ...(restricted && { activeNetwork: restricted.activeNetwork, activeTargets: restricted.targets }),
+      access: config.locked_fields?.includes('compute') ? 'locked' : 'self-managed',
+      ...(shared.length && { alsoUsedBy: Object.fromEntries(shared.map(r => [shown(r.name), r.assigned.filter(a => a.id !== config.id).map(a => a.name)])) }) }
   }
 }
 
+/** Names and texts in a result as formatCompute prints them, for a view that draws its own rows. */
+export function printableResult<T>(value: T): T {
+  if (typeof value === 'string') return shown(value) as T
+  if (Array.isArray(value)) return value.map(printableResult) as T
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k, v]) => [shown(k), printableResult(v)])) as T
+  return value
+}
+
+/** JSON for a terminal: JSON.stringify leaves C1, bidi and invisible characters as they are. */
+export function computeJson(result: unknown): string {
+  return (JSON.stringify(result, null, 2) ?? 'null').replace(new RegExp(UNSAFE_DISPLAY_CHARS.source, 'gu'), char =>
+    char === '\n' ? char : Array.from({ length: char.length }, (_, i) => '\\u' + char.charCodeAt(i).toString(16).padStart(4, '0')).join(''))
+}
+
 export function formatCompute(result: unknown): string {
-  if (typeof result === 'string') return result
+  if (typeof result === 'string') return printable(result.replaceAll('\t', '    '))
   if (Array.isArray(result) && result.length && result.every(row => row?.state)) {
     // Agents are addressed by ID, environments by name.
     return result.map(row => [row.name, ...(row.kind ? [] : [row.id]), row.state, row.kind ?? row.workspace, ...(row.network ? [row.network.label] : []),
       ...(row.activeNetwork ? [networkLabel(row.activeNetwork)] : []),
-      row.assigned?.map((a: { name: string }) => a.name).join(', ') ?? row.targets.join(', ')].join('  ')).join('\n')
+      list(row.assigned?.map((a: { name: string }) => a.name) ?? row.targetNames ?? row.targets),
+      ...(row.users?.length ? ['also used by ' + list(row.users)] : [])].map(shown).join('  ')).join('\n')
   }
-  return JSON.stringify(result, null, 2)
+  return computeJson(result)
 }

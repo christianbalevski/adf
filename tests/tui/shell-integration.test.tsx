@@ -171,7 +171,8 @@ describe('shell integration', () => {
     const lines = frame.split('\n')
     const title = lines.findIndex(l => l.includes('wants to run msg_send'))
     expect(lines[title - 1]).toMatch(/[╭+]/)
-    expect(lines[title + 1]).toContain('"to":"agent-2"')
+    expect(lines[title + 1]).toContain('This tool is restricted')
+    expect(lines.slice(title).some(l => l.includes('to: agent-2'))).toBe(true)
   })
 
   it('shows the fleet tree with loops as the sidebar in every view', async () => {

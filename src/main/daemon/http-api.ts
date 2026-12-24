@@ -977,12 +977,13 @@ export function createDaemonHttpApi(
     for (const a of [...runtime.listAgents(), ...runtime.listOpenDocuments().filter(d => !d.needsPassword).map(d => ({ id: d.agentId, filePath: d.filePath }))]) {
       if (!agents.has(a.id)) agents.set(a.id, computeAgent(runtime.getAgentConfig(a.id).config, a.filePath))
     }
-    const all = await includeTrackedAgents([...agents.values()], opts.settingsStore)
+    const locked = runtime.listOpenDocuments().filter(d => d.needsPassword && !agents.has(d.agentId)).map(d => d.filePath)
+    const tracked = await includeTrackedAgents([...agents.values()], locked, opts.settingsStore)
     const rules = (opts.settingsStore?.get('compute') as { networks?: import('../../shared/utils/agent-network').NetworkRules })?.networks
-    for (const agent of all) {
+    for (const agent of tracked.agents) {
       if (rules && Object.hasOwn(rules, agent.id)) agent.savedNetwork = savedNetwork(rules[agent.id])
     }
-    return { containers, agents: all, policy: activePolicy() }
+    return { containers, ...tracked, policy: activePolicy() }
   })
 
   server.post('/compute/start', async (request, reply) => {

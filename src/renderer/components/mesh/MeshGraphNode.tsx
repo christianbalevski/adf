@@ -1,4 +1,4 @@
-import { memo, useState, useCallback, useEffect, useRef } from 'react'
+import { memo, useState, useCallback, useEffect, useMemo, useRef } from 'react'
 import { Handle, Position, useStore } from '@xyflow/react'
 import type { NodeProps, ReactFlowState } from '@xyflow/react'
 import { useMeshGraphStore, findLastActivity, type NodeActivity, type PendingInteraction } from '../../stores/mesh-graph.store'
@@ -8,6 +8,10 @@ import { useFleetStore } from '../../stores/fleet.store'
 import { ApprovalControls } from '../agent/ApprovalControls'
 import { useJumpToAgent } from '../../hooks/useJumpToAgent'
 import { summarizeAsk } from '../../../shared/utils/ask-form'
+import { approvalFits, approvalView } from '../../../shared/utils/approval-text'
+import { ApprovalText, useWholeOnScreen } from '../agent/ApprovalText'
+import { useMapApprovalInput } from './map-approval-input'
+import { approvalInputNotice } from '../../hooks/use-approval-input'
 import type { AgentState } from '../../../shared/types/ipc.types'
 
 export interface MeshNodeData {
@@ -361,8 +365,11 @@ export const ACTIVITY_TYPE_MARKS: Record<string, { mark: string; markColor: stri
   error: { mark: '!', markColor: 'text-red-500', nameColor: 'text-red-500 dark:text-red-400' }
 }
 
+/** What a tile shows in full: its width in characters, and lines. */
+const TILE_COLUMNS = 30
+const TILE_LINES = 12
 
-function PendingInteractionUI({ filePath, pending }: { filePath: string; pending: PendingInteraction }) {
+export function PendingInteractionUI({ filePath, pending }: { filePath: string; pending: PendingInteraction }) {
   const [input, setInput] = useState('')
   const [askError, setAskError] = useState<string | null>(null)
   // The open agent's map id: the foreground calls apply only to it, on its runtime.
@@ -423,6 +430,13 @@ function PendingInteractionUI({ filePath, pending }: { filePath: string; pending
     setPendingInteraction(filePath, null)
   }, [pending, filePath, isForeground, setPendingInteraction])
   const setHilModal = useFleetStore((s) => s.setHilModal)
+  const call = pending.type === 'approval' ? pending : null
+  const inputFetch = useMapApprovalInput(filePath, call)
+  const view = useMemo(
+    () => call && approvalView({ tool: call.toolName ?? 'tool', args: inputFetch.status === 'loaded' ? inputFetch.input : undefined, meta: call, missing: approvalInputNotice(inputFetch) }),
+    [call, inputFetch],
+  )
+  const shown = useWholeOnScreen()
 
   if (pending.type === 'ask') {
     return (
@@ -464,26 +478,13 @@ function PendingInteractionUI({ filePath, pending }: { filePath: string; pending
     )
   }
 
-  // Quick read: the agent's stated reason (_reason). The full call — complete
-  // arguments at readable size — lives in the FleetApprovalModal; a tile can't
-  // carry enough context to evaluate a serious call.
-  const inp = pending.input && typeof pending.input === 'object' ? (pending.input as Record<string, unknown>) : undefined
-  const reason = inp && typeof inp._reason === 'string' ? inp._reason : undefined
-  // Protection/lock overrides carry a plain-English consequence — show it as
-  // the title instead of "Approve <tool>?" so the human sees WHAT they approve.
-  const approvalDescription = pending.protection?.description
+  // A tile approves only a call that is whole on it; a longer one is read in
+  // the FleetApprovalModal.
+  const fits = !!view && approvalFits(view, TILE_COLUMNS, TILE_LINES)
+  const approveShown = (approve: () => void) => { if (shown.now()) approve(); else setHilModal(filePath) }
   return (
     <div className="px-3 py-2 space-y-1.5">
-      <p className="text-[10px] text-neutral-600 dark:text-neutral-300 leading-tight">
-        {approvalDescription
-          ? approvalDescription
-          : <>Approve <span className="font-medium text-orange-500">{pending.toolName}</span>?</>}
-      </p>
-      {reason && !approvalDescription && (
-        <p className="text-[10px] italic text-neutral-500 dark:text-neutral-400 leading-tight" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
-          “{reason}”
-        </p>
-      )}
+      {view && <ApprovalText ref={shown.ref} view={view} clipped={!fits} />}
       <button
         onClick={(e) => { e.stopPropagation(); setHilModal(filePath) }}
         className="block w-full text-center text-[10px] text-blue-500 dark:text-blue-400 hover:underline"
@@ -494,8 +495,9 @@ function PendingInteractionUI({ filePath, pending }: { filePath: string; pending
         <ApprovalControls
           compact
           toolName={pending.toolName ?? 'tool'}
-          onApprove={() => handleApproval(true)}
-          onAlwaysApprove={() => void handleAlwaysApprove(pending.toolName ?? 'tool')}
+          onApprove={() => approveShown(() => handleApproval(true))}
+          onAlwaysApprove={() => approveShown(() => void handleAlwaysApprove(pending.toolName ?? 'tool'))}
+          onReview={fits && shown.whole ? undefined : () => setHilModal(filePath)}
           onReject={(feedback) => handleApproval(false, feedback)}
           alwaysApproveDisabled={pending.canAlwaysApprove === false}
           alwaysApproveDisabledReason={pending.alwaysApproveBlockedReason}

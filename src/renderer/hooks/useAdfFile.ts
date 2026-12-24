@@ -142,6 +142,7 @@ function applyReattach(startResult: Awaited<ReturnType<typeof window.adfApi.reat
         {
           reason: approval.reason,
           protection: approval.protection,
+          description: approval.description,
           canAlwaysApprove: approval.canAlwaysApprove,
           alwaysApproveBlockedReason: approval.alwaysApproveBlockedReason
         }

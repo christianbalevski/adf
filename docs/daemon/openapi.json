@@ -13087,6 +13087,70 @@
         }
       }
     },
+    "/agents/{id}/compute/transfer": {
+      "post": {
+        "tags": [
+          "Compute"
+        ],
+        "summary": "Copy a file between an agent’s compute environments",
+        "description": "Runs fs_transfer for the owner with the agent’s compute capabilities: both environments must be assigned to the agent and paths stay inside each environment. Accepts this computer’s token or a paired device token, like the other compute writes. Works while the agent runs and while its file is only open, and keeps the file open until the copy ends. The answer starts at once: spaces, then the JSON when the copy ends. A refused or failed copy therefore answers 200 with success false. Closing the connection stops the copy before it writes to its destination, or an external copy at any point.",
+        "operationId": "transferAgentComputeFile",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentIdPath"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComputeTransferBody"
+              },
+              "example": {
+                "from": "vfs",
+                "to": "docker-build",
+                "path": "notes/a.md",
+                "save_as": "in/a.md"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Copied, or the reason it was not",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComputeTransferResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/jobs/{jobId}": {
       "get": {
         "tags": [
@@ -26201,6 +26265,57 @@
               "host"
             ]
           },
+          "computeTargets": {
+            "type": "array",
+            "description": "Each place the agent can run something or copy files. No connection details. name (when nameFromFile is true) and folder are text from the file: show them apart from detail.",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "kind",
+                "status",
+                "detail"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "nameFromFile": {
+                  "type": "boolean"
+                },
+                "folder": {
+                  "type": "string",
+                  "description": "Working directory the file registers on an external target, without . and .. segments."
+                },
+                "shortenedFrom": {
+                  "type": "integer",
+                  "description": "Length of the text from the file, when it was too long to show whole."
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "isolated",
+                    "shared",
+                    "host",
+                    "external"
+                  ]
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "available",
+                    "needs_host_access",
+                    "missing",
+                    "unassigned",
+                    "unchecked"
+                  ]
+                },
+                "detail": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "autostart": {
             "type": "boolean"
           },
@@ -26228,9 +26343,54 @@
           },
           "mcpServers": {
             "type": "array",
+            "description": "command is the program and arguments of a server that the file starts on this computer, env the variables the file sets for it as {name, value}. value is absent for a secret. Raw text from the file: clean it before showing it.",
             "items": {
               "type": "object",
               "additionalProperties": true
+            }
+          },
+          "hostBindings": {
+            "type": "array",
+            "description": "Stream bindings of the file that start a program on this computer. Absent when there is none. Raw text from the file.",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "command"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "command": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "cwd": {
+                  "type": "string",
+                  "description": "The folder the program starts in. Absent when the file names none."
+                },
+                "env": {
+                  "type": "array",
+                  "description": "The variables the file sets for the program. value is absent for a secret.",
+                  "items": {
+                    "type": "object",
+                    "required": [
+                      "name"
+                    ],
+                    "properties": {
+                      "name": {
+                        "type": "string"
+                      },
+                      "value": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
             }
           },
           "triggers": {
@@ -30944,6 +31104,51 @@
           },
           "recreated": {
             "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "ComputeTransferBody": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "path"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "Source environment: `vfs`, `isolated`, `shared`, `host` or the alias of an external target."
+          },
+          "to": {
+            "type": "string",
+            "description": "Destination environment: `vfs`, `isolated`, `shared`, `host` or the alias of an external target."
+          },
+          "path": {
+            "type": "string",
+            "description": "File or folder, relative to the source environment."
+          },
+          "save_as": {
+            "type": "string",
+            "description": "Destination path. Defaults to path."
+          }
+        }
+      },
+      "ComputeTransferResponse": {
+        "type": "object",
+        "required": [
+          "success"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "transfer": {
+            "type": "object",
+            "description": "The fs_transfer result, for example from, to, path and dest_path.",
+            "additionalProperties": true
           },
           "error": {
             "type": "string"

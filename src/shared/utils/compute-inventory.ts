@@ -1,5 +1,5 @@
 import type { ComputeAgent, ComputeInventory, ContainerSummary, ExecutionTarget } from '../types/compute.types'
-import { activeTargetIds, assignedTargets, resolveExecutionTargetAliases, targetEndpoint } from './compute-targets'
+import { activeTargetIds, assignedTargets, registeredEndpoint, resolveExecutionTargetAliases, targetEndpoint } from './compute-targets'
 
 export interface Environment extends ContainerSummary {
   external?: ExecutionTarget
@@ -42,9 +42,20 @@ export function environmentRows(inventory: ComputeInventory, targets: ExecutionT
     ...c, network: managedNetwork(c), assigned: byName.get(c.name) ?? [],
     kind: c.name.startsWith('adf-fc-') ? ['VM', c.vmMonitor].filter(Boolean).join(' · ') : c.scope === 'shared' ? 'Shared Podman' : c.scope === 'legacy' ? 'Legacy' : 'Podman',
   }))
-  for (const { alias, target } of resolveExecutionTargetAliases(assignedTargets(targets, agents.flatMap(a => activeTargetIds(a.targets))))) {
+  // A working directory has the name its agents use. Two agents may use one name
+  // for different directories, so only its ID tells such rows apart.
+  const external = new Map(resolveExecutionTargetAliases(targets).map(({ alias, target }) => [target.id, { target, names: new Set([alias]) }]))
+  for (const agent of agents) {
+    if (agent.targets.every(id => registeredEndpoint(id) === id)) continue
+    for (const { alias, target } of resolveExecutionTargetAliases(assignedTargets(targets, agent.targets))) {
+      const row = external.get(target.id)
+      if (row) row.names.add(alias)
+      else external.set(target.id, { target, names: new Set([alias]) })
+    }
+  }
+  for (const { target, names } of external.values()) {
     rows.push({
-      id: target.id, name: alias, image: targetEndpoint(target) + ' · ' + target.workdir,
+      id: target.id, name: [...names].join(', '), image: targetEndpoint(target) + ' · ' + target.workdir,
       managed: false, scope: 'legacy', state: 'unknown', running: false, status: 'Unchecked',
       kind: target.kind.replace('-', ' ') + ' · ' + target.engine,
       network: externalNetwork, external: target, assigned: byName.get(target.id) ?? [],

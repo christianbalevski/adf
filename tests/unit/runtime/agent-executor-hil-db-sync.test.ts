@@ -18,6 +18,7 @@
 
 import { afterEach, describe, it, expect, vi } from 'vitest'
 import { AgentExecutor } from '../../../src/main/runtime/agent-executor'
+import { ownerWrote } from '../../../src/main/runtime/owner-refusals'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import type { AgentExecutionEvent } from '../../../src/shared/types/ipc.types'
 
@@ -67,7 +68,7 @@ function makeExecutor(executeTool = vi.fn()) {
     triggers: {},
     limits: {},
   } as unknown as AgentConfig
-  const executor = new AgentExecutor(config, {} as never, { executeTool } as never, session)
+  const executor = new AgentExecutor(config, {} as never, { get: () => undefined, executeTool } as never, session)
   const events: AgentExecutionEvent[] = []
   executor.on('event', (e: AgentExecutionEvent) => events.push(e))
   const requestIds = () => events
@@ -188,6 +189,8 @@ describe('approveAllGatedHilTasks persists running for every approved row', () =
 
 describe('executeAsyncTool protection conversion relabels the row', () => {
   const protection = { kind: 'file_protection', target: 'mind.md', level: 'read_only', description: 'locked' }
+  // A refusal is remembered for the agent id.
+  afterEach(() => ownerWrote('agent-1'))
 
   it('restricted async task → protection override: approval_meta says protection before the row is pending again', async () => {
     const executeTool = vi.fn().mockResolvedValueOnce({ content: 'blocked', isError: true, protection })

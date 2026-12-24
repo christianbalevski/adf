@@ -220,7 +220,7 @@ setViewState · prefillPrompt · ensureTranscript · loadTranscript · loadOlder
 sendChat(text, {agentId?, loop?}) · clearLoopHistory · compactLoop ·
 createLoop · updateLoop · setLoopEnabled · deleteLoop · scheduleLoop ·
 resolveTask(agentId, taskId, action, reason?) (a deny reason reaches the agent as
-feedback) · alwaysApproveTask · approveAllTasks(agentId, loop?) ·
+feedback) · alwaysApproveTask · approveTasks(agentId, taskIds) ·
 answerAsk(agentId, requestId, answers: AskAnswer[], loop?) (one per question,
 null = skipped) · respondSuspend ·
 notice(agentId, loop, text, level?) · setDaemonUrl(url, token?) · refreshWeb ·

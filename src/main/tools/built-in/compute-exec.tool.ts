@@ -13,14 +13,16 @@
 
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
-import type { Tool, ToolCallContext } from '../tool.interface'
+import type { ApprovalSubject, Tool, ToolCallContext } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import { PodmanService } from '../../services/podman.service'
 import { describeNotReady, withIsolatedCompute } from './compute-capabilities'
 export { describeNotReady } from './compute-capabilities'
-import { availableTargets, resolveTarget, type ComputeCapabilities, type ComputeTarget } from './compute-target'
-import { hostExec, ensureHostWorkspace } from '../../services/host-exec.service'
+import {
+  availableTargets, externalTarget, machine, quotedShort, registeredNote, resolveTarget, type ComputeCapabilities, type ComputeTarget,
+} from './compute-target'
+import { hostExec, ensureHostWorkspace, hostWorkspacePath } from '../../services/host-exec.service'
 import { ExternalExecutionService } from '../../services/external-execution.service'
 import { clampTimerDelay } from '../../utils/timer-delay'
 
@@ -96,7 +98,7 @@ export class ComputeExecTool implements Tool {
     const networkNote = !network ? '' : network.mode === 'offline' ? ' This workspace is offline.'
       : ` HTTPS is limited to ${network.domains.join(', ')}. Use normal HTTPS URLs. Direct connections, other domains and custom ports are blocked.`
     const registration = targets.some(t => capabilities.externalTargets?.[t])
-      ? ' To register a working directory on an assigned endpoint, use sys_update_config to append ID#alias:/absolute/path to compute.allowed_targets. Get its base ID from sys_get_config. New endpoints require the owner.'
+      ? ' To register a working directory on an assigned endpoint, use sys_update_config to append ID#alias:/absolute/path to compute.allowed_targets. You then call it ENDPOINT--alias, with the name the endpoint has here. Get its base ID from sys_get_config. New endpoints require the owner.'
       : ''
     this.presented = {
       key,
@@ -104,6 +106,21 @@ export class ComputeExecTool implements Tool {
       inputSchema: z.object(shape),
     }
     return this.presented
+  }
+
+  approvalSubject(): (input: unknown) => ApprovalSubject {
+    const caps = structuredClone(this.capabilities)
+    return (input) => {
+      const requested = (input as { target?: unknown } | undefined)?.target
+      let target: ComputeTarget
+      try {
+        target = resolveTarget(requested ? String(requested) : undefined, caps)
+      } catch {
+        return { description: `${requested ? quotedShort(String(requested)) : 'The compute target'} is not available, so this command cannot run.`, binding: 'unavailable' }
+      }
+      const external = externalTarget(target, caps)
+      return { description: describeCommand(target, caps), binding: JSON.stringify([external ?? target, external ? undefined : folderOf(target, caps)]) }
+    }
   }
 
   async execute(input: unknown, _workspace: AdfWorkspace, context?: ToolCallContext): Promise<ToolResult> {
@@ -225,6 +242,20 @@ export class ComputeExecTool implements Tool {
     }
   }
 
+}
+
+/** Where commands start in a built-in target. */
+function folderOf(target: ComputeTarget, caps: ComputeCapabilities): string {
+  if (target === 'host') return hostWorkspacePath(caps.agentId)
+  return target === 'isolated' ? '/workspace' : `/workspace/${caps.agentId}`
+}
+
+function describeCommand(target: ComputeTarget, caps: ComputeCapabilities): string {
+  const place = `Run a command on ${target === 'host' ? 'the runtime host' : machine(target, caps)}.`
+  const external = externalTarget(target, caps)
+  if (!external) return `${place} Folder: ${folderOf(target, caps)}`
+  const name = registeredNote(target, caps)
+  return name ? `${place} Chosen by the agent: folder ${quotedShort(external.workdir)}${name}.` : `${place} Folder: ${quotedShort(external.workdir)}`
 }
 
 function truncate(text: string, maxBytes: number): string {

@@ -1,7 +1,7 @@
 import { bindNetwork } from '../services/agent-network'
 import type { MailboxQuery, OutboxQuery } from '../../shared/types/adf.types'
 import { EventEmitter } from 'node:events'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { LoopMedia } from '../../shared/types/media.types'
 import { mcpConnectorFor } from './mcp-connectors'
 import { existsSync, realpathSync, renameSync, statSync } from 'node:fs'
@@ -882,6 +882,8 @@ export class RuntimeService extends EventEmitter {
   private readonly movingDocs = new Set<OpenDocument>()
   /** holder → when it last held a document (the TTL of holders without a session check). */
   private readonly holderSeen = new Map<string, number>()
+  /** Holders of withWorkspaceHeld: work in this process, so no sweep releases them. */
+  private readonly workHolders = new Set<string>()
   private holderSweep: ReturnType<typeof setInterval> | null = null
   /** Runs while an agent is loaded. */
   private idleSweep: ReturnType<typeof setInterval> | null = null
@@ -1883,7 +1885,7 @@ export class RuntimeService extends EventEmitter {
       sharePasswordSet: (workspace.readEnvelopeSlots('credentials') ?? []).some((slot) => slot.type === 'password'),
       filePasswordProtected: workspace.isPasswordProtected(),
       ownerKeyAvailable: owner?.hasOwnerKey?.() ?? false,
-    }))
+    }), this.settings && { compute: this.settings.get('compute'), mcpServers: this.settings.get('mcpServers') })
   }
 
   getReviewInfo(filePath: string): RuntimeReviewInfo {
@@ -2205,6 +2207,46 @@ export class RuntimeService extends EventEmitter {
   }
 
   /**
+   * Run `work` on an agent's workspace (running here, or an open document)
+   * and keep its file open until it ends, whichever client session that
+   * opened it goes away and whether or not the agent stops meanwhile. It
+   * holds the agent's lease too, as an upload does, so no other runtime can
+   * start the agent while `work` may still write its file.
+   *
+   * A move, a delete and a shutdown close the workspace all the same: `lost`
+   * then says which, and null while the workspace is open.
+   */
+  async withWorkspaceHeld<T>(identifier: string, work: (agent: RuntimeAgentWorkspace, lost: () => string | null) => Promise<T>): Promise<T> {
+    const agent = this.getAgentWorkspace(identifier)
+    if (!agent) throw new RuntimeLoopError(`No running agent or open document "${identifier}"`, 404, 'not_found')
+    const filePath = agent.filePath
+    if (!filePath) return work(agent, () => null)
+    const holder = randomUUID()
+    this.workHolders.add(holder)
+    const releaseProbe = this.agentLeases?.addHostedPathsProbe(() => [filePath])
+    try {
+      const lease = await this.agentLeases?.acquire(filePath)
+      if (lease && !lease.ok) throw new RuntimeLoopError(lease.message, 409, AGENT_LEASED_CODE, { holder: lease.record.holder })
+      const { agentId } = await this.openDocument(filePath, { holder })
+      const doc = this.documentFor(agentId)
+      const held = this.getAgentWorkspace(agentId) ?? agent
+      return await work(held, () => {
+        if (isWorkspaceOpen(held.workspace)) return null
+        if (RuntimeGate.tearingDown) return 'ADF is shutting down'
+        if (doc && (this.movingDocs.has(doc) || this.documents.get(doc.filePath) === doc)) return 'the agent’s file was moved'
+        return existsSync(filePath) ? 'the agent’s file was closed' : 'the agent’s file was deleted'
+      })
+    } finally {
+      this.workHolders.delete(holder)
+      await this.releaseDocumentHolder(holder)
+      if (releaseProbe) {
+        releaseProbe()
+        await this.agentLeases?.reconcile(filePath)
+      }
+    }
+  }
+
+  /**
    * Release holders that are gone: with a session check (W2-B's
    * setDocumentHolderCheck), every holder it does not know; without one, holders that
    * held nothing for documentHoldTtlMs. A document pinned by a client that
@@ -2213,7 +2255,7 @@ export class RuntimeService extends EventEmitter {
   async sweepDocumentHolders(now = Date.now()): Promise<string[]> {
     const holders = new Set(this.documents.list().flatMap(doc => [...doc.holders]))
     const check = this.holderCheck
-    const gone = [...holders].filter(holder => check ? !check(holder) : now - (this.holderSeen.get(holder) ?? 0) >= this.documentHoldTtlMs)
+    const gone = [...holders].filter(holder => !this.workHolders.has(holder)).filter(holder => check ? !check(holder) : now - (this.holderSeen.get(holder) ?? 0) >= this.documentHoldTtlMs)
     for (const holder of gone) {
       console.log(`[RuntimeService] Holder ${holder} is no longer a live session; releasing its documents`)
       await this.releaseDocumentHolder(holder)
@@ -3290,13 +3332,13 @@ export class RuntimeService extends EventEmitter {
       const executor = findApprovalHolder(managed.agent.executor, managed.agent.loopPool, taskId)?.executor ?? managed.agent.executor
       if (opts.action === 'approve') {
         managed.agent.workspace.updateTaskStatus(taskId, 'running')
-        executor.resolveHilTask(taskId, true, opts.modifiedArgs)
+        executor.resolveHilTask(taskId, true, opts.modifiedArgs, undefined, { byOwner: true })
         resolution = { task_id: taskId, status: 'approved' }
       } else if (opts.action === 'deny') {
         const reason = opts.reason ?? 'Denied'
         managed.agent.workspace.updateTaskStatus(taskId, 'denied', undefined, reason)
         // Reason rides along as feedback: the agent reads it in the tool error.
-        executor.resolveHilTask(taskId, false, undefined, opts.reason)
+        executor.resolveHilTask(taskId, false, undefined, opts.reason, { byOwner: true })
         resolution = { task_id: taskId, status: 'denied', reason }
       } else {
         managed.agent.workspace.updateTaskStatus(taskId, 'pending_approval')

@@ -281,6 +281,8 @@ const ROUTES: RouteCase[] = [
   { method: 'POST', path: `${A}/envelope/unlock-password`, url: c => `/agents/${c.id}/envelope/unlock-password`, body: { password: 'share-pw-1' }, expect: 'reached' },
   { method: 'POST', path: `${A}/claim`, url: c => `/agents/${c.id}/claim`, expect: 'reached' },
   { method: 'POST', path: `${A}/identity/generate-keys`, url: c => `/agents/${c.id}/identity/generate-keys`, expect: { ok: 200 } },
+  // The copy function is not configured on this daemon.
+  { method: 'POST', path: `${A}/compute/transfer`, url: c => `/agents/${c.id}/compute/transfer`, body: { from: 'vfs', to: 'shared', path: 'a' }, expect: 'reached' },
   // Runtime actions.
   { method: 'POST', path: `${A}/abort`, url: c => `/agents/${c.id}/abort`, expect: 'notRunning' },
   { method: 'POST', path: `${A}/interrupt`, url: c => `/agents/${c.id}/interrupt`, expect: 'notRunning' },
@@ -542,6 +544,8 @@ describe('open documents: leases', () => {
     expect(put.json().code).toBe('agent_leased')
     const config = await server.inject({ method: 'PUT', url: `/agents/${agentId}/config`, payload: runtime.getAgentConfig(agentId).config as object })
     expect(config.json().code).toBe('agent_leased')
+    const copy = await server.inject({ method: 'POST', url: `/agents/${agentId}/compute/transfer`, payload: { from: 'host', to: 'vfs', path: 'a' } })
+    expect([copy.statusCode, copy.json().code]).toEqual([409, 'agent_leased'])
     // Starting it here is the lease's own refusal.
     const start = await server.inject({ method: 'POST', url: `/agents/${agentId}/start` })
     expect(start.statusCode).toBe(409)

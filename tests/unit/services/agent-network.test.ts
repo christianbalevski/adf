@@ -101,6 +101,6 @@ describe('Owner network limits', () => {
     expect(await runCompute([...args, '--yes'], request)).toMatchObject({ afterRestart: rule, restartRequired: true })
     expect(mergeSettingsValue(settings, 'compute', { networks: {} })).toEqual({ networks: { researcher: rule, other: { mode: 'offline' } } })
     await runCompute(['network', '--template', 'test', 'allowlist', 'example.org', '--yes'], request)
-    expect(request).toHaveBeenCalledWith('PUT', '/templates/test/files', { path: NETWORK_FILE, content: JSON.stringify(rule) })
+    expect(request).toHaveBeenCalledWith('PUT', '/templates/test/files', { path: NETWORK_FILE, content: JSON.stringify(rule) }, undefined)
   })
 })

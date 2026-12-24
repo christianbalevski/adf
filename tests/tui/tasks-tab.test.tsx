@@ -1,5 +1,5 @@
 import React from 'react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/main/tui/app/App'
 import { createTheme } from '../../src/main/tui/app/theme'
 import { DaemonClient } from '../../src/main/tui/api/client'
@@ -10,12 +10,17 @@ import { BUILTIN_COMMANDS } from '../../src/main/tui/commands/builtin/index'
 import { isTaskEvent, matchesFilter, nextFilter, searchTasks, sortTasks, taskDetailLines, taskLoop, taskReason } from '../../src/main/tui/views/inspect/tasks'
 import { lineText } from '../../src/main/tui/views/inspect/format'
 import { findTab } from '../../src/main/tui/views/inspect/state'
+import { dockCall, dockHeight, type DockModel } from '../../src/main/tui/views/chat/Dock'
+import { itemText } from '../../src/main/tui/views/chat/model'
+import { approveAll } from '../../src/main/tui/views/chat/approvals'
+import { applyEventToItems } from '../../src/main/tui/state/transcript'
 import type { TaskListEntry } from '../../src/main/tui/api/types'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { renderTui, type RenderedTui } from './fixtures/render'
 
 const KEY = { enter: '\r', esc: '\u001b', down: '\u001b[B', up: '\u001b[A' }
 const MIN = 60_000
+const PLACE = 'Run a command on local container "web". Chosen by the agent: folder "/tmp/scratch".'
 
 const task = (over: Partial<TaskListEntry> & { id: string }): TaskListEntry => ({ tool: 'fs_read', args: '{}', status: 'completed', created_at: 1, ...over })
 
@@ -55,7 +60,28 @@ describe('tasks model', () => {
     expect(denied).toContain('rejected: not now')
     const pending = text(task({ id: 'y', status: 'pending_approval', canAlwaysApprove: false, alwaysApproveBlockedReason: 'One-time approval only for this request', approval_meta: { reason: 'restricted' } }))
     expect(pending).toContain('not offered: One-time approval only for this request')
-    expect(pending).toContain('restricted tool')
+    expect(pending).toContain('This tool is restricted')
+    expect(text(task({ id: 'z', status: 'pending_approval', approval_meta: { reason: 'restricted', description: PLACE } })).replace(/\s+/g, ' ')).toContain(PLACE)
+  })
+
+  it('shows the whole place a call would run in, and counts its rows', () => {
+    const long = `${PLACE} ${'x'.repeat(60)} END`
+    const model = (description?: string): DockModel => ({ asks: [], queued: [], tasks: [task({ id: 'a', status: 'pending_approval', approval_meta: { reason: 'restricted', ...(description ? { description } : {}) } })] }) as unknown as DockModel
+    const { lines, direct } = dockCall(model(long).tasks[0], 60, 40)
+    expect(lines.join('').replace(/\s+/g, '')).toContain(long.replace(/\s+/g, ''))
+    expect(direct).toBe(true)
+    expect(dockHeight(model(long), 60, 40)).toBeGreaterThan(dockHeight(model(), 60, 40) + 1)
+    const [item] = applyEventToItems([], { seq: 1, event_type: 'hil.requested', timestamp: 1, source: 'x', agent_id: 'A', payload: { task_id: 't', tool: 'compute_exec', input: {}, reason: 'restricted', description: long } } as never)
+    expect(item).toMatchObject({ kind: 'hil', place: long })
+    expect(itemText(item)).toContain('END')
+  })
+
+  it('shows the question of a protection override from either place, and as such', () => {
+    const live = applyEventToItems([], { seq: 1, event_type: 'hil.requested', timestamp: 1, source: 'x', agent_id: 'A', payload: { task_id: 't', tool: 'fs_transfer', input: {}, reason: 'protection', description: PLACE } } as never)[0]
+    expect(live).toMatchObject({ kind: 'hil', place: PLACE })
+    const stored = task({ id: 'a', status: 'pending_approval', approval_meta: { reason: 'protection', protection: { kind: 'compute', target: 'x', level: 'y', description: PLACE } } as never })
+    expect(dockCall(stored, 200, 40).lines[0]).toBe(PLACE)
+    expect(taskDetailLines(stored, 1).map(lineText).join(' ').replace(/\s+/g, ' ')).toContain(PLACE)
   })
 
   it('registers /tasks without a command-name collision', () => {
@@ -102,6 +128,14 @@ describe('Inspect › Tasks against the mock daemon', () => {
     return ui
   }
 
+  /** y shows the whole call; y there approves it. */
+  async function approveInView(tui: RenderedTui) {
+    await tui.press('y')
+    await tui.waitFor('Approval · msg_send')
+    expect(pendingTask().status).toBe('pending_approval')
+    await tui.press('y')
+  }
+
   async function slash(tui: RenderedTui, command: string) {
     store.actions.prefillPrompt('')
     await tui.waitFor(() => store.getState().focus === 'input')
@@ -115,6 +149,80 @@ describe('Inspect › Tasks against the mock daemon', () => {
     store.actions.setFocus('main')
     await new Promise(resolve => setTimeout(resolve, 60))
   }
+
+  it('the chat shows a stored override in full at 100 columns, with y to approve', async () => {
+    const text = `Copy from the agent's files to local container "web". The source is a file of 381 bytes, sha256 ${'a'.repeat(64)}. Chosen by the agent: destination "/etc/cron.d/END", source "up.txt".`
+    tasksOf().length = 0
+    tasksOf().push({ id: 't_copy', tool: 'fs_transfer', args: '{}', status: 'pending_approval', created_at: Date.now(), approval_meta: { reason: 'protection', protection: { kind: 'compute', target: 'x', level: 'y', description: text } } } as never)
+    store = createTuiStore({ client: new DaemonClient({ baseUrl: mock.url }), initialView: 'chat' })
+    ui = renderTui(<App store={store} theme={createTheme({ mono: true })} />, { columns: 100, rows: 36 })
+    await store.start()
+    await store.actions.refreshHil(AGENT_1_ID)
+    const frame = await ui.waitFor(f => f.includes('fs_transfer') && f.includes('source "up.txt"'))
+    expect(frame).toContain('/etc/cron.d/END')
+  })
+
+  describe('approve all', () => {
+    const wait = (id: string, meta: object, args: object = { command: 'id' }) =>
+      tasksOf().push({ id, tool: 'compute_exec', args: JSON.stringify(args), status: 'pending_approval', created_at: Date.now(), origin: 'agent', approval_meta: meta } as never)
+    const status = (id: string) => tasksOf().find(t => t.id === id)!.status
+    const flat = (frame: string) => frame.replace(/[^\S ]|[│|]/g, ' ').replace(/\s+/g, ' ')
+
+    it.each(['/approve all', 'A'])('%s lists the targets and folders, asks once, and approves only what it listed', async (how) => {
+      tasksOf().length = 0
+      wait('t_web', { reason: 'restricted', description: 'Run a command on local container "web". Folder: "/etc"' })
+      wait('t_vm', { reason: 'restricted' }, { command: 'reboot', target: 'vm' })
+      wait('t_lock', { reason: 'protection', protection: { kind: 'config_lock', description: 'Grant access' }, canAlwaysApprove: false })
+      const tui = await mount()
+      await store.actions.refreshHil(AGENT_1_ID)
+      if (how === 'A') {
+        await slash(tui, '/tasks')
+        await tui.waitFor(f => f.includes('Tasks ') && f.includes('3/3'))
+        store.actions.setFocus('main')
+        await new Promise(resolve => setTimeout(resolve, 60))
+        await tui.press('A')
+      } else await slash(tui, how)
+      const asked = flat(await tui.waitFor(f => f.includes('Approve all') && f.includes('must be approved')))
+      expect(asked).toContain('Approve these 2 calls of')
+      expect(asked).toContain('Folder: "/etc"')
+      expect(asked).toContain('command: reboot')
+      expect(asked).toContain('1 protection override must be approved one by one.')
+      expect(status('t_web')).toBe('pending_approval')
+      wait('t_late', { reason: 'restricted', description: 'Run a command on remote server "prod"' })
+      await tui.press('y')
+      await tui.waitFor(f => f.includes('Approved 2 of 2 calls'))
+      expect([status('t_web'), status('t_vm'), status('t_lock'), status('t_late')]).toEqual(['completed', 'completed', 'pending_approval', 'pending_approval'])
+    })
+
+    it('leaves out calls that the daemon does not describe, and counts them', async () => {
+      const row = (id: string, approval_meta?: object) => ({ id, tool: 'fs_transfer', args: '{}', status: 'pending_approval', approval_meta }) as never
+      const confirm = vi.fn<(options: { message: string }) => Promise<boolean>>(async () => true)
+      const [approveTasks, toast] = [vi.fn(async () => {}), vi.fn()]
+      const actions = { approveTasks, confirm, toast } as never
+      expect(await approveAll(actions, 'a', 'Ada', [row('old'), row('older')], 24)).toBe(false)
+      expect(toast.mock.calls[0][0]).toContain('2 calls that this daemon does not describe must be approved one by one.')
+      expect(await approveAll(actions, 'a', 'Ada', [row('old'), row('new', { reason: 'restricted' })], 24)).toBe(true)
+      expect(confirm.mock.calls[0][0].message).toContain('1 call that this daemon does not describe must be approved one by one.')
+      expect(approveTasks).toHaveBeenCalledWith('a', ['new'])
+    })
+
+    it('approves nothing on n, and only what fits the screen on y', async () => {
+      const task = (id: string) => ({ id, tool: 'compute_exec', args: '{}', status: 'pending_approval', approval_meta: { reason: 'restricted', description: `Run a command. Folder: "/${id}/${'x'.repeat(100)}"` } }) as never
+      const tasks = ['one', 'two', 'three'].map(task)
+      const approveTasks = vi.fn(async () => {})
+      const confirm = vi.fn<(options: { message: string }) => Promise<boolean>>(async () => false)
+      const actions = { approveTasks, confirm, toast: vi.fn() } as never
+      expect(await approveAll(actions, 'a', 'Ada', tasks, 24)).toBe(false)
+      expect(approveTasks).not.toHaveBeenCalled()
+      confirm.mockResolvedValue(true)
+      expect(await approveAll(actions, 'a', 'Ada', tasks, 24)).toBe(true)
+      expect(confirm.mock.calls[1][0].message).toContain('2 more calls do not fit here')
+      expect(approveTasks).toHaveBeenCalledWith('a', ['one'])
+      // Too small for one call: it is not approved unseen.
+      expect(await approveAll(actions, 'a', 'Ada', tasks, 15)).toBe(false)
+      expect(confirm).toHaveBeenCalledTimes(2)
+    })
+  })
 
   it('lists newest first, cycles the filter, searches and opens the detail', async () => {
     seed()
@@ -164,8 +272,8 @@ describe('Inspect › Tasks against the mock daemon', () => {
     expect(pendingTask().status).toBe('pending_approval')
 
     for (let i = 0; i < 3; i++) await tui.press(KEY.down)
-    await tui.waitFor(f => f.includes('y approve'))
-    await tui.press('y')
+    await tui.waitFor(f => f.includes('y read and approve'))
+    await approveInView(tui)
     await tui.waitFor(() => pendingTask().status === 'completed')
     await tui.waitFor(f => f.includes('Approved task_approve_1') || /completed\s+msg_send/.test(f))
     await tui.waitFor(f => /completed\s+msg_send/.test(f))
@@ -175,7 +283,9 @@ describe('Inspect › Tasks against the mock daemon', () => {
     pendingTask().approval_meta = { reason: 'restricted', canAlwaysApprove: false, alwaysApproveBlockedReason: 'One-time approval only for this request' }
     const tui = await mount()
     await openTasks(tui, 'pending')
-    await tui.waitFor(f => f.includes('pending (awaiting') && f.includes('y approve'))
+    await tui.waitFor(f => f.includes('pending (awaiting') && f.includes('y read and approve'))
+    await tui.press('y')
+    await tui.waitFor('Approval · msg_send')
     await tui.press('a')
     await tui.waitFor(() => store.getState().toasts.some(t => t.text.includes('Always approve is not available') && t.text.includes('One-time approval only')))
     expect(store.getState().overlays.some(o => o.kind === 'confirm')).toBe(false)
@@ -201,8 +311,8 @@ describe('Inspect › Tasks against the mock daemon', () => {
     mock.emit({ event_type: 'hil.requested', agent_id: AGENT_1_ID, payload: { request_id: 'task_live_2', task_id: 'task_live_2', tool: 'fs_write', reason: 'restricted', input: {}, can_always_approve: true } })
     const frame = await tui.waitFor(f => f.includes('save the draft') && f.includes('2/2'))
     expect(frame.indexOf('fs_write')).toBeLessThan(frame.indexOf('msg_send'))
-    // The new row arrived above; y still approves the row the cursor was on.
-    await tui.press('y')
+    // The new row arrived above; y still opens the row the cursor was on.
+    await approveInView(tui)
     await tui.waitFor(() => pendingTask().status === 'completed')
     expect(tasksOf().find(t => t.id === 'task_live_2')!.status).toBe('pending_approval')
   })

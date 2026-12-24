@@ -13,38 +13,35 @@
  * path — their calls carry `_authorized`, so no protection denial arises.
  */
 
-import type { ToolRegistry } from '../../tool-registry'
+import type { ToolExecutionContext, ToolRegistry } from '../../tool-registry'
 import type { AdfWorkspace } from '../../../adf/adf-workspace'
-import type { ToolResult } from '@shared/types/tool.types'
+import { withProtectionOverride, type ToolResult } from '../../../../shared/types/tool.types'
+import { refusalAdvice } from '../../../runtime/owner-refusals'
 import type { ShellGate } from '../commands/types'
 
 export function protectionGatedRegistry(registry: ToolRegistry, gate: ShellGate): ToolRegistry {
   return new Proxy(registry, {
     get(target, prop, receiver) {
       if (prop === 'executeTool') {
-        return async (name: string, input: unknown, ws: AdfWorkspace): Promise<ToolResult> => {
-          const result = await target.executeTool(name, input, ws)
-          if (!result.isError || !result.protection) return result
-          if (gate.authorized || !gate.onProtectionBlocked) return result
+        return async (name: string, input: unknown, ws: AdfWorkspace, context?: ToolExecutionContext): Promise<ToolResult> => {
+          let result = await target.executeTool(name, input, ws, context)
+          let args = (input ?? {}) as Record<string, unknown>
+          while (result.isError && result.protection) {
+            if (gate.authorized || !gate.onProtectionBlocked) return result
 
-          const decision = await gate.onProtectionBlocked(
-            name,
-            (input ?? {}) as Record<string, unknown>,
-            result.protection,
-            gate.command ?? name
-          )
-          if (!decision.approved) {
-            const fb = decision.feedback?.trim()
-            return {
-              content: `${result.content} Override rejected by the user.${fb ? ` Feedback: ${fb}` : ''} Do not retry.`,
-              isError: true
+            const decision = await gate.onProtectionBlocked(name, args, result.protection, gate.command ?? name)
+            if (!decision.approved) {
+              return {
+                content: `${result.content} Override rejected by the user.${refusalAdvice(decision.feedback)}`,
+                isError: true
+              }
             }
+            args = decision.modifiedArgs ?? args
+            result = await target.executeTool(name, withProtectionOverride(args, result.protection), ws)
+            // Only a tool that names its requests may ask again (what was approved changed).
+            if (!result.protection?.request) break
           }
-          return target.executeTool(
-            name,
-            { ...((decision.modifiedArgs ?? input) as Record<string, unknown>), _protection_override: true },
-            ws
-          )
+          return result
         }
       }
       return Reflect.get(target, prop, receiver)
