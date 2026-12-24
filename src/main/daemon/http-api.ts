@@ -953,7 +953,7 @@ export function createDaemonHttpApi(
     for (const a of [...runtime.listAgents(), ...runtime.listOpenDocuments().filter(d => !d.needsPassword).map(d => ({ id: d.agentId, filePath: d.filePath }))]) {
       if (!agents.has(a.id)) agents.set(a.id, computeAgent(runtime.getAgentConfig(a.id).config, a.filePath))
     }
-    return { containers, agents: await includeTrackedAgents([...agents.values()], opts.settingsStore), policy: activePolicy() }
+    return { containers, ...await includeTrackedAgents([...agents.values()], runtime.listOpenDocuments().filter(d => d.needsPassword && !agents.has(d.agentId)).map(d => d.filePath), opts.settingsStore), policy: activePolicy() }
   })
 
   server.post('/compute/start', async (request, reply) => {

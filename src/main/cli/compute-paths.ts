@@ -1,6 +1,7 @@
 // The two sides of `adf compute cp`: ENVIRONMENT:PATH.
 
 import type { ExecutionTarget } from '../../shared/types/compute.types'
+import { registeredEndpoint } from '../../shared/utils/compute-targets'
 
 export const TRANSFER_BUILT_INS = ['vfs', 'isolated', 'shared', 'host'] as const
 
@@ -21,12 +22,12 @@ function side(text: string, named: NamedTarget[]): { environment: string; path: 
   return { environment: environmentName(text.slice(0, colon), named), path: text.slice(colon + 1) }
 }
 
-/** The alias the runtime routes by. An external target may also be given by ID or display name. */
+/** The alias the runtime routes by. An external target may also be given by ID, and a registered endpoint by display name. */
 function environmentName(key: string, named: NamedTarget[]): string {
   if (TRANSFER_BUILT_INS.some(name => name === key)) return key
   const exact = named.find(t => t.alias === key || t.target.id === key)
   if (exact) return exact.alias
-  const byName = named.filter(t => t.target.name === key)
+  const byName = named.filter(t => t.target.name === key && registeredEndpoint(t.target.id) === t.target.id)
   if (byName.length === 1) return byName[0].alias
   if (byName.length) throw new Error('Several environments are named ' + key + '. Use one of ' + byName.map(t => t.alias).join(', ') + '.')
   throw new Error('No environment named ' + key + '. Use ' + [...TRANSFER_BUILT_INS, ...named.map(t => t.alias)].join(', ') + '.')

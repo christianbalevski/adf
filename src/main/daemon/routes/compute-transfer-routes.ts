@@ -48,8 +48,9 @@ function transferDetails(content: string): Record<string, unknown> {
 
 export function registerComputeTransferRoutes(server: FastifyInstance, ctx: DaemonRouteContext): void {
   const open = new Set<() => Promise<void>>()
+  let closing = false
   // The server's close cuts open answers off. End them with a reason first; that also stops their copies.
-  server.addHook('preClose', async () => { await Promise.all([...open].map(end => end())) })
+  server.addHook('preClose', async () => { closing = true; await Promise.all([...open].map(end => end())) })
 
   server.post<{ Params: { id: string }; Body: unknown }>('/agents/:id/compute/transfer', async (request, reply) => {
     const body = (request.body && typeof request.body === 'object' ? request.body : {}) as Record<string, unknown>
@@ -61,6 +62,9 @@ export function registerComputeTransferRoutes(server: FastifyInstance, ctx: Daem
     if (!agent) return notFound(reply, `Unknown agent "${request.params.id}"`)
     const transfer = ctx.options.routes?.computeTransfer
     if (!transfer) return unavailable(reply, 'File transfer is not configured on this daemon.')
+    if (closing) return unavailable(reply, 'The daemon is shutting down.')
+    // The client left while the guards ran: its 'close' is past, so nothing would stop the copy.
+    if (reply.raw.destroyed) { reply.hijack(); return }
     const copy = new AbortController()
     const answer = new PassThrough()
     answer.write(' ')

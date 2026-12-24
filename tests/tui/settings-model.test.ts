@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_AGENT_CONFIG } from '../../src/shared/constants/adf-defaults'
+import { POLICY_DEFAULTS } from '../../src/shared/utils/compute-policy'
 import type { AgentConfig } from '../../src/main/tui/api/types'
 import {
   buildToolRows, contextTokens, filterToolRows, hasHostAccess, mainThreshold, parseThreshold, setHostAccess, setInboxMode,
   setMainThreshold, setReceive, setSendMode, settingRows, toggleGroup, toggleSectionLock, toggleToolEnabled, toggleToolLock,
   toggleToolRestricted, toggleToolVisible, type GroupRow, type ToolRow, INSTRUCTIONS_LOCK_KEYS, parseMediaLimit, setRequestMediaLimit,
 } from '../../src/main/tui/views/inspect/settings-model'
+
+const world = { settings: { hostAccessEnabled: true }, policy: POLICY_DEFAULTS }
 
 function config(patch: Partial<AgentConfig> = {}): AgentConfig {
   const base = JSON.parse(JSON.stringify(DEFAULT_AGENT_CONFIG)) as AgentConfig
@@ -154,13 +157,28 @@ describe('settings model: compaction, messaging, host, locks', () => {
   it('host access adds / removes the host compute target and keeps a default', () => {
     const c = config({ compute: { enabled: false } } as never)
     expect(hasHostAccess(c)).toBe(false)
-    const inherited = ok(setHostAccess(c, true))
+    const inherited = ok(setHostAccess(c, true, world))
     expect(inherited.config.compute).toEqual({ enabled: false, host_access: true })
-    const on = ok(setHostAccess(config({ compute: { enabled: false, allowed_targets: ['shared'] } } as never), true))
+    const on = ok(setHostAccess(config({ compute: { enabled: false, allowed_targets: ['shared'] } } as never), true, world))
     expect(on.config.compute).toMatchObject({ host_access: true, allowed_targets: ['shared', 'host'], default_target: 'shared' })
-    const off = ok(setHostAccess(on.config, false))
+    const off = ok(setHostAccess(on.config, false, world))
     expect(off.config.compute).toMatchObject({ host_access: false, allowed_targets: ['shared'] })
-    expect(setHostAccess(config({ compute: { enabled: false, allowed_targets: ['host'], default_target: 'host' } } as never), false).ok).toBe(false)
+    expect(setHostAccess(config({ compute: { enabled: false, allowed_targets: ['host'], default_target: 'host' } } as never), false, world).ok).toBe(false)
+  })
+
+  it('host access never makes the host the default by itself, and names a default that moves', () => {
+    const set = (compute: object, on: boolean) => setHostAccess(config({ compute: { enabled: false, ...compute } } as never), on, world)
+    // An unknown saved default: the first other target, and the owner reads so.
+    const unknown = ok(set({ host_access: true, allowed_targets: ['host', 'shared', 'gone'], default_target: 'removed' }, false))
+    expect(unknown.config.compute).toMatchObject({ allowed_targets: ['shared', 'gone'], default_target: 'shared' })
+    const turnedOn = set({ allowed_targets: ['shared'], default_target: 'host' }, true)
+    expect(ok(turnedOn).config.compute).toMatchObject({ allowed_targets: ['shared', 'host'], default_target: 'shared' })
+    expect(turnedOn).toMatchObject({ moves: expect.stringContaining('agent-1: from no target (they fail now) to shared') })
+    expect(set({ host_access: true, allowed_targets: ['host', 'shared'], default_target: 'host' }, false)).toMatchObject({ moves: expect.stringContaining('agent-1: from host to shared') })
+    // Nothing moves: nothing to read.
+    expect(set({ allowed_targets: ['shared'] }, true)).not.toHaveProperty('moves')
+    // The host stays only where the owner had put it.
+    expect(ok(set({ host_access: false, allowed_targets: ['host', 'shared'], default_target: 'host' }, true)).config.compute?.default_target).toBe('host')
   })
 
   it('section locks cover every key a section writes', () => {

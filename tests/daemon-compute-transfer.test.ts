@@ -3,6 +3,7 @@
  * client-session wiring, createComputeTransfer and the real fs_transfer on
  * real agent files. Only Podman and the external targets are faked.
  */
+import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
@@ -232,6 +233,26 @@ describe('ending a copy early', () => {
     await until(() => signals[0].aborted, 'the copy to stop')
     await until(() => d.runtime.documentHolders(d.agentId).length === 0, 'the file to be let go')
     expect(d.runtime.getAgentWorkspace(d.agentId)?.workspace.readFile('b.md')).toBeNull()
+  })
+
+  it('starts no copy for a client that left before it could, and does not hold up the shutdown', async () => {
+    const signals = slowCopy()
+    const d = await daemon()
+    await d.runtime.openDocument(d.filePath, { holder: randomUUID() })
+    // The guard's lease check is what the request waits for.
+    const leases = processAgentLeases()
+    let pass: (() => void) | null = null
+    vi.spyOn(leases, 'isHeld').mockImplementationOnce(() => new Promise(resolve => { pass = () => resolve(true) }))
+    const request = post(d)
+    await until(() => pass !== null, 'the guard')
+    request.destroy()
+    await new Promise(r => setTimeout(r, 100))
+    pass!()
+    await new Promise(r => setTimeout(r, 100))
+    expect(signals).toHaveLength(0)
+    const before = Date.now()
+    await d.server.close()
+    expect(Date.now() - before).toBeLessThan(2_000)
   })
 
   it('the daemon’s shutdown does not wait for a copy', async () => {

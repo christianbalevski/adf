@@ -8,7 +8,7 @@ import { environmentRows, environmentSearch, matchesInventory } from '../../shar
 import { dedupeToolDeclarations } from '../../shared/utils/tool-declarations'
 import { UNSAFE_DISPLAY_CHARS } from '../daemon/remote-access/config'
 import { printable } from '../services/peer-text'
-import { agentCompute, defaultChanges, defaultPlace, describeDefaultChanges, type ComputeWorld, type DefaultChange } from './compute-defaults'
+import { agentCompute, defaultChanges, describeDefaultChanges, standingDefault, type ComputeWorld, type DefaultChange } from './compute-defaults'
 import { parseTransfer } from './compute-paths'
 
 const INVENTORY_STATES = ['all', 'running', 'stopped', 'failed', 'absent', 'unknown']
@@ -125,9 +125,10 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
   const ask = (what = 'Review the selected runtime and targets.') => { asks.push(what) }
   /** Both writers come through here, so no command moves an agent's default target unseen. */
   function approve(changes: DefaultChange[], opts: { chosen?: string; host?: boolean; hint: string }) {
-    const toHost = changes.filter(c => c.to?.id === 'host' && c.from?.id !== 'host')
-    if (toHost.length && !opts.host && opts.chosen !== 'host') {
-      throw new Error('This would make the host the default of ' + list(toHost.map(c => c.name)) + '. The host is never chosen unless you name it. ' + opts.hint)
+    const toHost = changes.filter(c => c.to?.host && !c.from?.host && c.to.id !== opts.chosen)
+    if (toHost.length && !opts.host) {
+      const places = [...new Set(toHost.map(c => c.to!.id === 'host' ? 'the host' : c.to!.alias + ', on the runtime’s own computer,'))]
+      throw new Error('This would make ' + places.join(' or ') + ' the default of ' + list(toHost.map(c => c.name)) + '. The host is never chosen unless you name it. ' + opts.hint)
     }
     const open = changes.filter(c => !opts.chosen || c.to?.id !== opts.chosen)
     if (open.length) ask(describeDefaultChanges(open, shown) + '\n' + opts.hint)
@@ -179,10 +180,17 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     let changes: DefaultChange[] = []
     if (value.executionTargets || value.policy || value.hostAccessEnabled !== undefined) {
       const world = (policy: Partial<ComputePolicy> | undefined, from: ComputeWorld['settings']) => ({ settings: from, policy: { ...POLICY_DEFAULTS, ...base.policy, ...policy } })
-      const agents = ((await inventory()).agents ?? []).map(a => ({ name: a.name, before: agentCompute(a), after: agentCompute(a) }))
+      const found = await inventory()
+      const removes = value.executionTargets && base.executionTargets?.some(t => !value.executionTargets!.some(n => n.id === t.id))
+      if (removes || (value.policy?.workspace ?? base.policy?.workspace ?? POLICY_DEFAULTS.workspace) !== (base.policy?.workspace ?? POLICY_DEFAULTS.workspace)
+        || (value.hostAccessEnabled !== undefined && value.hostAccessEnabled !== !!base.hostAccessEnabled)) {
+        const text = unchecked(found)
+        if (text) ask(text)
+      }
+      const agents = (found.agents ?? []).map(a => ({ name: a.name, before: agentCompute(a), after: agentCompute(a) }))
       changes = defaultChanges(agents, world(undefined, base), world(value.policy, { executionTargets: base.executionTargets, hostAccessEnabled: base.hostAccessEnabled, ...value }))
     }
-    approve(changes, { host: opts.host, hint: opts.hint ?? 'To keep an agent where it is, set its own target with adf compute agent AGENT default=ALIAS. Password-protected agents could not be checked.' })
+    approve(changes, { host: opts.host, hint: opts.hint ?? 'To keep an agent where it is, set its own target with adf compute agent AGENT default=ALIAS.' })
     return call('PUT', '/settings/compute', { value })
   }
   const current = await settings()
@@ -251,7 +259,7 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     const target = find(name)
     if (!target) throw new Error('Choose an alias from adf compute targets.')
     if (op === 'test') return call('POST', '/compute/execution-targets/test', target)
-    ask('This removes ' + shown(target.name) + '.\n' + usersOf(target, (await inventory()).agents))
+    ask('This removes ' + shown(target.name) + '.\n' + usersOf(target, await inventory()))
     await replaceTarget(target)
     return { removed: target.id }
   }
@@ -263,8 +271,10 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
   if (listing) {
     const matches = (text: string, status: string) => matchesInventory(text, status, listing.query, listing.state)
     if (op === 'list') return rows.filter(r => matches(environmentSearch(r), r.state))
-    return (fleet.agents ?? []).map(a => ({ ...a, state: rows.find(r => r.name === a.workspace)?.state ?? 'absent' }))
-      .filter(a => matches([a.name, a.id, a.workspace, ...a.targets].join(' '), a.state))
+    return (fleet.agents ?? []).map(a => {
+      const names = targetNames(a.targets)
+      return { ...a, targetNames: a.targets.map(t => names.get(t) ?? t), state: rows.find(r => r.name === a.workspace)?.state ?? 'absent' }
+    }).filter(a => matches([a.name, a.id, a.workspace, ...a.targets, ...a.targetNames].join(' '), a.state))
   }
   if (op === 'show' && name) {
     const row = rows.find(r => r.name === name || r.id === name)
@@ -343,18 +353,25 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
       ...(changes.name !== undefined && { name: changes.name.trim() }), ...(changes.cwd !== undefined && { workdir: changes.cwd }) }
     if (!isExecutionTarget(edited)) throw new Error('Use a name that is not empty and an absolute path such as cwd=/work.')
     if (edited.workdir !== target.workdir) {
+      const found = await inventory()
       confirm('This moves the working directory of ' + alias + ' from ' + shown(target.workdir) + ' to ' + shown(edited.workdir) + '.\n'
-        + usersOf(target, (await inventory()).agents))
+        + [usersOf(target, found), unchecked(found)].filter(Boolean).join('\n'))
       await call('POST', '/compute/execution-targets/test', edited)
     }
     await replaceTarget(target, edited)
     return edited
   }
 
-  function usersOf(target: ExecutionTarget, agents: ComputeAgent[] = []): string {
-    const users = agents.filter(a => a.targets.some(t => registeredEndpoint(t) === target.id)).map(a => a.name)
-    return (users.length ? 'Agents that use it: ' + list(users) + '.' : 'No agent is known to use it.')
-      + ' Password-protected agents could not be checked, so they may use it too.'
+  /** Agents this command cannot see. A daemon that does not count them leaves their number open. */
+  function unchecked({ uncheckedAgents: n }: ComputeInventory): string {
+    if (n === 0) return ''
+    return n === undefined ? 'Password-protected agents could not be checked. They may be affected too.'
+      : n + (n === 1 ? ' agent' : ' agents') + ' could not be checked (password-protected or unreadable) and may be affected too.'
+  }
+
+  function usersOf(target: ExecutionTarget, found: ComputeInventory): string {
+    const users = (found.agents ?? []).filter(a => a.targets.some(t => registeredEndpoint(t) === target.id)).map(a => a.name)
+    return users.length ? 'Agents that use it: ' + list(users) + '.' : 'No agent is known to use it.'
   }
 
   /** Settings store the whole list and have no revision: read it again right before the write. */
@@ -392,6 +409,11 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
       // expires, and a long copy outlives it. A failure here says nothing about the work.
       await call('DELETE', session).catch(() => {})
     }
+  }
+
+  /** The names one agent uses for the external targets among `ids`, by ID, as the runtime resolves them. */
+  function targetNames(ids: string[]): Map<string, string> {
+    return new Map(resolveExecutionTargetAliases(assignedTargets(targets, ids)).map(({ alias, target }) => [target.id, alias]))
   }
 
   function agentWorld(): ComputeWorld {
@@ -446,7 +468,12 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
   async function editWorkdirs(id: string) {
     const [action, key, ...more] = rest
     const usage = 'Use adf compute workdir AGENT [add ALIAS NAME /path | remove NAME] [default=ALIAS].'
-    const registered = (ids: string[]) => ids.flatMap(t => { const r = targetRegistration(t); return r ? [{ id: t, ...r }] : [] })
+    // One whose endpoint is gone has no name: only its ID finds it.
+    const registered = (ids: string[]) => {
+      const names = targetNames(ids)
+      return ids.filter(t => registeredEndpoint(t) !== t)
+        .map(t => ({ id: t, base: registeredEndpoint(t), alias: names.get(t) ?? t, workdir: t.slice(t.indexOf(':/') + 1) }))
+    }
     if (!action) {
       const { config } = await agentConfig(id)
       return { id: config.id, workdirs: registered(config.compute?.allowed_targets ?? []) }
@@ -460,12 +487,16 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
       if (!target) throw new Error('Choose an alias from adf compute targets.')
       if (alias === 'vfs') throw new Error('vfs is the name of the agent’s own files. Use another name.')
       const added = target.id + '#' + alias + ':' + path
+      if (changes.default === alias) changes.default = added
       if (!targetRegistration(added)) throw new Error('Use a name of lowercase letters, digits and dashes, and an absolute path such as /logs.')
-      return editAgent(id, changes, ids => {
-        if (resolveExecutionTargetAliases(assignedTargets(targets, ids)).some(t => t.alias === alias)) throw new Error('The name ' + alias + ' is already in use for this agent.')
+      const result = await editAgent(id, changes, ids => {
+        // The resolver numbers a name that is taken: then it differs from the one this directory gets alone.
+        const taken = targetNames(ids.concat(target.id, added)).get(added) !== targetNames([target.id, added]).get(added)
+        if (taken || [...targetNames(ids).values()].includes(alias)) throw new Error('The name ' + alias + ' is already in use for this agent.')
         if (!ids.includes(target.id)) ask('This also lets the agent run commands on ' + key + '.')
         return withRegistrationBases([...ids, added])
       })
+      return { ...result, workdirs: registered(result.compute.allowed_targets ?? []) }
     }
     if (action === 'remove' && key) {
       return editAgent(id, changes, ids => {
@@ -497,9 +528,9 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
       c = withWorkspace(c, w)
     }
     const own = resolveExecutionTargetAliases(assignedTargets(targets, original?.allowed_targets ?? []))
-    const resolve = (key: string) => {
+    const resolve = (key: string, named = own) => {
       if (BUILT_IN_COMPUTE_TARGETS.some(t => t === key)) return key
-      const target = own.find(t => t.alias === key || t.target.id === key)?.target ?? rows.find(r => r.external && (r.id === key || r.name === key))?.external
+      const target = named.find(t => t.alias === key || t.target.id === key)?.target ?? rows.find(r => r.external && (r.id === key || r.name === key))?.external
       if (!target) throw new Error('Unknown target ' + key)
       return target.id
     }
@@ -508,14 +539,19 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     } else if (editTargets || changes.targets !== undefined || changes.default !== undefined || changes.host !== undefined) {
       const { policy } = agentWorld()
       const previous = commandTargets(c, policy)
-      let ids = changes.targets === undefined ? previous : withRegistrationBases(csv(changes.targets).map(resolve))
+      let ids = changes.targets === undefined ? previous : withRegistrationBases(csv(changes.targets).map(t => resolve(t)))
       if (editTargets) ids = editTargets(ids)
       if (changes.host !== undefined) ids = toggle(changes.host) ? [...ids, 'host'] : ids.filter(t => t !== 'host')
       ids = [...new Set(ids)]
       const hostChanged = changes.host !== undefined || previous.includes('host') !== ids.includes('host')
       const hostAccess = hostChanged ? ids.includes('host') : c.host_access
       if (!ids.length || ids.length > 20) throw new Error('Choose 1–20 targets.')
-      const defaultTarget = changes.default === undefined ? standingDefault(ids) : resolve(changes.default)
+      const defaultTarget = changes.default === undefined ? standingDefault(original, c.default_target ?? c.target, ids, agentWorld())
+        : resolve(changes.default, [...resolveExecutionTargetAliases(assignedTargets(targets, ids)), ...own])
+      if (!defaultTarget) {
+        const left = list(ids.map(t => targetNames(ids).get(t) ?? t))
+        throw new Error('Only targets on the runtime’s own computer are left: ' + left + '. To run commands there by default, name one, as in default=' + shown(targetNames(ids).get(ids[0]) ?? ids[0]) + '.')
+      }
       if (!ids.includes(defaultTarget)) throw new Error('Default must be assigned.')
       const enabled = changes.targets === undefined ? privateWorkspace(c, policy) : ids.includes('isolated')
       c = { ...c, enabled, host_access: hostAccess, allowed_targets: ids, default_target: defaultTarget }
@@ -526,12 +562,6 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
       const pip = csv(changes.pip)
       if (pip.length > 100) throw new Error('Choose up to 100 Python packages.')
       c.packages = { ...c.packages, pip }
-    }
-    /** Commands stay where they run now if they can. `write` names every other choice. */
-    function standingDefault(ids: string[]): string {
-      const next = [c.default_target ?? c.target, defaultPlace(original, agentWorld())?.id].find(t => t && ids.includes(t)) ?? ids.find(t => t !== 'host')
-      if (!next) throw new Error('Only host is left. To run commands there by default, name it: default=host.')
-      return next
     }
     if ((c.allowed_targets?.length ?? 0) > 20) throw new Error('Choose up to 20 targets.')
     // One check for every edit above: a new grant, or an MCP-only grant that now reaches commands.
@@ -562,7 +592,7 @@ export function formatCompute(result: unknown): string {
   if (Array.isArray(result) && result.length && result.every(row => row?.state)) {
     // Agents are addressed by ID, environments by name.
     return result.map(row => [row.name, ...(row.kind ? [] : [row.id]), row.state, row.kind ?? row.workspace, ...(row.network ? [row.network.label] : []),
-      list(row.assigned?.map((a: { name: string }) => a.name) ?? row.targets),
+      list(row.assigned?.map((a: { name: string }) => a.name) ?? row.targetNames ?? row.targets),
       ...(row.users?.length ? ['also used by ' + list(row.users)] : [])].map(shown).join('  ')).join('\n')
   }
   return computeJson(result)

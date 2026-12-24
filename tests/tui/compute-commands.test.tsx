@@ -106,7 +106,7 @@ describe('/compute', () => {
     expect(JSON.stringify(readRuntimeState(store.getState()))).not.toMatch(/\\u001b|\\u0007|[\u009b\u202e]/)
     await slash('/compute agents')
     await tui.waitFor(() => !!output()?.includes('agent-1'))
-    expect(output()).toBe('agent-1  ' + AGENT_1_ID + '  running  adf-mcp  shared, t1')
+    expect(output()).toBe('agent-1  ' + AGENT_1_ID + '  running  adf-mcp  shared, docker-build')
   }, 15000)
 
   it('completes its first word', () => {

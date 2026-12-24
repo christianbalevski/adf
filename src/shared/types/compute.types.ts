@@ -217,5 +217,7 @@ export interface ComputeAgent {
 export interface ComputeInventory {
   containers: ContainerSummary[]
   agents?: ComputeAgent[]
+  /** Agent files that `agents` leaves out: password-protected or unreadable. */
+  uncheckedAgents?: number
   policy?: ComputePolicy
 }

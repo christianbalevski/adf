@@ -1,7 +1,10 @@
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { activePolicy, loadComputePolicy } from '../../../src/main/services/compute-policy'
 import { firecrackerImage } from '../../../src/main/services/firecracker'
-import { computeAgent } from '../../../src/main/services/compute-inventory'
+import { computeAgent, includeTrackedAgents } from '../../../src/main/services/compute-inventory'
 import { PodmanService } from '../../../src/main/services/podman.service'
 import { shouldIsolate, shouldContainerize } from '../../../src/main/services/container-routing'
 import { resolveAgentComputeTargetSelection } from '../../../src/main/services/execution-target-settings'
@@ -96,6 +99,16 @@ describe('runtime compute policy', () => {
     await service.getContainerDetail('adf-mcp', 'summary')
     expect(fake.calls).toEqual([['inspect', 'adf-mcp']])
   })
+})
+
+it('counts the tracked files it cannot read, and open ones waiting for a password once', async () => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'adf-inventory-')))
+  try {
+    for (const name of ['broken.adf', 'locked.adf']) writeFileSync(join(dir, name), 'not a database')
+    const settings = { get: (key: string) => key === 'trackedDirectories' ? [dir] : undefined }
+    await expect(includeTrackedAgents([], [join(dir, 'locked.adf')], settings)).resolves.toEqual({ agents: [], uncheckedAgents: 2 })
+    await expect(includeTrackedAgents([], ['/elsewhere.adf'])).resolves.toEqual({ agents: [], uncheckedAgents: 1 })
+  } finally { rmSync(dir, { recursive: true, force: true }) }
 })
 
 describe('registered connections', () => {

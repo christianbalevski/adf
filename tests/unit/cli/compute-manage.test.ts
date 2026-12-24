@@ -158,12 +158,12 @@ describe('edit', () => {
 
   it('checks a new directory, and asks when agents work there', async () => {
     const r = runtime({ agents: [agent('a1', 'researcher', { targets: ['id-box'] })] })
-    await expect(r.run('edit', 'docker-box', 'cwd=/srv')).rejects.toThrow(/from \/w to \/srv\.\nAgents that use it: researcher\. Password-protected agents could not be checked[\s\S]*--yes/)
+    await expect(r.run('edit', 'docker-box', 'cwd=/srv')).rejects.toThrow(/from \/w to \/srv\.\nAgents that use it: researcher\.\nPassword-protected agents could not be checked[\s\S]*--yes/)
     expect(r.writes()).toEqual([])
     await r.run('edit', 'docker-box', 'cwd=/srv', '--yes')
     expect(r.state.targets[0]).toMatchObject({ id: 'id-box', workdir: '/srv' })
     const broken = runtime({ reply: { '/compute/execution-targets/test': { success: false, error: 'no such directory' } } })
-    await expect(broken.run('edit', 'docker-box', 'cwd=/nope')).rejects.toThrow(/No agent is known to use it\. Password-protected/)
+    await expect(broken.run('edit', 'docker-box', 'cwd=/nope')).rejects.toThrow(/No agent is known to use it\.\nPassword-protected/)
     await expect(broken.run('edit', 'docker-box', 'cwd=/nope', '--yes')).rejects.toThrow('no such directory')
     expect(broken.writes()).toEqual([])
   })
@@ -223,9 +223,9 @@ describe('workdir', () => {
 
     it('never picks the host, not even with --yes', async () => {
       const r = withDefault('host', logs)
-      await expect(r.run('workdir', 'a1', 'remove', 'logs', '--yes')).rejects.toThrow('default=host')
+      await expect(r.run('workdir', 'a1', 'remove', logs, '--yes')).rejects.toThrow('default=host')
       expect(r.writes()).toEqual([])
-      await r.run('workdir', 'a1', 'remove', 'logs', 'default=host')
+      await r.run('workdir', 'a1', 'remove', logs, 'default=host')
       expect(r.state.config.compute?.default_target).toBe('host')
     })
 

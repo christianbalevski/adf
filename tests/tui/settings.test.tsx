@@ -4,6 +4,7 @@ import { App } from '../../src/main/tui/app/App'
 import { createTheme } from '../../src/main/tui/app/theme'
 import { DaemonClient } from '../../src/main/tui/api/client'
 import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
+import { actOnSetting } from '../../src/main/tui/views/inspect/SettingsTab'
 import { editInstructionsExternally } from '../../src/main/tui/views/inspect/settings-ops'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { createInspectFixture, type InspectFixture } from './fixtures/inspect-daemon'
@@ -116,6 +117,35 @@ describe('Inspect › Settings against the mock daemon', () => {
     await tui.waitFor(() => inspect.configPuts.length === 3)
     expect(lastPut().locked_fields).toEqual(expect.arrayContaining(['context']))
     await tui.waitFor('(42%) [locked]')
+  }, 15000)
+
+  it('taking away host access names the default that moves, and keeps everything on no', async () => {
+    (config() as { compute: unknown }).compute = { enabled: false, host_access: true, allowed_targets: ['host', 'shared'], default_target: 'host' }
+    const fetched = settings.fetch
+    store.stop()
+    store = createTuiStore({ client: new DaemonClient({ baseUrl: mock.url, fetch: (async (input: string | URL | Request, init?: RequestInit) =>
+      String(input).endsWith('/settings/compute') ? new Response(JSON.stringify({ key: 'compute', value: { hostAccessEnabled: true } }), { headers: { 'content-type': 'application/json' } }) : fetched(input as never, init)) as typeof fetch }) })
+    const tui = await mount()
+    await slash(tui, '/inspect settings')
+    await tui.waitFor(f => f.includes('Host access'))
+    await focusMain()
+    await store.actions.loadConfig(AGENT_1_ID)
+    const messages: string[] = []
+    const answers = [false, true]
+    const stop = store.subscribe(() => {
+      const top = store.getState().overlays.at(-1)
+      if (top?.kind !== 'confirm' || messages.length > 1 - answers.length + 1) return
+      messages.push(JSON.stringify(top.props))
+      const answer = answers.shift() ?? false
+      setTimeout(() => store.resolveConfirm(top.id, answer), 0)
+    })
+    const row = { id: 'host', on: true } as never
+    await actOnSetting(store.actions, AGENT_1_ID, row, config() as never)
+    expect(messages[0]).toContain('agent-1: from host to shared')
+    expect(inspect.configPuts).toHaveLength(0)
+    await actOnSetting(store.actions, AGENT_1_ID, row, config() as never)
+    stop()
+    expect(lastPut().compute).toEqual({ enabled: false, host_access: false, allowed_targets: ['shared'], default_target: 'shared' })
   }, 15000)
 
   it('/tools: grouped list, filter, enable, approval, lock refusal, MCP tools', async () => {
