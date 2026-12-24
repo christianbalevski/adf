@@ -186,7 +186,7 @@ Under **Advanced → External targets**, use a local engine or a saved Docker co
 Direct execution on the host operating system. Requires both `compute.host_access` on the agent config AND **Host access** in Settings > Compute > Advanced (the Settings side is owner-only — not agent-writable; ask your principal).
 
 - **Scope:** Full host access with the user's OS privileges
-- **Workspace:** `workspaces/{agentId}/` inside ADF Studio's app-data folder (default working directory for `compute_exec`). The app-data folder is `%APPDATA%\ADF Studio` on Windows, `~/Library/Application Support/ADF Studio` on macOS and `~/.config/ADF Studio` on Linux. Development builds use `adf-studio` instead of `ADF Studio`.
+- **Workspace:** `workspaces/{agentId}/` inside ADF Studio's app-data folder (default working directory for `compute_exec`). The app-data folder is `%APPDATA%\ADF Studio` on Windows, `~/Library/Application Support/ADF Studio` on macOS and `~/.config/ADF Studio` on Linux. Development builds, and the `adf` command on a computer without ADF Studio, use `adf-studio` instead of `ADF Studio`.
 - **Use case:** Agents that need access to host resources, local services, or hardware
 - **Risk level:** **High** — see [Security Considerations](#security-considerations)
 - **Two-level gate:** If either the agent or runtime setting is off, host is unavailable. ADF never silently falls back from an unavailable default.

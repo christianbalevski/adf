@@ -528,7 +528,7 @@ Transfer files between the VFS (`adf_files`) and a compute environment.
 
 - `isolated`: `/workspace`
 - `shared`: `/workspace/{agentId}`
-- `host`: `workspaces/{agentId}` inside ADF Studio's app-data folder, which is `%APPDATA%\ADF Studio` on Windows, `~/Library/Application Support/ADF Studio` on macOS and `~/.config/ADF Studio` on Linux. Development builds use `adf-studio` instead of `ADF Studio`.
+- `host`: `workspaces/{agentId}` inside ADF Studio's app-data folder, which is `%APPDATA%\ADF Studio` on Windows, `~/Library/Application Support/ADF Studio` on macOS and `~/.config/ADF Studio` on Linux. Development builds, and the `adf` command on a computer without ADF Studio, use `adf-studio` instead of `ADF Studio`.
 
 The `save_as` parameter allows a different destination path than the source.
 
