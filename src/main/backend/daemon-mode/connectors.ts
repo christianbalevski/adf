@@ -1,19 +1,15 @@
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readDaemonToken, daemonTokenPath } from '../../daemon/daemon-token'
-import { DaemonProcessController, type AttachDecision, type DaemonProcessDeps } from '../daemon-process'
+import { DaemonProcessController, StudioQuittingError, type AttachDecision, type DaemonProcessDeps } from '../daemon-process'
 import type { DaemonVersionInfo } from '../../daemon/routes/meta-routes'
 import type { DaemonConnector } from './connection'
 
 /** §8.2 step 3: the user's answer to a daemon of another client API version; `dismissed`: Studio was closed before an answer. */
 export type VersionMismatchChoice = 'restart' | 'quit' | 'dismissed'
 
-
 /** Thrown when the user chose Quit Studio in that question: no failure dialog. */
-export class StudioQuittingError extends Error {
-  override name = 'StudioQuittingError'
-}
-
+export { StudioQuittingError }
 export { remoteDaemonConnector } from './remote/connector'
 
 /**
@@ -110,6 +106,6 @@ export function localDaemonConnector(opts: {
   }
   // revive: the daemon Studio used exited (index.ts): the same §8.2 steps again (controller.ensure: attach, or spawn).
   // verifyListener: after a dropped connection, the token goes out again only once the pid file names whoever answers (W5-D1, connection.ts).
-  return Object.assign(connect, { logFile: controller.paths.logFile, revive: connect, verifyListener: () => controller.verifyListener() })
+  return Object.assign(connect, { logFile: controller.paths.logFile, revive: connect, verifyListener: () => controller.verifyListener(), stopStarted: () => controller.stopStarted() })
 }
 

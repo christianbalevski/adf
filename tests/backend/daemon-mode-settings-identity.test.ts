@@ -355,6 +355,40 @@ describe('owner identity (§5.4)', () => {
     expect(other.error).toContain('not this machine\'s owner did:key:someone-else')
     expect(await invoke(IPC.IDENTITY_OWNER_IMPORT, 'not a phrase')).toEqual({ success: false, error: 'Invalid mnemonic phrase' })
   })
+
+  it('a daemon without a keychain asks for a passphrase: the refusal carries its code, and the passphrase is passed on and never logged', async () => {
+    daemon.requests.length = 0
+    const passphrase = 'correct horse battery'
+    daemon.routes.set('POST /identity/import', ({ body }) => {
+      const given = (body as { passphrase?: string }).passphrase
+      if (!given) return { status: 400, body: { error: 'Provide a passphrase.', code: 'passphrase_required' } }
+      if (given.length < 8) return { status: 400, body: { error: 'Choose a passphrase of at least 8 characters.', code: 'weak_passphrase' } }
+      if (given !== passphrase) return { status: 403, body: { error: 'Wrong passphrase.', code: 'wrong_passphrase' } }
+      return { ownerDid: fixture.ownerDid }
+    })
+    const restore = (pass?: string) => invoke(IPC.IDENTITY_OWNER_IMPORT, PHRASE, fixture.ownerDid, pass)
+    expect(await restore()).toMatchObject({ success: false, code: 'passphrase_required' })
+    expect(requests('POST', '/identity/import')[0].body).toEqual({ mnemonic: PHRASE })
+    expect(await restore('short')).toMatchObject({ success: false, code: 'weak_passphrase' })
+    expect(await restore('another passphrase')).toMatchObject({ success: false, code: 'wrong_passphrase' })
+    expect(await restore(passphrase)).toMatchObject({ success: true, ownerDid: fixture.ownerDid })
+    expect(requests('POST', '/identity/import')[3].body).toEqual({ mnemonic: PHRASE, passphrase })
+    expect(logs.join('\n')).not.toContain(passphrase)
+    expect(logs.join('\n')).not.toContain(PHRASE)
+  })
+
+  it('a refusal that no passphrase answers carries no code', async () => {
+    daemon.routes.set('POST /identity/import', () => ({ status: 409, body: { error: 'not backed up', code: 'backup_unconfirmed' } }))
+    const answer = await invoke(IPC.IDENTITY_OWNER_IMPORT, PHRASE) as Record<string, unknown>
+    expect(answer.success).toBe(false)
+    expect(answer).not.toHaveProperty('code')
+  })
+
+  it('the passphrase file is locked after a daemon start: the status says a passphrase unlocks it', async () => {
+    expect(await statusFor(identity('locked', 'unavailable', 'file'))).toMatchObject({ mnemonicLocked: true, passphraseLocked: true })
+    // A keychain that cannot be read is locked too, but no passphrase helps.
+    expect(await statusFor(identity('locked', 'unavailable', 'keychain'))).not.toHaveProperty('passphraseLocked')
+  })
 })
 
 describe('models and subscription sign-in', () => {

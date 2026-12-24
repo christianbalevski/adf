@@ -683,6 +683,8 @@ export interface AdfApi {
     runtimeDid: string
     hasMnemonic: boolean
     mnemonicLocked: boolean
+    /** Locked, and the passphrase of the daemon's owner file unlocks it (no keychain; so after each daemon start). */
+    passphraseLocked?: boolean
     /** Seed-derived owner whose phrase this install cannot read (e.g. made by the daemon): restore, never mint. */
     restoreRequired: boolean
     backupConfirmed: boolean
@@ -698,8 +700,11 @@ export interface AdfApi {
   useKeyringForSecrets: () => Promise<{ success: boolean; encrypted?: number; error?: string }>
   revealOwnerMnemonic: () => Promise<{ mnemonic: string | null; reason?: string }>
   confirmOwnerBackup: () => Promise<{ success: boolean }>
-  /** `expectedOwnerDid`: restore only that owner (a different phrase is refused, not switched to). */
-  importOwnerMnemonic: (mnemonic: string, expectedOwnerDid?: string) => Promise<{ success: boolean; ownerDid?: string; restamped?: number; attested?: number; failures?: string[]; error?: string }>
+  /**
+   * `expectedOwnerDid`: restore only that owner (a different phrase is refused, not switched to).
+   * `passphrase`: of the daemon's owner file, asked for after `code` passphrase_required (no keychain there).
+   */
+  importOwnerMnemonic: (mnemonic: string, expectedOwnerDid?: string, passphrase?: string) => Promise<{ success: boolean; ownerDid?: string; restamped?: number; attested?: number; failures?: string[]; error?: string; code?: string }>
   getAgentAttestations: () => Promise<{ attestations: Array<{ issuer: string; subject: string; role: string; issued_at: string; expires_at?: string; scope?: string; signature: string }>; did?: string | null }>
   reissueAgentAttestations: () => Promise<{ success: boolean; attestations?: Array<{ issuer: string; subject: string; role: string; issued_at: string; expires_at?: string; scope?: string; signature: string }>; error?: string }>
 

@@ -28,6 +28,7 @@ import { ConnectionSettings } from './ConnectionSettings'
 import { SettingsRuntimeBanner, SettingsRuntimeProvider, useSettingsApi, useSettingsRuntimeId } from './settings-runtime'
 import { RUNTIME_NAV_ITEMS, STUDIO_NAV_ITEMS, settingsNavGroups, settingsTabFor, type SettingsTab } from './settings-nav'
 import { changeOn } from './RemoteAccessSettings'
+import { ImportPassphraseField, OwnerIdentityNeedGroup, importAsksPassphrase } from './identity-restore'
 import { NetworkingSettings } from './NetworkingSettings'
 import { runtimeDown, useCurrentConnection } from '../../stores/connection.store'
 import { runtimeHeader, useRuntime, useRuntimes } from '../../stores/runtimes.store'
@@ -110,6 +111,7 @@ type OwnerIdentityStatusView = {
   runtimeDid: string
   hasMnemonic: boolean
   mnemonicLocked: boolean
+  passphraseLocked?: boolean
   restoreRequired?: boolean
   backupConfirmed: boolean
   legacyOwnerDids: string[]
@@ -235,6 +237,8 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
   // 'restore': only the owner on record is accepted (restoreRequired); 'import' switches owners.
   const [importMode, setImportMode] = useState<'import' | 'restore'>('import')
   const [importPhrase, setImportPhrase] = useState('')
+  /** Null until the daemon asks for it (it has no keychain); dropped on success and on close. */
+  const [importPassphrase, setImportPassphrase] = useState<string | null>(null)
   const [importBusy, setImportBusy] = useState(false)
   const [importResult, setImportResult] = useState<{ ok: boolean; message: string } | null>(null)
   // Friendly display names + owner-sharing opt-in (persisted in settings).
@@ -285,6 +289,18 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
     refresh()
   }
 
+  const openImport = (mode: 'import' | 'restore') => {
+    setImportMode(mode)
+    setImportPassphrase(status?.passphraseLocked ? '' : null)
+    setImportResult(null)
+    setImportOpen(true)
+  }
+  const closeImport = () => {
+    setImportOpen(false)
+    setImportPhrase('')
+    setImportPassphrase(null)
+  }
+
   const [confirmDialog, confirm] = useConfirm()
   const runImport = async () => {
     // A new owner restamps every agent: say so and ask, by name. Restore keeps the owner.
@@ -298,11 +314,16 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
     setImportResult(null)
     try {
       const expected = importMode === 'restore' ? status?.ownerDid : undefined
-      const r = await api?.importOwnerMnemonic(importPhrase, expected)
+      const r = await api?.importOwnerMnemonic(importPhrase, expected, importPassphrase || undefined)
       if (r?.success) {
         setImportResult({ ok: true, message: `Identity ${expected ? 'restored' : 'imported'}. ${r.restamped ?? 0} agent file(s) restamped${r.failures?.length ? `, ${r.failures.length} failed` : ''}.` })
         setImportPhrase('')
+        setImportPassphrase(null)
         refresh()
+      } else if (importAsksPassphrase(r?.code)) {
+        setImportPassphrase('')
+        // The first time, the field says why it is there.
+        setImportResult(r?.code === 'passphrase_required' ? null : { ok: false, message: r?.error ?? 'Import failed' })
       } else {
         setImportResult({ ok: false, message: r?.error ?? 'Import failed' })
       }
@@ -317,30 +338,7 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
 
   return (
     <>
-      {/* Seed-derived owner whose phrase this Studio cannot read (e.g. set up
-          in the ADF terminal with a passphrase-protected file): restore it,
-          never mint a replacement. */}
-      {status?.restoreRequired && (
-        <div data-settings-anchor="restore-identity">
-          <SettingsGroup
-            title="Restore identity"
-            description="Enter this owner's 12 words to use it here; Studio never creates a new owner or restamps your agents for this."
-            hint={status.hasMnemonic
-              ? "The ADF daemon on this computer cannot read this owner's seed phrase. Studio still holds a copy: Back up seed phrase below shows it."
-              : "This computer's owner was set up in the ADF terminal, and Studio cannot read its seed phrase."}
-          >
-            <SettingsRow label="Owner" description={<span className="font-mono break-all">{status.ownerDid}</span>}>
-              {remote
-                ? <span className="text-[12px] text-[var(--adf-ui-text-muted)]">{changeOn(runtimeName)}</span>
-                : (
-                  <Button variant="primary" onClick={() => { setImportMode('restore'); setImportOpen(true); setImportResult(null) }}>
-                    Restore identity
-                  </Button>
-                )}
-            </SettingsRow>
-          </SettingsGroup>
-        </div>
-      )}
+      {status && <OwnerIdentityNeedGroup status={status} remote={remote} runtimeName={runtimeName} onEnterWords={() => openImport('restore')} />}
 
       {/* Studio-scope (this computer's settings file): shown with a remote picked too. */}
       {secretStorage && (
@@ -399,7 +397,7 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
               <Button onClick={openBackup} disabled={!status?.hasMnemonic} variant="primary">
                 Back up seed phrase
               </Button>
-              <Button onClick={() => { setImportMode('import'); setImportOpen(true); setImportResult(null) }}>
+              <Button onClick={() => openImport('import')}>
                 Import identity
               </Button>
             </div>
@@ -494,12 +492,11 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
       </Dialog>
 
       {/* Import identity dialog */}
-      <Dialog lightDismiss={false} open={importOpen} onClose={() => setImportOpen(false)} title={importMode === 'restore' ? 'Restore identity' : 'Import identity'}>
+      <Dialog lightDismiss={false} open={importOpen} onClose={closeImport} title={importMode === 'restore' ? 'Restore identity' : 'Import identity'}>
         {importMode === 'restore' ? (
           <p className="text-sm text-[var(--adf-ui-text-muted)] mb-3">
             Enter the 12-word seed phrase of <span className="font-mono break-all">{status?.ownerDid}</span>, the
-            words shown when it was created in the ADF terminal (<span className="font-mono">adf identity new</span>).
-            A phrase for a different owner is refused.
+            words you wrote down when it was created or backed up. A phrase for a different owner is refused.
           </p>
         ) : (
           <p className="text-sm text-[var(--adf-ui-text-muted)] mb-3">
@@ -515,18 +512,21 @@ function IdentityTab({ remote, runtimeName }: { remote: boolean; runtimeName: st
           placeholder="word1 word2 word3 ..."
           className="mb-2 font-mono text-sm resize-none"
         />
+        {importPassphrase !== null && (
+          <ImportPassphraseField value={importPassphrase} onChange={(v) => { setImportPassphrase(v); setImportResult(null) }} existing={!!status?.passphraseLocked} />
+        )}
         {importResult && (
           <p className={`text-xs mb-2 ${importResult.ok ? 'text-[var(--adf-ui-success)]' : 'text-[var(--adf-ui-danger)]'}`}>
             {importResult.message}
           </p>
         )}
         <div className="flex justify-end gap-2">
-          <Button onClick={() => setImportOpen(false)}>
+          <Button onClick={closeImport}>
             Close
           </Button>
           <Button
             onClick={runImport}
-            disabled={!importPhrase.trim() || importBusy}
+            disabled={!importPhrase.trim() || importPassphrase === '' || importBusy}
             loading={importBusy}
             variant="primary"
           >

@@ -14,6 +14,7 @@ vi.mock('electron', async () => (await import('./daemon-mode-electron')).electro
 
 import { createFakeClientSession, createFakeDaemon } from './daemon-mode-fakes'
 import { registerDaemonModeHandlers } from '../../src/main/backend/daemon-mode'
+import { relaunchStudio } from '../../src/main/backend/boot-handover'
 import type { ClientQuitAnswer } from '../../src/main/backend/daemon-mode/client-stream'
 import type { DaemonVersionInfo } from '../../src/main/daemon/routes/meta-routes'
 import { localProofPath } from '../../src/main/daemon/local-access'
@@ -171,5 +172,54 @@ describe('daemon mode and remote access (remote-access.md)', () => {
     const { session } = await boot({ keep: false, onRemoteAccessEvent: (p) => events.push(p) })
     session.listener!.onFrame({ kind: 'push', topic: 'remote_access', payload: { type: 'device_added', deviceId: 'd1', label: 'agent-2 laptop' } } as never)
     expect(events).toEqual([{ type: 'device_added', deviceId: 'd1', label: 'agent-2 laptop' }])
+  })
+})
+
+describe('quit before Studio has a connection', () => {
+  function starting(keep: boolean) {
+    const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-mode-quit-'))
+    dirs.push(dir)
+    let stops = 0
+    const logs: string[] = []
+    const log = (m: string) => { logs.push(m) }
+    const handle = registerDaemonModeHandlers({
+      mode: 'local',
+      userDataDir: dir,
+      // The daemon never answers.
+      connect: Object.assign(() => new Promise<never>(() => {}), {
+        logFile: join(dir, 'adf-daemon.log'),
+        stopStarted: async () => { stops++; return { sessionId: 'none', ended: false, stopping: true, reason: 'it was still starting (pid 4242)', otherSessions: 0 } },
+      }),
+      leases: { registerClient: async () => {} },
+      ipcMain: { handle: () => {}, on: () => {} } as never,
+      createSession: () => createFakeClientSession(),
+      keepDaemonRunning: keep,
+      log: { log, warn: log, error: log },
+    })
+    return { handle, logs, stops: () => stops }
+  }
+
+  it('Keep running off: the daemon Studio started is stopped', async () => {
+    const { handle, logs, stops } = starting(false)
+    await handle.shutdown()
+    expect(stops()).toBe(1)
+    expect(logs).toContain('[Backend] Quit: client session ended; the ADF daemon is stopping: it was still starting (pid 4242)')
+  })
+
+  it('Keep running on, or for this quit only: it goes on starting', async () => {
+    const on = starting(true)
+    await on.handle.shutdown()
+    expect(on.stops()).toBe(0)
+    const once = starting(false)
+    await once.handle.shutdown({ keepDaemonRunning: true })
+    expect(once.stops()).toBe(0)
+  })
+
+  // Last: a restart is one per process.
+  it('a restart (Reconnect after a slow start) leaves it starting for the next Studio', async () => {
+    const { handle, stops } = starting(false)
+    relaunchStudio('Reconnect after a failed connection to the ADF daemon')
+    await handle.shutdown()
+    expect(stops()).toBe(0)
   })
 })

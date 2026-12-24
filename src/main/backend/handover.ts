@@ -119,6 +119,11 @@ export interface HandoverItemResult {
   detail: string
   /** Not done: the source is kept and the next start retries. */
   pending?: boolean
+  /**
+   * The source cannot be decrypted now (a locked or refused keychain, or one of another computer). Every start tries
+   * again, but only the first-launch notice says so: it may never succeed, so it is no warning at each start.
+   */
+  unreadable?: boolean
 }
 
 export interface HandoverReport {
@@ -466,6 +471,10 @@ async function moveSubscription(
   const studioRaw = await readText(studioPath)
   if (studioRaw === null) return result('unchanged', 'no session to move')
   const studio = parseTokens(decryptStudioToken(deps, studioRaw))
+  if (!studio && studioRaw.startsWith(SAFE_PREFIX)) {
+    const { item } = result('kept', `${studioPath} cannot be decrypted (is the OS keychain locked?); left in place. Unlock the keychain and restart Studio, or sign in again in Settings → Providers`)
+    return { item: { ...item, unreadable: true } }
+  }
   if (!studio) {
     return result('kept', `${studioPath} cannot be read here; left in place. Sign out there (or delete it) if it is no longer needed.`)
   }
