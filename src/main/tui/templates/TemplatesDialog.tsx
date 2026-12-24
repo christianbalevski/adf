@@ -41,8 +41,11 @@ import {
   type TemplateSummary,
   type TemplatesOverlayProps,
 } from './model'
-import { shownText } from '../../../shared/utils/review-text'
+import { cjs } from '../interop'
+import * as reviewTextNs from '../../../shared/utils/review-text'
 import { editTemplateConfig, editTemplateInstructions, editTemplateSeedFile } from './ops'
+
+const { shownText } = cjs(reviewTextNs)
 
 type NameMode = 'new' | 'copy' | 'rename'
 

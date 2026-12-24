@@ -17,8 +17,12 @@ import type { OverlayProps } from '../types'
 import { folderAgentLabel, folderAgentNextStep, folderAgentsSummary, loadFolderAgent, type FolderOverlayProps } from './folders'
 import { openChat } from './ops'
 import { computeTargetText } from '../../templates/model'
-import { mcpServerNote } from '../../../../shared/utils/review-mcp'
-import { cleanText, shownNames, shownSummary, shownText } from '../../../../shared/utils/review-text'
+import { cjs } from '../../interop'
+import * as reviewMcpNs from '../../../../shared/utils/review-mcp'
+import * as reviewTextNs from '../../../../shared/utils/review-text'
+
+const { mcpServerNote } = cjs(reviewMcpNs)
+const { cleanText, shownNames, shownSummary, shownText } = cjs(reviewTextNs)
 
 type Mode =
   | { kind: 'list' }

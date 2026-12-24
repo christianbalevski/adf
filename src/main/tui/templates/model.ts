@@ -5,11 +5,17 @@
 
 import type { AgentConfig, AgentTemplate, TemplateDetail } from '../api/types'
 import type { AgentConfigSummary, AgentTemplateContents, ReviewComputeTarget } from '../../../shared/types/ipc.types'
-import { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, routesHost } from '../../../shared/utils/compute-policy'
-import { activeTargetIds } from '../../../shared/utils/compute-targets'
-import { mcpServerNote, mcpServerPlace } from '../../../shared/utils/review-mcp'
-import { cleanText, shownList, shownProse, shownSummary, shownText } from '../../../shared/utils/review-text'
+import * as computePolicyNs from '../../../shared/utils/compute-policy'
+import * as computeTargetsNs from '../../../shared/utils/compute-targets'
+import { cjs } from '../interop'
+import * as reviewMcpNs from '../../../shared/utils/review-mcp'
+import * as reviewTextNs from '../../../shared/utils/review-text'
 import type { Line, Segment } from '../views/inspect/format'
+
+const { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, routesHost } = cjs(computePolicyNs)
+const { activeTargetIds } = cjs(computeTargetsNs)
+const { mcpServerNote, mcpServerPlace } = cjs(reviewMcpNs)
+const { cleanText, shownList, shownProse, shownSummary, shownText } = cjs(reviewTextNs)
 
 // The wire types of the /templates routes live with the shared daemon client.
 export type { TemplateDetail, TemplateReview, TemplateWriteResult } from '../api/types'

@@ -5,10 +5,13 @@
 import { DaemonError, MAIN_LOOP, type AgentRef } from '../../api/types'
 import { transcriptKey, type AgentEntry, type ToastLevel } from '../../state/types'
 import type { TuiStore } from '../../state/store'
-import { cleanText, shownProse } from '../../../../shared/utils/review-text'
+import { cjs } from '../../interop'
+import * as reviewTextNs from '../../../../shared/utils/review-text'
 import { findTracked, isTrackedKey } from '../../state/tracked'
 import { agentName, describeAgent, lockedNote } from './model'
 import { refreshFleetData } from './data'
+
+const { cleanText, shownProse } = cjs(reviewTextNs)
 
 function labelOf(store: TuiStore, agentId: string): string {
   const agent = store.getState().agents[agentId]
