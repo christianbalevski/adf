@@ -155,11 +155,22 @@ describe('daemon: model changes on a running agent', () => {
     expect(res.statusCode).toBe(422)
     expect(res.json()).toMatchObject({
       code: 'saved_not_in_effect',
-      error: 'Saved, but requests still go to model-old, not anthropic/model-broken: Provider "anthropic" has no API key. Configure it in Settings → Providers. The next config save or a restart tries again.',
+      error: 'Saved, but requests still go to anthropic/model-old, not anthropic/model-broken: Provider "anthropic" has no API key. Configure it in Settings → Providers. The next config save or a restart tries again.',
       revision: runtime.getAgentConfig(ref.id).revision,
     })
     expect(runtime.getAgentConfig(ref.id).config.model.model_id).toBe('model-broken')
     expect(executor.getProvider()!.modelId).toBe('model-old')
+  })
+
+  it.each<[string, (c: AgentConfig) => AgentConfig]>([
+    ['params', c => ({ ...c, model: { ...c.model, params: [{ key: 'seed', value: '7' }] } })],
+    ['provider entry', c => ({ ...c, providers: [{ id: 'anthropic', type: 'anthropic', name: 'Anthropic', baseUrl: 'https://edited.invalid' }] })],
+  ])('a save of only the %s that cannot be built says the old settings are in use', async (_what, edit) => {
+    const { runtime, ref, server } = await daemon()
+    unbuildable.add('model-old')
+    const res = await server.inject({ method: 'PUT', url: `/agents/${ref.id}/config`, payload: edit(runtime.getAgentConfig(ref.id).config) })
+    expect(res.statusCode).toBe(422)
+    expect(res.json().error).toContain('Saved, but requests still go to anthropic/model-old with the old params and provider settings: Provider "anthropic" has no API key.')
   })
 
   it('the same unbuildable save made again builds again, keeps the old provider and succeeds, saying so', async () => {
@@ -168,7 +179,7 @@ describe('daemon: model changes on a running agent', () => {
     expect((await putModel('model-broken')).statusCode).toBeGreaterThanOrEqual(400)
     const again = await putModel('model-broken')
     expect(again.statusCode).toBe(200)
-    expect(again.json().notInEffect).toContain('Saved, but requests still go to model-old, not anthropic/model-broken')
+    expect(again.json().notInEffect).toContain('Saved, but requests still go to anthropic/model-old, not anthropic/model-broken')
     expect(built).toEqual(['model-broken', 'model-broken'])
     expect(executor.getProvider()!.modelId).toBe('model-old')
   })
@@ -225,7 +236,7 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     expect(d.runtime.getAgentConfig(d.ref.id).config.instructions).toBe('Own edit.')
     const last = toolResults.at(-1)!
     expect(last.is_error).toBe(false)
-    expect(String(last.content)).toMatch(/^Model change not in effect: requests still go to model-old, not anthropic\/model-broken: .* Updated instructions\.$/)
+    expect(String(last.content)).toMatch(/^Model change not in effect: requests still go to anthropic\/model-old, not anthropic\/model-broken: .* Updated instructions\.$/)
   })
 
   it("the agent's append to a list succeeds once and reports where requests still go", async () => {
@@ -234,7 +245,7 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     await d.chat('tag', 4)
     const last = toolResults.at(-1)!
     expect(last.is_error).toBe(false)
-    expect(String(last.content)).toMatch(/^Model change not in effect: requests still go to model-old, .* Appended to messaging\.block_list\.$/)
+    expect(String(last.content)).toMatch(/^Model change not in effect: requests still go to anthropic\/model-old, .* Appended to messaging\.block_list\.$/)
     expect(d.runtime.getAgentConfig(d.ref.id).config.messaging.block_list?.filter(t => t === 'did:key:z6MkBlockedOnce')).toEqual(['did:key:z6MkBlockedOnce'])
   })
 
@@ -244,7 +255,7 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     await d.chat('param', 4)
     const last = toolResults.at(-1)!
     expect(last.is_error).toBe(false)
-    expect(String(last.content)).toMatch(/^Model change not in effect: requests still go to model-old, .* Appended to model\.params\.$/)
+    expect(String(last.content)).toMatch(/^Model change not in effect: requests still go to anthropic\/model-old, .* Appended to model\.params\.$/)
     expect(d.runtime.getAgentConfig(d.ref.id).config.model.params?.filter(p => p.key === 'seed')).toEqual([{ key: 'seed', value: '7' }])
   })
 
@@ -254,7 +265,7 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     await d.chat('temperature', 4)
     expect(d.runtime.getAgentConfig(d.ref.id).config.model.temperature).toBe(0.3)
     const last = toolResults.at(-1)!
-    expect(String(last.content)).toMatch(/^Model change not in effect: requests still go to model-old, .* Updated model\.temperature\.$/)
+    expect(String(last.content)).toMatch(/^Model change not in effect: requests still go to anthropic\/model-old, .* Updated model\.temperature\.$/)
     expect(last.is_error).toBe(false)
   })
 
@@ -267,26 +278,26 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     await d.chat('set', 4)
     const last = toolResults.at(-1)!
     expect(last.is_error).toBe(true)
-    expect(String(last.content)).toContain(`Saved ${path}, but requests still go to model-old`)
+    expect(String(last.content)).toContain(`Saved ${path}, but requests still go to anthropic/model-old`)
   })
 
   it('setting the same unbuildable model again is an error both times', async () => {
     const d = await brokenByAgent()
     const first = toolResults.at(-1)!
     expect(first.is_error).toBe(true)
-    expect(String(first.content)).toContain('Saved model.model_id, but requests still go to model-old')
+    expect(String(first.content)).toContain('Saved model.model_id, but requests still go to anthropic/model-old')
     script = [toolUse('sys_update_config', { path: 'model.model_id', value: 'model-broken' })]
     await d.chat('again', 4)
     const again = toolResults.at(-1)!
     expect(again.is_error).toBe(true)
-    expect(String(again.content)).toContain('Saved model.model_id, but requests still go to model-old')
+    expect(String(again.content)).toContain('Saved model.model_id, but requests still go to anthropic/model-old')
   })
 
   it('a save of an unrelated field succeeds and says requests still go to model-old', async () => {
     const d = await brokenByAgent()
     const res = await put(d, c => ({ ...c, instructions: 'Unrelated edit.' }))
     expect(res.statusCode).toBe(200)
-    expect(res.json().notInEffect).toContain('Saved, but requests still go to model-old')
+    expect(res.json().notInEffect).toContain('Saved, but requests still go to anthropic/model-old')
     expect(d.runtime.getAgentConfig(d.ref.id).config.instructions).toBe('Unrelated edit.')
     expect(d.executor.getProvider()!.modelId).toBe('model-old')
   })

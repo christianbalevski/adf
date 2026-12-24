@@ -214,7 +214,7 @@ describe('a model change whose provider cannot be built', () => {
     expect(workspace.getAgentConfig().model.model_id).toBe('model-broken')
     const result = updateCalls(requests[1]).results[0]
     expect(result.is_error).toBe(true)
-    expect(result.content).toContain('Saved model.model_id, but requests still go to model-old, not anthropic/model-broken: no API key is configured for anthropic')
+    expect(result.content).toContain('Saved model.model_id, but requests still go to anthropic/model-old, not anthropic/model-broken: no API key is configured for anthropic')
   })
 })
 
@@ -234,7 +234,7 @@ describe('a failed build result with keys set', () => {
     await turn('switch', 2)
     const result = updateCalls(requests[1]).results[0]
     expect(result.is_error).toBe(true)
-    expect(String(result.content)).toContain('not nowhere/model-old: Provider "nowhere" not found')
+    expect(String(result.content)).toContain('requests still go to anthropic/model-old, not nowhere/model-old: Provider "nowhere" not found')
     expect(JSON.stringify(result)).not.toContain(appKey)
     expect(JSON.stringify(result)).not.toContain(fileKey)
     expect(JSON.stringify(result)).not.toMatch(/sk-ant-/)

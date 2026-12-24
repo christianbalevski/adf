@@ -864,7 +864,7 @@ from Fastify as `{statusCode, code, error, message}`.
 | `404` | Unknown agent (or not loaded), loop, task, file, template, ask | `not_found`, `ask_not_found`, `template_missing` |
 | `405` | Read-only settings store, operation not available | `read_only`, `not_supported` |
 | `409` | Valid, but not in the current state | `credentials_locked` (also a legacy password-locked agent), `ambiguous_agent`, `identity_not_ready`, `identity_exists`, `owner_mismatch`, `name_taken`, `secret_store_locked`, `nothing_to_unlock`, `agent_leased` (another runtime on this machine runs the file), `stale_revision` (see [Concurrency](#concurrency)), `duplicate_agent_id` (another loaded file has the same agent id), `agent_not_running` (a runtime action on an open document), `file_moving`, and `conflict` for the rest: task not pending, loop mid-turn or disabled, loops locked by the owner |
-| `422` | Accepted input, but the result could not be produced | `template_unreviewed`, `load_failed`, `saved_not_in_effect` (a config save: saved, but the provider of its new model can't be built, so requests still go to the old model) |
+| `422` | Accepted input, but the result could not be produced | `template_unreviewed`, `load_failed`, `saved_not_in_effect` (a config save, also by adding or removing an agent's provider: saved, but the provider of its new model can't be built, so requests still go to the old model) |
 | `502` | An upstream model call failed | (compaction) |
 | `503` | That service is not configured on this daemon | `unavailable` |
 | `500` | Unexpected runtime error | `internal_error` |
