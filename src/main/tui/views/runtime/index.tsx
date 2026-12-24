@@ -12,6 +12,7 @@ import { useActions, useStore, useTuiSelector } from '../../state/store'
 import { useIdentity } from '../../state/hooks'
 import { TabStrip } from '../../ui/Tabs'
 import { formatClock } from '../../ui/text'
+import { wrapLines } from '../../app/palette/help'
 import { REPORTS, meshOn, serverRunning, type ReportKind } from '../../commands/builtin/reports'
 import { openIdentity } from '../../identity/Onboarding'
 import { onboardingChoices, onboardingLines, identityBadge, IDENTITY_EXPLAINER } from '../../identity/model'
@@ -171,7 +172,7 @@ function RuntimeView({ width: paneWidth, height, focused }: ViewProps) {
     case 'compute': {
       const output = state.computeOutput
       body = output === undefined ? <ReportTab key={tab} {...props} kind={tab} />
-        : <LinesView lines={output.split('\n').map(s => plain(s))} width={width} height={bodyHeight} active={focused} emptyText="No results. Use /compute to return." />
+        : <LinesView lines={wrapLines(output.split('\n').map(s => plain(s)), width)} width={width} height={bodyHeight} active={focused} emptyText="No results. Use /compute to return." />
       break
     }
     case 'events': body = <EventsTab {...props} scope="all" filters={state.events} update={events => update({ events })} json={json} />; break

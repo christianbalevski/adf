@@ -2,7 +2,7 @@
 
 # ADF Daemon API reference
 
-Version 0.2.0 · OpenAPI 3.1.0 · 355 operations · base URL `http://127.0.0.1:7385`
+Version 0.2.0 · OpenAPI 3.1.0 · 356 operations · base URL `http://127.0.0.1:7385`
 
 Generated from [openapi.json](openapi.json) (also served by the daemon at `GET /openapi.json`). The interactive version is [api-reference.html](api-reference.html).
 
@@ -45,7 +45,7 @@ The daemon is a headless ADF runtime: it loads agents from .adf files, runs them
 - [Tracked folders](#tag-tracked-folders) (6)
 - [Runtime](#tag-runtime) (18)
 - [Network](#tag-network) (15)
-- [Compute](#tag-compute) (16)
+- [Compute](#tag-compute) (17)
 - [Admin](#tag-admin) (16)
 - [Settings](#tag-settings) (4)
 - [Fleet](#tag-fleet) (13)
@@ -12883,6 +12883,7 @@ The Podman compute environment and its containers.
 | POST | [`/compute/containers/{name}/rebuild`](#op-rebuildcomputecontainer) | Rebuild a container |
 | POST | [`/compute/execution-targets/test`](#op-testexecutiontarget) | Probe an external execution target |
 | GET | [`/compute/browser-info`](#op-getcomputebrowserinfo) | Container phase and noVNC port of an agent |
+| POST | [`/agents/{id}/compute/transfer`](#op-transferagentcomputefile) | Copy a file between an agent’s compute environments |
 | POST | [`/compute/shared/stop`](#op-stopsharedcomputecontainer) | Stop the shared container |
 | GET | [`/compute/users`](#op-getcomputeusers) | Other runtimes using containers |
 
@@ -13373,6 +13374,63 @@ Example 200 (`application/json`):
   "hostPort": 0,
   "phase": "string",
   "detail": "string"
+}
+```
+
+<a id="op-transferagentcomputefile"></a>
+
+### POST `/agents/{id}/compute/transfer`
+
+**Copy a file between an agent’s compute environments**
+
+Runs fs_transfer for the owner with the agent’s compute capabilities: both environments must be assigned to the agent and paths stay inside each environment. Accepts this computer’s token or a paired device token, like the other compute writes. A refused or failed copy answers 200 with success false.
+
+Operation `transferAgentComputeFile` · bearer token
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | string | yes | Loaded agent: its id, handle or name. |
+
+**Request body** (required): [ComputeTransferBody](#schema-computetransferbody)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `from` | string | yes | Source environment: `vfs`, `isolated`, `shared`, `host` or the alias of an external target. |
+| `to` | string | yes | Destination environment: `vfs`, `isolated`, `shared`, `host` or the alias of an external target. |
+| `path` | string | yes | File or folder, relative to the source environment. |
+| `save_as` | string |  | Destination path. Defaults to path. |
+
+```json
+{
+  "from": "vfs",
+  "to": "docker-build",
+  "path": "notes/a.md",
+  "save_as": "in/a.md"
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | [ComputeTransferResponse](#schema-computetransferresponse) | Copied, or the reason it was not |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+| 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
+| 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "success": true,
+  "transfer": {},
+  "error": "string"
 }
 ```
 
@@ -23386,6 +23444,27 @@ Only the id and the public DID; the private key stays in the daemon
 |---|---|---|---|
 | `success` | boolean | yes |  |
 | `recreated` | boolean |  |  |
+| `error` | string |  |  |
+
+<a id="schema-computetransferbody"></a>
+
+### ComputeTransferBody
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `from` | string | yes | Source environment: `vfs`, `isolated`, `shared`, `host` or the alias of an external target. |
+| `to` | string | yes | Destination environment: `vfs`, `isolated`, `shared`, `host` or the alias of an external target. |
+| `path` | string | yes | File or folder, relative to the source environment. |
+| `save_as` | string |  | Destination path. Defaults to path. |
+
+<a id="schema-computetransferresponse"></a>
+
+### ComputeTransferResponse
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `success` | boolean | yes |  |
+| `transfer` | object |  | The fs_transfer result, for example from, to, path and dest_path. |
 | `error` | string |  |  |
 
 <a id="schema-executiontargetproberesult"></a>

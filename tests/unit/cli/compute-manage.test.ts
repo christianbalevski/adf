@@ -1,0 +1,246 @@
+/** `adf compute` commands that act on one agent, one target or the runtime's setup. */
+import { describe, expect, it } from 'vitest'
+import { COMPUTE_COMMANDS, COMPUTE_HELP, formatCompute, runCompute } from '../../../src/main/cli/compute'
+import { parseTransfer } from '../../../src/main/cli/compute-paths'
+import { POLICY_DEFAULTS } from '../../../src/shared/utils/compute-policy'
+import { resolveExecutionTargetAliases } from '../../../src/shared/utils/compute-targets'
+import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
+import type { ExecutionTarget } from '../../../src/shared/types/compute.types'
+
+const endpoint = (name: string, extra: Partial<ExecutionTarget> = {}) =>
+  ({ id: 'id-' + name, name, engine: 'docker', kind: 'local-container', containerRef: name.replace(/\W/g, ''), workdir: '/w', ...extra }) as ExecutionTarget
+const agent = (id: string, name: string, extra: object = {}) => ({ id, name, workspace: 'adf-mcp', targets: ['shared'], locked: false, host: false, closed: false, ...extra })
+
+const winget = { command: 'winget install RedHat.Podman', autoRunnable: true, label: 'winget' }
+const missing = { available: false, prerequisites: [], installMethods: [{ label: 'site', url: 'https://podman.io' }, winget] }
+
+function runtime(opts: { targets?: ExecutionTarget[]; agents?: object[]; availability?: object; config?: Partial<AgentConfig>; reply?: Record<string, unknown> } = {}) {
+  const calls: Array<{ method: string; path: string; body?: unknown }> = []
+  const state = {
+    targets: opts.targets ?? [endpoint('box')],
+    config: { id: 'a1', name: 'researcher', tools: [], ...opts.config } as unknown as AgentConfig,
+  }
+  const request = async (method: string, path: string, body?: unknown): Promise<unknown> => {
+    calls.push({ method, path, body })
+    const reply = Object.entries(opts.reply ?? {}).find(([key]) => path.startsWith(key))
+    if (reply) { if (reply[1] instanceof Error) throw reply[1]; return reply[1] }
+    if (path === '/compute/setup') return { success: true, availability: opts.availability ?? missing }
+    if (path === '/compute/status') return { status: 'running', containerName: 'adf-mcp', activeAgents: 1 }
+    if (path.startsWith('/compute/users')) return { users: { 'adf-mcp': ['Studio pid 42'] } }
+    if (path.startsWith('/compute/containers')) {
+      return { containers: [{ id: 'c1', name: 'adf-mcp', scope: 'shared', managed: true, running: true, status: 'Up', state: 'running', image: 'node' }], agents: opts.agents ?? [agent('a1', 'researcher'), agent('a2', 'writer')], policy: POLICY_DEFAULTS }
+    }
+    if (path === '/compute/execution-targets/test') return { success: true, containerId: 'a'.repeat(64) }
+    if (path === '/settings/compute') {
+      if (method === 'GET') return { value: { executionTargets: structuredClone(state.targets) } }
+      state.targets = (body as { value: { executionTargets: ExecutionTarget[] } }).value.executionTargets
+      return {}
+    }
+    if (path === '/client/sessions') return { sessionId: 's1' }
+    if (path.endsWith('/documents')) return { agentId: 'a1' }
+    if (path.endsWith('/compute/transfer')) return { success: true, transfer: { dest_path: 'a.md' } }
+    if (path.includes('/config')) {
+      if (method === 'PUT') state.config = structuredClone(body as AgentConfig)
+      return { config: structuredClone(state.config), revision: 7 }
+    }
+    return {}
+  }
+  const writes = () => calls.filter(c => c.method === 'PUT' || (c.method === 'POST' && !c.path.endsWith('/test')))
+  return { calls, state, writes, run: (...args: string[]) => runCompute(args, request) }
+}
+
+describe('setup', () => {
+  it('shows the install command, runs it only with --yes, and sends exactly that command', async () => {
+    const r = runtime()
+    await expect(r.run('setup', 'install')).rejects.toThrow(/winget install RedHat\.Podman[\s\S]*--yes/)
+    expect(r.calls.map(c => c.body)).toEqual([{ step: 'check' }])
+    await expect(r.run('setup', 'install', '--yes')).resolves.toMatchObject({ command: winget.command })
+    expect(r.calls.at(-1)?.body).toEqual({ step: 'install', installCommand: winget.command })
+  })
+
+  it.each([
+    [{ ...missing, prerequisites: [{ name: 'WSL', installed: false, requiresReboot: true, installCommand: 'wsl --install' }] }, 'wsl --install'],
+    [{ ...missing, installMethods: [{ label: 'site', url: 'https://podman.io' }] }, 'https://podman.io'],
+  ])('names the manual step when ADF cannot install', async (availability, text) => {
+    const r = runtime({ availability })
+    await expect(r.run('setup', 'install', '--yes')).rejects.toThrow(text)
+    expect(r.calls).toHaveLength(1)
+  })
+
+  it('does nothing when Podman is there, and refuses an unknown step or extra words', async () => {
+    const r = runtime({ availability: { ...missing, available: true } })
+    await r.run('setup', 'install', '--yes')
+    expect(r.calls).toHaveLength(1)
+    await expect(r.run('setup', 'instal', '--yes')).rejects.toThrow('check|install')
+    await expect(r.run('setup', 'install', 'now', '--yes')).rejects.toThrow('check|install')
+    await expect(r.run('setup', 'machine_start')).rejects.toThrow('--yes')
+    expect(r.calls).toHaveLength(1)
+  })
+})
+
+describe('cp', () => {
+  const named = resolveExecutionTargetAliases([endpoint('Build box'), endpoint('twin'), endpoint('twin', { id: 'id-2' })])
+
+  it.each([
+    ['vfs:a.md', 'host:a.md', { from: 'vfs', to: 'host', path: 'a.md' }],
+    ['vfs:notes/a.md', 'shared:', { from: 'vfs', to: 'shared', path: 'notes/a.md' }],
+    ['vfs:notes/a.md', 'isolated:in/', { from: 'vfs', to: 'isolated', path: 'notes/a.md', save_as: 'in/a.md' }],
+    ['docker-build-box:a:b.txt', 'vfs:c.txt', { from: 'docker-build-box', to: 'vfs', path: 'a:b.txt', save_as: 'c.txt' }],
+    ['id-Build box:a', 'vfs:b', { from: 'docker-build-box', to: 'vfs', path: 'a', save_as: 'b' }],
+    ['Build box:a', 'vfs:b', { from: 'docker-build-box', to: 'vfs', path: 'a', save_as: 'b' }],
+  ])('%s to %s', (from, to, expected) => { expect(parseTransfer(from, to, named)).toEqual(expected) })
+
+  it.each([
+    ['C:\\Users\\me\\a.md', 'vfs:a', 'this computer'],
+    ['c:/a.md', 'vfs:a', 'this computer'],
+    ['vfs:a', '-', 'this computer'],
+    ['./a.md', 'vfs:a', 'this computer'],
+    ['/a.md', 'vfs:a', 'this computer'],
+    ['a.md', 'vfs:a', 'No environment'],
+    ['nope:a.md', 'vfs:a', 'Use vfs, isolated, shared, host, docker-build-box'],
+    ['twin:a', 'vfs:a', 'Several environments'],
+    ['vfs:', 'host:a', 'Name a file'],
+    ['vfs:a', 'vfs:b', 'two different'],
+  ])('refuses %s to %s', (from, to, message) => { expect(() => parseTransfer(from, to, named)).toThrow(message) })
+
+  it('sends the alias for one agent, found by name', async () => {
+    const r = runtime()
+    await expect(r.run('cp', 'researcher', 'box:out/a.log', 'vfs:logs/')).resolves.toEqual({ transfer: { dest_path: 'a.md' } })
+    expect(r.writes()).toEqual([{ method: 'POST', path: '/agents/a1/compute/transfer', body: { from: 'docker-box', to: 'vfs', path: 'out/a.log', save_as: 'logs/a.log' } }])
+  })
+
+  it('knows the agent’s own working directories', async () => {
+    const r = runtime({ agents: [agent('a1', 'researcher', { targets: ['id-box', 'id-box#logs:/logs'] }), agent('a2', 'writer')] })
+    await r.run('cp', 'a1', 'logs:a', 'vfs:a')
+    expect(r.writes()[0].body).toEqual({ from: 'logs', to: 'vfs', path: 'a' })
+    await expect(r.run('cp', 'a2', 'logs:a', 'vfs:a')).rejects.toThrow('No environment named logs')
+  })
+
+  it('refuses a shared agent name, a missing side and an extra one, and passes on the runtime’s refusal', async () => {
+    const r = runtime({ agents: [agent('a1', 'same'), agent('a2', 'same')], reply: { '/agents/a1/compute/transfer': { success: false, error: 'host is not allowed for this agent' } } })
+    await expect(r.run('cp', 'same', 'vfs:a', 'host:a')).rejects.toThrow('a1, a2')
+    await expect(r.run('cp', 'a1', 'vfs:a')).rejects.toThrow('cp AGENT')
+    await expect(r.run('cp', 'a1', 'vfs:a', 'host:a', 'x')).rejects.toThrow('cp AGENT')
+    expect(r.writes()).toEqual([])
+    await expect(r.run('cp', 'a1', 'vfs:a', 'host:a')).rejects.toThrow('host is not allowed')
+  })
+
+  it('opens a closed agent for the copy and closes it after a failure', async () => {
+    const r = runtime({ agents: [agent('a1', 'researcher', { closed: true, filePath: '/a.adf' })], reply: { '/agents/a1/compute/transfer': new Error('busy') } })
+    await expect(r.run('cp', 'researcher', 'vfs:a', 'host:a')).rejects.toThrow('busy')
+    expect(r.calls.slice(-4).map(c => c.method + ' ' + c.path)).toEqual([
+      'POST /client/sessions', 'POST /client/sessions/s1/documents', 'POST /agents/a1/compute/transfer', 'DELETE /client/sessions/s1'])
+  })
+})
+
+describe('edit', () => {
+  it('changes the name and keeps the ID and the alias agents use', async () => {
+    const r = runtime()
+    await r.run('edit', 'docker-box', 'name=Build server')
+    expect(r.state.targets).toEqual([{ ...endpoint('box'), name: 'Build server', alias: 'docker-box' }])
+    expect(r.calls.some(c => c.path.endsWith('/test'))).toBe(false)
+  })
+
+  it('checks a new directory, and asks when agents work there', async () => {
+    const r = runtime({ agents: [agent('a1', 'researcher', { targets: ['id-box'] })] })
+    await expect(r.run('edit', 'docker-box', 'cwd=/srv')).rejects.toThrow(/researcher from \/w to \/srv[\s\S]*--yes/)
+    expect(r.writes()).toEqual([])
+    await r.run('edit', 'docker-box', 'cwd=/srv', '--yes')
+    expect(r.state.targets[0]).toMatchObject({ id: 'id-box', workdir: '/srv' })
+    const broken = runtime({ reply: { '/compute/execution-targets/test': { success: false, error: 'no such directory' } } })
+    await expect(broken.run('edit', 'docker-box', 'cwd=/nope')).rejects.toThrow('no such directory')
+    expect(broken.writes()).toEqual([])
+  })
+
+  it.each([[[]], [['name=']], [['cwd=work']], [['containerRef=x']], [['name=a', 'name=b']]])('refuses %j', async (args) => {
+    const r = runtime()
+    await expect(r.run('edit', 'docker-box', ...args)).rejects.toThrow()
+    await expect(r.run('edit', 'nope', 'name=x')).rejects.toThrow('Choose an alias')
+    expect(r.writes()).toEqual([])
+  })
+})
+
+describe('workdir', () => {
+  const config = { compute: { enabled: false, allowed_targets: ['shared', 'id-box'], default_target: 'shared' } }
+
+  it('adds, lists and removes a directory', async () => {
+    const r = runtime({ config })
+    await r.run('workdir', 'researcher', 'add', 'docker-box', 'logs', '/var/log')
+    expect(r.state.config.compute?.allowed_targets).toEqual(['shared', 'id-box', 'id-box#logs:/var/log'])
+    await expect(r.run('workdir', 'researcher')).resolves.toMatchObject({ workdirs: [{ alias: 'logs', workdir: '/var/log' }] })
+    await expect(r.run('workdir', 'researcher', 'add', 'docker-box', 'logs', '/other')).rejects.toThrow('already in use')
+    await expect(r.run('workdir', 'researcher', 'add', 'docker-box', 'docker-box', '/other')).rejects.toThrow('already in use')
+    await expect(r.run('workdir', 'researcher', 'remove', 'log')).rejects.toThrow('Registered: logs')
+    await r.run('workdir', 'researcher', 'remove', 'logs')
+    expect(r.state.config.compute?.allowed_targets).toEqual(['shared', 'id-box'])
+  })
+
+  it('asks before it also assigns the target', async () => {
+    const r = runtime()
+    await expect(r.run('workdir', 'a1', 'add', 'docker-box', 'logs', '/logs')).rejects.toThrow('--yes')
+    expect(r.writes()).toEqual([])
+    await r.run('workdir', 'a1', 'add', 'docker-box', 'logs', '/logs', '--yes')
+    expect(r.state.config.compute?.allowed_targets).toEqual(expect.arrayContaining(['id-box', 'id-box#logs:/logs']))
+  })
+
+  it.each([
+    [['add', 'nope', 'logs', '/logs']], [['add', 'docker-box', 'Logs', '/logs']], [['add', 'docker-box', 'host', '/logs']],
+    [['add', 'docker-box', 'logs', 'logs']], [['add', 'docker-box', 'logs']], [['drop', 'logs']],
+  ])('refuses %j', async (args) => {
+    const r = runtime({ config })
+    await expect(r.run('workdir', 'a1', ...args, '--yes')).rejects.toThrow()
+    expect(r.writes()).toEqual([])
+  })
+})
+
+describe('tools', () => {
+  const tool = (name: string, extra: object = {}) => ({ name, enabled: false, visible: false, ...extra })
+
+  it('asks before it enables a tool or drops its approval, not before it restricts', async () => {
+    const r = runtime({ config: { tools: [tool('fs_read', { enabled: true }), tool('compute_exec', { restricted: true })] } as never })
+    await expect(r.run('tools', 'researcher', 'compute_exec=approval')).rejects.toThrow(/compute_exec=approval[\s\S]*--yes/)
+    await r.run('tools', 'researcher', 'compute_exec=approval', '--yes')
+    await expect(r.run('tools', 'researcher', 'compute_exec=on')).rejects.toThrow('--yes')
+    await r.run('tools', 'researcher', 'compute_exec=on', 'fs_transfer=on', '--yes')
+    expect(r.state.config.tools).toEqual([
+      tool('fs_read', { enabled: true }), { name: 'compute_exec', enabled: true, visible: true, restricted: undefined }, { name: 'fs_transfer', enabled: true, visible: true, restricted: undefined }])
+    await r.run('tools', 'researcher', 'compute_exec=approval')
+    await expect(r.run('tools', 'researcher', 'fs_transfer=off')).resolves.toMatchObject({ tools: { compute_exec: { state: 'approval' }, fs_transfer: { state: 'off' } } })
+  })
+
+  it('reads without writing, and refuses other tools, other states and a locked tool', async () => {
+    const r = runtime({ config: { tools: [tool('compute_exec', { locked: true })] } as never })
+    await expect(r.run('tools', 'a1')).resolves.toMatchObject({ tools: { compute_exec: { state: 'off', locked: true }, fs_transfer: { state: 'off' } } })
+    for (const change of ['fs_write=on', 'compute_exec=yes', 'compute_exec']) await expect(r.run('tools', 'a1', change, '--yes')).rejects.toThrow()
+    await expect(r.run('tools', 'a1', 'compute_exec=on', '--yes')).rejects.toThrow('locked')
+    expect(r.writes()).toEqual([])
+  })
+})
+
+describe('status, desktop and who uses an environment', () => {
+  it('prints the container service status', async () => {
+    await expect(runtime().run('status')).resolves.toMatchObject({ status: 'running' })
+    await expect(runtime().run('status', 'x')).rejects.toThrow('takes no name')
+  })
+
+  it('lists the agents and other runtimes on an environment', async () => {
+    const r = runtime()
+    expect(formatCompute(await r.run('list', 'adf-mcp'))).toContain('researcher, writer  also used by Studio pid 42')
+    await expect(r.run('show', 'adf-mcp')).resolves.toMatchObject({ users: ['Studio pid 42'], assigned: [{ name: 'researcher' }, { name: 'writer' }] })
+    await expect(r.run('agent', 'a1')).resolves.toMatchObject({ alsoUsedBy: { 'adf-mcp': ['writer'] } })
+    await expect(runtime({ reply: { '/compute/users': new Error('404') } }).run('list', 'adf-mcp')).resolves.toHaveLength(1)
+  })
+
+  it('prints the desktop address once there is one', async () => {
+    const agents = [agent('a1', 'researcher', { desktop: true }), agent('a2', 'writer')]
+    const ready = runtime({ agents, reply: { '/compute/browser-info': { containerName: 'adf-x', hostPort: 6081, phase: 'ready' } } })
+    await expect(ready.run('desktop', 'researcher')).resolves.toMatchObject({ url: expect.stringMatching(/^http:\/\/127\.0\.0\.1:6081\/vnc\.html/) })
+    await expect(ready.run('desktop', 'writer')).rejects.toThrow('no desktop')
+    const starting = runtime({ agents, reply: { '/compute/browser-info': { containerName: 'adf-x', hostPort: null, phase: 'absent' } } })
+    await expect(starting.run('desktop', 'a1')).resolves.toMatchObject({ url: null, phase: 'absent' })
+  })
+})
+
+it('help covers every command', () => {
+  for (const command of COMPUTE_COMMANDS.filter(c => c !== 'help')) expect(COMPUTE_HELP, command).toMatch(new RegExp('\\b' + command + '\\b'))
+})

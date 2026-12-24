@@ -315,6 +315,25 @@ describe('tokens on the remote listener (§4.4)', () => {
     expect(h.events.map(e => e.type)).toContain('device_revoked')
   })
 
+  it('a compute file copy takes the same callers as the other compute writes', async () => {
+    const h = await harness()
+    await turnOn(h)
+    const device = await addDevice(h)
+    const paired = { authorization: `Bearer ${device.token}` }
+    const copy = { from: 'vfs', to: 'shared', path: 'a.md' }
+    for (const [url, body, accepted] of [['/agents/none/compute/transfer', copy, 404], ['/compute/containers/none/rebuild', {}, 200]] as const) {
+      const inject = (headers: Record<string, string>) => h.server.inject({ method: 'POST', url, headers, payload: body })
+      expect((await inject({})).statusCode, url).toBe(401)
+      expect((await inject({ authorization: 'Bearer wrong' })).statusCode, url).toBe(401)
+      expect((await inject({ ...master, origin: 'https://example.com' })).statusCode, url).toBe(403)
+      expect((await inject(master)).statusCode, url).toBe(accepted)
+      expect((await remote(h, 'POST', url, master, body)).status, url).toBe(401)
+      expect((await remote(h, 'POST', url, paired, body)).status, url).toBe(accepted)
+    }
+    await h.server.inject({ method: 'DELETE', url: `/remote-access/devices/${device.id}`, headers: managed })
+    expect((await remote(h, 'POST', '/agents/none/compute/transfer', paired, copy)).json.code).toBe('device_revoked')
+  })
+
   it('a device session cannot claim daemon shutdown even through loopback', async () => {
     const h = await harness()
     await turnOn(h)

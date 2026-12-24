@@ -12963,6 +12963,70 @@
         }
       }
     },
+    "/agents/{id}/compute/transfer": {
+      "post": {
+        "tags": [
+          "Compute"
+        ],
+        "summary": "Copy a file between an agent’s compute environments",
+        "description": "Runs fs_transfer for the owner with the agent’s compute capabilities: both environments must be assigned to the agent and paths stay inside each environment. Accepts this computer’s token or a paired device token, like the other compute writes. A refused or failed copy answers 200 with success false.",
+        "operationId": "transferAgentComputeFile",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AgentIdPath"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ComputeTransferBody"
+              },
+              "example": {
+                "from": "vfs",
+                "to": "docker-build",
+                "path": "notes/a.md",
+                "save_as": "in/a.md"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Copied, or the reason it was not",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ComputeTransferResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/jobs/{jobId}": {
       "get": {
         "tags": [
@@ -30808,6 +30872,51 @@
           },
           "recreated": {
             "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          }
+        }
+      },
+      "ComputeTransferBody": {
+        "type": "object",
+        "required": [
+          "from",
+          "to",
+          "path"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "description": "Source environment: `vfs`, `isolated`, `shared`, `host` or the alias of an external target."
+          },
+          "to": {
+            "type": "string",
+            "description": "Destination environment: `vfs`, `isolated`, `shared`, `host` or the alias of an external target."
+          },
+          "path": {
+            "type": "string",
+            "description": "File or folder, relative to the source environment."
+          },
+          "save_as": {
+            "type": "string",
+            "description": "Destination path. Defaults to path."
+          }
+        }
+      },
+      "ComputeTransferResponse": {
+        "type": "object",
+        "required": [
+          "success"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean"
+          },
+          "transfer": {
+            "type": "object",
+            "description": "The fs_transfer result, for example from, to, path and dest_path.",
+            "additionalProperties": true
           },
           "error": {
             "type": "string"

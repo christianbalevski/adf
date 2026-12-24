@@ -1664,7 +1664,7 @@ Commands:
                                   Clear a subscription provider's tokens
                                   (claude: signs Claude Code out on that host)
   settings                       Show sanitized daemon runtime settings
-  compute [help]                 Environments, agents, inspection, targets, policy and lifecycle
+  compute [help]                 Environments, agents, file copies, targets, tools, policy and lifecycle
   network                        Show mesh and WebSocket diagnostics
   network mesh [enable|disable]  Control daemon mesh registration
   network server [start|stop|restart]
