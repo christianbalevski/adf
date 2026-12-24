@@ -299,8 +299,7 @@ export function slug(name: string): string {
  * PowerShell also ends a string at a curly quote, cmd expands %NAME%, a typed ! recalls bash history, and bash
  * halves \\ and reads a last \ as an escaped quote.
  */
-// eslint-disable-next-line no-control-regex
-const UNSAFE_TO_PASTE = /[$`"\u201c-\u201e%!\x00-\x1f\x7f]|\\\\|\\$/
+const UNSAFE_TO_PASTE = /[$`"\u201c-\u201e%!\p{Cc}]|\\\\|\\$/u
 
 /** The lines that add the agent to each app. `command` starts this program (absolute: apps opened from a desktop may not have adf on their PATH). */
 export function setupText(agentName: string, agent: string, command: string[], extra: string[] = []): string {
