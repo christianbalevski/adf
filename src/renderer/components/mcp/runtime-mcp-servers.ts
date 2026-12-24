@@ -283,12 +283,6 @@ export async function addAgentServerToRuntime(api: AdfApi, srv: McpServerConfig,
     plan = await planCopy(api, srv, opts)
   }
 
-  // Not in Settings yet, so a sign-in stored for the name is one an earlier version
-  // saved there for some agent's own server. It would replace the agents' own.
-  if (plan.reg.oauth) {
-    const cleared = await api.mcpOAuthSignOut({ name: plan.reg.name })
-    if (!cleared.success) throw new Error(`an old sign-in stored for its name could not be removed: ${cleared.error ?? 'unknown error'}`)
-  }
   await addRuntimeMcpServer(api, plan.reg, opts.bundledServers)
 
   // After the settings: a failed write leaves no value behind. Into the agent's own identity, never into settings.

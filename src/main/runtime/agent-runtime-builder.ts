@@ -931,7 +931,7 @@ export class AgentRuntimeBuilder {
         signal,
         // Don't hold a fleet startup slot during retry backoff.
         backgroundRetry: !!(initial && background),
-        ...(registration ? {} : { signInMessage: `Authorization required — the sign-in is requested when the agent calls mcp_restart("${serverName}").` }),
+        ...(registration ? {} : { signInMessage: `Authorization required — the sign-in is requested when the agent calls mcp_restart("${serverName}"), a tool that is off by default.` }),
       })
       if (signal.aborted) return stopped
       if (!tools) {
@@ -1399,6 +1399,12 @@ export class AgentRuntimeBuilder {
         raise({ server: serverName, url, authorize_url: authorizeUrl })
       },
       log: (message) => console.log(message),
+    }
+    // An earlier version also stored agents' own sign-ins under the server's name. Left there,
+    // it would replace this one once the name is in Settings (checked now: the owner may have just added it).
+    if (!appStore && !this.getMcpRegistrations().some((r) => r.name === serverName)) {
+      await this.mcpOAuthAppStore?.forServer(serverName).invalidate(url, 'all')
+        .catch((err: unknown) => log('warn', `An older sign-in stored for "${serverName}" could not be removed: ${err instanceof Error ? err.message : String(err)}`))
     }
     let flow: { authorized: boolean; error?: string }
     try {
