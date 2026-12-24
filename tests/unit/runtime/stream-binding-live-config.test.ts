@@ -152,7 +152,7 @@ function slowPodman(manager: unknown, waitsIn: PodmanStep) {
     registerAgent: step('registerAgent'),
     spawnExec: (_agentId: string, command: string) => {
       started.push(command)
-      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'pipe' })
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'pipe', windowsHide: true })
       cleanups.push(() => child.kill())
       return child
     },
