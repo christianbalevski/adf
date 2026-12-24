@@ -7,7 +7,7 @@ const http2 = require('node:http2')
 const { Duplex } = require('node:stream')
 const { execFileSync } = require('node:child_process')
 const hosts = JSON.parse(process.argv[1])
-const run = (bin, ...args) => execFileSync(bin, args, { stdio: 'ignore' })
+const run = (bin, ...args) => execFileSync(bin, args, { stdio: 'ignore', windowsHide: true })
 
 // One leaf certificate limited to the exact approved names. No issuer key,
 // trust settings or private keys are copied between the guest and its owner.
