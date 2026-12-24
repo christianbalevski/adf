@@ -414,7 +414,7 @@ npm_install({ name: "lodash" })
 
 **Limits:** 50 MB per package, 200 MB total, 50 packages max per agent.
 
-Installed packages are persisted to the agent's `code_execution.packages` config, so they survive agent restarts. Packages are installed to a shared directory on disk (`~/.adf-studio/sandbox-packages/`) — multiple agents referencing the same package share one install.
+Installed packages are persisted to the agent's `code_execution.packages` config, so they survive agent restarts. Packages are installed to a shared directory on disk (`sandbox-packages/` inside ADF Studio's [app-data folder](compute.md#host-machine)) — multiple agents referencing the same package share one install.
 
 ### npm_uninstall
 
@@ -532,7 +532,7 @@ Transfer files between the VFS (`adf_files`) and a compute environment.
 
 - `isolated`: `/workspace`
 - `shared`: `/workspace/{agentId}`
-- `host`: `workspaces/{agentId}` inside ADF Studio's app-data folder, which is `%APPDATA%\ADF Studio` on Windows, `~/Library/Application Support/ADF Studio` on macOS and `~/.config/ADF Studio` on Linux. Development builds use `adf-studio` instead of `ADF Studio`.
+- `host`: `workspaces/{agentId}` inside ADF Studio's app-data folder, which is `%APPDATA%\ADF Studio` on Windows, `~/Library/Application Support/ADF Studio` on macOS and `~/.config/ADF Studio` on Linux. Development builds, and the `adf` command on a computer without ADF Studio, use `adf-studio` instead of `ADF Studio`.
 
 The `save_as` parameter allows a different destination path than the source.
 

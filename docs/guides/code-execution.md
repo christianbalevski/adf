@@ -183,7 +183,7 @@ const pageCount = pdfDoc.countPages()
 
 ### First-Launch Install
 
-Standard library packages are installed automatically on first launch to `~/.adf-studio/sandbox-stdlib/`. During the initial install (typically 1-2 minutes), attempting to import a stdlib package throws:
+Standard library packages are installed automatically on first launch to `sandbox-stdlib/` inside ADF Studio's [app-data folder](compute.md#host-machine). During the initial install (typically 1-2 minutes), attempting to import a stdlib package throws:
 
 ```
 Module "xlsx" is not available. Standard library is still installing — try again shortly.
