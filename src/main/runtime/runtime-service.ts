@@ -497,7 +497,7 @@ const KILL_STOPPED_AUTOSTART = 'A Kill stopped this autostart. Start the agent a
 
 export class RuntimeLoopError extends Error {
   /** `details`: extra fields for the HTTP error body (e.g. `candidates`). */
-  constructor(message: string, readonly statusCode: 400 | 403 | 404 | 409 | 502 | 503, readonly code?: string, readonly details?: Record<string, unknown>) {
+  constructor(message: string, readonly statusCode: 400 | 403 | 404 | 409 | 500 | 502 | 503, readonly code?: string, readonly details?: Record<string, unknown>) {
     super(message)
     this.name = 'RuntimeLoopError'
   }
@@ -2731,7 +2731,7 @@ export class RuntimeService extends EventEmitter {
    * other current revision refuses the save with `409 stale_revision`.
    * Without it the save replaces whatever is there (last write wins).
    */
-  async setAgentConfig(agentId: string, config: AgentConfig, opts: { baseRevision?: number } = {}): Promise<{ agentId: string; success: true; config: AgentConfig; revision: number; filePath?: string; renameDeferred?: boolean; renameError?: string }> {
+  async setAgentConfig(agentId: string, config: AgentConfig, opts: { baseRevision?: number } = {}): Promise<{ agentId: string; success: true; config: AgentConfig; revision: number; filePath?: string; renameDeferred?: boolean; renameError?: string; notInEffect?: string }> {
     const target = this.requireTarget(agentId)
     this.assertBaseRevision('config', configRevision(target.workspace), opts.baseRevision, null)
     if (!target.managed) {
@@ -2774,16 +2774,16 @@ export class RuntimeService extends EventEmitter {
     // Taken before the change fans out, so its config_changed frame names this write's writer.
     const revision = configRevision(managed.agent.workspace, currentResourceWriter()).revision
     // A change of model or provider rebuilds main's provider in there too.
-    // The save is kept when that fails. Only a save that itself changed the
-    // selection rejects with the reason; any other save that retried a
-    // failing build succeeds and logs it.
+    // The save is kept when that fails: an error if this save changed the
+    // selection, else (any other change, or the same config again) a success
+    // that says so. The agent's sys_update_config names one field, so there a
+    // repeat is an error too.
     const providerError = managed.agent.applyConfigChange(config)
-    if (providerError) {
-      if (providerSelectionChanged(before, config)) throw providerError
-      console.warn(`[RuntimeService] ${config.name}: ${providerError.message}`)
-    }
-
-    return { agentId: managed.id, success: true, config, revision }
+    if (!providerError) return { agentId: managed.id, success: true, config, revision }
+    const notInEffect = `Saved, but ${providerError.message}`
+    console.warn(`[RuntimeService] ${config.name}: ${notInEffect}`)
+    if (providerSelectionChanged(before, config)) throw new RuntimeLoopError(notInEffect, 500, 'saved_not_in_effect', { revision })
+    return { agentId: managed.id, success: true, config, revision, notInEffect }
   }
 
   /**

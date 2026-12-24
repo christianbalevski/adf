@@ -214,8 +214,7 @@ describe('a model change whose provider cannot be built', () => {
     expect(workspace.getAgentConfig().model.model_id).toBe('model-broken')
     const result = updateCalls(requests[1]).results[0]
     expect(result.is_error).toBe(true)
-    expect(result.content).toContain('Saved model.model_id. Requests still go to model-old: ' +
-      'the provider for anthropic/model-broken could not be built (no API key is configured for anthropic).')
+    expect(result.content).toContain('Saved model.model_id, but requests still go to model-old, not anthropic/model-broken: no API key is configured for anthropic')
   })
 })
 
@@ -234,7 +233,7 @@ describe('a failed build result with keys set', () => {
     script = [updateConfig('model.provider', 'nowhere'), text('noted')]
     await turn('switch', 2)
     const result = updateCalls(requests[1]).results[0]
-    expect(String(result.content)).toContain('could not be built (Provider "nowhere" not found')
+    expect(String(result.content)).toContain('not nowhere/model-old: Provider "nowhere" not found')
     expect(JSON.stringify(result)).not.toContain(appKey)
     expect(JSON.stringify(result)).not.toContain(fileKey)
     expect(JSON.stringify(result)).not.toMatch(/sk-ant-/)
@@ -289,7 +288,7 @@ describe('owner saves through the choke point', () => {
     unbuildable.add('model-broken')
     const { agent, ownerSave } = await startAgent()
     const error = ownerSave(c => { c.model = { ...c.model, model_id: 'model-broken' } })
-    expect(error?.message).toContain('could not be built (no API key is configured for anthropic)')
+    expect(error?.message).toContain('not anthropic/model-broken: no API key is configured for anthropic')
     expect(agent.executor.getProvider()!.modelId).toBe('model-old')
   })
 })

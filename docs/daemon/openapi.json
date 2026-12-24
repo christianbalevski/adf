@@ -1407,7 +1407,14 @@
             "$ref": "#/components/responses/StaleRevision"
           },
           "500": {
-            "$ref": "#/components/responses/ServerError"
+            "description": "`saved_not_in_effect`: the config is saved (`revision`), but this save changed the model or its provider and the provider can't be built, so requests still go to the old model (`error` says why). Any other code: the save failed.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
           }
         }
       }
@@ -20133,6 +20140,10 @@
           "renameError": {
             "type": "string",
             "description": "Open document only: why the file did not follow the name change (saved anyway)"
+          },
+          "notInEffect": {
+            "type": "string",
+            "description": "Running agent only: saved, but requests still go to the old model because the provider of the model saved earlier can't be built; why, as a sentence"
           },
           "revision": {
             "type": "integer",

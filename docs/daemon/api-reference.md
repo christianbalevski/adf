@@ -1835,7 +1835,7 @@ Operation `setAgentConfig` · bearer token
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
 | 409 | [StaleRevisionError](#schema-stalerevisionerror) | W3-F: the resource changed since the write's base revision (`stale_revision`); nothing was written. A write to a document another runtime holds answers 409 `agent_leased` (or `file_moving` during a move) instead. |
-| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 500 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved (`revision`), but this save changed the model or its provider and the provider can't be built, so requests still go to the old model (`error` says why). Any other code: the save failed. |
 
 Example 200 (`application/json`):
 
@@ -1920,6 +1920,7 @@ Example 200 (`application/json`):
   "filePath": "string",
   "renameDeferred": true,
   "renameError": "string",
+  "notInEffect": "string",
   "revision": 0
 }
 ```
@@ -19591,6 +19592,7 @@ The agent's ADF v0.2 config (adf_config). Only the most used fields are listed; 
 | `filePath` | string |  | Open document only: the file followed a name change to this path |
 | `renameDeferred` | boolean |  | Open document only: a start is building; the file is renamed when it stops |
 | `renameError` | string |  | Open document only: why the file did not follow the name change (saved anyway) |
+| `notInEffect` | string |  | Running agent only: saved, but requests still go to the old model because the provider of the model saved earlier can't be built; why, as a sentence |
 | `revision` | integer |  | W3-F: the resource's revision (monotonic per agent and resource; never reused across daemon restarts). Pass it as `baseRevision` (or `If-Match`) on the next write. |
 
 <a id="schema-agentcontextresponse"></a>

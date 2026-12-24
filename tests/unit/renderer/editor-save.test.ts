@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { useEditorTabsStore } from '../../../src/renderer/stores/editor-tabs.store'
 import { useDocumentStore } from '../../../src/renderer/stores/document.store'
 import { useAgentStore } from '../../../src/renderer/stores/agent.store'
+import { useFailureNoticesStore } from '../../../src/renderer/stores/failure-notices.store'
 import { captureSaveBase, registerEditorFlush, resetEditorSaves, saveActiveEditorTab, saveEditorTab } from '../../../src/renderer/utils/editor-save'
 import { changeAgentConfig, confirmDiscardConflicts, type SaveAnswer } from '../../../src/renderer/utils/edit-conflict'
 import { CONFIG_RECOVERY_PATH, recoveredEditsMessage, startEditRecovery, stashUnsavedEditors, watchRecoveredEdits } from '../../../src/renderer/utils/edit-recovery'
@@ -212,6 +213,13 @@ describe('writes outside the editors', () => {
     expect(saved).toEqual({ name: 'agent-1', description: 'theirs', card: { publish_attestations: true } })
     expect(useAgentStore.getState().configRevision).toBe(12)
     expect(useAgentStore.getState().config).toEqual(saved)
+  })
+
+  it('a one-shot config change that is saved but not in effect is taken, with a notice', async () => {
+    api.getAgentConfigWithRevision = vi.fn(async () => ({ config: { name: 'agent-1' }, revision: 1 }))
+    api.setAgentConfig = vi.fn(async () => ({ success: true, revision: 2, notInEffect: 'Saved, but requests still go to model-old.' }))
+    expect(await changeAgentConfig<{ name: string }>((c) => ({ ...c, name: 'agent-2' }))).toEqual({ name: 'agent-2' })
+    expect(useFailureNoticesStore.getState().notices.map((n) => n.text)).toEqual(['Saved, but requests still go to model-old.'])
   })
 
   it('skills-state.json: written over the revision read; a refusal merges again on their version', async () => {

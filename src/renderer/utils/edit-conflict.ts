@@ -1,6 +1,7 @@
 import { useEditorTabsStore, type TabConflict } from '../stores/editor-tabs.store'
 import { useAgentStore } from '../stores/agent.store'
 import { describeWriter, type ResourceConflict, type ResourceWriter } from '../../shared/types/resource-revision.types'
+import { reportFailure } from '../stores/failure-notices.store'
 import { openApi } from './runtime-api'
 
 /**
@@ -15,7 +16,7 @@ import { openApi } from './runtime-api'
  */
 
 /** What setDocument / writeInternalFile / setAgentConfig answer (preload). */
-export type SaveAnswer = { success?: boolean; error?: string; revision?: number; conflict?: ResourceConflict } | null | undefined
+export type SaveAnswer = { success?: boolean; error?: string; revision?: number; notInEffect?: string; conflict?: ResourceConflict } | null | undefined
 
 /** What a save is based on: the revision and text of the file when the edit began. */
 export interface SaveBase {
@@ -183,6 +184,7 @@ export async function changeAgentConfig<C extends object>(change: (config: C) =>
       continue
     }
     if (saved && saved.success === false) return null
+    if (saved?.notInEffect) reportFailure(saved.notInEffect)
     const store = useAgentStore.getState()
     store.setConfig(updated as never)
     if (saved?.revision !== undefined) store.setConfigRevision(saved.revision)

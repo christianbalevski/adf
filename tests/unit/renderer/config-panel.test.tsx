@@ -135,12 +135,16 @@ describe('save status', () => {
     expect(html).toContain('Not saved: No workspace open')
     expect(html).toContain('role="alert"')
     expect(html).toContain('>Retry<')
+    const saved = renderToStaticMarkup(<SaveStatusLine status={{ kind: 'saved', notInEffect: 'Saved, but requests still go to model-old.' }} onRetry={() => {}} onDiscard={() => {}} />)
+    expect(saved).toContain('>Saved, but requests still go to model-old.<')
+    expect(saved).toContain('role="alert"')
+    expect(saved).not.toContain('<button')
     expect(renderToStaticMarkup(<SaveStatusLine status={{ kind: 'idle' }} onRetry={() => {}} onDiscard={() => {}} />)).toBe('')
   })
 
   it('takes the reason from the refusal or the error', () => {
     expect(saveFailureReason({ success: false, error: 'No workspace open' })).toBe('No workspace open')
-    expect(saveFailureReason(new Error('IPC timed out'))).toBe('IPC timed out')
+    expect(saveFailureReason('IPC timed out')).toBe('IPC timed out')
     expect(saveFailureReason({ success: false })).toBe('The save was refused')
   })
 })

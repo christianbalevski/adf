@@ -867,7 +867,7 @@ from Fastify as `{statusCode, code, error, message}`.
 | `422` | Accepted input, but the result could not be produced | `template_unreviewed`, `load_failed` |
 | `502` | An upstream model call failed | (compaction) |
 | `503` | That service is not configured on this daemon | `unavailable` |
-| `500` | Unexpected runtime error | `internal_error` |
+| `500` | Unexpected runtime error | `internal_error`, `saved_not_in_effect` (a config save: saved, but the provider of its new model can't be built, so requests still go to the old model) |
 
 ## Concurrency
 

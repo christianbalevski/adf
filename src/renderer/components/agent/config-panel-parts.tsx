@@ -153,18 +153,20 @@ export function McpStatusChip({ status }: { status: McpServerStatus | undefined 
   )
 }
 
-/** The panel header's save line: Saving…, Saved, or Not saved: reason with Retry. */
+/** The panel header's save line: Saving…, Saved, Saved but not in effect, or Not saved: reason with Retry. */
 export function SaveStatusLine({ status, onRetry, onDiscard }: { status: ConfigSaveStatus; onRetry: () => void; onDiscard: () => void }) {
   if (status.kind === 'idle') return null
   const text = saveStatusText(status)
-  if (status.kind !== 'error') {
+  if (status.kind === 'saving' || (status.kind === 'saved' && !status.notInEffect)) {
     return <span role="status" className="shrink-0 px-2 text-[10px] text-[var(--adf-ui-text-subtle)]">{text}</span>
   }
   return (
     <span role="alert" className="flex min-w-0 items-center gap-1.5 px-2 text-[10px] text-[var(--adf-ui-danger)]">
       <span className="min-w-0 truncate" title={text}>{text}</span>
-      <button type="button" onClick={onRetry} className="shrink-0 font-medium text-blue-500 hover:underline dark:text-blue-400">Retry</button>
-      <button type="button" onClick={onDiscard} className="shrink-0 text-neutral-500 hover:underline dark:text-neutral-400">Discard</button>
+      {status.kind === 'error' && <>
+        <button type="button" onClick={onRetry} className="shrink-0 font-medium text-blue-500 hover:underline dark:text-blue-400">Retry</button>
+        <button type="button" onClick={onDiscard} className="shrink-0 text-neutral-500 hover:underline dark:text-neutral-400">Discard</button>
+      </>}
     </span>
   )
 }

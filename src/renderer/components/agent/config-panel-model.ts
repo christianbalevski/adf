@@ -136,13 +136,13 @@ export function mcpStatusView(status: McpServerStatus | undefined): { label: str
 export type ConfigSaveStatus =
   | { kind: 'idle' }
   | { kind: 'saving' }
-  | { kind: 'saved' }
+  | { kind: 'saved'; notInEffect?: string }
   | { kind: 'error'; error: string }
 
 export function saveStatusText(status: ConfigSaveStatus): string {
   switch (status.kind) {
     case 'saving': return 'Saving…'
-    case 'saved': return 'Saved'
+    case 'saved': return status.notInEffect ?? 'Saved'
     case 'error': return `Not saved: ${status.error}`
     default: return ''
   }
@@ -150,7 +150,6 @@ export function saveStatusText(status: ConfigSaveStatus): string {
 
 /** The reason a refused or failed save shows. */
 export function saveFailureReason(answer: unknown): string {
-  if (answer instanceof Error) return answer.message || 'The save failed'
   if (typeof answer === 'string' && answer) return answer
   const error = (answer as { error?: unknown } | null | undefined)?.error
   return typeof error === 'string' && error ? error : 'The save was refused'

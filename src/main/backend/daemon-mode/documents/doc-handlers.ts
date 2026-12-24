@@ -230,26 +230,31 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
     }
     // W3-F: a save over a stale revision is refused (409 stale_revision) with the current config.
     const baseRevision = baseRevisionArg(opts?.baseRevision)
-    let saved: { filePath?: string; renameDeferred?: boolean; revision?: number }
+    let saved: { filePath?: string; renameDeferred?: boolean; revision?: number; notInEffect?: string }
     try {
-      saved = await client.request<{ filePath?: string; renameDeferred?: boolean; revision?: number }>('PUT', `/agents/${enc(id)}/config`, { body: config, ...(baseRevision !== undefined ? { query: { baseRevision } } : {}) })
+      saved = await client.request<typeof saved>('PUT', `/agents/${enc(id)}/config`, { body: config, ...(baseRevision !== undefined ? { query: { baseRevision } } : {}) })
     } catch (err) {
       const stale = staleRevisionOf(err)
-      if (!stale) throw err
-      const now = await client.request<{ config: AgentConfig }>('GET', `/agents/${enc(id)}/config`).catch(() => null)
-      return conflictAnswer({ resource: 'config', ...stale, config: now?.config ?? null })
+      const body = err instanceof DaemonError ? err.body as { code?: unknown; revision?: number } | null : null
+      if (stale) {
+        const now = await client.request<{ config: AgentConfig }>('GET', `/agents/${enc(id)}/config`).catch(() => null)
+        return conflictAnswer({ resource: 'config', ...stale, config: now?.config ?? null })
+      }
+      // The config is saved: the panel shows the reason, not a failed save.
+      if (body?.code !== 'saved_not_in_effect') throw err
+      saved = { revision: body.revision, notInEffect: (err as DaemonError).message }
     }
-    const revision = saved.revision
+    const { revision, notInEffect } = saved
     const filePath = ctx.session.filePath
-    if (!filePath || config.name === previous.name) return { success: true, revision }
+    if (!filePath || config.name === previous.name) return { success: true, revision, notInEffect }
     if (saved.filePath) {
       ctx.session.rekey(filePath, saved.filePath)
-      return { success: true, filePath: saved.filePath, revision }
+      return { success: true, filePath: saved.filePath, revision, notInEffect }
     }
-    if (saved.renameDeferred) return { success: true, renameDeferred: true, revision }
+    if (saved.renameDeferred) return { success: true, renameDeferred: true, revision, notInEffect }
     const info = await client.request<{ pendingName?: string }>('GET', '/files/agent', { query: { path: filePath } })
-    if (info.pendingName === config.name) return { success: true, renameDeferred: true, revision }
-    return { success: true, revision }
+    if (info.pendingName === config.name) return { success: true, renameDeferred: true, revision, notInEffect }
+    return { success: true, revision, notInEffect }
   }),
 
   // --- Chat -----------------------------------------------------------------------

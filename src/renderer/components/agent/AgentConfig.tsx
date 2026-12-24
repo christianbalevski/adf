@@ -226,6 +226,7 @@ import { AgentProvidersList, AppKeyNotice, ModelIdField, ProviderOptions, runtim
 import { useRuntime } from '../../stores/runtimes.store'
 import { runtimeWebsiteUrl } from '../../utils/runtime-website-link'
 import { openApi, openSliceRuntime, useOpenRuntime } from '../../utils/runtime-api'
+import { failureReason } from '../../stores/failure-notices.store'
 
 // The config caches, one set per runtime (utils/config-caches.ts). Re-exported: SettingsPage busts them.
 import { cachesOf, invalidateConfigCaches } from '../../utils/config-caches'
@@ -1025,11 +1026,11 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
             lastSavedSeqRef.current = Math.max(lastSavedSeqRef.current, seq)
             failedSaveRef.current = null
             // Still "Saving…" while a later edit waits for its own write.
-            if (!pendingSaveRef.current) setSaveStatus({ kind: 'saved' })
+            if (!pendingSaveRef.current) setSaveStatus({ kind: 'saved', notInEffect: res?.notInEffect })
           }
           if (refused) failSave(res)
         })
-        .catch((err) => failSave(err))
+        .catch((err) => failSave(failureReason(err)))
 
       // Refused or failed: the panel keeps the draft and says so, with Retry.
       // A re-sync from the backend here would silently drop the edit.

@@ -624,7 +624,7 @@ describe('open documents: a model change written while the agent starts', () => 
   it('a provider that builds: the running agent requests the new model', async () => {
     const { runtime, agentId, warned } = await startWithModelWrite(null)
     expect(runtime.getLoadedAgent(agentId)!.agent.executor.getProvider()!.modelId).toBe('model-new')
-    expect(warned.filter(w => w.includes('could not be built'))).toEqual([])
+    expect(warned.filter(w => w.includes('requests still go to'))).toEqual([])
   })
 
   it('a provider that cannot be built: the config is adopted, the start provider kept, and the error logged', async () => {
@@ -632,7 +632,7 @@ describe('open documents: a model change written while the agent starts', () => 
     const agent = runtime.getLoadedAgent(agentId)!.agent
     expect(agent.executor.getConfig().model.model_id).toBe('model-new')
     expect(agent.executor.getProvider()!.modelId).toBe(started)
-    expect(warned.some(w => w.includes('could not be built') && w.includes('has no API key'))).toBe(true)
+    expect(warned.some(w => w.includes('requests still go to') && w.includes('has no API key'))).toBe(true)
   })
 })
 

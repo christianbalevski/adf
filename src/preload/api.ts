@@ -86,8 +86,11 @@ export interface AdfApi {
   getAgentConfig: () => Promise<AgentConfig | null>
   /** W3-F: the config and the revision a save over it passes as `baseRevision` (null config: no file open). */
   getAgentConfigWithRevision: () => Promise<{ config: AgentConfig | null; revision?: number }>
-  /** W3-F: `baseRevision` as setDocument; a refusal's `conflict.config` is the config now. */
-  setAgentConfig: (config: unknown, opts?: { baseRevision?: number }) => Promise<{ success: boolean; revision?: number; error?: string; conflict?: ResourceConflict }>
+  /**
+   * W3-F: `baseRevision` as setDocument; a refusal's `conflict.config` is the config now.
+   * `notInEffect`: the config is saved, but the running agent still uses its old model (why, as a sentence).
+   */
+  setAgentConfig: (config: unknown, opts?: { baseRevision?: number }) => Promise<{ success: boolean; revision?: number; notInEffect?: string; error?: string; conflict?: ResourceConflict }>
   /**
    * The runtime changed the open agent's config on its own — `sys_update_config`,
    * `loop_manage` (inner loops added/removed), or any other write that goes
