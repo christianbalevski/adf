@@ -756,6 +756,7 @@ export function assembleAgent<P extends AgentProfileName>(
     // swaps main's provider on the executor, and every loop without its own
     // model override must follow it.
     getProvider: mainProvider,
+    getProviderConfig: () => providerBuiltFor,
     basePrompt: options.basePrompt ?? '',
     basePromptSource: options.basePromptSource,
     toolPrompts: options.toolPrompts ?? {},

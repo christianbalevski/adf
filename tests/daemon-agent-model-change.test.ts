@@ -284,3 +284,56 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     runs.mockRestore()
   })
 })
+
+const ownEntry = { id: 'own', type: 'openai-compatible', name: 'Own', baseUrl: 'http://own.invalid' } as never
+const innerLoop = (extra: Record<string, unknown> = {}) =>
+  ({ name: 'inner', goal: 'Work.', enabled: true, autostart: false, tools: [], ...extra }) as never
+
+describe('daemon: an inner loop whose own provider stops building', () => {
+  it('still gets every later save: a revoked tool is refused, the failure is logged once, and the provider is retried', async () => {
+    const { runtime, ref } = await daemon(c => {
+      c.providers = [ownEntry]
+      for (const t of c.tools) if (t.name === 'fs_write') Object.assign(t, { enabled: true, restricted: false })
+      c.loops = [innerLoop({ tools: ['fs_write'], model: { provider: 'own', model_id: 'loop-model' } })]
+    })
+    const agent = runtime.getLoadedAgent(ref.id)!.agent
+    const loop = agent.loopPool.getRuntime('inner')!
+    const provider = loop.executor.getProvider()
+    expect(provider!.modelId).toBe('loop-model')
+    const write = (path: string) => loop.callHandler!.handleCall('fs_write', { mode: 'write', path, content: 'x' })
+    expect(await write('before.md')).not.toHaveProperty('error')
+
+    unbuildable.add('loop-model')
+    await runtime.detachAgentProvider(ref.id, 'own')
+    const save = async (edit: (c: AgentConfig) => AgentConfig) => runtime.setAgentConfig(ref.id, edit(runtime.getAgentConfig(ref.id).config))
+    await save(c => ({ ...c, tools: c.tools.map(t => (t.name === 'fs_write' ? { ...t, enabled: false } : t)) }))
+
+    expect(await write('revoked.md')).toMatchObject({ errorCode: 'DISABLED' })
+    expect(agent.workspace.readFile('revoked.md')).toBeNull()
+    expect(loop.executor.getConfig().tools.some(t => t.name === 'fs_write' && t.enabled)).toBe(false)
+    expect(loop.executor.getProvider()).toBe(provider)
+    const failures = agent.workspace.getLogs().filter(l => l.event === 'loop_provider_failed')
+    expect(failures).toHaveLength(1)
+    expect(failures[0]).toMatchObject({ level: 'error', target: 'inner' })
+
+    unbuildable.clear()
+    await save(c => ({ ...c, description: 'Any field.' }))
+    expect(loop.executor.getProvider()).not.toBe(provider)
+    expect(loop.executor.getProvider()!.modelId).toBe('loop-model')
+  })
+})
+
+describe('daemon: a loop pinned to the model main could not switch to', () => {
+  it('moves to that model with main once it builds', async () => {
+    unbuildable.add('model-broken')
+    const { runtime, ref, executor, putModel } = await daemon(c => { c.loops = [innerLoop({ model: { provider: 'anthropic', model_id: 'loop-model' } })] })
+    const { config } = runtime.getAgentConfig(ref.id)
+    const model = { ...config.model, model_id: 'model-broken' }
+    await expect(runtime.setAgentConfig(ref.id, { ...config, model, loops: [innerLoop({ model })] })).rejects.toThrow('has no API key')
+    const loop = runtime.getLoadedAgent(ref.id)!.agent.loopPool.getRuntime('inner')!
+    unbuildable.clear()
+    expect((await putModel('model-broken')).statusCode).toBe(200)
+    expect(executor.getProvider()!.modelId).toBe('model-broken')
+    expect(loop.executor.getProvider()!.modelId).toBe('model-broken')
+  })
+})
