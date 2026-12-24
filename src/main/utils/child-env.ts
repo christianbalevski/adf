@@ -28,7 +28,7 @@ export function inheritableEnv(base: NodeJS.ProcessEnv = process.env): Record<st
   return env
 }
 
-/** Env vars that user-supplied MCP config must never override. */
+/** Env vars that no MCP config, the owner's included, may override. What an agent file may not set on the host: shared/utils/mcp-host-env.ts. */
 export const BLOCKED_ENV_VARS = new Set([
   'ELECTRON_RUN_AS_NODE',
   'NODE_OPTIONS',
@@ -43,7 +43,7 @@ export function filterBlockedEnv(env: Record<string, string>): Record<string, st
   const filtered: Record<string, string> = {}
   const blocked: string[] = []
   for (const [key, value] of Object.entries(env)) {
-    if (BLOCKED_ENV_VARS.has(key)) {
+    if (BLOCKED_ENV_VARS.has(key.toUpperCase())) {
       blocked.push(key)
     } else {
       filtered[key] = value

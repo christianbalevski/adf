@@ -137,6 +137,8 @@ export class FileSettingsStore implements ProviderSettingsStore {
     // Partial compute updates merge
     // instead of replacing wholesale, so a daemon PUT /settings/compute with a
     // partial body cannot erase hostAccessEnabled/hostApproved/executionTargets.
+    // Onto the file as it is now: a host approval removed there stays removed.
+    this.refreshFromDiskIfChanged()
     this.data[key] = mergeSettingsValue(this.data[key], key, key === 'providers' ? this.sealProviderKeys(value) : value)
     this.save([key])
   }
@@ -149,6 +151,7 @@ export class FileSettingsStore implements ProviderSettingsStore {
   }
 
   update(values: Record<string, unknown>): void {
+    this.refreshFromDiskIfChanged()
     // All or nothing: every value is checked before the vault or memory changes.
     const merged = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, mergeSettingsValue(this.data[key], key, value)]))
     if ('providers' in merged) merged.providers = this.sealProviderKeys(merged.providers)

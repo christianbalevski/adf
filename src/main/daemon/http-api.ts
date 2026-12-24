@@ -911,6 +911,7 @@ export function createDaemonHttpApi(
       if (err instanceof ProviderKeyVaultLockedError) return conflict(reply, err.message, err.code)
       throw err
     }
+    if ('compute' in patch) await runtime.stopRevokedMcpServers()
     return {
       filePath: opts.settingsStore.filePath ?? null,
       settings: redactSettings(opts.settingsStore.getAll?.() ?? null, opts.settingsStore),
@@ -951,6 +952,7 @@ export function createDaemonHttpApi(
       if (err instanceof ProviderKeyVaultLockedError) return conflict(reply, err.message, err.code)
       throw err
     }
+    if (request.params.key === 'compute') await runtime.stopRevokedMcpServers()
     const stored = isSecretSettingsKey(request.params.key)
       ? null
       : opts.settingsStore.get(request.params.key) ?? null

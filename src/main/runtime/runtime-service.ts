@@ -3733,6 +3733,11 @@ export class RuntimeService extends EventEmitter {
     return { agentId: managed.id, serverName, success: outcome.toolsDiscovered > 0 && !outcome.error, ...outcome }
   }
 
+  /** The owner's host approvals changed: stop, in every agent, the servers that ran on the host by one that is gone. */
+  async stopRevokedMcpServers(): Promise<void> {
+    await Promise.all([...this.agents.values()].map(managed => managed.agent.mcpManager?.stopRevokedServers()))
+  }
+
   getAgentLogs(agentId: string, opts: RuntimeAgentLogsOptions = {}): AdfLogEntry[] {
     const target = this.requireTarget(agentId)
     const limit = clampInteger(opts.limit ?? 50, 1, 500)

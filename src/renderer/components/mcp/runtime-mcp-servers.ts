@@ -2,6 +2,7 @@ import type { AdfApi } from '../../../preload/api'
 import type { McpServerConfig } from '../../../shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../../shared/types/ipc.types'
 import { reconcileHostApprovedRegistrations, sameExecutableIdentity } from '../../../shared/utils/mcp-config'
+import { hostApprovalWrite } from '../../../shared/utils/mcp-host-approval'
 import { usedServerPlacement, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
 import { shownText } from '../../../shared/utils/review-text'
 import { agentNameOf, reportFailure } from '../../stores/failure-notices.store'
@@ -188,6 +189,7 @@ function argsLookSecret(args: string[]): boolean {
 const pathKey = (path: string): string => (/^[a-z]:|\\/i.test(path) ? path.replace(/\\/g, '/').toLowerCase() : path)
 
 interface CopyOptions {
+  agentId: string
   compute: { enabled?: boolean; host_access?: boolean } | undefined
   isolatedWorkspace: boolean
   /** The agent's file; null for a template, which has no identity to store a value in. */
@@ -202,7 +204,7 @@ interface CopyOptions {
  * the container, where each isolated agent keeps its own: no server moves to a
  * less private place. A server that runs on the host now is refused.
  */
-async function planCopy(api: AdfApi, srv: McpServerConfig, { compute, isolatedWorkspace, filePath }: CopyOptions) {
+async function planCopy(api: AdfApi, srv: McpServerConfig, { agentId, compute, isolatedWorkspace, filePath }: CopyOptions) {
   const { files } = await api.listMcpCredentialFiles({ serverName: srv.name })
   const isOwn = (path: string): boolean => !!filePath && pathKey(path) === pathKey(filePath)
   const others = files.filter((f) => !isOwn(f.filePath))
@@ -215,10 +217,11 @@ async function planCopy(api: AdfApi, srv: McpServerConfig, { compute, isolatedWo
     hostAccessEnabled: settings.compute?.hostAccessEnabled === true,
     hostApproved: settings.compute?.hostApproved ?? [],
     hostApprovedSources: settings.compute?.hostApprovedSources,
+    hostApprovedCommands: settings.compute?.hostApprovedCommands,
     mcpOnHost: settings.compute?.mcpOnHost === true,
   }
 
-  const before = usedServerPlacement(srv, { compute }, [], runtime).runsOn
+  const before = usedServerPlacement(srv, { id: agentId, compute }, [], runtime).runsOn
   if (before === 'Host') {
     throw new Error('it runs on the host now, and the copy would run in a container. To run it on the host for every agent with this name, add it in Settings → MCP servers and set Location to Host. To copy it, first choose a container for it under MCP server location in this agent\'s Config tab.')
   }
@@ -237,7 +240,7 @@ async function planCopy(api: AdfApi, srv: McpServerConfig, { compute, isolatedWo
     if (!isHttp) notes.push(['For those agents it runs in the shared container, or in the agent\'s own container if it has one. Where their server runs on the host now, it leaves the host and may stop working.'])
   }
 
-  if (usedServerPlacement(srv, { compute }, [reg], runtime).runsOn !== before) {
+  if (usedServerPlacement(srv, { id: agentId, compute }, [reg], runtime).runsOn !== before) {
     notes.push(['For this agent it runs in the shared container now. After this it runs in the agent\'s own container, and may ask you to sign in again.'])
   }
 
@@ -315,8 +318,9 @@ export async function addRuntimeMcpServer(api: AdfApi, reg: McpServerRegistratio
   const compute = settings.compute
   const builtIn = builtInManagedServer(reg, bundledServers, compute?.hostAccessEnabled, compute?.mcpOnHost === true)
   const next = [...current, builtIn ? { ...reg, version: builtIn.version } : reg]
-  const approval = reconcileHostApprovedRegistrations(current, next, (compute?.hostApproved as string[] | undefined) ?? [], compute?.hostApprovedSources as Record<string, string> | undefined)
-  await writeOrThrow(api, { mcpServers: next, compute: { hostApproved: approval.approved, hostApprovedSources: approval.sources } })
+  const before = { hostApproved: compute?.hostApproved ?? [], hostApprovedSources: compute?.hostApprovedSources }
+  const approval = reconcileHostApprovedRegistrations(current, next, before.hostApproved, before.hostApprovedSources)
+  await writeOrThrow(api, { mcpServers: next, compute: hostApprovalWrite(before, { hostApproved: approval.approved, hostApprovedSources: approval.sources }) })
 
   if (!builtIn && reg.managed) {
     void installManagedMcpPackage(api, reg).then(async (version) => {

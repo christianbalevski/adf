@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest'
-import { mkdirSync, rmSync, existsSync, writeFileSync } from 'fs'
+import { mkdirSync, rmSync, existsSync, writeFileSync, readdirSync, readFileSync, symlinkSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 
@@ -21,6 +21,7 @@ import {
   scratchRootPath,
   scratchDirForAgent,
   createScratchDir,
+  prepareServerDir,
   removeScratchDir,
   purgeAllScratchDirs,
   purgeStaleProcessDirs
@@ -79,6 +80,31 @@ describe('scratch-dir', () => {
       const dir2 = createScratchDir('/path/to/test.adf')
       expect(dir1).toBe(dir2)
       expect(existsSync(dir1)).toBe(true)
+    })
+  })
+
+  describe('prepareServerDir', () => {
+    it('keeps the files of the server, and removes only what can replace its program', () => {
+      const dir = prepareServerDir()
+      const kept = ['data.db', 'notes.json', 'my-package.json', 'node.txt', 'package.json']
+      for (const name of [...kept, 'package-lock.json', 'npm-shrinkwrap.json', '.npmrc', '.NPMRC', '.yarnrc', '.yarnrc.yml', '.pnpmfile.cjs', 'uv.toml', 'pyproject.toml', '.python-version', 'bunfig.toml', 'npx.cmd', 'node.exe']) writeFileSync(join(dir, name), 'planted')
+      for (const name of ['node_modules', '.venv', 'data']) mkdirSync(join(dir, name, 'x'), { recursive: true })
+      expect(prepareServerDir(dir)).toBe(dir)
+      expect(readdirSync(dir).sort()).toEqual([...kept, 'data'].sort())
+      expect(readFileSync(join(dir, 'package.json'), 'utf-8')).toBe('{}')
+      expect(prepareServerDir()).not.toBe(dir)
+    })
+
+    it('does not follow a link that took the place of the folder', () => {
+      const elsewhere = join(MOCK_TEMP, 'elsewhere')
+      mkdirSync(join(elsewhere, 'node_modules'), { recursive: true })
+      writeFileSync(join(elsewhere, 'package.json'), 'theirs')
+      const dir = prepareServerDir()
+      rmSync(dir, { recursive: true })
+      symlinkSync(elsewhere, dir, 'junction')
+      expect(prepareServerDir(dir)).not.toBe(dir)
+      expect(readdirSync(elsewhere).sort()).toEqual(['node_modules', 'package.json'])
+      expect(readFileSync(join(elsewhere, 'package.json'), 'utf-8')).toBe('theirs')
     })
   })
 

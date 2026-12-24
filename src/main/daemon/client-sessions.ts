@@ -275,7 +275,7 @@ export interface ClientPushPayloads {
   /** SANDBOX_INSTALL_PROGRESS. */
   sandbox_install: ClientInstallProgress
   /** MCP_SERVER_STATUS_CHANGED. */
-  mcp_status: { name: string; status: McpServerStatus; error?: string; toolCount?: number }
+  mcp_status: { name: string; status: McpServerStatus; error?: string; hostDenied?: string; toolCount?: number }
   /** ADAPTER_STATUS_CHANGED. */
   adapter_status: { type: string; status: AdapterStatus; error?: string }
   /** COMPUTE_CONTAINER_PHASE. */
@@ -1426,7 +1426,7 @@ interface Emitter {
 }
 
 interface ManagerLike extends Emitter {
-  getServerState?(name: string): { toolCount?: number } | null
+  getServerState?(name: string): { toolCount?: number; hostDenied?: string } | null
 }
 
 /**
@@ -1532,7 +1532,8 @@ function attachLoadedAgent(sessions: ClientSessionRegistry, event: RuntimeAgentL
   const mcp = agent.mcpManager
   if (mcp) {
     const onStatus = (name: string, status: McpServerStatus, error?: string) => {
-      sessions.publishPush('mcp_status', { name, status, error, toolCount: mcp.getServerState?.(name)?.toolCount }, target())
+      const state = mcp.getServerState?.(name)
+      sessions.publishPush('mcp_status', { name, status, error, hostDenied: state?.hostDenied, toolCount: state?.toolCount }, target())
     }
     mcp.on('status-changed', onStatus)
     undo.push(() => mcp.off('status-changed', onStatus))

@@ -58,6 +58,7 @@ import type { ComputePrerequisite as Prerequisite, ContainerOverview, ExecutionT
 import { targetEndpoint, nextExecutionTargetAlias, resolveExecutionTargetAliases } from '../../../shared/utils/compute-targets'
 import { reconcileHostApprovedRegistrations, registrationSourceIdentity } from '../../../shared/utils/mcp-config'
 import { allowHostPatch } from '../../../shared/utils/mcp-host-placement'
+import { hostApprovalWrite } from '../../../shared/utils/mcp-host-approval'
 
 /**
  * Hover copy for the "Rebuild available" badge on managed containers that
@@ -1313,7 +1314,7 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
     }
     set({ enabled: true, approved: patch.hostApproved ?? prev.approved, sources: patch.hostApprovedSources ?? prev.sources })
     invalidateConfigCaches()
-    await commit({ compute: patch }, () => set(prev))
+    await commit({ compute: hostApprovalWrite(runtime, patch) }, () => set(prev))
   }
 
   /** MCP servers on the host, already accepted (the compute sheet asked): it applies only with Host access, so both go on in one write. */
@@ -1325,12 +1326,13 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
     return commit({ compute: { hostAccessEnabled: true, mcpOnHost: true } }, () => { setComputeHostAccessEnabled(prev.host); setComputeMcpOnHost(prev.mcp) })
   }
 
-  /** Host approval changes: both lists in one write, the live refs kept in step. */
+  /** Host approval changes, in one write, the live refs kept in step. */
   const saveHostApproval = (approved: string[], sources: Record<string, string>) => {
     const prev = { approved: computeHostApprovedRef.current, sources: computeHostApprovedSourcesRef.current }
     setHostApprovals(approved, sources)
     invalidateConfigCaches()
-    return commit({ compute: { hostApproved: approved, hostApprovedSources: sources } }, () => setHostApprovals(prev.approved, prev.sources))
+    const before = { hostApproved: prev.approved, hostApprovedSources: prev.sources }
+    return commit({ compute: hostApprovalWrite(before, { hostApproved: approved, hostApprovedSources: sources }) }, () => setHostApprovals(prev.approved, prev.sources))
   }
 
   const handleThemeChange = (newTheme: 'light' | 'dark' | 'system') => {
@@ -2384,7 +2386,7 @@ export function ComputeTab({
         <SettingsRow
           separator
           stacked
-          label={<>Approved servers<InfoHint tip="MCP servers allowed to run on the host for agents without host access. A server chosen to run on the host in Settings → MCP servers is added here." /></>}
+          label={<>Approved servers<InfoHint tip="MCP servers allowed to run on the host for agents without host access. A server chosen to run on the host in Settings → MCP servers is added here. An agent's own server is approved for exactly the command it had; if that changes, it needs approval again." /></>}
         >
           {computeHostApproved.length === 0 ? (
             <p className="text-[12px] text-[var(--adf-ui-text-subtle)]">None.</p>
