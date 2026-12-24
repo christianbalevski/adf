@@ -620,9 +620,8 @@ export class LoopPool implements LoopPoolApi {
         //
         // The injection then pins the session against the idle sweep until it
         // is delivered (hasPendingContextInjections). That is bounded rather
-        // than unbounded: because the row was appended above, the sweep may
-        // drop THIS injection and release anyway — a rehydrate replays the row
-        // as an ordinary user message (see sweepIdle).
+        // than unbounded: because the row was appended above, THIS injection
+        // does not stop a release (see pendingInjectionsAreReplayable).
         this.injectWithoutWake(toLoop, `loop:${fromLoop}`, blocks, seq)
         return { delivered: true, woke: false }
       }
@@ -1561,15 +1560,16 @@ export class LoopPool implements LoopPoolApi {
   }
 
   /**
-   * True when releasing this session would lose nothing that is queued.
+   * True when nothing queued needs this session kept in memory.
    *
    * A pending context injection normally pins a session open: an unkeyed
    * `loop_inject` notice exists ONLY in that queue (its loop row is audit-only
-   * and deliberately never replayed), so releasing would drop it. A row
+   * and deliberately never replayed). release() keeps the queue, but a
+   * session with such a notice stays as it is. A row
    * appended to the stream BEFORE it was queued (a `wake: false` loop_send, a
    * timer) is the exception: a rehydrate restores it as an ordinary user
-   * message, so it may be dropped, which keeps it from pinning a quiet loop's
-   * session in memory indefinitely (review m11).
+   * message, so it does not pin a quiet loop's session in memory indefinitely
+   * (review m11).
    *
    * `loop_inject` accepts any category, 'loop' included, so its
    * `[Context: ` row prefix is checked too: restoreMessages skips those rows.

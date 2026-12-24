@@ -37,6 +37,9 @@ export function contextInjectedEvent(injection: QueuedContextInjection): AgentEx
   }
 }
 
+/** One message release() dropped: its row when the row holds the same content, else the message itself. */
+type ReleasedMessage = LLMMessage | { row: number; created_at?: number }
+
 export class AgentSession implements FileRefHolder {
   private messages: LLMMessage[] = []
   private workspace: AdfWorkspace
@@ -56,8 +59,8 @@ export class AgentSession implements FileRefHolder {
   private pendingContextInjections: QueuedContextInjection[] = []
 
   /** Set by release() until the history is read back: `messages` is empty
-   *  although the stream holds rows. */
-  private released = false
+   *  although the stream holds rows. `lastRow` is the newest row at that time. */
+  private released: { history: ReleasedMessage[]; lastRow: number } | null = null
 
   /** When the in-memory history was last filled or extended (the idle sweep's clock). */
   lastUsedAt = Date.now()
@@ -80,7 +83,8 @@ export class AgentSession implements FileRefHolder {
    */
   applyFileRefChanges(changes: readonly FileRefChange[]): void {
     let changed = false
-    for (const msg of this.messages) {
+    const kept = (this.released?.history ?? []).filter((m): m is LLMMessage => !('row' in m))
+    for (const msg of [...this.messages, ...kept]) {
       if (!Array.isArray(msg.content)) continue
       const next = applyFileRefChanges(msg.content, changes)
       if (next === msg.content) continue
@@ -307,10 +311,13 @@ export class AgentSession implements FileRefHolder {
   /** Rehydrate a fresh or idle-swept session. Return the row count before
    *  context filtering and tool-pair repair, as used by manual compaction. */
   restoreFromLoop(): number {
-    const messages = this.workspace.getLoopMessages()
-    this.released = false
-    if (messages.length) this.restoreMessages(messages)
-    return messages.length
+    const rows = this.workspace.getLoopMessages()
+    const released = this.released
+    this.released = null
+    const history = released && recallReleased(released.history, released.lastRow, rows)
+    if (released && history) this.rebuild(rows.filter(r => r.seq! > released.lastRow), history)
+    else if (rows.length) this.rebuild(rows)
+    return rows.length
   }
 
   /** Bulk-replace message history (for restoring from persisted chat).
@@ -319,8 +326,8 @@ export class AgentSession implements FileRefHolder {
    *  survives a restart without replaying unkeyed one-shot notices.
    *
    *  Undelivered queued injections SURVIVE the restore. Restore is not only a
-   *  cold start: the idle sweep, the provider-error auto-repair, and the image
-   *  recovery path all rebuild a live session, and an unkeyed injection lives
+   *  cold start: the provider-error auto-repair and the image recovery path
+   *  rebuild a live session, and an unkeyed injection lives
    *  only in this queue (its loop row is audit-only and deliberately never
    *  replayed) — clearing the queue silently dropped it. Order of application:
    *  keyed rows from the loop first, then the in-memory queue, so a keyed
@@ -340,10 +347,17 @@ export class AgentSession implements FileRefHolder {
    *  - Orphaned tool_result at the start (missing preceding tool_use)
    *  - Tool_use with no result anywhere (answered with an unknown outcome) */
   restoreMessages(messages: LLMMessage[]): void {
+    this.rebuild(messages)
+  }
+
+  /** restoreMessages, or with `history` (what release() dropped, exactly as
+   *  it was) that history followed by `messages`, the rows appended since.
+   *  Such a history needs no repair: it is the live session again. */
+  private rebuild(messages: LLMMessage[], history?: LLMMessage[]): void {
     const undelivered = this.pendingContextInjections
-    this.released = false
+    this.released = null
     this.lastUsedAt = Date.now()
-    this.messages = []
+    this.messages = history ?? []
     this.pendingContextInjections = []
     let hasToolBlocks = false
     for (const message of messages) {
@@ -361,6 +375,7 @@ export class AgentSession implements FileRefHolder {
         if (injection.seq === undefined || !restored.has(injection.seq)) this.queueContextInjection(injection)
       }
     }
+    if (history) return
     if (hasToolBlocks) this.moveRowsOutOfToolPairs()
     // A plain conversation can still start with an orphaned assistant row.
     this.repairOrphanedToolResult()
@@ -534,20 +549,55 @@ export class AgentSession implements FileRefHolder {
     this.messages = this.messages.slice()
   }
 
-  /** Drop the in-memory history while the stream keeps it (the idle sweep).
-   *  The caller has checked that nothing exists only in memory. */
+  /**
+   * Drop the in-memory history while the stream keeps it (the idle sweep).
+   * restoreFromLoop() brings back the same messages in the same order, so the
+   * agent cannot tell: the rows alone do not say which notes were delivered,
+   * where, or what was changed in memory only (images removed after a provider
+   * error). A message its row does not hold stays in memory, and so does the
+   * queue. The caller has checked that no write is pending.
+   */
   release(): void {
+    const rows = new Map(this.workspace.getLoopMessages().map(row => [row.seq!, row]))
+    const history = this.messages.map((msg): ReleasedMessage => {
+      const row = msg.seq === undefined ? undefined : rows.get(msg.seq)
+      return row && row.role === msg.role && JSON.stringify(row.content) === JSON.stringify(msg.content)
+        ? { row: msg.seq!, created_at: msg.created_at }
+        : msg
+    })
+    let lastRow = 0
+    for (const seq of rows.keys()) if (seq > lastRow) lastRow = seq
+    const pending = this.pendingContextInjections
     this.reset()
-    this.released = true
+    this.pendingContextInjections = pending
+    this.released = { history, lastRow }
   }
 
   reset(): void {
-    this.released = false
+    this.released = null
     this.messages = []
     this.pendingLoopWrites = []
     this.pendingContextInjections = []
   }
 
+}
+
+/** The messages release() dropped, or null when the stream was cleared or
+ *  rewritten since (the rows are then the only truth, as after a restart). */
+function recallReleased(history: ReleasedMessage[], lastRow: number, rows: LLMMessage[]): LLMMessage[] | null {
+  const bySeq = new Map(rows.map(row => [row.seq, row]))
+  if (lastRow && !bySeq.has(lastRow)) return null
+  const out: LLMMessage[] = []
+  for (const entry of history) {
+    if (!('row' in entry)) {
+      out.push(entry)
+      continue
+    }
+    const row = bySeq.get(entry.row)
+    if (!row) return null
+    out.push({ ...row, created_at: entry.created_at })
+  }
+  return out
 }
 
 const UNKNOWN_OUTCOME = '[System: No result was recorded for this tool call. It may or may not have run. Check its effect before you retry it.]'

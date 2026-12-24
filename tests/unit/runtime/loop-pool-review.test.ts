@@ -515,9 +515,8 @@ describe('LoopPool — idle sweep and pending injections', () => {
     await pool.sendToLoop('main', 'reflector', 'no rush', false)
     expect(runtime.session.hasPendingContextInjections()).toBe(true)
 
-    // wake:false would otherwise pin this session open indefinitely. Dropping
-    // the injection is safe BECAUSE the row was appended at send time: the
-    // rehydrate replays it as an ordinary user message.
+    // wake:false would otherwise pin this session open indefinitely. The row
+    // was appended at send time, so even a restart replays it.
     expect(pool.sweepIdle(0, 0)).toBe(1)
     expect(runtime.session.getMessages()).toHaveLength(0)
     expect(ws.forLoop('reflector').getLoop()
