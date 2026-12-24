@@ -11,10 +11,13 @@
  * - Connection registry: track all connections by agent
  */
 
+import { isDeepStrictEqual } from 'node:util'
+import { permits, type Scope } from '../runtime/scope-resolver'
 import WebSocket from 'ws'
 import { randomBytes } from 'crypto'
 import { nanoid } from 'nanoid'
 import type {
+  AgentConfig,
   WsConnectionConfig,
   WsLambdaEvent,
   WsConnectionInfo,
@@ -66,6 +69,8 @@ export interface WsManagerDelegate {
 interface ManagedConnection {
   id: string
   agentFilePath: string
+  /** Inbound: the remote's scope at upgrade, as the visibility check classified it. */
+  scope?: Scope
   /**
    * Agent id captured at connect time. Used to attribute umbilical lifecycle
    * events (ws.opened/ws.closed) to the owning agent. Captured up front because
@@ -97,6 +102,12 @@ interface ManagedConnection {
   connectedAt: number
   lastMessageAt: number
   closed: boolean
+  /** Terminates a refused peer's socket when it does not answer our close frame. */
+  closeTimer?: ReturnType<typeof setTimeout>
+  /** Inbound: the serving.api path this connection was accepted on. */
+  routePath?: string
+  /** Ends the raw stream binding as soon as this side closes. */
+  endRawBinding?: (reason: string) => void
   identityVerified: boolean
   authTimeout?: ReturnType<typeof setTimeout>
   highWaterMarkBytes: number
@@ -167,6 +178,8 @@ const DEFAULT_KEEPALIVE_MS = 30_000
 const DEFAULT_RECONNECT_DELAY_MS = 5_000
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000
 const PONG_TIMEOUT_MS = 10_000
+/** How long a refused peer gets to answer our close frame before its socket is terminated. */
+const REFUSED_CLOSE_GRACE_MS = 2_000
 const MAX_RECONNECT_ATTEMPTS = 5
 /**
  * TTL for the transpiled-lambda cache. The workspace file-change callback is a
@@ -187,6 +200,13 @@ export class WsConnectionManager {
   private streamBoundConnections = new Set<string>()
   /** key = reconnectKey(agentFilePath, configId) → at most one pending timer. */
   private reconnectStates = new Map<string, ReconnectState>()
+  /**
+   * When reconnecting was last called off, for one config (reconnectKey) or a
+   * whole agent (its file path). A connection from before that must not
+   * reconnect, however late its close event arrives. See stopMark.
+   */
+  private reconnectStops = new Map<string, number>()
+  private stopCount = 0
   /** key = `${agentFilePath}\u0000${lambdaFilePath}` → transpiled source + expiry. */
   private lambdaSourceCache = new Map<string, { code: string; expiresAt: number }>()
   private delegate: WsManagerDelegate
@@ -211,7 +231,9 @@ export class WsConnectionManager {
   // ===========================================================================
 
   registerAgent(agentFilePath: string, configs: WsConnectionConfig[]): void {
-    this.agentState.set(agentFilePath, { configs })
+    // The manager's own copy: upsertConfig adds runtime entries (also
+    // persist: false ones) that must never appear in the caller's config.
+    this.agentState.set(agentFilePath, { configs: structuredClone(configs) })
     if (!this.agentConnections.has(agentFilePath)) {
       this.agentConnections.set(agentFilePath, new Set())
     }
@@ -242,10 +264,62 @@ export class WsConnectionManager {
     else state.configs.push(config)
   }
 
+  /**
+   * The saved list changed from `previous` (last applied) to `next`, by id: a
+   * removed, disabled or edited entry closes (also an attempt in flight) and
+   * loses its pending reconnect; an added, enabled or edited one connects,
+   * replacing a ws_connect connection of the same id. Untouched entries and
+   * inbound connections are left alone.
+   */
+  applyConfigs(agentFilePath: string, previous: WsConnectionConfig[], next: WsConnectionConfig[]): void {
+    let state = this.agentState.get(agentFilePath)
+    if (!state) this.agentState.set(agentFilePath, state = { configs: [] })
+    const before = new Map(previous.map(c => [c.id, c]))
+    const after = new Map(next.map(c => [c.id, c]))
+    for (const [id, old] of before) {
+      const cur = after.get(id)
+      if (cur && isDeepStrictEqual(old, cur)) continue
+      this.disconnectByConfigId(agentFilePath, id, 1000, 'Config changed')
+      if (!cur) state.configs = state.configs.filter(c => c.id !== id)
+    }
+    for (const [id, cur] of after) {
+      const old = before.get(id)
+      if (old && isDeepStrictEqual(old, cur)) continue
+      const entry = structuredClone(cur)
+      if (!old) this.disconnectByConfigId(agentFilePath, id, 1000, 'Config changed')
+      this.upsertConfig(agentFilePath, entry)
+      if (entry.enabled) {
+        this.connectOutbound(agentFilePath, entry).catch(err => {
+          console.error(`[WS] Failed to connect outbound ${cur.id} for ${agentFilePath}:`, err)
+        })
+      }
+    }
+  }
+
+  /**
+   * Close the agent's inbound connections that `config` would not accept now:
+   * the remote's scope is no longer permitted, the WS route is gone, or a
+   * signature is required and the peer never gave one.
+   */
+  closeInboundRefused(agentFilePath: string, config: Pick<AgentConfig, 'messaging' | 'serving' | 'security'>): void {
+    const visibility = config.messaging?.visibility ?? 'localhost'
+    const paths = new Set((config.serving?.api ?? []).filter(r => r.method === 'WS').map(r => r.path))
+    for (const connId of [...(this.agentConnections.get(agentFilePath) ?? [])]) {
+      const conn = this.connections.get(connId)
+      if (conn?.direction !== 'inbound') continue
+      const refusal = conn.scope && !permits(visibility, conn.scope) ? 'Visibility changed'
+        : conn.routePath !== undefined && !paths.has(conn.routePath) ? 'Route removed'
+          // One still authenticating is held to the signature already.
+          : config.security?.require_signature && conn.authenticated && !conn.identityVerified ? 'Signature required'
+            : null
+      if (refusal) this.closeConnection(connId, 1008, refusal, REFUSED_CLOSE_GRACE_MS)
+    }
+  }
+
   unregisterAgent(agentFilePath: string): void {
     // Cancel pending reconnects first — otherwise a timer that fires between
     // the closes below and the agentState delete would re-open a connection.
-    this.clearAllReconnectStates(agentFilePath)
+    this.stopAgentReconnects(agentFilePath)
 
     const connIds = this.agentConnections.get(agentFilePath)
     if (connIds) {
@@ -315,6 +389,7 @@ export class WsConnectionManager {
     }
 
     const connectionId = nanoid(10)
+    const stopMark = this.stopMark(agentFilePath, config.id)
 
     return new Promise<{ connection_id?: string; error?: string }>((resolve) => {
       let resolved = false
@@ -366,7 +441,7 @@ export class WsConnectionManager {
         if (!resolved) { resolved = true; resolve({ error: `Connect timeout after ${connectTimeoutMs}ms` }) }
 
         if (config.auto_reconnect !== false) {
-          this.scheduleReconnect(agentFilePath, config, conn.reconnectAttempts)
+          this.scheduleReconnect(agentFilePath, config, conn.reconnectAttempts, stopMark)
         }
       }, connectTimeoutMs)
 
@@ -401,6 +476,11 @@ export class WsConnectionManager {
             this.closeConnection(connectionId, 4001, 'Auth failed')
             return
           }
+          // Closed by this side while the peer was answering.
+          if (conn.closed) {
+            if (!resolved) { resolved = true; resolve({ error: 'Connection closed during authentication' }) }
+            return
+          }
         } else {
           conn.authenticated = true
           conn.reconnectAttempts = 0
@@ -418,6 +498,8 @@ export class WsConnectionManager {
       })
 
       socket.on('message', (data: Buffer | string, isBinary?: boolean) => {
+        // The peer can keep sending until it answers our close frame.
+        if (conn.closed) return
         conn.lastMessageAt = Date.now()
 
         // Auth messages are handled in runClientAuth/runServerAuth
@@ -490,9 +572,10 @@ export class WsConnectionManager {
 
         if (!resolved) { resolved = true; resolve({ error: `Connection closed: ${code} ${reasonStr}` }) }
 
-        // Schedule reconnect for unexpected close
+        // Schedule reconnect for unexpected close (scheduleReconnect drops
+        // it when this side called it off: the code is the peer's to choose).
         if (code !== 1000 && code !== 1001 && config.auto_reconnect !== false) {
-          this.scheduleReconnect(agentFilePath, config, conn.reconnectAttempts)
+          this.scheduleReconnect(agentFilePath, config, conn.reconnectAttempts, stopMark)
         }
       })
 
@@ -528,7 +611,7 @@ export class WsConnectionManager {
     agentFilePath: string,
     socket: WebSocket,
     route: ServingApiRoute,
-    requestMeta?: { url_params?: Record<string, string>; headers?: Record<string, string> }
+    requestMeta?: { url_params?: Record<string, string>; headers?: Record<string, string>; scope?: Scope }
   ): void {
     const connectionId = nanoid(10)
     const conn: ManagedConnection = {
@@ -539,6 +622,7 @@ export class WsConnectionManager {
       direction: 'inbound',
       authenticated: false,
       lambdaRef: route.lambda,
+      routePath: route.path,
       keepaliveIntervalMs: DEFAULT_KEEPALIVE_MS,
       pongReceived: true,
       reconnectAttempts: 0,
@@ -548,7 +632,8 @@ export class WsConnectionManager {
       identityVerified: false,
       highWaterMarkBytes: route.high_water_mark_bytes ?? DEFAULT_HIGH_WATER_MARK_BYTES,
       urlParams: requestMeta?.url_params,
-      headers: requestMeta?.headers
+      headers: requestMeta?.headers,
+      scope: requestMeta?.scope
     }
 
     this.connections.set(connectionId, conn)
@@ -617,6 +702,7 @@ export class WsConnectionManager {
       const pendingMessages: string[] = []
 
       const authHandler = (data: Buffer | string) => {
+        if (conn.closed) return
         const text = typeof data === 'string' ? data : data.toString('utf-8')
         try {
           const msg = JSON.parse(text)
@@ -770,22 +856,21 @@ export class WsConnectionManager {
   }
 
   disconnect(connectionId: string, code?: number, reason?: string): void {
-    // A user ws_disconnect is a deliberate, permanent teardown: cancel any
-    // pending reconnect for this connection's config first, so closeConnection
-    // (which terminates a still-CONNECTING socket) cannot leave a reconnect
-    // armed and nothing re-opens what the user just closed.
+    // A user ws_disconnect is a deliberate, permanent teardown: call off
+    // reconnecting for this connection's config first, so nothing re-opens
+    // what the user just closed.
     const conn = this.connections.get(connectionId)
-    if (conn?.configId) this.clearReconnectState(conn.agentFilePath, conn.configId)
+    if (conn?.configId) this.stopReconnects(conn.agentFilePath, conn.configId)
     this.closeConnection(connectionId, code ?? 1000, reason)
   }
 
   /**
    * Close every live connection an agent holds for a configured connection id.
-   * Returns the number closed. Also cancels any pending reconnect for that
-   * config — a deliberate disconnect should stay disconnected.
+   * Returns the number closed. Also calls off reconnecting for that config:
+   * a deliberate disconnect should stay disconnected.
    */
   disconnectByConfigId(agentFilePath: string, configId: string, code?: number, reason?: string): number {
-    this.clearReconnectState(agentFilePath, configId)
+    this.stopReconnects(agentFilePath, configId)
 
     const connIds = this.agentConnections.get(agentFilePath)
     if (!connIds) return 0
@@ -812,14 +897,22 @@ export class WsConnectionManager {
     this.streamBoundConnections.add(connectionId)
 
     const messageHandler = (data: Buffer | string) => {
+      if (conn.closed) return
       const bytes = typeof data === 'string' ? Buffer.from(data, 'utf-8') : Buffer.from(data)
       void Promise.resolve(callbacks.onData(bytes)).catch((err) => {
         void Promise.resolve(callbacks.onError(err instanceof Error ? err : new Error(String(err))))
       })
     }
-    const closeHandler = (code: number, reason: Buffer) => {
+    let ended = false
+    const end = (reason: string) => {
+      if (ended) return
+      ended = true
       this.streamBoundConnections.delete(connectionId)
-      void Promise.resolve(callbacks.onClose(`${code}${reason.length > 0 ? `:${reason.toString('utf-8')}` : ''}`))
+      void Promise.resolve(callbacks.onClose(reason))
+    }
+    conn.endRawBinding = end
+    const closeHandler = (code: number, reason: Buffer) => {
+      end(`${code}${reason.length > 0 ? `:${reason.toString('utf-8')}` : ''}`)
     }
     const errorHandler = (err: Error) => {
       void Promise.resolve(callbacks.onError(err))
@@ -834,6 +927,7 @@ export class WsConnectionManager {
       if (detached) return
       detached = true
       this.streamBoundConnections.delete(connectionId)
+      if (conn.endRawBinding === end) conn.endRawBinding = undefined
       conn.socket.removeListener('message', messageHandler)
       conn.socket.removeListener('close', closeHandler)
       conn.socket.removeListener('error', errorHandler)
@@ -1379,14 +1473,33 @@ export class WsConnectionManager {
     this.reconnectStates.delete(key)
   }
 
-  /** Cancel every pending reconnect belonging to an agent. */
-  private clearAllReconnectStates(agentFilePath: string): void {
+  /** Call off reconnecting for one config, also for connections still closing. */
+  private stopReconnects(agentFilePath: string, configId: string): void {
+    this.clearReconnectState(agentFilePath, configId)
+    this.reconnectStops.set(WsConnectionManager.reconnectKey(agentFilePath, configId), ++this.stopCount)
+  }
+
+  /** The last time reconnecting was called off for a config, or for its whole agent. */
+  private stopMark(agentFilePath: string, configId: string): number {
+    return Math.max(
+      this.reconnectStops.get(agentFilePath) ?? 0,
+      this.reconnectStops.get(WsConnectionManager.reconnectKey(agentFilePath, configId)) ?? 0,
+    )
+  }
+
+  /** Call off every reconnect belonging to an agent. */
+  private stopAgentReconnects(agentFilePath: string): void {
     const prefix = `${agentFilePath}\u0000`
     for (const [key, state] of this.reconnectStates) {
       if (!key.startsWith(prefix)) continue
       clearTimeout(state.timer)
       this.reconnectStates.delete(key)
     }
+    // One mark for the whole agent replaces those of its configs.
+    for (const key of this.reconnectStops.keys()) {
+      if (key.startsWith(prefix)) this.reconnectStops.delete(key)
+    }
+    this.reconnectStops.set(agentFilePath, ++this.stopCount)
   }
 
   /** Pending reconnect attempt number for a config, or 0 if none. Test seam. */
@@ -1402,9 +1515,13 @@ export class WsConnectionManager {
    * cancels and replaces any timer already pending for the same key. That, plus
    * clearing on successful connect / disconnect / unregister, is what keeps the
    * invariant of at most one pending timer per config.
+   *
+   * `stopMark` is the config's mark when the failed connection was started: a
+   * disconnect, an edit or a removal since then has called this off.
    */
-  private scheduleReconnect(agentFilePath: string, config: WsConnectionConfig, previousAttempts: number): void {
+  private scheduleReconnect(agentFilePath: string, config: WsConnectionConfig, previousAttempts: number, stopMark = this.stopMark(agentFilePath, config.id)): void {
     if (config.auto_reconnect === false) return
+    if (this.stopMark(agentFilePath, config.id) !== stopMark) return
 
     // Check agent is still registered
     if (!this.agentState.has(agentFilePath)) {
@@ -1460,7 +1577,7 @@ export class WsConnectionManager {
       if (result.error) {
         console.warn(`[WS] Reconnect attempt ${attempt} failed for ${config.id}: ${result.error}`)
         // reconnectAttempts is tracked on the new connection; schedule next from here
-        this.scheduleReconnect(agentFilePath, config, attempt)
+        this.scheduleReconnect(agentFilePath, config, attempt, stopMark)
       }
     }, delay)
 
@@ -1489,7 +1606,8 @@ export class WsConnectionManager {
     this.connections.delete(connectionId)
   }
 
-  private closeConnection(connectionId: string, code?: number, reason?: string): void {
+  /** `terminateAfterMs`: do not leave it to ws's own 30 s wait for the peer's close frame. */
+  private closeConnection(connectionId: string, code?: number, reason?: string, terminateAfterMs?: number): void {
     const conn = this.connections.get(connectionId)
     if (!conn) return
 
@@ -1515,9 +1633,17 @@ export class WsConnectionManager {
       swallowLateSocketErrors(conn.socket)
     } else if (conn.socket.readyState === WebSocket.OPEN) {
       try { conn.socket.close(code ?? 1000, reason) } catch { /* best-effort */ }
+      if (terminateAfterMs !== undefined) {
+        conn.closeTimer = setTimeout(() => {
+          try { conn.socket.terminate() } catch { /* best-effort */ }
+        }, terminateAfterMs)
+        conn.closeTimer.unref?.()
+      }
     }
 
     this.removeConnection(connectionId)
+    // Last: the stream's end calls back into disconnect() for this connection.
+    conn.endRawBinding?.(`${code ?? 1000}${reason ? `:${reason}` : ''}`)
   }
 
   /**
@@ -1529,6 +1655,7 @@ export class WsConnectionManager {
     if (conn.pongTimer) { clearTimeout(conn.pongTimer); conn.pongTimer = undefined }
     if (conn.connectTimer) { clearTimeout(conn.connectTimer); conn.connectTimer = undefined }
     if (conn.authTimeout) { clearTimeout(conn.authTimeout); conn.authTimeout = undefined }
+    if (conn.closeTimer) { clearTimeout(conn.closeTimer); conn.closeTimer = undefined }
   }
 }
 

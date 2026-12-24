@@ -419,6 +419,18 @@ export function reconcileHostApprovedRegistrations(
   return { approved: result, sources }
 }
 
+/**
+ * The server a tool name (`mcp_<server>_<tool>`) belongs to. Names can prefix
+ * each other (`mcp_git_hub_x` fits `git` and `git_hub`): the longest owns it.
+ */
+export function mcpToolServer(toolName: string, servers: readonly { name: string }[]): string | undefined {
+  let owner: string | undefined
+  for (const { name } of servers) {
+    if (toolName.startsWith(`mcp_${name}_`) && name.length > (owner?.length ?? -1)) owner = name
+  }
+  return owner
+}
+
 /** Sealed OAuth token store purpose — `mcp:<name>:oauth`. */
 const MCP_OAUTH_PURPOSE_RE = /^mcp:[^:]+:oauth$/
 /** Credential-file purposes — `mcp:<name>:file:<declared path>`. */

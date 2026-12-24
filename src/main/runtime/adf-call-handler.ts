@@ -54,8 +54,8 @@ export interface AdfCallHandlerOptions {
   workspace: AdfWorkspace
   config: AgentConfig
   provider: LLMProvider
-  /** Factory to create a provider for a different model config (model_invoke's `model` param, a loop's `model` override). */
-  createProviderForModel?: (model: ModelConfig) => LLMProvider
+  /** The host's provider for a config (model_invoke's `model` param, a loop's `model` override): called with this handler's live config and the model. */
+  createProvider?: (config: AgentConfig) => LLMProvider
   /** Resolve an identity value from adf_identity (respects code_access flag). Never falls back to app-level settings. */
   resolveIdentity?: (purpose: string) => string | null
   /** This agent's Ed25519 signing key (PKCS8 DER) for attestation_issue. Handles envelope/password decryption. */
@@ -76,8 +76,9 @@ export class AdfCallHandler {
   private toolRegistry: ToolRegistry
   private workspace: AdfWorkspace
   private config: AgentConfig
-  private provider: LLMProvider
-  private createProviderForModel?: (model: ModelConfig) => LLMProvider
+  /** The provider of the executor this handler serves (model_invoke's default). */
+  private providerSource: () => LLMProvider
+  private createProvider?: (config: AgentConfig) => LLMProvider
   private resolveIdentity?: (purpose: string) => string | null
   private getSigningKey?: () => Buffer | null
   // Bound by assembleAgent after it creates/restores the active session.
@@ -134,14 +135,20 @@ export class AdfCallHandler {
     this.toolRegistry = options.toolRegistry
     this.workspace = options.workspace
     this.config = options.config
-    this.provider = options.provider
-    this.createProviderForModel = options.createProviderForModel
+    this.providerSource = () => options.provider
+    this.createProvider = options.createProvider
     this.resolveIdentity = options.resolveIdentity
     this.getSigningKey = options.getSigningKey
   }
 
   updateConfig(config: AgentConfig): void {
     this.config = config
+  }
+
+  /** Read the provider live from the executor this handler serves, so a
+   *  model change on that executor reaches model_invoke too. */
+  followProvider(source: () => LLMProvider): void {
+    this.providerSource = source
   }
 
   /**
@@ -160,8 +167,8 @@ export class AdfCallHandler {
       toolRegistry: toolRegistry ?? this.toolRegistry,
       workspace,
       config,
-      provider: this.provider,
-      createProviderForModel: this.createProviderForModel,
+      provider: this.providerSource(),
+      createProvider: this.createProvider,
       resolveIdentity: this.resolveIdentity,
       getSigningKey: this.getSigningKey,
     })
@@ -176,7 +183,8 @@ export class AdfCallHandler {
     // A factory failure (unknown provider id, missing credentials) propagates:
     // the caller decides whether to fall back, and must not do so silently
     // when the override names a different provider than the host's.
-    return this.createProviderForModel?.(model) ?? null
+    // The live config, so an owner's edit of a provider entry reaches it.
+    return this.createProvider?.({ ...this.config, model }) ?? null
   }
 
   /** Bind the live conversation session used for boundary-safe loop injection. */
@@ -596,16 +604,16 @@ export class AdfCallHandler {
     })
 
     // Resolve provider — use override model if specified and different from config
-    let provider = this.provider
+    let provider = this.providerSource()
     if (input.model && input.model !== this.config.model.model_id) {
-      if (!this.createProviderForModel) {
+      if (!this.createProvider) {
         return {
-          error: 'Model override is not available — createProviderForModel callback not configured',
+          error: 'Model override is not available — no provider factory configured',
           errorCode: 'MODEL_ERROR'
         }
       }
       try {
-        provider = this.createProviderForModel({ ...this.config.model, model_id: input.model })
+        provider = this.providerForModel({ ...this.config.model, model_id: input.model })!
       } catch (err) {
         return {
           error: `Failed to create provider for model "${input.model}": ${err instanceof Error ? err.message : String(err)}`,

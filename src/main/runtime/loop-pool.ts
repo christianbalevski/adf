@@ -33,6 +33,7 @@ import {
   type ChatEventData,
 } from '../../shared/types/adf-event.types'
 import type { LLMProvider } from '../providers/provider.interface'
+import { providerSelectionChanged } from '../providers/provider-selection'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { ToolRegistry } from '../tools/tool-registry'
 import type { McpClientManager } from '../services/mcp-client-manager'
@@ -96,6 +97,11 @@ export interface LoopPoolDeps {
    * through the call handler's provider factory when the host wired one.
    */
   getProvider: () => LLMProvider
+  /**
+   * The config main's provider was built for. It differs from `getHostConfig()`
+   * while a saved model change could not be built. Absent: the host config.
+   */
+  getProviderConfig?: () => AgentConfig
   basePrompt: string
   /** Main's live app system prompt source: loops follow an edit as main does. */
   basePromptSource?: () => unknown
@@ -196,6 +202,11 @@ export class LoopRuntime {
   readonly name: string
   config: LoopConfig
   derived: AgentConfig
+  /** The derived config this loop's provider was built for (a model override
+   *  only). Null: it runs main's provider, or its own is still to be built. */
+  providerBuiltFor: AgentConfig | null = null
+  /** The last failed provider build, logged once until it changes or succeeds. */
+  providerError: string | null = null
   readonly workspace: AdfWorkspace
   readonly session: AgentSession
   readonly executor: AgentExecutor
@@ -1215,13 +1226,8 @@ export class LoopPool implements LoopPoolApi {
   private rederive(host: AgentConfig, runtime: LoopRuntime): void {
     try {
       const derived = deriveLoopConfig(host, runtime.config)
-      const modelChanged =
-        derived.model?.model_id !== runtime.derived.model?.model_id ||
-        derived.model?.provider !== runtime.derived.model?.provider
+      this.syncProvider(runtime, derived)
       runtime.derived = derived
-      // A changed model override needs a provider for the new id/provider, or the
-      // loop would keep calling the old model while its config claims otherwise.
-      if (modelChanged) runtime.executor.updateProvider(this.providerFor(derived, runtime.name))
       // The DERIVED config, never the raw host config: handing a loop
       // executor the host config is total attenuation loss (review D6b).
       runtime.executor.updateConfig(derived)
@@ -1229,6 +1235,56 @@ export class LoopPool implements LoopPoolApi {
       this.syncLoopRegistry(runtime)
     } catch (error) {
       console.error(`[LoopPool] Failed to re-derive loop "${runtime.name}":`, error)
+    }
+  }
+
+  /**
+   * Put a loop on the provider its derived config selects. Never throws: a
+   * provider that cannot be built must not hold back the rest of the config
+   * (a revoked tool above all). The loop then keeps the provider it has, the
+   * failure is logged, and the next config change tries again.
+   */
+  private syncProvider(runtime: LoopRuntime, derived: AgentConfig): void {
+    const use = (provider: LLMProvider): void => {
+      if (runtime.executor.getProvider() !== provider) runtime.executor.updateProvider(provider)
+    }
+    // No model override: the loop runs main's provider, whatever it held.
+    if (!runtime.config.model) {
+      use(this.deps.getProvider())
+      runtime.providerBuiltFor = null
+      runtime.providerError = null
+      return
+    }
+    // An override (even main's own model): a new provider only on main's
+    // rule (providerSelectionChanged), so it keeps its instance when main moves.
+    if (runtime.providerBuiltFor && !providerSelectionChanged(runtime.providerBuiltFor, derived)) return
+    try {
+      const { provider, settled } = this.providerFor(derived, runtime.name)
+      use(provider)
+      runtime.providerBuiltFor = settled ? derived : null
+      runtime.providerError = null
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      runtime.providerBuiltFor = null
+      if (runtime.providerError === message) return
+      runtime.providerError = message
+      const current = runtime.executor.getProvider()?.modelId ?? 'its old model'
+      console.error(`[LoopPool] ${message}`)
+      this.logLoop('error', 'loop_provider_failed', runtime.name, `${message} Its requests still go to ${current}.`)
+    }
+  }
+
+  /**
+   * Main's provider was replaced outside a config change (its key was
+   * unlocked): inheriting loops take the new one, and a loop with its own
+   * provider gets a new one when `stale` says its current one is unusable.
+   */
+  refreshProviders(stale: (provider: LLMProvider) => boolean): void {
+    if (this.disposed) return
+    for (const runtime of this.runtimes.values()) {
+      const current = runtime.executor.getProvider()
+      if (current && stale(current)) runtime.providerBuiltFor = null
+      this.syncProvider(runtime, runtime.derived)
     }
   }
 
@@ -1255,7 +1311,7 @@ export class LoopPool implements LoopPoolApi {
 
       const callHandler = this.deps.adfCallHandler?.forLoop(workspace, derived, registry) ?? null
 
-      const provider = this.providerFor(derived, loop.name)
+      const { provider, settled } = this.providerFor(derived, loop.name)
       // The root config can gain pre_llm_hook after this side-loop runtime
       // exists. Keep its loop-bound runner available so the next re-derived
       // config applies it without reconstructing the executor.
@@ -1274,12 +1330,14 @@ export class LoopPool implements LoopPoolApi {
       )
       if (this.deps.basePromptSource) executor.setBasePromptSource(this.deps.basePromptSource)
       callHandler?.attachSession(session)
+      callHandler?.followProvider(() => executor.getProvider() ?? provider)
       const modelHandler = callHandler ?? this.deps.adfCallHandler
       executor.setModelProviderFactory(modelHandler ? (model) => modelHandler.providerForModel(model) : null)
 
       const runtime = new LoopRuntime({
         name: loop.name, config: loop, derived, workspace, session, executor, registry, callHandler,
       })
+      if (loop.model && settled) runtime.providerBuiltFor = derived
 
       this.rebindBoundTools(runtime)
 
@@ -1353,54 +1411,43 @@ export class LoopPool implements LoopPoolApi {
    *
    * `getProvider()` is read on every call, never captured: a host model change
    * must reach every non-overriding loop (review M4d).
+   *
+   * Compared with what main's provider was BUILT for, not with the saved
+   * config: after a model change that could not be built the two differ, and a
+   * loop pinned to the new model must not take main's old client for it.
+   * `settled` false: main's provider stands in for now, so ask again at the
+   * next config change.
    */
-  private providerFor(derived: AgentConfig, loopName: string): LLMProvider {
+  private providerFor(derived: AgentConfig, loopName: string): { provider: LLMProvider; settled: boolean } {
     const hostProvider = this.deps.getProvider()
-    const hostModel = this.deps.getHostConfig().model
+    const hostConfig = this.deps.getHostConfig()
+    const runningConfig = this.deps.getProviderConfig?.() ?? hostConfig
+    const running = runningConfig.model
     const model = derived.model
-    if (!model) return hostProvider
-    const providerId = model.provider || hostModel?.provider || ''
-    const crossProvider = providerId !== (hostModel?.provider || '')
+    if (!model) return { provider: hostProvider, settled: true }
+    const providerId = model.provider || hostConfig.model?.provider || ''
+    const crossProvider = providerId !== (running?.provider || '')
     const modelId = model.model_id
-    if (!crossProvider && (!modelId || modelId === hostModel?.model_id)) return hostProvider
+    if (!crossProvider && (!modelId || modelId === running?.model_id)) {
+      return { provider: hostProvider, settled: !providerSelectionChanged(runningConfig, hostConfig) }
+    }
 
-    const handler = this.deps.adfCallHandler
-    if (!handler) {
-      if (crossProvider) {
-        throw new Error(
-          `Loop "${loopName}" declares provider "${providerId}" but this agent has no model factory ` +
-          '(sys_code/sys_lambda are not enabled), so the override cannot be honoured. ' +
-          'Enable code execution or drop the loop\'s model override.')
-      }
-      if (!this.modelFallbackWarned.has(loopName)) {
-        this.modelFallbackWarned.add(loopName)
-        this.logLoop('warn', 'loop_model_override_ignored', loopName,
-          `Loop "${loopName}" declares model "${modelId}" but this agent has no model factory ` +
-          '(sys_code/sys_lambda are not enabled), so it runs on the agent\'s model instead. ' +
-          'Enable code execution or drop the loop\'s model override.')
-      }
-      return hostProvider
-    }
+    let reason: string
     try {
-      const forModel = handler.providerForModel({ ...model, provider: providerId })
-      if (forModel) return forModel
-      if (crossProvider) {
-        throw new Error('this agent has no model factory (sys_code/sys_lambda are not enabled), ' +
-          'so the override cannot be honoured. Enable code execution or drop the loop\'s model override.')
-      }
+      const forModel = this.deps.adfCallHandler?.providerForModel({ ...model, provider: providerId })
+      if (forModel) return { provider: forModel, settled: true }
+      reason = 'this agent has no model factory (sys_code/sys_lambda are not enabled). ' +
+        'Enable code execution or drop the loop\'s model override.'
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error)
-      if (crossProvider) {
-        throw new Error(`Loop "${loopName}" cannot use provider "${providerId}": ${reason}`)
-      }
-      if (!this.modelFallbackWarned.has(loopName)) {
-        this.modelFallbackWarned.add(loopName)
-        this.logLoop('warn', 'loop_model_override_ignored', loopName,
-          `Loop "${loopName}" declares model "${modelId}" but no provider could be built for it (${reason}), ` +
-          'so it runs on the agent\'s model instead.')
-      }
+      reason = error instanceof Error ? error.message : String(error)
     }
-    return hostProvider
+    if (crossProvider) throw new Error(`Loop "${loopName}" cannot use provider "${providerId}": ${reason}`)
+    if (!this.modelFallbackWarned.has(loopName)) {
+      this.modelFallbackWarned.add(loopName)
+      this.logLoop('warn', 'loop_model_override_ignored', loopName,
+        `Loop "${loopName}" declares model "${modelId}" and runs on the agent's model instead: ${reason}`)
+    }
+    return { provider: hostProvider, settled: false }
   }
 
   /**

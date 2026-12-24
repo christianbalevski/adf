@@ -181,7 +181,9 @@ export class SysUpdateConfigTool implements Tool {
   readonly inputSchema = InputSchema
   readonly category = 'self' as const
 
-  onConfigChanged?: (config: AgentConfig) => void
+  /** The host's fan-out of a saved change. An error it returns (the new
+   *  provider could not be built) goes into the result: the change is saved. */
+  onConfigChanged?: (config: AgentConfig) => Error | undefined | void
 
   async execute(input: unknown, workspace: AdfWorkspace): Promise<ToolResult> {
     const isAuthorized = (input as Record<string, unknown> | undefined)?._authorized === true
@@ -344,7 +346,7 @@ export class SysUpdateConfigTool implements Tool {
       }
 
       workspace.setAgentConfig(config)
-      this.onConfigChanged?.(config)
+      const applyError = this.onConfigChanged?.(config)
 
       // No Secrets: a locked setting changed by an authorized/human bypass must
       // never be silent — audit it and append a visible marker to the result.
@@ -358,12 +360,16 @@ export class SysUpdateConfigTool implements Tool {
         marker = ` (⚠ protection override: ${lockViolation.level}, ${isOverride ? 'human-approved' : 'authorized'})`
       }
 
-      if (action === 'append') {
-        return { content: `Appended to ${path}.${marker}`, isError: false }
-      } else if (action === 'remove') {
-        return { content: `Removed index ${index} from ${path}.${marker}`, isError: false }
+      // The model could not be built: setting the model is an error (a repeat
+      // changes nothing); any other change took, so it succeeds and says where
+      // requests still go, or a retried append would add its item twice.
+      if (applyError && action === 'set' && (path === 'model' || path.startsWith('model.'))) {
+        return this.err(`Saved ${path}. ${applyError.message}${marker}`)
       }
-      return { content: `Updated ${path}.${marker}`, isError: false }
+      const done = action === 'append' ? `Appended to ${path}.`
+        : action === 'remove' ? `Removed index ${index} from ${path}.`
+          : `Updated ${path}.`
+      return { content: `${done}${applyError ? ` ${applyError.message}` : ''}${marker}`, isError: false }
     } catch (error) {
       return this.err(`Failed to update config: ${String(error)}`)
     }

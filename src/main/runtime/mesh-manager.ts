@@ -1,5 +1,6 @@
 import { EventEmitter } from 'events'
 import { basename, dirname, join, sep } from 'path'
+import { isDeepStrictEqual } from 'node:util'
 import { nanoid as _nanoid } from 'nanoid'
 const nanoid = () => _nanoid(10)
 import { MessageBus, type MessageBusLogEntry } from './message-bus'
@@ -8,6 +9,7 @@ import { SendMessageTool } from '../tools/built-in/msg-send.tool'
 import { AgentDiscoverTool, type DirectoryEntry as AgentDiscoverEntry } from '../tools/built-in/agent-discover.tool'
 import { InboxCheckTool, InboxReadTool, InboxUpdateTool, WsConnectTool, WsDisconnectTool, WsConnectionsTool, WsSendTool, ChatInfoTool } from '../tools/built-in'
 import { deriveHandle } from '../utils/handle'
+import { applyConfigSection } from './config-apply'
 import { canonicalizePath, containsPath } from '../utils/tracked-paths'
 import type { TriggerEvaluator } from './trigger-evaluator'
 import type { AdfCallHandler } from './adf-call-handler'
@@ -76,6 +78,8 @@ interface RegisteredAgent {
   filePath: string
   trackedDirRoot: string  // The tracked directory this agent belongs to
   handle: string
+  /** The handle asked for (config.handle, else derived from the file) before any collision suffix. */
+  wantedHandle: string
   config: AgentConfig
   toolRegistry: ToolRegistry
   workspace: AdfWorkspace
@@ -356,16 +360,8 @@ export class MeshManager extends EventEmitter {
       return
     }
 
-    // Derive handle and disambiguate collisions (sage, sage-1, sage-2, ...)
-    let handle = config.handle || deriveHandle(filePath)
-    if (this.handleToFilePath.has(handle)) {
-      const base = handle
-      let suffix = 1
-      while (this.handleToFilePath.has(`${base}-${suffix}`)) suffix++
-      handle = `${base}-${suffix}`
-      console.warn(`[Mesh] Handle "${base}" already taken, using "${handle}" for ${filePath}`)
-    }
-    this.handleToFilePath.set(handle, filePath)
+    const wantedHandle = config.handle || deriveHandle(filePath)
+    const handle = this.claimHandle(wantedHandle, filePath)
 
     // Ensure messaging config + communication tools exist so the agent can
     // participate — persisted, so the owner inspects what the agent runs with.
@@ -387,6 +383,7 @@ export class MeshManager extends EventEmitter {
       filePath,
       trackedDirRoot,
       handle,
+      wantedHandle,
       config,
       toolRegistry,
       workspace,
@@ -503,7 +500,54 @@ export class MeshManager extends EventEmitter {
    */
   updateAgentConfig(filePath: string, config: AgentConfig): void {
     const reg = this.registeredAgents.get(filePath)
-    if (reg) reg.config = config
+    if (!reg) return
+    const previousTier = reg.config.messaging?.visibility ?? 'localhost'
+    const previousWs = reg.config.ws_connections ?? []
+    reg.config = config
+
+    void applyConfigSection(reg.workspace, 'handle', () => {
+      const wanted = config.handle || deriveHandle(filePath)
+      if (wanted === reg.wantedHandle) return
+      if (this.handleToFilePath.get(reg.handle) === filePath) this.handleToFilePath.delete(reg.handle)
+      reg.handle = this.claimHandle(wanted, filePath)
+      reg.wantedHandle = wanted
+      // The rosters (Studio useMesh, runtime feeds) re-read the directory on agent_joined.
+      this.emitMeshEvent({ type: 'agent_joined', payload: { filePath }, timestamp: Date.now() })
+    })
+
+    void applyConfigSection(reg.workspace, 'ws_connections', () => {
+      const next = config.ws_connections ?? []
+      if (!isDeepStrictEqual(next, previousWs)) this.wsConnectionManager?.applyConfigs(filePath, previousWs, next)
+    })
+
+    // Open inbound sockets get the upgrade's checks again: visibility, route, signature.
+    void applyConfigSection(reg.workspace, 'serving.api', () => {
+      this.wsConnectionManager?.closeInboundRefused(filePath, config)
+    })
+
+    const tier = config.messaging?.visibility ?? 'localhost'
+    if (tier !== previousTier) {
+      void applyConfigSection(reg.workspace, 'messaging.visibility', () => {
+        this.emit('agent-visibility-changed', { filePath, visibility: tier })
+      })
+    }
+  }
+
+  /**
+   * Take `wanted` for `filePath`, or the first free collision suffix
+   * (sage, sage-1, sage-2, ...). Registration and a handle change share it.
+   */
+  private claimHandle(wanted: string, filePath: string): string {
+    let handle = wanted
+    const owner = this.handleToFilePath.get(handle)
+    if (owner !== undefined && owner !== filePath) {
+      let suffix = 1
+      while (this.handleToFilePath.has(`${wanted}-${suffix}`)) suffix++
+      handle = `${wanted}-${suffix}`
+      console.warn(`[Mesh] Handle "${wanted}" already taken, using "${handle}" for ${filePath}`)
+    }
+    this.handleToFilePath.set(handle, filePath)
+    return handle
   }
 
   /**
@@ -1999,7 +2043,8 @@ export class MeshManager extends EventEmitter {
         async (recipient, address, content, subject, threadId, parentId, attachments, meta, messageMeta, contentType) =>
           this.sendMessage(filePath, recipient, address, content, subject, threadId, parentId, attachments, meta, messageMeta, contentType),
         () => ({
-          sendMode: config.messaging?.mode ?? 'proactive',
+          // The mesh's current copy: a saved mode applies at the next send.
+          sendMode: (this.registeredAgents.get(filePath)?.config ?? config).messaging?.mode ?? 'proactive',
           isMessageTriggered: isMessageTriggeredFn ? isMessageTriggeredFn() : false
         }),
         // Resolve bare handles against locally-registered agents (exclude the caller).
@@ -2143,7 +2188,7 @@ export class MeshManager extends EventEmitter {
       const updated = { ...fresh, ws_connections: list }
       reg.workspace.setAgentConfig(updated)
       // Keep the cached registration in step so a later reconcile does not
-      // resurrect the pre-write ws_connections.
+      // resurrect the pre-write ws_connections; already connected, so applied.
       reg.config = updated
     } catch (err) {
       console.warn(`[Mesh] Failed to persist ws_connection "${cfg.id}" for ${filePath}:`, err)

@@ -383,3 +383,193 @@ describe('re-review 2: the mesh closes its LAN listener when the network changes
     }
   })
 })
+
+describe('a saved messaging.visibility switches LAN reach on the running server', () => {
+  it.skipIf(process.platform === 'darwin')('localhost to lan opens the LAN listeners, back closes them; a second lan agent keeps them; loopback connections survive', async () => {
+    const port = await freePort()
+    const server = meshServer(port, false)
+    const tiers = new Map<string, string>([['a', 'localhost']])
+    server.setMeshManager({
+      hasAnyReachableAgent: () => true,
+      hasAgentOfTier: (t: string) => Array.from(tiers.values()).includes(t),
+      setMeshServerAddress: () => {},
+      getServableAgents: () => [],
+    } as never)
+    server.setLanReach(reach({ listenable: ['127.0.0.2'] }))
+    const { connect } = await import('node:net')
+    try {
+      await server.start()
+      expect(server.getBindMode()).toBe('loopback')
+      expect(await health('127.0.0.2', port)).toBe(0)
+      // A loopback connection held open across both switches.
+      const socket = connect(port, '127.0.0.1')
+      let closed = false
+      socket.on('close', () => { closed = true })
+      socket.on('error', () => {})
+      await new Promise<void>((r) => socket.once('connect', () => r()))
+
+      tiers.set('a', 'lan')
+      await server.syncBindMode()
+      expect(server.getBindMode()).toBe('lan')
+      expect(server.getHost()).toBe('0.0.0.0')
+      expect(server.isLanMode()).toBe(true)
+      expect(await health('127.0.0.2', port)).toBe(200)
+
+      // A second lan agent: one going back to localhost keeps LAN listening.
+      tiers.set('b', 'lan')
+      tiers.set('a', 'localhost')
+      await server.syncBindMode()
+      expect(await health('127.0.0.2', port)).toBe(200)
+
+      tiers.set('b', 'localhost')
+      await server.syncBindMode()
+      expect(server.getBindMode()).toBe('loopback')
+      expect(server.getHost()).toBe('127.0.0.1')
+      expect(await health('127.0.0.2', port)).toBe(0)
+      expect(await health('127.0.0.1', port)).toBe(200)
+      expect(closed).toBe(false)
+      socket.destroy()
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it.skipIf(process.platform === 'darwin')('back to localhost while an address check is opening listeners leaves none open; back to lan opens them', async () => {
+    const port = await freePort()
+    const server = meshServer(port, false)
+    let tier = 'lan'
+    let listenable: string[] = []
+    let onBind = () => {}
+    server.setMeshManager({
+      hasAnyReachableAgent: () => true,
+      hasAgentOfTier: (t: string) => t === tier,
+      setMeshServerAddress: () => {},
+      getServableAgents: () => [],
+    } as never)
+    server.setLanReach({ snapshot: async () => ({ addresses: [], listenable, networks: [], tailscale: 'absent' }) } as unknown as LanReach, {
+      bindAddress: (address) => { onBind(); return address },
+    })
+    try {
+      await server.start()
+      listenable = ['127.0.0.2', '127.0.0.3']
+      let off: Promise<void> | undefined
+      let on: Promise<void> | undefined
+      onBind = () => {
+        onBind = () => {}
+        tier = 'localhost'
+        off = server.syncBindMode()
+      }
+      await server.syncLan(true)
+      await off
+      expect(server.getBindMode()).toBe('loopback')
+      expect([await health('127.0.0.2', port), await health('127.0.0.3', port)]).toEqual([0, 0])
+      // And on again while a check that began before is still running.
+      let release!: () => void
+      const slow = new Promise<void>((r) => { release = r })
+      ;(server as unknown as { lanSyncing: Promise<void> | null }).lanSyncing = slow.then(() => { (server as unknown as { lanSyncing: null }).lanSyncing = null })
+      tier = 'lan'
+      on = server.syncBindMode()
+      release()
+      await on
+      expect([await health('127.0.0.2', port), await health('127.0.0.3', port)]).toEqual([200, 200])
+    } finally {
+      await server.stop()
+    }
+  })
+
+  it('MESH_HOST never switches', async () => {
+    const port = await freePort()
+    vi.stubEnv('MESH_HOST', '127.0.0.1')
+    const server = withAgent(meshServer(port, false), 'lan')
+    try {
+      await server.start()
+      expect(server.getBindMode()).toBe('env')
+      await server.syncBindMode()
+      expect(server.getBindMode()).toBe('env')
+    } finally {
+      vi.unstubAllEnvs()
+      await server.stop()
+    }
+  })
+})
+
+describe('peer discovery follows a tier change', () => {
+  it.skipIf(process.platform === 'darwin')('localhost to lan publishes the announcement; back to localhost withdraws it', async () => {
+    const { EventEmitter } = await import('node:events')
+    const { RuntimeDiscovery } = await import('../../../src/main/services/runtime-discovery')
+    const { createMeshServerBinder } = await import('../../../src/main/daemon/mesh-controls')
+    const port = await freePort()
+    const server = meshServer(port, false)
+    const tiers = new Set<string>()
+    const mesh = Object.assign(new EventEmitter(), {
+      isEnabled: () => true,
+      hasAnyReachableAgent: () => true,
+      hasAgentOfTier: (t: string) => tiers.has(t),
+      setMeshServerAddress: () => {},
+      getServableAgents: () => [],
+      setMdnsService: () => {},
+      setDirectoryFetchCache: () => {},
+      emitRuntimeDiscovered: () => {},
+      emitRuntimeExpired: () => {},
+    })
+    server.setMeshManager(mesh as never)
+    server.setLanReach(reach({ listenable: ['127.0.0.2'] }))
+    const announcements: boolean[] = []
+    const fakeMdns = () => Object.assign(new EventEmitter(), {
+      announcing: false,
+      async start(opts: { announce: boolean }) { this.announcing = opts.announce; announcements.push(opts.announce) },
+      async updateAnnouncement(next: { announce: boolean }) { if (next.announce !== this.announcing) { this.announcing = next.announce; announcements.push(next.announce) } },
+      async stop() { this.announcing = false; announcements.push(false) },
+      isAnnouncing() { return this.announcing },
+      isAnnouncingRemote: () => false,
+      upsertTailnetDaemon: () => {}, expireTailnetDaemons: () => {},
+      getDiscoveredRuntimes: () => [], getDiscovered: () => undefined, peers: () => [],
+      upsertExternalPeer: () => {}, removeExternalPeer: () => {},
+    })
+    const settings = new Map<string, unknown>()
+    const discovery = new RuntimeDiscovery({
+      settings: { get: (k: string) => settings.get(k), set: (k: string, v: unknown) => { settings.set(k, v) } },
+      meshServer: server,
+      daemonPort: 7385,
+      mesh: mesh as never,
+      getRuntimeDid: () => 'did:key:runtime',
+      getOwnerDid: () => undefined,
+      createMdns: fakeMdns as never,
+      createTailnet: () => ({ start: () => {}, stop: () => {}, ensureFresh: () => {}, sweepNow: async () => {} }) as never,
+      fetchFn: (async () => new Response('{}')) as never,
+      pollIntervalMs: 60_000,
+    })
+    const binder = createMeshServerBinder({
+      settings: { get: () => undefined },
+      mesh,
+      server,
+      onBound: () => { void discovery.refresh() },
+      debounceMs: 10,
+      log: { log: () => {}, error: () => {} },
+    })
+    const announcing = () => announcements.at(-1) === true
+    const waitUntil = async (p: () => boolean) => { const t = Date.now(); while (!p()) { if (Date.now() - t > 3000) throw new Error('timeout'); await new Promise(r => setTimeout(r, 10)) } }
+    try {
+      discovery.start()
+      binder.ensure()
+      await waitUntil(() => server.isRunning())
+      await new Promise(r => setTimeout(r, 100))
+      expect(announcing()).toBe(false)
+
+      tiers.add('lan')
+      binder.ensure()
+      await waitUntil(() => server.getBindMode() === 'lan' && announcing())
+      expect(server.getLanAddresses()).toEqual(['127.0.0.2'])
+
+      tiers.delete('lan')
+      binder.ensure()
+      await waitUntil(() => server.getBindMode() === 'loopback' && !announcing())
+      expect(await health('127.0.0.2', port)).toBe(0)
+      expect(await health('127.0.0.1', port)).toBe(200)
+    } finally {
+      binder.dispose()
+      await discovery.stop()
+      await server.stop()
+    }
+  })
+})

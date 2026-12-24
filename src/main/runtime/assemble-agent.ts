@@ -8,6 +8,7 @@ import {
   type AdfEventDispatch,
 } from '../../shared/types/adf-event.types'
 import type { LLMProvider } from '../providers/provider.interface'
+import { providerSelectionChanged } from '../providers/provider-selection'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { ToolRegistry } from '../tools/tool-registry'
 import type { Tool } from '../tools/tool.interface'
@@ -35,6 +36,7 @@ import { killHostExecsFor } from '../services/host-exec.service'
 import { buildEffectiveRuntime, recordEffectiveRuntime, type EffectiveRuntimeSources } from './effective-runtime'
 // Read-only: used purely to describe config drift in the log, never to gate load.
 import { AgentConfigSchema } from '../adf/adf-schema'
+import { applyConfigSection } from './config-apply'
 import {
   SKILL_INDEX_SOURCE,
   SKILLS_REGISTRY_INJECT_KEY,
@@ -77,6 +79,8 @@ export interface LifecycleResource {
   start?: () => void | Promise<void>
   stop?: () => void | Promise<void>
   disposeSync?: () => void
+  /** A saved config: re-apply the resource's own section if it changed (see config-apply.ts). */
+  applyConfig?: (config: AgentConfig) => void | Promise<void>
 }
 
 function assertSyncProfileResources<P extends AgentProfileName>(
@@ -121,6 +125,12 @@ export interface AssembleAgentOptions<P extends AgentProfileName> {
   toolPrompts?: Record<string, string>
   compactionPrompt?: string
   adfCallHandler?: AdfCallHandler | null
+  /**
+   * Main's provider for a config, built as the host's owner save builds it.
+   * applyConfigChange calls it when a change selects another provider.
+   * Absent: the provider passed here stays for the agent's life.
+   */
+  createProvider?: (config: AgentConfig) => LLMProvider
   systemScopeHandler?: SystemScopeHandler | null
   mcpManager?: McpClientManager | null
   adapterManager?: ChannelAdapterManager | null
@@ -192,12 +202,27 @@ export interface AssembledAgentBase<P extends AgentProfileName> {
    * it skips `stripLoopNameMarker`, so an imported .adf can bind main's
    * executor to a side loop's guards (review C2).
    *
+   * A change that selects another provider (providerSelectionChanged: model,
+   * provider id, params, or the agent's entry for that provider) builds main's
+   * provider here, for every path alike, and swaps it in at once
+   * (AgentExecutor.updateProvider): the next model request uses it, even
+   * inside the turn that made the change. If it cannot be built, main keeps
+   * its provider and the error is returned (the config is saved either way):
+   * sys_update_config tells the agent, the daemon's save rejects with it.
+   * Undefined when nothing failed.
+   *
    * The caller has already persisted the config (this only fans out). Pass
    * `notifyHost: false` when the caller performs the host-level side effects
    * (mesh update, file rename, MCP/adapter reconcile) itself, so they don't run
    * twice.
    */
-  applyConfigChange(config: AgentConfig, options?: { notifyHost?: boolean }): void
+  applyConfigChange(config: AgentConfig, options?: { notifyHost?: boolean }): Error | undefined
+  /**
+   * Replace main's provider without a config change (its key was unlocked).
+   * `builtFor` is the config it was built for: the next config change is
+   * compared with it. Loops follow through loopPool.refreshProviders.
+   */
+  replaceProvider(provider: LLMProvider, builtFor: AgentConfig): void
   start(): Promise<void>
   stop(options?: { mode?: AgentStopMode; graceMs?: number }): Promise<void>
   disposeAsync(options?: { mode?: AgentStopMode; graceMs?: number }): Promise<void>
@@ -319,6 +344,10 @@ export function assembleAgent<P extends AgentProfileName>(
   if (options.basePromptSource) executor.setBasePromptSource(options.basePromptSource)
   // context.compaction_model reuses the model_invoke factory (any configured provider).
   executor.setModelProviderFactory(adfCallHandler ? (model) => adfCallHandler.providerForModel(model) : null)
+  /** Main's live provider. The bootstrap provider only matters after dispose
+   *  nulls the executor's. */
+  const mainProvider = (): LLMProvider => executor.getProvider() ?? provider
+  adfCallHandler?.followProvider(mainProvider)
   executor.recoverStaleTurnCheckpoint()
   // Both sweeps run before any turn of this session: every row/field they see
   // predates this load. The one thing in flight they can meet is a task run of
@@ -336,7 +365,7 @@ export function assembleAgent<P extends AgentProfileName>(
     recordEffectiveRuntime(workspace, () => buildEffectiveRuntime({
       host: profile,
       config: snapshotConfig,
-      provider: executor.getProvider() ?? provider,
+      provider: mainProvider(),
       basePrompt: executor.getBasePrompt(),
       toolPrompts: options.toolPrompts ?? {},
       compactionPrompt: options.compactionPrompt,
@@ -550,6 +579,13 @@ export function assembleAgent<P extends AgentProfileName>(
   executor.on('event', onExecutorEvent)
 
   const onWorkspaceLog = (level: string, origin: string | null, event: string | null, target: string | null, message: string): void => {
+    // on_logs never fires for its own dispatches' rows (lambda ran, failed or
+    // was dropped; dispatch refused), nor once the agent is stopping, when
+    // dispatch() refuses everything. Otherwise the row fires on_logs again,
+    // and that loop can run in microtasks alone, which hangs the process.
+    if (state === 'stopping' || state === 'stopped' || state === 'disposed') return
+    if (origin === 'lambda' && event === 'on_logs') return
+    if (event === 'trigger_error' && target === 'log_entry') return
     triggerEvaluator.onLog(level, origin, event, target, message)
   }
   workspace.setOnLogCallback(onWorkspaceLog)
@@ -690,13 +726,22 @@ export function assembleAgent<P extends AgentProfileName>(
   //
   // The pool reads the RAW host config, never main's executor copy.
   let rawConfig: AgentConfig = config
+  /** The config main's current provider was built for. A failed build leaves
+   *  it as it was, so the same change is tried (and reported) again. No caller
+   *  edits a config's model or providers after handing it over. */
+  let providerBuiltFor: AgentConfig = config
+  const replaceProvider = (next: LLMProvider, builtFor: AgentConfig): void => {
+    executor.updateProvider(next)
+    providerBuiltFor = builtFor
+  }
   const loopPool = new LoopPool({
     workspace,
     registry,
     // Live, not captured: a host model change (a config save)
     // swaps main's provider on the executor, and every loop without its own
     // model override must follow it.
-    getProvider: () => executor.getProvider() ?? provider,
+    getProvider: mainProvider,
+    getProviderConfig: () => providerBuiltFor,
     basePrompt: options.basePrompt ?? '',
     basePromptSource: options.basePromptSource,
     toolPrompts: options.toolPrompts ?? {},
@@ -808,7 +853,7 @@ export function assembleAgent<P extends AgentProfileName>(
   const applyConfigChange = (
     updatedConfig: AgentConfig,
     configOptions?: { notifyHost?: boolean },
-  ): void => {
+  ): Error | undefined => {
     // The raw host config never reaches a loop: the pool re-derives per loop
     // and pushes the DERIVED config to each loop's executor and call handler.
     // Handing a side loop this object would be total attenuation loss (D6b).
@@ -824,14 +869,30 @@ export function assembleAgent<P extends AgentProfileName>(
     // Host tools registered while declared (sys_code, sys_lambda, npm_*):
     // a declaration added on a running agent registers its tool here.
     registry.syncDeclared(updatedConfig.tools ?? [])
+    // Main's provider before the pool re-derives: an inheriting loop then
+    // takes main's new provider, a pinned loop keeps its own.
+    let providerError: Error | undefined
+    if (options.createProvider && providerSelectionChanged(providerBuiltFor, updatedConfig)) {
+      try {
+        replaceProvider(options.createProvider(updatedConfig), updatedConfig)
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        const { provider: providerId, model_id: modelId } = updatedConfig.model
+        providerError = new Error(`Requests still go to ${mainProvider().modelId}: ` +
+          `the provider for ${providerId}/${modelId} could not be built (${reason}).`)
+      }
+    }
     loopPool.reconcile(updatedConfig)
+    for (const resource of resources) {
+      if (resource.applyConfig) void applyConfigSection(workspace, resource.name, () => resource.applyConfig!(updatedConfig))
+    }
     refreshEffectiveRuntime()
-    if (configOptions?.notifyHost === false) return
-    for (const bindings of hostBindings()) void bindings.onConfigChanged?.(updatedConfig)
+    if (configOptions?.notifyHost !== false) {
+      for (const bindings of hostBindings()) void bindings.onConfigChanged?.(updatedConfig)
+    }
+    return providerError
   }
-  const sysUpdateOnConfigChanged = (updatedConfig: AgentConfig): void => {
-    applyConfigChange(updatedConfig)
-  }
+  const sysUpdateOnConfigChanged = (updatedConfig: AgentConfig): Error | undefined => applyConfigChange(updatedConfig)
   if (sysUpdateTool) {
     sysUpdateTool.onConfigChanged = sysUpdateOnConfigChanged
   }
@@ -1106,6 +1167,7 @@ export function assembleAgent<P extends AgentProfileName>(
     dispatchTo,
     dispatchStartup,
     applyConfigChange,
+    replaceProvider,
     start,
     stop,
     disposeAsync,

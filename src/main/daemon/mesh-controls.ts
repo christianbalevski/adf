@@ -89,7 +89,9 @@ export function createMeshControls(deps: MeshControlDeps) {
 export interface MeshServerBinderDeps {
   settings: { get(key: string): unknown }
   mesh: { hasAnyReachableAgent(): boolean; hasAgentOfTier(tier: 'lan' | 'public'): boolean }
-  server: { isRunning(): boolean; getHost(): string; start(): Promise<void>; stop(): Promise<void> }
+  server: { isRunning(): boolean; start(): Promise<void>; syncBindMode(): Promise<void> }
+  /** After a start or a bind mode switch (peer discovery re-reads whether to announce). */
+  onBound?: () => void
   /** Default 500 ms. */
   debounceMs?: number
   /** Longest wait for autostart to settle after the first registration before the first bind. Default 2 s. */
@@ -111,8 +113,9 @@ export interface MeshServerBinderDeps {
  *   server is not bound to loopback and then rebound to 0.0.0.0; but no
  *   longer than `maxSettleMs` after the first registration (an autostart
  *   held up by a slow MCP connect must not leave messages naming 7295).
- * - Later checks are debounced; a LAN/public agent arriving while bound to
- *   loopback rebinds to all interfaces.
+ * - Later checks are debounced. A LAN/public agent arriving, or an agent's
+ *   tier changing, switches the running server between loopback and LAN mode
+ *   by opening or closing only its LAN listeners (MeshServer.syncBindMode).
  * - A stop on request (POST /network/server/stop, Studio's MESH_SERVER_STOP
  *   with persist=0) holds for this daemon run: registrations do not restart
  *   it; a start on request clears it.
@@ -157,11 +160,10 @@ export function createMeshServerBinder(deps: MeshServerBinderDeps) {
       timer = null
       if (settling || blocked()) return
       if (firstStart) { ensure(); return }
-      const wantsLan = !process.env.MESH_HOST && (deps.mesh.hasAgentOfTier('lan') || deps.mesh.hasAgentOfTier('public'))
-      const rebind = deps.server.isRunning() && wantsLan && deps.server.getHost() === '127.0.0.1'
-      if (deps.server.isRunning() && !rebind) return
-      const run = rebind ? deps.server.stop().then(() => deps.server.start()) : deps.server.start()
-      run.catch(err => log.error('[MeshServer] Failed to start:', err))
+      // A running server opens or closes only its LAN listeners; loopback
+      // connections stay.
+      const run = deps.server.isRunning() ? deps.server.syncBindMode() : deps.server.start()
+      run.then(() => deps.onBound?.(), err => log.error('[MeshServer] Failed to start:', err))
     }, debounceMs)
     timer.unref?.()
   }
