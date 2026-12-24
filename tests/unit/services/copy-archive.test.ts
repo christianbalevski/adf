@@ -51,7 +51,7 @@ async function collect(stream: AsyncIterable<Buffer>): Promise<Buffer> {
 const LONG = `${'long-directory-name/'.repeat(8)}${'f'.repeat(120)}.txt`
 
 describe('copy archive round trip', () => {
-  it('keeps names, bytes and empty directories', async () => {
+  it('keeps names and bytes, and lists the folders', async () => {
     const src = join(dir, 'src')
     const binary = Buffer.alloc(3 * 1024 * 1024, 0).map((_, i) => (i * 31) % 251)
     mkdirSync(join(src, 'empty'), { recursive: true })
@@ -63,32 +63,34 @@ describe('copy archive round trip', () => {
     writeFileSync(join(src, 'zero'), '')
     writeFileSync(join(src, 'binary'), binary)
 
-    const { directory, items } = await listForCopy(src, 'ignored')
+    const { directory, files, folders } = await listForCopy(src, 'ignored')
     expect(directory).toBe(true)
-    await unpackTar(packTar(items), out(), false)
+    expect(folders).toHaveLength(11)
+    expect(folders).toEqual(expect.arrayContaining(['empty', 'ünï 日本', 'ünï 日本/é', 'long-directory-name']))
+    await unpackTar(packTar(files), out(), false)
 
     expect(readFileSync(join(out(), LONG), 'utf8')).toBe('long')
     expect(readFileSync(join(out(), 'ünï 日本/é/😀.txt'), 'utf8')).toBe('emoji')
     expect(readFileSync(join(out(), 'a'.repeat(100)), 'utf8')).toBe('exactly 100')
     expect(statSync(join(out(), 'zero')).size).toBe(0)
     expect(readFileSync(join(out(), 'binary')).equals(binary)).toBe(true)
-    expect(readdirSync(join(out(), 'empty'))).toEqual([])
-    expect(readdirSync(out()).sort()).toEqual(readdirSync(src).sort())
+    // Folders are never in the archive: tar would replace a file by one.
+    expect(existsSync(join(out(), 'empty'))).toBe(false)
   })
 
   it('sends one file under the requested name', async () => {
     writeFileSync(join(dir, 'payload'), 'data')
-    const { directory, items } = await listForCopy(join(dir, 'payload'), '-rf $(x).txt')
+    const { directory, files } = await listForCopy(join(dir, 'payload'), '-rf $(x).txt')
     expect(directory).toBe(false)
-    await unpackTar(packTar(items), out(), true)
+    await unpackTar(packTar(files), out(), true)
     expect(readFileSync(out(), 'utf8')).toBe('data')
-    expect(items[0].name).toBe('-rf $(x).txt')
+    expect(files[0].name).toBe('-rf $(x).txt')
   })
 
   it.skipIf(process.platform === 'win32')('keeps the executable bit and drops setuid', async () => {
     writeFileSync(join(dir, 'tool'), '#!/bin/sh', { mode: 0o755 })
-    const { items } = await listForCopy(join(dir, 'tool'), 'tool')
-    await unpackTar(packTar(items), out(), true)
+    const { files } = await listForCopy(join(dir, 'tool'), 'tool')
+    await unpackTar(packTar(files), out(), true)
     expect(statSync(out()).mode & 0o7777).toBe(0o755 & ~process.umask())
   })
 
@@ -102,17 +104,18 @@ describe('copy archive round trip', () => {
     symlinkSync(join(dir, 'secret'), join(src, 'link'), 'junction')
     mkdirSync(join(src, 'only-links'))
     symlinkSync(join(dir, 'secret'), join(src, 'only-links/link'), 'junction')
-    const { items, report } = await listForCopy(src, '')
-    expect(items.map((i) => i.name)).toEqual(['ok', 'only-links'])
+    const { files, folders, report } = await listForCopy(src, '')
+    expect(files.map((file) => file.name)).toEqual(['ok'])
+    expect(folders).toEqual(['only-links'])
     expect(report).toEqual({ skipped: ['link', 'only-links/link'], skippedCount: 2 })
     await expect(listForCopy(join(src, 'link'), 'x')).rejects.toThrow('link or a special file')
   })
 
   it('notices a file that changes after it was listed', async () => {
     writeFileSync(join(dir, 'f'), 'before')
-    const { items } = await listForCopy(join(dir, 'f'), 'f')
+    const { files } = await listForCopy(join(dir, 'f'), 'f')
     writeFileSync(join(dir, 'f'), 'longer than before')
-    await expect(collect(packTar(items))).rejects.toThrow('"f" changed while it was copied')
+    await expect(collect(packTar(files))).rejects.toThrow('"f" changed while it was copied')
   })
 
   it('refuses a tree over a limit before it sends anything', async () => {
@@ -167,10 +170,9 @@ describe('unpacking other writers', () => {
     expect(existsSync(join(out(), 'ünï/empty'))).toBe(true)
 
     mkdirSync(join(dir, 'theirs'))
-    const input = await collect(packTar((await listForCopy(src, '')).items))
+    const input = await collect(packTar((await listForCopy(src, '')).files))
     expect(spawnSync('tar', ['-xf', '-', '-C', join(dir, 'theirs')], { input, windowsHide: true }).status).toBe(0)
     expect(readFileSync(join(dir, 'theirs', LONG), 'utf8')).toBe('long')
-    expect(existsSync(join(dir, 'theirs/ünï/empty'))).toBe(true)
   })
 })
 
@@ -436,9 +438,9 @@ describe('unpacking a hostile archive', () => {
 
     mkdirSync(join(dir, 'host'))
     writeFileSync(join(dir, 'host/f'), Buffer.alloc(1024 * 1024))
-    const { items } = await listForCopy(join(dir, 'host/f'), 'f')
+    const { files } = await listForCopy(join(dir, 'host/f'), 'f')
     const send = new AbortController()
-    const packing = packTar(items, send.signal)
+    const packing = packTar(files, send.signal)
     await packing.next()
     send.abort(new Error('stopped'))
     await expect(packing.next()).rejects.toThrow('stopped')

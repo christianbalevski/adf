@@ -8,7 +8,7 @@
 import { constants, type BigIntStats } from 'node:fs'
 import { copyFile, lstat, mkdir, open, readdir, rm, type FileHandle } from 'node:fs/promises'
 import { join } from 'node:path'
-import { CopyError, IncompleteArchiveError, visible } from './copy-errors'
+import { CopyError, IncompleteArchiveError, show, visible } from './copy-errors'
 
 export interface CopyLimits { bytes: number; entries: number }
 export const COPY_LIMITS: CopyLimits = { bytes: 256 * 1024 * 1024, entries: 10_000 }
@@ -38,7 +38,6 @@ const MAX_RECORD = 1024 * 1024
 /** Headers, padding and records allowed on top of the file bytes. */
 const MAX_OVERHEAD = 64 * 1024 * 1024
 
-const show = (name: string): string => visible(JSON.stringify(name.length > 200 ? `${name.slice(0, 200)}…` : name))
 const malformed = (what: string): CopyError => new CopyError(`The target did not send a valid tar archive: ${what}.`)
 const cutOff = (): CopyError => new IncompleteArchiveError('The copy ended before the archive was complete.')
 const errorCode = (err: unknown): string => (err as NodeJS.ErrnoException | null)?.code ?? 'unknown error'
@@ -56,35 +55,32 @@ export interface PackItem {
   /** Slash-separated path in the archive. */
   name: string
   path: string
-  directory: boolean
   stat: BigIntStats
 }
 
 /**
  * What a copy of `hostPath` sends. Links and special files are left out and
- * reported. A file is sent as `fileName`, a directory as its contents. Only
- * directories from which nothing else is sent are listed: tar creates the
- * parents it needs, and an entry for a directory that already exists on the
- * target would change its mode.
+ * reported. A file is sent as `fileName`, a directory as its contents. `folders`
+ * holds every folder below it, for copy-prepare to make: the archive has files only.
  */
 export async function listForCopy(
   hostPath: string, fileName: string, { limits = COPY_LIMITS, signal }: ArchiveOptions = {},
-): Promise<{ directory: boolean; items: PackItem[]; report: CopyReport }> {
+): Promise<{ directory: boolean; files: PackItem[]; folders: string[]; report: CopyReport }> {
   const report: CopyReport = { skipped: [], skippedCount: 0 }
   try {
     const root = await lstat(hostPath, { bigint: true })
     if (root.isFile()) {
       checkLimits(Number(root.size), 1, limits)
-      return { directory: false, items: [{ name: fileName, path: hostPath, directory: false, stat: root }], report }
+      return { directory: false, files: [{ name: fileName, path: hostPath, stat: root }], folders: [], report }
     }
     if (!root.isDirectory()) throw new CopyError('The source is a link or a special file.')
 
-    const items: PackItem[] = []
-    const pending = [{ name: '', path: hostPath, stat: root }]
+    const files: PackItem[] = []
+    const folders: string[] = []
+    const pending = [{ name: '', path: hostPath }]
     let bytes = 0
     let entries = 0
     for (let dir = pending.pop(); dir; dir = pending.pop()) {
-      let bare = true
       for (const child of (await readdir(dir.path)).sort()) {
         signal?.throwIfAborted()
         const path = join(dir.path, child)
@@ -94,15 +90,16 @@ export async function listForCopy(
           addSkipped(report, name)
           continue
         }
-        bare = false
         if (stat.isFile()) bytes += Number(stat.size)
         checkLimits(bytes, ++entries, limits)
-        if (stat.isFile()) items.push({ name, path, directory: false, stat })
-        else pending.push({ name, path, stat })
+        if (stat.isFile()) files.push({ name, path, stat })
+        else {
+          folders.push(name)
+          pending.push({ name, path })
+        }
       }
-      if (bare && dir.name) items.push({ ...dir, directory: true })
     }
-    return { directory: true, items, report }
+    return { directory: true, files, folders, report }
   } catch (err) {
     signal?.throwIfAborted()
     if (err instanceof CopyError) throw err
@@ -114,19 +111,15 @@ export async function listForCopy(
  * GNU format: BusyBox tar ignores pax names but knows the GNU long name record,
  * as do GNU tar, bsdtar, Docker and Podman.
  */
-export async function* packTar(items: PackItem[], signal?: AbortSignal): AsyncGenerator<Buffer> {
-  for (const item of items) {
+export async function* packTar(files: PackItem[], signal?: AbortSignal): AsyncGenerator<Buffer> {
+  for (const item of files) {
     signal?.throwIfAborted()
-    const name = Buffer.from(item.directory ? `${item.name}/` : item.name)
+    const name = Buffer.from(item.name)
     if (name.length >= 100) {
       yield header(Buffer.from('././@LongLink'), 'L', name.length + 1, 0o644, 0)
       yield Buffer.concat([name, Buffer.alloc(1 + padding(name.length + 1))])
     }
     const mtime = Math.max(0, Number(item.stat.mtimeMs / 1000n))
-    if (item.directory) {
-      yield header(name, '5', 0, 0o755, mtime)
-      continue
-    }
     const size = Number(item.stat.size)
     // Windows has no permission bits; it reports 0666 for every writable file.
     const mode = process.platform === 'win32' ? 0o644 : Number(item.stat.mode) & 0o777

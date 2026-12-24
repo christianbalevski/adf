@@ -16,14 +16,32 @@ const fail = (stderr, code) => {
   process.stderr.write(stderr)
 }
 
+const script = args.includes('exec') && args.at(-2) === '-c' ? args.at(-1) : undefined
+const step = args.includes('inspect') ? 'inspect' : script ? 'prepare' : 'copy'
+
+if (fake.leftover && step === 'copy') {
+  // A process that keeps only stderr open, as a daemon started by a login script does.
+  const child = spawn(process.execPath, ['-e', 'setTimeout(() => undefined, 60000)'], {
+    stdio: ['ignore', 'ignore', 'inherit'], detached: true, windowsHide: true,
+  })
+  child.unref()
+  appendFileSync(fake.log, JSON.stringify({ program: 'leftover', args: [], pid: child.pid }) + '\n')
+}
+
 if (program === 'which' || program === 'where') console.log(args[0])
+else if (fake.hangAt === step) setInterval(() => undefined, 1000)
 else if (args.includes('inspect')) {
   if (fake.inspectError) fail(fake.inspectError, 125)
   else console.log(JSON.stringify([{ Id: fake.id, State: { Running: fake.running ?? true } }]))
-} else if (args.includes('mkdir')) {
-  if (fake.mkdirError) fail(fake.mkdirError, 1)
-} else if (args.includes('test')) process.exitCode = fake.otherKind ? 0 : 1
-else if (fake.grandchild) {
+} else if (script && !fake.shell) {
+  if (fake.otherKind) fail(`adf-other-kind:./${fake.otherKind}\n`, 79)
+  else if (fake.mkdirError) fail(fake.mkdirError, 1)
+  else {
+    for await (const chunk of process.stdin) void chunk
+    process.stdout.write('adf-copied')
+  }
+  process.stdin.destroy()
+} else if (fake.grandchild) {
   // Holds the pipes of this process, and outlives it unless the whole tree is killed.
   const child = spawn(process.execPath, ['-e', 'setTimeout(() => undefined, 60000)'], {
     stdio: 'inherit', detached: fake.grandchild === 'orphan', windowsHide: true,
@@ -36,7 +54,14 @@ else if (fake.grandchild) {
 }
 else if (fake.noDash && args.includes('cp')) fail(`Error: "/dev/std${args.at(-1) === '-' ? 'out' : 'in'}" could not be found on the host: no such file or directory\n`, 125)
 else if (fake.shell) {
-  const child = spawn('sh', ['-c', args.at(-1)], { stdio: 'inherit', windowsHide: true })
+  // Runs the real thing here: the login shell of ssh, `exec` and `cp` of a container.
+  const path = (args.at(-1) === '-' ? args.at(-2) : args.at(-1)).replace(/^[0-9a-f]{64}:/, '')
+  const [command, ...rest] = program === 'ssh' ? [args.at(-1)]
+    : script ? ['cd "$1" && exec "$2" -c "$3"', args[args.indexOf('-w') + 1], fake.shell, script]
+      : args.includes('-cf') ? ['exec tar -cf - -C "$1" "$2"', args.at(-2), args.at(-1)]
+      : args.at(-1) === '-' ? ['exec tar -cf - -C "${1%/*}" "./${1##*/}"', path]
+        : ['exec tar -xf - -C "$1"', path]
+  const child = spawn(fake.shell, ['-c', command, 'sh', ...rest], { stdio: 'inherit', windowsHide: true })
   child.on('exit', (code) => { process.exitCode = code ?? 1 })
 } else {
   if (fake.send) await pipeline(createReadStream(fake.send), process.stdout)

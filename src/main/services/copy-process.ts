@@ -62,11 +62,13 @@ export async function runCopyProcess(
     if (child.exitCode === null && child.signalCode === null) killTree(child)
     child.stdin.destroy()
     child.stdout.destroy()
-    child.stderr.destroy()
     await Promise.allSettled([sent, received])
     throw err
   } finally {
     signal.removeEventListener('abort', onAbort)
+    // A process the child left behind may hold these open for as long as it runs.
+    child.stdout.destroy()
+    child.stderr.destroy()
   }
 }
 

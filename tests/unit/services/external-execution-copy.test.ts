@@ -1,6 +1,6 @@
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { spawnSync, type ChildProcess } from 'node:child_process'
-import { homedir, tmpdir } from 'node:os'
+import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { listForCopy, packTar, unpackTar } from '../../../src/main/services/copy-archive'
@@ -70,14 +70,16 @@ afterEach(() => {
 
 /** Writes what the target would send for `hostPath` under `name`. */
 async function archiveOf(hostPath: string, name: string): Promise<string> {
-  const { items } = await listForCopy(hostPath, name)
+  const { files } = await listForCopy(hostPath, name)
   const parts: Buffer[] = []
-  for await (const part of packTar(items.map((i) => (i.name === name ? i : { ...i, name: `${name}/${i.name}` })))) parts.push(part)
+  for await (const part of packTar(files.map((i) => (i.name === name ? i : { ...i, name: `${name}/${i.name}` })))) parts.push(part)
   writeFileSync(at('sent.tar'), Buffer.concat(parts))
   return at('sent.tar')
 }
 async function received(): Promise<string> {
-  const data = readFileSync(at('received.tar'))
+  const all = readFileSync(at('received.tar'))
+  // Over ssh, the archive follows the preparation, which ends with a dot on its own line.
+  const data = all.toString('latin1', 0, 2) === 'd ' ? all.subarray(all.indexOf('\n.\n') + 3) : all
   await unpackTar((async function* () { yield data })(), at('received'), false)
   return at('received')
 }
@@ -86,8 +88,8 @@ describe('container copies', () => {
   it('sends a directory to the pinned container', async () => {
     fake({ receive: at('received.tar') })
     await service.copyTo(docker, at('src'), 'out/-dir')
-    const [mkdir, cp] = calls().slice(-2)
-    expect(mkdir.args).toEqual(['exec', '-w', '/work dir', ID, 'mkdir', '-p', '--', '/work dir/out/-dir'])
+    const [prepare, cp] = calls().slice(-2)
+    expect(prepare.args.slice(0, -1)).toEqual(['exec', '-i', '-w', '/work dir', ID, 'sh', '-c'])
     expect(cp).toMatchObject({ program: 'docker', args: ['cp', '-', `${ID}:/work dir/out/-dir`] })
     expect(readFileSync(join(await received(), 'sub/a.txt'), 'utf8')).toBe('hello')
   })
@@ -95,8 +97,8 @@ describe('container copies', () => {
   it('sends a file under its new name through a saved connection', async () => {
     fake({ receive: at('received.tar') })
     await service.copyTo(podman, at('file'), `new/${NASTY.replaceAll('/', '')}`)
-    const [mkdir, cp] = calls().slice(-2)
-    expect(mkdir.args).toEqual(['--connection', 'lab', 'exec', '-w', '/work dir', ID, 'mkdir', '-p', '--', '/work dir/new'])
+    const [prepare, cp] = calls().slice(-2)
+    expect(prepare.args.slice(0, -1)).toEqual(['--connection', 'lab', 'exec', '-i', '-w', '/work dir', ID, 'sh', '-c'])
     expect(cp.args).toEqual(['--connection', 'lab', 'cp', '-', `${ID}:/work dir/new`])
     expect(readFileSync(at('received.tar')).toString('utf8', 0, 100)).toContain(NASTY)
   })
@@ -105,7 +107,7 @@ describe('container copies', () => {
     fake({})
     mkdirSync(at('empty'))
     await service.copyTo(docker, at('empty'), 'e')
-    expect(lastArgs()).toContain('mkdir')
+    expect(lastArgs().at(-2)).toBe('-c')
   })
 
   it('reads a file, a directory and the working directory itself', async () => {
@@ -136,13 +138,12 @@ describe('container copies', () => {
     expect(readFileSync(at('back/sub/a.txt'), 'utf8')).toBe('hello')
   })
 
-  it('refuses a destination of the other kind before it changes anything', async () => {
-    fake({ otherKind: true })
-    await expect(service.copyTo(docker, at('file'), 'x')).rejects.toThrow('not of the same kind')
-    expect(lastArgs()).toEqual(['exec', ID, 'test', '-e', '/work dir/x', '-a', '!', '-f', '/work dir/x'])
-    await expect(service.copyTo(podman, at('src'), 'x')).rejects.toThrow('not of the same kind')
-    expect(lastArgs().slice(-3)).toEqual(['!', '-d', '/work dir/x'])
-    expect(calls().some((c) => c.args.includes('mkdir') || c.args.includes('cp'))).toBe(false)
+  it('refuses a path of the other kind before it copies anything', async () => {
+    fake({ otherKind: 'x/$(y)' })
+    for (const target of [docker, podman]) {
+      await expect(service.copyTo(target, at('src'), 'x')).rejects.toThrow('The copy failed: "x/$(y)" exists on the target and is not of the same kind')
+    }
+    expect(calls().some((c) => c.args.includes('cp'))).toBe(false)
   })
 
   it('stops when the container is stopped, replaced or refuses the folder', async () => {
@@ -216,7 +217,7 @@ describe('ssh copies', () => {
     expect(existsSync(at('back'))).toBe(false)
 
     fake({ code: 2, stderr: 'tar: ./nope: No such file or directory' })
-    await expect(service.copyFrom(ssh, 'nope', at('back'))).rejects.toThrow('./nope: No such file')
+    await expect(service.copyFrom(ssh, 'nope', at('back'))).rejects.toThrow(/^The copy failed: there is no such file or directory on the target$/)
 
     // More data than any pipe holds, to a remote that never reads it.
     writeFileSync(at('big'), Buffer.alloc(4 * 1024 * 1024))
@@ -244,47 +245,101 @@ describe('ssh copies', () => {
     expect(existsSync(at('back'))).toBe(false)
   })
 
-  const sh = spawnSync('sh', ['-c', 'command -v tar'], { windowsHide: true }).status === 0
-  it.skipIf(!sh)('works with a real shell and tar, whatever the names are', async () => {
-    const real = spawnSync('sh', ['-c', 'cd "$1" && pwd', 'sh', dir.replaceAll('\\', '/')], { windowsHide: true }).stdout.toString().trim()
-    mkdirSync(at("it's $(work)"))
-    const target = { ...ssh, workdir: `${real}/it's $(work)` }
-    fake({ shell: true })
-    writeFileSync(at('src/ünï 日本.txt'), 'names')
-    mkdirSync(at('src/empty'))
-    mkdirSync(at(`src/${'deep-directory/'.repeat(8)}`), { recursive: true })
-    writeFileSync(at(`src/${'deep-directory/'.repeat(8)}f`), 'deep')
+})
 
+const has = (program: string): boolean => spawnSync('sh', ['-c', `command -v ${program}`], { windowsHide: true }).status === 0
+// `sh` is dash on Debian and bash on macOS and in Git for Windows.
+const shells = ['sh', 'dash'].filter((shell) => has('tar') && has(shell))
+const remotes: Array<[string, ExecutionTarget, object]> = [
+  ...shells.map((shell): [string, ExecutionTarget, object] => [`ssh with ${shell}`, ssh, { shell }]),
+  ['docker', docker, { shell: 'sh' }],
+  ['the tar of a container', podman, { shell: 'sh', noDash: true }],
+]
+
+// `cp` of the engines is played by tar here, which replaces more than they do.
+describe.skipIf(shells.length === 0).each(remotes)('with a real shell and tar, %s', (_, remote, behaviour) => {
+  let real: string
+  const work = "it's $(work)"
+  const inWork = (path: string): string => join(dir, work, path)
+  let target: ExecutionTarget
+  beforeEach(() => {
+    real = spawnSync('sh', ['-c', 'cd "$1" && pwd', 'sh', dir.replaceAll('\\', '/')], { windowsHide: true }).stdout.toString().trim()
+    mkdirSync(at(work))
+    target = { ...remote, workdir: `${real}/${work}` }
+    fake(behaviour)
+  })
+
+  it('copies whatever the names are', async () => {
+    const deep = 'deep-directory/'.repeat(8)
+    // The bytes 0x81 to 0x88 of the folder name mean something to dash itself.
+    writeFileSync(at('src/ünï 日本.txt'), 'names')
+    mkdirSync(at("src/-empty/$(x) 'ü' 100% ぁあぃいぅうぇえ"), { recursive: true })
+    mkdirSync(at(`src/${deep}`), { recursive: true })
+    writeFileSync(at(`src/${deep}f`), 'deep')
     linkSync(at('src/sub/a.txt'), at('src/hard'))
-    await service.copyTo(target, at('src'), `-p/${NASTY}`)
-    await service.copyTo(target, at('file'), `-p/${NASTY}/-file $HOME`)
-    await service.copyTo(target, at('src'), `-p/${NASTY}`)
-    await service.copyFrom(target, `-p/${NASTY}`, at('back'))
+
+    // The names of the containers' own `cp` are tested above; its stand-in cannot take a newline.
+    const out = remote.engine === 'ssh' ? `-p/${NASTY}` : `-p/it's "q" $(touch x);-rf`
+    await service.copyTo(target, at('src'), out)
+    await service.copyTo(target, at('file'), `${out}/-file $HOME`)
+    await service.copyTo(target, at('src'), out)
+    await service.copyFrom(target, out, at('back'))
     expect(readdirSync(at('back')).sort()).toEqual([...readdirSync(at('src')), '-file $HOME'].sort())
     expect(readFileSync(at('back/ünï 日本.txt'), 'utf8')).toBe('names')
-    expect(readFileSync(at(`back/${'deep-directory/'.repeat(8)}f`), 'utf8')).toBe('deep')
+    expect(readFileSync(at(`back/${deep}f`), 'utf8')).toBe('deep')
+    expect(readdirSync(at("back/-empty/$(x) 'ü' 100% ぁあぃいぅうぇえ"))).toEqual([])
 
-    await service.copyFrom(target, `-p/${NASTY}/-file $HOME`, at('one'))
+    await service.copyFrom(target, `${out}/-file $HOME`, at('one'))
     expect(readFileSync(at('one'), 'utf8')).toBe('one file')
-    await expect(service.copyFrom(target, 'missing', at('none'))).rejects.toThrow('missing')
+    expect(readdirSync(at(work))).toEqual(['-p'])
+  })
+
+  it('never replaces a file by a folder or a folder by a file, and then writes nothing', async () => {
+    const taken = /^The copy failed: "sub(\/a\.txt)?" exists on the target and is not of the same kind \(file or directory\)\.$/
+    mkdirSync(inWork('file-there'))
+    writeFileSync(inWork('file-there/sub'), 'precious')
+    mkdirSync(inWork('folder-there/sub/a.txt'), { recursive: true })
+    writeFileSync(at('src/0-first'), 'x')
+    mkdirSync(at('src/00-first'))
+    await expect(service.copyTo(target, at('src'), 'file-there')).rejects.toThrow(taken)
+    await expect(service.copyTo(target, at('src'), 'folder-there')).rejects.toThrow(taken)
+
+    // The same when the folder in the way is empty.
+    rmSync(at('src/sub/a.txt'))
+    await expect(service.copyTo(target, at('src'), 'file-there')).rejects.toThrow(taken)
+    expect(readFileSync(inWork('file-there/sub'), 'utf8')).toBe('precious')
+    expect(readdirSync(inWork('file-there'))).toEqual(['sub'])
+    expect(readdirSync(inWork('folder-there'))).toEqual(['sub'])
+    expect(readdirSync(inWork('folder-there/sub/a.txt'))).toEqual([])
+
+    await expect(service.copyTo(target, at('file'), 'folder-there/sub')).rejects.toThrow('not of the same kind')
+    await expect(service.copyTo(target, at('src'), 'file-there/sub')).rejects.toThrow('not of the same kind')
+    await expect(service.copyTo(target, at('file'), 'file-there/sub/x')).rejects.toThrow('not of the same kind')
+    expect(readFileSync(inWork('file-there/sub'), 'utf8')).toBe('precious')
+  })
+
+  it('says the same everywhere when the path does not exist', async () => {
+    const missing = /^The copy failed: there is no such file or directory on the target$/
+    await expect(service.copyFrom(target, 'missing', at('none'))).rejects.toThrow(missing)
+    await expect(service.copyFrom(target, 'no/folder/x', at('none'))).rejects.toThrow(missing)
     expect(existsSync(at('none'))).toBe(false)
+  })
 
-    // Neither kind replaces the other, even when the folder is empty.
-    await service.copyTo(target, at('src/empty'), 'kinds/folder')
-    await service.copyTo(target, at('file'), 'kinds/file')
-    await expect(service.copyTo(target, at('file'), 'kinds/folder')).rejects.toThrow('not of the same kind')
-    await expect(service.copyTo(target, at('src'), 'kinds/file')).rejects.toThrow('not of the same kind')
-    expect(readdirSync(at("it's $(work)/kinds/folder"))).toEqual([])
-    expect(readFileSync(at("it's $(work)/kinds/file"), 'utf8')).toBe('one file')
-    rmSync(at("it's $(work)/kinds"), { recursive: true })
-
-    // The original tree still has its hard link, which tar sends as a link.
-    const here = { ...ssh, workdir: real }
-    expect(await service.copyFrom(here, 'src', at('linked'))).toEqual({ skipped: [], skippedCount: 0 })
+  it('copies hard links as files', async () => {
+    linkSync(at('src/sub/a.txt'), at('src/hard'))
+    expect(await service.copyFrom({ ...target, workdir: real }, 'src', at('linked'))).toEqual({ skipped: [], skippedCount: 0 })
     expect(readFileSync(at('linked/hard'), 'utf8')).toBe('hello')
     expect(readFileSync(at('linked/sub/a.txt'), 'utf8')).toBe('hello')
-    expect(readdirSync(at("it's $(work)"))).toEqual(['-p'])
   })
+})
+
+it.skipIf(shells.length === 0)('prepares more folders than fit in one line', async () => {
+  const work = spawnSync('sh', ['-c', 'cd "$1" && pwd', 'sh', dir.replaceAll('\\', '/')], { windowsHide: true }).stdout.toString().trim()
+  mkdirSync(at('many'))
+  for (let i = 0; i < 700; i++) mkdirSync(at(`many/-folder ${i} ${'ü'.repeat(20)}`))
+  fake({ shell: 'sh' })
+  await service.copyTo({ ...ssh, workdir: work }, at('many'), 'there')
+  expect(readdirSync(at('there')).sort()).toEqual(readdirSync(at('many')).sort())
 })
 
 describe('stopping a copy', () => {
@@ -355,6 +410,26 @@ describe('stopping a copy', () => {
     expect(existsSync(at('back'))).toBe(false)
   })
 
+  it.each(['inspect', 'prepare', 'copy'])('gives the plain reason when it stops during %s', async (hangAt) => {
+    fake({ hangAt })
+    const stop = new AbortController()
+    const rejected = expect(service.copyTo(podman, at('src'), 'x', { signal: stop.signal })).rejects.toThrow(/^The copy was cancelled\.$/)
+    const reached = { inspect: 'inspect', prepare: '-c', copy: 'cp' }[hangAt]!
+    await vi.waitFor(() => { expect(lastArgs()).toContain(reached) }, PATIENCE)
+    stop.abort()
+    await rejected
+    await expect(service.copyTo(podman, at('src'), 'x', { timeoutMs: 400 })).rejects.toThrow(/^The copy timed out after 0\.4 s\.$/)
+  })
+
+  it('closes the pipes after a success although a leftover process holds them', async () => {
+    fake({ leftover: true, send: await archiveOf(at('file'), 'x') })
+    await service.copyFrom(ssh, 'x', at('back'))
+    const { pid } = calls().find((c) => c.program === 'leftover')!
+    expect(alive(pid)).toBe(true)
+    process.kill(pid)
+    expect([child().stdout!.destroyed, child().stderr!.destroyed]).toEqual([true, true])
+  })
+
   it('starts nothing for a signal that is already aborted', async () => {
     fake({})
     await expect(service.copyTo(docker, at('src'), 'x', { signal: AbortSignal.abort() })).rejects.toThrow('cancelled')
@@ -365,7 +440,7 @@ describe('stopping a copy', () => {
 describe('copy input', () => {
   it('says when the program is not installed', async () => {
     const { signal } = new AbortController()
-    const input = packTar((await listForCopy(at('src'), '')).items)
+    const input = packTar((await listForCopy(at('src'), '')).files)
     await expect(runCopyProcess('adf-no-such-program', [], signal, { input })).rejects.toThrow('adf-no-such-program could not be started (ENOENT)')
     await expect(runCopyProcess('adf-no-such-program', [], signal, { output: (s) => unpackTar(s, at('back'), true) })).rejects.toThrow('(ENOENT)')
   })
@@ -391,22 +466,36 @@ describe('copy input', () => {
     'read tcp 192.168.1.5:50122->10.0.0.9:2376: i/o timeout',
     'Cannot connect to Podman. Error: unable to connect to Podman socket: ssh: handshake failed: core@db.internal',
   ])('replaces the engine failure %j by a fixed sentence', (stderr) => {
-    expect(failureReason('docker', 1, stderr, '/x')).toBe('docker is not reachable; check that it runs and that its saved connection works')
+    expect(failureReason('docker', 1, stderr)).toBe('docker is not reachable; check that it runs and that its saved connection works')
   })
 
-  it('shows other failures without local paths, addresses, users or hosts', () => {
-    const host = join(tmpdir(), 'adf-1', 'payload')
-    const text = failureReason('docker', 7, [
-      `odd thing ${JSON.stringify(host)} ${host} ${join(tmpdir(), 'z')} ${join(homedir(), '.ssh', 'id')}`,
-      'me@lan tcp://u:p@h:1 10.0.0.1:22 [fe80::1%eth0]:22 db.internal box:2222 -l core -i /keys/id user "root" happened\x1b[31m\u202e',
-    ].join(' '), host)
-    expect(text).toContain('docker exited with code 7: odd thing')
-    expect(text).toContain('happened')
-    expect(text).not.toMatch(/adf-1|\.ssh|me@|u:p|10\.0|fe80|internal|2222|core|keys|root|\p{Cc}|\u202e/u)
-    expect(text).not.toContain(homedir())
-    expect(failureReason('ssh', 2, 'Banner of db.internal\ntar: ./node_modules/a@1.0/x.js: Cannot open: Permission denied', host))
+  it.each([
+    ['docker', 'Failed to initialize: unable to resolve docker endpoint: context "nope": context not found: open /home/me/.docker/contexts/meta/1/meta.json: no such file or directory', 'docker has no saved connection with the name in this target'],
+    ['podman', 'Error: read cli flags: connection "nope" not found', 'podman has no saved connection with the name in this target'],
+    ['docker', 'permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get "http://%2Fvar%2Frun%2Fdocker.sock/v1": dial unix /var/run/docker.sock: connect: permission denied', 'the user of this computer may not use docker'],
+    ['docker', 'permission denied while trying to connect to the docker API at unix:///var/run/docker.sock', 'the user of this computer may not use docker'],
+    ['docker', 'Error response from daemon: Could not find the file /work/x in container tools', 'there is no such file or directory on the target'],
+    ['docker', 'Error response from daemon: mkdir /work: permission denied', 'the target denied access'],
+  ])('explains the %s failure %j', (engine, stderr, reason) => {
+    expect(failureReason(engine, 1, stderr)).toBe(reason)
+  })
+
+  it('reads "not a directory" by direction', () => {
+    const stderr = 'Error response from daemon: lstat /work/f/x: not a directory'
+    expect(failureReason('docker', 1, stderr, { download: true })).toBe('there is no such file or directory on the target')
+    expect(failureReason('docker', 1, stderr)).toContain('is not of the same kind')
+  })
+
+  it('shows only messages of programs on the target, without addresses and users', () => {
+    for (const text of ['odd thing on buildbox happened', 'Banner of buildbox', '/home/me/.ssh/config line 3: Bad option']) {
+      expect(failureReason('docker', 7, text)).toBe('docker exited with code 7')
+      expect(failureReason('ssh', 7, text)).toBe('ssh exited with code 7')
+    }
+    expect(failureReason('ssh', 2, 'Banner of buildbox\ntar: ./node_modules/a@1.0/x.js: Cannot open: Permission denied'))
       .toBe('ssh exited with code 2: tar: ./node_modules/a@1.0/x.js: Cannot open: Permission denied')
-    expect(failureReason('ssh', 2, 'tar: \u009b1m\u202e', host)).toContain('\\u202e')
+    expect(failureReason('ssh', 2, 'sh: me@lan tcp://u:p@h:1 10.0.0.1:22 [fe80::1%eth0]:22 odd'))
+      .toBe('ssh exited with code 2: sh: <hidden> <hidden> <hidden> <hidden> odd')
+    expect(failureReason('ssh', 2, 'tar: \u009b1m\u202e')).toContain('\\u202e')
   })
 
   // Work that grows with the square of the message takes minutes here.
@@ -416,7 +505,7 @@ describe('copy input', () => {
       const text = unit.repeat(size / unit.length)
       for (const message of [text, `${text} `, `tar: ${text}`]) {
         for (const [program, code] of [['ssh', 255], ['ssh', 2], ['docker', 1]] as const) {
-          expect(failureReason(program, code, message, '/x').length).toBeLessThan(5000)
+          expect(failureReason(program, code, message).length).toBeLessThan(5000)
         }
       }
       specialFilesLeftOut(`tar: ${text}`.slice(0, 256 * 1024))
