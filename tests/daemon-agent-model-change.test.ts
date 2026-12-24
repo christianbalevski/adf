@@ -105,7 +105,7 @@ async function daemon(edit: (config: AgentConfig) => void = () => {}) {
       built.push(c.model.model_id)
       configs.push(c)
       if (unbuildable.has(c.model.model_id)) throw new Error(`Provider "${c.model.provider}" has no API key. Configure it in Settings → Providers.`)
-      return new ModelMock(c.model.model_id)
+      return new ModelMock(c.model.model_id || 'model-old')
     },
     agentRuntimeBuilder: new AgentRuntimeBuilder({ codeSandboxService: new CodeSandboxService(), sandboxPackagesService: {} as never }),
   })
@@ -157,20 +157,29 @@ describe('daemon: model changes on a running agent', () => {
       code: 'saved_not_in_effect',
       error: 'Saved, but requests still go to anthropic/model-old, not anthropic/model-broken: Provider "anthropic" has no API key. Configure it in Settings → Providers. The next config save or a restart tries again.',
       revision: runtime.getAgentConfig(ref.id).revision,
+      notInEffect: res.json().error,
     })
     expect(runtime.getAgentConfig(ref.id).config.model.model_id).toBe('model-broken')
     expect(executor.getProvider()!.modelId).toBe('model-old')
   })
 
-  it.each<[string, (c: AgentConfig) => AgentConfig]>([
-    ['params', c => ({ ...c, model: { ...c.model, params: [{ key: 'seed', value: '7' }] } })],
-    ['provider entry', c => ({ ...c, providers: [{ id: 'anthropic', type: 'anthropic', name: 'Anthropic', baseUrl: 'https://edited.invalid' }] })],
-  ])('a save of only the %s that cannot be built says the old settings are in use', async (_what, edit) => {
-    const { runtime, ref, server } = await daemon()
-    unbuildable.add('model-old')
+  it.each<[string, string, (c: AgentConfig) => AgentConfig]>([
+    ['only the params', 'model-old', c => ({ ...c, model: { ...c.model, params: [{ key: 'seed', value: '7' }] } })],
+    ['only the provider entry', 'model-old', c => ({ ...c, providers: [{ id: 'anthropic', type: 'anthropic', name: 'Anthropic', baseUrl: 'https://edited.invalid' }] })],
+    ['only the params, on the default model', '', c => ({ ...c, model: { ...c.model, params: [{ key: 'seed', value: '7' }] } })],
+    ['the id of the default model it runs', '', c => ({ ...c, model: { ...c.model, model_id: 'model-old' } })],
+  ])('a save of %s that cannot be built says the old settings are in use', async (_what, modelId, edit) => {
+    const { runtime, ref, server } = await daemon(c => { c.model.model_id = modelId })
+    unbuildable.add('model-old').add('')
     const res = await server.inject({ method: 'PUT', url: `/agents/${ref.id}/config`, payload: edit(runtime.getAgentConfig(ref.id).config) })
     expect(res.statusCode).toBe(422)
     expect(res.json().error).toContain('Saved, but requests still go to anthropic/model-old with the old params and provider settings: Provider "anthropic" has no API key.')
+  })
+
+  it('a switch to the default model that cannot be built names it as that', async () => {
+    unbuildable.add('')
+    const { putModel } = await daemon()
+    expect((await putModel('')).json().error).toContain('requests still go to anthropic/model-old, not the default model of anthropic: ')
   })
 
   it('the same unbuildable save made again builds again, keeps the old provider and succeeds, saying so', async () => {

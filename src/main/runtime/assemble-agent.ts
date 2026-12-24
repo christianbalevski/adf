@@ -877,9 +877,12 @@ export function assembleAgent<P extends AgentProfileName>(
         replaceProvider(options.createProvider(updatedConfig), updatedConfig)
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
-        const old = `${providerBuiltFor.model.provider}/${mainProvider().modelId}`
-        const wanted = `${updatedConfig.model.provider}/${updatedConfig.model.model_id}`
-        providerError = new Error(`requests still go to ${old}${wanted === old ? ' with the old params and provider settings' : `, not ${wanted}`}: ${reason.replace(/\.$/, '')}. The next config save or a restart tries again.`)
+        const [was, now] = [providerBuiltFor.model, updatedConfig.model]
+        const old = `${was.provider}/${mainProvider().modelId}`
+        // An empty model_id runs the provider's default model.
+        const wanted = now.model_id ? `${now.provider}/${now.model_id}` : `the default model of ${now.provider}`
+        const sameModel = wanted === old || (now.provider === was.provider && now.model_id === was.model_id)
+        providerError = new Error(`requests still go to ${old}${sameModel ? ' with the old params and provider settings' : `, not ${wanted}`}: ${reason.replace(/\.$/, '')}. The next config save or a restart tries again.`)
       }
     }
     loopPool.reconcile(updatedConfig)

@@ -1407,14 +1407,7 @@
             "$ref": "#/components/responses/StaleRevision"
           },
           "422": {
-            "description": "`saved_not_in_effect`: the config is saved, but this save changed the model or its provider and the provider can't be built, so requests still go to the old model. `error` says why; `revision` and `notInEffect` as in the 200 answer.",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponse"
-                }
-              }
-            }
+            "$ref": "#/components/responses/SavedNotInEffect"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -6502,6 +6495,9 @@
           "404": {
             "$ref": "#/components/responses/NotFound"
           },
+          "422": {
+            "$ref": "#/components/responses/SavedNotInEffect"
+          },
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
@@ -6543,6 +6539,9 @@
           },
           "404": {
             "$ref": "#/components/responses/NotFound"
+          },
+          "422": {
+            "$ref": "#/components/responses/SavedNotInEffect"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -14670,6 +14669,9 @@
           "409": {
             "$ref": "#/components/responses/Conflict"
           },
+          "422": {
+            "$ref": "#/components/responses/SavedNotInEffect"
+          },
           "500": {
             "$ref": "#/components/responses/ServerError"
           }
@@ -14732,6 +14734,9 @@
           },
           "409": {
             "$ref": "#/components/responses/Conflict"
+          },
+          "422": {
+            "$ref": "#/components/responses/SavedNotInEffect"
           },
           "500": {
             "$ref": "#/components/responses/ServerError"
@@ -19341,6 +19346,16 @@
             "example": {
               "error": "Settings store is not configured.",
               "code": "unavailable"
+            }
+          }
+        }
+      },
+      "SavedNotInEffect": {
+        "description": "`saved_not_in_effect`: the config is saved, but this save changed the model or its provider and the provider can't be built, so requests still go to the old model or its old settings. `error` and `notInEffect` say why; `revision` is the saved config's.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/ErrorResponse"
             }
           }
         }
