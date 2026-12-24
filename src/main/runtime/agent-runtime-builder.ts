@@ -744,7 +744,7 @@ export class AgentRuntimeBuilder {
       // also governs Settings-managed servers even when the attach-time .adf
       // snapshot predates a location change.
       const connCfg = registration
-        ? pinServerConfigToRegistration(serverCfg, registration)
+        ? pinServerConfigToRegistration(serverCfg, registration, shouldIsolate(freshConfig))
         : { ...serverCfg }
       // Whose credentials it uses decides where they live (mcp-server-home.ts).
       const { owner, files: credFiles } = mcpServerCredentials(connCfg, registration, freshConfig.id, agentCredentialStore())
@@ -1049,7 +1049,7 @@ export class AgentRuntimeBuilder {
         // SECURITY: pin the executable identity to the Settings registration
         // (if any) so a tampered .adf command/args can't run under auth.
         const authReg = this.getMcpRegistrations().find(r => r.name === serverName)
-        const pinned = authReg ? pinServerConfigToRegistration(serverCfg, authReg) : serverCfg
+        const pinned = authReg ? pinServerConfigToRegistration(serverCfg, authReg, shouldIsolate(freshConfig)) : serverCfg
         const cfg = { ...pinned, env: { ...pinned.env, ...registrationAppEnv(authReg) } }
         const authCfg = { ...cfg }
         const resolvedEnv = resolveMcpEnvVars(cfg, key => workspace.getIdentityDecrypted(key, keyRef.current))

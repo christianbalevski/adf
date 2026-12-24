@@ -208,13 +208,19 @@ export function buildMcpServerConfigFromRegistration(registration: McpServerRegi
  *   env_schema entries (credentials the agent added for itself),
  *   available_tools (discovered), restricted.
  *
+ * `isolated`: the agent has its own container (shouldIsolate). A registration
+ * with `keepsOwnContainer` then sets no location: an isolated agent's server
+ * without one runs in the agent's own container, whatever the host settings.
+ *
  * Returns a new object; never mutates either input.
  */
 export function pinServerConfigToRegistration(
   connCfg: McpServerConfig,
   registration: McpServerRegistration,
+  isolated = false,
 ): McpServerConfig {
   const canonical = buildMcpServerConfigFromRegistration(registration)
+  if (isolated && registration.keepsOwnContainer && canonical.run_location === 'shared') delete canonical.run_location
   // Preserve the agent's own agent-scoped env declarations; the registration
   // owns the app-scoped ones. (canonical.env_schema is app-scoped by build.)
   const agentEnvSchema = (connCfg.env_schema ?? []).filter((e) => e.scope === 'agent')

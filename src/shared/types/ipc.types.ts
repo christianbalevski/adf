@@ -174,6 +174,12 @@ export interface McpServerRegistration {
    */
   runLocation?: 'host' | 'shared'
   /**
+   * With runLocation 'shared': an agent that has its own container runs the
+   * server there instead. Set on a server copied from an agent ("Add to
+   * runtime"), which must leave no agent less isolated than it was.
+   */
+  keepsOwnContainer?: boolean
+  /**
    * Whether agents may attach (via mcp_install) this server themselves.
    * Absent = suggested default: true for container/http,
    * false for host (a host server attachable by any autonomous agent is the
@@ -1179,6 +1185,31 @@ export interface ReviewIdentitySummary {
   seedUnavailable: boolean
 }
 
+/**
+ * One place the agent can run something or copy files, as the review shows it.
+ * `folder`, and `name` with `nameFromFile`, are text from an untrusted file:
+ * show them set apart from `detail`, which is ADF's own wording. Nothing about
+ * how a target is connected is included.
+ */
+export interface ReviewComputeTarget {
+  /** Built-in name, the name tools use for an external target, or the ID in the file when it did not resolve. */
+  name: string
+  nameFromFile?: true
+  /** Working directory the file registers on an external target, without `.` and `..`. */
+  folder?: string
+  /** Length of the text from the file, when it was too long to show whole. */
+  shortenedFrom?: number
+  kind: 'isolated' | 'shared' | 'host' | 'external'
+  /**
+   * 'missing' = no such target on this computer; 'unassigned' = a working
+   * directory whose own target is not assigned; 'needs_host_access' = blocked
+   * until host access is granted; 'unchecked' = the runtime had no settings to check against.
+   */
+  status: 'available' | 'needs_host_access' | 'missing' | 'unassigned' | 'unchecked'
+  /** What it is and whether it works here, in plain words. */
+  detail: string
+}
+
 export interface AgentConfigSummary {
   name: string
   description: string
@@ -1186,9 +1217,11 @@ export interface AgentConfigSummary {
   icon?: string
   identity: ReviewIdentitySummary
   computeTier: 'shared' | 'isolated' | 'host'
+  /** What the agent can reach. Absent from an older daemon; show computeTier then. */
+  computeTargets?: ReviewComputeTarget[]
   autostart: boolean
   tools: { name: string; enabled: boolean; notable: boolean }[]
-  mcpServers: { name: string; npmPackage?: string; pypiPackage?: string; transport?: 'stdio' | 'http'; runLocation?: 'host' | 'shared' }[]
+  mcpServers: { name: string; npmPackage?: string; pypiPackage?: string; transport?: 'stdio' | 'http'; runLocation?: 'host' | 'shared'; /** Where it runs with this runtime's settings; absent when not checked. */ runsOn?: 'host' | 'container' | 'remote'; /** The owner registered a server with this name: it runs instead of the file's. */ registered?: true }[]
   triggers: { type: string; enabled: boolean; targetCount: number }[]
   codeExecution: boolean
   messaging: { mode: string }

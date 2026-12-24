@@ -177,7 +177,7 @@ Many MCP servers require API keys or other secrets. ADF Studio provides two leve
 
 ### App-Wide Credentials
 
-Credentials stored at the application level (in Settings) are available to any agent that uses the server. These are stored encrypted on disk.
+Credentials stored at the application level (in Settings) are available to any agent that uses the server. They are stored as **plain text** in `adf-settings.json`, as are passwords or keys in a server's arguments, URL or static headers. Browser sign-ins (OAuth) are not: they follow the runtime's secret storage setting. To keep a value out of that file, store it per agent.
 
 ### Per-Agent (ADF) Credentials
 
@@ -226,6 +226,15 @@ The credential panel (accessible from the MCP Status Dashboard) lets you:
 - See which servers need credentials ("Needs keys" badge)
 
 When credentials are saved for an agent, the MCP server configuration is automatically attached to that agent. When credentials are removed, the server is detached.
+
+### Add an agent's server to the runtime
+
+**Add to runtime**, in a server's menu on the agent's **MCP Servers** section, copies the agent's own server into Settings. From then on every agent with a server by that name connects with the copy. Studio asks first when that changes something, and shows text from the agent file set apart from its own.
+
+- **Location.** The copy runs in the container: the shared one, or the agent's own if it has one. No agent's server moves onto the host or out of its own container, also when **MCP servers on the host** is turned on later. Another agent's server of that name that runs on the host now leaves it. A server that runs on the host now is not copied: add it in Settings with **Location** set to **Host**, or first choose a container for it under **MCP server location** in the agent's Config tab.
+- **Other agents with a server by that name.** The question names them and shows what the copy runs or connects to.
+- **Credentials.** Values written into the server's headers are stored in the agent's own identity as `mcp:<name>:HEADER_<NAME>`, never in Settings. A template has no identity, so its values are left out: enter them in an agent's **Identity** tab with **Add Key**. Credential files stay with the agent, which stays signed in; other agents use their own.
+- **Arguments and URL.** They are copied as they are, in plain text. Studio says so when one looks like it holds a password or key.
 
 ### Credential Security
 

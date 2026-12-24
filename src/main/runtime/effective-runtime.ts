@@ -32,6 +32,7 @@ import { describeProviderOrigin } from '../providers/provider-origin'
 import type { ComputeAppSettings } from '../../shared/types/compute.types'
 import { getEnabledAgentAdapterConfig, withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
 import { pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
+import { shouldIsolate } from '../services/container-routing'
 import {
   DEFAULT_BASE_PROMPT,
   DEFAULT_COMPACTION_PROMPT,
@@ -217,7 +218,7 @@ export function buildEffectiveRuntime(args: {
   for (const server of config.mcp?.servers ?? []) {
     const reg = registrations.find(r => r.name === server.name)
     if (!reg && !server.source) continue
-    const effective = reg ? pinServerConfigToRegistration(server, reg) : server
+    const effective = reg ? pinServerConfigToRegistration(server, reg, shouldIsolate(config)) : server
     const envNames = new Set<string>([
       ...Object.keys(effective.env ?? {}),
       ...(effective.env_keys ?? []),
