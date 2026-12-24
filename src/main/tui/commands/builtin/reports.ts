@@ -223,7 +223,7 @@ export const REPORTS: Record<ReportKind, Report> = {
         ).map(indent))
       } else if (containers.error) lines.push(indent(plain(containers.error, 'muted')))
       else lines.push(indent(plain('None running.', 'muted')))
-      lines.push(blank(), plain('Containers run MCP servers and agent code in isolation; Studio starts and stops them (POST /compute/*).', 'muted'))
+      lines.push(blank(), plain('/compute agents · /compute show NAME activity · /compute targets · /compute help', 'muted'))
       return { data: { status: status.value ?? status.error, containers: containers.value?.containers ?? containers.error }, lines }
     },
   },

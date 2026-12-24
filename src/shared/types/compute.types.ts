@@ -1,24 +1,51 @@
 export type ContainerEngine = 'docker' | 'podman'
 
-/**
- * A user-owned, already-running container that ADF may execute commands in.
- * ADF never starts, stops, rebuilds, provisions, or removes this container.
- */
-export interface LocalContainerExecutionTarget {
+interface TargetBase {
   id: string
   name: string
-  /** Safe, human-readable name exposed to agents (for example docker-python-tools). */
   alias?: string
+  workdir: string
+}
+
+export interface LocalContainerExecutionTarget extends TargetBase {
   kind: 'local-container'
   engine: ContainerEngine
   containerRef: string
-  workdir: string
-  /** Optional immutable container ID. When present, name reuse is rejected. */
   expectedContainerId?: string
 }
 
-/** Extensible without adding another agent-facing tool. */
-export type ExecutionTarget = LocalContainerExecutionTarget
+export interface RemoteContainerExecutionTarget extends Omit<LocalContainerExecutionTarget, 'kind'> {
+  kind: 'remote-container'
+  /** Saved Docker context or Podman system connection on the runtime. */
+  connection: string
+}
+
+export interface SshExecutionTarget extends TargetBase {
+  kind: 'local-server' | 'remote-server' | 'local-vm' | 'remote-vm'
+  engine: 'ssh'
+  /** Host entry in the runtime owner's SSH config. */
+  connection: string
+}
+
+/** Existing endpoints. ADF never manages their lifecycle. */
+export type ExecutionTarget = LocalContainerExecutionTarget | RemoteContainerExecutionTarget | SshExecutionTarget
+
+export interface ComputePolicy {
+  workspace: 'shared' | 'private'
+  backend: 'podman' | 'vm'
+  vmMonitor: 'firecracker' | 'jailer' | 'qemu'
+  vmImage: string
+  vmNetwork: 'none' | 'public'
+  vmAgents: string[]
+  containerAgents: string[]
+  maxStarts: number
+  maxRunning: number
+  idleMinutes: number
+  warm: number
+}
+
+export const COMPUTE_TABS = ['summary', 'activity', 'logs', 'processes', 'workspace', 'packages', 'inspect'] as const
+export type ComputeTabName = typeof COMPUTE_TABS[number]
 
 export interface ComputeInstallMethod {
   command: string
@@ -61,6 +88,7 @@ export const BUILT_IN_COMPUTE_TARGETS = ['shared', 'isolated', 'host'] as const
 export type BuiltInComputeTarget = typeof BUILT_IN_COMPUTE_TARGETS[number]
 
 export interface ComputeAppSettings {
+  policy?: ComputePolicy
   hostAccessEnabled: boolean
   hostApproved: string[]
   /** name → source identity recorded when the name was approved (the host-grant squat guard, container-routing.ts). */
@@ -83,7 +111,7 @@ export interface ComputeAppSettings {
 export interface ExecutionTargetProbeResult {
   success: boolean
   error?: string
-  engine?: ContainerEngine
+  engine?: ExecutionTarget['engine']
   engineVersion?: string
   containerId?: string
   containerName?: string
@@ -92,6 +120,8 @@ export interface ExecutionTargetProbeResult {
 }
 
 export interface ContainerSummary {
+  vmMonitor?: string
+  vmNetwork?: string
   id: string
   name: string
   status: string
@@ -165,4 +195,23 @@ export interface ContainerOverview {
   ipAddress?: string
   command?: string[]
   labels: Record<string, string>
+}
+
+export interface ComputeAgent {
+  closed?: boolean
+  id: string
+  name: string
+  filePath?: string | null
+  workspace: string
+  targets: string[]
+  defaultTarget?: string
+  locked: boolean
+  host: boolean
+  desktop: boolean
+}
+
+export interface ComputeInventory {
+  containers: ContainerSummary[]
+  agents?: ComputeAgent[]
+  policy?: ComputePolicy
 }

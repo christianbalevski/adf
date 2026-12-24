@@ -1,3 +1,4 @@
+import { shouldIsolate } from '../../services/container-routing'
 /**
  * mcp_install — Install an MCP server package or attach a custom server.
  *
@@ -464,7 +465,7 @@ export class McpInstallTool implements Tool {
     const isHttpServer = serverConfig.transport === 'http'
     const wantsHost = attachReg ? serverConfig.run_location === 'host' : !!host
     const location = outcome?.location
-      ?? (isHttpServer ? 'remote http' : wantsHost ? 'host' : (config.compute?.enabled ? 'isolated container' : 'shared container'))
+      ?? (isHttpServer ? 'remote http' : wantsHost ? 'host' : (shouldIsolate(config) ? 'isolated container' : 'shared container'))
     if (connectionError) {
       return {
         content: JSON.stringify({

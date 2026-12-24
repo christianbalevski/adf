@@ -7,15 +7,13 @@ see_also:
 
 # Compute Environments
 
-ADF agents can execute commands in an authorized set of compute environments: the **shared container**, an **isolated container**, registered **external Docker/Podman containers**, and the **host machine**. Each agent has an allowlist and one default environment.
+ADF agents can execute commands in an authorized set of compute environments: the **shared container**, an **isolated container**, a **private VM**, registered **external containers, servers or VMs**, and the **host machine**. Each agent has an allowlist and one default environment.
 
 For a task-oriented workflow for visible GUI applications, file transfer, and screenshot validation, see [Desktop Applications with Isolated Compute](../knowledge/desktop-apps.md).
 
 ## Environments
 
 ADF-managed Podman is the recommended configuration because Studio owns setup, lifecycle, agent assignment, workspaces, and rebuilds. External Docker/Podman targets and direct host access are advanced options: the user owns their availability, lifecycle, and security posture.
-
-![Settings → Compute showing the Managed Podman containers card: a container table with the shared adf-mcp container running and two stopped per-agent containers, status and assignment columns with per-row actions, a Podman-ready indicator, and the default container configuration (base image, system packages, VM CPUs and memory) below.](../assets/screenshots/settings-compute.png)
 
 ### Shared Container (`adf-mcp`)
 
@@ -88,10 +86,13 @@ export ADF_FIRECRACKER_VMM=jailer
 node scripts/firecracker/build.mjs /path/to/firecracker /path/to/kernel /path/to/jailer
 export ADF_FIRECRACKER_IMAGE=$(podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local)
 export ADF_FIRECRACKER_NETWORK=none
+npx tsx scripts/firecracker/targets.ts --vm
 npx tsx scripts/firecracker/smoke.ts
 export ADF_FIRECRACKER_AGENTS='full-agent-id-one,full-agent-id-two'
 export ADF_COMPUTE_WARM=1
 ```
+
+The targets test runs a temporary daemon on loopback, registers a disposable Podman container, assigns it through the CLI, verifies a command inside the container and revokes access. With `--vm` it also saves the VM policy and checks a private workspace across a stop and restart. Omit `--vm` to test container routing alone on macOS, Linux or Windows. The smoke test additionally checks the guest desktop, MCP transport, file transfers and disk upgrades.
 
 On Windows with a WSL2 Podman machine, this PowerShell example uses QEMU without nested KVM.
 
@@ -100,6 +101,7 @@ $env:ADF_FIRECRACKER_VMM = 'qemu'
 node scripts/firecracker/build.mjs --qemu C:\vm\kernel
 $env:ADF_FIRECRACKER_IMAGE = podman image inspect --format '{{.Id}}' localhost/adf-firecracker:local
 $env:ADF_FIRECRACKER_NETWORK = 'none'
+npx tsx scripts/firecracker/targets.ts --vm
 npx tsx scripts/firecracker/smoke.ts
 $env:ADF_FIRECRACKER_AGENTS = 'full-agent-id-one,full-agent-id-two'
 $env:ADF_COMPUTE_WARM = '1'
@@ -109,11 +111,16 @@ Launch the runtime from the configured shell. Enable isolated compute on the age
 
 For an optional OAuth test, set `ADF_SMOKE_DEX` to a local directory containing a verified Linux `dex` binary and its `web` assets for the engine architecture. For example, copy `/usr/local/bin/dex` and `/srv/dex/web` from the official `ghcr.io/dexidp/dex:v2.44.0` image. The smoke test runs a local Dex issuer with a disposable test identity, follows the authorization redirect through the MCP tunnel, exchanges the code over TLS and checks that the private token file survives restart. It needs no personal account. Hosted providers still need their own registered redirects and consent.
 
+For a live OAuth test, install Chrome on the host and run the smoke test with `ADF_FIRECRACKER_NETWORK=public` and `ADF_SMOKE_LIVE_OAUTH=1`. This contacts [Duende’s hosted demo](https://demo.duendesoftware.com/) in a fresh browser profile using its public test identity. The guest checks OAuth state, exchanges the code using PKCE and calls UserInfo. No personal credentials are needed. The manual **Compute VM smoke** workflow supports the same test with the jailer via **live_oauth**. Regular PR jobs run offline guests.
+
+To exercise Studio, run `npm run build` and `node scripts/firecracker/studio.mjs` with a disposable Podman engine. Use `xvfb-run -a node scripts/firecracker/studio.mjs` on headless Linux. The test uses a fresh Studio profile and a test keyring on headless Linux. It checks network policy confirmation, registers and inspects a real container and verifies the stopped state.
+
 **Network and isolation**
 
 - `none` is the default. There is no external route. QEMU keeps a private control link with the supervisor. Transfer or bake in offline packages. ADF forwards the desktop and sign-in callbacks through local loopback sockets, with no published Podman ports. Local users with access to loopback can reach the desktop while it is open.
 - Set `ADF_FIRECRACKER_NETWORK=public` before creating an agent for online installs, sign-in and browsing. Run the same smoke test in this mode to exercise HTTPS, npm and pip. This requires bridge networking, TAP, nftables, IPv4 forwarding and an IPv4 resolver on the engine. The supervisor permits outbound public IPv4 TCP, UDP and ICMP, DNS to the engine resolver, and return traffic. It blocks direct access to private, link-local and reserved ranges. Public services can receive data from the guest. DNS can expose internal names. Keep sensitive networks and secrets separate.
 - Each guest gets one vCPU and up to 2 GiB RAM, reserving 128 MiB below a configured Podman memory cap at creation. A 4 GiB cap is recommended for desktop work. Each transfer supports up to 256 MiB and 10,000 entries of regular files and directories. The supervisor has no shared npm or host directory mount. Both monitors run without effective capabilities. Firecracker disables its control API and keeps its seccomp filters. QEMU enables its process sandbox.
+- On AppArmor engines, have the engine administrator review and load the dedicated profile with `sudo apparmor_parser -r scripts/firecracker/adf-firecracker-jailer.apparmor` before starting a jailed VM. Install it under `/etc/apparmor.d/` to persist it across engine restarts. ADF requests this profile only for the jailer and refuses to fall back to an unconfined container.
 - The [upstream jailer](https://github.com/firecracker-microvm/firecracker/blob/main/docs/jailer.md) must match the Firecracker version. The jailed mode creates a fresh chroot on tmpfs for every boot and exposes the kernel, guest disk and control socket directory there. It grants the supervisor additional setup privileges including `SYS_ADMIN`, `MKNOD`, `SYS_CHROOT`, `CHOWN` and `DAC_OVERRIDE`. Only pin trusted supervisor images. Podman supplies the namespace and cgroup limits. The jailer cannot configure host patching, CPU mitigations or separation between tenants. Review [upstream host requirements](https://github.com/firecracker-microvm/firecracker/blob/main/docs/prod-host-setup.md) before deploying untrusted workloads.
 
 **Stopping**
@@ -128,15 +135,51 @@ An upgrade is refused while another ADF runtime uses the VM. Monitor and network
 
 Removing a VM in Settings also deletes its disk. Removing the container with `podman rm` does not. List disks with `podman volume ls --filter label=io.adf.managed=true`. Remove the ID from the list and restart ADF to return to the original Podman container. Disks and credentials are never migrated between the two.
 
-### External Docker/Podman Container
+### Inventory and assignment
 
-A user-owned, already-running container registered in Settings > Compute. ADF may execute commands in it, but never starts, stops, rebuilds, provisions, or removes it.
+Open **Settings → Compute** on the runtime that owns the agents. **Environments** lists real containers, VM supervisors and registered endpoints. **Agents** lists open, loaded and readable tracked agents, including agents with no workspace yet. For a closed tracked agent use its exact ID. The CLI temporarily holds the document while editing and releases it afterwards. Select an environment from either view. Summary, Activity, Logs, Processes, Workspace, Packages and Inspect remain available for managed environments. External targets have Summary, recent ADF Activity, Inspect and a manual connection test. ADF leaves their lifecycle to the owner.
 
-- **Scope:** Explicitly granted per agent
-- **Workspace:** Configured when the target is registered
-- **Use case:** Existing development containers, specialized dependencies, or remote Docker contexts added in the future
-- **Agent-facing name:** A safe alias such as `docker-python-tools`; raw container IDs are not exposed
-- **Lifecycle:** Entirely user managed
+Use **Workspace defaults** to select shared or private workspaces, then the private backend. An agent with no explicit routing and isolation off follows the runtime default. Use **Agent → Config → Compute** to pin Shared Podman or Private, choose command targets and select a default. Advanced settings include exceptions by agent ID, container customization, pool size, host grants and the external registry. Restart the runtime after changing workspace defaults. Existing ADF_FIRECRACKER_* and ADF_COMPUTE_* environment variables take precedence over saved policy. If a saved value is invalid at startup, the runtime logs it and uses a safe value for that field. An invalid workspace value means private. The shared MCP base stays on Podman.
+
+Open **Settings → Compute → Workspace defaults → Guest network** to choose Offline or Public internet for all managed VMs. The active runtime policy is shown beside the saved choice. Back up existing VMs before changing their network. Stop them, restart the runtime and rebuild affected VMs. Rebuilding deletes the guest disk. Inspect **Environments → select a row → Summary** or run `adf compute show NAME` to check an environment’s own policy. Search for “Offline” or “Public internet” in the inventory.
+
+| Target | Network access |
+| --- | --- |
+| Managed Firecracker, jailer or QEMU guest | Offline by default. Public mode enables filtered IPv4 and DNS as described above. |
+| Shared MCP or private Podman | Bridge outbound access. New containers attempt to filter inbound traffic from sibling containers. Firewall setup can fail and is not an outbound restriction. |
+| Registered container, VM or server | Its engine, firewall and network administrator control connectivity. Registration leaves them unchanged. |
+| Host | Commands use the runtime host’s network permissions. |
+
+**Offline applies to that VM only.** Review other allowed command targets in **Agent → Config → Compute**, shared MCP installations and any other tools that can access the network.
+
+The same commands work in the terminal app with /compute in place of adf compute. Use --json with the standalone CLI for structured output. The text output of `adf compute agents` lists each agent’s name followed by the ID that `adf compute agent` takes. `--state` accepts all, running, stopped, failed, absent or unknown.
+
+`adf compute agent` asks for `--yes` whenever a change lets the agent run commands on the host. This includes an agent whose host access previously covered only MCP servers. Changing the workspace to shared or private keeps such a grant limited to MCP servers. `adf compute settings` saves only the keys you name. Use `revoke=SERVER,...` to withdraw host approval from one or more MCP servers.
+
+    adf compute list --state running
+    adf compute agents researcher
+    adf compute agents --state stopped
+    adf compute show adf-mcp activity
+    adf compute settings
+    adf compute settings warm=2 maxStarts=2 idleMinutes=15
+    adf compute settings vmNetwork=none
+    adf compute settings vmNetwork=public --yes
+    adf compute settings backend=vm vmMonitor=qemu vmImage=FULL_LOCAL_IMAGE_ID
+    adf compute agent AGENT_ID workspace=private access=locked
+    adf compute help
+
+### External containers, servers and VMs
+
+Under **Advanced → External targets**, use a local engine or a saved Docker context or Podman connection. For a server or existing VM use an SSH host profile with a trusted host key, non-interactive authentication, a POSIX shell and an absolute working directory. Local and remote describe the location relative to the runtime. A local server also requires the agent and runtime host grants. Credentials stay in its engine or SSH configuration. ADF pins the container ID unless you choose to follow the name. Changing the saved connection can redirect future commands. Grant only accounts, mounts and containers you trust. An account with administrative rights can have the same power as host access.
+
+    adf compute add Build docker builder /work farm
+    adf compute add Lab ssh lab-profile /work remote-vm
+    adf compute test ssh-lab
+    adf compute agent AGENT_ID targets=isolated,docker-build,ssh-lab default=docker-build
+    adf compute agent AGENT_ID access=self-managed
+    adf compute targets
+
+**Locked** uses the existing compute section lock. **Self-managed** permits changes through sys_update_config subject to its tool approvals and narrower field locks. An agent can register a named working directory within an assigned endpoint by appending ID#reports:/work/reports to compute.allowed_targets. Substitute the assigned target ID found in sys_get_config. This reuses the same account and container identity. A working directory provides no additional sandboxing. Adding a new endpoint, granting host access or leaving a private workspace requires owner approval. A registration works only while its base ID stays assigned. Unassigning the endpoint or removing it from Settings revokes all its registrations. Only managed workspaces provide MCP installation, desktop and fs_transfer integration.
 
 ### Host Machine
 
@@ -148,9 +191,7 @@ Direct execution on the host operating system. Requires both `compute.host_acces
 - **Risk level:** **High** — see [Security Considerations](#security-considerations)
 - **Two-level gate:** If either the agent or runtime setting is off, host is unavailable. ADF never silently falls back from an unavailable default.
 
-In **Agent → Config → Compute**, **Host machine** is directly below the managed
-containers; only external containers are folded under **Advanced**, which is hidden
-when none are registered. The panel names the runtime's machine, which may be a
+In **Agent → Config → Compute**, **Host machine** is directly below the workspace selector. Additional targets are under **Advanced**. The panel names the runtime's machine, which may be a
 remote server. Checkboxes control which environments the agent may use. Beside
 each environment, the panel shows only runtime status and blockers, including
 when unchecked. Starting a container or resolving a runtime blocker does not
@@ -201,7 +242,7 @@ When no compute config is set, agents still have access to the shared container 
 
 ### Container memory limit
 
-Each ADF-managed container is limited to 4096 MB by default, set under Settings → Compute → Container memory (`containerMemoryMb`). `0` turns the limit off. However it is set (Settings, `PATCH /settings`, a hand edit), the value must be 0 or a whole number from 512 to 32768, as a number or a string of digits. Anything else that is set, including `null`, gets the default with a logged warning, and Settings shows the default; leaving the field saves it in place of the invalid value. A change applies the next time a container is created, started or reused, without recreating it. Where the cgroup memory controller is not available, the limit is skipped and a warning is logged.
+Each ADF-managed container is limited to 4096 MB by default, set under Settings → Compute → Advanced → Container memory (`containerMemoryMb`). `0` turns the limit off. However it is set (Settings, `PATCH /settings`, a hand edit), the value must be 0 or a whole number from 512 to 32768, as a number or a string of digits. Anything else that is set, including `null`, gets the default with a logged warning, and Settings shows the default; leaving the field saves it in place of the invalid value. A change applies the next time a container is created, started or reused, without recreating it. Where the cgroup memory controller is not available, the limit is skipped and a warning is logged.
 
 When a container reaches its limit, the kernel kills a process in it. No swap is available beyond the limit. Existing containers get the limit on their next use after an upgrade. A process that already has pages in swap can be killed later, when it touches those pages, even though the update succeeded. ADF does not detect or report these kills.
 

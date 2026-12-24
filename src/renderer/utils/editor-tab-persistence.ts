@@ -1,3 +1,4 @@
+import { privateWorkspace } from '../../shared/utils/compute-policy'
 /**
  * Per-agent editor tab persistence (localStorage). Pure user convenience —
  * remembers which files were open (and which was focused) for each agent so
@@ -61,8 +62,8 @@ export function saveTabState(agentFilePath: string, state: { tabs: { path: strin
  * only: the viewer asks the container for its current state on mount. Null
  * when the agent no longer has a visible desktop.
  */
-export function restoredComputerTab(docPath: string, config: AgentConfig | null | undefined): BrowserTabMeta | null {
-  if (!config?.compute?.enabled || config.compute.browser === false) return null
+export function restoredComputerTab(docPath: string, config: AgentConfig | null | undefined, privateByDefault = false): BrowserTabMeta | null {
+  if (!config || !privateWorkspace(config.compute, { workspace: privateByDefault ? 'private' : 'shared' }) || config.compute?.browser === false) return null
   return {
     agentFilePath: docPath,
     containerName: '',

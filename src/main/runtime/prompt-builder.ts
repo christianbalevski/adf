@@ -1,3 +1,4 @@
+import { shouldIsolate } from '../services/container-routing'
 /**
  * Dynamic system prompt assembly.
  *
@@ -79,7 +80,7 @@ export function assemblePrompt(ctx: PromptContext): string {
 
   // 10. Visible desktop (Computer tab) + authentication handoff. The handoff is an
   // agent behavior, not a bespoke Studio auth flow.
-  if (ctx.config.compute?.enabled && ctx.config.compute.browser !== false) {
+  if (shouldIsolate(ctx.config) && ctx.config.compute?.browser !== false) {
     push(ctx.toolPrompts['_browser'])
   }
 

@@ -12,6 +12,7 @@ import { join } from 'path'
 import { isDeepStrictEqual } from 'util'
 import { writeFileSync, unlinkSync } from 'fs'
 import { AdfDatabase } from './adf-database'
+import { UNSAFE_KEYS } from '../../shared/utils/unsafe-keys'
 import type { AdfWorkspace } from './adf-workspace'
 import type {
   AgentConfig,
@@ -391,9 +392,6 @@ export function mergeTemplateWithOverrides(
 
   return { ok: true, options }
 }
-
-// A lock path is walked into objects; these would reach a prototype.
-const UNSAFE_KEYS = new Set(['__proto__', 'prototype', 'constructor'])
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)

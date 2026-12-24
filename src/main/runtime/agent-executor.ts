@@ -1,3 +1,4 @@
+import { shouldIsolate } from '../services/container-routing'
 import { EventEmitter } from 'events'
 import { createHash } from 'node:crypto'
 import type { CreateMessageOptions, LLMProvider } from '../providers/provider.interface'
@@ -6518,7 +6519,7 @@ export class AgentExecutor extends EventEmitter {
         tools: enabledToolNames,
         autonomous: this.config.autonomous,
         idle_reminder: this.config.context?.dynamic_instructions?.idle_reminder !== false,
-        compute_browser: this.config.compute?.enabled && this.config.compute.browser !== false,
+        compute_browser: shouldIsolate(this.config) && this.config.compute?.browser !== false,
         // Loop roster + loop_manage drive the '## Your Loops' section below.
         // `undefined` for the loop-less majority, so JSON.stringify drops the
         // key entirely and their hash is unchanged from before loops existed.

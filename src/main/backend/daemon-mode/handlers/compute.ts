@@ -92,12 +92,13 @@ export const COMPUTE_HANDLERS: DaemonHandlerTable = {
     return { success: true }
   }),
 
-  [IPC.COMPUTE_LIST_CONTAINERS]: async (ctx) => {
+  [IPC.COMPUTE_LIST_CONTAINERS]: async (ctx, _event, inventory?: boolean) => {
     const client = await ctx.ready()
-    const { containers } = await client.request<{ containers: ContainerSummary[] }>('GET', '/compute/containers', { timeoutMs: 60_000 })
-    if (containers.length === 0) return { containers }
+    const result = await client.request<{ containers: ContainerSummary[] }>('GET', '/compute/containers', { query: inventory ? { inventory: '1' } : undefined, timeoutMs: 60_000 })
+    const { containers } = result
+    if (containers.length === 0) return result
     const users = await containerUsers(ctx, containers.map((c) => c.name))
-    return { containers: containers.map((c) => (users[c.name]?.length ? { ...c, users: users[c.name] } : c)) }
+    return { ...result, containers: containers.map((c) => (users[c.name]?.length ? { ...c, users: users[c.name] } : c)) }
   },
 
   [IPC.COMPUTE_STOP_CONTAINER]: (ctx, _event, args: { name: string }) => action(ctx, async () => {
@@ -129,10 +130,10 @@ export const COMPUTE_HANDLERS: DaemonHandlerTable = {
     })
   }),
 
-  [IPC.COMPUTE_CONTAINER_DETAIL]: async (ctx, _event, args: { name: string }) => {
+  [IPC.COMPUTE_CONTAINER_DETAIL]: async (ctx, _event, args: { name: string; tab?: string }) => {
     const client = await ctx.ready()
     try {
-      return await client.request<Record<string, unknown>>('GET', `/compute/containers/${enc(args.name)}`, { timeoutMs: 60_000 })
+      return await client.request<Record<string, unknown>>('GET', `/compute/containers/${enc(args.name)}`, { query: { tab: args.tab }, timeoutMs: 60_000 })
     } catch (err) {
       return { success: false, error: errorMessage(err) }
     }

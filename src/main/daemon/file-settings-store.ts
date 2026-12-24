@@ -149,11 +149,10 @@ export class FileSettingsStore implements ProviderSettingsStore {
   }
 
   update(values: Record<string, unknown>): void {
-    // Sealed first: a refused providers value leaves every key unchanged.
-    const providers = 'providers' in values ? this.sealProviderKeys(values.providers) : undefined
-    for (const [key, value] of Object.entries(values)) {
-      this.data[key] = mergeSettingsValue(this.data[key], key, key === 'providers' ? providers : value)
-    }
+    // All or nothing: every value is checked before the vault or memory changes.
+    const merged = Object.fromEntries(Object.entries(values).map(([key, value]) => [key, mergeSettingsValue(this.data[key], key, value)]))
+    if ('providers' in merged) merged.providers = this.sealProviderKeys(merged.providers)
+    Object.assign(this.data, merged)
     this.save(Object.keys(values))
   }
 

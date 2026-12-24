@@ -1,3 +1,4 @@
+import { privateWorkspace } from '../../../shared/utils/compute-policy'
 import { AgentComputeEnvironments } from './AgentComputeEnvironments'
 import { requestSettingsRuntime } from '../../stores/settings-runtime.store'
 import { AgentCommandsSection } from './AgentCommandsSection'
@@ -738,6 +739,8 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
   const [newTableProtection, setNewTableProtection] = useState<TableProtectionLevel>('append_only')
   const [missingPackages, setMissingPackages] = useState<CodeExecutionPackage[]>([])
   const [showPkgInstallModal, setShowPkgInstallModal] = useState(false)
+  const [privateDefault, setPrivateDefault] = useState(false)
+  const isolatedWorkspace = privateWorkspace(local?.compute, { workspace: privateDefault ? 'private' : 'shared' })
   const [runtimeHostEnabled, setRuntimeHostEnabled] = useState(false)
   const [runtimeMcpOnHost, setRuntimeMcpOnHost] = useState(false)
   // The runtime's host approvals: shown in each MCP server's Runs on, changed only by a confirmed Allow.
@@ -805,6 +808,9 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
   useEffect(() => {
     const caches = cachesOf(openRuntime)
     let live = true
+    if (!template) void openApi()?.computeStatus?.().then(s => {
+      if (live) setPrivateDefault(s.privateByDefault === true)
+    }).catch(() => { if (live) setPrivateDefault(false) })
     // Always fetch runtime host setting (it can change between Settings visits)
     openApi()?.getSettings().then((s) => {
       if (!live) return
@@ -2728,8 +2734,8 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
             {/* Per-server Runs on: the agent's choice AND the runtime's approval (mcp-host-placement.ts).
                 Clicking a location changes only this agent's config; Allow is the one way to the runtime's. */}
             {(local.mcp?.servers ?? []).length > 0 && (() => {
-              const runtimeApproval: RuntimeHostApproval = { hostAccessEnabled: runtimeHostEnabled, hostApproved: runtimeHostApproved, hostApprovedSources: runtimeHostApprovedSources, mcpOnHost: runtimeMcpOnHost }
-              const choices: McpLocation[] = [...(local.compute?.enabled ? ['Isolated' as const] : []), 'Shared', 'Host']
+              const runtimeApproval: RuntimeHostApproval = { isolatedWorkspace, hostAccessEnabled: runtimeHostEnabled, hostApproved: runtimeHostApproved, hostApprovedSources: runtimeHostApprovedSources, mcpOnHost: runtimeMcpOnHost }
+              const choices: McpLocation[] = [...(isolatedWorkspace ? ['Isolated' as const] : []), 'Shared', 'Host']
               const allowHost = async (server: NonNullable<typeof local.mcp>['servers'][number]) => {
                 const needsServer = !local.compute?.host_access
                 const confirmed = await confirmHost({
@@ -2738,7 +2744,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                 })
                 if (!confirmed) return
                 const patch = allowHostPatch(server.name, serverSourceIdentity(server), needsServer, runtimeApproval)
-                const outcome = await writeSettings({ compute: patch })
+                const outcome = await writeSettings({ compute: patch }, openApi())
                 if (!outcome.ok) { setHostAllowError(`Not saved: ${outcome.error}`); return }
                 setHostAllowError(null)
                 setRuntimeHostEnabled(true)
@@ -2800,17 +2806,20 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
               )
             })()}
 
-            {local.compute?.enabled && (
+            {isolatedWorkspace && (
               <>
 
                 {/* Packages */}
                 <div className="mt-2">
-                  <h4 className="text-[10px] font-medium text-neutral-600 dark:text-neutral-400 mb-1">Container Python packages<InfoHint tip="JavaScript packages are configured under Code Execution." /></h4>
-                  <div className="text-xs text-neutral-600 dark:text-neutral-400 font-mono">
-                    {(local.compute?.packages?.pip ?? []).length > 0
-                      ? (local.compute!.packages!.pip!).join(', ')
-                      : <span className="italic text-[var(--adf-ui-text-subtle)]">none</span>}
-                  </div>
+                  <label className="block text-xs">Python packages
+                    <input key={local.id + JSON.stringify(local.compute?.packages?.pip)} className="field-input mt-1 text-xs" placeholder="Comma-separated pip packages"
+                      defaultValue={local.compute?.packages?.pip?.join(', ') ?? ''} onBlur={e => {
+                        const pip = e.target.value.split(',').map(v => v.trim()).filter(Boolean)
+                        if (pip.join(',') === (local.compute?.packages?.pip ?? []).join(',')) return
+                        if (pip.length > 100) { setHostAllowError('Choose up to 100 Python packages.'); return }
+                        save({ ...local, compute: { ...(local.compute ?? { enabled: false }), packages: { ...local.compute?.packages, pip } } })
+                      }} />
+                  </label>
                 </div>
 
                 {/* Container desktop (Computer tab) */}
@@ -2822,7 +2831,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                     <input
                       type="checkbox"
                       checked={local.compute?.browser !== false}
-                      onChange={(e) => save({ ...local, compute: { ...local.compute!, browser: e.target.checked } })}
+                      onChange={(e) => save({ ...local, compute: { ...(local.compute ?? { enabled: false }), browser: e.target.checked } })}
                     />
                   </label>
                   {!template && local.compute?.browser !== false && (

@@ -1,3 +1,4 @@
+import { repairPolicy, validatePolicy } from './compute-policy'
 /**
  * Settings store migrations (FileSettingsStore; Studio's client settings run
  * the ones for their keys). Electron-free — pure functions over the plain
@@ -129,6 +130,11 @@ function migrateUiFontSystemDefault(data: Record<string, unknown>): string[] {
   return [UI_FONT_SYSTEM_MIGRATION_KEY]
 }
 
+/** A settings value refused by validation. The daemon answers 400. */
+export class InvalidSettingError extends Error {
+  readonly code = 'invalid_setting'
+}
+
 /**
  * Merge semantics for a settings set(): compute settings are updated from
  * several independent controls, so partial updates must merge into the
@@ -137,6 +143,14 @@ function migrateUiFontSystemDefault(data: Record<string, unknown>): string[] {
  */
 export function mergeSettingsValue(current: unknown, key: string, value: unknown): unknown {
   if (key === 'compute' && value && typeof value === 'object' && !Array.isArray(value)) {
+    if ('policy' in value && value.policy !== undefined && value.policy !== null) {
+      if (typeof value.policy !== 'object' || Array.isArray(value.policy)) throw new InvalidSettingError('Compute policy must be an object.')
+      // A partial policy changes only its own fields.
+      const policy = { ...repairPolicy((current as { policy?: unknown } | null | undefined)?.policy).policy, ...value.policy }
+      const error = validatePolicy(policy)
+      if (error) throw new InvalidSettingError(error)
+      value = { ...value, policy }
+    }
     return {
       ...(current && typeof current === 'object' && !Array.isArray(current)
         ? (current as Record<string, unknown>)

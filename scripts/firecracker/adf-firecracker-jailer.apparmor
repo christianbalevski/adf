@@ -1,0 +1,28 @@
+# Load on the Linux Podman engine with apparmor_parser -r before using jailer.
+# Scope mount permission to the supervisor's fixed paths and the jailer's
+# private mount namespace. No arbitrary filesystems or host bind mounts.
+@{jail}=/srv/jailer/firecracker/adf/root
+profile adf-firecracker-jailer flags=(attach_disconnected,mediate_deleted) {
+  file,
+  network,
+  capability,
+  # Podman and its OCI runtime probe the PID and deliver stop signals.
+  signal (receive) peer={unconfined,podman,conmon,crun,runc},
+  # Ubuntu can stack the OCI runtime profile with the container profile.
+  # Firecracker signals its own vCPU threads within that namespace.
+  signal (send,receive) peer=adf-firecracker-jailer{,//&crun,//&runc},
+  ptrace (read,readby) peer=adf-firecracker-jailer{,//&crun,//&runc},
+
+  deny /proc/** wklx,
+  deny /proc/{kcore,sysrq-trigger} r,
+  deny /sys/** wklx,
+  deny /sys/{firmware,kernel/security}/** r,
+
+  mount options=(bind) /opt/adf/disk/guest.ext4 -> @{jail}/guest.ext4,
+  mount options=(bind) /opt/adf/kernel -> @{jail}/kernel,
+  mount options=(bind) /opt/adf/run/ -> @{jail}/control/,
+  mount options=(rslave) -> /,
+  mount options=(rbind) @{jail}/ -> @{jail}/,
+  pivot_root oldroot=@{jail}/old_root/ @{jail}/,
+  umount /old_root/,
+}

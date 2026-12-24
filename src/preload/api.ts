@@ -15,7 +15,7 @@ import type { AdapterState, AdapterAgentStatus, AdapterLogEntry, AdapterInstallP
 import type { ChatHistory, ChatHistoryEntry, Inbox, InboxMessage, InboxQuery, RendererOutboxMessage } from '../shared/types/adf.types'
 import type { ContentBlock, ProviderModelCatalog } from '../shared/types/provider.types'
 import type { ResourceConflict, ResourceWriter } from '../shared/types/resource-revision.types'
-import type { BrowserSessionEvent, BrowserSessionInfo, ComputeSetupResult, ContainerPhaseEvent, ContainerSummary, ExecutionTargetProbeResult, LocalContainerExecutionTarget } from '../shared/types/compute.types'
+import type { BrowserSessionEvent, BrowserSessionInfo, ComputeSetupResult, ContainerPhaseEvent, ExecutionTargetProbeResult, ExecutionTarget } from '../shared/types/compute.types'
 import type { DiscoveredSkillSource, SkillCatalogEntry } from '../shared/schemas/skills-catalog.schema'
 import type { ManifestImport } from '../shared/utils/skill-import'
 import type { InternalFileBatchInput, InternalFileBatchResult } from '../shared/types/file-batch.types'
@@ -235,19 +235,19 @@ export interface AdfApi {
   setZoomFactor: (factor: number) => void
 
   // Compute environment
-  computeStatus: () => Promise<{ status: string; activeAgents: string[]; error?: string }>
+  computeStatus: () => Promise<{ privateByDefault?: boolean; status: string; activeAgents: string[]; error?: string }>
   computeInit: () => Promise<{ success: boolean; error?: string }>
   computeStop: () => Promise<{ success: boolean; error?: string }>
   computeDestroy: () => Promise<{ success: boolean; error?: string }>
-  computeListContainers: () => Promise<{ containers: ContainerSummary[] }>
+  computeListContainers: (inventory?: boolean) => Promise<import('../shared/types/compute.types').ComputeInventory>
   computeStopContainer: (args: { name: string }) => Promise<{ success: boolean; error?: string }>
   computeStartContainer: (args: { name: string }) => Promise<{ success: boolean; error?: string }>
   computeDestroyContainer: (args: { name: string }) => Promise<{ success: boolean; error?: string }>
   computeRebuildContainer: (args: { name: string }) => Promise<{ success: boolean; recreated?: boolean; error?: string }>
   computeSetup: (args: { step: 'install' | 'machine_init' | 'machine_start' | 'check'; installCommand?: string }) => Promise<ComputeSetupResult>
-  computeContainerDetail: (args: { name: string }) => Promise<Record<string, unknown>>
+  computeContainerDetail: (args: { name: string; tab?: import('../shared/types/compute.types').ComputeTabName }) => Promise<Record<string, unknown>>
   computeExecLog: (args: { name?: string }) => Promise<{ entries: unknown[] }>
-  computeTestExecutionTarget: (target: LocalContainerExecutionTarget) => Promise<ExecutionTargetProbeResult>
+  computeTestExecutionTarget: (target: ExecutionTarget) => Promise<ExecutionTargetProbeResult>
   onBrowserSession: (callback: (event: BrowserSessionEvent) => void) => () => void
   getBrowserSessionInfo: (args: { agentName: string; agentId: string }) => Promise<BrowserSessionInfo>
   onContainerPhase: (callback: (event: ContainerPhaseEvent) => void) => () => void

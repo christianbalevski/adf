@@ -1,5 +1,8 @@
+import { computeAgent, includeTrackedAgents } from '../services/compute-inventory'
+import { activePolicy } from '../services/compute-policy'
 // Imported, not read from disk: bundles (the npm package) carry it inline.
 import { CHAT_BODY_LIMIT_BYTES } from '../../shared/constants/chat-limits'
+import { InvalidSettingError } from '../../shared/utils/settings-migrations'
 import Fastify, { type FastifyInstance, type FastifyReply } from 'fastify'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
@@ -136,7 +139,7 @@ export interface DaemonComputeService {
   startContainer?(name: string): Promise<boolean>
   stopContainer?(name: string): Promise<boolean>
   destroyContainer?(name: string): Promise<boolean>
-  getContainerDetail?(name: string): Promise<Record<string, unknown>>
+  getContainerDetail?(name: string, tab?: string): Promise<Record<string, unknown>>
   getExecLog?(name?: string): unknown[]
   setup?(step: 'install' | 'machine_init' | 'machine_start' | 'check', installCommand?: string): Promise<import('../../shared/types/compute.types').ComputeSetupResult>
 }
@@ -883,6 +886,7 @@ export function createDaemonHttpApi(
       opts.settingsStore.update(patch)
     } catch (err) {
       // A provider endpoint change while the secret store is locked (W5-D1).
+      if (err instanceof InvalidSettingError) return badRequest(reply, err.message, err.code)
       if (err instanceof ProviderKeyVaultLockedError) return conflict(reply, err.message, err.code)
       throw err
     }
@@ -922,6 +926,7 @@ export function createDaemonHttpApi(
     try {
       opts.settingsStore.set(request.params.key, incoming)
     } catch (err) {
+      if (err instanceof InvalidSettingError) return badRequest(reply, err.message, err.code)
       if (err instanceof ProviderKeyVaultLockedError) return conflict(reply, err.message, err.code)
       throw err
     }
@@ -939,9 +944,16 @@ export function createDaemonHttpApi(
     return opts.computeService.getStatus()
   })
 
-  server.get('/compute/containers', async (request, reply) => {
+  server.get<{ Querystring: { inventory?: string } }>('/compute/containers', async (request, reply) => {
     if (!opts.computeService) return unavailable(reply, 'Compute service is not configured.')
-    return { containers: await opts.computeService.listContainers() }
+    const containers = await opts.computeService.listContainers()
+    if (request.query.inventory !== '1') return { containers }
+    const loaded = runtime.listLiveAgents()
+    const agents = new Map(loaded.map(a => [a.agentId, computeAgent(a.getConfig?.() ?? a.workspace.getAgentConfig(), a.filePath)]))
+    for (const a of [...runtime.listAgents(), ...runtime.listOpenDocuments().filter(d => !d.needsPassword).map(d => ({ id: d.agentId, filePath: d.filePath }))]) {
+      if (!agents.has(a.id)) agents.set(a.id, computeAgent(runtime.getAgentConfig(a.id).config, a.filePath))
+    }
+    return { containers, agents: await includeTrackedAgents([...agents.values()], opts.settingsStore), policy: activePolicy() }
   })
 
   server.post('/compute/start', async (request, reply) => {
@@ -996,11 +1008,11 @@ export function createDaemonHttpApi(
     return { entries: opts.computeService.getExecLog(request.query.name) }
   })
 
-  server.get<{ Params: ContainerNameParams }>('/compute/containers/:name', async (request, reply) => {
+  server.get<{ Params: ContainerNameParams; Querystring: { tab?: string } }>('/compute/containers/:name', async (request, reply) => {
     if (!opts.computeService) return unavailable(reply, 'Compute service is not configured.')
     if (!opts.computeService.getContainerDetail) return methodNotAllowed(reply, 'Compute container detail is not configured.')
     try {
-      return { success: true, ...(await opts.computeService.getContainerDetail(request.params.name)) }
+      return { success: true, ...(await opts.computeService.getContainerDetail(request.params.name, request.query.tab)) }
     } catch (err) {
       return handleRuntimeError(reply, err)
     }

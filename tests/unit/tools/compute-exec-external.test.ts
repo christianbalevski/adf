@@ -42,6 +42,15 @@ describe('compute_exec external target', () => {
     expect(tool.description).not.toContain('host')
   })
 
+  it('does not claim a timed out external command was killed', async () => {
+    const service = { execute: vi.fn().mockResolvedValue({ stdout: '', stderr: '', code: 1, timedOut: true }) } as unknown as ExternalExecutionService
+    const target = { id: 'lab', name: 'Lab', kind: 'remote-server' as const, engine: 'ssh' as const, connection: 'lab', workdir: '/' }
+    const tool = new ComputeExecTool(null, { hasIsolated: false, hasShared: false, hasHost: false, externalTargets: { lab: target }, allowedTargets: ['lab'], agentId: 'a' }, undefined, service)
+    const { content } = await tool.execute({ command: 'sleep 99' }, {} as any)
+    expect(JSON.parse(content).error).toContain('may still be running')
+    expect(content).not.toContain('was killed')
+  })
+
   it('exposes an optional target only when multiple environments are allowed', () => {
     const tool = new ComputeExecTool(null, {
       hasIsolated: false,

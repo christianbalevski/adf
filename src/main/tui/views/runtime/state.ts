@@ -16,7 +16,7 @@ export const RUNTIME_TABS = [
   { id: 'providers', title: 'Providers', description: 'LLM providers and which agents use them' },
   { id: 'usage', title: 'Usage', description: 'Token usage across agents, by model' },
   { id: 'network', title: 'Network', description: 'Mesh, LAN, WebSocket; m mesh on/off, s server start/stop' },
-  { id: 'compute', title: 'Compute', description: 'Container runtime and containers' },
+  { id: 'compute', title: 'Compute', description: 'Environments and agents · /compute help for commands' },
   { id: 'mcp', title: 'MCP', description: 'MCP servers registered with the daemon' },
   { id: 'channels', title: 'Channels', description: 'Channels (channel adapters) available to agents; connect one per agent with /channels' },
   { id: 'settings', title: 'Settings', description: 'Daemon settings (secrets redacted)' },
@@ -27,6 +27,7 @@ export type RuntimeTab = typeof RUNTIME_TABS[number]['id']
 
 export interface RuntimeState {
   tab: RuntimeTab
+  computeOutput?: string
   events: EventFilters
 }
 
@@ -39,6 +40,8 @@ type Patch = Partial<Omit<RuntimeState, 'events'>> & { events?: Partial<EventFil
 
 function merge(raw: Partial<RuntimeState> | undefined, patch: Patch = {}): RuntimeState {
   const current: RuntimeState = { ...DEFAULT_RUNTIME_STATE, ...raw, events: { ...DEFAULT_RUNTIME_STATE.events, ...raw?.events } }
+  // Command output belongs to the visit that ran the command. Opening any tab shows its page.
+  if (patch.tab !== undefined) current.computeOutput = undefined
   return { ...current, ...patch, events: { ...current.events, ...patch.events } }
 }
 

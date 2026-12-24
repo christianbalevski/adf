@@ -473,6 +473,11 @@ export function setHostAccess(config: AgentConfig, on: boolean): Change {
   const nextAllowed = on ? (allowed.includes('host') ? allowed : [...allowed, 'host']) : allowed.filter(t => t !== 'host')
   if (nextAllowed.length === 0) return { ok: false, error: 'The agent needs at least one compute environment: allow shared or isolated first' }
   const next = clone(config)
+  if (!config.compute?.enabled && !config.compute?.allowed_targets && !config.compute?.target && !config.compute?.default_target) {
+    // Leave the implicit target list intact so a host toggle preserves the runtime default.
+    next.compute = { enabled: false, ...config.compute, host_access: on }
+    return { ok: true, config: next, message: on ? 'Host access on' : 'Host access off' }
+  }
   const current = { ...(next.compute ?? { enabled: false }) } as NonNullable<AgentConfig['compute']>
   delete (current as { target?: string }).target
   const defaultTarget = current.default_target ?? config.compute?.target ?? (current.enabled ? 'isolated' : 'shared')

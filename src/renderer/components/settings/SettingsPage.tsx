@@ -1,3 +1,8 @@
+import { ComputeDefaults } from './ComputeDefaults'
+import { ComputeFleet } from './ComputeFleet'
+import { environmentRows, type Environment } from '../../../shared/utils/compute-inventory'
+import { POLICY_DEFAULTS } from '../../../shared/utils/compute-policy'
+import type { ComputeInventory, ComputePolicy } from '../../../shared/types/compute.types'
 import { runtimeWebsiteUrl } from '../../utils/runtime-website-link'
 import { flushIfUnsaved, listsToWrite, rebaseSettingsLists, settingsListsOf, type SettingsLists } from '../../utils/settings-lists'
 import { sameContent } from '../../utils/list-rebase'
@@ -37,7 +42,7 @@ import { initialSettingsRuntime, useSettingsRuntimeStore } from '../../stores/se
 import { apiFor } from '../../utils/runtime-api'
 import { LOCAL_RUNTIME, type RuntimeId } from '../../../shared/runtime-tag'
 import { CONNECTION_STATE_LABELS } from '../../../shared/types/connection.types'
-import { ContainerDestroyDialog, containerStopConfirmation, type ContainerDestroyRequest } from './ContainerDestroyDialog'
+import { ContainerDestroyDialog, type ContainerDestroyRequest } from './ContainerDestroyDialog'
 import { Dialog } from '../common/Dialog'
 import { HOST_ACCESS_CONFIRM, MCP_ON_HOST_CONFIRM, useConfirm } from '../common/ConfirmDialog'
 import { Tooltip } from '../common/Tooltip'
@@ -49,8 +54,8 @@ import { CommitInput, ContainerMemoryGroup, checkWholeNumber } from './settings-
 import { DEFAULT_COMPUTE_SETTINGS } from '../../../shared/constants/compute-defaults'
 import { PromptEditor, PromptSectionRows } from './PromptEditor'
 import { SaveIndicator, SettingsSaveProvider, SettingsToasts, settingsWriteOutcome, useSettingsSave } from './settings-save'
-import type { ComputePrerequisite as Prerequisite, ContainerOverview, ContainerSummary, ExecutionTarget, LocalContainerExecutionTarget, PodmanAvailability } from '../../../shared/types/compute.types'
-import { nextExecutionTargetAlias, resolveExecutionTargetAliases } from '../../../shared/utils/compute-targets'
+import type { ComputePrerequisite as Prerequisite, ContainerOverview, ExecutionTarget, PodmanAvailability } from '../../../shared/types/compute.types'
+import { targetEndpoint, nextExecutionTargetAlias, resolveExecutionTargetAliases } from '../../../shared/utils/compute-targets'
 import { reconcileHostApprovedRegistrations, registrationSourceIdentity } from '../../../shared/utils/mcp-config'
 import { allowHostPatch } from '../../../shared/utils/mcp-host-placement'
 
@@ -985,14 +990,19 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
   // reads would be one step stale).
   const computeHostApprovedRef = useRef<string[]>([])
   const computeHostApprovedSourcesRef = useRef<Record<string, string>>({})
-  useEffect(() => { computeHostApprovedRef.current = computeHostApproved }, [computeHostApproved])
-  useEffect(() => { computeHostApprovedSourcesRef.current = computeHostApprovedSources }, [computeHostApprovedSources])
+  const setHostApprovals = (approved: string[], sources: Record<string, string>) => {
+    computeHostApprovedRef.current = approved
+    computeHostApprovedSourcesRef.current = sources
+    setComputeHostApproved(approved)
+    setComputeHostApprovedSources(sources)
+  }
   const [computeEnvStatus, setComputeEnvStatus] = useState<ComputeEnvView>({ status: 'stopped', activeAgents: [] })
   const [computeContainerPackages, setComputeContainerPackages] = useState('python3, python3-pip, git, curl')
   const [computeMachineCpus, setComputeMachineCpus] = useState(2)
   const [computeMachineMemoryMb, setComputeMachineMemoryMb] = useState(2048)
   const [computeContainerMemoryMb, setComputeContainerMemoryMb] = useState(DEFAULT_COMPUTE_SETTINGS.containerMemoryMb)
   const [computeContainerImage, setComputeContainerImage] = useState('docker.io/library/node:20-alpine')
+  const [policy, setPolicy] = useState(POLICY_DEFAULTS)
   const [computeExecutionTargets, setComputeExecutionTargets] = useState<ExecutionTarget[]>([])
   const [nativeNotifications, setNativeNotifications] = useState(true)
   const [menuBar, setMenuBar] = useState(true)
@@ -1172,20 +1182,19 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
       const compute = settings.compute as {
         hostAccessEnabled?: boolean; hostApproved?: string[]; hostApprovedSources?: Record<string, string>; mcpOnHost?: boolean;
         containerPackages?: string[]; machineCpus?: number; machineMemoryMb?: number; containerMemoryMb?: number; containerImage?: string;
+        policy?: ComputePolicy;
         executionTargets?: ExecutionTarget[];
       } | undefined
       if (compute) {
         setComputeHostAccessEnabled(!!compute.hostAccessEnabled)
         setComputeMcpOnHost(compute.mcpOnHost === true)
-        setComputeHostApproved(compute.hostApproved ?? [])
-        computeHostApprovedRef.current = compute.hostApproved ?? []
-        setComputeHostApprovedSources(compute.hostApprovedSources ?? {})
-        computeHostApprovedSourcesRef.current = compute.hostApprovedSources ?? {}
+        setHostApprovals(compute.hostApproved ?? [], compute.hostApprovedSources ?? {})
         if (compute.containerPackages) setComputeContainerPackages(compute.containerPackages.join(', '))
         if (compute.machineCpus) setComputeMachineCpus(compute.machineCpus)
         if (compute.machineMemoryMb) setComputeMachineMemoryMb(compute.machineMemoryMb)
         if (compute.containerMemoryMb !== undefined) setComputeContainerMemoryMb(compute.containerMemoryMb)
         if (compute.containerImage) setComputeContainerImage(compute.containerImage)
+        setPolicy({ ...POLICY_DEFAULTS, ...compute.policy })
         setComputeExecutionTargets(compute.executionTargets ?? [])
       }
       hasLoaded.current = true
@@ -1299,11 +1308,8 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
     const patch = allowHostPatch(reg.name, registrationSourceIdentity(reg), true, runtime)
     const prev = { enabled: computeHostAccessEnabled, approved: runtime.hostApproved, sources: runtime.hostApprovedSources }
     const set = (state: { enabled: boolean; approved: string[]; sources: Record<string, string> }) => {
-      computeHostApprovedRef.current = state.approved
-      computeHostApprovedSourcesRef.current = state.sources
       setComputeHostAccessEnabled(state.enabled)
-      setComputeHostApproved(state.approved)
-      setComputeHostApprovedSources(state.sources)
+      setHostApprovals(state.approved, state.sources)
     }
     set({ enabled: true, approved: patch.hostApproved ?? prev.approved, sources: patch.hostApprovedSources ?? prev.sources })
     invalidateConfigCaches()
@@ -1322,15 +1328,9 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
   /** Host approval changes: both lists in one write, the live refs kept in step. */
   const saveHostApproval = (approved: string[], sources: Record<string, string>) => {
     const prev = { approved: computeHostApprovedRef.current, sources: computeHostApprovedSourcesRef.current }
-    const set = (state: { approved: string[]; sources: Record<string, string> }) => {
-      computeHostApprovedRef.current = state.approved
-      computeHostApprovedSourcesRef.current = state.sources
-      setComputeHostApproved(state.approved)
-      setComputeHostApprovedSources(state.sources)
-    }
-    set({ approved, sources })
+    setHostApprovals(approved, sources)
     invalidateConfigCaches()
-    return commit({ compute: { hostApproved: approved, hostApprovedSources: sources } }, () => set(prev))
+    return commit({ compute: { hostApproved: approved, hostApprovedSources: sources } }, () => setHostApprovals(prev.approved, prev.sources))
   }
 
   const handleThemeChange = (newTheme: 'light' | 'dark' | 'system') => {
@@ -2038,6 +2038,7 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
             setContainerMemoryMb={(v) => void persistCompute('containerMemoryMb', setComputeContainerMemoryMb, v, computeContainerMemoryMb)}
             containerImage={computeContainerImage}
             setContainerImage={(v) => void persistCompute('containerImage', setComputeContainerImage, v, computeContainerImage)}
+            policy={policy} setPolicy={setPolicy} loaded={settingsLoaded}
             executionTargets={computeExecutionTargets}
             setExecutionTargets={setComputeExecutionTargets}
           />
@@ -2056,7 +2057,8 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
 type ComputeEnvView = { status: string; activeAgents: string[]; leftRunning?: Array<{ name: string; holders: string[]; reason: string }> }
 
 /** Compute settings tab — extracted for useEffect on mount. */
-function ComputeTab({
+/** Exported for tests. */
+export function ComputeTab({
   computeEnvStatus, setComputeEnvStatus,
   computeHostAccessEnabled, setComputeHostAccessEnabled,
   computeMcpOnHost, setComputeMcpOnHost,
@@ -2066,7 +2068,7 @@ function ComputeTab({
   machineMemoryMb, setMachineMemoryMb,
   containerMemoryMb, setContainerMemoryMb,
   containerImage, setContainerImage,
-  executionTargets, setExecutionTargets,
+  executionTargets, setExecutionTargets, policy, setPolicy, loaded,
 }: {
   computeEnvStatus: ComputeEnvView
   setComputeEnvStatus: (s: ComputeEnvView) => void
@@ -2086,25 +2088,27 @@ function ComputeTab({
   setContainerMemoryMb: (v: number) => void
   containerImage: string
   setContainerImage: (v: string) => void
+  policy: ComputePolicy
+  setPolicy: React.Dispatch<React.SetStateAction<ComputePolicy>>
+  loaded: boolean
   executionTargets: ExecutionTarget[]
   setExecutionTargets: React.Dispatch<React.SetStateAction<ExecutionTarget[]>>
 }) {
-  const compactLayout = useCompactWebLayout()
   const api = useSettingsApi()
   const [availability, setAvailability] = useState<PodmanAvailability | null>(null)
   const [setupBusy, setSetupBusy] = useState(false)
   const [setupError, setSetupError] = useState<string | null>(null)
   const [setupLog, setSetupLog] = useState<string | null>(null)
 
-  const [containers, setContainers] = useState<ContainerSummary[]>([])
+  const [inventory, setInventory] = useState<ComputeInventory>({ containers: [] })
+  const [inventoryError, setInventoryError] = useState<string | null>(null)
+  const rows = environmentRows(inventory, executionTargets)
   const [selectedContainer, setSelectedContainer] = useState<string | null>(null)
-  const [containerFilter, setContainerFilter] = useState<'all' | 'running' | 'stopped'>('all')
   const [busyContainer, setBusyContainer] = useState<string | null>(null)
-  const [openContainerMenu, setOpenContainerMenu] = useState<string | null>(null)
   const [destroyRequest, setDestroyRequest] = useState<ContainerDestroyRequest | null>(null)
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [showTargetForm, setShowTargetForm] = useState(false)
-  const [targetDraft, setTargetDraft] = useState({ name: '', engine: 'docker' as 'docker' | 'podman', containerRef: '', workdir: '/workspace', pinId: false })
+  const [targetDraft, setTargetDraft] = useState({ name: '', engine: 'docker' as ExecutionTarget['engine'], connection: '', kind: 'remote-server' as 'remote-server' | 'remote-vm' | 'local-server' | 'local-vm', containerRef: '', workdir: '/workspace', pinId: true })
   const [targetBusy, setTargetBusy] = useState(false)
   const [targetMessage, setTargetMessage] = useState<{ kind: 'success' | 'error'; text: string } | null>(null)
 
@@ -2129,29 +2133,47 @@ function ComputeTab({
     })) revokeHostServer(name)
   }
   /** Resolves false on a refusal (the toast says why; the list is unchanged). */
-  const saveExecutionTargets = useCallback(async (targets: ExecutionTarget[]) => {
+  const saveExecutionTargets = useCallback(async (edit: (stored: ExecutionTarget[]) => ExecutionTarget[]) => {
+    // Edit the stored list, not this page's copy. The CLI may have added or removed targets since.
+    const targets = edit((await api.getSettings()).compute?.executionTargets ?? [])
     const saved = await commit({ compute: { executionTargets: targets } })
     if (saved) {
       setExecutionTargets(targets)
       invalidateConfigCaches()
     }
     return saved
-  }, [commit, setExecutionTargets])
+  }, [api, commit, setExecutionTargets])
 
+  /** Show the merged policy the runtime stored, including changes made elsewhere. */
+  const policySaved = async (patch: Partial<ComputePolicy>) => {
+    const stored = await api.getSettings().then(s => s.compute?.policy, () => undefined)
+    setPolicy(old => ({ ...old, ...patch, ...stored }))
+  }
+
+  const generation = useRef(0)
+  const refreshInventory = useCallback(async () => {
+    const ticket = ++generation.current
+    try {
+      const data = await api.computeListContainers(true)
+      if (ticket !== generation.current) return
+      setInventory(data)
+      setInventoryError(null)
+    } catch (e) {
+      if (ticket === generation.current) setInventoryError(String(e))
+    }
+  }, [api])
   const refreshAll = useCallback(() => {
-    api?.computeStatus?.().then((s: ComputeEnvView) => {
-      if (s) setComputeEnvStatus(s)
-    })
-    api?.computeSetup?.({ step: 'check' }).then((r: { success: boolean; availability?: PodmanAvailability }) => {
-      if (r?.availability) setAvailability(r.availability)
-    })
-    api?.computeListContainers?.().then((r: { containers: ContainerSummary[] }) => {
-      if (r?.containers) setContainers(r.containers)
-    })
-  }, [])
-
-  // Fetch on mount
-  useEffect(() => { refreshAll() }, [])
+    void refreshInventory()
+    void api.computeStatus().then(setComputeEnvStatus).catch(e => setSetupError(String(e)))
+    void api.computeSetup({ step: 'check' }).then(r => {
+      if (r.availability) setAvailability(r.availability)
+    }).catch(e => setSetupError(String(e)))
+  }, [api, refreshInventory, setComputeEnvStatus])
+  useEffect(() => {
+    refreshAll()
+    const timer = setInterval(() => { if (!document.hidden) void refreshInventory() }, 15_000)
+    return () => { clearInterval(timer); generation.current++ }
+  }, [refreshAll, refreshInventory])
 
   /** Both actions run `podman rm -f`. Rebuild recreates right away when the
    *  container's owner is known from its labels (shared, or a dedicated one);
@@ -2227,122 +2249,15 @@ function ComputeTab({
   return (
     <div className="flex flex-col gap-5">
     <SettingsGroup
-      title="Containers"
-      description="Podman containers that ADF sets up and manages."
-      hint={'ADF manages Podman setup, container lifecycle, agent assignment, workspaces, and rebuilds.\n\nMCP servers use the shared container by default; agents can also receive a dedicated container for stronger isolation. Installed packages and dedicated containers persist across agent restarts.'}
+      title="Compute"
+      description="Managed workspaces and registered targets on this runtime."
       docs={DOCS.settingsCompute}
     >
       <div className="px-4 pb-4">
-      {/* Container inventory */}
-      <div className="mb-4">
-        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <p className="text-[11px] text-[var(--adf-ui-text-muted)]">{containers.filter((container) => container.running).length} running · {containers.length} total</p>
-            {(computeEnvStatus.leftRunning ?? []).map((kept) => (
-              <p key={kept.name} className="text-[11px] text-[var(--adf-ui-text-muted)]">{kept.name} was left running: {kept.reason}.</p>
-            ))}
-          </div>
-          <div className="flex items-center gap-2">
-            <SegmentedControl
-              ariaLabel="Filter containers"
-              value={containerFilter}
-              onChange={setContainerFilter}
-              options={[{ value: 'all', label: 'All' }, { value: 'running', label: 'Running' }, { value: 'stopped', label: 'Stopped' }]}
-            />
-            <Tooltip tip="Refresh containers">
-              <IconButton aria-label="Refresh containers" onClick={refreshAll}>
-                <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M13.25 5.75A5.75 5.75 0 1 0 13 10.9" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"/><path d="M13.25 2.75v3h-3" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
-              </IconButton>
-            </Tooltip>
-          </div>
-        </div>
-
-        <div data-compact-container-table={compactLayout || undefined} className="overflow-visible rounded-[var(--adf-ui-container-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-surface)]">
-          <div className="grid grid-cols-[minmax(180px,1.5fr)_105px_minmax(110px,1fr)_88px] gap-3 border-b border-[var(--adf-ui-separator)] px-3 py-2 text-[11px] font-medium uppercase tracking-wide text-[var(--adf-ui-text-subtle)]">
-            <span>Container</span><span>Status</span><span>Assigned to</span><span className="text-right">Actions</span>
-          </div>
-          {containers.filter((container) => containerFilter === 'all' || (containerFilter === 'running' ? container.running : !container.running)).map((c) => {
-            const isShared = c.scope === 'shared' || c.name === 'adf-mcp'
-            const rowBusy = busyContainer === c.name
-            const failed = c.state === 'failed'
-            return (
-              <div key={c.id || c.name} className="grid grid-cols-[minmax(180px,1.5fr)_105px_minmax(110px,1fr)_88px] items-center gap-3 border-b border-[var(--adf-ui-separator)] px-3 py-2.5 last:border-b-0">
-                <button className="flex min-w-0 items-center gap-2 text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--adf-ui-focus)]" onClick={() => setSelectedContainer(c.name)}>
-                  <span className="flex size-8 shrink-0 items-center justify-center rounded-[var(--adf-ui-control-radius)] bg-[var(--adf-ui-canvas)] text-[var(--adf-ui-text-muted)]"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"/><path d="m4.5 7.7 7.5 4.2 7.5-4.2M12 12v9"/></svg></span>
-                  <span className="min-w-0">
-                    <span className="block truncate text-xs font-medium text-[var(--adf-ui-text)]">{c.name}</span>
-                    <span className="block truncate font-mono text-[11px] text-[var(--adf-ui-text-muted)]">{c.image || 'Image unavailable'}</span>
-                  </span>
-                </button>
-                <span>
-                  {failed ? (
-                    <Tooltip tip={c.error ?? 'Container setup failed'}>
-                      <span className="flex items-center gap-1.5 text-[11px] text-[var(--adf-ui-danger)]"><span className="size-1.5 rounded-full bg-[var(--adf-ui-danger)]" />Setup failed</span>
-                    </Tooltip>
-                  ) : (
-                    <span className="flex items-center gap-1.5 text-[11px] text-[var(--adf-ui-text)]"><span className={`size-1.5 rounded-full ${c.running ? 'bg-[var(--adf-ui-success)]' : 'bg-[var(--adf-ui-text-subtle)]'}`} />{c.running ? 'Running' : 'Stopped'}</span>
-                  )}
-                  <span className="mt-0.5 block text-[11px] text-[var(--adf-ui-text-muted)]">{isShared ? 'Shared' : c.scope === 'legacy' ? 'Legacy' : 'Dedicated'}</span>
-                  {c.managed && c.outdated && (
-                    <Tooltip tip={OUTDATED_CONTAINER_ADVISORY}>
-                      <span className="mt-0.5 inline-flex items-center gap-1 rounded bg-[var(--adf-ui-surface-hover)] px-1.5 py-0.5 text-[11px] text-[var(--adf-ui-text-muted)]">
-                        <span className="size-1 rounded-full bg-[var(--adf-ui-text-subtle)]" aria-hidden="true" />Rebuild available
-                      </span>
-                    </Tooltip>
-                  )}
-                </span>
-                <span className="min-w-0 text-[11px] text-[var(--adf-ui-text-muted)]">
-                  <span className="block truncate">{isShared ? `${computeEnvStatus.activeAgents.length} active agents` : c.agentName || c.agentId || 'Unassigned'}</span>
-                  {c.users && c.users.length > 0 && <span className="block truncate text-[11px]">Also used by {c.users.join(', ')}</span>}
-                </span>
-                <div className="relative flex justify-end gap-1">
-                  <Tooltip tip={failed ? 'Setup failed: rebuild to retry' : c.managed ? (c.running ? 'Stop' : 'Start') : 'Legacy container: rebuild to migrate before managing'}>
-                    <IconButton
-                      aria-label={`${c.running ? 'Stop' : 'Start'} ${c.name}`}
-                      disabled={rowBusy || !c.managed || failed}
-                      onClick={async () => {
-                        setBusyContainer(c.name); setSetupError(null)
-                        try {
-                          const stopQuestion = containerStopConfirmation(c, isShared, computeEnvStatus.activeAgents)
-                          if (stopQuestion && !await confirm({ title: `Stop ${c.name}`, body: stopQuestion, confirmLabel: 'Stop', danger: true })) return
-                          const result = c.running ? await api.computeStopContainer({ name: c.name }) : await api.computeStartContainer({ name: c.name })
-                          if (!result.success) setSetupError(result.error ?? `${c.running ? 'Stop' : 'Start'} failed`)
-                        } finally { setBusyContainer(null); refreshAll() }
-                      }}
-                    >
-                      {c.running ? <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><rect x="3.5" y="3.5" width="9" height="9" rx="1.5"/></svg> : <svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="m5 3 7.5 5L5 13V3Z"/></svg>}
-                    </IconButton>
-                  </Tooltip>
-                  <Tooltip tip="More actions">
-                    <IconButton aria-label={`More actions for ${c.name}`} disabled={rowBusy} onClick={() => setOpenContainerMenu(openContainerMenu === c.name ? null : c.name)}>
-                      <svg width="14" height="14" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><circle cx="3" cy="8" r="1.2"/><circle cx="8" cy="8" r="1.2"/><circle cx="13" cy="8" r="1.2"/></svg>
-                    </IconButton>
-                  </Tooltip>
-                  {openContainerMenu === c.name && (
-                    <div className="absolute right-0 top-8 z-20 w-40 rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-surface-raised)] p-1 shadow-[var(--adf-ui-dialog-shadow)]">
-                      <button className="w-full rounded px-2 py-1.5 text-left text-[11px] text-[var(--adf-ui-text)] hover:bg-[var(--adf-ui-surface-hover)]" onClick={() => { setSelectedContainer(c.name); setOpenContainerMenu(null) }}>View details</button>
-                      <button
-                        className="w-full rounded px-2 py-1.5 text-left text-[11px] text-[var(--adf-ui-warning)] hover:bg-[var(--adf-ui-surface-hover)] disabled:opacity-50"
-                        title={c.managed || isShared ? 'Remove and recreate this container' : 'Remove this pre-label container so ADF recreates a managed one'}
-                        onClick={() => { setOpenContainerMenu(null); setDestroyRequest({ container: c, action: 'rebuild', isShared, activeAgents: isShared ? computeEnvStatus.activeAgents : [] }) }}
-                      >Rebuild</button>
-                      {!isShared && <button
-                        className="w-full rounded px-2 py-1.5 text-left text-[11px] text-[var(--adf-ui-danger)] hover:bg-[var(--adf-ui-danger-subtle)] disabled:opacity-50"
-                        disabled={c.running}
-                        title={c.running ? 'Stop the container before removing it' : 'Permanently delete this container'}
-                        onClick={() => { setOpenContainerMenu(null); setDestroyRequest({ container: c, action: 'remove', isShared: false, activeAgents: [] }) }}
-                      >Remove</button>}
-                    </div>
-                  )}
-                </div>
-              </div>
-            )
-          })}
-          {containers.filter((container) => containerFilter === 'all' || (containerFilter === 'running' ? container.running : !container.running)).length === 0 && (
-            <div className="px-3 py-8 text-center text-[11px] text-[var(--adf-ui-text-muted)]">{containers.length === 0 ? 'No ADF containers yet.' : `No ${containerFilter} containers.`}</div>
-          )}
-        </div>
-      </div>
+        <ComputeFleet rows={rows} agents={inventory.agents ?? []} active={computeEnvStatus.activeAgents}
+          refresh={refreshAll} inspect={setSelectedContainer} destroy={setDestroyRequest} advisory={OUTDATED_CONTAINER_ADVISORY} busyName={busyContainer} />
+        {inventoryError && <p role="alert" className="mt-2 break-words text-xs text-[var(--adf-ui-danger)]">{inventoryError}</p>}
+        {(computeEnvStatus.leftRunning ?? []).map(kept => <p key={kept.name} className="mt-2 text-xs">{kept.name} was left running because {kept.reason}.</p>)}
 
       {/* Status messages — for post-setup container operations (Rebuild etc).
           During setup, the wizard shows its own status block, so avoid duplication. */}
@@ -2379,6 +2294,26 @@ function ComputeTab({
       </div>
     </SettingsGroup>
 
+    {loaded && <ComputeDefaults saved={policy} onSaved={policySaved} active={inventory.policy} advanced={advancedOpen} />}
+    <SettingsGroup className="overflow-hidden">
+      <button
+        type="button"
+        aria-expanded={advancedOpen}
+        onClick={() => setAdvancedOpen((open) => !open)}
+        className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
+      >
+        <span>
+          <span className="block text-[13px] font-semibold text-[var(--adf-ui-text)]">Advanced</span>
+          <span className="mt-0.5 block text-[12px] text-[var(--adf-ui-text-muted)]">VM and pool settings, container resources, host access and external targets.</span>
+        </span>
+        <span className="flex items-center gap-2 text-[11px] text-[var(--adf-ui-text-muted)]">
+          {executionTargets.length > 0 || computeHostAccessEnabled ? `${executionTargets.length + (computeHostAccessEnabled ? 1 : 0) + (computeHostAccessEnabled && computeMcpOnHost ? 1 : 0)} configured` : 'Configure'}
+          <svg className={`transition-transform ${advancedOpen ? 'rotate-180' : ''}`} width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
+        </span>
+      </button>
+    </SettingsGroup>
+
+    {advancedOpen && <>
       {/* Container configuration: each field commits on Enter or when it loses focus. */}
     <SettingsGroup
       title="Default container"
@@ -2430,25 +2365,6 @@ function ComputeTab({
 
     <ContainerMemoryGroup value={containerMemoryMb} onChange={setContainerMemoryMb} />
 
-    <SettingsGroup className="overflow-hidden">
-      <button
-        type="button"
-        aria-expanded={advancedOpen}
-        onClick={() => setAdvancedOpen((open) => !open)}
-        className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left"
-      >
-        <span>
-          <span className="block text-[13px] font-semibold text-[var(--adf-ui-text)]">Advanced</span>
-          <span className="mt-0.5 block text-[12px] text-[var(--adf-ui-text-muted)]">Host access and custom Docker or Podman containers.</span>
-        </span>
-        <span className="flex items-center gap-2 text-[11px] text-[var(--adf-ui-text-muted)]">
-          {executionTargets.length > 0 || computeHostAccessEnabled ? `${executionTargets.length + (computeHostAccessEnabled ? 1 : 0) + (computeHostAccessEnabled && computeMcpOnHost ? 1 : 0)} configured` : 'Configure'}
-          <svg className={`transition-transform ${advancedOpen ? 'rotate-180' : ''}`} width="12" height="12" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="m4 6 4 4 4-4" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/></svg>
-        </span>
-      </button>
-    </SettingsGroup>
-
-    {advancedOpen && <>
     {/* Host access: the runtime-wide switch and the servers approved to run on the host. */}
     <SettingsGroup title="Host">
       <SettingsRow
@@ -2490,8 +2406,8 @@ function ComputeTab({
 
     {/* Containers you manage: ADF only runs commands in them. */}
     <SettingsGroup
-      title="Custom containers"
-      description="Docker or Podman containers you keep under your own control."
+      title="External targets"
+      description="Use a Docker context, Podman connection or SSH profile saved on this runtime. Only assign accounts and containers you trust."
       hint="ADF runs commands in these and never starts, stops, provisions, rebuilds or removes them."
     >
       <div className="px-4 pb-4">
@@ -2513,26 +2429,29 @@ function ComputeTab({
                   <span className="truncate text-xs font-medium text-[var(--adf-ui-text)]">{target.name}</span>
                   <span className="rounded bg-[var(--adf-ui-accent-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--adf-ui-accent)]">{target.engine}</span>
                 </div>
-                <p className="truncate font-mono text-[11px] text-[var(--adf-ui-text-muted)]">{alias} · {target.containerRef} · {target.workdir}</p>
+                <p className="truncate font-mono text-[11px] text-[var(--adf-ui-text-muted)]">{alias} · {targetEndpoint(target)} · {target.workdir}</p>
               </div>
               <Button
                 size="compact"
                 variant="danger"
                 onClick={async () => {
                   setTargetMessage(null)
-                  if (await saveExecutionTargets(executionTargets.filter((item) => item.id !== target.id))) {
+                  try {
+                    if (!await saveExecutionTargets((stored) => stored.filter((item) => item.id !== target.id))) return
                     offerUndo(`Removed ${alias}.`, () => {
-                      void api?.getSettings().then((s) => {
-                        const now = (s?.compute?.executionTargets ?? []) as ExecutionTarget[]
-                        if (!now.some((item) => item.id === target.id)) void saveExecutionTargets([...now, target])
-                      })
+                      void saveExecutionTargets((stored) => stored.some((item) => item.id === target.id) ? stored : [...stored, target])
+                        .catch((err) => setTargetMessage({ kind: 'error', text: String(err) }))
                     })
-                  }
+                  } catch (err) { setTargetMessage({ kind: 'error', text: String(err) }) }
                 }}
               >Remove</Button>
             </div>
           ))}
         </div>
+      )}
+
+      {!showTargetForm && targetMessage?.kind === 'error' && (
+        <p role="alert" className="mt-2 text-[11px] text-[var(--adf-ui-danger)]">{targetMessage.text}</p>
       )}
 
       {executionTargets.length === 0 && !showTargetForm && (
@@ -2548,24 +2467,32 @@ function ComputeTab({
             </label>
             <label className="text-[11px] text-[var(--adf-ui-text-muted)]">
               Engine
-              <Select className="mt-1" value={targetDraft.engine} onChange={(event) => setTargetDraft((draft) => ({ ...draft, engine: event.target.value as 'docker' | 'podman' }))}>
+              <Select className="mt-1" value={targetDraft.engine} onChange={(event) => setTargetDraft((draft) => ({ ...draft, engine: event.target.value as ExecutionTarget['engine'] }))}>
                 <option value="docker">Docker</option>
-                <option value="podman">Podman</option>
+                <option value="podman">Podman</option><option value="ssh">SSH</option>
               </Select>
             </label>
             <label className="text-[11px] text-[var(--adf-ui-text-muted)]">
-              Container name or ID
-              <TextInput className="mt-1 font-mono" value={targetDraft.containerRef} onChange={(event) => setTargetDraft((draft) => ({ ...draft, containerRef: event.target.value }))} placeholder="my-running-container" />
+              {targetDraft.engine === 'ssh' ? 'Machine' : 'Container name or ID'}
+              {targetDraft.engine === 'ssh' ? <Select value={targetDraft.kind} onChange={e => setTargetDraft({ ...targetDraft, kind: e.target.value as typeof targetDraft.kind })}>
+                <option value="remote-server">Remote server</option><option value="local-server">Local server</option>
+                <option value="remote-vm">Remote VM</option><option value="local-vm">Local VM</option>
+              </Select> :
+              <TextInput className="mt-1 font-mono" value={targetDraft.containerRef} onChange={(event) => setTargetDraft((draft) => ({ ...draft, containerRef: event.target.value }))} placeholder="my-running-container" />}
+            </label>
+            <label className="text-[11px] text-[var(--adf-ui-text-muted)]">
+              {targetDraft.engine === 'ssh' ? 'SSH profile' : targetDraft.engine === 'docker' ? 'Docker context · optional' : 'Podman connection · optional'}
+              <TextInput className="mt-1" placeholder={targetDraft.engine === 'ssh' ? 'Known host profile' : 'Default engine'} value={targetDraft.connection} onChange={e => setTargetDraft({ ...targetDraft, connection: e.target.value })} />
             </label>
             <label className="text-[11px] text-[var(--adf-ui-text-muted)]">
               Working directory
               <TextInput className="mt-1 font-mono" value={targetDraft.workdir} onChange={(event) => setTargetDraft((draft) => ({ ...draft, workdir: event.target.value }))} placeholder="/workspace" />
             </label>
           </div>
-          <label className="mt-3 flex items-center gap-2 text-[11px] text-[var(--adf-ui-text-muted)]">
+          {targetDraft.engine !== 'ssh' && <label className="mt-3 flex items-center gap-2 text-[11px] text-[var(--adf-ui-text-muted)]">
             <input type="checkbox" checked={targetDraft.pinId} onChange={(event) => setTargetDraft((draft) => ({ ...draft, pinId: event.target.checked }))} />
             Pin container ID<InfoHint tip="On: commands run only in the container with this ID; a container recreated under the same name is not used. Off: the name is followed." />
-          </label>
+          </label>}
           {targetMessage && (
             <p className={`mt-2 text-[11px] ${targetMessage.kind === 'error' ? 'text-[var(--adf-ui-danger)]' : 'text-[var(--adf-ui-success)]'}`}>{targetMessage.text}</p>
           )}
@@ -2573,17 +2500,21 @@ function ComputeTab({
             <Button
               variant="primary"
               loading={targetBusy}
-              disabled={!targetDraft.name.trim() || !targetDraft.containerRef.trim() || !targetDraft.workdir.trim()}
+              disabled={!targetDraft.name.trim() || !(targetDraft.engine === 'ssh' ? targetDraft.connection : targetDraft.containerRef).trim() || !targetDraft.workdir.trim()}
               onClick={async () => {
-                const candidate: LocalContainerExecutionTarget = {
+                const base = {
                   id: `target-${crypto.randomUUID()}`,
                   name: targetDraft.name.trim(),
                   alias: nextExecutionTargetAlias(targetDraft.name.trim(), targetDraft.engine, executionTargets),
-                  kind: 'local-container',
-                  engine: targetDraft.engine,
-                  containerRef: targetDraft.containerRef.trim(),
                   workdir: targetDraft.workdir.trim(),
                 }
+                const connection = targetDraft.connection.trim()
+                const engine = targetDraft.engine
+                const containerRef = targetDraft.containerRef.trim()
+                const candidate: ExecutionTarget = engine === 'ssh'
+                  ? { ...base, engine, kind: targetDraft.kind, connection }
+                  : connection ? { ...base, engine, kind: 'remote-container', connection, containerRef }
+                    : { ...base, engine, kind: 'local-container', containerRef }
                 setTargetBusy(true)
                 setTargetMessage(null)
                 try {
@@ -2592,10 +2523,16 @@ function ComputeTab({
                     setTargetMessage({ kind: 'error', text: result.error ?? 'Target test failed.' })
                     return
                   }
-                  if (targetDraft.pinId && result.containerId) candidate.expectedContainerId = result.containerId
-                  if (!await saveExecutionTargets([...executionTargets, candidate])) return
-                  setTargetMessage({ kind: 'success', text: `Connected to ${result.containerName ?? candidate.containerRef}.` })
-                  setTargetDraft({ name: '', engine: 'docker', containerRef: '', workdir: '/workspace', pinId: false })
+                  if (candidate.engine !== 'ssh' && targetDraft.pinId) {
+                    if (!result.containerId) throw new Error('The engine did not return an immutable container ID.')
+                    candidate.expectedContainerId = result.containerId
+                  }
+                  if (!await saveExecutionTargets((stored) => {
+                    candidate.alias = nextExecutionTargetAlias(candidate.name, candidate.engine, stored)
+                    return [...stored, candidate]
+                  })) return
+                  setTargetMessage({ kind: 'success', text: `Connected to ${result.containerName ?? targetEndpoint(candidate)}.` })
+                  setTargetDraft({ name: '', engine: 'docker', connection: '', kind: 'remote-server', containerRef: '', workdir: '/workspace', pinId: true })
                   setShowTargetForm(false)
                 } catch (err) {
                   setTargetMessage({ kind: 'error', text: err instanceof Error ? err.message : String(err) })
@@ -2613,9 +2550,9 @@ function ComputeTab({
 
       {/* Container detail modal */}
       {selectedContainer && (() => {
-        const c = containers.find((x) => x.name === selectedContainer)
+        const c = rows.find((x) => x.id === selectedContainer)
         if (!c) return null
-        return <ContainerDetailPanel container={c} onClose={() => setSelectedContainer(null)} />
+        return <ContainerDetailPanel key={c.id} container={c} onClose={() => setSelectedContainer(null)} />
       })()}
 
       {confirmDialog}
@@ -2979,36 +2916,42 @@ function MachineStartStep({
 }
 
 /** Summary-first container inspection using normal application chrome. */
-function ContainerDetailPanel({ container, onClose }: { container: ContainerSummary; onClose: () => void }) {
+function ContainerDetailPanel({ container, onClose }: { container: Environment; onClose: () => void }) {
   const api = useSettingsApi()
   type DetailTab = 'summary' | 'activity' | 'logs' | 'processes' | 'workspace' | 'packages' | 'inspect'
   type Detail = { overview: ContainerOverview | null; processes: string; packages: string; workspace: string; logs: string; inspect: string }
   const [tab, setTab] = useState<DetailTab>('summary')
   const [detail, setDetail] = useState<Detail | null>(null)
-  const [execLog, setExecLog] = useState<Array<{ timestamp: number; command: string; exitCode: number; stdout: string; stderr: string; durationMs: number }>>([])
+  const [execLog, setExecLog] = useState<Array<{ timestamp: number; agentId?: string; command: string; exitCode: number; stdout: string; stderr: string; durationMs: number }>>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
+  const generation = useRef(0)
+  const external = container.external
+  const unmanaged = !!external
+  const name = external?.id ?? container.name
   const refresh = useCallback(() => {
+    const ticket = ++generation.current
     setLoading(true)
     setError(null)
-    Promise.all([
-      api.computeContainerDetail({ name: container.name }),
-      api.computeExecLog({ name: container.name }),
-    ]).then(([d, l]: [any, any]) => {
-      if (d?.success) setDetail(d)
-      else setError(d?.error ?? 'Container details are unavailable.')
-      if (l?.entries) setExecLog(l.entries)
-    }).catch((err) => setError(err instanceof Error ? err.message : String(err)))
-      .finally(() => setLoading(false))
-  }, [container.name])
-
-  useEffect(() => { refresh() }, [refresh])
+    const task = tab === 'activity'
+      ? api.computeExecLog({ name }).then(l => {
+        if (ticket === generation.current) setExecLog(l.entries as typeof execLog)
+      })
+      : unmanaged ? Promise.resolve() : api.computeContainerDetail({ name, tab }).then(d => {
+        if (ticket !== generation.current) return
+        if (!d.success) throw new Error(String(d.error || 'Details unavailable.'))
+        setDetail(d as Detail)
+      })
+    void task.catch(e => { if (ticket === generation.current) setError(String(e)) })
+      .finally(() => { if (ticket === generation.current) setLoading(false) })
+  }, [api, name, tab, unmanaged])
 
   useEffect(() => {
-    if (!container.running || (tab !== 'summary' && tab !== 'processes')) return
-    const interval = setInterval(refresh, tab === 'processes' ? 5000 : 10_000)
-    return () => clearInterval(interval)
+    refresh()
+    const poll = tab === 'activity' || (container.running && (tab === 'summary' || tab === 'processes'))
+    const timer = poll ? setInterval(refresh, tab === 'processes' ? 5000 : 10_000) : undefined
+    return () => { generation.current++; clearInterval(timer) }
   }, [container.running, tab, refresh])
 
   const tabs: Array<{ id: DetailTab; label: string }> = [
@@ -3025,7 +2968,7 @@ function ContainerDetailPanel({ container, onClose }: { container: ContainerSumm
   const codePanelClass = 'min-h-[260px] whitespace-pre-wrap break-words rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-canvas)] p-3 font-mono text-[11px] text-[var(--adf-ui-text)]'
 
   return (
-    <Dialog open onClose={onClose} title="Container details" extraWide>
+    <Dialog open onClose={onClose} title="Environment details" extraWide>
       <div className="flex min-h-[560px] flex-col">
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[var(--adf-ui-separator)] pb-4">
           <div className="flex min-w-0 items-center gap-3">
@@ -3033,8 +2976,8 @@ function ContainerDetailPanel({ container, onClose }: { container: ContainerSumm
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="truncate text-base font-semibold text-[var(--adf-ui-text)]">{container.name}</h3>
-                <span className={`rounded px-1.5 py-0.5 text-[11px] ${container.running ? 'bg-[var(--adf-ui-success-subtle)] text-[var(--adf-ui-success)]' : 'bg-[var(--adf-ui-canvas)] text-[var(--adf-ui-text-muted)]'}`}>{container.running ? 'Running' : 'Stopped'}</span>
-                <span className="rounded bg-[var(--adf-ui-accent-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--adf-ui-accent)]">{container.scope === 'dedicated' ? 'Dedicated' : container.scope === 'legacy' ? 'Legacy' : 'Shared'}</span>
+                <span className={`rounded px-1.5 py-0.5 text-[11px] ${container.running ? 'bg-[var(--adf-ui-success-subtle)] text-[var(--adf-ui-success)]' : 'bg-[var(--adf-ui-canvas)] text-[var(--adf-ui-text-muted)]'}`}>{external ? 'External' : container.state === 'failed' ? 'Failed' : container.running ? 'Running' : 'Stopped'}</span>
+                <span className="rounded bg-[var(--adf-ui-accent-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--adf-ui-accent)]">{container.kind}</span>
               </div>
               <p className="truncate font-mono text-[11px] text-[var(--adf-ui-text-muted)]">{overview?.image || container.image}</p>
             </div>
@@ -3046,7 +2989,7 @@ function ContainerDetailPanel({ container, onClose }: { container: ContainerSumm
         </div>
 
         <div className="mt-3 flex gap-1 overflow-x-auto border-b border-[var(--adf-ui-separator)] pb-1">
-          {tabs.map((t) => (
+          {tabs.filter(t => !external || ['summary', 'activity', 'inspect'].includes(t.id)).map((t) => (
             <button key={t.id} onClick={() => setTab(t.id)} className={`whitespace-nowrap rounded-t px-3 py-1.5 text-[11px] font-medium outline-none focus-visible:ring-2 focus-visible:ring-[var(--adf-ui-focus)] ${tab === t.id ? 'bg-[var(--adf-ui-accent-subtle)] text-[var(--adf-ui-accent)]' : 'text-[var(--adf-ui-text-muted)] hover:bg-[var(--adf-ui-surface-hover)] hover:text-[var(--adf-ui-text)]'}`}>{t.label}</button>
           ))}
         </div>
@@ -3055,6 +2998,13 @@ function ContainerDetailPanel({ container, onClose }: { container: ContainerSumm
           {error && <div className="mb-3 rounded-[var(--adf-ui-control-radius)] bg-[var(--adf-ui-danger-subtle)] px-3 py-2 text-[11px] text-[var(--adf-ui-danger)]">{error} <button className="underline" onClick={refresh}>Retry</button></div>}
           {loading && !detail && <div className="py-12 text-center text-[11px] text-[var(--adf-ui-text-muted)]">Loading container details…</div>}
 
+          {tab === 'summary' && <div className="mb-3 space-y-1 break-words text-xs">
+            <p>{container.kind} · {container.assigned.map(a => a.name).join(', ') || 'Unassigned'}</p>
+            <p><strong>Network · {container.network.label}</strong> — {container.network.description}</p>
+            {container.error && <p role="alert">{container.error}</p>}
+            {external && <p>{targetEndpoint(external)} · {external.workdir} · Managed outside ADF. Test the connection from the inventory.</p>}
+            {container.kind.startsWith('VM') && <p>Overview and Inspect describe the supervisor. Processes, packages and workspace are read inside the guest.</p>}
+          </div>}
           {tab === 'summary' && detail && container.managed && container.outdated && (
             <div className="mb-3 flex items-start gap-2 rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-surface-hover)] px-3 py-2 text-[11px] text-[var(--adf-ui-text-muted)]">
               <span className="mt-1 size-1.5 shrink-0 rounded-full bg-[var(--adf-ui-text-subtle)]" aria-hidden="true" />
@@ -3069,7 +3019,7 @@ function ContainerDetailPanel({ container, onClose }: { container: ContainerSumm
                   <dt className="text-[var(--adf-ui-text-muted)]">State</dt><dd>{overview?.state ?? container.state}</dd>
                   <dt className="text-[var(--adf-ui-text-muted)]">Created</dt><dd>{formatContainerDate(overview?.createdAt ?? container.createdAt)}</dd>
                   <dt className="text-[var(--adf-ui-text-muted)]">Started</dt><dd>{formatContainerDate(overview?.startedAt)}</dd>
-                  <dt className="text-[var(--adf-ui-text-muted)]">Network</dt><dd className="font-mono">{overview?.ipAddress || '—'}</dd>
+                  <dt className="text-[var(--adf-ui-text-muted)]">IP address</dt><dd className="font-mono">{overview?.ipAddress || '—'}</dd>
                   <dt className="text-[var(--adf-ui-text-muted)]">PID</dt><dd>{overview?.pid || '—'}</dd>
                   <dt className="text-[var(--adf-ui-text-muted)]">Container ID</dt><dd className="truncate font-mono">{overview?.id || container.id}</dd>
                 </dl>
@@ -3096,7 +3046,7 @@ function ContainerDetailPanel({ container, onClose }: { container: ContainerSumm
                   <div key={`${e.timestamp}-${i}`} className="rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] p-3">
                     <div className="mb-1 flex items-center gap-2">
                       <span className={`size-1.5 rounded-full ${e.exitCode === 0 ? 'bg-[var(--adf-ui-success)]' : 'bg-[var(--adf-ui-danger)]'}`} />
-                      <span className="font-mono text-[11px] text-[var(--adf-ui-text-muted)]">{new Date(e.timestamp).toLocaleTimeString()} · {e.durationMs}ms{e.exitCode !== 0 ? ` · exit ${e.exitCode}` : ''}</span>
+                      <span className="font-mono text-[11px] text-[var(--adf-ui-text-muted)]">{e.agentId && e.agentId + ' · '}{new Date(e.timestamp).toLocaleTimeString()} · {e.durationMs}ms{e.exitCode !== 0 ? ` · exit ${e.exitCode}` : ''}</span>
                     </div>
                     <pre className="whitespace-pre-wrap break-all font-mono text-[11px] text-[var(--adf-ui-text)]">$ {e.command}</pre>
                     {e.stdout && <pre className="mt-2 whitespace-pre-wrap border-l border-[var(--adf-ui-border)] pl-2 font-mono text-[11px] text-[var(--adf-ui-text-muted)]">{e.stdout}</pre>}
@@ -3111,7 +3061,7 @@ function ContainerDetailPanel({ container, onClose }: { container: ContainerSumm
           {tab === 'processes' && <pre className={codePanelClass}>{detail?.processes || (container.running ? 'Processes unavailable.' : 'Container is stopped.')}</pre>}
           {tab === 'workspace' && <pre className={codePanelClass}>{detail?.workspace || (container.running ? 'Workspace unavailable.' : 'Start the container to inspect its workspace.')}</pre>}
           {tab === 'packages' && <pre className={codePanelClass}>{detail?.packages || (container.running ? 'Package information unavailable.' : 'Start the container to inspect packages.')}</pre>}
-          {tab === 'inspect' && <pre className={codePanelClass}>{detail?.inspect || 'Inspect data unavailable.'}</pre>}
+          {tab === 'inspect' && <pre className={codePanelClass}>{external ? JSON.stringify(external, null, 2) : detail?.inspect || 'Inspect data unavailable.'}</pre>}
         </div>
       </div>
     </Dialog>
