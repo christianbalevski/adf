@@ -1,4 +1,4 @@
-import type { AgentConfig } from '../../shared/types/adf-v02.types'
+import type { AgentConfig, McpServerConfig } from '../../shared/types/adf-v02.types'
 import type {
   AgentConfigSummary,
   ReviewComputeTarget,
@@ -6,9 +6,9 @@ import type {
   ReviewIdentitySummary,
 } from '../../shared/types/ipc.types'
 import { activeTargetIds, targetRegistration } from '../../shared/utils/compute-targets'
-import { UNSAFE_DISPLAY_CHARS } from '../daemon/remote-access/config'
 import { buildComputeCapabilities } from '../tools/built-in/compute-capabilities'
 import { availableTargets } from '../tools/built-in/compute-target'
+import { shouldContainerize, type ComputeSettings } from './container-routing'
 import type { PodmanService } from './podman.service'
 
 type ReviewedAgentMap = Record<string, string>
@@ -113,33 +113,64 @@ const NOTABLE_TOOLS = new Set([
   'sys_create_adf', 'adf_shell',
 ])
 
-const UNSAFE_TEXT = new RegExp(UNSAFE_DISPLAY_CHARS.source, 'gu')
-const MAX_ID_CHARS = 200
+/**
+ * Characters that are invisible, blank, or act on the text around them. By
+ * property, so later additions to Unicode are covered. U+2800 (blank braille)
+ * has no such property, and a space other than U+0020 can look like nothing.
+ */
+const UNSAFE_TEXT = /[\p{Default_Ignorable_Code_Point}\p{C}\p{Zl}\p{Zp}\u2800]|(?! )\p{Zs}/gu
+const MAX_FILE_TEXT = 80
 
-/** Text from the file, without characters that could disguise it or move the cursor of a terminal. */
-function fileText(value: string): string {
-  return value.replace(UNSAFE_TEXT, '\uFFFD')
+/** Text from the file, made safe to show. A long one keeps its start and its end. */
+function fileText(value: string): { text: string; shortenedFrom?: number } {
+  const chars = [...value]
+  const shown = chars.length > MAX_FILE_TEXT
+    ? [...chars.slice(0, 50), '…', ...chars.slice(-(MAX_FILE_TEXT - 51))].join('')
+    : value
+  return { text: shown.replace(UNSAFE_TEXT, '\uFFFD'), ...(shown === value ? {} : { shortenedFrom: chars.length }) }
 }
 
-/** An ID that resolved to nothing. */
-function unresolvedName(id: string): string {
-  return id.length > MAX_ID_CHARS ? `${fileText(id.slice(0, MAX_ID_CHARS))}… (${id.length} characters)` : fileText(id)
+/** An ID in the file that resolved to nothing. */
+function unresolved(id: string, status: 'missing' | 'unassigned' | 'unchecked', detail: string): ReviewComputeTarget {
+  const { text, shortenedFrom } = fileText(id)
+  return { name: text, nameFromFile: true, kind: 'external', status, detail, ...(shortenedFrom ? { shortenedFrom } : {}) }
+}
+
+/** settings.compute as shouldContainerize takes it. Reads each value as the runtime does (AgentRuntimeBuilder). */
+function routingSettings(value: unknown): ComputeSettings {
+  const raw = (value ?? {}) as Partial<Record<keyof ComputeSettings, unknown>>
+  const sources = raw.hostApprovedSources
+  return {
+    hostAccessEnabled: raw.hostAccessEnabled === true,
+    hostApproved: Array.isArray(raw.hostApproved) ? raw.hostApproved.filter((name) => typeof name === 'string') : [],
+    hostApprovedSources: sources && typeof sources === 'object' && !Array.isArray(sources)
+      ? Object.fromEntries(Object.entries(sources).filter(([, source]) => typeof source === 'string'))
+      : undefined,
+    mcpOnHost: raw.mcpOnHost === true,
+  }
+}
+
+/** Where the runtime would run this server. */
+function serverRunsOn(server: McpServerConfig, config: AgentConfig, settings: ComputeSettings): 'host' | 'container' | 'remote' {
+  if (server.transport === 'http') return 'remote'
+  return shouldContainerize(server.name, server, config, settings) ? 'container' : 'host'
 }
 
 /**
  * The targets compute_exec and fs_transfer would accept from this agent, from
- * the runtime's own resolver, plus the assigned ones it would refuse.
+ * the runtime's own resolver, plus the assigned ones it would refuse, plus the
+ * other ways to run something on this computer (MCP servers, stream_bind).
  * Podman is assumed to run: whether it does is not a property of the file.
  */
 function reviewCompute(config: AgentConfig, computeSettings: unknown): Pick<AgentConfigSummary, 'computeTier' | 'computeTargets'> {
   const checked = computeSettings !== undefined
+  const routing = routingSettings(computeSettings)
   const capabilities = (runtimeHostAllowed: boolean) => buildComputeCapabilities(config, {
     podmanService: {} as PodmanService, computeSettings, runtimeHostAllowed,
   })
   const caps = capabilities(true)
   const granted = new Set(availableTargets(caps))
-  const runtimeHost = (computeSettings as { hostAccessEnabled?: unknown } | null | undefined)?.hostAccessEnabled === true
-  const usable = runtimeHost ? granted : new Set(availableTargets(capabilities(false)))
+  const usable = routing.hostAccessEnabled ? granted : new Set(availableTargets(capabilities(false)))
   const targets: ReviewComputeTarget[] = []
 
   if (granted.has('isolated')) targets.push({ name: 'isolated', kind: 'isolated', status: 'available', detail: 'Its own container' })
@@ -150,9 +181,19 @@ function reviewCompute(config: AgentConfig, computeSettings: unknown): Pick<Agen
       name: 'host',
       kind: 'host',
       ...(!checked ? { status: 'unchecked', detail: `${what}. Not checked whether host access is on` }
-        : runtimeHost ? { status: 'available', detail: what }
+        : routing.hostAccessEnabled ? { status: 'available', detail: what }
           : { status: 'needs_host_access', detail: `${what}. Blocked while host access is off in Settings > Compute` }),
     })
+  } else {
+    // The owner's settings can put MCP servers here without the agent's own
+    // host access. The plain server stands for one the agent installs later.
+    const plain: McpServerConfig = { name: '', transport: 'stdio' }
+    if ([...(config.mcp?.servers ?? []), plain].some((server) => serverRunsOn(server, config, routing) === 'host')) {
+      targets.push({ name: 'host', kind: 'host', status: 'available', detail: 'This computer, for MCP servers only, because of your compute settings' })
+    }
+  }
+  if (config.stream_bind?.host_process_bind) {
+    targets.push({ name: 'host', kind: 'host', status: 'available', detail: 'Programs on this computer through stream_bind. This file turns it on, and the host access settings do not block it' })
   }
 
   const external = caps.externalTargets ?? {}
@@ -161,28 +202,31 @@ function reviewCompute(config: AgentConfig, computeSettings: unknown): Pick<Agen
   const active = new Set(activeTargetIds(ids))
   for (const id of new Set(ids)) {
     if (id === 'isolated' || id === 'shared' || id === 'host') continue
-    const registration = targetRegistration(id)
     const alias = aliasOf.get(id)
     if (!active.has(id)) {
-      targets.push({ name: unresolvedName(id), kind: 'external', status: 'unassigned', detail: 'Not usable: the target it belongs to is not assigned' })
+      targets.push(unresolved(id, 'unassigned', 'Not usable: the target it belongs to is not assigned'))
     } else if (!checked) {
-      targets.push({ name: unresolvedName(id), kind: 'external', status: 'unchecked', detail: 'External target. Not checked whether it exists on this computer' })
+      targets.push(unresolved(id, 'unchecked', 'External target. Not checked whether it exists on this computer'))
     } else if (alias === undefined) {
-      targets.push({ name: unresolvedName(id), kind: 'external', status: 'missing', detail: 'Not usable: no target with this ID on this computer' })
+      targets.push(unresolved(id, 'missing', 'Not usable: no target with this ID on this computer'))
     } else {
+      const registration = targetRegistration(id)
+      const folder = registration && fileText(registration.workdir)
       const what = registration
-        ? `Folder ${fileText(registration.workdir)} on external target ${aliasOf.get(registration.base)}`
+        ? `A folder on external target ${aliasOf.get(registration.base)}. The file chose this name and folder`
         : 'External target set up on this computer'
       targets.push({
         name: alias,
         kind: 'external',
+        ...(folder ? { nameFromFile: true, folder: folder.text, ...(folder.shortenedFrom ? { shortenedFrom: folder.shortenedFrom } : {}) } : {}),
         ...(usable.has(alias) ? { status: 'available', detail: what }
           : { status: 'needs_host_access', detail: `${what}. Blocked without host access for both the agent and this runtime` }),
       })
     }
   }
 
-  return { computeTier: caps.hasHost ? 'host' : caps.hasIsolated ? 'isolated' : 'shared', computeTargets: targets }
+  const host = targets.some((target) => target.kind === 'host')
+  return { computeTier: host ? 'host' : caps.hasIsolated ? 'isolated' : 'shared', computeTargets: targets }
 }
 
 /**
@@ -207,12 +251,14 @@ export function buildConfigSummary(
   }))
 
   // MCP servers
+  const routing = computeSettings === undefined ? undefined : routingSettings(computeSettings)
   const mcpServers = (config.mcp?.servers ?? []).map((s) => ({
     name: s.name,
     npmPackage: s.npm_package,
     pypiPackage: s.pypi_package,
     transport: s.transport,
     runLocation: s.run_location ?? (s.host_requested ? 'host' : undefined),
+    ...(routing ? { runsOn: serverRunsOn(s, config, routing) } : {}),
   }))
 
   // Triggers

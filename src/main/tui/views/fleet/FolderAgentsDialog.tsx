@@ -16,6 +16,8 @@ import type { FolderAgent, ReviewInfo } from '../../api/types'
 import type { OverlayProps } from '../types'
 import { folderAgentLabel, folderAgentNextStep, folderAgentsSummary, loadFolderAgent, type FolderOverlayProps } from './folders'
 import { openChat } from './ops'
+import { computeTargetText } from '../../templates/model'
+import { mcpServerPlace } from '../../../../shared/utils/review-mcp'
 
 type Mode =
   | { kind: 'list' }
@@ -40,13 +42,13 @@ export function reviewLines(info: ReviewInfo): string[] {
     : s.identity?.scenario === 'foreign' ? 'someone else’s' : 'no owner (unclaimed)'
   lines.push(`Owner: ${owner}${s.identity?.needsClaim ? '; accepting claims it for you' : ''}`)
   lines.push(`Autostart: ${s.autostart ? 'yes, loads at every daemon start' : 'no'}`)
-  if (s.computeTargets?.length) for (const t of s.computeTargets) lines.push(`Compute: ${t.name}: ${t.detail}`)
+  if (s.computeTargets?.length) for (const t of s.computeTargets) lines.push(...computeTargetText(t).map((text, i) => i === 0 ? `Compute: ${text}` : text))
   else if (s.computeTargets) lines.push('Compute: no target')
   else lines.push(`Compute: ${s.computeTier === 'host' ? 'host access (runs commands on this machine)' : s.computeTier === 'isolated' ? 'isolated container' : 'shared sandbox'}`)
   const notable = s.tools.filter(t => t.enabled && t.notable).map(t => t.name)
   if (notable.length) lines.push(`Powerful tools on: ${notable.join(', ')}`)
   if (s.codeExecution) lines.push('Runs code (sys_code / lambdas)')
-  if (s.mcpServers.length) lines.push(`MCP servers: ${s.mcpServers.map(m => m.npmPackage || m.pypiPackage || m.name).join(', ')}`)
+  if (s.mcpServers.length) lines.push(`MCP servers: ${s.mcpServers.map(m => `${m.npmPackage || m.pypiPackage || m.name} (${mcpServerPlace(m)})`).join(', ')}`)
   if (s.network.adapters.length) lines.push(`Channels: ${s.network.adapters.join(', ')}`)
   if (s.network.serving) lines.push(`Serves ${s.network.serving.routeCount} API route${s.network.serving.routeCount === 1 ? '' : 's'}`)
   if (s.network.wsConnections.length) lines.push(`WebSocket connections: ${s.network.wsConnections.map(w => w.url).join(', ')}`)

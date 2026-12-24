@@ -296,6 +296,17 @@ describe('Access', () => {
     expect(factor('fs_read', { enabled: true, host_access: true })).toBeUndefined()
   })
 
+  it.each([
+    [true, true, true, 'Runs commands on the host machine'],
+    [true, false, false, 'Copies files to and from its host workspace, and runs commands on the host with approval'],
+    [false, true, false, 'Runs commands on the host machine'],
+  ])('host target: compute_exec restricted %s, fs_transfer restricted %s -> gated %s', (exec, transfer, gated, label) => {
+    const restricted: Record<string, boolean> = { compute_exec: exec, fs_transfer: transfer }
+    const tools = DEFAULT_TOOLS.map((t) => t.name in restricted ? { ...t, enabled: true, restricted: restricted[t.name] } : { ...t })
+    const factor = scoreAccess(inputs({ tools, compute: { enabled: false, host_access: true } })).factors.find((f) => f.id === 'compute:host_target')
+    expect(factor).toMatchObject({ gated, label })
+  })
+
   it('MCP servers: one factor each, gated when restricted, extra for credentials', () => {
     const s = scoreAccess(inputs({
       mcp: {

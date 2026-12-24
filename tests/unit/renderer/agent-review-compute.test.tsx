@@ -25,6 +25,17 @@ describe('compute targets in the review dialog', () => {
     expect(out).not.toContain('Host Access')
   })
 
+  it('shows text from the file apart from the wording around it', () => {
+    const out = html({ computeTargets: [{ name: 'reports', nameFromFile: true, folder: '/work', shortenedFrom: 900, kind: 'external', status: 'available', detail: 'A folder' }] })
+    expect(out).toMatch(/<code[^>]*>reports<\/code>/)
+    expect(out).toMatch(/Folder in the file: <code[^>]*>\/work<\/code>/)
+    expect(out).toContain('shortened, 900 characters')
+  })
+
+  it('names the servers that run on this computer', () => {
+    expect(html({ mcpServers: [{ name: 'gh', transport: 'stdio', runsOn: 'host' }, { name: 'web', transport: 'http', runsOn: 'remote' }] })).toContain('gh (host), web (remote)')
+  })
+
   it('says when there is none, and shows the tier for a daemon that sends no list', () => {
     expect(html({ computeTargets: [] })).toContain('No compute target')
     expect(html({})).toContain('Host Access')

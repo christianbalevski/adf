@@ -1184,13 +1184,19 @@ export interface ReviewIdentitySummary {
 }
 
 /**
- * One compute target the agent may use, as the review shows it. Names and
- * paths can come from an untrusted file: show them as text only. Nothing
- * about how a target is connected is included.
+ * One place the agent can run something or copy files, as the review shows it.
+ * `folder`, and `name` with `nameFromFile`, are text from an untrusted file:
+ * show them set apart from `detail`, which is ADF's own wording. Nothing about
+ * how a target is connected is included.
  */
 export interface ReviewComputeTarget {
   /** Built-in name, the name tools use for an external target, or the ID in the file when it did not resolve. */
   name: string
+  nameFromFile?: true
+  /** Working directory the file registers on an external target. */
+  folder?: string
+  /** Length of the text from the file, when it was too long to show whole. */
+  shortenedFrom?: number
   kind: 'isolated' | 'shared' | 'host' | 'external'
   /**
    * 'missing' = no such target on this computer; 'unassigned' = a working
@@ -1213,7 +1219,7 @@ export interface AgentConfigSummary {
   computeTargets?: ReviewComputeTarget[]
   autostart: boolean
   tools: { name: string; enabled: boolean; notable: boolean }[]
-  mcpServers: { name: string; npmPackage?: string; pypiPackage?: string; transport?: 'stdio' | 'http'; runLocation?: 'host' | 'shared' }[]
+  mcpServers: { name: string; npmPackage?: string; pypiPackage?: string; transport?: 'stdio' | 'http'; runLocation?: 'host' | 'shared'; /** Where it runs with this runtime's settings; absent when not checked. */ runsOn?: 'host' | 'container' | 'remote' }[]
   triggers: { type: string; enabled: boolean; targetCount: number }[]
   codeExecution: boolean
   messaging: { mode: string }

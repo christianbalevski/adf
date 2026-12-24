@@ -26129,6 +26129,57 @@
               "host"
             ]
           },
+          "computeTargets": {
+            "type": "array",
+            "description": "Each place the agent can run something or copy files. No connection details. name (when nameFromFile is true) and folder are text from the file: show them apart from detail.",
+            "items": {
+              "type": "object",
+              "required": [
+                "name",
+                "kind",
+                "status",
+                "detail"
+              ],
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "nameFromFile": {
+                  "type": "boolean"
+                },
+                "folder": {
+                  "type": "string",
+                  "description": "Working directory the file registers on an external target."
+                },
+                "shortenedFrom": {
+                  "type": "integer",
+                  "description": "Length of the text from the file, when it was too long to show whole."
+                },
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "isolated",
+                    "shared",
+                    "host",
+                    "external"
+                  ]
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "available",
+                    "needs_host_access",
+                    "missing",
+                    "unassigned",
+                    "unchecked"
+                  ]
+                },
+                "detail": {
+                  "type": "string"
+                }
+              }
+            }
+          },
           "autostart": {
             "type": "boolean"
           },

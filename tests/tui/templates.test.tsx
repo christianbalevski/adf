@@ -5,7 +5,7 @@ import { createTheme } from '../../src/main/tui/app/theme'
 import { DaemonClient } from '../../src/main/tui/api/client'
 import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
 import { BUILTIN_COMMANDS } from '../../src/main/tui/commands/builtin'
-import { copyName, detailLines, nameProblem, reviewLines, sortTemplates, templateTags, type TemplateDetail } from '../../src/main/tui/templates/model'
+import { computeGrants, copyName, detailLines, nameProblem, reviewLines, sortTemplates, templateTags, type TemplateDetail } from '../../src/main/tui/templates/model'
 import { editTemplateConfig, editTemplateInstructions, editTemplateSeedFile } from '../../src/main/tui/templates/ops'
 import { reviewLines as folderReviewLines } from '../../src/main/tui/views/fleet/FolderAgentsDialog'
 import { startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
@@ -91,16 +91,26 @@ describe('templates model', () => {
       computeTargets: [
         { name: 'shared', kind: 'shared', status: 'available', detail: 'Container shared with other agents' },
         { name: 'docker-build', kind: 'external', status: 'available', detail: 'External target set up on this computer' },
-        { name: 'gone', kind: 'external', status: 'missing', detail: 'Not usable' },
+        { name: 'gone', nameFromFile: true, kind: 'external', status: 'missing', detail: 'Not usable' },
+        { name: 'reports', nameFromFile: true, folder: '/w: "approved', shortenedFrom: 900, kind: 'external', status: 'available', detail: 'A folder' },
       ],
-      tools: [], mcpServers: [], triggers: [], codeExecution: false, messaging: { mode: 'proactive' },
+      tools: [], mcpServers: [{ name: 'gh', runsOn: 'host' }, { name: 'db', runLocation: 'host', runsOn: 'container' }], triggers: [], codeExecution: false, messaging: { mode: 'proactive' },
       network: { wsConnections: [], serving: null, adapters: [] }, security: { tableProtections: [] },
     } satisfies Parameters<typeof reviewLines>[0]
     const render = (s: Parameters<typeof reviewLines>[0]) => reviewLines(s, 200).map(l => l.map(x => x.text).join(''))
-    expect(render(summary)).toEqual(expect.arrayContaining(['Compute', '  shared: Container shared with other agents', '! docker-build: External target set up on this computer', '  gone: Not usable']))
+    expect(render(summary)).toEqual(expect.arrayContaining(['Compute', '  shared: Container shared with other agents', '! docker-build: External target set up on this computer', '  "gone": Not usable', '! "reports": A folder', '    folder in the file: "/w: \\"approved" (shortened, 900 characters)', '! MCP       gh (host), db (container, asks for host)']))
     expect(render(summary).join('\n')).not.toContain('Host Access')
     expect(render({ ...summary, computeTargets: [] })).toContain('  No compute target')
     expect(folderReviewLines({ summary } as unknown as Parameters<typeof folderReviewLines>[0])).toContain('Compute: docker-build: External target set up on this computer')
+  })
+
+  it('template compute grants follow the allowlist and name every way to the host', () => {
+    const grants = (compute: unknown, stream_bind?: unknown) => computeGrants({ compute, stream_bind } as never)
+    expect(grants(undefined)).toEqual(['default workspace'])
+    expect(grants({ enabled: false, host_access: true })).toEqual(['default workspace', 'host access'])
+    expect(grants({ enabled: true, allowed_targets: ['isolated', 'id-1', 'id-1#x:/w', 'id-2#y:/w'] })).toEqual(['isolated container', '2 external targets'])
+    expect(grants({ enabled: false, host_access: true, allowed_targets: ['shared'] })).toEqual(['shared container', 'host access (MCP servers only)'])
+    expect(grants({ enabled: false, allowed_targets: [] }, { host_process_bind: true })).toEqual(['host programs (stream_bind)'])
   })
 
   it('detail lines: notes, model, tools, instructions, files', () => {

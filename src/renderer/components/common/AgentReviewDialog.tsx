@@ -9,6 +9,7 @@ import { migrateOpenTabs } from '../../utils/editor-tab-persistence'
 import { OrbitalAvatar, useAgentAvatarMode } from '../orbital/OrbitalAvatar'
 import { agentAvatarEmoji } from '../orbital/agent-avatar'
 import type { AgentConfigSummary, ProviderKeyStatus, ReviewIdentitySummary } from '../../../shared/types/ipc.types'
+import { mcpServerPlace } from '../../../shared/utils/review-mcp'
 import { Button, Select, TextInput } from '../ui'
 import { appProviderLabel } from '../agent/AgentProviders'
 import { keyProblem, keyProblemText } from '../providers/provider-ready'
@@ -108,6 +109,16 @@ function useConfiguredProviders(): PickerProvider[] | null {
   return providers
 }
 
+/** Text from the reviewed file, set apart from ADF's own wording. */
+function FileText({ text, shortenedFrom }: { text: string; shortenedFrom?: number }) {
+  return (
+    <>
+      <code className="font-mono break-all rounded border border-[var(--adf-ui-border)] bg-neutral-100 dark:bg-neutral-800 px-1">{text}</code>
+      {shortenedFrom !== undefined && <span className="italic"> shortened, {shortenedFrom} characters</span>}
+    </>
+  )
+}
+
 export function ReviewContent({ summary }: { summary: AgentConfigSummary }) {
   const providers = useConfiguredProviders()
   const tier = TIER_STYLES[summary.computeTier]
@@ -126,7 +137,7 @@ export function ReviewContent({ summary }: { summary: AgentConfigSummary }) {
   // Surface each server's boundary at adoption time: host = runs on this
   // machine with the user's access, driven by the agent.
   const mcpSummary = summary.mcpServers.length > 0
-    ? summary.mcpServers.map((s) => `${s.name} (${s.transport === 'http' ? 'remote' : s.runLocation === 'host' ? 'host' : 'container'})`).join(', ')
+    ? summary.mcpServers.map((s) => `${s.name} (${mcpServerPlace(s)})`).join(', ')
     : ''
 
   // Triggers summary
@@ -246,7 +257,13 @@ export function ReviewContent({ summary }: { summary: AgentConfigSummary }) {
               const amber = target.kind === 'host' || (target.kind === 'external' && (target.status === 'available' || target.status === 'unchecked'))
               return (
                 <li key={i} className={`text-[11px] break-words ${amber ? 'text-amber-700 dark:text-amber-400' : 'text-neutral-600 dark:text-neutral-400'}`}>
-                  <span className="font-mono break-all">{target.name}</span>: {target.detail}
+                  {target.nameFromFile
+                    ? <FileText text={target.name} shortenedFrom={target.folder === undefined ? target.shortenedFrom : undefined} />
+                    : <span className="font-mono">{target.name}</span>}
+                  : {target.detail}
+                  {target.folder !== undefined && (
+                    <div className="mt-0.5 pl-3">Folder in the file: <FileText text={target.folder} shortenedFrom={target.shortenedFrom} /></div>
+                  )}
                 </li>
               )
             })}
@@ -275,7 +292,7 @@ export function ReviewContent({ summary }: { summary: AgentConfigSummary }) {
         </h4>
         <div className="rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-canvas)] px-3 py-1">
           <CapabilityRow label="Tools" value={toolsSummary} amber={notableTools.length > 0} />
-          <CapabilityRow label="MCP" value={mcpSummary} />
+          <CapabilityRow label="MCP" value={mcpSummary} amber={summary.mcpServers.some((s) => mcpServerPlace(s) === 'host')} />
           <CapabilityRow label="Triggers" value={triggersSummary} />
           {summary.codeExecution && <CapabilityRow label="Code" value="Code execution enabled" amber />}
           <CapabilityRow label="Messaging" value={messagingSummary} />

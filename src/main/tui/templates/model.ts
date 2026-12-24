@@ -4,7 +4,10 @@
 // ReviewContent in template mode) over the daemon's /templates routes.
 
 import type { AgentConfig, AgentTemplate, TemplateDetail } from '../api/types'
-import type { AgentConfigSummary, AgentTemplateContents } from '../../../shared/types/ipc.types'
+import type { AgentConfigSummary, AgentTemplateContents, ReviewComputeTarget } from '../../../shared/types/ipc.types'
+import { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, routesHost } from '../../../shared/utils/compute-policy'
+import { activeTargetIds } from '../../../shared/utils/compute-targets'
+import { mcpServerPlace } from '../../../shared/utils/review-mcp'
 import type { Line, Segment } from '../views/inspect/format'
 
 // The wire types of the /templates routes live with the shared daemon client.
@@ -98,6 +101,30 @@ export function templateErrorText(code: string | undefined, message: string): st
   }
 }
 
+/** What the template grants. The runtime's settings and registered targets are not known here. */
+export function computeGrants(config: AgentConfig): string[] {
+  const c = config.compute
+  const ids = commandTargets(c, POLICY_DEFAULTS)
+  const external = activeTargetIds(ids).filter(id => !['isolated', 'shared', 'host'].includes(id)).length
+  return [
+    ...(inheritsWorkspace(c) ? ['default workspace'] : []),
+    ...(!inheritsWorkspace(c) && c?.enabled && ids.includes('isolated') ? ['isolated container'] : []),
+    ...(!inheritsWorkspace(c) && ids.includes('shared') ? ['shared container'] : []),
+    ...(external ? [`${external} external target${external === 1 ? '' : 's'}`] : []),
+    ...(c?.host_access ? [routesHost(c) ? 'host access' : 'host access (MCP servers only)'] : []),
+    ...(config.stream_bind?.host_process_bind ? ['host programs (stream_bind)'] : []),
+  ]
+}
+
+/** A target of the review as lines. Text from the file is quoted, so it cannot pass for ADF's own wording. */
+export function computeTargetText(target: ReviewComputeTarget): string[] {
+  const note = target.shortenedFrom ? ` (shortened, ${target.shortenedFrom} characters)` : ''
+  return [
+    `${target.nameFromFile ? JSON.stringify(target.name) : target.name}: ${target.detail}${target.folder === undefined ? note : ''}`,
+    ...(target.folder === undefined ? [] : [`  folder in the file: ${JSON.stringify(target.folder)}${note}`]),
+  ]
+}
+
 // --- detail -----------------------------------------------------------------
 
 const seg = (text: string, tone?: Segment['tone'], bold?: boolean): Segment => ({ text, ...(tone ? { tone } : {}), ...(bold ? { bold } : {}) })
@@ -138,8 +165,8 @@ export function detailLines(detail: TemplateDetail, width: number, instructionLi
   if (loops.length) lines.push(row('loops', loops.map(l => `${l.name}${l.enabled === false ? ' (off)' : ''}`).join(', ')))
   const mcp = config.mcp?.servers ?? []
   if (mcp.length) lines.push(row('mcp', mcp.map(s => s.name).join(', ')))
-  const compute = config.compute?.enabled ? (config.compute.host_access ? 'host access' : 'isolated container') : 'shared container'
-  lines.push(row('compute', compute, config.compute?.host_access ? 'warn' : undefined))
+  const compute = computeGrants(config)
+  lines.push(row('compute', compute.join(', ') || 'no target', compute.some(grant => grant.startsWith('host')) ? 'warn' : undefined))
   if (config.autostart) lines.push(row('autostart', 'yes'))
   if (t) lines.push(row('file', t.filePath, 'dim'))
   lines.push([])
@@ -200,7 +227,7 @@ export function reviewLines(summary: AgentConfigSummary, width: number): Line[] 
     if (summary.computeTargets.length === 0) lines.push([seg('  No compute target', 'muted')])
     for (const target of summary.computeTargets) {
       const amber = target.kind === 'host' || (target.kind === 'external' && (target.status === 'available' || target.status === 'unchecked'))
-      wrap(`${target.name}: ${target.detail}`, w - 2).forEach((l, i) => lines.push([seg(`${amber && i === 0 ? '! ' : '  '}${l}`, amber ? 'warn' : 'text')]))
+      computeTargetText(target).flatMap(text => wrap(text, w - 2)).forEach((l, i) => lines.push([seg(`${amber && i === 0 ? '! ' : '  '}${l}`, amber ? 'warn' : 'text')]))
     }
   } else {
     const tier = TIER[summary.computeTier]
@@ -215,7 +242,7 @@ export function reviewLines(summary: AgentConfigSummary, width: number): Line[] 
   const enabledTools = summary.tools.filter(t => t.enabled)
   const notable = enabledTools.filter(t => t.notable)
   cap('Tools', notable.length ? `${enabledTools.length} enabled: ${notable.map(t => t.name).join(', ')}` : `${enabledTools.length} enabled`, notable.length > 0)
-  cap('MCP', summary.mcpServers.map(s => `${s.name} (${s.transport === 'http' ? 'remote' : s.runLocation === 'host' ? 'host' : 'container'})`).join(', '))
+  cap('MCP', summary.mcpServers.map(s => `${s.name} (${mcpServerPlace(s)})`).join(', '), summary.mcpServers.some(s => mcpServerPlace(s) === 'host'))
   cap('Triggers', summary.triggers.filter(t => t.enabled).map(t => t.type).join(', '))
   if (summary.codeExecution) cap('Code', 'Code execution enabled', true)
   cap('Messaging', summary.messaging.mode)

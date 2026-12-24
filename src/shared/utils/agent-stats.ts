@@ -337,13 +337,17 @@ export function scoreAccess(inputs: AgentPowerInputs): PowerStat {
 
   // Without host access the runtime refuses the host target, listed or not.
   const exec = tools.get('compute_exec')
-  const hostTool = exec ?? tools.get('fs_transfer')
-  if (hostTool && inputs.compute.hostAccess && inputs.compute.allowedTargets.includes('host')) {
+  const hostTools = [exec, tools.get('fs_transfer')].filter((t) => t !== undefined)
+  if (hostTools.length > 0 && inputs.compute.hostAccess && inputs.compute.allowedTargets.includes('host')) {
+    // One tool that needs no approval is enough to reach the host.
+    const gated = hostTools.every((t) => t.restricted)
     factors.push({
       id: 'compute:host_target',
-      label: exec ? 'Runs commands on the host machine' : 'Copies files to and from its host workspace',
+      label: !exec ? 'Copies files to and from its host workspace'
+        : exec.restricted && !gated ? 'Copies files to and from its host workspace, and runs commands on the host with approval'
+          : 'Runs commands on the host machine',
       points: ACCESS_POINTS.computeHostTarget,
-      gated: hostTool.restricted,
+      gated,
       configPath: 'compute.allowed_targets'
     })
   }

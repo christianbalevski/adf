@@ -1,8 +1,20 @@
-import { describe, expect, it } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildConfigSummary, deriveReviewIdentity } from '../../../src/main/services/agent-review'
+import { shouldContainerize } from '../../../src/main/services/container-routing'
 import { buildComputeCapabilities } from '../../../src/main/tools/built-in/compute-capabilities'
-import { availableTargets } from '../../../src/main/tools/built-in/compute-target'
-import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
+import { ComputeExecTool } from '../../../src/main/tools/built-in/compute-exec.tool'
+import { FsTransferTool } from '../../../src/main/tools/built-in/fs-transfer.tool'
+import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
+import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
+
+const host = vi.hoisted(() => ({ dir: '' }))
+vi.mock('../../../src/main/services/host-exec.service', () => ({
+  ensureHostWorkspace: () => host.dir,
+  hostExec: async () => ({ stdout: '', stderr: '', code: 0 }),
+}))
 
 const identity = deriveReviewIdentity({
   agentDid: null, fileOwnerDid: null, fileRuntimeDid: null, localOwnerDid: '', localRuntimeDid: '',
@@ -52,7 +64,9 @@ describe('compute access in the review', () => {
 
   it('lists working-directory registrations', () => {
     const targets = review({ enabled: false, allowed_targets: ['target-1', 'target-1#reports:/work/reports'] }).computeTargets!
-    expect(targets[1]).toMatchObject({ name: 'reports', status: 'available', detail: 'Folder /work/reports on external target docker-build' })
+    expect(targets[1].detail).toContain('external target docker-build')
+    expect(targets[1].detail).not.toContain('/work')
+    expect(targets[1]).toMatchObject({ name: 'reports', status: 'available', nameFromFile: true, folder: '/work/reports' })
     expect(listed({ enabled: false, allowed_targets: ['target-1#reports:/work/reports'] })).toEqual(['target-1#reports:/work/reports unassigned'])
     expect(listed({ enabled: false, allowed_targets: ['gone', 'gone#reports:/work'] })).toEqual(['gone missing', 'gone#reports:/work missing'])
   })
@@ -61,11 +75,20 @@ describe('compute access in the review', () => {
     expect(listed({ enabled: false, allowed_targets: ['target-1', 'target-1#ssh-box:/work'] })).toEqual(['docker-build available', 'ssh-box-2 available'])
   })
 
-  it('shows file text without control or bidi characters, and shortens an unusable ID', () => {
-    const targets = review({ enabled: false, allowed_targets: ['a\u001b[2J\nhost\u202e', 'target-1', 'target-1#x:/w\u001b[1A', 'y'.repeat(5000)] }).computeTargets!
-    expect(targets[0].name).toBe('a\uFFFD[2J\uFFFDhost\uFFFD')
-    expect(targets[2].detail).toContain('/w\uFFFD[1A')
-    expect(targets[3].name).toBe(`${'y'.repeat(200)}… (5000 characters)`)
+  it('shows file text without characters that hide or move text', () => {
+    const name = (id: string) => review({ enabled: false, allowed_targets: [id] }).computeTargets![0].name
+    expect(name('a\u001b[2J\nhost')).toBe('a\uFFFD[2J\uFFFDhost')
+    for (const c of ['\u202e', '\u2800', '\u1160', '\u206a', '\u3164', '\u00ad', '\u200b', '\u00a0', '\u2028', '\ufe0f', '\u{e0041}', '\ue000']) expect(name(`a${c}b`)).toBe('a\uFFFDb')
+    expect(name('Größe 1 日本')).toBe('Größe 1 日本')
+  })
+
+  it('shortens long text from the file and keeps both ends', () => {
+    const path = `/work/${'x'.repeat(900)}/../../etc`
+    const targets = review({ enabled: false, allowed_targets: ['y'.repeat(5000), 'target-1', `target-1#x:${path}`] }).computeTargets!
+    expect(targets[0]).toMatchObject({ nameFromFile: true, shortenedFrom: 5000 })
+    expect(targets[0].name).toHaveLength(80)
+    expect(targets[2]).toMatchObject({ name: 'x', shortenedFrom: path.length })
+    expect(targets[2].folder).toMatch(/^\/work\/x+…x+\/\.\.\/\.\.\/etc$/)
   })
 
   it('sends no connection details', () => {
@@ -78,12 +101,75 @@ describe('compute access in the review', () => {
     expect(targets.map((t) => `${t.name} ${t.status}`)).toEqual(['host unchecked', 'target-1 unchecked'])
   })
 
-  it.each([undefined, { enabled: true }, { enabled: false, host_access: true }, { enabled: true, host_access: true, allowed_targets: ['host', 'target-2', 'gone', 'target-1', 'target-1#reports:/work'] }] as AgentConfig['compute'][])(
-    'available targets are the ones the runtime accepts: %j', (compute) => {
-      for (const settings of [HOST_ON, HOST_OFF]) {
-        const runtime = availableTargets(buildComputeCapabilities(agent(compute), { podmanService: {} as never, computeSettings: settings, runtimeHostAllowed: settings.hostAccessEnabled }))
-        const shown = review(compute, settings).computeTargets!.filter((t) => t.status === 'available').map((t) => t.name)
-        expect(shown.sort()).toEqual(runtime.sort())
+  it('shows stream_bind host programs whatever the host settings are', () => {
+    for (const settings of [HOST_ON, HOST_OFF]) {
+      const summary = buildConfigSummary({ ...agent(), stream_bind: { host_process_bind: true } }, identity, settings)
+      expect(summary.computeTier).toBe('host')
+      expect(summary.computeTargets).toContainEqual(expect.objectContaining({ kind: 'host', status: 'available', detail: expect.stringContaining('stream_bind') }))
+    }
+  })
+
+  it('shows MCP servers the owner runs on this computer', () => {
+    const summary = buildConfigSummary({ ...agent(), mcp: { servers: SERVERS } }, identity, { ...HOST_ON, mcpOnHost: true })
+    expect(summary.mcpServers.map((s) => `${s.name} ${s.runsOn}`)).toEqual(['plain host', 'pinned container', 'asks host', 'web remote'])
+    expect(summary.computeTargets).toContainEqual(expect.objectContaining({ kind: 'host', status: 'available', detail: expect.stringContaining('MCP servers only') }))
+    // Off with host access, and never for an agent with its own container.
+    expect(listed(undefined, { ...HOST_OFF, mcpOnHost: true })).toEqual(['shared available'])
+    expect(listed({ enabled: true }, { ...HOST_ON, mcpOnHost: true })).toEqual(['isolated available', 'shared available'])
+  })
+})
+
+const SERVERS: McpServerConfig[] = [
+  { name: 'plain', transport: 'stdio' },
+  { name: 'pinned', transport: 'stdio', run_location: 'shared' },
+  { name: 'asks', transport: 'stdio', run_location: 'host' },
+  { name: 'web', transport: 'http', url: 'https://example.test' },
+]
+
+describe('the review agrees with the tools and the MCP routing', () => {
+  const NAMES = ['isolated', 'shared', 'host', 'docker-build', 'ssh-box', 'reports', 'gone', 'target-1', 'target-2']
+  const lists = [undefined, [], ['shared'], ['isolated'], ['host'], ['isolated', 'shared', 'host'], ['target-1'], ['target-2', 'host'],
+    ['gone', 'target-1', 'target-1#reports:/work'], ['target-1#reports:/work']]
+  const configs = [false, true].flatMap((enabled) => [false, true].flatMap((host_access) => lists.map((allowed_targets) => ({ enabled, host_access, allowed_targets }))))
+  const settingsList = [HOST_ON, HOST_OFF, { ...HOST_ON, mcpOnHost: true }, { ...HOST_OFF, mcpOnHost: true }, { ...HOST_ON, hostApproved: ['asks'] }]
+
+  beforeAll(() => { host.dir = mkdtempSync(join(tmpdir(), 'adf-review-')) })
+  afterAll(() => rmSync(host.dir, { recursive: true, force: true }))
+
+  /** A Podman and an external service that accept everything: only the tools refuse. */
+  const podman = {
+    useIsolated: async (_name: string, work: () => unknown) => work(),
+    containerPhase: async () => ({ phase: 'ready' }), isPrepared: () => true, ensureWorkspace: async () => {},
+    execInContainer: async () => ({ stdout: '', stderr: '', code: 0 }), copyToContainer: async () => {},
+  }
+  const external = {
+    execute: async () => ({ stdout: '', stderr: '', code: 0 }),
+    copyTo: async () => ({ skipped: [], skippedCount: 0 }), copyFrom: async () => ({ skipped: [], skippedCount: 0 }),
+  }
+  const workspace = { readFileBuffer: () => Buffer.from('a'), getFileProtection: () => 'none' } as unknown as AdfWorkspace
+
+  it.each(configs)('%j', async (compute) => {
+    const config = { ...agent(compute), mcp: { servers: SERVERS }, tools: [{ name: 'compute_exec', enabled: true, visible: true }] } as AgentConfig
+    for (const settings of settingsList) {
+      const caps = buildComputeCapabilities(config, { podmanService: podman as never, computeSettings: settings, runtimeHostAllowed: settings.hostAccessEnabled })
+      const exec = new ComputeExecTool(podman as never, caps, undefined, external as never)
+      const transfer = new FsTransferTool(podman as never, caps, external)
+      const run: string[] = []
+      const copy: string[] = []
+      for (const name of NAMES) {
+        if (!(await exec.execute({ command: 'true', target: name }, workspace)).isError) run.push(name)
+        if (!(await transfer.execute({ from: 'vfs', to: name, path: 'a.txt' }, workspace)).isError) copy.push(name)
       }
-    })
+      const summary = buildConfigSummary(config, identity, settings)
+      const available = summary.computeTargets!.filter((t) => t.status === 'available')
+      const shown = available.filter((t) => !t.detail.includes('MCP servers only')).map((t) => t.name).sort()
+      expect(shown).toEqual(run.sort())
+      expect(shown).toEqual(copy.sort())
+
+      const routing = { hostApproved: [], ...settings }
+      const onHost = SERVERS.filter((s) => s.transport === 'stdio' && !shouldContainerize(s.name, s, config, routing)).map((s) => s.name)
+      expect(summary.mcpServers.filter((s) => s.runsOn === 'host').map((s) => s.name)).toEqual(onHost)
+      if (onHost.length) expect(available.some((t) => t.kind === 'host')).toBe(true)
+    }
+  })
 })
