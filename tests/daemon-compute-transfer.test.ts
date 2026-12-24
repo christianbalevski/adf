@@ -40,7 +40,7 @@ import { AgentLeaseRegistry, processAgentLeases } from '../src/main/runtime/agen
 import { RuntimeGate } from '../src/main/runtime/runtime-gate'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
 import { clearAllUmbilicalBuses } from '../src/main/runtime/umbilical-bus'
-import type { PodmanService } from '../src/main/services/podman.service'
+import { PodmanService } from '../src/main/services/podman.service'
 import type { ComputeConfig, ToolDeclaration } from '../src/shared/types/adf-v02.types'
 
 afterAll(() => clearAllUmbilicalBuses())
@@ -135,7 +135,7 @@ async function daemon(agent: { compute?: Partial<ComputeConfig>; tools?: ToolDec
     return { code, out, err }
   }
   const read = (path: string) => runtime.getAgentWorkspace(agentId)?.workspace.readFile(path) ?? inFile(workspace => workspace.readFile(path))
-  return { runtime, client, podman, compute, server, port, agentId, filePath, cli, read }
+  return { dir, runtime, client, podman, compute, server, port, agentId, filePath, cli, read }
 }
 
 describe.each(['running', 'closed'] as const)('a %s agent', (state) => {
@@ -212,10 +212,10 @@ it('an agent stopped during its copy keeps the file open until the copy ends', a
 
 describe('ending a copy early', () => {
   /** The route alone, for a client that can hang up. */
-  const post = (d: Awaited<ReturnType<typeof daemon>>) => {
+  const post = (d: Awaited<ReturnType<typeof daemon>>, body: object = { from: 'docker-box', to: 'vfs', path: 'out.txt', save_as: 'b.md' }) => {
     const request = httpRequest({ host: '127.0.0.1', port: d.port, method: 'POST', path: `/agents/${d.agentId}/compute/transfer`, headers: { 'content-type': 'application/json' } })
     request.on('error', () => {})
-    request.end(JSON.stringify({ from: 'docker-box', to: 'vfs', path: 'out.txt', save_as: 'b.md' }))
+    request.end(JSON.stringify(body))
     return request
   }
 
@@ -233,6 +233,35 @@ describe('ending a copy early', () => {
     await until(() => signals[0].aborted, 'the copy to stop')
     await until(() => d.runtime.documentHolders(d.agentId).length === 0, 'the file to be let go')
     expect(d.runtime.getAgentWorkspace(d.agentId)?.workspace.readFile('b.md')).toBeNull()
+  })
+
+  it.each([['shared', 'vfs', 'out.txt'], ['vfs', 'shared', 'a.md']])('ends the podman cp from %s to %s when the client hangs up, and lets the file go', async (from, to, path) => {
+    const d = await daemon()
+    const pidFile = join(d.dir, 'pid')
+    /** node in place of podman: `cp` writes its process ID and hangs, everything else succeeds. */
+    class HangingPodman extends PodmanService {
+      override async findPodman(): Promise<string> { return process.execPath }
+      override async ensureRunning(): Promise<void> {}
+      protected override exec0(cmd: string, args: string[], timeout?: number, signal?: AbortSignal) {
+        const script = args[0] === 'cp' ? `require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid)); setInterval(() => {}, 1000)` : '0'
+        return super.exec0(cmd, ['-e', script], timeout, signal)
+      }
+    }
+    const podman = new HangingPodman()
+    d.podman.copyToContainer.mockImplementation(podman.copyToContainer.bind(podman) as never)
+    d.podman.copyFromContainer.mockImplementation(podman.copyFromContainer.bind(podman) as never)
+    await d.runtime.openDocument(d.filePath, { holder: randomUUID() })
+    const request = post(d, { from, to, path, save_as: 'b.md' })
+    const pid = () => { try { return Number(readFileSync(pidFile, 'utf8')) } catch { return 0 } }
+    const running = () => { try { process.kill(pid(), 0); return true } catch { return false } }
+    await until(() => pid() > 0, 'podman cp to start')
+    expect(d.runtime.documentHolders(d.agentId)).toHaveLength(2)
+    expect(await processAgentLeases().isHeld(d.filePath)).toBe(true)
+    request.destroy()
+    await until(() => !running(), 'podman cp to end')
+    await until(() => d.runtime.documentHolders(d.agentId).length === 1, 'the file to be let go')
+    await vi.waitFor(async () => expect(await processAgentLeases().isHeld(d.filePath)).toBe(false))
+    expect(d.read('b.md')).toBeNull()
   })
 
   it('starts no copy for a client that left before it could, and does not hold up the shutdown', async () => {

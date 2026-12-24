@@ -113,9 +113,10 @@ describe('cp', () => {
 
   it('knows the agent’s own working directories', async () => {
     const r = runtime({ agents: [agent('a1', 'researcher', { targets: ['id-box', 'id-box#logs:/logs'] }), agent('a2', 'writer')] })
-    await r.run('cp', 'a1', 'logs:a', 'vfs:a')
-    expect(r.writes()[0].body).toEqual({ from: 'logs', to: 'vfs', path: 'a' })
-    await expect(r.run('cp', 'a2', 'logs:a', 'vfs:a')).rejects.toThrow('No environment named logs')
+    await r.run('cp', 'a1', 'docker-box--logs:a', 'vfs:a')
+    await expect(r.run('cp', 'a1', 'logs:a', 'vfs:a')).rejects.toThrow('No environment named logs')
+    expect(r.writes()[0].body).toEqual({ from: 'docker-box--logs', to: 'vfs', path: 'a' })
+    await expect(r.run('cp', 'a2', 'docker-box--logs:a', 'vfs:a')).rejects.toThrow('No environment named docker-box--logs')
   })
 
   it('refuses a shared agent name, a missing side and an extra one, and passes on the runtime’s refusal', async () => {
@@ -198,10 +199,10 @@ describe('workdir', () => {
     const r = runtime({ config })
     await r.run('workdir', 'researcher', 'add', 'docker-box', 'logs', '/var/log')
     expect(r.state.config.compute?.allowed_targets).toEqual(['shared', 'id-box', 'id-box#logs:/var/log'])
-    await expect(r.run('workdir', 'researcher')).resolves.toMatchObject({ workdirs: [{ alias: 'logs', workdir: '/var/log' }] })
-    await expect(r.run('workdir', 'researcher', 'add', 'docker-box', 'logs', '/other')).rejects.toThrow('already in use')
-    await expect(r.run('workdir', 'researcher', 'add', 'docker-box', 'docker-box', '/other')).rejects.toThrow('already in use')
-    await expect(r.run('workdir', 'researcher', 'remove', 'log')).rejects.toThrow('Registered: logs')
+    await expect(r.run('workdir', 'researcher')).resolves.toMatchObject({ workdirs: [{ alias: 'docker-box--logs', workdir: '/var/log' }] })
+    await expect(r.run('workdir', 'researcher', 'add', 'docker-box', 'logs', '/other')).rejects.toThrow('The name docker-box--logs is already in use')
+    await expect(r.run('workdir', 'researcher', 'add', 'docker-box', 'logs', '/var/log')).rejects.toThrow('already in use')
+    await expect(r.run('workdir', 'researcher', 'remove', 'log')).rejects.toThrow('Registered: docker-box--logs')
     await r.run('workdir', 'researcher', 'remove', 'logs')
     expect(r.state.config.compute?.allowed_targets).toEqual(['shared', 'id-box'])
   })
@@ -212,7 +213,7 @@ describe('workdir', () => {
 
     it('asks and names the new default, or takes it from default=', async () => {
       const r = withDefault('host', 'id-box', logs, 'shared')
-      await expect(r.run('workdir', 'a1', 'remove', 'logs')).rejects.toThrow(/researcher: from logs to docker-box\nName another with default=ALIAS[\s\S]*--yes/)
+      await expect(r.run('workdir', 'a1', 'remove', 'logs')).rejects.toThrow(/researcher: from docker-box--logs to docker-box\nName another with default=ALIAS[\s\S]*--yes/)
       expect(r.writes()).toEqual([])
       await r.run('workdir', 'a1', 'remove', 'logs', 'default=shared')
       expect(r.state.config.compute?.default_target).toBe('shared')
@@ -231,8 +232,8 @@ describe('workdir', () => {
 
     it('also for targets= and host=off', async () => {
       const r = withDefault('host', 'id-box', logs)
-      await expect(r.run('agent', 'a1', 'targets=shared,docker-box')).rejects.toThrow('from logs to shared')
-      await expect(r.run('agent', 'a1', 'targets=docker-box')).rejects.toThrow('from logs to docker-box')
+      await expect(r.run('agent', 'a1', 'targets=shared,docker-box')).rejects.toThrow('from docker-box--logs to shared')
+      await expect(r.run('agent', 'a1', 'targets=docker-box')).rejects.toThrow('from docker-box--logs to docker-box')
       await r.run('agent', 'a1', 'targets=docker-box', '--yes')
       expect(r.state.config.compute?.default_target).toBe('id-box')
       const host = runtime({ config: { compute: { enabled: false, host_access: true, allowed_targets: ['host', 'shared'], default_target: 'host' } } })

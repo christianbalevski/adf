@@ -114,7 +114,8 @@ describe.each(Object.entries(COMMANDS))('%s', (_command, forms) => {
       const start = asked.places()
       const refusal = await asked.run(...args)
       const unconfirmed = asked.places()
-      for (const name of moved(start, unconfirmed)) expect([label, name, unconfirmed[name].alias]).toEqual([label, args[1], chosen])
+      const isChosen = (alias: string | null) => !!chosen && (alias === chosen || alias === 'docker-box--' + chosen)
+      for (const name of moved(start, unconfirmed)) expect([label, name, isChosen(unconfirmed[name].alias)]).toEqual([label, args[1], true])
       if (refusal) expect([label, asked.state.writes]).toEqual([label, 0])
 
       const confirmed = world(settings)
@@ -123,7 +124,7 @@ describe.each(Object.entries(COMMANDS))('%s', (_command, forms) => {
       for (const name of moved(start, end)) {
         const onHost = (at: string | null) => at === 'host' || at === 'id-lab'
         if (onHost(end[name].at) && !onHost(start[name].at)) expect(NAMES_HOST.some(word => args.includes(word)), label + ' put ' + name + ' on the host').toBe(true)
-        if (chosen && end[name].alias === chosen) continue
+        if (isChosen(end[name].alias)) continue
         const line = refusal?.split('\n').find(l => l.startsWith('  ') && l.split(':')[0].split(/[ ,]+/).includes(name))
         expect(line, label + ' does not name ' + name + ':\n' + refusal).toBeTruthy()
         expect(line, label).toContain(start[name].alias ?? 'no target')
@@ -172,7 +173,7 @@ describe('the reported cases', () => {
     expect(chosen).toContain('lets the agent run commands on docker-box')
     expect(chosen).not.toContain('This changes where')
     expect(await w.run('workdir', 'follows', 'add', 'docker-box', 'tmp', '/tmp', 'default=tmp', '--yes')).toBeNull()
-    expect(w.places().follows.alias).toBe('tmp')
+    expect(w.places().follows.alias).toBe('docker-box--tmp')
   })
 
   it('SSH to the runtime’s own computer counts as the host', async () => {

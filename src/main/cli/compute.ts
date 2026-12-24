@@ -3,7 +3,7 @@ import type { AgentConfig, ToolDeclaration } from '../../shared/types/adf-v02.ty
 import { COMPUTE_TABS, BUILT_IN_COMPUTE_TARGETS, type BrowserSessionInfo, type ComputeAgent, type ComputeAppSettings, type ComputeInventory, type ComputePolicy, type ComputeSetupResult, type ExecutionTarget, type ExecutionTargetProbeResult } from '../../shared/types/compute.types'
 import { effectiveContainerMemoryMb } from '../../shared/constants/compute-defaults'
 import { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, privateWorkspace, routesHost, validatePolicy, withWorkspace } from '../../shared/utils/compute-policy'
-import { assignedTargets, isExecutionTarget, nextExecutionTargetAlias, registeredEndpoint, resolveExecutionTargetAliases, targetRegistration, withRegistrationBases } from '../../shared/utils/compute-targets'
+import { assignedTargets, isExecutionTarget, nextExecutionTargetAlias, registeredEndpoint, registeredName, resolveExecutionTargetAliases, targetRegistration, withRegistrationBases } from '../../shared/utils/compute-targets'
 import { environmentRows, environmentSearch, matchesInventory } from '../../shared/utils/compute-inventory'
 import { dedupeToolDeclarations } from '../../shared/utils/tool-declarations'
 import { UNSAFE_DISPLAY_CHARS } from '../daemon/remote-access/config'
@@ -52,7 +52,7 @@ export const COMPUTE_HELP = [
   'adf compute agent ID [workspace=inherit|shared|private] [access=locked|self-managed]',
   '  [targets=isolated,shared,ALIAS] [default=ALIAS] [host=on|off] [desktop=on|off] [pip=a,b] [--yes]',
   'adf compute workdir AGENT [add ALIAS NAME /path | remove NAME] [default=ALIAS] [--yes]',
-  '  Gives the agent another working directory on a target, under its own name.',
+  '  Gives the agent another working directory on a target. It is then called ALIAS--NAME.',
   'adf compute tools AGENT [compute_exec=STATE] [fs_transfer=STATE] [--yes]',
   ...Object.entries(TOOL_STATES).map(([state, effect]) => '  ' + state + ': ' + effect),
   'adf compute desktop AGENT  (address of its desktop, for a browser on the runtime’s computer)',
@@ -277,7 +277,9 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     }).filter(a => matches([a.name, a.id, a.workspace, ...a.targets, ...a.targetNames].join(' '), a.state))
   }
   if (op === 'show' && name) {
-    const row = rows.find(r => r.name === name || r.id === name)
+    const named = rows.filter(r => r.name === name)
+    if (named.length > 1) throw new Error('Several environments are named ' + name + '. Use an ID: ' + named.map(r => r.id).join(', '))
+    const row = named[0] ?? rows.find(r => r.id === name)
     if (!row) throw new Error('Choose a name from adf compute list.')
     const tab = rest[0] ?? 'summary'
     if (!COMPUTE_TABS.some(t => t === tab)) throw new Error(COMPUTE_HELP)
@@ -491,8 +493,8 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
       if (!targetRegistration(added)) throw new Error('Use a name of lowercase letters, digits and dashes, and an absolute path such as /logs.')
       const result = await editAgent(id, changes, ids => {
         // The resolver numbers a name that is taken: then it differs from the one this directory gets alone.
-        const taken = targetNames(ids.concat(target.id, added)).get(added) !== targetNames([target.id, added]).get(added)
-        if (taken || [...targetNames(ids).values()].includes(alias)) throw new Error('The name ' + alias + ' is already in use for this agent.')
+        const name = targetNames([target.id, added]).get(added)
+        if (ids.includes(added) || targetNames([...ids, target.id, added]).get(added) !== name) throw new Error('The name ' + name + ' is already in use for this agent.')
         if (!ids.includes(target.id)) ask('This also lets the agent run commands on ' + key + '.')
         return withRegistrationBases([...ids, added])
       })
@@ -500,8 +502,9 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     }
     if (action === 'remove' && key) {
       return editAgent(id, changes, ids => {
-        const matches = registered(ids).filter(r => r.alias === key || r.id === key)
-        if (matches.length > 1) throw new Error('Several working directories are named ' + key + '. Use one of ' + matches.map(r => r.id).join(', '))
+        const exact = registered(ids).filter(r => r.alias === key || r.id === key)
+        const matches = exact.length ? exact : registered(ids).filter(r => registeredName(r.alias) === key)
+        if (matches.length > 1) throw new Error('Several working directories are named ' + key + '. Use one of ' + matches.map(r => r.alias).join(', ') + '.')
         if (!matches.length) throw new Error('No working directory named ' + key + '. Registered: ' + (registered(ids).map(r => r.alias).join(', ') || 'none') + '.')
         return ids.filter(t => t !== matches[0].id)
       })
@@ -530,7 +533,9 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     const own = resolveExecutionTargetAliases(assignedTargets(targets, original?.allowed_targets ?? []))
     const resolve = (key: string, named = own) => {
       if (BUILT_IN_COMPUTE_TARGETS.some(t => t === key)) return key
-      const target = named.find(t => t.alias === key || t.target.id === key)?.target ?? rows.find(r => r.external && (r.id === key || r.name === key))?.external
+      const listed = rows.filter(r => r.external && (r.id === key || r.name === key))
+      const target = named.find(t => t.alias === key || t.target.id === key)?.target ?? listed[0]?.external
+      if (listed.length > 1 && !named.some(t => t.target === target)) throw new Error('Several environments are named ' + key + '. Use an ID: ' + listed.map(r => r.id).join(', '))
       if (!target) throw new Error('Unknown target ' + key)
       return target.id
     }
