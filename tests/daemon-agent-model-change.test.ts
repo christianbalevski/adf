@@ -152,10 +152,10 @@ describe('daemon: model changes on a running agent', () => {
     unbuildable.add('model-broken')
     const { runtime, ref, executor, putModel } = await daemon()
     const res = await putModel('model-broken')
-    expect(res.statusCode).toBe(500)
+    expect(res.statusCode).toBe(422)
     expect(res.json()).toMatchObject({
       code: 'saved_not_in_effect',
-      error: 'Saved, but requests still go to model-old, not anthropic/model-broken: Provider "anthropic" has no API key. Configure it in Settings → Providers.',
+      error: 'Saved, but requests still go to model-old, not anthropic/model-broken: Provider "anthropic" has no API key. Configure it in Settings → Providers. The next config save or a restart tries again.',
       revision: runtime.getAgentConfig(ref.id).revision,
     })
     expect(runtime.getAgentConfig(ref.id).config.model.model_id).toBe('model-broken')
@@ -225,7 +225,7 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     expect(d.runtime.getAgentConfig(d.ref.id).config.instructions).toBe('Own edit.')
     const last = toolResults.at(-1)!
     expect(last.is_error).toBe(false)
-    expect(String(last.content)).toMatch(/^Not in effect: requests still go to model-old, not anthropic\/model-broken: .* Updated instructions\.$/)
+    expect(String(last.content)).toMatch(/^Model change not in effect: requests still go to model-old, not anthropic\/model-broken: .* Updated instructions\.$/)
   })
 
   it("the agent's append to a list succeeds once and reports where requests still go", async () => {
@@ -234,7 +234,7 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     await d.chat('tag', 4)
     const last = toolResults.at(-1)!
     expect(last.is_error).toBe(false)
-    expect(String(last.content)).toMatch(/^Not in effect: requests still go to model-old, .* Appended to messaging\.block_list\.$/)
+    expect(String(last.content)).toMatch(/^Model change not in effect: requests still go to model-old, .* Appended to messaging\.block_list\.$/)
     expect(d.runtime.getAgentConfig(d.ref.id).config.messaging.block_list?.filter(t => t === 'did:key:z6MkBlockedOnce')).toEqual(['did:key:z6MkBlockedOnce'])
   })
 
@@ -244,7 +244,7 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     await d.chat('param', 4)
     const last = toolResults.at(-1)!
     expect(last.is_error).toBe(false)
-    expect(String(last.content)).toMatch(/^Not in effect: requests still go to model-old, .* Appended to model\.params\.$/)
+    expect(String(last.content)).toMatch(/^Model change not in effect: requests still go to model-old, .* Appended to model\.params\.$/)
     expect(d.runtime.getAgentConfig(d.ref.id).config.model.params?.filter(p => p.key === 'seed')).toEqual([{ key: 'seed', value: '7' }])
   })
 
@@ -254,7 +254,7 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     await d.chat('temperature', 4)
     expect(d.runtime.getAgentConfig(d.ref.id).config.model.temperature).toBe(0.3)
     const last = toolResults.at(-1)!
-    expect(String(last.content)).toMatch(/^Not in effect: requests still go to model-old, .* Updated model\.temperature\.$/)
+    expect(String(last.content)).toMatch(/^Model change not in effect: requests still go to model-old, .* Updated model\.temperature\.$/)
     expect(last.is_error).toBe(false)
   })
 

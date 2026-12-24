@@ -183,14 +183,14 @@ describe('DOC_* on the open file', () => {
     expect(session.filePath).toBe(moved)
   })
 
-  it('DOC_SET_AGENT_CONFIG: a save that is not in effect is saved, with the reason; any other 500 is a failure', async () => {
+  it('DOC_SET_AGENT_CONFIG: a save that is not in effect is saved, with the reason; any other error is a failure', async () => {
     daemon.routes.set(`GET /agents/${AGENT}/config`, () => ({ agentId: AGENT, config: { id: AGENT, name: 'agent-1' } }))
     const put = (answer: unknown) => {
       daemon.routes.set(`PUT /agents/${AGENT}/config`, () => answer as never)
       return call(IPC.DOC_SET_AGENT_CONFIG, { id: AGENT, name: 'agent-1' })
     }
     const notInEffect = 'Saved, but requests still go to model-old.'
-    expect(await put({ status: 500, body: { error: notInEffect, code: 'saved_not_in_effect', revision: 8 } })).toEqual({ success: true, revision: 8, notInEffect })
+    expect(await put({ status: 422, body: { error: notInEffect, code: 'saved_not_in_effect', revision: 8 } })).toEqual({ success: true, revision: 8, notInEffect })
     expect(await put({ agentId: AGENT, success: true, revision: 9, notInEffect })).toEqual({ success: true, revision: 9, notInEffect })
     await expect(put({ status: 500, body: { error: 'disk full', code: 'internal_error' } })).rejects.toThrow('disk full')
   })

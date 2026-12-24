@@ -878,7 +878,8 @@ export function assembleAgent<P extends AgentProfileName>(
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
         const { provider: providerId, model_id: modelId } = updatedConfig.model
-        providerError = new Error(`requests still go to ${mainProvider().modelId}, not ${providerId}/${modelId}: ${reason}`)
+        providerError = new Error(`requests still go to ${mainProvider().modelId}, not ${providerId}/${modelId}: ` +
+          `${reason.replace(/\.$/, '')}. The next config save or a restart tries again.`)
       }
     }
     loopPool.reconcile(updatedConfig)

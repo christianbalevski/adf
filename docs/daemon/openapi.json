@@ -1406,8 +1406,8 @@
           "409": {
             "$ref": "#/components/responses/StaleRevision"
           },
-          "500": {
-            "description": "`saved_not_in_effect`: the config is saved (`revision`), but this save changed the model or its provider and the provider can't be built, so requests still go to the old model (`error` says why). Any other code: the save failed.",
+          "422": {
+            "description": "`saved_not_in_effect`: the config is saved (`revision`), but this save changed the model or its provider and the provider can't be built, so requests still go to the old model (`error` says why).",
             "content": {
               "application/json": {
                 "schema": {
@@ -1415,6 +1415,9 @@
                 }
               }
             }
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
           }
         }
       }

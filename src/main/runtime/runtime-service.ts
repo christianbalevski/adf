@@ -497,7 +497,7 @@ const KILL_STOPPED_AUTOSTART = 'A Kill stopped this autostart. Start the agent a
 
 export class RuntimeLoopError extends Error {
   /** `details`: extra fields for the HTTP error body (e.g. `candidates`). */
-  constructor(message: string, readonly statusCode: 400 | 403 | 404 | 409 | 500 | 502 | 503, readonly code?: string, readonly details?: Record<string, unknown>) {
+  constructor(message: string, readonly statusCode: 400 | 403 | 404 | 409 | 422 | 502 | 503, readonly code?: string, readonly details?: Record<string, unknown>) {
     super(message)
     this.name = 'RuntimeLoopError'
   }
@@ -2776,13 +2776,13 @@ export class RuntimeService extends EventEmitter {
     // A change of model or provider rebuilds main's provider in there too.
     // The save is kept when that fails: an error if this save changed the
     // selection, else (any other change, or the same config again) a success
-    // that says so. The agent's sys_update_config names one field, so there a
-    // repeat is an error too.
+    // that says so. 422, not 500: a client that retries a 5xx would repeat the
+    // save and read that success.
     const providerError = managed.agent.applyConfigChange(config)
     if (!providerError) return { agentId: managed.id, success: true, config, revision }
     const notInEffect = `Saved, but ${providerError.message}`
     console.warn(`[RuntimeService] ${config.name}: ${notInEffect}`)
-    if (providerSelectionChanged(before, config)) throw new RuntimeLoopError(notInEffect, 500, 'saved_not_in_effect', { revision })
+    if (providerSelectionChanged(before, config)) throw new RuntimeLoopError(notInEffect, 422, 'saved_not_in_effect', { revision })
     return { agentId: managed.id, success: true, config, revision, notInEffect }
   }
 

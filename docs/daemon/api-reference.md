@@ -1835,7 +1835,8 @@ Operation `setAgentConfig` · bearer token
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
 | 409 | [StaleRevisionError](#schema-stalerevisionerror) | W3-F: the resource changed since the write's base revision (`stale_revision`); nothing was written. A write to a document another runtime holds answers 409 `agent_leased` (or `file_moving` during a move) instead. |
-| 500 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved (`revision`), but this save changed the model or its provider and the provider can't be built, so requests still go to the old model (`error` says why). Any other code: the save failed. |
+| 422 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved (`revision`), but this save changed the model or its provider and the provider can't be built, so requests still go to the old model (`error` says why). |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
 
