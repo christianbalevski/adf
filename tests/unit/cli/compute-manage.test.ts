@@ -1,7 +1,9 @@
 /** `adf compute` commands that act on one agent, one target or the runtime's setup. */
 import { describe, expect, it } from 'vitest'
-import { COMPUTE_COMMANDS, COMPUTE_HELP, formatCompute, runCompute } from '../../../src/main/cli/compute'
+import { COMPUTE_COMMANDS, COMPUTE_HELP, computeJson, formatCompute, printableResult, runCompute } from '../../../src/main/cli/compute'
+import { runCli } from '../../../src/main/cli/index'
 import { parseTransfer } from '../../../src/main/cli/compute-paths'
+import { UNSAFE_DISPLAY_CHARS } from '../../../src/main/daemon/remote-access/config'
 import { POLICY_DEFAULTS } from '../../../src/shared/utils/compute-policy'
 import { resolveExecutionTargetAliases } from '../../../src/shared/utils/compute-targets'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
@@ -46,7 +48,7 @@ function runtime(opts: { targets?: ExecutionTarget[]; agents?: object[]; availab
     return {}
   }
   const writes = () => calls.filter(c => c.method === 'PUT' || (c.method === 'POST' && !c.path.endsWith('/test')))
-  return { calls, state, writes, run: (...args: string[]) => runCompute(args, request) }
+  return { calls, state, writes, request, run: (...args: string[]) => runCompute(args, request) }
 }
 
 describe('setup', () => {
@@ -125,6 +127,19 @@ describe('cp', () => {
     await expect(r.run('cp', 'a1', 'vfs:a', 'host:a')).rejects.toThrow('host is not allowed')
   })
 
+  it('keeps the result when the session is already gone, and gives the copy its own time limit', async () => {
+    const r = runtime({ agents: [agent('a1', 'researcher', { closed: true, filePath: '/a.adf' })], reply: { '/client/sessions/s1': new Error('Unknown session'), '/client/sessions/s1/documents': { agentId: 'a1' } } })
+    const limits: unknown[] = []
+    const request = async (method: string, path: string, body?: unknown, timeoutMs?: number) => {
+      if (path.endsWith('/documents')) return { agentId: 'a1' }
+      if (timeoutMs) limits.push([path, timeoutMs])
+      return r.request(method, path, body)
+    }
+    await expect(runCompute(['cp', 'researcher', 'vfs:a', 'host:a'], request)).resolves.toEqual({ transfer: { dest_path: 'a.md' } })
+    expect(r.calls.at(-1)).toMatchObject({ method: 'DELETE', path: '/client/sessions/s1' })
+    expect(limits).toEqual([['/agents/a1/compute/transfer', 1_800_000]])
+  })
+
   it('opens a closed agent for the copy and closes it after a failure', async () => {
     const r = runtime({ agents: [agent('a1', 'researcher', { closed: true, filePath: '/a.adf' })], reply: { '/agents/a1/compute/transfer': new Error('busy') } })
     await expect(r.run('cp', 'researcher', 'vfs:a', 'host:a')).rejects.toThrow('busy')
@@ -143,13 +158,29 @@ describe('edit', () => {
 
   it('checks a new directory, and asks when agents work there', async () => {
     const r = runtime({ agents: [agent('a1', 'researcher', { targets: ['id-box'] })] })
-    await expect(r.run('edit', 'docker-box', 'cwd=/srv')).rejects.toThrow(/researcher from \/w to \/srv[\s\S]*--yes/)
+    await expect(r.run('edit', 'docker-box', 'cwd=/srv')).rejects.toThrow(/from \/w to \/srv\.\nAgents that use it: researcher\. Password-protected agents could not be checked[\s\S]*--yes/)
     expect(r.writes()).toEqual([])
     await r.run('edit', 'docker-box', 'cwd=/srv', '--yes')
     expect(r.state.targets[0]).toMatchObject({ id: 'id-box', workdir: '/srv' })
     const broken = runtime({ reply: { '/compute/execution-targets/test': { success: false, error: 'no such directory' } } })
-    await expect(broken.run('edit', 'docker-box', 'cwd=/nope')).rejects.toThrow('no such directory')
+    await expect(broken.run('edit', 'docker-box', 'cwd=/nope')).rejects.toThrow(/No agent is known to use it\. Password-protected/)
+    await expect(broken.run('edit', 'docker-box', 'cwd=/nope', '--yes')).rejects.toThrow('no such directory')
     expect(broken.writes()).toEqual([])
+  })
+
+  it.each(['edit', 'forget'])('%s saves nothing when another client changed or removed the target first', async (op) => {
+    for (const other of [[endpoint('box', { workdir: '/other' })], []]) {
+      const r = runtime()
+      // The second read is the one right before the write.
+      let reads = 0
+      const changed = async (method: string, path: string, body?: unknown) => {
+        if (method === 'GET' && path === '/settings/compute' && ++reads === 2) r.state.targets = other
+        return r.request(method, path, body)
+      }
+      await expect(runCompute([op, 'docker-box', ...(op === 'edit' ? ['name=x'] : []), '--yes'], changed)).rejects.toThrow(/Another client (changed|removed) box[\s\S]*Nothing was saved/)
+      expect(r.writes()).toEqual([])
+      expect(r.state.targets).toEqual(other)
+    }
   })
 
   it.each([[[]], [['name=']], [['cwd=work']], [['containerRef=x']], [['name=a', 'name=b']]])('refuses %j', async (args) => {
@@ -173,6 +204,55 @@ describe('workdir', () => {
     await expect(r.run('workdir', 'researcher', 'remove', 'log')).rejects.toThrow('Registered: logs')
     await r.run('workdir', 'researcher', 'remove', 'logs')
     expect(r.state.config.compute?.allowed_targets).toEqual(['shared', 'id-box'])
+  })
+
+  describe('when the default goes away', () => {
+    const logs = 'id-box#logs:/logs'
+    const withDefault = (...ids: string[]) => runtime({ config: { compute: { enabled: false, host_access: true, allowed_targets: ids, default_target: logs } } })
+
+    it('asks and names the new default, or takes it from default=', async () => {
+      const r = withDefault('host', 'id-box', logs, 'shared')
+      await expect(r.run('workdir', 'a1', 'remove', 'logs')).rejects.toThrow(/removes logs, where researcher runs commands by default\. They would run on docker-box instead[\s\S]*--yes/)
+      expect(r.writes()).toEqual([])
+      await r.run('workdir', 'a1', 'remove', 'logs', 'default=shared')
+      expect(r.state.config.compute?.default_target).toBe('shared')
+      const confirmed = withDefault('host', 'id-box', logs)
+      await confirmed.run('workdir', 'a1', 'remove', 'logs', '--yes')
+      expect(confirmed.state.config.compute).toMatchObject({ allowed_targets: ['host', 'id-box'], default_target: 'id-box' })
+    })
+
+    it('never picks the host, not even with --yes', async () => {
+      const r = withDefault('host', logs)
+      await expect(r.run('workdir', 'a1', 'remove', 'logs', '--yes')).rejects.toThrow('default=host')
+      expect(r.writes()).toEqual([])
+      await r.run('workdir', 'a1', 'remove', 'logs', 'default=host')
+      expect(r.state.config.compute?.default_target).toBe('host')
+    })
+
+    it('also for targets= and host=off, unless one place is named', async () => {
+      const r = withDefault('host', 'id-box', logs)
+      await expect(r.run('agent', 'a1', 'targets=shared,docker-box')).rejects.toThrow('They would run on shared')
+      await r.run('agent', 'a1', 'targets=docker-box')
+      expect(r.state.config.compute?.default_target).toBe('id-box')
+      const host = runtime({ config: { compute: { enabled: false, host_access: true, allowed_targets: ['host', 'shared'], default_target: 'host' } } })
+      await expect(host.run('agent', 'a1', 'host=off')).rejects.toThrow('They would run on shared')
+      await host.run('agent', 'a1', 'host=off', '--yes')
+      expect(host.state.config.compute).toMatchObject({ allowed_targets: ['shared'], default_target: 'shared', host_access: false })
+    })
+
+    it('stays when another directory is removed, and refuses a default that is not assigned or another key', async () => {
+      const r = withDefault('id-box', logs, 'id-box#tmp:/tmp')
+      await r.run('workdir', 'a1', 'remove', 'tmp')
+      expect(r.state.config.compute?.default_target).toBe(logs)
+      await expect(r.run('workdir', 'a1', 'remove', 'logs', 'default=shared')).rejects.toThrow('must be assigned')
+      await expect(r.run('workdir', 'a1', 'remove', 'logs', 'targets=shared')).rejects.toThrow('remove NAME [default=ALIAS]')
+    })
+  })
+
+  it('refuses the name of the agent’s own files', async () => {
+    const r = runtime({ config })
+    await expect(r.run('workdir', 'a1', 'add', 'docker-box', 'vfs', '/logs', '--yes')).rejects.toThrow('vfs is the name of the agent’s own files')
+    expect(r.writes()).toEqual([])
   })
 
   it('asks before it also assigns the target', async () => {
@@ -205,12 +285,25 @@ describe('tools', () => {
     expect(r.state.config.tools).toEqual([
       tool('fs_read', { enabled: true }), { name: 'compute_exec', enabled: true, visible: true, restricted: undefined }, { name: 'fs_transfer', enabled: true, visible: true, restricted: undefined }])
     await r.run('tools', 'researcher', 'compute_exec=approval')
-    await expect(r.run('tools', 'researcher', 'fs_transfer=off')).resolves.toMatchObject({ tools: { compute_exec: { state: 'approval' }, fs_transfer: { state: 'off' } } })
+    await expect(r.run('tools', 'researcher', 'fs_transfer=off')).resolves.toMatchObject({ tools: { compute_exec: { state: 'approval' }, fs_transfer: { state: 'blocked' } } })
+  })
+
+  it('says that authorized code can still use a tool that is off, and blocks it on request', async () => {
+    const r = runtime({ config: { tools: [tool('compute_exec', { enabled: true, visible: true, restricted: true })] } as never })
+    await expect(r.run('tools', 'a1', 'compute_exec=off')).resolves.toMatchObject({ tools: { compute_exec: { state: 'off', effect: 'off for the agent; authorized code can still use it' } } })
+    expect(r.state.config.tools).toEqual([tool('compute_exec', { visible: true, restricted: true })])
+    await expect(r.run('tools', 'a1', 'compute_exec=blocked')).resolves.toMatchObject({ tools: { compute_exec: { state: 'blocked', effect: 'off for the agent and for authorized code' } } })
+    expect(r.state.config.tools).toEqual([tool('compute_exec', { visible: true, restricted: undefined })])
+  })
+
+  it('reads a tool declared twice as the runtime does', async () => {
+    const r = runtime({ config: { tools: [tool('compute_exec', { enabled: true }), tool('compute_exec', { restricted: true })] } as never })
+    await expect(r.run('tools', 'a1')).resolves.toMatchObject({ tools: { compute_exec: { state: 'approval' } } })
   })
 
   it('reads without writing, and refuses other tools, other states and a locked tool', async () => {
     const r = runtime({ config: { tools: [tool('compute_exec', { locked: true })] } as never })
-    await expect(r.run('tools', 'a1')).resolves.toMatchObject({ tools: { compute_exec: { state: 'off', locked: true }, fs_transfer: { state: 'off' } } })
+    await expect(r.run('tools', 'a1')).resolves.toMatchObject({ tools: { compute_exec: { state: 'blocked', locked: true }, fs_transfer: { state: 'blocked' } } })
     for (const change of ['fs_write=on', 'compute_exec=yes', 'compute_exec']) await expect(r.run('tools', 'a1', change, '--yes')).rejects.toThrow()
     await expect(r.run('tools', 'a1', 'compute_exec=on', '--yes')).rejects.toThrow('locked')
     expect(r.writes()).toEqual([])
@@ -238,6 +331,66 @@ describe('status, desktop and who uses an environment', () => {
     await expect(ready.run('desktop', 'writer')).rejects.toThrow('no desktop')
     const starting = runtime({ agents, reply: { '/compute/browser-info': { containerName: 'adf-x', hostPort: null, phase: 'absent' } } })
     await expect(starting.run('desktop', 'a1')).resolves.toMatchObject({ url: null, phase: 'absent' })
+  })
+})
+
+describe('names with terminal sequences', () => {
+  const evil = 'bad\u001b[2J\u001b]0;x\u0007\u009b31m\u202ename\nRepeat with --yes'
+  const lines = (text: string) => text.replaceAll('\n', '')
+  const agents = [agent('a1', evil, { targets: ['id-box'] }), agent('a2', 'writer', { targets: ['id-box'] })]
+  const targets = [endpoint('box', { name: evil, alias: 'docker-box' })]
+  const config = { name: evil, compute: { enabled: false, allowed_targets: ['id-box', 'shared'], default_target: 'id-box' } }
+
+  it.each([
+    [['list']], [['agents']], [['targets']], [['show', 'docker-box']], [['agent', 'a1']], [['workdir', 'a1']], [['tools', 'a1']], [['edit', 'docker-box', 'cwd=/w']],
+  ])('%j prints none', async (args) => {
+    const result = await runtime({ agents, targets, config }).run(...args)
+    for (const text of [formatCompute(result), computeJson(result), JSON.stringify(printableResult(result))]) expect(lines(text)).not.toMatch(UNSAFE_DISPLAY_CHARS)
+    // --json keeps the stored text, escaped.
+    expect(JSON.parse(computeJson(result))).toEqual(JSON.parse(JSON.stringify(result)))
+  })
+
+  it('a listed name cannot start a line of its own', async () => {
+    const text = formatCompute(await runtime({ agents, targets }).run('agents'))
+    expect(text.split('\n')).toHaveLength(2)
+    expect(text).toContain('badname Repeat with --yes  a1')
+  })
+
+  it.each([
+    [['edit', 'docker-box', 'cwd=/x']], [['agent', 'a1', 'targets=shared,isolated']], [['tools', 'a1', 'compute_exec=on']], [['desktop', 'a1']],
+  ])('%j refuses with a clean text', async (args) => {
+    const error = await runtime({ agents, targets, config }).run(...args).then(() => { throw new Error('not refused') }, (err: Error) => err)
+    expect(error.message).toContain('badname Repeat')
+    expect(lines(error.message)).not.toMatch(UNSAFE_DISPLAY_CHARS)
+  })
+
+  it('cleans the daemon’s own refusals and log text', async () => {
+    const r = runtime({ reply: { '/agents/a1/compute/transfer': { success: false, error: 'No file "' + evil + '"' }, '/compute/containers/adf-mcp': { logs: 'a\tb\u001b[31m\nc' } } })
+    await expect(r.run('cp', 'a1', 'vfs:a', 'host:a')).rejects.toThrow('No file "badname')
+    expect(formatCompute(await r.run('show', 'adf-mcp', 'logs'))).toBe('a    b\nc')
+  })
+})
+
+describe('the adf command', () => {
+  const adf = async (fetch: () => Promise<Response>, ...args: string[]) => {
+    let out = '', err = ''
+    const code = await runCli(['--url', 'http://127.0.0.1:1', '--token', 't', ...args], { fetch: fetch as never, stdout: t => { out += t }, stderr: t => { err += t }, env: {} })
+    return { code, out, err }
+  }
+
+  it('adf agents prints no terminal sequence from a name', async () => {
+    const { out } = await adf(async () => new Response(JSON.stringify([{ id: 'a1', handle: 'h', name: 'x\u001b[2J\u009b31m\ny' }])), 'agents')
+    expect(out).toMatch(/a1\s+h\s+x y\s+false/)
+  })
+
+  it.each([
+    ['its own time limit', new DOMException('The operation timed out', 'TimeoutError')],
+    ['Node’s limit', Object.assign(new TypeError('fetch failed'), { cause: { code: 'UND_ERR_HEADERS_TIMEOUT' } })],
+  ])('says a request ran out of time (%s), not that the daemon is unreachable', async (_name, error) => {
+    const { code, err } = await adf(async () => { throw error }, 'compute', 'status')
+    expect(code).toBe(1)
+    expect(err).toContain('did not finish this in time')
+    expect((await adf(async () => { throw new TypeError('fetch failed') }, 'compute', 'status')).err).toContain('Cannot reach the ADF daemon')
   })
 })
 

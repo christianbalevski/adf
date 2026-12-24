@@ -1,0 +1,246 @@
+/**
+ * `adf compute cp` end to end: the CLI over a real socket, the daemon's own
+ * client-session wiring, createComputeTransfer and the real fs_transfer on
+ * real agent files. Only Podman and the external targets are faked.
+ */
+import { EventEmitter } from 'node:events'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { request as httpRequest } from 'node:http'
+import type { AddressInfo } from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+const external = vi.hoisted(() => ({ copyTo: vi.fn(), copyFrom: vi.fn() }))
+vi.mock('../src/main/services/external-execution.service', async (original) => ({
+  ...await original<object>(),
+  ExternalExecutionService: class { copyTo = external.copyTo; copyFrom = external.copyFrom },
+}))
+vi.mock('electron', () => {
+  const dir = join(tmpdir(), `adf-compute-transfer-${process.pid}`)
+  return {
+    app: { getPath: () => dir, on: () => {}, getName: () => 'adf-compute-transfer', getVersion: () => '0.0.0-test' },
+    safeStorage: { isEncryptionAvailable: () => false, encryptString: (s: string) => Buffer.from(s), decryptString: (b: Buffer) => b.toString() },
+    shell: { openExternal: async () => {} },
+    ipcMain: { handle: () => {}, on: () => {}, removeHandler: () => {}, removeAllListeners: () => {} },
+    BrowserWindow: class {},
+    dialog: {},
+  }
+})
+
+import { AdfWorkspace } from '../src/main/adf/adf-workspace'
+import { runCli } from '../src/main/cli/index'
+import { createComputeTransfer } from '../src/main/daemon/compute-transfer'
+import { createDaemonClientSessions } from '../src/main/daemon/client-wiring'
+import { createDaemonHttpApi } from '../src/main/daemon/http-api'
+import { AgentRuntimeBuilder } from '../src/main/runtime/agent-runtime-builder'
+import { createHeadlessAgent, MockLLMProvider } from '../src/main/runtime/headless'
+import { RuntimeGate } from '../src/main/runtime/runtime-gate'
+import { RuntimeService } from '../src/main/runtime/runtime-service'
+import { clearAllUmbilicalBuses } from '../src/main/runtime/umbilical-bus'
+import type { PodmanService } from '../src/main/services/podman.service'
+import type { ComputeConfig, ToolDeclaration } from '../src/shared/types/adf-v02.types'
+
+afterAll(() => clearAllUmbilicalBuses())
+vi.setConfig({ testTimeout: 30_000 })
+
+const cleanups: Array<() => unknown> = []
+afterEach(async () => { for (const fn of cleanups.splice(0).reverse()) await fn(); vi.unstubAllEnvs() })
+
+const until = async (check: () => boolean, what: string) => {
+  for (const end = Date.now() + 10_000; !check(); await new Promise(r => setTimeout(r, 10))) if (Date.now() > end) throw new Error('timed out: ' + what)
+}
+const box = (id: string) => ({ id, name: id, alias: 'docker-' + id, kind: 'local-container', engine: 'docker', containerRef: id, workdir: '/w' })
+const EXPIRY_MS = 300
+
+let received: Array<{ target: string; path: string; content: string }>
+/** Resolves the copy that is under way. */
+let finishCopy: (() => void) | null
+beforeEach(() => {
+  received = []
+  finishCopy = null
+  external.copyTo.mockReset().mockImplementation(async (target: { id: string }, hostPath: string, path: string) => {
+    received.push({ target: target.id, path, content: readFileSync(hostPath, 'utf8') })
+    return { skipped: [], skippedCount: 0 }
+  })
+  external.copyFrom.mockReset().mockImplementation(async (_target: unknown, _path: string, hostPath: string) => {
+    writeFileSync(hostPath, 'from the box')
+    return { skipped: [], skippedCount: 0 }
+  })
+})
+
+/** A copy from an external target that lasts until finishCopy() or an abort. */
+function slowCopy() {
+  const signals: AbortSignal[] = []
+  external.copyFrom.mockImplementation((_target: unknown, _path: string, hostPath: string, opts: { signal: AbortSignal }) => new Promise((resolve, reject) => {
+    signals.push(opts.signal)
+    opts.signal.addEventListener('abort', () => reject(new Error('stopped')))
+    finishCopy = () => { writeFileSync(hostPath, 'from the box'); resolve({ skipped: [], skippedCount: 0 }) }
+  }))
+  return signals
+}
+
+async function daemon(agent: { compute?: Partial<ComputeConfig>; tools?: ToolDeclaration[] } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'adf-compute-transfer-'))
+  vi.stubEnv('ADF_USER_DATA_DIR', dir)
+  const agents = join(dir, 'agents')
+  mkdirSync(agents)
+  const filePath = join(agents, 'research.adf')
+  createHeadlessAgent({ filePath, name: 'research', provider: new MockLLMProvider() }).dispose()
+  const inFile = <T>(work: (workspace: AdfWorkspace) => T): T => {
+    const workspace = AdfWorkspace.open(filePath)
+    try { return work(workspace) } finally { workspace.dispose() }
+  }
+  const agentId = inFile(workspace => {
+    const config = workspace.getAgentConfig()
+    workspace.setAgentConfig({ ...config, compute: { enabled: false, allowed_targets: ['shared', 'box'], ...agent.compute }, ...(agent.tools && { tools: agent.tools }) })
+    workspace.writeFile('a.md', 'A')
+    workspace.writeFile('kept.md', 'kept')
+    workspace.setFileProtection('kept.md', 'read_only')
+    return config.id
+  })
+
+  const podman = Object.assign(new EventEmitter(), {
+    copyToContainer: vi.fn(async () => {}), copyFromContainer: vi.fn(async () => {}),
+    unregisterAgent: () => {}, releaseIsolated: async () => {}, listContainers: async () => [], getStatus: () => ({ status: 'running' }),
+  })
+  const compute = { executionTargets: [box('box'), box('other')] }
+  const settings = { get: (key: string) => key === 'compute' ? compute : key === 'reviewedAgents' ? [agentId] : key === 'trackedDirectories' ? [agents] : undefined }
+  const podmanService = podman as unknown as PodmanService
+  const runtime = new RuntimeService({
+    settings, enforceReviewGate: false, providerFactory: () => new MockLLMProvider(), documentHoldTtlMs: 200,
+    agentRuntimeBuilder: new AgentRuntimeBuilder({ settings, podmanService } as never),
+  })
+  const installer = { async install() { return {} } }
+  const client = createDaemonClientSessions({
+    runtime, mesh: new EventEmitter(), compute: podman, trackedDirWatcher: new EventEmitter(),
+    approvals: { subscribe: () => () => {}, setAttendedCheck: () => {} }, eventBus: { subscribe: () => () => {} },
+    packages: { mcp: installer, python: installer, adapters: installer, sandbox: installer },
+    options: { expiryMs: EXPIRY_MS, log: () => {} },
+  })
+  const server = createDaemonHttpApi(runtime, {
+    computeService: podman as never, settingsStore: settings as never,
+    routes: { computeTransfer: createComputeTransfer({ runtime, podmanService, settings }) },
+  })
+  await server.listen({ host: '127.0.0.1', port: 0 })
+  const port = (server.server.address() as AddressInfo).port
+  cleanups.push(() => rmSync(dir, { recursive: true, force: true }), () => RuntimeGate._resetForTests(), () => runtime.shutdownAll(), () => client.unwire(), () => server.close())
+
+  /** `adf compute …` as typed: exit code and both outputs. */
+  const cli = async (...args: string[]) => {
+    let out = '', err = ''
+    const code = await runCli(['--url', `http://127.0.0.1:${port}`, '--token', 't', 'compute', ...args], { fetch, stdout: text => { out += text }, stderr: text => { err += text }, env: {} })
+    return { code, out, err }
+  }
+  const read = (path: string) => runtime.getAgentWorkspace(agentId)?.workspace.readFile(path) ?? inFile(workspace => workspace.readFile(path))
+  return { runtime, client, podman, compute, server, port, agentId, filePath, cli, read }
+}
+
+describe.each(['running', 'closed'] as const)('a %s agent', (state) => {
+  const start = async (d: Awaited<ReturnType<typeof daemon>>) => {
+    if (state === 'running') await d.runtime.loadAgent(d.filePath)
+    expect(d.runtime.getAgentOrDocument(d.agentId)?.running).toBe(state === 'running' ? true : undefined)
+  }
+
+  it('copies to and from the named target and touches nothing else', async () => {
+    const d = await daemon()
+    await start(d)
+    expect(await d.cli('cp', 'research', 'vfs:a.md', 'docker-box:in/')).toMatchObject({ code: 0, err: '', out: expect.stringContaining('"dest_path": "in/a.md"') })
+    expect(received).toEqual([{ target: 'box', path: 'in/a.md', content: 'A' }])
+    expect(await d.cli('cp', 'research', 'docker-box:out.txt', 'vfs:b.md')).toMatchObject({ code: 0, err: '' })
+    expect(d.read('b.md')).toBe('from the box')
+    expect(external.copyTo).toHaveBeenCalledTimes(1)
+    expect(d.podman.copyToContainer).not.toHaveBeenCalled()
+    expect(d.podman.copyFromContainer).not.toHaveBeenCalled()
+  })
+
+  it('refuses a target the agent may not use, the host and a read-only file', async () => {
+    const d = await daemon()
+    await start(d)
+    expect(await d.cli('cp', 'research', 'vfs:a.md', 'docker-other:a.md')).toMatchObject({ code: 1, err: expect.stringContaining("Target 'docker-other' is not available") })
+    expect(await d.cli('cp', 'research', 'vfs:a.md', 'host:a.md')).toMatchObject({ code: 1, err: expect.stringContaining("Target 'host' is not available") })
+    expect(await d.cli('cp', 'research', 'docker-box:x', 'vfs:kept.md')).toMatchObject({ code: 1, err: expect.stringContaining('Cannot write to "kept.md": read-only') })
+    expect(d.read('kept.md')).toBe('kept')
+    expect(external.copyTo).not.toHaveBeenCalled()
+  })
+
+  it('works for the owner while the agent’s fs_transfer and compute_exec are off', async () => {
+    const d = await daemon({ tools: ['fs_transfer', 'compute_exec'].map(name => ({ name, enabled: false, visible: false })) })
+    await start(d)
+    expect(await d.cli('cp', 'research', 'vfs:a.md', 'docker-box:')).toMatchObject({ code: 0, err: '' })
+    expect(received).toHaveLength(1)
+  })
+})
+
+it('builds the tool when a running agent’s registry does not hold it', async () => {
+  const d = await daemon()
+  await d.runtime.loadAgent(d.filePath)
+  d.runtime.getLoadedAgent(d.agentId)!.agent.registry.unregister('fs_transfer')
+  expect(await d.cli('cp', 'research', 'vfs:a.md', 'docker-box:')).toMatchObject({ code: 0, err: '' })
+  expect(received).toHaveLength(1)
+})
+
+it('a copy on a closed agent outlives its session, reports its result and then closes the file', async () => {
+  slowCopy()
+  const d = await daemon()
+  const run = d.cli('cp', 'research', 'docker-box:out.txt', 'vfs:b.md')
+  await until(() => finishCopy !== null, 'the copy to start')
+  // Past the session's expiry and several holder sweeps (every second here).
+  await until(() => d.runtime.documentHolders(d.agentId).length === 1, 'the session to expire')
+  await new Promise(r => setTimeout(r, 2_500))
+  expect(d.runtime.getOpenDocument(d.agentId)).toBeTruthy()
+  finishCopy!()
+  expect(await run).toMatchObject({ code: 0, err: '' })
+  expect(d.runtime.getOpenDocument(d.agentId)).toBeUndefined()
+  expect(d.read('b.md')).toBe('from the box')
+})
+
+it('an agent stopped during its copy keeps the file open until the copy ends', async () => {
+  slowCopy()
+  const d = await daemon()
+  await d.runtime.loadAgent(d.filePath)
+  const run = d.cli('cp', 'research', 'docker-box:out.txt', 'vfs:b.md')
+  await until(() => finishCopy !== null, 'the copy to start')
+  await d.runtime.unloadAgent(d.agentId)
+  finishCopy!()
+  expect(await run).toMatchObject({ code: 0, err: '' })
+  expect(d.runtime.getAgentOrDocument(d.agentId)).toBeUndefined()
+  expect(d.read('b.md')).toBe('from the box')
+})
+
+describe('ending a copy early', () => {
+  /** The route alone, for a client that can hang up. */
+  const post = (d: Awaited<ReturnType<typeof daemon>>) => {
+    const request = httpRequest({ host: '127.0.0.1', port: d.port, method: 'POST', path: `/agents/${d.agentId}/compute/transfer`, headers: { 'content-type': 'application/json' } })
+    request.on('error', () => {})
+    request.end(JSON.stringify({ from: 'docker-box', to: 'vfs', path: 'out.txt', save_as: 'b.md' }))
+    return request
+  }
+
+  it('answers at once, and stops the copy when the client hangs up', async () => {
+    const signals = slowCopy()
+    const d = await daemon()
+    await d.runtime.loadAgent(d.filePath)
+    const request = post(d)
+    // Headers before the result: no client gives up on them during a long copy.
+    const status = await new Promise(resolve => request.on('response', response => { response.on('error', () => {}); resolve(response.statusCode) }))
+    expect(status).toBe(200)
+    await until(() => signals.length === 1, 'the copy to start')
+    expect(signals[0].aborted).toBe(false)
+    request.destroy()
+    await until(() => signals[0].aborted, 'the copy to stop')
+    await until(() => d.runtime.documentHolders(d.agentId).length === 0, 'the file to be let go')
+    expect(d.runtime.getAgentWorkspace(d.agentId)?.workspace.readFile('b.md')).toBeNull()
+  })
+
+  it('the daemon’s shutdown does not wait for a copy', async () => {
+    const signals = slowCopy()
+    const d = await daemon()
+    await d.runtime.loadAgent(d.filePath)
+    const run = d.cli('cp', 'research', 'docker-box:out.txt', 'vfs:b.md')
+    await until(() => signals.length === 1, 'the copy to start')
+    await d.server.close()
+    await until(() => signals[0].aborted, 'the copy to stop')
+    expect(await run).toMatchObject({ code: 1, err: expect.stringContaining('ended before its answer was complete') })
+  })
+})

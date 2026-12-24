@@ -5,8 +5,7 @@
 import type { DaemonClient } from '../../api/client'
 import { MAIN_LOOP } from '../../api/types'
 import type { TuiState } from '../../state/types'
-import type { Environment } from '../../../../shared/utils/compute-inventory'
-import { computeCommand } from '../../views/runtime/compute'
+import { computeRows } from '../../views/runtime/compute'
 import { SERVER_STOPPED_TEXT, parseServer, servedText, serverText, siteOf } from '../../web/model'
 import {
   blank,
@@ -211,7 +210,7 @@ export const REPORTS: Record<ReportKind, Report> = {
   compute: {
     title: 'Compute',
     async load(client) {
-      const [status, list] = await Promise.all([settle(client.computeStatus()), settle(computeCommand(client, ['list']) as Promise<Environment[]>)])
+      const [status, list] = await Promise.all([settle(client.computeStatus()), settle(computeRows(client))])
       const lines: Line[] = [heading('Container runtime')]
       if (status.value) lines.push(...treeLines(redactSecrets(status.value), 2))
       else lines.push(indent(plain(`Not available: ${status.error ?? 'unknown'}`, 'muted')))

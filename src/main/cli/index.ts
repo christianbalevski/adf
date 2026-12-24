@@ -6,7 +6,8 @@ import { readFileSync } from 'fs'
 import { basename } from 'path'
 import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
-import { formatCompute, runCompute } from './compute'
+import { computeJson, formatCompute, runCompute } from './compute'
+import { printable } from '../services/peer-text'
 import { stdinPrompt, type LinePrompt } from './prompt'
 import { DEFAULT_DAEMON_URL, isLocalDaemonUrl, localProofHeaders, loopbackPort, resolveDaemonToken, resolveDaemonUrl, tunnelTokenHint } from './daemon-url'
 import {
@@ -266,10 +267,11 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
       case 'settings':
         return await printGet(io, options, '/runtime/settings', formatJsonPretty)
       case 'compute': {
-        const result = await runCompute(args, (method, path, body) => requestJson(io, options, path, {
+        const result = await runCompute(args, (method, path, body, timeoutMs) => requestJson(io, options, path, {
           method, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
+          ...(timeoutMs && { signal: AbortSignal.timeout(timeoutMs) }),
         }))
-        io.stdout((options.json ? JSON.stringify(result, null, 2) : formatCompute(result)) + '\n')
+        io.stdout((options.json ? computeJson(result) : formatCompute(result)) + '\n')
         return 0
       }
       case 'network':
@@ -423,6 +425,8 @@ function authHeader(options: CliOptions): Record<string, string> {
 async function requestJson(io: CliIo, options: CliOptions, path: string, init?: RequestInit): Promise<JsonValue> {
   await options.ensureReady?.()
   let response: Response
+  let reached = false
+  let text: string
   try {
     response = await io.fetch(`${options.daemonUrl}${path}`, {
       ...init,
@@ -433,7 +437,17 @@ async function requestJson(io: CliIo, options: CliOptions, path: string, init?: 
         ...localProofHeaders(options.daemonUrl, path, options.env),
       },
     })
+    reached = true
+    text = await response.text()
   } catch (err) {
+    // Node's fetch also gives up by itself after 300 s without headers.
+    const code = err instanceof Error ? (err.cause as { code?: unknown } | undefined)?.code : undefined
+    if ((err instanceof DOMException && err.name === 'TimeoutError') || code === 'UND_ERR_HEADERS_TIMEOUT') {
+      throw new Error('The ADF daemon did not finish this in time. adf stopped waiting: check the result before you repeat it.')
+    }
+    if (err instanceof TypeError && reached) {
+      throw new Error('The connection to the ADF daemon ended before its answer was complete. Check the result before you repeat this.')
+    }
     if (err instanceof TypeError) {
       const forwarded = loopbackPort(options.daemonUrl) !== null && !isLocalDaemonUrl(options.daemonUrl, options.env)
       throw new Error(`Cannot reach the ADF daemon at ${options.daemonUrl} (${err.message}). ${forwarded
@@ -442,7 +456,6 @@ async function requestJson(io: CliIo, options: CliOptions, path: string, init?: 
     }
     throw err
   }
-  const text = await response.text()
   let body: JsonValue = null
   if (text.trim()) {
     try { body = JSON.parse(text) as JsonValue } catch { body = text }
@@ -1271,7 +1284,7 @@ function formatAgents(value: JsonValue): string {
     String(row.handle ?? ''),
     String(row.name ?? ''),
     String(row.autostart ?? false),
-  ]))
+  ].map(cell => printable(cell.replace(/\s+/g, ' ')))))
 }
 
 function formatStatus(value: JsonValue): string {

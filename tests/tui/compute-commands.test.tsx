@@ -17,11 +17,13 @@ let mock: MockDaemon
 let store: TuiStore
 let tui: RenderedTui
 let writes: Array<{ path: string; body: unknown }>
+let names: { agent: string }
 const INSTALL = 'winget install --exact --id RedHat.Podman --accept-package-agreements --accept-source-agreements'
 
 beforeEach(async () => {
   mock = await startMockDaemon({ stepMs: 5 })
   writes = []
+  names = { agent: 'agent-1' }
   const next = createInspectFixture(mock.url).fetch
   const answers: Record<string, unknown> = {
     '/compute/status': { status: 'running', containerName: 'adf-mcp' },
@@ -29,7 +31,7 @@ beforeEach(async () => {
     '/settings/compute': { value: { executionTargets: [{ id: 't1', name: 'Build box', alias: 'docker-build', engine: 'docker', kind: 'local-container', containerRef: 'build', workdir: '/w' }] } },
     '/compute/containers': {
       containers: [{ id: 'c1', name: 'adf-mcp', scope: 'shared', managed: true, running: true, status: 'Up', state: 'running', image: 'node' }],
-      agents: [{ id: AGENT_1_ID, name: 'agent-1', workspace: 'adf-mcp', targets: ['shared', 't1'], locked: false, host: false, closed: false }], policy: POLICY_DEFAULTS,
+      agents: [{ id: AGENT_1_ID, get name() { return names.agent }, workspace: 'adf-mcp', targets: ['shared', 't1'], locked: false, host: false, closed: false }], policy: POLICY_DEFAULTS,
     },
   }
   const fetch: typeof globalThis.fetch = async (input, init) => {
@@ -94,6 +96,17 @@ describe('/compute', () => {
     const frame = await tui.waitFor('Environments (2)')
     expect(frame).toMatch(/adf-mcp\s+running\s+agent-1\s+Studio pid 42/)
     expect(frame).toMatch(/docker-build\s+unknown\s+agent-1/)
+  }, 15000)
+
+  it('prints no terminal sequence from a stored name, on the page or in a result', async () => {
+    tui.resize(130, 36)
+    names.agent = 'agent-1\u001b]0;x\u0007\u009b31m\u202e'
+    await slash('/compute')
+    expect(await tui.waitFor('Environments (2)')).toMatch(/adf-mcp\s+running\s+agent-1\s+Studio pid 42/)
+    expect(JSON.stringify(readRuntimeState(store.getState()))).not.toMatch(/\\u001b|\\u0007|[\u009b\u202e]/)
+    await slash('/compute agents')
+    await tui.waitFor(() => !!output()?.includes('agent-1'))
+    expect(output()).toBe('agent-1  ' + AGENT_1_ID + '  running  adf-mcp  shared, t1')
   }, 15000)
 
   it('completes its first word', () => {
