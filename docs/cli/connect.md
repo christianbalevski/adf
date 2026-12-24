@@ -21,7 +21,9 @@ a new chat there and say "Work with ava".
 For Cursor and other apps, leave `--add` out. The command then prints the
 settings to paste.
 
-`adf connect ava` also works while ava is running. The path works at any time.
+`adf connect ava` also works while ava is running. Added by name, ava works in
+the app only while it runs in ADF. To use it at any time, add it by the path of
+its file.
 
 An agent that you have not reviewed on this computer is refused: its
 instructions would reach a model that may run commands here. Review it in ADF
