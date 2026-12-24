@@ -106,8 +106,7 @@ function SwitcherBody({ onDone }: { onDone: () => void }) {
     return rankAgents(agents, query)
   }, [directories, filesByDir, filePath, openRuntime, foregroundState, backgroundAgents, startingPaths, approvals, query, multi, runtimes, trackedByRuntime, backgroundByRuntime])
 
-  // A new query starts at the top; a shorter list keeps the active row on it.
-  useEffect(() => { setActive(0) }, [query])
+  // A shorter list keeps the active row on it.
   const current = Math.min(active, Math.max(0, matches.length - 1))
 
   useEffect(() => {
@@ -157,7 +156,8 @@ function SwitcherBody({ onDone }: { onDone: () => void }) {
       current={current}
       openFilePath={filePath ? agentKey({ runtimeId: openRuntime, filePath }) : null}
       inputRef={inputRef}
-      onQuery={setQuery}
+      // A new query starts at the top.
+      onQuery={(q) => { setQuery(q); setActive(0) }}
       onKeyDown={onKeyDown}
       onHover={setActive}
       onChoose={choose}
