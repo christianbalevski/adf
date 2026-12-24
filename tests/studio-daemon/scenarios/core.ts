@@ -97,7 +97,7 @@ export const chatToolCallScenario: Scenario = {
     // The send is answered once its turn is over.
     expect(pushedDuring(run, IPC.AGENT_INVOKE, IPC.AGENT_EVENT, isEvent('turn_complete'))).toEqual([true])
     expect(run.llm.filter((r) => !r.isPreflight).map((r) => [r.model, r.last?.role])).toEqual([[MOCK_MODEL_ID, 'user'], [MOCK_MODEL_ID, 'tool']])
-    expect(run.llm.at(-1)!.tools).toContain('fs_write')
+    expect(run.llm.at(-1)).toMatchObject({ system: expect.stringContaining('mind.md'), tools: expect.arrayContaining(['fs_write']) })
     expect(storedChat(run, 'agent-1')).toEqual([
       'user "Write a note."', 'user [system_prompt]', 'assistant call fs_write', 'user result', 'assistant "Wrote note.md."',
     ])

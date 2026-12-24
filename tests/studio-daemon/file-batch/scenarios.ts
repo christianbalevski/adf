@@ -61,9 +61,9 @@ export const fileBatchScenario: Scenario = {
     ]))).toMatchObject({ success: false, code: 'stale_revision', path: manifest })
 
     // Another agent in the foreground: a batch naming agent-1 writes to neither.
-    // First let the coalesced WORKSPACE_DATA_CHANGED hint of the install (250 ms)
-    // land while agent-1 is still open: it is delivered for the open file only.
-    await new Promise((resolve) => setTimeout(resolve, 400))
+    // First the hint that the install changed the open agent's files (250 ms
+    // later, for the open file only).
+    await ctx.waitForPush(IPC.WORKSPACE_DATA_CHANGED, 'the installed files are signalled', (p) => (p as { scope?: string }).scope === 'files')
     await openAgent(ctx, two)
     expect(await ctx.refused(...write([{ path: 'skills/alpha/elsewhere.md', content: 'x', mustNotExist: true }])))
       .toMatchObject({ code: 'agent_changed', error: 'The open agent changed — nothing was written.' })
