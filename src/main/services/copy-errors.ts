@@ -66,6 +66,8 @@ const PATH_FAILURES = (download: boolean): Array<[RegExp, string]> => [
   [/no space left/i, 'the disk of the target is full'],
   [/read-only file system/i, 'the target is read-only there'],
   [/permission denied|operation not permitted/i, DENIED],
+  // macOS bsdtar omits the underlying error for a missing -C directory.
+  [/could not chdir to/i, NO_SOURCE],
 ]
 
 export interface FailedStep {
