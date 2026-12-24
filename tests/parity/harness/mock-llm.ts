@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
-import type { AddressInfo } from 'node:net'
+import { listenOnNewPort } from './ports'
 import { createHash } from 'node:crypto'
 
 /**
@@ -264,8 +264,7 @@ export async function startMockLlm(
       }
     })()
   })
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
-  const { port } = server.address() as AddressInfo
+  const port = await listenOnNewPort(server)
   return {
     baseUrl: `http://127.0.0.1:${port}/v1`,
     requests,
