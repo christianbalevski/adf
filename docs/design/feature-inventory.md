@@ -866,7 +866,7 @@ Grouped by area, then category.
 - **`deprecated` / `advisory` registry flags** — deprecated entries stay resolvable but hidden from quick-add; advisory carries a security warning to relay.
 - **Custom server / Remote HTTP server** entry points alongside curated cards.
 - **Connect verification** — runs the real connect pipeline, shows discovered tool count or verbatim server error; unconnected servers show "Not verified".
-- **Managed package install** — npm/pypi packages download in background to `mcp-servers/<package>/` in ADF Studio's app-data folder.
+- **Managed package install** — npm/pypi packages download in background: npm to `mcp-servers/<package>/` in ADF Studio's app-data folder, pypi to the tool folder of `uv`.
 - **Per-server Configure / Reconnect / Re-authorize / Logs / Remove** row actions.
 - **Available to agents toggle** — lets `mcp_install` attach a Settings-registered server; default on for container/remote, off for host.
 - **Attach-over-reinstall** — `mcp_install` matching a registered name/package attaches existing config instead of installing fresh.
