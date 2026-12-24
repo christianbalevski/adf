@@ -1,8 +1,12 @@
 import { isExecutionTarget } from '../../shared/utils/compute-targets'
 import { execFile } from 'node:child_process'
 import { accessSync, constants as fsConstants } from 'node:fs'
+import { rm } from 'node:fs/promises'
 import { platform } from 'node:os'
+import { posix } from 'node:path'
 import { killedByTimeout } from '../utils/exec-timeout'
+import { CopyError, listForCopy, packTar, unpackTar, type PackItem } from './copy-archive'
+import { publicReason, runCopyProcess, sshFailure } from './copy-process'
 import type {
   ContainerEngine,
   ExecutionTargetProbeResult,
@@ -31,16 +35,22 @@ const ENGINE_LOCATIONS: Record<ContainerEngine, Partial<Record<NodeJS.Platform, 
 }
 
 type Container = Exclude<ExecutionTarget, { engine: 'ssh' }>
+type Ssh = Extract<ExecutionTarget, { engine: 'ssh' }>
+
+export interface CopyOptions { signal?: AbortSignal; timeoutMs?: number }
+const COPY_TIMEOUT_MS = 120_000
+
+const shellQuote = (s: string): string => "'" + s.replaceAll("'", "'\\''") + "'"
 
 export function connectionArgs(target: Container): string[] {
   return target.kind === 'local-container' ? [] : [target.engine === 'docker' ? '--context' : '--connection', target.connection]
 }
 
-export function sshArgs(target: Extract<ExecutionTarget, { engine: 'ssh' }>, command: string): string[] {
-  const quote = (s: string) => "'" + s.replaceAll("'", "'\\''") + "'"
-  return ['-T', '-n', '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', '-oClearAllForwardings=yes',
+/** `stdin` leaves the child's stdin connected to the remote command. */
+export function sshArgs(target: Ssh, command: string, stdin = false): string[] {
+  return ['-T', ...(stdin ? [] : ['-n']), '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', '-oClearAllForwardings=yes',
     '-oForwardAgent=no', '-oForwardX11=no', '-oConnectTimeout=10', '--', target.connection,
-    'cd ' + quote(target.workdir) + ' && exec sh -c ' + quote(command)]
+    'cd ' + shellQuote(target.workdir) + ' && exec sh -c ' + shellQuote(command)]
 }
 
 /** Execute only on owner-configured endpoints. Never provision or start them. */
@@ -107,16 +117,102 @@ export class ExternalExecutionService {
     ], timeoutMs)
   }
 
+  /**
+   * Copies a file or a directory from this computer to `relPath` below the
+   * target's working directory. A file lands exactly there; the contents of a
+   * directory are merged into it. Links are left out. After a failure, part of
+   * the copy may stay on the target.
+   */
+  async copyTo(target: ExecutionTarget, hostPath: string, relPath: string, opts: CopyOptions = {}): Promise<void> {
+    await withCopyDeadline(hostPath, opts, async (signal) => {
+      validateTarget(target)
+      const path = copyPath(relPath)
+      const { directory, items } = await listForCopy(hostPath, posix.basename(path))
+      if (!directory && path === '.') throw new CopyError('A file needs a destination file name.')
+      const into = directory ? path : posix.dirname(path)
+      if (target.engine === 'ssh') {
+        const dir = shellQuote(`./${into}`)
+        checkCopy('ssh', await runCopyProcess('ssh',
+          sshArgs(target, `mkdir -p ${dir} && exec tar -xf - -C ${dir}`, true), signal, { input: packTar(items) }), hostPath)
+      } else {
+        await this.copyToContainer(target, hostPath, posix.join(target.workdir, into), items, signal)
+      }
+    })
+  }
+
+  /**
+   * Copies `relPath` below the target's working directory to `hostPath`, which
+   * must not exist and does not exist after a failure. Links are left out.
+   */
+  async copyFrom(target: ExecutionTarget, relPath: string, hostPath: string, opts: CopyOptions = {}): Promise<void> {
+    await withCopyDeadline(hostPath, opts, async (signal) => {
+      validateTarget(target)
+      const path = copyPath(relPath)
+      const parent = posix.dirname(path)
+      const name = `./${posix.basename(path)}`
+      let unpacked = false
+      const output = async (stdout: AsyncIterable<Buffer>): Promise<void> => {
+        await unpackTar(stdout, hostPath, path !== '.')
+        unpacked = true
+      }
+      try {
+        if (target.engine === 'ssh') {
+          // macOS tar would otherwise add a `._` file for every extended attribute.
+          const command = `COPYFILE_DISABLE=1; export COPYFILE_DISABLE; exec tar -cf - -C ${shellQuote(`./${parent}`)} ${shellQuote(name)}`
+          checkCopy('ssh', await runCopyProcess('ssh', sshArgs(target, command), signal, { output }), hostPath)
+          return
+        }
+        const { bin, containerId } = await this.runningContainer(target, signal)
+        // `/.` asks for the contents; posix.join would drop it.
+        const source = path === '.' ? `${target.workdir.replace(/\/+$/, '')}/.` : posix.join(target.workdir, path)
+        const result = await runCopyProcess(bin, [...connectionArgs(target), 'cp', `${containerId}:${source}`, '-'], signal, { output })
+        if (!needsTarInContainer(target, result)) return checkCopy(target.engine, result, hostPath)
+        checkCopy(target.engine, await runCopyProcess(bin, [
+          ...connectionArgs(target), 'exec', containerId, 'tar', '-cf', '-', '-C', posix.join(target.workdir, parent), name,
+        ], signal, { output }), hostPath)
+      } catch (err) {
+        if (unpacked) await rm(hostPath, { recursive: true, force: true, maxRetries: 5 })
+        throw err
+      }
+    })
+  }
+
+  private async copyToContainer(target: Container, hostPath: string, dir: string, items: PackItem[], signal: AbortSignal): Promise<void> {
+    const { bin, containerId } = await this.runningContainer(target, signal)
+    const made = await run(bin, [
+      ...connectionArgs(target), 'exec', '-w', target.workdir, containerId, 'mkdir', '-p', '--', dir,
+    ], 0, signal)
+    signal.throwIfAborted()
+    checkCopy(target.engine, made, hostPath)
+    // An empty directory is done, and Podman refuses an archive without entries.
+    if (items.length === 0) return
+    const result = await runCopyProcess(bin, [...connectionArgs(target), 'cp', '-', `${containerId}:${dir}`], signal, { input: packTar(items) })
+    if (!needsTarInContainer(target, result)) return checkCopy(target.engine, result, hostPath)
+    checkCopy(target.engine, await runCopyProcess(bin, [
+      ...connectionArgs(target), 'exec', '-i', containerId, 'tar', '-xf', '-', '-C', dir,
+    ], signal, { input: packTar(items) }), hostPath)
+  }
+
+  private async runningContainer(target: Container, signal: AbortSignal): Promise<{ bin: string; containerId: string }> {
+    const bin = await this.findEngineBinary(target.engine)
+    signal.throwIfAborted()
+    const { running, containerId } = await this.inspect(bin, target, signal)
+    signal.throwIfAborted()
+    if (!running) throw new CopyError(`External container "${target.containerRef}" is not running. Start it outside ADF and retry.`)
+    return { bin, containerId }
+  }
+
   private async inspect(
     bin: string,
     target: Container,
+    signal?: AbortSignal,
   ): Promise<{
     containerId: string
     containerName: string
     image: string
     running: boolean
   }> {
-    const result = await run(bin, [...connectionArgs(target), 'container', 'inspect', target.containerRef], 10_000)
+    const result = await run(bin, [...connectionArgs(target), 'container', 'inspect', target.containerRef], 10_000, signal)
     if (result.code !== 0) {
       throw new Error(result.stderr || `${target.engine} could not inspect container "${target.containerRef}".`)
     }
@@ -176,13 +272,59 @@ export function validateTarget(target: ExecutionTarget): void {
   if (!isExecutionTarget(target)) throw new Error('Execution target is invalid. Check the profile, container name and working directory.')
 }
 
+/** The caller normalises paths; this repeats the check at the boundary that builds commands from them. */
+function copyPath(relPath: string): string {
+  if (!relPath || /[\0\\]/.test(relPath) || relPath.startsWith('/') || relPath.split('/').includes('..')) {
+    throw new CopyError('Copy paths must be relative to the working directory of the target and stay inside it.')
+  }
+  return posix.join(relPath, '.')
+}
+
+/** Gives a copy one deadline over all its steps, and errors that are safe to show an agent. */
+async function withCopyDeadline(hostPath: string, opts: CopyOptions, copy: (signal: AbortSignal) => Promise<void>): Promise<void> {
+  const { signal, timeoutMs = COPY_TIMEOUT_MS } = opts
+  const stop = new AbortController()
+  const onAbort = (): void => stop.abort(new CopyError('The copy was cancelled.'))
+  if (signal?.aborted) onAbort()
+  signal?.addEventListener('abort', onAbort, { once: true })
+  const timer = setTimeout(() => stop.abort(new CopyError(`The copy timed out after ${timeoutMs / 1000} s.`)), timeoutMs)
+  try {
+    stop.signal.throwIfAborted()
+    await copy(stop.signal)
+  } catch (err) {
+    if (err instanceof CopyError) throw err
+    throw new CopyError(publicReason(err instanceof Error ? err.message : String(err), hostPath))
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
+  }
+}
+
+function checkCopy(engine: ExecutionTarget['engine'], result: { code: number; stderr: string }, hostPath: string): void {
+  if (result.code === 0) return
+  const reason = engine === 'ssh' && result.code === 255
+    ? sshFailure(result.stderr)
+    : publicReason(result.stderr, hostPath) || `${engine} exited with code ${result.code}`
+  throw new CopyError(`The copy failed: ${reason}`)
+}
+
+/**
+ * Podman 5 opens `-` as /dev/stdin or /dev/stdout, which Windows does
+ * not have, and gives up before it copies anything. The container's own tar
+ * then does the same job.
+ */
+function needsTarInContainer(target: Container, result: { code: number; stderr: string }): boolean {
+  return target.engine === 'podman' && result.code !== 0
+    && /[\\/]dev[\\/]+std(in|out)"? could not be found on the host/.test(result.stderr)
+}
+
 function sameContainerId(expected: string, actual: string): boolean {
   return actual.startsWith(expected)
 }
 
-function run(command: string, args: string[], timeout: number): Promise<ExecResult> {
+function run(command: string, args: string[], timeout: number, signal?: AbortSignal): Promise<ExecResult> {
   return new Promise((resolve) => {
-    execFile(command, args, { timeout, maxBuffer: 2 * 1024 * 1024, windowsHide: true }, (error, stdout, stderr) => {
+    execFile(command, args, { timeout, maxBuffer: 2 * 1024 * 1024, windowsHide: true, signal }, (error, stdout, stderr) => {
       const errorCode = (error as (NodeJS.ErrnoException & { code?: number }) | null)?.code
       const code = typeof errorCode === 'number' ? errorCode : error ? 1 : 0
       const timedOut = killedByTimeout(error)
