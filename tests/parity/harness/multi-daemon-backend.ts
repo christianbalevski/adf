@@ -7,9 +7,10 @@ import { vi } from 'vitest'
 import { createRunResources, installEnvironmentStubs, releaseRunResources, srcPath, type BootedBackend, type ParityBackend } from './backend'
 import {
   DAEMON_BUNDLE, ELECTRON, LIVE_DAEMONS, REMOTE_PROXY_HOST,
-  freePort, killTree, switchToLocalMode, waitForLog, waitHealthy, writeStdlibManifest,
+  killTree, switchToLocalMode, waitForLog, waitHealthy, writeStdlibManifest,
 } from './daemon-backend'
 import type { FakeElectron } from './electron-fake'
+import { freePort, listenOnNewPort } from './ports'
 import { FENCE_PATH, removeTreeWithoutLinks, type ParityEnv } from './env'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { createFixtureAgents, type FixtureAgent, type FixtureSpec } from './fixtures'
@@ -238,9 +239,7 @@ async function startProxy(upstream: number, hello: RemoteProxy['hello'], forward
     res.on('close', () => up.destroy())
   })
   proxy.server.on('connection', (socket) => { if (proxy.refuseConnections) socket.destroy() })
-  await new Promise<void>((done) => proxy.server.listen(0, '127.0.0.1', () => done()))
-  const address = proxy.server.address()
-  proxy.port = typeof address === 'object' && address ? address.port : 0
+  proxy.port = await listenOnNewPort(proxy.server)
   return proxy
 }
 

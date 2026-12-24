@@ -1,3 +1,4 @@
+import { spawn } from 'node:child_process'
 import net from 'node:net'
 import { mkdtempSync, readFileSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -137,6 +138,29 @@ function holdFirstB(manager: unknown) {
   }
   return { calls: () => calls, release: () => held.shift()?.() }
 }
+
+type PodmanStep = 'ensureRunning' | 'registerAgent'
+/** A podman whose `waitsIn` step takes until the test calls `ready`; `calls` lists its steps, `started` the commands it ran. */
+function slowPodman(manager: unknown, waitsIn: PodmanStep) {
+  let ready!: () => void
+  const done = new Promise<void>(resolve => { ready = resolve })
+  const calls: PodmanStep[] = []
+  const started: string[] = []
+  const step = (name: PodmanStep) => async () => { calls.push(name); if (name === waitsIn) await done }
+  ;(manager as { podmanService: unknown }).podmanService = {
+    ensureRunning: step('ensureRunning'),
+    registerAgent: step('registerAgent'),
+    spawnExec: (_agentId: string, command: string) => {
+      started.push(command)
+      const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'pipe', windowsHide: true })
+      cleanups.push(() => child.kill())
+      return child
+    },
+  }
+  const waiting = (attempts: number) => waitFor(() => calls.filter(c => c === waitsIn).length === attempts)
+  return { ready, calls, started, waiting }
+}
+const containerProc = (command: string): StreamBindingDeclaration['a'] => ({ kind: 'process', isolation: 'container_shared', command: [command] })
 
 /** A declared host process that appends its pid to `file`, then stays up. */
 function pidProc(id: string, file: string): StreamBindingDeclaration {
@@ -385,6 +409,65 @@ describe('stream bindings follow config saves', () => {
       expect(env.binding('d')?.status).not.toBe('active')
     })
   }
+
+  for (const waitsIn of ['ensureRunning', 'registerAgent'] as const) {
+    for (const [change, starts] of [
+      ['none', ['source', 'sink']],
+      ['unrelated permission', ['source', 'sink']],
+      ['permission revoked and given back', ['source', 'sink']],
+      ['edited declaration', ['new source', 'sink']],
+      ['revoked permission', []],
+      ['removed declaration', []],
+      ['agent stop', []],
+    ] as const) {
+      it(`${change} while podman is in ${waitsIn}: starts ${starts.join(' and ') || 'no container process'}`, async () => {
+        const env = await startAgent({ stream_bind: { container_shared_bind: true } })
+        const podman = slowPodman(env.manager, waitsIn)
+        env.save({ stream_bindings: [{ id: 'd', a: containerProc('source'), b: containerProc('sink') }] })
+        await podman.waiting(1)
+        if (change === 'edited declaration') {
+          env.save({ stream_bindings: [{ id: 'd', a: containerProc('new source'), b: containerProc('sink') }] })
+          await podman.waiting(2)
+        } else if (change === 'unrelated permission') env.save({ stream_bind: { container_shared_bind: true, host_process_bind: true } })
+        else if (change === 'permission revoked and given back') {
+          env.save({ stream_bind: {} })
+          env.save({ stream_bind: { container_shared_bind: true } })
+        } else if (change === 'revoked permission') env.save({ stream_bind: {} })
+        else if (change === 'removed declaration') env.save({ stream_bindings: [] })
+        else if (change === 'agent stop') env.manager.stopAll()
+        const before = [...podman.calls]
+        podman.ready()
+        await sleep(50)
+        expect(podman.started).toEqual(starts)
+        if (starts.length === 0) expect(podman.calls).toEqual(before)
+      })
+    }
+  }
+
+  it('a host process does not start for a stream whose other end is not allowed', async () => {
+    const env = await startAgent({ stream_bind: { host_process_bind: true } })
+    const opened: string[] = []
+    const target = env.manager as unknown as { createProcessEndpoint: (...args: unknown[]) => Promise<unknown> }
+    const original = target.createProcessEndpoint.bind(env.manager)
+    target.createProcessEndpoint = (...args) => { opened.push('process'); return original(...args) }
+    await expect(env.manager.bind({ a: hostProc('x', 1).a, b: { kind: 'tcp', host: '127.0.0.1', port: 1 } })).rejects.toThrow('TCP stream binding is not enabled')
+    expect(opened).toEqual([])
+  })
+
+  it('a container process does not start for a stream whose other end was closed, also when the permission is back', async () => {
+    const file = join(mkdtempSync(join(tmpdir(), 'adf-stream-pid-')), 'pid')
+    const env = await startAgent({ stream_bind: { host_process_bind: true, container_shared_bind: true } })
+    const podman = slowPodman(env.manager, 'ensureRunning')
+    const bound = env.manager.bind({ a: pidProc('x', file).a, b: containerProc('sink') })
+    const refused = expect(bound).rejects.toThrow('closed while connecting')
+    await podman.waiting(1)
+    env.save({ stream_bind: { container_shared_bind: true } })
+    env.save({ stream_bind: { host_process_bind: true, container_shared_bind: true } })
+    podman.ready()
+    await refused
+    expect(podman.calls).toEqual(['ensureRunning'])
+    expect(podman.started).toEqual([])
+  })
 
   it('a pending declaration edited while its old attempt is connecting opens only the new version', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-stream-pid-'))

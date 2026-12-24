@@ -12,7 +12,7 @@ import type { QueueHandoverEntry, AppUpdateState, AppUpdateCheckResult, Spellche
 import type { SubscriptionUsageHistoryRequest, SubscriptionUsageSample, SubscriptionUsageState } from '../shared/types/subscription-usage.types'
 import type { AgentConfig, AdfLogEntry, McpToolInfo, McpServerState, McpInstalledPackage, McpInstallProgress, McpServerLogEntry, LoopTokenUsage, ContextBaseline } from '../shared/types/adf-v02.types'
 import type { AdapterState, AdapterAgentStatus, AdapterLogEntry, AdapterInstallProgress, AdapterStatus } from '../shared/types/channel-adapter.types'
-import type { ChatHistory, ChatHistoryEntry, Inbox, InboxMessage, InboxQuery, RendererOutboxMessage } from '../shared/types/adf.types'
+import type { ChatHistory, ChatHistoryEntry, Inbox, InboxMessage, InboxQuery, OutboxQuery, RendererOutboxMessage } from '../shared/types/adf.types'
 import type { ContentBlock, ProviderModelCatalog } from '../shared/types/provider.types'
 import type { ResourceConflict, ResourceWriter } from '../shared/types/resource-revision.types'
 import type { BrowserSessionEvent, BrowserSessionInfo, ComputeSetupResult, ContainerPhaseEvent, ExecutionTargetProbeResult, ExecutionTarget } from '../shared/types/compute.types'
@@ -115,7 +115,7 @@ export interface AdfApi {
   /** One message with its `original_message`; null when it is gone. */
   getInboxMessage: (id: string) => Promise<{ message: InboxMessage | null }>
   clearInbox: () => Promise<{ success: boolean }>
-  getOutbox: () => Promise<{ outbox: { messages: RendererOutboxMessage[] } | null }>
+  getOutbox: (query?: OutboxQuery) => Promise<{ outbox: { messages: RendererOutboxMessage[]; count?: number; hasMore?: boolean } | null }>
   getBatch: () => Promise<{
     document: string
     agentConfig: AgentConfig | null

@@ -30,6 +30,9 @@ export const ACCELERATORS = {
 /** Handled by the file editor, not the menu: comment on the selected text. */
 export const COMMENT_ON_SELECTION = 'CmdOrCtrl+Alt+M'
 
+/** In a running loop, hold a message until the turn ends. */
+export const QUEUE_MESSAGE = 'CmdOrCtrl+Enter'
+
 export interface ShortcutRow {
   /** One entry per key cap; each is formatted by `formatKey`. */
   keys: readonly string[]
@@ -93,7 +96,8 @@ export const SHORTCUT_SECTIONS: readonly ShortcutSection[] = [
   {
     title: 'Chat',
     rows: [
-      { keys: ['Enter'], label: 'Send' },
+      { keys: ['Enter'], label: 'Send at the next safe step' },
+      { keys: [QUEUE_MESSAGE], label: 'Queue for after the turn' },
       { keys: ['Shift+Enter'], label: 'New line' },
       { keys: ['Esc'], label: 'Stop the running turn' },
     ],

@@ -11,6 +11,7 @@ import { createComputeLog, createFakePodmanServiceClass } from './harness/fake-c
 import { diffRendered, renderRecording } from './harness/format'
 import { normalizeRecording, toGoldenForm, type NormalizationContext } from './harness/normalize'
 import type { ComparableRecording } from './harness/recording'
+import { freePort, listenOnNewPort } from './harness/ports'
 import { runScenario, SLICE_DELTA_BOUND_MS, streamingProblems, streamingReport, type ParityScenario } from './harness/scenario'
 import { verifySignatures } from './harness/signatures'
 import { IDENTITY } from './harness/fixtures'
@@ -259,6 +260,18 @@ describe('parity harness: rendering and diff', () => {
 })
 
 describe('parity harness: isolation', () => {
+  it('never hands out a port twice, also when the OS offers a released one again', async () => {
+    const first = await freePort()
+    const server = createServer()
+    const listen = server.listen.bind(server) as (port: number, host: string, done: () => void) => typeof server
+    const offered = [first, 0]
+    server.listen = ((_port: number, host: string, done: () => void) => listen(offered.shift()!, host, done)) as typeof server.listen
+    const second = await listenOnNewPort(server)
+    await new Promise((done) => server.close(done))
+    expect(offered).toEqual([])
+    expect(second).not.toBe(first)
+  })
+
   it('points every per-user location at the run root, drops inherited ADF_* and restores the env', async () => {
     process.env.ADF_DAEMON_URL = 'http://127.0.0.1:7385'
     const before = { ...process.env }

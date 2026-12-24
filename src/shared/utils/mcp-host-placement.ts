@@ -9,7 +9,7 @@
  */
 import type { McpServerConfig } from '../types/adf-v02.types'
 import type { McpServerRegistration } from '../types/ipc.types'
-import { registrationSourceIdentity } from './mcp-config'
+import { pinServerConfigToRegistration, registrationSourceIdentity } from './mcp-config'
 
 /** The runtime's host settings (settings.compute). */
 export interface RuntimeHostApproval {
@@ -62,6 +62,25 @@ export function agentServerPlacement(
   if (agent.compute?.host_access) return { choice: 'Host', runsOn: 'Host', gap: null }
   if (!approvalMatches(server.name, serverSourceIdentity(server), runtime)) return { choice: 'Host', runsOn: container, gap: 'server' }
   return { choice: 'Host', runsOn: 'Host', gap: null }
+}
+
+/**
+ * As agentServerPlacement, for the server the runtime starts: a registration
+ * in Settings with the same name replaces the agent's entry (`used`), and
+ * decides the location.
+ */
+export function usedServerPlacement(
+  server: McpServerConfig,
+  agent: { compute?: { enabled?: boolean; host_access?: boolean } },
+  registrations: McpServerRegistration[],
+  runtime: RuntimeHostApproval,
+): ReturnType<typeof agentServerPlacement> & { used: McpServerConfig; label: McpLocation | 'Remote'; setBy: 'agent' | 'settings' | 'none' } {
+  const reg = registrations.find((r) => r.name === server.name)
+  const used = reg ? pinServerConfigToRegistration(server, reg, runtime.isolatedWorkspace ?? (agent.compute?.enabled === true)) : server
+  // Remote: the runtime connects to its URL, and starts nothing.
+  if (used.transport === 'http') return { used, choice: 'Shared', runsOn: 'Shared', label: 'Remote', gap: null, setBy: 'none' }
+  const placement = agentServerPlacement(used, agent, runtime)
+  return { ...placement, used, label: placement.runsOn, setBy: reg ? 'settings' : 'agent' }
 }
 
 /** A Settings → MCP registration: host only when chosen, switched on, and approved for its package. */

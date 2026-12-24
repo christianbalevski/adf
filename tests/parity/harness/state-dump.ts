@@ -93,7 +93,10 @@ export function listTree(root: string, skip: (rel: string) => boolean = () => fa
       const p = join(dir, name)
       const rel = relative(root, p).split(sep).join('/')
       if (skip(rel)) continue
-      const s = lstatSync(p)
+      // SQLite removes -wal/-shm when a file closes, which can fall between the
+      // listing and this call. A real missing file still differs from the recording.
+      const s = lstatSync(p, { throwIfNoEntry: false })
+      if (!s) continue
       if (s.isSymbolicLink()) out.push(`l ${rel}`)
       else if (s.isDirectory()) { out.push(`d ${rel}/`); walk(p) }
       else if (s.isFile()) out.push(`f ${rel}`)

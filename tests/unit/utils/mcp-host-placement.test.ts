@@ -7,7 +7,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { shouldContainerize, shouldIsolate } from '../../../src/main/services/container-routing'
-import { agentServerPlacement, allowHostPatch, allowHostTip, registrationPlacement } from '../../../src/shared/utils/mcp-host-placement'
+import { agentServerPlacement, allowHostPatch, allowHostTip, registrationPlacement, usedServerPlacement } from '../../../src/shared/utils/mcp-host-placement'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
 
@@ -46,6 +46,23 @@ describe('an agent server\'s Runs on', () => {
     expect(agentServerPlacement(s, {}, { hostAccessEnabled: true, hostApproved: [] }).gap).toBe('server')
     expect(allowHostTip('host-access')).toMatch(/Settings → Compute/)
     expect(allowHostTip('server')).toMatch(/Settings → Compute/)
+  })
+})
+
+describe('a server that is in Settings', () => {
+  const s = server({ run_location: 'host' })
+  const onHost = { hostAccessEnabled: true, hostApproved: ['files'], mcpOnHost: true }
+  const reg: McpServerRegistration = { id: 'mcp:1', name: 'files', type: 'npm', npmPackage: '@scope/files', runLocation: 'shared', keepsOwnContainer: true }
+
+  it('runs where the registration says, not where the agent file says', () => {
+    expect(usedServerPlacement(s, {}, [reg], onHost)).toMatchObject({ label: 'Shared', gap: null, setBy: 'settings' })
+    expect(usedServerPlacement(s, { compute: { enabled: true } }, [reg], onHost)).toMatchObject({ label: 'Isolated', setBy: 'settings' })
+    expect(usedServerPlacement(server(), {}, [{ ...reg, runLocation: 'host' }], onHost)).toMatchObject({ label: 'Host', setBy: 'settings' })
+    expect(usedServerPlacement(s, {}, [{ ...reg, name: 'other' }], onHost)).toMatchObject({ label: 'Host', setBy: 'agent' })
+  })
+
+  it('a remote server is not shown on the host', () => {
+    expect(usedServerPlacement(server({ transport: 'http' }), {}, [], onHost)).toMatchObject({ label: 'Remote', setBy: 'none' })
   })
 })
 
@@ -92,6 +109,6 @@ describe('the agent Config chip', () => {
     expect(src).not.toContain('Auto-update Settings host approval list')
     expect(src).not.toContain('compute.hostApproved = approved')
     expect(src).toContain('await confirmHost({')
-    expect(src).toContain('agentServerPlacement(s, local, runtimeApproval)')
+    expect(src).toContain('usedServerPlacement(s, local, mcpRegistrations, runtimeApproval)')
   })
 })

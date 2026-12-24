@@ -71,7 +71,7 @@ The app bundles the same document as its offline fallback, so what you fetch is 
 2. Pick a known server from the quick-add cards (sign-in servers are labeled; **Prerequisite** marks servers that need something from your own account first, with the details in its tooltip), or choose **Custom server** / **Remote HTTP server**
 3. Follow the numbered steps. A local server starts with **Location** (Host or Container): it decides where the server is installed, where its credential files land, and what Connect tests, and moving it later clears a prior verification. Known servers come with the location their setup works in already chosen. Then a known server asks only for what it needs: **Configuration** (keys, required credential files, or values for its arguments, skipped when there are none), **Connect** or **Sign in**, then **Agent access**. A custom server's first step is **Server**: name, command or URL, args, and environment variables
 4. **Connect** (or **Sign in**) runs the real pipeline: credential files land where the server runs, the OAuth browser flow runs when declared, and the step shows the discovered tool count (or the server's own error output, verbatim)
-5. **Done** saves the server. Before a connect succeeds the button reads **Save without connecting**, and the row shows **Not verified** until one does. Managed npm/pypi packages download in the background into `~/.adf-studio/mcp-servers/<package>/` (npm ones need Node.js on the host). Servers ADF Studio ships itself (today the Gmail and Google Calendar catalog servers, unedited) download nothing when they run on the host: there they run with Studio's own executable, and **Advanced** shows them as *built into ADF Studio*
+5. **Done** saves the server. Before a connect succeeds the button reads **Save without connecting**, and the row shows **Not verified** until one does. Managed npm/pypi packages download in the background: npm ones into `mcp-servers/<package>/` inside ADF Studio's [app-data folder](compute.md#host-machine) (they need Node.js on the host), pypi ones into the tool folder of `uv`, which installs them. Servers ADF Studio ships itself (today the Gmail and Google Calendar catalog servers, unedited) download nothing when they run on the host: there they run with Studio's own executable, and **Advanced** shows them as *built into ADF Studio*
 
 A known server's **Name** is shown first, filled in with the server's own name (or the next free one, `gmail-2`, when that is taken). Change it before adding if you want a name that says which account it is; it can't be changed afterwards. Everything else a known server prefills — package, args, extra environment variables, headers, optional credential files, the sign-in command, the tool timeout — is under **Advanced**.
 
@@ -177,7 +177,7 @@ Many MCP servers require API keys or other secrets. ADF Studio provides two leve
 
 ### App-Wide Credentials
 
-Credentials stored at the application level (in Settings) are available to any agent that uses the server. These are stored encrypted on disk.
+Credentials stored at the application level (in Settings) are available to any agent that uses the server. They are stored as **plain text** in `adf-settings.json`, as are passwords or keys in a server's arguments, URL or static headers. Browser sign-ins (OAuth) are not: they follow the runtime's secret storage setting. To keep a value out of that file, store it per agent.
 
 ### Per-Agent (ADF) Credentials
 
@@ -226,6 +226,15 @@ The credential panel (accessible from the MCP Status Dashboard) lets you:
 - See which servers need credentials ("Needs keys" badge)
 
 When credentials are saved for an agent, the MCP server configuration is automatically attached to that agent. When credentials are removed, the server is detached.
+
+### Add an agent's server to the runtime
+
+**Add to runtime**, in a server's menu on the agent's **MCP Servers** section, copies the agent's own server into Settings. From then on every agent with a server by that name connects with the copy. Studio asks first when that changes something, and shows text from the agent file set apart from its own.
+
+- **Location.** The copy runs in the container: the shared one, or the agent's own if it has one. No agent's server moves onto the host or out of its own container, also when **MCP servers on the host** is turned on later. Another agent's server of that name that runs on the host now leaves it. A server that runs on the host now is not copied: add it in Settings with **Location** set to **Host**, or first choose a container for it under **MCP server location** in the agent's Config tab.
+- **Other agents with a server by that name.** The question names them and shows what the copy runs or connects to.
+- **Credentials.** Values written into the server's headers are stored in the agent's own identity as `mcp:<name>:HEADER_<NAME>`, never in Settings. A template has no identity, so its values are left out: enter them in an agent's **Identity** tab with **Add Key**. Credential files stay with the agent, which stays signed in; other agents use their own.
+- **Arguments and URL.** They are copied as they are, in plain text. Studio says so when one looks like it holds a password or key.
 
 ### Credential Security
 

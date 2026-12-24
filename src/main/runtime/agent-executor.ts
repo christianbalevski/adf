@@ -11,7 +11,7 @@ import { projectMessageMedia, type MediaOmissions } from './message-media-projec
 import { MEDIA_KINDS, effectiveMediaSupport, mediaOmissionReason, mediaRefusals, unsupportedMediaInput, type MediaKind, type MediaSupport } from '../providers/media-capabilities'
 import type { LoopMedia } from '../../shared/types/media.types'
 import { DEFAULT_MEDIA_SIZE_LIMITS, ingestMessageMedia, makeFileRef, mediaPayloadFromBase64, projectFileRefs, requestMediaLimit, requestMediaLimitText, resolveFileRefs, type FileRefsNotSent, type MediaSizeLimits } from './file-ref-media'
-import { attachmentsOf, fileRefKind, fileRefText, isFileRefBlock, mediaKindOfMime } from '../../shared/utils/file-ref'
+import { adfFileUrl, attachmentsOf, fileRefKind, fileRefText, isFileRefBlock, mediaKindOfMime } from '../../shared/utils/file-ref'
 import type { FileRefRegistry } from '../adf/file-ref-registry'
 import type { ContentBlock, LLMMessage } from '../../shared/types/provider.types'
 import type { AgentExecutionEvent, ApprovalEndedBy, ApprovalMeta, ContextBreakdown, ContextBreakdownFileEntry, SystemPromptParts, ToolCallResultTargets } from '../../shared/types/ipc.types'
@@ -5162,18 +5162,9 @@ export class AgentExecutor extends EventEmitter {
     }
     const result = this.enforceToolResultLimit(filteredResult, toolName, this.toolResultRemedy(toolName))
 
-    // Build adf-file:// URL for the renderer image preview
-    let eventImageUrl: string | undefined
-    if (isMcpTool) {
-      const savedImage = savedFiles?.find(f => f.type === 'image')
-      eventImageUrl = savedImage ? `adf-file://${savedImage.path}` : undefined
-    } else if ((toolName === 'fs_read' || toolName === 'adf_shell') && mediaBlocks.some(b => b.type === 'file_ref' && b.file_ref && fileRefKind(b.file_ref) === 'image')) {
-      // File already in adf_files — use its path (fs_read: row.path;
-      // adf_shell: first entry of the media manifest)
-      const row = parsedResult() as { path?: string; media?: Array<{ path?: string }> } | null
-      const path = row?.path ?? row?.media?.[0]?.path
-      if (path) eventImageUrl = `adf-file://${path}`
-    }
+    // Use the image's actual file reference even when another media item comes first.
+    const imagePath = mediaBlocks.find(isImageRef)?.file_ref?.path ?? savedFiles?.find(f => f.type === 'image')?.path
+    const eventImageUrl = imagePath ? adfFileUrl(imagePath) : undefined
     return { result, mediaBlocks, eventImageUrl }
   }
 

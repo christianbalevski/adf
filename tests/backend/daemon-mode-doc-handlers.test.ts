@@ -152,6 +152,34 @@ describe('DOC_* on the open file', () => {
     expect(await call(IPC.DOC_GET_OUTBOX)).toEqual({ outbox: { messages: [{ id: 'm1', content: 'hi', status: 'sent' }] } })
   })
 
+  it('forwards preview windows, Sent counts and single message reads', async () => {
+    daemon.routes.set(`GET /agents/${AGENT}/outbox`, ({ query }) => query.countOnly
+      ? { count: 5000 }
+      : { messages: [{ id: query.messageId ?? 's1', query }], hasMore: false })
+    daemon.routes.set(`GET /agents/${AGENT}/inbox`, ({ query }) => query.countOnly
+      ? { count: 5000, counts: { unread: 5000, read: 0, archived: 0 } }
+      : { messages: [{ id: 'i1', query }], hasMore: true })
+    const page = { preview: true, limit: 100, offset: 300, search: 'needle' }
+    const query = { preview: '1', limit: '100', offset: '300', search: 'needle' }
+    expect(await call(IPC.DOC_GET_INBOX, page)).toMatchObject({ inbox: { messages: [{ query }], hasMore: true } })
+    expect(await call(IPC.DOC_GET_OUTBOX, { countOnly: true })).toEqual({ outbox: { count: 5000, messages: [] } })
+    expect(await call(IPC.DOC_GET_OUTBOX, page)).toMatchObject({ outbox: { messages: [{ query }], hasMore: false } })
+    expect(await call(IPC.DOC_GET_OUTBOX, { messageId: 's2' })).toMatchObject({ outbox: { messages: [{ id: 's2' }] } })
+  })
+
+  it('slices and filters locally if an older daemon ignores paging', async () => {
+    const messages = [{ id: '1', content: 'hello' }, { id: '2', content: 'world' }]
+    daemon.routes.set(`GET /agents/${AGENT}/outbox`, () => ({ messages }))
+    daemon.routes.set(`GET /agents/${AGENT}/inbox`, ({ query }) => query.countOnly
+      ? { count: 2, counts: { unread: 2, read: 0, archived: 0 } }
+      : { messages: messages.slice(0, Number(query.limit)) })
+    expect(await call(IPC.DOC_GET_OUTBOX, { countOnly: true })).toEqual({ outbox: { count: 2, messages: [] } })
+    expect(await call(IPC.DOC_GET_OUTBOX, { messageId: '2' })).toMatchObject({ outbox: { messages: [messages[1]] } })
+    const page = { preview: true, limit: 1, offset: 1 }
+    expect(await call(IPC.DOC_GET_INBOX, page)).toMatchObject({ inbox: { messages: [messages[1]], hasMore: false } })
+    expect(await call(IPC.DOC_GET_OUTBOX, { ...page, offset: 0, search: 'WORLD' })).toMatchObject({ outbox: { messages: [messages[1]], hasMore: false } })
+  })
+
   it('DOC_GET_TASKS drops the daemon\'s always-approve affordance; DOC_GET_LOGS asks for 500 and counts', async () => {
     daemon.routes.set(`GET /agents/${AGENT}/tasks`, () => ({ agentId: AGENT, tasks: [{ id: 't1', tool: 'x', status: 'pending_approval', canAlwaysApprove: false, alwaysApproveBlockedReason: 'r' }] }))
     expect(await call(IPC.DOC_GET_TASKS, {})).toEqual({ tasks: [{ id: 't1', tool: 'x', status: 'pending_approval' }] })
