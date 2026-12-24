@@ -6,9 +6,9 @@ import type {
   ReviewEnvelopeState,
   ReviewIdentitySummary,
 } from '../../shared/types/ipc.types'
-import { activeTargetIds, targetRegistration } from '../../shared/utils/compute-targets'
+import { activeTargetIds } from '../../shared/utils/compute-targets'
 import { pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
-import { fileText } from '../../shared/utils/review-text'
+import { fileText, shownPath } from '../../shared/utils/review-text'
 import { buildComputeCapabilities } from '../tools/built-in/compute-capabilities'
 import { availableTargets } from '../tools/built-in/compute-target'
 import { shouldContainerize, type ComputeSettings } from './container-routing'
@@ -116,8 +116,27 @@ const NOTABLE_TOOLS = new Set([
   'sys_create_adf', 'adf_shell',
 ])
 
+/** An assignment that is a working directory: its external target, name and path. */
+const FOLDER_ID = /^([^#]+)#([^:]+):(\/[^]*)$/
+
+/** The folder of a target, for the review. The file chose it. */
+function folderFields(workdir: string): { folder: string; shortenedFrom?: number; note: string } {
+  const { text, shortenedFrom, up } = shownPath(workdir)
+  return {
+    folder: text,
+    ...(shortenedFrom ? { shortenedFrom } : {}),
+    note: up === 'above-root' ? '. The file writes this path with ".." and goes above /'
+      : up ? '. The file writes this path with ".."' : '',
+  }
+}
+
 /** An ID in the file that resolved to nothing. */
 function unresolved(id: string, status: 'missing' | 'unassigned' | 'unchecked', detail: string): ReviewComputeTarget {
+  const [, base, alias, workdir] = FOLDER_ID.exec(id) ?? []
+  if (workdir !== undefined) {
+    const { note, ...folder } = folderFields(workdir)
+    return { name: fileText(`${base}#${alias}`).text, nameFromFile: true, kind: 'external', status, detail: `${detail}${note}`, ...folder }
+  }
   const { text, shortenedFrom } = fileText(id)
   return { name: text, nameFromFile: true, kind: 'external', status, detail, ...(shortenedFrom ? { shortenedFrom } : {}) }
 }
@@ -222,15 +241,15 @@ function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: M
     } else if (alias === undefined) {
       targets.push(unresolved(id, 'missing', 'Not usable: no target with this ID on this computer'))
     } else {
-      const registration = targetRegistration(id)
-      const folder = registration && fileText(registration.workdir)
-      const what = registration
-        ? `A folder on external target ${aliasOf.get(registration.base)}. The file chose this name and folder`
+      const base = aliasOf.get(FOLDER_ID.exec(id)?.[1] ?? '')
+      const { note, ...folder } = base === undefined ? { note: '' } : folderFields(external[alias].workdir)
+      const what = base !== undefined
+        ? `A folder on external target ${base}. The file chose this name and folder${note}`
         : 'External target set up on this computer'
       targets.push({
         name: alias,
         kind: 'external',
-        ...(folder ? { nameFromFile: true, folder: folder.text, ...(folder.shortenedFrom ? { shortenedFrom: folder.shortenedFrom } : {}) } : {}),
+        ...(base === undefined ? {} : { nameFromFile: true, ...folder }),
         ...(usable.has(alias) ? { status: 'available', detail: what }
           : { status: 'needs_host_access', detail: `${what}. Blocked without host access for both the agent and this runtime` }),
       })

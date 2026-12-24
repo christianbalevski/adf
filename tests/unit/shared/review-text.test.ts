@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fileText, shownList, shownNames, shownSummary } from '../../../src/shared/utils/review-text'
+import { cleanText, fileText, shownList, shownNames, shownSummary } from '../../../src/shared/utils/review-text'
 import type { AgentConfigSummary } from '../../../src/shared/types/ipc.types'
 
 describe('file text in a review', () => {
@@ -8,6 +8,25 @@ describe('file text in a review', () => {
     expect(text).toHaveLength(80)
     expect(text).toMatch(/^startx+…x+end$/)
     expect(shortenedFrom).toBe(508)
+  })
+
+  it('keeps invisible characters that are part of a word or an emoji', () => {
+    const family = '\u{1F468}\u200d\u{1F469}\u200d\u{1F467}'
+    for (const text of ['می\u200cخواهم', 'क्\u200dष', 'ශ්\u200dරී', family, '\u{1F44B}\u{1F3FD}', '❤\ufe0f', '\u{1F3F3}\ufe0f\u200d\u{1F308}', '1\ufe0f\u20e3', '葛\u{E0100}']) {
+      expect(cleanText(text), text).toBe(text)
+    }
+    expect(cleanText('東京\u3000支社')).toBe('東京 支社')
+  })
+
+  it('replaces them anywhere else', () => {
+    for (const [text, shown] of [['git\u200dhub', 'git\uFFFDhub'], ['می\u200c\u200cخ', 'می\uFFFD\uFFFDخ'], ['می\u200c', 'می\uFFFD'], ['a\ufe0f', 'a\uFFFD'], ['1\ufe0f', '1\uFFFD'], ['❤\ufe0f\ufe0f', '❤\ufe0f\uFFFD'], ['\u{1F468}\u200d', '\u{1F468}\uFFFD']]) {
+      expect(cleanText(text)).toBe(shown)
+    }
+  })
+
+  it('numbers names that differ only in characters the filter keeps', () => {
+    expect(shownNames(['می\u200cخواهم', 'میخواهم', '❤', '❤\ufe0f', '東\u3000京', '東 京']).map((n) => n.slice(0, 20)))
+      .toEqual(['[1 of 2 look-alikes]', '[2 of 2 look-alikes]', '[1 of 2 look-alikes]', '[2 of 2 look-alikes]', '[1 of 2 look-alikes]', '[2 of 2 look-alikes]'])
   })
 
   it('numbers different names that look the same', () => {

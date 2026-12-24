@@ -21753,7 +21753,7 @@ What the agent can do, as the review dialog shows it (Studio's AgentConfigSummar
 | `computeTargets` | object[] |  | Each place the agent can run something or copy files. No connection details. name (when nameFromFile is true) and folder are text from the file: show them apart from detail. |
 | `computeTargets[].name` | string | yes |  |
 | `computeTargets[].nameFromFile` | boolean |  |  |
-| `computeTargets[].folder` | string |  | Working directory the file registers on an external target. |
+| `computeTargets[].folder` | string |  | Working directory the file registers on an external target, without . and .. segments. |
 | `computeTargets[].shortenedFrom` | integer |  | Length of the text from the file, when it was too long to show whole. |
 | `computeTargets[].kind` | `"isolated"` \| `"shared"` \| `"host"` \| `"external"` | yes |  |
 | `computeTargets[].status` | `"available"` \| `"needs_host_access"` \| `"missing"` \| `"unassigned"` \| `"unchecked"` | yes |  |

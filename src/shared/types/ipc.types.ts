@@ -1193,7 +1193,7 @@ export interface ReviewComputeTarget {
   /** Built-in name, the name tools use for an external target, or the ID in the file when it did not resolve. */
   name: string
   nameFromFile?: true
-  /** Working directory the file registers on an external target. */
+  /** Working directory the file registers on an external target, without `.` and `..`. */
   folder?: string
   /** Length of the text from the file, when it was too long to show whole. */
   shortenedFrom?: number

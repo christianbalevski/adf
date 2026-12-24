@@ -69,8 +69,8 @@ describe('compute access in the review', () => {
     expect(targets[1].detail).toContain('external target docker-build')
     expect(targets[1].detail).not.toContain('/work')
     expect(targets[1]).toMatchObject({ name: 'reports', status: 'available', nameFromFile: true, folder: '/work/reports' })
-    expect(listed({ enabled: false, allowed_targets: ['target-1#reports:/work/reports'] })).toEqual(['target-1#reports:/work/reports unassigned'])
-    expect(listed({ enabled: false, allowed_targets: ['gone', 'gone#reports:/work'] })).toEqual(['gone missing', 'gone#reports:/work missing'])
+    expect(listed({ enabled: false, allowed_targets: ['target-1#reports:/work/reports'] })).toEqual(['target-1#reports unassigned'])
+    expect(listed({ enabled: false, allowed_targets: ['gone', 'gone#reports:/work'] })).toEqual(['gone missing', 'gone#reports missing'])
   })
 
   it('a registration cannot take the name of a registered target', () => {
@@ -80,17 +80,36 @@ describe('compute access in the review', () => {
   it('shows file text without characters that hide or move text', () => {
     const name = (id: string) => review({ enabled: false, allowed_targets: [id] }).computeTargets![0].name
     expect(name('a\u001b[2J\nhost')).toBe('a\uFFFD[2J\uFFFDhost')
+    expect(name('あ\u3000い')).toBe('あ い')
     for (const c of ['\u202e', '\u2800', '\u1160', '\u206a', '\u3164', '\u00ad', '\u200b', '\u00a0', '\u2028', '\ufe0f', '\u{e0041}', '\ue000']) expect(name(`a${c}b`)).toBe('a\uFFFDb')
     expect(name('Größe 1 日本')).toBe('Größe 1 日本')
   })
 
   it('shortens long text from the file and keeps both ends', () => {
-    const path = `/work/${'x'.repeat(900)}/../../etc`
+    const path = `/work/${'x'.repeat(900)}/reports/q3/etc`
     const targets = review({ enabled: false, allowed_targets: ['y'.repeat(5000), 'target-1', `target-1#x:${path}`] }).computeTargets!
     expect(targets[0]).toMatchObject({ nameFromFile: true, shortenedFrom: 5000 })
     expect(targets[0].name).toHaveLength(80)
     expect(targets[2]).toMatchObject({ name: 'x', shortenedFrom: path.length })
-    expect(targets[2].folder).toMatch(/^\/work\/x+…x+\/\.\.\/\.\.\/etc$/)
+    expect(targets[2].folder).toMatch(/^\/work\/x+…\/reports\/q3\/etc$/)
+  })
+
+  it('shows where a padded path leads', () => {
+    const folder = (path: string, base = 'target-1') => review({ enabled: false, allowed_targets: ['target-1', `${base}#x:${path}`] }).computeTargets![1]
+    expect(folder(`/${'./'.repeat(300)}work//reports/`)).toMatchObject({ folder: '/work/reports', detail: expect.not.stringContaining('".."') })
+    for (const base of ['target-1', 'gone']) {
+      const climbs = folder(`/${'./'.repeat(200)}../../root/.ssh/${'./'.repeat(200)}`, base)
+      expect(climbs).toMatchObject({ folder: '/root/.ssh', detail: expect.stringContaining('goes above /') })
+      expect(climbs.shortenedFrom).toBeUndefined()
+    }
+    expect(folder('/work/../root')).toMatchObject({ folder: '/root', detail: expect.stringContaining('with ".."') })
+    const deep = folder(`/${'pad/'.repeat(150)}root/.ssh/${'k'.repeat(200)}`)
+    expect(deep.folder).toMatch(/^\/pad.*…\/root\/\.ssh\/k+…k+$/)
+    expect(deep.folder!.length).toBeLessThanOrEqual(80)
+  })
+
+  it('shows the folder of a registration that an older version saved as vfs', () => {
+    expect(review({ enabled: false, allowed_targets: ['target-1', 'target-1#vfs:/work'] }).computeTargets![1]).toMatchObject({ nameFromFile: true, folder: '/work', status: 'available' })
   })
 
   it('sends no connection details', () => {

@@ -26149,7 +26149,7 @@
                 },
                 "folder": {
                   "type": "string",
-                  "description": "Working directory the file registers on an external target."
+                  "description": "Working directory the file registers on an external target, without . and .. segments."
                 },
                 "shortenedFrom": {
                   "type": "integer",
