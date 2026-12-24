@@ -1,6 +1,6 @@
 name: Windows Node and filesystem validation
 
-# The parity job exercises Electron's runtime. These focused Node tests cover
+# The studio-daemon job exercises Electron's runtime. These focused Node tests cover
 # native Windows SQLite sidecars, collisions, and file recovery directly.
 on:
   push:

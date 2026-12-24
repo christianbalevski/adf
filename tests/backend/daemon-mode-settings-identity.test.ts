@@ -1,7 +1,7 @@
 /**
  * Daemon-mode handlers of W3-B (tracker W3-B): providers, models,
  * subscription sign-in and identity, against a scripted daemon. What the
- * parity scenarios (tests/parity/settings, tests/parity/identity) cannot
+ * scenarios of the studio-daemon suite (tests/studio-daemon/settings, tests/studio-daemon/identity) cannot
  * reach on a fixture: the locked-envelope choices, "Copy app key", the
  * owner-status shapes of every daemon identity status, the ChatGPT relay,
  * and the secrets that must not cross into the renderer.
@@ -21,7 +21,7 @@ import { REVEAL_REFUSED_REASON } from '../../src/shared/constants/identity-revea
 import { registerDaemonModeHandlers, type DaemonModeHandle } from '../../src/main/backend/daemon-mode'
 import { readStudioOwnerPhrase } from '../../src/main/backend/studio-owner-phrase'
 import { LOCAL_PROOF_HEADER, mintLocalProof } from '../../src/main/daemon/local-access'
-import identityFixture from '../parity/harness/identity.fixture.json'
+import identityFixture from '../studio-daemon/harness/identity.fixture.json'
 
 const BASE = 'http://127.0.0.1:47391'
 const TOKEN = 'b'.repeat(43)

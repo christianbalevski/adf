@@ -1,7 +1,7 @@
 /**
  * A minimal `electron` stand-in for daemon-mode unit tests: records window
- * pushes, dialogs, notifications and menus. The parity harness has the
- * strict one (tests/parity/harness/electron-fake.ts); these tests need no
+ * pushes, dialogs, notifications and menus. The studio-daemon harness has the
+ * strict one (tests/studio-daemon/harness/electron-fake.ts); these tests need no
  * isolated environment.
  */
 export interface ElectronStub {

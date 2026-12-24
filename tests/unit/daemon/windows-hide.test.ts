@@ -27,16 +27,16 @@ const ALLOW = new Set([
   'scripts/install-mac-x64-deps.mjs:execFileSync("npm"',              // darwin x64 CI only
   "scripts/electron-smoke.mjs:spawn(binary, [...args, '--inspect=0']", // darwin only; launches the packaged GUI app
   'scripts/electron-smoke.mjs:spawn(binary, args',                     // darwin only; second launch of the packaged GUI app
-  // The parity fence refuses these before any process starts.
-  "tests/parity/harness.test.ts:esm.spawn('podman', ['ps'])",
-  "tests/parity/harness.test.ts:cjs.execFile(String.raw`C:\\Program Files\\RedHat\\Podman\\podman.exe`",
-  'tests/parity/harness.test.ts:esm.exec(String.raw`"C:\\Program Files\\RedHat\\Podman\\podman.exe" stop adf-mcp`)',
-  "tests/parity/harness.test.ts:esm.spawn('cmd', ['/c', 'podman stop adf-mcp'])",
-  "tests/parity/harness.test.ts:esm.spawn('sh', ['-c', 'cd /x && podman ps'])",
-  "tests/parity/harness.test.ts:esm.spawn('echo podman.exe', [], { shell: true })",
-  "tests/parity/harness.test.ts:esm.execSync('wsl -l')",
-  'tests/parity/fence-write-safety.test.ts:exec(`echo unsafe > ${state.settings}`)',
-  "tests/parity/fence-write-safety.test.ts:spawn('sh', ['-c', 'true'])",
+  // The test fence refuses these before any process starts.
+  "tests/studio-daemon/harness.test.ts:esm.spawn('podman', ['ps'])",
+  "tests/studio-daemon/harness.test.ts:cjs.execFile(String.raw`C:\\Program Files\\RedHat\\Podman\\podman.exe`",
+  'tests/studio-daemon/harness.test.ts:esm.exec(String.raw`"C:\\Program Files\\RedHat\\Podman\\podman.exe" stop adf-mcp`)',
+  "tests/studio-daemon/harness.test.ts:esm.spawn('cmd', ['/c', 'podman stop adf-mcp'])",
+  "tests/studio-daemon/harness.test.ts:esm.spawn('sh', ['-c', 'cd /x && podman ps'])",
+  "tests/studio-daemon/harness.test.ts:esm.spawn('echo podman.exe', [], { shell: true })",
+  "tests/studio-daemon/harness.test.ts:esm.execSync('wsl -l')",
+  'tests/studio-daemon/fence-write-safety.test.ts:exec(`echo unsafe > ${state.settings}`)',
+  "tests/studio-daemon/fence-write-safety.test.ts:spawn('sh', ['-c', 'true'])",
   // Probe source run inside the sandbox, which denies the spawn.
   "tests/unit/security/sandbox-host-permissions.test.ts:cp.execFileSync(process.execPath, ['-e', '1'])",
 ])

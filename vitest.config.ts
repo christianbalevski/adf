@@ -4,12 +4,12 @@ import { defineConfig, configDefaults } from 'vitest/config'
 // double-runs every suite and races port-binding integration tests.
 // skills/*/tests are node:test suites for the skill packages; they run in
 // the agent sandbox with its own dependencies (jszip, pdf-lib), not here.
-// PARITY_EXCLUDE=1 leaves out tests/parity: CI's full-suite jobs run under
-// Node, where the daemon side is skipped, and the daemon-parity job runs the
-// harness under Electron-as-Node with the daemon side required.
+// STUDIO_DAEMON_EXCLUDE=1 leaves out tests/studio-daemon: CI's full-suite jobs
+// have no daemon bundle, and the studio-daemon job runs that suite under
+// Electron-as-Node with the bundle required.
 const exclude = [
   ...configDefaults.exclude, '.claude/**', 'skills/*/tests/**',
-  ...(process.env.PARITY_EXCLUDE === '1' ? ['tests/parity/**'] : []),
+  ...(process.env.STUDIO_DAEMON_EXCLUDE === '1' ? ['tests/studio-daemon/**'] : []),
 ]
 
 export default defineConfig({
