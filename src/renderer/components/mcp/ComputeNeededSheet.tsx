@@ -14,7 +14,7 @@
  */
 import { useCallback, useEffect, useState } from 'react'
 import { Dialog } from '../common/Dialog'
-import { HOST_ACCESS_CONFIRM, MCP_ON_HOST_CONFIRM, useConfirm } from '../common/ConfirmDialog'
+import { HOST_ACCESS_CONFIRM, HostCommandLines, MCP_ON_HOST_CONFIRM, useConfirm } from '../common/ConfirmDialog'
 import { Button } from '../ui'
 import type { ComputeSetupResult } from '../../../shared/types/compute.types'
 import { computeSetupPlan, type ComputeSetupPlan } from './compute-setup-plan'
@@ -33,6 +33,8 @@ export interface ComputeNeededSheetProps {
   onResolved: () => void
   /** Save "these servers run on this computer". Resolves false when not saved. Absent: not offered. */
   runOnHost?: () => Promise<boolean>
+  /** What the agent's own servers among them run: a host approval is for exactly that. */
+  hostCommands?: string[]
   /** Save settings.compute.mcpOnHost (and Host access). Resolves false when not saved. Absent: not offered. */
   acceptMcpOnHost?: () => Promise<boolean>
   /** The runtime is another machine (a remote daemon): say so instead of "this computer". */
@@ -42,7 +44,7 @@ export interface ComputeNeededSheetProps {
 /** At most this many steps per click: install, machine init, machine start, and slack. */
 const MAX_STEPS = 5
 
-export function ComputeNeededSheet({ open, servers, api, onClose, onResolved, runOnHost, acceptMcpOnHost, remote }: ComputeNeededSheetProps) {
+export function ComputeNeededSheet({ open, servers, api, onClose, onResolved, runOnHost, hostCommands, acceptMcpOnHost, remote }: ComputeNeededSheetProps) {
   const [plan, setPlan] = useState<ComputeSetupPlan | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -96,6 +98,7 @@ export function ComputeNeededSheet({ open, servers, api, onClose, onResolved, ru
       body: (
         <>
           <p>{named} will run directly on {place} instead of in a container, with its files and network. Servers set up in Settings → MCP servers run on the host for every agent that uses them.</p>
+          {hostCommands && <HostCommandLines lines={hostCommands} />}
           <p className="mt-2">This turns on Host access if it is off. {HOST_ACCESS_CONFIRM.body}</p>
         </>
       ),

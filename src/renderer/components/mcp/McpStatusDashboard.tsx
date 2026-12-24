@@ -204,10 +204,10 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
         const idx = prev.findIndex((s) => s.name === event.name)
         if (idx >= 0) {
           const updated = [...prev]
-          updated[idx] = { ...updated[idx], status: event.status, error: event.error, toolCount: event.toolCount ?? updated[idx].toolCount }
+          updated[idx] = { ...updated[idx], status: event.status, error: event.error, hostDenied: event.hostDenied, toolCount: event.toolCount ?? updated[idx].toolCount }
           return updated
         }
-        return [...prev, { name: event.name, status: event.status, error: event.error, restartCount: 0, toolCount: event.toolCount ?? 0, logs: [] }]
+        return [...prev, { name: event.name, status: event.status, error: event.error, hostDenied: event.hostDenied, restartCount: 0, toolCount: event.toolCount ?? 0, logs: [] }]
       })
     })
     return () => { unsub?.() }
@@ -560,6 +560,9 @@ export function McpStatusDashboard({ mcpServers, onServersChanged, flushSave, ho
                 )}
 
                 {/* Error display */}
+                {state?.hostDenied && !state.error?.includes(state.hostDenied) && (
+                  <p className="px-4 pb-3 text-[10px] text-amber-700 dark:text-amber-400 break-words">Not on the host: {state.hostDenied}</p>
+                )}
                 {(state?.error || installError) && !reconnect && (
                   <div className="px-4 pb-3">
                     <p className="text-[10px] text-red-500">{state?.error || installError}</p>

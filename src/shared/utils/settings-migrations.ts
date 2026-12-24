@@ -10,10 +10,17 @@ import { repairPolicy, validatePolicy } from './compute-policy'
  * changed so callers can persist exactly those keys.
  */
 
+import { z } from 'zod'
 import { DEFAULT_BASE_PROMPT, DEFAULT_COMPACTION_PROMPT, DEFAULT_TOOL_PROMPTS, DEFAULT_DYNAMIC_PROMPTS, MIND_PROMPT_SECTION, SOUL_PROMPT_SECTION } from '../constants/adf-defaults'
 import { withBuiltInAdapterRegistrations } from '../constants/adapter-registry'
 import { DEFAULT_COMPUTE_SETTINGS } from '../constants/compute-defaults'
 import type { AdapterRegistration } from '../types/channel-adapter.types'
+import { mergeHostApprovals } from './mcp-host-approval'
+
+/** A compute write's `hostApprovals` (HostApprovalChange, by server name). */
+const HOST_APPROVAL_CHANGES = z.record(z.string(), z.object({
+  source: z.string().optional(), commands: z.record(z.string(), z.string()).optional(), ifApproved: z.literal(true).optional(),
+}).nullable())
 
 export interface SettingsMigrationResult {
   changed: boolean
@@ -140,7 +147,8 @@ export class InvalidSettingError extends Error {
  * Merge semantics for a settings set(): compute settings are updated from
  * several independent controls, so partial updates must merge into the
  * current value — an execution-target write cannot erase machine or
- * host-access settings (and vice versa). All other keys replace wholesale.
+ * host-access settings (and vice versa). Host approvals change only by name
+ * (mergeHostApprovals). All other keys replace wholesale.
  */
 export function mergeSettingsValue(current: unknown, key: string, value: unknown): unknown {
   if (key === 'compute' && value && typeof value === 'object' && !Array.isArray(value)) {
@@ -168,12 +176,14 @@ export function mergeSettingsValue(current: unknown, key: string, value: unknown
       if (error) throw new InvalidSettingError(error)
       value = { ...other, policy }
     }
-    return {
-      ...(current && typeof current === 'object' && !Array.isArray(current)
-        ? (current as Record<string, unknown>)
-        : {}),
-      ...(value as Record<string, unknown>),
-    }
+    const stored = current && typeof current === 'object' && !Array.isArray(current)
+      ? (current as Record<string, unknown>)
+      : {}
+    const { hostApprovals, hostApproved, hostApprovedSources: _sources, hostApprovedCommands: _commands, ...rest } = value as Record<string, unknown>
+    if (hostApprovals !== undefined && !HOST_APPROVAL_CHANGES.safeParse(hostApprovals).success) throw new InvalidSettingError('hostApprovals must map server names to an approval, or to null to revoke it.')
+    const { ignored, ...approvals } = mergeHostApprovals(stored, { hostApprovals, hostApproved })
+    if (ignored.length) console.warn(`[Settings] Not approved for the host: ${ignored.join(', ')}. The write came from a client with an older list; approve it again if it should run on the host.`)
+    return { ...stored, ...rest, ...approvals }
   }
   return value
 }

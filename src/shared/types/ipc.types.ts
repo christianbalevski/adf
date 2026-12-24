@@ -948,6 +948,7 @@ export interface McpServerStatusEvent {
   name: string
   status: import('./adf-v02.types').McpServerStatus
   error?: string
+  hostDenied?: string
   toolCount?: number
 }
 

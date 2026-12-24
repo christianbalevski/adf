@@ -66,6 +66,11 @@ export function useConfirm(): [React.ReactNode, (options: ConfirmOptions) => Pro
   return [<ConfirmDialog options={options} onAnswer={answer} />, confirm]
 }
 
+/** What a server runs (describeHostCommand), each piece on its own line and whole. Long text scrolls here, so it starts at its top. */
+export function HostCommandLines({ lines }: { lines: string[] }) {
+  return <ul tabIndex={0} className="mt-2 max-h-[40dvh] overflow-y-auto font-mono text-[12px]">{lines.map((line, i) => <li key={i} className="whitespace-pre-wrap break-all">{line}</li>)}</ul>
+}
+
 /** Turning on host access (Settings → Compute, and Allow on an MCP server's Runs on). */
 export const HOST_ACCESS_CONFIRM: ConfirmOptions = {
   title: 'Allow host access',

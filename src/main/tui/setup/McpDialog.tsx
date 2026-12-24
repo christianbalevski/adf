@@ -425,7 +425,7 @@ export function McpDialog({ overlay, close, width, height }: OverlayProps) {
                   <Text bold={current} color={current ? theme.color.accent : theme.color.text}>{truncate(s.name, 22).padEnd(23)}</Text>
                   <Text color={statusColor(live)}>{`${statusGlyph(live)} ${live?.status ?? 'not running'}`.padEnd(15)}</Text>
                   <Text color={theme.color.muted}>{`${live?.toolCount ?? s.available_tools?.length ?? 0} tools`.padEnd(10)}</Text>
-                  <Text color={theme.color.dim}>{runsOnText(s)}{live?.error ? `  ${live.error}` : ''}</Text>
+                  <Text color={theme.color.dim}>{runsOnText(s)}{live?.hostDenied ? ' (not allowed: enter shows why)' : ''}{live?.error ? `  ${live.error}` : ''}</Text>
                 </Text>
               )
             }}
@@ -641,6 +641,7 @@ export function McpDialog({ overlay, close, width, height }: OverlayProps) {
         <>
           <Text wrap="truncate-end"><Text color={theme.color.muted}>{'state   '}</Text><Text color={statusColor(live)}>{statusGlyph(live)} {live?.status ?? 'not running (starts with the agent; r connects it now)'}</Text>{live?.restartCount ? <Text color={theme.color.dim}>{`  ${live.restartCount} restarts`}</Text> : null}</Text>
           {live?.error ? <Text wrap="wrap" color={theme.color.error}>{'        '}{live.error}</Text> : null}
+          {live?.hostDenied && !live.error?.includes(live.hostDenied) ? <Text wrap="wrap" color={theme.color.warn}>{'        Not on the host: '}{live.hostDenied}</Text> : null}
           <Text wrap="truncate-end"><Text color={theme.color.muted}>{'source  '}</Text><Text>{source || '-'}</Text></Text>
           <Text wrap="truncate-end"><Text color={theme.color.muted}>{'runs on '}</Text><Text>{runsOnText(server)}</Text></Text>
           <Text wrap="truncate-end"><Text color={theme.color.muted}>{'tools   '}</Text><Text>{decls.length ? `${on} on / ${decls.length}` : `${live?.toolCount ?? 0}`}</Text><Text color={theme.color.dim}>{'  t turns them on and off'}</Text></Text>

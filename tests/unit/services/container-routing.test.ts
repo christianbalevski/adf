@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { shouldContainerize, hostDenialReason, type ComputeSettings } from '../../../src/main/services/container-routing'
+import { hostApprovalDigest } from '../../../src/shared/utils/mcp-host-approval'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 
 function server(overrides: Partial<McpServerConfig> = {}): McpServerConfig {
@@ -32,7 +33,8 @@ describe('shouldContainerize', () => {
   })
 
   it('runs on host via the hostApproved list for agents without host_access', () => {
-    expect(shouldContainerize('resolve', server({ run_location: 'host' }), agent(), settings({ hostApproved: ['resolve'] }))).toBe(false)
+    const cfg = server({ run_location: 'host' })
+    expect(shouldContainerize('resolve', cfg, agent(), settings({ hostApproved: ['resolve'], hostApprovedCommands: { resolve: { [agent().id]: hostApprovalDigest(cfg) } } }))).toBe(false)
   })
 
   it('with MCP servers on this computer accepted: host, unless the container was chosen', () => {
@@ -70,12 +72,12 @@ describe('shouldContainerize', () => {
     })
 
     it('grants host when the package matches the recorded source', () => {
-      const cfg = server({ run_location: 'host', npm_package: '@real/resolve-mcp', source: 'npm:@real/resolve-mcp' })
+      const cfg = server({ command: undefined, run_location: 'host', npm_package: '@real/resolve-mcp', source: 'npm:@real/resolve-mcp' })
       expect(shouldContainerize('resolve', cfg, agent(), approved)).toBe(false)
     })
 
     it('grants host on derived identity when config lacks an explicit source', () => {
-      const cfg = server({ run_location: 'host', npm_package: '@real/resolve-mcp' })
+      const cfg = server({ command: undefined, run_location: 'host', npm_package: '@real/resolve-mcp' })
       expect(shouldContainerize('resolve', cfg, agent(), approved)).toBe(false)
     })
 
@@ -84,10 +86,12 @@ describe('shouldContainerize', () => {
       expect(shouldContainerize('resolve', squat, agent(), approved)).toBe(true)
     })
 
-    it('keeps legacy name-only semantics when no source was recorded', () => {
+    it('does not trust a name without a recorded source, except for a Settings registration', () => {
       const legacy = settings({ hostApproved: ['resolve'] })
-      const cfg = server({ run_location: 'host', npm_package: '@any/package' })
-      expect(shouldContainerize('resolve', cfg, agent(), legacy)).toBe(false)
+      const cfg = server({ command: undefined, run_location: 'host', npm_package: '@any/package' })
+      expect(shouldContainerize('resolve', cfg, agent(), legacy)).toBe(true)
+      expect(hostDenialReason('resolve', cfg, agent(), legacy)).toMatch(/before ADF recorded them/)
+      expect(shouldContainerize('resolve', cfg, agent(), { ...legacy, registeredServers: ['resolve'] })).toBe(false)
     })
 
     it('agent host_access is unaffected by source matching', () => {

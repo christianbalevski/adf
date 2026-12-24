@@ -16,9 +16,10 @@ import { START_IN_STATES, MESSAGING_MODES, VISIBILITY_VALUES, LOG_LEVELS, CODE_E
 import type { AgentConfig as AgentConfigType, AdfProviderConfig, StartInState, ToolDeclaration, McpServerStatus, McpServerLogEntry, TriggerTypeV3, TriggerConfig, TriggerTarget, TriggerFilter, TriggersConfigV3, TriggerScopeV3, ServingApiRoute, WsConnectionConfig, UmbilicalTapConfig, CodeExecutionConfig, CodeExecutionPackage, MetaProtectionLevel, TableProtectionLevel, StreamBindingDeclaration, StreamBindTcpAllowRule, LoopConfig, ModelConfig } from '../../../shared/types/adf-v02.types'
 import { ReasoningLevelSelect, takesReasoningBudget } from './ReasoningLevelSelect'
 import { useProviderModels } from '../../hooks/useProviderModels'
-import { buildMcpServerConfigFromRegistration } from '../../../shared/utils/mcp-config'
-import { usedServerPlacement, allowHostPatch, allowHostTip, serverSourceIdentity, type McpLocation, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
-import { HOST_ACCESS_CONFIRM, useConfirm } from '../common/ConfirmDialog'
+import { buildMcpServerConfigFromRegistration, registrationSourceIdentity } from '../../../shared/utils/mcp-config'
+import { usedServerPlacement, allowHostPatch, allowHostTip, type McpLocation, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
+import { describeHostCommand, hostApprovalWrite } from '../../../shared/utils/mcp-host-approval'
+import { HOST_ACCESS_CONFIRM, HostCommandLines, useConfirm } from '../common/ConfirmDialog'
 import { writeSettings } from '../settings/settings-save'
 import { Dialog } from '../common/Dialog'
 import { ContextMenu, type ContextMenuItem } from '../common/ContextMenu'
@@ -749,6 +750,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
   // The runtime's host approvals: shown in each MCP server's Runs on, changed only by a confirmed Allow.
   const [runtimeHostApproved, setRuntimeHostApproved] = useState<string[]>([])
   const [runtimeHostApprovedSources, setRuntimeHostApprovedSources] = useState<Record<string, string>>({})
+  const [runtimeHostApprovedCommands, setRuntimeHostApprovedCommands] = useState<Record<string, Record<string, string>>>({})
   const [hostAllowError, setHostAllowError] = useState<string | null>(null)
   const [hostConfirmDialog, confirmHost] = useConfirm()
   const [loopConfirmDialog, confirmLoop] = useConfirm()
@@ -780,7 +782,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
   const [approvalUndo, setApprovalUndo] = useState<{ names: string[]; owner: string | null } | null>(null)
   const [toolFilter, setToolFilter] = useState('')
   /** Live MCP server states for the open agent (status, last error). */
-  const [mcpStates, setMcpStates] = useState<Record<string, { status: McpServerStatus; error?: string }>>({})
+  const [mcpStates, setMcpStates] = useState<Record<string, { status: McpServerStatus; error?: string; hostDenied?: string }>>({})
   const [mcpLogsFor, setMcpLogsFor] = useState<string | null>(null)
   const [mcpLogs, setMcpLogs] = useState<McpServerLogEntry[]>([])
 
@@ -821,6 +823,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
       setRuntimeMcpOnHost(s?.compute?.mcpOnHost === true)
       setRuntimeHostApproved((s?.compute?.hostApproved as string[] | undefined) ?? [])
       setRuntimeHostApprovedSources((s?.compute?.hostApprovedSources as Record<string, string> | undefined) ?? {})
+      setRuntimeHostApprovedCommands(s?.compute?.hostApprovedCommands ?? {})
       setExecutionTargets(s.compute?.executionTargets ?? [])
       setRuntimeDefaultProviderId((s?.defaultProviderId as string | undefined) || undefined)
     })
@@ -1117,12 +1120,12 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
     setMcpStates({})
     void Promise.resolve(openApi()?.getMcpServerStatus?.()).then((res) => {
       if (cancelled || !res?.servers) return
-      const next: Record<string, { status: McpServerStatus; error?: string }> = {}
-      for (const st of res.servers) next[st.name] = { status: st.status, error: st.error }
+      const next: typeof mcpStates = {}
+      for (const st of res.servers) next[st.name] = { status: st.status, error: st.error, hostDenied: st.hostDenied }
       setMcpStates(next)
     }).catch(() => { /* no runtime for this agent: no status to show */ })
     const unsub = openApi()?.onMcpServerStatusChanged?.((event) => {
-      setMcpStates((prev) => ({ ...prev, [event.name]: { status: event.status, error: event.error } }))
+      setMcpStates((prev) => ({ ...prev, [event.name]: { status: event.status, error: event.error, hostDenied: event.hostDenied } }))
     })
     return () => { cancelled = true; unsub?.() }
   }, [filePath, openRuntime])
@@ -2737,22 +2740,30 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
             {/* Per-server Runs on: the agent's choice AND the runtime's approval (mcp-host-placement.ts).
                 Clicking a location changes only this agent's config; Allow is the one way to the runtime's. */}
             {(local.mcp?.servers ?? []).length > 0 && (() => {
-              const runtimeApproval: RuntimeHostApproval = { isolatedWorkspace, hostAccessEnabled: runtimeHostEnabled, hostApproved: runtimeHostApproved, hostApprovedSources: runtimeHostApprovedSources, mcpOnHost: runtimeMcpOnHost }
+              const runtimeApproval: RuntimeHostApproval = { isolatedWorkspace, hostAccessEnabled: runtimeHostEnabled, hostApproved: runtimeHostApproved, hostApprovedSources: runtimeHostApprovedSources, hostApprovedCommands: runtimeHostApprovedCommands, mcpOnHost: runtimeMcpOnHost }
               const choices: McpLocation[] = [...(isolatedWorkspace ? ['Isolated' as const] : []), 'Shared', 'Host']
               const allowHost = async (server: NonNullable<typeof local.mcp>['servers'][number]) => {
                 const needsServer = !local.compute?.host_access
+                const registration = mcpRegistrations.find((r) => r.name === server.name)
                 const confirmed = await confirmHost({
                   ...HOST_ACCESS_CONFIRM,
-                  body: needsServer ? `${HOST_ACCESS_CONFIRM.body} ${server.name} is approved to run on the host for agents without host access.` : HOST_ACCESS_CONFIRM.body,
+                  body: !needsServer ? HOST_ACCESS_CONFIRM.body
+                    : registration ? `${HOST_ACCESS_CONFIRM.body} ${registration.name} is approved to run on the host for agents without host access.`
+                    : <>
+                      <p>{HOST_ACCESS_CONFIRM.body}</p>
+                      <p className="mt-2">This server is approved to run on the host in this agent, exactly as it is now. If that changes, it needs your approval again.</p>
+                      <HostCommandLines lines={[`Server: ${shownText(server.name)}`, ...describeHostCommand(server)]} />
+                    </>,
                 })
                 if (!confirmed) return
-                const patch = allowHostPatch(server.name, serverSourceIdentity(server), needsServer, runtimeApproval)
-                const outcome = await writeSettings({ compute: patch }, openApi())
+                const patch = allowHostPatch(server.name, registration ? registrationSourceIdentity(registration) : { agentId: local.id, entry: server }, needsServer, runtimeApproval)
+                const outcome = await writeSettings({ compute: hostApprovalWrite(runtimeApproval, patch) }, openApi())
                 if (!outcome.ok) { setHostAllowError(`Not saved: ${outcome.error}`); return }
                 setHostAllowError(null)
                 setRuntimeHostEnabled(true)
                 if (patch.hostApproved) setRuntimeHostApproved(patch.hostApproved)
                 if (patch.hostApprovedSources) setRuntimeHostApprovedSources(patch.hostApprovedSources)
+                if (patch.hostApprovedCommands) setRuntimeHostApprovedCommands(patch.hostApprovedCommands)
               }
 
               return (
@@ -2771,7 +2782,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                         <div key={s.name} className="flex items-center justify-between gap-2 py-1 px-2 rounded bg-neutral-100 dark:bg-neutral-900/50">
                           <span className="text-xs text-neutral-700 dark:text-neutral-300 font-mono">{s.name}</span>
                           <span className="flex items-center gap-1.5">
-                            {placement.gap && (
+                            {placement.gap && !(template && placement.setBy === 'agent') && (
                               <button
                                 type="button"
                                 className="rounded px-2 py-0.5 text-[11px] font-medium text-amber-700 hover:bg-amber-100 dark:text-amber-400 dark:hover:bg-amber-900/30"
@@ -2881,6 +2892,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
           const handleAddToRuntime = async (srv: typeof myServers[0]) => {
             try {
               const added = await addAgentServerToRuntime(openApi(), srv, {
+                agentId: local.id,
                 compute: local.compute,
                 isolatedWorkspace,
                 filePath,
@@ -3081,6 +3093,9 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                       </div>
                       {!template && liveFailed && live?.error && (
                         <p className="text-[10px] text-red-500 dark:text-red-400 break-words" role="alert">Error: {live.error}</p>
+                      )}
+                      {!template && live?.hostDenied && !live.error?.includes(live.hostDenied) && (
+                        <p className="text-[10px] text-amber-700 dark:text-amber-400 break-words">Not on the host: {live.hostDenied}</p>
                       )}
                       {!template && live?.status === 'needs_sign_in' && live.error && (
                         <p className="text-[10px] text-amber-700 dark:text-amber-400 break-words">{live.error}</p>

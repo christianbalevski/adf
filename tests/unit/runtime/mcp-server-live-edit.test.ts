@@ -14,6 +14,7 @@ import { loadNetworks } from '../../../src/main/services/agent-network'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
+import { hostApprovalDigest } from '../../../src/shared/utils/mcp-host-approval'
 import type { Tool } from '../../../src/main/tools/tool.interface'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 
@@ -47,7 +48,7 @@ require('readline').createInterface({ input: process.stdin }).on('line', line =>
 }).on('close', () => process.exit(0))
 `
 
-async function startAgent(entries: Array<(script: string) => McpServerConfig>, options: Record<string, unknown> = {}, compute?: AgentConfig['compute'], offline = false) {
+async function startAgent(entries: Array<(script: string, agentId: string) => McpServerConfig>, options: Record<string, unknown> = {}, compute?: AgentConfig['compute'], offline = false) {
   const dir = mkdtempSync(join(tmpdir(), 'adf-mcp-live-'))
   const script = join(dir, 'server.cjs')
   writeFileSync(script, SERVER)
@@ -58,7 +59,7 @@ async function startAgent(entries: Array<(script: string) => McpServerConfig>, o
     workspace.getDatabase().writeFile(NETWORK_FILE, Buffer.from('{"mode":"offline"}'), 'application/json', 'read_only')
     cleanups.push(() => loadNetworks({}))
   }
-  workspace.setAgentConfig({ ...workspace.getAgentConfig(), mcp: { servers: entries.map(entry => entry(script)) }, ...(compute ? { compute } : {}) } as AgentConfig)
+  workspace.setAgentConfig({ ...workspace.getAgentConfig(), mcp: { servers: entries.map(entry => entry(script, workspace.getAgentConfig().id)) }, ...(compute ? { compute } : {}) } as AgentConfig)
   const agent = await new AgentRuntimeBuilder(options as never)
     .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
   cleanups.push(async () => {
@@ -124,9 +125,14 @@ it('moved from this computer to a container that cannot start: the old process s
   const podman = new Proxy({ ensureRunning: async () => {}, findPodman: async () => null } as Record<string, unknown>, {
     get: (target, key) => key in target ? target[key as string] : () => undefined,
   })
-  const env = await startAgent([server('one', 'host', { run_location: 'host' })], {
+  const compute = { hostAccessEnabled: true, hostApproved: ['one'], hostApprovedCommands: { one: {} as Record<string, string> } }
+  const env = await startAgent([(script, agentId) => {
+    const entry = server('one', 'host', { run_location: 'host' })(script)
+    compute.hostApprovedCommands.one[agentId] = hostApprovalDigest(entry)
+    return entry
+  }], {
     podmanService: podman,
-    settings: { get: (key: string) => key === 'compute' ? { hostAccessEnabled: true, hostApproved: ['one'] } : undefined },
+    settings: { get: (key: string) => key === 'compute' ? compute : undefined },
   })
   expect(await env.who('one')).toBe('host')
   env.save(c => { c.mcp!.servers[0].run_location = 'shared' })
@@ -140,13 +146,18 @@ it('an offline template blocks shared, host and HTTP servers before connection e
   const podman = new Proxy({ ensureRunning } as Record<string, unknown>, {
     get: (target, key) => key in target ? target[key as string] : () => undefined,
   })
+  const compute = { hostAccessEnabled: true, mcpOnHost: true, hostApproved: ['one'], hostApprovedCommands: { one: {} as Record<string, string> } }
   const env = await startAgent([
-    server('one', 'host', { run_location: 'host' }),
+    (script, agentId) => {
+      const entry = server('one', 'host', { run_location: 'host' })(script)
+      compute.hostApprovedCommands.one[agentId] = hostApprovalDigest(entry)
+      return entry
+    },
     server('two', 'shared', { run_location: 'shared' }),
     () => ({ name: 'three', transport: 'http', url: 'https://example.org', source: 'manual' }),
   ], {
     podmanService: podman,
-    settings: { get: (key: string) => key === 'compute' ? { hostAccessEnabled: true, mcpOnHost: true, hostApproved: ['one'] } : undefined },
+    settings: { get: (key: string) => key === 'compute' ? compute : undefined },
   }, { enabled: false, host_access: true }, true)
   for (const name of ['one', 'two', 'three']) {
     expect(env.manager.getServerState(name)?.error).toContain('Network policy')

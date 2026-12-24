@@ -117,6 +117,37 @@ describe('FileSettingsStore compute merge', () => {
     expect(compute.executionTargets).toEqual([{ id: 'target-1' }])
   })
 
+  it('a write with a list read before a revoke does not approve the name again', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    seed({ compute: { hostAccessEnabled: true, hostApproved: ['a', 'b'], hostApprovedSources: { a: 'npm:a', b: 'npm:b' }, hostApprovedCommands: { a: { x: 'sha256:1' } } } })
+    const store = new FileSettingsStore(file)
+    const before = structuredClone(store.get('compute')) as Record<string, unknown>
+    store.set('compute', { hostApprovals: { a: null } })
+    const revoked = { hostApproved: ['b'], hostApprovedSources: { b: 'npm:b' }, hostApprovedCommands: {} }
+    expect(readDisk().compute).toMatchObject(revoked)
+    // The whole object, as an older client or a script writes it; through both routes.
+    store.set('compute', { ...before, machineCpus: 3 })
+    store.update({ compute: before })
+    expect(readDisk().compute).toMatchObject({ ...revoked, machineCpus: before.machineCpus })
+    // A list can still revoke.
+    store.set('compute', { hostApproved: [] })
+    expect(readDisk().compute).toMatchObject({ hostApproved: [], hostApprovedSources: {} })
+    // An explicit approval counts, an update of a revoked one does not, and neither key is stored.
+    store.set('compute', { hostApprovals: { a: { source: 'npm:a2', ifApproved: true }, c: { source: 'npm:c', commands: { x: 'sha256:2' } } } })
+    expect(readDisk().compute).toMatchObject({ hostApproved: ['c'], hostApprovedSources: { c: 'npm:c' }, hostApprovedCommands: { c: { x: 'sha256:2' } } })
+    expect(readDisk().compute).not.toHaveProperty('hostApprovals')
+    expect(() => store.set('compute', { hostApprovals: ['a'] })).toThrow('hostApprovals')
+  })
+
+  it('a host approval removed in the file is not written back', () => {
+    seed({ compute: { hostApproved: ['a', 'b'] } })
+    const store = new FileSettingsStore(file)
+    const disk = readDisk()
+    seed({ ...disk, compute: { ...(disk.compute as object), hostApproved: ['b'] } })
+    store.set('compute', { machineCpus: 3 })
+    expect(readDisk().compute).toMatchObject({ hostApproved: ['b'], machineCpus: 3 })
+  })
+
   it('update() applies the same merge semantics for compute', () => {
     seed({ compute: { hostAccessEnabled: true, executionTargets: [{ id: 'target-1' }] } })
     const store = new FileSettingsStore(file)
