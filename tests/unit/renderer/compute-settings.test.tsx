@@ -8,7 +8,7 @@ import { DEFAULT_AGENT_CONFIG } from '../../../src/shared/constants/adf-defaults
 import { POLICY_DEFAULTS, inheritsWorkspace } from '../../../src/shared/utils/compute-policy'
 import type { ComputeConfig } from '../../../src/shared/types/adf-v02.types'
 import type { ComputePolicy, ExecutionTarget } from '../../../src/shared/types/compute.types'
-import { mount, type HostNode, type Mounted } from './support/host-render'
+import { ELEMENT_METHODS, mount, type HostNode, type Mounted } from './support/host-render'
 
 ;(globalThis as { React?: typeof React }).React = React
 
@@ -248,7 +248,7 @@ describe('A setting that moves where agents run commands', () => {
     await forgetWeb()
     expect(names()).toEqual(['web', 'lab'])
     expect(mounted!.text()).toContain('Not saved: This would make the host the default of "ada".')
-    expect(mounted!.text()).toContain('"ada": from docker-web to host')
+    expect(mounted!.text()).toContain('"ada": from "web" (docker-web) to host')
     expect(mounted!.text()).not.toContain('"bob"')
   })
 
@@ -256,8 +256,8 @@ describe('A setting that moves where agents run commands', () => {
     agents = [uses('ada', noDefault('id-web', 'shared')), uses('eve', { ...noDefault('id-web', 'id-lab'), default_target: 'id-web' })]
     uncheckedAgents = 2
     await forgetWeb()
-    expect(mounted!.text()).toContain('"ada": from docker-web to shared')
-    expect(mounted!.text()).toContain('"eve": from docker-web to no target (they would fail)')
+    expect(mounted!.text()).toContain('"ada": from "web" (docker-web) to shared')
+    expect(mounted!.text()).toContain('"eve": from "web" (docker-web) to no target (they would fail)')
     expect(mounted!.text()).toContain('2 agents could not be checked')
     expect(setSettings).not.toHaveBeenCalled()
     // The page's own dialogs have a Cancel too. This one is mounted last.
@@ -266,15 +266,18 @@ describe('A setting that moves where agents run commands', () => {
     expect(mounted!.text()).toContain('Not saved: You canceled the change.')
     expect(names()).toEqual(['web', 'lab'])
     await click('Remove')
-    await click('Save')
+    expect(mounted!.text()).toContain('This removes "web" (docker-web). This changes where commands run')
+    await click('Remove target')
     expect(names()).toEqual(['lab'])
+    // Answered by the save that worked.
+    expect(mounted!.text()).not.toContain('Not saved')
   })
 
   it('asks before host access moves an agent to the host', async () => {
     agents = [uses('ada', noDefault('host', 'id-web'))]
     const saved = write({ hostAccessEnabled: true })
     await settle()
-    expect(mounted!.text()).toContain('"ada": from docker-web to host')
+    expect(mounted!.text()).toContain('"ada": from "web" (docker-web) to host')
     expect(stored.hostAccessEnabled).toBe(false)
     await click('Save')
     expect(await saved).toEqual({ ok: true })
@@ -296,7 +299,7 @@ describe('A setting that moves where agents run commands', () => {
     await settle()
     agents = [...agents, uses('eve', noDefault('host', 'id-lab'))]
     await click('Save')
-    expect(mounted!.text()).toContain('"eve": from docker-lab to host')
+    expect(mounted!.text()).toContain('"eve": from "lab" (docker-lab) to host')
     expect(setSettings).not.toHaveBeenCalled()
     stored.executionTargets = [endpoint('web')]
     await click('Save')
@@ -374,6 +377,13 @@ describe('The agent’s Compute form', () => {
     await change(checkbox('Private Podman container'), false)
     expect(onChange).not.toHaveBeenCalled()
     expect(textOf(mounted!.root)).toContain('Choose it under Default environment first')
+    // The panel is long: each refusal scrolls into view, the second one too.
+    const scrolled = vi.spyOn(ELEMENT_METHODS, 'scrollIntoView')
+    for (const times of [1, 2]) {
+      await change(checkbox('Private Podman container'), false)
+      expect(scrolled).toHaveBeenCalledTimes(times)
+    }
+    scrolled.mockRestore()
   })
 
   it('a default the owner picks is saved without a second question', async () => {

@@ -7,6 +7,10 @@ import type { DaemonClient } from '../../api/client'
 import { formatAgo, formatClock } from '../../ui/text'
 import { blank, heading, plain, valueLines, type Line, type Tone } from './format'
 import { alwaysBlocked } from '../chat/approvals'
+import * as approvalTextNs from '../../../../shared/utils/approval-text'
+import { cjs } from '../../interop'
+
+const { approvalQuestion } = cjs(approvalTextNs)
 
 export const TASK_FILTERS = ['pending', 'active', 'all'] as const
 export type TaskFilter = typeof TASK_FILTERS[number]
@@ -126,10 +130,10 @@ export function taskDetailLines(task: TaskListEntry, now = Date.now()): Line[] {
   out.push(row(task.status === 'pending' || task.status === 'pending_approval' || task.status === 'running' ? 'updated' : 'finished', when(task.completed_at, now)))
   if (task.requires_authorization) out.push(row('authorized', 'required: only authorized code may resolve it', 'warn'))
   if (task.executor_managed) out.push(row('executor', 'a loop is waiting on this call', 'muted'))
-  const meta = parseMaybeJson(task.approval_meta) as { reason?: string; description?: string; protection?: { kind?: string; target?: string; level?: string; description?: string } } | undefined
-  if (meta && typeof meta === 'object') {
-    const p = meta.protection
-    out.push(row('approval', meta.reason === 'protection' && p ? `protection override: ${p.description || `${p.kind ?? ''} ${p.target ?? ''} (${p.level ?? ''})`.trim()}` : meta.reason === 'restricted' ? 'restricted tool (needs your approval)' + (meta.description ? ': ' + meta.description : '') : String(meta.reason ?? '-')))
+  if (task.approval_meta) {
+    const { reason, text } = approvalQuestion(task.approval_meta)
+    const why = reason === 'protection' ? 'protection override' : reason === 'restricted' ? 'restricted tool (needs your approval)' : reason ?? '-'
+    out.push(row('approval', text ? `${why}: ${text}` : why))
   }
   if (task.status === 'pending_approval') {
     const blocked = alwaysBlocked(task)

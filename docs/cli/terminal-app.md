@@ -175,11 +175,13 @@ of the loop that asked, and as `!n` in the header, sidebar and Fleet.
 
 `/approve [all|always]` and `/reject [feedback]` do the same from the prompt.
 `/approve all` lists the restricted calls with their targets and folders, asks
-once, and approves only the calls it listed.
+once, and approves only the calls it listed. Protection overrides, and calls
+that an older daemon does not describe, are left out: approve them one by one.
 When the agent asks you a question, the card shows it and what you type next
 is sent as the answer. Inspect › Tasks (`/tasks`) lists every pending and
 past approval. One-shot: `adf tasks`, `adf approve`, `adf deny`, `adf asks`,
-`adf answer`.
+`adf answer`. In a terminal, `adf approve` shows the call and asks before it
+approves; `--yes` skips the question.
 
 ### Interrupt vs stop
 

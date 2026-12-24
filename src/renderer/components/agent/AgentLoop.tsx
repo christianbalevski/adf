@@ -52,6 +52,7 @@ import { AskCard, type AskDraft } from './AskForm'
 import { askQuestions, type AskAnswer, type AskQuestion } from '../../../shared/utils/ask-form'
 import { ApprovalReviewDialog, type ReviewCall } from './ApprovalReviewDialog'
 import { submitOwnerCommand } from '../../utils/owner-command-submit'
+import { approvalText } from '../../../shared/utils/approval-text'
 import { parseAuthorizeToken } from '../../../shared/utils/agent-commands'
 import { OwnerCommandRow } from './OwnerCommandRow'
 import { SlashCommandPalette } from './SlashCommandPalette'
@@ -453,9 +454,10 @@ const LogEntryRow = memo(({
   const shellCommand = toolName === 'adf_shell'
     ? formatShellCommand(toolInputRecord?.command as string | undefined)
     : ''
-  // Protection/lock approvals carry a plain-English consequence — prefer it as
-  // the row title so the human reads WHAT they are approving, not the tool name.
-  const approvalDescription = pendingApprovalMeta?.protection?.description
+  // The question stands in full above the approval controls. A row without
+  // them has it as its title, which is one line.
+  const question = approvalText(pendingApprovalMeta)
+  const approvalDescription = pendingApprovalRequestId && onApprovalRespond ? undefined : question
   const toolSummary = approvalDescription || toolReason || shellCommand || summarizeToolInput(toolInput)
   // Only shown alongside a reason — the no-reason fallback already surfaces the input.
   const toolTarget = !approvalDescription && toolReason ? getToolTarget(toolName, toolInputRecord) : ''
@@ -669,8 +671,8 @@ const LogEntryRow = memo(({
             )}
             {pendingApprovalRequestId && onApprovalRespond && (
               <div className="border-t border-[color:var(--adf-ui-warning)]/15 px-1 pb-1 pt-1">
-                {pendingApprovalMeta?.description && (
-                  <div className="px-0.5 pb-1 text-[11px] leading-4 text-[var(--adf-ui-text)] [overflow-wrap:anywhere]">{pendingApprovalMeta.description}</div>
+                {question && (
+                  <div className="px-0.5 pb-1 text-[11px] leading-4 text-[var(--adf-ui-text)] [overflow-wrap:anywhere]">{question}</div>
                 )}
                 <div className="flex min-w-0 items-center justify-between gap-2">
                   <span className="flex min-w-0 items-center gap-1.5 text-[10px] font-medium text-[var(--adf-ui-warning)]">
@@ -2734,7 +2736,7 @@ function LoopStream({ loop }: { loop: string }) {
               imageUrl: result.metadata?.imageUrl as string | undefined,
             } : null}
             awaitingApproval={!!modalApprovalRequestId}
-            approvalTitle={modalApproval?.description ?? modalApproval?.protection?.description}
+            approvalTitle={approvalText(modalApproval)}
             overrideOutcome={call?.metadata?.overrideOutcome as 'approved' | 'denied' | 'completed' | undefined}
             durationMs={callDurationMs}
             startedAt={call?.timestamp}

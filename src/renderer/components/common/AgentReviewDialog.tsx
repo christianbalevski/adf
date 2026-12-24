@@ -9,7 +9,7 @@ import { migrateOpenTabs } from '../../utils/editor-tab-persistence'
 import { OrbitalAvatar, useAgentAvatarMode } from '../orbital/OrbitalAvatar'
 import { agentAvatarEmoji } from '../orbital/agent-avatar'
 import type { AgentConfigSummary, ProviderKeyStatus, ReviewIdentitySummary } from '../../../shared/types/ipc.types'
-import { mcpServerNote, mcpServerPlace } from '../../../shared/utils/review-mcp'
+import { hostCommands, mcpServerNote, mcpServerPlace } from '../../../shared/utils/review-mcp'
 import { shownSummary, shownText } from '../../../shared/utils/review-text'
 import { Button, Select, TextInput } from '../ui'
 import { appProviderLabel } from '../agent/AgentProviders'
@@ -141,6 +141,8 @@ export function ReviewContent({ summary: raw }: { summary: AgentConfigSummary })
   const mcpSummary = summary.mcpServers.length > 0
     ? summary.mcpServers.map((s) => `${s.name} (${mcpServerNote(s)})`).join(', ')
     : ''
+
+  const commands = hostCommands(summary)
 
   // Triggers summary
   const activeTriggers = summary.triggers.filter((t) => t.enabled)
@@ -295,6 +297,14 @@ export function ReviewContent({ summary: raw }: { summary: AgentConfigSummary })
         <div className="rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-canvas)] px-3 py-1">
           <CapabilityRow label="Tools" value={toolsSummary} amber={notableTools.length > 0} />
           <CapabilityRow label="MCP" value={mcpSummary} amber={summary.mcpServers.some((s) => mcpServerPlace(s) === 'host')} />
+          {commands.length > 0 && (
+            <div className="py-1.5 text-[11px] break-words text-amber-700 dark:text-amber-400">
+              Programs of this file on this computer:
+              <ul className="mt-1 space-y-1 pl-3">
+                {commands.map((c, i) => <li key={i}>{c.label}: <FileText text={c.text} shortenedFrom={c.shortenedFrom} /></li>)}
+              </ul>
+            </div>
+          )}
           <CapabilityRow label="Triggers" value={triggersSummary} />
           {summary.codeExecution && <CapabilityRow label="Code" value="Code execution enabled" amber />}
           <CapabilityRow label="Messaging" value={messagingSummary} />

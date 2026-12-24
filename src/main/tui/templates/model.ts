@@ -14,7 +14,7 @@ import type { Line, Segment } from '../views/inspect/format'
 
 const { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, routesHost } = cjs(computePolicyNs)
 const { activeTargetIds } = cjs(computeTargetsNs)
-const { mcpServerNote, mcpServerPlace } = cjs(reviewMcpNs)
+const { hostCommands, mcpServerNote, mcpServerPlace } = cjs(reviewMcpNs)
 const { cleanText, shownList, shownProse, shownSummary, shownText } = cjs(reviewTextNs)
 
 // The wire types of the /templates routes live with the shared daemon client.
@@ -134,6 +134,11 @@ export function computeTargetText(target: ReviewComputeTarget): string[] {
     `${target.nameFromFile ? JSON.stringify(target.name) : target.name}: ${target.detail}${target.folder === undefined ? note : ''}`,
     ...(target.folder === undefined ? [] : [`  folder in the file: ${JSON.stringify(target.folder)}${note}`]),
   ]
+}
+
+/** What the file starts on this computer, one line each. The command is quoted, as in computeTargetText. */
+export function hostCommandTexts(summary: AgentConfigSummary): string[] {
+  return hostCommands(summary).map(c => `${c.label}: ${JSON.stringify(c.text)}${c.shortenedFrom ? ` (shortened, ${c.shortenedFrom} characters)` : ''}`)
 }
 
 // --- detail -----------------------------------------------------------------
@@ -257,6 +262,9 @@ export function reviewLines(raw: AgentConfigSummary, width: number): Line[] {
   const notable = enabledTools.filter(t => t.notable)
   cap('Tools', notable.length ? `${enabledTools.length} enabled: ${notable.map(t => t.name).join(', ')}` : `${enabledTools.length} enabled`, notable.length > 0)
   cap('MCP', summary.mcpServers.map(s => `${s.name} (${mcpServerNote(s)})`).join(', '), summary.mcpServers.some(s => mcpServerPlace(s) === 'host'))
+  const commands = hostCommandTexts(summary)
+  if (commands.length) lines.push([seg('! Programs of this file on this computer:', 'warn')])
+  commands.flatMap(text => wrap(text, w - 4)).forEach(l => lines.push([seg(`    ${l}`, 'warn')]))
   cap('Triggers', summary.triggers.filter(t => t.enabled).map(t => t.type).join(', '))
   if (summary.codeExecution) cap('Code', 'Code execution enabled', true)
   cap('Messaging', summary.messaging.mode)

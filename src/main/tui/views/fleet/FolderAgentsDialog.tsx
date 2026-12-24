@@ -16,7 +16,7 @@ import type { FolderAgent, ReviewInfo } from '../../api/types'
 import type { OverlayProps } from '../types'
 import { folderAgentLabel, folderAgentNextStep, folderAgentsSummary, loadFolderAgent, type FolderOverlayProps } from './folders'
 import { openChat } from './ops'
-import { computeTargetText } from '../../templates/model'
+import { computeTargetText, hostCommandTexts } from '../../templates/model'
 import { cjs } from '../../interop'
 import * as reviewMcpNs from '../../../../shared/utils/review-mcp'
 import * as reviewTextNs from '../../../../shared/utils/review-text'
@@ -54,6 +54,7 @@ export function reviewLines(info: ReviewInfo): string[] {
   if (notable.length) lines.push(`Powerful tools on: ${notable.join(', ')}`)
   if (s.codeExecution) lines.push('Runs code (sys_code / lambdas)')
   if (s.mcpServers.length) lines.push(`MCP servers: ${s.mcpServers.map(m => `${m.npmPackage || m.pypiPackage || m.name} (${mcpServerNote(m)})`).join(', ')}`)
+  lines.push(...hostCommandTexts(s).map(text => `Program on this computer: ${text}`))
   if (s.network.adapters.length) lines.push(`Channels: ${s.network.adapters.join(', ')}`)
   if (s.network.serving) lines.push(`Serves ${s.network.serving.routeCount} API route${s.network.serving.routeCount === 1 ? '' : 's'}`)
   if (s.network.wsConnections.length) lines.push(`WebSocket connections: ${s.network.wsConnections.map(w => w.url).join(', ')}`)

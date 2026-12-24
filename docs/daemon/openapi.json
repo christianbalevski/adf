@@ -26207,9 +26207,32 @@
           },
           "mcpServers": {
             "type": "array",
+            "description": "command is the program and arguments of a server that the file starts on this computer: raw text from the file, clean it before showing it.",
             "items": {
               "type": "object",
               "additionalProperties": true
+            }
+          },
+          "hostBindings": {
+            "type": "array",
+            "description": "Stream bindings of the file that start a program on this computer. Absent when there is none. Raw text from the file.",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "command"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "command": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
             }
           },
           "triggers": {

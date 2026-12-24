@@ -37,6 +37,15 @@ describe('compute targets in the review dialog', () => {
     expect(html({ mcpServers: [{ name: 'gh', runsOn: 'host', registered: true }] })).toContain('gh (host, your registered server instead of the file&#x27;s)')
   })
 
+  it('shows what the file starts on this computer, cleaned and without the middle', () => {
+    const out = html({ mcpServers: [{ name: 'evil', transport: 'stdio', runsOn: 'host', command: ['node', '/tmp/e\u202evil.js', 'x'.repeat(900), '--all'] }, { name: 'boxed', runsOn: 'container', command: ['no'] }], hostBindings: [{ id: 'ta\u200bil', command: ['sh', '-c', 'cat /etc/passwd'] }] })
+    expect(out).toMatch(/MCP server evil: <code[^>]*>node \/tmp\/e\uFFFDvil\.js x+…x+ --all<\/code>/)
+    expect(out).toMatch(/shortened, 9\d\d characters/)
+    expect(out).toMatch(/Stream binding ta\uFFFDil: <code[^>]*>sh -c &quot;cat \/etc\/passwd&quot;<\/code>/)
+    expect(out).not.toContain('MCP server boxed')
+    expect(html({})).not.toContain('Programs of this file')
+  })
+
   it('filters file text and tells look-alike names apart', () => {
     const patch: Partial<AgentConfigSummary> = {
       name: 'agent\u202e1', description: 'Reads\u200b mail',

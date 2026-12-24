@@ -686,6 +686,14 @@ Example 200 (`application/json`):
     "mcpServers": [
       {}
     ],
+    "hostBindings": [
+      {
+        "id": "string",
+        "command": [
+          "string"
+        ]
+      }
+    ],
     "triggers": [
       {
         "type": "string",
@@ -854,6 +862,14 @@ Example 200 (`application/json`):
     ],
     "mcpServers": [
       {}
+    ],
+    "hostBindings": [
+      {
+        "id": "string",
+        "command": [
+          "string"
+        ]
+      }
     ],
     "triggers": [
       {
@@ -10343,6 +10359,14 @@ Example 200 (`application/json`):
     ],
     "mcpServers": [
       {}
+    ],
+    "hostBindings": [
+      {
+        "id": "string",
+        "command": [
+          "string"
+        ]
+      }
     ],
     "triggers": [
       {
@@ -21763,7 +21787,10 @@ What the agent can do, as the review dialog shows it (Studio's AgentConfigSummar
 | `tools[].name` | string | yes |  |
 | `tools[].enabled` | boolean | yes |  |
 | `tools[].notable` | boolean | yes |  |
-| `mcpServers` | object[] | yes |  |
+| `mcpServers` | object[] | yes | command is the program and arguments of a server that the file starts on this computer: raw text from the file, clean it before showing it. |
+| `hostBindings` | object[] |  | Stream bindings of the file that start a program on this computer. Absent when there is none. Raw text from the file. |
+| `hostBindings[].id` | string | yes |  |
+| `hostBindings[].command` | string[] | yes |  |
 | `triggers` | object[] | yes |  |
 | `triggers[].type` | string | yes |  |
 | `triggers[].enabled` | boolean | yes |  |

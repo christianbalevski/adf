@@ -1192,7 +1192,21 @@ describe('owner grants and self-managed compute', () => {
 
     it('names every target, the host first, wherever the agent put it', async () => {
       expect((await ask([...ids, 'shared', 'host'])).protection?.description)
-        .toBe(`Grant access to compute targets "host" (commands and file transfers on the runtime host), "shared", ${ids.map(id => `"ssh-${id}" (remote server "${id}")`).join(', ')}`)
+        .toBe(`Grant access to compute targets "host" (commands and file transfers on the runtime host), "shared", ${ids.map(id => `remote server "${id}" (ssh-${id})`).join(', ')}`)
+    })
+
+    it('names the endpoint, the name and the full folder of a working directory, after everything else', async () => {
+      const box: ExecutionTarget = { id: 'ext-long-1', name: 'Build Box', alias: 'podman-build-box', engine: 'podman', kind: 'local-container', containerRef: 'b', workdir: '/w' }
+      const CHOSEN = 'Chosen by the agent: the name "safe-shared" for the folder "/etc" on local container "Build Box" (podman-build-box)'
+      const append = async (compute: object, value: string, locked_fields: string[] = []) =>
+        (await toolWith(box).execute({ path: 'compute.allowed_targets', action: 'append', value }, mockWorkspace(makeConfig({ compute: compute as AgentConfig['compute'], locked_fields })))).protection?.description
+      expect(await append({ enabled: true, allowed_targets: ['isolated'] }, 'ext-long-1#safe-shared:/etc'))
+        .toBe('Grant access to compute target local container "Build Box" (podman-build-box). ' + CHOSEN)
+      const folder = '/' + 'a'.repeat(1000)
+      expect(await append({ enabled: true, allowed_targets: ['isolated'] }, 'ext-long-1#x:' + folder)).toContain(`the folder "${folder}" on`)
+      // Not a grant of its own, but the owner who approves the lock sees where it leads.
+      expect(await append({ enabled: true, allowed_targets: ['isolated', 'ext-long-1'] }, 'ext-long-1#safe-shared:/etc', ['compute']))
+        .toBe('Add "ext-long-1#safe-shared:/etc" to "compute.allowed_targets" — changing a locked setting. ' + CHOSEN)
     })
 
     it('is not asked when IDs without an endpoint surround a real one', async () => {
@@ -1224,7 +1238,7 @@ describe('owner grants and self-managed compute', () => {
       const old = { _protection_override: web.protection!.request }
       expect(old._protection_override).toEqual(expect.any(String))
       const asked = await run(toolWith('web', 'later'), old)
-      expect(asked.protection?.description).toBe('What this gives changed after the last question. Grant access to compute targets "ssh-web" (remote server "web"), "ssh-later" (remote server "later")')
+      expect(asked.protection?.description).toBe('What this gives changed after the last question. Grant access to compute targets remote server "web" (ssh-web), remote server "later" (ssh-later)')
       expect(config.compute?.allowed_targets).toEqual(['isolated'])
       expect((await run(toolWith('web', 'later'), { _protection_override: asked.protection!.request })).isError).toBe(false)
       expect(config.compute?.allowed_targets).toEqual(['isolated', 'web', 'later'])
@@ -1251,7 +1265,7 @@ describe('owner grants and self-managed compute', () => {
       const input = { path: 'compute.allowed_targets', action: 'append', value: 'web' }
       expect((await toolWith().execute(input, mockWorkspace(config))).protection).toBeUndefined()
       const asked = await toolWith('web').execute({ ...input, _protection_override: true }, mockWorkspace(config))
-      expect(asked.protection?.description).toContain('changing a locked setting; Grant access to compute target "ssh-web"')
+      expect(asked.protection?.description).toContain('Grant access to compute target remote server "web" (ssh-web); Add "web" to "compute.allowed_targets" — changing a locked setting')
       expect(config.compute?.allowed_targets).toEqual(['isolated'])
       expect((await toolWith('web').execute({ ...input, _protection_override: asked.protection!.request }, mockWorkspace(config))).isError).toBe(false)
     })
@@ -1346,8 +1360,17 @@ describe('owner grants and self-managed compute', () => {
 
     it('is named in the question about a lock, which grants both', async () => {
       const asked = await change(mcpOnly, append('host'), ['compute']).execute()
-      expect(asked.protection?.description).toBe('Add to "compute.allowed_targets" — changing a locked setting; '
-        + 'Grant access to compute target "host" (commands and file transfers on the runtime host)')
+      expect(asked.protection?.description).toBe('Grant access to compute target "host" (commands and file transfers on the runtime host); '
+        + 'Add "host" to "compute.allowed_targets" — changing a locked setting')
+    })
+
+    it('comes before a long locked value, which is cleaned and shortened', async () => {
+      const value = { enabled: true, packages: { pip: ['p\u202Eip', 'x'.repeat(3000)] }, host_access: true, allowed_targets: ['isolated', 'host'] }
+      const { protection } = await change({ enabled: true, allowed_targets: ['isolated'] }, { path: 'compute', value }, ['compute']).execute()
+      expect(protection?.description).toMatch(/^Allow commands and MCP servers on the runtime host; Set "compute" to "\{\\"enabled\\":true.*changing a locked setting$/)
+      expect(protection!.description!.length).toBeLessThan(400)
+      expect(protection!.description).toContain('characters')
+      expect(protection!.description).not.toContain('\u202E')
     })
   })
 

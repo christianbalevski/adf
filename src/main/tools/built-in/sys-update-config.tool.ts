@@ -121,6 +121,11 @@ function ownerGrants(before: ComputeConfig | undefined, after: ComputeConfig | u
   // Nobody can judge an ID without an endpoint, and one that gets an endpoint later would be a grant already.
   const unknown = granted.filter(({ id, endpoint }) => !endpoint && !BUILT_IN_ORDER.includes(id)).map(({ id }) => id)
   if (unknown.length > 0) return { grants: [], refused: notRegistered(unknown) }
+  const chosen = [...new Set(reachableTargets(after))].flatMap(id => {
+    const registration = had.has(id) ? undefined : targetRegistration(id)
+    const endpoint = registration && registered.find(e => e.target.id === registration.base)
+    return endpoint ? [`the name ${quoted(registration.alias)} for the folder ${quoted(registration.workdir)} on ${describePlace(endpoint)}`] : []
+  }).join(', ')
   // Outside a private workspace, MCP servers can run on the host (mcpOnHost).
   const policy = activePolicy()
   const leaves = privateWorkspace(before, policy) && !privateWorkspace(after, policy)
@@ -129,16 +134,18 @@ function ownerGrants(before: ComputeConfig | undefined, after: ComputeConfig | u
     host && { target: 'compute.host_access', message: 'Only the owner can grant host access.',
       description: 'Allow commands and MCP servers on the runtime host' },
     added.length > 0 && { target: 'compute.allowed_targets', message: 'Only the owner can add a target, in Agent > Compute or by approving this call.',
-      description: describeTargets(added, [...new Set(granted.flatMap(({ endpoint }) => endpoint ?? []))]) },
+      description: describeTargets(granted) },
     leaves && { target: 'compute.enabled', message: 'Only the owner can move this agent out of its private workspace. Set compute.enabled to true to keep it.',
       description: 'Leave the private workspace. MCP servers move to the shared container, or to the runtime host if its settings allow' },
   ].filter(grant => !!grant)
-  if (grants.length === 0) return { grants }
-  return { grants, request: createHash('sha256').update(JSON.stringify([grants, granted])).digest('hex') }
+  if (grants.length === 0) return { grants, chosen }
+  return { grants, chosen, request: createHash('sha256').update(JSON.stringify([grants, granted])).digest('hex') }
 }
 
 interface OwnerGrants {
   grants: Array<{ target: string; message: string; description: string }>
+  /** Names and folders the agent gives to targets, with the endpoint of each. */
+  chosen?: string
   /** Exactly these grants, with the endpoints as they are now: what a yes is for. */
   request?: string
   /** The change names something the owner cannot grant. Nobody is asked. */
@@ -153,11 +160,31 @@ function notRegistered(ids: string[]): string {
     + "Use 'isolated', 'shared', 'host' or the ID of an endpoint your principal registered in Settings > Compute."
 }
 
-/** Names every target. The host comes first: nothing the agent adds can push it out of sight. */
-function describeTargets(added: string[], endpoints: Array<{ alias: string; target: ExecutionTarget }>): string {
+/** A value the agent chose, for a question: as JSON when that is short and clear, else quoted and shortened. */
+function shownValue(value: unknown): string {
+  if (typeof value === 'string') return quotedShort(value)
+  const json = JSON.stringify(value) ?? String(value)
+  return json.length <= 160 && quoted(json) === JSON.stringify(json) ? json : quotedShort(json)
+}
+
+/** The question: every grant, then the lock, then what the agent wrote, which cannot push the rest out of sight. */
+function grantQuestion({ grants, chosen }: OwnerGrants, lock?: string | null): string {
+  return [...grants.map(g => g.description), ...(lock ? [lock] : [])].join('; ')
+    + (chosen ? `. Chosen by the agent: ${chosen}` : '')
+}
+
+interface Endpoint { alias: string; target: ExecutionTarget }
+/** The owner's name first, then the one agents use. */
+const describePlace = ({ alias, target }: Endpoint) => `${describeEndpoint(target)} (${alias})`
+
+/**
+ * Names every target, the host first. A folder does not limit what the agent
+ * can reach, so it is granted as its endpoint.
+ */
+function describeTargets(granted: Array<{ id: string; endpoint?: Endpoint }>): string {
   const names = [
-    ...BUILT_IN_ORDER.filter(id => added.includes(id)).map(id => quoted(id) + (id === 'host' ? ' (commands and file transfers on the runtime host)' : '')),
-    ...endpoints.map(({ alias, target }) => `${quoted(alias)} (${describeEndpoint(target)})`),
+    ...BUILT_IN_ORDER.filter(id => granted.some(g => g.id === id)).map(id => quoted(id) + (id === 'host' ? ' (commands and file transfers on the runtime host)' : '')),
+    ...new Set(granted.flatMap(({ endpoint }) => endpoint ? [describePlace(endpoint)] : [])),
   ]
   return `Grant access to compute target${names.length > 1 ? 's' : ''} ${names.join(', ')}`
 }
@@ -353,10 +380,10 @@ export class SysUpdateConfigTool implements Tool {
       if (lockViolation && !isAuthorized && !isOverride) {
         const after = cloneConfig(config)
         // One approval covers the lock and the grant, so it names both.
-        const { grants, request, refused }: OwnerGrants = segments[0] === 'compute' && !this.applyChange(after, resolved, value, action, index, true)
+        const given: OwnerGrants = segments[0] === 'compute' && !this.applyChange(after, resolved, value, action, index, true)
           ? ownerGrants(config.compute, after.compute, this.registeredEndpoints()) : { grants: [] }
-        if (refused) return this.err(refused)
-        return this.errProtected(lockViolation, [this.lockDescription(path, value, action), ...grants.map(g => g.description)].join('; '), request)
+        if (given.refused) return this.err(given.refused)
+        return this.errProtected(lockViolation, grantQuestion(given, this.lockDescription(path, value, action)), given.request)
       }
 
       // Field-specific validation (uses original path for pattern matching)
@@ -390,7 +417,8 @@ export class SysUpdateConfigTool implements Tool {
       }
 
       if (segments[0] === 'compute') {
-        const { grants, request, refused } = ownerGrants(snapshot.compute, config.compute, this.registeredEndpoints())
+        const given = ownerGrants(snapshot.compute, config.compute, this.registeredEndpoints())
+        const { grants, request, refused } = given
         if (refused) {
           restoreConfig(config, snapshot)
           return this.err(refused)
@@ -403,7 +431,7 @@ export class SysUpdateConfigTool implements Tool {
             // On purpose also for authorized code: only a person gives an agent more places to run in.
             if (isAuthorized) lockViolation.message += ' Authorized code cannot do this, and nobody was asked. Make this sys_update_config call yourself, outside code: then the owner is asked.'
             return this.errProtected(lockViolation, (override ? 'What this gives changed after the last question. ' : '')
-              + [...(locked ? [locked] : []), ...grants.map(g => g.description)].join('; '), request)
+              + grantQuestion(given, locked), request)
           }
         }
       }
@@ -959,23 +987,25 @@ export class SysUpdateConfigTool implements Tool {
   /**
    * Compact human-facing title for a locked-setting change, built from the
    * ORIGINAL dot-path (nicer than the resolved numeric-index target). Rendered
-   * as the HIL approval title. Names the concrete toggle when it can.
+   * as the HIL approval title. Names the concrete toggle when it can. The agent
+   * writes the path and the value, so both are cleaned and shortened.
    */
   private lockDescription(path: string, value: unknown, action: 'set' | 'append' | 'remove'): string {
-    if (action === 'set' && typeof value === 'boolean' && /\.enabled$/.test(path)) {
+    const named = quotedShort(path)
+    if (action === 'set' && typeof value === 'boolean' && /^[\w.-]+\.enabled$/.test(path)) {
       return `${value ? 'Enable' : 'Disable'} ${path.replace(/\.enabled$/, '')} — changing a locked setting`
     }
-    if (action === 'remove') return `Remove an item from "${path}" — changing a locked setting`
-    if (action === 'append') return `Add to "${path}" — changing a locked setting`
+    if (action === 'remove') return `Remove an item from ${named} — changing a locked setting`
+    if (action === 'append') return `Add ${shownValue(value)} to ${named} — changing a locked setting`
     if (action === 'set') {
       // Non-.enabled sets (e.g. stream_bind.host_process_bind: true) need the
       // VALUE surfaced in the title, not just the path — otherwise an owner
       // approving a dangerous capability toggle (≈ code execution) sees only
       // a bland "Change locked setting" with no indication of what it's being
       // set to.
-      return `Set "${path}" to ${JSON.stringify(value)} — changing a locked setting`
+      return `Set ${named} to ${shownValue(value)} — changing a locked setting`
     }
-    return `Change locked setting "${path}"`
+    return `Change locked setting ${named}`
   }
 
   toProviderFormat(): ToolProviderFormat {

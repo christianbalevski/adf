@@ -8,6 +8,8 @@ import type {
 } from '../../shared/types/ipc.types'
 import { activeTargetIds, registeredEndpoint } from '../../shared/utils/compute-targets'
 import { pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
+import { serverCommand } from '../../shared/utils/review-mcp'
+import { quotedShort } from '../../shared/utils/compute-target'
 import { fileText, shownPath } from '../../shared/utils/review-text'
 import { buildComputeCapabilities } from '../tools/built-in/compute-capabilities'
 import { availableTargets } from '../tools/built-in/compute-target'
@@ -174,6 +176,14 @@ function effectiveServers(config: AgentConfig, registrations: unknown): Array<{ 
   })
 }
 
+/** The declared stream bindings that start a program on this computer. Of repeated IDs the first one runs. */
+function hostBindings(config: AgentConfig): NonNullable<AgentConfigSummary['hostBindings']> {
+  if (!config.stream_bind?.host_process_bind) return []
+  return (config.stream_bindings ?? [])
+    .filter((binding, i, all) => all.findIndex((other) => other.id === binding.id) === i)
+    .flatMap(({ id, a, b }) => [a, b].flatMap((end) => end?.kind === 'process' && end.isolation === 'host' && Array.isArray(end.command) ? [{ id, command: end.command }] : []))
+}
+
 /** Where the runtime would run this server. */
 function serverRunsOn(server: McpServerConfig, config: AgentConfig, settings: ComputeSettings): 'host' | 'container' | 'remote' {
   if (server.transport === 'http') return 'remote'
@@ -200,7 +210,7 @@ function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: M
   if (granted.has('isolated')) targets.push({ name: 'isolated', kind: 'isolated', status: 'available', detail: 'Its own container' })
   if (granted.has('shared')) targets.push({ name: 'shared', kind: 'shared', status: 'available', detail: 'Container shared with other agents' })
   if (caps.hasHost) {
-    const what = granted.has('host') ? 'This computer, with your user account' : 'This computer, for MCP servers only'
+    const what = granted.has('host') ? 'This computer, with your user account, also for MCP servers' : 'This computer, for MCP servers only'
     targets.push({
       name: 'host',
       kind: 'host',
@@ -245,8 +255,8 @@ function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: M
       const base = endpoint === id ? undefined : aliasOf.get(endpoint)
       const { note, ...folder } = base === undefined ? { note: '' } : folderFields(external[alias].workdir)
       const what = base !== undefined
-        ? `A folder on external target ${base}. The file chose the folder and the part of the name after --${note}`
-        : 'External target set up on this computer'
+        ? `A folder on external target ${quotedShort(external[base].name, 80)} (${base}). The file chose the folder and the part of the name after --${note}`
+        : `External target ${quotedShort(external[alias].name, 80)}, set up on this computer`
       targets.push({
         name: alias,
         kind: 'external',
@@ -286,14 +296,21 @@ export function buildConfigSummary(
   const computeSettings = settings && (settings.compute ?? {})
   const routing = settings && routingSettings(computeSettings)
   const servers = effectiveServers(config, settings?.mcpServers)
-  const mcpServers = servers.map(({ server: s, registered }) => ({
-    name: s.name,
-    // Of a registered server only its name and place are shown, not what it runs.
-    ...(registered ? { registered: true as const } : { npmPackage: s.npm_package, pypiPackage: s.pypi_package }),
-    transport: s.transport,
-    runLocation: s.run_location ?? (s.host_requested ? 'host' : undefined),
-    ...(routing ? { runsOn: serverRunsOn(s, config, routing) } : {}),
-  }))
+  const mcpServers = servers.map(({ server: s, registered }) => {
+    const runLocation = s.run_location ?? (s.host_requested ? 'host' as const : undefined)
+    const runsOn = routing && serverRunsOn(s, config, routing)
+    const command = !registered && s.transport !== 'http' && (runsOn ?? runLocation) === 'host' ? serverCommand(s) : undefined
+    return {
+      name: s.name,
+      // Of a registered server only its name and place are shown, not what it runs.
+      ...(registered ? { registered: true as const } : { npmPackage: s.npm_package, pypiPackage: s.pypi_package }),
+      transport: s.transport,
+      runLocation,
+      ...(runsOn ? { runsOn } : {}),
+      ...(command ? { command } : {}),
+    }
+  })
+  const bindings = hostBindings(config)
 
   // Triggers
   const triggers = Object.entries(config.triggers ?? {}).map(([type, cfg]) => ({
@@ -342,6 +359,7 @@ export function buildConfigSummary(
     autostart: config.autostart ?? false,
     tools,
     mcpServers,
+    ...(bindings.length > 0 ? { hostBindings: bindings } : {}),
     triggers,
     codeExecution,
     messaging,

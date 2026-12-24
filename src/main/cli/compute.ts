@@ -249,7 +249,7 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     const target = find(name)
     if (!target) throw new Error('Choose an alias from adf compute targets.')
     if (op === 'test') return call('POST', '/compute/execution-targets/test', target)
-    ask('This removes ' + shown(target.name) + '.\n' + usersOf(target, await inventory()))
+    ask('This removes ' + shown(target.name) + ' (' + aliases.find(t => t.target.id === target.id)!.alias + ').\n' + usersOf(target, await inventory()))
     await replaceTarget(target)
     return { removed: target.id }
   }
@@ -346,7 +346,7 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     if (!isExecutionTarget(edited)) throw new Error('Use a name that is not empty and an absolute path such as cwd=/work.')
     if (edited.workdir !== target.workdir) {
       const found = await inventory()
-      confirm('This moves the working directory of ' + alias + ' from ' + shown(target.workdir) + ' to ' + shown(edited.workdir) + '.\n'
+      confirm('This moves the working directory of ' + shown(target.name) + ' (' + alias + ') from ' + shown(target.workdir) + ' to ' + shown(edited.workdir) + '.\n'
         + [usersOf(target, found), uncheckedAgents(found)].filter(Boolean).join('\n'))
       await call('POST', '/compute/execution-targets/test', edited)
     }
@@ -478,7 +478,7 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
         // The resolver numbers a name that is taken: then it differs from the one this directory gets alone.
         const name = targetNames([target.id, added]).get(added)
         if (ids.includes(added) || targetNames([...ids, target.id, added]).get(added) !== name) throw new Error('The name ' + name + ' is already in use for this agent.')
-        if (!ids.includes(target.id)) ask('This also lets the agent run commands on ' + key + '.')
+        if (!ids.includes(target.id)) ask('This also lets the agent run commands on ' + shown(target.name) + ' (' + targetNames([target.id]).get(target.id) + ').')
         return withRegistrationBases([...ids, added])
       })
       return { ...result, workdirs: registered(result.compute.allowed_targets ?? []) }

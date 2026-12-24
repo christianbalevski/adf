@@ -9,8 +9,12 @@ import { displayWidth, oneLine, previewJson, truncate, wrappedHeight } from '../
 import type { AskEntry, TaskEntry, TaskListEntry } from '../../api/types'
 import type { TranscriptItem } from '../../state/types'
 import type { AskAnswer } from '../../../../shared/utils/ask-form'
+import * as approvalTextNs from '../../../../shared/utils/approval-text'
+import { cjs } from '../../interop'
 import { askHint, askStep, parseArgs } from './model'
 import { alwaysBlocked } from './approvals'
+
+const { approvalQuestion, approvalText } = cjs(approvalTextNs)
 
 export interface DockModel {
   tasks: TaskListEntry[]
@@ -43,20 +47,15 @@ function askRows(ask: AskEntry, answers: AskAnswer[], inner: number): number {
 }
 
 export function taskReason(task: TaskEntry): string | undefined {
-  const meta = task.approval_meta as { reason?: string; description?: string; protection?: { description?: string } } | undefined
-  if (!meta) return undefined
-  return meta.description ?? meta.protection?.description ?? (meta.reason === 'restricted' ? 'restricted tool - needs your approval' : meta.reason)
+  const { reason, text } = approvalQuestion(task.approval_meta)
+  return text ?? (reason === 'restricted' ? 'restricted tool - needs your approval' : reason)
 }
 
-/** Where the call runs is shown in full; any other reason on one line. */
+/** The daemon's question is shown in full; a bare reason on one line. */
 function reasonRows(task: TaskEntry, inner: number): number {
   const reason = taskReason(task)
   if (!reason) return 0
-  return hasPlace(task) ? wrappedHeight(reason, inner) : 1
-}
-
-function hasPlace(task: TaskEntry): boolean {
-  return !!(task.approval_meta as { description?: string } | undefined)?.description
+  return approvalText(task.approval_meta) ? wrappedHeight(reason, inner) : 1
 }
 
 /** Rows the dock takes at `width` (must match the render). */
@@ -151,7 +150,7 @@ export function Dock({ model, width, focused, agentLabel, onAction }: { model: D
               {model.asks.length > 0 ? <Text color={theme.color.muted}>  (+{model.asks.length} question{model.asks.length === 1 ? '' : 's'} waiting)</Text> : null}
             </Text>
             <Text wrap="truncate-end" color={theme.color.muted}>{previewJson(parseArgs(task.args), inner)}</Text>
-            {reason ? hasPlace(task) ? <Text wrap="wrap" color={theme.color.text}>{reason}</Text> : <Text wrap="truncate-end" color={theme.color.dim}>{truncate(reason, inner)}</Text> : null}
+            {reason ? approvalText(task.approval_meta) ? <Text wrap="wrap" color={theme.color.text}>{reason}</Text> : <Text wrap="truncate-end" color={theme.color.dim}>{truncate(reason, inner)}</Text> : null}
             {act([
               { keys: 'y', label: 'approve', action: 'approve' },
               { keys: 'a', label: 'always', action: 'always', off: alwaysBlocked(task) ?? undefined },

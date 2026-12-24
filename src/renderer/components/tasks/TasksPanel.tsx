@@ -4,6 +4,7 @@ import { useTasks } from '../../hooks/useTasks'
 import { formatTime, PANEL_SELECT_CLASS } from '../logs/LogsPanel'
 import type { TaskEntry, TaskStatus } from '../../../shared/types/adf-v02.types'
 import { TASK_STATUSES } from '../../../shared/types/adf-v02.types'
+import { approvalText } from '../../../shared/utils/approval-text'
 
 const STATUS_COLORS: Record<TaskStatus, string> = {
   pending: 'text-amber-600 dark:text-yellow-400',
@@ -109,7 +110,7 @@ function TaskRow({
   const duration = hasDuration
     ? ((task.completed_at! - task.created_at) / 1000).toFixed(1) + 's'
     : null
-  const asked = task.approval_meta?.description ?? task.approval_meta?.protection?.description
+  const asked = approvalText(task.approval_meta)
 
   return (
     <div>
@@ -156,12 +157,7 @@ function formatTaskDetails(task: TaskEntry): string {
   const parts: string[] = []
 
   if (task.approval_meta) {
-    const m = task.approval_meta
-    if (m.protection) {
-      parts.push(`Approval: ${m.protection.description ?? `${m.reason} — ${m.protection.kind} ${m.protection.target} (${m.protection.level})`}`)
-    } else {
-      parts.push(`Approval: ${m.description ?? `${m.reason} tool call`}`)
-    }
+    parts.push(`Approval: ${approvalText(task.approval_meta) ?? `${task.approval_meta.reason} tool call`}`)
   }
   if (task.args && task.args !== '{}') {
     parts.push(`Args: ${formatJsonSafe(task.args)}`)

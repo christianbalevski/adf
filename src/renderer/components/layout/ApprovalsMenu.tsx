@@ -10,6 +10,7 @@ import { runtimeDown, runtimeLabel, runtimeName, runtimeRemote, useRuntimeLabel,
 import { RemoteMark } from '../common/RemoteMark'
 import { apiFor } from '../../utils/runtime-api'
 import { noticeKey } from '../../../shared/runtime-tag'
+import { approvalText } from '../../../shared/utils/approval-text'
 import { loopColor } from '../../utils/loop-color'
 import { ApprovalControls, OverrideBadge } from '../agent/ApprovalControls'
 import { useCompactNavigationStore } from '../../stores/compact-navigation.store'
@@ -94,6 +95,9 @@ function AskIcon() {
   )
 }
 
+/** Characters of a question that a row shows in full, in about ten lines. */
+const MENU_TEXT = 480
+
 export function ApprovalRow({
   approval,
   now,
@@ -115,6 +119,9 @@ export function ApprovalRow({
   const colors = loopColor(approval.loop)
   const isAsk = approval.kind === 'ask'
   const isProtection = approval.reason === 'protection'
+  const question = approvalText(approval)
+  // Too long to read in a menu: then it is approved in the full request.
+  const long = (question?.length ?? 0) > MENU_TEXT
   // An ask is answered in the agent's chat; an approval opens in full here.
   const open = () => (isAsk ? onJump(approval.filePath, approval.runtimeId) : onInspect(noticeKey(approval.runtimeId, approval.id)))
 
@@ -181,8 +188,8 @@ export function ApprovalRow({
         >
           {approval.preview}
         </div>
-        {approval.description && (
-          <div className="text-[11px] text-neutral-600 dark:text-neutral-300 [overflow-wrap:anywhere]">{approval.description}</div>
+        {question && (
+          <div className={`text-[11px] text-neutral-600 dark:text-neutral-300 [overflow-wrap:anywhere] ${long ? 'line-clamp-4' : ''}`}>{question}</div>
         )}
       </div>
 
@@ -203,11 +210,11 @@ export function ApprovalRow({
         ) : (
           <>
             <button
-              onClick={() => void respond(true)}
-              disabled={busy || down}
+              onClick={() => { if (long) open(); else void respond(true) }}
+              disabled={!long && (busy || down)}
               className="h-6 px-2 rounded text-[11px] font-medium border border-transparent bg-[var(--adf-ui-accent)] text-[var(--adf-ui-on-accent)] hover:bg-[var(--adf-ui-accent-hover)] disabled:opacity-50"
             >
-              Approve
+              {long ? 'Read and approve…' : 'Approve'}
             </button>
             <button
               onClick={() => void respond(false)}
@@ -591,7 +598,7 @@ function ApprovalDetailModal({
       toolName={toolName}
       input={input ?? approval.input}
       awaitingApproval
-      approvalTitle={approval.description ?? approval.protection?.description}
+      approvalTitle={approvalText(approval)}
       subtitle={approval.filePath}
       startedAt={approval.requestedAt}
       headerLead={

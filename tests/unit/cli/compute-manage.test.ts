@@ -213,7 +213,7 @@ describe('workdir', () => {
 
     it('asks and names the new default, or takes it from default=', async () => {
       const r = withDefault('host', 'id-box', logs, 'shared')
-      await expect(r.run('workdir', 'a1', 'remove', 'logs')).rejects.toThrow(/researcher: from docker-box--logs to docker-box\nName another with default=ALIAS[\s\S]*--yes/)
+      await expect(r.run('workdir', 'a1', 'remove', 'logs')).rejects.toThrow(/researcher: from box \/ logs \(docker-box--logs\) to box \(docker-box\)\nName another with default=ALIAS[\s\S]*--yes/)
       expect(r.writes()).toEqual([])
       await r.run('workdir', 'a1', 'remove', 'logs', 'default=shared')
       expect(r.state.config.compute?.default_target).toBe('shared')
@@ -232,8 +232,8 @@ describe('workdir', () => {
 
     it('also for targets= and host=off', async () => {
       const r = withDefault('host', 'id-box', logs)
-      await expect(r.run('agent', 'a1', 'targets=shared,docker-box')).rejects.toThrow('from docker-box--logs to shared')
-      await expect(r.run('agent', 'a1', 'targets=docker-box')).rejects.toThrow('from docker-box--logs to docker-box')
+      await expect(r.run('agent', 'a1', 'targets=shared,docker-box')).rejects.toThrow('from box / logs (docker-box--logs) to shared')
+      await expect(r.run('agent', 'a1', 'targets=docker-box')).rejects.toThrow('from box / logs (docker-box--logs) to box (docker-box)')
       await r.run('agent', 'a1', 'targets=docker-box', '--yes')
       expect(r.state.config.compute?.default_target).toBe('id-box')
       const host = runtime({ config: { compute: { enabled: false, host_access: true, allowed_targets: ['host', 'shared'], default_target: 'host' } } })

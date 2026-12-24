@@ -170,6 +170,13 @@ describe('the bell', () => {
     expect(override).toContain('>override<')
     expect(override).toContain('fs_delete · notes.md')
     expect(override).toContain('title="Show the full request"')
+    expect(override).toContain('Delete notes.md — file is protected (read_only)')
+    expect(override).toContain('>Approve<')
+    // What does not fit is approved in the full request, not here.
+    const long = row(pending({ reason: 'protection', protection: { kind: 'file', target: 'n', level: 'read_only', description: 'x'.repeat(600) } }))
+    expect(long).toContain('Read and approve…')
+    expect(long).not.toContain('>Approve<')
+    expect(long).toContain('>Reject<')
     const routine = row(pending({ toolName: 'fs_write' }))
     expect(routine).not.toContain('>override<')
     expect(routine).not.toContain(' · ')

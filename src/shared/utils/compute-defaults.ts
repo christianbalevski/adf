@@ -4,10 +4,10 @@
  * change cannot move an agent's commands without its owner reading where to.
  */
 import type { ComputeConfig } from '../types/adf-v02.types'
-import type { ComputeAgent, ComputeAppSettings, ComputeInventory, ComputePolicy } from '../types/compute.types'
+import type { ComputeAgent, ComputeAppSettings, ComputeInventory, ComputePolicy, ExecutionTarget } from '../types/compute.types'
 import { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, privateWorkspace } from './compute-policy'
-import { resolveTarget } from './compute-target'
-import { registeredEndpoint } from './compute-targets'
+import { availableTargets, resolveTarget } from './compute-target'
+import { registeredEndpoint, resolveExecutionTargetAliases } from './compute-targets'
 import { resolveAgentComputeTargetSelection } from './execution-target-settings'
 
 /** The runtime's side of the choice. */
@@ -19,6 +19,8 @@ export interface ComputeWorld {
 export interface DefaultPlace {
   id: string
   alias: string
+  /** What the owner called it. Undefined for a built-in target. */
+  name?: string
   /** `host`, or an SSH target of kind local-server: the same computer and files, reached as the same or another user. */
   host: boolean
 }
@@ -27,20 +29,34 @@ function isHost(id: string, { settings }: ComputeWorld): boolean {
   return id === 'host' || !!settings.executionTargets?.some(t => t.id === registeredEndpoint(id) && t.kind === 'local-server')
 }
 
-/** Null when a command without a target fails. Podman counts as available. */
-export function defaultPlace(compute: ComputeConfig | undefined, world: ComputeWorld): DefaultPlace | null {
+/** What an agent can use, as its tools resolve it. Podman counts as available. */
+function reach(compute: ComputeConfig | undefined, world: ComputeWorld) {
   const { settings, policy } = world
   const selection = resolveAgentComputeTargetSelection(settings, compute)
+  const place = (alias: string): DefaultPlace => {
+    const target: ExecutionTarget | undefined = selection.externalTargets[alias]
+    const id = target?.id ?? alias
+    return { alias, id, ...(target && { name: target.name }), host: isHost(id, world) }
+  }
+  return { place, caps: {
+    ...selection, agentId: '', hasShared: true, hasIsolated: privateWorkspace(compute, policy),
+    hasHost: !!compute?.host_access && settings.hostAccessEnabled === true,
+  } }
+}
+
+/** Null when a command without a target fails. */
+export function defaultPlace(compute: ComputeConfig | undefined, world: ComputeWorld): DefaultPlace | null {
+  const { place, caps } = reach(compute, world)
   try {
-    const alias = resolveTarget(undefined, {
-      ...selection, agentId: '', hasShared: true, hasIsolated: privateWorkspace(compute, policy),
-      hasHost: !!compute?.host_access && settings.hostAccessEnabled === true,
-    })
-    const id = selection.externalTargets[alias]?.id ?? alias
-    return { alias, id, host: isHost(id, world) }
+    return place(resolveTarget(undefined, caps))
   } catch {
     return null
   }
+}
+
+function usablePlaces(compute: ComputeConfig | undefined, world: ComputeWorld): DefaultPlace[] {
+  const { place, caps } = reach(compute, world)
+  return availableTargets(caps).map(place)
 }
 
 /**
@@ -53,17 +69,30 @@ export function standingDefault(before: ComputeConfig | undefined, saved: string
   return [saved, defaultPlace(before, world)?.id].find(t => t && ids.includes(t) && (had.includes(t) || !isHost(t, world))) ?? ids.find(t => !isHost(t, world))
 }
 
-export interface DefaultChange { name: string; from: DefaultPlace | null; to: DefaultPlace | null; pinned: boolean }
+export interface DefaultChange {
+  name: string; from: DefaultPlace | null; to: DefaultPlace | null
+  /** The agent stops following the runtime's default. */
+  pinned: boolean
+  /** With `pinned`: what it can use now and could not before, besides `to`. */
+  gains: DefaultPlace[]
+}
 
 /** The agents whose default moves, starts or stops working, or stops following the runtime's. */
 export function defaultChanges(
   agents: Array<{ name: string; before?: ComputeConfig; after?: ComputeConfig }>, before: ComputeWorld, after: ComputeWorld,
 ): DefaultChange[] {
-  return agents.map(a => ({
-    name: a.name, from: defaultPlace(a.before, before), to: defaultPlace(a.after, after),
-    pinned: inheritsWorkspace(a.before) && !inheritsWorkspace(a.after),
-  })).filter(c => c.pinned || c.from?.id !== c.to?.id)
+  return agents.map(a => {
+    const from = defaultPlace(a.before, before)
+    const to = defaultPlace(a.after, after)
+    const pinned = inheritsWorkspace(a.before) && !inheritsWorkspace(a.after)
+    const had = pinned ? usablePlaces(a.before, before).map(p => p.id) : []
+    const gains = pinned ? usablePlaces(a.after, after).filter(p => p.id !== to?.id && !had.includes(p.id)) : []
+    return { name: a.name, from, to, pinned, gains }
+  }).filter(c => c.pinned || movesDefault(c))
 }
+
+/** Whether commands that name no target run somewhere else after the change. */
+export const movesDefault = ({ from, to }: DefaultChange): boolean => from?.id !== to?.id
 
 /** An older daemon does not send `compute`: without a sure saved default, count it as unsaved. */
 export function agentCompute(agent: ComputeAgent): ComputeConfig {
@@ -99,22 +128,36 @@ export function uncheckedAgents({ uncheckedAgents: n }: Pick<ComputeInventory, '
 export function hostRefusal(changes: DefaultChange[], chosen: string | undefined, name: (text: string) => string): string {
   const toHost = changes.filter(c => c.to?.host && !c.from?.host && c.to.id !== chosen)
   if (!toHost.length) return ''
-  const places = [...new Set(toHost.map(c => c.to!.id === 'host' ? 'the host' : c.to!.alias + ', on the runtime’s own computer,'))]
+  const places = [...new Set(toHost.map(c => c.to!.id === 'host' ? 'the host' : ownerName(c.to!, name) + ', on the runtime’s own computer,'))]
   return 'This would make ' + places.join(' or ') + ' the default of ' + toHost.map(c => name(c.name)).join(', ') + '.'
 }
 
-const placeName = (place: DefaultPlace) => place.alias + (place.host && place.id !== 'host' ? ' (the runtime’s own computer)' : '')
+/** The owner's name first, then the one agents use. */
+const ownerName = (place: Pick<DefaultPlace, 'name' | 'alias'>, name: (text: string) => string) =>
+  place.name === undefined ? place.alias : name(place.name) + ' (' + place.alias + ')'
+
+/** The names of the targets that a new list leaves out. */
+export function removedTargets(stored: PlaceSettings, patch: PlaceSettings, name: (text: string) => string): string[] {
+  if (!patch.executionTargets) return []
+  return resolveExecutionTargetAliases(stored.executionTargets ?? [])
+    .filter(({ target }) => !patch.executionTargets!.some(t => t.id === target.id))
+    .map(({ target, alias }) => ownerName({ name: target.name, alias }, name))
+}
 
 /** One line for each kind of change. `name` prints a stored name safely. */
 export function describeDefaultChanges(changes: DefaultChange[], name: (text: string) => string): string {
+  const placeName = (place: DefaultPlace) => ownerName(place, name) + (place.host && place.id !== 'host' ? ' on the runtime’s own computer' : '')
   const groups = new Map<string, string[]>()
-  for (const { name: agent, from, to, pinned } of changes) {
-    const move = from?.id === to?.id
-      ? 'stays on ' + (to ? placeName(to) : 'no target')
-      : 'from ' + (from ? placeName(from) : 'no target (they fail now)') + ' to ' + (to ? placeName(to) : 'no target (they would fail)')
-    const text = move + (pinned ? ', and no longer follows the runtime’s default' : '')
+  for (const change of changes) {
+    const { name: agent, from, to, pinned, gains } = change
+    const move = movesDefault(change)
+      ? 'from ' + (from ? placeName(from) : 'no target (they fail now)') + ' to ' + (to ? placeName(to) : 'no target (they would fail)')
+      : 'stays on ' + (to ? placeName(to) : 'no target')
+    const text = (gains.length > 0
+      ? 'may now also use ' + gains.map(placeName).join(', ') + ', ' + (movesDefault(change) ? 'moves commands that name no target ' + move : move + ' for commands that name no target')
+      : move) + (pinned ? ', and no longer follows the runtime’s default' : '')
     groups.set(text, [...groups.get(text) ?? [], name(agent)])
   }
-  return 'This changes where commands run when they name no target:'
+  return (changes.some(movesDefault) ? 'This changes where commands run when they name no target:' : 'This changes compute settings of:')
     + [...groups].map(([text, agents]) => '\n  ' + agents.join(', ') + ': ' + text).join('')
 }

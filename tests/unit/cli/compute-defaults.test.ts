@@ -149,7 +149,7 @@ describe('the reported cases', () => {
 
   it('workspace= names the move and takes default=', async () => {
     const w = world(on)
-    expect(await w.run('agent', 'onBox', 'workspace=shared')).toMatch(/onBox: from docker-box to shared\nName another with default=ALIAS\.\nRepeat with --yes/)
+    expect(await w.run('agent', 'onBox', 'workspace=shared')).toMatch(/onBox: from box \(docker-box\) to shared\nName another with default=ALIAS\.\nRepeat with --yes/)
     expect(await w.run('agent', 'onBox', 'workspace=shared', 'default=docker-box')).toBeNull()
     expect(w.places().onBox.at).toBe('id-box')
   })
@@ -166,11 +166,11 @@ describe('the reported cases', () => {
   it('workdir add says that the agent stops following the runtime’s default, along with the grant', async () => {
     const w = world(on)
     const refusal = await w.run('workdir', 'follows', 'add', 'docker-box', 'tmp', '/tmp')
-    expect(refusal).toContain('lets the agent run commands on docker-box')
-    expect(refusal).toContain('follows: stays on shared, and no longer follows the runtime’s default')
+    expect(refusal).toContain('lets the agent run commands on box (docker-box).')
+    expect(refusal).toContain('This changes compute settings of:\n  follows: may now also use box (docker-box), box / tmp (docker-box--tmp), stays on shared for commands that name no target, and no longer follows the runtime’s default')
     // default= answers the second question only.
     const chosen = await w.run('workdir', 'follows', 'add', 'docker-box', 'tmp', '/tmp', 'default=tmp')
-    expect(chosen).toContain('lets the agent run commands on docker-box')
+    expect(chosen).toContain('lets the agent run commands on box (docker-box).')
     expect(chosen).not.toContain('This changes where')
     expect(await w.run('workdir', 'follows', 'add', 'docker-box', 'tmp', '/tmp', 'default=tmp', '--yes')).toBeNull()
     expect(w.places().follows.alias).toBe('docker-box--tmp')
@@ -178,13 +178,13 @@ describe('the reported cases', () => {
 
   it('SSH to the runtime’s own computer counts as the host', async () => {
     const w = world(on, { boxThenLab: AGENTS.boxThenLab })
-    expect(await w.run('forget', 'docker-box', '--yes')).toContain('This would make ssh-lab, on the runtime’s own computer, the default of boxThenLab. The host is never chosen')
+    expect(await w.run('forget', 'docker-box', '--yes')).toContain('This would make lab (ssh-lab), on the runtime’s own computer, the default of boxThenLab. The host is never chosen')
     expect(w.state.writes).toBe(0)
     expect(await w.run('agent', 'boxThenLab', 'targets=ssh-lab')).toContain('as in default=ssh-lab')
     expect(await w.run('agent', 'boxThenLab', 'default=ssh-lab')).toBeNull()
     expect(await w.run('forget', 'docker-box', '--yes')).toBeNull()
     expect(await world({ hostAccessEnabled: false }, { boxThenLab: { ...AGENTS.boxThenLab!, default_target: 'id-lab' } }).run('settings', 'hostAccessEnabled=on'))
-      .toContain('boxThenLab: from no target (they fail now) to ssh-lab (the runtime’s own computer)')
+      .toContain('boxThenLab: from no target (they fail now) to lab (ssh-lab) on the runtime’s own computer')
   })
 
   it('says how many agents could not be checked, and asks for them alone', async () => {
@@ -207,9 +207,9 @@ describe('the reported cases', () => {
   it('forget names its agents, and refuses to leave one on the host', async () => {
     const without = Object.fromEntries(Object.entries(AGENTS).filter(([name]) => !name.startsWith('boxThen')))
     const w = world(on, without)
-    expect(await w.run('forget', 'docker-box')).toMatch(/Agents that use it: onBox, onLogs, older\.[\s\S]*onBox, older: from docker-box to no target/)
+    expect(await w.run('forget', 'docker-box')).toMatch(/^[\s\S]*This removes box \(docker-box\)\.\nAgents that use it: onBox, onLogs, older\.[\s\S]*onBox, older: from box \(docker-box\) to no target/)
     const refused = world(on)
-    expect(await refused.run('forget', 'docker-box', '--yes')).toMatch(/make the host or ssh-lab, on the runtime’s own computer, the default of boxThenHost, boxThenLab\..*adf compute agent AGENT default=ALIAS/)
+    expect(await refused.run('forget', 'docker-box', '--yes')).toMatch(/make the host or lab \(ssh-lab\), on the runtime’s own computer, the default of boxThenHost, boxThenLab\..*adf compute agent AGENT default=ALIAS/)
     expect(refused.state.writes).toBe(0)
     expect(await refused.run('agent', 'boxThenHost', 'default=host')).toBeNull()
     expect(await refused.run('agent', 'boxThenLab', 'default=ssh-lab')).toBeNull()

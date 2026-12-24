@@ -7,6 +7,7 @@ import { OrbitalAvatar } from '../orbital/OrbitalAvatar'
 import { orbitalSeedFor } from '../orbital/orbital-seed'
 import { mapTarget, selectMapAgents } from './runtime-fleet'
 import { useOpenAgentKey } from '../../utils/runtime-api'
+import { approvalText } from '../../../shared/utils/approval-text'
 
 /** Where the on-demand fetch of an approval's raw input stands. */
 export type ApprovalInputFetch =
@@ -125,7 +126,7 @@ export const FleetApprovalModal = memo(function FleetApprovalModal({
       input={inputFetch.status === 'loaded' ? inputFetch.input : pending.input}
       inputNotice={approvalInputNotice(inputFetch, pending.input)}
       awaitingApproval
-      approvalTitle={pending.description ?? pending.protection?.description}
+      approvalTitle={approvalText(pending)}
       subtitle={filePath}
       headerLead={
         <span className="flex items-center gap-2 min-w-0 shrink-0">

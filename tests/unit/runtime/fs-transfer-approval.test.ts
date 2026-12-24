@@ -340,6 +340,33 @@ describe('what an agent can add to compute.allowed_targets itself', () => {
     expect((await send('docker-web--my-sandbox')).protection?.description).toContain('to local container "web". ')
   })
 
+  it('a no to one target does not refuse another in the same turn', async () => {
+    const append = (value: string) => ({ path: 'compute.allowed_targets', action: 'append', value })
+    const inputs = [append('shared'), append('isolated'), append('shared')]
+    const provider: LLMProvider = {
+      name: 'scripted', modelId: 'scripted-v1',
+      async createMessage() {
+        const input = inputs.shift()
+        const base = { id: 'r', usage: { input_tokens: 1, output_tokens: 1 } }
+        return input
+          ? { ...base, content: [{ type: 'tool_use', id: `call-${inputs.length}`, name: 'sys_update_config', input }], stop_reason: 'tool_use' }
+          : { ...base, content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn' }
+      },
+      async validateConfig() { return { valid: true } },
+    }
+    const { agent, workspace } = await build({ ...restricted, sys_update_config: { enabled: true, restricted: false } }, provider)
+    const turn = agent.executor.executeTurn(chat())
+    const first = await question(agent.executor)
+    expect(first.protection?.description).toContain('"shared"')
+    agent.executor.resolveApproval(first.requestId, false)
+    await vi.waitFor(() => expect(agent.executor.getPendingApprovals()[0]?.protection?.description).toContain('"isolated"'))
+    agent.executor.resolveApproval(agent.executor.getPendingApprovals()[0].requestId, true)
+    // The third call repeats the refused one: nobody is asked again.
+    await turn
+    expect(workspace.getAgentConfig().compute?.allowed_targets).toEqual(['web', 'isolated'])
+    expect(workspace.getAllTasks()).toHaveLength(2)
+  })
+
   it('and compute_exec then asks with the real target in its arguments', async () => {
     const input = { command: 'id', target: 'docker-web--my-sandbox' }
     const { agent, workspace } = await build(restricted, new OneCall(input, 'compute_exec'))

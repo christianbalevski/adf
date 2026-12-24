@@ -8,6 +8,7 @@ import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
 import { computeJson, formatCompute, runCompute } from './compute'
 import { printable } from '../services/peer-text'
+import { approvalText } from '../../shared/utils/approval-text'
 import { stdinPrompt, type LinePrompt } from './prompt'
 import { DEFAULT_DAEMON_URL, isLocalDaemonUrl, localProofHeaders, loopbackPort, resolveDaemonToken, resolveDaemonUrl, tunnelTokenHint } from './daemon-url'
 import {
@@ -612,10 +613,10 @@ async function resolveTask(
   args: string[],
   action: 'approve' | 'deny',
 ): Promise<number> {
-  const agent = args[0]
-  const taskId = args[1]
-  const reason = action === 'deny' ? args.slice(2).join(' ') : undefined
-  if (!agent || !taskId) throw new Error(`Usage: adf ${action} <agent> <taskId>${action === 'deny' ? ' [reason]' : ''}`)
+  const yes = action === 'approve' && args.includes('--yes')
+  const [agent, taskId, ...words] = yes ? args.filter(arg => arg !== '--yes') : args
+  const reason = action === 'deny' ? words.join(' ') : undefined
+  if (!agent || !taskId) throw new Error(`Usage: adf ${action} <agent> <taskId>${action === 'deny' ? ' [reason]' : ' [--yes]'}`)
   const path = `/agents/${enc(agent)}/tasks/${enc(taskId)}`
   if (action === 'approve') {
     const found = await requestJson(io, options, path)
@@ -623,6 +624,10 @@ async function resolveTask(
     // With --json, stdout holds the result alone.
     if (options.json) io.stderr(call)
     else io.stdout(call)
+    if (!yes && process.stdin.isTTY && !await saysYes(io, 'Approve this call? [y/N] ')) {
+      io.stderr('Nothing was approved. The call still waits.\n')
+      return 1
+    }
   }
   const data = await requestJson(io, options, `${path}/resolve`, {
     method: 'POST',
@@ -631,6 +636,17 @@ async function resolveTask(
   })
   io.stdout(options.json ? `${JSON.stringify(data, null, 2)}\n` : formatTaskResolution(action, taskId, data))
   return 0
+}
+
+/** One yes/no question on stderr, so that stdout stays usable in a pipe. */
+async function saysYes(io: CliIo, question: string): Promise<boolean> {
+  const prompt = io.prompt ? null : stdinPrompt()
+  try {
+    const answer = prompt ? await prompt.ask(question) : await ask(io, question)
+    return /^y(es)?$/i.test((answer ?? '').trim())
+  } finally {
+    prompt?.close()
+  }
 }
 
 const ANSWER_USAGE = "Usage: adf answer <agent> <requestId> [--loop <name>] <answer>, or --answers '<json array>' for a form"
@@ -1479,8 +1495,8 @@ function formatTasks(value: JsonValue): string {
     truncate(String(task.origin ?? ''), 32),
     String(task.requires_authorization ?? false),
   ])) + tasks.map(task => {
-    const place = task.status === 'pending_approval' && isRecord(task.approval_meta) ? task.approval_meta.description : undefined
-    return typeof place === 'string' ? `${String(task.id ?? '')} asks: ${place}\n` : ''
+    const question = task.status === 'pending_approval' ? approvalText(task.approval_meta) : undefined
+    return question ? `${String(task.id ?? '')} asks: ${oneLine(question)}\n` : ''
   }).join('')
 }
 
@@ -1591,15 +1607,15 @@ function formatAgentControl(action: 'start' | 'stop' | 'abort', agent: string, v
 
 /** What a yes to this task lets run: the call, and where. */
 function formatApprovedCall(task: Record<string, JsonValue>): string {
-  const meta = isRecord(task.approval_meta) ? task.approval_meta : {}
-  const place = meta.description ?? (isRecord(meta.protection) ? meta.protection.description : undefined)
+  const question = approvalText(task.approval_meta)
   let input: unknown = task.args ?? {}
   if (typeof input === 'string') try { input = JSON.parse(input) } catch { /* shown as text */ }
   const args = computeJson(input).replace(/\n\s*/g, ' ')
   const cut = args.length > 2000 ? `${args.slice(0, 2000)}… (${args.length} characters)` : args
-  const line = (text: string) => `${printable(text.replace(/\s+/g, ' '))}\n`
-  return line(`Approving ${String(task.tool ?? 'an unknown tool')} ${cut}`) + (typeof place === 'string' ? line(`It asks: ${place}`) : '')
+  return `${oneLine(`Approving ${String(task.tool ?? 'an unknown tool')} ${cut}`)}\n` + (question ? `${oneLine(`It asks: ${question}`)}\n` : '')
 }
+
+const oneLine = (text: string): string => printable(text.replace(/\s+/g, ' '))
 
 function formatTaskResolution(action: 'approve' | 'deny', taskId: string, value: JsonValue): string {
   if (!isRecord(value)) return formatJsonPretty(value)
@@ -1712,7 +1728,9 @@ Commands:
   timers <agent>                 List timers
   tasks <agent>                  List tasks and pending approvals
   task <agent> <taskId>          Show one task
-  approve <agent> <taskId>       Show and approve a pending task
+  approve <agent> <taskId> [--yes]
+                                  Show a pending task and approve it; in a
+                                  terminal it asks first, unless --yes
   deny <agent> <taskId> [reason] Deny a pending task
   asks <agent>                   List pending ask requests
   answer <agent> <requestId> [--loop <name>] <answer>

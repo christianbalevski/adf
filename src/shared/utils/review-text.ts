@@ -27,6 +27,7 @@ const PART_OF_TEXT = [
 ].join('|')
 const FILTER = new RegExp(`(${PART_OF_TEXT})|${UNSAFE}`, 'gu')
 const MAX_FILE_TEXT = 80
+const MAX_COMMAND = 200
 
 /** The filter alone, for text that must stay whole, such as a path or instructions. */
 export function cleanText(value: string): string {
@@ -87,6 +88,12 @@ export function shownPath(value: string): { text: string; shortenedFrom?: number
   return { text: cleanText(start + last), shortenedFrom: whole.length, ...rest }
 }
 
+/** A command line from the file. An argument with a space or a quote is quoted. A long line keeps its start and its end. */
+export function shownCommand(command: string[]): { text: string; shortenedFrom?: number } {
+  const chars = [...command.map((part) => /^[^\s"']+$/.test(part) ? part : `"${part.replaceAll('"', '\\"')}"`).join(' ')]
+  return { text: cleanText(middleCut(chars, MAX_COMMAND)), ...(chars.length > MAX_COMMAND ? { shortenedFrom: chars.length } : {}) }
+}
+
 /** Texts shown side by side. Different ones that look the same get a number in front, where a narrow column keeps it. */
 export function shownNames(values: string[]): string[] {
   const alike = new Map<string, Set<string>>()
@@ -117,6 +124,7 @@ export function shownSummary(summary: AgentConfigSummary): AgentConfigSummary {
   // The folder dialog names a server by its package.
   const packages = shownList(summary.mcpServers.map((s) => s.npmPackage || s.pypiPackage || ''))
   const triggers = shownList(summary.triggers.map((t) => t.type))
+  const bindings = summary.hostBindings && shownList(summary.hostBindings.map((b) => b.id))
   const ws = summary.network.wsConnections
   const wsUrls = shownList(ws.map((c) => c.url))
   const wsDids = shownList(ws.map((c) => c.did ?? ''))
@@ -133,6 +141,7 @@ export function shownSummary(summary: AgentConfigSummary): AgentConfigSummary {
       name: servers[i],
       ...(s.npmPackage ? { npmPackage: packages[i] } : s.pypiPackage ? { pypiPackage: packages[i] } : {}),
     })),
+    ...(bindings ? { hostBindings: summary.hostBindings!.map((b, i) => ({ ...b, id: bindings[i] })) } : {}),
     triggers: summary.triggers.map((t, i) => ({ ...t, type: triggers[i] })),
     messaging: { ...summary.messaging, mode: shownText(summary.messaging.mode) },
     network: {

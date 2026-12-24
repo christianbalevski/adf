@@ -7,7 +7,7 @@
  */
 import { create } from 'zustand'
 import type { ComputeInventory } from '../../../shared/types/compute.types'
-import { describeDefaultChanges, hostRefusal, settingsChanges, type PlaceSettings } from '../../../shared/utils/compute-defaults'
+import { describeDefaultChanges, hostRefusal, removedTargets, settingsChanges, type PlaceSettings } from '../../../shared/utils/compute-defaults'
 import { POLICY_DEFAULTS } from '../../../shared/utils/compute-policy'
 import { quoted } from '../../../shared/utils/compute-target'
 import { ConfirmDialog, type ConfirmOptions } from '../common/ConfirmDialog'
@@ -77,10 +77,11 @@ export async function reviewCompute(patch: PlaceSettings, api: ComputeReviewSour
     if (refused) return `${refused} Choose another default environment for ${changes.length === 1 ? 'this agent' : 'these agents'} first.\n${describeDefaultChanges(changes, quoted)}`
     const text = [changes.length > 0 && describeDefaultChanges(changes, quoted), failed ?? unchecked].filter(Boolean).join('\n')
     if (!text || text === answered) return null
+    const removed = removedTargets(stored, patch, quoted)
     if (!await ask({
-      title: 'Change where commands run',
-      body: <span className="whitespace-pre-line break-words">{text}</span>,
-      confirmLabel: 'Save',
+      title: removed.length > 0 ? 'Remove compute target' : 'Change where commands run',
+      body: <span className="whitespace-pre-line break-words">{removed.length > 0 ? `This removes ${removed.join(', ')}.\n${text}` : text}</span>,
+      confirmLabel: removed.length > 0 ? 'Remove target' : 'Save',
       danger: true,
     })) return 'You canceled the change.'
     answered = text

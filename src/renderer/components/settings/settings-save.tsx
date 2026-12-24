@@ -120,6 +120,8 @@ export function SettingsSaveProvider({ children, api: surface }: { children: Rea
   const track = useCallback(async (write: Promise<SettingsWriteOutcome>, rollback?: () => void) => {
     inFlight.current++
     setSaved(false)
+    // Refusals up to here are answered by a later save that works.
+    const next = nextId.current
     let outcome: SettingsWriteOutcome
     try {
       outcome = await write
@@ -133,6 +135,7 @@ export function SettingsSaveProvider({ children, api: surface }: { children: Rea
       push({ kind: 'error', message: notSavedMessage(outcome.error) })
       return false
     }
+    setToasts((list) => list.some((t) => t.kind === 'error' && t.id < next) ? list.filter((t) => t.kind !== 'error' || t.id >= next) : list)
     if (inFlight.current === 0) {
       setSaved(true)
       clearTimeout(fade.current)
@@ -171,7 +174,7 @@ export function SaveIndicator() {
   )
 }
 
-/** Refusals (they stay until dismissed) and Undo offers, bottom of the page. */
+/** Refusals (they stay until dismissed or until a later save works) and Undo offers, bottom of the page. */
 export function SettingsToasts() {
   const { toasts, dismiss } = useContext(StatusContext)
   if (toasts.length === 0) return null
@@ -182,13 +185,13 @@ export function SettingsToasts() {
           <UndoToast message={t.message} onUndo={() => { dismiss(t.id); t.onUndo?.() }} onDismiss={() => dismiss(t.id)} />
         </div>
       ) : (
-        // A refusal: UndoToast's look, in the danger tone, with no Undo; it stays until dismissed.
+        // A refusal: UndoToast's look, in the danger tone, with no Undo; SettingsToasts says how long it stays.
         <div
           key={t.id}
           role="alert"
           className="pointer-events-auto mx-3 flex items-center gap-2 rounded-lg border border-[var(--adf-ui-danger)]/40 bg-surface-0 px-3 py-2 text-xs text-[var(--adf-ui-danger)] shadow-lg"
         >
-          <span className="min-w-0 flex-1 break-words">{t.message}</span>
+          <span className="min-w-0 flex-1 whitespace-pre-line break-words">{t.message}</span>
           <button type="button" onClick={() => dismiss(t.id)} aria-label="Dismiss" className="shrink-0 text-[var(--adf-ui-text-subtle)] hover:text-neutral-600 dark:hover:text-neutral-200">&times;</button>
         </div>
       ))}

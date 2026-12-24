@@ -286,6 +286,8 @@ fs_transfer({ from: "vfs", to: "docker-build", path: "src", save_as: "input/src"
 
 **Approval.** A transfer from or to an external target needs the permission that a command there needs. If `compute_exec` is disabled, the transfer is refused. If `compute_exec` is restricted, which is the default, the owner must approve the transfer, even if `fs_transfer` itself is not restricted. The question gives the name and kind of the real target as the owner set it up, the destination path and then the source path, whether the source is a file or a folder, its size, the number of files in a folder and the number of links left out. Names and paths that the agent chose are marked as such. A long path is shortened in the middle, with its length. A source on an external target is read only after approval, so its size and contents are unknown when the owner is asked. [Authorized code](authorized-code.md) may use a restricted `compute_exec` even when it is disabled, so its transfers need no approval. Transfers between `vfs` and the built-in targets follow the setting of `fs_transfer` alone.
 
+If `fs_transfer` and `compute_exec` are both restricted, one transfer with an external target asks twice: first for the tool, then for the target.
+
 An approval covers one transfer and is used once. ADF asks again, and says why, if the target or the source changed after the question. It asks at most three times about a source that keeps changing, and then refuses the transfer. A source on an external target is not checked for changes, because it was not read before the question.
 
 **Interruption.** Interrupting a transfer stops the copy, also for containers and VMs that ADF manages. Files that were already written stay at the destination.

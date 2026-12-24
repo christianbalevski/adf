@@ -51,7 +51,7 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 | `adf timers <agent>` | List timers |
 | `adf tasks <agent>` | List tasks and pending approvals |
 | `adf task <agent> <taskId>` | Show one task |
-| `adf approve <agent> <taskId>` | Show and approve a pending task |
+| `adf approve <agent> <taskId> [--yes]` | Show a pending task and approve it; in a terminal it asks first, unless --yes |
 | `adf deny <agent> <taskId> [reason]` | Deny a pending task |
 | `adf asks <agent>` | List pending ask requests |
 | `adf answer <agent> <requestId> [--loop <name>] <answer>` | Answer a pending one-question ask |

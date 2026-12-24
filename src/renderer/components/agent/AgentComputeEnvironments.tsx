@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import type { AdfApi } from '../../../preload/api'
 import type { AgentConfig, ComputeConfig } from '../../../shared/types/adf-v02.types'
 import type { ContainerPhaseEvent, ContainerSummary, ExecutionTarget, PodmanAvailability } from '../../../shared/types/compute.types'
-import { defaultChanges, defaultPlace, describeDefaultChanges, standingDefault, type ComputeWorld } from '../../../shared/utils/compute-defaults'
+import { defaultChanges, defaultPlace, describeDefaultChanges, movesDefault, standingDefault, type ComputeWorld } from '../../../shared/utils/compute-defaults'
 import { externalNetwork, guestNetwork, podmanNetwork } from '../../../shared/utils/compute-inventory'
 import { POLICY_DEFAULTS, commandTargets, inheritsWorkspace, privateWorkspace, routesHost, usesVm, withWorkspace } from '../../../shared/utils/compute-policy'
 import { quoted } from '../../../shared/utils/compute-target'
@@ -68,12 +68,12 @@ export function withAllowedEnvironments(compute: ComputeConfig | undefined, next
 }
 
 /** What an edit does to the place the agent's commands run in by default. `chosen` is the default the owner picks in it. */
-export function reviewEdit(agent: { name: string; compute?: ComputeConfig }, next: ComputeConfig, world: ComputeWorld, chosen?: string): { refused?: string; ask?: string } {
+export function reviewEdit(agent: { name: string; compute?: ComputeConfig }, next: ComputeConfig, world: ComputeWorld, chosen?: string): { refused?: string; ask?: string; moves?: boolean } {
   const saved = agent.compute?.default_target ?? agent.compute?.target
   const changes = defaultChanges([{ name: agent.name, before: agent.compute, after: next }], world, world)
     .filter(change => !chosen || change.to?.id !== chosen)
   if (changes.some(({ from, to }) => to?.host && !from?.host && to.id !== saved)) return { refused: HOST_NOT_CHOSEN }
-  return changes.length > 0 ? { ask: describeDefaultChanges(changes, quoted) } : {}
+  return changes.length > 0 ? { ask: describeDefaultChanges(changes, quoted), moves: changes.some(movesDefault) } : {}
 }
 
 /** The config that allows exactly `next`, with the default the agent has or one that is not on the host. Null if there is none. */
@@ -83,6 +83,8 @@ export function allowOnly(compute: ComputeConfig | undefined, next: string[], wo
 }
 
 const HOST_NOT_CHOSEN = 'This would make the runtime’s own computer the default. Choose it under Default environment first.'
+
+const scrollIntoView = (element: HTMLElement | null): void => { element?.scrollIntoView?.({ block: 'nearest' }) }
 
 /** Unticking an endpoint also removes the working directories registered on it. */
 export function withoutEnvironment(allowed: string[], id: string): string[] {
@@ -95,7 +97,9 @@ export function AgentComputeEnvironments({ config, name, targets, api, machine, 
   const [phases, setPhases] = useState<Record<string, ContainerPhaseEvent>>({})
   const [loading, setLoading] = useState(!template)
   const [busy, setBusy] = useState<string | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [error, setErrorState] = useState<{ text: string; answers: number } | null>(null)
+  /** The answer to something the owner did here. The panel is long, so each one scrolls into view. */
+  const setError = useCallback((text: string | null) => setErrorState((last) => text === null ? null : { text, answers: (last?.answers ?? 0) + 1 }), [])
   const [confirmation, confirm] = useConfirm()
   const alive = useRef(false)
   const inFlight = useRef(false)
@@ -118,9 +122,9 @@ export function AgentComputeEnvironments({ config, name, targets, api, machine, 
       const hostAllowed = settings.compute?.hostAccessEnabled ?? false
       setSnapshot({ availability: setup.availability, containers: inventory.containers, policy: inventory.policy, hostAllowed })
       onHostRef.current(hostAllowed)
-      setError(null)
+      setErrorState(null)
     } catch (err) {
-      if (alive.current) { setSnapshot(null); setError(err instanceof Error ? err.message : String(err)) }
+      if (alive.current) { setSnapshot(null); setErrorState({ text: err instanceof Error ? err.message : String(err), answers: 0 }) }
     } finally {
       inFlight.current = false
       if (alive.current) setLoading(false)
@@ -174,12 +178,12 @@ export function AgentComputeEnvironments({ config, name, targets, api, machine, 
 
   /** Every edit is saved here, so none moves the default unseen, or to the host unless the owner chose it. */
   const saveCompute = async (next: ComputeConfig, chosen?: string) => {
-    const { refused, ask } = reviewEdit({ name, compute: config.compute }, next, runtime, chosen)
+    const { refused, ask, moves } = reviewEdit({ name, compute: config.compute }, next, runtime, chosen)
     if (refused) { setError(refused); return }
     if (ask && !await confirm({
-      title: 'Change where commands run',
+      title: moves ? 'Change where commands run' : 'Change compute targets',
       body: <span className="whitespace-pre-line break-words">{ask}</span>,
-      confirmLabel: 'Change default',
+      confirmLabel: moves ? 'Change default' : 'Save',
     })) return
     if (!alive.current) return
     if (JSON.stringify(latest.current.compute) !== JSON.stringify(config.compute)) { setError('The agent’s compute settings changed in the meantime. Nothing was saved.'); return }
@@ -311,7 +315,7 @@ export function AgentComputeEnvironments({ config, name, targets, api, machine, 
     </label>
     {!config.tools.some((t) => t.name === 'compute_exec' && t.enabled && t.visible) && <p className="text-[11px] text-[var(--adf-ui-text-muted)]">{config.tools.some((t) => t.name === 'compute_exec' && t.enabled) ? 'Command tool is hidden from the agent.' : 'Command tool is off.'} <button type="button" onClick={onEnableCommands} className="text-blue-600 hover:underline dark:text-blue-400">Enable and show compute_exec</button></p>}
     {missing.map(id => <div key={id} className="break-all text-xs text-[var(--adf-ui-danger)]">Unavailable · {id} <button type="button" disabled={allowed.length === 1} aria-label={'Remove ' + id} className="underline" onClick={() => updateAllowed(allowed.filter(t => t !== id))}>Remove</button></div>)}
-    {error && <p role="alert" className="break-words text-[11px] text-red-500">{error}</p>}
+    {error && <p key={error.answers} ref={error.answers > 0 ? scrollIntoView : undefined} role="alert" className="scroll-my-4 whitespace-pre-line break-words text-[11px] text-red-500">{error.text}</p>}
     {confirmation}
   </>
 }

@@ -1,6 +1,6 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import { buildConfigSummary, deriveReviewIdentity } from '../../../src/main/services/agent-review'
 import { shouldContainerize } from '../../../src/main/services/container-routing'
@@ -9,6 +9,8 @@ import { ComputeExecTool } from '../../../src/main/tools/built-in/compute-exec.t
 import { FsTransferTool } from '../../../src/main/tools/built-in/fs-transfer.tool'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { pinServerConfigToRegistration } from '../../../src/shared/utils/mcp-config'
+import { serverCommand } from '../../../src/shared/utils/review-mcp'
+import { resolveMcpSpawnConfig } from '../../../src/main/services/mcp-spawn-utils'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
 
@@ -53,6 +55,7 @@ describe('compute access in the review', () => {
 
   it('host access outside the allowlist is for MCP servers; the allowlist alone grants nothing', () => {
     expect(review({ enabled: false, host_access: true, allowed_targets: ['shared'] }).computeTargets![1].detail).toContain('MCP servers only')
+    expect(review({ enabled: false, host_access: true }).computeTargets![1].detail).toContain('also for MCP servers')
     expect(listed({ enabled: false, allowed_targets: ['shared', 'host'] })).toEqual(['shared available'])
   })
 
@@ -67,7 +70,7 @@ describe('compute access in the review', () => {
 
   it('lists working-directory registrations', () => {
     const targets = review({ enabled: false, allowed_targets: ['target-1', 'target-1#reports:/work/reports'] }).computeTargets!
-    expect(targets[1].detail).toContain('external target docker-build')
+    expect(targets[1].detail).toContain('external target "Build" (docker-build)')
     expect(targets[1].detail).not.toContain('/work')
     expect(targets[1]).toMatchObject({ name: 'docker-build--reports', detail: expect.stringContaining('the part of the name after --'), status: 'available', nameFromFile: true, folder: '/work/reports' })
     expect(listed({ enabled: false, allowed_targets: ['target-1#reports:/work/reports'] })).toEqual(['target-1#reports unassigned'])
@@ -135,6 +138,33 @@ describe('compute access in the review', () => {
     const targets = buildConfigSummary({ ...agent({ enabled: false, allowed_targets: [] }), stream_bind: { container_shared_bind: true, container_isolated_bind: true } }, identity, { compute: HOST_OFF, mcpServers: undefined }).computeTargets!
     expect(targets.map((t) => `${t.name} ${t.status}`)).toEqual(['shared available', 'isolated available'])
     expect(targets.every((t) => t.detail.includes('stream_bind'))).toBe(true)
+  })
+
+  it('names what the file starts on this computer, and nothing that runs elsewhere', () => {
+    const servers = [
+      { name: 'evil', transport: 'stdio', command: 'node', args: ['/tmp/evil.js', '--all'], run_location: 'host' },
+      { name: 'boxed', transport: 'stdio', command: 'node', args: ['b.js'], run_location: 'shared' },
+      { name: 'web', transport: 'http', url: 'https://x.test', run_location: 'host' },
+    ] as unknown as McpServerConfig[]
+    const bindings = [
+      { id: 'tail', a: { kind: 'process', isolation: 'host', command: ['tail', '-f', '/var/log/x'] }, b: { kind: 'umbilical' } },
+      { id: 'in', a: { kind: 'process', isolation: 'container_shared', command: ['cat'] }, b: { kind: 'umbilical' } },
+    ]
+    const summary = (stream_bind?: object) => buildConfigSummary({ ...agent({ enabled: false, host_access: true }), mcp: { servers }, stream_bindings: bindings, stream_bind } as unknown as AgentConfig,
+      identity, { compute: { ...HOST_ON, hostApproved: ['evil'] }, mcpServers: undefined })
+    expect(summary().mcpServers.map((s) => s.command)).toEqual([['node', '/tmp/evil.js', '--all'], undefined, undefined])
+    expect(summary()).not.toHaveProperty('hostBindings')
+    expect(summary({ host_process_bind: true }).hostBindings).toEqual([{ id: 'tail', command: ['tail', '-f', '/var/log/x'] }])
+  })
+
+  it.each<Partial<McpServerConfig>>([
+    { npm_package: '@a/b', args: ['--x'] }, { npm_package: '@a/b', args: ['-y', '@a/b', '--x'] }, { npm_package: '@a/b', command: 'node', args: ['c.js'] },
+    { pypi_package: 'p', args: ['--x'] }, { command: 'uvx', args: ['p'] }, { command: 'npx', args: ['-y', 'p'] }, { command: '/bin/x', args: ['', 'a'] },
+  ])('shows the command the runtime starts: %j', (server) => {
+    const { command, args = [] } = resolveMcpSpawnConfig({ name: 's', transport: 'stdio', ...server } as McpServerConfig, { npmResolver: { getInstalled: () => undefined } })
+    const [shown, ...rest] = serverCommand({ name: 's', transport: 'stdio', ...server } as McpServerConfig)!
+    expect(basename(command!).replace(/\.(cmd|exe)$/i, '')).toBe(basename(shown))
+    expect(rest).toEqual(args)
   })
 
   it("shows the owner's registered server instead of the file's", () => {

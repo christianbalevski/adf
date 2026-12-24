@@ -31,6 +31,7 @@ import { MIN_CLAUDE_CODE_VERSION } from '../providers/claude-subscription/claude
 import { getFleetBurnService } from '../services/fleet-burn.service'
 import { getTokenCounterService } from '../services/token-counter.service'
 import { fitCompactionTranscript, buildCompactionUserMessage, COMPACTION_FOOTER } from './compaction-prompt'
+import { approvalText } from '../../shared/utils/approval-text'
 import { sliceWellFormed, toWellFormed } from '../../shared/utils/well-formed'
 import { DEFAULT_COMPACTION_PROMPT, DEFAULT_DYNAMIC_PROMPTS, DEFAULT_TOOL_PROMPTS } from '../../shared/constants/adf-defaults'
 import { nanoid } from 'nanoid'
@@ -79,7 +80,7 @@ interface SystemPromptDiagnostics {
  *  and whether "Always approve" is offered — snake_case like the rest of the
  *  payload. The server re-checks on the always-approve call; this is only the affordance. */
 function approvalEventFields(meta: ApprovalMeta): { description?: string; can_always_approve: boolean; always_approve_blocked_reason?: string } {
-  const description = meta.description ?? meta.protection?.description
+  const description = approvalText(meta)
   return {
     ...(description ? { description } : {}),
     can_always_approve: meta.canAlwaysApprove,
@@ -3317,7 +3318,9 @@ export class AgentExecutor extends EventEmitter {
             let approvedInput: unknown = toolBlock.input
             while (rawResult.isError && rawResult.protection) {
               const p: ProtectionDenial = rawResult.protection
-              const dedupeKey = `${toolBlock.name}|${p.kind}|${p.target}`
+              // sys_update_config names the exact grants in `request`: a no to one target is
+              // no answer about another. fs_transfer makes a new `request` for each question.
+              const dedupeKey = [toolBlock.name, p.kind, p.target, ...(toolBlock.name === 'sys_update_config' && p.request ? [p.request] : [])].join('|')
               if (this.deniedProtectionKeys.has(dedupeKey)) {
                 rawResult = {
                   content: `${rawResult.content} An override was already rejected by the authorizer this turn — do not retry.`,
