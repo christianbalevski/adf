@@ -336,7 +336,8 @@ export function AgentFiles() {
     }
     await writeDraft(newFileDraft, async () => {
       if (!agentIsSettled(`New file ${quoted(trimmed)}`)) return false
-      const result = await openApi()?.uploadFile(trimmed, new Uint8Array(), undefined)
+      // A name that is taken gets a number: without `unique` the empty file replaces the one that is there.
+      const result = await openApi()?.uploadFile(trimmed, new Uint8Array(), undefined, { unique: true })
       if (result?.success === false) throw new Error('The file was not created.')
       setCreatingFile(false)
       setNewFilePath('')
