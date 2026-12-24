@@ -41,6 +41,8 @@ function fromTarget(line: string): boolean {
 }
 
 const NO_SOURCE = 'there is no such file or directory on the target'
+/** The tar of macOS and BSD leaves out the reason when it cannot enter a folder. */
+const NO_FOLDER = 'the folder does not exist on the target or may not be opened'
 const DENIED = 'the target denied access'
 
 /** What went wrong between this computer and the engine, or in the engine itself. */
@@ -66,8 +68,7 @@ const PATH_FAILURES = (download: boolean): Array<[RegExp, string]> => [
   [/no space left/i, 'the disk of the target is full'],
   [/read-only file system/i, 'the target is read-only there'],
   [/permission denied|operation not permitted/i, DENIED],
-  // macOS bsdtar omits the underlying error for a missing -C directory.
-  [/could not chdir to/i, NO_SOURCE],
+  [/could not chdir to/i, NO_FOLDER],
 ]
 
 export interface FailedStep {

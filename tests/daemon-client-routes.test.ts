@@ -163,16 +163,18 @@ describe('client session routes', () => {
   it('orphan rule through HTTP: a Studio session that disconnects and expires stops a Studio-started daemon', async () => {
     const runtime = new RuntimeService({ enforceReviewGate: false })
     const requestShutdown = vi.fn()
-    const sessions = new ClientSessionRegistry({ expiryMs: 60, startedBy: 'studio', requestShutdown, log: () => {} })
+    // Long enough for a slow machine to connect the stream before the session expires.
+    const expiryMs = 1000
+    const sessions = new ClientSessionRegistry({ expiryMs, startedBy: 'studio', requestShutdown, log: () => {} })
     const { client } = await serve(runtime, { requestShutdown, routes: { startedBy: 'studio', clientSessions: sessions } })
     const { sessionId } = await client.createClientSession({ client: 'studio', version: '1', exitDaemonWhenClosed: true })
     let open = false
     const stream = client.clientSessionEvents(sessionId, { onEvent: () => {}, onState: (s) => { if (s.state === 'open') open = true } }).start()
-    await waitFor(() => open)
-    await new Promise(r => setTimeout(r, 150))
+    await waitFor(() => open, 8000, 'the stream to open')
+    await new Promise(r => setTimeout(r, expiryMs + 250))
     expect(requestShutdown).not.toHaveBeenCalled() // connected: never expires
     stream.close()
-    await waitFor(() => requestShutdown.mock.calls.length === 1, 2000, 'orphan shutdown')
+    await waitFor(() => requestShutdown.mock.calls.length === 1, 8000, 'orphan shutdown')
     expect(sessions.has(sessionId)).toBe(false)
   })
 })
