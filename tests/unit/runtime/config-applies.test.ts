@@ -45,6 +45,7 @@ import { emitUmbilicalEvent } from '../../../src/main/runtime/emit-umbilical'
 import { getUmbilicalReplayBuffer } from '../../../src/main/runtime/umbilical-replay-buffer'
 import { createUmbilicalLifecycleResource } from '../../../src/main/runtime/umbilical-lifecycle'
 import { WsConnectionManager, type WsManagerDelegate } from '../../../src/main/services/ws-connection-manager'
+import type { StreamBindingManager } from '../../../src/main/runtime/stream-binding-manager'
 import type { SysUpdateConfigTool } from '../../../src/main/tools/built-in/sys-update-config.tool'
 import type { AgentConfig, UmbilicalTapConfig, WsConnectionConfig } from '../../../src/shared/types/adf-v02.types'
 
@@ -362,7 +363,7 @@ async function startAgent(patch: Partial<AgentConfig>, opts: { ws?: WsConnection
   cleanups.push(() => agent.disposeAsync())
   await agent.start()
   if (opts.mesh) {
-    opts.mesh.registerServableAgent(filePath, config, agent.registry, workspace, agent.session, agent.executor,
+    opts.mesh.registerServableAgent(filePath, config, agent.registry, workspace, agent.executor,
       agent.adfCallHandler ?? null, null, agent.triggerEvaluator)
     cleanups.push(() => opts.mesh!.unregisterAgent(filePath))
   }
@@ -607,7 +608,8 @@ describe('ws_connections', () => {
     const leftId = byConfig(ws, env.filePath, 'left')[0].connection_id
     const rightId = byConfig(ws, env.filePath, 'right')[0].connection_id
     env.save({ stream_bindings: [{ id: 'pipe', a: { kind: 'ws', connection_id: leftId }, b: { kind: 'ws', connection_id: rightId } } as never] })
-    const binding = () => env.agent.streamBindingManager!.bindingsSummary().find(b => b.binding_id === 'pipe')
+    const { manager } = env.agent.registry.get('stream_bindings') as unknown as { manager: StreamBindingManager }
+    const binding = () => manager.bindingsSummary().find(b => b.binding_id === 'pipe')
     await waitFor(() => binding()?.status === 'active')
     const createdAt = binding()!.created_at
     let sent = 0

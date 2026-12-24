@@ -10,6 +10,7 @@ import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import { WsConnectionManager, type WsManagerDelegate } from '../../../src/main/services/ws-connection-manager'
+import type { StreamBindingManager } from '../../../src/main/runtime/stream-binding-manager'
 import type { SysUpdateConfigTool } from '../../../src/main/tools/built-in/sys-update-config.tool'
 import type { AgentConfig, StreamBindingDeclaration } from '../../../src/shared/types/adf-v02.types'
 
@@ -84,7 +85,7 @@ async function startAgent(patch: Partial<AgentConfig>, ws: WsConnectionManager |
   const agent = await new AgentRuntimeBuilder({ wsConnectionManager: ws ?? undefined })
     .build({ workspace, filePath, config, provider: new MockLLMProvider() })
   cleanups.push(() => agent.disposeAsync())
-  const manager = agent.streamBindingManager!
+  const { manager } = agent.registry.get('stream_bindings') as unknown as { manager: StreamBindingManager }
   /** Owner save: persist, then fan out once. */
   const save = (next: Partial<AgentConfig>) => {
     const updated = { ...workspace.getAgentConfig(), ...next }
