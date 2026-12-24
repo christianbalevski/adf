@@ -37,6 +37,8 @@ export { MCP_HTTP_EGRESS }
 const MAX_LOG_ENTRIES = 500
 const MAX_RETRIES = 3
 const INITIAL_BACKOFF_MS = 2000
+/** How long a restarted server must stay connected before it gets its restarts back. */
+const STABLE_CONNECTION_MS = 60_000
 // 20s default — npx/uvx packages are pre-warmed/cached at install time, so a
 // healthy server should connect fast.  Slow setups (cold first-run downloads)
 // can raise it via ADF_MCP_CONNECT_TIMEOUT_MS.
@@ -107,6 +109,8 @@ interface McpManagedServer {
   healthCheckTimer?: ReturnType<typeof setInterval>
   /** Pending background retry after a failed connection attempt. */
   retryTimer?: ReturnType<typeof setTimeout>
+  /** Forgives earlier restarts once the connection has lasted STABLE_CONNECTION_MS. */
+  stableTimer?: ReturnType<typeof setTimeout>
   /** Ends the pending handshake or discovery, and waits for its transport to close. */
   cancelAttempt?: () => Promise<void>
   disconnecting?: boolean
@@ -415,12 +419,20 @@ export class McpClientManager extends EventEmitter {
       managed.serverVersion = typeof reportedVersion === 'string' && reportedVersion.length ? reportedVersion : undefined
       this.emitStatusChange(managed)
       this.addLog(managed, 'system', `Connected, discovered ${tools.length} tools`)
+      if (managed.restartCount > 0) {
+        managed.stableTimer = setTimeout(() => {
+          managed.stableTimer = undefined
+          managed.restartCount = 0
+        }, STABLE_CONNECTION_MS)
+        managed.stableTimer.unref?.()
+      }
       this.safeEmit('tools-discovered', managed.config.name, tools)
 
       // Listen for unexpected disconnection
       client.onclose = () => {
         if (managed.status === 'connected' && managed.autoRestart) {
           this.addLog(managed, 'system', 'Connection lost unexpectedly')
+          this.clearStableTimer(managed)
           managed.client = null
           managed.transport = null
           managed.status = 'error'
@@ -584,13 +596,22 @@ export class McpClientManager extends EventEmitter {
     }
   }
 
+  private clearStableTimer(managed: McpManagedServer): void {
+    clearTimeout(managed.stableTimer)
+    managed.stableTimer = undefined
+  }
+
   /**
-   * Handle auto-restart after unexpected disconnection.
+   * Handle auto-restart after unexpected disconnection. The count is kept
+   * over a successful reconnect: a server that connects and then exits would
+   * otherwise restart forever (see stableTimer).
    */
   private async handleAutoRestart(managed: McpManagedServer): Promise<void> {
     if (managed.restartCount >= MAX_RETRIES) {
       this.addLog(managed, 'system', `Max restart attempts (${MAX_RETRIES}) reached, giving up`)
       managed.autoRestart = false
+      managed.error = `Connection lost again after ${MAX_RETRIES} restarts. Restart the server to try again.`
+      this.emitStatusChange(managed)
       return
     }
 
@@ -605,11 +626,7 @@ export class McpClientManager extends EventEmitter {
     if (this.servers.get(managed.config.name) !== managed || !managed.autoRestart) return
 
     const tools = await this.attemptConnection(managed)
-    if (tools) {
-      managed.restartCount = 0  // Reset on successful reconnect
-      this.startHealthCheck(managed)
-      this.safeEmit('tools-discovered', managed.config.name, tools)
-    }
+    if (tools) this.startHealthCheck(managed)
   }
 
   /**
@@ -921,6 +938,7 @@ export class McpClientManager extends EventEmitter {
     managed.client = null
     managed.transport = null
     this.clearRetryTimer(managed)
+    this.clearStableTimer(managed)
     if (!client && !transport) {
       await pending
       return
