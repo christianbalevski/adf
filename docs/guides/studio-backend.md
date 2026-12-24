@@ -414,6 +414,9 @@ never none; the next start finishes the move.
 | Owner seed phrase | Mirrored into the keychain entry `ADF / owner-mnemonic` when it is not there. Without a keychain it stays in Studio's settings file, and **Settings → Identity → Back up seed phrase** still shows it |
 | Open agent and tabs | Reopened |
 
+The approval history an older Studio kept while it ran the agents itself is not
+carried over: the daemon's history starts with its own approvals.
+
 Agent files, tracked folders, providers and every other setting stay where
 they are: the daemon uses Studio's settings file and agent files. Nothing moves
 to or from another computer: a runtime on another computer uses its own
