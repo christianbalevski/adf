@@ -323,8 +323,11 @@ describe('daemon CLI', () => {
       if (url.endsWith('/tasks')) {
         return jsonResponse({
           agentId: '00000000-0000-0000-0000-000000000001',
-          tasks: [{ id: 'task_1', status: 'pending_approval', tool: 'fs_write', origin: 'hil:test', requires_authorization: true }],
+          tasks: [{ id: 'task_1', status: 'pending_approval', tool: 'fs_write', origin: 'hil:test', requires_authorization: true, approval_meta: { reason: 'restricted', description: 'Run a command on local container "web". Folder: "/app"' } }],
         })
+      }
+      if (url.endsWith('/tasks/task_1')) {
+        return jsonResponse({ task: { id: 'task_1', status: 'pending_approval', tool: 'compute_exec', args: '{"command":"id\u202e"}', approval_meta: { reason: 'restricted', description: 'Run a command on local container "web".\nFolder: "/app"\u001b[2J' } } })
       }
       expect(JSON.parse(String(init?.body))).toEqual({ action: 'approve' })
       return jsonResponse({
@@ -342,10 +345,44 @@ describe('daemon CLI', () => {
     expect(approveCode).toBe(0)
     expect(calls).toEqual([
       'GET http://127.0.0.1:7385/agents/agent-1/tasks',
+      'GET http://127.0.0.1:7385/agents/agent-1/tasks/task_1',
       'POST http://127.0.0.1:7385/agents/agent-1/tasks/task_1/resolve',
     ])
-    expect(io.output()).toContain('task_1')
+    expect(io.output()).toContain('Approving:\nRun a command on local container "web".\\nFolder: "/app"\\u{1b}[2J\nTool: compute_exec\ncommand: id\\u{202e}\nApproved task_1')
+    expect(io.output()).toContain('task_1 asks for approval:\n  Run a command on local container "web". Folder: "/app"\n  Tool: fs_write\n  The arguments of this call are not here.\n')
     expect(io.output()).toContain('Approved task_1')
+  })
+
+  it('shows the question of a protection override in tasks and approve', async () => {
+    const task = { id: 'task_1', status: 'pending_approval', tool: 'fs_transfer', args: '{}', approval_meta: { reason: 'protection', protection: { kind: 'compute', target: 'web', level: 'x', description: 'Copy to local container "web".' } } }
+    const io = fakeIo(async (url) => jsonResponse(url.endsWith('/tasks') ? { tasks: [task] } : { task }))
+    expect(await runCli(['tasks', 'agent-1'], io)).toBe(0)
+    expect(io.output()).toContain('task_1 asks for approval:\n  Copy to local container "web".\n  Tool: fs_transfer\n  No arguments.\n')
+    expect(await runCli(['approve', 'agent-1', 'task_1', '--yes'], io)).toBe(0)
+    expect(io.output()).toContain('Approving:\nCopy to local container "web".\nTool: fs_transfer\nNo arguments.\n')
+  })
+
+  it('approve asks once in a terminal, and not with --yes or without a terminal', async () => {
+    const tty = Object.getOwnPropertyDescriptor(process.stdin, 'isTTY')
+    const run = async (isTTY: boolean, answer: string, ...more: string[]) => {
+      Object.defineProperty(process.stdin, 'isTTY', { value: isTTY, configurable: true })
+      const sent: unknown[] = []
+      const asked: string[] = []
+      const io = { ...fakeIo(async (_url, init) => {
+        if (init?.method === 'POST') sent.push(JSON.parse(String(init.body)))
+        return jsonResponse({ task: { id: 'task_1', status: 'pending_approval', tool: 'compute_exec', args: '{}' } })
+      }), prompt: async (question: string) => { asked.push(question); return answer } }
+      return { code: await runCli(['approve', 'agent-1', 'task_1', ...more], io), asked: asked.length, sent, error: io.errorOutput() }
+    }
+    try {
+      expect(await run(true, 'y')).toMatchObject({ code: 0, asked: 1, sent: [{ action: 'approve' }] })
+      for (const answer of ['', 'n']) expect(await run(true, answer)).toMatchObject({ code: 1, asked: 1, sent: [], error: expect.stringMatching(/Nothing was approved\..*--yes/) })
+      expect(await run(true, 'n', '--yes')).toMatchObject({ code: 0, asked: 0, sent: [{ action: 'approve' }] })
+      expect(await run(false, 'n')).toMatchObject({ code: 0, asked: 0, sent: [{ action: 'approve' }] })
+    } finally {
+      if (tty) Object.defineProperty(process.stdin, 'isTTY', tty)
+      else delete (process.stdin as { isTTY?: boolean }).isTTY
+    }
   })
 
   it('answers with the bare text as a one-entry form', async () => {

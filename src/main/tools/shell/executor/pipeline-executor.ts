@@ -74,7 +74,12 @@ async function guardCommand(
   // no separate command-name gate. Pure text/data commands (jq, sort, tr, ...)
   // resolve to no tools and run freely.
   const evalr = evaluateCommand(cmd, ctx.config)
-  const blocked = await enforceToolGate(evalr, gate, ctx.config, gate.command ?? cmd.name)
+  // adf itself asks about a tool whose question names where the call runs: only
+  // it has the input. No other command reaches such a tool.
+  const asksHere = (tool: string): boolean => cmd.name !== 'adf' || !ctx.toolRegistry.get(tool)?.approvalSubject
+  const blocked = await enforceToolGate(
+    { ...evalr, approvalRequired: evalr.approvalRequired.filter(asksHere) }, gate, ctx.config, gate.command ?? cmd.name,
+  )
   // on_tool_call matches are observers, fired by the caller AFTER the command
   // runs — a blocked command never ran, so it reports nothing.
   return { blocked, observed: blocked ? [] : evalr.intercepted }

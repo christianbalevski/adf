@@ -9,6 +9,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { saveErrorMessage } from '../providers/provider-save'
 import { UndoToast } from '../agent/config-panel-parts'
+import { reviewCompute, type ComputeReviewSource } from './compute-review'
 
 export type SettingsWriteOutcome = { ok: true } | { ok: false; error: string }
 
@@ -27,7 +28,8 @@ export function notSavedMessage(reason: string): string {
 }
 
 /**
- * Write a settings patch through the preload bridge. Reached through
+ * Write a settings patch through the preload bridge. One that would move
+ * where agents run their commands asks first (compute-review.tsx). Reached through
  * `globalThis` because the web tsconfig does not include the preload's Window
  * augmentation (same accessor pattern as approvals.store.ts).
  */
@@ -35,6 +37,8 @@ export async function writeSettings(patch: Record<string, unknown>, surface?: Se
   const api = surface ?? (globalThis as { adfApi?: SettingsWriter }).adfApi
   if (!api?.setSettings) return { ok: false, error: 'Studio is not connected.' }
   try {
+    const refused = patch.compute ? await reviewCompute(patch.compute, api) : null
+    if (refused) return { ok: false, error: refused }
     return settingsWriteOutcome(await api.setSettings(patch))
   } catch (err) {
     return { ok: false, error: saveErrorMessage(err) }
@@ -42,7 +46,7 @@ export async function writeSettings(patch: Record<string, unknown>, surface?: Se
 }
 
 /** What a settings write needs of an adfApi surface. */
-export interface SettingsWriter {
+export interface SettingsWriter extends ComputeReviewSource {
   setSettings?: (patch: Record<string, unknown>) => Promise<unknown>
 }
 
@@ -116,6 +120,8 @@ export function SettingsSaveProvider({ children, api: surface }: { children: Rea
   const track = useCallback(async (write: Promise<SettingsWriteOutcome>, rollback?: () => void) => {
     inFlight.current++
     setSaved(false)
+    // Refusals up to here are answered by a later save that works.
+    const next = nextId.current
     let outcome: SettingsWriteOutcome
     try {
       outcome = await write
@@ -129,6 +135,7 @@ export function SettingsSaveProvider({ children, api: surface }: { children: Rea
       push({ kind: 'error', message: notSavedMessage(outcome.error) })
       return false
     }
+    setToasts((list) => list.some((t) => t.kind === 'error' && t.id < next) ? list.filter((t) => t.kind !== 'error' || t.id >= next) : list)
     if (inFlight.current === 0) {
       setSaved(true)
       clearTimeout(fade.current)
@@ -167,7 +174,7 @@ export function SaveIndicator() {
   )
 }
 
-/** Refusals (they stay until dismissed) and Undo offers, bottom of the page. */
+/** Refusals (they stay until dismissed or until a later save works) and Undo offers, bottom of the page. */
 export function SettingsToasts() {
   const { toasts, dismiss } = useContext(StatusContext)
   if (toasts.length === 0) return null
@@ -178,13 +185,13 @@ export function SettingsToasts() {
           <UndoToast message={t.message} onUndo={() => { dismiss(t.id); t.onUndo?.() }} onDismiss={() => dismiss(t.id)} />
         </div>
       ) : (
-        // A refusal: UndoToast's look, in the danger tone, with no Undo; it stays until dismissed.
+        // A refusal: UndoToast's look, in the danger tone, with no Undo; SettingsToasts says how long it stays.
         <div
           key={t.id}
           role="alert"
           className="pointer-events-auto mx-3 flex items-center gap-2 rounded-lg border border-[var(--adf-ui-danger)]/40 bg-surface-0 px-3 py-2 text-xs text-[var(--adf-ui-danger)] shadow-lg"
         >
-          <span className="min-w-0 flex-1 break-words">{t.message}</span>
+          <span className="min-w-0 flex-1 whitespace-pre-line break-words">{t.message}</span>
           <button type="button" onClick={() => dismiss(t.id)} aria-label="Dismiss" className="shrink-0 text-[var(--adf-ui-text-subtle)] hover:text-neutral-600 dark:hover:text-neutral-200">&times;</button>
         </div>
       ))}

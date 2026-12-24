@@ -30,7 +30,8 @@ export interface ShellGate {
   getConfig?: () => AgentConfig
   /** HIL approval callback; absent → restricted tools fail closed (exit 130).
    *  `input` is the tool input when the gate knows it (a call that runs
-   *  authorized code), so the owner sees what is being run. */
+   *  authorized code, or one whose question names where it runs), so the owner
+   *  sees what is being run. It asks before its first await. */
   onApprovalRequired?: (toolName: string, command: string, input?: Record<string, unknown>) => Promise<boolean>
   /** HIL override request when a tool call inside the pipeline is denied by a
    *  data protection (file/meta/config lock); absent → denial surfaces as-is. */

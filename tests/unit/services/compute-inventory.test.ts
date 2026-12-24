@@ -1,7 +1,10 @@
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { activePolicy, loadComputePolicy } from '../../../src/main/services/compute-policy'
 import { firecrackerImage } from '../../../src/main/services/firecracker'
-import { computeAgent } from '../../../src/main/services/compute-inventory'
+import { computeAgent, includeTrackedAgents } from '../../../src/main/services/compute-inventory'
 import { PodmanService } from '../../../src/main/services/podman.service'
 import { shouldIsolate, shouldContainerize } from '../../../src/main/services/container-routing'
 import { resolveAgentComputeTargetSelection } from '../../../src/main/services/execution-target-settings'
@@ -98,13 +101,23 @@ describe('runtime compute policy', () => {
   })
 })
 
+it('counts the tracked files it cannot read, and open ones waiting for a password once', async () => {
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'adf-inventory-')))
+  try {
+    for (const name of ['broken.adf', 'locked.adf']) writeFileSync(join(dir, name), 'not a database')
+    const settings = { get: (key: string) => key === 'trackedDirectories' ? [dir] : undefined }
+    await expect(includeTrackedAgents([], [join(dir, 'locked.adf')], settings)).resolves.toEqual({ agents: [], uncheckedAgents: 2 })
+    await expect(includeTrackedAgents([], ['/elsewhere.adf'])).resolves.toEqual({ agents: [], uncheckedAgents: 1 })
+  } finally { rmSync(dir, { recursive: true, force: true }) }
+})
+
 describe('registered connections', () => {
   it('executes a named workdir through the assigned endpoint and revokes it with that endpoint', () => {
     const id = 'endpoint#reports:/work/reports'
     const config = { enabled: false, allowed_targets: ['shared', 'endpoint', id], default_target: id }
     const resolved = resolveAgentComputeTargetSelection(settings, config)
-    expect(resolved.externalTargets.reports).toMatchObject({ workdir: '/work/reports', connection: 'lab' })
-    expect(resolved.defaultTarget).toBe('reports')
+    expect(resolved.externalTargets['ssh-lab--reports']).toMatchObject({ workdir: '/work/reports', connection: 'lab' })
+    expect(resolved.defaultTarget).toBe('ssh-lab--reports')
     const revoked = resolveAgentComputeTargetSelection({}, config)
     expect(() => resolveTarget(undefined, { ...revoked, hasShared: true } as never)).toThrow('unavailable')
   })
@@ -113,7 +126,7 @@ describe('registered connections', () => {
     const id = 'endpoint#reports:/work/reports'
     const compute = { enabled: false, allowed_targets: ['shared', id] }
     const selection = resolveAgentComputeTargetSelection(settings, compute)
-    expect(selection.externalTargets.reports).toBeUndefined()
+    expect(Object.keys(selection.externalTargets)).toEqual(['ssh-lab'])
     expect(() => resolveTarget('reports', { ...selection, hasShared: true } as never)).toThrow('not available')
     const unassigned = computeAgent({ ...agent, compute })
     const assigned = computeAgent({ ...agent, id: 'b', name: 'B', compute: { enabled: false, allowed_targets: ['endpoint', id] } })

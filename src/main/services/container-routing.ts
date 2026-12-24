@@ -36,6 +36,25 @@ export interface ComputeSettings extends HostApprovals {
   mcpOnHost?: boolean
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
+const strings = (value: unknown): Record<string, string> => Object.fromEntries(
+  Object.entries(isRecord(value) ? value : {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
+
+/** settings.compute as the routing takes it, for the runtime and for the review of a file. */
+export function computeRoutingSettings(value: unknown): ComputeSettings {
+  const raw = isRecord(value) ? value : {}
+  // What each host-approved NAME was approved for (see hostApprovalMatches):
+  // its package, and the digest of its command in each agent.
+  const { hostApprovedSources: sources, hostApprovedCommands: commands } = raw
+  return {
+    hostAccessEnabled: raw.hostAccessEnabled === true,
+    hostApproved: Array.isArray(raw.hostApproved) ? raw.hostApproved.filter((name): name is string => typeof name === 'string') : [],
+    ...(isRecord(sources) ? { hostApprovedSources: strings(sources) } : {}),
+    ...(isRecord(commands) ? { hostApprovedCommands: Object.fromEntries(Object.entries(commands).map(([name, byAgent]) => [name, strings(byAgent)])) } : {}),
+    ...(raw.mcpOnHost === true ? { mcpOnHost: true } : {}),
+  }
+}
+
 /** Resolve the effective run location for a server, considering run_location and legacy host_requested. */
 function effectiveRunLocation(serverConfig: McpServerConfig): 'host' | 'shared' | undefined {
   if (serverConfig.run_location) return serverConfig.run_location

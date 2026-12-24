@@ -1536,7 +1536,7 @@ export interface TaskEntry {
    * Approval metadata for a HIL task, as stored JSON. Present on
    * pending_approval tasks so on_task_create lambdas, the tasks panel, and
    * post-restart reads can see WHAT is being approved — not just tool+args.
-   * Shape: { reason: 'restricted' | 'protection', protection?: ProtectionDenial }
+   * Shape: { reason: 'restricted' | 'protection', protection?: ProtectionDenial, description?: string }
    * (protection carries kind/target/level and a plain-English description).
    */
   approval_meta?: TaskApprovalMeta
@@ -1545,11 +1545,14 @@ export interface TaskEntry {
 /** Durable approval metadata persisted on a HIL task's adf_tasks row. */
 export interface TaskApprovalMeta {
   reason: 'restricted' | 'protection'
+  /** Where a restricted call would run, as the owner was asked. */
+  description?: string
   protection?: {
     kind: string
     target: string
     level: string
     description?: string
+    request?: string
   }
 }
 

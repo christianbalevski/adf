@@ -251,7 +251,8 @@ describe('bell rows', () => {
 
   it('cannot be answered while their runtime is down', async () => {
     const html = await row([LOCAL, { ...REMOTE, state: 'retrying' }], HOST_1)
-    expect(html.match(/<button[^>]*disabled=""[^>]*>(Approve|Reject)<\/button>/g)).toHaveLength(2)
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Reject<\/button>/)
+    expect(html).not.toContain('>Approve<')
   })
 })
 

@@ -5,12 +5,12 @@ import { useRef, type ReactNode } from 'react'
 import { Box, Text, type DOMElement } from 'ink'
 import { useTheme } from '../../app/theme'
 import { elementRect, keyLabel, useClick } from '../../app/keys'
-import { displayWidth, oneLine, previewJson, truncate, wrappedHeight } from '../../ui/text'
-import type { AskEntry, TaskEntry, TaskListEntry } from '../../api/types'
+import { displayWidth, oneLine, truncate, wrappedHeight } from '../../ui/text'
+import type { AskEntry, TaskListEntry } from '../../api/types'
 import type { TranscriptItem } from '../../state/types'
 import type { AskAnswer } from '../../../../shared/utils/ask-form'
-import { askHint, askStep, parseArgs } from './model'
-import { alwaysBlocked } from './approvals'
+import { askHint, askStep } from './model'
+import { alwaysBlocked, taskLines, taskView } from './approvals'
 
 export interface DockModel {
   tasks: TaskListEntry[]
@@ -42,17 +42,29 @@ function askRows(ask: AskEntry, answers: AskAnswer[], inner: number): number {
   return 1 + Math.min(ASK_LINES, wrappedHeight(question.question || ' ', inner)) + optionRows + 1 + 1
 }
 
-export function taskReason(task: TaskEntry): string | undefined {
-  const meta = task.approval_meta as { reason?: string; protection?: { description?: string } } | undefined
-  if (!meta) return undefined
-  return meta.protection?.description ?? (meta.reason === 'restricted' ? 'restricted tool - needs your approval' : meta.reason)
+/** Lines for a call's text in a chat view of `height` rows: the card takes at most 60% of it, with four rows of its own. */
+const callRoom = (height: number): number => Math.max(3, Math.floor(height * 0.6) - 4)
+
+/**
+ * The call on the approval card. `direct`: all of it is there, so the card may
+ * approve it. Otherwise the card shows the start, and leads to the whole text.
+ */
+export function dockCall(task: TaskListEntry, width: number, height: number): { lines: string[]; more: number; direct: boolean } {
+  const lines = taskLines(task, Math.max(8, width - 4))
+  const room = callRoom(height)
+  const direct = !taskView(task).cut && lines.length <= room
+  if (lines.length <= room) return { lines, more: 0, direct }
+  return { lines: lines.slice(0, room - 1), more: lines.length - room + 1, direct }
 }
 
-/** Rows the dock takes at `width` (must match the render). */
-export function dockHeight(model: DockModel, width: number): number {
+/** Rows the dock takes at `width` in a view of `height` rows (must match the render). */
+export function dockHeight(model: DockModel, width: number, height: number): number {
   const queued = model.queued.length > 0 ? 1 : 0
   switch (topCard(model)) {
-    case 'hil': return queued + 2 + 3 + (taskReason(model.tasks[0]) ? 1 : 0)
+    case 'hil': {
+      const { lines, more } = dockCall(model.tasks[0], width, height)
+      return queued + 2 + 2 + lines.length + (more > 0 ? 1 : 0)
+    }
     case 'ask': return queued + 2 + askRows(model.asks[0], model.askAnswers ?? [], Math.max(8, width - 4))
     case 'suspend': return queued + 2 + 2
     default: return queued
@@ -109,7 +121,7 @@ function ActionRow({ buttons: all, focused, width, onAction }: { buttons: DockBu
   )
 }
 
-export function Dock({ model, width, focused, agentLabel, onAction }: { model: DockModel; width: number; focused: boolean; agentLabel: string; onAction?: (action: DockAction) => void }) {
+export function Dock({ model, width, height, focused, agentLabel, onAction }: { model: DockModel; width: number; height: number; focused: boolean; agentLabel: string; onAction?: (action: DockAction) => void }) {
   const theme = useTheme()
   const g = theme.glyph
   const card = topCard(model)
@@ -129,7 +141,7 @@ export function Dock({ model, width, focused, agentLabel, onAction }: { model: D
       ) : null}
       {card === 'hil' ? (() => {
         const task = model.tasks[0]
-        const reason = taskReason(task)
+        const call = dockCall(task, width, height)
         const more = model.tasks.length - 1
         return border(theme.color.warn, (
           <>
@@ -139,15 +151,19 @@ export function Dock({ model, width, focused, agentLabel, onAction }: { model: D
               {more > 0 ? <Text color={theme.color.muted}>  (+{more} more pending)</Text> : null}
               {model.asks.length > 0 ? <Text color={theme.color.muted}>  (+{model.asks.length} question{model.asks.length === 1 ? '' : 's'} waiting)</Text> : null}
             </Text>
-            <Text wrap="truncate-end" color={theme.color.muted}>{previewJson(parseArgs(task.args), inner)}</Text>
-            {reason ? <Text wrap="truncate-end" color={theme.color.dim}>{truncate(reason, inner)}</Text> : null}
-            {act([
+            {call.lines.map((line, i) => <Text key={i} wrap="truncate-end" color={theme.color.text}>{line || ' '}</Text>)}
+            {call.more > 0 ? <Text wrap="truncate-end" color={theme.color.warn}>{g.ellipsis} {call.more} more line{call.more === 1 ? '' : 's'}</Text> : null}
+            {act(call.direct ? [
               { keys: 'y', label: 'approve', action: 'approve' },
               { keys: 'a', label: 'always', action: 'always', off: alwaysBlocked(task) ?? undefined },
               { keys: 'n', label: 'reject', action: 'reject' },
               { keys: 'f', label: 'feedback', action: 'feedback' },
               { keys: 'v', label: 'details', action: 'details' },
-            ].sort((a, b) => (a.off ? 1 : 0) - (b.off ? 1 : 0)) as DockButton[])}
+            ].sort((a, b) => (a.off ? 1 : 0) - (b.off ? 1 : 0)) as DockButton[] : [
+              { keys: 'v', label: 'read and approve', action: 'details' },
+              { keys: 'n', label: 'reject', action: 'reject' },
+              { keys: 'f', label: 'feedback', action: 'feedback' },
+            ])}
           </>
         ))
       })() : null}

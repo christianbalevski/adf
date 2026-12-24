@@ -83,6 +83,7 @@ export function registerApprovalsRoutes(server: FastifyInstance, ctx: DaemonRout
           input: approvalHub.getApprovalInput(filePath, approval.id),
           reason: approval.reason,
           protection: approval.protection,
+          description: approval.description,
           canAlwaysApprove: approval.canAlwaysApprove,
           alwaysApproveBlockedReason: approval.alwaysApproveBlockedReason,
         })

@@ -9,6 +9,8 @@ import { migrateOpenTabs } from '../../utils/editor-tab-persistence'
 import { OrbitalAvatar, useAgentAvatarMode } from '../orbital/OrbitalAvatar'
 import { agentAvatarEmoji } from '../orbital/agent-avatar'
 import type { AgentConfigSummary, ProviderKeyStatus, ReviewIdentitySummary } from '../../../shared/types/ipc.types'
+import { hostCommands, mcpServerNote, mcpServerPlace } from '../../../shared/utils/review-mcp'
+import { shownSummary, shownText } from '../../../shared/utils/review-text'
 import { Button, Select, TextInput } from '../ui'
 import { appProviderLabel } from '../agent/AgentProviders'
 import { keyProblem, keyProblemText } from '../providers/provider-ready'
@@ -108,9 +110,21 @@ function useConfiguredProviders(): PickerProvider[] | null {
   return providers
 }
 
-function ReviewContent({ summary }: { summary: AgentConfigSummary }) {
+/** Text from the reviewed file, set apart from ADF's own wording. */
+function FileText({ text, shortenedFrom }: { text: string; shortenedFrom?: number }) {
+  return (
+    <>
+      <code className="font-mono break-all rounded border border-[var(--adf-ui-border)] bg-neutral-100 dark:bg-neutral-800 px-1">{text}</code>
+      {shortenedFrom !== undefined && <span className="italic"> shortened, {shortenedFrom} characters</span>}
+    </>
+  )
+}
+
+export function ReviewContent({ summary: raw }: { summary: AgentConfigSummary }) {
+  const summary = shownSummary(raw)
   const providers = useConfiguredProviders()
   const tier = TIER_STYLES[summary.computeTier]
+  const computeTargets = summary.computeTargets
   const identity = summary.identity
   const scenario = SCENARIO_STYLES[identity.scenario]
 
@@ -125,8 +139,10 @@ function ReviewContent({ summary }: { summary: AgentConfigSummary }) {
   // Surface each server's boundary at adoption time: host = runs on this
   // machine with the user's access, driven by the agent.
   const mcpSummary = summary.mcpServers.length > 0
-    ? summary.mcpServers.map((s) => `${s.name} (${s.transport === 'http' ? 'remote' : s.runLocation === 'host' ? 'host' : 'container'})`).join(', ')
+    ? summary.mcpServers.map((s) => `${s.name} (${mcpServerNote(s)})`).join(', ')
     : ''
+
+  const commands = hostCommands(summary)
 
   // Triggers summary
   const activeTriggers = summary.triggers.filter((t) => t.enabled)
@@ -151,7 +167,7 @@ function ReviewContent({ summary }: { summary: AgentConfigSummary }) {
   // A file may name a model with no provider at all (registry agents do):
   // say so plainly instead of printing an empty id.
   const configuredLabel = provider
-    ? [provider.configuredId || 'no provider set', provider.modelId].filter(Boolean).join(' · ')
+    ? shownText([provider.configuredId || 'no provider set', provider.modelId].filter(Boolean).join(' · '))
     : ''
   const providerSummary = provider
     ? `${configuredLabel}${provider.status !== 'ok' ? providerGap : ''}`
@@ -191,7 +207,7 @@ function ReviewContent({ summary }: { summary: AgentConfigSummary }) {
     <div className="space-y-4">
       {/* Agent identity */}
       <div className="flex items-start gap-3">
-        <Monogram name={summary.name} icon={summary.icon} seed={identity.agentDid} scenario={identity.scenario} size="sm" />
+        <Monogram name={summary.name} icon={summary.icon} seed={raw.identity.agentDid} scenario={identity.scenario} size="sm" />
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 mb-0.5">
             <h3 className="text-sm font-medium text-neutral-800 dark:text-neutral-200">
@@ -233,20 +249,45 @@ function ReviewContent({ summary }: { summary: AgentConfigSummary }) {
         </p>
       )}
 
-      {/* Compute tier */}
-      <div className="rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-canvas)] p-3">
-        <div className="flex items-center gap-2 mb-1">
-          <span className={`inline-flex items-center px-2 py-0.5 text-[10px] font-medium rounded-full ${tier.badge}`}>
-            {tier.label}
-          </span>
-          <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-            Compute Environment
-          </span>
+      {/* Compute targets; the tier badge is for a daemon that does not list them */}
+      {computeTargets ? (
+        <div>
+          <h4 className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400 uppercase tracking-wide mb-1">
+            Compute
+          </h4>
+          <ul className="rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-canvas)] px-3 py-2 space-y-1.5">
+            {computeTargets.length === 0 && <li className="text-[11px] text-neutral-500 dark:text-neutral-400">No compute target</li>}
+            {computeTargets.map((target, i) => {
+              const amber = target.kind === 'host' || (target.kind === 'external' && (target.status === 'available' || target.status === 'unchecked'))
+              return (
+                <li key={i} className={`text-[11px] break-words ${amber ? 'text-amber-700 dark:text-amber-400' : 'text-neutral-600 dark:text-neutral-400'}`}>
+                  {target.nameFromFile
+                    ? <FileText text={target.name} shortenedFrom={target.folder === undefined ? target.shortenedFrom : undefined} />
+                    : <span className="font-mono">{target.name}</span>}
+                  : {target.detail}
+                  {target.folder !== undefined && (
+                    <div className="mt-0.5 pl-3">Folder in the file: <FileText text={target.folder} shortenedFrom={target.shortenedFrom} /></div>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
         </div>
-        <p className="text-[11px] text-neutral-600 dark:text-neutral-400">
-          {tier.description}
-        </p>
-      </div>
+      ) : (
+        <div className="rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-canvas)] p-3">
+          <div className="flex items-center gap-2 mb-1">
+            <span className={`inline-flex items-center px-2 py-0.5 text-[10px] font-medium rounded-full ${tier.badge}`}>
+              {tier.label}
+            </span>
+            <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
+              Compute Environment
+            </span>
+          </div>
+          <p className="text-[11px] text-neutral-600 dark:text-neutral-400">
+            {tier.description}
+          </p>
+        </div>
+      )}
 
       {/* Capabilities */}
       <div>
@@ -255,7 +296,19 @@ function ReviewContent({ summary }: { summary: AgentConfigSummary }) {
         </h4>
         <div className="rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-canvas)] px-3 py-1">
           <CapabilityRow label="Tools" value={toolsSummary} amber={notableTools.length > 0} />
-          <CapabilityRow label="MCP" value={mcpSummary} />
+          <CapabilityRow label="MCP" value={mcpSummary} amber={summary.mcpServers.some((s) => mcpServerPlace(s) === 'host')} />
+          {commands.length > 0 && (
+            <div className="py-1.5 text-[11px] break-words text-amber-700 dark:text-amber-400">
+              Programs of this file on this computer:
+              <ul className="mt-1 space-y-1 pl-3">
+                {commands.map((c, i) => <li key={i}>
+                  {c.label}: <FileText text={c.text} shortenedFrom={c.shortenedFrom} />
+                  {c.facts.map((f, j) => <div key={j} className="pl-3">{f.label}: <FileText text={f.text} shortenedFrom={f.shortenedFrom} /></div>)}
+                </li>)}
+              </ul>
+              {commands.some((c) => [c, ...c.facts].some((f) => f.shortenedFrom !== undefined)) && <p className="mt-1">Review Config shows the shortened texts in full, under MCP Servers and Stream Bindings.</p>}
+            </div>
+          )}
           <CapabilityRow label="Triggers" value={triggersSummary} />
           {summary.codeExecution && <CapabilityRow label="Code" value="Code execution enabled" amber />}
           <CapabilityRow label="Messaging" value={messagingSummary} />
@@ -409,7 +462,7 @@ function ModelPicker({ configuredLabel, providers, selected, onSelect }: {
   )
 }
 
-function ClaimContent({
+export function ClaimContent({
   summary,
   password,
   setPassword,
@@ -446,15 +499,16 @@ function ClaimContent({
     ? providers?.find((p) => p.id === provider.configuredId)?.name ?? provider.configuredId
     : 'no provider set'
   const configuredLabel = provider
-    ? [configuredName, provider.modelId].filter(Boolean).join(' · ')
+    ? shownText([configuredName, provider.modelId].filter(Boolean).join(' · '))
     : 'nothing set'
+  const name = shownText(summary.name)
 
   return (
     <div className="space-y-4">
       <div className="flex flex-col items-center text-center pt-2 pb-1">
-        <Monogram name={summary.name} icon={summary.icon} seed={identity.agentDid} scenario={identity.scenario} size="lg" />
+        <Monogram name={name} icon={summary.icon} seed={identity.agentDid} scenario={identity.scenario} size="lg" />
         <h3 className="text-sm font-medium text-neutral-800 dark:text-neutral-200 mt-3">
-          Claim {summary.name}
+          Claim {name}
         </h3>
         <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1 max-w-sm">
           {templateMode
@@ -795,9 +849,10 @@ export function AgentReviewDialog() {
     resetSteps()
   }, [setDialog, resetSteps])
 
+  const shownName = summary ? shownText(summary.name) : undefined
   const title = templateMode
-    ? `${summary?.name ?? 'This'} template`
-    : needsClaim ? `Review ${summary?.name ?? 'agent'}` : 'Review Agent'
+    ? `${shownName ?? 'This'} template`
+    : needsClaim ? `Review ${shownName ?? 'agent'}` : 'Review Agent'
 
   return (
     <Dialog lightDismiss={false} open={open} onClose={handleDialogClose} title={title} preventClose={loading} wide>

@@ -23,11 +23,11 @@ import type { CommandScope } from '../../commands/types'
 import type { PromptCompletion, ViewDefinition, ViewProps } from '../types'
 import { TranscriptItemView } from './Transcript'
 import { LoopTabs } from './LoopTabs'
-import { Dock, dockHeight, topCard, type DockAction, type DockModel } from './Dock'
+import { Dock, dockCall, dockHeight, topCard, type DockAction, type DockModel } from './Dock'
 import { Footer } from './Footer'
 import { loopContextPercent } from '../../context/model'
 import { ApprovalDetailsOverlay, DENY_OVERLAY, DETAILS_OVERLAY, DenyOverlay } from './overlays'
-import { alwaysApprove, rejectWithFeedback } from './approvals'
+import { alwaysApprove, readApproval, rejectWithFeedback } from './approvals'
 import { ASK_PROGRESS_KEY, askProgress, pendingAskFor, replyToAsk, skipAsk } from './asks'
 import type { TaskListEntry } from '../../api/types'
 import { chatCommands } from './commands'
@@ -197,7 +197,7 @@ function ChatView({ width: paneWidth, height, focused }: ViewProps) {
   const keys = items.map(item => item.id)
 
   const infoRows = 1
-  const dockRows = agentId ? dockHeight(dockModel, width) : 0
+  const dockRows = agentId ? dockHeight(dockModel, width, height) : 0
   const paneHeight = Math.max(2, height - 1 - infoRows - 1 - dockRows)
   const offset = offsetOf(chat.scroll[key], keys, heights)
   const scrolled = offset > 0
@@ -293,6 +293,8 @@ function ChatView({ width: paneWidth, height, focused }: ViewProps) {
     const task = tasks[0]
     return task ? { taskId: task.id, tool: task.tool, task } : null
   }
+  // Only the first call is on the card. One that the card does not show whole is read first.
+  const onCard = (taskId: string) => taskId === tasks[0]?.id && dockCall(tasks[0], width, height).direct
   // The approval card's actions: keys (y / a armed, see below) and clicks.
   const dockAction = (action: DockAction) => {
     if (!agentId) return
@@ -310,12 +312,13 @@ function ChatView({ width: paneWidth, height, focused }: ViewProps) {
     }
     const target = approveTarget()
     if (!target) return
-    const task = target.task ?? { id: target.taskId, tool: target.tool, args: '{}', status: 'pending_approval', created_at: 0 } as TaskListEntry
-    if (action === 'approve') void actions.resolveTask(agentId, target.taskId, 'approve')
+    const task = target.task ?? { id: target.taskId, tool: target.tool, args: '', status: 'pending_approval', created_at: 0 } as TaskListEntry
+    if (!onCard(task.id) && (action === 'approve' || action === 'always')) readApproval(actions, agentId, task)
+    else if (action === 'approve') void actions.resolveTask(agentId, target.taskId, 'approve')
     else if (action === 'always') void alwaysApprove(actions, agentId, agentLabel(agent), task)
     else if (action === 'reject') void actions.resolveTask(agentId, target.taskId, 'deny')
     else if (action === 'feedback') rejectWithFeedback(actions, agentId, task)
-    else actions.pushOverlay({ kind: DETAILS_OVERLAY, props: { agentId, taskId: target.taskId, tool: target.tool } })
+    else readApproval(actions, agentId, task)
   }
   const interrupt = () => {
     if (!agentId) return false
@@ -380,7 +383,7 @@ function ChatView({ width: paneWidth, height, focused }: ViewProps) {
       // pending approval; otherwise the first press arms and a second one acts.
       const explicit = selectedItem?.kind === 'hil' && selectedItem.status === 'pending' && selectedItem.taskId === target.taskId
       const prior = armed.current
-      if (explicit || (prior && prior.taskId === target.taskId && prior.key === input && Date.now() - prior.at < APPROVE_ARM_MS)) {
+      if (!onCard(target.taskId) || explicit || (prior && prior.taskId === target.taskId && prior.key === input && Date.now() - prior.at < APPROVE_ARM_MS)) {
         armed.current = null
         dockAction(input === 'y' ? 'approve' : 'always')
       } else {
@@ -525,7 +528,7 @@ function ChatView({ width: paneWidth, height, focused }: ViewProps) {
       </Box>
       {/* Keyed by width: after some resize sequences ink reuses a stale layout
           for the card and drops its title line; a fresh subtree lays out clean. */}
-      <Dock key={`dock:${width}`} model={dockModel} width={width} focused={focused} agentLabel={loopName === MAIN_LOOP ? label : `${label} ${g.pointer} ${loopName}`} onAction={dockAction} />
+      <Dock key={`dock:${width}`} model={dockModel} width={width} height={height} focused={focused} agentLabel={loopName === MAIN_LOOP ? label : `${label} ${g.pointer} ${loopName}`} onAction={dockAction} />
       <Footer width={width} running={running} state={state} turn={turn} since={mountedAt.current} model={model} error={transcript.error} contextPercent={loopContextPercent(agent.config, loopName, turn?.lastInput)} />
       {late ? <LateKeys handler={inputKeys} layer="input" /> : null}
     </Box>
@@ -655,7 +658,7 @@ const chat: ViewDefinition = {
     if (state.focus === 'main') {
       const pending = pendingTasksFor(agent, scope.loop).length > 0
       return [
-        ...(pending ? [{ keys: 'y', label: 'approve' }] : []),
+        ...(pending ? [{ keys: 'y', label: 'read or approve' }] : []),
         { keys: 'up down', label: 'select' },
         { keys: 'enter', label: 'expand' },
         { keys: 'c', label: 'copy' },
@@ -693,13 +696,13 @@ const chat: ViewDefinition = {
     {
       title: 'Approvals and questions (the card under the transcript)',
       keys: [
-        { keys: 'y', label: 'Approve: press twice, or once on a selected approval · resume a suspended agent. Mouse mode: click the card’s buttons' },
+        { keys: 'y', label: 'Approve: press twice, or once on a selected approval. A call that the card cannot show whole opens in full first · resume a suspended agent. Mouse mode: click the card’s buttons' },
         { keys: 'a', label: 'Always approve this tool for the agent (twice, then confirm; it won’t ask again). Not offered for protection overrides: those are one-time only · on a question card: answer it in the prompt' },
         { keys: 'x', label: 'On a question card: skip the questions not answered yet and send the answers' },
         { keys: 'n', label: 'Reject · shut a suspended agent down (asks)' },
         { keys: 'f', label: 'Reject with feedback: the agent sees your text' },
-        { keys: 'v', label: 'Full details of the tool call' },
-        { keys: '/approve', label: '/approve [all|always] · /reject [feedback]: the same from the prompt' },
+        { keys: 'v', label: 'The whole call. y and a there work once its end was on screen' },
+        { keys: '/approve', label: '/approve [all]: read the call, then approve · /reject [feedback]' },
       ],
     },
   ],

@@ -278,6 +278,7 @@ function ItemBody({ item, width, expanded, showThinking, queued, viewportHeight,
           {expanded
             ? <Text wrap="wrap" color={theme.color.muted}>{prettyJson(item.input)}</Text>
             : <Text wrap="truncate-end" color={theme.color.muted}>{previewJson(item.input, Math.max(8, w - 4))}</Text>}
+          {item.place ? <Text wrap="wrap" color={theme.color.text}>{item.place}</Text> : null}
           {item.reason ? <Text wrap="truncate-end" color={theme.color.dim}>reason: {item.reason}</Text> : null}
           {item.feedback ? <Text wrap="truncate-end" color={theme.color.muted}>feedback: {item.feedback}</Text> : null}
         </Box>

@@ -234,6 +234,8 @@ describe('chat view', () => {
     await tui.waitFor('wants to run fs_write')
     await typeInPrompt(tui, '/approve')
     await tui.press(KEY.enter)
+    await tui.waitFor('Approval · fs_write')
+    await tui.press('y')
     await tui.waitFor(f => !f.includes('wants to run fs_write'))
     expect(mock.agents.get(AGENT_1_ID)!.tasks.find(t => t.id === 'task_7')!.status).toBe('completed')
   })

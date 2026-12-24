@@ -51,6 +51,7 @@ import { AdfDatabase } from '../adf/adf-database'
 import { readComputeSettings } from '../../shared/constants/compute-defaults'
 import { CLIENT_API_VERSION, takeLaunchEnv } from './routes/meta-routes'
 import { daemonGapRouteDeps } from './routes/gap-deps'
+import { createComputeTransfer } from './compute-transfer'
 import { RuntimeDiscovery } from '../services/runtime-discovery'
 import { applySettingLive } from './live-setting'
 import { approvalHub } from '../runtime/approval-hub'
@@ -447,6 +448,8 @@ void sweepStaleSnapshots().then((removed) => {
   if (removed.length > 0) console.log(`[ADF Daemon] Removed ${removed.length} leftover snapshot folder(s) from the temp dir: ${removed.join(', ')}`)
 }).catch((err) => console.warn('[ADF Daemon] Leftover snapshot sweep failed:', err instanceof Error ? err.message : err))
 
+// `adf compute cp`: the owner's copy, with the agent's own compute capabilities.
+const computeTransfer = createComputeTransfer({ runtime, podmanService, settings })
 const daemon = new DaemonHost({
   runtime,
   identity: ownerIdentity,
@@ -466,7 +469,7 @@ const daemon = new DaemonHost({
   // Services the W1-D gap routes reach (routes/gap-deps.ts): emergency stop
   // stops the mesh server and sandbox workers; MCP admin shares the uv
   // install and the app-level OAuth store (DaemonAppOAuthStore) the builder uses.
-  routes: { startedBy, gaps: daemonGapRouteDeps({ codeSandboxService, meshServer, uvManager, mcpAppOAuthStore: ownerIdentity.mcpOAuth }), trackedDirWatcher, remoteAccess },
+  routes: { startedBy, gaps: daemonGapRouteDeps({ codeSandboxService, meshServer, uvManager, mcpAppOAuthStore: ownerIdentity.mcpOAuth }), trackedDirWatcher, remoteAccess, computeTransfer },
   // POST/DELETE /tracked-dirs: the mesh resolves agents by tracked root, so
   // it must see the new list now, not at the next boot.
   onTrackedDirectoriesChanged: (dirs) => meshManager.setTrackedDirectories(dirs),

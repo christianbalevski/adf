@@ -42,6 +42,8 @@ interface PendingApprovalInteraction {
   /** Why the approval is pending ('restricted' tool vs 'protection' override). */
   reason?: ApprovalReason
   protection?: ProtectionDenial
+  /** What is asked, or where the call would run. */
+  description?: string
   /** False when the tool declaration or the target is locked. */
   canAlwaysApprove?: boolean
   alwaysApproveBlockedReason?: string
