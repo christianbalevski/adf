@@ -1,14 +1,15 @@
 import type { ComputePolicy } from '../../shared/types/compute.types'
-import { POLICY_DEFAULTS, POOL_LIMITS, validatePolicy } from '../../shared/utils/compute-policy'
+import { POLICY_DEFAULTS, POOL_LIMITS, repairPolicy } from '../../shared/utils/compute-policy'
 
 // One runtime per process. Freeze pool sizing and disk selection together
 // before any agents start, so a settings edit cannot swap an active VM.
 let saved = POLICY_DEFAULTS
 
+/** Never throws: one bad saved value must not keep the runtime, and the
+ * settings page that can fix it, from starting. */
 export function loadComputePolicy(compute: unknown): void {
-  const policy = { ...POLICY_DEFAULTS, ...(compute as { policy?: ComputePolicy })?.policy }
-  const error = validatePolicy(policy)
-  if (error) throw new Error('Invalid compute policy. ' + error)
+  const { policy, problems } = repairPolicy((compute as { policy?: unknown } | null | undefined)?.policy)
+  if (problems.length) console.error('[Compute] Ignored invalid saved policy values. Fix them in Settings > Compute.', problems.join(' '))
   saved = policy
 }
 

@@ -2,6 +2,7 @@
 // is constructed and no container is touched.
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createDaemonHttpApi, type DaemonHttpApiOptions } from '../src/main/daemon/http-api'
+import { FileSettingsStore } from '../src/main/daemon/file-settings-store'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
 import { getComputeBrowserInfo } from '../src/main/services/compute-browser-info'
 
@@ -57,6 +58,26 @@ describe('compute gap routes', () => {
     expect((await server.inject({ method: 'POST', url: '/compute/execution-targets/test', payload: target })).json()).toEqual({ success: true, engine: 'docker', version: '27.0' })
     expect(probe).toHaveBeenCalledWith(target)
   })
+})
+
+it('answers 400 to an invalid compute policy, on PUT and PATCH, and changes nothing', async () => {
+  const store = new FileSettingsStore()
+  const server = setup({ computeService: fakeCompute(), settingsStore: store })
+  store.set('compute', { policy: { workspace: 'private', idleMinutes: 30 } })
+  const before = JSON.stringify(store.getAll())
+  const seal = vi.spyOn(store as unknown as { sealProviderKeys(value: unknown): unknown }, 'sealProviderKeys')
+  for (const policy of [{ warm: 99 }, 'shared', []]) {
+    const put = await server.inject({ method: 'PUT', url: '/settings/compute', payload: { value: { policy } } })
+    const patch = await server.inject({ method: 'PATCH', url: '/settings', payload: { theme: 'zz', providers: [], compute: { policy } } })
+    for (const response of [put, patch]) {
+      expect(response.statusCode).toBe(400)
+      expect(response.json().code).toBe('invalid_setting')
+    }
+  }
+  expect(JSON.stringify(store.getAll())).toBe(before)
+  expect(seal).not.toHaveBeenCalled()
+  expect((await server.inject({ method: 'PUT', url: '/settings/compute', payload: { value: { policy: { warm: 1 } } } })).statusCode).toBe(200)
+  expect(store.get('compute')).toMatchObject({ policy: { workspace: 'private', idleMinutes: 30, warm: 1 } })
 })
 
 describe('Studio and terminal inventory', () => {
