@@ -200,6 +200,8 @@ While a turn runs:
 
 The `+` in the composer, or a drop onto it, attaches files. Each attachment shows as a chip with its name and kind, and is saved in the agent's files when you send; the message keeps a reference to it (see [Multimodal](#multimodal)). A file the agent's model cannot take is refused with the reason.
 
+Click an image from the agent’s files in chat, including an `fs_read` preview or an attachment thumbnail, to open it in a tab and zoom in. Clicking it again selects the same tab.
+
 ![The Loops tab: the user's request, a collapsed Dynamic Instructions block, assistant text with timestamps, an expanded step group with two fs_write tool calls and their JSON arguments, and a sys_update_config call awaiting approval with Approve and Reject buttons.](assets/screenshots/studio-agent-loop-approval-v0.7.8.png)
 
 See [Agent States and Lifecycle](guides/agent-states.md) for the full state model (active, idle, hibernate, suspended, off) and [Memory Management](guides/memory-management.md) for how the loop is compacted and archived over time.
