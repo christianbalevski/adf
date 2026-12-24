@@ -8,15 +8,15 @@ import { ClientSessionRegistry, type ClientStreamSink } from '../../src/main/dae
 import { InboxReadTool } from '../../src/main/tools/built-in/msg-read.tool'
 
 /**
- * Inbox micro-benchmarks (opt-in: RUN_BENCH=1). Every op goes through a
- * public API that exists before and after the inbox rework, so the same file
- * compares two branches. Median of RUNS samples; BENCH_OUT writes JSON.
+ * Inbox micro-benchmarks (opt-in: RUN_BENCH=1). Median of RUNS samples.
+ * BENCH_OUT writes JSON.
  *
  * - inbox_full_read: every row of every status, original_message included,
  *   plus the structured clone IPC does. Studio did this on every inbound
  *   message (twice for the open agent: the push and the refetch).
- * - inbox_page_read: what Studio reads now on an inbox change: one status,
- *   the newest page without original_message, and the counts.
+ * - inbox_page_read: one status, newest page without original_message, and counts.
+ * - inbox_preview / outbox_preview: Studio list pages including one lookahead row.
+ * - outbox_full_read / outbox_count: previous and current reads for the Sent badge.
  * - daemon_publish_inbox: the daemon's `inbox` push to one focused session.
  * - msg_read_mark_200: msg_read of 200 unread messages, marking them read.
  */
@@ -96,6 +96,24 @@ describe.skipIf(!RUN)('inbox bench', () => {
       messages: ws.readInbox('unread', PAGE, false),
       counts: ws.getInboxCounts(),
     }))
+  }, 120_000)
+
+  it('compares full outbox reads with badge counts and previews', () => {
+    const original_message = 'x'.repeat(2000)
+    for (let i = 0; i < INBOX_ROWS; i++) {
+      ws.addToOutbox({
+        from: 'agent-1', to: 'agent-2', content: `message body ${i} `.repeat(20),
+        status: 'sent', created_at: 1_700_000_000_000 + i, original_message,
+      })
+    }
+    const db = ws.getDatabase()
+    expect(db.getOutboxCount()).toBe(INBOX_ROWS)
+    time('outbox_full_read', () => structuredClone(ws.getOutbox()))
+    time('outbox_count', () => db.getOutboxCount())
+    const query = { preview: true, limit: PAGE + 1 }
+    time('inbox_preview', () => structuredClone(db.readInboxPage(undefined, query, false)))
+    time('outbox_preview', () => structuredClone(db.readOutboxPage(undefined, query)))
+    time('outbox_preview_deep', () => structuredClone(db.readOutboxPage(undefined, { ...query, offset: 4800 })))
   }, 120_000)
 
   it('daemon inbox push to a focused session', () => {

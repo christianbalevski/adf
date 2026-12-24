@@ -1,4 +1,4 @@
-import type { InboxMessage, RendererOutboxMessage } from '../../../shared/types/adf.types'
+import type { InboxMessage, RendererOutboxMessage } from '../types/adf.types'
 
 /** Case-insensitive match over sender (address and alias), subject and body. */
 export function matchesInboxSearch(message: InboxMessage, query: string): boolean {

@@ -38,6 +38,15 @@ describe('msg_read', () => {
     expect(JSON.parse(withOriginal.content)).toEqual([ws.getInbox('read')[0]])
   })
 
+  it('does not parse payloads excluded by a negative limit', async () => {
+    const oldest = ws.addToInbox({ from: 'sender', status: 'unread', content: 'old', received_at: 1 })
+    ws.addToInbox({ from: 'sender', status: 'unread', content: 'new', received_at: 2 })
+    ws.getDatabase().executeSQL("UPDATE adf_inbox SET attachments = 'invalid' WHERE id = ?", [oldest])
+    const result = await tool.execute({ limit: -1 }, ws)
+    expect(JSON.parse(result.content)).toMatchObject([{ content: 'new' }])
+    expect(ws.getUnreadCount()).toBe(1)
+  })
+
   it('preserves numeric slice behavior for default, fractional, negative, and large limits', async () => {
     for (let i = 0; i < 4; i++) {
       ws.addToInbox({ from: 'sender', status: 'archived', content: `message ${i}`, received_at: i })

@@ -3,7 +3,7 @@ import { clearDockState, dockStateKey, elementAtPath, elementPath, readDockState
 import { appendLogs, filterLogs, showingLabel } from '../../../src/renderer/components/logs/logs-model'
 import { buildFileTree, createBatchedRefresh, flattenFileTree, isFileUpdatedEvent, sortByRecent } from '../../../src/renderer/utils/agent-files'
 import { ageInSeconds, relativeTime, toEpochMs } from '../../../src/renderer/utils/relative-time'
-import { matchesInboxSearch, matchesOutboxSearch } from '../../../src/renderer/components/inbox/inbox-search'
+import { matchesInboxSearch, matchesOutboxSearch } from '../../../src/shared/utils/inbox-search'
 import type { AdfLogEntry } from '../../../src/shared/types/adf-v02.types'
 import type { InboxMessage, RendererOutboxMessage } from '../../../src/shared/types/adf.types'
 import type { AgentExecutionEvent } from '../../../src/shared/types/ipc.types'
