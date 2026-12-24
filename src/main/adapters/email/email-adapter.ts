@@ -1,4 +1,4 @@
-import { ImapFlow, FetchMessageObject } from 'imapflow'
+import { ImapFlow, FetchMessageObject, SearchObject } from 'imapflow'
 import nodemailer from 'nodemailer'
 import type { Transporter } from 'nodemailer'
 import { simpleParser, type AddressObject } from 'mailparser'
@@ -67,6 +67,9 @@ function resolveProvider(email: string): ProviderSettings {
   }
 }
 
+/** UIDs per envelope FETCH, so the command line stays short. */
+const ENVELOPE_BATCH = 500
+
 /**
  * Email adapter using IMAP (inbound) and SMTP (outbound).
  *
@@ -114,6 +117,9 @@ export class EmailAdapter implements ChannelAdapter {
   // catch_up.enabled=false: UIDs below this floor existed before connect and
   // are never ingested (they stay UNSEEN and unflagged in the mailbox).
   private uidFloor: number | null = null
+  // True from connect until one pass has handled all eligible unread mail.
+  // See searchUnseen.
+  private backlogPending = true
   // Last catch-up limit summary logged — aged-out messages re-surface on every
   // poll, so repeat summaries are suppressed until the picture changes.
   private lastLimitSummary = ''
@@ -571,19 +577,23 @@ export class EmailAdapter implements ChannelAdapter {
     // Select oldest eligible UIDs using envelope metadata. Skipped mail stays unseen.
     const selectedUids: number[] = []
     const cutoff = Date.now() - catchUp.max_age_hours * 3_600_000
-    let tooOld = 0
+    if (initial) this.backlogPending = true
+    const found = await this.searchUnseen(client, cutoff)
+    if (!found || client !== this.client) return
+    let tooOld = found.tooOld
     let overflow = 0
     try {
-      for await (const msg of client.fetch({ seen: false }, {
-        envelope: true,
-        uid: true
-      })) {
-        // catch_up.enabled=false: pre-connect backlog is permanently out of scope
-        if (this.uidFloor != null && msg.uid < this.uidFloor) continue
-        const sentAt = msg.envelope?.date?.getTime()
-        if (sentAt != null && sentAt < cutoff) { tooOld++; continue }
-        if (selectedUids.length >= catchUp.max_messages) { overflow++; continue }
-        selectedUids.push(msg.uid)
+      for (let i = 0; i < found.uids.length; i += ENVELOPE_BATCH) {
+        const uids = found.uids.slice(i, i + ENVELOPE_BATCH).join(',')
+        for await (const msg of client.fetch(uids, { envelope: true, uid: true }, { uid: true })) {
+          // catch_up.enabled=false: pre-connect backlog is permanently out of scope
+          if (this.uidFloor != null && msg.uid < this.uidFloor) continue
+          const sentAt = msg.envelope?.date?.getTime()
+          if (sentAt != null && sentAt < cutoff) { tooOld++; continue }
+          if (selectedUids.length >= catchUp.max_messages) { overflow++; continue }
+          selectedUids.push(msg.uid)
+        }
+        if (client !== this.client) return
       }
     } catch (err) {
       // fetch throws if no messages match — that's fine
@@ -604,7 +614,10 @@ export class EmailAdapter implements ChannelAdapter {
       }
     }
 
-    if (selectedUids.length === 0) return
+    if (selectedUids.length === 0) {
+      this.backlogPending = false
+      return
+    }
     // Finish FETCH before processing and sending STORE on the same connection.
     const collected: FetchMessageObject[] = []
     try {
@@ -639,6 +652,8 @@ export class EmailAdapter implements ChannelAdapter {
         }
       }
 
+      if (overflow === 0 && processedUids.length === selectedUids.length) this.backlogPending = false
+
       // Mark all processed messages as seen in one batch
       if (processedUids.length > 0 && client === this.client) {
         try {
@@ -652,6 +667,43 @@ export class EmailAdapter implements ChannelAdapter {
     } finally {
       if (initial) this.ctx?.endCatchUp?.()
     }
+  }
+
+  /**
+   * UIDs of the unread mail to check, or null when the search failed. Mail that
+   * aged out stays unread, so polls after the backlog ask the server only for
+   * mail that can still be within `cutoff`. `tooOld` counts the rest.
+   *
+   * The caller compares the envelope's sent date, or takes the message when it
+   * has none. SENTSINCE matches sent dates and SINCE arrival dates. Both ignore
+   * the time and may ignore the time zone, which moves a date by at most 14
+   * hours, hence the full day of margin. Old mail without a usable Date header
+   * matches neither, so the backlog pass after each connect checks everything.
+   */
+  private async searchUnseen(client: ImapFlow, cutoff: number): Promise<{ uids: number[]; tooOld: number } | null> {
+    const unseen: SearchObject = { seen: false }
+    if (this.uidFloor != null) unseen.uid = `${this.uidFloor}:*`
+    const searchAll = async () => {
+      const uids = await client.search(unseen, { uid: true })
+      return uids ? { uids, tooOld: 0 } : null
+    }
+    if (this.backlogPending) return searchAll()
+
+    const counted = await client.search(unseen, { uid: true, returnOptions: ['COUNT', 'MAX'] })
+    if (!counted || client !== this.client) return null
+    // Servers without ESEARCH return the UIDs instead of a count.
+    const total = Array.isArray(counted) ? counted.length : counted.count ?? 0
+    const maxUid = Array.isArray(counted) ? counted[total - 1] : counted.max
+    // "N:*" also matches the last message when its UID is below N.
+    if (total === 0 || (this.uidFloor != null && maxUid != null && maxUid < this.uidFloor)) {
+      return { uids: [], tooOld: 0 }
+    }
+
+    const since = new Date(Math.max(0, cutoff - 86_400_000))
+    const uids = await client.search({ ...unseen, or: [{ since }, { sentSince: since }] }, { uid: true })
+    if (uids) return { uids, tooOld: Math.max(0, total - uids.length) }
+    // The server refused the narrowed search.
+    return client === this.client ? searchAll() : null
   }
 
   private async processMessage(
