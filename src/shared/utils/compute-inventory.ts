@@ -22,7 +22,7 @@ export const podmanNetwork = { label: 'Bridge', description: 'Outbound access fo
 function managedNetwork(c: ContainerSummary) {
   if (!c.managed || c.state === 'failed') return { label: 'Unknown', description: 'Network policy unavailable.' }
   if (c.restrictedNetwork === 'offline') return guestNetwork('none')
-  if (c.restrictedNetwork === 'allowlist') return { label: 'Allowed sites', description: 'Only approved HTTPS sites through ADF. Direct network access is off.' }
+  if (c.restrictedNetwork === 'allowlist') return { label: 'Allowed sites', description: 'HTTPS and secure WebSockets on approved server names, port 443. Direct network access is off.' }
   if (c.name.startsWith('adf-fc-')) return guestNetwork(c.vmNetwork)
   if (c.outdated) return { label: 'Bridge · legacy', description: 'This container predates the peer firewall. Other containers may be able to connect.' }
   return podmanNetwork

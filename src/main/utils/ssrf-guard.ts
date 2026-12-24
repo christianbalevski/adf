@@ -1,6 +1,7 @@
 import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { networkInterfaces } from 'node:os'
+import { matchesDomain } from '../../shared/utils/agent-network'
 
 // =============================================================================
 // SSRF / egress guard (shared)
@@ -79,7 +80,7 @@ const ALLOWED_FETCH_PROTOCOLS = new Set(['http:', 'https:'])
 const ALLOWED_CONNECT_PROTOCOLS = new Set(['ws:', 'wss:', 'http:', 'https:'])
 
 export interface FetchGuardOptions {
-  /** Exact HTTPS origins for restricted agents. Empty means offline. */
+  /** HTTPS and WSS domain patterns for restricted agents. Empty means offline. */
   allowedDomains?: string[]
   publicOnly?: boolean
   /** security.allow_local_fetch; default false. Gates private/LAN/CGNAT only — loopback is allowed by default. */
@@ -488,6 +489,11 @@ function applyPolicy(
   return null
 }
 
+function blockedByNetwork(url: URL, domains: readonly string[] | undefined, protocol: 'https:' | 'wss:'): boolean {
+  return !!domains && (url.protocol !== protocol || !!url.username || !!url.password || !!url.port
+    || (protocol === 'wss:' && !!url.hash) || !matchesDomain(url.hostname, domains))
+}
+
 /**
  * Returns a rejection reason when `rawUrl` must not be fetched, else null.
  * Hostnames are resolved and every returned address is checked, so a
@@ -507,8 +513,7 @@ export async function checkFetchTarget(
   } catch {
     return `Invalid URL: ${rawUrl}`
   }
-  if (opts.allowedDomains && (url.protocol !== 'https:' || url.username || url.password || url.port ||
-      !opts.allowedDomains.includes(url.hostname))) return 'Network policy blocks this destination.'
+  if (blockedByNetwork(url, opts.allowedDomains, 'https:')) return 'Network policy blocks this destination.'
   if (!ALLOWED_FETCH_PROTOCOLS.has(url.protocol)) {
     return `Blocked by the sys_fetch guard: only http and https URLs may be fetched (got "${url.protocol}").`
   }
@@ -538,6 +543,7 @@ export function checkLiteralConnectTarget(rawUrl: string, opts: FetchGuardOption
   } catch {
     return `Invalid URL: ${rawUrl}`
   }
+  if (blockedByNetwork(url, opts.allowedDomains, 'wss:')) return 'Network policy blocks this destination.'
   if (!ALLOWED_CONNECT_PROTOCOLS.has(url.protocol)) {
     return `Blocked by the ws_connect guard: only ws, wss, http and https URLs may be connected (got "${url.protocol}").`
   }
@@ -565,6 +571,7 @@ export async function checkConnectTarget(
   } catch {
     return `Invalid URL: ${rawUrl}`
   }
+  if (blockedByNetwork(url, opts.allowedDomains, 'wss:')) return 'Network policy blocks this destination.'
   if (!ALLOWED_CONNECT_PROTOCOLS.has(url.protocol)) {
     return `Blocked by the ws_connect guard: only ws, wss, http and https URLs may be connected (got "${url.protocol}").`
   }

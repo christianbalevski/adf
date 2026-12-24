@@ -1,5 +1,6 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
 
+import { loadNetworks } from '../../../src/main/services/agent-network'
 import type { WsConnectionConfig } from '../../../src/shared/types/adf-v02.types'
 
 /**
@@ -27,7 +28,7 @@ const h = vi.hoisted(() => {
     closedWith: { code?: number; reason?: string } | null = null
     private listeners = new Map<string, Listener[]>()
 
-    constructor(url: string) {
+    constructor(url: string, readonly options?: Record<string, unknown>) {
       this.url = url
       instances.push(this)
     }
@@ -165,6 +166,43 @@ describe('WsConnectionManager hardening', () => {
     mgr.stopAll()
     vi.useRealTimers()
     vi.restoreAllMocks()
+  })
+
+  describe('network restrictions', () => {
+    beforeEach(() => loadNetworks({ networks: { 'agent-1': { mode: 'allowlist', domains: ['exact.example.org', '*.events.example.org'] } } }))
+    afterEach(() => loadNetworks({}))
+
+    it('uses a direct, verified WSS connection on registration and rechecks policy on reconnect', async () => {
+      const url = 'wss://a.b.events.example.org:443/feed'
+      const entry = { ...config({ url, reconnect_delay_ms: 100 }), headers: { Host: 'other.org' }, servername: 'other.org', followRedirects: true }
+      mgr.registerAgent(AGENT_PATH, [entry])
+      const socket = h.instances[0]
+      expect(socket.url).toBe('wss://a.b.events.example.org/feed')
+      expect(socket.options).toMatchObject({ followRedirects: false, servername: 'a.b.events.example.org',
+        rejectUnauthorized: true, lookup: expect.any(Function), agent: expect.anything() })
+      expect(socket.options).not.toHaveProperty('headers')
+      socket.emit('close', 1006, Buffer.alloc(0))
+      expect(mgr.getPendingReconnect(AGENT_PATH, entry.id)).toBe(1)
+      loadNetworks({ networks: { 'agent-1': { mode: 'offline' } } })
+      await vi.advanceTimersByTimeAsync(100)
+      expect(h.instances).toHaveLength(1)
+    })
+
+    it('starts an allowed stored ID but refuses changed configs and caller overrides before dialing', async () => {
+      const exact = config({ url: 'wss://exact.example.org/feed', enabled: false })
+      mgr.registerAgent(AGENT_PATH, [exact])
+      const pending = mgr.connectOutbound(AGENT_PATH, exact.id)
+      h.instances[0].readyState = h.FakeWebSocket.OPEN
+      h.instances[0].emit('open')
+      expect((await pending).connection_id).toBeTruthy()
+      mgr.applyConfigs(AGENT_PATH, [exact], [config({ url: 'wss://blocked.example.org' })])
+      for (const url of ['ws://exact.example.org', 'https://exact.example.org', 'wss://exact.example.org:444',
+        'wss://events.example.org', 'wss://evil-events.example.org', 'wss://user@exact.example.org', 'wss://127.0.0.1']) {
+        const result = await mgr.connectOutbound(AGENT_PATH, config({ url }), undefined, { allowLocal: true })
+        expect(result.error, url).toMatch(/Network policy/)
+      }
+      expect(h.instances).toHaveLength(1)
+    })
   })
 
   // ---------------------------------------------------------------------------
@@ -424,10 +462,18 @@ describe('WsConnectionManager hardening', () => {
       return conn
     }
 
+    it('refuses another agent’s connection even with a known ID', async () => {
+      const conn = registerOpenConn(0)
+      expect(await mgr.send(conn.id, 'hi', 'other.adf')).toEqual({ success: false, error: 'Connection not found' })
+      expect(mgr.disconnect(conn.id, 'other.adf')).toBe(false)
+      expect(conn.socket.closedWith).toBeNull()
+      expect(conn.socket.sent).toEqual([])
+    })
+
     it('reports failure when the buffer never drains', async () => {
       const conn = registerOpenConn(4_096)
 
-      const pending = mgr.send(conn.id, 'x'.repeat(64))
+      const pending = mgr.send(conn.id, 'x'.repeat(64), AGENT_PATH)
       await vi.advanceTimersByTimeAsync(30_000)
       const result = await pending
 
@@ -441,7 +487,7 @@ describe('WsConnectionManager hardening', () => {
     it('reports failure when the socket dies mid-drain', async () => {
       const conn = registerOpenConn(4_096)
 
-      const pending = mgr.send(conn.id, 'x'.repeat(64))
+      const pending = mgr.send(conn.id, 'x'.repeat(64), AGENT_PATH)
       await vi.advanceTimersByTimeAsync(50)
       conn.socket.readyState = h.FakeWebSocket.CLOSED
       await vi.advanceTimersByTimeAsync(50)
@@ -454,7 +500,7 @@ describe('WsConnectionManager hardening', () => {
     it('reports success once the buffer drops below the high-water mark', async () => {
       const conn = registerOpenConn(4_096)
 
-      const pending = mgr.send(conn.id, 'x'.repeat(64))
+      const pending = mgr.send(conn.id, 'x'.repeat(64), AGENT_PATH)
       await vi.advanceTimersByTimeAsync(50)
       conn.socket.bufferedAmount = 0
       await vi.advanceTimersByTimeAsync(50)
@@ -464,7 +510,7 @@ describe('WsConnectionManager hardening', () => {
 
     it('reports success without waiting when the buffer stays under the mark', async () => {
       const conn = registerOpenConn(0)
-      expect(await mgr.send(conn.id, 'hi')).toEqual({ success: true })
+      expect(await mgr.send(conn.id, 'hi', AGENT_PATH)).toEqual({ success: true })
     })
   })
 

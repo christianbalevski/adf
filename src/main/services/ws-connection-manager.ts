@@ -12,6 +12,7 @@ import { agentNetwork } from './agent-network'
  * - Connection registry: track all connections by agent
  */
 
+import { Agent as HttpsAgent } from 'node:https'
 import { isDeepStrictEqual } from 'node:util'
 import { permits, type Scope } from '../runtime/scope-resolver'
 import WebSocket from 'ws'
@@ -348,16 +349,6 @@ export class WsConnectionManager {
   // Outbound Connections
   // ===========================================================================
 
-  /** The agent's egress policy now: ws_connect's (its `security.allow_local_fetch`, the daemon control port). */
-  private egressGuardFor(agentFilePath: string): FetchGuardOptions {
-    let allowLocal = false
-    try {
-      const security = this.delegate.getWorkspace(agentFilePath)?.getAgentConfig().security as { allow_local_fetch?: boolean } | undefined
-      allowLocal = security?.allow_local_fetch === true
-    } catch { /* no readable config: the default policy */ }
-    return { allowLocal, daemonPort: daemonGuardPort() }
-  }
-
   /**
    * Every outbound socket is held to the egress guard (W4-B follow-up):
    * `guard` (ws_connect's policy for an ad-hoc URL), else the agent's own
@@ -373,8 +364,11 @@ export class WsConnectionManager {
     inheritedAttempts?: number,
     guard?: FetchGuardOptions
   ): Promise<{ connection_id?: string; error?: string }> {
-    const id = this.delegate.getWorkspace(agentFilePath)?.getAgentConfig().id
-    if (id && agentNetwork(id)) return { error: 'Network policy blocks outbound WebSockets.' }
+    let agent: AgentConfig | undefined
+    try { agent = this.delegate.getWorkspace(agentFilePath)?.getAgentConfig() } catch { /* unreadable workspace */ }
+    if (!agent?.id) return { error: 'Cannot verify the agent network policy.' }
+    const network = agentNetwork(agent.id)
+    if (network?.mode === 'offline') return { error: 'Network policy blocks outbound WebSockets.' }
     let config: WsConnectionConfig
     if (typeof configOrId === 'string') {
       const state = this.agentState.get(agentFilePath)
@@ -384,10 +378,12 @@ export class WsConnectionManager {
     } else {
       config = configOrId
     }
-    const pinnedTo = guard ?? this.egressGuardFor(agentFilePath)
+    // A saved connection, a retry or an ad-hoc guard must never weaken the owner's rule.
+    const pinnedTo: FetchGuardOptions = network ? { allowedDomains: network.domains }
+      : guard ?? { allowLocal: agent.security?.allow_local_fetch === true, daemonPort: daemonGuardPort() }
     const literalRefusal = checkLiteralConnectTarget(config.url, pinnedTo)
     if (literalRefusal) {
-      this.log(agentFilePath, 'warn', 'ws_connect', config.id, `Outbound connection to ${config.url} refused: ${literalRefusal}`)
+      this.log(agentFilePath, 'warn', 'ws_connect', config.id, `Outbound connection refused: ${literalRefusal}`)
       return { error: literalRefusal }
     }
 
@@ -397,11 +393,18 @@ export class WsConnectionManager {
     return new Promise<{ connection_id?: string; error?: string }>((resolve) => {
       let resolved = false
 
-      const socket = new WebSocket(config.url, { lookup: guardedLookup(addressCheck(new URL(config.url), pinnedTo, 'connect')) } as WebSocket.ClientOptions)
+      const target = new URL(config.url)
+      // A fresh direct agent avoids global proxy settings and pooled sockets.
+      // ws derives Host from the same URL. Never forward caller-supplied headers or TLS options.
+      const socket = new WebSocket(target.href, {
+        lookup: guardedLookup(addressCheck(target, pinnedTo, 'connect')),
+        followRedirects: false,
+        ...(pinnedTo.allowedDomains && { agent: new HttpsAgent(), servername: target.hostname, rejectUnauthorized: true }),
+      } as WebSocket.ClientOptions)
       const conn: ManagedConnection = {
         id: connectionId,
         agentFilePath,
-        agentId: this.delegate.getWorkspace(agentFilePath)?.getAgentConfig().id,
+        agentId: agent.id,
         socket,
         direction: 'outbound',
         authenticated: false,
@@ -818,8 +821,13 @@ export class WsConnectionManager {
   // Send / Disconnect / Query
   // ===========================================================================
 
-  async send(connectionId: string, data: string | Uint8Array | Buffer): Promise<{ success: boolean; error?: string }> {
+  private ownedConnection(connectionId: string, agentFilePath: string) {
     const conn = this.connections.get(connectionId)
+    return conn?.agentFilePath === agentFilePath ? conn : undefined
+  }
+
+  async send(connectionId: string, data: string | Uint8Array | Buffer, agentFilePath: string): Promise<{ success: boolean; error?: string }> {
+    const conn = this.ownedConnection(connectionId, agentFilePath)
     if (!conn) return { success: false, error: 'Connection not found' }
     if (conn.closed || conn.socket.readyState !== WebSocket.OPEN) {
       return { success: false, error: 'Connection not open' }
@@ -858,13 +866,15 @@ export class WsConnectionManager {
     }
   }
 
-  disconnect(connectionId: string, code?: number, reason?: string): void {
+  disconnect(connectionId: string, agentFilePath: string, code?: number, reason?: string): boolean {
     // A user ws_disconnect is a deliberate, permanent teardown: call off
     // reconnecting for this connection's config first, so nothing re-opens
     // what the user just closed.
-    const conn = this.connections.get(connectionId)
-    if (conn?.configId) this.stopReconnects(conn.agentFilePath, conn.configId)
+    const conn = this.ownedConnection(connectionId, agentFilePath)
+    if (!conn) return false
+    if (conn.configId) this.stopReconnects(conn.agentFilePath, conn.configId)
     this.closeConnection(connectionId, code ?? 1000, reason)
+    return true
   }
 
   /**
@@ -943,10 +953,10 @@ export class WsConnectionManager {
         direction: conn.direction,
         remoteDid: conn.remoteDid,
         write: async (data) => {
-          const result = await this.send(connectionId, data)
+          const result = await this.send(connectionId, data, conn.agentFilePath)
           if (!result.success) throw new Error(result.error ?? 'WebSocket send failed')
         },
-        close: (code?: number, reason?: string) => this.disconnect(connectionId, code, reason),
+        close: (code?: number, reason?: string) => this.disconnect(connectionId, conn.agentFilePath, code, reason),
         detach,
         pause: () => { try { conn.socket.pause() } catch { /* socket already gone */ } },
         resume: () => { try { conn.socket.resume() } catch { /* socket already gone */ } },

@@ -1,5 +1,5 @@
 import { agentNetwork } from '../../services/agent-network'
-import { NETWORK_FILE, readNetworkFile, intersectNetwork } from '../../../shared/utils/agent-network'
+import { NETWORK_FILE, NETWORK_FILE_LIMIT, readNetworkFile, intersectNetwork } from '../../../shared/utils/agent-network'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
 import { dirname, join, resolve, isAbsolute } from 'path'
@@ -437,10 +437,28 @@ export class CreateAdfTool implements Tool {
       const defaultProvider = this.getDefaultProvider?.()
       options = applyDefaultProviderToOptions(options, defaultProvider)
 
+      // Resolve limits before creating a file. A failed copy must never leave
+      // a child on disk without its parent's restriction.
+      const templateRule = templateData?.files.find(file => file.path === NETWORK_FILE)
+      let inherited = intersectNetwork(agentNetwork(workspace.getAgentConfig().id), readNetworkFile(templateRule?.content.toString() ?? null))
+      for (const file of files ?? []) {
+        if (file.child_path !== NETWORK_FILE) continue
+        if (templateRule?.protection === 'read_only') return { content: 'Cannot overwrite read-only file in child: ' + NETWORK_FILE, isError: true }
+        const text = workspace.readFile(file.parent_path)
+        if (text === null) return { content: 'File not found in parent: ' + file.parent_path, isError: true }
+        inherited = intersectNetwork(inherited, readNetworkFile(text))
+      }
+      if (inherited?.mode === 'allowlist' && inherited.domains.length > NETWORK_FILE_LIMIT) {
+        return { content: 'The combined child network policy is too large. Reduce the number of allowed domains.', isError: true }
+      }
+
       // Create the new ADF
       const newWorkspace = AdfWorkspace.create(newPath, options)
 
       try {
+        if (inherited) {
+          newWorkspace.getDatabase().writeFile(NETWORK_FILE, Buffer.from(JSON.stringify(inherited)), 'application/json', 'read_only')
+        }
         // D1: provision identity — envelopes, sealed keys, stamps, attestations
         ensureWorkspaceIdentity(newWorkspace)
         // Set parent lineage — use DID if available, fall back to config ID
@@ -503,6 +521,7 @@ export class CreateAdfTool implements Tool {
           const db = newWorkspace.getDatabase()
 
           for (const { parent_path, child_path } of files) {
+            if (child_path === NETWORK_FILE) continue
             const entry = workspace.getDatabase().readFile(parent_path)
             if (!entry) {
               newWorkspace.close()
@@ -526,12 +545,6 @@ export class CreateAdfTool implements Tool {
           }
         }
 
-        const inherited = intersectNetwork(agentNetwork(workspace.getAgentConfig().id), readNetworkFile(newWorkspace.readFile(NETWORK_FILE)))
-        if (inherited) {
-          const db = newWorkspace.getDatabase()
-          db.writeFile(NETWORK_FILE, Buffer.from(JSON.stringify(inherited)), 'application/json', 'read_only')
-          db.setFileProtection(NETWORK_FILE, 'read_only')
-        }
         const newConfig = newWorkspace.getAgentConfig()
         const did = newWorkspace.getDid()
         newWorkspace.close()

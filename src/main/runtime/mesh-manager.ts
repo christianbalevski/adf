@@ -424,10 +424,8 @@ export class MeshManager extends EventEmitter {
       timestamp: Date.now()
     })
 
-    // Start outbound WS connections
-    if (this.wsConnectionManager && config.ws_connections?.length) {
-      this.wsConnectionManager.registerAgent(filePath, config.ws_connections)
-    }
+    // Ad hoc connections also need per-agent state for retries and ID lookup.
+    this.wsConnectionManager?.registerAgent(filePath, config.ws_connections ?? [])
 
     console.log(`[Mesh] Registered ${basename(filePath, '.adf')}`)
   }
@@ -1248,7 +1246,7 @@ export class MeshManager extends EventEmitter {
     // WebSocket delivery
     if (egressCtx.transport.method === 'ws' && egressCtx.transport.connection_id && this.wsConnectionManager) {
       try {
-        const result = await this.wsConnectionManager.send(egressCtx.transport.connection_id, JSON.stringify(message))
+        const result = await this.wsConnectionManager.send(egressCtx.transport.connection_id, JSON.stringify(message), fromFilePath)
         if (result.success) {
           // WS delivery has no HTTP status — bind SQL NULL, never `undefined`
           // (better-sqlite3 throws on undefined bind values).
@@ -2142,7 +2140,7 @@ export class MeshManager extends EventEmitter {
       {
         toolRegistry.register(new WsDisconnectTool(
           async (connId, configId) => {
-            if (connId) { wsm.disconnect(connId); return { success: true } }
+            if (connId) return wsm.disconnect(connId, fp) ? { success: true } : { success: false, error: 'Connection not found' }
             if (configId) {
               const closed = wsm.disconnectByConfigId(fp, configId)
               if (closed === 0) {
@@ -2161,7 +2159,7 @@ export class MeshManager extends EventEmitter {
       }
       {
         toolRegistry.register(new WsSendTool(
-          async (connId, data) => wsm.send(connId, data)
+          async (connId, data) => wsm.send(connId, data, fp)
         ))
       }
     }

@@ -34,6 +34,8 @@ import {
   type RuntimeServiceOptions,
 } from '../src/main/runtime/runtime-service'
 import { AgentRuntimeBuilder, type BuildAgentRuntimeOptions } from '../src/main/runtime/agent-runtime-builder'
+import { agentNetwork } from '../src/main/services/agent-network'
+import { NETWORK_FILE } from '../src/shared/utils/agent-network'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
 import { CodeSandboxService } from '../src/main/runtime/code-sandbox'
 import { AgentLeaseRegistry, agentLeasedMessage, canonicalLeasePath, leaseKeyForCanonicalPath } from '../src/main/runtime/agent-lease'
@@ -256,6 +258,27 @@ describe('agent off', () => {
 })
 
 describe('409 duplicate_agent_id', () => {
+  it('cannot bind an offline copy during the original agent’s startup', async () => {
+    const dir = tempDir()
+    const one = seedAgent(dir, 'original')
+    const copy = join(dir, 'offline-copy.adf')
+    copyFileSync(one.filePath, copy)
+    const workspace = AdfWorkspace.open(copy)
+    workspace.getDatabase().writeFile(NETWORK_FILE, Buffer.from('{"mode":"offline"}'), 'application/json', 'read_only')
+    workspace.close()
+    let refusal: unknown
+    const runtime = runtimeWith({
+      providerFactory: async () => {
+        refusal = await runtime.openDocument(copy, { holder: '00000000-0000-4000-8000-000000000001' }).catch(e => e)
+        return new MockLLMProvider()
+      },
+    })
+    await runtime.loadAgent(one.filePath)
+    expect(refusal).toMatchObject({ statusCode: 409, code: DUPLICATE_AGENT_ID_CODE })
+    expect(agentNetwork(one.agentId)).toBeUndefined()
+  })
+
+
   it('refuses a second file with a loaded agent\'s id, naming both paths, before building it', async () => {
     const dir = tempDir()
     const one = seedAgent(dir, 'agent-1')

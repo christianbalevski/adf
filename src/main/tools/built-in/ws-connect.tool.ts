@@ -4,6 +4,7 @@ import type { Tool } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import type { SecurityConfig } from '../../../shared/types/adf-v02.types'
+import { agentNetwork } from '../../services/agent-network'
 import { checkConnectTarget, type FetchGuardOptions } from '../../utils/ssrf-guard'
 
 const InputSchema = z.object({
@@ -49,23 +50,24 @@ export class WsConnectTool implements Tool {
     this.getSecurityConfig = getSecurityConfig
   }
 
-  async execute(input: unknown, _workspace: AdfWorkspace): Promise<ToolResult> {
+  async execute(input: unknown, workspace: AdfWorkspace): Promise<ToolResult> {
     const parsed = input as z.infer<typeof InputSchema>
 
     if (!parsed.id && !parsed.url) {
       return { content: 'Either id or url is required.', isError: true }
     }
 
-    // SSRF/egress guard on ad-hoc URLs (host-side WS egress). Mirrors sys_fetch:
-    // loopback is allowed by default; private/LAN/link-local are default-denied
-    // with `security.allow_local_fetch` as the override, and the daemon control
-    // API stays blocked regardless. `id`-only connections resolve a pre-vetted
-    // stored config and are not re-checked here.
+    // Refuse disallowed names before DNS. The manager checks the actual
+    // destination again, including configured IDs and automatic reconnects.
+    const id = workspace.getAgentConfig()?.id
+    if (!id) return { content: 'Cannot verify the agent network policy.', isError: true }
+    const network = agentNetwork(id)
+    if (network?.mode === 'offline') return { content: 'Network policy blocks outbound WebSockets.', isError: true }
     let guard: FetchGuardOptions | undefined
     if (parsed.url) {
       const allowLocal = this.getSecurityConfig?.()?.allow_local_fetch === true
       const daemonPort = Number(process.env.ADF_DAEMON_PORT) || 7385
-      guard = { allowLocal, daemonPort }
+      guard = network ? { allowedDomains: network.domains } : { allowLocal, daemonPort }
       const blocked = await checkConnectTarget(parsed.url, guard)
       if (blocked) {
         return { content: blocked, isError: true }

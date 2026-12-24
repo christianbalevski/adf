@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { networkEdit, networkLabel, intersectNetwork, type NetworkRule, type NetworkEdit } from '../../../shared/utils/agent-network'
+import { expandsNetwork, networkEdit, networkLabel, intersectNetwork, type NetworkRule, type NetworkEdit } from '../../../shared/utils/agent-network'
 import { Button, Select, TextInput } from '../ui'
 import { useConfirm } from '../common/ConfirmDialog'
 
@@ -29,7 +29,7 @@ export function AgentNetworkEditor({ template, saved, inherited, active, save }:
   const changed = JSON.stringify(draft) !== JSON.stringify(saved)
   const apply = async (value: NetworkEdit) => {
     // Agent changes are reviewed together with their compute defaults in reviewCompute.
-    if (template && saved && JSON.stringify(intersectNetwork(saved, draft)) !== JSON.stringify(draft)
+    if (template && expandsNetwork(saved, draft)
       && !await confirm({ title: 'Change network access?', body: 'This could allow additional destinations. Review the new access before saving.', confirmLabel: 'Save', danger: true })) return
     setBusy(true)
     try { await save(value) } finally { setBusy(false) }
@@ -46,8 +46,8 @@ export function AgentNetworkEditor({ template, saved, inherited, active, save }:
       <Button size="compact" disabled={!changed || busy || !edit} onClick={() => edit && void apply(edit)}>Save network</Button>
     </div>
     {mode === 'allowlist' && <label className="block space-y-1">
-      <span>Exact domains, separated by commas</span>
-      <TextInput aria-label="Allowed sites" value={text} disabled={busy} placeholder="example.com, api.example.com" onChange={e => setText(e.target.value)} />
+      <span>Domains, separated by commas</span>
+      <TextInput aria-label="Allowed sites" value={text} disabled={busy} placeholder="example.com, *.example.com" onChange={e => setText(e.target.value)} />
     </label>}
     {error && <p role="alert" className="text-[var(--adf-ui-danger)]">{error}</p>}
     <div className="space-y-1 break-words text-[var(--adf-ui-text-muted)]">
@@ -57,7 +57,7 @@ export function AgentNetworkEditor({ template, saved, inherited, active, save }:
         {edit && <p>After runtime restart · {describeNetwork(next)}</p>}
       </>}
       {next && <p>Private workspace only. Shared MCP, host, external targets and direct network connections are blocked.</p>}
-      {next?.mode === 'allowlist' && <p>Use normal HTTPS URLs in browsers and tools. Include each required site, including download and redirect domains. A workspace-only certificate enables filtering.</p>}
+      {next?.mode === 'allowlist' && <p>HTTPS and secure WebSockets use port 443. *.example.com includes subdomains only. Add example.com separately. ADF checks the TLS server name and leaves traffic encrypted. Only allow sites you trust.</p>}
       {!template && changed && <p>Restart the runtime to apply. Changing access selects a separate workspace. The previous disk is retained.</p>}
     </div>
     {dialog}

@@ -119,7 +119,7 @@ describe('an outbound connection this side closed does not reconnect', () => {
       const peer = await rawServer(socket => socket.destroy())
       manager.registerAgent(FILE, [entry('a', peer.url)])
       await waitFor(() => manager.getConnections(FILE).length === 1)
-      if (by === 'connection id') manager.disconnect(manager.getConnections(FILE)[0].connection_id)
+      if (by === 'connection id') manager.disconnect(manager.getConnections(FILE)[0].connection_id, FILE)
       else manager.disconnectByConfigId(FILE, 'a')
       await waitFor(() => logs.includes('ws_close'))
       await sleep(RECONNECT_MS * 5)

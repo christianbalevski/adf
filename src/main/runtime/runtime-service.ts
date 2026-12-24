@@ -219,6 +219,7 @@ interface StartProviderPreflight {
 }
 
 interface PendingRuntimeLoad {
+  agentId?: string
   done: Promise<RuntimeAgentRef>
   providerPreflight?: StartProviderPreflight
 }
@@ -1042,13 +1043,17 @@ export class RuntimeService extends EventEmitter {
       // agent now, and a copy of an agent another
       // runtime runs (same id, another file) is refused (W5-D3).
       const fileConfig = workspace.getAgentConfig() as AgentConfig
-      bindNetwork(fileConfig.id, workspace)
       progress.agentId = fileConfig.id
       this.assertNoDuplicateId(fileConfig.id, canonicalPath)
+      // Reserve the ID before yielding to the lease, provider or builder. The
+      // existing load slot is removed on both success and failure.
+      const slot = this.inFlightLoads.get(canonicalPath)
+      if (slot) slot.agentId = fileConfig.id
       if (lease?.ok) {
         const idLease = await this.agentLeases?.noteAgentId(canonicalPath, fileConfig.id)
         if (idLease && !idLease.ok) throw new RuntimeLoopError(idLease.message, 409, AGENT_LEASED_CODE, { holder: idLease.record.holder })
       }
+      bindNetwork(fileConfig.id, workspace)
       // Opened read-only while another runtime ran it: this start holds the
       // lease now, so the open steps it skipped run first (the name they
       // adopt from the file is the one this start reports).
@@ -1222,6 +1227,14 @@ export class RuntimeService extends EventEmitter {
         DUPLICATE_AGENT_ID_CODE,
         { agentId, filePath, loadedFilePath: loaded.filePath },
       )
+    }
+    for (const [path, pending] of this.inFlightLoads) {
+      if (path !== filePath && pending.agentId === agentId) {
+        throw new RuntimeLoopError(
+          `${filePath ?? 'This agent'} has the same agent id (${agentId}) as ${path}, which is starting. Wait for that start to finish or clone the file.`,
+          409, DUPLICATE_AGENT_ID_CODE, { agentId, filePath, loadedFilePath: path },
+        )
+      }
     }
     const open = filePath ? this.documents.withId(agentId, filePath) : undefined
     if (open) {

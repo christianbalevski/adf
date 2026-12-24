@@ -4,7 +4,7 @@ import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import type { SecurityConfig } from '../../../src/shared/types/adf-v02.types'
 
 function mockWorkspace(): AdfWorkspace {
-  return { insertLog: () => {} } as unknown as AdfWorkspace
+  return { insertLog: () => {}, getAgentConfig: () => ({ id: 'agent-1' }) } as unknown as AdfWorkspace
 }
 
 /** connectFn spy: records calls and returns a fixed connection_id. */

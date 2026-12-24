@@ -8,7 +8,7 @@
 import { create } from 'zustand'
 import type { ComputeInventory } from '../../../shared/types/compute.types'
 import { agentCompute, describeDefaultChanges, hostRefusal, movesToHost, removedTargets, settingsChanges, type PlaceSettings } from '../../../shared/utils/compute-defaults'
-import { intersectNetwork } from '../../../shared/utils/agent-network'
+import { expandsNetwork, intersectNetwork } from '../../../shared/utils/agent-network'
 import { POLICY_DEFAULTS } from '../../../shared/utils/compute-policy'
 import { quoted } from '../../../shared/utils/compute-target'
 import { ConfirmDialog, type ConfirmOptions } from '../common/ConfirmDialog'
@@ -88,7 +88,7 @@ export async function reviewCompute(patch: PlaceSettings, api: ComputeReviewSour
       if (restore) {
         network = `After restart, ${quoted(agent.name)} will use the runtime’s network defaults and regain access to its saved compute targets.`
         if (stored.hostAccessEnabled && agentCompute(agent).host_access) network += ' The saved host access grant will apply again.'
-      } else if (after?.mode === 'allowlist' && before && after.domains.some(d => before.mode === 'offline' || !before.domains.includes(d))) {
+      } else if (after?.mode === 'allowlist' && expandsNetwork(before, after)) {
         network = `After restart, ${quoted(agent.name)} can visit ${after.domains.join(', ')}.`
       } else if (changes.length) {
         network = 'The new network limit takes effect after restart.'

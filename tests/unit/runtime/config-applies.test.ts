@@ -504,13 +504,23 @@ describe('ws_connections', () => {
   const byConfig = (ws: WsConnectionManager, filePath: string, configId: string) =>
     managed(ws, filePath).filter(([, c]) => c.configId === configId).map(([id]) => ({ connection_id: id }))
 
+  it('can reopen an ad hoc connection by ID without any saved connections', async () => {
+    const ws = wsManager()
+    const m = mesh()
+    m.setWsConnectionManager(ws)
+    const peer = await wsPeer()
+    const env = await startAgent({}, { ws, mesh: m })
+    ws.upsertConfig(env.filePath, outbound('adhoc', peer.url))
+    const result = await ws.connectOutbound(env.filePath, 'adhoc')
+    expect(result.connection_id, result.error).toBeTruthy()
+  })
+
   caseIt('ws_connections: add, disable, remove', async () => {
     const ws = wsManager()
     const m = mesh()
     m.setWsConnectionManager(ws)
     const a = await wsPeer()
     const b = await wsPeer()
-    // Registered with no ws_connections: the manager has no state for it yet.
     const env = await startAgent({}, { ws, mesh: m })
     env.save({ ws_connections: [outbound('a', a.url)] })
     await waitFor(() => byConfig(ws, env.filePath, 'a').length === 1)

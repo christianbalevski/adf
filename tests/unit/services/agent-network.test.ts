@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { CreateAdfTool } from '../../../src/main/tools/built-in/sys-create-adf.tool'
@@ -44,9 +44,23 @@ describe('Owner network limits', () => {
     } finally { parent.close(); rmSync(dir, { force: true, recursive: true }) }
   })
 
+  it('refuses an oversized composed policy before creating the child file', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'adf-child-limit-'))
+    const parent = AdfWorkspace.create(join(dir, 'parent.adf'), { name: 'parent' })
+    try {
+      const names = (base: string) => Array.from({ length: 600 }, (_, i) => i + '.' + base)
+      bindRule(parent.getAgentConfig().id, { mode: 'allowlist', domains: ['*.example.org', ...names('example.net')] })
+      parent.writeFile('rule.json', JSON.stringify({ mode: 'allowlist', domains: ['*.example.net', ...names('example.org')] }))
+      const result = await new CreateAdfTool().execute({ name: 'child', files: [{ parent_path: 'rule.json', child_path: NETWORK_FILE }] }, parent)
+      expect(result.isError).toBe(true)
+      expect(result.content).toContain('network policy is too large')
+      expect(existsSync(join(dir, 'child.adf'))).toBe(false)
+    } finally { parent.close(); rmSync(dir, { force: true, recursive: true }) }
+  })
+
   it('normalizes exact names, rejects invalid lists and fails closed for corrupt data', () => {
     expect(networkEdit('allowlist', 'Example.org, example.org')).toEqual(rule)
-    for (const host of ['*', '*.example.org', '', 'https://example.org', '127.0.0.1', 'a.local', 'name:80', 'example.org/path']) {
+    for (const host of ['*', '*example.org', '', 'https://example.org', '127.0.0.1', 'a.local', 'name:80', 'example.org/path']) {
       expect(() => networkEdit('allowlist', host)).toThrow()
     }
     expect(readNetworkFile(null)).toBeUndefined()

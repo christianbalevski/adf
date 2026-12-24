@@ -2173,7 +2173,7 @@ export class PodmanService extends EventEmitter {
       const recipe = environmentRecipe(image, [
         ...pkgs,
         ...(rule && compatibility.maskSme ? ['gcc', alpine ? 'musl-dev' : 'libc6-dev'] : []),
-        ...(rule?.mode === 'allowlist' ? ['openssl', 'ca-certificates', alpine ? 'nss-tools' : 'libnss3-tools'] : []),
+        ...(rule?.mode === 'allowlist' ? ['ca-certificates'] : []),
       ])
       this.setPhase(containerName, 'provisioning', 'Preparing the local environment image', agentId)
       const prepared = await this.images.prepare((args, timeout) => this.exec0(bin, args, timeout), image, recipe, record.rebuilding)

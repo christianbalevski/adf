@@ -1,56 +1,56 @@
 import { spawn } from 'node:child_process'
-import { performServerHandshake, type ServerHttp2Stream, type IncomingHttpHeaders } from 'node:http2'
-import { request } from 'node:https'
+import { performServerHandshake, type ServerHttp2Stream } from 'node:http2'
+import { connect, type Socket } from 'node:net'
+import { matchesDomain } from '../../shared/utils/agent-network'
+import { clientHelloReader } from './tls-server-name'
 import { Duplex } from 'node:stream'
 import { addressCheck, guardedLookup } from '../utils/guarded-fetch'
 import { containerExec } from './firecracker'
 import { networkGuest } from './network-guest'
 
-const hopHeaders = new Set(['host', 'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization',
-  'proxy-connection', 'te', 'trailer', 'transfer-encoding', 'upgrade'])
-
-function forwardHeaders(headers: IncomingHttpHeaders) {
-  return Object.fromEntries(Object.entries(headers).filter(([key]) => !key.startsWith(':') && !hopHeaders.has(key)))
-}
-
-// No CONNECT tunnels. Derive the upstream socket, TLS server name and Host
-// solely from a matching policy entry. Redirects return to the client, whose
-// next request must pass the same checks. Stream bodies without decoding.
-export function forwardSite(stream: ServerHttp2Stream, headers: IncomingHttpHeaders, domains: string[]) {
+// The guest is untrusted. Authorize the TLS connection here, using only the
+// visible SNI and the public addresses returned by our guarded socket lookup.
+// The guest and origin negotiate TLS directly, including ALPN and WSS.
+export function forwardSite(stream: ServerHttp2Stream, domains: string[]) {
+  const read = clientHelloReader()
+  let upstream: Socket | undefined
+  const timeout = setTimeout(() => stream.destroy(), 20_000)
   stream.on('error', () => stream.destroy())
-  const host = headers[':authority']
-  const method = headers[':method']
-  const path = headers[':path']
-  if (!host || !domains.includes(host) || headers[':scheme'] !== 'https' || !path?.startsWith('/')
-    || !method || !['GET', 'HEAD', 'OPTIONS', 'POST', 'PUT', 'PATCH', 'DELETE'].includes(method)) {
-    stream.respond({ ':status': 403 })
-    stream.end()
-    return
-  }
-  const upstream = request({
-    hostname: host, method, path, headers: forwardHeaders(headers), agent: false, rejectUnauthorized: true,
-    lookup: guardedLookup(addressCheck(new URL('https://' + host), { publicOnly: true })),
-    signal: AbortSignal.timeout(120_000),
-  }, response => {
-    response.on('error', () => stream.destroy())
-    if (stream.destroyed || stream.closed) return response.destroy()
+  stream.once('close', () => {
+    clearTimeout(timeout)
+    upstream?.destroy()
+  })
+  stream.once('end', () => { if (!upstream) stream.destroy() })
+  stream.respond({ ':status': 200 })
+  stream.on('data', inspect)
+  function inspect(chunk: Buffer) {
     try {
-      stream.respond({ ...forwardHeaders(response.headers), ':status': response.statusCode })
-      response.pipe(stream)
-    } catch { response.destroy(); stream.destroy() }
-  })
-  stream.once('close', () => upstream.destroy())
-  upstream.on('error', () => {
-    if (stream.closed || stream.destroyed) return
-    if (stream.headersSent) return stream.destroy()
-    stream.respond({ ':status': 502 })
-    stream.end()
-  })
-  stream.pipe(upstream)
+      const hello = read(chunk)
+      if (!hello) return
+      stream.pause()
+      stream.off('data', inspect)
+      const { host, initial, rest } = hello
+      if (!matchesDomain(host, domains)) return stream.destroy()
+      const socket = connect({
+        host, port: 443,
+        lookup: guardedLookup(addressCheck(new URL('https://' + host), { publicOnly: true })),
+      })
+      upstream = socket
+      socket.on('error', () => stream.destroy())
+      socket.once('close', () => { if (!socket.readableEnded) stream.destroy() })
+      socket.once('connect', () => {
+        clearTimeout(timeout)
+        socket.write(initial)
+        if (rest.length) socket.write(rest)
+        socket.pipe(stream)
+        stream.pipe(socket)
+      })
+    } catch { stream.destroy() }
+  }
 }
 
 export async function startNetworkRelay(bin: string, name: string, domains: string[]) {
-  const child = spawn(bin, containerExec(name, ['node', '-e', networkGuest, JSON.stringify(domains)], { interactive: true }),
+  const child = spawn(bin, containerExec(name, ['node', '-e', networkGuest], { interactive: true }),
     { windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'] })
   // Node accepts a pair of Node streams here. The @types/node overload
   // currently lists only Web streams for this form.
@@ -73,16 +73,22 @@ export async function startNetworkRelay(bin: string, name: string, domains: stri
   session.once('close', close)
   let active = 0
   session.on('stream', (stream, headers) => {
+    // Supplying the DNS list over stdio avoids command-line size limits.
+    if (headers[':path'] === '/names') {
+      stream.on('error', () => stream.destroy())
+      stream.end(JSON.stringify(domains))
+      return
+    }
     active++
     stream.once('close', () => { active-- })
-    try { forwardSite(stream, headers, domains) } catch { stream.destroy() }
+    try { forwardSite(stream, domains) } catch { stream.destroy() }
   })
   const timer = setTimeout(close, 60_000)
   try {
     const pid = await new Promise<number>((resolve, reject) => {
       session.once('ping', (payload: Buffer) => resolve(payload.readUInt32BE()))
       controller.signal.addEventListener('abort', () => reject(new Error(
-        'The HTTPS gateway stopped. Rebuild the workspace using an image with OpenSSL, ca-certificates and certutil.')))
+        'The network gateway stopped. Check that the guest can bind loopback ports 53 and 443 and configure DNS.')))
     })
     return { close, signal: controller.signal, pid, get busy() { return active > 0 } }
   } finally { clearTimeout(timer) }

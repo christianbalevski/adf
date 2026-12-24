@@ -9,6 +9,9 @@ on:
       - src/main/services/agent-network.ts
       - src/main/services/network-relay.ts
       - src/main/services/network-guest.ts
+      - src/main/services/tls-server-name.ts
+      - src/main/services/ws-connection-manager.ts
+      - src/main/utils/ssrf-guard.ts
       - src/main/services/podman-image.ts
       - src/main/services/isolated-compute.ts
       - src/shared/utils/agent-network.ts

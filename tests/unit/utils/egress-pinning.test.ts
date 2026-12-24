@@ -22,8 +22,9 @@ vi.mock('node:dns/promises', async (importOriginal) => {
 import { checkConnectTarget, checkFetchTarget, embeddedIPv4s, envProxyEnabled, envProxyFor, isCloudMetadataIp } from '../../../src/main/utils/ssrf-guard'
 import { SysFetchTool } from '../../../src/main/tools/built-in/sys-fetch.tool'
 import { egressFetch, pinnedFetch } from '../../../src/main/utils/guarded-fetch'
+import { loadNetworks } from '../../../src/main/services/agent-network'
 import { WsConnectionManager, type WsManagerDelegate } from '../../../src/main/services/ws-connection-manager'
-import { WsConnectTool } from '../../../src/main/tools/built-in/ws-connect.tool'
+import { WsConnectTool, type WsConnectFn } from '../../../src/main/tools/built-in/ws-connect.tool'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 
 const servers: Array<{ close(cb: () => void): void }> = []
@@ -41,7 +42,7 @@ async function httpServer(): Promise<{ port: number; hits: string[] }> {
   return { port: (s.address() as { port: number }).port, hits }
 }
 
-const workspace = { insertLog: () => {} } as unknown as AdfWorkspace
+const workspace = { insertLog: () => {}, getAgentConfig: () => ({ id: 'agent-1' }) } as unknown as AdfWorkspace
 
 describe('NAT64 local-use 64:ff9b:1::/48 and Teredo 2001::/32', () => {
   it('after: classified as the IPv4 address they carry', async () => {
@@ -295,7 +296,7 @@ describe('pinnedFetch keeps fetch semantics', () => {
 })
 
 function wsManager(security?: { allow_local_fetch?: boolean }): WsConnectionManager {
-  const ws = security ? ({ getAgentConfig: () => ({ id: 'agent-1', security }), insertLog: () => {} } as unknown as AdfWorkspace) : null
+  const ws = { getAgentConfig: () => ({ id: 'agent-1', security }), insertLog: () => {} } as unknown as AdfWorkspace
   const delegate = {
     getAgentDid: () => null,
     getPrivateKey: () => null,
@@ -320,6 +321,32 @@ async function wsServer(): Promise<{ port: number; connections: number[] }> {
 }
 
 describe('ws_connect: the socket uses the addresses the guard checked', () => {
+  it('checks names before DNS and blocks a private answer at the WSS socket despite allow_local_fetch', async () => {
+    const mgr = wsManager({ allow_local_fetch: true })
+    const connect = vi.fn(async ({ url, guard }: Parameters<WsConnectFn>[0]) =>
+      mgr.connectOutbound('agent-1.adf', { id: 'feed', url: url!, enabled: true, auto_reconnect: false }, undefined, guard))
+    const tool = new WsConnectTool(connect, () => ({ allow_local_fetch: true }) as never)
+    try {
+      loadNetworks({ networks: { 'agent-1': { mode: 'allowlist', domains: ['*.events.example.org'] } } })
+      const answers = ['93.184.216.34', '127.0.0.1']
+      dnsScript.set('events.example.org', answers)
+      dnsScript.set('api.events.example.org', answers)
+      expect((await tool.execute({ url: 'wss://events.example.org' }, workspace)).isError).toBe(true)
+      expect(answers).toHaveLength(2)
+      expect(connect).not.toHaveBeenCalled()
+      const result = await tool.execute({ url: 'wss://api.events.example.org/feed' }, workspace)
+      expect(result.isError).toBe(true)
+      expect(result.content).toMatch(/public addresses only/)
+      expect(connect).toHaveBeenCalledTimes(1)
+      loadNetworks({ networks: { 'agent-1': { mode: 'offline' } } })
+      expect((await tool.execute({ id: 'feed' }, workspace)).isError).toBe(true)
+      expect(connect).toHaveBeenCalledTimes(1)
+    } finally {
+      mgr.unregisterAgent('agent-1.adf')
+      loadNetworks({})
+    }
+  })
+
   it('after: a name only the checked lookup knows is reached', async () => {
     const { port, connections } = await wsServer()
     dnsScript.set('pinned.adf-test.invalid', ['127.0.0.1'])

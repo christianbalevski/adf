@@ -96,7 +96,7 @@ export class ComputeExecTool implements Tool {
       : ''
     const network = capabilities.network
     const networkNote = !network ? '' : network.mode === 'offline' ? ' This workspace is offline.'
-      : ` HTTPS is limited to ${network.domains.join(', ')}. Use normal HTTPS URLs. Direct connections, other domains and custom ports are blocked.`
+      : ` HTTPS and secure WebSockets (wss) on port 443 are limited to ${network.domains.join(', ')}. Wildcards cover subdomains only. Direct connections and custom ports are blocked.`
     const registration = targets.some(t => capabilities.externalTargets?.[t])
       ? ' To register a working directory on an assigned endpoint, use sys_update_config to append ID#alias:/absolute/path to compute.allowed_targets. You then call it ENDPOINT--alias, with the name the endpoint has here. Get its base ID from sys_get_config. New endpoints require the owner.'
       : ''
