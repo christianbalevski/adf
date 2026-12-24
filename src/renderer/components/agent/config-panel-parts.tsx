@@ -161,8 +161,8 @@ export function SaveStatusLine({ status, onRetry, onDiscard }: { status: ConfigS
     return <span role="status" className="shrink-0 px-2 text-[10px] text-[var(--adf-ui-text-subtle)]">{text}</span>
   }
   return (
-    <span role="alert" className="flex min-w-0 items-center gap-1.5 px-2 text-[10px] text-[var(--adf-ui-danger)]">
-      <span className="min-w-0 truncate" title={text}>{text}</span>
+    <span role="alert" className="flex w-full items-center gap-1.5 px-3 pb-2 text-[10px] text-[var(--adf-ui-danger)]">
+      <span className="min-w-0 flex-1 break-words">{text}</span>
       {status.kind === 'error' && <>
         <button type="button" onClick={onRetry} className="shrink-0 font-medium text-blue-500 hover:underline dark:text-blue-400">Retry</button>
         <button type="button" onClick={onDiscard} className="shrink-0 text-neutral-500 hover:underline dark:text-neutral-400">Discard</button>
