@@ -616,8 +616,8 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
     ipcRenderer.invoke(IPC.IDENTITY_OWNER_REVEAL_MNEMONIC),
   confirmOwnerBackup: () =>
     ipcRenderer.invoke(IPC.IDENTITY_OWNER_CONFIRM_BACKUP),
-  importOwnerMnemonic: (mnemonic: string, expectedOwnerDid?: string) =>
-    ipcRenderer.invoke(IPC.IDENTITY_OWNER_IMPORT, mnemonic, expectedOwnerDid),
+  importOwnerMnemonic: (mnemonic: string, expectedOwnerDid?: string, passphrase?: string) =>
+    ipcRenderer.invoke(IPC.IDENTITY_OWNER_IMPORT, mnemonic, expectedOwnerDid, passphrase),
   getStudioSecretStorage: () =>
     ipcRenderer.invoke(IPC.STUDIO_SECRET_STORAGE_GET),
   useKeyringForSecrets: () =>

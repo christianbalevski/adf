@@ -66,7 +66,11 @@ interface DaemonIdentityStatus {
   runtime: { state: 'adopted' | 'absent' | 'rejected' | 'unavailable'; source: 'studio' | 'daemon'; reason: string | null; message: string }
   storage: 'keychain' | 'file'
   backupConfirmed: boolean
+  passphraseRequired?: boolean
 }
+
+/** Import refusals Studio answers by asking for the passphrase of the daemon's owner file (no keychain there). */
+const PASSPHRASE_CODES = ['passphrase_required', 'weak_passphrase', 'wrong_passphrase']
 
 /** Last runtime-adoption message logged, so a refresh loop does not repeat it. */
 const loggedRuntime = new WeakMap<DaemonModeContext, string>()
@@ -79,7 +83,8 @@ const loggedRuntime = new WeakMap<DaemonModeContext, string>()
  * - `status` → `hasMnemonic` (the daemon holds the phrase AND Studio can show
  *   it: the shared keychain entry, local mode; or Studio's settings file still
  *   holds this owner's phrase, studio-owner-phrase.ts), `mnemonicLocked` (file
- *   storage not unlocked), `restoreRequired` (`restore-needed`); `none` is an
+ *   storage not unlocked; `passphraseLocked` when its passphrase unlocks it),
+ *   `restoreRequired` (`restore-needed`); `none` is an
  *   empty owner DID, as a Studio with no owner yet.
  * - `runtime` (W1-C): the runtime DID, its delegation and the legacy runtime
  *   DIDs are the ones the daemon presents: Studio's when it adopted them
@@ -110,6 +115,7 @@ async function ownerStatus(ctx: DaemonModeContext, client: DaemonClient) {
     hasMnemonic: ctx.mode === 'local' && ((identity.status === 'ready' && identity.storage === 'keychain')
       || (!!identity.ownerDid && !!await ctx.studioOwnerPhrase?.(identity.ownerDid))),
     mnemonicLocked: identity.status === 'locked',
+    ...(identity.status === 'locked' && identity.storage === 'file' && identity.passphraseRequired ? { passphraseLocked: true } : {}),
     restoreRequired: identity.status === 'restore-needed',
     backupConfirmed: identity.backupConfirmed,
     legacyOwnerDids: strings(s.legacyOwnerDids),
@@ -312,9 +318,11 @@ export const IDENTITY_HANDLERS: DaemonHandlerTable = {
    * owners (`switchOwner`); with `expectedOwnerDid` it restores that owner
    * only. The daemon refuses a switch while the previous owner's phrase is
    * not backed up, since the switch removes it from this machine; that
-   * refusal is shown as it is.
+   * refusal is shown as it is. A daemon without a keychain needs the
+   * passphrase of its owner file: that refusal carries its `code`, and the
+   * dialog sends the import again with `passphrase`, which is only passed on.
    */
-  [IPC.IDENTITY_OWNER_IMPORT]: async (ctx, _event, mnemonic: string, expectedOwnerDid?: string) => {
+  [IPC.IDENTITY_OWNER_IMPORT]: async (ctx, _event, mnemonic: string, expectedOwnerDid?: string, passphrase?: string) => {
     try {
       const normalized = String(mnemonic ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
       if (!validateMnemonic(normalized)) throw new Error('Invalid mnemonic phrase')
@@ -326,7 +334,7 @@ export const IDENTITY_HANDLERS: DaemonHandlerTable = {
       const client = await ctx.ready()
       // Local mode: the client sends this machine's local proof (index.ts).
       const body = await client.request<{ ownerDid?: string; restamp?: { restamped: number; attested: number; failures: string[] } }>(
-        'POST', '/identity/import', { body: { mnemonic: normalized, ...(expected ? {} : { switchOwner: true }) }, timeoutMs: 120_000 })
+        'POST', '/identity/import', { body: { mnemonic: normalized, ...(expected ? {} : { switchOwner: true }), ...(typeof passphrase === 'string' && passphrase ? { passphrase } : {}) }, timeoutMs: 120_000 })
       ctx.log.log(`[Backend] Owner identity imported in the daemon: ${body.ownerDid}`)
       if (ctx.mode === 'local' && ctx.afterOwnerImport) {
         // The new owner signs Studio's runtime delegation; the daemon adopts it again (§5.3.1).
@@ -339,7 +347,8 @@ export const IDENTITY_HANDLERS: DaemonHandlerTable = {
       }
       return { success: true, ownerDid: body.ownerDid, ...(body.restamp ?? { restamped: 0, attested: 0, failures: [] }) }
     } catch (err) {
-      return { success: false, error: message(err) }
+      const code = codeOf(err)
+      return { success: false, error: message(err), ...(code && PASSPHRASE_CODES.includes(code) ? { code } : {}) }
     }
   },
 }

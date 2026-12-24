@@ -787,7 +787,7 @@ there is one.
 | A passphrase-file store for Studio's own copy of the phrase | Studio uses `safeStorage`, or plain text only after you choose it at launch ([ADF Studio](#adf-studio)) |
 | Encrypting Studio's copy on Linux without a keyring (`basic_text`) | Run a Secret Service keyring ([Linux desktop](#linux-desktop-secret-service)), then Settings → Identity → Encrypt with Keychain |
 | Switching from the keychain to plain text in Settings | Only the launch question offers plain text, and only for copies already stored that way |
-| A Studio prompt to unlock the daemon's passphrase file | `adf identity unlock` in a terminal |
+| Unlocking the daemon's passphrase file in Studio with the passphrase alone | `adf identity unlock` in a terminal, or the 12 words and the passphrase in Settings → Identity → **Unlock** |
 | Reading the daemon's passphrase-file phrase back out | None. Keep the offline copy of the 12 words |
 
 ## Recommendations
