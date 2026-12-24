@@ -227,6 +227,14 @@ The credential panel (accessible from the MCP Status Dashboard) lets you:
 
 When credentials are saved for an agent, the MCP server configuration is automatically attached to that agent. When credentials are removed, the server is detached.
 
+### Add an agent's server to the runtime
+
+**Add to runtime**, in a server's menu on the agent's **MCP Servers** section, copies the agent's own server into Settings. From then on every agent with a server by that name connects with the copy. Studio asks first when that changes something:
+
+- **Location.** A server set to the container stays there. The click approves nothing for the host: a server that runs on the host only through its agent's own host access moves to a container. Set its **Location** to **Host** in Settings to move it back.
+- **Other agents with a server by that name.** The question names them and shows what the copy runs or connects to. While **MCP servers on the host** is on, the copy is set to the container, since theirs may be.
+- **Credentials.** Values written into the server's headers are stored in the agent's own identity as per-agent keys (`mcp:<name>:HEADER_<NAME>`), never in Settings. A template has no identity, so its values are left out: enter them under **Per-agent keys**. Credential files stay with the agent, which stays signed in; other agents use their own.
+
 ### Credential Security
 
 - Credentials are decrypted at runtime only when connecting the server process

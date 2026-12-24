@@ -219,7 +219,7 @@ import { ChannelPicker } from '../adapters/ChannelPicker'
 import { BrandMark } from '../common/BrandMark'
 import { ChannelSetupModal } from '../adapters/ChannelSetupModal'
 import { AgentMcpAddDialog } from '../mcp/AgentMcpAddDialog'
-import { addRuntimeMcpServer, registrationFromAgentServer } from '../mcp/runtime-mcp-servers'
+import { addAgentServerToRuntime } from '../mcp/runtime-mcp-servers'
 import { useMcpRegistryStore } from '../../stores/mcp-registry.store'
 import { OpenAgentRuntimeProvider } from '../settings/settings-runtime'
 import { AgentProvidersList, AppKeyNotice, ModelIdField, ProviderOptions, runtimeDefaultLabel } from './AgentProviders'
@@ -2872,8 +2872,18 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
 
           const handleAddToRuntime = async (srv: typeof myServers[0]) => {
             try {
-              await addRuntimeMcpServer(openApi(), registrationFromAgentServer(srv), bundledMcpServers)
-              setRuntimeSettingsEpoch((n) => n + 1)
+              const added = await addAgentServerToRuntime(openApi(), srv, {
+                compute: local.compute,
+                isolatedWorkspace,
+                filePath,
+                bundledServers: bundledMcpServers,
+                confirm: (notes) => confirmHost({
+                  title: `Add ${srv.name} to the runtime`,
+                  body: <div className="space-y-2 break-words">{notes.map((note) => <p key={note}>{note}</p>)}</div>,
+                  confirmLabel: 'Add to runtime',
+                }),
+              })
+              if (added) setRuntimeSettingsEpoch((n) => n + 1)
             } catch (err) {
               setSaveStatus({ kind: 'error', error: `${srv.name} was not added to the runtime: ${err instanceof Error ? err.message : String(err)}` })
             }
