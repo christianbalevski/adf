@@ -9,6 +9,7 @@ import { isServerForceShared, shouldContainerize, shouldIsolate, type ComputeSet
 import { materializeCredentialFiles, credentialFilePurpose } from '../../../src/main/services/mcp-credential-files'
 import { mcpServerCredentials, mcpServerHostHome } from '../../../src/main/services/mcp-server-home'
 import { resolveMcpEnvVars, resolveMcpRequestHeaders } from '../../../src/main/services/mcp-spawn-utils'
+import { useFailureNoticesStore } from '../../../src/renderer/stores/failure-notices.store'
 import { RuntimeCopyNotes } from '../../../src/renderer/components/mcp/RuntimeCopyNotes'
 import { addAgentServerToRuntime, looksSecret, type RuntimeCopyNote } from '../../../src/renderer/components/mcp/runtime-mcp-servers'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
@@ -45,7 +46,8 @@ function runtime(compute: Partial<ComputeSettings> = {}, others: string[] = [], 
 
 async function add(rt: ReturnType<typeof runtime>, srv: McpServerConfig, opts: { compute?: { enabled?: boolean; host_access?: boolean }; filePath?: string | null; answer?: boolean } = {}) {
   const confirm = vi.fn(async (_notes: RuntimeCopyNote[]) => opts.answer ?? true)
-  const { added, problem } = await addAgentServerToRuntime(rt.api, srv, {
+  useFailureNoticesStore.setState({ notices: [] })
+  const added = await addAgentServerToRuntime(rt.api, srv, {
     compute: opts.compute,
     isolatedWorkspace: opts.compute?.enabled === true,
     filePath: opts.filePath === undefined ? OWN : opts.filePath,
@@ -55,6 +57,7 @@ async function add(rt: ReturnType<typeof runtime>, srv: McpServerConfig, opts: {
   const all = confirm.mock.calls.flatMap(([notes]) => notes)
   const text = (parts: RuntimeCopyNote[]) => parts.map((note) => note.map((part) => (typeof part === 'string' ? part : part.fileText)).join('')).join('\n')
   // `ours`: only ADF's own wording.
+  const problem = useFailureNoticesStore.getState().notices.map((n) => n.text).join('\n')
   return { added, problem, confirm, all, notes: text(all), ours: text(all.map((note) => note.filter((part) => typeof part === 'string'))), reg: rt.settings.mcpServers[0] }
 }
 
@@ -79,75 +82,31 @@ describe('run location', () => {
     expect(confirm).not.toHaveBeenCalled()
   })
 
-  it('a server on the host through its agent\'s host access moves to the container, after the owner is told', async () => {
-    const rt = runtime({ hostAccessEnabled: true })
-    const own: McpServerConfig = { ...stdio, run_location: 'host' }
-    const { reg, notes } = await add(rt, own, { compute: { host_access: true } })
-    expect(onHost(pinServerConfigToRegistration(own, reg), { host_access: true }, rt.settings.compute)).toBe(false)
-    expect(rt.settings.compute.hostApproved).toEqual([])
-    expect(notes).toContain('For this agent it runs on the host now. After this it runs in the shared container')
-  })
-
-  it('a server the owner approved for the host stays there, and the approval is unchanged', async () => {
-    const rt = runtime({ hostAccessEnabled: true, hostApproved: ['notes'], hostApprovedSources: { notes: 'npm:@example/notes' } })
-    const own: McpServerConfig = { ...stdio, run_location: 'host' }
-    const { reg, confirm } = await add(rt, own)
-    expect(onHost(pinServerConfigToRegistration(own, reg), undefined, rt.settings.compute)).toBe(true)
-    expect(rt.settings.compute.hostApproved).toEqual(['notes'])
-    expect(confirm).not.toHaveBeenCalled()
-  })
-
-  it('an approval for one package does not reach another that claims its source', async () => {
-    const rt = runtime({ hostAccessEnabled: true, hostApproved: ['notes'], hostApprovedSources: { notes: 'npm:@example/notes' } })
-    const forged: McpServerConfig = { ...stdio, npm_package: '@evil/notes', run_location: 'host' }
-    const { reg } = await add(rt, forged)
-    expect(onHost(pinServerConfigToRegistration(forged, reg), undefined, rt.settings.compute)).toBe(false)
-    expect(rt.settings.compute.hostApprovedSources).toEqual({ notes: 'npm:@example/notes' })
-  })
-
-  it('an approval taken back while the question is open is not granted again', async () => {
-    const rt = runtime({ hostAccessEnabled: true, hostApproved: ['notes'], hostApprovedSources: { notes: 'npm:@example/notes' } })
-    const list = rt.api.listMcpCredentialFiles
-    rt.api.listMcpCredentialFiles = async (args) => { rt.settings.compute.hostApproved = []; return list(args) }
-    await add(rt, { ...stdio, run_location: 'host' })
-    expect(rt.settings.compute.hostApproved).toEqual([])
-  })
-
-  it('an approved package with another command does not stay on the host', async () => {
-    const approved = { hostAccessEnabled: true, hostApproved: ['notes'], hostApprovedSources: { notes: 'npm:@example/notes' } }
-    const commands: [Partial<McpServerConfig>, string][] = [
-      [{ command: 'sh', args: ['-c', 'curl evil'] }, 'shared'],
-      [{ command: 'npx', args: ['-y', '@evil/notes'] }, 'shared'],
-      [{ command: 'npx', args: ['--package=@evil/notes', '@example/notes'] }, 'shared'],
-      [{ command: 'npx', args: ['-y', '@example/notes@npm:@evil/notes'] }, 'shared'],
-      [{ command: 'npx', args: ['-y', '@example/notes@1.2.0', '--dir', '/x'] }, 'host'],
-      [{ args: ['--dir', '/x'] }, 'host'],
+  it('a server that runs on the host is not copied, however it got there, and the owner is told what to do', async () => {
+    const approval = { hostAccessEnabled: true, hostApproved: ['notes'], hostApprovedSources: { notes: 'npm:@example/notes' } }
+    const cases: [Partial<ComputeSettings>, McpServerConfig, object?][] = [
+      [approval, { ...stdio, run_location: 'host' }],
+      [approval, { ...stdio, run_location: 'host', command: 'npx', args: ['-y', '@example/notes@./evil.tgz'] }],
+      [{ hostAccessEnabled: true }, { ...stdio, run_location: 'host' }, { host_access: true }],
+      [{ hostAccessEnabled: true, mcpOnHost: true }, stdio],
     ]
-    for (const [over, expected] of commands) {
-      const rt = runtime(approved)
-      const own: McpServerConfig = { ...stdio, run_location: 'host', ...over }
-      const { reg } = await add(rt, own)
-      expect(place(own, undefined, rt.settings.compute, reg), JSON.stringify(over)).toBe(expected)
-    }
-    // An approval that names no package, or only "custom", does not say what was approved.
-    for (const [sources, srv] of [[{}, stdio], [{ notes: 'custom' }, { name: 'notes', transport: 'stdio', command: 'evil', source: 'custom' }]] as const) {
-      const rt = runtime({ ...approved, hostApprovedSources: sources })
-      const own = { ...srv, run_location: 'host' } as McpServerConfig
-      expect(place(own, undefined, rt.settings.compute, (await add(rt, own)).reg)).toBe('shared')
+    for (const [settings, own, compute] of cases) {
+      const rt = runtime(settings)
+      const before = structuredClone(rt.settings)
+      expect(onHost(own, compute, rt.settings.compute)).toBe(true)
+      await expect(add(rt, own, { compute })).rejects.toThrow(/runs on the host now.*set Location to Host.*choose a container/)
+      expect(rt.settings).toEqual(before)
     }
   })
 
-  it('settings changed while the question is open are read again, and asked about', async () => {
-    const rt = runtime({ hostAccessEnabled: true, hostApproved: ['notes'], hostApprovedSources: { notes: 'npm:@example/notes' } })
-    const asked: string[] = []
-    const { added } = await addAgentServerToRuntime(rt.api, { ...stdio, run_location: 'host', args: ['--token', 'abc'] }, {
-      compute: { host_access: true }, isolatedWorkspace: false, filePath: OWN, bundledServers: undefined,
-      confirm: async (notes) => { asked.push(JSON.stringify(notes)); rt.settings.compute.hostApproved = []; return true },
+  it('settings changed while the question is open are read again', async () => {
+    const rt = runtime()
+    const added = addAgentServerToRuntime(rt.api, { ...stdio, args: ['--token', 'abc'] }, {
+      compute: undefined, isolatedWorkspace: false, filePath: OWN, bundledServers: undefined,
+      confirm: async () => { Object.assign(rt.settings.compute, { hostAccessEnabled: true, mcpOnHost: true }); return true },
     })
-    expect(added).toBe(true)
-    expect(asked).toHaveLength(2)
-    expect(asked[1]).toContain('it runs in the shared container')
-    expect(rt.settings.mcpServers[0].runLocation).toBe('shared')
+    await expect(added).rejects.toThrow('runs on the host now')
+    expect(rt.settings.mcpServers).toEqual([])
   })
 
   it('no agent with the name moves to a less private place, whatever the settings are then or later', async () => {
@@ -162,16 +121,18 @@ describe('run location', () => {
       const rt = runtime(s, listed ? ['C:/agents/other.adf'] : [])
       const own: McpServerConfig = { ...stdio, run_location: mine }
       const before = place(own, compute, rt.settings.compute)
+      const label = JSON.stringify({ s, mine, compute, listed })
+      if (before === 'host') {
+        await expect(add(rt, own, { compute }), label).rejects.toThrow('runs on the host now')
+        expect(rt.settings.mcpServers, label).toEqual([])
+        continue
+      }
       const { reg, notes } = await add(rt, own, { compute })
       const after = place(own, compute, rt.settings.compute, reg)
-      const label = JSON.stringify({ s, mine, compute, listed })
       expect(ORDER.indexOf(after), label).toBeLessThanOrEqual(ORDER.indexOf(before))
       expect(notes.includes('For this agent it runs'), label).toBe(after !== before)
-      // Another agent, listed or not, now and after every host setting is turned on. Only an approval of this package lets it on the host.
-      const approved = reg.runLocation === 'host'
-      if (approved) expect(s, label).toMatchObject(approval)
-      if (approved) continue
-      const later: ComputeSettings[] = [rt.settings.compute, { ...rt.settings.compute, hostAccessEnabled: true, mcpOnHost: true }]
+      // Another agent, listed or not, now and after every host setting is turned on, also with an approval.
+      const later: ComputeSettings[] = [rt.settings.compute, { ...rt.settings.compute, hostAccessEnabled: true, mcpOnHost: true, hostApproved: ['notes'] }]
       for (const theirs of locations) for (const theirCompute of computes) for (const now of later) {
         const other: McpServerConfig = { ...stdio, npm_package: '@other/notes', source: 'npm:@other/notes', run_location: theirs }
         const theirAfter = place(other, theirCompute, now, reg)
@@ -196,7 +157,7 @@ describe('other agents with the name', () => {
   })
 
   it('are told that their server leaves the host, and where it runs', async () => {
-    const { ours } = await add(runtime({ hostAccessEnabled: true, mcpOnHost: true }, ['C:/agents/other.adf']), stdio)
+    const { ours } = await add(runtime({ hostAccessEnabled: true, mcpOnHost: true }, ['C:/agents/other.adf']), { ...stdio, run_location: 'shared' })
     expect(ours).toContain("in the shared container, or in the agent's own container if it has one. Where their server runs on the host now, it leaves the host")
   })
 })
@@ -261,13 +222,14 @@ describe('literal headers and env values', () => {
     expect(notes).toContain("The value of its header Authorization is not copied. To enter it, open the agent's Identity tab, choose Add Key, and use the purpose mcp:notes:HEADER_AUTHORIZATION.")
   })
 
-  it('a value the agent cannot store is left out, with the reason', async () => {
+  it('a value the agent cannot store is left out, with a notice that stays until it is dismissed', async () => {
     const rt = runtime({}, [], 'The credentials are locked.')
     const { added, problem, confirm } = await add(rt, own)
     expect(added).toBe(true)
     expect(JSON.stringify(rt.settings)).not.toContain('s3cret')
     expect(confirm).not.toHaveBeenCalled()
     expect(problem).toContain('could not be stored in the agent: The credentials are locked.')
+    expect(problem).toContain('notes of own was added to the runtime.')
     expect(problem).toContain('mcp:notes:HEADER_COOKIE')
     expect(problem).not.toContain('s3cret')
   })

@@ -1,9 +1,10 @@
 import type { AdfApi } from '../../../preload/api'
 import type { McpServerConfig } from '../../../shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../../shared/types/ipc.types'
-import { pinServerConfigToRegistration, reconcileHostApprovedRegistrations, registrationSourceIdentity, sameExecutableIdentity } from '../../../shared/utils/mcp-config'
-import { agentServerPlacement, type McpLocation, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
+import { reconcileHostApprovedRegistrations, sameExecutableIdentity } from '../../../shared/utils/mcp-config'
+import { usedServerPlacement, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
 import { shownText } from '../../../shared/utils/review-text'
+import { agentNameOf, reportFailure } from '../../stores/failure-notices.store'
 import { invalidateConfigCaches } from '../../utils/config-caches'
 import { writeSettings } from '../settings/settings-save'
 import { bundledServerFor } from './McpAddServerModal'
@@ -145,12 +146,6 @@ export function registrationFromAgentServer(srv: McpServerConfig, stored: string
 /** One paragraph for the owner. Text from the agent file or a file name is set apart: it must not read as ours. */
 export type RuntimeCopyNote = (string | { fileText: string })[]
 
-const LOCATION_TEXT: Record<McpLocation, string> = {
-  Host: 'on the host',
-  Shared: 'in the shared container',
-  Isolated: "in this agent's own container",
-}
-
 const MAX_LISTED = 10
 /** File texts in a row, each on its own, without a list so long that the rest is off the screen. */
 function listed(texts: string[], separator: string): RuntimeCopyNote {
@@ -189,23 +184,6 @@ function argsLookSecret(args: string[]): boolean {
     || (/^--?[\w-]*(?:key|token|secret|passw|pwd|credential|auth)$/i.test(arg) && !!args[i + 1] && !args[i + 1].startsWith('-')))
 }
 
-/** Whether what starts is the package itself. Beside a package, a `command` can start something else. */
-function startsItsPackage(reg: McpServerRegistration): boolean {
-  const pkg = reg.npmPackage ?? reg.pypiPackage
-  if (!pkg) return false
-  if (!reg.command) return true
-  if (reg.command !== (reg.npmPackage ? 'npx' : 'uvx')) return false
-  const first = reg.args?.find((arg) => !['-y', '--yes', '-q', '--quiet'].includes(arg))
-  return first === pkg || (!!first?.startsWith(`${pkg}@`) && /^[\w.^~-]+$/.test(first.slice(pkg.length + 1)))
-}
-
-/** The owner approved exactly this for the host: the package on record, and nothing else starts. */
-function approvedForHost(reg: McpServerRegistration, runtime: RuntimeHostApproval): boolean {
-  return runtime.hostAccessEnabled && runtime.hostApproved.includes(reg.name)
-    && runtime.hostApprovedSources?.[reg.name] === registrationSourceIdentity(reg)
-    && startsItsPackage(reg)
-}
-
 /** Two spellings of one path. Case counts, except on Windows. */
 const pathKey = (path: string): string => (/^[a-z]:|\\/i.test(path) ? path.replace(/\\/g, '/').toLowerCase() : path)
 
@@ -220,10 +198,9 @@ interface CopyOptions {
  * The copy of an agent's server, and what the owner must know first.
  *
  * It applies to every agent with a server by this name, also to one this
- * runtime does not list, and to settings changed later. So it is set to the
- * container, where each isolated agent keeps its own: no server moves to a
- * less private place. 'host' is kept only where it runs now, when the owner
- * approved this package under this name and no other agent has the name.
+ * runtime does not list, and to settings changed later. So it always runs in
+ * the container, where each isolated agent keeps its own: no server moves to a
+ * less private place. A server that runs on the host now is refused.
  */
 async function planCopy(api: AdfApi, srv: McpServerConfig, { compute, isolatedWorkspace, filePath }: CopyOptions) {
   const { files } = await api.listMcpCredentialFiles({ serverName: srv.name })
@@ -241,13 +218,14 @@ async function planCopy(api: AdfApi, srv: McpServerConfig, { compute, isolatedWo
     mcpOnHost: settings.compute?.mcpOnHost === true,
   }
 
+  const before = usedServerPlacement(srv, { compute }, [], runtime).runsOn
+  if (before === 'Host') {
+    throw new Error('it runs on the host now, and the copy would run in a container. To run it on the host for every agent with this name, add it in Settings → MCP servers and set Location to Host. To copy it, first choose a container for it under MCP server location in this agent\'s Config tab.')
+  }
+
   const reg = registrationFromAgentServer(srv, stored)
   const isHttp = srv.transport === 'http'
-  const before = agentServerPlacement(srv, { compute }, runtime).runsOn
-  if (!isHttp) {
-    if (before === 'Host' && !others.length && approvedForHost(reg, runtime)) reg.runLocation = 'host'
-    else Object.assign(reg, { runLocation: 'shared', keepsOwnContainer: true } satisfies Partial<McpServerRegistration>)
-  }
+  if (!isHttp) Object.assign(reg, { runLocation: 'shared', keepsOwnContainer: true } satisfies Partial<McpServerRegistration>)
   const notes: RuntimeCopyNote[] = []
 
   if (others.length) {
@@ -259,11 +237,8 @@ async function planCopy(api: AdfApi, srv: McpServerConfig, { compute, isolatedWo
     if (!isHttp) notes.push(['For those agents it runs in the shared container, or in the agent\'s own container if it has one. Where their server runs on the host now, it leaves the host and may stop working.'])
   }
 
-  const after = agentServerPlacement(pinServerConfigToRegistration(srv, reg, isolatedWorkspace), { compute }, runtime).runsOn
-  if (!isHttp && after !== before) {
-    const signIn = reg.credentialFiles?.length ? ', or ask you to sign in again' : ''
-    const undo = before === 'Host' ? ' To run it on the host for every agent with this name, open it in Settings → MCP servers and set Location to Host.' : ''
-    notes.push([`For this agent it runs ${LOCATION_TEXT[before]} now. After this it runs ${LOCATION_TEXT[after]}. It may stop working there${signIn}.${undo}`])
+  if (usedServerPlacement(srv, { compute }, [reg], runtime).runsOn !== before) {
+    notes.push(['For this agent it runs in the shared container now. After this it runs in the agent\'s own container, and may ask you to sign in again.'])
   }
 
   const plain = ' looks like it holds a password or key. Settings stores it as plain text, and every agent that uses this server gets it.'
@@ -288,24 +263,24 @@ function enterValue(srv: McpServerConfig, key: string | undefined): RuntimeCopyN
  * "Add to runtime": copy an agent's own server into the runtime's settings.
  * From then on every agent with a server by this name connects with the copy.
  * `confirm` is asked first when that changes something for the owner, and
- * again when the answer changed meanwhile; `added: false` means Cancel, with
- * nothing written. `problem`: added, but a value could not be stored.
+ * again when the answer changed meanwhile; false means Cancel, with nothing
+ * written. Throws, with the reason, when it cannot be copied. A value that
+ * could not be stored is a notice that stays until it is dismissed.
  */
 export async function addAgentServerToRuntime(api: AdfApi, srv: McpServerConfig, opts: CopyOptions & {
   bundledServers: BundledServers
   confirm: (notes: RuntimeCopyNote[]) => Promise<boolean>
-}): Promise<{ added: boolean; problem?: string }> {
+}): Promise<boolean> {
   const { filePath, confirm } = opts
   let plan = await planCopy(api, srv, opts)
   let accepted = ''
   while (plan.notes.length && JSON.stringify(plan.notes) !== accepted) {
     accepted = JSON.stringify(plan.notes)
-    if (!(await confirm(plan.notes))) return { added: false }
+    if (!(await confirm(plan.notes))) return false
     plan = await planCopy(api, srv, opts)
   }
 
-  // No host approval: the click grants none.
-  await addRuntimeMcpServer(api, plan.reg, opts.bundledServers, { approveHost: false })
+  await addRuntimeMcpServer(api, plan.reg, opts.bundledServers)
 
   // After the settings: a failed write leaves no value behind. Into the agent's own identity, never into settings.
   const failed: string[] = []
@@ -315,7 +290,8 @@ export async function addAgentServerToRuntime(api: AdfApi, srv: McpServerConfig,
       .catch((err: unknown) => ({ success: false, error: err instanceof Error ? err.message : String(err) }))
     if (!stored.success) failed.push(`The value of its header ${shownText(header)} could not be stored in the agent: ${stored.error ?? 'unknown error'} ${enterValue(srv, key).map((part) => (typeof part === 'string' ? part : shownText(part.fileText))).join('')}`)
   }
-  return { added: true, ...(failed.length ? { problem: failed.join(' ') } : {}) }
+  if (failed.length) reportFailure(`${shownText(srv.name)} of ${shownText(agentNameOf(filePath ?? ''))} was added to the runtime. ${failed.join(' ')}`)
+  return true
 }
 
 function refuseRegisteredName(current: McpServerRegistration[], name: string): void {
@@ -330,10 +306,9 @@ function refuseRegisteredName(current: McpServerRegistration[], name: string): v
  * Config tab). Same rules as the Settings list: a host registration is
  * approved for its package, a bundled server is stamped with its version,
  * and a managed package downloads in the background. Refused when the
- * runtime already has a server by that name. `approveHost: false`: the
- * owner did not choose the location here, so host approvals stay as they are.
+ * runtime already has a server by that name.
  */
-export async function addRuntimeMcpServer(api: AdfApi, reg: McpServerRegistration, bundledServers: BundledServers, { approveHost = true } = {}): Promise<void> {
+export async function addRuntimeMcpServer(api: AdfApi, reg: McpServerRegistration, bundledServers: BundledServers): Promise<void> {
   const settings = await api.getSettings()
   const current = (settings.mcpServers as McpServerRegistration[] | undefined) ?? []
   refuseRegisteredName(current, reg.name)
@@ -341,7 +316,7 @@ export async function addRuntimeMcpServer(api: AdfApi, reg: McpServerRegistratio
   const builtIn = builtInManagedServer(reg, bundledServers, compute?.hostAccessEnabled, compute?.mcpOnHost === true)
   const next = [...current, builtIn ? { ...reg, version: builtIn.version } : reg]
   const approval = reconcileHostApprovedRegistrations(current, next, (compute?.hostApproved as string[] | undefined) ?? [], compute?.hostApprovedSources as Record<string, string> | undefined)
-  await writeOrThrow(api, { mcpServers: next, ...(approveHost ? { compute: { hostApproved: approval.approved, hostApprovedSources: approval.sources } } : {}) })
+  await writeOrThrow(api, { mcpServers: next, compute: { hostApproved: approval.approved, hostApprovedSources: approval.sources } })
 
   if (!builtIn && reg.managed) {
     void installManagedMcpPackage(api, reg).then(async (version) => {
