@@ -6,7 +6,7 @@ import type {
   ReviewEnvelopeState,
   ReviewIdentitySummary,
 } from '../../shared/types/ipc.types'
-import { activeTargetIds } from '../../shared/utils/compute-targets'
+import { activeTargetIds, registeredEndpoint } from '../../shared/utils/compute-targets'
 import { pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
 import { fileText, shownPath } from '../../shared/utils/review-text'
 import { buildComputeCapabilities } from '../tools/built-in/compute-capabilities'
@@ -241,10 +241,11 @@ function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: M
     } else if (alias === undefined) {
       targets.push(unresolved(id, 'missing', 'Not usable: no target with this ID on this computer'))
     } else {
-      const base = aliasOf.get(FOLDER_ID.exec(id)?.[1] ?? '')
+      const endpoint = registeredEndpoint(id)
+      const base = endpoint === id ? undefined : aliasOf.get(endpoint)
       const { note, ...folder } = base === undefined ? { note: '' } : folderFields(external[alias].workdir)
       const what = base !== undefined
-        ? `A folder on external target ${base}. The file chose this name and folder${note}`
+        ? `A folder on external target ${base}. The file chose the folder and the part of the name after --${note}`
         : 'External target set up on this computer'
       targets.push({
         name: alias,

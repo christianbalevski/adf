@@ -48,7 +48,6 @@ async function slash(tui: RenderedTui, text: string) {
   await tui.press(KEY.enter)
 }
 
-const settle = () => new Promise(resolve => setTimeout(resolve, 60))
 
 describe('templates model', () => {
   const t = (id: string, extra: Record<string, unknown> = {}) => ({ id, name: id, filePath: '', reviewed: true, modifiedAt: 0, hasHistory: false, ...extra })

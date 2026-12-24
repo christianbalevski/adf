@@ -15,6 +15,7 @@ import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
 const host = vi.hoisted(() => ({ dir: '' }))
 vi.mock('../../../src/main/services/host-exec.service', () => ({
   ensureHostWorkspace: () => host.dir,
+  hostWorkspacePath: () => host.dir,
   hostExec: async () => ({ stdout: '', stderr: '', code: 0 }),
 }))
 
@@ -68,13 +69,13 @@ describe('compute access in the review', () => {
     const targets = review({ enabled: false, allowed_targets: ['target-1', 'target-1#reports:/work/reports'] }).computeTargets!
     expect(targets[1].detail).toContain('external target docker-build')
     expect(targets[1].detail).not.toContain('/work')
-    expect(targets[1]).toMatchObject({ name: 'reports', status: 'available', nameFromFile: true, folder: '/work/reports' })
+    expect(targets[1]).toMatchObject({ name: 'docker-build--reports', detail: expect.stringContaining('the part of the name after --'), status: 'available', nameFromFile: true, folder: '/work/reports' })
     expect(listed({ enabled: false, allowed_targets: ['target-1#reports:/work/reports'] })).toEqual(['target-1#reports unassigned'])
     expect(listed({ enabled: false, allowed_targets: ['gone', 'gone#reports:/work'] })).toEqual(['gone missing', 'gone#reports missing'])
   })
 
   it('a registration cannot take the name of a registered target', () => {
-    expect(listed({ enabled: false, allowed_targets: ['target-1', 'target-1#ssh-box:/work'] })).toEqual(['docker-build available', 'ssh-box-2 available'])
+    expect(listed({ enabled: false, allowed_targets: ['target-1', 'target-1#ssh-box:/work'] })).toEqual(['docker-build available', 'docker-build--ssh-box available'])
   })
 
   it('shows file text without characters that hide or move text', () => {
@@ -90,7 +91,7 @@ describe('compute access in the review', () => {
     const targets = review({ enabled: false, allowed_targets: ['y'.repeat(5000), 'target-1', `target-1#x:${path}`] }).computeTargets!
     expect(targets[0]).toMatchObject({ nameFromFile: true, shortenedFrom: 5000 })
     expect(targets[0].name).toHaveLength(80)
-    expect(targets[2]).toMatchObject({ name: 'x', shortenedFrom: path.length })
+    expect(targets[2]).toMatchObject({ name: 'docker-build--x', shortenedFrom: path.length })
     expect(targets[2].folder).toMatch(/^\/work\/x+…\/reports\/q3\/etc$/)
   })
 
@@ -109,7 +110,7 @@ describe('compute access in the review', () => {
   })
 
   it('shows the folder of a registration that an older version saved as vfs', () => {
-    expect(review({ enabled: false, allowed_targets: ['target-1', 'target-1#vfs:/work'] }).computeTargets![1]).toMatchObject({ nameFromFile: true, folder: '/work', status: 'available' })
+    expect(review({ enabled: false, allowed_targets: ['target-1', 'target-1#vfs:/work'] }).computeTargets![1]).toMatchObject({ name: 'docker-build--vfs', nameFromFile: true, folder: '/work', status: 'available' })
   })
 
   it('sends no connection details', () => {
@@ -172,7 +173,7 @@ const REGISTRATIONS: Array<McpServerRegistration[] | undefined> = [undefined, [
 ]]
 
 describe('the review agrees with the tools and the MCP routing', () => {
-  const NAMES = ['isolated', 'shared', 'host', 'docker-build', 'ssh-box', 'reports', 'gone', 'target-1', 'target-2']
+  const NAMES = ['isolated', 'shared', 'host', 'docker-build', 'ssh-box', 'reports', 'docker-build--reports', 'gone', 'target-1', 'target-2']
   const lists = [undefined, [], ['shared'], ['isolated'], ['host'], ['isolated', 'shared', 'host'], ['target-1'], ['target-2', 'host'],
     ['gone', 'target-1', 'target-1#reports:/work'], ['target-1#reports:/work']]
   const configs = [false, true].flatMap((enabled) => [false, true].flatMap((host_access) => lists.map((allowed_targets) => ({ enabled, host_access, allowed_targets }))))
