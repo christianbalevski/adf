@@ -12969,7 +12969,7 @@
           "Compute"
         ],
         "summary": "Copy a file between an agent’s compute environments",
-        "description": "Runs fs_transfer for the owner with the agent’s compute capabilities: both environments must be assigned to the agent and paths stay inside each environment. Accepts this computer’s token or a paired device token, like the other compute writes. A refused or failed copy answers 200 with success false.",
+        "description": "Runs fs_transfer for the owner with the agent’s compute capabilities: both environments must be assigned to the agent and paths stay inside each environment. Accepts this computer’s token or a paired device token, like the other compute writes. Works while the agent runs and while its file is only open, and keeps the file open until the copy ends. The answer starts at once: spaces, then the JSON when the copy ends. A refused or failed copy therefore answers 200 with success false. Closing the connection stops the copy before it writes to its destination, or an external copy at any point.",
         "operationId": "transferAgentComputeFile",
         "parameters": [
           {

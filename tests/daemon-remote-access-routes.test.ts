@@ -38,6 +38,8 @@ import type { FastifyInstance } from 'fastify'
 import { createDaemonHttpApi } from '../src/main/daemon/http-api'
 import { DaemonEventBus } from '../src/main/daemon/event-bus'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
+import { RuntimeGate } from '../src/main/runtime/runtime-gate'
+import type { ComputeTransfer } from '../src/main/daemon/routes/compute-transfer-routes'
 import { RemoteAccessService } from '../src/main/daemon/remote-access/service'
 import { lanNetworkId, tailnetNetworkId } from '../src/main/daemon/remote-access/network-key'
 import type { Announcement, Announcer } from '../src/main/daemon/remote-access/announcer'
@@ -116,7 +118,7 @@ afterEach(async () => {
  * `allowed` (default true): the user already allowed the test LAN (remote-access.json).
  * `tailnet`: this computer is also on tailnet tail1234.ts.net at 100.101.102.103.
  */
-async function harness(opts: { allowed?: boolean; osCategory?: 'private' | 'public'; platform?: NodeJS.Platform; tailnet?: boolean; startedBy?: 'studio' | 'cli'; behindProxy?: boolean; alias?: { value: unknown }; serve?: boolean; allowedHosts?: string[] } = {}): Promise<Harness> {
+async function harness(opts: { allowed?: boolean; osCategory?: 'private' | 'public'; platform?: NodeJS.Platform; tailnet?: boolean; startedBy?: 'studio' | 'cli'; behindProxy?: boolean; alias?: { value: unknown }; serve?: boolean; allowedHosts?: string[]; runtime?: RuntimeService; computeTransfer?: ComputeTransfer } = {}): Promise<Harness> {
   const dir = mkdtempSync(join(tmpdir(), 'adf-remote-routes-'))
   dirs.push(dir)
   if (opts.allowed !== false) {
@@ -173,8 +175,8 @@ async function harness(opts: { allowed?: boolean; osCategory?: 'private' | 'publ
     ...(opts.alias ? { runtimeAlias: { get: () => opts.alias!.value, set: (name: string) => { opts.alias!.value = name } } } : {}),
   })
   const requestShutdown = vi.fn()
-  server = createDaemonHttpApi(new RuntimeService({ enforceReviewGate: false }), {
-    routes: { remoteAccess: service, startedBy: opts.startedBy ?? 'studio' },
+  server = createDaemonHttpApi(opts.runtime ?? new RuntimeService({ enforceReviewGate: false }), {
+    routes: { remoteAccess: service, startedBy: opts.startedBy ?? 'studio', ...(opts.computeTransfer && { computeTransfer: opts.computeTransfer }) },
     security: { token: TOKEN, localProof: PROOF },
     eventBus: new DaemonEventBus(100),
     requestShutdown,
@@ -316,12 +318,17 @@ describe('tokens on the remote listener (§4.4)', () => {
   })
 
   it('a compute file copy takes the same callers as the other compute writes', async () => {
-    const h = await harness()
+    const { MockLLMProvider } = await import('../src/main/runtime/headless')
+    const runtime = new RuntimeService({ enforceReviewGate: false })
+    const agent = runtime.createAgent({ name: 'research', provider: new MockLLMProvider() })
+    const computeTransfer = vi.fn<ComputeTransfer>(async () => ({ content: '{"dest_path":"a.md"}', isError: false }))
+    const h = await harness({ runtime, computeTransfer })
     await turnOn(h)
     const device = await addDevice(h)
     const paired = { authorization: `Bearer ${device.token}` }
     const copy = { from: 'vfs', to: 'shared', path: 'a.md' }
-    for (const [url, body, accepted] of [['/agents/none/compute/transfer', copy, 404], ['/compute/containers/none/rebuild', {}, 200]] as const) {
+    const transfer = `/agents/${agent.id}/compute/transfer`
+    for (const [url, body, accepted] of [[transfer, copy, 200], ['/compute/containers/none/rebuild', {}, 200]] as const) {
       const inject = (headers: Record<string, string>) => h.server.inject({ method: 'POST', url, headers, payload: body })
       expect((await inject({})).statusCode, url).toBe(401)
       expect((await inject({ authorization: 'Bearer wrong' })).statusCode, url).toBe(401)
@@ -330,8 +337,15 @@ describe('tokens on the remote listener (§4.4)', () => {
       expect((await remote(h, 'POST', url, master, body)).status, url).toBe(401)
       expect((await remote(h, 'POST', url, paired, body)).status, url).toBe(accepted)
     }
+    // The install token on loopback, and the device over its listener. No refused caller got here.
+    expect(computeTransfer).toHaveBeenCalledTimes(2)
+    expect((await remote(h, 'POST', transfer, paired, copy)).json).toEqual({ success: true, transfer: { dest_path: 'a.md' } })
+    expect(computeTransfer).toHaveBeenLastCalledWith(agent.id, copy, expect.anything())
     await h.server.inject({ method: 'DELETE', url: `/remote-access/devices/${device.id}`, headers: managed })
-    expect((await remote(h, 'POST', '/agents/none/compute/transfer', paired, copy)).json.code).toBe('device_revoked')
+    expect((await remote(h, 'POST', transfer, paired, copy)).json.code).toBe('device_revoked')
+    expect(computeTransfer).toHaveBeenCalledTimes(3)
+    await runtime.shutdownAll()
+    RuntimeGate._resetForTests()
   })
 
   it('a device session cannot claim daemon shutdown even through loopback', async () => {

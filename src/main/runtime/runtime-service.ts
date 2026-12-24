@@ -1,5 +1,5 @@
 import { EventEmitter } from 'node:events'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { LoopMedia } from '../../shared/types/media.types'
 import { mcpConnectorFor } from './mcp-connectors'
 import { existsSync, realpathSync, renameSync, statSync } from 'node:fs'
@@ -881,6 +881,8 @@ export class RuntimeService extends EventEmitter {
   private readonly movingDocs = new Set<OpenDocument>()
   /** holder → when it last held a document (the TTL of holders without a session check). */
   private readonly holderSeen = new Map<string, number>()
+  /** Holders of withWorkspaceHeld: work in this process, so no sweep releases them. */
+  private readonly workHolders = new Set<string>()
   private holderSweep: ReturnType<typeof setInterval> | null = null
   /** Runs while an agent is loaded. */
   private idleSweep: ReturnType<typeof setInterval> | null = null
@@ -2202,6 +2204,26 @@ export class RuntimeService extends EventEmitter {
   }
 
   /**
+   * Run `work` on an agent's workspace (running here, or an open document)
+   * and keep its file open until it ends, whichever client session that
+   * opened it goes away and whether or not the agent stops meanwhile.
+   */
+  async withWorkspaceHeld<T>(identifier: string, work: (agent: RuntimeAgentWorkspace) => Promise<T>): Promise<T> {
+    const agent = this.getAgentWorkspace(identifier)
+    if (!agent) throw new RuntimeLoopError(`No running agent or open document "${identifier}"`, 404, 'not_found')
+    if (!agent.filePath) return work(agent)
+    const holder = randomUUID()
+    this.workHolders.add(holder)
+    try {
+      const { agentId } = await this.openDocument(agent.filePath, { holder })
+      return await work(this.getAgentWorkspace(agentId) ?? agent)
+    } finally {
+      this.workHolders.delete(holder)
+      await this.releaseDocumentHolder(holder)
+    }
+  }
+
+  /**
    * Release holders that are gone: with a session check (W2-B's
    * setDocumentHolderCheck), every holder it does not know; without one, holders that
    * held nothing for documentHoldTtlMs. A document pinned by a client that
@@ -2210,7 +2232,7 @@ export class RuntimeService extends EventEmitter {
   async sweepDocumentHolders(now = Date.now()): Promise<string[]> {
     const holders = new Set(this.documents.list().flatMap(doc => [...doc.holders]))
     const check = this.holderCheck
-    const gone = [...holders].filter(holder => check ? !check(holder) : now - (this.holderSeen.get(holder) ?? 0) >= this.documentHoldTtlMs)
+    const gone = [...holders].filter(holder => !this.workHolders.has(holder)).filter(holder => check ? !check(holder) : now - (this.holderSeen.get(holder) ?? 0) >= this.documentHoldTtlMs)
     for (const holder of gone) {
       console.log(`[RuntimeService] Holder ${holder} is no longer a live session; releasing its documents`)
       await this.releaseDocumentHolder(holder)

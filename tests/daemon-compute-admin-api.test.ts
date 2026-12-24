@@ -85,15 +85,15 @@ describe('POST /agents/:id/compute/transfer', () => {
     const res = await post({ from: 'vfs', to: 'docker-box', path: 'a', save_as: 'b', _authorized: true }, 'research')
     expect(res.json()).toEqual({ success: true, transfer: { from: 'vfs', dest_path: 'b' } })
     // Only the four named fields: a caller cannot set the tool's internal flags.
-    expect(transfer.mock.calls).toEqual([[ref.id, { from: 'vfs', to: 'docker-box', path: 'a', save_as: 'b' }]])
+    expect(transfer.mock.calls).toEqual([[ref.id, { from: 'vfs', to: 'docker-box', path: 'a', save_as: 'b' }, { signal: expect.any(AbortSignal) }]])
   })
 
-  it('answers the tool’s refusal, and 500 when the copy throws', async () => {
+  it('answers the tool’s refusal, and the reason when the copy throws', async () => {
     const refused = await withAgent(async () => ({ content: 'host is not allowed', isError: true }))
     expect((await refused.post({ from: 'vfs', to: 'host', path: 'a' })).json()).toEqual({ success: false, error: 'host is not allowed' })
     const thrown = await withAgent(async () => { throw new Error('disk full') })
     const res = await thrown.post({ from: 'vfs', to: 'host', path: 'a' })
-    expect([res.statusCode, res.json().error]).toEqual([500, 'disk full'])
+    expect([res.statusCode, res.json().error]).toEqual([200, 'disk full'])
   })
 
   it('answers 400, 404 and 503 without copying', async () => {
@@ -115,7 +115,7 @@ describe('POST /agents/:id/compute/transfer', () => {
     const result = await runCompute(['cp', 'research', 'vfs:a.md', 'Box:in/'], async (method, url, body) =>
       (await server.inject({ method, url, ...(body !== undefined && { payload: body as object }) })).json())
     expect(result).toEqual({ transfer: { dest_path: 'in/a.md' } })
-    expect(transfer).toHaveBeenCalledWith(ref.id, { from: 'vfs', to: 'docker-box', path: 'a.md', save_as: 'in/a.md' })
+    expect(transfer).toHaveBeenCalledWith(ref.id, { from: 'vfs', to: 'docker-box', path: 'a.md', save_as: 'in/a.md' }, expect.anything())
   })
 })
 
