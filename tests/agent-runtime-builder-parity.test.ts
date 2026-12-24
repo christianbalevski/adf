@@ -1038,6 +1038,32 @@ describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
     expect((await store.forServer('remote').get(SERVER_URL))?.tokens?.access_token).toBe(shared)
   })
 
+  it.each([
+    { server: 'in Settings', inSettings: true, error: 'Authorization required — sign in from Settings' },
+    { server: 'of its own', inSettings: false, error: 'Authorization required — the sign-in is requested when the agent calls mcp_restart("remote").' },
+  ])('without a sign-in, the error for a server $server says how to sign in', async ({ inSettings, error }) => {
+    // The real connect, against a server that answers 401.
+    vi.spyOn(McpClientManager.prototype as unknown as { createHttpTransport: () => unknown }, 'createHttpTransport')
+      .mockImplementation(() => ({ start: async () => { throw new Error('401 Unauthorized') }, close: async () => {}, send: async () => {} }))
+    const server = { name: 'remote', transport: 'http', url: SERVER_URL, oauth: true, source: `http:${SERVER_URL}` } as McpServerConfig
+    const registrations = inSettings ? [{ id: 'r', name: 'remote', type: 'http', url: SERVER_URL, oauth: true } as McpServerRegistration] : []
+    const settings = { get: (key: string) => (key === 'mcpServers' ? registrations : undefined) }
+    const { filePath, workspace } = makeAgentFile('agent-1', { mcp: { servers: [server] } })
+    const agent = await new AgentRuntimeBuilder({ settings, mcpOAuthAppStore: appStore(), mcpHttpOAuthFlow: vi.fn<typeof runMcpHttpOAuthFlow>() })
+      .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
+    try {
+      expect(agent.mcpManager?.getServerState('remote')?.error).toBe(error)
+
+      // mcp_restart does ask; declined, it reports the same error.
+      const restart = agent.registry.get('mcp_restart')!.execute({ name: 'remote' }, workspace)
+      await waitFor(() => agent.executor.getPendingApprovals().some(a => a.name === MCP_OAUTH_SIGNIN_APPROVAL))
+      agent.executor.resolveHilTask(agent.executor.getPendingApprovals()[0].requestId, false)
+      expect(JSON.parse(String((await restart).content)).connection_error).toBe(error)
+    } finally {
+      await agent.disposeAsync()
+    }
+  })
+
   it('daemon/index.ts gives its agents the app-level sign-ins (ownerIdentity.mcpOAuth)', () => {
     const source = readFileSync(join(__dirname, '../src/main/daemon/index.ts'), 'utf-8')
     const options = /new AgentRuntimeBuilder\(\{([\s\S]*?)\r?\n\}\)/.exec(source)?.[1]

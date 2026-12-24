@@ -635,7 +635,7 @@ export class AgentRuntimeBuilder {
     const serverDirs = new Map<string, string>()
     // OAuth (http) connect: attach + silently refresh the agent-sealed token.
     // The connect itself never opens a browser: an absent token surfaces the
-    // terminal "sign in from Settings" status, a locked envelope surfaces the
+    // terminal "Authorization required" status, a locked envelope surfaces the
     // keystore's actionable hint (both propagate as the server's error). The
     // interactive sign-in runs BEFORE the connect, from an agent call only
     // (prepareHttpOAuth). Reads use the agent's current derived key.
@@ -931,6 +931,7 @@ export class AgentRuntimeBuilder {
         signal,
         // Don't hold a fleet startup slot during retry backoff.
         backgroundRetry: !!(initial && background),
+        ...(registration ? {} : { signInMessage: `Authorization required — the sign-in is requested when the agent calls mcp_restart("${serverName}").` }),
       })
       if (signal.aborted) return stopped
       if (!tools) {

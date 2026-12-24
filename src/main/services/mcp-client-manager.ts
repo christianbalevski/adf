@@ -90,6 +90,8 @@ export interface McpConnectOptions {
   createCwd?: () => string
   /** Return on the first failure, keeping the normal retries in the background. */
   backgroundRetry?: boolean
+  /** The error when an OAuth sign-in is needed, for a server that isn't in Settings. */
+  signInMessage?: string
 }
 
 interface McpManagedServer {
@@ -479,12 +481,13 @@ export class McpClientManager extends EventEmitter {
         } catch { /* best-effort; a locked/absent store just means nothing to clear */ }
         if (noLongerOwned()) return null
         managed.status = 'error'
-        managed.error = 'Authorization required — sign in from Settings'
+        const signInMessage = managed.connectOptions?.signInMessage
+        managed.error = signInMessage ?? 'Authorization required — sign in from Settings'
         managed.client = null
         managed.transport = null
         managed.serverVersion = undefined
         // Never log the token/URL query — just the actionable next step.
-        this.addLog(managed, 'system', 'Authorization required — sign in from ADF Studio → Settings, then reconnect.')
+        this.addLog(managed, 'system', signInMessage ?? 'Authorization required — sign in from ADF Studio → Settings, then reconnect.')
         this.emitStatusChange(managed)
         return null
       }
