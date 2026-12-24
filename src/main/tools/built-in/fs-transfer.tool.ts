@@ -13,7 +13,7 @@ import { zodToJsonSchema } from 'zod-to-json-schema'
 // duration of the copy.
 import {
   writeFile, readFile, mkdir, mkdtemp,
-  rm, cp, readdir, stat,
+  rm, cp, readdir, lstat,
 } from 'fs/promises'
 import { join, dirname, relative, resolve, isAbsolute, posix, sep } from 'path'
 import { tmpdir } from 'os'
@@ -24,6 +24,7 @@ import type { PodmanService } from '../../services/podman.service'
 import { withIsolatedCompute } from './compute-capabilities'
 import type { ComputeCapabilities } from './compute-target'
 import { ensureHostWorkspace } from '../../services/host-exec.service'
+import { skillsRegistryRefusal } from '../../adf/skill-indexer'
 
 const Endpoint = z.enum(['vfs', 'isolated', 'shared', 'host'])
 type Endpoint = z.infer<typeof Endpoint>
@@ -55,7 +56,8 @@ export class FsTransferTool implements Tool {
   }
 
   async execute(input: unknown, workspace: AdfWorkspace): Promise<ToolResult> {
-    const { from, to, path, save_as } = input as z.infer<typeof InputSchema>
+    const { from, to, path, save_as, _authorized, _protection_override } =
+      input as z.infer<typeof InputSchema> & { _authorized?: boolean; _protection_override?: boolean }
     let sourcePath: string
     let destPath: string
     try {
@@ -78,11 +80,19 @@ export class FsTransferTool implements Tool {
       try {
         // Materialize source into tmpDir
         await this.pull(from, sourcePath, tmpDir, workspace, caps)
+        const payload = await lstat(join(tmpDir, 'payload'))
+        if (!payload.isFile() && !payload.isDirectory()) {
+          return { content: `Cannot transfer "${sourcePath}": it is a link or a special file.`, isError: true }
+        }
         // Push from tmpDir into destination
-        await this.push(to, destPath, tmpDir, workspace, caps)
+        const { refused, skipped } = await this.push(to, destPath, tmpDir, workspace, caps, _authorized === true || _protection_override === true)
+        if (refused) return refused
 
         return {
-          content: JSON.stringify({ from, to, path: sourcePath, dest_path: destPath }),
+          content: JSON.stringify({
+            from, to, path: sourcePath, dest_path: destPath,
+            ...(skipped.length > 0 ? { skipped_links: skipped.slice(0, 20), skipped_count: skipped.length } : {}),
+          }),
           isError: false,
         }
       } finally {
@@ -146,19 +156,20 @@ export class FsTransferTool implements Tool {
   // Push: tmpDir/payload → environment  (file or directory)
   // ---------------------------------------------------------------------------
 
-  private async push(ep: Endpoint, destPath: string, tmpDir: string, workspace: AdfWorkspace, caps: ComputeCapabilities): Promise<void> {
+  private async push(
+    ep: Endpoint, destPath: string, tmpDir: string, workspace: AdfWorkspace, caps: ComputeCapabilities, bypassReadOnly: boolean,
+  ): Promise<{ refused?: ToolResult; skipped: string[] }> {
     const staging = join(tmpDir, 'payload')
 
     if (ep === 'vfs') {
-      await this.pushVfs(destPath, staging, workspace)
-      return
+      return this.pushVfs(destPath, staging, workspace, bypassReadOnly)
     }
 
     if (ep === 'host') {
       const hostDest = containedHostPath(ensureHostWorkspace(caps.agentId), destPath)
       await mkdir(dirname(hostDest), { recursive: true })
       await cp(staging, hostDest, { recursive: true })
-      return
+      return { skipped: [] }
     }
 
     // Container (isolated or shared).
@@ -167,10 +178,11 @@ export class FsTransferTool implements Tool {
     // nest as containerDest/payload/... when the destination directory exists.
     const containerName = this.containerName(ep, caps)
     const containerDest = posix.join(this.containerWorkspaceRoot(ep, caps), destPath)
-    const source = (await stat(staging)).isDirectory() ? `${staging}${sep}.` : staging
+    const source = (await lstat(staging)).isDirectory() ? `${staging}${sep}.` : staging
     const copy = () => this.podmanService!.copyToContainer(source, containerDest, containerName)
     if (ep === 'isolated') await withIsolatedCompute(this.podmanService!, caps, false, copy)
     else await copy()
+    return { skipped: [] }
   }
 
   // ---------------------------------------------------------------------------
@@ -205,35 +217,58 @@ export class FsTransferTool implements Tool {
     }
   }
 
-  private async pushVfs(destPath: string, staging: string, workspace: AdfWorkspace): Promise<void> {
-    const info = await stat(staging)
+  /**
+   * Checks every path before the first write, so a refusal changes nothing.
+   * One read-only file can be approved like an fs_write; a folder cannot,
+   * because its contents may change between the question and the answer.
+   */
+  private async pushVfs(destPath: string, staging: string, workspace: AdfWorkspace, bypassReadOnly: boolean): Promise<{ refused?: ToolResult; skipped: string[] }> {
+    const files: Array<{ vfsPath: string; source: string }> = []
+    const skipped: string[] = []
+    const single = (await lstat(staging)).isFile()
+    if (single) files.push({ vfsPath: destPath, source: staging })
+    else await this.walkDir(staging, destPath.replace(/\/$/, ''), files, skipped)
 
-    if (info.isFile()) {
-      const data = await readFile(staging)
-      workspace.writeFileBuffer(destPath, data, workspace.getMimeType(destPath))
-      return
+    for (const { vfsPath } of files) {
+      const refusal = skillsRegistryRefusal(vfsPath, 'write')
+      if (refusal) return { refused: { content: refusal, isError: true }, skipped }
+    }
+    const readOnly = bypassReadOnly ? [] : files.map((f) => f.vfsPath).filter((p) => workspace.getFileProtection(p) === 'read_only')
+    if (readOnly.length > 0) {
+      const names = readOnly.slice(0, 5).map((p) => `"${p}"`).join(', ') + (readOnly.length > 5 ? ` and ${readOnly.length - 5} more` : '')
+      return {
+        skipped,
+        refused: {
+          content: `Cannot write to ${names}: read-only. Nothing was transferred.`,
+          isError: true,
+          ...(single ? {
+            protection: {
+              kind: 'file_protection' as const, target: destPath, level: 'read_only' as const,
+              description: `Overwrite "${destPath}" — file is read-only`,
+            },
+          } : {}),
+        },
+      }
     }
 
-    // Directory — walk and write each file
-    const prefix = destPath.endsWith('/') ? destPath : destPath + '/'
-    await this.walkDir(staging, async (filePath) => {
-      const relPath = relative(staging, filePath)
-      const vfsPath = prefix + relPath
-      const data = await readFile(filePath)
-      workspace.writeFileBuffer(vfsPath, data, workspace.getMimeType(vfsPath))
-    })
+    for (const { vfsPath, source } of files) {
+      workspace.writeFileBuffer(vfsPath, await readFile(source), workspace.getMimeType(vfsPath))
+    }
+    return { skipped }
   }
 
-  /** Sequential on purpose: preserves readdir order (and the resulting VFS
-   *  write order) exactly as the sync walk did. */
-  private async walkDir(dir: string, callback: (filePath: string) => Promise<void>): Promise<void> {
+  /**
+   * Regular files under `dir`, in readdir order. Anything else is skipped: the
+   * environment made this tree, and reading a link here would follow it on the
+   * runtime's own computer.
+   */
+  private async walkDir(dir: string, vfsDir: string, files: Array<{ vfsPath: string; source: string }>, skipped: string[]): Promise<void> {
     for (const entry of await readdir(dir, { withFileTypes: true })) {
-      const full = join(dir, entry.name)
-      if (entry.isDirectory()) {
-        await this.walkDir(full, callback)
-      } else {
-        await callback(full)
-      }
+      const source = join(dir, entry.name)
+      const vfsPath = `${vfsDir}/${entry.name}`
+      if (entry.isDirectory()) await this.walkDir(source, vfsPath, files, skipped)
+      else if (entry.isFile()) files.push({ vfsPath, source })
+      else skipped.push(vfsPath)
     }
   }
 
