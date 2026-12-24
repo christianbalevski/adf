@@ -88,7 +88,9 @@ sys_update_config({ path: "ws_connections", action: "append", value: { id: "rela
 
 Existing `ws_connections` elements are addressed by numeric index, not name — `ws_connections.0.enabled`, never `ws_connections.relay.enabled` (entries are keyed by `id`, and name-based path segments do not resolve for them).
 
-A saved change applies to the running agent at once, from the Agent Config panel or `sys_update_config`, with no restart. Entries are compared by `id` with the list last saved: a removed or disabled entry closes its connection and cancels a pending reconnect; an added or enabled one connects; an edited one closes and connects with the new entry. Unchanged entries keep their connection (same connection id), and inbound connections and `ws_connect { persist: false }` connections are never touched by a save.
+A saved change applies to the running agent at once, from the Agent Config panel or `sys_update_config`, with no restart. Entries are compared by `id` with the list last saved: a removed or disabled entry closes its connection and cancels a pending reconnect; an added or enabled one connects; an edited one closes and connects with the new entry. Unchanged entries keep their connection (same connection id). A `ws_connect { persist: false }` connection is left alone unless you save an entry with its `id`, which replaces it.
+
+Inbound connections are left alone unless the saved config would no longer accept them: the agent's visibility no longer covers the peer, the WS route was removed from `serving.api`, or `security.require_signature` was turned on and the peer never authenticated with a signature. Those are closed with code `1008`. Nothing more is read from them, and a peer that does not answer the close is cut off after 2 seconds.
 
 ## Hot Path vs Cold Path
 
@@ -171,7 +173,7 @@ If WebSocket delivery fails (connection died between resolution and send), the r
 
 ## Reconnection
 
-Outbound connections auto-reconnect on unexpected close (any code other than 1000 or 1001):
+Outbound connections auto-reconnect on unexpected close (any code other than 1000 or 1001). A connection you closed, with `ws_disconnect` or by removing, disabling or editing its entry, does not reconnect, whatever code the peer answers with:
 
 - Increasing delay: `reconnect_delay_ms * attempt` (1x, 2x, 3x, 4x, 5x)
 - After 5 consecutive failures, reconnection stops. The agent can re-initiate via `ws_connect` or a timer-triggered lambda.

@@ -265,6 +265,8 @@ Two surfaces enforce the tier, and both must pass:
 
 Same-runtime in-process delivery goes through the same check; the `msg_send` tool pre-validates visibility against the recipient's declared tier before invoking the delivery path, so `msg_send` with a blocked bare handle returns a tool-level error with the same reason string the HTTP 403 would produce.
 
+Lowering the tier also closes the agent's open inbound WebSockets from callers the new tier refuses.
+
 ### Runtime Network Binding
 
 The runtime's mesh server binding follows the highest declared tier:

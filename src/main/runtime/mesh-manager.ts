@@ -536,11 +536,14 @@ export class MeshManager extends EventEmitter {
       if (!isDeepStrictEqual(next, previousWs)) this.wsConnectionManager?.applyConfigs(filePath, previousWs, next)
     })
 
+    // Open inbound sockets get the upgrade's checks again: visibility, route, signature.
+    void applyConfigSection(reg.workspace, 'serving.api', () => {
+      this.wsConnectionManager?.closeInboundRefused(filePath, config)
+    })
+
     const tier = config.messaging?.visibility ?? 'localhost'
     if (tier !== previousTier) {
       void applyConfigSection(reg.workspace, 'messaging.visibility', () => {
-        // Inbound sockets opened under the old tier get the upgrade check again.
-        this.wsConnectionManager?.closeInboundRefused(filePath, tier)
         this.emit('agent-visibility-changed', { filePath, visibility: tier })
       })
     }

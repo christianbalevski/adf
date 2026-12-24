@@ -491,6 +491,9 @@ describe('handle', () => {
 })
 
 describe('ws_connections', () => {
+  const wsRoute = { method: 'WS', path: '/ws', lambda: 'ws.ts:onEvent' } as const
+  // Accepted without the lambda: no sandbox runs here.
+  const accepted = { ...wsRoute, lambda: undefined } as never
   type Managed = { agentFilePath: string; direction: string; configId?: string; closed?: boolean }
   const managed = (ws: WsConnectionManager, filePath: string) =>
     Array.from((ws as unknown as { connections: Map<string, Managed> }).connections.entries())
@@ -625,12 +628,12 @@ describe('ws_connections', () => {
     const ws = wsManager()
     const m = mesh()
     m.setWsConnectionManager(ws)
-    const env = await startAgent({ messaging: { receive: true, mode: 'proactive', visibility: 'lan' } as AgentConfig['messaging'] }, { ws, mesh: m })
+    const env = await startAgent({ messaging: { receive: true, mode: 'proactive', visibility: 'lan' } as AgentConfig['messaging'], serving: { api: [wsRoute] } }, { ws, mesh: m })
     // Stand-in for the mesh server's WS route, with the scope its upgrade check classified.
     const ingress = new WebSocketServer({ host: '127.0.0.1', port: 0 })
     cleanups.push(() => new Promise(resolve => { for (const c of ingress.clients) c.terminate(); ingress.close(() => resolve(null)) }))
     const scopes: string[] = []
-    ingress.on('connection', socket => ws.handleInboundUpgrade(env.filePath, socket, { method: 'WS', path: '/ws' } as never, { scope: scopes.shift() as never }))
+    ingress.on('connection', socket => ws.handleInboundUpgrade(env.filePath, socket, accepted, { scope: scopes.shift() as never }))
     await new Promise<void>(resolve => ingress.once('listening', () => resolve()))
     const { default: Client } = await import('ws')
     const open = async (scope: string) => {
@@ -661,11 +664,11 @@ describe('ws_connections', () => {
     const m = mesh()
     m.setWsConnectionManager(ws)
     const peer = await wsPeer()
-    const env = await startAgent({}, { ws, mesh: m })
+    const env = await startAgent({ serving: { api: [wsRoute] } }, { ws, mesh: m })
     // Stand-in for the mesh server's WS route: hand the accepted socket to the manager.
     const ingress = new WebSocketServer({ host: '127.0.0.1', port: 0 })
     cleanups.push(() => new Promise(resolve => { for (const c of ingress.clients) c.terminate(); ingress.close(() => resolve(null)) }))
-    ingress.on('connection', socket => ws.handleInboundUpgrade(env.filePath, socket, { method: 'WS', path: '/ws' } as never))
+    ingress.on('connection', socket => ws.handleInboundUpgrade(env.filePath, socket, accepted))
     await new Promise<void>(resolve => ingress.once('listening', () => resolve()))
     const { default: Client } = await import('ws')
     const client = new Client(`ws://127.0.0.1:${(ingress.address() as net.AddressInfo).port}`)
@@ -681,6 +684,9 @@ describe('ws_connections', () => {
     await sleep(50)
     expect(inbound()).toEqual(before)
     expect(client.readyState).toBe(1)
+    // Until its own route goes, or the agent requires a signature it never gave.
+    env.save({ serving: { api: [] } })
+    await waitFor(() => client.readyState === 3)
   })
 
   it('ws_connections: an unrelated save keeps saved, persist:false and ws_connect-saved connections', async () => {
