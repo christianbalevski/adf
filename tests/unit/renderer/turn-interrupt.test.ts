@@ -74,8 +74,8 @@ describe('the composer\'s Stop', () => {
     expect(loop).toContain("const turnRunning = state === 'active' || state === 'suspended'")
     expect(loop).toMatch(/\{turnRunning && \(\s*<Tooltip tip="Stop" shortcut="Esc"/)
     expect(loop).toContain('aria-label="Stop"')
-    // Queueing stays possible: the send button is still there in the same state.
-    expect(loop).toContain("state === 'active' ? 'Queue message'")
+    expect(loop).toContain('aria-label="Queue message"')
+    expect(loop).toContain("handleSubmit('queue')")
   })
 
   it('is one click that says a refusal', () => {

@@ -3,6 +3,8 @@
  * DOM-light, so tests can drive them with plain objects.
  */
 
+import type { ComposerDelivery } from './queued-delivery'
+
 type ModifierEvent = Pick<KeyboardEvent, 'metaKey' | 'ctrlKey'>
 
 /**
@@ -11,6 +13,17 @@ type ModifierEvent = Pick<KeyboardEvent, 'metaKey' | 'ctrlKey'>
  */
 export function isPrimaryModifier(e: ModifierEvent, isMac: boolean): boolean {
   return isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+}
+
+/** Shift+Enter and plain Return on a phone stay available for new lines. */
+export function composerEnter(
+  e: Pick<KeyboardEvent, 'key' | 'shiftKey' | 'metaKey' | 'ctrlKey'>,
+  isMac: boolean,
+  compact: boolean
+): ComposerDelivery | null {
+  if (e.key !== 'Enter' || e.shiftKey) return null
+  if (isPrimaryModifier(e, isMac)) return 'queue'
+  return compact ? null : 'send'
 }
 
 /** The element-shaped part of an event target these checks read. */

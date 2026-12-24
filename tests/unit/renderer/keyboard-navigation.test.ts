@@ -4,7 +4,7 @@
  * key caps, and Go to agent's ranking.
  */
 import { describe, expect, it } from 'vitest'
-import { isContextMenuKey, isPrimaryModifier, isTypingElement, mapOwnsKey } from '../../../src/renderer/utils/keyboard'
+import { composerEnter, isContextMenuKey, isPrimaryModifier, isTypingElement, mapOwnsKey } from '../../../src/renderer/utils/keyboard'
 import { collectSwitcherAgents, fuzzyMatch, rankAgents, type SwitcherAgent } from '../../../src/renderer/utils/agent-switcher'
 import { FLEET_MAP_SECTIONS, SHORTCUT_SECTIONS, formatKey, rowFor } from '../../../src/shared/constants/keyboard-shortcuts'
 import { useKeyboardStore } from '../../../src/renderer/stores/keyboard.store'
@@ -18,6 +18,24 @@ describe('isPrimaryModifier', () => {
     // Win+S on Windows is not Save.
     expect(isPrimaryModifier({ metaKey: true, ctrlKey: false }, false)).toBe(false)
     expect(isPrimaryModifier({ metaKey: true, ctrlKey: true }, false)).toBe(false)
+  })
+})
+
+describe('loop composer keys', () => {
+  const enter = { key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false }
+
+  it.each([true, false])('sends on Enter and queues with the primary modifier (Mac: %s)', (mac) => {
+    const queue = { ...enter, metaKey: mac, ctrlKey: !mac }
+    expect(composerEnter(enter, mac, false)).toBe('send')
+    expect(composerEnter(queue, mac, false)).toBe('queue')
+    expect(composerEnter({ ...enter, shiftKey: true }, mac, false)).toBeNull()
+    expect(composerEnter({ ...queue, shiftKey: true }, mac, false)).toBeNull()
+    expect(composerEnter({ ...queue, key: 'a' }, mac, false)).toBeNull()
+  })
+
+  it('keeps Return for a newline on the compact touch layout', () => {
+    expect(composerEnter(enter, true, true)).toBeNull()
+    expect(composerEnter({ ...enter, metaKey: true }, true, true)).toBe('queue')
   })
 })
 

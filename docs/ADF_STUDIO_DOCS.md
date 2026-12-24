@@ -193,7 +193,8 @@ Sending a message drives the lifecycle:
 
 While a turn runs:
 
-- A message you send is queued (**Queued (N)** above the composer). **Send now** delivers it at the agent's next step without stopping its work. A message that could not be sent shows **Not sent** with the reason, and goes first with your next message.
+- **Enter** or **Send** delivers your message at the agent's next safe step without stopping its work. If the agent is waiting for approval, sending a message ends that wait without approving the call.
+- **Cmd + Enter** on macOS, **Ctrl + Enter** on Windows and Linux, or **Queue message** holds the message until the turn ends. It appears under **Queued (N)** above the composer. **Send now** moves that message into the current turn. A failed send shows **Not sent** with the reason.
 - **Stop** beside the send button, or `Esc` in the loop view with the composer empty, ends the turn. Text the model already streamed stays in the loop, marked as cut off.
 - A gated tool call shows approve and reject controls in the loop. With two or more pending, **Review N calls** lists them and approves exactly those, each once. Protection overrides are left out of the list and decided one at a time.
 
@@ -278,6 +279,9 @@ Notes:
 | `Cmd/Ctrl + J` | Toggle panel (the dock) |
 | `Cmd/Ctrl + ,` | Settings |
 | `Cmd + Option + M` / `Ctrl + Alt + M` | In a file: comment on the selected text (adds it to the chat composer) |
+| `Enter` | In chat, send at the next safe step |
+| `Cmd/Ctrl + Enter` | In chat, queue for after the running turn |
+| `Shift + Enter` | In chat, add a line |
 | `Esc` | In the loop view: stop the running turn |
 | `/` | In Config: jump to a section |
 | `Shift + F10` | On a sidebar row: its actions |
