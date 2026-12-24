@@ -3,7 +3,7 @@ import { zodToJsonSchema } from 'zod-to-json-schema'
 import type { Tool } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolProviderFormat, ToolResult } from '../../../shared/types/tool.types'
-import type { StreamBindingManager } from '../../runtime/stream-binding-manager'
+import { HostApprovalRequiredError, type StreamBindingManager } from '../../runtime/stream-binding-manager'
 
 const UmbilicalFilterSchema = z.object({
   event_types: z.array(z.string()).optional(),
@@ -70,11 +70,12 @@ export class StreamBindTool implements Tool {
   constructor(private readonly manager: StreamBindingManager) {}
 
   async execute(input: unknown, _workspace: AdfWorkspace): Promise<ToolResult> {
-    const parsed = input as z.infer<typeof InputSchema>
+    const { a, b, bidirectional, options, _protection_override } = input as z.infer<typeof InputSchema> & { _protection_override?: unknown }
     try {
-      const result = await this.manager.bind(parsed)
+      const result = await this.manager.bind({ a, b, bidirectional, options, approval: typeof _protection_override === 'string' ? _protection_override : undefined })
       return { content: JSON.stringify(result), isError: false }
     } catch (err) {
+      if (err instanceof HostApprovalRequiredError) return { content: err.message, isError: true, protection: err.protection }
       return { content: String(err instanceof Error ? err.message : err), isError: true }
     }
   }

@@ -81,6 +81,31 @@ export function killTree(child: ChildProcess): void {
 }
 
 /**
+ * Stop a child and everything it started, also when the child itself has ended
+ * (POSIX: spawned with `detached: true`). On Windows the processes of a child
+ * that ended on its own can no longer be found, and its pid may be another
+ * program's by now, so nothing is done.
+ */
+export function stopTree(child: ChildProcess): void {
+  if (process.platform === 'win32') {
+    if (!hasExited(child)) killTree(child)
+    return
+  }
+  const pid = child.pid
+  if (pid == null) return
+  try {
+    process.kill(-pid, 'SIGTERM')
+  } catch {
+    return // no process of the group is left
+  }
+  // Not cancelled when the child exits: what it started may ignore SIGTERM.
+  const timer = setTimeout(() => {
+    try { process.kill(-pid, 'SIGKILL') } catch { /* all gone */ }
+  }, KILL_ESCALATION_MS)
+  timer.unref?.()
+}
+
+/**
  * Kill every tracked child tree, waiting up to KILL_BUDGET_MS for exits.
  * Survivors past the budget get a group SIGKILL before returning.
  * Never throws; intended for shutdown paths.

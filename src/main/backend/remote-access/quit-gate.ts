@@ -8,7 +8,9 @@
  *
  * Both quit paths go through `hold`: the app quit (menu, Cmd+Q, tray) and,
  * on Windows and Linux, closing the main window (which quits). A quit from a
- * signal, a session end, an update or a restart is not held.
+ * signal, a session end, an update or a restart is not held. QuitQuestions
+ * (main/utils/unsaved-edits.ts) puts this question last: its answer is kept,
+ * so nothing may cancel the quit after it.
  */
 
 export type QuitAnswer = 'keep' | 'stop' | 'cancel'
@@ -54,6 +56,11 @@ export class RemoteQuitGate {
   /** Keep the daemon running for this quit (the user chose Keep Running). */
   get keepDaemonForThisQuit(): boolean {
     return this.answer === 'keep'
+  }
+
+  /** The question, or the count before it, is under way. */
+  get isAsking(): boolean {
+    return this.asking !== null
   }
 
   /**

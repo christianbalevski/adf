@@ -1,4 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
+import { useDraft } from '../../hooks/useDraft'
+import { stableJson } from '../../utils/edit-conflict'
+import { agentIsSettled } from '../../utils/agent-view'
 import { Dialog } from '../common/Dialog'
 import { usePollWhenVisible } from '../../hooks/usePollWhenVisible'
 import { useAgentStore } from '../../stores/agent.store'
@@ -146,6 +149,52 @@ function toDatetimeLocal(ts: number): string {
 
 type ScheduleMode = 'once_delay' | 'once_at' | 'interval' | 'cron'
 
+interface TimerForm {
+  mode: ScheduleMode
+  delayValue: string
+  delayUnit: IntervalUnit
+  atDatetime: string
+  intervalValue: string
+  intervalUnit: IntervalUnit
+  maxRuns: string
+  endAt: string
+  cron: string
+  cronMaxRuns: string
+  cronEndAt: string
+  scope: 'system' | 'agent'
+  lambda: string
+  warm: boolean
+  payload: string
+  loop: string
+}
+
+const NEW_TIMER: TimerForm = {
+  mode: 'once_delay', delayValue: '5', delayUnit: 'minutes', atDatetime: '',
+  intervalValue: '1', intervalUnit: 'hours', maxRuns: '', endAt: '',
+  cron: '0 9 * * 1-5', cronMaxRuns: '', cronEndAt: '',
+  scope: 'agent', lambda: '', warm: false, payload: '', loop: 'main',
+}
+
+/** What the dialog opens with: a new timer, or the one being edited. */
+function timerForm(timer?: Timer): TimerForm {
+  if (!timer) return NEW_TIMER
+  const s = timer.schedule
+  const maxRuns = s.mode !== 'once' && s.max_runs ? String(s.max_runs) : ''
+  const endAt = s.mode !== 'once' && s.end_at ? toDatetimeLocal(s.end_at) : ''
+  const every = s.mode === 'interval' ? msToUnit(s.every_ms) : null
+  return {
+    ...NEW_TIMER,
+    ...(s.mode === 'once' ? { mode: 'once_at' as const, atDatetime: toDatetimeLocal(s.at) } : {}),
+    ...(every ? { mode: 'interval' as const, intervalValue: String(every.value), intervalUnit: every.unit, maxRuns, endAt } : {}),
+    ...(s.mode === 'cron' ? { mode: 'cron' as const, cron: s.cron, cronMaxRuns: maxRuns, cronEndAt: endAt } : {}),
+    scope: timer.scope[0] === 'agent' ? 'agent' : 'system',
+    lambda: timer.lambda ?? '',
+    warm: timer.warm ?? false,
+    payload: timer.payload ?? '',
+    loop: timer.loop ?? 'main',
+  }
+}
+
 function TimerDialog({ open, onClose, onSaved, editTimer }: {
   open: boolean
   onClose: () => void
@@ -191,62 +240,35 @@ function TimerDialog({ open, onClose, onSaved, editTimer }: {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
 
-  const resetForm = useCallback(() => {
-    setMode('once_delay')
-    setDelayValue('5')
-    setDelayUnit('minutes')
-    setAtDatetime('')
-    setIntervalValue('1')
-    setIntervalUnit('hours')
-    setMaxRuns('')
-    setEndAt('')
-    setCron('0 9 * * 1-5')
-    setCronMaxRuns('')
-    setCronEndAt('')
-    setScope('agent')
-    setLambda('')
-    setWarm(false)
-    setPayload('')
-    setLoop('main')
+  const fill = useCallback((form: TimerForm) => {
+    setMode(form.mode)
+    setDelayValue(form.delayValue)
+    setDelayUnit(form.delayUnit)
+    setAtDatetime(form.atDatetime)
+    setIntervalValue(form.intervalValue)
+    setIntervalUnit(form.intervalUnit)
+    setMaxRuns(form.maxRuns)
+    setEndAt(form.endAt)
+    setCron(form.cron)
+    setCronMaxRuns(form.cronMaxRuns)
+    setCronEndAt(form.cronEndAt)
+    setScope(form.scope)
+    setLambda(form.lambda)
+    setWarm(form.warm)
+    setPayload(form.payload)
+    setLoop(form.loop)
     setError('')
   }, [])
+  const resetForm = useCallback(() => fill(NEW_TIMER), [fill])
 
   // Populate form when editing
   useEffect(() => {
-    if (!open) return
-    if (!editTimer) { resetForm(); return }
+    if (open) fill(timerForm(editTimer))
+  }, [open, editTimer, fill])
 
-    const s = editTimer.schedule
-    switch (s.mode) {
-      case 'once':
-        setMode('once_at')
-        setAtDatetime(toDatetimeLocal(s.at))
-        break
-      case 'interval': {
-        setMode('interval')
-        const mapped = msToUnit(s.every_ms)
-        setIntervalValue(String(mapped.value))
-        setIntervalUnit(mapped.unit)
-        setMaxRuns(s.max_runs ? String(s.max_runs) : '')
-        setEndAt(s.end_at ? toDatetimeLocal(s.end_at) : '')
-        break
-      }
-      case 'cron':
-        setMode('cron')
-        setCron(s.cron)
-        setCronMaxRuns(s.max_runs ? String(s.max_runs) : '')
-        setCronEndAt(s.end_at ? toDatetimeLocal(s.end_at) : '')
-        break
-    }
-
-    const sc = editTimer.scope[0] === 'agent' ? 'agent' : 'system'
-    setScope(sc)
-    setLambda(editTimer.lambda ?? '')
-    setWarm(editTimer.warm ?? false)
-    setPayload(editTimer.payload ?? '')
-    setLoop(editTimer.loop ?? 'main')
-    setError('')
-  }, [open, editTimer, resetForm])
+  // Unsaved once a value differs from what the dialog opened with.
+  const form: TimerForm = { mode, delayValue, delayUnit, atDatetime, intervalValue, intervalUnit, maxRuns, endAt, cron, cronMaxRuns, cronEndAt, scope, lambda, warm, payload, loop }
+  useDraft(open && stableJson(form) !== stableJson(timerForm(editTimer)) ? 'timer' : null)
 
   const handleClose = () => {
     resetForm()
@@ -255,6 +277,7 @@ function TimerDialog({ open, onClose, onSaved, editTimer }: {
 
   const handleSubmit = async () => {
     setError('')
+    if (!agentIsSettled('Timer')) return
 
     setSaving(true)
     try {

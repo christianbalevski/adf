@@ -395,11 +395,17 @@ let agentSwitchDepth = 0
  * is still the open one — a switch that never blurs the field (keyboard nav)
  * would otherwise drop the last debounce window of typing.
  */
-const preSwitchFlushers = new Set<() => void>()
+const preSwitchFlushers = new Set<() => unknown>()
 
-export function registerPreSwitchFlush(flush: () => void): () => void {
+/** `flush` answers the write under way, if there is one. */
+export function registerPreSwitchFlush(flush: () => unknown): () => void {
   preSwitchFlushers.add(flush)
   return () => { preSwitchFlushers.delete(flush) }
+}
+
+/** Before the switch begins: the same edits are delivered, and their writes are over. Main closes a stopped agent's file at once. */
+export async function finishPanelWrites(): Promise<void> {
+  await Promise.allSettled([...preSwitchFlushers].map(async (flush) => flush()))
 }
 
 export function beginAgentSwitch(): void {

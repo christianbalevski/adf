@@ -190,6 +190,12 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
     if (Number.isFinite(factor) && factor > 0) platform.setZoomFactor(factor)
   },
 
+  // Stream bindings that run a program on the runtime's computer
+  listHostBindings: (args) =>
+    ipcRenderer.invoke(IPC.HOST_BINDINGS_LIST, args),
+  setHostBinding: (change) =>
+    ipcRenderer.invoke(IPC.HOST_BINDINGS_SET, change),
+
   // Tracked directories
   getTrackedDirectories: () => ipcRenderer.invoke(IPC.TRACKED_DIRS_GET),
   addTrackedDirectory: () => ipcRenderer.invoke(IPC.TRACKED_DIRS_ADD),

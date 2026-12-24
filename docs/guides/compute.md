@@ -168,6 +168,8 @@ The same commands work in the terminal app with /compute in place of adf compute
     adf compute agent AGENT_ID workspace=private access=locked
     adf compute help
 
+Stream bindings that run a program on this computer have their own switch, independent of host access. See [Host bindings](tools.md#host-bindings).
+
 ### External containers, servers and VMs
 
 Under **Advanced → External targets**, use a local engine or a saved Docker context or Podman connection. For a server or existing VM use an SSH host profile with a trusted host key, non-interactive authentication, a POSIX shell and an absolute working directory. Local and remote describe the location relative to the runtime. A local server also requires the agent and runtime host grants. Credentials stay in its engine or SSH configuration. ADF pins the container ID unless you choose to follow the name. Changing the saved connection can redirect future commands. For SSH, ADF stores only the profile name: approvals and checks do not notice edits inside `~/.ssh/config`. Grant only accounts, mounts and containers you trust. An account with administrative rights can have the same power as host access.

@@ -56,13 +56,16 @@ export function programFacts({ cwd, env }: { cwd?: string; env?: HostProgramVari
   ]
 }
 
+/** A host stream binding does not start because the file declares it. Said wherever one is reviewed. */
+export const HOST_BINDING_OFF = 'off until you allow it on this computer'
+
 /**
- * What the file starts on this computer, from a summary that went through
+ * What the file starts on this computer, or asks to start there, from a summary that went through
  * shownSummary. The texts come from the file: show them apart from ADF's wording.
  */
 export function hostCommands(summary: AgentConfigSummary, whole = false): Array<FileFact & { facts: FileFact[] }> {
   return [
     ...summary.mcpServers.flatMap((s) => s.command && mcpServerPlace(s) === 'host' ? [{ label: `MCP server ${s.name}`, ...shownCommand(s.command, whole), facts: programFacts(s, whole) }] : []),
-    ...(summary.hostBindings ?? []).map((b) => ({ label: `Stream binding ${b.id}`, ...shownCommand(b.command, whole), facts: programFacts(b, whole) })),
+    ...(summary.hostBindings ?? []).map((b) => ({ label: `Stream binding ${b.id} (${HOST_BINDING_OFF})`, ...shownCommand(b.command, whole), facts: programFacts(b, whole) })),
   ]
 }

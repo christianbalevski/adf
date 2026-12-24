@@ -31,6 +31,8 @@ const CASES: Case[] = [
   { name: 'a text that the daemon shortened', tool: 'stream_bind', fits: false, args: { a: 1 }, meta: { reason: 'protection', protection: { kind: 'config_lock', target: 'stream_bindings', level: 'locked', description: 'Change stream_bindings: sh -c "a … b"' } } },
   { name: 'a row without any description', tool: 'compute_exec', fits: true, args: { command: 'id' } },
   { name: 'text that hides and breaks lines', tool: 'compute_exec', fits: true, args: { command: 'ls\u202e\nworkdir: /safe\u001b[2J' }, meta: { reason: 'restricted', description: 'Run a command. Folder: "/a\u202e\nTool: ls"' } },
+  { name: 'a program for this computer', tool: 'stream_bind', fits: true, args: { a: { kind: 'umbilical' } }, meta: { reason: 'protection', protection: { kind: 'host_process', target: 'node', level: 'x', description: 'Start a program on this computer\nCommand: node x.js\nFolder: /w' } } },
+  { name: 'a long program for this computer', tool: 'stream_bind', fits: false, args: { a: { kind: 'process', command: [long, 'END'] } }, meta: { reason: 'protection', protection: { kind: 'host_process', target: 'node', level: 'x', description: `Start a program on this computer\nCommand: ${long} END\nFolder: /w` } } },
 ]
 const view = (c: Case): ApprovalView => approvalView({ tool: c.tool, args: c.args, meta: c.meta })
 
@@ -51,7 +53,7 @@ function expectWhole(shown: string, c: Case) {
 describe('approvalView', () => {
   it.each(CASES)('$name: every argument, the command first, a line break never starts a row', (c) => {
     const { rows, complete, cut } = view(c)
-    expect(rows[1]).toEqual({ indent: 0, text: `Tool: ${c.tool}` })
+    expect(rows.filter((r) => r.indent === 0)[1]).toEqual({ indent: 0, text: `Tool: ${c.tool}` })
     if ('command' in c.args) expect(rows[2].text).toMatch(/^command:/)
     for (const key of Object.keys(c.args)) expect(rows.some((r) => r.indent === 0 && r.text.startsWith(`${key}:`))).toBe(true)
     expect(rows.filter((r) => r.indent === 0)).toHaveLength(2 + Object.keys(c.args).length)
@@ -363,11 +365,11 @@ describe('TUI at 80x24', () => {
     const text = frame.split('\n').map((l) => /│ (.*?) *│/.exec(l.slice(l.indexOf('│', 9) < 14 ? 9 : 0))?.[1] ?? '').join(' ').replace(/\s+/g, ' ')
     expect(text).toContain('Approve this call of')
     expect(text).toContain('2 more calls do not fit here in full and will not be approved now.')
-    expect(text).toContain('2 protection overrides must be approved one by one.')
+    expect(text).toContain('4 protection overrides must be approved one by one.')
     expect(text).toContain('1 call that this daemon does not describe must be approved one by one.')
     await tui!.press('y')
     await tui!.waitFor(() => tasks()[5].status === 'completed')
-    expect(tasks().map((t) => t.status)).toEqual([...Array<string>(5).fill('pending_approval'), 'completed'])
+    expect(tasks().map((t) => t.status)).toEqual(CASES.map((_, i) => (i === 5 ? 'completed' : 'pending_approval')))
   })
 
   it.each(CASES)('/approve all alone: $name', async (c) => {
@@ -375,7 +377,7 @@ describe('TUI at 80x24', () => {
     const confirm = vi.fn<(options: { message: string }) => Promise<boolean>>(async () => true)
     const approveTasks = vi.fn(async () => {})
     const ok = await approveAll({ confirm, approveTasks, toast: vi.fn() } as never, 'a', 'Ada', [row(c)], 24)
-    expect(ok).toBe(c.fits && c.meta !== undefined)
+    expect(ok).toBe(c.fits && (c.meta as { reason?: string } | undefined)?.reason === 'restricted')
     if (ok) expectWhole(confirm.mock.calls[0][0].message, c)
     else expect(approveTasks).not.toHaveBeenCalled()
   })

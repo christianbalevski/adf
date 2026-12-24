@@ -10,7 +10,8 @@ import type { LLMProvider } from '../providers/provider.interface'
 import type { LLMMessage, ContentBlock } from '../../shared/types/provider.types'
 import { getTokenUsageService } from '../services/token-usage.service'
 import type { AdfCallResult } from './code-sandbox'
-import { withProtectionOverride, type ProtectionDenial } from '../../shared/types/tool.types'
+import { asksOwner, withProtectionOverride, type ProtectionDenial } from '../../shared/types/tool.types'
+import { noteHostProgramRefusal, ownerWrote } from './owner-refusals'
 import type { LlmCallEventData } from '../../shared/types/adf-event.types'
 import { callLlmWithMetadata, getAttachedLlmCallMetadata, toLlmCallEventData } from './llm-call-metadata'
 import { emitUmbilicalEvent } from './emit-umbilical'
@@ -67,6 +68,13 @@ const CODE_EXECUTION_METHODS = new Set<keyof CodeExecutionConfig>([
   'model_invoke', 'sys_lambda', 'task_resolve', 'loop_inject', 'identity_status', 'get_identity', 'set_identity', 'emit_event',
   'attestation_list', 'attestation_add', 'attestation_issue'
 ])
+
+/** Which approved request a run answers is the runtime's to say, never code's, authorized or not. */
+function dropApprovedRequest(args: unknown): void {
+  if (!args || typeof args !== 'object') return
+  const record = args as Record<string, unknown>
+  if (typeof record._protection_override === 'string') delete record._protection_override
+}
 
 /**
  * Routes `adf_call` requests from sandbox code to the appropriate handler:
@@ -233,6 +241,7 @@ export class AdfCallHandler {
       delete (args as Record<string, unknown>)._authorized
       delete (args as Record<string, unknown>)._protection_override
     }
+    dropApprovedRequest(args)
     // Unauthorized code may not run or schedule authorized code (sys_lambda,
     // a timer's or a WebSocket's lambda): it would borrow the owner's
     // authority at a time it chose. Here it is refused; the loop's own call,
@@ -434,7 +443,7 @@ export class AdfCallHandler {
       // approval (auto-denied on timeout by the executor). Approve re-executes
       // the exact (possibly human-modified) call with a one-time bypass.
       let asked = args
-      while (result.isError && result.protection && !authorized && this.requestProtectionApproval) {
+      while (result.isError && asksOwner(result.protection, authorized) && this.requestProtectionApproval) {
         const p = result.protection
         const decision = await this.requestProtectionApproval(method, asked, p)
         if (decision.approved) {
@@ -817,6 +826,8 @@ export class AdfCallHandler {
       requires_authorization?: boolean
     }
 
+    dropApprovedRequest(input.modified_args)
+
     if (!input.task_id || typeof input.task_id !== 'string') {
       return { error: 'task_resolve requires a "task_id" string parameter', errorCode: 'INVALID_INPUT' }
     }
@@ -849,6 +860,15 @@ export class AdfCallHandler {
           error: `Task "${input.task_id}" requires authorized code to resolve. Ask the owner to authorize the source file.`,
           errorCode: 'REQUIRES_AUTHORIZED_CODE'
         }
+      }
+    }
+
+    const protection = task.approval_meta?.protection as ProtectionDenial | undefined
+    if (input.action === 'approve' && protection?.kind === 'host_process' && !byOwner) {
+      this.logCall('warn', 'call_rejected', 'task_resolve', `Task "${input.task_id}" starts a host process; only the owner can approve it`)
+      return {
+        error: `Task "${input.task_id}" starts a program on the owner's computer. Only the owner can approve it, not code.`,
+        errorCode: 'OWNER_APPROVAL_REQUIRED'
       }
     }
 
@@ -887,6 +907,11 @@ export class AdfCallHandler {
       }
       case 'deny': {
         const reason = input.reason ?? 'Denied'
+        // The owner's no, or that of code the owner authorized to answer; not an agent that withdraws its own call.
+        const ownerText = byOwner && !!input.reason?.trim()
+        // An executor-managed one says so itself.
+        if (ownerText && !task.executor_managed) ownerWrote(this.config.id, 'feedback')
+        if (byOwner || this.effectiveAuthorization()) noteHostProgramRefusal(this.config.id, protection, ownerText)
         this.workspace.updateTaskStatus(input.task_id, 'denied', undefined, reason)
         // Executor-managed: signal the executor to reject. The reason rides
         // along as feedback so the agent sees WHY in the in-band tool error,
@@ -1322,7 +1347,7 @@ export class AdfCallHandler {
 
       // Protection denial from unauthorized code → park the task as a pending
       // override approval instead of failing.
-      if (result.isError && result.protection && !authorized) {
+      if (result.isError && asksOwner(result.protection, authorized)) {
         this.parkForOverride(taskId, args, result.protection)
         return null
       }

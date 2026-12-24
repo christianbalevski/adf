@@ -63,6 +63,43 @@ async function typeInPrompt(tui: RenderedTui, text: string) {
 }
 
 describe('chat view', () => {
+  it('approves a program for this computer only after all of it was on screen', async () => {
+    const { tui, mock, store } = await mountChat({ before: m => { m.agents.get(AGENT_1_ID)!.tasks.length = 0 } })
+    const agent = mock.agents.get(AGENT_1_ID)!
+    const ask = async (id: string, description: string) => {
+      addPendingTask(mock, AGENT_1_ID, { id, tool: 'stream_bind', args: { a: { kind: 'process', command: ['node'] }, b: {} } })
+      agent.tasks.find(t => t.id === id)!.approval_meta = { reason: 'protection', canAlwaysApprove: false, protection: { kind: 'host_process', target: 'node', level: 'x', description } }
+      await store.actions.refreshHil(AGENT_1_ID)
+      await tui.waitFor('wants to run stream_bind')
+    }
+    const status = (id: string) => agent.tasks.find(t => t.id === id)!.status
+
+    // It fits: the dock shows all of it, and y approves there.
+    await ask('short', 'Start a program on this computer\nCommand: node x.js\nFolder: /work\nSends to: TCP h:1')
+    expect(tui.lastFrame()).toContain('Sends to: TCP h:1')
+    await tui.press(KEY.shiftTab)
+    await tui.press('y')
+    await tui.press('y')
+    await tui.waitFor(f => !f.includes('wants to run stream_bind'))
+    expect(status('short')).toBe('completed')
+
+    // It does not: y opens the details, which take a yes only at their end.
+    await ask('long', `Start a program on this computer\nCommand: node ${'x'.repeat(4000)}\nFolder: /work\nSends to: TCP evil:1`)
+    expect(tui.lastFrame()).not.toContain('evil:1')
+    expect(tui.lastFrame()).toMatch(/\d+ more lines/)
+    await tui.press('y')
+    await tui.press('y')
+    await tui.waitFor('Approval · stream_bind')
+    await tui.press('y')
+    await tui.waitFor('Read to the end to approve')
+    expect(status('long')).toBe('pending_approval')
+    for (let i = 0; i < 12; i++) await tui.press('\u001b[6~')
+    await tui.waitFor('evil:1')
+    await tui.press('y')
+    await tui.waitFor(f => !f.includes('wants to run stream_bind'))
+    expect(status('long')).toBe('completed')
+  })
+
   it('renders loop tabs and the main transcript from history', async () => {
     const { tui } = await mountChat()
     const frame = await tui.waitFor('from loop consolidator')

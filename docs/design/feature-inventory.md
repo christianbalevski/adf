@@ -73,7 +73,7 @@ Grouped by area, then category.
 - **Side loops (`config.loops`)** — named secondary cognition streams with their own optional goal (required for autostart), model override, tool allow-list, autostart/autonomous flags, and subset-of-host tool grants.
 - **Compatibility shims** — legacy `autonomous: true|false` maps to `loop_mode`; deprecated `model.thinking_budget` folds into `model.reasoning.max_tokens`; dead `allow_protected_writes` stripped on migration.
 - **Recovery/backoff config** — `recovery.auto_retry`, `max_attempts`, `base_delay_ms`/`max_delay_ms` for transient provider-error retry, bounded to avoid `setTimeout` overflow.
-- **Stream binding config** — `stream_bind` gates (host/container/TCP process binds) plus `stream_bindings[]` declaring paired WS/process/TCP/umbilical endpoints with idle/duration/byte limits.
+- **Stream binding config** — `stream_bind` gates (host/container/TCP process binds; each host process also needs the owner's switch in the runtime settings) plus `stream_bindings[]` declaring paired WS/process/TCP/umbilical endpoints with idle/duration/byte limits.
 - **Umbilical taps** — `umbilical_taps[]` subscribe a lambda to the runtime event bus with wildcard opt-in, rate limiting, and self-origin exclusion; `umbilical.log` configures an in-memory bounded replay window.
 - **Compute config** — isolated/host execution target selection, npm/pip package lists, and an optional visible desktop (`compute.browser`) inside the container.
 - **MCP server config richness** — stdio/http transport, OAuth-based remote auth, `header_env`/`env_schema` credential wiring, and `credential_files` with write-back.

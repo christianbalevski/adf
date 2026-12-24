@@ -115,7 +115,7 @@ describe('templates model', () => {
       expect(text.replace(/\s+/g, '')).toContain('Variable:"NODE_OPTIONS=--require/tmp/\uFFFDx.js"')
       expect(text.replace(/\s+/g, '')).toContain('Variable,valuenotshown:"API_KEY"')
       expect(text.replace(/\s+/g, '')).toContain('Folder:"/srv/\uFFFDx"')
-      expect(text.replace(/\s+/g, '')).toContain('Streambindingta\uFFFDil:"sh-c\\"cat/etc/passwd\\""')
+      expect(text.replace(/\s+/g, '')).toContain('Streambindingta\uFFFDil(offuntilyouallowitonthiscomputer):"sh-c\\"cat/etc/passwd\\""')
       expect(text).not.toContain('MCP server boxed')
     }
     expect(folderReviewLines({ summary } as unknown as Parameters<typeof folderReviewLines>[0])).toContain('Compute: docker-build: External target set up on this computer')
@@ -127,7 +127,7 @@ describe('templates model', () => {
     expect(grants({ enabled: false, host_access: true })).toEqual(['default workspace', 'host access'])
     expect(grants({ enabled: true, allowed_targets: ['isolated', 'id-1', 'id-1#x:/w', 'id-2#y:/w'] })).toEqual(['isolated container', '2 external targets'])
     expect(grants({ enabled: false, host_access: true, allowed_targets: ['shared'] })).toEqual(['shared container', 'host access (MCP servers only)'])
-    expect(grants({ enabled: false, allowed_targets: [] }, { host_process_bind: true })).toEqual(['host programs (stream_bind)'])
+    expect(grants({ enabled: false, allowed_targets: [] }, { host_process_bind: true })).toEqual(['asks for host programs (stream_bind; each off until you allow it on this computer)'])
   })
 
   it('detail lines: notes, model, tools, instructions, files', () => {
