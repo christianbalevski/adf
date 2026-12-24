@@ -219,7 +219,7 @@ import { ChannelPicker } from '../adapters/ChannelPicker'
 import { BrandMark } from '../common/BrandMark'
 import { ChannelSetupModal } from '../adapters/ChannelSetupModal'
 import { AgentMcpAddDialog } from '../mcp/AgentMcpAddDialog'
-import { addRuntimeMcpServer } from '../mcp/runtime-mcp-servers'
+import { addRuntimeMcpServer, registrationFromAgentServer } from '../mcp/runtime-mcp-servers'
 import { useMcpRegistryStore } from '../../stores/mcp-registry.store'
 import { OpenAgentRuntimeProvider } from '../settings/settings-runtime'
 import { AgentProvidersList, AppKeyNotice, ModelIdField, ProviderOptions, runtimeDefaultLabel } from './AgentProviders'
@@ -2870,43 +2870,9 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
           const myServers = local.mcp?.servers ?? []
           const attachedNames = new Set(myServers.map((s) => s.name))
 
-          // Seed a new app-level registration from the agent's server config so
-          // the user can fill in shared credentials in Settings.
           const handleAddToRuntime = async (srv: typeof myServers[0]) => {
-            const appKeys: string[] = []
-            const schema = srv.env_schema ?? []
-            for (const entry of schema) {
-              if (entry.scope === 'app' && entry.key) appKeys.push(entry.key)
-            }
-            // Legacy fallback: if no schema, we don't know scope — seed env_keys
-            // as empty app entries so the user can decide in Settings.
-            if (!schema.length && srv.env_keys?.length) {
-              for (const k of srv.env_keys) appKeys.push(k)
-            }
-
-            const regType: 'npm' | 'uvx' | 'custom' | 'http' = srv.transport === 'http'
-              ? 'http'
-              : srv.npm_package
-              ? 'npm'
-              : srv.pypi_package ? 'uvx' : 'custom'
-
-            const reg: McpServerRegistration = {
-              id: 'mcp:' + Math.random().toString(36).slice(2, 8),
-              name: srv.name,
-              type: regType,
-              ...(srv.npm_package ? { npmPackage: srv.npm_package } : {}),
-              ...(srv.pypi_package ? { pypiPackage: srv.pypi_package } : {}),
-              ...(srv.command ? { command: srv.command } : {}),
-              ...(srv.args?.length ? { args: [...srv.args] } : {}),
-              ...(srv.url ? { url: srv.url } : {}),
-              ...(srv.headers ? { headers: Object.entries(srv.headers).map(([key, value]) => ({ key, value })) } : {}),
-              ...(srv.header_env?.length ? { headerEnv: srv.header_env.map((entry) => ({ key: entry.header, value: entry.env })) } : {}),
-              ...(srv.bearer_token_env_var ? { bearerTokenEnvVar: srv.bearer_token_env_var } : {}),
-              env: appKeys.map((k) => ({ key: k, value: '' })),
-            }
-
             try {
-              await addRuntimeMcpServer(openApi(), reg, bundledMcpServers)
+              await addRuntimeMcpServer(openApi(), registrationFromAgentServer(srv), bundledMcpServers)
               setRuntimeSettingsEpoch((n) => n + 1)
             } catch (err) {
               setSaveStatus({ kind: 'error', error: `${srv.name} was not added to the runtime: ${err instanceof Error ? err.message : String(err)}` })
