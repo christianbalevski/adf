@@ -11,7 +11,7 @@ import { openSharedMnemonicStore } from '../../services/owner-secret-store'
 import { isLocalOnlyRoute, LOCAL_PROOF_HEADER, readLocalProof } from '../../daemon/local-access'
 import { BackgroundEventBatcher } from '../../runtime/background-event-batch'
 import { initApplicationMenu, recordRecentFile, recordRuntimeRecentFile, renameRuntimeRecentFile, type MenuRuntime } from '../../menu'
-import { relaunchStudio } from '../boot-handover'
+import { isRelaunching, relaunchStudio } from '../boot-handover'
 import type { ApprovalsUi } from './approvals-ui'
 import { createDaemonClientSession, type ClientQuitAnswer, type ClientSession } from './client-stream'
 import { DaemonConnection, type DaemonConnector, type DaemonEndpoint } from './connection'
@@ -997,6 +997,16 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
       const stopDaemon = kind === 'local' && !keepRunning() && shutdownOpts.keepDaemonRunning !== true
       if (kind === 'local' && shutdownOpts.keepDaemonRunning === true && !keepRunning()) log.log('[Backend] Quit: the ADF daemon keeps running for the computers connected to it (this quit only)')
       let answer: ClientQuitAnswer | null = null
+      // The daemon Studio started and has no connection to yet. A restart leaves it starting: the next Studio attaches to it.
+      const stopStarted = async (): Promise<void> => {
+        if (!stopDaemon || isRelaunching()) return
+        try {
+          answer = await deps.connect.stopStarted?.() ?? null
+        } catch (err) {
+          log.warn('[Backend] Quit: stopping the ADF daemon Studio started failed:', err)
+        }
+      }
+      if (!connection.current) await stopStarted()
       try {
         // Agent windows' sessions end first: the quit below counts other open sessions (§8.3).
         await Promise.all([...windowSessions.keys()].map((wid) => closeWindow(wid)))
@@ -1011,6 +1021,8 @@ export function createRuntimeConnection(opts: RuntimeConnectionOptions): Runtime
       } catch (err) {
         log.warn('[Backend] Ending the client session failed:', err)
       }
+      // The connected daemon exited, and Studio is starting it again (revive).
+      if (!answer && connection.current) await stopStarted()
       if (primary) await clientSettings.flush()
       if (answer) {
         // §8.3: the daemon decided; its log has the same line.

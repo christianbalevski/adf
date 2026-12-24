@@ -501,6 +501,10 @@ disconnects, then stops. The clients that stay connected are told so:
 
 A Studio that connects again in the meantime clears the pending stop.
 
+Quitting while the daemon is still starting follows the same setting: with it
+off, Studio ends the daemon process it started, and never one that it found
+running.
+
 A runtime on another computer: quitting Studio never stops its daemon.
 Quitting ends Studio's sessions on every runtime at once; a computer that
 does not answer is given 1.5 seconds, then its daemon expires the session.

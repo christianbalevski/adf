@@ -72,6 +72,10 @@ function fakeDaemon(state: { up: boolean; info: DaemonVersionInfo | null; versio
       state.up = false
       return json(202, { accepted: true, pid: state.info?.pid })
     }
+    if (url.pathname === '/client/sessions/none/quit') {
+      state.up = false
+      return json(200, { sessionId: 'none', ended: false, stopping: true, reason: 'Studio started this daemon run and no other client session is open', otherSessions: 0 })
+    }
     if (url.pathname === '/client/sessions') return json(200, { sessions: [{ client: 'tui', version: '0.7.8', exitDaemonWhenClosed: false }] })
     if (url.pathname === '/client/reload-credentials') {
       calls[calls.length - 1].proof = headers['x-adf-local-proof'] ?? null
@@ -85,13 +89,14 @@ function fakeDaemon(state: { up: boolean; info: DaemonVersionInfo | null; versio
 function fakeSpawner(onSpawn: () => void = () => {}, pid = 4242) {
   const spawns: Array<{ command: string; args: string[]; options: Parameters<SpawnFn>[2] }> = []
   let unrefs = 0
-  const child = Object.assign(new EventEmitter(), { pid, unref: () => { unrefs++ } })
+  let kills = 0
+  const child = Object.assign(new EventEmitter(), { pid, unref: () => { unrefs++ }, kill: () => { kills++; child.emit('exit', null); return true } })
   const spawn: SpawnFn = (command, args, options) => {
     spawns.push({ command, args, options })
     onSpawn()
     return child as unknown as ReturnType<SpawnFn>
   }
-  return { spawn, spawns, child, unrefs: () => unrefs }
+  return { spawn, spawns, child, unrefs: () => unrefs, kills: () => kills }
 }
 
 function controller(fetchImpl: typeof fetch, extra: { spawn?: SpawnFn; alive?: (pid: number) => boolean; env?: NodeJS.ProcessEnv; startTimeoutMs?: number } = {}) {
@@ -466,5 +471,75 @@ describe('local connector: version mismatch choice (§8.2 step 3, W4-A)', () => 
     const endpoint = await connect(() => {})
     expect(calls.filter(c => c.path === '/daemon/shutdown')).toHaveLength(1)
     expect(endpoint).toMatchObject({ how: 'spawned', daemon: { pid: 4242 } })
+  })
+})
+
+describe('stopStarted: Studio quits before it has a connection', () => {
+  const until = async (ok: () => boolean) => { while (!ok()) await new Promise(r => setTimeout(r, 1)) }
+
+  it('a daemon that is still starting: its process is ended, and none is started again', async () => {
+    const { fetchImpl, calls } = fakeDaemon({ up: false, info: info() })
+    const spawner = fakeSpawner()
+    const { ctl } = controller(fetchImpl, { spawn: spawner.spawn, alive: () => false })
+    const starting = ctl.ensure().then(() => null, (err: Error) => err)
+    await until(() => spawner.spawns.length === 1)
+    expect(await ctl.stopStarted()).toMatchObject({ stopping: true, reason: 'it was still starting (pid 4242)' })
+    expect(spawner.kills()).toBe(1)
+    expect(await starting).toBeInstanceOf(StudioQuittingError)
+    expect(spawner.spawns).toHaveLength(1)
+    expect(calls.some(c => c.path !== '/health')).toBe(false)
+  })
+
+  it('one that answers already is asked to stop, not killed', async () => {
+    const state = { up: false, info: info() }
+    const { fetchImpl, calls } = fakeDaemon(state)
+    const spawner = fakeSpawner(() => setTimeout(() => { state.up = true }, 0))
+    const { ctl } = controller(fetchImpl, { spawn: spawner.spawn })
+    expect((await ctl.ensure()).kind).toBe('spawned')
+    expect(await ctl.stopStarted()).toMatchObject({ stopping: true })
+    expect(calls.filter(c => c.method === 'POST').map(c => c.path)).toEqual(['/client/sessions/none/quit'])
+    expect(spawner.kills()).toBe(0)
+  })
+
+  it('a daemon Studio attached to is left alone', async () => {
+    const { fetchImpl, calls } = fakeDaemon({ up: true, info: info() })
+    const spawner = fakeSpawner()
+    const { ctl } = controller(fetchImpl, { spawn: spawner.spawn })
+    expect((await ctl.ensure()).kind).toBe('attached')
+    expect(await ctl.stopStarted()).toBeNull()
+    expect(spawner.spawns).toHaveLength(0)
+    expect(calls.some(c => c.method === 'POST')).toBe(false)
+  })
+
+  it('a child that lost the start race and exited: the winner is left alone, whatever runs under the child\'s pid now', async () => {
+    const state = { up: false, info: info({ pid: 777, startedBy: 'cli' }) }
+    const { fetchImpl, calls } = fakeDaemon(state)
+    const spawner = fakeSpawner(() => setTimeout(() => { spawner.child.emit('exit', 1); state.up = true }, 0))
+    const { ctl } = controller(fetchImpl, { spawn: spawner.spawn, alive: () => true })
+    expect(await ctl.ensure()).toMatchObject({ kind: 'attached', handle: { pid: 777 } })
+    expect(await ctl.stopStarted()).toBeNull()
+    expect(spawner.kills()).toBe(0)
+    expect(calls.some(c => c.method === 'POST')).toBe(false)
+  })
+
+  it('before the daemon is spawned: it is not started', async () => {
+    const { fetchImpl } = fakeDaemon({ up: false, info: null })
+    const spawner = fakeSpawner()
+    const { ctl } = controller(fetchImpl, { spawn: spawner.spawn, alive: () => false })
+    const starting = ctl.ensure().then(() => null, (err: Error) => err)
+    expect(await ctl.stopStarted()).toBeNull()
+    expect(await starting).toBeInstanceOf(StudioQuittingError)
+    expect(spawner.spawns).toHaveLength(0)
+  })
+
+  it('the replacement of a daemon the CLI started stays the CLI\'s', async () => {
+    const { fetchImpl } = fakeDaemon({ up: false, info: info({ startedBy: 'cli' }) })
+    const spawner = fakeSpawner()
+    const { ctl } = controller(fetchImpl, { spawn: spawner.spawn, alive: () => false, startTimeoutMs: 50 })
+    const starting = ctl.spawn(undefined, false, 'cli').then(() => null, (err: Error) => err)
+    await until(() => spawner.spawns.length === 1)
+    expect(await ctl.stopStarted()).toBeNull()
+    expect(spawner.kills()).toBe(0)
+    expect(await starting).toBeInstanceOf(DaemonProcessError)
   })
 })
