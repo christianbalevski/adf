@@ -4,7 +4,8 @@ import { App } from '../../src/main/tui/app/App'
 import { createTheme, type Theme } from '../../src/main/tui/app/theme'
 import { DaemonClient } from '../../src/main/tui/api/client'
 import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
-import { REDACTED, jsonLines, lineText, redactSecrets, treeLines, valueLines } from '../../src/main/tui/views/inspect/format'
+import { displayWidth } from '../../src/main/tui/ui/text'
+import { REDACTED, hardWrap, jsonLines, lineText, redactSecrets, treeLines, valueLines } from '../../src/main/tui/views/inspect/format'
 import { filterEvents, parseTypeFilter } from '../../src/main/tui/views/inspect/events'
 import { findTab, readInspectState } from '../../src/main/tui/views/inspect/state'
 import { findRuntimeTab, readRuntimeState } from '../../src/main/tui/views/runtime/state'
@@ -12,7 +13,7 @@ import { boundedJson, eventRow, summarizePayload } from '../../src/main/tui/view
 import { checkConfigText } from '../../src/main/tui/views/inspect/config-edit'
 import { editConfigFlow } from '../../src/main/tui/views/inspect/ConfigTab'
 import { resolveEditor } from '../../src/main/tui/util/editor'
-import { identityLines, runtimeLines } from '../../src/main/tui/views/inspect/diag-lines'
+import { identityLines, mcpLines, runtimeLines } from '../../src/main/tui/views/inspect/diag-lines'
 import type { UmbilicalEvent } from '../../src/main/tui/api/types'
 import { AGENT_1_ID, AGENT_2_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { createInspectFixture, validConfig, type InspectFixture } from './fixtures/inspect-daemon'
@@ -91,6 +92,21 @@ describe('inspect formatting', () => {
     expect(boundedJson(cyclic, 100)).toBe('{"a":1,"self":"[circular]"}')
     const event: UmbilicalEvent = { seq: 1, event_type: 'tool.completed', timestamp: 1, source: 'x', agent_id: AGENT_1_ID, payload: big }
     expect(eventRow(event)).toBe(eventRow(event))
+  })
+
+  it('says in full why an MCP server is not on the host', () => {
+    const hostDenied = `${'x'.repeat(120)} adf compute approve a files`
+    const state = { name: 'files', status: 'connected', toolCount: 1, restartCount: 0, logs: [] }
+    const lines = text(mcpLines({ agentId: AGENT_1_ID, configured: [], states: [{ ...state, hostDenied }, { ...state, name: 'other' }] } as never))
+    expect(lines).toContain(`files is not on the host: ${hostDenied}`)
+    expect(lines).not.toContain('other is not')
+    // Cut into rows, never shortened, also in wide letters and with spaces.
+    for (const whole of [hostDenied, '漢'.repeat(50), `a${' '.repeat(90)}b`]) {
+      const rows = hardWrap([[{ text: whole }]], 40).map(lineText)
+      expect(rows.length).toBeGreaterThan(1)
+      expect(rows.join('')).toBe(whole)
+      for (const row of rows) expect(displayWidth(row)).toBeLessThanOrEqual(40)
+    }
   })
 
   it('shows loops as the agent’s parallel sessions in runtime diagnostics and never identity values', () => {

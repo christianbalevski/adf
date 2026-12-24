@@ -159,6 +159,15 @@ describe('daemon-mode handler registration (D2)', () => {
     expect(view.meshEnabled).toBe(true)
   })
 
+  it('SETTINGS_SET fails when an older runtime ignored a revoke or an approval', async () => {
+    const stored = { hostApproved: ['a'] }
+    daemon.routes.set('PATCH /settings', ({ body }) => ({ settings: { compute: { ...stored, ...(body as { compute: object }).compute } } }))
+    const set = (hostApprovals: object) => electronStub.handlers.get(IPC.SETTINGS_SET)!({}, { compute: { hostApprovals } })
+    expect(await set({ a: null })).toEqual({ success: false, error: expect.stringMatching(/^Still approved for the host: a\..*older version/) })
+    expect(await set({ b: { source: 'npm:b' } })).toEqual({ success: false, error: expect.stringMatching(/^Not approved for the host: b\./) })
+    expect(await set({ gone: null })).toEqual({ success: true })
+  })
+
   it('SETTINGS_SET merges runtimeFleet per runtime and per field: an entry main moved, and fields not saved, stay (multi-runtime.md §17)', async () => {
     handle.clientSettings.set('runtimeFleet', {
       'remote:host-1': { fleetGroups: { team: ['/srv/agent-1.adf'] } },

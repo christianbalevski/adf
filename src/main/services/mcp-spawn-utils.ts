@@ -86,6 +86,17 @@ export function resolveWindowsCommandPath(command: string): string {
   return command
 }
 
+const SHELL = /^(?:cmd|sh|bash)(?:\.exe)?$/i
+const PACKAGE_RUNNER = /^(?:npx|npm|pnpm|pnpx|yarn|bunx?|uvx?|pipx)(?:\.(?:exe|com|cmd|bat))?$/i
+
+/** Does this command line fetch and run a package, also through `cmd /c` or `sh -c`? */
+export function startsPackageRunner(command: string, args: string[] = []): boolean {
+  const file = (word: string) => word.split(/[\\/]/).pop()!
+  if (!SHELL.test(file(command))) return PACKAGE_RUNNER.test(file(command))
+  const inner = (args.find((arg) => !/^[-/]\w+$/.test(arg)) ?? '').trim()
+  return [inner, inner.split(/\s+/)[0]].some((word) => PACKAGE_RUNNER.test(file(word.replace(/^"|"$/g, ''))))
+}
+
 /** Strip a trailing @version from an npm/pypi package spec ("@scope/pkg@1.2" → "@scope/pkg"). */
 function stripVersion(spec: string): string {
   const at = spec.indexOf('@', spec.startsWith('@') ? 1 : 0)

@@ -1532,7 +1532,7 @@ Grouped by area, then category.
 - **Shared compute container** — default Debian-based Node image with configurable CPU/memory (`machineCpus`, `machineMemoryMb`, `containerMemoryMb`, `containerImage`, `containerPackages`).
 - **Isolated per-agent compute** — `config.compute.enabled` starts a dedicated container and workspace mount for that agent.
 - **compute_exec / fs_transfer tools** — always registered by the daemon builder; report actual available targets even when compute is absent.
-- **Host access two-tier gate** — `compute.host_access` (agent) plus daemon-wide `hostAccessEnabled`/`hostApproved` list; approved-by-source-package matching prevents name-squatting host grants.
+- **Host access two-tier gate** — `compute.host_access` (agent) plus daemon-wide `hostAccessEnabled`/`hostApproved` list; approvals match a registered server's package, or the salted digest of an agent's own server entry, per agent (`mcp-host-approval.ts`); a revoke stops the running server.
 - **External execution targets** — `execution-target-settings.ts` resolves persisted Docker/Podman container targets into safe runtime aliases (`local-container` kind), with allowlist/default-target mapping.
 - **Container command resolver** — builds in-container MCP server commands (`npx`, `uvx`, custom) distinct from host path resolution; Playwright MCP auto-substitutes archived Puppeteer server with managed CDP endpoint.
 - **MCP container routing** — `shouldContainerize()` defaults every MCP server to the shared container unless `run_location:'host'` plus both host-access gates pass; `isServerForceShared()` lets a server override agent-level isolation.

@@ -206,7 +206,9 @@ The daemon passes `compute` settings to `PodmanService`.
 | Field | Description |
 |-------|-------------|
 | `hostAccessEnabled` | Whether host compute routing can be used |
-| `hostApproved` | Approved host access entries |
+| `hostApproved` | MCP servers the owner approved for the host. Read-only apart from removing names: a name that a write adds is ignored with a logged warning. Use `hostApprovals` |
+| `hostApprovedSources`, `hostApprovedCommands` | What each name was approved for: its package, and for an agent's own server a salted digest of the exact entry, by agent ID; `*` holds the package of an older approval, which still covers the other agents. Ignored in a write |
+| `hostApprovals` | Write only: approval changes by name, `{"files": null}` to revoke, `{"files": {"source": "npm:pkg", "commands": {"AGENT_ID": "sha256:…"}}}` to approve. `adf compute approve` computes the digest. A revoke stops the servers that ran on the host by the approval before the write is answered. An older runtime ignores this field: compare the answer |
 | `mcpOnHost` | Run MCP servers on the host instead of in a container, only while `hostAccessEnabled` is on. Excludes servers pinned to the container (`run_location: "shared"`) and every server of an agent with its own container (`compute.enabled`). Off by default; Studio turns it on (with Host access) only after the owner explicitly accepts |
 | `containerPackages` | Packages installed in compute containers. Omit it to get the defaults (`src/shared/constants/compute-defaults.ts`: Python, Git, Chromium, the desktop/VNC stack, …); a list replaces them entirely |
 | `machineCpus` | CPU allocation for the Podman machine |

@@ -8,11 +8,12 @@
 import { describe, expect, it } from 'vitest'
 import { shouldContainerize, shouldIsolate } from '../../../src/main/services/container-routing'
 import { agentServerPlacement, allowHostPatch, allowHostTip, registrationPlacement, usedServerPlacement } from '../../../src/shared/utils/mcp-host-placement'
+import { hostApprovalDigest } from '../../../src/shared/utils/mcp-host-approval'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
 
 const server = (over: Partial<McpServerConfig> = {}): McpServerConfig =>
-  ({ name: 'files', transport: 'stdio', command: 'npx', npm_package: '@scope/files', ...over }) as McpServerConfig
+  ({ name: 'files', transport: 'stdio', npm_package: '@scope/files', ...over }) as McpServerConfig
 
 describe('an agent server\'s Runs on', () => {
   it('matches container-routing for every combination', () => {
@@ -22,10 +23,12 @@ describe('an agent server\'s Runs on', () => {
           for (const hostAccessEnabled of [false, true]) {
             for (const approved of [[], ['files']]) {
               for (const sources of [undefined, { files: 'npm:@scope/files' }, { files: 'npm:@other/files' }]) {
-               for (const mcpOnHost of [false, true]) {
-                const s = server({ run_location })
-                const agent = { compute: { enabled, host_access } } as unknown as AgentConfig
-                const runtime = { hostAccessEnabled, hostApproved: approved, hostApprovedSources: sources, mcpOnHost }
+               for (const [mcpOnHost, over, digest, registered] of [
+                 [false, {}, false, false], [true, {}, false, false], [false, { command: 'node' }, false, false], [false, { command: 'node' }, true, false], [false, { command: 'node' }, false, true],
+               ] as const) {
+                const s = server({ run_location, ...over })
+                const agent = { id: 'a1', compute: { enabled, host_access } } as unknown as AgentConfig
+                const runtime = { hostAccessEnabled, hostApproved: approved, hostApprovedSources: sources, mcpOnHost, ...(digest ? { hostApprovedCommands: { files: { a1: hostApprovalDigest(s) } } } : {}), registeredServers: registered ? ['files'] : [] }
                 const got = agentServerPlacement(s, agent, runtime)
                 const onHost = !shouldContainerize(s.name, s, agent, runtime)
                 const expected = onHost ? 'Host' : run_location === 'shared' || !shouldIsolate(agent) ? 'Shared' : 'Isolated'
@@ -42,8 +45,10 @@ describe('an agent server\'s Runs on', () => {
 
   it('says which approval is missing', () => {
     const s = server({ run_location: 'host' })
-    expect(agentServerPlacement(s, { compute: { host_access: true } }, { hostAccessEnabled: false, hostApproved: [] }).gap).toBe('host-access')
-    expect(agentServerPlacement(s, {}, { hostAccessEnabled: true, hostApproved: [] }).gap).toBe('server')
+    expect(agentServerPlacement(s, { id: 'a1', compute: { host_access: true } }, { hostAccessEnabled: false, hostApproved: [] }).gap).toBe('host-access')
+    expect(agentServerPlacement(s, { id: 'a1' }, { hostAccessEnabled: true, hostApproved: [] }).gap).toBe('server')
+    expect(agentServerPlacement({ ...s, command: 'node' }, { id: 'a1' }, { hostAccessEnabled: true, hostApproved: ['files'], hostApprovedSources: { files: 'npm:@scope/files' } }).gap).toBe('command')
+    expect(allowHostTip('command')).toMatch(/does not cover/)
     expect(allowHostTip('host-access')).toMatch(/Settings → Compute/)
     expect(allowHostTip('server')).toMatch(/Settings → Compute/)
   })
@@ -55,14 +60,22 @@ describe('a server that is in Settings', () => {
   const reg: McpServerRegistration = { id: 'mcp:1', name: 'files', type: 'npm', npmPackage: '@scope/files', runLocation: 'shared', keepsOwnContainer: true }
 
   it('runs where the registration says, not where the agent file says', () => {
-    expect(usedServerPlacement(s, {}, [reg], onHost)).toMatchObject({ label: 'Shared', gap: null, setBy: 'settings' })
-    expect(usedServerPlacement(s, { compute: { enabled: true } }, [reg], onHost)).toMatchObject({ label: 'Isolated', setBy: 'settings' })
-    expect(usedServerPlacement(server(), {}, [{ ...reg, runLocation: 'host' }], onHost)).toMatchObject({ label: 'Host', setBy: 'settings' })
-    expect(usedServerPlacement(s, {}, [{ ...reg, name: 'other' }], onHost)).toMatchObject({ label: 'Host', setBy: 'agent' })
+    expect(usedServerPlacement(s, { id: 'a1' }, [reg], onHost)).toMatchObject({ label: 'Shared', gap: null, setBy: 'settings' })
+    expect(usedServerPlacement(s, { id: 'a1', compute: { enabled: true } }, [reg], onHost)).toMatchObject({ label: 'Isolated', setBy: 'settings' })
+    expect(usedServerPlacement(server(), { id: 'a1' }, [{ ...reg, runLocation: 'host' }], onHost)).toMatchObject({ label: 'Host', setBy: 'settings' })
+    expect(usedServerPlacement(s, { id: 'a1' }, [{ ...reg, name: 'other' }], onHost)).toMatchObject({ label: 'Host', setBy: 'agent' })
+  })
+
+  it('an approval covers a registered server by package, an agent\'s own by command', () => {
+    const custom = server({ npm_package: undefined, source: 'custom', command: 'node', run_location: 'host' })
+    const runtime = { hostAccessEnabled: true, hostApproved: ['files'], hostApprovedSources: { files: 'custom' } }
+    expect(usedServerPlacement(custom, { id: 'a1' }, [{ id: 'mcp:1', name: 'files', type: 'custom', command: 'node', runLocation: 'host' }], runtime)).toMatchObject({ label: 'Host', gap: null })
+    expect(usedServerPlacement(custom, { id: 'a1' }, [], runtime)).toMatchObject({ label: 'Shared', gap: 'command' })
+    expect(usedServerPlacement(custom, { id: 'a1' }, [], { ...runtime, hostApprovedCommands: { files: { a1: hostApprovalDigest(custom) } } })).toMatchObject({ label: 'Host', gap: null })
   })
 
   it('a remote server is not shown on the host', () => {
-    expect(usedServerPlacement(server({ transport: 'http' }), {}, [], onHost)).toMatchObject({ label: 'Remote', setBy: 'none' })
+    expect(usedServerPlacement(server({ transport: 'http' }), { id: 'a1' }, [], onHost)).toMatchObject({ label: 'Remote', setBy: 'none' })
   })
 })
 
