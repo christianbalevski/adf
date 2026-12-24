@@ -52,6 +52,18 @@ describe('sys_fetch credentials across redirects', () => {
     expect(a.seen['/end']).toMatchObject(CREDENTIALS)
   })
 
+  it('sends a Host header the caller set only to the origin it was set for', async () => {
+    const a = await origin()
+    const b = await origin()
+    a.redirects['/start'] = '/same'
+    a.redirects['/same'] = `${b.url}/end`
+    await get(`${a.url}/start`, { Host: 'a.example' })
+
+    expect(a.seen['/start'].host).toBe('a.example')
+    expect(a.seen['/same'].host).toBe('a.example')
+    expect(b.seen['/end'].host).toBe(new URL(b.url).host)
+  })
+
   it('does not restore them when a chain returns to the first origin', async () => {
     const a = await origin()
     const b = await origin()
