@@ -107,10 +107,11 @@ export interface AgentRuntimeBuilderOptions {
   credentialEnvelopeLockedHint?: string
   /**
    * App-level MCP OAuth token store (the daemon's counterpart of Studio's
-   * `mcpOauthCredentials`). When set, a token signed in at app level is sealed
-   * into the agent before an http+oauth connect (Studio's capture-on-attach),
-   * and an interactive sign-in stores into it first. Absent: the agent
-   * keystore is the only store.
+   * `mcpOauthCredentials`), for servers in Settings. When set, a token signed
+   * in at app level is sealed into the agent before an http+oauth connect
+   * (Studio's capture-on-attach), and an interactive sign-in stores into it
+   * first. Absent, or for an agent's own server: the agent keystore is the
+   * only store.
    */
   mcpOAuthAppStore?: McpAppOAuthStore | null
   /** Interactive HTTP-OAuth flow runner. Tests inject a fake; defaults to runMcpHttpOAuthFlow. */
@@ -1292,7 +1293,8 @@ export class AgentRuntimeBuilder {
     const serverName = serverCfg.name
     const agentStore = new AgentKeystoreOAuthStore(workspace, serverName, params.keyRef.current)
     // The app store's record of this server (by name), if this runtime has one.
-    const appStore = this.mcpOAuthAppStore?.forServer(serverName) ?? null
+    // Only for a server in Settings: another agent's own server can have the same name.
+    const appStore = (params.registration && this.mcpOAuthAppStore?.forServer(serverName)) ?? null
     const log = (level: 'info' | 'warn', message: string): void => {
       ;(level === 'warn' ? console.warn : console.log)(`[AgentRuntimeBuilder][MCP] ${message}`)
       try { workspace.insertLog(level, 'mcp', 'oauth_signin', serverName, message.slice(0, 500)) } catch { /* non-fatal */ }

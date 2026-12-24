@@ -934,8 +934,8 @@ describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
   }
 
   /** Build an agent whose credentials envelope is unlocked, and read its sealed row at the moment of the first connect. */
-  async function buildWith(mcpOAuthAppStore: DaemonAppOAuthStore) {
-    const { filePath, workspace } = makeAgentFile('agent-1', {
+  async function buildWith(mcpOAuthAppStore: DaemonAppOAuthStore, { inSettings = true, name = 'agent-1', flow = vi.fn<typeof runMcpHttpOAuthFlow>() } = {}) {
+    const { filePath, workspace } = makeAgentFile(name, {
       mcp: { servers: [{ name: 'remote', transport: 'http', url: SERVER_URL, oauth: true, source: `http:${SERVER_URL}` }] },
     })
     workspace.provisionEnvelopes({
@@ -949,7 +949,9 @@ describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
       atConnect.push(workspace.getIdentityDecrypted(PURPOSE, null))
       return [PING_TOOL]
     })
-    const agent = await new AgentRuntimeBuilder({ mcpOAuthAppStore }).build({
+    const registrations = inSettings ? [{ id: 'r', name: 'remote', type: 'http', url: SERVER_URL, oauth: true } as McpServerRegistration] : []
+    const settings = { get: (key: string) => (key === 'mcpServers' ? registrations : undefined) }
+    const agent = await new AgentRuntimeBuilder({ settings, mcpOAuthAppStore, mcpHttpOAuthFlow: flow }).build({
       workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider(),
     })
     return { agent, workspace, atConnect }
@@ -985,6 +987,55 @@ describe('AgentRuntimeBuilder parity: app-level MCP sign-in', () => {
     } finally {
       await agent.disposeAsync()
     }
+  })
+
+  it('is not given to an agent whose own server only has the same name and URL', async () => {
+    const store = appStore()
+    store.importBlob({ remote: appRecord('at-app') })
+    const { agent, workspace, atConnect } = await buildWith(store, { inSettings: false })
+    try {
+      expect(atConnect).toEqual([null])
+      expect(workspace.getIdentityRow(PURPOSE)).toBeNull()
+    } finally {
+      await agent.disposeAsync()
+    }
+  })
+
+  it.each([
+    { server: 'in Settings', inSettings: true, asked: [1, 0], tokens: ['token-1', 'token-1'], shared: 'token-1' },
+    { server: 'of their own', inSettings: false, asked: [1, 1], tokens: ['token-1', 'token-2'], shared: undefined },
+  ])('two agents that sign in to the same server, $server', async ({ inSettings, asked, tokens, shared }) => {
+    const store = appStore()
+    const flow = vi.fn<typeof runMcpHttpOAuthFlow>(async (url, target) => {
+      await target.save(url, { tokens: { access_token: `token-${flow.mock.calls.length}`, token_type: 'Bearer' }, updatedAt: Date.now() } as McpOAuthRecord)
+      return { authorized: true }
+    })
+    const seen: Array<{ asked: number; token?: string }> = []
+    for (const name of ['agent-1', 'agent-2']) {
+      const { agent, workspace, atConnect } = await buildWith(store, { inSettings, name, flow })
+      try {
+        let count = 0
+        // The second restart checks that a stored sign-in is not asked for again.
+        for (let i = 0; i < 2; i++) {
+          let done = false
+          const restart = agent.registry.get('mcp_restart')!.execute({ name: 'remote' }, workspace).finally(() => { done = true })
+          await waitFor(() => {
+            for (const { requestId, name: approval } of agent.executor.getPendingApprovals()) {
+              expect(approval).toBe(MCP_OAUTH_SIGNIN_APPROVAL)
+              count++
+              agent.executor.resolveHilTask(requestId, true)
+            }
+            return done
+          })
+          await restart
+        }
+        seen.push({ asked: count, token: JSON.parse(atConnect.at(-1)!).tokens.access_token })
+      } finally {
+        await agent.disposeAsync()
+      }
+    }
+    expect(seen).toEqual(asked.map((n, i) => ({ asked: n, token: tokens[i] })))
+    expect((await store.forServer('remote').get(SERVER_URL))?.tokens?.access_token).toBe(shared)
   })
 
   it('daemon/index.ts gives its agents the app-level sign-ins (ownerIdentity.mcpOAuth)', () => {
