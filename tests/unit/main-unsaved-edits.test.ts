@@ -40,18 +40,18 @@ describe('quitting', () => {
   it('asks for each window with unsaved text, and stops at Cancel', async () => {
     const saved = page(async () => true)
     const unsaved = page(async () => false)
-    const ask = vi.fn(() => OK)
+    const ask = vi.fn(async () => OK)
     expect(await settleUnsavedEdits([saved.win, unsaved.win], ask)).toBe(true)
     expect(ask.mock.calls.map((c) => (c as unknown[])[0])).toEqual([unsaved.win])
     const later = page(async () => false)
-    ask.mockReturnValue(CANCEL)
+    ask.mockResolvedValue(CANCEL)
     expect(await settleUnsavedEdits([unsaved.win, later.win], ask)).toBe(false)
     expect(later.js).not.toHaveBeenCalled()
   })
 
   it('is not held by a page that is gone, fails or does not answer', async () => {
     vi.useFakeTimers()
-    const ask = vi.fn(() => CANCEL)
+    const ask = vi.fn(async () => CANCEL)
     const done = settleUnsavedEdits([page(async () => false, true).win, page(async () => { throw new Error('crashed') }).win, page(() => new Promise(() => {})).win], ask)
     await vi.advanceTimersByTimeAsync(5000)
     expect(await done).toBe(true)
@@ -96,6 +96,21 @@ describe('the questions of a quit', () => {
     await attempt()
     expect(asked).toEqual(['text', 'computers'])
     expect(left).toHaveBeenCalledTimes(1)
+  })
+
+  it('quits while the question about the text is open belong to it: Cancel ends them all', async () => {
+    let answer!: (button: number) => void
+    const ask = vi.fn(() => new Promise<number>((r) => { answer = r }))
+    const questions = new QuitQuestions({ unasked: () => false, gate: () => null, settle: () => settleUnsavedEdits([page(async () => false).win], ask) })
+    const left = vi.fn()
+    questions.ask(left)
+    await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1))
+    questions.ask(left)
+    questions.ask(left)
+    answer(CANCEL)
+    await new Promise((r) => setTimeout(r, 5))
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(left).not.toHaveBeenCalled()
   })
 
   it('a quit nobody can answer goes on at once', () => {

@@ -6,33 +6,36 @@
 import type { BrowserWindow, MessageBoxSyncOptions } from 'electron'
 import type { RemoteQuitGate } from '../backend/remote-access/quit-gate'
 
-type Ask = (win: BrowserWindow, options: MessageBoxSyncOptions) => number
+type Ask<Answer> = (win: BrowserWindow, options: MessageBoxSyncOptions) => Answer
 
 /** A page that does not answer in this time does not hold the quit. */
 const ANSWER_MS = 2000
 
-function discard(win: BrowserWindow, ask: Ask): boolean {
-  return ask(win, {
-    type: 'question',
-    message: 'Discard your unsaved changes?',
-    detail: 'This window has text that is not saved. OK discards it. Cancel keeps the window open.',
-    buttons: ['OK', 'Cancel'],
-    defaultId: 1,
-    cancelId: 1,
-    noLink: true,
-  }) === 0
+const QUESTION: MessageBoxSyncOptions = {
+  type: 'question',
+  message: 'Discard your unsaved changes?',
+  detail: 'This window has text that is not saved. OK discards it. Cancel keeps the window open.',
+  buttons: ['OK', 'Cancel'],
+  defaultId: 1,
+  cancelId: 1,
+  noLink: true,
 }
+const DISCARD = 0
 
 /** Closing or reloading `win`: ask when its page has unsaved text. `leaving`: Studio is past asking. */
-export function askBeforeUnload(win: BrowserWindow, ask: Ask, leaving: () => boolean): void {
+export function askBeforeUnload(win: BrowserWindow, ask: Ask<number>, leaving: () => boolean): void {
   win.webContents.on('will-prevent-unload', (event) => {
     // Here preventDefault lets the page go.
-    if (leaving() || discard(win, ask)) event.preventDefault()
+    if (leaving() || ask(win, QUESTION) === DISCARD) event.preventDefault()
   })
 }
 
-/** Quitting closes the windows without asking their pages: they are asked before. False: the owner keeps them open. */
-export async function settleUnsavedEdits(windows: BrowserWindow[], ask: Ask): Promise<boolean> {
+/**
+ * Quitting closes the windows without asking their pages: they are asked
+ * before. False: the owner keeps them open. `ask` must not block main: a
+ * second quit would wait behind the question and ask again after a Cancel.
+ */
+export async function settleUnsavedEdits(windows: BrowserWindow[], ask: Ask<Promise<number>>): Promise<boolean> {
   for (const win of windows) {
     if (win.isDestroyed() || win.webContents.isDestroyed()) continue
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -41,7 +44,7 @@ export async function settleUnsavedEdits(windows: BrowserWindow[], ask: Ask): Pr
       new Promise((resolve) => { timer = setTimeout(() => resolve(true), ANSWER_MS) }),
     ])
     clearTimeout(timer)
-    if (settled === false && !win.isDestroyed() && !discard(win, ask)) return false
+    if (settled === false && !win.isDestroyed() && await ask(win, QUESTION) !== DISCARD) return false
   }
   return true
 }

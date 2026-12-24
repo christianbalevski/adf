@@ -7,7 +7,9 @@ import React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 // The dock loads it on demand: loaded here, outside a test's time.
 import '../../../src/renderer/components/agent/AgentConfig'
+import '../../../src/renderer/components/agent/AgentFiles'
 import { AppShell } from '../../../src/renderer/components/layout/AppShell'
+import { agentFileMoved } from '../../../src/renderer/utils/agent-file-moved'
 import { useAdfFile } from '../../../src/renderer/hooks/useAdfFile'
 import { letWindowUnload } from '../../../src/renderer/hooks/useDraft'
 import { useAgentStore } from '../../../src/renderer/stores/agent.store'
@@ -45,6 +47,10 @@ let fire: (event: string) => boolean
 /** Main's answer to a save, when it refuses it. */
 let refusal: string | null
 let writes: Array<[string | null, AgentConfig]>
+let uploads: Array<[string | null, string]>
+/** A's config in main. */
+let stored: AgentConfig
+let revision: number
 let confirm: ReturnType<typeof vi.fn<(message: string) => boolean>>
 
 const settle = () => new Promise((r) => setTimeout(r, 20))
@@ -61,17 +67,36 @@ function Files() { file = useAdfFile(); return null }
 
 beforeEach(async () => {
   writes = []
+  uploads = []
+  revision = 1
+  stored = config
   refusal = null
   /** What main has open: a write names no agent. */
   let open: string | null = A
   fire = stubPanelWindow({
     openFile: async (path: string) => { open = path; return { success: true, filePath: path } },
     closeFile: async () => { open = null; return { success: true } },
-    getBatch: async () => ({ document: '', agentConfig: config, chatHistory: null }),
+    getBatch: async () => ({ document: '', agentConfig: config, chatHistory: null, configRevision: 1 }),
     readInternalFile: async () => null,
     checkAgentReview: async () => ({ needsReview: false }),
-    setAgentConfig: async (next: AgentConfig) => { writes.push([open, next]); return refusal ? { success: false, error: refusal } : { success: true } },
-    getAgentConfigWithRevision: async () => ({ config, revision: 1 }),
+    // As the daemon: a stopped agent's file is closed at once, and a save over an older revision is refused.
+    setAgentConfig: async (next: AgentConfig, opts?: { baseRevision?: number }) => {
+      const at = open
+      await new Promise((r) => setTimeout(r, 10))
+      if (!at || open !== at) return { success: false, error: 'No file open' }
+      writes.push([at, next])
+      if (refusal) return { success: false, error: refusal }
+      if (opts?.baseRevision !== revision) {
+        const now = revision
+        await new Promise((r) => setTimeout(r, 10))
+        return { success: false, conflict: { config: open === at ? stored : null, revision: now, writer: null } }
+      }
+      stored = next
+      return { success: true, revision: ++revision }
+    },
+    uploadFile: async (path: string) => { const at = open; await new Promise((r) => setTimeout(r, 10)); uploads.push([at, path]); return { success: true } },
+    getInternalFiles: async () => ({ files: [] }), listLocalTables: async () => ({ tables: [] }), getTimers: async () => ({ timers: [] }),
+    getAgentConfigWithRevision: async () => ({ config: stored, revision }),
   })
   confirm = vi.fn(() => true)
   Object.assign(window, { confirm })
@@ -81,6 +106,7 @@ beforeEach(async () => {
   useAppStore.getState().setRightPanel('agent')
   useAppStore.getState().setAgentSubTab('config')
   useDocumentStore.getState().setFilePath(A, 'local')
+  useAgentStore.getState().setConfigRevision(1)
   useAgentStore.getState().setConfig(config)
   shell = mount(<><AppShell /><Files /></>)
   await vi.waitFor(() => {
@@ -103,6 +129,7 @@ async function typeUnsavable() {
   const add = node((n) => n.type === 'button' && n.children.some((c) => c.text === '+ Add command'))
   ;(add.props.onClick as () => void)()
   await settle()
+  await type(node((n) => n.type === 'input' && String(n.props['aria-label']).startsWith('Command 1')), 'go')
 }
 /** A valid edit that main refused: the header says "Not saved" with Retry. */
 async function refuseSave() {
@@ -127,7 +154,7 @@ describe.each<[string, () => void]>([
     go()
     await settle()
     expect(configIsShown()).toBe(false)
-    expect(writes).toEqual(saved)
+    await vi.waitFor(() => expect(writes).toEqual(saved), 5000)
     expect(notices()).toEqual([])
   })
 
@@ -156,7 +183,7 @@ describe.each<[string, () => Promise<unknown>]>([
     await go()
     await settle()
     expect(useDocumentStore.getState().filePath).not.toBe(A)
-    expect(writes).toEqual(saved)
+    await vi.waitFor(() => expect(writes).toEqual(saved), 5000)
     expect(confirm).not.toHaveBeenCalled()
     expect(notices()).toEqual([])
   })
@@ -221,7 +248,7 @@ describe('the window is closed', () => {
     await type(allowlist(), 'typed.example:2')
     expect(fire('beforeunload')).toBe(true)
     await settle()
-    expect(writes).toEqual(saved)
+    await vi.waitFor(() => expect(writes).toEqual(saved), 5000)
   })
 
   it('is held when something is not saved, for the owner to be asked', async () => {
@@ -239,5 +266,71 @@ describe('the window is closed', () => {
 
   it('closes when nothing was edited', () => {
     expect(fire('beforeunload')).toBe(true)
+  })
+})
+
+describe('the agent is renamed from outside', () => {
+  const RENAMED = '/agents/renamed.adf'
+  it.each<[string, () => Promise<unknown>]>([
+    ['another agent', () => file.openFile(B)],
+    ['Close Agent', () => file.closeFile()],
+  ])('text typed after it is saved before %s', async (_, go) => {
+    await type(allowlist(), 'typed.example:2')
+    // The daemon's rename: the file and its name change, and so does the revision.
+    stored = { ...stored, name: 'renamed' }
+    revision++
+    agentFileMoved(A, RENAMED, 'local')
+    await type(allowlist(), 'more.example:3')
+    await go()
+    await settle()
+    expect(useDocumentStore.getState().filePath).not.toBe(RENAMED)
+    expect(stored).toMatchObject({ name: 'renamed', stream_bind: { tcp_allowlist: [{ host: 'more.example', port: 3 }] } })
+    expect(confirm).not.toHaveBeenCalled()
+    expect(notices()).toEqual([])
+  })
+
+  it('an edit over a real change by someone else is asked about, not dropped', async () => {
+    await type(allowlist(), 'typed.example:2')
+    stored = { ...stored, description: 'theirs' }
+    revision++
+    confirm.mockReturnValue(false)
+    await file.openFile(B)
+    await settle()
+    expect(confirm.mock.calls[0]?.[0]).toMatch(/^Discard your unsaved changes to the config\?/)
+    expect(useDocumentStore.getState().filePath).toBe(A)
+  })
+})
+
+describe('a new file name', () => {
+  const nameField = () => node((n) => n.type === 'input' && n.props.placeholder === 'path/to/file.txt')
+  beforeEach(async () => {
+    useAppStore.getState().setRightPanel('files')
+    const button = () => shell.find((n) => n.type === 'button' && n.props.title === 'New file')[0]
+    await vi.waitFor(() => { if (!button()) throw new Error('no Files') }, 5000)
+    ;(button().props.onClick as () => void)()
+    await settle()
+    await type(nameField(), 'notes.md')
+  }, 10_000)
+
+  it('is created when a click on another agent leaves the field, and is not asked about', async () => {
+    void (nameField().props.onBlur as () => unknown)()
+    await file.openFile(B)
+    await settle()
+    expect(uploads).toEqual([[A, 'notes.md']])
+    expect(confirm).not.toHaveBeenCalled()
+    expect(useDocumentStore.getState().filePath).toBe(B)
+    expect(notices()).toEqual([])
+  })
+
+  it('that was given up is not created when the question takes the focus', async () => {
+    const field = nameField()
+    let left: unknown
+    confirm.mockImplementation(() => { queueMicrotask(() => { left = (field.props.onBlur as () => unknown)() }); return true })
+    await file.openFile(B)
+    await left
+    await settle()
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(uploads).toEqual([])
+    expect(notices()).toEqual([])
   })
 })

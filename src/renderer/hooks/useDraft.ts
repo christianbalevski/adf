@@ -1,6 +1,7 @@
 import { createContext, useContext, useLayoutEffect, useRef } from 'react'
 import { cleanText } from '../../shared/utils/review-text'
 import { useDocumentStore } from '../stores/document.store'
+import { isAgentSwitching, registerPreSwitchFlush } from '../stores/editor-tabs.store'
 import { agentNameOf, reportFailure } from '../stores/failure-notices.store'
 
 /**
@@ -19,6 +20,8 @@ export interface DraftEntry {
   settled: boolean
   /** The document (viewGeneration) it was given up with: the owner was asked. If that one stays open after all, it still counts. */
   discardedWith: number | null
+  /** It is being written (writeDraft): neither lost nor to be asked about. */
+  writing?: Promise<boolean>
   /** The form says it itself, with the reason. */
   saidByForm?: boolean
 }
@@ -77,13 +80,25 @@ export function useDraft(what: string | null, commit?: () => boolean, ofForm?: D
   return entry
 }
 
-/** The owner gave it up with its agent, which is closed now. */
+/** The owner gave it up with its agent, which is closed or being closed. */
 export function wasDiscarded(entry: DraftEntry): boolean {
-  return entry.discardedWith !== null && entry.discardedWith !== useDocumentStore.getState().viewGeneration
+  return entry.discardedWith !== null && (isAgentSwitching() || entry.discardedWith !== useDocumentStore.getState().viewGeneration)
+}
+
+/** Writes a draft that Enter or leaving its field saves, once. An agent switch waits for it; `write` answers false when it was not written. */
+export async function writeDraft(entry: DraftEntry, write: () => Promise<boolean>): Promise<void> {
+  if (entry.writing || wasDiscarded(entry)) return
+  const { what } = entry
+  entry.writing = write().catch((err: unknown) => { reportFailure(cleanText(`${what} not saved`), err); return false })
+  const release = registerPreSwitchFlush(() => entry.writing)
+  const written = await entry.writing
+  release()
+  entry.writing = undefined
+  if (written) entry.settled = true
 }
 
 function reportDraft(entry: DraftEntry): void {
-  if (entry.what === null || entry.saidByForm || entry.settled || wasDiscarded(entry)) return
+  if (entry.what === null || entry.writing || entry.saidByForm || entry.settled || wasDiscarded(entry)) return
   entry.settled = true
   reportFailure(cleanText(`${entry.agent ? `${entry.agent}: ` : ''}${entry.what} not saved`))
 }

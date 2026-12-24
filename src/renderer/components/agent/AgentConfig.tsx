@@ -39,7 +39,7 @@ import type { ExecutionTarget } from '../../../shared/types/compute.types'
 import { preLlmHookDraftFromConfig, validatePreLlmHookDraft, PRE_LLM_HOOK_MAIN_TARGET, type PreLlmHookDraft } from './pre-llm-hook-config'
 import { classifyConfigSave, conflictMessage, stableJson } from '../../utils/edit-conflict'
 import { agentFileMoved } from '../../utils/agent-file-moved'
-import { commitDrafts, DraftScopeContext, leaveDrafts, quoted, useDraft, wasDiscarded, type DraftScope } from '../../hooks/useDraft'
+import { commitDrafts, DraftScopeContext, leaveDrafts, quoted, useDraft, wasDiscarded, type DraftEntry, type DraftScope } from '../../hooks/useDraft'
 import { ChangedElsewhereNotice } from '../editor/ChangedElsewhereNotice'
 import { McpServerLogs } from '../mcp/McpServerLogs'
 import {
@@ -1035,6 +1035,13 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
     if (!templateRef.current && isOpen(openDocument) && !isAgentSwitching()) reloadConfig()
   }, [openDocument, reloadConfig])
 
+  const refusedRef = useRef<DraftEntry | null>(null)
+  /** The header's save line; a refused save counts as unsaved from now on, not from the next render. */
+  const showSave = useCallback((status: ConfigSaveStatus) => {
+    setSaveStatus(status)
+    if (refusedRef.current) Object.assign(refusedRef.current, { what: status.kind === 'error' ? 'settings' : null, settled: false })
+  }, [])
+
   /** The actual write: SQLite + side-loop/MCP reconcile on the main side. */
   const persistConfig = useCallback(
     (updated: AgentConfigType, baseRevision?: number, baseConfig: AgentConfigType | null = null) => {
@@ -1042,7 +1049,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
       const commandsError = agentCommandsSaveError(updated.commands)
       if (commandsError) {
         failedSaveRef.current = { config: updated, baseRevision, baseConfig, error: commandsError }
-        setSaveStatus({ kind: 'error', error: commandsError })
+        showSave({ kind: 'error', error: commandsError })
         return
       }
       // The agent moved on between scheduling and delivery — writing now would
@@ -1076,10 +1083,10 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
           if (outcome.kind === 'conflict') {
             // A later write already saved over it: this refusal is moot.
             if (seq < lastSavedSeqRef.current) return
-            if (leftRef.current) reportFailure(`${agent}: settings not saved`, conflictMessage('The config', outcome.conflict.writer))
+            if (leftRef.current || isAgentSwitching()) reportFailure(`${agent}: settings not saved`, conflictMessage('The config', outcome.conflict.writer))
             if (!isOpen(openDocument)) return
             // The notice says what happened; "Saving…" would never end. A later edit still waiting keeps it.
-            if (!pendingSaveRef.current) setSaveStatus({ kind: 'idle' })
+            if (!pendingSaveRef.current) showSave({ kind: 'idle' })
             setConfigConflict({ mine: updated, theirs: outcome.conflict.theirs as AgentConfigType | null, revision: outcome.conflict.revision, writer: outcome.conflict.writer, owner: useDocumentStore.getState().filePath })
             return
           }
@@ -1094,7 +1101,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
             lastSavedSeqRef.current = Math.max(lastSavedSeqRef.current, seq)
             failedSaveRef.current = null
             // Still "Saving…" while a later edit waits for its own write.
-            if (!pendingSaveRef.current) setSaveStatus({ kind: 'saved' })
+            if (!pendingSaveRef.current) showSave({ kind: 'saved' })
           }
           if (refused) failSave(res)
         })
@@ -1107,7 +1114,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
         const error = saveFailureReason(answer)
         if (leftRef.current) { reportLost(agent, error); return }
         failedSaveRef.current = { config: updated, baseRevision, baseConfig, error }
-        setSaveStatus({ kind: 'error', error })
+        showSave({ kind: 'error', error })
       }
 
       // Sync sidebar-visible fields to tracked dirs store so they
@@ -1122,7 +1129,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
         }, openSliceRuntime())
       }
     },
-    [openDocument, reportLost, setConfig, updateFileEntry]
+    [openDocument, reportLost, setConfig, showSave, updateFileEntry]
   )
 
   /** Write any debounced edit through right now (blur, unmount, file switch). */
@@ -1266,11 +1273,13 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
   // A refused save ("Not saved", Retry): asked about like typed text, said by reportLost with its reason.
   const refused = useDraft(!template && saveStatus.kind === 'error' ? 'settings' : null, undefined, drafts)
   refused.saidByForm = true
+  refusedRef.current = refused
   useLayoutEffect(() => {
     leftRef.current = false
     const flush = () => {
       commitDrafts(drafts)
       flushSaveRef.current()
+      return writeRef.current
     }
     window.addEventListener('beforeunload', flush)
     const unregister = registerPreSwitchFlush(flush)

@@ -147,7 +147,7 @@ let quitUnasked = false
 /** What the owner is asked before a quit, also one by closing the main window (Windows, Linux). */
 const quitQuestions = new QuitQuestions({
   unasked: () => quitUnasked || quittingForUpdate || isRelaunching(),
-  settle: () => settleUnsavedEdits([...studioWindows], dialog.showMessageBoxSync),
+  settle: askUnsavedEdits,
   gate: () => remoteAccess?.quitGate ?? null,
 })
 // Set at the end of the whenReady continuation, once IPC handlers and the
@@ -572,6 +572,10 @@ function notifyQueueHandover(): void {
 /** What every Studio window registers: webview and navigation rules, text context menu, renderer log, fullscreen and title bar colours. */
 /** The main window and the agent windows. */
 const studioWindows = new Set<BrowserWindow>()
+
+function askUnsavedEdits(): Promise<boolean> {
+  return settleUnsavedEdits([...studioWindows], async (win, options) => (await dialog.showMessageBox(win, options)).response)
+}
 
 function prepareStudioWindow(win: BrowserWindow): void {
   const isMac = process.platform === 'darwin'
@@ -1049,7 +1053,7 @@ app.whenReady().then(async () => {
       // Same teardown as a normal quit (also raises the renderer's shutdown
       // overlay), then let the updater's own app.quit() run to completion —
       // on macOS Squirrel's ShipIt must see the process exit on its terms.
-      if (!await settleUnsavedEdits([...studioWindows], dialog.showMessageBoxSync)) return false
+      if (!await askUnsavedEdits()) return false
       await runShutdownCleanup()
       quittingForUpdate = true
       return true

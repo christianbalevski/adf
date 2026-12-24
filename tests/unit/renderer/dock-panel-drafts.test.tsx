@@ -5,6 +5,7 @@
 import React from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { RightDock } from '../../../src/renderer/components/layout/RightDock'
+import { unsavedDrafts } from '../../../src/renderer/hooks/useDraft'
 import { useAgentStore } from '../../../src/renderer/stores/agent.store'
 import { useAppStore } from '../../../src/renderer/stores/app.store'
 import { useDocumentStore } from '../../../src/renderer/stores/document.store'
@@ -105,6 +106,23 @@ describe('another agent is opened, a copy with the same agent id', () => {
     expect(delay('77')).toEqual([])
     expect(notices()).toEqual(['a: timer not saved'])
   })
+})
+
+it.each([['new', undefined], ['stored', { mode: 'interval', every_ms: 90_000, max_runs: 3 }]])('a %s timer whose dialog was only opened is no unsaved change', async (_, schedule) => {
+  const timer = { id: 1, next_wake_at: 1, scope: ['agent'], payload: 'p', run_count: 0, created_at: 1, schedule }
+  Object.assign(window.adfApi, { getTimers: async () => ({ timers: schedule ? [timer] : [] }) })
+  vi.stubGlobal('IntersectionObserver', class { constructor(private seen: (entries: unknown[]) => void) {} observe() { this.seen([{ isIntersecting: true }]) } disconnect() {} })
+  await show(() => { useAppStore.getState().setRightPanel('agent'); useAppStore.getState().setAgentSubTab('timers') }, '+ Add Timer')
+  if (schedule) {
+    const row = () => dock.find((n) => n.props['aria-label'] === 'Timer 1')[0]
+    await vi.waitFor(() => { if (!row()) throw new Error('no timer') }, 3000)
+    ;(row().props.onClick as () => void)()
+    await settle()
+    expect(dock.text()).toContain('Edit Timer')
+  } else await press('+ Add Timer')
+  expect(unsavedDrafts().names).toEqual([])
+  await type(dock.find((n) => n.props.id === 'timer-payload')[0], 'typed')
+  expect(unsavedDrafts().names).toEqual(['timer'])
 })
 
 it('a key is not stored while another agent is being opened', async () => {

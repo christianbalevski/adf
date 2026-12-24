@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef, memo } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useDocumentStore } from '../../stores/document.store'
-import { quoted, useDraft } from '../../hooks/useDraft'
+import { quoted, useDraft, writeDraft } from '../../hooks/useDraft'
 import { agentIsSettled, captureAgentView } from '../../utils/agent-view'
 import { useEditorTabsStore } from '../../stores/editor-tabs.store'
 import { Dialog } from '../common/Dialog'
@@ -215,9 +215,9 @@ export function AgentFiles() {
   const [expandedDirs, setExpandedDirs] = useDockPanelState<Set<string>>('files', 'expanded', new Set())
   const [creatingFile, setCreatingFile] = useState(false)
   const [newFilePath, setNewFilePath] = useState('')
-  useDraft(creatingFile && newFilePath.trim() ? `new file ${quoted(newFilePath)}` : null)
-  useDraft(editingPath && editValue !== editingPath ? `new name ${quoted(editValue)}` : null)
-  useDraft(renamingFolder && folderRenameValue !== renamingFolder.slice(renamingFolder.lastIndexOf('/') + 1) ? `new name ${quoted(folderRenameValue)}` : null)
+  const newFileDraft = useDraft(creatingFile && newFilePath.trim() ? `new file ${quoted(newFilePath)}` : null)
+  const renameDraft = useDraft(editingPath && editValue !== editingPath ? `new name ${quoted(editValue)}` : null)
+  const folderDraft = useDraft(renamingFolder && folderRenameValue !== renamingFolder.slice(renamingFolder.lastIndexOf('/') + 1) ? `new name ${quoted(folderRenameValue)}` : null)
   const [fileFilter, setFileFilter] = useDockPanelState('files', 'filter', '')
   const [sort, setSortState] = useState<FilesSort>(loadFilesSort)
   const setSort = useCallback((next: FilesSort) => { setSortState(next); saveFilesSort(next) }, [])
@@ -334,11 +334,15 @@ export function AgentFiles() {
       setNewFilePath('')
       return
     }
-    if (!agentIsSettled(`New file ${quoted(trimmed)}`)) return
-    await openApi()?.uploadFile(trimmed, new Uint8Array(), undefined)
-    setCreatingFile(false)
-    setNewFilePath('')
-    fetchFiles()
+    await writeDraft(newFileDraft, async () => {
+      if (!agentIsSettled(`New file ${quoted(trimmed)}`)) return false
+      const result = await openApi()?.uploadFile(trimmed, new Uint8Array(), undefined)
+      if (result?.success === false) throw new Error('The file was not created.')
+      setCreatingFile(false)
+      setNewFilePath('')
+      fetchFiles()
+      return true
+    })
   }
 
   const handleDrop = useCallback(async (e: React.DragEvent) => {
@@ -483,13 +487,17 @@ export function AgentFiles() {
       setEditingPath(null)
       return
     }
-    if (await renameAgentFile(editingPath, editValue)) {
-      setViewingFile((prev) => prev && prev.path === editingPath ? { ...prev, path: editValue } : prev)
-    } else {
-      setEditValue(editingPath)
-    }
-    setEditingPath(null)
-    fetchFiles()
+    await writeDraft(renameDraft, async () => {
+      if (await renameAgentFile(editingPath, editValue)) {
+        setViewingFile((prev) => prev && prev.path === editingPath ? { ...prev, path: editValue } : prev)
+      } else {
+        setEditValue(editingPath)
+      }
+      setEditingPath(null)
+      fetchFiles()
+      // A failed rename is said by renameAgentFile.
+      return true
+    })
   }
 
   const commitFolderRename = async () => {
@@ -501,9 +509,12 @@ export function AgentFiles() {
       setRenamingFolder(null)
       return
     }
-    await renameAgentFolder(renamingFolder, newFullPath)
-    setRenamingFolder(null)
-    fetchFiles()
+    await writeDraft(folderDraft, async () => {
+      await renameAgentFolder(renamingFolder, newFullPath)
+      setRenamingFolder(null)
+      fetchFiles()
+      return true
+    })
   }
 
   const handleRenameKeyDown = (e: React.KeyboardEvent) => {
