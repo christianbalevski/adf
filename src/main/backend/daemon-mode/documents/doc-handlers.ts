@@ -367,7 +367,7 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
     }
     return {
       outbox: {
-        hasMore,
+        ...(hasMore === undefined ? {} : { hasMore }),
         messages: messages.map(({ original_message, address, network, attachments, meta, ...rest }) => rest),
       },
     }
