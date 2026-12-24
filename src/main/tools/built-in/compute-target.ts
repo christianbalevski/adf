@@ -21,6 +21,8 @@ export interface ComputeCapabilities {
   externalTargets?: Record<string, ExecutionTarget>
   /** Exact target aliases this agent may use. Undefined preserves legacy built-in behavior. */
   allowedTargets?: ComputeTarget[]
+  /** `allowedTargets` comes from the older compute.target, which names one target. */
+  legacyTarget?: boolean
   /** The caller's compute_exec declaration. fs_transfer asks for the same
    *  permission on external targets; unset, it asks the owner. */
   computeExec?: { enabled: boolean; restricted: boolean }
@@ -69,11 +71,16 @@ export function availableTargets(caps: ComputeCapabilities): ComputeTarget[] {
 
 /** Why `requested` cannot be used, with the names that can. */
 export function unavailableTargetMessage(requested: ComputeTarget, caps: ComputeCapabilities, available: ComputeTarget[]): string {
+  const missing = requested === 'isolated' || requested === 'shared' || requested === 'host'
+    ? caps.legacyTarget
+      ? `compute.target allows one target only. Replace it with compute.allowed_targets and include '${requested}'.`
+      : `Add '${requested}' to compute.allowed_targets.`
+    : 'No target with this name is assigned to you. Your principal assigns targets in Agent > Compute.'
   const hint =
     requested === 'isolated' && !caps.hasIsolated ? 'Set compute.enabled to true.' :
     requested === 'host' && !caps.hasHost ? 'Ask your principal to grant host access in Agent > Compute.' :
     requested === 'shared' && !caps.hasShared ? 'Ensure Podman is running.' :
-    'Authorize this registered target in Agent > Compute.'
+    missing
   return `Target '${requested}' is not available. ${hint} Available: ${available.join(', ')}.`
 }
 

@@ -16,7 +16,7 @@ import type { FileRefRegistry } from '../adf/file-ref-registry'
 import type { ContentBlock, LLMMessage } from '../../shared/types/provider.types'
 import type { AgentExecutionEvent, ApprovalEndedBy, ApprovalMeta, ContextBreakdown, ContextBreakdownFileEntry, SystemPromptParts, ToolCallResultTargets } from '../../shared/types/ipc.types'
 import { deriveToolTargetPaths } from '../../shared/utils/document-target'
-import type { ToolProviderFormat, ToolResult, ProtectionDenial } from '../../shared/types/tool.types'
+import { withProtectionOverride, type ToolProviderFormat, type ToolResult, type ProtectionDenial } from '../../shared/types/tool.types'
 import type { SystemScopeHandler } from './system-scope-handler'
 import { PreLlmHookError, PreLlmHookRunner, preLlmHookApplies, type PreLlmHookRequest } from './pre-llm-hook'
 import {
@@ -3291,8 +3291,10 @@ export class AgentExecutor extends EventEmitter {
             // Protection denial → HIL override approval. On approve the exact
             // (possibly human-modified) call re-executes with a one-time bypass;
             // on deny the denial is final for this turn (dedupe by tool+target).
-            if (rawResult.isError && rawResult.protection) {
-              const p = rawResult.protection
+            let interrupted = false
+            let approvedInput: unknown = toolBlock.input
+            while (rawResult.isError && rawResult.protection) {
+              const p: ProtectionDenial = rawResult.protection
               const dedupeKey = `${toolBlock.name}|${p.kind}|${p.target}`
               if (this.deniedProtectionKeys.has(dedupeKey)) {
                 rawResult = {
@@ -3301,27 +3303,27 @@ export class AgentExecutor extends EventEmitter {
                 }
               } else {
                 const hil = await this.requestHilApproval(
-                  toolBlock.name!, toolBlock.input, this.buildApprovalMeta(toolBlock.name!, p)
+                  toolBlock.name!, approvedInput, this.buildApprovalMeta(toolBlock.name!, p)
                 )
                 const workspace = this.session.getWorkspace()
                 if (!hil.approved && (this._interruptRestart || this._ownerStateTransitionRequested)) {
                   // The owner ended the turn while the override waited: the
                   // protection denial stands and the call reads interrupted.
                   workspace.updateTaskStatus(hil.taskId, 'denied', undefined, 'Turn interrupted')
+                  interrupted = true
                   break
                 }
                 if (hil.approved) {
                   this.setState('tool_use')
-                  const finalInput = {
-                    ...((hil.modifiedArgs ?? toolBlock.input) as Record<string, unknown>),
-                    _protection_override: true
-                  }
+                  approvedInput = hil.modifiedArgs ?? approvedInput
+                  const finalInput = withProtectionOverride(approvedInput, p)
                   // Second execution of the same tool_use — a second tool.*
                   // pair is correct: two executions really did happen.
                   const ran = await this.runTurnTool(toolBlock.name!, finalInput, workspace, toolBlock.id)
                   if (!ran) {
                     workspace.updateTaskStatus(hil.taskId, 'failed', undefined, 'Turn interrupted')
                     abandonedToolIds.add(toolBlock.id)
+                    interrupted = true
                     break
                   }
                   rawResult = ran
@@ -3331,6 +3333,8 @@ export class AgentExecutor extends EventEmitter {
                     rawResult.isError ? undefined : 'approved',
                     rawResult.isError ? rawResult.content : undefined
                   )
+                  // Only a tool that names its requests may ask again (what was approved changed).
+                  if (!rawResult.protection?.request) break
                 } else {
                   const fb = hil.feedback?.trim()
                   this.deniedProtectionKeys.add(dedupeKey)
@@ -3351,6 +3355,7 @@ export class AgentExecutor extends EventEmitter {
                 }
               }
             }
+            if (interrupted) break
 
             const { result, mediaBlocks, eventImageUrl } = this.shapeToolResult(toolBlock.name, rawResult)
 
@@ -4313,7 +4318,7 @@ export class AgentExecutor extends EventEmitter {
         this.endTaskApproval(task.id)
         if (r.approved) {
           const finalInput = (r.modifiedArgs ?? input) as Record<string, unknown>
-          this.executeAsyncTool(task.id, task.tool, protection ? { ...finalInput, _protection_override: true } : finalInput)
+          this.executeAsyncTool(task.id, task.tool, protection ? withProtectionOverride(finalInput, meta.protection) : finalInput)
         } else {
           const fb = r.feedback?.trim() || 'Rejected'
           workspace.updateTaskStatus(task.id, 'denied', undefined, fb)
@@ -4707,6 +4712,9 @@ export class AgentExecutor extends EventEmitter {
       // reference; approval re-runs the call with a one-time bypass.
       if (rawResult.isError && rawResult.protection) {
         const meta = this.buildApprovalMeta(toolName, rawResult.protection)
+        const asked = stripInternalToolFlags(input)
+        // Asked again after an approval, which may have edited the arguments.
+        if ((input as Record<string, unknown> | undefined)?._protection_override) workspace.updateTaskArgs(taskId, JSON.stringify(asked))
         // The row now asks for a protection override, not the original
         // restricted-tool approval: rewrite its durable metadata (and require
         // authorized resolvers) BEFORE it becomes pending again, so readers
@@ -4721,10 +4729,7 @@ export class AgentExecutor extends EventEmitter {
           resolve: (r) => {
             this.endTaskApproval(taskId)
             if (r.approved) {
-              const finalInput = {
-                ...((r.modifiedArgs ?? input) as Record<string, unknown>),
-                _protection_override: true
-              }
+              const finalInput = withProtectionOverride(r.modifiedArgs ?? asked, rawResult.protection)
               // Re-run with a one-time bypass. Keep the tool_use id so the
               // authoritative tool.completed still correlates; the re-run
               // emits its own tool.started (the denied attempt already paired).
@@ -4736,13 +4741,13 @@ export class AgentExecutor extends EventEmitter {
             }
           },
           name: toolName,
-          input,
+          input: asked,
           meta,
           reportsCompletion: true,
         })
         this.emitEvent({
           type: 'tool_approval_request',
-          payload: { requestId: taskId, taskId, name: toolName, input, ...meta },
+          payload: { requestId: taskId, taskId, name: toolName, input: asked, ...meta },
           timestamp: Date.now()
         })
         this.emitRuntimeEvent('hil.requested', {

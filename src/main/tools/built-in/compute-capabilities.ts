@@ -31,6 +31,7 @@ export function buildComputeCapabilities(config: AgentConfig, inputs: ComputeCap
     hasShared: !!inputs.podmanService,
     hasHost: hostAllowed,
     ...resolveAgentComputeTargetSelection(inputs.computeSettings, config.compute),
+    legacyTarget: !config.compute?.allowed_targets && !!config.compute?.target,
     computeExec: computeExecDeclaration(config),
     isolatedContainerName: shouldIsolate(config) ? isolatedContainerName(config.name, config.id) : undefined,
     agentName: config.name,

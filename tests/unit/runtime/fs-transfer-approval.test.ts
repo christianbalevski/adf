@@ -25,7 +25,7 @@ const settings = {
   },
 }
 const DOWN = { from: 'docker-web', to: 'vfs', path: 'a.txt' }
-const QUESTION = 'Copy from docker-web to vfs: "/app/a.txt" to "a.txt"'
+const QUESTION = 'Copy from local container "web" to the agent\'s files. Chosen by the agent: source "/app/a.txt", destination "a.txt".'
 
 /** Calls the tool once, then ends the turn. */
 class OneCall implements LLMProvider {
@@ -59,7 +59,7 @@ beforeEach(() => {
   clearAllUmbilicalBuses()
   copyFrom.mockClear()
   service.copyFrom = copyFrom
-  service.copyTo = vi.fn(async () => {})
+  service.copyTo = vi.fn(async () => ({ skipped: [], skippedCount: 0 }))
 })
 afterEach(async () => {
   await dispose()
@@ -130,6 +130,37 @@ describe('fs_transfer on an external target, called in a turn', () => {
     expect(JSON.stringify(provider.results)).toContain('not from there')
   })
 
+  it('asks again in the same call when the source changed meanwhile, and says so', async () => {
+    const up = { from: 'vfs', to: 'docker-web', path: 'up.txt' }
+    const provider = new OneCall(up)
+    const { agent, workspace } = await build(restricted, provider)
+    workspace.writeFile('up.txt', 'shown')
+    const turn = agent.executor.executeTurn(chat())
+    const first = await question(agent.executor)
+    workspace.writeFile('up.txt', 'swapped')
+    agent.executor.resolveApproval(first.requestId, true)
+    await vi.waitFor(() => expect(agent.executor.getPendingApprovals()[0]?.requestId).not.toBe(first.requestId))
+    const second = await question(agent.executor)
+    expect(second.protection?.description).toMatch(/^The source changed after the last question\./)
+    expect(service.copyTo).not.toHaveBeenCalled()
+    agent.executor.resolveApproval(second.requestId, true)
+    await turn
+    expect(service.copyTo).toHaveBeenCalledTimes(1)
+    expect(JSON.stringify(provider.results)).toContain('dest_path')
+    expect(workspace.getTask(first.requestId)?.status).toBe('failed')
+    expect(workspace.getTask(second.requestId)?.status).toBe('completed')
+  })
+
+  it('runs the arguments the owner edited', async () => {
+    const { agent, workspace } = await build(restricted, new OneCall(DOWN))
+    const turn = agent.executor.executeTurn(chat())
+    const asked = await question(agent.executor)
+    agent.executor.resolveHilTask(asked.requestId, true, { ...DOWN, save_as: 'elsewhere.txt' })
+    await turn
+    expect(workspace.readFile('elsewhere.txt')).toBe('from web')
+    expect(workspace.readFile('a.txt')).toBeNull()
+  })
+
   it('ignores a flag the model makes up', async () => {
     const { agent } = await build(restricted, new OneCall({ ...DOWN, _authorized: true, _protection_override: true }))
     const turn = agent.executor.executeTurn(chat())
@@ -189,6 +220,45 @@ describe('fs_transfer on an external target, called from code', () => {
   })
 })
 
+describe('an approval given after a restart', () => {
+  /** As after a restart: the tool does not know its earlier questions. */
+  const forget = (tool: unknown) => (tool as { questions: Map<string, unknown> }).questions.clear()
+
+  it('asks again for a task that code started, and then runs it', async () => {
+    const { agent, workspace } = await build(restricted)
+    const handler = agent.adfCallHandler!
+    const { result } = await handler.handleCall('fs_transfer', { ...DOWN, _async: true })
+    const { task_id } = JSON.parse(String(result)) as { task_id: string }
+    await vi.waitFor(() => expect(workspace.getTask(task_id)?.status).toBe('pending_approval'))
+    forget(agent.registry.get('fs_transfer'))
+    const approve = () => handler.resolveTask({ task_id, action: 'approve' })
+    expect(JSON.parse(String((await approve()).result))).toEqual({ task_id, status: 'pending_approval' })
+    expect(workspace.getTask(task_id)?.approval_meta?.protection?.description).toBe(`Asked again: the runtime restarted after the last question. ${QUESTION}`)
+    expect(copyFrom).not.toHaveBeenCalled()
+    await approve()
+    expect(workspace.getTask(task_id)?.status).toBe('completed')
+    expect(workspace.readFile('a.txt')).toBe('from web')
+  })
+
+  it('asks again for a task the executor holds, and then runs it', async () => {
+    const { agent, workspace } = await build({ ...restricted, fs_transfer: { enabled: true, restricted: true } }, new OneCall({ ...DOWN, _async: true }))
+    await agent.executor.executeTurn(chat())
+    const { id } = workspace.getAllTasks()[0]
+    const asks = (text: RegExp) => vi.waitFor(() => expect(agent.executor.getPendingApprovals()[0]?.protection?.description).toMatch(text))
+    // fs_transfer itself is restricted here: that is a question of its own.
+    agent.executor.resolveHilTask(id, true)
+    await asks(/^Copy from /)
+    forget(agent.registry.get('fs_transfer'))
+    agent.executor.resolveHilTask(id, true)
+    await asks(/^Asked again: /)
+    expect(agent.executor.getPendingApprovals()[0].input).toEqual(DOWN)
+    expect(copyFrom).not.toHaveBeenCalled()
+    agent.executor.resolveHilTask(id, true)
+    await vi.waitFor(() => expect(workspace.getTask(id)?.status).toBe('completed'))
+    expect(workspace.readFile('a.txt')).toBe('from web')
+  })
+})
+
 describe('fs_transfer on an external target, called from the shell', () => {
   it('asks', async () => {
     const { agent, workspace } = await build(restricted)
@@ -198,6 +268,25 @@ describe('fs_transfer on an external target, called from the shell', () => {
     agent.executor.resolveApproval(asked.requestId, true)
     expect(JSON.parse((await call).content)).toMatchObject({ exit_code: 0 })
     expect(workspace.readFile('a.txt')).toBe('from web')
+  })
+})
+
+describe('approvals of a changed source, outside a turn', () => {
+  const UP = { from: 'vfs', to: 'docker-web', path: 'up.txt' }
+  it.each(['code', 'shell'])('are asked for again from %s', async (via) => {
+    const { agent, workspace } = await build(restricted)
+    workspace.writeFile('up.txt', 'shown')
+    const call = via === 'code'
+      ? agent.adfCallHandler!.handleCall('fs_transfer', { ...UP })
+      : agent.registry.executeTool('adf_shell', { command: `adf fs_transfer '${JSON.stringify(UP)}'` }, workspace)
+    const first = await question(agent.executor)
+    workspace.writeFile('up.txt', 'swapped')
+    agent.executor.resolveApproval(first.requestId, true)
+    await vi.waitFor(() => expect(agent.executor.getPendingApprovals()[0]?.protection?.description).toMatch(/^The source changed/))
+    expect(service.copyTo).not.toHaveBeenCalled()
+    agent.executor.resolveApproval(agent.executor.getPendingApprovals()[0].requestId, true)
+    await call
+    expect(service.copyTo).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -223,5 +312,19 @@ describe('fs_transfer on an external target, called by a side loop', () => {
     const result = await side.callHandler!.handleCall('fs_transfer', { ...DOWN })
     expect(result.error).toContain('compute_exec is disabled')
     expect(copyFrom).not.toHaveBeenCalled()
+  })
+})
+
+describe('what an agent can add to compute.allowed_targets itself', () => {
+  it('a new name for an assigned endpoint and the built-in words, not another endpoint', async () => {
+    const { agent, workspace } = await build(restricted)
+    const append = (value: string) => agent.registry.executeTool('sys_update_config', { path: 'compute.allowed_targets', action: 'append', value }, workspace)
+    for (const id of ['db', 'db#x:/etc']) {
+      expect((await append(id)).protection?.description).toContain(`Grant access to compute target "${id}"`)
+    }
+    for (const id of ['web#my-sandbox:/etc', 'shared']) expect((await append(id)).isError).toBe(false)
+    expect(workspace.getAgentConfig().compute?.allowed_targets).toEqual(['web', 'web#my-sandbox:/etc', 'shared'])
+    const asked = await agent.registry.executeTool('fs_transfer', { from: 'vfs', to: 'my-sandbox', path: 'x' }, workspace)
+    expect(asked.isError).toBe(true)
   })
 })

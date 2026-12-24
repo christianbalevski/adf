@@ -25,25 +25,36 @@ export function baseExecutionTargetAlias(name: string, engine: ExecutionTarget['
 export function resolveExecutionTargetAliases(
   targets: ExecutionTarget[],
 ): Array<{ alias: string; target: ExecutionTarget }> {
-  const wantedName = (target: ExecutionTarget): string => {
+  const used = new Set<string>(BUILT_INS)
+  const resolved = targets.map((target) => {
     const requested = target.alias?.trim()
-    return requested && VALID_ALIAS.test(requested) && !RESERVED.has(requested)
+    const base = requested && VALID_ALIAS.test(requested) && !BUILT_INS.has(requested)
       ? requested
       : baseExecutionTargetAlias(target.name, target.engine)
-  }
-  // A target saved as `vfs` before that name was reserved gets another one,
-  // and must not take it from the target that already has it.
-  const isRenamed = (target: ExecutionTarget): boolean => target.alias?.trim() === AGENT_FILES
-  const kept = new Set(targets.filter(target => !isRenamed(target)).map(wantedName))
-  const used = new Set<string>(RESERVED)
-  return targets.map((target) => {
-    const base = wantedName(target)
     let alias = base
     let suffix = 2
-    while (used.has(alias) || (isRenamed(target) && kept.has(alias))) alias = `${base.slice(0, 44)}-${suffix++}`
+    while (used.has(alias)) alias = `${base.slice(0, 44)}-${suffix++}`
     used.add(alias)
     return { alias, target }
   })
+  // A target saved as `vfs` before that name was reserved gets another one.
+  // Every other target keeps the name it had, and the new one comes from the
+  // ID, so it never passes to another target when the list changes.
+  return resolved.map(({ alias, target }) => {
+    if (alias !== AGENT_FILES) return { alias, target }
+    const base = `${target.engine}-${AGENT_FILES}-${shortHash(target.id)}`
+    let renamed = base
+    let suffix = 2
+    while (used.has(renamed)) renamed = `${base}-${suffix++}`
+    return { alias: renamed, target }
+  })
+}
+
+/** FNV-1a. This file also runs in the renderer, without node:crypto. */
+function shortHash(text: string): string {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193)
+  return (hash >>> 0).toString(36)
 }
 
 export function nextExecutionTargetAlias(
@@ -96,14 +107,19 @@ function savedRegistration(id: string) {
   }
 }
 
+/** The assigned endpoint behind `id`: itself, or what an agent registered it on. */
+export function registeredEndpoint(id: string): string {
+  return savedRegistration(id)?.base ?? id
+}
+
 /** The IDs in effect: a registration counts only while its endpoint is itself assigned. */
 export function activeTargetIds(ids: string[]): string[] {
-  return ids.filter(id => ids.includes(savedRegistration(id)?.base ?? id))
+  return ids.filter(id => ids.includes(registeredEndpoint(id)))
 }
 
 /** For an owner's explicit choice: add the endpoint each registration needs. */
 export function withRegistrationBases(ids: string[]): string[] {
-  return [...new Set(ids.flatMap(id => [savedRegistration(id)?.base ?? id, id]))]
+  return [...new Set(ids.flatMap(id => [registeredEndpoint(id), id]))]
 }
 
 /** `ids` is one agent's assignment. */

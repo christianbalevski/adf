@@ -10,7 +10,7 @@ import type { LLMProvider } from '../providers/provider.interface'
 import type { LLMMessage, ContentBlock } from '../../shared/types/provider.types'
 import { getTokenUsageService } from '../services/token-usage.service'
 import type { AdfCallResult } from './code-sandbox'
-import type { ProtectionDenial } from '../../shared/types/tool.types'
+import { withProtectionOverride, type ProtectionDenial } from '../../shared/types/tool.types'
 import type { LlmCallEventData } from '../../shared/types/adf-event.types'
 import { callLlmWithMetadata, getAttachedLlmCallMetadata, toLlmCallEventData } from './llm-call-metadata'
 import { emitUmbilicalEvent } from './emit-umbilical'
@@ -428,27 +428,21 @@ export class AdfCallHandler {
         : args
 
       // Execute the tool
-      const result = await this.toolRegistry.executeTool(method, toolArgs, this.workspace)
+      let result = await this.toolRegistry.executeTool(method, toolArgs, this.workspace)
 
       // Protection denial from unauthorized code → blocking HIL override
       // approval (auto-denied on timeout by the executor). Approve re-executes
       // the exact (possibly human-modified) call with a one-time bypass.
-      if (result.isError && result.protection && !authorized && this.requestProtectionApproval) {
+      let asked = args
+      while (result.isError && result.protection && !authorized && this.requestProtectionApproval) {
         const p = result.protection
-        const decision = await this.requestProtectionApproval(method, args, p)
+        const decision = await this.requestProtectionApproval(method, asked, p)
         if (decision.approved) {
-          const baseArgs = (decision.modifiedArgs ?? (args as Record<string, unknown> | undefined)) ?? {}
-          const retry = await this.toolRegistry.executeTool(
-            method, { ...baseArgs, _protection_override: true }, this.workspace
-          )
-          if (retry.isError) {
-            this.logCall('warn', 'call_error', method, retry.content.slice(0, 200))
-            return { error: retry.content, errorCode: 'TOOL_ERROR' }
-          }
-          if (retry.endTurn) {
-            try { this.onLambdaToolEndTurn?.(method, retry.content) } catch { /* never break the call */ }
-          }
-          return { result: retry.content }
+          asked = decision.modifiedArgs ?? asked
+          result = await this.toolRegistry.executeTool(method, withProtectionOverride(asked, p), this.workspace)
+          // Only a tool that names its requests may ask again (what was approved changed).
+          if (result.protection?.request) continue
+          break
         }
         const fb = decision.feedback?.trim()
         this.logCall('warn', 'call_rejected', method, `Protection override rejected for "${p.target}"`)
@@ -874,10 +868,15 @@ export class AdfCallHandler {
         let toolArgs = input.modified_args ?? storedArgs
         if (hadProtection && toolArgs != null && typeof toolArgs === 'object') {
           const { __protection: _pp, ...rest } = toolArgs as Record<string, unknown>
-          toolArgs = { ...rest, _protection_override: true }
+          toolArgs = withProtectionOverride(rest, storedArgs.__protection as ProtectionDenial | undefined)
         }
-        await runTask(this.workspace, input.task_id, task.tool, (...a) => this.onTaskCompleted?.(...a),
-          (signal) => this.toolRegistry.executeTool(task.tool, toolArgs, this.workspace, { signal, taskId: input.task_id }))
+        await runTask(this.workspace, task.id, task.tool, (...a) => this.onTaskCompleted?.(...a), async (signal) => {
+          const result = await this.toolRegistry.executeTool(task.tool, toolArgs, this.workspace, { signal, taskId: task.id })
+          // What was approved changed, or the runtime restarted since: ask again.
+          if (!hadProtection || !result.isError || !result.protection?.request) return result
+          this.parkForOverride(task.id, toolArgs, result.protection)
+          return null
+        })
         const done = this.workspace.getTask(input.task_id)
         const status = done?.status ?? 'cancelled'
         return { result: JSON.stringify({
@@ -1321,20 +1320,28 @@ export class AdfCallHandler {
       const result = await this.toolRegistry.executeTool(method, toolArgs, this.workspace, { signal, taskId })
 
       // Protection denial from unauthorized code → park the task as a pending
-      // override approval instead of failing. The __protection marker in the
-      // stored args tells the deferred-approve branch of handleTaskResolve to
-      // inject the one-time bypass; requires_authorization stops the same
-      // unauthorized code from approving its own override.
+      // override approval instead of failing.
       if (result.isError && result.protection && !authorized) {
-        const stored = { ...((args as Record<string, unknown> | undefined) ?? {}), __protection: result.protection }
-        this.workspace.updateTaskArgs(taskId, JSON.stringify(stored))
-        this.workspace.setTaskApprovalMeta(taskId, JSON.stringify({ reason: 'protection', protection: result.protection }))
-        this.workspace.setTaskRequiresAuthorization(taskId, true)
-        this.workspace.updateTaskStatus(taskId, 'pending_approval')
+        this.parkForOverride(taskId, args, result.protection)
         return null
       }
       return result
     })
+  }
+
+  /**
+   * The __protection marker in the stored args tells the deferred-approve
+   * branch of handleTaskResolve to inject the one-time bypass;
+   * requires_authorization stops the same unauthorized code from approving its
+   * own override.
+   */
+  private parkForOverride(taskId: string, args: unknown, protection: ProtectionDenial): void {
+    const { _protection_override: _used, ...rest } = (args ?? {}) as Record<string, unknown>
+    const stored = { ...rest, __protection: protection }
+    this.workspace.updateTaskArgs(taskId, JSON.stringify(stored))
+    this.workspace.setTaskApprovalMeta(taskId, JSON.stringify({ reason: 'protection', protection }))
+    this.workspace.setTaskRequiresAuthorization(taskId, true)
+    this.workspace.updateTaskStatus(taskId, 'pending_approval')
   }
 
   /** Get the list of enabled tool names for proxy fast-fail */

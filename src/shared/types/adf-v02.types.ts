@@ -1548,6 +1548,7 @@ export interface TaskApprovalMeta {
     target: string
     level: string
     description?: string
+    request?: string
   }
 }
 

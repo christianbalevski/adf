@@ -9,6 +9,8 @@
  * command can.
  */
 
+import { createHash, randomUUID } from 'crypto'
+import { createReadStream } from 'fs'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
 // fs/promises throughout: transfers copy whole directory trees, and the sync
@@ -19,7 +21,7 @@ import {
   rm, cp, readdir, lstat, realpath, unlink,
 } from 'fs/promises'
 import { join, dirname, relative, resolve, isAbsolute, posix, sep } from 'path'
-import { tmpdir } from 'os'
+import { homedir, tmpdir } from 'os'
 import type { Tool, ToolCallContext } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
@@ -27,8 +29,10 @@ import type { PodmanService } from '../../services/podman.service'
 import { withIsolatedCompute } from './compute-capabilities'
 import { availableTargets, unavailableTargetMessage, type ComputeCapabilities } from './compute-target'
 import type { ExecutionTarget } from '../../../shared/types/compute.types'
-import { ensureHostWorkspace } from '../../services/host-exec.service'
+import { ensureHostWorkspace, hostWorkspacePath } from '../../services/host-exec.service'
 import { ExternalExecutionService } from '../../services/external-execution.service'
+import type { CopyReport } from '../../services/copy-archive'
+import { registeredEndpoint } from '../../../shared/utils/compute-targets'
 import { skillsRegistryRefusal } from '../../adf/skill-indexer'
 
 const BUILT_IN_ENDPOINTS = ['vfs', 'isolated', 'shared', 'host'] as const
@@ -51,19 +55,13 @@ const inputSchemaFor = <T extends z.ZodType<string>>(endpoint: T) => z.object({
 const InputSchema = inputSchemaFor(z.string())
 type TransferInput = z.infer<typeof InputSchema>
 
-/** Links a copy left out: paths relative to what is copied. A long list is cut, the count is not. */
-interface SkippedLinks { skipped: string[]; skippedCount: number }
-
 /** The part of ExternalExecutionService this tool uses. */
-export interface ExternalCopier {
-  copyTo(target: ExecutionTarget, hostPath: string, relPath: string, opts?: { signal?: AbortSignal; timeoutMs?: number }): Promise<SkippedLinks>
-  copyFrom(target: ExecutionTarget, relPath: string, hostPath: string, opts?: { signal?: AbortSignal; timeoutMs?: number }): Promise<SkippedLinks>
-}
+export type ExternalCopier = Pick<ExternalExecutionService, 'copyTo' | 'copyFrom'>
 
 /** Why a read-only file may be overwritten: authorized code, or a person approved this one file. */
 type ReadOnlyBypass = 'authorized' | 'approved' | null
 
-/** What an approval question named, so what a yes to it covers. */
+/** What an approval covers. */
 interface Covers {
   /** Use of an external target. */
   external: boolean
@@ -71,10 +69,22 @@ interface Covers {
   readOnly: boolean
 }
 const NOTHING: Covers = { external: false, readOnly: false }
-const MAX_REMEMBERED_QUESTIONS = 200
+const EVERYTHING: Covers = { external: true, readOnly: true }
+const MAX_OPEN_QUESTIONS = 200
 
 /** One transfer with its paths normalised. */
 interface Transfer { from: string; to: string; sourcePath: string; destPath: string }
+
+/** What a person was asked, kept for the approved run that may follow. */
+interface Question {
+  transfer: Transfer
+  /** What the target names stood for. */
+  caps: ComputeCapabilities
+  /** What the question named. */
+  covers: Covers
+  /** Of the source, when it was read before the question. */
+  digest?: string
+}
 
 /** On whose authority a transfer runs. Set by the runtime, never from a call's input. */
 interface TransferAuthority {
@@ -82,8 +92,8 @@ interface TransferAuthority {
   owner?: boolean
   /** Authorized code. */
   authorized?: boolean
-  /** A person approved this call. What that covers is in `questions`. */
-  approved?: boolean
+  /** A person approved this call: the question they answered, if it is known. */
+  approved?: string | true
   signal?: AbortSignal
 }
 
@@ -93,19 +103,15 @@ export class FsTransferTool implements Tool {
   readonly category = 'filesystem' as const
 
   private readonly readCapabilities: (loopName?: string) => ComputeCapabilities
-  /**
-   * The last question asked about a transfer, by questionKey. The approval
-   * itself comes back as a bare `_protection_override`, which does not say
-   * whether the person was asked about the target or about the file.
-   */
-  private readonly questions = new Map<string, Covers>()
+  /** By ProtectionDenial.request. Each is used once. A restart forgets them, and then asks again. */
+  private readonly questions = new Map<string, Question>()
 
   /** `capabilities` may be a function: it is then read on every use, so config changes apply live.
    *  It gets the name of the loop that makes the call. */
   constructor(
     private podmanService: PodmanService | null,
     capabilities: ComputeCapabilities | ((loopName?: string) => ComputeCapabilities),
-    private external: ExternalCopier = new ExternalExecutionService() as unknown as ExternalCopier,
+    private external: ExternalCopier = new ExternalExecutionService(),
   ) {
     this.readCapabilities = typeof capabilities === 'function' ? capabilities : () => capabilities
   }
@@ -118,14 +124,14 @@ export class FsTransferTool implements Tool {
 
   private externalNames(): string[] {
     const caps = this.readCapabilities()
-    return availableTargets(caps).filter((name) => externalTarget(name, caps))
+    return usableTargets(caps).filter((name) => externalTarget(name, caps))
   }
 
   async execute(input: unknown, workspace: AdfWorkspace, context?: ToolCallContext): Promise<ToolResult> {
     const { _authorized, _protection_override, ...request } =
-      input as TransferInput & { _authorized?: boolean; _protection_override?: boolean }
+      input as TransferInput & { _authorized?: boolean; _protection_override?: string | boolean }
     return this.transfer(request, workspace, {
-      authorized: _authorized === true, approved: _protection_override === true, signal: context?.signal,
+      authorized: _authorized === true, approved: _protection_override || undefined, signal: context?.signal,
     })
   }
 
@@ -154,17 +160,28 @@ export class FsTransferTool implements Tool {
       if (refusal) return { content: refusal, isError: true }
     }
     const transfer: Transfer = { from, to, sourcePath, destPath }
-    const key = questionKey(transfer, caps, workspace)
-    const covers = authority.approved ? this.questions.get(key) ?? coversUnasked(transfer, caps) : NOTHING
-    const denied = this.externalAccess(transfer, caps, authority, covers, workspace)
-    if (denied) return this.ask(key, denied, transfer, workspace)
+    const approval = this.approval(authority.approved, transfer, caps)
+    let { covers, note } = approval
+    let denied = this.externalAccess(transfer, caps, authority, covers)
+    // An external source is not read before the owner agrees to use it. Any
+    // other source is read first, so that the approval holds for its content only.
+    if (denied && (!denied.protection || externalTarget(from, caps))) {
+      return this.ask(denied, transfer, caps, workspace, { note })
+    }
+    const startedAt = Date.now()
+    const localPaths: Array<[path: string, shown: string]> = [[tmpdir(), '<temp>'], [homedir(), '<home>']]
+    if (from === 'host' || to === 'host') localPaths.unshift([hostWorkspacePath(caps.agentId), '<host workspace>'])
+    const done = (result: ToolResult): ToolResult => {
+      if (authority.owner) logOwnerTransfer(transfer, caps, result, Date.now() - startedAt)
+      return result
+    }
 
     /** Again, right before the first write: a copy takes long enough for the owner to change the setup. */
     const recheck = (): ComputeCapabilities => {
       if (authority.signal?.aborted) throw new Error('Interrupted. Nothing was written.')
       const now = readCaps()
       const reason = this.validateEndpoint(from, now) ?? this.validateEndpoint(to, now)
-        ?? this.externalAccess(transfer, now, authority, covers, workspace)?.content
+        ?? this.externalAccess(transfer, now, authority, covers)?.content
         ?? [from, to].filter((ep) => !sameTarget(externalTarget(ep, caps), externalTarget(ep, now)))
           .map((ep) => `Target '${ep}' was changed.`)[0]
       if (reason) throw new Error(`The compute settings changed during the copy. Nothing was written. ${reason}`)
@@ -173,30 +190,40 @@ export class FsTransferTool implements Tool {
 
     try {
       const tmpDir = await mkdtemp(join(tmpdir(), 'adf-transfer-'))
+      localPaths.unshift([join(tmpDir, 'payload'), '<local copy>'], [tmpDir, '<local copy>'])
       try {
         // Materialize source into tmpDir
-        const links: SkippedLinks = { skipped: [], skippedCount: 0 }
+        const links: CopyReport = { skipped: [], skippedCount: 0 }
         await this.pull(from, sourcePath, tmpDir, workspace, caps, links, authority.signal)
         const payload = await lstat(join(tmpDir, 'payload'))
         if (!payload.isFile() && !payload.isDirectory()) {
-          return { content: `Cannot transfer "${sourcePath}": it is a link or a special file.`, isError: true }
+          return done({ content: `Cannot transfer "${sourcePath}": it is a link or a special file.`, isError: true })
         }
         // The environment made this tree. A link in it would be followed on the
         // runtime's own computer, or by the destination.
         if (from !== 'vfs' && payload.isDirectory()) await removeLinks(join(tmpDir, 'payload'), '', links)
 
+        let digest: string | undefined
+        const stagedDigest = async () => digest ??= await digestOf(join(tmpDir, 'payload'), authority.signal)
+        if (covers !== NOTHING && approval.digest && await stagedDigest() !== approval.digest) {
+          covers = NOTHING
+          note = 'The source changed after the last question.'
+          denied = this.externalAccess(transfer, caps, authority, covers)
+        }
+        if (denied) return this.ask(denied, transfer, caps, workspace, { note, digest: await stagedDigest() })
+
         // Push from tmpDir into destination
         const bypass = authority.authorized ? 'authorized' : covers.readOnly ? 'approved' : null
         const refused = await this.push(to, destPath, tmpDir, workspace, recheck, bypass, links, authority.signal)
         if (refused) {
-          if (authority.owner) return refused
+          if (authority.owner || !refused.protection) return done(refused)
           // The file became read-only after the person was asked about the
           // target: ask again, and name both.
-          const both = refused.protection && this.externalAccess(transfer, caps, authority, NOTHING, workspace)
-          return this.ask(key, both || refused, transfer, workspace)
+          const both = this.externalAccess(transfer, caps, authority, NOTHING)
+          return this.ask(both ?? refused, transfer, caps, workspace, { note, digest: await stagedDigest() })
         }
 
-        return {
+        return done({
           content: JSON.stringify({
             from, to, path: sourcePath, dest_path: destPath,
             ...(links.skippedCount > 0 ? {
@@ -204,17 +231,15 @@ export class FsTransferTool implements Tool {
             } : {}),
           }),
           isError: false,
-        }
+        })
       } catch (err) {
-        throw new Error(await withoutStagingPath(err instanceof Error ? err.message : String(err), tmpDir))
+        // While the folder exists: its real path is replaced too.
+        throw new Error(await withoutLocalPaths(err, localPaths))
       } finally {
         await rm(tmpDir, { recursive: true, force: true })
       }
     } catch (err) {
-      return {
-        content: `fs_transfer error: ${err instanceof Error ? err.message : String(err)}`,
-        isError: true,
-      }
+      return done({ content: `fs_transfer error: ${await withoutLocalPaths(err, localPaths)}`, isError: true })
     }
   }
 
@@ -224,8 +249,7 @@ export class FsTransferTool implements Tool {
 
   private validateEndpoint(ep: string, caps: ComputeCapabilities): string | null {
     if (ep === 'vfs') return null
-    const available = availableTargets(caps)
-    return available.includes(ep) ? null : unavailableTargetMessage(ep, caps, ['vfs', ...available])
+    return availableTargets(caps).includes(ep) ? null : unavailableTargetMessage(ep, caps, ['vfs', ...usableTargets(caps)])
   }
 
   /**
@@ -236,7 +260,7 @@ export class FsTransferTool implements Tool {
    */
   private externalAccess(
     { from, to, sourcePath, destPath }: Transfer,
-    caps: ComputeCapabilities, authority: TransferAuthority, covers: Covers, workspace: AdfWorkspace,
+    caps: ComputeCapabilities, authority: TransferAuthority, covers: Covers,
   ): ToolResult | null {
     const external = [from, to].filter((ep) => externalTarget(ep, caps))
     if (external.length === 0 || authority.owner) return null
@@ -249,33 +273,52 @@ export class FsTransferTool implements Tool {
     }
     if (!restricted || covers.external) return null
 
-    const at = (ep: string, path: string): string => {
-      const target = externalTarget(ep, caps)
-      return JSON.stringify(target ? posix.join(target.workdir, path) : path)
-    }
-    const replaces = replacesReadOnly({ from, to, sourcePath, destPath }, workspace) ? ' and replace that read-only file' : ''
     return {
       content: `fs_transfer needs the owner's approval to use ${names}, because compute_exec is restricted. Nothing was transferred.`,
       isError: true,
       protection: {
         kind: 'config_lock',
-        target: `${from}:${sourcePath} to ${to}:${destPath}`,
+        target: `${machine(to, caps)}: ${fullPath(to, destPath, caps)} from ${machine(from, caps)}: ${fullPath(from, sourcePath, caps)}`,
         level: 'restricted',
-        description: `Copy from ${from} to ${to}: ${at(from, sourcePath)} to ${at(to, destPath)}${replaces}`,
       },
     }
   }
 
-  /** Remember what `denial` asks, for the approved call that may follow. */
-  private ask(key: string, denial: ToolResult, transfer: Transfer, workspace: AdfWorkspace): ToolResult {
+  /** What an approval covers now, and why it covers nothing if it was given for something else. */
+  private approval(
+    approved: TransferAuthority['approved'], transfer: Transfer, caps: ComputeCapabilities,
+  ): { covers: Covers; digest?: string; note?: string } {
+    if (!approved) return { covers: NOTHING }
+    const question = approved === true ? undefined : this.questions.get(approved)
+    if (approved === true || !question) return { covers: NOTHING, note: 'Asked again: the runtime restarted after the last question.' }
+    this.questions.delete(approved)
+    const { from, to, sourcePath, destPath } = transfer
+    if ([from, to].some((ep) => !sameTarget(externalTarget(ep, question.caps), externalTarget(ep, caps)))) {
+      return { covers: NOTHING, note: 'A target changed after the last question.' }
+    }
+    const asked = question.transfer
+    const sameSource = asked.from === from && asked.sourcePath === sourcePath
+    // Arguments the owner edited are what the owner approved.
+    const edited = !sameSource || asked.to !== to || asked.destPath !== destPath
+    return { covers: edited ? EVERYTHING : question.covers, digest: sameSource ? question.digest : undefined }
+  }
+
+  /** Turn a denial into a question to the owner. The approved run brings its `request` back. */
+  private ask(
+    denial: ToolResult, transfer: Transfer, caps: ComputeCapabilities, workspace: AdfWorkspace, { note, digest }: { note?: string; digest?: string },
+  ): ToolResult {
     if (!denial.protection) return denial
-    this.questions.delete(key)
-    this.questions.set(key, {
-      external: denial.protection.kind === 'config_lock',
-      readOnly: replacesReadOnly(transfer, workspace),
-    })
-    if (this.questions.size > MAX_REMEMBERED_QUESTIONS) this.questions.delete(this.questions.keys().next().value!)
-    return denial
+    const readOnly = replacesReadOnly(transfer, workspace)
+    const request = randomUUID()
+    this.questions.set(request, { transfer, caps, covers: { external: denial.protection.kind === 'config_lock', readOnly }, digest })
+    if (this.questions.size > MAX_OPEN_QUESTIONS) this.questions.delete(this.questions.keys().next().value!)
+    const usesExternal = externalTarget(transfer.from, caps) || externalTarget(transfer.to, caps)
+    const description = usesExternal ? describeTransfer(transfer, caps, readOnly) : denial.protection.description
+    return {
+      ...denial,
+      content: [note, denial.content].filter(Boolean).join(' '),
+      protection: { ...denial.protection, description: [note, description].filter(Boolean).join(' '), request },
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -283,7 +326,7 @@ export class FsTransferTool implements Tool {
   // ---------------------------------------------------------------------------
 
   private async pull(
-    ep: string, path: string, tmpDir: string, workspace: AdfWorkspace, caps: ComputeCapabilities, links: SkippedLinks, signal?: AbortSignal,
+    ep: string, path: string, tmpDir: string, workspace: AdfWorkspace, caps: ComputeCapabilities, links: CopyReport, signal?: AbortSignal,
   ): Promise<void> {
     const staging = join(tmpDir, 'payload')
 
@@ -320,7 +363,7 @@ export class FsTransferTool implements Tool {
   /** `recheck` returns the current capabilities, or throws when the transfer is no longer allowed. */
   private async push(
     ep: string, destPath: string, tmpDir: string, workspace: AdfWorkspace, recheck: () => ComputeCapabilities,
-    bypass: ReadOnlyBypass, links: SkippedLinks, signal?: AbortSignal,
+    bypass: ReadOnlyBypass, links: CopyReport, signal?: AbortSignal,
   ): Promise<ToolResult | null> {
     const staging = join(tmpDir, 'payload')
     const isDirectory = (await lstat(staging)).isDirectory()
@@ -421,7 +464,7 @@ export class FsTransferTool implements Tool {
         ...(single ? {
           protection: {
             kind: 'file_protection' as const, target, level: 'read_only' as const,
-            description: `Overwrite "${target}" — file is read-only`,
+            description: `Overwrite ${quoted(target)} — file is read-only`,
           },
         } : {}),
       }
@@ -496,18 +539,54 @@ function externalTarget(ep: string, caps: ComputeCapabilities): ExecutionTarget 
   return Object.hasOwn(caps.externalTargets, ep) ? caps.externalTargets[ep] : undefined
 }
 
-/** The transfer as the person was shown it, including what the target names stand for. */
-function questionKey(t: Transfer, caps: ComputeCapabilities, workspace: AdfWorkspace): string {
-  return JSON.stringify([workspace.getLoopName?.(), t.from, t.to, t.sourcePath, t.destPath, externalTarget(t.from, caps), externalTarget(t.to, caps)])
+/** The targets to offer: with compute_exec disabled, a call that names an external one is always refused. */
+function usableTargets(caps: ComputeCapabilities): string[] {
+  const available = availableTargets(caps)
+  return caps.computeExec?.enabled === false ? available.filter((name) => !externalTarget(name, caps)) : available
 }
 
-/**
- * An approved call this tool asked nothing about: the owner edited its input,
- * the runtime restarted, or a target was changed since. Without an external
- * target the only question there is names the file. With one, ask again.
- */
-function coversUnasked({ from, to }: Transfer, caps: ComputeCapabilities): Covers {
-  return { external: false, readOnly: !externalTarget(from, caps) && !externalTarget(to, caps) }
+const TARGET_KINDS: Record<ExecutionTarget['kind'], string> = {
+  'local-container': 'local container', 'remote-container': 'remote container',
+  'local-server': 'local server', 'remote-server': 'remote server', 'local-vm': 'local VM', 'remote-vm': 'remote VM',
+}
+
+/** The end of a transfer as the owner knows it: never by a name the agent gave it. */
+function machine(ep: string, caps: ComputeCapabilities): string {
+  const target = externalTarget(ep, caps)
+  if (!target) {
+    return { vfs: 'the agent\'s files', isolated: 'the agent\'s private workspace', shared: 'the shared container' }[ep] ?? 'the host workspace'
+  }
+  const id = registeredEndpoint(target.id)
+  const owned = Object.values(caps.externalTargets ?? {}).find((t) => t.id === id) ?? target
+  return `${TARGET_KINDS[owned.kind]} ${quoted(owned.name)}`
+}
+
+function fullPath(ep: string, path: string, caps: ComputeCapabilities): string {
+  const target = externalTarget(ep, caps)
+  return quoted(target ? posix.join(target.workdir, path) : path)
+}
+
+/** What the owner is asked. Everything the agent chose is quoted and comes after "Chosen by the agent". */
+function describeTransfer({ from, to, sourcePath, destPath }: Transfer, caps: ComputeCapabilities, replaces: boolean): string {
+  const names = [from, to].filter((ep) => {
+    const target = externalTarget(ep, caps)
+    return target && registeredEndpoint(target.id) !== target.id
+  }).map((ep) => `, the name ${quoted(ep)} for ${machine(ep, caps)}`)
+  return `Copy from ${machine(from, caps)} to ${machine(to, caps)}${replaces ? ' and replace a read-only file' : ''}. `
+    + `Chosen by the agent: source ${fullPath(from, sourcePath, caps)}, destination ${fullPath(to, destPath, caps)}${names.join('')}.`
+}
+
+/** In quotes, with every character that is invisible or changes the layout written out. */
+function quoted(text: string): string {
+  return JSON.stringify(text).replace(/(?! )[\p{C}\p{Z}]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`)
+}
+
+/** Owner actions on compute go to the runtime's log, as a container rebuild does. */
+function logOwnerTransfer(transfer: Transfer, caps: ComputeCapabilities, result: ToolResult, ms: number): void {
+  if (![transfer.from, transfer.to].some((ep) => ep === 'host' || externalTarget(ep, caps))) return
+  const { from, to, sourcePath, destPath } = transfer
+  console.log(`[Compute] ${result.isError ? 'Failed to copy' : 'Copied'} ${fullPath(from, sourcePath, caps)} from ${machine(from, caps)}`
+    + ` to ${fullPath(to, destPath, caps)} on ${machine(to, caps)} on request, agent ${caps.agentId} (${ms} ms)`)
 }
 
 function replacesReadOnly({ to, destPath }: Transfer, workspace: AdfWorkspace): boolean {
@@ -518,26 +597,41 @@ function sameTarget(a: ExecutionTarget | undefined, b: ExecutionTarget | undefin
   return JSON.stringify(a) === JSON.stringify(b)
 }
 
-/** Errors reach agents, so they do not show where the runtime keeps its temporary copy. */
-async function withoutStagingPath(message: string, tmpDir: string): Promise<string> {
-  // The same folder may also be named by its real path, e.g. without a short 8.3 name.
-  const real = await realpath(tmpDir).catch(() => tmpDir)
-  let shown = message
-  for (const dir of new Set([tmpDir, real])) {
-    for (const base of [join(dir, 'payload'), dir]) {
-      for (const form of [base.replaceAll('\\', '\\\\'), base, base.replaceAll('\\', '/')]) shown = shown.replaceAll(form, '<local copy>')
+/** Errors reach agents, so they do not show paths of the runtime's computer. `places` lists the longest first. */
+async function withoutLocalPaths(err: unknown, places: Array<[path: string, shown: string]>): Promise<string> {
+  let message = err instanceof Error ? err.message : String(err)
+  for (const [path, shown] of places) {
+    if (path.length < 2) continue
+    // The same folder may also be named by its real path, e.g. without a short 8.3 name.
+    for (const dir of new Set([path, await realpath(path).catch(() => path)])) {
+      for (const form of [dir.replaceAll('\\', '\\\\'), dir, dir.replaceAll('\\', '/')]) message = message.replaceAll(form, shown)
     }
   }
-  return shown
+  return message
 }
 
-function addLinks(links: SkippedLinks, more: SkippedLinks): void {
+/** Of the paths, modes and contents of a staged copy. */
+async function digestOf(root: string, signal?: AbortSignal): Promise<string> {
+  const hash = createHash('sha256')
+  const add = async (path: string, name: string): Promise<void> => {
+    if (signal?.aborted) throw new Error('Interrupted. Nothing was written.')
+    const info = await lstat(path)
+    const directory = info.isDirectory()
+    hash.update(JSON.stringify([name, info.mode, directory ? 'folder' : info.size]))
+    if (directory) for (const entry of (await readdir(path)).sort()) await add(join(path, entry), `${name}/${entry}`)
+    else for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer)
+  }
+  await add(root, '')
+  return hash.digest('hex')
+}
+
+function addLinks(links: CopyReport, more: CopyReport): void {
   links.skipped.push(...more.skipped)
   links.skippedCount += more.skippedCount
 }
 
 /** Copy out of the host workspace without its links; adds those it left out to `links`. */
-async function pullHost(root: string, path: string, staging: string, links: SkippedLinks): Promise<void> {
+async function pullHost(root: string, path: string, staging: string, links: CopyReport): Promise<void> {
   const source = await realContainedPath(root, path)
   const top = await lstat(source)
   if (!top.isFile() && !top.isDirectory()) throw new Error(`Cannot transfer "${path}": it is a link or a special file.`)
@@ -553,7 +647,7 @@ async function pullHost(root: string, path: string, staging: string, links: Skip
 }
 
 /** Delete everything under `dir` that is not a regular file or a folder; adds what it removed to `links`. */
-async function removeLinks(dir: string, rel: string, links: SkippedLinks): Promise<void> {
+async function removeLinks(dir: string, rel: string, links: CopyReport): Promise<void> {
   for (const entry of await readdir(dir, { withFileTypes: true })) {
     const path = posix.join(rel, entry.name)
     if (entry.isDirectory()) await removeLinks(join(dir, entry.name), path, links)

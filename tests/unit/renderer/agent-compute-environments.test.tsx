@@ -45,6 +45,7 @@ describe('Existing compute form', () => {
   it('unticks an endpoint together with the directories registered on it', () => {
     const allowed = ['shared', 'lab', 'lab#logs:/logs', 'farm', 'farm#lab:/x']
     expect(withoutEnvironment(allowed, 'lab')).toEqual(['shared', 'farm', 'farm#lab:/x'])
+    expect(withoutEnvironment(['old', 'old#vfs:/data', 'web'], 'old')).toEqual(['web'])
     expect(withoutEnvironment(allowed, 'lab#logs:/logs')).toEqual(['shared', 'lab', 'farm', 'farm#lab:/x'])
   })
 

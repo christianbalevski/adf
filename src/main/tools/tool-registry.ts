@@ -326,11 +326,13 @@ export class ToolRegistry {
     //   _authorized — caller is authorized code; tools may skip protection checks
     //                 (e.g. file protections and protected local tables)
     //   _protection_override — a human approved this exact call; bypasses ONLY
-    //                 data-protection checks (file/meta/config locks)
+    //                 data-protection checks (file/meta/config locks). `true`, or
+    //                 the request the approval is for (ProtectionDenial.request)
     const inputObj = input as Record<string, unknown> | undefined
     const hasFull = inputObj?._full === true
     const hasAuthorized = inputObj?._authorized === true
-    const hasProtectionOverride = inputObj?._protection_override === true
+    const override = inputObj?._protection_override
+    const hasProtectionOverride = override === true || (typeof override === 'string' && override !== '')
     let cleanInput: unknown = input
     if (inputObj && ('_full' in inputObj || '_authorized' in inputObj || '_protection_override' in inputObj)) {
       const { _full: _f, _authorized: _a, _protection_override: _p, ...rest } = inputObj
@@ -357,7 +359,7 @@ export class ToolRegistry {
         ...(parseResult.data as Record<string, unknown>),
         ...(hasFull ? { _full: true } : {}),
         ...(hasAuthorized ? { _authorized: true } : {}),
-        ...(hasProtectionOverride ? { _protection_override: true } : {})
+        ...(hasProtectionOverride ? { _protection_override: override } : {})
       }
     }
 
