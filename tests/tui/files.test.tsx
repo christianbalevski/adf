@@ -248,12 +248,17 @@ describe('files view', () => {
     await waitFor(tui, 'mind.md')
     const lists = () => fixture.requests.filter(r => /^GET \/agents\/[^/]+\/files$/.test(r)).length
     const before = lists()
+    const start = Date.now()
     for (let i = 0; i < 10; i++) {
       mock.emit({ event_type: 'file.written', agent_id: AGENT_1_ID, payload: { path: `notes/n${i}.md`, bytes: 1 } })
       await new Promise(r => setTimeout(r, 15))
     }
+    // On a slow machine the burst outlasts the reload window; each further window may add one reload.
+    const extraWindows = Math.floor((Date.now() - start) / LIVE_RELOAD_MS)
     await new Promise(r => setTimeout(r, LIVE_RELOAD_MS + 150))
-    expect(lists() - before).toBe(2)
+    const reloads = lists() - before
+    expect(reloads).toBeGreaterThanOrEqual(2)
+    expect(reloads).toBeLessThanOrEqual(2 + extraWindows)
   })
 
   it('shows inbox, outbox and meta as read-only tabs', async () => {
