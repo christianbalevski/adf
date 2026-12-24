@@ -15,18 +15,19 @@ export async function appendOwnerMessageUnderLease(
   leases: AgentLeaseRegistry | null,
   filePath: string,
   text: string,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<{ ok: true; seq: number } | { ok: false; error: string }> {
   const releaseProbe = leases?.addHostedPathsProbe(() => [filePath])
   try {
     const lease = await leases?.acquire(filePath)
     if (lease && !lease.ok) return { ok: false, error: lease.message }
     const workspace = AdfWorkspace.open(filePath)
+    let seq: number
     try {
-      workspace.appendToLoop('user', [{ type: 'text', text }])
+      seq = workspace.appendToLoop('user', [{ type: 'text', text }])
     } finally {
       workspace.close()
     }
-    return { ok: true }
+    return { ok: true, seq }
   } finally {
     if (releaseProbe) {
       releaseProbe()

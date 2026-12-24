@@ -151,6 +151,12 @@ describe('live entries carry the same adf_loop seq as hydrated ones', () => {
     expect(call.metadata?.tool_id).toBe('call-1')
   })
 
+  it('does not show an owner message twice when the chat read already returned its row', () => {
+    const log = parseLoopToDisplay(LOOP_ROWS.slice(0, 1)) as AgentLogEntry[]
+    useAgentStore.getState().setLog(log)
+    expect(playLive(LIVE_EVENTS.slice(0, 1))).toEqual(log)
+  })
+
   it('does not renumber an entry that was already stamped', () => {
     const handle = createAgentEventHandler()
     handle({ type: 'text_delta', timestamp: 1, payload: { delta: 'hi' } })

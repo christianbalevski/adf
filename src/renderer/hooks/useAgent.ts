@@ -196,6 +196,8 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
         }
         // Skip for manual_invoke — the UI already added it optimistically in handleSubmit
         if (payload.triggerType === 'chat') {
+          // A chat read between the row's write and this event has it already.
+          if (rowShown(payload, loop)) break
           // Owner chat that arrived from OUTSIDE the chat panel (fleet
           // command bar) — no optimistic echo happened, so render the
           // user's own words as a user bubble, not a trigger chip.

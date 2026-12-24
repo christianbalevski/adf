@@ -57,7 +57,7 @@ describe('appendOwnerMessageUnderLease', () => {
       return original.apply(this, args)
     })
     const result = await appendOwnerMessageUnderLease(own, filePath, 'hello')
-    expect(result).toEqual({ ok: true })
+    expect(result).toEqual({ ok: true, seq: loop().at(-1)!.seq })
     expect(heldDuringAppend).toEqual([1])
     expect(loop().at(-1)).toMatchObject({ role: 'user', content_json: [{ type: 'text', text: 'hello' }] })
     expect(own.heldPaths()).toEqual([])

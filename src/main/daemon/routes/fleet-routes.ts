@@ -24,7 +24,7 @@ import { existsSync } from 'fs'
 import type { FastifyInstance } from 'fastify'
 import { appendOwnerMessageUnderLease } from '../../runtime/owner-message-append'
 import { RuntimeGate } from '../../runtime/runtime-gate'
-import type { RuntimeService } from '../../runtime/runtime-service'
+import type { RuntimeAgentEvent, RuntimeService } from '../../runtime/runtime-service'
 import { mergeAdapterStates } from '../../services/adapter-status'
 import { getFleetBurnService } from '../../services/fleet-burn.service'
 import { killAllHostExecs } from '../../services/host-exec.service'
@@ -212,6 +212,16 @@ export function registerFleetRoutes(server: FastifyInstance, ctx: DaemonRouteCon
         if (!appended.ok) {
           failed.push({ filePath, error: appended.error })
           continue
+        }
+        // No executor announces this row: a client that has the file open
+        // shows it from this event, as it would a running agent's chat.
+        const open = runtime.getAgentWorkspaceByPath(filePath)
+        if (open) {
+          runtime.emit('agent-event', {
+            agentId: open.agentId,
+            filePath: open.filePath,
+            event: { type: 'trigger_message', payload: { content, triggerType: 'chat', seq: appended.seq }, timestamp: Date.now() },
+          } satisfies RuntimeAgentEvent)
         }
         delivered.push(filePath)
       } catch (error) {
