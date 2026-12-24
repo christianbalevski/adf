@@ -48,6 +48,10 @@ let fire: (event: string) => boolean
 let refusal: string | null
 /** Main's sentence when it saves, but the running agent keeps its old model. */
 let notInEffect: string | undefined
+/** Main answers a save made meanwhile only after this. */
+let held: Promise<void> | undefined
+/** Saves main was asked for, answered or not. */
+let asked: number
 let writes: Array<[string | null, AgentConfig]>
 let uploads: Array<[string | null, string]>
 /** New files that would replace one with the same name. */
@@ -77,6 +81,8 @@ beforeEach(async () => {
   stored = config
   refusal = null
   notInEffect = undefined
+  held = undefined
+  asked = 0
   /** What main has open: a write names no agent. */
   let open: string | null = A
   fire = stubPanelWindow({
@@ -88,7 +94,9 @@ beforeEach(async () => {
     // As the daemon: a stopped agent's file is closed at once, and a save over an older revision is refused.
     setAgentConfig: async (next: AgentConfig, opts?: { baseRevision?: number }) => {
       const at = open
-      await new Promise((r) => setTimeout(r, 10))
+      const sentence = notInEffect
+      asked++
+      await Promise.all([held, new Promise((r) => setTimeout(r, 10))])
       if (!at || open !== at) return { success: false, error: 'No file open' }
       writes.push([at, next])
       if (refusal) return { success: false, error: refusal }
@@ -98,7 +106,7 @@ beforeEach(async () => {
         return { success: false, conflict: { config: open === at ? stored : null, revision: now, writer: null } }
       }
       stored = next
-      return { success: true, revision: ++revision, notInEffect }
+      return { success: true, revision: ++revision, notInEffect: sentence }
     },
     uploadFile: async (path: string, data: Uint8Array, _type: unknown, options?: { unique?: boolean }) => { const at = open; await new Promise((r) => setTimeout(r, 10)); uploads.push([at, path]); if (data.length === 0 && !options?.unique) overwrites.push(path); return { success: true } },
     getInternalFiles: async () => ({ files: [] }), listLocalTables: async () => ({ tables: [] }), getTimers: async () => ({ timers: [] }),
@@ -286,6 +294,25 @@ describe('a save that is not in effect', () => {
     await type(allowlist(), 'other.example:3')
     useAppStore.getState().toggleRightPanel()
     await vi.waitFor(() => expect(writes).toHaveLength(2), 3000)
+    await settle()
+    expect(notices()).toEqual([])
+  })
+
+  it.each(['before', 'after'])('is not said when Config is left %s the answer, with a newer save under way', async (when) => {
+    let answerFirst = () => {}, answerSecond = () => {}
+    held = new Promise((r) => { answerFirst = r })
+    await (allowlist().props.onBlur as (e: unknown) => unknown)({ target: { value: 'typed.example:2' } })
+    await vi.waitFor(() => expect(asked).toBe(1), 3000)
+    held = new Promise((r) => { answerSecond = r })
+    notInEffect = undefined
+    await type(allowlist(), 'other.example:3')
+    await (allowlist().props.onBlur as (e: unknown) => unknown)({ target: { value: 'other.example:3' } })
+    await vi.waitFor(() => expect(asked).toBe(2), 3000)
+    if (when === 'after') { answerFirst(); await vi.waitFor(() => expect(writes).toHaveLength(1), 3000); await settle() }
+    useAppStore.getState().toggleRightPanel()
+    answerFirst()
+    answerSecond()
+    await vi.waitFor(() => expect(stored.stream_bind?.tcp_allowlist).toEqual([{ host: 'other.example', port: 3 }]), 3000)
     await settle()
     expect(notices()).toEqual([])
   })

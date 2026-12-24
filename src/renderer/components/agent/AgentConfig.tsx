@@ -1103,15 +1103,17 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
           // a save: take its revision. Treating it as refused left the panel
           // on a stale base, so Retry was refused the same way forever.
           const refused = !res?.conflict && res?.success === false
-          if (outcome.notInEffect && leftRef.current) reportFailure(agent, outcome.notInEffect)
+          // A newer write speaks for itself: an older answer changes neither the line nor what is said on leaving.
+          const latest = seq === saveSeqRef.current
+          if (outcome.notInEffect && latest && leftRef.current) reportFailure(agent, outcome.notInEffect)
           if (!refused && isOpen(openDocument)) {
             if (outcome.revision !== undefined) useAgentStore.getState().setConfigRevision(outcome.revision)
             // A later edit saved over the current config: an older notice no longer applies.
             setConfigConflict(null)
             lastSavedSeqRef.current = Math.max(lastSavedSeqRef.current, seq)
-            failedSaveRef.current = null
-            // Still "Saving…" while a later edit waits for its own write; an older answer arriving late says nothing.
-            if (!pendingSaveRef.current && seq === lastSavedSeqRef.current) showSave(outcome)
+            if (latest) failedSaveRef.current = null
+            // Still "Saving…" while a later edit waits for its own write.
+            if (latest && !pendingSaveRef.current) showSave(outcome)
           }
           if (refused) failSave(res)
         })
