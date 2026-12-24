@@ -280,6 +280,16 @@ describe('a save that is not in effect', () => {
     expect(notices()).toEqual([`a: ${SENTENCE}`])
   })
 
+  it('is not said when an edit made just before leaving puts it right', async () => {
+    await shown()
+    notInEffect = undefined
+    await type(allowlist(), 'other.example:3')
+    useAppStore.getState().toggleRightPanel()
+    await vi.waitFor(() => expect(writes).toHaveLength(2), 3000)
+    await settle()
+    expect(notices()).toEqual([])
+  })
+
   it.each<[string, () => unknown]>([
     ['another panel', () => useAppStore.getState().setRightPanel('inbox')],
     ['another agent', () => file.openFile(B)],

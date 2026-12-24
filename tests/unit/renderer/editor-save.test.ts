@@ -219,7 +219,7 @@ describe('writes outside the editors', () => {
     api.getAgentConfigWithRevision = vi.fn(async () => ({ config: { name: 'agent-1' }, revision: 1 }))
     api.setAgentConfig = vi.fn(async () => ({ success: true, revision: 2, notInEffect: 'Saved, but requests still go to model-old.' }))
     expect(await changeAgentConfig<{ name: string }>((c) => ({ ...c, name: 'agent-2' }))).toEqual({ name: 'agent-2' })
-    expect(useFailureNoticesStore.getState().notices.map((n) => n.text)).toEqual(['Saved, but requests still go to model-old.'])
+    expect(useFailureNoticesStore.getState().notices.map((n) => n.text)).toEqual(['agent-1: Saved, but requests still go to model-old.'])
   })
 
   it('skills-state.json: written over the revision read; a refusal merges again on their version', async () => {

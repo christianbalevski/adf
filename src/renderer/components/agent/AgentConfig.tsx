@@ -230,14 +230,13 @@ import { cleanText, shownText } from '../../../shared/utils/review-text'
 import { EndpointField, HiddenTextNote, ServerCommand, shownEndpoint } from './config-file-text'
 import { readStreamBindings } from '../../../shared/utils/host-stream-bindings'
 import { commaList, CommaSepInput, NumberInput, SavedTextField } from './saved-text-field'
-import { reportFailure } from '../../stores/failure-notices.store'
+import { failureReason, reportFailure } from '../../stores/failure-notices.store'
 import { useMcpRegistryStore } from '../../stores/mcp-registry.store'
 import { OpenAgentRuntimeProvider } from '../settings/settings-runtime'
 import { AgentProvidersList, AppKeyNotice, ModelIdField, ProviderOptions, runtimeDefaultLabel } from './AgentProviders'
 import { useRuntime } from '../../stores/runtimes.store'
 import { runtimeWebsiteUrl } from '../../utils/runtime-website-link'
 import { openApi, openSliceRuntime, useOpenRuntime } from '../../utils/runtime-api'
-import { failureReason } from '../../stores/failure-notices.store'
 
 // The config caches, one set per runtime (utils/config-caches.ts). Re-exported: SettingsPage busts them.
 import { cachesOf, invalidateConfigCaches } from '../../utils/config-caches'
@@ -814,7 +813,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
   const setConfigConflict = useAgentStore((s) => s.setConfigConflict)
   /** Header save line. A refused save keeps the draft and offers Retry. */
   const [saveStatus, setSaveStatus] = useState<ConfigSaveStatus>({ kind: 'idle' })
-  /** Why the last save is not in effect. Said in a notice when the form is left. */
+  /** Why the last save is not in effect, until the next one starts. Said in a notice when the form is left. */
   const notInEffectRef = useRef<string | undefined>(undefined)
   // It is about this run: the next start builds the saved model.
   if (!agentRunning && saveStatus.kind === 'saved' && saveStatus.notInEffect) {
@@ -1071,6 +1070,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
       // On failure the draft stays and the header says "Not saved" (Retry,
       // Discard), so the edit is neither lost nor passed off as saved.
       const seq = ++saveSeqRef.current
+      notInEffectRef.current = undefined
       if (isAgentSwitching()) { failSave('Another agent is being opened.'); return }
       writeRef.current = Promise.resolve(openApi()?.setAgentConfig(updated, baseRevision !== undefined ? { baseRevision } : undefined))
         .then((res) => {
