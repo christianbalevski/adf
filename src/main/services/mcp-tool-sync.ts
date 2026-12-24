@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util'
 import type { AgentConfig, McpServerConfig, McpToolInfo, ToolDeclaration } from '../../shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
-import { pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
+import { mcpToolServer, pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
 import { McpTool } from '../tools/mcp-tool'
 import type { ToolRegistry } from '../tools/tool-registry'
 import type { McpClientManager } from './mcp-client-manager'
@@ -179,7 +179,7 @@ export function syncDiscoveredMcpTools(
   manager: McpClientManager
 ): boolean {
   const restrictNew = config.mcp?.new_tools_restricted !== false
-  const toolPrefix = `mcp_${serverCfg.name}_`
+  const servers = [serverCfg, ...(config.mcp?.servers ?? [])]
   const discoveredNames = new Set<string>()
   // Match findIndex semantics for duplicates: the first declaration owns
   // the approval decision. Also index new entries in this discovery batch.
@@ -215,7 +215,7 @@ export function syncDiscoveredMcpTools(
 
   for (let i = 0; i < config.tools.length; i++) {
     const declaration = config.tools[i]
-    if (!declaration.name.startsWith(toolPrefix)) continue
+    if (mcpToolServer(declaration.name, servers) !== serverCfg.name) continue
     if (discoveredNames.has(declaration.name)) continue
     if (declaration.mcp_tool_status === 'removed' && !declaration.enabled && !declaration.visible) continue
     config.tools[i] = {

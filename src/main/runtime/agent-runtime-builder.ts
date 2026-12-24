@@ -49,8 +49,9 @@ import { containerLinkedFileReader } from '../services/mcp-linked-files'
 import { shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, type ComputeSettings } from '../services/container-routing'
 import { resolveContainerCommand } from '../services/container-command-resolver'
 import { syncDiscoveredMcpTools, resyncServerTools, planMcpReconcile, isRoutableMcpServer } from '../services/mcp-tool-sync'
+import { McpTool } from '../tools/mcp-tool'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
-import { oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
+import { mcpToolServer, oauthClientOpts, ownerClientFile, ownerClientResolver, pinServerConfigToRegistration, registrationAppEnv, type McpHttpOAuthClientOpts } from '../../shared/utils/mcp-config'
 import { ChannelAdapterManager, createUnavailableAdapter } from '../services/channel-adapter-manager'
 import type { AdapterRegistration, ChannelAdapter, CreateAdapterFn } from '../../shared/types/channel-adapter.types'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations, withBuiltInAdapterRegistrations } from '../../shared/constants/adapter-registry'
@@ -656,6 +657,13 @@ export class AgentRuntimeBuilder {
     }
     const lifecycle = new AbortController()
     const { signal } = lifecycle
+    // Connects in progress by server, also before the manager holds it (uv,
+    // sign-in, container). An edit, removal or uninstall ends them.
+    const connecting = new Map<string, Set<AbortController>>()
+    const cancelConnects = (name: string) => {
+      cancelInitial(name)
+      for (const attempt of connecting.get(name) ?? []) attempt.abort()
+    }
     const stopped: McpConnectOutcome = { toolsDiscovered: 0, error: 'Agent stopped before MCP connection completed' }
     // Interactive sign-ins in flight, aborted at teardown; one per server.
     const signIns = new Set<AbortController>()
@@ -700,10 +708,39 @@ export class AgentRuntimeBuilder {
       connectOpts: McpConnectOpts,
       initial?: AbortController,
     ): Promise<McpConnectOutcome> => {
+      const attempt = new AbortController()
+      const running = connecting.get(serverName) ?? new Set<AbortController>()
+      connecting.set(serverName, running.add(attempt))
+      const replaced = (): McpConnectOutcome | null => attempt.signal.aborted && !lifecycle.signal.aborted
+        ? { toolsDiscovered: 0, error: `"${serverName}" was edited or removed before it connected` }
+        : null
+      try {
+        const outcome = await attemptConnect(freshConfig, serverName, reason, connectOpts, attempt, initial)
+        return replaced() ?? outcome
+      } catch (err) {
+        const outcome = replaced()
+        if (outcome) return outcome
+        throw err
+      } finally {
+        running.delete(attempt)
+        if (!running.size && connecting.get(serverName) === running) connecting.delete(serverName)
+      }
+    }
+    const attemptConnect = async (
+      freshConfig: AgentConfig,
+      serverName: string,
+      reason: string,
+      connectOpts: McpConnectOpts,
+      attempt: AbortController,
+      initial?: AbortController,
+    ): Promise<McpConnectOutcome> => {
       // A restart or unlock supersedes queued work and preflight too, before
       // there is a transport in the manager for disconnect() to cancel.
       if (!initial) cancelInitial(serverName)
-      const signal = initial ? AbortSignal.any([initial.signal, lifecycle.signal]) : lifecycle.signal
+      // A sign-in is for the server and URL, not for one version of the entry:
+      // an edit does not end it, and the connect that follows joins it.
+      const signInSignal = initial ? AbortSignal.any([initial.signal, lifecycle.signal]) : lifecycle.signal
+      const signal = AbortSignal.any([signInSignal, attempt.signal])
       if (signal.aborted) return stopped
       const serverCfg = freshConfig.mcp?.servers?.find(s => s.name === serverName)
       if (!serverCfg) throw new Error(`Server "${serverName}" not found.`)
@@ -759,7 +796,7 @@ export class AgentRuntimeBuilder {
             signIns,
             inFlight: signInsByServer,
             restoreState: connectOpts.outsideTurn === true,
-            signal,
+            signal: signInSignal,
           })
         }
       } else if (this.podmanService && willContainerize) {
@@ -889,18 +926,46 @@ export class AgentRuntimeBuilder {
     }
 
     // --- Live MCP reconcile ----------------------------------------------------
-    // Without restarting the agent: connect each server with no record or
-    // whose record differs (an edit; the connect disconnects the old one),
-    // disconnect each record whose server left the config.
-    const reconcileOnce = async (): Promise<void> => {
-      if (signal.aborted) return
-      // The config now, so two quick edits end on the second.
-      const nextConfig = workspace.getAgentConfig()
-      const { connect, remove: removed } = planMcpReconcile(nextConfig, lastAttempted, this.getMcpRegistrations())
-      for (const name of removed) cancelInitial(name)
-      for (const serverCfg of connect) {
-        if (signal.aborted) return
+    // Without restarting the agent. First, at each save: end every server that
+    // left the config or whose entry changed. This does not wait for another
+    // server's slow connect, nor depend on whether the new entry can start.
+    // Then, one at a time: connect each server with no record.
+    const closing = new Map<string, Promise<void>>()
+    const endChanged = (config: AgentConfig): McpServerConfig[] => {
+      const { connect, remove } = planMcpReconcile(config, lastAttempted, this.getMcpRegistrations())
+      const edited = connect.map(s => s.name).filter(name => lastAttempted.has(name))
+      for (const name of [...remove, ...edited]) {
+        cancelConnects(name)
+        // The connect below goes by the record, also when a later save restores the old entry.
+        lastAttempted.delete(name)
+        deferredSignIns.delete(name)
+        // A removed server's tools stop reaching the model. An edited one keeps
+        // them: a call meanwhile says why the server is not connected.
+        if (remove.includes(name)) {
+          for (const tool of registry.getAll()) {
+            if (tool instanceof McpTool && tool.getServerName() === name) registry.unregister(tool.name)
+          }
+        }
+        const closed = Promise.all([closing.get(name), manager.disconnect(name)]).then(
+          () => { console.log(`[AgentRuntimeBuilder][MCP] Reconcile: disconnected "${name}" (${remove.includes(name) ? 'removed from' : 'edited in'} config)`) },
+          (err) => { console.warn(`[AgentRuntimeBuilder][MCP] Reconcile: disconnect failed for "${name}":`, err instanceof Error ? err.message : err) },
+        ).finally(() => { if (closing.get(name) === closed) closing.delete(name) })
+        closing.set(name, closed)
+      }
+      return connect
+    }
+    const connectChanged = async (): Promise<void> => {
+      while (!signal.aborted) {
+        // The config now, before each connect: a server edited or removed during the previous one is up to date.
+        const nextConfig = workspace.getAgentConfig()
+        const [serverCfg] = endChanged(nextConfig)
+        if (!serverCfg) return
         const name = serverCfg.name
+        const old = closing.get(name)
+        if (old) {
+          await old
+          continue
+        }
         try {
           // Interactive only while a turn runs (the agent's own
           // sys_update_config). A daemon config write to an idle or off agent
@@ -926,25 +991,13 @@ export class AgentRuntimeBuilder {
           if (!(err instanceof ComputeUnavailableError)) manager.markFailed(serverCfg, message)
         }
       }
-
-      for (const name of removed) {
-        if (signal.aborted) return
-        try {
-          await manager.disconnect(name)
-        } catch (err) {
-          console.warn(`[AgentRuntimeBuilder][MCP] Reconcile: disconnect failed for "${name}":`, err instanceof Error ? err.message : err)
-        }
-        deferredSignIns.delete(name)
-        // The removed server's tools stop reaching the model.
-        const toolPrefix = `mcp_${name}_`
-        for (const tool of registry.getAll()) {
-          if (tool.name.startsWith(toolPrefix)) registry.unregister(tool.name)
-        }
-        console.log(`[AgentRuntimeBuilder][MCP] Reconcile: disconnected "${name}" (removed from config)`)
-      }
     }
     const reconcileQueue = serialQueue()
-    const reconcile = (): Promise<void> => reconcileQueue.run(reconcileOnce)
+    const reconcile = async (): Promise<void> => {
+      if (signal.aborted) return
+      endChanged(workspace.getAgentConfig())
+      await Promise.all([...closing.values(), reconcileQueue.run(connectChanged)])
+    }
 
     const connectCurrent = (serverName: string, reason: string, opts: McpConnectOpts): Promise<McpConnectOutcome> =>
       signal.aborted ? Promise.resolve(stopped) : connectOneServer(workspace.getAgentConfig(), serverName, reason, opts)
@@ -1069,7 +1122,7 @@ export class AgentRuntimeBuilder {
       return connectCurrent(serverName, 'Agent reconnect', { interactive: true })
     }))
     registry.register(new McpUninstallTool((serverName) => {
-      cancelInitial(serverName)
+      cancelConnects(serverName)
       lastAttempted.delete(serverName)
       manager.disconnect(serverName).catch(() => {})
     }))
@@ -1086,7 +1139,7 @@ export class AgentRuntimeBuilder {
       const disabled = new Set<string>()
       for (const declaration of config.tools) {
         if (!declaration.name.startsWith('mcp_')) continue
-        const serverName = config.mcp.servers.find(server => declaration.name.startsWith(`mcp_${server.name}_`))?.name
+        const serverName = mcpToolServer(declaration.name, config.mcp.servers)
         if (serverName && !attempted.has(serverName) && declaration.enabled) {
           declaration.enabled = false
           disabled.add(declaration.name)

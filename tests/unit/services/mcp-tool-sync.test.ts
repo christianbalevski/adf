@@ -29,6 +29,17 @@ function configWithTools(tools: AgentConfig['tools']): AgentConfig {
 }
 
 describe('syncDiscoveredMcpTools', () => {
+  it('leaves the tools of a server whose name starts the same', () => {
+    const other = { name: 'mcp_git_hub_search', enabled: true, visible: true, restricted: false }
+    const own = { name: 'mcp_git_gone', enabled: true, visible: true, restricted: false }
+    const config = configWithTools([{ ...other }, { ...own }])
+    const git: McpServerConfig = { name: 'git', transport: 'stdio' }
+    config.mcp = { servers: [git, { name: 'git_hub', transport: 'stdio' }] }
+    syncDiscoveredMcpTools(config, git, [], new ToolRegistry(), {} as McpClientManager)
+    expect(config.tools[0]).toEqual(other)
+    expect(config.tools[1]).toMatchObject({ name: 'mcp_git_gone', enabled: false, mcp_tool_status: 'removed' })
+  })
+
   it('adds new MCP tools enabled, visible, and HIL-gated', () => {
     const config = configWithTools([])
     const server: McpServerConfig = { name: 'docs', transport: 'stdio' }

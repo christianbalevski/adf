@@ -10,6 +10,7 @@ import { zodToJsonSchema } from 'zod-to-json-schema'
 import type { Tool } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
+import { mcpToolServer } from '../../../shared/utils/mcp-config'
 
 const InputSchema = z.object({
   name: z.string().describe('Name of the MCP server to uninstall'),
@@ -37,13 +38,13 @@ export class McpUninstallTool implements Tool {
       return { content: JSON.stringify({ success: false, error: `Server "${serverName}" not found.` }), isError: true }
     }
 
+    // Remove associated tool declarations (mcp_{serverName}_*), not those of a
+    // server whose longer name starts the same
+    config.tools = config.tools.filter((t) => mcpToolServer(t.name, servers) !== serverName)
+
     // Remove server
     servers.splice(idx, 1)
     if (config.mcp) config.mcp.servers = servers
-
-    // Remove associated tool declarations (mcp_{serverName}_*)
-    const toolPrefix = `mcp_${serverName}_`
-    config.tools = config.tools.filter((t) => !t.name.startsWith(toolPrefix))
 
     // Save
     workspace.setAgentConfig(config)
