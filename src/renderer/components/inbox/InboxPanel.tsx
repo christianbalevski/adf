@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useEffect, useRef, useState, memo } from 'react'
+import { useCallback, useEffect, useRef, useState, memo } from 'react'
 import { useVirtualizer, type VirtualItem } from '@tanstack/react-virtual'
 import { Dialog } from '../common/Dialog'
 import { useAgentStore } from '../../stores/agent.store'
@@ -12,6 +12,8 @@ import type { InboxMessage, RendererOutboxMessage } from '../../../shared/types/
 type StatusFilter = 'all' | 'unread' | 'read' | 'archived' | 'outbox'
 
 const PAGE = 100
+/** Each search reads the whole mailbox: it runs when typing pauses. */
+const SEARCH_DEBOUNCE_MS = 200
 type Message = InboxMessage | RendererOutboxMessage
 
 /** `visible` is false in a closed phone drawer, which keeps its panel mounted. */
@@ -50,6 +52,7 @@ function AgentMailbox({ visible }: { visible: boolean }) {
     return () => {
       latest++
       unsubscribe?.()
+      clearTimeout(searchTimer.current)
     }
   }, [])
 
@@ -57,7 +60,15 @@ function AgentMailbox({ visible }: { visible: boolean }) {
   const [filter, setFilter] = useDockPanelState<StatusFilter>('inbox', 'filter', 'all')
   const [search, setSearch] = useDockPanelState('inbox', 'search', '')
   const inboxMode = useAgentStore((s) => s.config?.messaging?.inbox_mode === true)
-  const term = useDeferredValue(search.trim())
+  const [term, setTerm] = useState(search.trim())
+  const searchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const changeSearch = (value: string) => {
+    setSearch(value)
+    clearTimeout(searchTimer.current)
+    const next = value.trim()
+    if (next) searchTimer.current = setTimeout(() => setTerm(next), SEARCH_DEBOUNCE_MS)
+    else setTerm('')
+  }
   // Messages that arrive while hidden are read once, when the panel shows again.
   const shownRevisions = useRef(revisions)
   if (visible) shownRevisions.current = revisions
@@ -95,8 +106,8 @@ function AgentMailbox({ visible }: { visible: boolean }) {
       <div className="shrink-0 px-3 py-2 space-y-1.5 border-b border-neutral-200 dark:border-neutral-700">
         <input
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Escape') setSearch('') }}
+          onChange={(e) => changeSearch(e.target.value)}
+          onKeyDown={(e) => { if (e.key === 'Escape') changeSearch('') }}
           placeholder="Search…"
           aria-label="Search messages"
           className="w-full h-6 text-xs px-2 border border-neutral-200 dark:border-neutral-700 rounded bg-white dark:bg-neutral-900 text-neutral-800 dark:text-neutral-200 placeholder:text-[var(--adf-ui-text-subtle)] outline-none focus:border-blue-400 min-w-0"

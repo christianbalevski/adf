@@ -170,6 +170,33 @@ describe('InboxPanel', () => {
     await vi.waitFor(() => expect(ui!.text()).toContain('missing found'))
   })
 
+  it('reads once for a word typed quickly, and at once when the box is emptied', async () => {
+    ui = mount(<InboxPanel />)
+    await vi.waitFor(() => expect(queries).toHaveLength(1))
+    const input = () => ui!.find(n => n.type === 'input')[0]
+    const type = (value: string) => (input().props.onChange as (e: { target: { value: string } }) => void)({ target: { value } })
+    queries = []
+    for (const value of ['b', 'bo', 'bod', 'body']) {
+      type(value)
+      await settle()
+      expect(input().props.value).toBe(value)
+    }
+    expect(queries).toEqual([])
+    await vi.waitFor(() => expect(queries.length).toBeGreaterThan(0))
+    expect(queries.map(q => q.search)).toEqual(['body'])
+
+    queries = []
+    type('')
+    await settle()
+    expect(queries.map(q => q.search)).toEqual([undefined])
+    // Emptied before the pause: the search never runs.
+    type('missing')
+    ;(input().props.onKeyDown as (e: { key: string }) => void)({ key: 'Escape' })
+    await new Promise(r => setTimeout(r, 260))
+    expect(input().props.value).toBe('')
+    expect(queries).toHaveLength(1)
+  })
+
   it('returns directly to the first search page when a deep page disappears', async () => {
     ui = mount(<InboxPanel />)
     await settle()

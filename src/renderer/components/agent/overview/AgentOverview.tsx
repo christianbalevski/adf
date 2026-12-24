@@ -108,6 +108,7 @@ import { openApi, openAgentKey, useOpenAgentKey } from '../../../utils/runtime-a
 import { captureAgentView, isCurrentAgentView } from '../../../utils/agent-view'
 import { useGateFacts, useTimerContext } from '../../../hooks/useTimerContext'
 import { startForegroundAgent } from '../../../utils/start-agent'
+import { openConfigSection } from '../../../utils/open-config-section'
 import { Button } from '../../ui'
 
 const ORBITAL_SIZE = 64
@@ -257,16 +258,8 @@ function useLevelUpPulse(did: string | undefined, level: number | undefined): bo
 /** Open the agent config sub-tab (or identity / timers) where a factor is set. */
 function openConfigFor(configPath: string): void {
   const target = configTargetFor(configPath)
-  const app = useAppStore.getState()
-  app.expandRightPanelToTab('agent', target.subTab)
-  if (!target.section) return
-  const section = target.section
-  app.setPendingConfigSection(section)
-  // Drop a request no Section picked up (config not loaded, section absent),
-  // so it cannot fire later when the user opens Config by hand.
-  setTimeout(() => {
-    if (useAppStore.getState().pendingConfigSection === section) useAppStore.getState().setPendingConfigSection(null)
-  }, 2000)
+  if (target.section) openConfigSection(target.section)
+  else useAppStore.getState().expandRightPanelToTab('agent', target.subTab)
 }
 
 // =============================================================================
