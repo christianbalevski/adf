@@ -29,7 +29,8 @@
 //   epoch, gets `stream.gap` too. One frame over MAX_FRAME_CHARS is not kept:
 //   the session that would get it sees `stream.gap` reason `oversized`.
 // - A session expires CLIENT_SESSION_EXPIRY_MS after its stream disconnects
-//   (or after creation, if it never connects). Expiry releases its documents
+//   (or after creation, if it never connects). Opening a document stops that
+//   clock and starts it again at the end. Expiry releases its documents
 //   through the ClientDocumentHost and tells onSessionEnded listeners. An
 //   expired `exitDaemonWhenClosed` session stops a Studio-started daemon when
 //   no other session is open; otherwise the shutdown waits for the last
@@ -777,7 +778,16 @@ export class ClientSessionRegistry {
   async holdDocument(sessionId: string, request: ClientDocumentHoldRequest): Promise<ClientHeldDocument> {
     const session = this.require(sessionId)
     if (!this.documentHost) throw new ClientSessionError('Open documents are not available on this daemon.', 405, 'not_supported')
-    const held = await this.documentHost.hold(session.id, request)
+    // A session without a stream (one CLI command) is in use while its file
+    // opens: a slow open must not leave it no time for the request that follows.
+    if (session.expiryTimer) clearTimeout(session.expiryTimer)
+    session.expiryTimer = null
+    let held: ClientHeldDocument
+    try {
+      held = await this.documentHost.hold(session.id, request)
+    } finally {
+      if (this.sessions.get(session.id) === session && !session.connection) this.armExpiry(session)
+    }
     // The session may have ended while the host opened the file.
     if (!this.sessions.has(session.id)) {
       await this.releaseQuietly(session.id, held.agentId)

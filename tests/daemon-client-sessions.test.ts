@@ -330,6 +330,27 @@ describe('client sessions: expiry, documents and the orphan rule', () => {
     await expect(sessions.end(sessionId)).rejects.toMatchObject({ status: 404, code: 'session_not_found' })
   })
 
+  it('the expiry clock stands still while a document opens and starts again after it', async () => {
+    vi.useFakeTimers()
+    try {
+      const docs = documents()
+      let opened = () => {}
+      const sessions = registry({ expiryMs: 100, documents: { ...docs.host, hold: async (id, request) => {
+        await new Promise<void>(resolve => { opened = resolve })
+        return docs.host.hold(id, request)
+      } } })
+      const { sessionId } = sessions.create({ client: 'test', version: '1' })
+      const held = sessions.holdDocument(sessionId, { agentId: AGENT_1 })
+      await vi.advanceTimersByTimeAsync(500)
+      opened()
+      await held
+      await vi.advanceTimersByTimeAsync(90)
+      expect(sessions.has(sessionId)).toBe(true)
+      await vi.advanceTimersByTimeAsync(20)
+      expect(sessions.has(sessionId)).toBe(false)
+    } finally { vi.useRealTimers() }
+  })
+
   it('orphan rule: an expired exitDaemonWhenClosed session stops a Studio-started daemon when it is the last', async () => {
     const shutdown = vi.fn()
     const log: string[] = []
