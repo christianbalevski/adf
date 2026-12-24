@@ -10,12 +10,16 @@ import { BUILTIN_COMMANDS } from '../../src/main/tui/commands/builtin/index'
 import { isTaskEvent, matchesFilter, nextFilter, searchTasks, sortTasks, taskDetailLines, taskLoop, taskReason } from '../../src/main/tui/views/inspect/tasks'
 import { lineText } from '../../src/main/tui/views/inspect/format'
 import { findTab } from '../../src/main/tui/views/inspect/state'
+import { dockHeight, taskReason as taskReasonOf, type DockModel } from '../../src/main/tui/views/chat/Dock'
+import { itemText } from '../../src/main/tui/views/chat/model'
+import { applyEventToItems } from '../../src/main/tui/state/transcript'
 import type { TaskListEntry } from '../../src/main/tui/api/types'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { renderTui, type RenderedTui } from './fixtures/render'
 
 const KEY = { enter: '\r', esc: '\u001b', down: '\u001b[B', up: '\u001b[A' }
 const MIN = 60_000
+const PLACE = 'Run a command on local container "web". Chosen by the agent: folder "/tmp/scratch".'
 
 const task = (over: Partial<TaskListEntry> & { id: string }): TaskListEntry => ({ tool: 'fs_read', args: '{}', status: 'completed', created_at: 1, ...over })
 
@@ -56,6 +60,17 @@ describe('tasks model', () => {
     const pending = text(task({ id: 'y', status: 'pending_approval', canAlwaysApprove: false, alwaysApproveBlockedReason: 'One-time approval only for this request', approval_meta: { reason: 'restricted' } }))
     expect(pending).toContain('not offered: One-time approval only for this request')
     expect(pending).toContain('restricted tool')
+    expect(text(task({ id: 'z', status: 'pending_approval', approval_meta: { reason: 'restricted', description: PLACE } })).replace(/\s+/g, ' ')).toContain(PLACE)
+  })
+
+  it('shows the whole place a call would run in, and counts its rows', () => {
+    const long = `${PLACE} ${'x'.repeat(60)} END`
+    const model = (description?: string): DockModel => ({ asks: [], queued: [], tasks: [task({ id: 'a', status: 'pending_approval', approval_meta: { reason: 'restricted', ...(description ? { description } : {}) } })] }) as unknown as DockModel
+    expect(taskReasonOf(model(long).tasks[0])).toBe(long)
+    expect(dockHeight(model(long), 60)).toBeGreaterThan(dockHeight(model(), 60) + 1)
+    const [item] = applyEventToItems([], { seq: 1, event_type: 'hil.requested', timestamp: 1, source: 'x', agent_id: 'A', payload: { task_id: 't', tool: 'compute_exec', input: {}, reason: 'restricted', description: long } } as never)
+    expect(item).toMatchObject({ kind: 'hil', place: long })
+    expect(itemText(item)).toContain('END')
   })
 
   it('registers /tasks without a command-name collision', () => {

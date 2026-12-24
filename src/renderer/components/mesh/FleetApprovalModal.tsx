@@ -125,7 +125,7 @@ export const FleetApprovalModal = memo(function FleetApprovalModal({
       input={inputFetch.status === 'loaded' ? inputFetch.input : pending.input}
       inputNotice={approvalInputNotice(inputFetch, pending.input)}
       awaitingApproval
-      approvalTitle={pending.protection?.description}
+      approvalTitle={pending.description ?? pending.protection?.description}
       subtitle={filePath}
       headerLead={
         <span className="flex items-center gap-2 min-w-0 shrink-0">

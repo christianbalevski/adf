@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { ZodTypeAny } from 'zod'
-import type { Tool, ToolCallContext } from './tool.interface'
+import type { ApprovalSubject, Tool, ToolCallContext } from './tool.interface'
 import type { ToolResult } from '../../shared/types/tool.types'
 import type { ToolDeclaration } from '../../shared/types/adf-v02.types'
 import type { AdfWorkspace } from '../adf/adf-workspace'
@@ -121,6 +121,8 @@ export interface ToolExecutionContext {
   signal?: AbortSignal
   /** The `adf_tasks` row this call runs as (an `_async` call). Set together with `signal`. */
   taskId?: string
+  /** What a person approved (Tool.approvalSubject). The call is refused if it would run elsewhere now. */
+  approved?: ApprovalSubject
 }
 
 /** Drop runtime-injected flags so tool.* payloads only carry what the caller asked for. */
@@ -129,6 +131,13 @@ export function stripInternalToolFlags(input: unknown): unknown {
   const rest = { ...(input as Record<string, unknown>) }
   for (const flag of INTERNAL_INPUT_FLAGS) delete rest[flag]
   return rest
+}
+
+function changedSinceApproval(name: string, approved: ApprovalSubject, now: ApprovalSubject | undefined): string {
+  const change = now && now.description !== approved.description
+    ? `Approved: ${approved.description} Now: ${now.description}`
+    : `Approved: ${approved.description} The endpoint has another connection or container now.`
+  return `${name} did not run: where it runs changed after your principal was asked. ${change} Call it again if this is still what you want.`
 }
 
 export class ToolRegistry {
@@ -243,7 +252,7 @@ export class ToolRegistry {
     const call = context?.isolated ? { ...inherited, isolated: true } : inherited
     callsInFlight.add(inFlight)
     try {
-      result = await callContext.run(inherited, () => this.executeToolInner(name, input, workspace, call))
+      result = await callContext.run(inherited, () => this.executeToolInner(name, input, workspace, call, context?.approved))
     } catch (error) {
       // Thrown here means the failure escaped the per-tool catch (e.g. an abort
       // propagating mid-batch). Record it, then re-throw — callers depend on it.
@@ -313,7 +322,8 @@ export class ToolRegistry {
     name: string,
     input: unknown,
     workspace: AdfWorkspace,
-    call: ToolCallContext
+    call: ToolCallContext,
+    approved?: ApprovalSubject,
   ): Promise<ToolResult> {
     const tool = this.tools.get(name)
     if (!tool) {
@@ -364,6 +374,11 @@ export class ToolRegistry {
     }
 
     try {
+      if (approved) {
+        // In the same tick as execute, which resolves the place itself first.
+        const now = tool.approvalSubject?.(workspace)(parseResult.data)
+        if (now?.binding !== approved.binding) return { content: changedSinceApproval(name, approved, now), isError: true }
+      }
       return await tool.execute(toolInput, workspace, call)
     } catch (error) {
       return {

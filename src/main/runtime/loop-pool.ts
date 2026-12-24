@@ -1495,7 +1495,7 @@ export class LoopPool implements LoopPoolApi {
       // Approvals park on THIS loop's executor, so they show in this loop's
       // tab. Interactive shell approvals have no auto-deny, as on main.
       shell.onApprovalRequired = async (toolName, command, input) =>
-        !runtime.closed && runtime.executor.requestApproval(toolName, { ...input, command })
+        !runtime.closed && runtime.executor.requestApproval(toolName, { command, ...input })
       shell.onProtectionBlocked = async (toolName, input, protection) =>
         runtime.closed ? LOOP_STOPPED_DENIAL : runtime.executor.requestProtectionApproval(toolName, input, protection, { timeoutMs: null })
       runtime.registry.register(shell)

@@ -1,4 +1,5 @@
 import { targetRegistration } from '../../../shared/utils/compute-targets'
+import { quoted } from '../../../shared/utils/compute-target'
 import { privateWorkspace } from '../../../shared/utils/compute-policy'
 import { UNSAFE_KEYS, findUnsafeKey } from '../../../shared/utils/unsafe-keys'
 import { activePolicy } from '../../services/compute-policy'
@@ -107,25 +108,52 @@ function reachableTargets(c: ComputeConfig | undefined): string[] {
  * compares the results, so it holds for parent replacements, array operations
  * and a removed list alike. A tool approval is not such a grant.
  */
-function ownerGrants(before: ComputeConfig | undefined, after: ComputeConfig | undefined): Array<{ target: string; message: string; description: string }> {
+function ownerGrants(before: ComputeConfig | undefined, after: ComputeConfig | undefined): { grants: Array<{ target: string; message: string; description: string }>; invalid?: string } {
   // Exact IDs: a leftover registration does not carry its endpoint's grant.
   const had = new Set(reachableTargets(before))
   const host = !!after?.host_access && !before?.host_access
   const added = [...new Set(reachableTargets(after))]
     .filter(id => !had.has(id) && !had.has(targetRegistration(id)?.base ?? id) && !(host && id === 'host'))
+  const invalid = added.find(id => !TARGET_ID.test(targetRegistration(id)?.base ?? id))
+  if (invalid !== undefined) return { grants: [], invalid: shortId(invalid) }
   // Outside a private workspace, MCP servers can run on the host (mcpOnHost).
   const policy = activePolicy()
   const leaves = privateWorkspace(before, policy) && !privateWorkspace(after, policy)
   // Name every part of the grant: approving it applies the whole change.
-  return [
+  const grants = [
     host && { target: 'compute.host_access', message: 'Only the owner can grant host access.',
       description: 'Allow commands and MCP servers on the runtime host' },
-    added.length > 0 && { target: 'compute.allowed_targets', message: 'Ask the owner to assign this endpoint in Agent > Compute.',
-      description: `Grant access to compute target${added.length > 1 ? 's' : ''} `
-        + added.map(id => JSON.stringify(id) + (id === 'host' ? ' (commands and file transfers on the runtime host)' : '')).join(', ') },
+    added.length > 0 && { target: 'compute.allowed_targets', message: 'Only the owner can add a target, in Agent > Compute or by approving this call.',
+      description: describeTargets(added) },
     leaves && { target: 'compute.enabled', message: 'Only the owner can move this agent out of its private workspace. Set compute.enabled to true to keep it.',
       description: 'Leave the private workspace. MCP servers move to the shared container, or to the runtime host if its settings allow' },
   ].filter(grant => !!grant)
+  return { grants }
+}
+
+/** Longer or stranger than any ID the runtime makes is not an ID. */
+const TARGET_ID = /^[\w.:@/-]{1,128}$/
+const BUILT_IN_ORDER = ['host', 'isolated', 'shared']
+const MAX_NAMED_TARGETS = 5
+
+function shortId(id: string): string {
+  return quoted(id.length > 64 ? `${id.slice(0, 63)}…` : id)
+}
+
+function notATarget(id: string): string {
+  return `${id} is not a compute target ID. Use 'isolated', 'shared', 'host' or the ID of an endpoint the owner added.`
+}
+
+/** The host comes first: nothing the agent adds can push it out of sight. */
+function describeTargets(added: string[]): string {
+  const builtIn = BUILT_IN_ORDER.filter(id => added.includes(id))
+  const others = added.filter(id => !builtIn.includes(id))
+  const names = [
+    ...builtIn.map(id => quoted(id) + (id === 'host' ? ' (commands and file transfers on the runtime host)' : '')),
+    ...others.slice(0, MAX_NAMED_TARGETS).map(shortId),
+  ]
+  const more = others.length - MAX_NAMED_TARGETS
+  return `Grant access to compute target${added.length > 1 ? 's' : ''} ${names.join(', ')}${more > 0 ? ` and ${more} more` : ''}`
 }
 
 /** Restriction baseline for a tool: current declaration, else the built-in default. */
@@ -315,8 +343,9 @@ export class SysUpdateConfigTool implements Tool {
       if (lockViolation && !isAuthorized && !isOverride) {
         const after = cloneConfig(config)
         // One approval covers the lock and the grant, so it names both.
-        const grants = segments[0] === 'compute' && !this.applyChange(after, resolved, value, action, index, true)
-          ? ownerGrants(config.compute, after.compute) : []
+        const { grants, invalid } = segments[0] === 'compute' && !this.applyChange(after, resolved, value, action, index, true)
+          ? ownerGrants(config.compute, after.compute) : { grants: [] }
+        if (invalid !== undefined) return this.err(notATarget(invalid))
         return this.errProtected(lockViolation, [this.lockDescription(path, value, action), ...grants.map(g => g.description)].join('; '))
       }
 
@@ -351,11 +380,17 @@ export class SysUpdateConfigTool implements Tool {
       }
 
       if (segments[0] === 'compute') {
-        const grants = ownerGrants(snapshot.compute, config.compute)
+        const { grants, invalid } = ownerGrants(snapshot.compute, config.compute)
+        if (invalid !== undefined) {
+          restoreConfig(config, snapshot)
+          return this.err(notATarget(invalid))
+        }
         if (grants.length > 0) {
           lockViolation = { message: grants.map(g => g.message).join(' '), target: grants[0].target, level: 'locked_fields' }
           if (!isOverride) {
             restoreConfig(config, snapshot)
+            // On purpose also for authorized code: only a person gives an agent more places to run in.
+            if (isAuthorized) lockViolation.message += ' Authorized code cannot do this, and nobody was asked. Make this sys_update_config call yourself, outside code: then the owner is asked.'
             return this.errProtected(lockViolation, grants.map(g => g.description).join('; '))
           }
         }

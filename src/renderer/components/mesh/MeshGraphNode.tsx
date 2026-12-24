@@ -472,6 +472,7 @@ function PendingInteractionUI({ filePath, pending }: { filePath: string; pending
   // Protection/lock overrides carry a plain-English consequence — show it as
   // the title instead of "Approve <tool>?" so the human sees WHAT they approve.
   const approvalDescription = pending.protection?.description
+  const place = pending.description
   return (
     <div className="px-3 py-2 space-y-1.5">
       <p className="text-[10px] text-neutral-600 dark:text-neutral-300 leading-tight">
@@ -479,6 +480,7 @@ function PendingInteractionUI({ filePath, pending }: { filePath: string; pending
           ? approvalDescription
           : <>Approve <span className="font-medium text-orange-500">{pending.toolName}</span>?</>}
       </p>
+      {place && <p className="text-[10px] text-neutral-600 dark:text-neutral-300 leading-tight [overflow-wrap:anywhere]">{place}</p>}
       {reason && !approvalDescription && (
         <p className="text-[10px] italic text-neutral-500 dark:text-neutral-400 leading-tight" style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>
           “{reason}”

@@ -535,6 +535,7 @@ export function createAgentEventHandler(): (event: AgentExecutionEvent) => void 
         const approvalMeta = {
           reason: payload.reason,
           protection: payload.protection,
+          description: payload.description,
           canAlwaysApprove: payload.canAlwaysApprove,
           alwaysApproveBlockedReason: payload.alwaysApproveBlockedReason
         }

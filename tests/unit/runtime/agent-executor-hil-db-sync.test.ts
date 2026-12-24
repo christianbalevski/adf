@@ -67,7 +67,7 @@ function makeExecutor(executeTool = vi.fn()) {
     triggers: {},
     limits: {},
   } as unknown as AgentConfig
-  const executor = new AgentExecutor(config, {} as never, { executeTool } as never, session)
+  const executor = new AgentExecutor(config, {} as never, { get: () => undefined, executeTool } as never, session)
   const events: AgentExecutionEvent[] = []
   executor.on('event', (e: AgentExecutionEvent) => events.push(e))
   const requestIds = () => events

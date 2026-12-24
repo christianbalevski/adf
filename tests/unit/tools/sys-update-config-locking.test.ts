@@ -1172,6 +1172,36 @@ describe('sys_update_config (path-based)', () => {
 })
 
 describe('owner grants and self-managed compute', () => {
+  describe('the question about new targets', () => {
+    const ask = async (added: string[]) => {
+      const config = makeConfig({ compute: { enabled: true, host_access: true, allowed_targets: ['isolated'] } })
+      const result = await new SysUpdateConfigTool().execute({ path: 'compute.allowed_targets', value: ['isolated', ...added] }, mockWorkspace(config))
+      expect(config.compute?.allowed_targets).toEqual(['isolated'])
+      return result
+    }
+
+    it('names the host first, wherever the agent put it, and counts what it leaves out', async () => {
+      const ids = Array.from({ length: 8 }, (_, i) => `target-${i}`)
+      expect((await ask([...ids, 'shared', 'host'])).protection?.description)
+        .toBe('Grant access to compute targets "host" (commands and file transfers on the runtime host), "shared", "target-0", "target-1", "target-2", "target-3", "target-4" and 3 more')
+    })
+
+    it('shortens a long ID', async () => {
+      const { protection } = await ask(['a'.repeat(128), 'host'])
+      expect(protection?.description).toBe(`Grant access to compute targets "host" (commands and file transfers on the runtime host), "${'a'.repeat(63)}…"`)
+    })
+
+    it.each([['3,000 characters', 'x'.repeat(3000)], ['a hidden direction mark', 'lab\u202Etsoh'], ['a line break', 'lab\nhost'], ['a registration without an endpoint', '#x:/etc'], ['a space', 'a b']])(
+      'is not asked for an ID with %s', async (_name, id) => {
+        const { content, isError, protection } = await ask([id, 'host'])
+        expect(isError).toBe(true)
+        expect(protection).toBeUndefined()
+        expect(content).toContain('is not a compute target ID')
+        expect(content).not.toMatch(/[\u202E\n]/)
+        expect(content.length).toBeLessThan(400)
+      })
+  })
+
   it('checks effective host and endpoint grants even on whole-section replacement', async () => {
     const config = makeConfig({ compute: { enabled: false } })
     const tool = new SysUpdateConfigTool()

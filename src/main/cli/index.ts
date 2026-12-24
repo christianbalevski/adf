@@ -1457,7 +1457,10 @@ function formatTasks(value: JsonValue): string {
     String(task.tool ?? ''),
     truncate(String(task.origin ?? ''), 32),
     String(task.requires_authorization ?? false),
-  ]))
+  ])) + tasks.map(task => {
+    const place = task.status === 'pending_approval' && isRecord(task.approval_meta) ? task.approval_meta.description : undefined
+    return typeof place === 'string' ? `${String(task.id ?? '')} asks: ${place}\n` : ''
+  }).join('')
 }
 
 function formatAsks(value: JsonValue): string {

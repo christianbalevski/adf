@@ -43,16 +43,27 @@ function askRows(ask: AskEntry, answers: AskAnswer[], inner: number): number {
 }
 
 export function taskReason(task: TaskEntry): string | undefined {
-  const meta = task.approval_meta as { reason?: string; protection?: { description?: string } } | undefined
+  const meta = task.approval_meta as { reason?: string; description?: string; protection?: { description?: string } } | undefined
   if (!meta) return undefined
-  return meta.protection?.description ?? (meta.reason === 'restricted' ? 'restricted tool - needs your approval' : meta.reason)
+  return meta.description ?? meta.protection?.description ?? (meta.reason === 'restricted' ? 'restricted tool - needs your approval' : meta.reason)
+}
+
+/** Where the call runs is shown in full; any other reason on one line. */
+function reasonRows(task: TaskEntry, inner: number): number {
+  const reason = taskReason(task)
+  if (!reason) return 0
+  return hasPlace(task) ? wrappedHeight(reason, inner) : 1
+}
+
+function hasPlace(task: TaskEntry): boolean {
+  return !!(task.approval_meta as { description?: string } | undefined)?.description
 }
 
 /** Rows the dock takes at `width` (must match the render). */
 export function dockHeight(model: DockModel, width: number): number {
   const queued = model.queued.length > 0 ? 1 : 0
   switch (topCard(model)) {
-    case 'hil': return queued + 2 + 3 + (taskReason(model.tasks[0]) ? 1 : 0)
+    case 'hil': return queued + 2 + 3 + reasonRows(model.tasks[0], Math.max(8, width - 4))
     case 'ask': return queued + 2 + askRows(model.asks[0], model.askAnswers ?? [], Math.max(8, width - 4))
     case 'suspend': return queued + 2 + 2
     default: return queued
@@ -140,7 +151,7 @@ export function Dock({ model, width, focused, agentLabel, onAction }: { model: D
               {model.asks.length > 0 ? <Text color={theme.color.muted}>  (+{model.asks.length} question{model.asks.length === 1 ? '' : 's'} waiting)</Text> : null}
             </Text>
             <Text wrap="truncate-end" color={theme.color.muted}>{previewJson(parseArgs(task.args), inner)}</Text>
-            {reason ? <Text wrap="truncate-end" color={theme.color.dim}>{truncate(reason, inner)}</Text> : null}
+            {reason ? hasPlace(task) ? <Text wrap="wrap" color={theme.color.text}>{reason}</Text> : <Text wrap="truncate-end" color={theme.color.dim}>{truncate(reason, inner)}</Text> : null}
             {act([
               { keys: 'y', label: 'approve', action: 'approve' },
               { keys: 'a', label: 'always', action: 'always', off: alwaysBlocked(task) ?? undefined },

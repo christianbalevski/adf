@@ -650,6 +650,8 @@ export interface ApprovalMeta {
   reason: ApprovalReason
   /** Present when reason === 'protection'. */
   protection?: ProtectionDenial
+  /** Where a restricted call would run, in the owner's words (Tool.approvalSubject). */
+  description?: string
   /** False when the tool declaration is locked or the approval is protection-triggered. */
   canAlwaysApprove: boolean
   /** Human-readable reason shown as tooltip when canAlwaysApprove is false. */
@@ -730,6 +732,8 @@ export interface PendingNotification {
   /** Approvals only: 'restricted' tool gate vs 'protection' override. */
   reason?: ApprovalReason
   protection?: ProtectionDenial
+  /** See ApprovalMeta.description. */
+  description?: string
   /** False when the tool declaration or the target is locked. */
   canAlwaysApprove?: boolean
   alwaysApproveBlockedReason?: string

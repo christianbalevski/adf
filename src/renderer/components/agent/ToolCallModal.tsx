@@ -327,7 +327,8 @@ export const ToolCallModal = memo(function ToolCallModal({
   /**
    * Plain-English title of WHAT is being approved (protection.description),
    * shown prominently in the header for protection/lock overrides so a human
-   * sees the consequence, not raw JSON. Absent for gated-tool approvals.
+   * sees the consequence, not raw JSON. For a gated tool: where the call
+   * would run (ApprovalMeta.description), if it says so.
    */
   approvalTitle?: string
   /** One plain line about the input itself (fleet: still loading, or why it is unavailable). */
@@ -530,7 +531,7 @@ export const ToolCallModal = memo(function ToolCallModal({
             </button>
           </div>
           {approvalTitle && (
-            <div className="mt-1 text-[13px] font-semibold leading-snug text-amber-700 dark:text-amber-300">
+            <div className="mt-1 text-[13px] font-semibold leading-snug text-amber-700 dark:text-amber-300 [overflow-wrap:anywhere]">
               {approvalTitle}
             </div>
           )}

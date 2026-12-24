@@ -669,6 +669,9 @@ const LogEntryRow = memo(({
             )}
             {pendingApprovalRequestId && onApprovalRespond && (
               <div className="border-t border-[color:var(--adf-ui-warning)]/15 px-1 pb-1 pt-1">
+                {pendingApprovalMeta?.description && (
+                  <div className="px-0.5 pb-1 text-[11px] leading-4 text-[var(--adf-ui-text)] [overflow-wrap:anywhere]">{pendingApprovalMeta.description}</div>
+                )}
                 <div className="flex min-w-0 items-center justify-between gap-2">
                   <span className="flex min-w-0 items-center gap-1.5 text-[10px] font-medium text-[var(--adf-ui-warning)]">
                     {pendingApprovalMeta?.reason === 'protection' && <OverrideBadge />}
@@ -1355,7 +1358,7 @@ function LoopStream({ loop }: { loop: string }) {
       const entry = slice.log.find((e) => e.id === logEntryId)
       const toolName = (entry?.metadata?.name as string | undefined) ?? 'tool'
       const record = entry ? getToolInputRecord(entry) : null
-      calls.push({ requestId: info.requestId, toolName, target: getToolTarget(toolName, record) || summarizeToolInput(entry?.metadata?.input) })
+      calls.push({ requestId: info.requestId, toolName, description: info.description, target: getToolTarget(toolName, record) || summarizeToolInput(entry?.metadata?.input) })
     }
     setReview({ calls, overrideCount, busy: false, error: null })
   }, [loop])
@@ -2731,7 +2734,7 @@ function LoopStream({ loop }: { loop: string }) {
               imageUrl: result.metadata?.imageUrl as string | undefined,
             } : null}
             awaitingApproval={!!modalApprovalRequestId}
-            approvalTitle={modalApproval?.protection?.description}
+            approvalTitle={modalApproval?.description ?? modalApproval?.protection?.description}
             overrideOutcome={call?.metadata?.overrideOutcome as 'approved' | 'denied' | 'completed' | undefined}
             durationMs={callDurationMs}
             startedAt={call?.timestamp}

@@ -91,9 +91,10 @@ export function TasksTab({ agentId, width, height, focused }: TabProps) {
   const approveAll = async () => {
     const pending = all.filter(isAwaitingApproval).length
     if (pending === 0) { actions.toast('Nothing is waiting for approval', 'info'); return }
+    const places = all.filter(isAwaitingApproval).map(t => t.approval_meta?.description).filter(Boolean)
     const ok = await actions.confirm({
       title: 'Approve all',
-      message: `Approve every tool call of ${agentLabel} waiting for approval (${pending} listed)? Protection overrides are skipped: approve those one by one.`,
+      message: [`Approve every tool call of ${agentLabel} waiting for approval (${pending} listed)? Protection overrides are skipped: approve those one by one.`, ...places].join('\n'),
       confirmLabel: 'Approve all',
     })
     if (!ok) return

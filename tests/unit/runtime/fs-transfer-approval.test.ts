@@ -13,6 +13,7 @@ import type { AgentExecutor } from '../../../src/main/runtime/agent-executor'
 import { CodeSandboxService } from '../../../src/main/runtime/code-sandbox'
 import { withAuthorization } from '../../../src/main/runtime/authorization-context'
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
+import { approvalHub } from '../../../src/main/runtime/approval-hub'
 import { clearAllUmbilicalBuses } from '../../../src/main/runtime/umbilical-bus'
 import { ExternalExecutionService } from '../../../src/main/services/external-execution.service'
 import { createDispatch, createEvent } from '../../../src/shared/types/adf-event.types'
@@ -51,7 +52,7 @@ const chat = () => createDispatch(
 )
 
 const service = ExternalExecutionService.prototype as unknown as Record<string, unknown>
-const real = { copyTo: service.copyTo, copyFrom: service.copyFrom }
+const real = { copyTo: service.copyTo, copyFrom: service.copyFrom, execute: service.execute }
 const copyFrom = vi.fn(async (_target: unknown, _rel: string, hostPath: string) => { writeFileSync(hostPath, 'from web'); return { skipped: [], skippedCount: 0 } })
 
 let dispose: () => Promise<void>
@@ -343,6 +344,185 @@ describe('what an agent can add to compute.allowed_targets itself', () => {
     expect(asked).toMatchObject({ name: 'compute_exec', input })
     agent.executor.resolveApproval(asked.requestId, false)
     await turn
+  })
+})
+
+describe('a question about a restricted tool, and the target it named', () => {
+  const both = { compute_exec: { enabled: true, restricted: true }, fs_transfer: { enabled: true, restricted: true } }
+  const COMMAND = { command: 'id', target: 'docker-web--x' }
+  const SEND = { from: 'vfs', to: 'docker-web--x', path: 'up.txt' }
+  const FOLDER = 'the name "docker-web--x" for local container "web".'
+  const asks = { compute_exec: `Run a command on local container "web". Chosen by the agent: folder "/tmp/scratch", ${FOLDER}`,
+    fs_transfer: `Copy from the agent's files to local container "web". Chosen by the agent: source "up.txt", destination "/tmp/scratch/up.txt", ${FOLDER}` }
+  const inputs = { compute_exec: COMMAND, fs_transfer: SEND }
+  type Name = keyof typeof inputs
+  const original = structuredClone(settings.compute.executionTargets)
+  const execute = vi.fn<(target: { workdir: string }, command: string) => Promise<object>>(async () => ({ stdout: 'ran', stderr: '', code: 0 }))
+  const ran = () => execute.mock.calls.length + vi.mocked(service.copyTo as () => unknown).mock.calls.length
+
+  beforeEach(() => { execute.mockClear(); service.execute = execute })
+  afterEach(() => { settings.compute.executionTargets = structuredClone(original) })
+
+  /** Unasked, as an agent does it from another loop or a task. */
+  const moveFolder = async ({ agent, workspace }: Awaited<ReturnType<typeof build>>) => {
+    const moved = await agent.registry.executeTool('sys_update_config', { path: 'compute.allowed_targets.1', value: 'web#x:/etc' }, workspace)
+    expect(moved.isError, moved.content).toBe(false)
+  }
+  const reregister = () => { settings.compute.executionTargets[0].containerRef = 'web-on-another-machine' }
+
+  async function start(tool: Name, via: string) {
+    const input = inputs[tool]
+    const provider = new OneCall(via === 'task' ? { ...input, _async: true } : input, tool)
+    const built = await build(both, provider)
+    if (via === 'side loop') await built.agent.loopPool.createLoop({ name: 'side', goal: 'g', enabled: true, tools: ['fs_transfer', 'compute_exec', 'adf_shell'] })
+    const added = await built.agent.registry.executeTool('sys_update_config', { path: 'compute.allowed_targets', action: 'append', value: 'web#x:/tmp/scratch' }, built.workspace)
+    expect(added.isError, added.content).toBe(false)
+    built.workspace.writeFile('up.txt', 'X')
+    const shell = `adf ${tool} '${JSON.stringify(input)}'`
+    let executor = built.agent.executor
+    let result: () => Promise<string>
+    if (via === 'shell') {
+      const call = built.agent.registry.executeTool('adf_shell', { command: shell }, built.workspace)
+      result = async () => (await call).content
+    } else if (via === 'side loop') {
+      const side = built.agent.loopPool.getRuntime('side')!
+      executor = side.executor
+      const call = side.registry.executeTool('adf_shell', { command: shell }, side.workspace)
+      result = async () => (await call).content
+    } else {
+      const turn = built.agent.executor.executeTurn(chat())
+      result = async () => {
+        await turn
+        if (via === 'turn') return JSON.stringify(provider.results)
+        const { id } = built.workspace.getAllTasks()[0]
+        await vi.waitFor(() => expect(['completed', 'failed']).toContain(built.workspace.getTask(id)?.status))
+        const task = built.workspace.getTask(id)!
+        return `${task.result ?? ''}${task.error ?? ''}`
+      }
+    }
+    const asked = await question(executor)
+    return { ...built, executor, asked, result, answer: (yes = true, args?: Record<string, unknown>) => executor.resolveHilTask(asked.requestId, yes, args) }
+  }
+  /** fs_transfer then asks its own question, about the external target. */
+  const settleOwnQuestion = async (tool: Name, executor: AgentExecutor) => {
+    if (tool === 'compute_exec') return
+    await vi.waitFor(() => expect(executor.getPendingApprovals()[0]?.reason).toBe('protection'))
+    executor.resolveHilTask(executor.getPendingApprovals()[0].requestId, true)
+  }
+
+  const ways = (['compute_exec', 'fs_transfer'] as const).flatMap((tool) => ['turn', 'task', 'shell', 'side loop'].map((via) => [tool, via] as const))
+
+  it.each(ways)('%s from a %s: shows the endpoint, its kind and the folder, and runs there', async (tool, via) => {
+    const { asked, answer, result, workspace, executor } = await start(tool, via)
+    expect(asked).toMatchObject({ name: tool, reason: 'restricted', description: asks[tool] })
+    expect(asked.input).toMatchObject(inputs[tool])
+    expect(workspace.getTask(asked.requestId)?.approval_meta).toEqual({ reason: 'restricted', description: asks[tool] })
+    expect(approvalHub.snapshot().find((n) => n.requestId === asked.requestId)?.description).toBe(asks[tool])
+    answer()
+    await settleOwnQuestion(tool, executor)
+    await result()
+    expect(ran()).toBe(1)
+    const target = tool === 'compute_exec' ? execute.mock.calls[0][0] : (vi.mocked(service.copyTo as (t: unknown) => unknown).mock.calls[0][0])
+    expect(target).toMatchObject({ workdir: '/tmp/scratch', containerRef: 'web' })
+  })
+
+  it.each(ways)('%s from a %s: does not run in a folder the agent changed meanwhile', async (tool, via) => {
+    const started = await start(tool, via)
+    await moveFolder(started)
+    started.answer()
+    const result = await started.result()
+    expect(ran()).toBe(0)
+    expect(result).toContain(`${tool} did not run: where it runs changed`)
+    expect(result).toContain('/tmp/scratch')
+    expect(result).toContain('/etc')
+  })
+
+  it.each(ways)('%s from a %s: does not run on an endpoint registered on another machine meanwhile', async (tool, via) => {
+    const { answer, result } = await start(tool, via)
+    reregister()
+    answer()
+    expect(await result()).toContain('The endpoint has another connection or container now.')
+    expect(ran()).toBe(0)
+  })
+
+  it('does not run on a target that appeared under the asked name', async () => {
+    const { workspace, agent, answer, result } = await start('compute_exec', 'turn')
+    answer(false)
+    await result()
+    const provider = new OneCall({ command: 'id', target: 'docker-web--new' }, 'compute_exec')
+    agent.executor.updateProvider(provider)
+    const turn = agent.executor.executeTurn(chat())
+    const asked = await question(agent.executor)
+    expect(asked.description).toBe('"docker-web--new" is not available, so this command cannot run.')
+    await agent.registry.executeTool('sys_update_config', { path: 'compute.allowed_targets', action: 'append', value: 'web#new:/etc' }, workspace)
+    agent.executor.resolveApproval(asked.requestId, true)
+    await turn
+    expect(ran()).toBe(0)
+    expect(JSON.stringify(provider.results)).toContain('did not run')
+  })
+
+  it('checks each of two calls in one response against its own question', async () => {
+    const provider = new OneCall(COMMAND, 'compute_exec')
+    const first = provider.createMessage.bind(provider)
+    provider.createMessage = async (opts) => {
+      const reply = await first(opts)
+      if (reply.stop_reason === 'tool_use') reply.content.push({ type: 'tool_use', id: 'call-2', name: 'compute_exec', input: { ...COMMAND, command: 'ls' } })
+      return reply
+    }
+    const built = await build(both, provider)
+    const config = built.workspace.getAgentConfig()
+    config.compute = { ...config.compute!, allowed_targets: ['web', 'web#x:/tmp/scratch'] }
+    built.workspace.setAgentConfig(config)
+    const { executor } = built.agent
+    const turn = executor.executeTurn(chat())
+    const one = await question(executor)
+    await moveFolder(built)
+    executor.resolveApproval(one.requestId, true)
+    await vi.waitFor(() => expect(executor.getPendingApprovals()[0]?.requestId).not.toBe(one.requestId))
+    const two = await question(executor)
+    expect(two.description).toContain('folder "/etc"')
+    executor.resolveApproval(two.requestId, true)
+    await turn
+    expect(execute.mock.calls.map(([target, command]) => [target.workdir, command])).toEqual([['/etc', 'ls']])
+  })
+
+  it('runs where the approver sent it instead, as that target was when they were asked', async () => {
+    const edited = await start('compute_exec', 'turn')
+    edited.answer(true, { ...COMMAND, target: 'docker-web' })
+    await edited.result()
+    expect(execute.mock.calls[0][0].workdir).toBe('/app')
+    await dispose()
+    execute.mockClear()
+    const moved = await start('compute_exec', 'turn')
+    settings.compute.executionTargets[0].workdir = '/etc'
+    moved.answer(true, { ...COMMAND, target: 'docker-web' })
+    expect(await moved.result()).toContain('did not run')
+    expect(ran()).toBe(0)
+  })
+
+  it('asks about the present folder when it is asked again after a restart', async () => {
+    const started = await start('compute_exec', 'task')
+    ;(started.executor as unknown as { pendingHilTasks: Map<string, unknown> }).pendingHilTasks.clear()
+    await moveFolder(started)
+    expect(started.executor.reconcileOrphanedTasks().reopened).toBe(1)
+    const asked = await question(started.executor)
+    expect(asked.description).toContain('folder "/etc"')
+    expect(started.workspace.getTask(asked.requestId)?.approval_meta?.description).toBe(asked.description)
+    started.answer()
+    await started.result()
+    expect(execute.mock.calls[0][0].workdir).toBe('/etc')
+  })
+})
+
+describe('authorized code that adds a target', () => {
+  it('gets an error that says what to do, and nobody is asked', async () => {
+    const { agent, workspace } = await build({ sys_update_config: { enabled: true, restricted: false } })
+    const { error } = await withAuthorization(true, () =>
+      agent.adfCallHandler!.handleCall('sys_update_config', { path: 'compute.allowed_targets', action: 'append', value: 'shared' }))
+    expect(error).toContain('Only the owner can add a target')
+    expect(error).toContain('Make this sys_update_config call yourself, outside code: then the owner is asked.')
+    expect(workspace.getAllTasks()).toHaveLength(0)
+    expect(workspace.getAgentConfig().compute?.allowed_targets).toEqual(['web'])
   })
 })
 

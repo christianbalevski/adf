@@ -109,6 +109,7 @@ function TaskRow({
   const duration = hasDuration
     ? ((task.completed_at! - task.created_at) / 1000).toFixed(1) + 's'
     : null
+  const asked = task.approval_meta?.description ?? task.approval_meta?.protection?.description
 
   return (
     <div>
@@ -126,9 +127,9 @@ function TaskRow({
         {task.requires_authorization && (
           <span className="text-orange-600 dark:text-orange-400 shrink-0" title="Requires authorized code to resolve">AUTH</span>
         )}
-        {task.approval_meta?.protection?.description ? (
-          <span className="text-neutral-600 dark:text-neutral-400 truncate" title={task.approval_meta.protection.description}>
-            — {task.approval_meta.protection.description}
+        {asked ? (
+          <span className="text-neutral-600 dark:text-neutral-400 truncate" title={asked}>
+            — {asked}
           </span>
         ) : task.origin && (
           <span className="text-neutral-500">
@@ -159,7 +160,7 @@ function formatTaskDetails(task: TaskEntry): string {
     if (m.protection) {
       parts.push(`Approval: ${m.protection.description ?? `${m.reason} — ${m.protection.kind} ${m.protection.target} (${m.protection.level})`}`)
     } else {
-      parts.push(`Approval: ${m.reason} tool call`)
+      parts.push(`Approval: ${m.description ?? `${m.reason} tool call`}`)
     }
   }
   if (task.args && task.args !== '{}') {

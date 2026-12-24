@@ -22,18 +22,19 @@ import {
 } from 'fs/promises'
 import { join, dirname, relative, resolve, isAbsolute, posix, sep } from 'path'
 import { homedir, tmpdir } from 'os'
-import type { Tool, ToolCallContext } from '../tool.interface'
+import type { ApprovalSubject, Tool, ToolCallContext } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import type { PodmanService } from '../../services/podman.service'
 import { withIsolatedCompute } from './compute-capabilities'
-import { availableTargets, unavailableTargetMessage, type ComputeCapabilities } from './compute-target'
+import {
+  availableTargets, externalTarget, machine, quoted, registeredNote, unavailableTargetMessage, type ComputeCapabilities,
+} from './compute-target'
 import type { ExecutionTarget } from '../../../shared/types/compute.types'
 import { ensureHostWorkspace, hostWorkspacePath } from '../../services/host-exec.service'
 import { ExternalExecutionService } from '../../services/external-execution.service'
 import type { CopyReport } from '../../services/copy-archive'
 import { formatSize } from './mime-utils'
-import { registeredEndpoint } from '../../../shared/utils/compute-targets'
 import { skillsRegistryRefusal } from '../../adf/skill-indexer'
 
 const BUILT_IN_ENDPOINTS = ['vfs', 'isolated', 'shared', 'host'] as const
@@ -136,6 +137,25 @@ export class FsTransferTool implements Tool {
   private externalNames(): string[] {
     const caps = this.readCapabilities()
     return usableTargets(caps).filter((name) => externalTarget(name, caps))
+  }
+
+  /** For the question an owner gets when fs_transfer itself is restricted. */
+  approvalSubject(workspace: AdfWorkspace): (input: unknown) => ApprovalSubject {
+    const caps = structuredClone(this.readCapabilities(workspace.getLoopName?.()))
+    return (input) => {
+      try {
+        const { from, to, path, save_as } = InputSchema.parse(input)
+        const missing = [from, to].find((ep) => this.validateEndpoint(ep, caps))
+        if (missing) return { description: `${quoted(missing)} is not available, so this transfer cannot run.`, binding: 'unavailable' }
+        const transfer = { from, to, sourcePath: safeRelativePath(path), destPath: safeRelativePath(save_as ?? path) }
+        return {
+          description: describeTransfer(transfer, caps, replacesReadOnly(transfer, workspace)),
+          binding: JSON.stringify([from, to].map((ep) => externalTarget(ep, caps) ?? ep)),
+        }
+      } catch {
+        return { description: 'The arguments are not valid, so this transfer cannot run.', binding: 'unavailable' }
+      }
+    }
   }
 
   async execute(input: unknown, workspace: AdfWorkspace, context?: ToolCallContext): Promise<ToolResult> {
@@ -579,31 +599,10 @@ export async function runOwnerFsTransfer(
   return tool.transfer(parsed.data, workspace, { owner: true, signal: opts.signal })
 }
 
-function externalTarget(ep: string, caps: ComputeCapabilities): ExecutionTarget | undefined {
-  if ((BUILT_IN_ENDPOINTS as readonly string[]).includes(ep) || !caps.externalTargets) return undefined
-  return Object.hasOwn(caps.externalTargets, ep) ? caps.externalTargets[ep] : undefined
-}
-
 /** The targets to offer: with compute_exec disabled, a call that names an external one is always refused. */
 function usableTargets(caps: ComputeCapabilities): string[] {
   const available = availableTargets(caps)
   return caps.computeExec?.enabled === false ? available.filter((name) => !externalTarget(name, caps)) : available
-}
-
-const TARGET_KINDS: Record<ExecutionTarget['kind'], string> = {
-  'local-container': 'local container', 'remote-container': 'remote container',
-  'local-server': 'local server', 'remote-server': 'remote server', 'local-vm': 'local VM', 'remote-vm': 'remote VM',
-}
-
-/** The end of a transfer as the owner knows it: never by a name the agent gave it. */
-function machine(ep: string, caps: ComputeCapabilities): string {
-  const target = externalTarget(ep, caps)
-  if (!target) {
-    return { vfs: 'the agent\'s files', isolated: 'the agent\'s private workspace', shared: 'the shared container' }[ep] ?? 'the host workspace'
-  }
-  const id = registeredEndpoint(target.id)
-  const owned = Object.values(caps.externalTargets ?? {}).find((t) => t.id === id) ?? target
-  return `${TARGET_KINDS[owned.kind]} ${quoted(owned.name)}`
 }
 
 function fullPath(ep: string, path: string, caps: ComputeCapabilities): string {
@@ -612,12 +611,9 @@ function fullPath(ep: string, path: string, caps: ComputeCapabilities): string {
 }
 
 /** What the owner is asked. Everything the agent chose is quoted and comes after "Chosen by the agent". */
-function describeTransfer({ from, to, sourcePath, destPath }: Transfer, caps: ComputeCapabilities, replaces: boolean, source: string): string {
-  const names = [from, to].filter((ep) => {
-    const target = externalTarget(ep, caps)
-    return target && registeredEndpoint(target.id) !== target.id
-  }).map((ep) => `, the name ${quoted(ep)} for ${machine(ep, caps)}`)
-  return `Copy from ${machine(from, caps)} to ${machine(to, caps)}${replaces ? ' and replace a read-only file' : ''}. ${source} `
+function describeTransfer({ from, to, sourcePath, destPath }: Transfer, caps: ComputeCapabilities, replaces: boolean, source = ''): string {
+  const names = [from, to].map((ep) => registeredNote(ep, caps))
+  return `Copy from ${machine(from, caps)} to ${machine(to, caps)}${replaces ? ' and replace a read-only file' : ''}. ${source && `${source} `}`
     + `Chosen by the agent: source ${fullPath(from, sourcePath, caps)}, destination ${fullPath(to, destPath, caps)}${names.join('')}.`
 }
 
@@ -626,11 +622,6 @@ function describeSource(staged: Staged | undefined): string {
   const { folder, files, bytes, links } = staged
   const left = links > 0 ? ` ${links} ${links === 1 ? 'link or special file is' : 'links or special files are'} left out.` : ''
   return `The source is a ${folder ? `folder with ${files} ${files === 1 ? 'file' : 'files'}` : 'file'}, ${formatSize(bytes)}.${left}`
-}
-
-/** In quotes, with every character that is invisible or changes the layout written out. */
-function quoted(text: string): string {
-  return JSON.stringify(text).replace(/(?! )[\p{C}\p{Z}]/gu, (char) => `\\u{${char.codePointAt(0)!.toString(16)}}`)
 }
 
 /** Owner actions on compute go to the runtime's log, as a container rebuild does. */

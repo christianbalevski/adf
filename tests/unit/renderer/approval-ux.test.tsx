@@ -101,6 +101,20 @@ describe('ToolCallModal', () => {
   })
 })
 
+describe('where a restricted call would run', () => {
+  const place = 'Run a command on local container "web". Chosen by the agent: folder "/tmp/scratch".'
+  it('reaches the card, the review list and the bell', () => {
+    const store = useAgentStore.getState()
+    store.addLogEntry({ id: 'e1', type: 'tool_call', content: 'Calling compute_exec', timestamp: 1, metadata: { name: 'compute_exec', input: { command: 'ls' } } })
+    createAgentEventHandler()(agentEvent('tool_approval_request', { requestId: TASK, taskId: TASK, name: 'compute_exec', input: { command: 'ls' }, reason: 'restricted', canAlwaysApprove: true, description: place }))
+    expect(useAgentStore.getState().pendingApprovals.get('e1')?.description).toBe(place)
+    const shown = place.replaceAll('"', '&quot;')
+    expect(renderToStaticMarkup(<ApprovalReviewDialog open calls={[{ requestId: TASK, toolName: 'compute_exec', target: 'ls', description: place }]} overrideCount={0} busy={false} error={null} onConfirm={() => {}} onClose={() => {}} />)).toContain(shown)
+    const notice = { id: 'n', kind: 'approval', requestId: TASK, filePath: 'a.adf', agentName: 'a', loop: 'main', toolName: 'compute_exec', preview: 'ls', reason: 'restricted', description: place, requestedAt: 1 } as PendingNotification
+    expect(renderToStaticMarkup(<ApprovalRow approval={notice} now={2} onJump={() => {}} onInspect={() => {}} />)).toContain(shown)
+  })
+})
+
 describe('Review N calls', () => {
   it('lists each call by tool and short target, one confirm, no always-approve', () => {
     const html = renderToStaticMarkup(

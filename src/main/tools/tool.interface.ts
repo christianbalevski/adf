@@ -29,6 +29,14 @@ export interface ToolCallContext {
   isolated?: boolean
 }
 
+/** What a person approves besides the arguments of a call: the place it runs in. */
+export interface ApprovalSubject {
+  /** For the question. What the agent chose is quoted and marked. */
+  description: string
+  /** Differs when the same arguments would lead somewhere else. Not for people. */
+  binding: string
+}
+
 export interface Tool {
   readonly name: string
   readonly description: string
@@ -37,6 +45,12 @@ export interface Tool {
   /** If true, requires human-in-the-loop approval before execution */
   readonly requireApproval?: boolean
 
+  /**
+   * For a tool whose arguments name a place that is defined elsewhere: how
+   * calls resolve with the setup of this moment. The question to the owner
+   * shows it, and an approved call does not run once it resolves differently.
+   */
+  approvalSubject?(workspace: AdfWorkspace): (input: unknown) => ApprovalSubject
   execute(input: unknown, workspace: AdfWorkspace, context?: ToolCallContext): Promise<ToolResult>
   toProviderFormat(): ToolProviderFormat
 }

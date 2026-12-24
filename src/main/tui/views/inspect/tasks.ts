@@ -126,10 +126,10 @@ export function taskDetailLines(task: TaskListEntry, now = Date.now()): Line[] {
   out.push(row(task.status === 'pending' || task.status === 'pending_approval' || task.status === 'running' ? 'updated' : 'finished', when(task.completed_at, now)))
   if (task.requires_authorization) out.push(row('authorized', 'required: only authorized code may resolve it', 'warn'))
   if (task.executor_managed) out.push(row('executor', 'a loop is waiting on this call', 'muted'))
-  const meta = parseMaybeJson(task.approval_meta) as { reason?: string; protection?: { kind?: string; target?: string; level?: string; description?: string } } | undefined
+  const meta = parseMaybeJson(task.approval_meta) as { reason?: string; description?: string; protection?: { kind?: string; target?: string; level?: string; description?: string } } | undefined
   if (meta && typeof meta === 'object') {
     const p = meta.protection
-    out.push(row('approval', meta.reason === 'protection' && p ? `protection override: ${p.description || `${p.kind ?? ''} ${p.target ?? ''} (${p.level ?? ''})`.trim()}` : meta.reason === 'restricted' ? 'restricted tool (needs your approval)' : String(meta.reason ?? '-')))
+    out.push(row('approval', meta.reason === 'protection' && p ? `protection override: ${p.description || `${p.kind ?? ''} ${p.target ?? ''} (${p.level ?? ''})`.trim()}` : meta.reason === 'restricted' ? 'restricted tool (needs your approval)' + (meta.description ? ': ' + meta.description : '') : String(meta.reason ?? '-')))
   }
   if (task.status === 'pending_approval') {
     const blocked = alwaysBlocked(task)

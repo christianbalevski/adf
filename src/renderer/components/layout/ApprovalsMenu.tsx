@@ -181,6 +181,9 @@ export function ApprovalRow({
         >
           {approval.preview}
         </div>
+        {approval.description && (
+          <div className="text-[11px] text-neutral-600 dark:text-neutral-300 [overflow-wrap:anywhere]">{approval.description}</div>
+        )}
       </div>
 
       {error && (
@@ -588,7 +591,7 @@ function ApprovalDetailModal({
       toolName={toolName}
       input={input ?? approval.input}
       awaitingApproval
-      approvalTitle={approval.protection?.description}
+      approvalTitle={approval.description ?? approval.protection?.description}
       subtitle={approval.filePath}
       startedAt={approval.requestedAt}
       headerLead={

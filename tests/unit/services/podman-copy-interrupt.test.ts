@@ -39,7 +39,7 @@ describe('podman copies with a signal', () => {
     request.abort()
     expect(await failed).toContain('interrupted before it was complete')
     await vi.waitFor(() => expect(running(pid)).toBe(false), { timeout: 5000 })
-    if (name === 'into a VM') expect(podman.calls.at(-1)).toEqual(expect.arrayContaining(['rm', '-rf']))
+    if (name === 'into a VM') expect(podman.calls.at(-1)).toEqual(['exec', expect.any(String), 'sh', '-c', expect.stringMatching(/kill -9.*rm -rf "\$1"$/), 'sh', expect.stringMatching(/^\/tmp\/adf-[0-9a-f-]{36}$/)])
   }, 20_000)
 
   it('do not start after the signal', async () => {

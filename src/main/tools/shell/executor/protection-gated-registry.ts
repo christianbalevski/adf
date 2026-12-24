@@ -13,7 +13,7 @@
  * path — their calls carry `_authorized`, so no protection denial arises.
  */
 
-import type { ToolRegistry } from '../../tool-registry'
+import type { ToolExecutionContext, ToolRegistry } from '../../tool-registry'
 import type { AdfWorkspace } from '../../../adf/adf-workspace'
 import { withProtectionOverride, type ToolResult } from '../../../../shared/types/tool.types'
 import type { ShellGate } from '../commands/types'
@@ -22,8 +22,8 @@ export function protectionGatedRegistry(registry: ToolRegistry, gate: ShellGate)
   return new Proxy(registry, {
     get(target, prop, receiver) {
       if (prop === 'executeTool') {
-        return async (name: string, input: unknown, ws: AdfWorkspace): Promise<ToolResult> => {
-          let result = await target.executeTool(name, input, ws)
+        return async (name: string, input: unknown, ws: AdfWorkspace, context?: ToolExecutionContext): Promise<ToolResult> => {
+          let result = await target.executeTool(name, input, ws, context)
           let args = (input ?? {}) as Record<string, unknown>
           while (result.isError && result.protection) {
             if (gate.authorized || !gate.onProtectionBlocked) return result

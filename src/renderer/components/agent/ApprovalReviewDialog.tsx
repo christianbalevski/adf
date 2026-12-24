@@ -6,6 +6,8 @@ export interface ReviewCall {
   requestId: string
   toolName: string
   target: string
+  /** Where it would run, in full (ApprovalMeta.description). */
+  description?: string
 }
 
 /**
@@ -36,9 +38,12 @@ export function ApprovalReviewDialog({
     <Dialog open={open} onClose={onClose} title={`Review ${n} call${n === 1 ? '' : 's'}`} preventClose={busy} wide>
       <ul className="max-h-[50vh] overflow-y-auto rounded-[var(--adf-ui-container-radius)] border border-[var(--adf-ui-border)] divide-y divide-[var(--adf-ui-border)]">
         {calls.map((call) => (
-          <li key={call.requestId} className="flex min-w-0 items-center gap-3 px-3 py-1.5">
-            <span className="shrink-0 font-mono text-[12px] text-[var(--adf-ui-text)]">{call.toolName}</span>
-            <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--adf-ui-text-muted)]">{call.target}</span>
+          <li key={call.requestId} className="px-3 py-1.5">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="shrink-0 font-mono text-[12px] text-[var(--adf-ui-text)]">{call.toolName}</span>
+              <span className="min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--adf-ui-text-muted)]">{call.target}</span>
+            </div>
+            {call.description && <div className="text-[11px] text-[var(--adf-ui-text)] [overflow-wrap:anywhere]">{call.description}</div>}
           </li>
         ))}
       </ul>

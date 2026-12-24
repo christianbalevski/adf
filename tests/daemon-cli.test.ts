@@ -315,7 +315,7 @@ describe('daemon CLI', () => {
       if (url.endsWith('/tasks')) {
         return jsonResponse({
           agentId: '00000000-0000-0000-0000-000000000001',
-          tasks: [{ id: 'task_1', status: 'pending_approval', tool: 'fs_write', origin: 'hil:test', requires_authorization: true }],
+          tasks: [{ id: 'task_1', status: 'pending_approval', tool: 'fs_write', origin: 'hil:test', requires_authorization: true, approval_meta: { reason: 'restricted', description: 'Run a command on local container "web". Folder: "/app"' } }],
         })
       }
       expect(JSON.parse(String(init?.body))).toEqual({ action: 'approve' })
@@ -337,6 +337,7 @@ describe('daemon CLI', () => {
       'POST http://127.0.0.1:7385/agents/agent-1/tasks/task_1/resolve',
     ])
     expect(io.output()).toContain('task_1')
+    expect(io.output()).toContain('task_1 asks: Run a command on local container "web". Folder: "/app"')
     expect(io.output()).toContain('Approved task_1')
   })
 

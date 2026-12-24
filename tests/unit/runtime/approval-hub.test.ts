@@ -51,7 +51,7 @@ function makeExecutor(options: { filePath?: string; name?: string; loop?: string
     limits: {},
     ...(options.loop ? { metadata: { loop_name: options.loop } } : {}),
   } as unknown as AgentConfig
-  const executor = new AgentExecutor(config, {} as never, { executeTool: vi.fn() } as never, session)
+  const executor = new AgentExecutor(config, {} as never, { get: () => undefined, executeTool: vi.fn() } as never, session)
   const events: AgentExecutionEvent[] = []
   executor.on('event', (e: AgentExecutionEvent) => events.push(e))
   return { executor, events, tasks }
