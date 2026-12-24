@@ -321,7 +321,9 @@ describe.skipIf(shells.length === 0).each(remotes)('with a real shell and tar, %
   it('says the same everywhere when the path does not exist', async () => {
     const missing = /^The copy failed: there is no such file or directory on the target$/
     await expect(service.copyFrom(target, 'missing', at('none'))).rejects.toThrow(missing)
-    await expect(service.copyFrom(target, 'no/folder/x', at('none'))).rejects.toThrow(missing)
+    await expect(service.copyFrom(target, 'no/folder/x', at('none')))
+      // The tar of macOS does not say why it cannot enter a folder.
+      .rejects.toThrow(process.platform === 'darwin' ? /^The copy failed: (?:there is no such file or directory on the target|the folder does not exist on the target or may not be opened)$/ : missing)
     expect(existsSync(at('none'))).toBe(false)
   })
 
@@ -484,6 +486,12 @@ describe('copy input', () => {
     const stderr = 'Error response from daemon: lstat /work/f/x: not a directory'
     expect(failureReason('docker', 1, stderr, { download: true })).toBe('there is no such file or directory on the target')
     expect(failureReason('docker', 1, stderr)).toContain('is not of the same kind')
+  })
+
+  it('does not guess why the tar of macOS cannot enter a folder', () => {
+    const stderr = "tar: could not chdir to './no/folder'\n"
+    expect(failureReason('ssh', 1, stderr, { download: true })).toBe('the folder does not exist on the target or may not be opened')
+    expect(failureReason('ssh', 1, stderr, { download: true, started: true })).toContain('could not chdir to')
   })
 
   it('says that sh or tar is missing, also when Podman adds a connection error', () => {
