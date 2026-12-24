@@ -28,9 +28,9 @@ export interface ProviderKeyVault {
   delete(providerId: string): void
 }
 
+/** A provider write refused to keep a stored key with its provider (409 over HTTP). */
 export class ProviderKeyVaultLockedError extends Error {
-  readonly code = 'secret_store_locked'
-  constructor(message = 'The daemon secret store is locked: set up or unlock the owner identity first (it holds provider keys on machines without an OS keychain).') {
+  constructor(message = 'The daemon secret store is locked: set up or unlock the owner identity first (it holds provider keys on machines without an OS keychain).', readonly code = 'secret_store_locked') {
     super(message)
     this.name = 'ProviderKeyVaultLockedError'
   }

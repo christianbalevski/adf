@@ -135,7 +135,8 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
     }
     try {
       if (apiKey && vault) vault.set(id, apiKey)
-      store.set('providers', [...existing, entry])
+      // With its key, so the store knows it for this entry's own and not one left under the id; it is not written to the file.
+      store.set('providers', [...existing, { ...entry, apiKey }])
       const defaultId = store.get('defaultProviderId')
       if (typeof defaultId !== 'string' || !defaultId || !existing.some(p => p.id === defaultId)) store.set('defaultProviderId', id)
     } catch (err) {
