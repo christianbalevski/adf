@@ -20,8 +20,10 @@ async function probe(dir: string) {
       const name = isolatedContainerName('Probe', id)
       console.log(mode, name)
       const run = (cmd: string) => service.execInContainer(name, '/workspace', cmd, 240000)
+      let ready = false
       try {
         await service.ensureIsolatedRunning('Probe', id, [], undefined, false)
+        ready = true
         // QEMU retains a control TAP without a default route.
         assert.doesNotMatch((await run('cat /proc/net/route')).stdout, /^\S+\s+00000000\s/m)
         assert.notEqual((await run('curl -fsS --max-time 5 http://1.1.1.1')).code, 0)
@@ -48,7 +50,9 @@ async function probe(dir: string) {
         }
         console.log(mode, 'passed')
       } finally {
-        await service.destroyContainer(name)
+        // Preserve the original provisioning error when no container was created.
+        if (ready) await service.destroyContainer(name)
+        else await service.destroyContainer(name).catch(() => {})
       }
     }
   } finally { service.beginShutdown() }

@@ -2176,6 +2176,7 @@ export class PodmanService extends EventEmitter {
       this.setPhase(containerName, 'provisioning', 'Preparing the local environment image', agentId)
       const prepared = await this.images.prepare((args, timeout) => this.exec0(bin, args, timeout), image, recipe, record.rebuilding)
         .catch(err => {
+          if (rule) throw new Error('Cannot prepare the restricted workspace image. ' + (err instanceof Error ? err.message : String(err)))
           // Older or restricted Podman installations may not support local builds.
           console.warn('[Compute] Preparing packages inside the container instead:', err instanceof Error ? err.message : err)
         })

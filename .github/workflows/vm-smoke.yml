@@ -132,4 +132,14 @@ jobs:
           # Keep rootless crun state separate from the rootful VM engine.
           export XDG_RUNTIME_DIR="$(mktemp -d)"
           xvfb-run -a node scripts/firecracker/studio.mjs
+      - name: Test allowed sites in a rootless Podman workspace
+        if: ${{ !cancelled() && matrix.monitor == 'firecracker' }}
+        run: |
+          # Building the offline base needs outbound networking in the rootless build namespace.
+          if ! command -v slirp4netns; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends slirp4netns
+          fi
+          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          podman info
           node --import tsx scripts/firecracker/network.ts

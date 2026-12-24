@@ -71,7 +71,7 @@ export class PodmanImages {
       await writeFile(join(dir, 'Containerfile'), file)
       // --no-cache: the layer cache would hand back the old packages.
       const result = await run(['build', '--quiet', '--no-cache', '--pull=never', '--label', `${BUILT_AT_LABEL}=${Date.now()}`, '--tag', tag, dir], 720_000)
-      if (result.code !== 0) throw new Error(result.stderr.slice(-500) || 'Podman build failed')
+      if (result.code !== 0) throw new Error(result.stderr.slice(-4096) || 'Podman build failed')
       const built = await this.inspect(run, tag)
       if (!built) throw new Error('Prepared image is missing')
       await this.removeUnused(run, built.id).catch(err => {
