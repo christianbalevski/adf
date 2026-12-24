@@ -196,7 +196,7 @@ export class ComputeExecTool implements Tool {
             ? {
                 timed_out: true,
                 timeout_ms: effectiveTimeout,
-                error: `Command timed out after ${effectiveTimeout} ms and was killed (limit: limits.execution_timeout_ms = ${ceiling} ms). ` +
+                error: `Command timed out after ${effectiveTimeout} ms and ${capabilities.externalTargets?.[effectiveTarget] ? 'the connection was closed; the command may still be running there' : 'was killed'} (limit: limits.execution_timeout_ms = ${ceiling} ms). ` +
                   'Pass a larger timeout_ms, raise the limit with sys_update_config, or run it with _async: true.',
               }
             : {}),
