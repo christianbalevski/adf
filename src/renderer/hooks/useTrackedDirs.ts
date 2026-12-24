@@ -3,6 +3,19 @@ import { useTrackedDirsStore, selectTrackedSlice } from '../stores/tracked-dirs.
 import { apiFor } from '../utils/runtime-api'
 import { LOCAL_RUNTIME, type RuntimeId } from '../../shared/runtime-tag'
 
+/** How long one read of the folders answers for the phone's agent list. */
+const FRESH_MS = 30_000
+
+/**
+ * The last read of This computer's folders. A folder change ends it early:
+ * with the phone's agent list closed, nothing else follows the folders.
+ */
+let lastRead: { at: number; unsubscribe?: () => void } | null = null
+function forgetRead(): void {
+  lastRead?.unsubscribe?.()
+  lastRead = null
+}
+
 /**
  * The tracked folders of one runtime (docs/design/multi-runtime.md §5.4):
  * This computer when `runtimeId` is omitted, as before.
@@ -22,9 +35,22 @@ export function trackedDirsActions(runtimeId?: RuntimeId) {
   }
 
   const loadDirectories = async () => {
-    const { directories } = await api().getTrackedDirectories()
-    store().setDirectories(directories, rt)
-    await scanAll(directories)
+    if (!rt) forgetRead()
+    const read = rt ? null : { at: Date.now(), unsubscribe: api().onTrackedDirsChanged?.(forgetRead) }
+    if (read) lastRead = read
+    try {
+      const { directories } = await api().getTrackedDirectories()
+      store().setDirectories(directories, rt)
+      await scanAll(directories)
+    } catch (err) {
+      if (read && lastRead === read) forgetRead()
+      throw err
+    }
+  }
+
+  /** loadDirectories, unless This computer's folders were just read and have not changed since. */
+  const refreshDirectories = async () => {
+    if (!lastRead || Date.now() - lastRead.at >= FRESH_MS) await loadDirectories()
   }
 
   const addDirectory = async () => {
@@ -55,12 +81,12 @@ export function trackedDirsActions(runtimeId?: RuntimeId) {
     await rescanDirectory(dirPath)
   }
 
-  return { loadDirectories, addDirectory, removeDirectory, rescanDirectory, onChanged }
+  return { loadDirectories, refreshDirectories, addDirectory, removeDirectory, rescanDirectory, onChanged }
 }
 
 export function useTrackedDirs(runtimeId?: RuntimeId) {
-  const { loadDirectories, addDirectory, removeDirectory, rescanDirectory } = useMemo(() => trackedDirsActions(runtimeId), [runtimeId])
-  return { loadDirectories, addDirectory, removeDirectory, rescanDirectory }
+  const { loadDirectories, refreshDirectories, addDirectory, removeDirectory, rescanDirectory } = useMemo(() => trackedDirsActions(runtimeId), [runtimeId])
+  return { loadDirectories, refreshDirectories, addDirectory, removeDirectory, rescanDirectory }
 }
 
 export function useAutoRefresh() {

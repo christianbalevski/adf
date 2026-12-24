@@ -265,7 +265,7 @@ export function AppShell() {
         keepMounted={false}
         footer={<CompactNavigation />}
       >
-        <Sidebar overlay onNavigate={closeCompactPanel} />
+        {preview => <Sidebar overlay preview={preview} onNavigate={closeCompactPanel} />}
       </CompactOverlay>}
       {compact && <CompactOverlay
         id="compact-agent-details"
