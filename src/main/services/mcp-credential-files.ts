@@ -41,7 +41,7 @@ export interface CredentialContainerTarget {
   home: string
   copyToContainer: (hostPath: string, containerPath: string, containerName: string) => Promise<void>
   copyFromContainer: (containerPath: string, hostPath: string, containerName: string) => Promise<void>
-  /** `test -f` inside the container — copyToContainer's exec layer never rejects, so writes are verified. */
+  /** `test -f` inside the container: a second check after a write. */
   fileExists: (containerName: string, containerPath: string) => Promise<boolean>
 }
 
@@ -285,8 +285,14 @@ export async function materializeCredentialFiles(
       const tmp = join(dir, 'file')
       try {
         writeFileSync(tmp, content, { mode })
-        await target.copyToContainer(tmp, destPath, target.containerName)
-        // The podman exec layer resolves even when cp fails — verify.
+        try {
+          await target.copyToContainer(tmp, destPath, target.containerName)
+        } catch (err) {
+          throw new Error(
+            `Failed to materialize credential file "${file.path}" for MCP server "${serverCfg.name}" into ` +
+            `container ${target.containerName} at ${destPath}. ${err instanceof Error ? err.message : String(err)}`,
+          )
+        }
         if (!(await target.fileExists(target.containerName, destPath))) {
           throw new Error(
             `Failed to materialize credential file "${file.path}" for MCP server "${serverCfg.name}" into ` +
@@ -303,7 +309,7 @@ export async function materializeCredentialFiles(
 /**
  * Read declared credential files (write_back !== false) back from the
  * server's runtime filesystem and capture them sealed. Files the flow did
- * not produce are skipped silently. Call ONLY after a successful auth
+ * not produce are skipped (in a container, with a log line). Call ONLY after a successful auth
  * preflight — v1 does not chase refresh-token rotation during normal
  * operation (see the design doc).
  */
@@ -350,7 +356,7 @@ export async function writeBackCredentialFiles(
           log?.(
             `[MCP] Write-back skipped for "${file.path}" (${serverCfg.name}): could not copy from ` +
             `container ${target.containerName} — ${err instanceof Error ? err.message : String(err)}. ` +
-            'If the auth flow did store this file, the grant lives only in the container until it is captured — re-run the auth preflight (reinstall with auth, or mcp_restart on an auth-declaring server) to write it back to the keystore.',
+            'If the auth flow did store this file, the grant lives only in the container — reinstall the server with auth to write it back to the keystore.',
           )
         }
         if (copied) {

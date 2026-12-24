@@ -50,13 +50,12 @@ describe('fs_transfer async copy', () => {
 
     const result = await tool.execute(
       { from: 'isolated', to: 'vfs', path: 'out' },
-      { writeFileBuffer, getMimeType: () => 'text/plain' } as any,
+      { writeFileBuffer, getMimeType: () => 'text/plain', getFileProtection: () => 'none' } as any,
     )
 
     expect(result.isError).toBe(false)
-    // Depth-first in readdir order. (The native separator inside the relative
-    // part is pre-existing behaviour of the sync walk, preserved here.)
-    expect(writeFileBuffer.mock.calls.map(c => String(c[0]).replace(/\\/g, '/'))).toEqual([
+    // Depth-first in readdir order, with forward slashes on every system.
+    expect(writeFileBuffer.mock.calls.map(c => c[0])).toEqual([
       'out/a.txt', 'out/sub/b.txt', 'out/sub/deep/c.txt',
     ])
     expect(writeFileBuffer.mock.calls.map(c => c[1].toString())).toEqual(['A', 'B', 'C'])

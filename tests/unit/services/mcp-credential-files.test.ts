@@ -180,6 +180,14 @@ describe('materializeCredentialFiles', () => {
       .rejects.toThrow(/podman cp did not produce the file/)
   })
 
+  it('fails when the copy fails although an older file is there', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'adf-credfiles-'))
+    const target = { ...fsContainerTarget(root), copyToContainer: async () => { throw new Error('no space left on device') }, fileExists: async () => true }
+    const store = memStore({ 'mcp:gdrive:file:~/.config/gdrive/keys.json': record('x') })
+    await expect(materializeCredentialFiles(store, server(), target))
+      .rejects.toThrow(/"~\/\.config\/gdrive\/keys\.json" for MCP server "gdrive".*no space left on device/)
+  })
+
   it('writes host files with 0600 and ~ expansion against the host home', async () => {
     const home = mkdtempSync(join(tmpdir(), 'adf-credhome-'))
     const store = memStore({ 'mcp:gdrive:file:~/.config/gdrive/keys.json': record('host-copy') })

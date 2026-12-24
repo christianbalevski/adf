@@ -40,7 +40,7 @@ describe('fs_transfer containment', () => {
 
     const result = await tool.execute(
       { from: 'isolated', to: 'vfs', path: 'reports/result.txt' },
-      { writeFileBuffer, getMimeType: () => 'text/plain' } as any,
+      { writeFileBuffer, getMimeType: () => 'text/plain', getFileProtection: () => 'none' } as any,
     )
 
     expect(result.isError).toBe(false)
@@ -62,7 +62,7 @@ describe('fs_transfer containment', () => {
 
     const result = await tool.execute(
       { from: 'shared', to: 'vfs', path: 'screenshots/foo.png' },
-      { writeFileBuffer, getMimeType: () => 'image/png' } as any,
+      { writeFileBuffer, getMimeType: () => 'image/png', getFileProtection: () => 'none' } as any,
     )
 
     expect(result.isError).toBe(false)
