@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { useEditorTabsStore } from '../../../src/renderer/stores/editor-tabs.store'
+import { beginAgentSwitch, endAgentSwitch, useEditorTabsStore } from '../../../src/renderer/stores/editor-tabs.store'
 import { useDocumentStore } from '../../../src/renderer/stores/document.store'
 import {
   deleteAgentFile, downloadAgentFile, duplicateAgentFile, duplicatePath, renameAgentFile, renameAgentFolder,
@@ -212,5 +212,31 @@ describe('downloadAgentFile', () => {
 
     await expect(downloadAgentFile('notes.md')).resolves.toBe(true)
     expect(api.downloadInternalFile).toHaveBeenCalledWith('notes.md')
+  })
+})
+
+describe.each<[string, () => Promise<boolean>, string]>([
+  ['a rename', () => renameAgentFile('notes.md', 'b.md'), 'Could not rename notes.md'],
+  ['a folder rename', () => renameAgentFolder('out', 'b'), 'Could not rename out'],
+  ['a delete', () => deleteAgentFile('notes.md'), 'Could not delete notes.md'],
+])('%s', (_, run, failure) => {
+  beforeEach(() => {
+    useEditorTabsStore.getState().openTab('out/a.md', '', false)
+    for (const call of [api.renameInternalFile, api.renameFolder, api.deleteInternalFile]) call.mockResolvedValue({ success: true })
+  })
+  const refused = async (done: Promise<boolean>) => {
+    await expect(done).resolves.toBe(false)
+    for (const call of [api.renameInternalFile, api.renameFolder, api.deleteInternalFile]) expect(call).not.toHaveBeenCalled()
+    expect(reportFailure.mock.calls).toEqual([[failure, expect.objectContaining({ message: 'another agent was opened' })]])
+  }
+
+  it('is refused while another agent is being opened', async () => {
+    beginAgentSwitch()
+    try { await refused(run()) } finally { endAgentSwitch() }
+  })
+
+  it('is refused when another agent was opened while the text was saved', async () => {
+    saveFileNow.mockImplementation(async () => { useDocumentStore.getState().reset(); useDocumentStore.getState().setFilePath('/agents/b.adf', 'local'); return true })
+    await refused(run())
   })
 })

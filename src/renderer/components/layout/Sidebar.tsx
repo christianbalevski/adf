@@ -39,6 +39,7 @@ import type { RuntimeView } from '../../../shared/types/connection.types'
 import { LOCAL_RUNTIME, type RuntimeId } from '../../../shared/runtime-tag'
 import { agentKey } from '../../../shared/types/agent-ref'
 import { apiFor, openApi } from '../../utils/runtime-api'
+import { agentFileMoved } from '../../utils/agent-file-moved'
 import { runtimeHeader, useMultiRuntime, useRuntimes } from '../../stores/runtimes.store'
 import { selectTrackedSlice } from '../../stores/tracked-dirs.store'
 import { selectBackgroundAgents } from '../../stores/background-agents.store'
@@ -594,8 +595,10 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
 
   const handleRenamed = useCallback(async (target: RowTarget, newPath: string, name: string, deferred: boolean) => {
     setRenameTarget(null)
-    if (target.file.filePath === openPath && (target.runtimeId ?? LOCAL_RUNTIME) === openRuntime) {
-      useDocumentStore.getState().setFilePath(newPath)
+    const runtimeId = target.runtimeId ?? LOCAL_RUNTIME
+    agentFileMoved(target.file.filePath, newPath, runtimeId)
+    const open = useDocumentStore.getState()
+    if (open.filePath === newPath && open.runtimeId === runtimeId) {
       const cfg = useAgentStore.getState().config
       if (cfg) useAgentStore.getState().setConfig({ ...cfg, name })
     }
@@ -604,7 +607,7 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
     // pending; the rescan below confirms either outcome from disk.
     if (deferred) updateFileEntry(newPath, { pendingName: name }, target.runtimeId)
     await rescanOn(target.dirPath, target.runtimeId)
-  }, [openPath, openRuntime, rescanOn, updateFileEntry])
+  }, [rescanOn, updateFileEntry])
   const [cloneTarget, setCloneTarget] = useState<RowTarget | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<RowTarget | null>(null)
   const startingFilePaths = useAppStore((s) => s.startingFilePaths)

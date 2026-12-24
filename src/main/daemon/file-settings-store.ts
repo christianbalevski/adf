@@ -143,6 +143,11 @@ export class FileSettingsStore implements ProviderSettingsStore {
     this.save([key])
   }
 
+  /** False while the last change of `key` is in memory only (its save failed and is retried). */
+  isSaved(key: string): boolean {
+    return !this.pendingKeys.has(key)
+  }
+
   delete(key: string): void {
     // Removing every provider removes their stored keys too (sealProviderKeys).
     if (key === 'providers') this.sealProviderKeys([])

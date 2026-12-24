@@ -1,5 +1,6 @@
 import { ComputeDefaults } from './ComputeDefaults'
 import { ComputeFleet } from './ComputeFleet'
+import { HostBindingsSettings } from '../common/HostBindings'
 import { environmentRows, type Environment } from '../../../shared/utils/compute-inventory'
 import { POLICY_DEFAULTS } from '../../../shared/utils/compute-policy'
 import type { ComputeInventory, ComputePolicy } from '../../../shared/types/compute.types'
@@ -2296,6 +2297,7 @@ export function ComputeTab({
       </div>
     </SettingsGroup>
 
+    <HostBindingsSettings />
     {loaded && <ComputeDefaults saved={policy} onSaved={policySaved} active={inventory.policy} advanced={advancedOpen} />}
     <SettingsGroup className="overflow-hidden">
       <button

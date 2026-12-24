@@ -54,7 +54,7 @@ export function reviewLines(info: ReviewInfo): string[] {
   if (notable.length) lines.push(`Powerful tools on: ${notable.join(', ')}`)
   if (s.codeExecution) lines.push('Runs code (sys_code / lambdas)')
   if (s.mcpServers.length) lines.push(`MCP servers: ${s.mcpServers.map(m => `${m.npmPackage || m.pypiPackage || m.name} (${mcpServerNote(m)})`).join(', ')}`)
-  lines.push(...hostCommandTexts(s).map(text => `Program on this computer: ${text}`))
+  lines.push(...hostCommandTexts(s).map(text => `Program for this computer: ${text}`))
   if (s.network.adapters.length) lines.push(`Channels: ${s.network.adapters.join(', ')}`)
   if (s.network.serving) lines.push(`Serves ${s.network.serving.routeCount} API route${s.network.serving.routeCount === 1 ? '' : 's'}`)
   if (s.network.wsConnections.length) lines.push(`WebSocket connections: ${s.network.wsConnections.map(w => w.url).join(', ')}`)

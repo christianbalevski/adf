@@ -14,6 +14,7 @@ import { WsConnectionManager, type WsManagerDelegate } from '../../../src/main/s
 import type { StreamBindingManager } from '../../../src/main/runtime/stream-binding-manager'
 import type { SysUpdateConfigTool } from '../../../src/main/tools/built-in/sys-update-config.tool'
 import type { AgentConfig, StreamBindingDeclaration } from '../../../src/shared/types/adf-v02.types'
+import { allowDeclaredHostBindings, approvedRequest } from '../../fixtures/host-bindings'
 
 // Config saves on a running agent, through the runtime builder's assembled
 // agent: owner saves call applyConfigChange, the agent calls sys_update_config.
@@ -81,9 +82,11 @@ async function startAgent(patch: Partial<AgentConfig>, ws: WsConnectionManager |
   const filePath = join(dir, 'agent.adf')
   createHeadlessAgent({ filePath, name: 'agent', provider: new MockLLMProvider() }).dispose()
   const workspace = AdfWorkspace.open(filePath)
-  workspace.setAgentConfig({ ...workspace.getAgentConfig(), ...patch })
+  // 'held' (holdFirstB) must lead somewhere for the owner's switch to cover it.
+  workspace.setAgentConfig({ ...workspace.getAgentConfig(), ws_connections: [{ id: 'held', url: 'ws://127.0.0.1:1', enabled: false }], ...patch })
   const config = workspace.getAgentConfig()
-  const agent = await new AgentRuntimeBuilder({ wsConnectionManager: ws ?? undefined })
+  cleanups.push(allowDeclaredHostBindings())
+  const agent = await new AgentRuntimeBuilder({ wsConnectionManager: ws ?? undefined, settings: { get: () => undefined } })
     .build({ workspace, filePath, config, provider: new MockLLMProvider() })
   cleanups.push(() => agent.disposeAsync())
   const { manager } = agent.registry.get('stream_bindings') as unknown as { manager: StreamBindingManager }
@@ -276,8 +279,8 @@ describe('stream bindings follow config saves', () => {
     const env = await startAgent({
       stream_bind: { host_process_bind: true, allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port: one.port }, { host: '127.0.0.1', port: two.port }] },
     })
-    const a = await env.manager.bind({ a: hostProc('x', one.port).a, b: { kind: 'tcp', host: '127.0.0.1', port: one.port } })
-    const b = await env.manager.bind({ a: hostProc('y', two.port).a, b: { kind: 'tcp', host: '127.0.0.1', port: two.port } })
+    const a = await env.manager.bind(await approvedRequest(env.manager, { a: hostProc('x', one.port).a, b: { kind: 'tcp', host: '127.0.0.1', port: one.port } }))
+    const b = await env.manager.bind(await approvedRequest(env.manager, { a: hostProc('y', two.port).a, b: { kind: 'tcp', host: '127.0.0.1', port: two.port } }))
     env.save({ stream_bind: { host_process_bind: true, allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port: two.port }] } })
     expect(env.binding(a.binding_id)).toBeUndefined()
     expect(env.binding(b.binding_id)?.status).toBe('active')
@@ -344,7 +347,7 @@ describe('stream bindings follow config saves', () => {
     const sink = await tcpSink()
     const env = await startAgent({ stream_bind: { host_process_bind: true, allow_tcp_bind: true, tcp_allowlist: [{ host: '127.0.0.1', port: sink.port }] } })
     // TCP first: its permission is checked, then the connect is awaited.
-    const opening = env.manager.bind({ a: { kind: 'tcp', host: '127.0.0.1', port: sink.port }, b: hostProc('x', sink.port).a })
+    const opening = env.manager.bind(await approvedRequest(env.manager, { a: { kind: 'tcp', host: '127.0.0.1', port: sink.port }, b: hostProc('x', sink.port).a }))
     env.save({ stream_bind: { host_process_bind: true } })
     await expect(opening).rejects.toThrow(/TCP stream binding is not enabled/)
     expect(env.manager.bindingsSummary()).toEqual([])
@@ -458,7 +461,7 @@ describe('stream bindings follow config saves', () => {
     const file = join(mkdtempSync(join(tmpdir(), 'adf-stream-pid-')), 'pid')
     const env = await startAgent({ stream_bind: { host_process_bind: true, container_shared_bind: true } })
     const podman = slowPodman(env.manager, 'ensureRunning')
-    const bound = env.manager.bind({ a: pidProc('x', file).a, b: containerProc('sink') })
+    const bound = env.manager.bind(await approvedRequest(env.manager, { a: pidProc('x', file).a, b: containerProc('sink') }))
     const refused = expect(bound).rejects.toThrow('closed while connecting')
     await podman.waiting(1)
     env.save({ stream_bind: { container_shared_bind: true } })

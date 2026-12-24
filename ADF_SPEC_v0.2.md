@@ -1352,6 +1352,8 @@ The hook cannot change tool authorization, cancellation or runtime callbacks.
 
 Endpoint kinds are `ws`, `process` (isolation `host`, `container_shared` or `container_isolated`), `tcp` and `umbilical`; `umbilical` is allowed only as endpoint `a`. Every `stream_bind` flag defaults to `false`, and `stream_bind` is locked for every agent (§5.17). `stream_bindings` defaults to `[]`.
 
+`host_process_bind` states that the agent wants `process` endpoints with isolation `host`. It is not consent: such an endpoint runs a program on the owner's computer, and a runtime MUST NOT start it until the owner has allowed that binding on that computer. The consent is runtime state (it MUST NOT be stored in the file) and MUST NOT carry over to a copy of the file.
+
 ### 5.24 Umbilical
 
 The umbilical is the runtime's event stream for one agent. `umbilical` sets emission options, all off by default: `stream_deltas` (emit streaming output deltas) and `log` (`{ enabled?, max_events?, exclude_types? }`, an in-memory replay window of default 2000 events that the runtime does not persist).

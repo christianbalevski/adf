@@ -327,7 +327,8 @@ export function AgentTemplatesTab({ providers, defaultProviderId, onOpenProvider
   }
 
   const setConfig = (id: string, next: AgentConfigType) => {
-    dirty.current = true
+    // Text of the form that is left can arrive after another template was selected.
+    if (selectedIdRef.current === id) dirty.current = true
     setContents((prev) => (prev ? { ...prev, config: next } : prev))
     schedule('config', () => {
       void runWrite(id, () => api.setTemplateConfig({ id, config: next }))

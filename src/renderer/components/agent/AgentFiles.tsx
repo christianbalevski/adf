@@ -1,6 +1,8 @@
 import { useState, useEffect, useCallback, useMemo, useRef, memo } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { useDocumentStore } from '../../stores/document.store'
+import { quoted, useDraft, writeDraft } from '../../hooks/useDraft'
+import { agentIsSettled, captureAgentView } from '../../utils/agent-view'
 import { useEditorTabsStore } from '../../stores/editor-tabs.store'
 import { Dialog } from '../common/Dialog'
 import { DocsLink } from '../common/DocsLink'
@@ -213,6 +215,9 @@ export function AgentFiles() {
   const [expandedDirs, setExpandedDirs] = useDockPanelState<Set<string>>('files', 'expanded', new Set())
   const [creatingFile, setCreatingFile] = useState(false)
   const [newFilePath, setNewFilePath] = useState('')
+  const newFileDraft = useDraft(creatingFile && newFilePath.trim() ? `new file ${quoted(newFilePath)}` : null)
+  const renameDraft = useDraft(editingPath && editValue !== editingPath ? `new name ${quoted(editValue)}` : null)
+  const folderDraft = useDraft(renamingFolder && folderRenameValue !== renamingFolder.slice(renamingFolder.lastIndexOf('/') + 1) ? `new name ${quoted(folderRenameValue)}` : null)
   const [fileFilter, setFileFilter] = useDockPanelState('files', 'filter', '')
   const [sort, setSortState] = useState<FilesSort>(loadFilesSort)
   const setSort = useCallback((next: FilesSort) => { setSortState(next); saveFilesSort(next) }, [])
@@ -329,16 +334,32 @@ export function AgentFiles() {
       setNewFilePath('')
       return
     }
-    await openApi()?.uploadFile(trimmed, new Uint8Array(), undefined)
-    setCreatingFile(false)
-    setNewFilePath('')
-    fetchFiles()
+    await writeDraft(newFileDraft, async () => {
+      if (!agentIsSettled(`New file ${quoted(trimmed)}`)) return false
+      // A name that is taken gets a number: without `unique` the empty file replaces the one that is there.
+      const result = await openApi()?.uploadFile(trimmed, new Uint8Array(), undefined, { unique: true })
+      if (result?.success === false) throw new Error('The file was not created.')
+      setCreatingFile(false)
+      setNewFilePath('')
+      fetchFiles()
+      return true
+    })
   }
 
   const handleDrop = useCallback(async (e: React.DragEvent) => {
     e.preventDefault()
     dragDepthRef.current = 0
     setDragOver(false)
+
+    // Reading takes time: what is left when another agent is opened is not added to that one.
+    const view = captureAgentView()
+    const add = async (path: string, file: File): Promise<boolean> => {
+      const content = new Uint8Array(await file.arrayBuffer())
+      if (!agentIsSettled(`Files from ${quoted(path)} on`, view)) return false
+      // Choose collision-free names in the backend, including across concurrent drops.
+      await openApi()?.uploadFile(path, content, file.type || undefined, { unique: true })
+      return true
+    }
 
     // Collect all files with relative paths (handles directories)
     const items = Array.from(e.dataTransfer.items)
@@ -372,13 +393,12 @@ export function AgentFiles() {
       }
       for (const entry of entries) await readEntry(entry, '')
       for (const { path, file } of allFiles) {
-        // Choose collision-free names in the backend, including across concurrent drops.
-        await openApi()?.uploadFile(path, new Uint8Array(await file.arrayBuffer()), file.type || undefined, { unique: true })
+        if (!await add(path, file)) return
       }
     } else {
       // Fallback for browsers without webkitGetAsEntry
       for (const file of Array.from(e.dataTransfer.files)) {
-        await openApi()?.uploadFile(file.name, new Uint8Array(await file.arrayBuffer()), file.type || undefined, { unique: true })
+        if (!await add(file.name, file)) return
       }
     }
     fetchFiles()
@@ -468,13 +488,17 @@ export function AgentFiles() {
       setEditingPath(null)
       return
     }
-    if (await renameAgentFile(editingPath, editValue)) {
-      setViewingFile((prev) => prev && prev.path === editingPath ? { ...prev, path: editValue } : prev)
-    } else {
-      setEditValue(editingPath)
-    }
-    setEditingPath(null)
-    fetchFiles()
+    await writeDraft(renameDraft, async () => {
+      if (await renameAgentFile(editingPath, editValue)) {
+        setViewingFile((prev) => prev && prev.path === editingPath ? { ...prev, path: editValue } : prev)
+      } else {
+        setEditValue(editingPath)
+      }
+      setEditingPath(null)
+      fetchFiles()
+      // A failed rename is said by renameAgentFile.
+      return true
+    })
   }
 
   const commitFolderRename = async () => {
@@ -486,9 +510,12 @@ export function AgentFiles() {
       setRenamingFolder(null)
       return
     }
-    await renameAgentFolder(renamingFolder, newFullPath)
-    setRenamingFolder(null)
-    fetchFiles()
+    await writeDraft(folderDraft, async () => {
+      await renameAgentFolder(renamingFolder, newFullPath)
+      setRenamingFolder(null)
+      fetchFiles()
+      return true
+    })
   }
 
   const handleRenameKeyDown = (e: React.KeyboardEvent) => {

@@ -2,7 +2,7 @@
 
 # ADF Daemon API reference
 
-Version 0.2.0 · OpenAPI 3.1.0 · 356 operations · base URL `http://127.0.0.1:7385`
+Version 0.2.0 · OpenAPI 3.1.0 · 358 operations · base URL `http://127.0.0.1:7385`
 
 Generated from [openapi.json](openapi.json) (also served by the daemon at `GET /openapi.json`). The interactive version is [api-reference.html](api-reference.html).
 
@@ -45,7 +45,7 @@ The daemon is a headless ADF runtime: it loads agents from .adf files, runs them
 - [Tracked folders](#tag-tracked-folders) (6)
 - [Runtime](#tag-runtime) (18)
 - [Network](#tag-network) (15)
-- [Compute](#tag-compute) (17)
+- [Compute](#tag-compute) (19)
 - [Admin](#tag-admin) (16)
 - [Settings](#tag-settings) (4)
 - [Fleet](#tag-fleet) (13)
@@ -12977,6 +12977,8 @@ The Podman compute environment and its containers.
 | GET | [`/compute/browser-info`](#op-getcomputebrowserinfo) | Container phase and noVNC port of an agent |
 | POST | [`/agents/{id}/compute/transfer`](#op-transferagentcomputefile) | Copy a file between an agent’s compute environments |
 | POST | [`/compute/shared/stop`](#op-stopsharedcomputecontainer) | Stop the shared container |
+| GET | [`/host-bindings`](#op-listhostbindings) | List stream bindings that run a program on this computer |
+| PUT | [`/host-bindings`](#op-sethostbinding) | Allow or stop one host binding |
 | GET | [`/compute/users`](#op-getcomputeusers) | Other runtimes using containers |
 
 <a id="op-getcomputestatus"></a>
@@ -13551,6 +13553,149 @@ Example 200 (`application/json`):
 {
   "success": true,
   "error": "string"
+}
+```
+
+<a id="op-listhostbindings"></a>
+
+### GET `/host-bindings`
+
+**List stream bindings that run a program on this computer**
+
+Every declared stream binding with a `process` end and `isolation: host`, of running agents, open documents and .adf files in tracked folders. Agent files that could not be read are named in `unchecked`. Damaged entries of any kind are listed with `unreadable`. Names from agent files have control and invisible characters replaced; `details` has them written out and nothing shortened, without environment values whose name looks like a secret. `environment=true` adds all values. A WebSocket URL is shown without credentials, query and fragment.
+
+Operation `listHostBindings` · bearer token
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `agent` | query | string |  | Only this agent: its id, name or full file path. 409 `ambiguous_agent` when more than one file answers to it; the error lists them |
+| `environment` | query | string |  | `true`: add all environment values as `environment` |
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | object | Host bindings |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+| 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
+| 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "bindings": [
+    {
+      "agentId": "string",
+      "agentName": "string",
+      "filePath": "string",
+      "bindingId": "string",
+      "unreadable": true,
+      "allowed": true,
+      "changed": true,
+      "requested": true,
+      "status": "running",
+      "reason": "string",
+      "details": [
+        {
+          "label": "string",
+          "value": "string"
+        }
+      ],
+      "environment": [
+        {
+          "label": "string",
+          "value": "string"
+        }
+      ],
+      "revision": "string"
+    }
+  ],
+  "unchecked": [
+    {
+      "filePath": "string",
+      "reason": "string"
+    }
+  ]
+}
+```
+
+<a id="op-sethostbinding"></a>
+
+### PUT `/host-bindings`
+
+**Allow or stop one host binding**
+
+On: the binding may run on this computer until its content changes; it starts at once when the agent runs. `revision` must be the one the list showed, so that a binding that changed since is refused with 409 `binding_changed` (the answer carries it as `binding`). 409 `not_checkable`: a WebSocket connection or program it names is not there, or it sets an environment variable that can decide which code runs. A binding that changed stays off, also when the change is taken back. Off: it and the programs it started stop at once. The choice is saved in the runtime's settings under `hostStreamBindings`, which the settings routes neither show nor write. It applies to this agent id at this file path: a copy of the file has none.
+
+Operation `setHostBinding` · bearer token
+
+**Request body** (required): [HostBindingChange](#schema-hostbindingchange)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `agentId` | string | yes |  |
+| `filePath` | string | yes |  |
+| `bindingId` | string | yes |  |
+| `allowed` | boolean | yes |  |
+| `revision` | string |  | Required to allow |
+
+```json
+{
+  "agentId": "string",
+  "filePath": "string",
+  "bindingId": "string",
+  "allowed": true,
+  "revision": "string"
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | object | The binding after the change |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+| 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
+| 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "binding": {
+    "agentId": "string",
+    "agentName": "string",
+    "filePath": "string",
+    "bindingId": "string",
+    "unreadable": true,
+    "allowed": true,
+    "changed": true,
+    "requested": true,
+    "status": "running",
+    "reason": "string",
+    "details": [
+      {
+        "label": "string",
+        "value": "string"
+      }
+    ],
+    "environment": [
+      {
+        "label": "string",
+        "value": "string"
+      }
+    ],
+    "revision": "string"
+  }
 }
 ```
 
@@ -14345,7 +14490,7 @@ Example 200 (`application/json`):
 
 **Merge settings values**
 
-Never writable here (403, no `code`): ownerMnemonic, runtimePrivateKey, runtimeEncPrivateKey, mcpOauthCredentials, trustedDaemonEncKeys, ownerDid, ownerEncPublicKey, runtimeDid, runtimeEncPublicKey, runtimeDelegation, legacyOwnerDids, legacyRuntimeDids, daemonRuntimeDid, daemonRuntimeDelegation, ownerDidSeedDerived. The owner identity changes only through /identity. A providers[].apiKey of `__redacted__` keeps the stored key only when the entry's `type` and `baseUrl` are unchanged; on an entry whose address or type changed it is refused with 400 `api_key_required` (enter the key again), so the stored key is never sent to a new endpoint. While the daemon secret store is locked, a change to a secret-store entry's address, type or key storage, its removal, and a new API key for it are refused with 409 `secret_store_locked` (its stored key can be neither saved nor removed until the store is unlocked). On reads, a providers[] entry whose stored key is not there carries `apiKeyStatus` (`missing` or `unavailable`); it is dropped when sent back.
+Never writable here (403, no `code`): ownerMnemonic, runtimePrivateKey, runtimeEncPrivateKey, mcpOauthCredentials, trustedDaemonEncKeys, ownerDid, ownerEncPublicKey, runtimeDid, runtimeEncPublicKey, runtimeDelegation, legacyOwnerDids, legacyRuntimeDids, daemonRuntimeDid, daemonRuntimeDelegation, ownerDidSeedDerived, hostStreamBindings. The owner identity changes only through /identity, host bindings only through /host-bindings. A providers[].apiKey of `__redacted__` keeps the stored key only when the entry's `type` and `baseUrl` are unchanged; on an entry whose address or type changed it is refused with 400 `api_key_required` (enter the key again), so the stored key is never sent to a new endpoint. While the daemon secret store is locked, a change to a secret-store entry's address, type or key storage, its removal, and a new API key for it are refused with 409 `secret_store_locked` (its stored key can be neither saved nor removed until the store is unlocked). On reads, a providers[] entry whose stored key is not there carries `apiKeyStatus` (`missing` or `unavailable`); it is dropped when sent back.
 
 Operation `patchSettings` · bearer token
 
@@ -14418,7 +14563,7 @@ Example 200 (`application/json`):
 
 **Write one setting**
 
-Never writable here (403, no `code`): ownerMnemonic, runtimePrivateKey, runtimeEncPrivateKey, mcpOauthCredentials, trustedDaemonEncKeys, ownerDid, ownerEncPublicKey, runtimeDid, runtimeEncPublicKey, runtimeDelegation, legacyOwnerDids, legacyRuntimeDids, daemonRuntimeDid, daemonRuntimeDelegation, ownerDidSeedDerived. The owner identity changes only through /identity. A providers[].apiKey of `__redacted__` keeps the stored key only when the entry's `type` and `baseUrl` are unchanged; on an entry whose address or type changed it is refused with 400 `api_key_required` (enter the key again), so the stored key is never sent to a new endpoint. While the daemon secret store is locked, a change to a secret-store entry's address, type or key storage, its removal, and a new API key for it are refused with 409 `secret_store_locked` (its stored key can be neither saved nor removed until the store is unlocked). On reads, a providers[] entry whose stored key is not there carries `apiKeyStatus` (`missing` or `unavailable`); it is dropped when sent back.
+Never writable here (403, no `code`): ownerMnemonic, runtimePrivateKey, runtimeEncPrivateKey, mcpOauthCredentials, trustedDaemonEncKeys, ownerDid, ownerEncPublicKey, runtimeDid, runtimeEncPublicKey, runtimeDelegation, legacyOwnerDids, legacyRuntimeDids, daemonRuntimeDid, daemonRuntimeDelegation, ownerDidSeedDerived, hostStreamBindings. The owner identity changes only through /identity, host bindings only through /host-bindings. A providers[].apiKey of `__redacted__` keeps the stored key only when the entry's `type` and `baseUrl` are unchanged; on an entry whose address or type changed it is refused with 400 `api_key_required` (enter the key again), so the stored key is never sent to a new endpoint. While the daemon secret store is locked, a change to a secret-store entry's address, type or key storage, its removal, and a new API key for it are refused with 409 `secret_store_locked` (its stored key can be neither saved nor removed until the store is unlocked). On reads, a providers[] entry whose stored key is not there carries `apiKeyStatus` (`missing` or `unavailable`); it is dropped when sent back.
 
 Operation `putSetting` · bearer token
 
@@ -23545,6 +23690,42 @@ Only the id and the public DID; the private key stays in the daemon
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `discarded` | boolean | yes |  |
+
+<a id="schema-hostbinding"></a>
+
+### HostBinding
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `agentId` | string | yes |  |
+| `agentName` | string | yes |  |
+| `filePath` | string | yes |  |
+| `bindingId` | string | yes | The id in the agent file; for an unreadable entry without one, its place in the list |
+| `unreadable` | boolean |  | Only when true: the entry is damaged, `reason` says how. It never runs and cannot be allowed |
+| `allowed` | boolean | yes | The owner allowed exactly this binding on this computer |
+| `changed` | boolean | yes | It was allowed, and its content changed after that: off until it is allowed again |
+| `requested` | boolean | yes | The agent's `stream_bind.host_process_bind`; without it nothing runs |
+| `status` | `"running"` \| `"waiting"` \| `"ended"` \| `"agent_stopped"` | yes |  |
+| `reason` | string |  | Why it does not run |
+| `details` | object[] | yes | Command, program file, folder, environment, warnings, other end, options; whole, with invisible characters written out |
+| `details[].label` | string | yes |  |
+| `details[].value` | string | yes |  |
+| `environment` | object[] |  | Environment names and values, whole, with invisible characters written out; only with `environment=true` |
+| `environment[].label` | string | yes |  |
+| `environment[].value` | string | yes |  |
+| `revision` | string \| null | yes | Names this content; needed to allow it. Null when it cannot be checked. New after a daemon restart. |
+
+<a id="schema-hostbindingchange"></a>
+
+### HostBindingChange
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `agentId` | string | yes |  |
+| `filePath` | string | yes |  |
+| `bindingId` | string | yes |  |
+| `allowed` | boolean | yes |  |
+| `revision` | string |  | Required to allow |
 
 <a id="schema-containerrebuildresponse"></a>
 

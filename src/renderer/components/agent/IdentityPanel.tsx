@@ -6,6 +6,8 @@ import { FreshnessStamp } from '../common/FreshnessStamp'
 import { DOCS } from '../../../shared/constants/docs-links'
 import { useDocumentStore } from '../../stores/document.store'
 import { changeAgentConfig } from '../../utils/edit-conflict'
+import { agentIsSettled, captureAgentView } from '../../utils/agent-view'
+import { useDraft } from '../../hooks/useDraft'
 import type { AgentConfig } from '../../../shared/types/adf-v02.types'
 import { openApi } from '../../utils/runtime-api'
 
@@ -96,6 +98,8 @@ const PEER_ROLE_TIP =
 
 export function IdentityPanel() {
   const filePath = useDocumentStore((s) => s.filePath)
+  /** The opened document this panel is for. */
+  const [view] = useState(captureAgentView)
   const [did, setDid] = useState<string | null>(null)
   const [entries, setEntries] = useState<IdentityEntry[]>([])
   const [isProtected, setIsProtected] = useState(false)
@@ -115,6 +119,9 @@ export function IdentityPanel() {
   const [unlockPassword, setUnlockPassword] = useState('')
   const [unlockError, setUnlockError] = useState('')
   const [fetchedAt, setFetchedAt] = useState<number | null>(null)
+  // Typed secrets go away with the panel; only that they were not saved is said.
+  useDraft(addKeyOpen && addKeyValue ? 'new key' : null)
+  useDraft(shareOpen && sharePassword ? 'share password' : null)
 
   const refresh = useCallback(async () => {
     const [didResult, entriesResult, pwResult, attResult, config, envResult] = await Promise.all([
@@ -216,6 +223,7 @@ export function IdentityPanel() {
   }, [did])
 
   const handleSetSharePassword = useCallback(async () => {
+    if (!agentIsSettled('Share password', view)) return
     const result = await openApi().setSharePassword(sharePassword)
     if (result.success) {
       setShareOpen(false)
@@ -225,7 +233,7 @@ export function IdentityPanel() {
     } else {
       setShareError(result.error || 'Failed to set share password')
     }
-  }, [sharePassword, refresh])
+  }, [sharePassword, refresh, view])
 
   const handleRemoveSharePassword = useCallback(async () => {
     if (!window.confirm('Remove the share password? Anyone you gave it to can no longer unlock the credentials with it.')) return
@@ -265,13 +273,14 @@ export function IdentityPanel() {
       setAddKeyError('Value is required')
       return
     }
+    if (!agentIsSettled('New key', view)) return
     await openApi().setIdentity(purpose, addKeyValue)
     setAddKeyOpen(false)
     setAddKeyPurpose('')
     setAddKeyValue('')
     setAddKeyError('')
     await refresh()
-  }, [addKeyPurpose, addKeyValue, entries, refresh])
+  }, [addKeyPurpose, addKeyValue, entries, refresh, view])
 
   return (
     <div className="h-full overflow-y-auto p-4 space-y-5">

@@ -216,6 +216,10 @@ The daemon passes `compute` settings to `PodmanService`.
 | `containerMemoryMb` | Memory cap in MB for each ADF-managed container, default `4096`, `0` for no cap. Must be `0` or a whole number from `512` to `32768`, as a number or a string of digits; anything else that is set gets the default with a logged warning. Applied the next time a container is created, started or reused |
 | `containerImage` | Base container image |
 
+## Host Bindings
+
+`hostStreamBindings` holds the owner's switch for each [host binding](../guides/tools.md#host-bindings): agent id, file path, binding id, and a keyed digest of the binding, or a note that the binding changed. It is changed only through `PUT /host-bindings` (Studio, `adf host-bindings`, `/host-bindings`). The settings routes neither show nor write it. An entry that is damaged or edited by hand allows nothing.
+
 Agents can request isolated compute from their own `.adf` config. The daemon settings define the shared environment defaults and host access policy.
 
 ## Mesh Settings
