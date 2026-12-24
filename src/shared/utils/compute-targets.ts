@@ -79,10 +79,21 @@ export function targetRegistration(id: string) {
   }
 }
 
+/** The IDs in effect: a registration counts only while its endpoint is itself assigned. */
+export function activeTargetIds(ids: string[]): string[] {
+  return ids.filter(id => ids.includes(targetRegistration(id)?.base ?? id))
+}
+
+/** For an owner's explicit choice: add the endpoint each registration needs. */
+export function withRegistrationBases(ids: string[]): string[] {
+  return [...new Set(ids.flatMap(id => [targetRegistration(id)?.base ?? id, id]))]
+}
+
+/** `ids` is one agent's assignment. */
 export function assignedTargets(targets: ExecutionTarget[], ids: string[]): ExecutionTarget[] {
   const byId = new Map(targets.map(t => [t.id, t]))
   const scoped: ExecutionTarget[] = []
-  for (const id of new Set(ids)) {
+  for (const id of new Set(activeTargetIds(ids))) {
     const reg = targetRegistration(id)
     const base = reg && byId.get(reg.base)
     if (reg && base) scoped.push({ ...base, id, alias: reg.alias, name: reg.alias, workdir: reg.workdir })

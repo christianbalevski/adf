@@ -1,5 +1,5 @@
 import type { ComputeAgent, ComputeInventory, ContainerSummary, ExecutionTarget } from '../types/compute.types'
-import { assignedTargets, resolveExecutionTargetAliases, targetEndpoint } from './compute-targets'
+import { activeTargetIds, assignedTargets, resolveExecutionTargetAliases, targetEndpoint } from './compute-targets'
 
 export interface Environment extends ContainerSummary {
   external?: ExecutionTarget
@@ -30,7 +30,7 @@ export function environmentRows(inventory: ComputeInventory, targets: ExecutionT
   const agents = inventory.agents ?? []
   const byName = new Map<string, ComputeAgent[]>()
   for (const agent of agents) {
-    const names = new Set([agent.workspace, ...agent.targets.map(t => t === 'shared' ? 'adf-mcp' : t)])
+    const names = new Set([agent.workspace, ...activeTargetIds(agent.targets).map(t => t === 'shared' ? 'adf-mcp' : t)])
     for (const name of names) {
       if (!byName.has(name)) byName.set(name, [])
       byName.get(name)!.push(agent)
@@ -40,7 +40,7 @@ export function environmentRows(inventory: ComputeInventory, targets: ExecutionT
     ...c, network: managedNetwork(c), assigned: byName.get(c.name) ?? [],
     kind: c.name.startsWith('adf-fc-') ? ['VM', c.vmMonitor].filter(Boolean).join(' · ') : c.scope === 'shared' ? 'Shared Podman' : c.scope === 'legacy' ? 'Legacy' : 'Podman',
   }))
-  for (const { alias, target } of resolveExecutionTargetAliases(assignedTargets(targets, agents.flatMap(a => a.targets)))) {
+  for (const { alias, target } of resolveExecutionTargetAliases(assignedTargets(targets, agents.flatMap(a => activeTargetIds(a.targets))))) {
     rows.push({
       id: target.id, name: alias, image: targetEndpoint(target) + ' · ' + target.workdir,
       managed: false, scope: 'legacy', state: 'unknown', running: false, status: 'Unchecked',

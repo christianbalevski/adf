@@ -3,7 +3,7 @@ import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import { COMPUTE_TABS, BUILT_IN_COMPUTE_TARGETS, type ComputeAppSettings, type ComputeInventory, type ExecutionTarget, type ExecutionTargetProbeResult } from '../../shared/types/compute.types'
 import { effectiveContainerMemoryMb } from '../../shared/constants/compute-defaults'
 import { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, privateWorkspace, validatePolicy, withWorkspace } from '../../shared/utils/compute-policy'
-import { isExecutionTarget, nextExecutionTargetAlias, resolveExecutionTargetAliases } from '../../shared/utils/compute-targets'
+import { isExecutionTarget, nextExecutionTargetAlias, resolveExecutionTargetAliases, withRegistrationBases } from '../../shared/utils/compute-targets'
 import { environmentRows, environmentSearch, matchesInventory } from '../../shared/utils/compute-inventory'
 
 export const COMPUTE_HELP = [
@@ -214,7 +214,7 @@ export async function runCompute(argv: string[], request: Request): Promise<unkn
     } else if (changes.targets !== undefined || changes.default !== undefined || changes.host !== undefined) {
       const policy = fleet.policy ?? POLICY_DEFAULTS
       const previous = commandTargets(c, policy)
-      let ids = changes.targets === undefined ? previous : csv(changes.targets).map(resolve)
+      let ids = changes.targets === undefined ? previous : withRegistrationBases(csv(changes.targets).map(resolve))
       if (changes.host !== undefined) ids = toggle(changes.host) ? [...ids, 'host'] : ids.filter(t => t !== 'host')
       ids = [...new Set(ids)]
       const hostChanged = changes.host !== undefined || previous.includes('host') !== ids.includes('host')

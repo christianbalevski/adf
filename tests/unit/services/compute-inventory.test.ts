@@ -101,12 +101,25 @@ describe('runtime compute policy', () => {
 describe('registered connections', () => {
   it('executes a named workdir through the assigned endpoint and revokes it with that endpoint', () => {
     const id = 'endpoint#reports:/work/reports'
-    const config = { enabled: false, allowed_targets: ['shared', id], default_target: id }
+    const config = { enabled: false, allowed_targets: ['shared', 'endpoint', id], default_target: id }
     const resolved = resolveAgentComputeTargetSelection(settings, config)
     expect(resolved.externalTargets.reports).toMatchObject({ workdir: '/work/reports', connection: 'lab' })
     expect(resolved.defaultTarget).toBe('reports')
     const revoked = resolveAgentComputeTargetSelection({}, config)
     expect(() => resolveTarget(undefined, { ...revoked, hasShared: true } as never)).toThrow('unavailable')
+  })
+
+  it('ends a registration when its endpoint is unassigned, for that agent alone', () => {
+    const id = 'endpoint#reports:/work/reports'
+    const compute = { enabled: false, allowed_targets: ['shared', id] }
+    const selection = resolveAgentComputeTargetSelection(settings, compute)
+    expect(selection.externalTargets.reports).toBeUndefined()
+    expect(() => resolveTarget('reports', { ...selection, hasShared: true } as never)).toThrow('not available')
+    const unassigned = computeAgent({ ...agent, compute })
+    const assigned = computeAgent({ ...agent, id: 'b', name: 'B', compute: { enabled: false, allowed_targets: ['endpoint', id] } })
+    expect(environmentRows({ agents: [unassigned], containers: [] }, [target])).toHaveLength(1)
+    const row = environmentRows({ agents: [unassigned, assigned], containers: [] }, [target]).find(r => r.id === id)
+    expect(row?.assigned.map(a => a.name)).toEqual(['B'])
   })
 
   it('never treats a saved connection as a CLI option or an inline URL', () => {

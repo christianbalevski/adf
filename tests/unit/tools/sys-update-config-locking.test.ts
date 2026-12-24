@@ -3,6 +3,8 @@ import { SysUpdateConfigTool } from '../../../src/main/tools/built-in/sys-update
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { AGENT_DEFAULTS, DEFAULT_TOOLS } from '../../../src/shared/types/adf-v02.types'
+import { loadComputePolicy } from '../../../src/main/services/compute-policy'
+import { shouldContainerize } from '../../../src/main/services/container-routing'
 
 function makeConfig(overrides: Partial<AgentConfig> = {}): AgentConfig {
   return {
@@ -1188,6 +1190,51 @@ describe('owner grants and self-managed compute', () => {
     config.locked_fields = ['compute']
     expect((await tool.execute({ ...op, value: 'lab#logs:/logs' }, mockWorkspace(config))).isError).toBe(true)
     expect(config.compute?.allowed_targets).toEqual(['isolated', 'lab', 'lab#reports:/data'])
+  })
+
+  it('names host access and every added endpoint in the approval', async () => {
+    const config = makeConfig({ compute: { enabled: false } })
+    const value = { enabled: false, host_access: true, allowed_targets: ['shared', 'prod', 'db#logs:/var/log'] }
+    const { protection } = await new SysUpdateConfigTool().execute({ path: 'compute', value }, mockWorkspace(config))
+    expect(protection?.description).toContain('runtime host')
+    expect(protection?.description).toContain('"prod"')
+    expect(protection?.description).toContain('"db#logs:/var/log"')
+  })
+
+  it('does not treat a leftover registration as a grant of its endpoint', async () => {
+    const config = makeConfig({ compute: { enabled: false, allowed_targets: ['shared', 'lab#x:/'] } })
+    for (const value of ['lab', 'lab#y:/']) {
+      const result = await new SysUpdateConfigTool().execute({ path: 'compute.allowed_targets', action: 'append', value }, mockWorkspace(config))
+      expect(result.protection?.target).toBe('compute.allowed_targets')
+    }
+    expect(config.compute?.allowed_targets).toEqual(['shared', 'lab#x:/'])
+  })
+
+  describe('leaving a private workspace', () => {
+    afterEach(() => loadComputePolicy({}))
+    const contained = (config: AgentConfig) => shouldContainerize('files', { name: 'files' } as never, config, { hostAccessEnabled: true, hostApproved: [], mcpOnHost: true })
+
+    it.each([
+      ['compute.default_target', 'shared'], ['compute.target', 'shared'], ['compute.allowed_targets', ['shared']],
+    ])('needs the owner when %s stops an agent inheriting it', async (path, value) => {
+      loadComputePolicy({ policy: { workspace: 'private' } })
+      const config = makeConfig({ compute: { enabled: false } })
+      const result = await new SysUpdateConfigTool().execute({ path, value }, mockWorkspace(config))
+      expect(result.protection?.target).toBe('compute.enabled')
+      expect(contained(config)).toBe(true)
+      const approved = await new SysUpdateConfigTool().execute({ path, value, _protection_override: true }, mockWorkspace(config))
+      expect(approved.isError).toBe(false)
+      expect(contained(config)).toBe(false)
+    })
+
+    it('needs the owner to turn explicit isolation off, not on', async () => {
+      const config = makeConfig({ compute: { enabled: true } })
+      const off = { path: 'compute.enabled', value: false }
+      expect((await new SysUpdateConfigTool().execute(off, mockWorkspace(config))).protection?.target).toBe('compute.enabled')
+      expect(config.compute?.enabled).toBe(true)
+      const shared = makeConfig({ compute: { enabled: false } })
+      expect((await new SysUpdateConfigTool().execute({ ...off, value: true }, mockWorkspace(shared))).isError).toBe(false)
+    })
   })
 })
 

@@ -143,6 +143,12 @@ it('round trips an agent assignment through the terminal and daemon config revis
   await expect(runCompute(['agent', ref.id, 'host=on'], request)).rejects.toThrow('--yes')
   await runCompute(['agent', ref.id, 'access=self-managed', 'desktop=off'], request)
   expect(runtime.getAgentConfig(ref.id).config.compute?.browser).toBe(false)
+  // Choosing a registered directory assigns the endpoint it needs.
+  await runCompute(['agent', ref.id, 'targets=shared,target-stable'], request)
+  const assigned = runtime.getAgentConfig(ref.id)
+  await runtime.setAgentConfig(ref.id, { ...assigned.config, compute: { enabled: false, allowed_targets: ['target-stable', 'target-stable#logs:/logs'] } }, { baseRevision: assigned.revision })
+  await runCompute(['agent', ref.id, 'targets=shared,logs'], request)
+  expect(runtime.getAgentConfig(ref.id).config.compute?.allowed_targets).toEqual(['shared', 'target-stable', 'target-stable#logs:/logs'])
 
   // The private MCP workspace and a host grant can exist independently of command routing.
   const prior = runtime.getAgentConfig(ref.id)
