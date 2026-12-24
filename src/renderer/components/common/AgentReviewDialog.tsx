@@ -299,7 +299,7 @@ export function ReviewContent({ summary: raw }: { summary: AgentConfigSummary })
           <CapabilityRow label="MCP" value={mcpSummary} amber={summary.mcpServers.some((s) => mcpServerPlace(s) === 'host')} />
           {commands.length > 0 && (
             <div className="py-1.5 text-[11px] break-words text-amber-700 dark:text-amber-400">
-              Programs of this file on this computer:
+              Programs of this file for this computer:
               <ul className="mt-1 space-y-1 pl-3">
                 {commands.map((c, i) => <li key={i}>
                   {c.label}: <FileText text={c.text} shortenedFrom={c.shortenedFrom} />

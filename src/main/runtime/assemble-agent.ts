@@ -23,7 +23,6 @@ import { PreLlmHookRunner } from './pre-llm-hook'
 import type { AgentProfileName } from './agent-capability-profiles'
 import { AGENT_PROFILES, profileHasAsyncTeardown } from './agent-capability-profiles'
 import { AgentExecutor, timerTriggerText } from './agent-executor'
-import { ownerWrote } from './owner-refusals'
 import type { TaskCompletedFn } from './task-run'
 import { AgentSession, contextInjectedEvent, type QueuedContextInjection } from './agent-session'
 import { TriggerEvaluator } from './trigger-evaluator'
@@ -332,8 +331,6 @@ export function assembleAgent<P extends AgentProfileName>(
   const preLlmHookRunner = codeSandboxService && adfCallHandler
     ? new PreLlmHookRunner(workspace, codeSandboxService, adfCallHandler, config.id)
     : null
-  // A new runtime of the agent starts without refusals.
-  ownerWrote(config.id)
   const executor = new AgentExecutor(
     config,
     provider,

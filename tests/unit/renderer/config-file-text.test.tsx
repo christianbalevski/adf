@@ -1,9 +1,12 @@
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { describe, expect, it } from 'vitest'
-import { HiddenTextNote, savedEndpoint, ServerCommand, shownEndpoint } from '../../../src/renderer/components/agent/config-file-text'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { mount } from './support/host-render'
+import { EndpointField, HiddenTextNote, savedEndpoint, ServerCommand, shownEndpoint } from '../../../src/renderer/components/agent/config-file-text'
 
 ;(globalThis as { React?: typeof React }).React = React
+
+afterEach(() => vi.unstubAllGlobals())
 
 describe('text of the file in the config form', () => {
   it('shows an input’s text once more only when it has characters that hide or reorder text', () => {
@@ -25,6 +28,24 @@ describe('text of the file in the config form', () => {
     expect(() => savedEndpoint(shown, { kind: 'umbilical' })).toThrow('DB_PASSWORD')
     const tcp = { kind: 'tcp' as const, host: 'h', port: 1 }
     expect(savedEndpoint(shownEndpoint(tcp), side)).toBe(tcp)
+  })
+
+  it('says why a side of a stream binding was not saved', async () => {
+    vi.stubGlobal('document', { activeElement: null })
+    const side = { kind: 'process' as const, isolation: 'host' as const, command: ['psql'], env: { DB_PASSWORD: 'hunter2' } }
+    const onSave = vi.fn()
+    const form = mount(<EndpointField label="a" endpoint={side} onSave={onSave} />)
+    const leave = async (value: string) => { (form.find((n) => n.type === 'textarea')[0].props.onBlur as (e: unknown) => void)({ target: { value } }); await new Promise((r) => setTimeout(r, 5)) }
+    const shown = shownEndpoint(side)
+    await leave(JSON.stringify({ ...shown, env: { DB_PASS: shown.env!.DB_PASSWORD } }))
+    expect(form.text()).toContain('Not saved. Type the value of DB_PASS: a hidden value stays only with the name it had.')
+    await leave('{')
+    expect(form.text()).toContain('Not saved: this is not valid JSON.')
+    expect(onSave).not.toHaveBeenCalled()
+    await leave(JSON.stringify({ ...shown, command: ['psql', '-q'] }))
+    expect(onSave).toHaveBeenCalledWith({ ...side, command: ['psql', '-q'] })
+    expect(form.text()).not.toContain('Not saved')
+    form.unmount()
   })
 
   it('shows what a stdio server starts, whole and with its variables', () => {

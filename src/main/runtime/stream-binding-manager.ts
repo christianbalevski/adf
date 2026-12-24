@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto'
 import net from 'node:net'
 import { isDeepStrictEqual } from 'node:util'
 import { spawn, type ChildProcess, type ChildProcessWithoutNullStreams } from 'node:child_process'
@@ -15,8 +16,26 @@ import type { WsConnectionManager, WsRawBindingHandle } from '../services/ws-con
 import { containerWorkspacePath, type PodmanService } from '../services/podman.service'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { emitUmbilicalEvent } from './emit-umbilical'
+import { hostProgramRefusals } from './owner-refusals'
 import { getUmbilicalBus } from './umbilical-bus'
 import { compileUmbilicalFilter } from './umbilical-filter'
+import type { ProtectionDenial } from '../../shared/types/tool.types'
+import {
+  commandText,
+  describeHostBinding,
+  isHostProcess,
+  pinHostBinding,
+  resolveStreamWs,
+  STREAM_BIND_DEFAULTS as DEFAULT_OPTIONS,
+  usesHostProcess,
+  type HostBindingContext,
+  type HostStart,
+  type StreamBindRequest,
+} from '../../shared/utils/host-stream-bindings'
+import { cleanText } from '../../shared/utils/review-text'
+import { hostBindingContext } from '../services/host-binding-files'
+import type { HostBindingGate } from '../services/host-binding-grants'
+import { stopTree, trackChild } from '../utils/child-registry'
 
 interface StreamEndpointRuntime {
   summary: EndpointSummary
@@ -111,20 +130,37 @@ interface PendingDeclarativeBinding {
   retryTimer?: ReturnType<typeof setTimeout>
   connecting?: boolean
   pendingEmitted: boolean
+  /** The wait for the owner's switch was logged (once per record). */
+  waitLogged?: boolean
 }
 
-const DEFAULT_QUEUE_HIGH_WATER_BYTES = 4 * 1024 * 1024
+/** Per process. Marks what a question was about, so that the same request is known after the agent restarted; the content can hold secrets. */
+const REFUSAL_KEY = randomBytes(32)
 
-const DEFAULT_OPTIONS: Required<BindOptions> = {
-  idle_timeout_ms: 0,
-  max_duration_ms: 0,
-  max_bytes: 0,
-  flow_summary_interval_ms: 1000,
-  close_a_on_b_close: true,
-  close_b_on_a_close: true,
-  queue_high_water_bytes: DEFAULT_QUEUE_HIGH_WATER_BYTES,
-  drain_timeout_ms: 1000,
+/** What a bind with a host process was asked to open, and what allows it. */
+interface HostRequest {
+  request: StreamBindRequest
+  /** Declared: the owner's switch decides. */
+  declarationId?: string
+  /** From the agent: the content the owner approved for this one start. */
+  approvedContent?: string
 }
+
+/** A stream_bind call that starts a program on the owner's computer; the owner must approve this exact request. */
+export class HostApprovalRequiredError extends Error {
+  constructor(readonly protection: ProtectionDenial) {
+    super('This starts a program on the owner\'s computer. The owner must approve this exact request; nothing was started.')
+  }
+}
+
+/** Unanswered and denied approvals kept; past this the oldest must be asked again. */
+const MAX_OPEN_APPROVALS = 200
+
+/** After this many refusals nothing more is asked until the owner writes to the agent. */
+const MAX_REFUSALS = 3
+
+/** How the owner sees an environment value that the question hides or shortens. */
+const QUESTION_REVEAL = 'shown by adf task AGENT TASK --json'
 
 /** Declarative retry backoff: 1s, 2s, 4s … capped. */
 const MATERIALIZE_BASE_RETRY_MS = 1000
@@ -141,6 +177,12 @@ export class StreamBindingManager {
   private pendingDeclarations = new Map<string, PendingDeclarativeBinding>()
   private declarations = new Map<string, StreamBindingDeclaration>()
   private stopped = false
+  /** By endpoint object: each bind and each pending declaration has its own. */
+  private readonly hostRequests = new WeakMap<StreamBindEndpoint, HostRequest>()
+  /** ProtectionDenial.request → the exact content the owner is asked about. Used once; gone after a restart. */
+  private readonly openApprovals = new Map<string, string>()
+  private readonly hostContext: HostBindingContext
+  private readonly detachGate: (() => void) | undefined
 
   constructor(
     private readonly agentId: string,
@@ -150,7 +192,20 @@ export class StreamBindingManager {
     private readonly wsConnectionManager: WsConnectionManager | null,
     private readonly podmanService: PodmanService | null = null,
     private readonly workspace: AdfWorkspace | null = null,
-  ) {}
+    /** The owner's switches; without them no declared host process starts. */
+    private readonly hostGate: HostBindingGate | null = null,
+  ) {
+    this.hostContext = hostBindingContext({ agentId, filePath: agentFilePath }, id => resolveStreamWs(
+      id,
+      wsConnectionManager?.describeConnection(agentFilePath, id),
+      workspace?.getAgentConfig().ws_connections,
+    ))
+    this.detachGate = hostGate?.attach({
+      switched: (bindingId, on) => this.hostSwitched(bindingId, on),
+      bindings: () => this.bindingsSummary(),
+      context: this.hostContext,
+    })
+  }
 
   async bind(input: {
     a: StreamBindEndpoint
@@ -160,7 +215,12 @@ export class StreamBindingManager {
     origin?: 'imperative' | 'declarative'
     declaration_id?: string
     binding_id?: string
+    /** The question this approved stream_bind call answers (ProtectionDenial.request). */
+    approval?: string
   }): Promise<{ binding_id: string }> {
+    // Its own copy: what is checked is what is opened.
+    input = { ...input, a: structuredClone(input.a), b: structuredClone(input.b), options: { ...input.options } }
+    if (usesHostProcess(input)) this.checkHostRequest(input)
     if (input.b.kind === 'umbilical') {
       throw new Error('umbilical endpoints are read-only and cannot appear as b')
     }
@@ -242,6 +302,71 @@ export class StreamBindingManager {
     }
   }
 
+  /**
+   * Before a host process: tie the request to what allows it. A declared one
+   * waits for the owner's switch (permissionError). One from the agent needs
+   * an approval of exactly this content, used up here whatever comes of it;
+   * without one the owner is asked.
+   */
+  private checkHostRequest(input: Parameters<StreamBindingManager['bind']>[0]): void {
+    const { a, b, bidirectional, options, declaration_id: declarationId } = input
+    const reconnect = declarationId ? this.declarations.get(declarationId)?.reconnect : undefined
+    const request: StreamBindRequest = { a, b, bidirectional, reconnect, options }
+    const approvedContent = input.approval ? this.openApprovals.get(input.approval) : undefined
+    if (input.approval) this.openApprovals.delete(input.approval)
+    this.trackHostRequest({ request, declarationId, approvedContent })
+    if (declarationId !== undefined) return
+    if (b.kind === 'umbilical') return // refused by bind
+    const denied = [a, b].map(e => isHostProcess(e) ? this.hostFlagError() : this.permissionError(e)).find(Boolean)
+    if (denied) throw new Error(denied)
+    const pinned = pinHostBinding(request, this.hostContext)
+    if ('error' in pinned) throw new Error(pinned.error)
+    if (approvedContent === pinned.content) return
+    const refusals = hostProgramRefusals(this.agentId)
+    if (refusals.counted >= MAX_REFUSALS) {
+      throw new Error(`The owner refused ${refusals.counted} requests to start a program on their computer. No further one is asked before the owner sends the agent a new message. Do not retry. The owner can add the binding in the agent's settings (Stream Bindings) and allow it there.`)
+    }
+    const mark = createHmac('sha256', REFUSAL_KEY).update(pinned.content).digest('hex')
+    if (refusals.requests.some(question => question.endsWith(`.${mark}`))) {
+      throw new Error('The owner refused this exact request. It is not asked again before the owner sends the agent a new message. Do not retry.')
+    }
+
+    const question = `${nanoid(24)}.${mark}`
+    this.openApprovals.set(question, pinned.content)
+    if (this.openApprovals.size > MAX_OPEN_APPROVALS) this.openApprovals.delete(this.openApprovals.keys().next().value!)
+    throw new HostApprovalRequiredError({
+      kind: 'host_process',
+      target: [a, b].filter(isHostProcess).map(e => commandText(e.command)).join(' | '),
+      level: 'not allowed on this computer',
+      description: ['Start a program on this computer', ...describeHostBinding(request, this.hostContext, QUESTION_REVEAL).map(d => `${d.label}: ${d.value}`)].join('\n'),
+      request: question,
+    })
+  }
+
+  private trackHostRequest(tracked: HostRequest): void {
+    this.hostRequests.set(tracked.request.a, tracked)
+    this.hostRequests.set(tracked.request.b, tracked)
+  }
+
+  /** The owner switched a declared host binding on or off. */
+  private hostSwitched(bindingId: string, on: boolean): void {
+    if (this.stopped) return
+    this.closeDeniedOpenings()
+    for (const binding of Array.from(this.bindings.values())) {
+      if (binding.declaration_id !== bindingId || !this.refusal(binding.aConfig, binding.bConfig)) continue
+      this.terminate(binding, 'permission_revoked')
+    }
+    const declaration = this.declarations.get(bindingId)
+    if (!declaration || !usesHostProcess(declaration) || this.bindings.has(bindingId)) return
+    const pending = this.pendingDeclarations.get(bindingId)
+    if (pending?.retryTimer) {
+      clearTimeout(pending.retryTimer)
+      pending.retryTimer = undefined
+    }
+    if (pending) pending.waitLogged = !on
+    this.scheduleMaterialization(declaration, 0, false)
+  }
+
   /** Throws when a save or stopAll since the bind began no longer allows it. */
   private assertMayOpen(opening: OpeningBinding): void {
     const denied = this.refusal(opening.aConfig, opening.bConfig)
@@ -312,6 +437,7 @@ export class StreamBindingManager {
   loadDeclarations(declarations: StreamBindingDeclaration[]): void {
     // Repeated ids: the first one wins, as at start.
     declarations = declarations.filter((d, i, all) => all.findIndex(x => x.id === d.id) === i)
+    this.hostGate?.keepOnly(declarations.filter(usesHostProcess).map(d => d.id))
     const nextIds = new Set(declarations.map(declaration => declaration.id))
     for (const [id, pending] of this.pendingDeclarations) {
       if (!nextIds.has(id)) {
@@ -393,10 +519,13 @@ export class StreamBindingManager {
 
     this.loadDeclarations(next)
     this.closeDeniedOpenings()
+    // Every save is compared, also one that is taken back before anything opens.
+    for (const declaration of this.declarations.values()) if (usesHostProcess(declaration)) this.waitsForOwner(declaration)
   }
 
   stopAll(reason = 'agent_stopped'): void {
     this.stopped = true
+    this.detachGate?.()
     for (const pending of this.pendingDeclarations.values()) {
       if (pending.retryTimer) clearTimeout(pending.retryTimer)
     }
@@ -643,6 +772,10 @@ export class StreamBindingManager {
     } else {
       pending.declaration = declaration
     }
+    if (usesHostProcess(declaration)) {
+      const { a, b, bidirectional, reconnect, options } = declaration
+      this.trackHostRequest({ request: { a, b, bidirectional, reconnect, options }, declarationId: declaration.id })
+    }
     if (emitPending && !pending.pendingEmitted) {
       pending.pendingEmitted = true
       this.emit('binding.pending', {
@@ -682,6 +815,11 @@ export class StreamBindingManager {
         const next = this.ensurePending(declaration, !reconnecting)
         next.attempts += 1
         next.last_error = String(err instanceof Error ? err.message : err)
+        if (!next.waitLogged && this.waitsForOwner(declaration)) {
+          next.waitLogged = true
+          this.logEvent('binding.waiting_for_owner', { binding_id: declaration.id }, 'warn', next.last_error)
+          console.warn(`[StreamBinding] ${this.agentName}: ${next.last_error}`)
+        }
         this.scheduleMaterialization(declaration, backoffDelayMs(next.attempts), reconnecting)
       })
     }, delayMs)
@@ -787,12 +925,19 @@ export class StreamBindingManager {
     let child: ChildProcess | ChildProcessWithoutNullStreams
     let summaryCwd = endpoint.cwd
     if (endpoint.isolation === 'host') {
-      child = spawn(endpoint.command[0], endpoint.command.slice(1), {
-        cwd: endpoint.cwd,
-        env: endpoint.env ? { ...process.env, ...endpoint.env } : process.env,
+      // Exactly the real paths that were just compared with what the owner
+      // allowed: a link swapped since then is not followed. In its own process
+      // group, so that stopping reaches what it starts.
+      const start = this.hostConsent(endpoint)
+      if ('error' in start) throw new Error(start.error)
+      child = trackChild(spawn(start.program, endpoint.command.slice(1), {
+        argv0: endpoint.command[0],
+        cwd: start.folder,
+        env: { ...process.env, ADF_DAEMON_TOKEN: undefined, ...endpoint.env },
         stdio: 'pipe',
         windowsHide: true,
-      })
+        detached: process.platform !== 'win32',
+      }))
     } else if (endpoint.isolation === 'container_shared') {
       if (!this.podmanService) throw new Error('Podman is unavailable in this runtime')
       await this.podmanService.ensureRunning()
@@ -837,10 +982,17 @@ export class StreamBindingManager {
     })
     child.on('error', err => void errorListener?.(err))
 
+    const host = isHostProcess(endpoint)
+    if (host) stdin.on('error', () => { /* the process is going away; its exit ends the binding */ })
+    let tornDown = false
     const teardown = () => {
+      if (tornDown) return
+      tornDown = true
       stopStderr()
-      try { stdin.destroy() } catch { /* best effort */ }
-      try { child.kill() } catch { /* best effort */ }
+      // On Windows the end of its input could let a host process exit before its
+      // tree is stopped, and what it started would then stay.
+      if (!host || process.platform !== 'win32') try { stdin.destroy() } catch { /* best effort */ }
+      try { if (host) stopTree(child); else child.kill() } catch { /* best effort */ }
     }
 
     return {
@@ -972,6 +1124,34 @@ export class StreamBindingManager {
     }
   }
 
+  /** host_process_bind only says that the agent wants host processes; the owner allows each one. */
+  private hostFlagError(): string | null {
+    return this.config?.host_process_bind ? null : 'Host process stream binding is not enabled for this agent'
+  }
+
+  /** The program and folder the owner allowed for this endpoint, as they are now, or why there is none. */
+  private hostConsent(endpoint: StreamBindEndpoint): HostStart | { error: string } {
+    const tracked = this.hostRequests.get(endpoint)
+    if (!tracked) return { error: 'This host process was not allowed by the owner' }
+    const pinned = pinHostBinding(tracked.request, this.hostContext)
+    if ('error' in pinned) return pinned
+    if (tracked.declarationId === undefined) {
+      if (tracked.approvedContent !== pinned.content) return { error: 'This host process is not what the owner approved' }
+    } else if (!this.hostGate?.allowed(tracked.declarationId, pinned.content)) {
+      return { error: `Waiting for the owner: host binding "${cleanText(tracked.declarationId)}" is not allowed on this computer. It starts when the owner switches it on (Stream Bindings in Studio, or adf host-bindings).` }
+    }
+    return pinned.programs.get(endpoint) ?? { error: 'This host process was not looked up' }
+  }
+
+  private hostConsentError(endpoint: StreamBindEndpoint): string | null {
+    const consent = this.hostConsent(endpoint)
+    return 'error' in consent ? consent.error : null
+  }
+
+  private waitsForOwner(declaration: StreamBindingDeclaration): boolean {
+    return [declaration.a, declaration.b].some(e => isHostProcess(e) && !this.hostFlagError() && this.hostConsentError(e) !== null)
+  }
+
   /**
    * Fail closed. `allow_tcp_bind` used to imply "any host, any port" when no
    * allowlist was configured, which made the flag itself the whole policy.
@@ -980,7 +1160,7 @@ export class StreamBindingManager {
    */
   private permissionError(endpoint: StreamBindEndpoint): string | null {
     if (endpoint.kind === 'process') {
-      if (endpoint.isolation === 'host') return this.config?.host_process_bind ? null : 'Host process stream binding is not enabled for this agent'
+      if (isHostProcess(endpoint)) return this.hostFlagError() ?? this.hostConsentError(endpoint)
       if (endpoint.isolation === 'container_shared') return this.config?.container_shared_bind ? null : 'Shared-container process stream binding is not enabled for this agent'
       return this.config?.container_isolated_bind ? null : 'Isolated-container process stream binding is not enabled for this agent'
     }

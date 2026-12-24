@@ -286,6 +286,10 @@ export const IPC = {
   COMPUTE_BROWSER_INFO: 'adf:compute:browser-info',
   COMPUTE_CONTAINER_PHASE: 'adf:compute:container-phase',
 
+  // Stream bindings that run a program on the runtime's computer
+  HOST_BINDINGS_LIST: 'adf:host-bindings:list',
+  HOST_BINDINGS_SET: 'adf:host-bindings:set',
+
   // Sandbox packages
   SANDBOX_CHECK_MISSING: 'adf:sandbox:check-missing',
   SANDBOX_INSTALL_PACKAGES: 'adf:sandbox:install-packages',

@@ -2,6 +2,7 @@ import { privateWorkspace } from '../../../shared/utils/compute-policy'
 import { AgentComputeEnvironments } from './AgentComputeEnvironments'
 import { requestSettingsRuntime } from '../../stores/settings-runtime.store'
 import { AgentCommandsSection } from './AgentCommandsSection'
+import { HostBindingToggle } from '../common/HostBindings'
 import { AGENT_COMMANDS_SECTION_LOCK, agentCommandsSaveError } from './agent-commands-config'
 import { useState, useEffect, useCallback, useRef, createContext, useContext } from 'react'
 import { shallow } from 'zustand/shallow'
@@ -224,7 +225,7 @@ import { AgentMcpAddDialog } from '../mcp/AgentMcpAddDialog'
 import { addAgentServerToRuntime } from '../mcp/runtime-mcp-servers'
 import { RuntimeCopyNotes } from '../mcp/RuntimeCopyNotes'
 import { cleanText, shownText } from '../../../shared/utils/review-text'
-import { HiddenTextNote, savedEndpoint, ServerCommand, shownEndpoint } from './config-file-text'
+import { EndpointField, HiddenTextNote, ServerCommand, shownEndpoint } from './config-file-text'
 import { reportFailure } from '../../stores/failure-notices.store'
 import { useMcpRegistryStore } from '../../stores/mcp-registry.store'
 import { OpenAgentRuntimeProvider } from '../settings/settings-runtime'
@@ -4397,7 +4398,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-2">
             {([
-              ['host_process_bind', 'host processes'],
+              ['host_process_bind', 'host processes (each allowed below)'],
               ['container_shared_bind', 'shared container'],
               ['container_isolated_bind', 'isolated containers'],
               ['allow_tcp_bind', 'TCP targets'],
@@ -4494,36 +4495,18 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
               </div>
               <HiddenTextNote value={JSON.stringify({ ...binding, a: shownEndpoint(binding.a), b: shownEndpoint(binding.b) })} />
               <div className="grid grid-cols-1 md:grid-cols-2 gap-1.5">
-                <div>
-                  <label className="block text-[10px] text-[var(--adf-ui-text-subtle)] mb-0.5">a</label>
-                  <textarea
-                    defaultValue={JSON.stringify(shownEndpoint(binding.a), null, 2)}
-                    onBlur={(e) => {
-                      try {
-                        const parsed = savedEndpoint(JSON.parse(e.target.value) as StreamBindingDeclaration['a'], binding.a)
-                        const bindings = [...(local.stream_bindings ?? [])]
-                        bindings[i] = { ...bindings[i], a: parsed }
-                        save({ ...local, stream_bindings: bindings })
-                      } catch { /* keep previous valid value */ }
+                {(['a', 'b'] as const).map((side) => (
+                  <EndpointField
+                    key={side}
+                    label={side}
+                    endpoint={binding[side]}
+                    onSave={(endpoint) => {
+                      const bindings = [...(local.stream_bindings ?? [])]
+                      bindings[i] = { ...bindings[i], [side]: endpoint }
+                      save({ ...local, stream_bindings: bindings })
                     }}
-                    className="w-full min-h-[96px] px-2 py-1 text-[11px] font-mono border border-neutral-300 dark:border-neutral-600 dark:bg-neutral-700 dark:text-neutral-100 rounded-md focus:outline-none focus:border-blue-400"
                   />
-                </div>
-                <div>
-                  <label className="block text-[10px] text-[var(--adf-ui-text-subtle)] mb-0.5">b</label>
-                  <textarea
-                    defaultValue={JSON.stringify(shownEndpoint(binding.b), null, 2)}
-                    onBlur={(e) => {
-                      try {
-                        const parsed = savedEndpoint(JSON.parse(e.target.value) as StreamBindingDeclaration['b'], binding.b)
-                        const bindings = [...(local.stream_bindings ?? [])]
-                        bindings[i] = { ...bindings[i], b: parsed }
-                        save({ ...local, stream_bindings: bindings })
-                      } catch { /* keep previous valid value */ }
-                    }}
-                    className="w-full min-h-[96px] px-2 py-1 text-[11px] font-mono border border-neutral-300 dark:border-neutral-600 dark:bg-neutral-700 dark:text-neutral-100 rounded-md focus:outline-none focus:border-blue-400"
-                  />
-                </div>
+                ))}
               </div>
               <div className="flex gap-3 items-center flex-wrap">
                 <label className="flex items-center gap-1 cursor-pointer shrink-0">
@@ -4578,6 +4561,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
                   <span className="text-[10px] text-[var(--adf-ui-text-subtle)]">ms</span>
                 </label>
               </div>
+              {!template && <HostBindingToggle binding={binding} filePath={filePath} api={openApi()} />}
             </div>
           ))}
         </Section>

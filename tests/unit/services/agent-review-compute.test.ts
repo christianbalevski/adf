@@ -127,11 +127,11 @@ describe('compute access in the review', () => {
     expect(targets.map((t) => `${t.name} ${t.status}`)).toEqual(['host unchecked', 'target-1 unchecked'])
   })
 
-  it('shows stream_bind host programs whatever the host settings are', () => {
+  it('shows that stream_bind host programs wait for the owner, whatever the host settings are', () => {
     for (const settings of [HOST_ON, HOST_OFF]) {
       const summary = buildConfigSummary({ ...agent(), stream_bind: { host_process_bind: true } }, identity, { compute: settings, mcpServers: undefined })
       expect(summary.computeTier).toBe('host')
-      expect(summary.computeTargets).toContainEqual(expect.objectContaining({ kind: 'host', status: 'available', detail: expect.stringContaining('stream_bind') }))
+      expect(summary.computeTargets).toContainEqual(expect.objectContaining({ kind: 'host', status: 'available', detail: expect.stringMatching(/stream_bind.*only asks for them: each one is off until you allow it on this computer/) }))
     }
   })
 

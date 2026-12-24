@@ -16,6 +16,7 @@ import {
   isRichString,
 } from './tool-presentation'
 import { formatCodeForDisplay } from './code-format'
+import { hideSecretEnv, withoutSecretEnv } from '../../../shared/utils/host-stream-bindings'
 import type { ApprovalView } from '../../../shared/utils/approval-text'
 import { ApprovalText, useReadToEnd } from './ApprovalText'
 
@@ -294,7 +295,7 @@ function YamlArg({ argKey, value }: { argKey: string; value: unknown }) {
 
 export const ToolCallModal = memo(function ToolCallModal({
   toolName,
-  input,
+  input: given,
   result,
   awaitingApproval = false,
   overrideOutcome,
@@ -348,9 +349,11 @@ export const ToolCallModal = memo(function ToolCallModal({
   const [showRaw, setShowRaw] = useState(false)
   const [rawCopied, setRawCopied] = useState(false)
 
+  // A program's environment values can be secrets.
+  const input = useMemo(() => (toolName === 'stream_bind' ? withoutSecretEnv(given) : given), [toolName, given])
   const rawJson = useMemo(
-    () => JSON.stringify(rawPayload ?? { input, result }, null, 2),
-    [rawPayload, input, result]
+    () => JSON.stringify(rawPayload ?? { input, result }, toolName === 'stream_bind' ? hideSecretEnv : undefined, 2),
+    [rawPayload, input, result, toolName]
   )
 
   const copyRaw = (): void => {

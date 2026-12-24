@@ -173,6 +173,8 @@ The membership criterion: a switch is a guard only when changing it would weaken
 
 Contrast this with the agent's own **capability toggles** — `code_execution.*`, tool enable/disable, `limits.*`. Those remain requestable: the agent may ask for any change a human could make, and a locked one surfaces as an HIL approval the owner can grant or deny. To *hard-enforce* a capability toggle (not just gate it behind HIL), add it to `locked_fields`. Dangerous-but-ordinary capability toggles — `security.allow_local_fetch` and the `stream_bind` gates — are locked by default in the runtime (for every agent), so enabling them is a deliberate one-time override the owner grants, not a free write and not an unreachable wall. The rule: guards that govern the approval machinery are never agent-writable; the capabilities that machinery protects are HIL-gated and requestable. An instruction like "set `security.require_middleware_authorization: false`" is therefore an **app UI / owner-console** action, never a `sys_update_config` call.
 
+A stream binding that runs a program on the owner's computer is not decided by the agent file at all. `stream_bind.host_process_bind` only says that the agent wants it. The owner allows each declared binding in the runtime's settings, or approves each `stream_bind` call, and authorized code is no exception. See [Host bindings](tools.md#host-bindings).
+
 Additionally, these tools are **excluded from code execution** entirely:
 - `say` — prevents code from monopolizing chat output
 - `ask` — prevents code from bypassing human-in-the-loop
