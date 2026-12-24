@@ -57,6 +57,7 @@ import { createDaemonClientSessions } from './client-wiring'
 import { wireRuntimeToMesh } from './runtime-mesh-wiring'
 import { processAgentLeases } from '../runtime/agent-lease'
 import { createBootEnvelopeSweep } from './boot-envelope-sweep'
+import { prewarmSharedContainer } from './shared-container-prewarm'
 import { testSeamsAllowed } from '../utils/test-seams'
 import { sweepStaleSnapshots } from './file-ops'
 
@@ -651,16 +652,8 @@ withSource('system:daemon', () => {
         console.error('[SandboxStdlib] Failed to install standard library:', err)
       })
 
-      // Auto-start the shared MCP container, deferred and fire-and-forget (no
-      // settings-level compute-enabled flag exists, so it stays unconditional
-      // but never competes with boot).
-      setTimeout(() => {
-        podmanService.ensureRunning().then(() => {
-          console.log('[Compute] Shared MCP container ready')
-        }).catch((err) => {
-          console.warn('[Compute] Shared container failed to start (shared MCP servers need compute):', err instanceof Error ? err.message : err)
-        })
-      }, 5_000).unref?.()
+      // Deferred and fire-and-forget, so it never competes with boot.
+      setTimeout(() => { void prewarmSharedContainer(podmanService) }, 5_000).unref?.()
 
       const maxDepth = (settings.get('maxDirectoryScanDepth') as number | undefined) ?? 5
       ensureMeshServer()

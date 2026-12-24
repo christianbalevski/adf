@@ -45,6 +45,7 @@ export function createFakePodmanServiceClass(log: ComputeLog): new () => EventEm
     isRunning() { return false }
     setSettingsAccessor(_fn: unknown) {}
     async findPodman() { return null }
+    async sharedContainerExists() { return false }
     async containerPhase(_name: string) { return { phase: 'absent' } }
     async listContainers() { return [] }
     async pendingStarts() {}
