@@ -28,6 +28,7 @@ import { processComputeUsers, type ComputeUsers, type OtherComputeUsers } from '
 import type { ContainerOverview, ContainerSummary, ContainerPhase, ContainerPhaseEvent, ComputeSetupResult } from '../../shared/types/compute.types'
 import { CONTAINER_MEMORY_MAX_MB, CONTAINER_MEMORY_MIN_MB, DEFAULT_COMPUTE_SETTINGS, effectiveContainerMemoryMb, numeric, type readComputeSettings } from '../../shared/constants/compute-defaults'
 import { killedByTimeout } from '../utils/exec-timeout'
+import { killTree } from '../utils/child-registry'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -137,6 +138,7 @@ const LONG_STATUS_TIMEOUT_MS = 30_000
 const STOP_EXEC_TIMEOUT_MS = 12_000
 /** One file or directory copy into or out of a container. */
 const COPY_TIMEOUT_MS = 120_000
+const INTERRUPTED = 'interrupted before it was complete'
 /** Podman machine VMs (applehv on macOS, WSL on Windows) keep their own clock.
  *  After host sleep it lags by exactly the sleep time until chrony inside the
  *  VM notices — minutes after wake. A fresh container inherits that clock:
@@ -1249,7 +1251,7 @@ export class PodmanService extends EventEmitter {
   }
 
   private runner(bin: string) {
-    return (args: string[], timeout?: number) => this.exec0(bin, args, timeout)
+    return (args: string[], timeout?: number, signal?: AbortSignal) => this.exec0(bin, args, timeout, signal)
   }
 
   private async poolRecipe(bin: string, vm: boolean): Promise<string> {
@@ -1985,23 +1987,23 @@ export class PodmanService extends EventEmitter {
    * Copy a file from the host into a container.
    * Creates parent directories automatically. Rejects when the copy fails.
    */
-  async copyToContainer(hostPath: string, containerPath: string, containerName = SHARED_CONTAINER): Promise<void> {
+  async copyToContainer(hostPath: string, containerPath: string, containerName = SHARED_CONTAINER, signal?: AbortSignal): Promise<void> {
     const bin = await this.requirePodman()
 
-    if (isFirecracker(containerName)) return vmCopy(this.runner(bin), containerName, hostPath, containerPath, true)
+    if (isFirecracker(containerName)) return vmCopy(this.runner(bin), containerName, hostPath, containerPath, true, signal)
     // Ensure parent directory exists inside container. A failure alone is no
     // error: exec refuses a stopped container, where cp still works.
     const parentDir = containerPath.substring(0, containerPath.lastIndexOf('/'))
-    const mkdir = parentDir ? await this.exec0(bin, ['exec', containerName, 'mkdir', '-p', parentDir]) : null
+    const mkdir = parentDir ? await this.exec0(bin, ['exec', containerName, 'mkdir', '-p', parentDir], undefined, signal) : null
 
-    await this.cp(bin, [hostPath, `${containerName}:${containerPath}`], hostPath, mkdir?.code ? mkdir.stderr : '')
+    await this.cp(bin, [hostPath, `${containerName}:${containerPath}`], hostPath, { earlierError: mkdir?.code ? mkdir.stderr : '', signal })
   }
 
   /** `podman cp` that rejects on failure; exec0 itself never does. The error reaches agents, so it leaves out the host path. */
-  private async cp(bin: string, paths: [source: string, dest: string], hostPath: string, earlierError = ''): Promise<void> {
-    const result = await this.exec0(bin, ['cp', ...paths], COPY_TIMEOUT_MS)
+  private async cp(bin: string, paths: [source: string, dest: string], hostPath: string, { earlierError = '', signal }: { earlierError?: string; signal?: AbortSignal }): Promise<void> {
+    const result = await this.exec0(bin, ['cp', ...paths], COPY_TIMEOUT_MS, signal)
     if (result.code === 0) return
-    const reason = result.timedOut
+    const reason = signal?.aborted ? INTERRUPTED : result.timedOut
       ? `timed out after ${COPY_TIMEOUT_MS / 1000} s; part of it may have been copied`
       : [result.stderr, earlierError].filter(Boolean).join(' ')
           .replaceAll(hostPath.replaceAll('\\', '\\\\'), '<local copy>').replaceAll(hostPath, '<local copy>')
@@ -2040,10 +2042,10 @@ export class PodmanService extends EventEmitter {
   /**
    * Copy a file from a container to the host. Rejects when the copy fails.
    */
-  async copyFromContainer(containerPath: string, hostPath: string, containerName = SHARED_CONTAINER): Promise<void> {
+  async copyFromContainer(containerPath: string, hostPath: string, containerName = SHARED_CONTAINER, signal?: AbortSignal): Promise<void> {
     const bin = await this.requirePodman()
-    if (isFirecracker(containerName)) return vmCopy(this.runner(bin), containerName, hostPath, containerPath, false)
-    await this.cp(bin, [`${containerName}:${containerPath}`, hostPath], hostPath)
+    if (isFirecracker(containerName)) return vmCopy(this.runner(bin), containerName, hostPath, containerPath, false, signal)
+    await this.cp(bin, [`${containerName}:${containerPath}`, hostPath], hostPath, { signal })
   }
 
   // ---------------------------------------------------------------------------
@@ -2913,24 +2915,32 @@ export class PodmanService extends EventEmitter {
     return bin
   }
 
-  protected async exec0(cmd: string, args: string[], timeout = 30_000): Promise<ExecResult> {
+  /** On `signal` the process is killed, and the call returns once it has ended. */
+  protected async exec0(cmd: string, args: string[], timeout = 30_000, signal?: AbortSignal): Promise<ExecResult> {
     const cwd = await podmanCwd(args)
+    if (signal?.aborted) return { stdout: '', stderr: INTERRUPTED, code: 1, timedOut: false }
     return new Promise((resolve) => {
       // Exec carries the command's exit status. Only exit 1 from
       // container exists means absent (125 is an engine error).
       const preserveExit = args[0] === 'exec' || (args[0] === 'container' && args[1] === 'exists')
-      execFile(cmd, args, { timeout, windowsHide: true, cwd }, (error, stdout, stderr) => {
+      const child = execFile(cmd, args, { timeout, windowsHide: true, cwd }, (error, stdout, stderr) => {
+        signal?.removeEventListener('abort', kill)
+        const interrupted = !!error && !!signal?.aborted
         resolve({
           stdout: stdout?.trim() ?? '',
-          stderr: stderr?.trim() ?? '',
+          stderr: interrupted ? INTERRUPTED : stderr?.trim() ?? '',
           code: preserveExit && typeof error?.code === 'number' ? error.code : error ? 1 : 0,
           // execFile only kills the child itself when its timeout (or
           // maxBuffer) fires — killedByTimeout tells the timeout apart from
           // both a real nonzero exit, which otherwise looks identical (code 1,
           // often empty stderr), and output overflowing maxBuffer.
-          timedOut: killedByTimeout(error),
+          timedOut: !interrupted && killedByTimeout(error),
         })
       })
+      // Windows: podman may be a launcher that started the real one. Elsewhere
+      // SIGTERM, as on a timeout, lets podman release the container.
+      const kill = (): void => { if (process.platform === 'win32') killTree(child); else child.kill() }
+      signal?.addEventListener('abort', kill, { once: true })
     })
   }
 

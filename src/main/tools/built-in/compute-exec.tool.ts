@@ -93,7 +93,7 @@ export class ComputeExecTool implements Tool {
       ? ' Your isolated container has a visible display at DISPLAY=:99 that the user can watch and interact with — launch browsers with headless:false (and --no-sandbox) to show them something. You set its size with `xrandr --fb 1440x900`; the user\'s view scales to fit.'
       : ''
     const registration = targets.some(t => capabilities.externalTargets?.[t])
-      ? ' To register a working directory on an assigned endpoint, use sys_update_config to append ID#alias:/absolute/path to compute.allowed_targets. Get its base ID from sys_get_config. New endpoints require the owner.'
+      ? ' To register a working directory on an assigned endpoint, use sys_update_config to append ID#alias:/absolute/path to compute.allowed_targets. You then call it ENDPOINT--alias, with the name the endpoint has here. Get its base ID from sys_get_config. New endpoints require the owner.'
       : ''
     this.presented = {
       key,

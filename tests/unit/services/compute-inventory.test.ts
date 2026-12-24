@@ -103,8 +103,8 @@ describe('registered connections', () => {
     const id = 'endpoint#reports:/work/reports'
     const config = { enabled: false, allowed_targets: ['shared', 'endpoint', id], default_target: id }
     const resolved = resolveAgentComputeTargetSelection(settings, config)
-    expect(resolved.externalTargets.reports).toMatchObject({ workdir: '/work/reports', connection: 'lab' })
-    expect(resolved.defaultTarget).toBe('reports')
+    expect(resolved.externalTargets['ssh-lab--reports']).toMatchObject({ workdir: '/work/reports', connection: 'lab' })
+    expect(resolved.defaultTarget).toBe('ssh-lab--reports')
     const revoked = resolveAgentComputeTargetSelection({}, config)
     expect(() => resolveTarget(undefined, { ...revoked, hasShared: true } as never)).toThrow('unavailable')
   })
@@ -113,7 +113,7 @@ describe('registered connections', () => {
     const id = 'endpoint#reports:/work/reports'
     const compute = { enabled: false, allowed_targets: ['shared', id] }
     const selection = resolveAgentComputeTargetSelection(settings, compute)
-    expect(selection.externalTargets.reports).toBeUndefined()
+    expect(Object.keys(selection.externalTargets)).toEqual(['ssh-lab'])
     expect(() => resolveTarget('reports', { ...selection, hasShared: true } as never)).toThrow('not available')
     const unassigned = computeAgent({ ...agent, compute })
     const assigned = computeAgent({ ...agent, id: 'b', name: 'B', compute: { enabled: false, allowed_targets: ['endpoint', id] } })

@@ -1201,6 +1201,59 @@ describe('owner grants and self-managed compute', () => {
     expect(protection?.description).toContain('"db#logs:/var/log"')
   })
 
+  describe('a built-in target the owner left out', () => {
+    const change = (compute: object, input: Record<string, unknown>, locked: string[] = []) => {
+      const config = makeConfig({ compute: structuredClone(compute) as AgentConfig['compute'], locked_fields: locked })
+      const execute = (more: object = {}) => new SysUpdateConfigTool().execute(structuredClone({ ...input, ...more }), mockWorkspace(config))
+      return { config, execute }
+    }
+    const append = (value: string) => ({ path: 'compute.allowed_targets', action: 'append', value })
+    const mcpOnly = { enabled: true, host_access: true, allowed_targets: ['isolated'] }
+
+    it.each<[string, object, Record<string, unknown>, string]>([
+      ['append', mcpOnly, append('host'), 'host'],
+      ['set', mcpOnly, { path: 'compute.allowed_targets', value: ['isolated', 'host'] }, 'host'],
+      ['set one item', mcpOnly, { path: 'compute.allowed_targets.0', value: 'host' }, 'host'],
+      ['replace the parent', mcpOnly, { path: 'compute', value: { ...mcpOnly, allowed_targets: ['host'] } }, 'host'],
+      ['replace the parent without a list', mcpOnly, { path: 'compute', value: { enabled: true, host_access: true } }, 'host'],
+      ['remove the list', mcpOnly, { path: 'compute.allowed_targets' }, 'host'],
+      ['move to the older target', mcpOnly, { path: 'compute', value: { enabled: true, host_access: true, target: 'host' } }, 'host'],
+      ['change the older target', { enabled: true, host_access: true, target: 'shared' }, { path: 'compute.target', value: 'host' }, 'host'],
+      ['remove the older target', { enabled: true, host_access: true, target: 'shared' }, { path: 'compute.target' }, 'host'],
+      ['add a list over the older target', { enabled: true, host_access: true, target: 'shared' }, append('host'), 'host'],
+      ['list it for a later host grant', { enabled: true, allowed_targets: ['isolated'] }, append('host'), 'host'],
+      ['list it for a later host grant, without a list before', { enabled: true }, append('host'), 'host'],
+      ['authorized code', mcpOnly, { ...append('host'), _authorized: true }, 'host'],
+      ['shared', { enabled: true, allowed_targets: ['isolated'] }, append('shared'), 'shared'],
+      ['isolated', { enabled: false, allowed_targets: ['shared'] }, append('isolated'), 'isolated'],
+      ['an empty list', { enabled: true, allowed_targets: [] }, append('shared'), 'shared'],
+    ])('needs the owner: %s', async (_name, compute, input, target) => {
+      const { config, execute } = change(compute, input)
+      const asked = await execute()
+      expect(asked.protection).toMatchObject({ kind: 'config_lock', target: 'compute.allowed_targets' })
+      expect(asked.protection?.description).toContain(`"${target}"`)
+      expect(config.compute).toEqual(compute)
+      expect((await execute({ _protection_override: true })).isError).toBe(false)
+      expect(config.compute).not.toEqual(compute)
+    })
+
+    it.each<[string, object, Record<string, unknown>]>([
+      ['removing a target', { enabled: true, allowed_targets: ['isolated', 'shared'] }, { path: 'compute.allowed_targets', action: 'remove', index: 1 }],
+      ['listing what an agent without a list has', { enabled: true, host_access: true }, { path: 'compute.allowed_targets', value: ['isolated', 'shared', 'host'] }],
+      ['turning compute on', { enabled: false }, { path: 'compute.enabled', value: true }],
+      ['the default target', mcpOnly, { path: 'compute.default_target', value: 'isolated' }],
+      ['a second name of the same target', mcpOnly, { path: 'compute.target', value: 'host' }],
+    ])('does not ask for %s', async (_name, compute, input) => {
+      expect((await change(compute, input).execute()).isError).toBe(false)
+    })
+
+    it('is named in the question about a lock, which grants both', async () => {
+      const asked = await change(mcpOnly, append('host'), ['compute']).execute()
+      expect(asked.protection?.description).toBe('Add to "compute.allowed_targets" — changing a locked setting; '
+        + 'Grant access to compute target "host" (commands and file transfers on the runtime host)')
+    })
+  })
+
   it('does not treat a leftover registration as a grant of its endpoint', async () => {
     const config = makeConfig({ compute: { enabled: false, allowed_targets: ['shared', 'lab#x:/'] } })
     for (const value of ['lab', 'lab#y:/']) {

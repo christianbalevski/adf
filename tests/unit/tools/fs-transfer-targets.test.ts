@@ -138,7 +138,7 @@ describe('fs_transfer names', () => {
     remote.old = 'from old'
     const renamed = shownNames().enum[4]
     expect(renamed).toMatch(/^docker-vfs-[a-z0-9]+$/)
-    expect(shownNames().enum).toEqual(['vfs', 'isolated', 'shared', 'host', renamed, 'docker-old2', 'vfs-2'])
+    expect(shownNames().enum).toEqual(['vfs', 'isolated', 'shared', 'host', renamed, 'docker-old2', `${renamed}--vfs`])
     expect((await run({ from: 'vfs', to: renamed, path: 'a.txt' })).isError).toBe(false)
     expect(copied).toEqual([{ target: 'old', path: 'a.txt', content: 'A' }])
     await run({ from: renamed, to: 'vfs', path: 'b.txt' })
@@ -311,8 +311,8 @@ describe('fs_transfer asks for what compute_exec asks for', () => {
 
   it('names both ends and the path, also when the external target is the source', async () => {
     computeExec({ restricted: true })
-    expect((await run(up)).protection).toMatchObject({ level: 'restricted', description: 'Copy from the agent\'s files to local container "web". Chosen by the agent: source "a.txt", destination "/app/a.txt".' })
-    expect((await run(down)).protection?.description).toBe('Copy from local container "web" to the agent\'s files. Chosen by the agent: source "/app/a.txt", destination "a.txt".')
+    expect((await run(up)).protection).toMatchObject({ level: 'restricted', description: 'Copy from the agent\'s files to local container "web". The source is a file, 1 B. Chosen by the agent: source "a.txt", destination "/app/a.txt".' })
+    expect((await run(down)).protection?.description).toBe('Copy from local container "web" to the agent\'s files. The source was not read yet: its size and contents are unknown. Chosen by the agent: source "/app/a.txt", destination "a.txt".')
     expect((await run({ ...up, from: 'shared' })).protection).toBeDefined()
     // Only a source the agent may read anyway is read before the owner agrees.
     expect(external.copyFrom).not.toHaveBeenCalled()
@@ -377,13 +377,54 @@ describe('fs_transfer asks for what compute_exec asks for', () => {
 
   it('covers arguments the owner edited, and exactly those', async () => {
     computeExec({ restricted: true })
-    readOnly.add('locked.txt')
     const tool = makeTool()
-    const edited = { from: 'build-vm', to: 'vfs', path: 'b.txt', save_as: 'locked.txt' }
+    const edited = { from: 'build-vm', to: 'vfs', path: 'b.txt', save_as: 'c.txt' }
     const flag = yes(await run(down, undefined, tool))
     expect((await run({ ...edited, ...flag }, undefined, tool)).isError).toBe(false)
-    expect(files['locked.txt']).toBe('from vm')
+    expect(files['c.txt']).toBe('from vm')
     expect((await run({ ...edited, ...flag }, undefined, tool)).protection).toBeDefined()
+  })
+
+  it.each([
+    ['the target', true, 'and replace a read-only file. The source is a file, 8 B. Chosen by the agent: source "/app/a.txt", destination "locked.txt".'],
+    ['another read-only file', false, 'and replace a read-only file. The source is a file, 8 B. Chosen by the agent: source "/app/a.txt", destination "locked.txt".'],
+  ])('asks about a read-only file the owner edited into an approval of %s', async (_name, restricted, question) => {
+    computeExec({ restricted })
+    readOnly = new Set(restricted ? ['locked.txt'] : ['a.txt', 'locked.txt'])
+    files['locked.txt'] = 'keep'
+    const tool = makeTool()
+    const edited = { ...down, save_as: 'locked.txt' }
+    const second = await run({ ...edited, ...yes(await run(down, undefined, tool)) }, undefined, tool)
+    expect(second.protection?.description).toContain(question)
+    expect(files['locked.txt']).toBe('keep')
+    expect((await run({ ...edited, ...yes(second) }, undefined, tool)).isError).toBe(false)
+    expect(files['locked.txt']).toBe('from web')
+  })
+
+  it('says what happened to a question it does not know any more', async () => {
+    computeExec({ restricted: true })
+    const tool = makeTool()
+    const again = async (flag: object, asked = tool) => (await run({ ...up, ...flag }, undefined, asked)).protection?.description
+    const first = yes(await run(up, undefined, tool))
+    expect(await again(first, makeTool())).toMatch(/^Asked again: the agent was restarted /)
+    expect(await again({ _protection_override: true })).toMatch(/^Asked again: the approval does not say /)
+    for (let i = 0; i < 200; i++) await run(down, undefined, tool)
+    expect(await again(first)).toMatch(/^Asked again: the last question was dropped, because 200 newer ones were open\./)
+    const last = yes(await run(up, undefined, tool))
+    await again(last)
+    expect(await again(last)).toMatch(/^Asked again: the last question was already answered\./)
+    expect(copied).toHaveLength(1)
+  })
+
+  it('describes the source it has read: kind, size, number of files and links left out', async () => {
+    computeExec({ restricted: true })
+    files = { 'd/a': 'x'.repeat(1500), 'd/s/b': 'y'.repeat(1500) }
+    expect((await run({ ...up, path: 'd' })).protection?.description).toContain('. The source is a folder with 2 files, 2.9 KB. Chosen by')
+    const root = join(userData, 'workspaces', 'agent-1')
+    put(join(root, 'h'), { 'x.txt': 'X' })
+    symlinkSync(userData, join(root, 'h', 'link'), 'junction')
+    expect((await run({ ...up, from: 'host', path: 'h' })).protection?.description)
+      .toContain('. The source is a folder with 1 file, 1 B. 1 link or special file is left out. Chosen by')
   })
 
   it('asks again when the target behind the name changed, also for edited arguments', async () => {
@@ -392,9 +433,9 @@ describe('fs_transfer asks for what compute_exec asks for', () => {
     const tool = makeTool()
     for (const save_as of [undefined, 'edited']) {
       allow('web', 'web#box:/app')
-      const flag = yes(await run({ ...up, to: 'box' }, undefined, tool))
+      const flag = yes(await run({ ...up, to: 'docker-web--box' }, undefined, tool))
       allow('web', 'web#box:/etc')
-      const second = await run({ ...up, to: 'box', save_as, ...flag }, undefined, tool)
+      const second = await run({ ...up, to: 'docker-web--box', save_as, ...flag }, undefined, tool)
       expect(second.protection?.description).toMatch(/^A target changed after the last question\. /)
       expect(second.protection?.description).toContain(`"/etc/${save_as ?? 'a.txt'}"`)
     }
@@ -414,6 +455,7 @@ describe('fs_transfer asks for what compute_exec asks for', () => {
       () => { files['d/a'] = '22'; files['d/e'] = '' }, // content moved between files
     ]
     for (const change of changes) {
+      asked = await run(folder, undefined, tool)
       change()
       asked = await run({ ...folder, ...yes(asked) }, undefined, tool)
       expect(asked.protection?.description).toMatch(/^The source changed after the last question\. Copy from /)
@@ -425,6 +467,25 @@ describe('fs_transfer asks for what compute_exec asks for', () => {
     expect(asked.protection).toBeDefined()
     expect((await run({ ...folder, save_as: 'other', ...yes(asked) }, undefined, tool)).isError).toBe(false)
     expect(copied).toHaveLength(1)
+  })
+
+  it('stops asking about a source that never stays the same, and says so', async () => {
+    computeExec({ restricted: true })
+    const tool = makeTool()
+    let result = await run(up, undefined, tool)
+    let questions = 0
+    while (result.protection) {
+      questions++
+      files['a.txt'] += '.'
+      result = await run({ ...up, ...yes(result) }, undefined, tool)
+      expect(questions).toBeLessThan(10)
+    }
+    expect(questions).toBe(3)
+    expect(result.isError).toBe(true)
+    expect(result.content).toContain('changed after each of 3 approvals')
+    expect(copied).toEqual([])
+    // A new call starts over.
+    expect((await run({ ...up, ...yes(await run(up, undefined, tool)) }, undefined, tool)).isError).toBe(false)
   })
 
   it('pins the source of a question about a read-only file too', async () => {
@@ -444,15 +505,15 @@ describe('fs_transfer asks for what compute_exec asks for', () => {
     allow('vm-id', 'vm-id#my-sandbox:/etc')
     const nasty = 'a\u202etxt\u200b\n" on "x'
     files = { [nasty]: 'A' }
-    const { protection, content } = await run({ from: 'vfs', to: 'my-sandbox', path: nasty, save_as: 'cron.d/x' })
+    const { protection, content } = await run({ from: 'vfs', to: 'build-vm--my-sandbox', path: nasty, save_as: 'cron.d/x' })
     expect(content).toContain('approval')
-    expect(protection!.description).toBe('Copy from the agent\'s files to remote VM "Build". Chosen by the agent: '
-      + 'source "a\\u{202e}txt\\u{200b}\\n\\" on \\"x", destination "/etc/cron.d/x", the name "my-sandbox" for remote VM "Build".')
+    expect(protection!.description).toBe('Copy from the agent\'s files to remote VM "Build". The source is a file, 1 B. Chosen by the agent: '
+      + 'source "a\\u{202e}txt\\u{200b}\\n\\" on \\"x", destination "/etc/cron.d/x", the name "build-vm--my-sandbox" for remote VM "Build".')
     expect(protection!.target).toContain('remote VM "Build": "/etc/cron.d/x"')
     readOnly.add('a.txt')
     computeExec({ restricted: false })
     remote['vm-id#my-sandbox:/etc'] = 'x'
-    const overwrite = await run({ from: 'my-sandbox', to: 'vfs', path: 'a.txt' })
+    const overwrite = await run({ from: 'build-vm--my-sandbox', to: 'vfs', path: 'a.txt' })
     expect(overwrite.protection!.description).toContain('Copy from remote VM "Build" to the agent\'s files and replace a read-only file.')
   })
 
@@ -511,7 +572,15 @@ describe('fs_transfer messages', () => {
     expect((await run({ from: 'vfs', to: 'shared', path: 'a.txt' })).content).toContain("Add 'shared' to compute.allowed_targets.")
     config = { ...config, compute: { enabled: false, target: 'web' } } as AgentConfig
     expect((await run({ from: 'vfs', to: 'shared', path: 'a.txt' })).content).toContain('Replace it with compute.allowed_targets')
+    expect((await run({ from: 'vfs', to: 'host', path: 'a.txt' })).content).toContain('Ask your principal to allow the host')
     expect((await run({ from: 'vfs', to: 'sahred', path: 'a.txt' })).content).toContain('No target with this name is assigned to you.')
+  })
+
+  it('give the full name when an agent uses the short one it registered', async () => {
+    allow('web', 'web#logs:/logs')
+    expect((await run({ from: 'vfs', to: 'logs', path: 'a.txt' })).content).toContain("Use the full name: 'docker-web--logs'.")
+    expect(shownNames().enum.at(-1)).toBe('docker-web--logs')
+    expect((await run({ from: 'vfs', to: 'docker-web--logs', path: 'a.txt' })).isError).toBe(false)
   })
 
   it('offer no external target while compute_exec is disabled', async () => {
@@ -575,6 +644,25 @@ describe('runOwnerFsTransfer', () => {
     } finally {
       log.mockRestore()
     }
+  })
+
+  it('hands its signal to a container copy, and writes nothing when it stops there', async () => {
+    const request = new AbortController()
+    readOnly.add('r')
+    podman.copyFromContainer.mockImplementation(async (_path: string, staging: string) => {
+      put(staging, 'half')
+      request.abort()
+      throw new Error('Copy to or from the container failed: interrupted before it was complete')
+    })
+    const result = await runOwnerFsTransfer(makeTool(), { from: 'shared', to: 'vfs', path: 'r' }, workspace, { signal: request.signal })
+    expect(result.content).toContain('interrupted')
+    expect(files.r).toBeUndefined()
+    const [, staging, , signal] = podman.copyFromContainer.mock.calls[0]
+    expect(signal).toBe(request.signal)
+    expect(existsSync(join(staging, '..'))).toBe(false)
+    const other = new AbortController()
+    await runOwnerFsTransfer(makeTool(), { from: 'vfs', to: 'shared', path: 'a.txt' }, workspace, { signal: other.signal })
+    expect(podman.copyToContainer.mock.calls[0][3]).toBe(other.signal)
   })
 
   it('stops on its signal', async () => {

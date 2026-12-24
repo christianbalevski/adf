@@ -7,6 +7,7 @@
  */
 
 import type { ExecutionTarget } from '../../../shared/types/compute.types'
+import { registeredName } from '../../../shared/utils/compute-targets'
 
 export type ComputeTarget = string
 
@@ -71,14 +72,16 @@ export function availableTargets(caps: ComputeCapabilities): ComputeTarget[] {
 
 /** Why `requested` cannot be used, with the names that can. */
 export function unavailableTargetMessage(requested: ComputeTarget, caps: ComputeCapabilities, available: ComputeTarget[]): string {
-  const missing = requested === 'isolated' || requested === 'shared' || requested === 'host'
+  const registered = available.filter(name => registeredName(name) === requested)
+  const missing = requested === 'isolated' || requested === 'shared'
     ? caps.legacyTarget
-      ? `compute.target allows one target only. Replace it with compute.allowed_targets and include '${requested}'.`
-      : `Add '${requested}' to compute.allowed_targets.`
-    : 'No target with this name is assigned to you. Your principal assigns targets in Agent > Compute.'
+      ? `compute.target allows one target only. Replace it with compute.allowed_targets and include '${requested}'. Your principal has to approve that.`
+      : `Add '${requested}' to compute.allowed_targets. Your principal has to approve that.`
+    : registered.length > 0 ? `Use the full name: ${registered.map(name => `'${name}'`).join(' or ')}.`
+      : 'No target with this name is assigned to you. Your principal assigns targets in Agent > Compute.'
   const hint =
     requested === 'isolated' && !caps.hasIsolated ? 'Set compute.enabled to true.' :
-    requested === 'host' && !caps.hasHost ? 'Ask your principal to grant host access in Agent > Compute.' :
+    requested === 'host' ? 'Ask your principal to allow the host in Agent > Compute.' :
     requested === 'shared' && !caps.hasShared ? 'Ensure Podman is running.' :
     missing
   return `Target '${requested}' is not available. ${hint} Available: ${available.join(', ')}.`

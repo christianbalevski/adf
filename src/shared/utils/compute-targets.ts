@@ -7,6 +7,9 @@ const BUILT_INS = new Set<string>(BUILT_IN_COMPUTE_TARGETS)
 /** fs_transfer's name for the agent's own files: never the name of a target. */
 const AGENT_FILES = 'vfs'
 const RESERVED = new Set<string>([...BUILT_INS, AGENT_FILES])
+/** Between an endpoint's name and the name an agent registered on it. No
+ *  endpoint has it in its own name, so a registered name always shows where it leads. */
+const REGISTERED = '--'
 const VALID_ALIAS = /^[a-z][a-z0-9-]{0,47}$/
 
 function slug(value: string): string {
@@ -22,11 +25,20 @@ export function baseExecutionTargetAlias(name: string, engine: ExecutionTarget['
   return nameSlug.startsWith(`${engine}-`) ? nameSlug : `${engine}-${nameSlug}`
 }
 
+/** The names agents use. What an agent registered is called `<endpoint>--<name>`. */
 export function resolveExecutionTargetAliases(
   targets: ExecutionTarget[],
 ): Array<{ alias: string; target: ExecutionTarget }> {
+  const byId = new Map(targets.map(target => [target.id, target]))
+  const registration = (target: ExecutionTarget) => {
+    const saved = savedRegistration(target.id)
+    const endpoint = saved && byId.get(saved.base)
+    return saved && endpoint && { endpoint, name: saved.alias }
+  }
   const used = new Set<string>(BUILT_INS)
-  const resolved = targets.map((target) => {
+  const aliases = new Map<ExecutionTarget, string>()
+  const owned = targets.filter(target => !registration(target))
+  for (const target of owned) {
     const requested = target.alias?.trim()
     const base = requested && VALID_ALIAS.test(requested) && !BUILT_INS.has(requested)
       ? requested
@@ -35,19 +47,36 @@ export function resolveExecutionTargetAliases(
     let suffix = 2
     while (used.has(alias)) alias = `${base.slice(0, 44)}-${suffix++}`
     used.add(alias)
-    return { alias, target }
-  })
-  // A target saved as `vfs` before that name was reserved gets another one.
-  // Every other target keeps the name it had, and the new one comes from the
-  // ID, so it never passes to another target when the list changes.
-  return resolved.map(({ alias, target }) => {
-    if (alias !== AGENT_FILES) return { alias, target }
-    const base = `${target.engine}-${AGENT_FILES}-${shortHash(target.id)}`
-    let renamed = base
+    aliases.set(target, alias)
+  }
+  const claim = (target: ExecutionTarget, base: string): void => {
+    let alias = base
     let suffix = 2
-    while (used.has(renamed)) renamed = `${base}-${suffix++}`
-    return { alias: renamed, target }
-  })
+    while (used.has(alias)) alias = `${base}-${suffix++}`
+    used.add(alias)
+    aliases.set(target, alias)
+  }
+  // A target saved as `vfs`, or with `--` in its name, before those were
+  // reserved gets another name. Every other target keeps the one it had, and the
+  // new one comes from the ID, so it never passes to another target when the list changes.
+  for (const target of owned) {
+    const alias = aliases.get(target)!
+    if (alias !== AGENT_FILES && !alias.includes(REGISTERED)) continue
+    used.delete(alias)
+    const base = alias === AGENT_FILES ? `${target.engine}-${AGENT_FILES}` : alias.replace(/-+/g, '-')
+    claim(target, `${base}-${shortHash(target.id)}`)
+  }
+  for (const target of targets) {
+    const registered = registration(target)
+    if (registered) claim(target, `${aliases.get(registered.endpoint)}${REGISTERED}${registered.name}`)
+  }
+  return targets.map(target => ({ alias: aliases.get(target)!, target }))
+}
+
+/** What the agent called a registered target, from the full name it has. */
+export function registeredName(alias: string): string | undefined {
+  const at = alias.indexOf(REGISTERED)
+  return at < 0 ? undefined : alias.slice(at + REGISTERED.length)
 }
 
 /** FNV-1a. This file also runs in the renderer, without node:crypto. */
@@ -63,10 +92,11 @@ export function nextExecutionTargetAlias(
   targets: ExecutionTarget[],
 ): string {
   const existing = new Set(resolveExecutionTargetAliases(targets).map(({ alias }) => alias))
-  const base = baseExecutionTargetAlias(name, engine)
-  let alias = base
+  // Without a dash at the end: with a number behind it that would be `--`.
+  const short = (length?: number) => baseExecutionTargetAlias(name, engine).slice(0, length).replace(/-+$/, '')
+  let alias = short()
   let suffix = 2
-  while (existing.has(alias) || RESERVED.has(alias)) alias = `${base.slice(0, 44)}-${suffix++}`
+  while (existing.has(alias) || RESERVED.has(alias)) alias = `${short(44)}-${suffix++}`
   return alias
 }
 
@@ -129,7 +159,7 @@ export function assignedTargets(targets: ExecutionTarget[], ids: string[]): Exec
   for (const id of new Set(activeTargetIds(ids))) {
     const reg = savedRegistration(id)
     const base = reg && byId.get(reg.base)
-    if (reg && base) scoped.push({ ...base, id, alias: reg.alias, name: reg.alias, workdir: reg.workdir })
+    if (reg && base) scoped.push({ ...base, id, alias: reg.alias, name: `${base.name} / ${reg.alias}`, workdir: reg.workdir })
   }
   return [...targets, ...scoped]
 }

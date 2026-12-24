@@ -147,7 +147,7 @@ it('round trips an agent assignment through the terminal and daemon config revis
   await runCompute(['agent', ref.id, 'targets=shared,target-stable'], request)
   const assigned = runtime.getAgentConfig(ref.id)
   await runtime.setAgentConfig(ref.id, { ...assigned.config, compute: { enabled: false, allowed_targets: ['target-stable', 'target-stable#logs:/logs'] } }, { baseRevision: assigned.revision })
-  await runCompute(['agent', ref.id, 'targets=shared,logs'], request)
+  await runCompute(['agent', ref.id, 'targets=shared,ssh-lab--logs'], request)
   expect(runtime.getAgentConfig(ref.id).config.compute?.allowed_targets).toEqual(['shared', 'target-stable', 'target-stable#logs:/logs'])
 
   // The private MCP workspace and a host grant can exist independently of command routing.

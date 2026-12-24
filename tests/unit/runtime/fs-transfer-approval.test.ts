@@ -25,14 +25,14 @@ const settings = {
   },
 }
 const DOWN = { from: 'docker-web', to: 'vfs', path: 'a.txt' }
-const QUESTION = 'Copy from local container "web" to the agent\'s files. Chosen by the agent: source "/app/a.txt", destination "a.txt".'
+const QUESTION = 'Copy from local container "web" to the agent\'s files. The source was not read yet: its size and contents are unknown. Chosen by the agent: source "/app/a.txt", destination "a.txt".'
 
 /** Calls the tool once, then ends the turn. */
 class OneCall implements LLMProvider {
   readonly name = 'scripted'
   readonly modelId = 'scripted-v1'
   results: unknown[] = []
-  constructor(private readonly input: Record<string, unknown>) {}
+  constructor(private readonly input: Record<string, unknown>, private readonly tool = 'fs_transfer') {}
   async createMessage(opts: CreateMessageOptions): Promise<LLMResponse> {
     const last = opts.messages.at(-1)
     const results = Array.isArray(last?.content) ? last.content.filter((b) => b.type === 'tool_result') : []
@@ -40,7 +40,7 @@ class OneCall implements LLMProvider {
     const base = { id: 'r', usage: { input_tokens: 1, output_tokens: 1 } }
     return results.length > 0
       ? { ...base, content: [{ type: 'text', text: 'done' }], stop_reason: 'end_turn' }
-      : { ...base, content: [{ type: 'tool_use', id: 'call-1', name: 'fs_transfer', input: this.input }], stop_reason: 'tool_use' }
+      : { ...base, content: [{ type: 'tool_use', id: 'call-1', name: this.tool, input: this.input }], stop_reason: 'tool_use' }
   }
   async validateConfig(): Promise<{ valid: boolean }> { return { valid: true } }
 }
@@ -222,7 +222,11 @@ describe('fs_transfer on an external target, called from code', () => {
 
 describe('an approval given after a restart', () => {
   /** As after a restart: the tool does not know its earlier questions. */
-  const forget = (tool: unknown) => (tool as { questions: Map<string, unknown> }).questions.clear()
+  const forget = (tool: unknown) => {
+    const memory = tool as { questions: Map<string, unknown>; session: string }
+    memory.questions.clear()
+    memory.session = 'after the restart'
+  }
 
   it('asks again for a task that code started, and then runs it', async () => {
     const { agent, workspace } = await build(restricted)
@@ -233,7 +237,7 @@ describe('an approval given after a restart', () => {
     forget(agent.registry.get('fs_transfer'))
     const approve = () => handler.resolveTask({ task_id, action: 'approve' })
     expect(JSON.parse(String((await approve()).result))).toEqual({ task_id, status: 'pending_approval' })
-    expect(workspace.getTask(task_id)?.approval_meta?.protection?.description).toBe(`Asked again: the runtime restarted after the last question. ${QUESTION}`)
+    expect(workspace.getTask(task_id)?.approval_meta?.protection?.description).toBe(`Asked again: the agent was restarted after the last question. ${QUESTION}`)
     expect(copyFrom).not.toHaveBeenCalled()
     await approve()
     expect(workspace.getTask(task_id)?.status).toBe('completed')
@@ -316,15 +320,70 @@ describe('fs_transfer on an external target, called by a side loop', () => {
 })
 
 describe('what an agent can add to compute.allowed_targets itself', () => {
-  it('a new name for an assigned endpoint and the built-in words, not another endpoint', async () => {
+  it('a new name for an assigned endpoint, not another target', async () => {
     const { agent, workspace } = await build(restricted)
     const append = (value: string) => agent.registry.executeTool('sys_update_config', { path: 'compute.allowed_targets', action: 'append', value }, workspace)
-    for (const id of ['db', 'db#x:/etc']) {
+    for (const id of ['db', 'db#x:/etc', 'shared', 'isolated', 'host']) {
       expect((await append(id)).protection?.description).toContain(`Grant access to compute target "${id}"`)
     }
-    for (const id of ['web#my-sandbox:/etc', 'shared']) expect((await append(id)).isError).toBe(false)
-    expect(workspace.getAgentConfig().compute?.allowed_targets).toEqual(['web', 'web#my-sandbox:/etc', 'shared'])
-    const asked = await agent.registry.executeTool('fs_transfer', { from: 'vfs', to: 'my-sandbox', path: 'x' }, workspace)
-    expect(asked.isError).toBe(true)
+    expect((await append('web#my-sandbox:/etc')).isError).toBe(false)
+    expect(workspace.getAgentConfig().compute?.allowed_targets).toEqual(['web', 'web#my-sandbox:/etc'])
+    workspace.writeFile('x', 'X')
+    const send = (to: string) => agent.registry.executeTool('fs_transfer', { from: 'vfs', to, path: 'x' }, workspace)
+    expect((await send('my-sandbox')).content).toContain("Use the full name: 'docker-web--my-sandbox'.")
+    expect((await send('docker-web--my-sandbox')).protection?.description).toContain('to local container "web". ')
+  })
+
+  it('and compute_exec then asks with the real target in its arguments', async () => {
+    const input = { command: 'id', target: 'docker-web--my-sandbox' }
+    const { agent, workspace } = await build(restricted, new OneCall(input, 'compute_exec'))
+    await agent.registry.executeTool('sys_update_config', { path: 'compute.allowed_targets', action: 'append', value: 'web#my-sandbox:/etc' }, workspace)
+    const turn = agent.executor.executeTurn(chat())
+    const asked = await question(agent.executor)
+    expect(asked).toMatchObject({ name: 'compute_exec', input })
+    agent.executor.resolveApproval(asked.requestId, false)
+    await turn
+  })
+})
+
+describe('Kill while a question is open', () => {
+  it.each(['turn', 'code', 'shell'])('copies nothing, also when the answer comes later: %s', async (via) => {
+    const { agent, workspace } = await build(restricted, new OneCall(DOWN))
+    const call = via === 'turn' ? agent.executor.executeTurn(chat())
+      : via === 'code' ? agent.adfCallHandler!.handleCall('fs_transfer', { ...DOWN })
+        : agent.registry.executeTool('adf_shell', { command: `adf fs_transfer '${JSON.stringify(DOWN)}'` }, workspace)
+    const asked = await question(agent.executor)
+    agent.executor.abort()
+    await Promise.resolve(call).catch(() => undefined)
+    expect(agent.executor.getPendingApprovals()).toHaveLength(0)
+    agent.executor.resolveApproval(asked.requestId, true)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(copyFrom).not.toHaveBeenCalled()
+    expect(workspace.readFile('a.txt')).toBeNull()
+  })
+})
+
+describe('a yes to the tools that ask without a request of their own', () => {
+  it('still reaches fs_delete, sys_set_meta, sys_delete_meta and sys_update_config', async () => {
+    const enabled = { enabled: true, restricted: false }
+    const { agent, workspace } = await build({ fs_delete: enabled, sys_set_meta: enabled, sys_delete_meta: enabled, sys_update_config: enabled })
+    workspace.writeFile('kept.txt', 'x')
+    workspace.setFileProtection('kept.txt', 'no_delete')
+    workspace.setMeta('fixed', '1', 'readonly')
+    const approved = async (tool: string, args: Record<string, unknown>) => {
+      const call = agent.adfCallHandler!.handleCall(tool, args)
+      const asked = await question(agent.executor)
+      expect(asked.protection?.request).toBeUndefined()
+      agent.executor.resolveApproval(asked.requestId, true)
+      expect((await call).error).toBeUndefined()
+    }
+    await approved('fs_delete', { path: 'kept.txt' })
+    expect(workspace.readFile('kept.txt')).toBeNull()
+    await approved('sys_set_meta', { key: 'fixed', value: '2' })
+    expect(workspace.getMeta('fixed')).toBe('2')
+    await approved('sys_delete_meta', { key: 'fixed' })
+    expect(workspace.getMeta('fixed')).toBeNull()
+    await approved('sys_update_config', { path: 'compute.allowed_targets', action: 'append', value: 'shared' })
+    expect(workspace.getAgentConfig().compute?.allowed_targets).toEqual(['web', 'shared'])
   })
 })
