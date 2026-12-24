@@ -135,6 +135,8 @@ const LONG_STATUS_TIMEOUT_MS = 30_000
 /** `podman stop -t 5` gives the container its own 5s grace period before the
  *  kill, so the exec needs comfortable headroom beyond that. */
 const STOP_EXEC_TIMEOUT_MS = 12_000
+/** One file or directory copy into or out of a container. */
+const COPY_TIMEOUT_MS = 120_000
 /** Podman machine VMs (applehv on macOS, WSL on Windows) keep their own clock.
  *  After host sleep it lags by exactly the sleep time until chrony inside the
  *  VM notices — minutes after wake. A fresh container inherits that clock:
@@ -1981,19 +1983,28 @@ export class PodmanService extends EventEmitter {
 
   /**
    * Copy a file from the host into a container.
-   * Creates parent directories automatically.
+   * Creates parent directories automatically. Rejects when the copy fails.
    */
   async copyToContainer(hostPath: string, containerPath: string, containerName = SHARED_CONTAINER): Promise<void> {
     const bin = await this.requirePodman()
 
     if (isFirecracker(containerName)) return vmCopy(this.runner(bin), containerName, hostPath, containerPath, true)
-    // Ensure parent directory exists inside container
+    // Ensure parent directory exists inside container. A failure alone is no
+    // error: exec refuses a stopped container, where cp still works.
     const parentDir = containerPath.substring(0, containerPath.lastIndexOf('/'))
-    if (parentDir) {
-      await this.exec0(bin, ['exec', containerName, 'mkdir', '-p', parentDir])
-    }
+    const mkdir = parentDir ? await this.exec0(bin, ['exec', containerName, 'mkdir', '-p', parentDir]) : null
 
-    await this.exec0(bin, ['cp', hostPath, `${containerName}:${containerPath}`])
+    await this.cp(bin, hostPath, `${containerName}:${containerPath}`, mkdir?.code ? mkdir.stderr : '')
+  }
+
+  /** `podman cp` that rejects on failure; exec0 itself never does. */
+  private async cp(bin: string, source: string, dest: string, earlierError = ''): Promise<void> {
+    const result = await this.exec0(bin, ['cp', source, dest], COPY_TIMEOUT_MS)
+    if (result.code === 0) return
+    const reason = result.timedOut
+      ? `timed out after ${COPY_TIMEOUT_MS / 1000} s; part of it may have been copied`
+      : [result.stderr, earlierError].filter(Boolean).join(' ').slice(-600) || `podman exited with code ${result.code}`
+    throw new Error(`Copy to or from the container failed: ${reason}`)
   }
 
   /** Whether a regular file exists inside a container (exec `test -f`). */
@@ -2025,12 +2036,12 @@ export class PodmanService extends EventEmitter {
   }
 
   /**
-   * Copy a file from a container to the host.
+   * Copy a file from a container to the host. Rejects when the copy fails.
    */
   async copyFromContainer(containerPath: string, hostPath: string, containerName = SHARED_CONTAINER): Promise<void> {
     const bin = await this.requirePodman()
     if (isFirecracker(containerName)) return vmCopy(this.runner(bin), containerName, hostPath, containerPath, false)
-    await this.exec0(bin, ['cp', `${containerName}:${containerPath}`, hostPath])
+    await this.cp(bin, `${containerName}:${containerPath}`, hostPath)
   }
 
   // ---------------------------------------------------------------------------
