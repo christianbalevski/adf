@@ -129,17 +129,19 @@ jobs:
         run: |
           node node_modules/electron/install.js
           npm run build
-          # Keep rootless crun state separate from the rootful VM engine.
-          export XDG_RUNTIME_DIR="$(mktemp -d)"
+          # Rootless crun needs the runner's user bus to create build scopes.
+          # A temporary XDG_RUNTIME_DIR hides it and falls back to the system bus.
+          uid=$(id -u)
+          sudo -n loginctl enable-linger "$uid"
+          sudo -n systemctl start "user@$uid.service"
+          export XDG_RUNTIME_DIR="/run/user/$uid"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          systemctl --user start dbus.socket
           xvfb-run -a node scripts/firecracker/studio.mjs
       - name: Test allowed sites in a rootless Podman workspace
         if: ${{ !cancelled() && matrix.monitor == 'firecracker' }}
         run: |
-          # Building the offline base needs outbound networking in the rootless build namespace.
-          if ! command -v slirp4netns; then
-            sudo apt-get update -qq
-            sudo apt-get install -y --no-install-recommends slirp4netns
-          fi
-          export XDG_RUNTIME_DIR="$(mktemp -d)"
-          podman info
+          export XDG_RUNTIME_DIR="/run/user/$(id -u)"
+          export DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+          podman info --format '{{.Host.CgroupManager}}'
           node --import tsx scripts/firecracker/network.ts
