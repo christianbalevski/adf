@@ -356,7 +356,7 @@ export async function writeBackCredentialFiles(
           log?.(
             `[MCP] Write-back skipped for "${file.path}" (${serverCfg.name}): could not copy from ` +
             `container ${target.containerName} — ${err instanceof Error ? err.message : String(err)}. ` +
-            'If the auth flow did store this file, the grant lives only in the container until it is captured — re-run the auth preflight (reinstall with auth, or mcp_restart on an auth-declaring server) to write it back to the keystore.',
+            'If the auth flow did store this file, the grant lives only in the container — reinstall the server with auth to write it back to the keystore.',
           )
         }
         if (copied) {

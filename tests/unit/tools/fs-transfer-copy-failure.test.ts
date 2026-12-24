@@ -42,9 +42,9 @@ describe('fs_transfer when podman cp fails', () => {
   })
 
   it('reports a failed copy out of a container and writes nothing', async () => {
-    const { r, workspace } = await transfer((args) => args[0] === 'cp' ? result(1, 'no such file') : result(), download)
+    const { r, workspace } = await transfer((args) => args[0] === 'cp' ? result(1, 'container storage is damaged') : result(), download)
     expect(r.isError).toBe(true)
-    expect(r.content).toContain('no such file')
+    expect(r.content).toContain('container storage is damaged')
     expect(workspace.writeFileBuffer).not.toHaveBeenCalled()
   })
 
@@ -57,6 +57,18 @@ describe('fs_transfer when podman cp fails', () => {
     expect(r.isError).toBe(true)
     expect(r.content).toContain('timed out')
     expect(workspace.writeFileBuffer).not.toHaveBeenCalled()
+  })
+
+  it('leaves the host path out of the error, also with escaped backslashes', async () => {
+    let host = ''
+    const { r } = await transfer((args) => {
+      if (args[0] !== 'cp') return result()
+      host = args[2]
+      return result(1, `copy to ${host}: refused ${JSON.stringify(host)}`)
+    }, download)
+    expect(r.isError).toBe(true)
+    expect(r.content).toContain('copy to <local copy>: refused "<local copy>"')
+    expect(r.content).not.toContain(host)
   })
 
   it('succeeds when only the folder step fails: exec refuses a stopped container, cp does not', async () => {

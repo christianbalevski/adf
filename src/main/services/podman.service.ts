@@ -1994,16 +1994,18 @@ export class PodmanService extends EventEmitter {
     const parentDir = containerPath.substring(0, containerPath.lastIndexOf('/'))
     const mkdir = parentDir ? await this.exec0(bin, ['exec', containerName, 'mkdir', '-p', parentDir]) : null
 
-    await this.cp(bin, hostPath, `${containerName}:${containerPath}`, mkdir?.code ? mkdir.stderr : '')
+    await this.cp(bin, [hostPath, `${containerName}:${containerPath}`], hostPath, mkdir?.code ? mkdir.stderr : '')
   }
 
-  /** `podman cp` that rejects on failure; exec0 itself never does. */
-  private async cp(bin: string, source: string, dest: string, earlierError = ''): Promise<void> {
-    const result = await this.exec0(bin, ['cp', source, dest], COPY_TIMEOUT_MS)
+  /** `podman cp` that rejects on failure; exec0 itself never does. The error reaches agents, so it leaves out the host path. */
+  private async cp(bin: string, paths: [source: string, dest: string], hostPath: string, earlierError = ''): Promise<void> {
+    const result = await this.exec0(bin, ['cp', ...paths], COPY_TIMEOUT_MS)
     if (result.code === 0) return
     const reason = result.timedOut
       ? `timed out after ${COPY_TIMEOUT_MS / 1000} s; part of it may have been copied`
-      : [result.stderr, earlierError].filter(Boolean).join(' ').slice(-600) || `podman exited with code ${result.code}`
+      : [result.stderr, earlierError].filter(Boolean).join(' ')
+          .replaceAll(hostPath.replaceAll('\\', '\\\\'), '<local copy>').replaceAll(hostPath, '<local copy>')
+          .slice(-600) || `podman exited with code ${result.code}`
     throw new Error(`Copy to or from the container failed: ${reason}`)
   }
 
@@ -2041,7 +2043,7 @@ export class PodmanService extends EventEmitter {
   async copyFromContainer(containerPath: string, hostPath: string, containerName = SHARED_CONTAINER): Promise<void> {
     const bin = await this.requirePodman()
     if (isFirecracker(containerName)) return vmCopy(this.runner(bin), containerName, hostPath, containerPath, false)
-    await this.cp(bin, `${containerName}:${containerPath}`, hostPath)
+    await this.cp(bin, [`${containerName}:${containerPath}`, hostPath], hostPath)
   }
 
   // ---------------------------------------------------------------------------
