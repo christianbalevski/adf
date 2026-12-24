@@ -307,7 +307,7 @@ The dialog adds, when it applies:
 | Text | Meaning |
 |---|---|
 | "Not done yet, retried at the next start: …" | An item did not move; it stays where it was and Studio retries at each start. See [When a move is not done](#when-a-move-is-not-done) |
-| "Stays in Studio: Owner phrase (…); Runtime identity (…)" and "The daemon runs as its own runtime: …" | This computer has no keychain the daemon can read (Linux without a Secret Service). The second text reads: "The daemon runs as its own runtime: agents made in Studio unlock there only after adf identity restore, once each has been opened with the owner identity available." Run `adf identity restore` with the owner phrase, then open each agent once; after that it opens without the passphrase ([Headless daemons](security-and-identity.md#headless-daemons-and-the-credentials-envelope)). Files the daemon stamps show as "recognized" in Studio's review |
+| "Stays in Studio: Owner phrase (…); Runtime identity (…)" and "The daemon runs as its own runtime: …" | This computer has no keychain the daemon can read (Linux without a Secret Service). The second text reads: "The daemon runs as its own runtime: agents made in Studio unlock there only after you restore the owner identity (Settings → Identity, or adf identity restore), once each has been opened with the owner identity available." Restore it with the owner phrase and a new passphrase, then open each agent once; after that it opens without the passphrase ([Headless daemons](security-and-identity.md#headless-daemons-and-the-credentials-envelope)). Files the daemon stamps show as "recognized" in Studio's review |
 | "macOS asks once whether the ADF daemon may read Studio's runtime key from the keychain." | macOS shows that question when the daemon first reads the key. Choose **Always Allow** |
 
 A fresh install has nothing to move: no dialog appears.
@@ -458,6 +458,8 @@ the next start. Common reasons:
 
 | Summary text | What to do |
 |---|---|
+| "ChatGPT session: … `auth.json` cannot be decrypted (is the OS keychain locked?) …" (or the Grok session) | Unlock the keychain and restart Studio, or sign in again in Settings → Providers. The first-launch dialog names it once; later starts retry without a dialog |
+| "The handover could not run …" | Something unexpected stopped the whole move; the log has the reason. Nothing more was moved, and the next start runs it again, including the check for an older daemon |
 | "not moved: `studio-handover.json` cannot be read …" / "is not a handover record this Studio reads" | Fix or delete the file, then restart Studio. Until then sign-ins stay where they are |
 | "MCP sign-ins: kept (left in Studio: …)" / "Runtime identity: kept (…)" | This computer has no keychain the daemon can read (Linux without a Secret Service). The daemon runs as its own runtime; files it stamps show as "recognized" in Studio's review |
 

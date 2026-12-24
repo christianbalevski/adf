@@ -151,7 +151,7 @@ type Detection = Awaited<ReturnType<NonNullable<BootGuardDeps['detectDaemon']>>>
 const absent = async (): Promise<Detection> => ({ state: 'absent' })
 
 /** One Studio boot as main/index.ts runs it: resolve, guard, handover, settle. */
-async function boot(opts: { keychain?: boolean; detect?: () => Promise<Detection>; answers?: number[]; stop?: () => Promise<void> } = {}) {
+async function boot(opts: { keychain?: boolean; locked?: boolean; handoverThrows?: boolean; detect?: () => Promise<Detection>; answers?: number[]; stop?: () => Promise<void> } = {}) {
   const backend = resolveBootBackend(backendConfigPath(dir), {}, { log: quiet, warn: quiet })
   const asked: MessageBoxOptions[] = []
   const answers = [...(opts.answers ?? [])]
@@ -164,13 +164,13 @@ async function boot(opts: { keychain?: boolean; detect?: () => Promise<Detection
   const deps: HandoverDeps = {
     userDataDir: dir,
     settingsPath,
-    studioSecrets: studioCodec,
+    studioSecrets: opts.locked ? { available: () => false, decrypt: () => null } : studioCodec,
     daemonCipher: { encrypt: encryptCredential, decrypt: (raw) => decryptCredential(raw, '[test]') },
     daemonSecrets: opts.keychain === false ? null : keychain.backend,
     daemonSecretsUnavailable: opts.keychain === false ? 'no OS keychain is available (Linux without a Secret Service)' : undefined,
     log: quiet,
   }
-  const report: HandoverReport | null = guard.skipHandover ? null : await runHandover(deps)
+  const report: HandoverReport | null = guard.skipHandover || opts.handoverThrows ? null : await runHandover(deps)
   const notice = guard.skipHandover ? null : await settleDefaultBackend(backend, dir, report, { version: '0.8.0', log: quiet })
   return { backend, guard, asked, report, notice }
 }
@@ -315,7 +315,48 @@ describe('upgrade from 0.7.x', () => {
     expect(h.dialogs).toHaveLength(1)
     expect(h.dialogs[0].detail).toMatch(/Stays in Studio: Owner phrase \(no OS keychain is available[^;]*; Runtime identity \(no OS keychain is available/)
     expect(h.dialogs[0].detail).toMatch(/MCP sign-ins \(left in Studio/)
-    expect(h.dialogs[0].detail).toMatch(/unlock there only after adf identity restore, once each has been opened/)
+    expect(h.dialogs[0].detail).toMatch(/unlock there only after you restore the owner identity \(Settings → Identity, or adf identity restore\), once each has been opened/)
+  })
+
+  it('a keychain that is locked: the ChatGPT session left behind is named once, and moves at the first start that can read it', async () => {
+    write07xUserData({ identity: false, chatgpt: 'acct-1' })
+    writeFileSync(settingsPath, '{}')
+    const first = await boot({ locked: true })
+    expect(first.notice?.record).toMatchObject({ moved: [], notDone: [expect.stringMatching(/^ChatGPT session: .*auth\.json cannot be decrypted/)] })
+    await show(first)
+    expect(h.dialogs[0].detail).toMatch(/^Moved: nothing\.\n/)
+    expect(h.dialogs[0].detail).not.toMatch(/Studio held no settings or sign-ins/)
+    expect(h.dialogs[0].detail).toMatch(/Not done yet, retried at the next start:\n• ChatGPT session:/)
+    // Still locked: no dialog at each start.
+    h.dialogs.length = 0
+    await show(await boot({ locked: true }))
+    expect(h.dialogs).toEqual([])
+    const third = await boot()
+    expect(third.report?.items.find((i) => i.id === 'chatgpt')).toMatchObject({ outcome: 'moved' })
+  })
+
+  it.each([
+    ['no file yet (0.7.x)', null],
+    ['a file that says embedded (0.8.x)', { v: 1, mode: 'embedded' }],
+  ])('the handover throws: it stays pending, and the next launch checks for an old daemon again (%s)', async (_name, file) => {
+    write07xUserData({ identity: false, chatgpt: 'acct-1' })
+    if (file) writeFileSync(backendConfigPath(dir), JSON.stringify(file))
+    const first = await boot({ handoverThrows: true })
+    expect(first.notice?.record.notDone).toEqual([expect.stringMatching(/^The handover could not run/)])
+    expect(readJson(backendConfigPath(dir))).toMatchObject({ mode: file ? 'embedded' : 'local', handoverPending: true })
+    await show(first)
+    // It throws again: the notice was shown.
+    expect((await boot({ handoverThrows: true })).notice).toBeNull()
+
+    const old = async (): Promise<Detection> => ({ state: 'unidentified', status: 404, message: 'it has no GET /version' })
+    const third = await boot({ detect: old, answers: [2] })
+    expect(third.asked).toHaveLength(1)
+    expect(existsSync(join(dir, 'chatgpt-subscription', 'auth.json'))).toBe(true)
+
+    const fourth = await boot()
+    expect(fourth.report?.items.find((i) => i.id === 'chatgpt')).toMatchObject({ outcome: 'moved' })
+    expect(readJson(backendConfigPath(dir))).toMatchObject({ mode: 'local' })
+    expect(readJson(backendConfigPath(dir))).not.toHaveProperty('handoverPending')
   })
 
   it('agents that ran under 0.7.x: Studio starts none itself; the daemon autostarts them from the same tracked folders', async () => {

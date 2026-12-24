@@ -241,7 +241,7 @@ function parsePending(raw: unknown): FirstLaunchNotice | null {
 export function mergeNotice(pending: FirstLaunchNotice | null, report: HandoverReport | null, settings: Record<string, unknown> | null, version: string, embeddedRemoved = false): FirstLaunchNotice {
   const items = report?.items ?? []
   const moved = items.filter((i) => i.outcome === 'moved' || i.outcome === 'written').map((i) => i.label)
-  const notDone = items.filter((i) => i.outcome === 'failed' || i.pending).map((i) => `${i.label}: ${i.detail}`)
+  const notDone = items.filter((i) => i.outcome === 'failed' || i.pending || i.unreadable).map((i) => `${i.label}: ${i.detail}`)
   if (!report) notDone.push('The handover could not run; Studio retries at the next start. Details are in the main log.')
   const kept = items.filter((i) => i.outcome === 'kept' && !i.pending && (i.id === 'runtime-identity' || i.id === 'mcp-oauth' || i.id === 'owner-phrase')).map((i) => ({ label: i.label, detail: i.detail }))
   return {
@@ -259,7 +259,8 @@ export function mergeNotice(pending: FirstLaunchNotice | null, report: HandoverR
  * install whose agents ran inside Studio, keep the notice in
  * PENDING_NOTICE_FILE. On a later launch a notice still pending is returned
  * again, merged with that launch's handover (mergeNotice), so it stands in
- * for that launch's summary. Sets `boot.defaultSwitch` for Settings →
+ * for that launch's summary. Without a report (the handover threw) it stays
+ * pending, so the next launch checks for an old daemon again. Sets `boot.defaultSwitch` for Settings →
  * Connections. Null on a fresh install and when there is nothing to show.
  * Never throws.
  */
@@ -275,15 +276,15 @@ export async function settleDefaultBackend(
   const shown = parseRecord(shownFile)
   let pending = parsePending(await readJson(join(userDataDir, PENDING_NOTICE_FILE)))
   boot.defaultSwitch = (pending?.embeddedRemoved ? pending.record : shown ?? pending?.record) ?? null
-  // The handover ran: the file no longer says it is pending.
+  // The handover ran: the file no longer says it is pending. One that threw (no report) is still to be done.
   const wasPending = !!boot.handoverPending
-  boot.handoverPending = false
+  boot.handoverPending = wasPending && !report
   let written = false
   if (wasPending || boot.wasEmbedded || (boot.source === 'default' && !shown)) {
-    written = await persistBackendConfig(boot, boot.wasEmbedded ? 'it said embedded' : boot.source === 'default' ? 'first launch' : 'the handover ran', { log, warn: log })
+    written = await persistBackendConfig(boot, boot.wasEmbedded ? 'it said embedded' : boot.source === 'default' ? 'first launch' : report ? 'the handover ran' : 'the handover could not run', { log, warn: log })
   }
-  // A file that still says embedded because it cannot be written repeats no notice.
-  const embeddedNews = !!boot.wasEmbedded && (written || (shownFile as { embeddedRemoved?: unknown } | null)?.embeddedRemoved !== true)
+  // A file that still says embedded (it cannot be written, or the handover is still pending) repeats no notice.
+  const embeddedNews = !!boot.wasEmbedded && ((written && !boot.handoverPending) || (shownFile as { embeddedRemoved?: unknown } | null)?.embeddedRemoved !== true)
   // A file that could not be used is a first launch only if the handover moved something.
   const firstLaunch = !shown && (boot.source === 'default' || (wasPending && (!boot.fileProblem || !!report?.changed)))
   if (embeddedNews || firstLaunch) {
@@ -332,10 +333,11 @@ export function firstLaunchNoticeOptions(notice: FirstLaunchNotice, connected: b
   const { record } = notice
   const parts: string[] = []
   if (notice.embeddedRemoved) parts.push('Inside Studio (legacy) was removed in this version.')
-  parts.push(record.moved.length > 0 ? `Moved: ${record.moved.join(', ')}.` : 'Moved: nothing; Studio held no settings or sign-ins the daemon keeps.')
+  const left = notice.kept.length > 0 || record.notDone.length > 0
+  parts.push(record.moved.length > 0 ? `Moved: ${record.moved.join(', ')}.` : left ? 'Moved: nothing.' : 'Moved: nothing; Studio held no settings or sign-ins the daemon keeps.')
   if (notice.kept.length > 0) parts.push(`Stays in Studio: ${notice.kept.map((i) => `${i.label} (${i.detail.replace(/\.$/, '')})`).join('; ')}.`)
   if (notice.identityNotShared) {
-    parts.push('The daemon runs as its own runtime: agents made in Studio unlock there only after adf identity restore, once each has been opened with the owner identity available.')
+    parts.push('The daemon runs as its own runtime: agents made in Studio unlock there only after you restore the owner identity (Settings → Identity, or adf identity restore), once each has been opened with the owner identity available.')
   }
   if (record.notDone.length > 0) parts.push(`Not done yet, retried at the next start:\n${record.notDone.map((line) => `• ${line}`).join('\n')}`)
   parts.push(connected
