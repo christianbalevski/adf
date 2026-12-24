@@ -824,6 +824,14 @@ export class StreamBindingManager {
   private scheduleMaterialization(declaration: StreamBindingDeclaration, delayMs: number, reconnecting: boolean): void {
     const pending = this.ensurePending(declaration, !reconnecting)
     if (pending.retryTimer || pending.connecting) return
+    const blocked = this.networkRefusal()
+    if (blocked) {
+      // Still invalidate stale grants. A network limit lasts until restart,
+      // so neither owner approval nor a retry can open this declaration.
+      if (usesHostProcess(declaration)) this.waitsForOwner(declaration)
+      pending.last_error = blocked
+      return
+    }
     pending.retryTimer = setTimeout(() => {
       pending.retryTimer = undefined
       if (this.bindings.has(declaration.id)) {

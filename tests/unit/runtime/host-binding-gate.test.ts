@@ -93,10 +93,16 @@ describe('a declared host binding', () => {
     loadNetworks({ networks: { 'agent-1': { mode: 'allowlist', domains: ['*.example.org'] } } })
     try {
       const agent = start([declared()])
+      expect(agent.status()).toMatchObject({ last_error: expect.stringContaining('Network policy'), attempts: 0 })
+      expect(agent.logs.some(l => l.startsWith('binding.waiting_for_owner'))).toBe(false)
       agent.allow()
-      await vi.waitFor(() => expect(agent.status()?.last_error).toContain('Network policy'))
+      expect(agent.status()?.last_error).toContain('Network policy')
       await expect(agent.manager.bind(declared())).rejects.toThrow('Network policy')
-      expect(ran()).toBe(false)
+      const original = agent.contentOf('pipe')
+      agent.manager.stopAll()
+      const again = start([declared('pipe', marker('other'))], { settings: agent.settings })
+      expect(again.grants.state(again.who, 'pipe', original)).toBe('changed')
+      expect(ran() || ran(marker('other'))).toBe(false)
     } finally {
       loadNetworks({})
     }
