@@ -29,6 +29,7 @@ import { createDaemonHttpApi } from '../src/main/daemon/http-api'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
 import { AgentRuntimeBuilder } from '../src/main/runtime/agent-runtime-builder'
 import { CodeSandboxService } from '../src/main/runtime/code-sandbox'
+import { AdfWorkspace } from '../src/main/adf/adf-workspace'
 import { FsWriteTool } from '../src/main/tools/built-in/fs-write.tool'
 import { createHeadlessAgent, MockLLMProvider } from '../src/main/runtime/headless'
 import { clearAllUmbilicalBuses } from '../src/main/runtime/umbilical-bus'
@@ -282,5 +283,124 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     expect(d.runtime.getLoadedAgent(d.ref.id)!.agent.workspace.readFile('note.md')).toBe('written once')
     expect(runs).toHaveBeenCalledTimes(1)
     runs.mockRestore()
+  })
+})
+
+const ownEntry = { id: 'own', type: 'openai-compatible', name: 'Own', baseUrl: 'http://own.invalid' } as never
+const innerLoop = (extra: Record<string, unknown> = {}) =>
+  ({ name: 'inner', goal: 'Work.', enabled: true, autostart: false, tools: [], ...extra }) as never
+
+describe('daemon: an inner loop whose own provider stops building', () => {
+  it('still gets every later save: a revoked tool is refused, the failure is logged once, and the provider is retried', async () => {
+    const { runtime, ref } = await daemon(c => {
+      c.providers = [ownEntry]
+      for (const t of c.tools) if (t.name === 'fs_write') Object.assign(t, { enabled: true, restricted: false })
+      c.loops = [innerLoop({ tools: ['fs_write'], model: { provider: 'own', model_id: 'loop-model' } })]
+    })
+    const agent = runtime.getLoadedAgent(ref.id)!.agent
+    const loop = agent.loopPool.getRuntime('inner')!
+    const provider = loop.executor.getProvider()
+    expect(provider!.modelId).toBe('loop-model')
+    const write = (path: string) => loop.callHandler!.handleCall('fs_write', { mode: 'write', path, content: 'x' })
+    expect(await write('before.md')).not.toHaveProperty('error')
+
+    unbuildable.add('loop-model')
+    await runtime.detachAgentProvider(ref.id, 'own')
+    const save = async (edit: (c: AgentConfig) => AgentConfig) => runtime.setAgentConfig(ref.id, edit(runtime.getAgentConfig(ref.id).config))
+    await save(c => ({ ...c, tools: c.tools.map(t => (t.name === 'fs_write' ? { ...t, enabled: false } : t)) }))
+
+    expect(await write('revoked.md')).toMatchObject({ errorCode: 'DISABLED' })
+    expect(agent.workspace.readFile('revoked.md')).toBeNull()
+    expect(loop.executor.getConfig().tools.some(t => t.name === 'fs_write' && t.enabled)).toBe(false)
+    expect(loop.executor.getProvider()).toBe(provider)
+    const failures = agent.workspace.getLogs().filter(l => l.event === 'loop_provider_failed')
+    expect(failures).toHaveLength(1)
+    expect(failures[0]).toMatchObject({ level: 'error', target: 'inner' })
+
+    unbuildable.clear()
+    await save(c => ({ ...c, description: 'Any field.' }))
+    expect(loop.executor.getProvider()).not.toBe(provider)
+    expect(loop.executor.getProvider()!.modelId).toBe('loop-model')
+  })
+})
+
+describe('daemon: a loop pinned to the model main could not switch to', () => {
+  it('moves to that model with main once it builds', async () => {
+    unbuildable.add('model-broken')
+    const { runtime, ref, executor, putModel } = await daemon(c => { c.loops = [innerLoop({ model: { provider: 'anthropic', model_id: 'loop-model' } })] })
+    const { config } = runtime.getAgentConfig(ref.id)
+    const model = { ...config.model, model_id: 'model-broken' }
+    await expect(runtime.setAgentConfig(ref.id, { ...config, model, loops: [innerLoop({ model })] })).rejects.toThrow('has no API key')
+    const loop = runtime.getLoadedAgent(ref.id)!.agent.loopPool.getRuntime('inner')!
+    unbuildable.clear()
+    expect((await putModel('model-broken')).statusCode).toBe(200)
+    expect(executor.getProvider()!.modelId).toBe('model-broken')
+    expect(loop.executor.getProvider()!.modelId).toBe('model-broken')
+  })
+})
+
+describe('daemon: provider keys locked by the file password', () => {
+  /** Lock the file with a password; `own`'s key is stored under it. */
+  function lock(workspace: { setIdentity(p: string, v: string): unknown; generateIdentityKeys(k: null): unknown; setPassword(p: string): unknown }): void {
+    workspace.setIdentity('provider:own:apiKey', 'own-key')
+    workspace.generateIdentityKeys(null)
+    workspace.setPassword('pw-1')
+  }
+  const onReal = (provider: unknown, model: string): boolean => provider instanceof ModelMock && provider.modelId === model
+
+  it('switching main to a locked provider fails requests plainly; the unlock moves main and its loop to the real one', async () => {
+    const { runtime, ref, executor, chat } = await daemon(c => { c.loops = [innerLoop()] })
+    const agent = runtime.getLoadedAgent(ref.id)!.agent
+    lock(agent.workspace)
+    const { config } = runtime.getAgentConfig(ref.id)
+    await runtime.setAgentConfig(ref.id, { ...config, providers: [ownEntry], model: { ...config.model, provider: 'own', model_id: 'own-model' } })
+    const loop = agent.loopPool.getRuntime('inner')!
+    await expect(executor.getProvider()!.createMessage({} as never)).rejects.toMatchObject({ code: 'credentials_locked' })
+    expect(loop.executor.getProvider()).toBe(executor.getProvider())
+    expect(built).toEqual([])
+
+    runtime.unlockAgentIdentityPassword(ref.id, 'pw-1')
+    await waitFor(() => onReal(executor.getProvider(), 'own-model'))
+    await waitFor(() => loop.executor.getProvider() === executor.getProvider())
+    await chat('hello', 1)
+    expect(requests).toEqual(['own-model'])
+  })
+
+  it('an agent started locked: the unlock reaches a loop on main\'s provider and a loop with its own', async () => {
+    const { runtime, ref } = await daemon()
+    const filePath = ref.filePath!
+    await runtime.unloadAgent(ref.id, { mode: 'immediate' })
+    const ws = AdfWorkspace.open(filePath)
+    const config = ws.getAgentConfig()
+    config.providers = [ownEntry]
+    config.model = { ...config.model, provider: 'own', model_id: 'own-model' }
+    config.loops = [innerLoop(), innerLoop({ name: 'pinned', model: { provider: 'own', model_id: 'loop-model' } })]
+    ws.setAgentConfig(config)
+    lock(ws)
+    ws.close()
+
+    const again = await runtime.loadAgent(filePath)
+    const agent = runtime.getLoadedAgent(again.id)!.agent
+    const loopProvider = (name: string) => agent.loopPool.getRuntime(name)!.executor.getProvider()!
+    for (const name of ['inner', 'pinned']) {
+      await expect(loopProvider(name).createMessage({} as never)).rejects.toMatchObject({ code: 'credentials_locked' })
+    }
+    runtime.unlockAgentIdentityPassword(again.id, 'pw-1')
+    await waitFor(() => onReal(agent.executor.getProvider(), 'own-model'))
+    await waitFor(() => loopProvider('inner') === agent.executor.getProvider())
+    await waitFor(() => onReal(loopProvider('pinned'), 'loop-model'))
+  })
+
+  it('after a failed switch that the unlock completed, switching back moves requests back', async () => {
+    unbuildable.add('model-broken')
+    const { runtime, ref, executor, putModel, chat } = await daemon()
+    lock(runtime.getLoadedAgent(ref.id)!.agent.workspace)
+    expect((await putModel('model-broken')).statusCode).toBeGreaterThanOrEqual(400)
+    unbuildable.clear()
+    runtime.unlockAgentIdentityPassword(ref.id, 'pw-1')
+    await waitFor(() => executor.getProvider()!.modelId === 'model-broken')
+    expect((await putModel('model-old')).statusCode).toBe(200)
+    await chat('hello', 1)
+    expect(requests).toEqual(['model-old'])
   })
 })

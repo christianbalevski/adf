@@ -233,6 +233,12 @@ export interface AssembledAgentBase<P extends AgentProfileName> {
    * twice.
    */
   applyConfigChange(config: AgentConfig, options?: { notifyHost?: boolean }): Error | undefined
+  /**
+   * Replace main's provider without a config change (its key was unlocked).
+   * `builtFor` is the config it was built for: the next config change is
+   * compared with it. Loops follow through loopPool.refreshProviders.
+   */
+  replaceProvider(provider: LLMProvider, builtFor: AgentConfig): void
   start(): Promise<void>
   stop(options?: { mode?: AgentStopMode; graceMs?: number }): Promise<void>
   disposeAsync(options?: { mode?: AgentStopMode; graceMs?: number }): Promise<void>
@@ -592,6 +598,13 @@ export function assembleAgent<P extends AgentProfileName>(
   executor.on('event', onExecutorEvent)
 
   const onWorkspaceLog = (level: string, origin: string | null, event: string | null, target: string | null, message: string): void => {
+    // on_logs never fires for its own dispatches' rows (lambda ran, failed or
+    // was dropped; dispatch refused), nor once the agent is stopping, when
+    // dispatch() refuses everything. Otherwise the row fires on_logs again,
+    // and that loop can run in microtasks alone, which hangs the process.
+    if (state === 'stopping' || state === 'stopped' || state === 'disposed') return
+    if (origin === 'lambda' && event === 'on_logs') return
+    if (event === 'trigger_error' && target === 'log_entry') return
     triggerEvaluator.onLog(level, origin, event, target, message)
   }
   workspace.setOnLogCallback(onWorkspaceLog)
@@ -749,6 +762,10 @@ export function assembleAgent<P extends AgentProfileName>(
    *  it as it was, so the same change is tried (and reported) again. No caller
    *  edits a config's model or providers after handing it over. */
   let providerBuiltFor: AgentConfig = config
+  const replaceProvider = (next: LLMProvider, builtFor: AgentConfig): void => {
+    executor.updateProvider(next)
+    providerBuiltFor = builtFor
+  }
   const loopPool = new LoopPool({
     workspace,
     registry,
@@ -756,6 +773,7 @@ export function assembleAgent<P extends AgentProfileName>(
     // swaps main's provider on the executor, and every loop without its own
     // model override must follow it.
     getProvider: mainProvider,
+    getProviderConfig: () => providerBuiltFor,
     basePrompt: options.basePrompt ?? '',
     basePromptSource: options.basePromptSource,
     toolPrompts: options.toolPrompts ?? {},
@@ -891,8 +909,7 @@ export function assembleAgent<P extends AgentProfileName>(
     let providerError: Error | undefined
     if (options.createProvider && providerSelectionChanged(providerBuiltFor, updatedConfig)) {
       try {
-        executor.updateProvider(options.createProvider(updatedConfig))
-        providerBuiltFor = updatedConfig
+        replaceProvider(options.createProvider(updatedConfig), updatedConfig)
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
         const { provider: providerId, model_id: modelId } = updatedConfig.model
@@ -1192,6 +1209,7 @@ export function assembleAgent<P extends AgentProfileName>(
     dispatchTo,
     dispatchStartup,
     applyConfigChange,
+    replaceProvider,
     start,
     stop,
     disposeAsync,

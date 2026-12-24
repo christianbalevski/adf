@@ -1414,7 +1414,9 @@ export class RuntimeService extends EventEmitter {
 
       managed.degraded = undefined
       // A provider built while its sealed key was locked is the stub: build the real one.
+      // Main may run on another key while only a loop's was locked.
       if (lockedKeyProviders.has(managed.agent.executor.getProvider() as LLMProvider)) this.rebuildProviderAfterUnlock(managed)
+      else this.refreshLoopProviders(managed)
       // Values the owner stored (or replaced) while locked were written
       // plain: seal them now that the envelope is open (Studio parity with
       // ensureWorkspaceIdentity's migration pass).
@@ -3437,16 +3439,22 @@ export class RuntimeService extends EventEmitter {
 
   private rebuildProviderAfterUnlock(managed: ManagedRuntimeAgent): void {
     if (!this.providerFactory) return
-    void this.agentProvider(managed.config, managed.filePath, managed.agent.workspace, managed.derivedKey).then(
+    const config = managed.config
+    void this.agentProvider(config, managed.filePath, managed.agent.workspace, managed.derivedKey).then(
       (provider) => {
         const replacesStub = lockedKeyProviders.has(managed.agent.executor.getProvider() as LLMProvider)
-        managed.agent.executor.updateProvider(provider)
+        managed.agent.replaceProvider(provider, config)
         if (replacesStub && !lockedKeyProviders.has(provider)) {
           console.log(`[RuntimeService] ${managed.config.name}: provider key unlocked; the provider uses it from the next turn`)
         }
       },
       err => console.warn(`[RuntimeService] Provider rebuild after unlock failed for ${managed.id}:`, err),
-    )
+    ).then(() => this.refreshLoopProviders(managed))
+  }
+
+  /** After an unlock: loops on main's provider take its new one, and a loop's own locked provider is rebuilt. */
+  private refreshLoopProviders(managed: ManagedRuntimeAgent): void {
+    managed.agent.loopPool.refreshProviders(provider => lockedKeyProviders.has(provider))
   }
 
   /** @deprecated Whole-file password creation is removed; the method stays so daemon callers fail loudly. */
