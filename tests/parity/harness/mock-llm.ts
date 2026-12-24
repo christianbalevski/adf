@@ -5,12 +5,12 @@ import { createHash } from 'node:crypto'
 /**
  * Deterministic, scripted LLM: an OpenAI-compatible `/v1/chat/completions`
  * endpoint on a loopback port. Agents reach it through a normal
- * `openai-compatible` provider entry, so both backends run their real
+ * `openai-compatible` provider entry, so the daemon runs its real
  * provider code (preflight, streaming, tool-call parsing, usage) and the
- * harness also sees which request each backend sends.
+ * harness also sees which requests it sends.
  *
  * Replies are chosen by a script from the request content, never from call
- * order, so an extra or missing request on one backend shows up as a
+ * order, so an extra or missing request shows up as a
  * difference in the recorded requests instead of shifting every later reply.
  * Streamed text arrives in three slices written `gapMs` apart (default
  * 200 ms, four times the executor's 50 ms batch window), as a real model

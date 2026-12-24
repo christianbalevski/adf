@@ -8,9 +8,9 @@ import { createHeadlessAgent, MockLLMProvider } from '../../src/main/runtime/hea
 import { appendOwnerMessageUnderLease } from '../../src/main/runtime/owner-message-append'
 
 /**
- * The owner's message to an agent that could not start (both modes' fleet
- * message): written into its loop under the agent's lease, held from the
- * check to the end of the append; refused with the holder's sentence while
+ * The owner's message to an agent that could not start (the fleet message):
+ * written into its loop under the agent's lease, held from the check to the
+ * end of the append; refused with the holder's sentence while
  * another runtime runs the file.
  */
 
@@ -43,10 +43,8 @@ describe('appendOwnerMessageUnderLease', () => {
     const { filePath, own, other, loop } = setup()
     expect((await other.acquire(filePath)).ok).toBe(true)
     const before = loop().length
-    const onCommitted = vi.fn()
-    const result = await appendOwnerMessageUnderLease(own, filePath, 'hello', { onCommitted })
+    const result = await appendOwnerMessageUnderLease(own, filePath, 'hello')
     expect(result).toMatchObject({ ok: false, error: expect.stringMatching(/agent-1 is already running in another ADF Studio/) })
-    expect(onCommitted).not.toHaveBeenCalled()
     expect(loop()).toHaveLength(before)
   })
 
@@ -58,17 +56,10 @@ describe('appendOwnerMessageUnderLease', () => {
       heldDuringAppend.push(own.heldPaths().length)
       return original.apply(this, args)
     })
-    const onCommitted = vi.fn(() => {
-      expect(own.heldPaths()).toHaveLength(1)
-    })
-    const result = await appendOwnerMessageUnderLease(own, filePath, 'hello', { onCommitted })
-    expect(result).toEqual({ ok: true })
+    const result = await appendOwnerMessageUnderLease(own, filePath, 'hello')
+    expect(result).toEqual({ ok: true, seq: loop().at(-1)!.seq })
     expect(heldDuringAppend).toEqual([1])
-    const row = loop().at(-1)
-    expect(row).toMatchObject({ role: 'user', content_json: [{ type: 'text', text: 'hello' }] })
-    expect(onCommitted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-      seq: row?.seq, role: 'user', content_json: row?.content_json, created_at: row?.created_at
-    }))
+    expect(loop().at(-1)).toMatchObject({ role: 'user', content_json: [{ type: 'text', text: 'hello' }] })
     expect(own.heldPaths()).toEqual([])
     expect((await other.acquire(filePath)).ok).toBe(true)
   })

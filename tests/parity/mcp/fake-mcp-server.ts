@@ -13,7 +13,7 @@ import type { AddressInfo } from 'node:net'
  *   "browser" (mcp.test.ts) reads the page's redirect_uri and state and
  *   delivers the code to the loopback callback, as the real page would.
  *
- * It never reaches the network. Both backends reach it on the same port,
+ * It never reaches the network. Every run reaches it on the same port,
  * which the scenario's backend wrapper allows before boot (the daemon child
  * reads its fence ports at spawn).
  */

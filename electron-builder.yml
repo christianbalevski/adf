@@ -31,7 +31,7 @@ files:
   # The Agent SDK's per-platform optional deps each carry a ~250 MB Claude
   # Code binary. ADF runs the user's installed Claude Code instead.
   - "!node_modules/@anthropic-ai/claude-agent-sdk-*/**"
-  # Main requires gpt-tokenizer's CommonJS build only (token-counter.service.ts).
+  # The daemon requires gpt-tokenizer's CommonJS build only (token-counter.service.ts).
   - "!node_modules/gpt-tokenizer/{esm,dist,src,data}/**"
   # @anthropic-ai/tokenizer loads tiktoken/lite; the full encoders and WASM go unused.
   - "!node_modules/tiktoken/encoders/**"

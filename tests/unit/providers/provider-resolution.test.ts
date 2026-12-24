@@ -69,6 +69,20 @@ describe('agentProviderKeySource', () => {
   })
 })
 
+describe('an app key that is stored but not there', () => {
+  const stored = (patch: Partial<ProviderConfig> = {}): ProviderConfig =>
+    ({ id: 'p1', type: 'openai-compatible', preset: 'groq', name: 'agent-1 LLM', baseUrl: 'https://llm.example.com/v1', apiKey: '', apiKeyStorage: 'secret-store', ...patch })
+  const source = (app: ProviderConfig, entry: Pick<ProviderConfig, 'id' | 'type' | 'baseUrl'> = app) =>
+    agentProviderKeySource(entry, workspace({}), null, { getProvider: () => app })
+
+  it('leaves the key-less copy without a key; keyless endpoints still need none', () => {
+    expect(source(stored())).toBe('none')
+    expect(source(stored({ apiKeyStorage: undefined }))).toBe('not_needed')
+    expect(source(stored({ preset: 'ollama' }))).toBe('not_needed')
+    expect(source(stored(), { id: 'p1', type: 'openai-compatible', baseUrl: 'http://127.0.0.1:9/v1' })).toBe('not_needed')
+  })
+})
+
 describe('providerSelectionChanged', () => {
   it("counts an edit of the selected providers[] entry as a provider change", () => {
     const a = config({ id: 'custom:lm', type: 'openai-compatible', name: 'LM', baseUrl: 'http://a/v1' })

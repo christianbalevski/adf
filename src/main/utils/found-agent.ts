@@ -4,8 +4,7 @@ import { canonicalizePath, containsPath } from './tracked-paths'
 
 /**
  * Founding an agent from the fleet map (MESH_FOUND_AGENT): the checks and the
- * file name, shared by Studio's handler (ipc/index.ts) and the daemon's
- * `POST /fleet/found` so the two cannot drift (design §3.2, rule E1).
+ * file name (`POST /fleet/found`).
  */
 
 /** The typed name slugged into a file name; `agent` when nothing is left. */

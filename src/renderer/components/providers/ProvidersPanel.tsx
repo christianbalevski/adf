@@ -6,6 +6,7 @@ import { Button } from '../ui'
 import { ProviderModal, ProviderSaveError } from './ProviderModal'
 import type { ProviderSaveFailure } from './provider-save'
 import { providerDotClass, providerStatusLabel } from './provider-status'
+import { keyProblem, keyProblemText, shownStatus } from './provider-ready'
 import { useProviderManager } from './useProviderManager'
 
 interface ProvidersPanelProps {
@@ -69,7 +70,8 @@ export function ProvidersPanel({ loaded, providers, setProviders, defaultProvide
         <div className="space-y-3">
           {providers.map((p) => {
             const entry = catalogEntryForProvider(p)
-            const st = m.status[p.id]
+            const st = shownStatus(p, m.status[p.id])
+            const problem = keyProblem(p, m.status[p.id])
             const isDefault = p.id === defaultProviderId
             const carriers = m.carrierCounts[p.id] ?? 0
             const detail = p.type === 'openai-compatible' && p.baseUrl ? p.baseUrl : providerTypeHint(p.type)
@@ -106,6 +108,7 @@ export function ProvidersPanel({ loaded, providers, setProviders, defaultProvide
                     <p className="truncate text-[11px] text-[var(--adf-ui-text-subtle)]">
                       {detail}{p.defaultModel ? ` · ${p.defaultModel}` : ''}
                     </p>
+                    {problem && <p className="mt-0.5 text-[11px] leading-4 text-[var(--adf-ui-warning)]">{keyProblemText(problem)}</p>}
                     {saveFailure?.rows[p.id] && (
                       <p role="alert" className="mt-0.5 text-[11px] leading-4 text-[var(--adf-ui-danger)]">Not saved: {saveFailure.rows[p.id]}</p>
                     )}

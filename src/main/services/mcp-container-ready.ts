@@ -1,8 +1,8 @@
 /**
  * Getting an MCP server's container ready, and saying plainly why it can't be.
  *
- * Every connect path (daemon runtime builder, Studio foreground and background)
- * starts the server's container the same way. When the reason it can't start
+ * Every connect path starts the server's container the same way. When the
+ * reason it can't start
  * is that the compute environment itself is missing — Podman not installed,
  * a prerequisite missing, its machine not set up or not running — the failure
  * is a ComputeUnavailableError: the server's status becomes `needs_compute`,

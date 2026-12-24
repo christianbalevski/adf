@@ -33,7 +33,7 @@ function makePanel({ guarded = true }: { guarded?: boolean } = {}) {
   let saveTimer: ReturnType<typeof setTimeout> | null = null
   let pendingSave: { path: string; content: string; owner: string | null } | null = null
 
-  // DOC_WRITE_INTERNAL_FILE (ipc/index.ts) writes into whatever workspace is
+  // DOC_WRITE_INTERNAL_FILE writes into whatever workspace is
   // open *at delivery time* — the path carries no agent identity.
   const performSave = (path: string, content: string, owner: string | null) => {
     if (guarded && (owner !== filePath() || isAgentSwitching())) return

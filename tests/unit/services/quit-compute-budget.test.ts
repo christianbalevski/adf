@@ -4,16 +4,16 @@
  * never stops another runtime's containers, and leaves only its own
  * containers running, unclaimed, for the next shutdown to stop.
  *
- * - Embedded Studio: cleanupAllProcesses gives teardown 6 s, the same as
- *   STALE_RECHECK_MS. Its claims are released BEFORE it reads the others, so
- *   a cut during the re-check strands nothing it could protect.
- * - Daemon mode: Studio stops nothing itself; the daemon runs its own
- *   bounded shutdown (FATAL_SHUTDOWN_BUDGET_MS, 20 s, in daemon/index.ts)
- *   after Studio exited. The budget does not always cover every step before
- *   the stops (server close, agent unloads) plus the re-check and `podman
- *   stop`. When it is cut, the failure is the safe one, as for Studio: no
- *   other runtime's container is stopped, and its own stay running,
- *   unclaimed, for the next shutdown.
+ * - Studio stops nothing itself; the daemon runs its own bounded shutdown
+ *   (FATAL_SHUTDOWN_BUDGET_MS, 20 s, in daemon/index.ts) after Studio
+ *   exited. The budget does not always cover every step before the stops
+ *   (server close, agent unloads) plus the re-check and `podman stop`. Its
+ *   claims are released BEFORE it reads the others, so when it is cut the
+ *   failure is the safe one: no other runtime's container is stopped, and
+ *   its own stay running, unclaimed, for the next shutdown.
+ * - A Studio 0.8.x in embedded mode shares the containers and the claims.
+ *   Its teardown budget is 6 s, the same as STALE_RECHECK_MS, and a cut
+ *   there ends the same way.
  *
  * No process is spawned: the fake podman answers every call.
  */
@@ -72,7 +72,7 @@ function machine(opts: { recheckMs: number; staleOnce: number; stalePid?: number
 }
 
 describe('quit budget vs the stale-marker re-check', () => {
-  it('embedded Studio cut off during the re-check stops nothing, and has already given up its claims', async () => {
+  it('an older Studio (embedded mode) cut off during the re-check stops nothing, and has already given up its claims', async () => {
     vi.spyOn(console, 'log').mockImplementation(() => {})
     const { dir, podman, studio, daemon } = machine({ recheckMs: 400, staleOnce: 1 })
     await studio.ensureIsolatedRunning('agent-1', ID_1)

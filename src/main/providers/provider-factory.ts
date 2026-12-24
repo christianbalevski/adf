@@ -6,6 +6,7 @@ import type { LanguageModel } from 'ai'
 import type { LLMProvider } from './provider.interface'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import type { AgentProviderKeySource, ProviderConfig } from '../../shared/types/ipc.types'
+import { catalogEntryForProvider } from '../../shared/constants/provider-catalog'
 import { AiSdkProvider } from './ai-sdk-provider'
 import { ALL_MEDIA, IMAGE_ONLY_MEDIA } from './media-capabilities'
 import { recordProviderOrigin } from './provider-origin'
@@ -133,6 +134,19 @@ export function providerNeedsApiKey(type: string): boolean {
 }
 
 /**
+ * Whether an agent's key-less copy relies on an app key that is not there: the
+ * settings say it is in the secret store, but it is missing or unreadable.
+ * False for presets that run without a key.
+ */
+export function lacksStoredAppKey(
+  agentEntry: Pick<ProviderConfig, 'type' | 'baseUrl'>,
+  appProvider: ProviderConfig | undefined
+): boolean {
+  return appProvider?.apiKeyStorage === 'secret-store' && !appProvider.apiKey && appProvider.credentialStorage !== 'agent'
+    && !catalogEntryForProvider(appProvider)?.keyOptional && mayBorrowAppKey(agentEntry, appProvider)
+}
+
+/**
  * Where the key for one of the agent's provider copies comes from — the same
  * decision resolveAgentProviderConfig makes, reported instead of applied.
  */
@@ -151,7 +165,7 @@ export function agentProviderKeySource(
   if (stored === null && workspace.getIdentityRow?.(purpose)) return 'locked'
   const appProvider = settings.getProvider(entry.id)
   if (appProvider?.apiKey && mayBorrowAppKey(entry, appProvider)) return 'app'
-  return providerNeedsApiKey(entry.type) ? 'none' : 'not_needed'
+  return providerNeedsApiKey(entry.type) || lacksStoredAppKey(entry, appProvider) ? 'none' : 'not_needed'
 }
 
 /**
@@ -160,9 +174,8 @@ export function agentProviderKeySource(
  * provider id. The key lives in adf_identity; when the entry carries none —
  * the normal shape for an agent created from the app default provider, or one
  * that arrived from elsewhere — the runtime's key for the same provider id is
- * used. Every host (Studio foreground/background, daemon) resolves through
- * this, so an agent runs against the same base URL, params and key wherever
- * it is loaded.
+ * used. Everything that loads an agent resolves through this, so an agent
+ * runs against the same base URL, params and key wherever it is loaded.
  */
 export function resolveAgentProviderConfig(
   config: AgentConfig,

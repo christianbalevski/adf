@@ -3,14 +3,14 @@ import { join } from 'node:path'
 
 /**
  * Electron and service stand-ins for the boot-branch tests
- * (main-boot-embedded.test.ts, main-boot-daemon.test.ts). One instance per
+ * (main-boot-*.test.ts). One instance per
  * test file: each file boots src/main/index.ts once, in its own worker.
  */
 function createBootHarness() {
   const calls: string[] = []
   /** `app.on`/`app.once` handlers: a test fires 'before-quit' (quitMain). */
   /** `ipcMain.handle` handlers by channel: a test invokes one (invokeMain). */
-  const state = { userData: '', windows: [] as unknown[], readyToShow: [] as Array<() => void>, appHandlers: new Map<string, Array<(...args: unknown[]) => void>>(), handlers: new Map<string, (...args: unknown[]) => unknown>(), sent: [] as Array<{ channel: string; payload: unknown }> }
+  const state = { userData: '', windows: [] as unknown[], readyToShow: [] as Array<() => void>, appHandlers: new Map<string, Array<(...args: unknown[]) => void>>(), handlers: new Map<string, (...args: unknown[]) => unknown>(), sent: [] as Array<{ channel: string; payload: unknown }>, dialogResponses: [] as number[] }
   const onApp = (event: string, fn: (...args: unknown[]) => void) => {
     state.appHandlers.set(event, [...(state.appHandlers.get(event) ?? []), fn])
     return electron.app
@@ -91,7 +91,7 @@ function createBootHarness() {
       showMessageBox: async (...args: unknown[]) => {
         const opts = (args.length > 1 ? args[1] : args[0]) as { message?: string }
         calls.push(`dialog.showMessageBox(${args.length > 1 && state.windows.includes(args[0]) ? 'window' : 'no parent'}: ${opts?.message ?? ''})`)
-        return { response: 0 }
+        return { response: state.dialogResponses.shift() ?? 0 }
       },
       showOpenDialog: async () => ({ canceled: true, filePaths: [] }),
       showErrorBox: rec('dialog.showErrorBox'),
@@ -148,12 +148,12 @@ export async function quitMain(): Promise<void> {
   }
 }
 
-/** Import src/main/index.ts and wait until boot finished (the updater is its last step). Returns a listener cleanup. */
-export async function bootMain(): Promise<() => void> {
+/** Import src/main/index.ts and wait until boot finished (the updater is its last step; `until` for a boot that ends earlier). Returns a listener cleanup. */
+export async function bootMain(until = 'initAppUpdater'): Promise<() => void> {
   const before = new Map(EVENTS.map((e) => [e, new Set(process.listeners(e as NodeJS.Signals))]))
   await import('../../src/main/index')
   const deadline = Date.now() + 5000
-  while (!h.calls.includes('initAppUpdater')) {
+  while (!h.calls.includes(until)) {
     if (Date.now() > deadline) throw new Error(`boot did not finish: ${h.calls.join(' | ')}`)
     await new Promise((r) => setTimeout(r, 5))
   }

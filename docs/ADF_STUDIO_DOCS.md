@@ -72,7 +72,7 @@ The middle shows the open agent's avatar, its name (with `•` while it has unsa
 
 The right end holds:
 
-- **Open in new window**: opens the agent in a window of its own. Not offered with **Inside Studio (legacy)** in [Connections](guides/settings.md#connection).
+- **Open in new window**: opens the agent in a window of its own.
 - **Start** while the agent is off, or **Off** while it runs. **Off** ends the running turn at once, stops the agent's host shells and unloads the agent. To end only the turn, use **Stop** in the composer (see [Talking to Your Agent](#talking-to-your-agent)).
 
 **Close Agent** (File menu, `Cmd/Ctrl + Shift + W`) closes the open agent.
@@ -139,11 +139,11 @@ The dock has five tabs:
 
 With an agent open, the left side shows **Saved** or **Unsaved changes** (click to save), the model of the loop on screen, and its context gauge (click for the breakdown), then **Logs** and **Tasks**. The right side shows an **Update** badge when a new version is available, the version, and the runtime group: **Mesh (N)** or **Mesh off** (click for Settings → Networking), and **Kill**, which stops every agent and the mesh.
 
-In Local mode, with a connection saved in [Connections](guides/settings.md#connection), the runtime group is that of the open agent's runtime, or of the local runtime when no agent is open. It shows the runtime's name ([Runtime names](guides/studio-backend.md#runtime-names): *name* (Local) for this computer; a saved name with the remote icon, tooltip "Remote", for another computer; the address as tooltip; a click opens Settings → Connections), its state while it is not connected, its **Mesh** and its **Kill**. **Kill** stops the agents and the mesh of that runtime only, and is disabled while that runtime is not connected. The up arrow beside the group (tooltip "Servers"; red while another server is not connected) opens a list of every runtime, the local runtime first, then the other computers in the order they were added: each with its name, state, **Mesh** and **Kill**. **Kill all** at the top ("Stops all agents and the mesh on every server") stops the agents and the mesh on every connected server and says what it stopped, or which servers it did not reach. `↑`/`↓` move between the buttons; `Esc` closes the list. An agent window shows the group of its own runtime and no arrow.
+With a connection saved in [Connections](guides/settings.md#connection), the runtime group is that of the open agent's runtime, or of the local runtime when no agent is open. It shows the runtime's name ([Runtime names](guides/studio-backend.md#runtime-names): *name* (Local) for this computer; a saved name with the remote icon, tooltip "Remote", for another computer; the address as tooltip; a click opens Settings → Connections), its state while it is not connected, its **Mesh** and its **Kill**. **Kill** stops the agents and the mesh of that runtime only, and is disabled while that runtime is not connected. The up arrow beside the group (tooltip "Servers"; red while another server is not connected) opens a list of every runtime, the local runtime first, then the other computers in the order they were added: each with its name, state, **Mesh** and **Kill**. **Kill all** at the top ("Stops all agents and the mesh on every server") stops the agents and the mesh on every connected server and says what it stopped, or which servers it did not reach. `↑`/`↓` move between the buttons; `Esc` closes the list. An agent window shows the group of its own runtime and no arrow.
 
 ### More than one runtime
 
-In Local mode, with a connection saved in [Connections](guides/settings.md#connection), Studio connects to the local runtime and to each saved computer at the same time. Then:
+With a connection saved in [Connections](guides/settings.md#connection), Studio connects to the local runtime and to each saved computer at the same time. Then:
 
 - the sidebar has one group per runtime, headed with its name and, while it is not connected, its state; that runtime's agents are greyed while it is not connected;
 - **Go to Agent…** shows the runtime's name after the agent's;

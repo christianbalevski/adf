@@ -231,7 +231,7 @@ describe('materializeCredentialFiles', () => {
     const root = mkdtempSync(join(tmpdir(), 'adf-credfiles-'))
     const store = memStore({ 'mcp:gdrive:file:~/.config/gdrive/keys.json': null })
     await expect(materializeCredentialFiles(store, server(), fsContainerTarget(root)))
-      .rejects.toThrow(/credentials envelope is locked in this runtime.*ADF Studio once.*daemon runtime key/s)
+      .rejects.toThrow(/credentials envelope is locked in this runtime.*owner identity available.*open the agent once/s)
   })
 
   it('skips missing optional files (bootstrap mode)', async () => {
@@ -248,7 +248,7 @@ describe('materializeCredentialFiles', () => {
     // Row exists but decrypts to null: locked envelope, NOT bootstrap.
     const store = memStore({ 'mcp:gdrive:file:~/.config/gdrive/tokens.json': null })
     await expect(materializeCredentialFiles(store, cfg, fsContainerTarget(root)))
-      .rejects.toThrow(/credentials envelope is locked in this runtime.*ADF Studio once.*daemon runtime key/s)
+      .rejects.toThrow(/credentials envelope is locked in this runtime.*owner identity available.*open the agent once/s)
   })
 
   it('optional + locked appends the runtime-specific envelopeLockedHint', async () => {

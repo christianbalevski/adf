@@ -13,16 +13,16 @@ import { REMOTE_OWNER_BACKUP_SENTENCE } from '../../../../shared/constants/remot
 /**
  * The daemon-mode handlers of identity (tracker W3-B, design §5): the open
  * agent's keystore, password, envelope and attestations, and the owner
- * identity. Results have the embedded handlers' shapes (src/main/ipc/index.ts).
+ * identity. Results have the shapes the renderer expects
+ * (shared/types/ipc.types.ts).
  *
- * The per-agent channels act on the open file, as embedded acts on
- * `currentWorkspace`: with no file open they answer what embedded answers
- * without a workspace. The open file's agent must be reachable in the daemon
- * (running there, or held open by the client session, W2-B); otherwise the
- * call fails visibly naming W2-B, as the core reads do.
+ * The per-agent channels act on the open file; with no file open each
+ * answers its `none` value. The open file's agent must be reachable in the
+ * daemon (running there, or held open by the client session, W2-B);
+ * otherwise the call fails visibly (DaemonModeUnavailableError).
  *
- * Secrets: stored values reach the renderer as embedded shows them (Reveal),
- * through the daemon's local-only reveal route; key material (`crypto:*`)
+ * Secrets: stored values reach the renderer for Reveal only, through the
+ * daemon's local-only reveal route; key material (`crypto:*`)
  * never leaves the daemon. The owner phrase is read from the OS keychain
  * entry Studio and the daemon share, never over HTTP (§5.4).
  */
@@ -36,20 +36,19 @@ const codeOf = (err: unknown): string | undefined => {
 }
 
 /**
- * Run `fn` on the open file's agent. `none` is embedded's answer with no
- * file open. A file whose agent the daemon does not have open fails visibly
- * (W2-B), as a stopped one does.
+ * Run `fn` on the open file's agent. `none` is the answer with no file open.
+ * A file whose agent the daemon does not have fails visibly.
  */
 async function onOpenAgent<T, N>(ctx: DaemonModeContext, what: string, none: () => N, fn: (client: DaemonClient, agentId: string, filePath: string) => Promise<T>): Promise<T | N> {
   const filePath = ctx.session.filePath
   if (!filePath) return none()
   const agentId = ctx.session.agentId
-  if (!agentId) throw new DaemonModeUnavailableError(what, 'W2-B', `${filePath} is not running in the daemon, and holding it open needs a client session`)
+  if (!agentId) throw new DaemonModeUnavailableError(what, `${filePath} is not open in the daemon`)
   const client = await ctx.ready()
   try {
     return await fn(client, agentId, filePath)
   } catch (err) {
-    if (isNotFound(err)) throw new DaemonModeUnavailableError(what, 'W2-B', `${filePath} is no longer running in the daemon, and holding it open needs a client session`)
+    if (isNotFound(err)) throw new DaemonModeUnavailableError(what, `${filePath} is no longer open in the daemon`)
     throw err
   }
 }
@@ -67,7 +66,11 @@ interface DaemonIdentityStatus {
   runtime: { state: 'adopted' | 'absent' | 'rejected' | 'unavailable'; source: 'studio' | 'daemon'; reason: string | null; message: string }
   storage: 'keychain' | 'file'
   backupConfirmed: boolean
+  passphraseRequired?: boolean
 }
+
+/** Import refusals Studio answers by asking for the passphrase of the daemon's owner file (no keychain there). */
+const PASSPHRASE_CODES = ['passphrase_required', 'weak_passphrase', 'wrong_passphrase']
 
 /** Last runtime-adoption message logged, so a refresh loop does not repeat it. */
 const loggedRuntime = new WeakMap<DaemonModeContext, string>()
@@ -78,8 +81,10 @@ const loggedRuntime = new WeakMap<DaemonModeContext, string>()
  * restore banner:
  *
  * - `status` → `hasMnemonic` (the daemon holds the phrase AND Studio can show
- *   it: the shared keychain entry, local mode), `mnemonicLocked` (file
- *   storage not unlocked), `restoreRequired` (`restore-needed`); `none` is an
+ *   it: the shared keychain entry, local mode; or Studio's settings file still
+ *   holds this owner's phrase, studio-owner-phrase.ts), `mnemonicLocked` (file
+ *   storage not unlocked; `passphraseLocked` when its passphrase unlocks it),
+ *   `restoreRequired` (`restore-needed`); `none` is an
  *   empty owner DID, as a Studio with no owner yet.
  * - `runtime` (W1-C): the runtime DID, its delegation and the legacy runtime
  *   DIDs are the ones the daemon presents: Studio's when it adopted them
@@ -107,8 +112,10 @@ async function ownerStatus(ctx: DaemonModeContext, client: DaemonClient) {
   return {
     ownerDid: identity.ownerDid ?? '',
     runtimeDid,
-    hasMnemonic: identity.status === 'ready' && ctx.mode === 'local' && identity.storage === 'keychain',
+    hasMnemonic: ctx.mode === 'local' && ((identity.status === 'ready' && identity.storage === 'keychain')
+      || (!!identity.ownerDid && !!await ctx.studioOwnerPhrase?.(identity.ownerDid))),
     mnemonicLocked: identity.status === 'locked',
+    ...(identity.status === 'locked' && identity.storage === 'file' && identity.passphraseRequired ? { passphraseLocked: true } : {}),
     restoreRequired: identity.status === 'restore-needed',
     backupConfirmed: identity.backupConfirmed,
     legacyOwnerDids: strings(s.legacyOwnerDids),
@@ -217,9 +224,9 @@ export const IDENTITY_HANDLERS: DaemonHandlerTable = {
   /**
    * The key stays in the daemon (the file's key cell); this session keeps
    * the file held so it is not prompted again (DaemonModeSession). The
-   * owner's own legacy file is converted by the daemon on unlock, as
-   * embedded converts it (envelope-actions.ts convertOwnLegacyPassword):
-   * then no key is needed any more.
+   * owner's own legacy file is converted by the daemon on unlock
+   * (envelope-actions.ts convertOwnLegacyPassword): then no key is needed
+   * any more.
    */
   [IPC.IDENTITY_PASSWORD_UNLOCK]: (ctx, _event, args: { password: string }) =>
     onOpenAgent(ctx, 'Unlocking the open agent', () => ({ success: false, error: NO_ADF }), async (client, agentId, filePath) => {
@@ -243,7 +250,7 @@ export const IDENTITY_HANDLERS: DaemonHandlerTable = {
         await client.request('DELETE', `/agents/${enc(agentId)}/identity/password`)
       } catch (err) {
         if (isNotFound(err)) throw err
-        // The daemon holds no key for the file: embedded's "not unlocked".
+        // The daemon holds no key for the file.
         if (codeOf(err) === 'credentials_locked') return { success: false, error: 'Not unlocked' }
         return { success: false, error: String(new Error(message(err))) }
       }
@@ -282,24 +289,21 @@ export const IDENTITY_HANDLERS: DaemonHandlerTable = {
   /**
    * The phrase comes from the OS keychain entry Studio and the daemon share
    * (`ADF / owner-mnemonic`), read here, on this machine; no route carries
-   * it. Null when there is none (the daemon keeps it in its passphrase file)
-   * or when the entry holds another owner's phrase.
+   * it. Else the copy an older Studio left in its settings file, on a machine
+   * where the daemon has no keychain. Null when neither holds this owner's
+   * phrase (the daemon keeps it in its passphrase file).
    */
   [IPC.IDENTITY_OWNER_REVEAL_MNEMONIC]: async (ctx) => {
     if (ctx.mode === 'remote') return { mnemonic: null, reason: REMOTE_OWNER_BACKUP_SENTENCE }
     const client = await ctx.ready()
     const { ownerDid } = await client.request<{ ownerDid: string | null }>('GET', '/identity')
+    if (!ownerDid) return { mnemonic: null }
     const phrase = ctx.sharedMnemonic()?.read() ?? null
-    if (!phrase || !ownerDid) return { mnemonic: null }
     try {
-      if (deriveOwnerIdentity(phrase).did !== ownerDid) {
-        ctx.log.warn('[Backend] The keychain\'s owner phrase is not the daemon owner\'s; not shown')
-        return { mnemonic: null }
-      }
-    } catch {
-      return { mnemonic: null }
-    }
-    return { mnemonic: phrase }
+      if (phrase && deriveOwnerIdentity(phrase).did === ownerDid) return { mnemonic: phrase }
+      if (phrase) ctx.log.warn('[Backend] The keychain\'s owner phrase is not the daemon owner\'s; not shown')
+    } catch { /* not a phrase */ }
+    return { mnemonic: await ctx.studioOwnerPhrase?.(ownerDid) ?? null }
   },
 
   [IPC.IDENTITY_OWNER_CONFIRM_BACKUP]: async (ctx) => {
@@ -314,9 +318,11 @@ export const IDENTITY_HANDLERS: DaemonHandlerTable = {
    * owners (`switchOwner`); with `expectedOwnerDid` it restores that owner
    * only. The daemon refuses a switch while the previous owner's phrase is
    * not backed up, since the switch removes it from this machine; that
-   * refusal is shown as it is.
+   * refusal is shown as it is. A daemon without a keychain needs the
+   * passphrase of its owner file: that refusal carries its `code`, and the
+   * dialog sends the import again with `passphrase`, which is only passed on.
    */
-  [IPC.IDENTITY_OWNER_IMPORT]: async (ctx, _event, mnemonic: string, expectedOwnerDid?: string) => {
+  [IPC.IDENTITY_OWNER_IMPORT]: async (ctx, _event, mnemonic: string, expectedOwnerDid?: string, passphrase?: string) => {
     try {
       const normalized = String(mnemonic ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
       if (!validateMnemonic(normalized)) throw new Error('Invalid mnemonic phrase')
@@ -328,7 +334,7 @@ export const IDENTITY_HANDLERS: DaemonHandlerTable = {
       const client = await ctx.ready()
       // Local mode: the client sends this machine's local proof (index.ts).
       const body = await client.request<{ ownerDid?: string; restamp?: { restamped: number; attested: number; failures: string[] } }>(
-        'POST', '/identity/import', { body: { mnemonic: normalized, ...(expected ? {} : { switchOwner: true }) }, timeoutMs: 120_000 })
+        'POST', '/identity/import', { body: { mnemonic: normalized, ...(expected ? {} : { switchOwner: true }), ...(typeof passphrase === 'string' && passphrase ? { passphrase } : {}) }, timeoutMs: 120_000 })
       ctx.log.log(`[Backend] Owner identity imported in the daemon: ${body.ownerDid}`)
       if (ctx.mode === 'local' && ctx.afterOwnerImport) {
         // The new owner signs Studio's runtime delegation; the daemon adopts it again (§5.3.1).
@@ -341,7 +347,8 @@ export const IDENTITY_HANDLERS: DaemonHandlerTable = {
       }
       return { success: true, ownerDid: body.ownerDid, ...(body.restamp ?? { restamped: 0, attested: 0, failures: [] }) }
     } catch (err) {
-      return { success: false, error: message(err) }
+      const code = codeOf(err)
+      return { success: false, error: message(err), ...(code && PASSPHRASE_CODES.includes(code) ? { code } : {}) }
     }
   },
 }

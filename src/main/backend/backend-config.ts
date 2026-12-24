@@ -11,23 +11,19 @@ import type {
   BackendSettingsSaveResult,
   BackendSettingsView,
   StudioBackendMode,
-  StudioBackendSource,
-  StudioRunMode,
 } from '../../shared/types/backend.types'
 
 /**
- * Backend selection at boot (design D9, §4.1): `studio-backend.json` in
- * Studio's userData says whether this Studio runs agents itself (embedded) or
- * is a client of This computer's ADF daemon (local), with every saved
- * connection in its runtime set (docs/design/multi-runtime.md §3.1). The file
- * is read once, before any IPC handler is registered; a change takes effect at
- * the next launch. A file of an older Studio in `mode: remote` is run as
- * `local` (§7.3; runtime-migration.ts rewrites it).
+ * `studio-backend.json` in Studio's userData: whether the ADF daemon keeps
+ * running when Studio quits, the remote URL slot and the order of the saved
+ * connections (docs/design/daemon-backend.md §4.1, multi-runtime.md §3.1).
+ * Read once at boot, before any IPC handler is registered.
  *
- * No file means DEFAULT_BACKEND_MODE, Local daemon (owner decision
- * 2026-10-16): new installs and 0.7.x installs upgrading alike. The first
- * boot writes that choice into the file (persistDefaultBackend), so a later
- * release sees an explicit mode. An explicit `mode: embedded` is honoured.
+ * Every launch uses the ADF daemon on this computer. The file still names a
+ * `mode`, always written as `local`, because Studio 0.8.x reads it. A file
+ * of an older Studio may say `embedded` (agents ran inside Studio;
+ * first-launch.ts rewrites it and says so once) or `remote` (§7.3;
+ * runtime-migration.ts rewrites it).
  *
  * The remote token is stored as `safe:` (Electron safeStorage) and MUST NOT
  * reach logs or the renderer. Only `readRemoteToken` returns it, for the
@@ -38,28 +34,18 @@ import type {
 
 export const BACKEND_CONFIG_FILE = 'studio-backend.json'
 
-/** Recovery override: `ADF_STUDIO_BACKEND=embedded` boots embedded whatever the file says; `remote` is read as `local`. */
-export const BACKEND_ENV_OVERRIDE = 'ADF_STUDIO_BACKEND'
+/** Chose the backend in Studio 0.8.x. Ignored now, with a log line. */
+const RETIRED_ENV_OVERRIDE = 'ADF_STUDIO_BACKEND'
 
 const SAFE_PREFIX = 'safe:'
 const MAX_TOKEN_LENGTH = 4096
 /** Header-safe: printable ASCII without spaces, as `ADF_DAEMON_TOKEN` values are. */
 const TOKEN_PATTERN = /^[\x21-\x7e]+$/
 
-const MODES: readonly StudioBackendMode[] = ['embedded', 'local', 'remote']
-
-/**
- * The backend of a Studio with no `studio-backend.json` (owner decision
- * 2026-10-16): the ADF daemon on this computer. Also what a file that cannot
- * be read or names an unknown mode falls back to.
- */
-export const DEFAULT_BACKEND_MODE: StudioBackendMode = 'local'
-const DEFAULT_LABEL = 'the default, Local'
-
 export interface StudioBackendConfig {
   v: 1
-  /** `remote`: an older Studio's file, migrated at the first launch of this version (multi-runtime.md §7.3). */
-  mode: StudioBackendMode
+  /** `remote`: an older Studio's file, until runtime-migration.ts rewrote it (multi-runtime.md §7.3). Never `embedded`: see BootBackend.wasEmbedded. */
+  mode: Exclude<StudioBackendMode, 'embedded'>
   /** Leave the daemon running when Studio quits (§8.3). Default off. */
   keepDaemonRunning: boolean
   remote: {
@@ -134,8 +120,17 @@ export interface SecretCodec {
 }
 
 export interface BootBackend {
-  mode: StudioRunMode
-  source: StudioBackendSource
+  /** `default`: there was no file (a new install, or an upgrade from 0.7.x); persistBackendConfig writes it. */
+  source: 'default' | 'file'
+  /** The file said `mode: embedded`: agents of this install ran inside Studio. The first launch rewrites it (first-launch.ts). */
+  wasEmbedded?: boolean
+  /**
+   * What an older Studio kept to itself was not handed over to the daemon yet:
+   * guardBoot sets it until settleDefaultBackend runs. Every write of the file
+   * says so (backendFileContents), so the next launch checks for an old daemon
+   * before anything moves, also after a launch that opened without a daemon.
+   */
+  handoverPending?: boolean
   configPath: string
   /** The file's contents, normalized (defaults when there is no file). */
   config: StudioBackendConfig
@@ -145,33 +140,28 @@ export interface BootBackend {
    */
   writeBlocked: string | null
   /**
-   * What the user should know about this launch's backend, token-free: the
-   * configured mode could not be used, or fields of the file were ignored.
+   * What the user should know about this launch, token-free: the file could
+   * not be used, or fields of it were ignored.
    * Shown in Settings → Connections.
    */
   notices?: string[]
   /** File fields normalization ignored; the next save writes the file without them (that save says so). */
   dropped?: string[]
   /**
-   * The file exists but its mode cannot be used: it could not be read or
-   * parsed, it is not a JSON object, or it names an unknown mode. Boot asks
-   * the user which backend to use before any credential moves
-   * (first-launch.ts guardBoot); never a silent fallback.
+   * The file exists but cannot be used: it could not be read or parsed, it is
+   * not a JSON object, or it names an unknown mode (first-launch.ts guardBoot).
    */
   fileProblem?: string | null
-  /** A one-launch mode (source `session`): why, in words for Settings → Connections. */
-  sessionReason?: string | null
   /**
    * The file says remote (an older Studio) and this launch runs it as This
    * computer, but the migration (multi-runtime.md §7.3, runtime-migration.ts)
    * was not written. Every save of this launch writes `mode: remote` with
-   * this `remote.name`, so the next launch still migrates it; a save of
-   * another mode ends it.
+   * this `remote.name`, so the next launch still migrates it.
    */
   remoteModePending?: { name: string | null } | null
   /**
-   * Set at boot (first-launch.ts) when an earlier launch switched this
-   * install from Embedded to the new default; Settings → Connections shows it.
+   * Set at boot (first-launch.ts) when this or an earlier launch moved this
+   * install's agents from Studio to the daemon; Settings → Connections shows it.
    */
   defaultSwitch?: BackendDefaultSwitch | null
 }
@@ -179,15 +169,11 @@ export interface BootBackend {
 type Log = Pick<Console, 'log' | 'warn'>
 
 export function defaultBackendConfig(): StudioBackendConfig {
-  return { v: 1, mode: DEFAULT_BACKEND_MODE, keepDaemonRunning: false, remote: { url: null, token: null, allowInsecureHttp: false } }
+  return { v: 1, mode: 'local', keepDaemonRunning: false, remote: { url: null, token: null, allowInsecureHttp: false } }
 }
 
 export function backendConfigPath(userDataDir: string): string {
   return join(userDataDir, BACKEND_CONFIG_FILE)
-}
-
-function isMode(value: unknown): value is StudioBackendMode {
-  return typeof value === 'string' && (MODES as readonly string[]).includes(value)
 }
 
 /**
@@ -213,27 +199,31 @@ export function remoteTransportRefusal(config: StudioBackendConfig): string | nu
  * their defaults with a warning; warnings never contain the token. `dropped`
  * names, for the user, the fields a later save will not write back.
  */
-export function normalizeBackendConfig(raw: unknown): { config: StudioBackendConfig; warnings: string[]; dropped: string[]; modeProblem: string | null } {
+export function normalizeBackendConfig(raw: unknown): { config: StudioBackendConfig; warnings: string[]; dropped: string[]; modeProblem: string | null; wasEmbedded: boolean; handoverPending: boolean } {
   const config = defaultBackendConfig()
   const warnings: string[] = []
   const dropped: string[] = []
   let modeProblem: string | null = null
+  let wasEmbedded = false
+  let handoverPending = false
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     if (raw !== null && raw !== undefined) {
       modeProblem = 'the file is not a JSON object'
-      warnings.push(`${modeProblem}; using ${DEFAULT_LABEL}`)
+      warnings.push(`${modeProblem}; using the defaults`)
     }
-    return { config, warnings, dropped, modeProblem }
+    return { config, warnings, dropped, modeProblem, wasEmbedded, handoverPending }
   }
   const obj = raw as Record<string, unknown>
   if (obj.mode !== undefined) {
-    if (isMode(obj.mode)) config.mode = obj.mode
+    if (obj.mode === 'embedded') wasEmbedded = true
+    else if (obj.mode === 'local' || obj.mode === 'remote') config.mode = obj.mode
     else {
       modeProblem = `the file names the unknown mode ${JSON.stringify(obj.mode)}`
-      warnings.push(`unknown mode ${JSON.stringify(obj.mode)}; using ${DEFAULT_LABEL}`)
+      warnings.push(`unknown mode ${JSON.stringify(obj.mode)}; using local`)
       dropped.push(`the unknown mode ${JSON.stringify(obj.mode)}`)
     }
   }
+  if (obj.handoverPending === true) handoverPending = true
   if (obj.keepDaemonRunning !== undefined) config.keepDaemonRunning = obj.keepDaemonRunning === true
   const remote = obj.remote
   if (remote && typeof remote === 'object' && !Array.isArray(remote)) {
@@ -280,7 +270,7 @@ export function normalizeBackendConfig(raw: unknown): { config: StudioBackendCon
     const ids = obj.runtimeOrder.filter((id): id is string => typeof id === 'string' && (id === 'remote' || (id.startsWith('remote:') && validRemoteName(id.slice('remote:'.length)))))
     config.runtimeOrder = [...new Set(ids)].slice(0, MAX_RUNTIME_ORDER)
   }
-  return { config, warnings, dropped, modeProblem }
+  return { config, warnings, dropped, modeProblem, wasEmbedded, handoverPending }
 }
 
 /**
@@ -298,7 +288,7 @@ function readBootFile(configPath: string): { found: boolean; data: unknown; prob
     return {
       found: true,
       data: null,
-      problem: `the file could not be read (${code}); using ${DEFAULT_LABEL}, and Settings → Connections will not overwrite it`,
+      problem: `the file could not be read (${code}); using the defaults, and Settings → Connections will not overwrite it`,
       writeBlocked: `${configPath} could not be read (${code}). Fix its permissions or delete it, then restart Studio.`,
     }
   }
@@ -307,72 +297,72 @@ function readBootFile(configPath: string): { found: boolean; data: unknown; prob
   } catch {
     const { quarantinedTo, corruptUnpreserved } = readJsonOrQuarantine<unknown>(configPath)
     if (quarantinedTo) {
-      return { found: true, data: null, problem: `the file could not be parsed and was moved to ${quarantinedTo}; using ${DEFAULT_LABEL}`, writeBlocked: null }
+      return { found: true, data: null, problem: `the file could not be parsed and was moved to ${quarantinedTo}; using the defaults`, writeBlocked: null }
     }
     if (corruptUnpreserved) {
       return {
         found: true,
         data: null,
-        problem: `the file could not be parsed or moved aside; using ${DEFAULT_LABEL}, and Settings → Connections will not overwrite it`,
+        problem: `the file could not be parsed or moved aside; using the defaults, and Settings → Connections will not overwrite it`,
         writeBlocked: `${configPath} is corrupt and could not be moved aside. Fix or delete it, then restart Studio.`,
       }
     }
     // Readable on the second read: the file changed in between.
-    return { found: true, data: null, problem: `the file changed while it was read; using ${DEFAULT_LABEL}`, writeBlocked: `${configPath} changed while Studio read it. Restart Studio.` }
+    return { found: true, data: null, problem: `the file changed while it was read; using the defaults`, writeBlocked: `${configPath} changed while Studio read it. Restart Studio.` }
   }
 }
 
 /**
- * Decide the backend for this launch. Synchronous and called once, before
- * any IPC handler is registered (D9). With no file and no override it is a
- * single existence check, logs nothing and resolves DEFAULT_BACKEND_MODE
- * with source `default`; persistDefaultBackend then writes it.
+ * Read studio-backend.json for this launch. Synchronous and called once,
+ * before any IPC handler is registered (D9). With no file it is a single
+ * existence check and resolves the defaults with source `default`.
  */
 export function resolveBootBackend(configPath: string, env: NodeJS.ProcessEnv, log: Log = console): BootBackend {
   const file = readBootFile(configPath)
-  const { config, warnings, dropped, modeProblem } = normalizeBackendConfig(file.data)
+  const { config, warnings, dropped, modeProblem, wasEmbedded, handoverPending } = normalizeBackendConfig(file.data)
   if (file.problem) warnings.push(file.problem)
   for (const w of warnings) log.warn(`[Backend] ${configPath}: ${w}`)
   const notices: string[] = []
   if (file.problem) notices.push(`studio-backend.json: ${file.problem}.`)
   if (dropped.length > 0) notices.push(`studio-backend.json: ignored ${dropped.join('; ')}.`)
 
+  const override = env[RETIRED_ENV_OVERRIDE]?.trim()
+  if (override) log.warn(`[Backend] Ignoring ${RETIRED_ENV_OVERRIDE}=${JSON.stringify(override)}: Studio always uses the ADF daemon on this computer`)
+  if (wasEmbedded) log.log(`[Backend] ${configPath} says embedded (an older Studio): agents run in the ADF daemon now`)
   // An older Studio's remote mode: This computer, with that connection in the runtime set (multi-runtime.md §7.3).
-  let mode: StudioRunMode = runMode(config.mode)
-  if (config.mode === 'remote') log.log(`[Backend] ${configPath} says remote (an older Studio): this launch runs Local, with that connection in the runtime set`)
-  let source: StudioBackendSource = file.found ? 'file' : 'default'
-  const override = env[BACKEND_ENV_OVERRIDE]?.trim().toLowerCase()
-  if (override) {
-    if (isMode(override)) {
-      mode = runMode(override)
-      source = 'env'
-      if (override === 'remote') log.log(`[Backend] ${BACKEND_ENV_OVERRIDE}=remote is read as local: every saved connection is in the runtime set`)
-    } else {
-      log.warn(`[Backend] Ignoring ${BACKEND_ENV_OVERRIDE}=${JSON.stringify(override)}: expected embedded, local or remote`)
-    }
-  }
-  if (source === 'env') log.log(`[Backend] ${mode} (from ${BACKEND_ENV_OVERRIDE}; ${configPath} says ${config.mode})`)
-  else if (source === 'file') log.log(`[Backend] ${mode} (from ${configPath})`)
+  if (config.mode === 'remote') log.log(`[Backend] ${configPath} says remote (an older Studio): that connection joins the runtime set`)
   const fileProblem = file.found ? (file.problem ?? modeProblem) : null
-  return { mode, source, configPath, config, writeBlocked: file.writeBlocked, notices, dropped, fileProblem }
+  return { source: file.found ? 'file' : 'default', wasEmbedded, handoverPending, configPath, config, writeBlocked: file.writeBlocked, notices, dropped, fileProblem }
 }
 
 /**
- * First boot without `studio-backend.json` (source `default`): write the
- * mode this launch resolved, so a later release reads an explicit choice
- * instead of its own default. Not for an override launch (`env`,
- * `session`), nor when the file exists but could not be read. Returns
- * whether the file was written; logged either way, never throws.
+ * What studio-backend.json holds for `config`: still remote mode while the
+ * migration of an older Studio's file is pending, and marked (still
+ * `embedded`, if it said so) while the handover to the daemon is.
  */
-export async function persistDefaultBackend(boot: BootBackend, log: Log = console): Promise<boolean> {
-  if (boot.source !== 'default' || boot.writeBlocked) return false
+export function backendFileContents(boot: Pick<BootBackend, 'remoteModePending' | 'handoverPending' | 'wasEmbedded'>, config: StudioBackendConfig): Omit<StudioBackendConfig, 'mode'> & { mode: StudioBackendMode; handoverPending?: true } {
+  const { remoteModePending: remote, handoverPending } = boot
+  return {
+    ...config,
+    ...(remote ? { mode: 'remote', remote: { ...config.remote, name: remote.name } } : {}),
+    ...(handoverPending ? { ...(boot.wasEmbedded ? { mode: 'embedded' } : {}), handoverPending: true } : {}),
+  }
+}
+
+/**
+ * Write the config this launch resolved: on the first launch, after a file
+ * that said `embedded`, and after one that could not be used. Returns whether
+ * the file was written; logged either way, never throws.
+ */
+export async function persistBackendConfig(boot: BootBackend, reason: string, log: Log = console): Promise<boolean> {
+  if (boot.writeBlocked) return false
   try {
     await mkdir(dirname(boot.configPath), { recursive: true })
-    await writeJsonAtomicAsync(boot.configPath, boot.config)
-    log.log(`[Backend] No ${BACKEND_CONFIG_FILE}: this launch runs the default, ${boot.config.mode}; saved it to ${boot.configPath}`)
+    await writeJsonAtomicAsync(boot.configPath, backendFileContents(boot, boot.config))
+    log.log(`[Backend] Wrote ${boot.configPath} (${reason})`)
     return true
   } catch (err) {
-    log.warn(`[Backend] Could not save the default backend to ${boot.configPath}: ${(err as Error)?.message ?? 'unknown error'}; the next launch resolves the default again`)
+    log.warn(`[Backend] Could not write ${boot.configPath} (${reason}): ${(err as Error)?.message ?? 'unknown error'}; the next launch tries again`)
     return false
   }
 }
@@ -389,15 +379,15 @@ export function readRemoteToken(config: StudioBackendConfig, codec: SecretCodec)
 
 export function toBackendSettingsView(
   config: StudioBackendConfig,
-  boot: Pick<BootBackend, 'mode' | 'source' | 'notices' | 'defaultSwitch' | 'sessionReason'>,
+  boot: Pick<BootBackend, 'notices' | 'defaultSwitch' | 'writeBlocked'>,
   codec: SecretCodec,
   daemon: BackendDaemonStatus | null = null,
 ): BackendSettingsView {
   return {
-    active: { mode: boot.mode, source: boot.source, notices: boot.notices ?? [], sessionReason: boot.sessionReason ?? null },
+    // writeBlocked: nothing set here is kept for the next launch.
+    active: { notices: [...(boot.notices ?? []), ...(boot.writeBlocked ? [boot.writeBlocked] : [])] },
     remoteUrlProblem: remoteTransportRefusal(config),
     configured: {
-      mode: runMode(config.mode),
       keepDaemonRunning: config.keepDaemonRunning,
       remoteUrl: config.remote.url,
       remoteTokenSaved: config.remote.token !== null,
@@ -409,11 +399,6 @@ export function toBackendSettingsView(
     encryptionAvailable: codec.available(),
     encryptionUnavailableReason: codec.available() ? null : (codec.unavailableReason?.() ?? null),
   }
-}
-
-/** The mode a launch runs for a file's mode: `remote` (an older Studio's) is `local` (multi-runtime.md §7.3). */
-export function runMode(mode: StudioBackendMode): StudioRunMode {
-  return mode === 'remote' ? 'local' : mode
 }
 
 export type ApplyPatchResult =
@@ -446,7 +431,6 @@ export function applyBackendPatch(
 
   // The patch crosses IPC from the renderer: check every field's type first.
   const fieldTypes: Array<[keyof BackendSettingsPatch, 'string' | 'boolean' | 'string|null', BackendSettingsErrorCode]> = [
-    ['mode', 'string', 'invalid_mode'],
     ['keepDaemonRunning', 'boolean', 'invalid_patch'],
     ['remoteUrl', 'string|null', 'invalid_url'],
     ['remoteToken', 'string', 'invalid_token'],
@@ -460,16 +444,6 @@ export function applyBackendPatch(
     if (value === undefined) continue
     const okType = type === 'string|null' ? value === null || typeof value === 'string' : typeof value === type
     if (!okType) return fail(code, `${field} has the wrong type.`)
-  }
-
-  if (patch.mode !== undefined) {
-    // multi-runtime.md §7.1: there is no remote mode; a saved connection is connected while it is saved.
-    if ((patch.mode as string) === 'remote') return fail('invalid_mode', 'Remote mode is gone; use Add in Settings → Connections.')
-    if (!isMode(patch.mode)) return fail('invalid_mode', 'Unknown backend mode.')
-    if (patch.mode !== current.mode) {
-      next.mode = patch.mode
-      changes.push(`mode=${patch.mode}`)
-    }
   }
 
   if (patch.trustInsecureOrigin !== undefined) {
@@ -556,7 +530,7 @@ export function applyBackendPatch(
   }
 
   // Only a save that touches the remote fields is checked, so an unrelated
-  // save (mode, keepDaemonRunning) is never blocked by the stored URL.
+  // save (keepDaemonRunning) is never blocked by the stored URL.
   const touchesRemote = patch.remoteUrl !== undefined || patch.remoteToken !== undefined || patch.allowInsecureHttp !== undefined
   const unconfirmedHttp = !!next.remote.url && !next.remote.allowInsecureHttp && checkRemoteDaemonUrl(next.remote.url).kind === 'insecure-http'
   // Withdrawing the confirmation of the saved address is allowed (W0-E
@@ -590,8 +564,7 @@ export interface BackendSettingsStore {
 /**
  * Settings → Connections state for one Studio process. Studio main is the only
  * writer of `studio-backend.json` (§4.2), so the boot read stays the source
- * of truth and saves go straight to disk. Saves are serialized. A saved mode
- * applies at the next launch (multi-runtime.md §7.2): nothing restarts.
+ * of truth and saves go straight to disk. Saves are serialized.
  */
 export function createBackendSettingsStore(deps: {
   boot: BootBackend
@@ -609,16 +582,6 @@ export function createBackendSettingsStore(deps: {
   let droppedUnwritten = [...(deps.boot.dropped ?? [])]
 
   const view = (): BackendSettingsView => toBackendSettingsView(current, deps.boot, deps.codec, deps.daemonStatus?.() ?? null)
-  /** The file as written: still remote mode while the migration of an older Studio's file is pending. */
-  const onDisk = (config: StudioBackendConfig): StudioBackendConfig => {
-    const pending = deps.boot.remoteModePending
-    if (!pending || config.mode !== 'local') return config
-    return { ...config, mode: 'remote', remote: { ...config.remote, name: pending.name } }
-  }
-  const written = (config: StudioBackendConfig): void => {
-    // Another mode chosen: the file no longer says remote.
-    if (deps.boot.remoteModePending && config.mode !== 'local') deps.boot.remoteModePending = null
-  }
 
   const save = async (patch: BackendSettingsPatch, paired?: RemotePairedComputer): Promise<BackendSettingsSaveResult> => {
     if (deps.boot.writeBlocked) return { ok: false, code: 'file_unreadable', error: deps.boot.writeBlocked }
@@ -632,21 +595,17 @@ export function createBackendSettingsStore(deps: {
       }
       try {
         await mkdir(dirname(deps.boot.configPath), { recursive: true })
-        await writeJsonAtomicAsync(deps.boot.configPath, onDisk(result.config))
+        await writeJsonAtomicAsync(deps.boot.configPath, backendFileContents(deps.boot, result.config))
       } catch (err) {
         log.warn(`[Backend] Could not write ${deps.boot.configPath}: ${(err as Error)?.message ?? 'unknown error'}`)
         return { ok: false, code: 'write_failed', error: `Could not save ${deps.boot.configPath}.` }
       }
-      written(result.config)
       current = result.config
       droppedUnwritten = []
-      log.log(`[Backend] Settings → Connections saved: ${result.changes.join(', ')} (applies at the next launch)`)
+      log.log(`[Backend] Settings → Connections saved: ${result.changes.join(', ')}`)
     }
-    const notices = [...result.notices]
-    // A mode chosen (multi-runtime.md §7.2): the page's "Next launch: <name>." with Restart says it; the one this launch runs is just saved.
-    if (result.config.mode !== previous.mode && result.config.mode === deps.boot.mode) notices.push('Saved.')
     if (result.config.keepDaemonRunning !== previous.keepDaemonRunning) deps.onKeepDaemonRunningChange?.(result.config.keepDaemonRunning)
-    return { ok: true, view: view(), notices }
+    return { ok: true, view: view(), notices: result.notices }
   }
 
   return {
@@ -673,7 +632,7 @@ export function createBackendSettingsStore(deps: {
         const config: StudioBackendConfig = { ...current, runtimeOrder: next }
         try {
           await mkdir(dirname(deps.boot.configPath), { recursive: true })
-          await writeJsonAtomicAsync(deps.boot.configPath, onDisk(config))
+          await writeJsonAtomicAsync(deps.boot.configPath, backendFileContents(deps.boot, config))
         } catch (err) {
           log.warn(`[Backend] Could not save the runtime order to ${deps.boot.configPath}: ${(err as Error)?.message ?? 'unknown error'}`)
           return false

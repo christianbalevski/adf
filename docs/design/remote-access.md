@@ -47,7 +47,7 @@ Non-goals: TLS in the daemon (§9.2 of daemon-backend.md stands); scoped (less t
 
 ### 3.1 Setting
 
-File `<settings dir>/remote-access.json` (next to `daemon-token`), written with `writeSecretFileAtomic` (§10.1). The daemon writes it through the management routes (§11.2). Studio without a daemon (embedded mode) changes only `allowedNetworks`, for the mesh's LAN mode.
+File `<settings dir>/remote-access.json` (next to `daemon-token`), written with `writeSecretFileAtomic` (§10.1). Only the daemon writes it, through the management routes (§11.2). (Until 2026-12-23, Studio in embedded mode changed `allowedNetworks` itself, for the mesh's LAN mode.)
 
 | Field | Type | Content |
 |---|---|---|
@@ -227,7 +227,7 @@ A device is connected while it has an open client session, an open SSE stream, o
 
 ### 5.1 One announcement, one discovery feed
 
-Each process has one mDNS announcement and one browser (`mdns-service.ts`), and each computer one discovery feed: the daemon's discovery service (`runtime-discovery.ts`) in local mode, Studio main's own in embedded and remote mode, `adf pair`'s own only when no daemon runs here. The mesh's `_adf-runtime._tcp` record carries remote access too; there is no separate service type.
+Each process has one mDNS announcement and one browser (`mdns-service.ts`), and each computer one discovery feed: the daemon's discovery service (`runtime-discovery.ts`), or `adf pair`'s own when no daemon runs here. Studio main has none of its own since embedded and remote mode were removed. The mesh's `_adf-runtime._tcp` record carries remote access too; there is no separate service type.
 
 **Announcement.** `_adf-runtime._tcp`, host `<host name>.local`; instance `adf-<runtime_id>` while the mesh is visible. It is published while the mesh is LAN-visible (an agent with `lan` or `public` visibility, mesh LAN mode on an allowed network) or remote access is on and a LAN address of an allowed network listens (§3.3.1), and only from such an address. On a network not allowed nothing is announced. A change (pairing window, remote access on or off) re-publishes the record; the browser is untouched.
 
@@ -251,7 +251,7 @@ The record MUST NOT carry a token, a code, a claim id, the owner DID, a path or 
 | Reader | How |
 |---|---|
 | Mesh peer list (Settings → Networking, the fleet map, `agent_discover`) | `getDiscoveredRuntimes`: the entries with a mesh, decorated |
-| Studio's Discovered list (Settings → Backend → Remote computer) | Local mode: `GET /network/peers`, re-read on the daemon's `remote_access` push `{type: 'peers_changed'}`. Embedded mode: Studio's mesh service while it runs, else its own browse-only one. Remote mode: its own browse-only one |
+| Studio's Discovered list (Settings → Backend → Remote computer) | `GET /network/peers`, re-read on the daemon's `remote_access` push `{type: 'peers_changed'}` |
 | `adf pair` | `GET /network/peers?wait=3000` from this computer's daemon; without one, its own browse-only service and hello sweep for 3 s |
 
 **Intake** (discovery review 3). What other computers send is untrusted. An announcement whose TXT record is over 4 KB, or has a value over 255 bytes, is dropped; so is a hello body over 4 KB (not read further), a fingerprint not shaped `XXXX-XXXX`, or a version other than 1. Every name is cleaned at intake (terminal sequences, control, bidi and invisible characters dropped, whitespace collapsed, at most 63 characters, `cleanDisplayName`). `adf pair` and `adf remotes` strip control characters and escape sequences from everything they print. The cache keeps each sighting per source (an announcement instance, a tailnet address): a LAN and a tailnet sighting of a fingerprint are one computer only when that LAN record lists that exact tailnet IP (the tailnet address is WireGuard-authenticated, so nobody else can make the real host name theirs); the tailnet address and its own name are shown. Any other two sightings of one fingerprint are a clash: every address is its own entry (`clash: N` in `GET /network/peers`), never one silently replacing another, neither preferred. Studio and `adf pair` show no warning for it: the fingerprint check when pairing tells the real host apart, and a saved connection is pinned. A mesh runtime joins an entry only when it comes from the same source address as that entry (discovery re-check).
@@ -371,7 +371,7 @@ A host cannot test its own firewall by connecting to its own LAN address (that t
 
 ## 7. What the host panel shows
 
-Settings → Connections (Studio in `local` mode; in `embedded` the Share choice and the switch are disabled with the reason), owner decision 2026-10-21. Copy rule (owner): labels, buttons and dialog titles are one word or a noun, with a tooltip at most; at most one help or effect sentence.
+Settings → Connections, owner decision 2026-10-21. Copy rule (owner): labels, buttons and dialog titles are one word or a noun, with a tooltip at most; at most one help or effect sentence.
 
 1. **Add** → **Share** ("Let another computer use this runtime."; with more than one runtime `<name> (Local)` instead of "this runtime", here, in Devices and in the dialogs; review A6). With remote access off, or a current network not allowed: one sentence, "Computers you pair on <networks> get full control of this runtime, as powerful as your seed phrase.", naming every current network, those allowed earlier too, the Public warning (§3.3.1) over all of them, and **Allow**. **Allow** calls `REMOTE_ACCESS_SHARE`: Studio main reads the status, shows one native dialog **Share** (the power; "Listens on <networks>." naming every network remote access will listen on, those allowed earlier and those allowed on another visit included; the Public warning; on Windows the firewall sentence of §6), then turns remote access on and allows exactly the networks it named. The renderer never asserts a confirmation (review A1). `REMOTE_ACCESS_SET`, `REMOTE_ACCESS_SHARE`, the device, pairing-window and `tailscale serve` channels and `NETWORK_ALLOW`/`NETWORK_FORGET` are Studio calls, which any window can send, an agent window of a remote runtime too; main refuses them unless the main window sent them. Nothing listens before Allow. Leaving Share with no device added turns remote access off again when Share turned it on; otherwise Share says "Remote access stays on; turn it off in Devices." (review A5).
 2. Then the code in large digits (Share opens the pairing window, §5.3), a countdown, attempts left, the **Fingerprint** `XXXX-XXXX`, and **Renew** once the window is gone: expired, closed by wrong codes, or an open that failed (review A3). Below it, the firewall line and its commands while `firewall.state` is not `ok` (review A4). The claim still raises the **Allow device** dialog (§5.4); then "Approved: <label>.".

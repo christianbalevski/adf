@@ -2,7 +2,7 @@ import './daemon-mode-platform'
 /**
  * W3-A agent runtime handlers in daemon mode (documents/agent-handlers.ts)
  * and the core AGENT_START / FILE_OPEN gates (handlers/core.ts): each answers
- * what the embedded handler answers, against a scripted daemon.
+ * in the shape the renderer expects, against a scripted daemon.
  */
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -93,11 +93,9 @@ describe('open file: prompt before start (design §6.1 row 27)', () => {
     expect(await call(IPC.FILE_OPEN, { filePath: file1 })).toEqual({ success: true, filePath: file1, needsPassword: true })
   })
 
-  // As embedded stops a running agent it cannot open without the password
-  // (ipc/index.ts FILE_OPEN). It used to keep running on the stub provider.
-  // W5-A1 (lead decision): the agent is not stopped. Embedded stops a
-  // background agent it cannot open without the password; the daemon keeps
-  // it running for every client, and Studio re-attaches it after the unlock.
+  // W5-A1 (lead decision): a running agent that Studio cannot open without
+  // the password is not stopped. The daemon keeps it running for every
+  // client, and Studio re-attaches it after the unlock.
   it('FILE_OPEN of a running agent whose key the daemon lacks answers needsPassword and agentWasRunning; a second client watching it sees it keep running; AGENT_START after the unlock re-attaches it', async () => {
     daemon.routes.set(`GET /agents/${AGENT}/status`, () => status(AGENT, file1, { runtimeState: 'idle', sessionId: 'session-9' }))
     daemon.routes.set(`GET /agents/${AGENT}/triggers`, () => ({ agentId: AGENT, displayState: 'idle', configured: [] }))
@@ -161,7 +159,7 @@ describe('open file: prompt before start (design §6.1 row 27)', () => {
       success: true,
       sessionId: 'session-7',
       agentState: 'active',
-      // Side loops keep running across a switch: the re-attach answers their states (embedded: sideLoopStates()).
+      // Side loops keep running across a switch: the re-attach answers their states.
       loopStates: { reflector: 'active', critic: 'idle' },
       pendingApprovals: [
         { requestId: 'task_1', loop: 'main', name: 'fs_write', input: { path: 'a' }, reason: 'restricted', canAlwaysApprove: true },
@@ -298,7 +296,7 @@ describe('the open file\'s agent', () => {
     expect(cancel).toHaveBeenCalledOnce()
   })
 
-  it('approval, ask and suspend answers resolve through the task routes; a stale ask or suspend is a logged success, as embedded ignores it', async () => {
+  it('approval, ask and suspend answers resolve through the task routes; a stale ask or suspend is a logged success', async () => {
     await call(IPC.FILE_OPEN, { filePath: file1 })
     daemon.routes.set(`POST /agents/${AGENT}/tasks/task_1/resolve`, () => ({ agentId: AGENT, taskId: 'task_1' }))
     expect(await call(IPC.AGENT_TOOL_APPROVAL_RESPOND, { requestId: 'task_1', approved: false, feedback: 'no' })).toEqual({ success: true })
@@ -328,7 +326,7 @@ describe('the open file\'s agent', () => {
 })
 
 describe('background agents and folders', () => {
-  it('BACKGROUND_AGENT_START: foreground, review and password gates in embedded order, then load + start', async () => {
+  it('BACKGROUND_AGENT_START: foreground, review and password gates in that order, then load + start', async () => {
     await call(IPC.FILE_OPEN, { filePath: file1 })
     expect(await call(IPC.BACKGROUND_AGENT_START, { filePath: file1 })).toEqual({ success: false, error: 'Cannot start background agent for the foreground file' })
     const file3 = join(dir, 'agent-3.adf')
@@ -374,7 +372,7 @@ describe('background agents and folders', () => {
     expect(await call(IPC.BACKGROUND_AGENT_STOP, { filePath: file2 })).toEqual({ success: true })
   })
 
-  it('DIRECTORY_START_ALL starts each .adf directly in the folder but the open one and running ones; failures name embedded\'s sentence', async () => {
+  it('DIRECTORY_START_ALL starts each .adf directly in the folder but the open one and running ones; a failure is listed with its file', async () => {
     await call(IPC.FILE_OPEN, { filePath: file1 })
     const file5 = join(dir, 'agent-5.adf')
     const file6 = join(dir, 'agent-6.adf')

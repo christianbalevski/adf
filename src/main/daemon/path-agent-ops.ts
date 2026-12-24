@@ -3,8 +3,7 @@
  * Studio channels that take a file path and work on an agent file that is
  * neither open nor running — the clone dialog's table list, "set model" on a
  * fleet card, and the credential, attach and detach actions of the MCP,
- * adapter and provider settings pages. Embedded Studio opens a temporary
- * workspace for these (e.g. ipc/index.ts MCP_CREDENTIAL_SET); so does this.
+ * adapter and provider settings pages. These open a temporary workspace.
  *
  * When the file is loaded in this daemon, every operation goes to the
  * RuntimeService method the /agents/:id route uses, so a running agent sees
@@ -47,7 +46,7 @@ import type { TrackedDirsSettings } from './tracked-dirs'
 export type PathAgentRuntime = Pick<RuntimeService,
   | 'setAgentProviderCredential' | 'getAgentProviderCredentials' | 'attachAgentProvider' | 'detachAgentProvider'
   | 'setAgentMcpCredential' | 'getAgentMcpCredentials' | 'attachAgentMcpServer' | 'detachAgentMcpServer'
-  | 'setAgentAdapterCredential' | 'getAgentAdapterCredentials' | 'attachAgentAdapter' | 'getAgentConfig' | 'setAgentConfig'>
+  | 'setAgentAdapterCredential' | 'getAgentAdapterCredentials' | 'attachAgentAdapter' | 'detachAgentAdapter' | 'getAgentConfig' | 'setAgentConfig'>
   & Partial<Pick<RuntimeService, 'waitForLoad'>>
 
 /** How long a path-addressed write waits for a load of its file in flight. */
@@ -239,21 +238,6 @@ export class PathAgentOps {
     return withClosedAgentFile(t.filePath, fn)
   }
 
-  private liveWorkspace(t: Target): AdfWorkspace {
-    const live = this.files.liveAgent(t.filePath)
-    if (!live) throw new FileOpError(`${basename(t.filePath)} stopped while the request ran; try again`, 409, 'conflict')
-    return live.workspace
-  }
-
-  /** Detach on a loaded agent: the config through the runtime (its fan-out), credentials deleted by exact prefix. */
-  private async detachLoaded(t: Target, next: (config: AgentConfig) => AgentConfig, prefix: string) {
-    const id = t.loadedId!
-    const { config } = this.runtime.getAgentConfig(id)
-    const result = await this.runtime.setAgentConfig(id, next(config))
-    const deletedCredentials = deleteCredentialsExact(this.liveWorkspace(t), prefix)
-    return { agentId: id, deletedCredentials, config: result.config }
-  }
-
   /** FILE_LIST_TABLES. Read-only for a closed file. */
   async tables(input: unknown): Promise<{ filePath: string; loaded: boolean; tables: FileTable[] }> {
     const t = await this.target(input)
@@ -349,7 +333,7 @@ export class PathAgentOps {
       if (providers.length === 0) delete next.providers
       return next
     }
-    if (t.loadedId) return { ...(await this.detachLoaded(t, without, prefix)), providerId, success: true as const, filePath: t.filePath, loaded: true }
+    if (t.loadedId) return { ...(await this.runtime.detachAgentProvider(t.loadedId, providerId)), filePath: t.filePath, loaded: true }
     return this.writeClosed(t, ws => {
       const config = ws.getAgentConfig()
       const next = without(config)
@@ -411,15 +395,15 @@ export class PathAgentOps {
       ...config,
       mcp: { ...(config.mcp ?? {}), servers: (config.mcp?.servers ?? []).filter(s => s.name !== serverName) },
     })
-    const result = t.loadedId
-      ? { ...(await this.detachLoaded(t, without, prefix)), serverName, success: true as const, filePath: t.filePath, loaded: true }
-      : await this.writeClosed(t, ws => {
-        const config = ws.getAgentConfig()
-        const next = without(config)
-        writeConfig(ws, next)
-        const deletedCredentials = deleteCredentialsExact(ws, prefix)
-        return { agentId: config.id, serverName, success: true as const, deletedCredentials, config: next, filePath: t.filePath, loaded: false }
-      })
+    // A loaded agent's removal also removes the server's host folder.
+    if (t.loadedId) return { ...(await this.runtime.detachAgentMcpServer(t.loadedId, serverName)), filePath: t.filePath, loaded: true }
+    const result = await this.writeClosed(t, ws => {
+      const config = ws.getAgentConfig()
+      const next = without(config)
+      writeConfig(ws, next)
+      const deletedCredentials = deleteCredentialsExact(ws, prefix)
+      return { agentId: config.id, serverName, success: true as const, deletedCredentials, config: next, filePath: t.filePath, loaded: false }
+    })
     // The server's host folder is a runtime copy of what was just deleted.
     removeMcpServerHome(serverName, { kind: 'agent', agentId: result.agentId })
     return result
@@ -478,7 +462,7 @@ export class PathAgentOps {
       if (Object.keys(adapters).length === 0) delete next.adapters
       return next
     }
-    if (t.loadedId) return { ...(await this.detachLoaded(t, without, prefix)), adapterType, success: true as const, filePath: t.filePath, loaded: true }
+    if (t.loadedId) return { ...(await this.runtime.detachAgentAdapter(t.loadedId, adapterType)), filePath: t.filePath, loaded: true }
     return this.writeClosed(t, ws => {
       const config = ws.getAgentConfig()
       const next = without(config)

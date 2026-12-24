@@ -15,8 +15,8 @@
  * each file gets the current-user-only ACL W3-B uses for the local proof
  * (restrictToCurrentUserWindows), set before the text is written.
  *
- * `local` channels (design D2): Studio-side files, one implementation for
- * both backends, registered in main/index.ts outside registerAllIpcHandlers.
+ * `local` channels (design D2): Studio-side files, registered in
+ * main/index.ts.
  *
  * Runtimes (multi-runtime.md §4.5): a copy of an agent on a runtime other
  * than the primary names it (`runtimeId`). Its folder hash covers the
@@ -69,7 +69,7 @@ export interface RecoveredFile {
 
 const ARCHIVE = 'archive'
 /** Archive retention: dismissals older than this, or beyond the newest MAX, are removed. */
-export const ARCHIVE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
+const ARCHIVE_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 export const ARCHIVE_MAX_ENTRIES = 50
 const HASH_SUFFIX = /-[0-9a-f]{8}$/
 /** `<root>/<agent folder>.runtime`: the runtime id of an agent folder of another runtime. */

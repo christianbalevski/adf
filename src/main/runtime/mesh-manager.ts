@@ -9,7 +9,6 @@ import { AgentDiscoverTool, type DirectoryEntry as AgentDiscoverEntry } from '..
 import { InboxCheckTool, InboxReadTool, InboxUpdateTool, WsConnectTool, WsDisconnectTool, WsConnectionsTool, WsSendTool, ChatInfoTool } from '../tools/built-in'
 import { deriveHandle } from '../utils/handle'
 import { canonicalizePath, containsPath } from '../utils/tracked-paths'
-import type { AgentSession } from './agent-session'
 import type { TriggerEvaluator } from './trigger-evaluator'
 import type { AdfCallHandler } from './adf-call-handler'
 import type { AdfWorkspace } from '../adf/adf-workspace'
@@ -80,9 +79,7 @@ interface RegisteredAgent {
   config: AgentConfig
   toolRegistry: ToolRegistry
   workspace: AdfWorkspace
-  session: AgentSession
   triggerEvaluator: TriggerEvaluator | null
-  isForeground: boolean
   messageUnsubscribe: () => void
   // Required-nullable: callers must explicitly decide whether the agent has a
   // serving-capable runtime attached. Null means "registered on the mesh for
@@ -158,7 +155,7 @@ function importDirName(message: AlfMessage): string {
 
 /**
  * Manages inter-agent messaging only — no agent lifecycle.
- * Agents are registered/unregistered by the IPC coordinator.
+ * The daemon registers agents on load and unregisters them on stop.
  * When mesh is enabled, registered agents get communication tools
  * (send_message, list_agents) and can exchange messages via the MessageBus.
  */
@@ -328,11 +325,8 @@ export class MeshManager extends EventEmitter {
   }
 
   /**
-   * Register an agent on the mesh. Injects send_message + list_agents tools
-   * into the agent's tool registry and subscribes to the message bus.
-   */
-  /**
-   * Register an agent on the mesh. `executor`, `adfCallHandler`, and
+   * Register an agent on the mesh: injects the communication tools into its
+   * tool registry and subscribes it to the message bus. `executor`, `adfCallHandler`, and
    * `codeSandboxService` are required-nullable: callers must pass a concrete
    * ref or explicit `null`. Registering with `null` means the agent
    * participates in messaging but cannot serve HTTP API routes — requests to
@@ -344,9 +338,7 @@ export class MeshManager extends EventEmitter {
     config: AgentConfig,
     toolRegistry: ToolRegistry,
     workspace: AdfWorkspace,
-    session: AgentSession,
     triggerEvaluator: TriggerEvaluator | null,
-    isForeground: boolean,
     isMessageTriggeredFn: (() => boolean) | null,
     executor: AgentExecutor | null,
     adfCallHandler: AdfCallHandler | null,
@@ -355,8 +347,7 @@ export class MeshManager extends EventEmitter {
     if (!this.enabled) return
     if (this.registeredAgents.has(filePath)) {
       // Defensive: a caller may re-invoke registerAgent with a fresh
-      // toolRegistry (e.g. AGENT_START rebuilds the registry but the agent
-      // was never explicitly unregistered first). Without this top-up the new
+      // toolRegistry without unregistering first. Without this top-up the new
       // registry would be missing msg_send / agent_discover / ws_* and
       // adfCallHandler.handleCall would reject mesh tool calls with the
       // misleading "mesh not enabled" error. registerCommunicationTools
@@ -399,9 +390,7 @@ export class MeshManager extends EventEmitter {
       config,
       toolRegistry,
       workspace,
-      session,
       triggerEvaluator,
-      isForeground,
       messageUnsubscribe: unsubscribe,
       executor,
       adfCallHandler,
@@ -443,22 +432,19 @@ export class MeshManager extends EventEmitter {
       this.wsConnectionManager.registerAgent(filePath, config.ws_connections)
     }
 
-    console.log(`[Mesh] Registered ${basename(filePath, '.adf')} (${isForeground ? 'foreground' : 'background'})`)
+    console.log(`[Mesh] Registered ${basename(filePath, '.adf')}`)
   }
 
   /**
    * Register a daemon-hosted agent (daemon/index.ts, on RuntimeService
-   * `agent-loaded`). Identical to Studio's background registration
-   * (BackgroundAgentManager.onAgentStarted → registerAgent): message-bus
+   * `agent-loaded`): message-bus
    * subscription, mesh defaults and communication tools, mesh context,
    * `isMessageTriggered` read live from the executor (msg_send's
-   * respond_only check), WS connections, card builder. Like Studio, a
+   * respond_only check), WS connections, card builder. A
    * disabled mesh registers nobody; enableMesh callers re-register.
    *
-   * Studio's hosts push config changes and the derived key into the
-   * registration by hand (updateAgentConfig, setDerivedKey). The daemon's
-   * AgentRuntimeBuilder announces both through agent-runtime-signals instead,
-   * so this subscribes for the life of the registration.
+   * AgentRuntimeBuilder announces config changes and the derived key through
+   * agent-runtime-signals, so this subscribes for the life of the registration.
    *
    * Delivery is unchanged by the bus subscription: nothing publishes on the
    * bus (sendMessage delivers locally in-process, the HTTP and WS ingress go
@@ -473,7 +459,6 @@ export class MeshManager extends EventEmitter {
     config: AgentConfig,
     toolRegistry: ToolRegistry,
     workspace: AdfWorkspace,
-    session: AgentSession,
     executor: AgentExecutor | null,
     adfCallHandler: AdfCallHandler | null,
     codeSandboxService: CodeSandboxService | null,
@@ -484,7 +469,7 @@ export class MeshManager extends EventEmitter {
     if (this.registeredAgents.has(filePath)) return
 
     this.registerAgent(
-      filePath, config, toolRegistry, workspace, session, triggerEvaluator, false,
+      filePath, config, toolRegistry, workspace, triggerEvaluator,
       () => executor?.isMessageTriggered ?? false,
       executor, adfCallHandler, codeSandboxService,
     )
@@ -505,8 +490,7 @@ export class MeshManager extends EventEmitter {
     reg.messageUnsubscribe = () => {
       unsubscribeBus()
       unsubscribeSignals()
-      // The key and the adapter manager belong to this load (Studio's
-      // agent-off teardown removes the adapter manager too): a reload starts
+      // The key and the adapter manager belong to this load: a reload starts
       // locked and sets its own manager.
       this.clearDerivedKey(filePath)
       this.removeAdapterManager(filePath)
@@ -525,19 +509,10 @@ export class MeshManager extends EventEmitter {
   /**
    * Unregister an agent from mesh. Removes comm tools via toolRegistry.unregister().
    * The agent keeps running — only messaging is removed.
-   *
-   * `keepWsConnections` marks a HANDOVER: the agent is moving between the
-   * foreground and background hosts, keeps its live WS connections, and is
-   * about to be re-registered with the SAME ToolRegistry object (Studio's
-   * cleanupCurrentFile → transitionToBackground, and FILE_OPEN →
-   * extractBackgroundAgent). Every other caller — disableMesh, explicit stop,
-   * owner-off, daemon agent-unloaded — omits it and gets the full teardown.
    */
-  unregisterAgent(filePath: string, options?: { keepWsConnections?: boolean }): void {
+  unregisterAgent(filePath: string): void {
     const reg = this.registeredAgents.get(filePath)
     if (!reg) return
-
-    const handover = options?.keepWsConnections === true
 
     // Clean up handle mapping
     if (this.handleToFilePath.get(reg.handle) === filePath) {
@@ -552,10 +527,7 @@ export class MeshManager extends EventEmitter {
       reg.executor.clearMeshContext()
     }
 
-    // Clean up WS connections (skip if transitioning to background — connections survive)
-    if (this.wsConnectionManager && !handover) {
-      this.wsConnectionManager.unregisterAgent(filePath)
-    }
+    this.wsConnectionManager?.unregisterAgent(filePath)
 
     // Remove the MESH-BOUND tools from the agent's runtime registry — the ones
     // whose instances close over this manager (msg_send's send callback,
@@ -567,36 +539,14 @@ export class MeshManager extends EventEmitter {
     // InboxUpdate into every registry, mesh or not) that read the agent's OWN
     // inbox — which channel adapters fill independently of the mesh.
     // registerCommunicationTools only tops them up when absent, so unregistering
-    // them here removed tools the mesh never provided. Studio drives
-    // unregister→register on every foreground/background transition against the
-    // SAME registry object, so a tool_use landing in that window failed with
-    // "Unknown tool: msg_read" while the identical call through `adf.msg_read`
-    // succeeded moments later. chat_info is likewise registered-but-never-
-    // unregistered for the same reason.
-    //
-    // On a HANDOVER the mesh-bound tools are left in place too, for exactly the
-    // same reason: the follow-up registerAgent hands back the SAME registry, so
-    // removing them here only opens a window (~100ms of FILE_OPEN work) in which
-    // an in-flight tool_use resolves to "Unknown tool: msg_send". The tools stay
-    // correct across the gap — agent_discover closes over this manager and
-    // `filePath` only and resolves the registration live — and the two that DO
-    // close over per-registration state (msg_send: `config` +
-    // `isMessageTriggeredFn`; ws_*: the WsConnectionManager instance) are
-    // REBUILT unconditionally by registerCommunicationTools (see there), so the
-    // survivor is replaced rather than reused stale.
-    //
-    // The ws_* exception: when there is no WS manager, registerCommunicationTools
-    // will not re-register them, so a surviving instance would be orphaned.
-    if (!handover) {
-      reg.toolRegistry.unregister('msg_send')
-      reg.toolRegistry.unregister('agent_discover')
-    }
-    if (!handover || !this.wsConnectionManager) {
-      reg.toolRegistry.unregister('ws_connect')
-      reg.toolRegistry.unregister('ws_disconnect')
-      reg.toolRegistry.unregister('ws_connections')
-      reg.toolRegistry.unregister('ws_send')
-    }
+    // them here would take tools the mesh never provided from an agent that
+    // keeps running (a disabled mesh). chat_info is likewise left registered.
+    reg.toolRegistry.unregister('msg_send')
+    reg.toolRegistry.unregister('agent_discover')
+    reg.toolRegistry.unregister('ws_connect')
+    reg.toolRegistry.unregister('ws_disconnect')
+    reg.toolRegistry.unregister('ws_connections')
+    reg.toolRegistry.unregister('ws_send')
 
     // Clear card builder from workspace
     reg.workspace._cardBuilder = undefined
@@ -654,15 +604,6 @@ export class MeshManager extends EventEmitter {
 
     this.emit('inbox_updated', { filePath, workspace: reg.workspace } satisfies MeshInboxUpdate)
 
-    // Notify renderer for foreground agents
-    if (reg.isForeground) {
-      this.emit('foreground_incoming', {
-        filePath,
-        fromAgent: senderHandle,
-        toAgent: recipientName,
-        content: msgContent
-      })
-    }
     this.emitAgentIncoming(filePath, senderHandle, recipientName, msgContent)
 
     // Fire on_inbox trigger with source and message metadata
@@ -1680,7 +1621,7 @@ export class MeshManager extends EventEmitter {
   }
 
   /**
-   * Inject the mDNS service (created by the IPC layer after mesh server starts).
+   * Inject the mDNS service (created by the daemon after the mesh server starts).
    * Stored here so `agent_discover(scope: 'all')` can consult the discovered peers.
    */
   setMdnsService(service: MdnsService | null): void {
@@ -1795,7 +1736,7 @@ export class MeshManager extends EventEmitter {
 
   /**
    * The agent's LIVE executor state, or null when no executor is attached
-   * (foreground/messaging-only registrations). The persisted config.state is
+   * (messaging-only registrations). The persisted config.state is
    * a lifecycle setting — a running agent's config commonly says 'active'
    * while its executor idles between turns — so anything reporting current
    * health must prefer this.
@@ -1836,7 +1777,6 @@ export class MeshManager extends EventEmitter {
   } {
     let busRegistrations: { name: string; channels: string[] }[] = []
     let backgroundAgents: { filePath: string; name: string; state: AgentState; onMessageReceived: boolean; hasMessaging: boolean; toolCount: number }[] = []
-    let foregroundAgents: { filePath: string; name: string; onMessageReceived: boolean; hasMessaging: boolean }[] = []
     let messageLog: MessageBusLogEntry[] = []
 
     try {
@@ -1847,7 +1787,6 @@ export class MeshManager extends EventEmitter {
 
     try {
       backgroundAgents = Array.from(this.registeredAgents.values())
-        .filter((r) => !r.isForeground)
         .map((r) => ({
           filePath: r.filePath,
           name: basename(r.filePath, '.adf'),
@@ -1861,48 +1800,13 @@ export class MeshManager extends EventEmitter {
     }
 
     try {
-      foregroundAgents = Array.from(this.registeredAgents.values())
-        .filter((r) => r.isForeground)
-        .map((r) => ({
-          filePath: r.filePath,
-          name: basename(r.filePath, '.adf'),
-          onMessageReceived: r.config.messaging?.receive ?? false,
-          hasMessaging: !!r.config.messaging
-        }))
-    } catch (err) {
-      console.error('[Mesh] getDebugInfo: foregroundAgents error:', err)
-    }
-
-    try {
       messageLog = this.messageBus.getLog()
     } catch (err) {
       console.error('[Mesh] getDebugInfo: messageLog error:', err)
     }
 
-    return { running: this.enabled, busRegistrations, backgroundAgents, foregroundAgents, messageLog }
-  }
-
-  /**
-   * Reset a registered agent's session (called when user clears chat for a background agent).
-   */
-  async resetAgentSession(filePath: string): Promise<void> {
-    const reg = this.registeredAgents.get(filePath)
-    if (!reg) return
-    // Clear the persisted loop too — the old writeChat() call here was a
-    // deprecated no-op, leaving the DB full while the live session was empty.
-    //
-    // The session reset MUST NOT run before the await (as it once did): a turn
-    // dispatched during clearLoop's backup/compression would then append to a
-    // session that was already reset, and have its rows archived+deleted
-    // underneath it. Resetting from onCommitted puts the reset in the same tick
-    // as the loop-table COMMIT instead.
-    await reg.workspace.clearLoop({
-      onCommitted: () => {
-        reg.session.reset()
-        // Re-inject context entries and re-snapshot injected files on next turn
-        reg.executor?.resetContextState()
-      }
-    })
+    // foregroundAgents: a documented response key; no agent is foreground here.
+    return { running: this.enabled, busRegistrations, backgroundAgents, foregroundAgents: [], messageLog }
   }
 
   /**
@@ -2089,11 +1993,7 @@ export class MeshManager extends EventEmitter {
   ): void {
     // msg_send is ALWAYS rebuilt, never topped up: it closes over
     // per-registration state — the `config` object it reads `messaging.mode`
-    // from, and `isMessageTriggeredFn`, which differs between the foreground
-    // host and the background manager. A handover unregister
-    // leaves the previous instance in the registry (so there is no window where
-    // the tool is missing); overwriting it here is what keeps it pointing at the
-    // live registration.
+    // from, and `isMessageTriggeredFn`.
     {
       const sendMessageTool = new SendMessageTool(
         async (recipient, address, content, subject, threadId, parentId, attachments, meta, messageMeta, contentType) =>
@@ -2156,10 +2056,7 @@ export class MeshManager extends EventEmitter {
 
     // Like msg_send, the ws_* tools are rebuilt rather than topped up: each
     // closes over the WsConnectionManager instance live at registration time,
-    // and that reference is swapped (instance ↔ null) when WS serving is toggled
-    // in Settings. A handover leaves the previous instances in place so there is
-    // no window where the tools are missing; rebuilding here is what re-points
-    // them at the current manager.
+    // and that reference can be swapped (setWsConnectionManager).
     if (this.wsConnectionManager) {
       const wsm = this.wsConnectionManager
       const fp = filePath
@@ -2506,10 +2403,8 @@ export class MeshManager extends EventEmitter {
 
   /**
    * A message was delivered to a registered agent's inbox (local send, mesh
-   * ingress, message bus). Every agent, foreground or not: the daemon's
-   * client stream (W2-B) turns it into the `inter_agent_message` push that
-   * Studio's chat and mesh graph show; Studio's own foreground path keeps
-   * `foreground_incoming`.
+   * ingress, message bus). The daemon's client stream (W2-B) turns it into the
+   * `inter_agent_message` push that Studio's chat and mesh graph show.
    */
   private emitAgentIncoming(filePath: string, fromAgent: string, toAgent: string, content: string): void {
     try {

@@ -222,7 +222,7 @@ import { AgentMcpAddDialog } from '../mcp/AgentMcpAddDialog'
 import { addRuntimeMcpServer } from '../mcp/runtime-mcp-servers'
 import { useMcpRegistryStore } from '../../stores/mcp-registry.store'
 import { OpenAgentRuntimeProvider } from '../settings/settings-runtime'
-import { AgentProvidersList, ModelIdField, ProviderOptions, runtimeDefaultLabel } from './AgentProviders'
+import { AgentProvidersList, AppKeyNotice, ModelIdField, ProviderOptions, runtimeDefaultLabel } from './AgentProviders'
 import { useRuntime } from '../../stores/runtimes.store'
 import { runtimeWebsiteUrl } from '../../utils/runtime-website-link'
 import { openApi, openSliceRuntime, useOpenRuntime } from '../../utils/runtime-api'
@@ -1606,6 +1606,7 @@ export function AgentConfig({ template }: { template?: AgentConfigTemplateProps 
               )}
               <ProviderOptions agentProviders={local.providers} appProviders={providers} />
             </select>
+            <AppKeyNotice providerId={local.model.provider} agentProviders={local.providers} appProviders={providers} />
           </Field>
           <Field label="Model ID">
             {/* Runtime default: new agents get that provider's default model, so there is nothing to pick here. */}

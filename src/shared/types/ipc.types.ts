@@ -1,4 +1,4 @@
-import type { AgentTemplate, DisplayEntry, LoopTokenUsage, McpServerState, McpInstalledPackage, McpInstallProgress, McpToolInfo } from './adf-v02.types'
+import type { AgentTemplate, LoopTokenUsage, McpServerState, McpInstalledPackage, McpInstallProgress, McpToolInfo } from './adf-v02.types'
 import type { LoopMedia } from './media.types'
 import type { AgentRegistryEntry } from '../schemas/agent-registry.schema'
 import type { AdapterRegistration, AdapterState, AdapterInstallProgress, AdapterStatusEvent, AdapterCredentialFileInfo } from './channel-adapter.types'
@@ -21,8 +21,6 @@ export interface AgentExecutionEvent {
     | 'autosaved'
     | 'document_updated'
     | 'chat_updated'
-    /** Embedded Studio delivered a Fleet message directly to an offline agent's loop. */
-    | 'chat_appended'
     | 'inter_agent_message'
     | 'tool_approval_request'
     | 'tool_approval_resolved'
@@ -52,12 +50,6 @@ export interface AgentExecutionEvent {
 /** `adf_file_created` on AGENT_EVENT: the file sys_create_adf wrote, when its result names it. */
 export interface AdfFileCreatedPayload {
   filePath?: string
-}
-
-/** A committed display entry in the embedded foreground transcript. */
-export interface ChatAppendedPayload {
-  filePath: string
-  entry: DisplayEntry
 }
 
 /**
@@ -95,8 +87,6 @@ export interface ToolCallResultTargets {
 export interface FileOperationResult {
   success: boolean
   filePath?: string
-  /** Create failed after old cleanup began; renderer must show detached/no-file state. */
-  foregroundDetached?: boolean
   error?: string
   agentWasRunning?: boolean
   needsPassword?: boolean
@@ -136,12 +126,16 @@ export interface ProviderConfig {
    */
   apiKeyStorage?: 'secret-store'
   /**
-   * Studio reads only, never persisted: why a 'secret-store' key could not be
-   * resolved. 'unavailable' = no usable OS keychain in Studio; 'missing' = the
-   * keychain has no entry for this provider.
+   * Set by the daemon on reads, never persisted: why a 'secret-store' key is
+   * not there. 'missing' = the secret store has no entry for this provider;
+   * 'unavailable' = the secret store is locked or could not be read. Absent
+   * when the key is there, when none is stored, and from older daemons.
    */
-  apiKeyStatus?: 'unavailable' | 'missing'
+  apiKeyStatus?: ProviderKeyStatus
 }
+
+/** Why a provider's stored API key is not there (ProviderConfig.apiKeyStatus). */
+export type ProviderKeyStatus = 'missing' | 'unavailable'
 
 export interface McpServerRegistration {
   id: string
@@ -1022,8 +1016,6 @@ export interface QuickCreateResult {
   /** The new agent's DID: the identity draft's when one was adopted. */
   did?: string
   error?: string
-  /** Create failed after old cleanup began; renderer must show detached/no-file state. */
-  foregroundDetached?: boolean
   /**
    * `name_taken`: the proposed name is already a file in that folder; nothing was created.
    * `template_unreviewed`: the chosen template came from someone else and has not been

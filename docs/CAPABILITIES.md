@@ -261,9 +261,9 @@ This part is for anyone building on ADF, operating it at scale, or evaluating it
 - **Trigger filters** — sender/source, watch glob, tool names, log level/origin/event, task status, per type; self-generated file changes suppressed unless opted in.
 - **Timer semantics** — 5-second poll tick, rows flagged before their payload fires (no double-fire after a crash), expired timers retained as history, `locked` timers immune to the agent.
 - **Loop injection** — code can queue a context entry that lands only at a clean model boundary, never splitting a tool call from its result; system/assistant shapes are rejected to prevent history forgery.
-- **Capability profiles** — `studioForeground`, `studioBackground`, `daemon`, `headlessLive`, `benchmark` declare exactly which subsystems (timers, compute, MCP, adapters, shell, stream bindings, taps, mesh) are on; typecheck forces every profile to declare every capability.
+- **Capability profiles** — `daemon`, `headlessLive`, `benchmark` declare exactly which subsystems (timers, compute, MCP, adapters, shell, stream bindings, taps, mesh) are on; typecheck forces every profile to declare every capability.
 - **Single assembly path** — one construction site for the executor, one dispatch path for triggers, enforced by a CI fence.
-- **Lifecycle states** — created, starting, running, stopping, stopped, disposed; four stop modes, of which only `graceful` waits (5s grace); `immediate`, `owner-off`, and `emergency` all abort at once.
+- **Lifecycle states** — created, starting, running, stopping, stopped, disposed; three stop modes, of which only `graceful` waits (5s grace); `immediate` and `owner-off` abort at once.
 - **Idle sweep** — agents idle past five minutes are released from memory, gated on per-loop activity.
 
 ## Conversation loop and inner loops
@@ -377,7 +377,7 @@ This part is for anyone building on ADF, operating it at scale, or evaluating it
 - **Authentication and cross-site protection** — protected REST routes require a bearer credential: the local daemon token or a paired device credential. Local CLI clients read the daemon token automatically. Browser routes use HttpOnly cookie sessions after a one-use local launch or approved pairing; health, discovery and pairing entry points have separate guards. Host and same-origin checks protect browser transport, and no cross-origin API access is enabled. See [API authentication](daemon/api-guide.md#base-url-and-authentication).
 - **CLI** — agents, status, start/stop/abort, runtime, providers, auth, settings, network, usage, config, files, inbox/outbox, timers, tasks/approve/deny, asks/answer, identities, mcp, adapters, events, chat, with `--url` and `--json`.
 - **Terminal app** — `adf` (or `npm run adf`) with no command: the fleet as a tree of agents and their loops, per-loop chat with streaming replies and inline approvals, side loops created from templates (memory consolidator, researcher, critic, reflector) and put on a schedule, files and mind with `$EDITOR` round-trips, live umbilical events, a command palette and themes, plus a welcome checklist, channels (`/channels`), MCP servers (`/mcp`: catalog, npm, Python, remote) and API-key providers (`/provider add`) ([terminal app](daemon/tui.md)).
-- **Runtime ownership** — the default desktop client and Browser Studio attach to the daemon. The legacy Embedded backend remains a separate runtime; follow the [backend guide](guides/studio-backend.md) when switching modes.
+- **Runtime ownership** — desktop Studio and Browser Studio are clients of the daemon and run no agents themselves. An agent file runs in one runtime at a time on a computer ([backend guide](guides/studio-backend.md#agents-in-two-runtimes)).
 
 ## Settings and persistence
 
@@ -397,7 +397,7 @@ This part is for anyone building on ADF, operating it at scale, or evaluating it
 
 - **Desktop process isolation** — context isolation, sandboxed renderer, no Node integration, strict CSP, sanitized markdown, navigation blocked, external-open protocol allowlist.
 - **Shared client API** — one typed API factory maps renderer calls to Electron IPC or browser RPC and streaming events. Daemon-mode handlers implement ordinary Studio behavior for both clients.
-- **Foreground/background handoff** — a running agent moves between the visible window and the background manager without losing state.
+- **Agents run in the daemon** — opening another file or closing an agent window does not stop or move a running agent.
 - **Mesh view performance** — frozen deterministic geography, canvas ambience capped at 30fps, calm-mode governor under load, delta-based polling.
 - **Approval hub** — a central registry of pending approvals across agents and loops with secret-safe previews and a capped resolution history.
 

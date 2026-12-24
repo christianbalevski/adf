@@ -75,7 +75,7 @@ beforeAll(async () => {
   })
   mesh = new MeshManager([dir])
   mesh.enableMesh()
-  mesh.registerServableAgent(agentFilePath, agent.workspace.getAgentConfig(), agent.registry, agent.workspace, agent.session, agent.executor)
+  mesh.registerServableAgent(agentFilePath, agent.workspace.getAgentConfig(), agent.registry, agent.workspace, agent.executor)
   server = new MeshServer(new CodeSandboxService(), { get: (k: string) => (k === 'meshPort' ? MESH_PORT : undefined) })
   server.setMeshManager(mesh)
   await server.start()

@@ -581,25 +581,24 @@ describe('canonical assembled-agent lifecycle', () => {
     expect(agent.getLifecycleState()).toBe('disposed')
   })
 
-  it('transfers workspace-close ownership with foreground/background handoff', async () => {
-    const foregroundBuilt = makeFixture('studioForeground', {
-      assembleOptions: { ownsWorkspace: false },
-    })
-    const foregroundWorkspaceDispose = vi.spyOn(foregroundBuilt.workspace, 'dispose')
-    await foregroundBuilt.agent.start()
+  it('transfers workspace-close ownership between the handle and an open document', async () => {
+    const owning = makeFixture('daemon')
+    const owningDispose = vi.spyOn(owning.workspace, 'dispose')
+    await owning.agent.start()
 
-    foregroundBuilt.agent.setWorkspaceOwnership(true)
-    await foregroundBuilt.agent.disposeAsync({ mode: 'immediate' })
-    expect(foregroundWorkspaceDispose).toHaveBeenCalledOnce()
+    owning.agent.setWorkspaceOwnership(false)
+    owning.agent.setWorkspaceOwnership(true)
+    await owning.agent.disposeAsync({ mode: 'immediate' })
+    expect(owningDispose).toHaveBeenCalledOnce()
 
-    const backgroundBuilt = makeFixture('studioBackground')
-    const backgroundWorkspaceDispose = vi.spyOn(backgroundBuilt.workspace, 'dispose')
-    await backgroundBuilt.agent.start()
+    const shared = makeFixture('daemon')
+    const sharedDispose = vi.spyOn(shared.workspace, 'dispose')
+    await shared.agent.start()
 
-    backgroundBuilt.agent.setWorkspaceOwnership(false)
-    await backgroundBuilt.agent.disposeAsync({ mode: 'immediate' })
-    expect(backgroundWorkspaceDispose).not.toHaveBeenCalled()
-    backgroundBuilt.workspace.dispose()
+    shared.agent.setWorkspaceOwnership(false)
+    await shared.agent.disposeAsync({ mode: 'immediate' })
+    expect(sharedDispose).not.toHaveBeenCalled()
+    shared.workspace.dispose()
   })
 
   it('exposes synchronous dispose only for sync-safe profiles', () => {

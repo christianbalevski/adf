@@ -25,7 +25,7 @@
  *
  * Resolution is NOT a second mechanism: each entry carries a callback bound to
  * its own executor's `resolveApproval(requestId, approved, feedback)` — the
- * exact method the in-chat approval card's IPC handler calls. Resolving from
+ * exact method the in-chat approval card's answer calls. Resolving from
  * the hub therefore emits the same `tool_approval_resolved` event and clears
  * the in-chat card too. Asks are registered but NOT resolvable here: an answer
  * is a form, so the UI jumps to the agent's chat rather than faking a composer.
@@ -261,9 +261,8 @@ export class ApprovalHub {
   }
 
   /**
-   * Register a pending request. Idempotent per id: a re-register (e.g. both
-   * the foreground host and the background manager observing the same
-   * executor during a handoff) replaces the row rather than duplicating it.
+   * Register a pending request. Idempotent per id: a re-register replaces the
+   * row rather than duplicating it.
    */
   register(entry: RegisteredNotification): void {
     const existing = this.entries.get(entry.id)
@@ -273,9 +272,8 @@ export class ApprovalHub {
   }
 
   /**
-   * Whether a client has `filePath` open. Set by the host (daemon: a connected
-   * client session focused on the agent; embedded: the open file). Unset: no
-   * one is watching.
+   * Whether a client has `filePath` open. Set by the daemon (a connected client
+   * session focused on the agent). Unset: no one is watching.
    */
   private attended: ((filePath: string) => boolean) | null = null
 
@@ -324,25 +322,6 @@ export class ApprovalHub {
   }
 
   /**
-   * Drop every entry for an agent. Teardown already drains the executor's
-   * pending map (which unregisters each entry), so this is the safety net for
-   * a host that disposes an agent by another route — an orphaned row that can
-   * never resolve is worse than a missing one.
-   */
-  unregisterAgent(filePath: string): number {
-    let removed = 0
-    for (const [id, entry] of this.entries) {
-      if (entry.filePath !== filePath) continue
-      this.entries.delete(id)
-      // Teardown is not an answer — these read as 'expired' in the history.
-      this.remember(entry, 'expired')
-      removed++
-    }
-    if (removed > 0) this.notify()
-    return removed
-  }
-
-  /**
    * Resolve from a global surface (title-bar panel). Routes to the emitting
    * executor's own `resolveApproval`, i.e. the in-chat card's path.
    *
@@ -361,7 +340,7 @@ export class ApprovalHub {
     }
     if (!entry.resolve) {
       // Asks need prose, not a verdict. The UI offers "Respond" (jump to the
-      // agent's chat) instead of Approve/Reject, and this guards the IPC.
+      // agent's chat) instead of Approve/Reject, and this guards the API.
       return { success: false, error: 'This request needs a typed answer — open the agent to respond.' }
     }
     // Delete BEFORE resolving: the executor's resolve path calls back into

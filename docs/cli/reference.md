@@ -15,7 +15,7 @@ Usage: adf [--url <daemon-url>] [--json] <command>
        adf daemon [start|status|stop|restart|logs|token]
 ```
 
-With no command, `adf` opens the terminal app. Commands that talk to the daemon start a local one in the background first when none answers (not with `--no-daemon` / `ADF_NO_AUTOSTART=1`, a remote `--url`, or next to ADF Studio running Inside Studio (legacy) with the same settings). `<agent>` is an agent id, handle or name.
+With no command, `adf` opens the terminal app. Commands that talk to the daemon start a local one in the background first when none answers (not with `--no-daemon` / `ADF_NO_AUTOSTART=1`, a remote `--url`, or next to an ADF Studio 0.8 or older that runs its agents itself with the same settings). `<agent>` is an agent id, handle or name.
 
 ### Commands
 
@@ -67,7 +67,7 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 | `adf identity restore` | Restore the owner identity from its seed phrase (typed at a hidden prompt; the same phrase as ADF Studio = the same owner) |
 | `adf identity import [--i-have-a-backup]` | Import an owner phrase like Studio's Import identity: another owner's phrase replaces this machine's owner (asks first; needs the old phrase backed up) and restamps local agents |
 | `adf identity unlock\|lock` | Unlock/lock a passphrase-protected identity (machines without an OS keychain) |
-| `adf identity trust-daemon [--yes]` | No OS keychain: let ADF Studio wrap agent credentials to this daemon's key file, so they unlock without the passphrase (asks) |
+| `adf identity trust-daemon [--yes]` | No OS keychain: trust this daemon's key file for the credentials of agents opened here with the owner key (asks) |
 | `adf identity untrust-daemon` | Revoke that trust |
 | `adf templates` | List agent templates |
 | `adf new [name] [--template <id>] [--provider <id>] [--model <id>] [--dir <path>] [--start]` | Create an agent from a template, sealed with the owner identity (like Studio) |

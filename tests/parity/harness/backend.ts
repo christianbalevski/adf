@@ -4,17 +4,15 @@ import type { ParityEnv } from './env'
 import type { FakeElectron } from './electron-fake'
 import { createComputeLog, createFakePodmanServiceClass, type ComputeLog } from './fake-compute'
 import type { NormalizationContext } from './normalize'
-import { waitForUsageOnDisk } from './usage-flush'
 
 /**
  * A backend is whatever registers Studio main's IPC handlers into the fake
  * `ipcMain`. The scenario runner talks only to the fake (`handlers`,
  * `pushes`), so one scenario definition runs against any backend.
  *
- * `embeddedBackend` boots today's in-process backend, `registerAllIpcHandlers`.
- * The daemon-mode backend (W2-C) implements the same interface: it starts a
- * daemon on port 0 against the same `env`, then registers
- * `registerDaemonModeHandlers` into the same fake.
+ * The one backend is daemon mode (daemon-backend.ts): it starts a daemon on
+ * port 0 against the same `env`, then registers `registerDaemonModeHandlers`
+ * into the same fake.
  *
  * Module stubs do not cross a process boundary. A child-process daemon
  * MUST be started with `-r fence.cjs` and a product-level fake compute
@@ -52,7 +50,7 @@ export const srcPath = (p: string): string => resolve(REPO, 'src', p).replace(/\
 /**
  * Module stubs for environment the parity harness must not reach. Each one
  * replaces a probe of the developer's machine or the network with the answer
- * a clean machine gives; both backends get the same stubs.
+ * a clean machine gives.
  */
 export function installEnvironmentStubs(electron: FakeElectron, resources: RunResources): void {
   vi.doMock('electron', () => electron.module)
@@ -129,8 +127,7 @@ export function createRunResources(): RunResources {
 
 /**
  * After the backend's own shutdown: report every file watcher still open as
- * a leak (the templates-folder watcher included: cleanupAllProcesses stops it
- * since the E3 fix, tests/parity/documents/templates-watcher-shutdown.test.ts).
+ * a leak.
  */
 export async function releaseRunResources(resources: RunResources, _env: ParityEnv): Promise<string[]> {
   const leaks: string[] = []
@@ -142,57 +139,3 @@ export async function releaseRunResources(resources: RunResources, _env: ParityE
   await Promise.all(resources.watchers.filter((w) => !w.closed).map((w) => { w.closed = true; return w.close().catch(() => {}) }))
   return leaks
 }
-
-type IpcModule = typeof import('../../../src/main/ipc/index')
-type LeaseModule = typeof import('../../../src/main/runtime/agent-lease')
-type TokenUsageModule = typeof import('../../../src/main/services/token-usage.service')
-
-/** Embedded Studio, with extra host hooks for registerAllIpcHandlers (main/index.ts passes them at boot). */
-export function embeddedBackendWith(extraHooks: { skipBootAutostart?: string } = {}): ParityBackend {
-  return {
-  name: 'embedded',
-  async boot(env, electron) {
-    vi.resetModules()
-    const resources = createRunResources()
-    installEnvironmentStubs(electron, resources)
-    const ipc = (await import(/* @vite-ignore */ srcPath('main/ipc/index.ts'))) as IpcModule
-    // This run's instance of the process lease registry (same module graph as ipc).
-    const leases = (await import(/* @vite-ignore */ srcPath('main/runtime/agent-lease.ts'))) as LeaseModule
-    // This run's token usage ledger (same module graph as ipc).
-    const usage = (await import(/* @vite-ignore */ srcPath('main/services/token-usage.service.ts'))) as TokenUsageModule
-    ipc.registerAllIpcHandlers({
-      showMainWindow: () => {
-        electron.openWindow()
-        return null
-      },
-      openFile: (filePath) => { electron.localCalls.push({ api: 'hooks.openFile', args: [filePath] }) },
-      ...extraHooks,
-    })
-    // The boot envelope sweep (2 s after boot) never runs on its timer in a
-    // recording: there it ran inside any scenario that outlasted 2 s on a
-    // loaded CI runner (CI run 38749217035). A scenario that asks for it
-    // (ParityScenario.envelopeSweep) gets it at boot, finished before it
-    // starts, as the daemon child does (ADF_TEST_ENVELOPE_SWEEP).
-    if (process.env.ADF_TEST_ENVELOPE_SWEEP === 'boot') await ipc.runDeferredEnvelopeSweepNow()
-    else ipc.cancelDeferredEnvelopeSweep()
-    // Studio creates the window after registering handlers (main/index.ts).
-    electron.openWindow()
-    let leaks: string[] = []
-    return {
-      async shutdown() {
-        await ipc.cleanupAllProcesses({ teardownBudgetMs: 10_000 })
-        // Process exit: Studio's 'exit' hook releases every lease and the host
-        // record (agent-lease.ts). The harness process does not exit, so the
-        // run does the same through the registry's close().
-        await leases.resetProcessAgentLeases()
-        leaks = await releaseRunResources(resources, env)
-      },
-      leaks: () => leaks,
-      computeCalls: () => resources.compute.calls,
-      usageOnDisk: () => waitForUsageOnDisk(env, () => usage.getTokenUsageService().getUsageData(), 'embedded'),
-    }
-  },
-  }
-}
-
-export const embeddedBackend: ParityBackend = embeddedBackendWith()

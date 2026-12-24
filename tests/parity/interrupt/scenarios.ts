@@ -3,8 +3,7 @@ import type { LlmReply } from '../harness/mock-llm'
 import type { ParityScenario, ScenarioContext } from '../harness/scenario'
 
 /**
- * The composer's Stop (AGENT_INTERRUPT) in both backends: the same runtime
- * interrupt as the terminal app's Esc. The interrupted turn's model request
+ * The composer's Stop (AGENT_INTERRUPT): the same runtime interrupt as the terminal app's Esc. The interrupted turn's model request
  * is held open, so the interrupt lands while the request is in flight.
  */
 
@@ -22,7 +21,7 @@ async function openAgent(ctx: ScenarioContext, filePath: string): Promise<void> 
   }
 }
 
-/** A gate; a fresh one per run (the scenario object is shared by both backends). */
+/** A gate; a fresh one per run (the scenario object is shared by every run). */
 function gate(): { promise: Promise<void>; open: () => void } {
   let open = () => {}
   const promise = new Promise<void>((resolve) => { open = resolve })

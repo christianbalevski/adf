@@ -271,9 +271,7 @@ function maxSerializedBytes(value: unknown, bail: number, depth = 0): number {
 
 /**
  * Mirrors the umbilical bus registry. The catch-up endpoint reaches the buffer
- * through this rather than through a host-specific handle, so the daemon
- * (AgentRuntimeBuilder), the Studio background manager, and the Studio
- * foreground IPC path all serve the same window without extra plumbing.
+ * through this rather than through the agent's handle.
  */
 const registry = new Map<string, UmbilicalReplayBuffer>()
 

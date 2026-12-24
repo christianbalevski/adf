@@ -21,8 +21,7 @@ const SECOND_ID = 'custom:w3b001'
 /**
  * Settings → Providers: add a provider with a key, edit an existing one, and
  * save the whole list back as SettingsPage does: each existing entry with
- * the apiKey the read gave it (the real key in embedded mode, `__redacted__`
- * in daemon mode, §4.2). Then the model list and a client key. The state
+ * the apiKey the read gave it (`__redacted__`, §4.2). Then the model list and a client key. The state
  * shows the stored keys: unchanged for the edited provider, the new key for
  * the added one, never the placeholder.
  */
@@ -103,8 +102,8 @@ export const subscriptionStatusScenario: ParityScenario = {
  * An agent whose credentials are locked on this machine (sealed to another
  * owner, openable with a share password), not open: the agent overrides
  * form saves its provider key over the sealed one, then a key for a
- * provider it has no key for yet. Both modes ask Replace / Cancel
- * (services/locked-credential-dialog.ts); every dialog is answered Replace.
+ * provider it has no key for yet. Studio asks Replace / Cancel
+ * (services/locked-credential-prompt.ts); every dialog is answered Replace.
  */
 export const lockedCredentialsScenario: ParityScenario = {
   name: 'locked-credentials',
@@ -141,5 +140,3 @@ export const ownerSealedKeyScenario: ParityScenario = {
 }
 
 export const SETTINGS_SCENARIOS: readonly ParityScenario[] = [providerRoundTripScenario, agentProviderKeyScenario, subscriptionStatusScenario, lockedCredentialsScenario, ownerSealedKeyScenario]
-/** Run against embedded Studio only, each with the reason (above). */
-export const SETTINGS_EMBEDDED_ONLY: readonly ParityScenario[] = []

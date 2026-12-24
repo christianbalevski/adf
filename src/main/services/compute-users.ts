@@ -1,8 +1,8 @@
 /**
  * Which runtime on this machine uses which ADF containers.
  *
- * Several runtimes (embedded Studio, the local daemon, a CLI daemon on
- * another settings file) share one podman and one shared `adf-mcp`
+ * Several runtimes (the local daemon, a CLI daemon on another settings file,
+ * an older Studio) share one podman and one shared `adf-mcp`
  * container. Before this registry, each runtime's graceful shutdown stopped
  * every running managed `adf-*` container, including the other runtimes'
  * (incident 2026-10-14). Now each runtime records the containers it started

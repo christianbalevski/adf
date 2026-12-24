@@ -71,7 +71,7 @@ describe('B4: an arrival names its sender only when the sender was verified', ()
     const recipient = createHeadlessAgent({ filePath: file, name: RECIPIENT, provider: new MockLLMProvider(), createOptions: { handle: RECIPIENT, messaging: { mode: 'respond_only', receive: true } as never } })
     const m = new MeshManager([base])
     m.enableMesh()
-    m.registerServableAgent(file, recipient.workspace.getAgentConfig(), recipient.registry, recipient.workspace, recipient.session, recipient.executor, null, null, null)
+    m.registerServableAgent(file, recipient.workspace.getAgentConfig(), recipient.registry, recipient.workspace, recipient.executor, null, null, null)
     m.setMdnsService({ getDiscoveredRuntimes: () => [{ runtime_id: RT_PEER, url: 'http://192.168.1.30:7295' }] } as never)
     const events: Array<{ type: string; payload: Record<string, unknown> }> = []
     m.on('mesh_event', (e) => events.push(e as never))

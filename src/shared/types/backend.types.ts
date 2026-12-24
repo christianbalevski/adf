@@ -1,54 +1,35 @@
 /**
- * Settings → Connections: which backend Studio's IPC handlers use (design D9,
- * docs/design/daemon-backend.md). The choice lives in `studio-backend.json`
- * in Studio's userData and takes effect at the next launch.
+ * Settings → Connections: how this Studio uses the ADF daemon on this
+ * computer and the remote URL slot (docs/design/daemon-backend.md). Saved in
+ * `studio-backend.json` in Studio's userData.
  *
  * The remote token never crosses IPC towards the renderer: the view carries
  * only whether one is saved.
  */
 
+/**
+ * The `mode` values `studio-backend.json` may hold. Studio writes only
+ * `local`, the ADF daemon on this computer. An older Studio wrote the others,
+ * and the first launch of this version rewrites them: `embedded` (agents ran
+ * inside Studio; first-launch.ts) and `remote` (one remote daemon;
+ * runtime-migration.ts keeps it as a saved connection).
+ */
 export type StudioBackendMode = 'embedded' | 'local' | 'remote'
 
-/**
- * The modes a launch runs (docs/design/multi-runtime.md §7.3). `remote` is
- * only a value an older `studio-backend.json` may hold: the first launch of
- * this version migrates it to `local`, with that connection in the runtime set.
- */
-export type StudioRunMode = Exclude<StudioBackendMode, 'remote'>
-
-/** Where the running Studio's mode came from. */
-export type StudioBackendSource =
-  /** No `studio-backend.json`: the default, Local daemon (owner decision 2026-10-16); the first boot saves it to the file. */
-  | 'default'
-  | 'file'
-  /** `ADF_STUDIO_BACKEND` set in the environment (recovery override). */
-  | 'env'
-  /**
-   * This launch only: embedded after a daemon version mismatch (§8.2), or the
-   * mode boot chose for one launch (W5-I: an unusable studio-backend.json
-   * that cannot be rewritten, an older daemon on the port); `sessionReason` says why.
-   */
-  | 'session'
-
 export interface BackendSettingsView {
-  /** The backend this Studio process booted with. Fixed until the next launch. */
   active: {
-    mode: StudioRunMode
-    source: StudioBackendSource
     /**
      * What this launch could not do as configured, token-free: fields of
      * studio-backend.json were ignored, or the migration of a `mode: remote`
-     * file could not be saved.
+     * file could not be saved; nothing set here is kept for the next launch
+     * (an unusable studio-backend.json); this is a browser session.
      */
     notices: string[]
-    /** Source `session` set by boot (W5-I): why this launch runs its mode for one session. */
-    sessionReason?: string | null
   }
   /** Why the saved remote URL is not used (an unconfirmed plain-http address), or null. */
   remoteUrlProblem: string | null
-  /** What `studio-backend.json` holds now (what the next launch uses, unless overridden). */
+  /** What `studio-backend.json` holds now. */
   configured: {
-    mode: StudioRunMode
     keepDaemonRunning: boolean
     remoteUrl: string | null
     /** True when an encrypted remote token is saved. The token itself is never returned. */
@@ -58,9 +39,9 @@ export interface BackendSettingsView {
     /** The saved token came from pairing with this computer (remote-access.md §9.3); null for a pasted one. */
     remotePaired?: { fingerprint: string; name: string; label: string } | null
   }
-  /** This computer's daemon (null in embedded mode). */
+  /** This computer's daemon. */
   daemon?: BackendDaemonStatus | null
-  /** The launch that switched this install from Embedded to the new default, Local daemon; null when none did. */
+  /** The launch that moved this install from agents inside Studio to the ADF daemon; null when none did. */
   defaultSwitch?: BackendDefaultSwitch | null
   /** OS keychain encryption (safeStorage) works; a token cannot be saved without it. */
   encryptionAvailable: boolean
@@ -69,9 +50,8 @@ export interface BackendSettingsView {
 }
 
 /**
- * The first launch of the release that made Local daemon the default, on an
- * install that had run Embedded (owner decision 2026-10-16): what its
- * handover did. Recorded once, in `studio-default-switch.json`.
+ * The launch that moved an install whose agents ran inside Studio to the ADF
+ * daemon: what its handover did. Recorded in `studio-default-switch.json`.
  */
 export interface BackendDefaultSwitch {
   /** ISO time of that launch. */
@@ -95,7 +75,7 @@ export interface BackendDaemonStatus {
   pid: number | null
   version: string | null
   startedBy: 'studio' | 'cli' | 'service' | null
-  /** Local mode: Studio started this daemon run, or attached to a running one. */
+  /** Studio started this daemon run, or attached to a running one. */
   how: 'attached' | 'spawned' | null
   /** The daemon's local proof (stored-value reveal, owner import); null when unknown (remote, older daemon). */
   localProof: { available: boolean; problem: string | null } | null
@@ -107,8 +87,6 @@ export interface BackendDaemonStatus {
 }
 
 export interface BackendSettingsPatch {
-  /** Saved for the next launch (multi-runtime.md §7.2); Studio does not restart. */
-  mode?: StudioRunMode
   keepDaemonRunning?: boolean
   /** `null` or `''` clears the remote URL and the token saved for it. */
   remoteUrl?: string | null
@@ -126,7 +104,6 @@ export interface BackendSettingsPatch {
 }
 
 export type BackendSettingsErrorCode =
-  | 'invalid_mode'
   | 'invalid_url'
   | 'insecure_url_unconfirmed'
   | 'token_without_url'

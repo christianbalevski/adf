@@ -1,21 +1,23 @@
 // App-level API-key providers added through the daemon (the TUI's
 // `/provider add`, `adf` clients). The key goes to the daemon secret store
 // (provider-key-vault.ts), never into the settings file, and never comes back
-// over HTTP: responses carry `hasApiKey` only.
+// over HTTP: responses carry `hasApiKey`, and `apiKeyStatus` when a stored key
+// is missing or cannot be read.
 //
 //   POST   /runtime/providers        { type, name?, baseUrl?, defaultModel?, preset?, apiKey? }
 //   DELETE /runtime/providers/:id
 
 import { randomBytes } from 'node:crypto'
 import type { FastifyInstance } from 'fastify'
-import type { ProviderConfig } from '../../shared/types/ipc.types'
+import type { ProviderConfig, ProviderKeyStatus } from '../../shared/types/ipc.types'
 import type { ProviderKeyVault } from './provider-key-vault'
-import { SECRET_STORE_KEY_STORAGE } from './provider-key-vault'
+import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE } from './provider-key-vault'
 
 /** Structural subset of the daemon settings store these routes use. */
 export interface ProviderRouteSettings {
   get(key: string): unknown
   set?(key: string, value: unknown): void
+  providerKeyStatus?(provider: ProviderConfig): ProviderKeyStatus | undefined
 }
 
 export interface ProviderRouteDeps {
@@ -43,8 +45,8 @@ interface AddProviderBody {
   apiKey?: unknown
 }
 
-/** What clients see of a provider: never the key. */
-export function publicProvider(provider: ProviderConfig) {
+/** What clients see of a provider: never the key. `apiKeyStatus`: why its stored key is not there. */
+export function publicProvider(provider: ProviderConfig, apiKeyStatus?: ProviderKeyStatus) {
   return {
     id: provider.id,
     type: provider.type,
@@ -55,6 +57,7 @@ export function publicProvider(provider: ProviderConfig) {
     credentialStorage: provider.credentialStorage ?? 'app',
     ...(provider.apiKeyStorage ? { apiKeyStorage: provider.apiKeyStorage } : {}),
     hasApiKey: typeof provider.apiKey === 'string' && provider.apiKey.length > 0,
+    ...(apiKeyStatus ? { apiKeyStatus } : {}),
   }
 }
 
@@ -90,6 +93,8 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
     const value = deps.settingsStore?.get('providers')
     return Array.isArray(value) ? value.filter(p => p && typeof p === 'object') as ProviderConfig[] : []
   }
+
+  const shown = (provider: ProviderConfig) => publicProvider(provider, deps.settingsStore?.providerKeyStatus?.(provider))
 
   server.post<{ Body: AddProviderBody }>('/runtime/providers', async (request, reply) => {
     const store = deps.settingsStore
@@ -130,7 +135,8 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
     }
     try {
       if (apiKey && vault) vault.set(id, apiKey)
-      store.set('providers', [...existing, entry])
+      // With its key, so the store knows it for this entry's own and not one left under the id; it is not written to the file.
+      store.set('providers', [...existing, { ...entry, apiKey }])
       const defaultId = store.get('defaultProviderId')
       if (typeof defaultId !== 'string' || !defaultId || !existing.some(p => p.id === defaultId)) store.set('defaultProviderId', id)
     } catch (err) {
@@ -138,7 +144,7 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
       return reply.code(500).send({ error: `Could not save the provider: ${err instanceof Error ? err.message : String(err)}`, code: 'save_failed' })
     }
     const saved = providers().find(p => p.id === id) ?? entry
-    return reply.code(201).send({ provider: publicProvider(saved), defaultProviderId: store.get('defaultProviderId') ?? null })
+    return reply.code(201).send({ provider: shown(saved), defaultProviderId: store.get('defaultProviderId') ?? null })
   })
 
   server.delete<{ Params: { id: string } }>('/runtime/providers/:id', async (request, reply) => {
@@ -148,11 +154,16 @@ export function registerProviderRoutes(server: FastifyInstance, deps: ProviderRo
     const target = existing.find(p => p.id === request.params.id)
     if (!target) return reply.code(404).send({ error: `Unknown provider "${request.params.id}"`, code: 'not_found' })
     const rest = existing.filter(p => p.id !== target.id)
-    store.set('providers', rest)
+    try {
+      store.set('providers', rest)
+    } catch (err) {
+      if (err instanceof ProviderKeyVaultLockedError) return reply.code(409).send({ error: err.message, code: err.code })
+      throw err
+    }
     if (store.get('defaultProviderId') === target.id) store.set('defaultProviderId', rest[0]?.id ?? '')
     if (target.apiKeyStorage === SECRET_STORE_KEY_STORAGE) {
       try { deps.providerKeys?.delete(target.id) } catch { /* the entry is gone; a stale keychain row is harmless */ }
     }
-    return { removed: target.id, providers: rest.map(publicProvider) }
+    return { removed: target.id, providers: rest.map(shown) }
   })
 }

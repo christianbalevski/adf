@@ -2,6 +2,8 @@ import { useCallback, useEffect, useState } from 'react'
 import type { AdfProviderConfig, AgentConfig } from '../../../shared/types/adf-v02.types'
 import type { AgentProviderKeySource, ProviderConfig } from '../../../shared/types/ipc.types'
 import { invalidateProviderModels, useProviderModels } from '../../hooks/useProviderModels'
+import { keyProblem, keyProblemText, shownStatus } from '../providers/provider-ready'
+import { providerStatusLabel } from '../providers/provider-status'
 import { Tooltip } from '../common/Tooltip'
 import { Button } from '../ui'
 import { openApi } from '../../utils/runtime-api'
@@ -10,11 +12,15 @@ interface ProviderChoice { id: string; label: string }
 
 const labelOf = (p: { id: string; name?: string; baseUrl?: string }) => p.name || p.baseUrl || p.id
 
+/** An app provider in a picker: its name, and what is wrong when its stored key is not there. */
+export const appProviderLabel = (p: ProviderConfig) =>
+  keyProblem(p, undefined) ? `${labelOf(p)} (${providerStatusLabel(shownStatus(p, undefined))})` : labelOf(p)
+
 /** Providers the agent carries (they travel with the file) vs app-only ones. */
 export function groupProviders(agentProviders: AdfProviderConfig[] | undefined, appProviders: ProviderConfig[]) {
   const onAgent: ProviderChoice[] = (agentProviders ?? []).map((p) => ({ id: p.id, label: labelOf(p) }))
   const agentIds = new Set(onAgent.map((p) => p.id))
-  const appOnly: ProviderChoice[] = appProviders.filter((p) => !agentIds.has(p.id)).map((p) => ({ id: p.id, label: labelOf(p) }))
+  const appOnly: ProviderChoice[] = appProviders.filter((p) => !agentIds.has(p.id)).map((p) => ({ id: p.id, label: appProviderLabel(p) }))
   return { onAgent, appOnly }
 }
 
@@ -28,7 +34,7 @@ export const RUNTIME_PROVIDERS_TIP = 'Set up in Settings → Providers on this s
  */
 export function runtimeDefaultLabel(appProviders: ProviderConfig[], defaultProviderId: string | undefined): string {
   const p = appProviders.find((x) => x.id === defaultProviderId) ?? appProviders[0]
-  return p ? `Server default (${labelOf(p)})` : 'Server default (none set up)'
+  return p ? `Server default (${appProviderLabel(p)})` : 'Server default (none set up)'
 }
 
 /** `<option>`s for a provider `<select>`, grouped by where the provider lives. */
@@ -48,6 +54,14 @@ export function ProviderOptions({ agentProviders, appProviders }: { agentProvide
       )}
     </>
   )
+}
+
+/** Under a provider picker: the picked app provider's stored key is not there. A copy on the agent shows its key in the list below. */
+export function AppKeyNotice({ providerId, agentProviders, appProviders }: { providerId: string; agentProviders: AdfProviderConfig[] | undefined; appProviders: ProviderConfig[] }) {
+  const app = agentProviders?.some((p) => p.id === providerId) ? undefined : appProviders.find((p) => p.id === providerId)
+  const problem = app ? keyProblem(app, undefined) : null
+  if (!problem) return null
+  return <p role="alert" className="mt-0.5 text-[10px] text-amber-500">{keyProblemText(problem)} Providers are set up in Settings → Providers.</p>
 }
 
 /**

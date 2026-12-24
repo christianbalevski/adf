@@ -132,7 +132,6 @@ export interface McpSpawnDeps {
 /**
  * Resolve the command + args needed to spawn an MCP server process.
  * Handles npm (bundled, managed + npx fallback), uvx (managed + uvx fallback), and custom commands.
- * Used by both foreground IPC and background agent manager.
  */
 export function resolveMcpSpawnConfig(
   serverCfg: McpServerConfig,

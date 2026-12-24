@@ -65,7 +65,7 @@ export interface NativeToastRequest {
 
 /**
  * Everything the policy needs from the outside world. The production
- * implementation (src/main/ipc/index.ts) wires these to Electron's
+ * implementation (backend/daemon-mode/approvals-ui.ts) wires these to Electron's
  * `Notification`, `BrowserWindow.getFocusedWindow()` and the settings store.
  */
 export interface NativeNotifierPlatform {
@@ -75,8 +75,7 @@ export interface NativeNotifierPlatform {
   preferences(): NotificationPreferences
   /**
    * True when the window that shows `entry` has focus — the one case we stay
-   * silent. Embedded: any app window. Daemon mode with agent windows: the
-   * window that owns the entry's notice (agent-windows.md).
+   * silent: the window that owns the entry's notice (agent-windows.md).
    */
   isWindowFocused(entry: PendingNotification): boolean
   now(): number

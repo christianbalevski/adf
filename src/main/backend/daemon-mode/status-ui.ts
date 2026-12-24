@@ -4,7 +4,7 @@ import { daemonExitSentence, type ConnectionState, type DaemonConnection, type D
 
 /**
  * The visible "backend not connected" state (tracker W2-C). The renderer
- * does not know which backend it talks to, so Studio main shows it:
+ * does not know the connection state, so Studio main shows it:
  *
  * - every transition is logged, and the menu is rebuilt on every one;
  * - while Studio waits for the daemon at boot (§8.2 step 5) the Help menu
@@ -75,7 +75,6 @@ export class ConnectionStatusUi {
       reconnect: () => void
       openLog: () => void
       recoveryHint: string
-      useEmbeddedForSession?: () => void
       /** Studio is starting the daemon again (local mode): it announces the result itself. */
       reviving?: () => boolean
     },
@@ -233,24 +232,22 @@ Daemon log: ${logFile}` : ''}`,
     }
   }
 
-  /** A failed launch: Reconnect (Studio restarts and tries again), Inside Studio for this session, the log. */
+  /** A failed launch: Reconnect (Studio restarts and tries again), the log. */
   private async showFailedDialog(message: string): Promise<void> {
     const logFile = this.connection.logFile
-    const embedded = this.actions.useEmbeddedForSession
-    const buttons = ['Reconnect', ...(embedded ? ['Run Inside Studio for This Session'] : []), ...(logFile ? ['Open Daemon Log'] : []), 'OK']
+    const buttons = ['Reconnect', ...(logFile ? ['Open Daemon Log'] : []), 'OK']
     try {
       const { response } = await dialog.showMessageBox({
         type: 'error',
         title: 'ADF daemon not available',
         message: 'Studio could not connect to an ADF daemon.',
-        detail: `${message}\n\nReconnect restarts Studio and tries again.${embedded ? ' Run Inside Studio for This Session runs agents inside Studio for this launch only.' : ''}\n\n${this.actions.recoveryHint}`,
+        detail: `${message}\n\nReconnect restarts Studio and tries again.\n\n${this.actions.recoveryHint}`,
         buttons,
         defaultId: buttons.length - 1,
         cancelId: buttons.length - 1,
         noLink: true,
       })
       if (buttons[response] === 'Reconnect') this.actions.reconnect()
-      else if (buttons[response] === 'Run Inside Studio for This Session') embedded?.()
       else if (buttons[response] === 'Open Daemon Log') this.actions.openLog()
     } catch (err) {
       this.log.warn('[Backend] Could not show the connection failure dialog:', err)

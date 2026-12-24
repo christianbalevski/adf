@@ -84,11 +84,10 @@ describe('the composer\'s Stop', () => {
     expect(loop).toContain('Turn not interrupted: ')
   })
 
-  it('reaches main through preload and IPC in both backends', () => {
+  it('reaches main through preload, IPC and the daemon', () => {
     expect(IPC.AGENT_INTERRUPT).toBe('adf:agent:interrupt')
     expect(src('shared/adf-api.ts')).toContain('interruptTurn: (filePath?: string, loop?: string) => ipcRenderer.invoke(IPC.AGENT_INTERRUPT, { filePath, loop })')
-    expect(src('main/ipc/index.ts')).toContain('ipcMain.handle(IPC.AGENT_INTERRUPT')
-    expect(src('main/ipc/index.ts')).toContain('interruptLoopTurn(assembled.executor, assembled.loopPool, args?.loop)')
+    expect(src('main/runtime/runtime-service.ts')).toContain('interruptLoopTurn(managed.agent.executor, managed.agent.loopPool, loop)')
     expect(src('main/backend/daemon-mode/documents/agent-handlers.ts')).toContain('[IPC.AGENT_INTERRUPT]')
   })
 
@@ -164,7 +163,6 @@ describe('the title bar\'s Off', () => {
   })
 
   it('unloads at once: no grace in which the turn could start a tool', () => {
-    expect(src('main/ipc/index.ts')).toContain("assembled.disposeAsync({ mode: 'immediate' })")
     expect(src('main/runtime/runtime-service.ts')).toContain("await this.unloadAgent(agentId, { mode: 'immediate' })")
   })
 })

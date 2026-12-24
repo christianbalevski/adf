@@ -25,12 +25,16 @@ vi.mock('electron', () => ({
 import { MeshServer, PUBLIC_LOOPBACK_WARNING } from '../../../src/main/services/mesh-server'
 import { LanReach, type LanReachSnapshot } from '../../../src/main/services/lan-reach'
 import { CodeSandboxService } from '../../../src/main/runtime/code-sandbox'
-import { allowNetwork, forgetNetwork } from '../../../src/main/daemon/remote-access/config'
+import { defaultRemoteAccessConfig, saveRemoteAccessConfig } from '../../../src/main/daemon/remote-access/config'
 import { lanNetworkId, tailnetNetworkId } from '../../../src/main/daemon/remote-access/network-key'
 import type { AllowedNetwork } from '../../../src/shared/types/remote-access.types'
 
 const HOME = lanNetworkId('aa:bb:cc:dd:ee:01', '192.168.77.0/24', null)
 const allowedHome: AllowedNetwork[] = [{ id: HOME, kind: 'lan', label: 'Wi-Fi (192.168.77.0/24)', addedAt: '2026-10-18T00:00:00Z' }]
+/** The saved list, as the daemon's Allow and Remove leave it. */
+const setAllowedNetworks = (dir: string, allowedNetworks: AllowedNetwork[]): void => {
+  saveRemoteAccessConfig(dir, { ...defaultRemoteAccessConfig(), allowedNetworks })
+}
 
 async function freePort(): Promise<number> {
   const s = createNetServer()
@@ -196,10 +200,10 @@ describe('owner decision 2026-10-21: a public agent needs the same consent per n
       await server.start()
       expect(server.getLanAddresses()).toEqual([])
       expect(await health('127.0.0.2', port)).toBe(0)
-      allowNetwork(dir, { id: HOME, kind: 'lan', label: 'Wi-Fi (192.168.77.0/24)' })
+      setAllowedNetworks(dir, allowedHome)
       await server.syncLan(true)
       expect(server.getLanAddresses()).toEqual(['192.168.77.10'])
-      forgetNetwork(dir, HOME)
+      setAllowedNetworks(dir, [])
       await server.syncLan(true)
       expect(server.getLanAddresses()).toEqual([])
     } finally {
@@ -313,11 +317,11 @@ describe('the mesh follows the same consent as remote access (remote-access.json
       expect(server.getLanAddresses()).toEqual([])
       expect(server.isLanMode()).toBe(true)
       expect(await health('127.0.0.2', port)).toBe(0)
-      allowNetwork(dir, { id: HOME, kind: 'lan', label: 'Wi-Fi (192.168.77.0/24)' })
+      setAllowedNetworks(dir, allowedHome)
       await server.syncLan(true)
       expect(server.getLanAddresses()).toEqual(['192.168.77.10'])
       expect(await health('127.0.0.2', port)).toBe(200)
-      forgetNetwork(dir, HOME)
+      setAllowedNetworks(dir, [])
       await server.syncLan(true)
       expect(server.getLanAddresses()).toEqual([])
       expect(await health('127.0.0.2', port)).toBe(0)

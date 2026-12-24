@@ -29,7 +29,6 @@ import {
   agentLeasedMessage,
   canonicalLeasePath,
   holderLiveness,
-  LeasedStartTracker,
   leaseKeyForCanonicalPath,
   leaseDir,
   listRuntimeHosts,
@@ -39,14 +38,11 @@ import {
   type AgentLeaseRecord,
 } from '../../src/main/runtime/agent-lease'
 import { RuntimeLoopError, RuntimeService } from '../../src/main/runtime/runtime-service'
-import { BackgroundAgentManager } from '../../src/main/runtime/background-agent-manager'
 import { RuntimeGate } from '../../src/main/runtime/runtime-gate'
 import { createHeadlessAgent, MockLLMProvider } from '../../src/main/runtime/headless'
 import { markConfigReviewed } from '../../src/main/services/agent-review'
 import { daemonPaths, studioConflict } from '../../src/main/cli/daemon-control'
 import { ComputeUserRegistry } from '../../src/main/services/compute-users'
-import type { AssembledAgent } from '../../src/main/runtime/assemble-agent'
-import type { SettingsService } from '../../src/main/services/settings.service'
 import type { AgentConfig } from '../../src/shared/types/adf-v02.types'
 
 const IS_WIN = process.platform === 'win32'
@@ -795,7 +791,7 @@ describe('RuntimeService lease hooks', () => {
     const runtime = runtimeWith(mine)
     const ref = await runtime.loadAgent(filePath)
     expect(leaseFiles(leases)).toHaveLength(1)
-    // Taken before the file was read, the lease names the agent once it is (as Studio's start records it).
+    // Taken before the file was read, the lease names the agent once it is.
     expect(readOnlyLease(leases).agentId).toBe(ref.id)
     await runtime.unloadAgent(ref.id)
     expect(leaseFiles(leases)).toEqual([])
@@ -835,133 +831,6 @@ describe('RuntimeService lease hooks', () => {
       name: 'agent-1', reason: 'leased_elsewhere', agentId: one.config.id,
       message: expect.stringMatching(/^agent-1 is already running in another ADF Studio \(pid \d+\)/),
     })])
-  })
-})
-
-describe('Studio hosts (BackgroundAgentManager and the foreground) share one lease', () => {
-  function makeSettings(): SettingsService {
-    return {
-      get: () => undefined,
-      getProvider: (id: string) => ({ id: id || 'mock', type: 'anthropic', name: 'mock-provider', apiKey: 'test-key' }),
-    } as unknown as SettingsService
-  }
-
-  function makeManager(): BackgroundAgentManager {
-    const manager = new BackgroundAgentManager(makeSettings(), '', {})
-    cleanups.push(async () => { await manager.stopAll(); manager.dispose() })
-    return manager
-  }
-
-  function fakeHandle(): AssembledAgent<'studioForeground'> {
-    return {
-      executor: { isMessageTriggered: false, getState: () => 'idle', getPendingApprovals: () => [] },
-      session: { flushToLoop: () => {}, getMessages: () => [{}] },
-      workspace: { getLoop: () => [] },
-      triggerEvaluator: { getDisplayState: () => 'idle' },
-      attachHost: () => ({ detach: () => {} }),
-      disposeAsync: async () => {},
-      setWorkspaceOwnership: () => {},
-    } as unknown as AssembledAgent<'studioForeground'>
-  }
-
-  it('background start takes the lease, a failed start releases it, a leased start fails with agent_leased', async () => {
-    const work = tempDir('adf-lease-bam-')
-    const { filePath } = seedAgent(work, 'agent-1', false)
-    const leases = processAgentLeases()
-    const other = registry(leases.dir, { kind: 'daemon' })
-    const manager = makeManager()
-
-    expect(await manager.startAgent(filePath)).toBe(true)
-    expect(await leases.isHeld(filePath)).toBe(true)
-    expect((await other.acquire(filePath)).ok).toBe(false)
-    await manager.stopAgent(filePath)
-    expect(await leases.isHeld(filePath)).toBe(false)
-
-    // A start that fails after taking the lease gives it back.
-    const corrupt = join(work, 'agent-2.adf')
-    writeFileSync(corrupt, 'not a database')
-    vi.spyOn(console, 'error').mockImplementation(() => {})
-    expect(await manager.startAgent(corrupt)).toBe(false)
-    expect(await leases.isHeld(corrupt)).toBe(false)
-
-    // Another process holds it: refused with the sentence, nothing opened.
-    expect((await other.acquire(filePath)).ok).toBe(true)
-    expect(await manager.startAgent(filePath)).toBe(false)
-    vi.restoreAllMocks()
-    expect(manager.getLastStartError(filePath)).toEqual({
-      code: AGENT_LEASED_CODE,
-      error: expect.stringMatching(/^agent-1 is already running in the ADF daemon \(pid \d+/),
-    })
-    expect(manager.hasAgent(filePath)).toBe(false)
-  })
-
-  it('foreground ↔ background hand-offs keep the lease; the final stop releases it', async () => {
-    const work = tempDir('adf-lease-handoff-')
-    const { filePath, config } = seedAgent(work, 'agent-1', false)
-    const leases = processAgentLeases()
-    const other = registry(leases.dir)
-    const manager = makeManager()
-    const handle = fakeHandle()
-
-    // The foreground probe as ipc/index.ts registers it.
-    let foreground: string | null = filePath
-    const unregister = leases.addHostedPathsProbe(() => (foreground ? [foreground] : []))
-    cleanups.push(unregister)
-    expect((await leases.acquire(filePath)).ok).toBe(true)
-
-    for (let cycle = 0; cycle < 3; cycle++) {
-      foreground = null // cleanupCurrentFile: globals cleared, then the transition
-      await manager.transitionToBackground(filePath, config, handle)
-      await leases.reconcile()
-      expect(await leases.isHeld(filePath)).toBe(true)
-
-      manager.extractBackgroundAgent(filePath) // FILE_OPEN adopts it
-      foreground = filePath
-      await leases.reconcile()
-      expect(await leases.isHeld(filePath)).toBe(true)
-      expect((await other.acquire(filePath)).ok).toBe(false)
-    }
-
-    foreground = null
-    await manager.transitionToBackground(filePath, config, handle)
-    await manager.stopAgent(filePath)
-    expect(await leases.isHeld(filePath)).toBe(false)
-    expect((await other.acquire(filePath)).ok).toBe(true)
-  })
-
-  it('AGENT_START wrapper: a start that throws or fails after taking the lease releases it; one that installs keeps it', async () => {
-    const leases = tempDir('adf-lease-fg-')
-    const work = tempDir('adf-lease-fg-work-')
-    const { filePath } = seedAgent(work, 'agent-1', false)
-    const reg = registry(leases, { kind: 'studio-embedded' })
-    const starting = new Set<string>()
-    let installed: string | null = null
-    const tracker = new LeasedStartTracker(() => starting, () => reg)
-    reg.addHostedPathsProbe(() => [...tracker.startingPaths(), ...(installed ? [installed] : [])])
-
-    const start = tracker.wrap(async (outcome: 'throw' | 'fail' | 'install') => {
-      starting.add(filePath)
-      const lease = await reg.acquire(filePath)
-      if (!lease.ok) { starting.delete(filePath); return { success: false, code: lease.code } }
-      // A concurrent reconcile (a background stop) must not take it mid-start.
-      await reg.reconcile()
-      expect(await reg.isHeld(filePath)).toBe(true)
-      if (outcome === 'throw') throw new Error('boom') // leaves `starting` behind, like AGENT_START
-      if (outcome === 'fail') { starting.delete(filePath); return { success: false } }
-      installed = filePath
-      starting.delete(filePath)
-      return { success: true }
-    })
-
-    await expect(start('throw')).rejects.toThrow('boom')
-    expect(await reg.isHeld(filePath)).toBe(false)
-    expect(await start('fail')).toEqual({ success: false })
-    expect(await reg.isHeld(filePath)).toBe(false)
-    expect(await start('install')).toEqual({ success: true })
-    expect(await reg.isHeld(filePath)).toBe(true)
-    installed = null // AGENT_STOP
-    await reg.reconcile()
-    expect(await reg.isHeld(filePath)).toBe(false)
   })
 })
 
@@ -1163,7 +1032,7 @@ describe('a copy of a running agent (same agent id, another path) is refused', (
     expect((await reg.acquire(original, { agentId: config.id })).ok).toBe(true)
   })
 
-  it('RuntimeService.loadAgent and a background start refuse the copy with agent_leased', async () => {
+  it('RuntimeService.loadAgent refuses the copy with agent_leased', async () => {
     const leases = tempDir('adf-lease-id-hosts-')
     const { original, copy, config } = original_and_copy()
     vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -1181,16 +1050,5 @@ describe('a copy of a running agent (same agent id, another path) is refused', (
     expect(runtime.listAgents()).toEqual([])
     expect(leaseFiles(leases)).toHaveLength(1)
 
-    // Studio's background start (BackgroundAgentManager, process registry).
-    const other = registry(processAgentLeases().dir, { kind: 'daemon' })
-    expect((await other.acquire(original, { agentId: config.id })).ok).toBe(true)
-    const manager = new BackgroundAgentManager({
-      get: () => undefined,
-      getProvider: (id: string) => ({ id: id || 'mock', type: 'anthropic', name: 'mock-provider', apiKey: 'test-key' }),
-    } as unknown as SettingsService, '', {})
-    cleanups.push(async () => { await manager.stopAll(); manager.dispose() })
-    expect(await manager.startAgent(copy)).toBe(false)
-    expect(manager.getLastStartError(copy)).toEqual({ code: AGENT_LEASED_CODE, error: expect.stringMatching(/^agent-1 was not started: .*already running in the ADF daemon/) })
-    expect(await processAgentLeases().isHeld(copy)).toBe(false)
   })
 })

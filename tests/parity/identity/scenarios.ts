@@ -36,10 +36,9 @@ export const ownerIdentityScenario: ParityScenario = {
 
 /**
  * The agent's Identity panel on a running agent: add a key, reveal it,
- * replace it, toggle code access, list, delete. Values reach the panel as
- * embedded shows them (the daemon's local-only reveal route). The agent is
- * not stopped: embedded Studio's stop of an agent started idle pushes a
- * startup-dispatch error that is not this scenario's subject.
+ * replace it, toggle code access, list, delete. Values reach the panel
+ * through the daemon's local-only reveal route. The agent is not stopped:
+ * the stop is not this scenario's subject.
  */
 export const agentKeystoreScenario: ParityScenario = {
   name: 'agent-keystore',
@@ -95,8 +94,6 @@ export const legacyPasswordUnlockScenario: ParityScenario = {
   },
 }
 
-/** Run against embedded Studio only, each with the reason (above). */
-export const IDENTITY_EMBEDDED_ONLY: readonly ParityScenario[] = []
 
 /** The fixture owner's phrase (the identity fixture's `safe:` encoding, harness/electron-fake.ts). */
 function fixturePhrase(): string {

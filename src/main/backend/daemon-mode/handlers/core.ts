@@ -19,7 +19,7 @@ import { isTempLocation } from '../documents/file-handlers'
 /**
  * The daemon-mode handlers of the core flow: open a file, read it, start the
  * agent, chat with it, stop it (the three parity scenarios, tracker W0-F).
- * Results have the embedded handlers' shapes (src/main/ipc/index.ts); W3-A's
+ * Results have the shapes the renderer expects (shared/types/ipc.types.ts); W3-A's
  * handlers for the rest of FILE_*, DOC_*, AGENT_* (documents/) build on the
  * same session.
  *
@@ -30,7 +30,7 @@ import { isTempLocation } from '../documents/file-handlers'
  * never read another way.
  */
 
-/** Same window as embedded DOC_GET_BATCH / DOC_GET_CHAT. */
+/** How many of the newest loop rows DOC_GET_BATCH and DOC_GET_CHAT show. */
 const LOOP_DISPLAY_LIMIT = 200
 
 const MIB = 1024 * 1024
@@ -44,11 +44,11 @@ function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
-/** Embedded DOC_READ_INTERNAL_FILE's text extensions (ipc/index.ts). */
+/** DOC_READ_INTERNAL_FILE's text extensions. */
 const TEXT_EXTS = new Set(['md', 'txt', 'json', 'js', 'ts', 'py', 'html', 'css', 'csv', 'xml', 'yaml', 'yml', 'toml', 'sh', 'bat', 'log', 'sql', 'env', 'cfg', 'ini', 'jsx', 'tsx'])
 
 function mapChat(history: ChatHistory['chatHistory']): { version: number; uiLog: unknown[]; llmMessages: unknown[]; earlierCount: number } {
-  // The daemon answers null for an empty loop; embedded answers an empty view.
+  // The daemon answers null for an empty loop; the renderer gets an empty view.
   if (!history) return { version: 1, uiLog: [], llmMessages: [], earlierCount: 0 }
   return { version: history.version, uiLog: history.uiLog, llmMessages: history.llmMessages, earlierCount: history.earlierCount }
 }
@@ -112,7 +112,7 @@ export const CORE_HANDLERS: DaemonHandlerTable = {
     try {
       let filePath = args?.filePath
       if (!filePath) {
-        if (ctx.mode === 'remote') throw new DaemonModeUnavailableError('Opening a file with the native dialog in remote mode', 'W4-B', 'daemon-side picker')
+        if (ctx.mode === 'remote') throw new DaemonModeUnavailableError('Opening a file with the native dialog', 'it picks a file on this computer')
         const result = await dialog.showOpenDialog({
           filters: [{ name: 'Agent Document Format', extensions: ['adf'] }],
           properties: ['openFile'],
@@ -125,8 +125,8 @@ export const CORE_HANDLERS: DaemonHandlerTable = {
       const opened = await ctx.session.openFile(filePath, (p) => ctx.runningAgentAt(p))
       const status = await agentStatus(ctx, opened.agentId)
       const agentWasRunning = status !== null
-      // Prompt on open, before any start, as embedded (useAdfFile opens the
-      // dialog on needsPassword): the session's hold answers it (W2-A), and an
+      // Prompt on open, before any start (useAdfFile opens the dialog on
+      // needsPassword): the session's hold answers it (W2-A), and an
       // agent reached only as running is asked directly.
       const locked = opened.opened ? opened.opened.needsPassword === true : !!opened.agentId && await passwordLocked(ctx, opened.agentId)
       if (locked) {
@@ -135,17 +135,16 @@ export const CORE_HANDLERS: DaemonHandlerTable = {
         // stub provider (every turn fails credentials_locked); other clients
         // may be watching it. It is not stopped: the answer says it runs, the
         // unlock rebuilds its real provider in place, and the renderer
-        // re-attaches it after the prompt (useAdfFile completeFileOpen).
-        // Embedded stops such a background agent instead (it cannot hand it
-        // to the foreground without the key; design §3.2, W5-A1).
+        // re-attaches it after the prompt (useAdfFile completeFileOpen;
+        // design §3.2, W5-A1).
         if (agentWasRunning) {
           ctx.log.log(`[Backend] FILE_OPEN: ${basename(filePath)} runs without its password key; asking for the password, the agent keeps running`)
           return { success: true, filePath, needsPassword: true, agentWasRunning: true }
         }
         return { success: true, filePath, needsPassword: true }
       }
-      // Self-heal a claimed-but-stranded temp file, as embedded's FILE_OPEN:
-      // reviewed already, but a prior move failed and it still sits in the OS
+      // Self-heal a claimed-but-stranded temp file: reviewed already, but a
+      // prior move failed and it still sits in the OS
       // temp dir. Local mode only: the temp dir is this machine's.
       if (!agentWasRunning && ctx.mode === 'local' && await isTempLocation(dirname(filePath))) {
         const moved = await healStrandedTempFile(ctx, filePath)
@@ -168,7 +167,7 @@ export const CORE_HANDLERS: DaemonHandlerTable = {
     ctx.session.setFileVisible(visible !== false)
   },
 
-  // Session resync for a fresh renderer, as embedded: the open file, and whether its agent runs.
+  // Session resync for a fresh renderer: the open file, and whether its agent runs.
   [IPC.FILE_GET_CURRENT]: async (ctx) => {
     const filePath = ctx.session.filePath
     if (!filePath) return { filePath: null, agentRunning: false }
@@ -176,7 +175,7 @@ export const CORE_HANDLERS: DaemonHandlerTable = {
     return { filePath, agentRunning: status !== null }
   },
 
-  // W2-A's one-call reads (document-routes.ts), each the embedded handler's body.
+  // W2-A's one-call reads (document-routes.ts).
   [IPC.DOC_GET_BATCH]: async (ctx) => {
     return onOpenFile<unknown>(ctx, 'Reading the open agent', { document: '', agentConfig: null, chat: null }, async (client, id) => {
       const b = await client.request<AgentBatch>('GET', `/agents/${enc(id)}/batch`)
@@ -238,7 +237,7 @@ export const CORE_HANDLERS: DaemonHandlerTable = {
     if (!res.ok) throw new Error(`The ADF daemon answered ${res.status} for ${args.path}`)
     const buf = Buffer.from(await res.arrayBuffer())
     const info = { mimeType: meta.mime_type, size: buf.length }
-    // W3-F: the revision an editor saves over (writeInternalFile's baseRevision), as embedded.
+    // W3-F: the revision an editor saves over (writeInternalFile's baseRevision).
     const revision = Number(res.headers.get('x-adf-revision') ?? NaN)
     if (text) return { content: buf.toString('utf-8'), binary: false, ...info, ...(Number.isSafeInteger(revision) ? { revision } : {}) }
     return { content: buf.toString('base64'), binary: true, ...info, ...(Number.isSafeInteger(revision) ? { revision } : {}) }
@@ -273,18 +272,18 @@ export const CORE_HANDLERS: DaemonHandlerTable = {
       return { success: false, code: 'not_running', error: `${basename(filePath, '.adf')} is not running.` }
     }
     if (!args?.reattachOnly && running && (running.runtimeState === 'stopped' || running.runtimeState === 'error')) {
-      // Embedded rebuilds an executor in error or stopped state instead of
-      // re-attaching it: the daemon's equivalent is a stop and a fresh start.
+      // An executor in error or stopped state is not re-attached: Start
+      // stops it and starts it fresh.
       ctx.log.log(`[Backend] AGENT_START: ${filePath} is "${running.runtimeState}" in the daemon; restarting it`)
       await client.request('POST', `/agents/${enc(running.id)}/stop`, { timeoutMs: 60_000 })
       running = null
     }
     if (running) {
-      // Reuse path, as embedded re-attaches the running executor: its display
-      // state, its session id, every loop's pending approvals and asks.
+      // Reuse path: re-attach the running executor with its display state,
+      // its session id, every loop's pending approvals and asks.
       ctx.session.noteAgent(filePath, running.id)
       const agentPath = running.filePath ?? filePath
-      // Side reads: a failed one never fails the re-attach (embedded reads them from the live executor).
+      // Side reads: a failed one never fails the re-attach.
       const sideRead = <T,>(what: string, fallback: T) => (err: unknown): T => {
         ctx.log.warn(`[Backend] AGENT_START: could not read ${what} of ${filePath}: ${err instanceof Error ? err.message : String(err)}`)
         return fallback
@@ -300,7 +299,7 @@ export const CORE_HANDLERS: DaemonHandlerTable = {
         agentState: triggers.displayState ?? running.runtimeState,
         ...(triggers.recoveryAt !== undefined ? { recoveryAt: triggers.recoveryAt } : {}),
         ...(triggers.loopRecoveryAt ? { loopRecoveryAt: triggers.loopRecoveryAt } : {}),
-        // Side loops keep running across a switch; the view starts from their real states (embedded: sideLoopStates()).
+        // Side loops keep running across a switch; the view starts from their real states.
         loopStates: running.loopStates ?? {},
         pendingApprovals: mine.filter((i) => i.type === 'approval').map((i) => ({
           requestId: i.requestId,
@@ -357,7 +356,7 @@ export const CORE_HANDLERS: DaemonHandlerTable = {
       const body = (err as { body?: { code?: unknown } }).body
       return { success: false, error: err instanceof Error ? err.message : String(err), ...(typeof body?.code === 'string' ? { code: body.code } : {}) }
     } finally {
-      // After the reply reaches the renderer (the next macrotask), as embedded orders it.
+      // After the reply reaches the renderer (the next macrotask).
       setImmediate(release)
     }
   },
@@ -366,11 +365,10 @@ export const CORE_HANDLERS: DaemonHandlerTable = {
     const agentId = ctx.session.agentId
     if (!agentId) return { success: true }
     const client = await ctx.ready()
-    // Embedded detaches the foreground host before it disposes the agent:
-    // the renderer sees none of the teardown's events.
+    // The renderer sees none of the teardown's events.
     ctx.bridge.detach(agentId)
-    // A rename deferred while it ran moves the file now; embedded applies it
-    // (and pushes FILE_RENAMED) before it answers, so this waits for the push.
+    // A rename deferred while it ran moves the file now. The renderer needs
+    // FILE_RENAMED before the answer, so this waits for the push.
     const filePath = ctx.session.filePath
     const pending = filePath
       ? await client.request<{ pendingName?: string }>('GET', '/files/agent', { query: { path: filePath } }).then((i) => i.pendingName, () => undefined)
@@ -391,8 +389,8 @@ export const CORE_HANDLERS: DaemonHandlerTable = {
 
   [IPC.AGENT_INVOKE]: async (ctx, _event, args: { userMessage?: string; filePath?: string; content?: Array<{ type: string }>; loop?: string }) => {
     const target = args?.filePath ?? ctx.session.filePath
-    // A refused chat is answered, as embedded answers a dispatch it refuses:
-    // the renderer shows it (an error row, or "Not sent" in the queue).
+    // A refused chat is answered, not thrown: the renderer shows it (an
+    // error row, or "Not sent" in the queue).
     let agentId: string | null = null
     const failed = (error: string) => ({ success: false, error })
     if (!target) return { success: false, error: 'Agent not running' }
@@ -404,22 +402,22 @@ export const CORE_HANDLERS: DaemonHandlerTable = {
     } catch (error) {
       return failed(errorText(error))
     }
-    // Content blocks (images, files) go as they are, as embedded's content_json.
+    // Content blocks (images, files) go as they are.
     const blocks = Array.isArray(args?.content) && args.content.length > 0 ? args.content : null
     const body = { ...(blocks ? { content: blocks } : { text: args?.userMessage ?? '' }), ...(args?.loop ? { loop: args.loop } : {}), echoed: true }
     const size = blocks ? Buffer.byteLength(JSON.stringify(body)) : 0
     if (size > CHAT_BODY_LIMIT_BYTES) return failed(chatTooLarge(size))
     try {
-      // `echoed`: the renderer already shows the message, as embedded's dispatch marks it.
+      // `echoed`: the renderer already shows the message.
       const { turnId } = await client.request<{ turnId: string }>('POST', `/agents/${enc(agentId)}/chat`, { body })
-      // Embedded resolves once the dispatched turn has run; so does this.
+      // Resolves once the turn has run.
       const outcome = await ctx.bridge.waitForTurn(agentId, turnId, args?.loop ?? 'main')
       // From here the daemon HAS the message (the chat route answered its
       // turnId): `accepted` tells the renderer's queue it went, so it is
       // never put back and sent a second time. Only a refused send requeues.
       // Only a daemon that is gone ends the chat with an error (its turn cannot end).
       if (outcome === 'exited') {
-        // The turn can never end: the chat gets what embedded's executor sends on a failed turn (an error row, then idle).
+        // The turn can never end: the chat gets what the executor sends on a failed turn (an error row, then idle).
         const error = 'The ADF daemon exited while the message waited for its turn; the chat shows what arrived.'
         ctx.bridge.reportChatFailure({ agentId, filePath: target }, args?.loop, error)
         return { success: false, accepted: true, code: 'daemon_exited', error }
@@ -429,7 +427,7 @@ export const CORE_HANDLERS: DaemonHandlerTable = {
         ctx.bridge.recheckOnReconnect({ agentId, filePath: target }, args?.loop)
         return { success: false, accepted: true, error: 'The connection to the ADF daemon was lost while the message waited for its turn; the chat shows what arrived.' }
       }
-      // Embedded has no such limit and the turn's events keep arriving: nothing is shown.
+      // The turn may still run and its events keep arriving: nothing is shown.
       if (outcome === 'timeout') return { success: false, accepted: true, error: `No end of the turn arrived from the ADF daemon within ${TURN_WAIT_TIMEOUT_MS / 60_000} minutes.` }
       return { success: true }
     } catch (error) {

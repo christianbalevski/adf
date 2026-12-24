@@ -9,15 +9,15 @@ import { DesktopRelays } from '../remote/desktop-relay'
 /**
  * Daemon-mode handlers for compute (Settings → Compute, the dashboard's
  * container tile, the Computer tab) and the daemon's container service
- * (tracker W3-D). Results have the embedded handlers' shapes
- * (src/main/ipc/index.ts); a handler that catches there turns a daemon
- * error into the same `{ success: false, error }`.
+ * (tracker W3-D). Results have the shapes
+ * the renderer expects (shared/types/ipc.types.ts); where that is
+ * `{ success: false, error }`, a daemon error becomes one.
  *
  * W1-G: a runtime stops only the containers it started. `leftRunning` (in
  * COMPUTE_STATUS, from the daemon's last stop) names a container left to
  * another runtime, and each container row carries `users`, the other live
  * runtimes using it (GET /compute/users), for the Stop, Remove and Rebuild
- * confirmations. Embedded rows carry them too (listContainersWithUsers).
+ * confirmations.
  */
 
 /** Podman install, machine init/start and image pulls take minutes. */
@@ -46,7 +46,7 @@ function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-/** A compute action whose embedded handler answers `{ success: false, error }` when it throws. */
+/** A compute action that answers `{ success: false, error }` when it throws. */
 async function action<T extends object>(ctx: DaemonModeContext, run: () => Promise<T>): Promise<T | { success: false; error: string }> {
   try {
     return await run()
@@ -80,7 +80,7 @@ export const COMPUTE_HANDLERS: DaemonHandlerTable = {
     return { success: true }
   }),
 
-  // The shared container only, as embedded (POST /compute/stop stops every container this runtime started).
+  // The shared container only (POST /compute/stop stops every container the runtime started).
   [IPC.COMPUTE_STOP]: (ctx) => action(ctx, async () => {
     const client = await ctx.ready()
     return client.request<{ success: boolean; error?: string }>('POST', '/compute/shared/stop', { timeoutMs: LONG_MS })
@@ -165,7 +165,7 @@ export const COMPUTE_HANDLERS: DaemonHandlerTable = {
     return { ...info, hostPort: await desktopRelays(ctx).portFor(info.containerName) }
   },
 
-  // The dashboard tile (polled): the same counts and `unavailable` rule as embedded.
+  // The dashboard tile (polled).
   [IPC.DASHBOARD_CONTAINERS]: async (ctx) => {
     const client = await ctx.ready()
     return fleetState(ctx).polls.get('dashboard-containers', async () => {

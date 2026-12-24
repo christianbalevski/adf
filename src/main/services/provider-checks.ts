@@ -12,10 +12,12 @@
  * nothing). An explicit Test click
  * calls test(cfg, true) directly. Requests time out after 5 s; a request
  * that gets no response is 'offline', one answered with an error 'failed'.
+ * A provider whose stored key is missing or unreadable is 'unconfigured'
+ * without a request, unless it works without a key.
  */
 
-import type { ProviderConfig } from '../../shared/types/ipc.types'
-import { isSubscriptionType } from '../../shared/constants/provider-catalog'
+import type { ProviderConfig, ProviderKeyStatus } from '../../shared/types/ipc.types'
+import { catalogEntryForProvider, isSubscriptionType } from '../../shared/constants/provider-catalog'
 
 /**
  * 'failed': the server answered with an error (bad key, unknown endpoint).
@@ -27,6 +29,8 @@ export type ProviderCheckResult = 'ok' | 'failed' | 'offline' | 'unconfigured'
 export interface ProviderChecksOptions {
   /** False when the owner turned automatic checks off (`providerChecksEnabled: false`). */
   isEnabled: () => boolean
+  /** Why a provider's stored key is not there; undefined when it is, or none is stored. */
+  keyStatus?: (cfg: ProviderConfig) => ProviderKeyStatus | undefined
 }
 
 export function providerTestCacheKey(cfg: ProviderConfig): string {
@@ -47,8 +51,14 @@ export class ProviderChecks {
 
   constructor(private readonly opts: ProviderChecksOptions) {}
 
+  /** Its settings say a key is stored, it is not there, and the provider is not one that runs without. */
+  private lacksStoredKey(cfg: ProviderConfig): boolean {
+    return !!this.opts.keyStatus?.(cfg) && !catalogEntryForProvider(cfg)?.keyOptional
+  }
+
   /** A check the host starts on its own: honours the opt-out (see file header). */
   async autoCheck(cfg: ProviderConfig): Promise<ProviderCheckResult | 'unchecked'> {
+    if (this.lacksStoredKey(cfg)) return 'unconfigured'
     // A subscription's check is its local sign-in state, no request: always run.
     if (!this.opts.isEnabled() && !isSubscriptionType(cfg.type)) {
       return this.cache.get(providerTestCacheKey(cfg)) ?? 'unchecked'
@@ -57,6 +67,8 @@ export class ProviderChecks {
   }
 
   async test(cfg: ProviderConfig, force = false): Promise<ProviderCheckResult> {
+    // Never cached: the key can come back (an unlocked keychain).
+    if (this.lacksStoredKey(cfg)) return 'unconfigured'
     const cacheKey = providerTestCacheKey(cfg)
     if (force) this.cache.delete(cacheKey)
     const cached = this.cache.get(cacheKey)

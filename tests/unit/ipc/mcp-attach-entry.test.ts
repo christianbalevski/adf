@@ -1,14 +1,14 @@
 /**
  * Characterization of the entry MCP_ATTACH_SERVER writes into
- * adf_config.mcp.servers[] (embedded ipc/index.ts, extracted under rule E1 into
- * mcpAttachEntry, which the daemon-mode handler calls too). E3: the oauth flag
+ * adf_config.mcp.servers[] (mcpAttachEntry in
+ * backend/daemon-mode/mcp/mcp-adapter-args.ts). E3: the oauth flag
  * reaches the .adf (it used to be dropped, so another runtime connected
  * without OAuth and got a 401). The renderer sends it unless a bearer or
  * header token is being saved (a dual-mode server given a pasted token uses
  * the token, as the TUI writes it).
  */
 import { describe, expect, it } from 'vitest'
-import { McpAttachArgs, mcpAttachEntry, validateMcpArgs } from '../../../src/main/ipc/mcp-adapter-args'
+import { McpAttachArgs, mcpAttachEntry, validateMcpArgs } from '../../../src/main/backend/daemon-mode/mcp/mcp-adapter-args'
 import { mcpAttachServerConfig } from '../../../src/renderer/components/mcp/McpCredentialPanel'
 import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
 

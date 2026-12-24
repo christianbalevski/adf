@@ -67,7 +67,7 @@ export function classifyRemote(addr: string | undefined | null): 'localhost' | '
  * Returns 'directory' when the sender's ADF directory is an ancestor (inclusive) of the recipient's,
  * or when they share the same directory; otherwise returns 'localhost'.
  *
- * - senderAdf === null (foreground/untracked) → 'localhost' (degraded mode).
+ * - senderAdf === null (untracked) → 'localhost' (degraded mode).
  * - Self-send (same path) → 'directory' (same dir counts as ancestor).
  */
 export function ancestorScope(senderAdf: string | null | undefined, recipientAdf: string): 'directory' | 'localhost' {

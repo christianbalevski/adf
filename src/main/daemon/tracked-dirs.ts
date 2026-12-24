@@ -1,6 +1,6 @@
 /**
  * Tracked agent folders over the daemon API — Studio's TRACKED_DIRS_* IPC
- * (ipc/index.ts) without the native dialog. The list lives in settings
+ * without the native dialog. The list lives in settings
  * `trackedDirectories` (string[]), exactly where Studio and the daemon boot
  * read it; tracking never touches the files themselves.
  */
@@ -513,8 +513,7 @@ export async function listTrackedDirs(runtime: RuntimeService, settings: Tracked
  * Track `input` now: validate, persist (settings.trackedDirectories), tell the
  * live daemon (`onChanged` → mesh tracked roots), then run the autostart pass
  * over it — review gate and all, exactly as at boot. `autostart: false`
- * (Studio, as embedded Studio tracks a folder) skips the pass: its agents
- * start at the next daemon start, as at Studio's.
+ * (Studio) skips the pass: its agents start at the next daemon start.
  */
 export async function trackDir(
   runtime: RuntimeService,

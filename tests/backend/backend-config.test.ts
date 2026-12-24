@@ -9,7 +9,7 @@ import {
   createBackendSettingsStore,
   defaultBackendConfig,
   normalizeBackendConfig,
-  persistDefaultBackend,
+  persistBackendConfig,
   readRemoteToken,
   resolveBootBackend,
   type SecretCodec,
@@ -46,19 +46,19 @@ function tempConfigPath(): string {
   return backendConfigPath(mkdtempSync(join(tmpdir(), 'adf-backend-config-')))
 }
 
-/** A studio-backend.json that says embedded explicitly (the default is Local daemon since 2026-10-16). */
-function embeddedConfigPath(): string {
+/** A studio-backend.json as Studio 0.8.x left it with `mode`. */
+function savedConfigPath(mode: 'local' | 'embedded' = 'local'): string {
   const path = tempConfigPath()
-  writeFileSync(path, JSON.stringify({ v: 1, mode: 'embedded' }))
+  writeFileSync(path, JSON.stringify({ v: 1, mode }))
   return path
 }
 
 describe('resolveBootBackend', () => {
-  it('boots the default, Local daemon, logs nothing and writes nothing when there is no file', () => {
+  it('resolves the defaults, logs nothing and writes nothing when there is no file', () => {
     const path = tempConfigPath()
     const { lines, log } = recordingLog()
     const boot = resolveBootBackend(path, {}, log)
-    expect(boot).toEqual({ mode: 'local', source: 'default', configPath: path, config: defaultBackendConfig(), writeBlocked: null, notices: [], dropped: [], fileProblem: null })
+    expect(boot).toEqual({ source: 'default', wasEmbedded: false, handoverPending: false, configPath: path, config: defaultBackendConfig(), writeBlocked: null, notices: [], dropped: [], fileProblem: null })
     expect(lines).toEqual([])
     expect(existsSync(path)).toBe(false)
   })
@@ -68,53 +68,45 @@ describe('resolveBootBackend', () => {
     expect(BACKEND_CONFIG_FILE).toBe('studio-backend.json')
   })
 
-  it('reads the mode from the file', () => {
+  it('reads the file', () => {
     const path = tempConfigPath()
-    writeFileSync(path, JSON.stringify({ v: 1, mode: 'local' }))
-    const { log } = recordingLog()
-    expect(resolveBootBackend(path, {}, log)).toMatchObject({ mode: 'local', source: 'file' })
+    writeFileSync(path, JSON.stringify({ v: 1, mode: 'local', keepDaemonRunning: true }))
+    expect(resolveBootBackend(path, {}, recordingLog().log)).toMatchObject({ source: 'file', wasEmbedded: false, config: { mode: 'local', keepDaemonRunning: true } })
   })
 
-  it('ADF_STUDIO_BACKEND=embedded overrides the file for recovery', () => {
-    const path = tempConfigPath()
-    writeFileSync(path, JSON.stringify({ v: 1, mode: 'remote', remote: { url: 'https://adf.example.com' } }))
+  it.each(['embedded', ' EMBEDDED ', 'local', 'remote', 'daemon'])('ADF_STUDIO_BACKEND=%s changes nothing, and is logged', (value) => {
+    const path = savedConfigPath()
     const { lines, log } = recordingLog()
-    const boot = resolveBootBackend(path, { ADF_STUDIO_BACKEND: 'embedded' }, log)
-    expect(boot).toMatchObject({ mode: 'embedded', source: 'env' })
-    expect(boot.config.mode).toBe('remote')
-    expect(lines.join('\n')).toContain('ADF_STUDIO_BACKEND')
-  })
-
-  it('ignores an unknown override value with a warning', () => {
-    const path = tempConfigPath()
-    const { lines, log } = recordingLog()
-    expect(resolveBootBackend(path, { ADF_STUDIO_BACKEND: 'daemon' }, log)).toMatchObject({ mode: 'local', source: 'default' })
-    expect(lines.some((l) => l.includes('Ignoring ADF_STUDIO_BACKEND'))).toBe(true)
+    expect(resolveBootBackend(path, { ADF_STUDIO_BACKEND: value }, log)).toEqual(resolveBootBackend(path, {}, recordingLog().log))
+    expect(lines).toEqual([expect.stringContaining('Ignoring ADF_STUDIO_BACKEND')])
   })
 
   it('falls back to the default and keeps a copy of a corrupt file', () => {
     const path = tempConfigPath()
     writeFileSync(path, '{ not json')
     const { lines, log } = recordingLog()
-    expect(resolveBootBackend(path, {}, log)).toMatchObject({ mode: 'local', source: 'file' })
+    expect(resolveBootBackend(path, {}, log)).toMatchObject({ source: 'file', config: defaultBackendConfig() })
     expect(readdirSync(join(path, '..')).some((n) => n.startsWith(`${BACKEND_CONFIG_FILE}.corrupt-`))).toBe(true)
-    expect(lines.some((l) => l.includes('could not be parsed') && l.includes('using the default, Local'))).toBe(true)
+    expect(lines.some((l) => l.includes('could not be parsed') && l.includes('using the defaults'))).toBe(true)
   })
 
   it('falls back to the default on an unknown mode', () => {
     const path = tempConfigPath()
     writeFileSync(path, JSON.stringify({ mode: 'hybrid' }))
     const { lines, log } = recordingLog()
-    expect(resolveBootBackend(path, {}, log).mode).toBe('local')
-    expect(lines.some((l) => l.includes('unknown mode') && l.includes('using the default, Local'))).toBe(true)
+    expect(resolveBootBackend(path, {}, log).config.mode).toBe('local')
+    expect(lines.some((l) => l.includes('unknown mode') && l.includes('using local'))).toBe(true)
   })
 
-  it('honours an explicit mode: embedded in the file', () => {
-    const path = embeddedConfigPath()
-    expect(resolveBootBackend(path, {}, recordingLog().log)).toMatchObject({ mode: 'embedded', source: 'file', config: { mode: 'embedded' }, fileProblem: null })
+  it('a file that says embedded (Studio 0.8.x) is read as local, marked, with the rest kept', () => {
+    const path = tempConfigPath()
+    writeFileSync(path, JSON.stringify({ v: 1, mode: 'embedded', keepDaemonRunning: true }))
+    const { lines, log } = recordingLog()
+    expect(resolveBootBackend(path, {}, log)).toMatchObject({ source: 'file', wasEmbedded: true, config: { mode: 'local', keepDaemonRunning: true }, fileProblem: null })
+    expect(lines.join('\n')).toContain('says embedded (an older Studio)')
   })
 
-  it('names the file problem for boot to ask about (W5-I review): corrupt, not an object, unknown mode, unreadable', () => {
+  it('names the file problem (W5-I review): corrupt, not an object, unknown mode, unreadable', () => {
     const at = (content: string) => { const path = tempConfigPath(); writeFileSync(path, content); return resolveBootBackend(path, {}, recordingLog().log).fileProblem }
     expect(at('{ not json')).toMatch(/could not be parsed and was moved to/)
     expect(at('[1]')).toBe('the file is not a JSON object')
@@ -126,33 +118,21 @@ describe('resolveBootBackend', () => {
   })
 })
 
-describe('persistDefaultBackend (owner decision 2026-10-16)', () => {
-  it('writes the resolved default at the first boot, so the next one reads an explicit choice', async () => {
+describe('persistBackendConfig', () => {
+  it('writes what the first launch resolved, so the next one reads a file', async () => {
     const path = tempConfigPath()
     const { lines, log } = recordingLog()
-    const boot = resolveBootBackend(path, {}, log)
-    expect(await persistDefaultBackend(boot, log)).toBe(true)
+    expect(await persistBackendConfig(resolveBootBackend(path, {}, log), 'first launch', log)).toBe(true)
     expect(JSON.parse(readFileSync(path, 'utf-8'))).toEqual({ v: 1, mode: 'local', keepDaemonRunning: false, remote: { url: null, token: null, allowInsecureHttp: false } })
-    expect(lines.join('\n')).toContain('this launch runs the default, local; saved it to')
-    const next = resolveBootBackend(path, {}, recordingLog().log)
-    expect(next).toMatchObject({ mode: 'local', source: 'file', notices: [] })
-    expect(await persistDefaultBackend(next, log)).toBe(false)
+    expect(lines.join('\n')).toContain('(first launch)')
+    expect(resolveBootBackend(path, {}, recordingLog().log)).toMatchObject({ source: 'file', notices: [] })
   })
 
-  it('leaves an explicit file as it is', async () => {
-    const path = embeddedConfigPath()
-    const before = readFileSync(path, 'utf-8')
-    expect(await persistDefaultBackend(resolveBootBackend(path, {}, recordingLog().log), recordingLog().log)).toBe(false)
-    expect(readFileSync(path, 'utf-8')).toBe(before)
-  })
-
-  it('writes nothing in a launch ADF_STUDIO_BACKEND overrides; the next launch without it resolves the default', async () => {
-    const path = tempConfigPath()
-    const boot = resolveBootBackend(path, { ADF_STUDIO_BACKEND: 'embedded' }, recordingLog().log)
-    expect(boot).toMatchObject({ mode: 'embedded', source: 'env', config: { mode: 'local' } })
-    expect(await persistDefaultBackend(boot, recordingLog().log)).toBe(false)
-    expect(existsSync(path)).toBe(false)
-    expect(resolveBootBackend(path, {}, recordingLog().log)).toMatchObject({ mode: 'local', source: 'default' })
+  it('rewrites a file that said embedded as local', async () => {
+    const path = savedConfigPath('embedded')
+    expect(await persistBackendConfig(resolveBootBackend(path, {}, recordingLog().log), 'was embedded', recordingLog().log)).toBe(true)
+    expect(JSON.parse(readFileSync(path, 'utf-8')).mode).toBe('local')
+    expect(resolveBootBackend(path, {}, recordingLog().log).wasEmbedded).toBe(false)
   })
 
   it('does not overwrite a file it could not read', async () => {
@@ -160,7 +140,7 @@ describe('persistDefaultBackend (owner decision 2026-10-16)', () => {
     mkdirSync(path)
     const boot = resolveBootBackend(path, {}, recordingLog().log)
     expect(boot.writeBlocked).toBeTruthy()
-    expect(await persistDefaultBackend(boot, recordingLog().log)).toBe(false)
+    expect(await persistBackendConfig(boot, 'test', recordingLog().log)).toBe(false)
   })
 
   it('says so when the write fails', async () => {
@@ -169,8 +149,8 @@ describe('persistDefaultBackend (owner decision 2026-10-16)', () => {
     writeFileSync(blocker, '')
     const { lines, log } = recordingLog()
     const boot = resolveBootBackend(backendConfigPath(blocker), {}, log)
-    expect(await persistDefaultBackend(boot, log)).toBe(false)
-    expect(lines.join('\n')).toContain('Could not save the default backend')
+    expect(await persistBackendConfig(boot, 'first launch', log)).toBe(false)
+    expect(lines.join('\n')).toContain('Could not write')
   })
 })
 
@@ -188,48 +168,12 @@ describe('normalizeBackendConfig', () => {
 
 describe('Settings → Connections store', () => {
   function store(opts: { codec?: SecretCodec; path?: string } = {}) {
-    const path = opts.path ?? embeddedConfigPath()
+    const path = opts.path ?? savedConfigPath()
     const rec = recordingLog()
     const boot = resolveBootBackend(path, {}, rec.log)
     const s = createBackendSettingsStore({ boot, codec: opts.codec ?? fakeCodec(), log: rec.log })
     return { path, s, lines: rec.lines }
   }
-
-  it('persists the mode so the next launch boots with it', async () => {
-    const { path, s } = store()
-    const result = await s.set({ mode: 'local' })
-    expect(result.ok).toBe(true)
-    expect(JSON.parse(readFileSync(path, 'utf-8')).mode).toBe('local')
-    expect(resolveBootBackend(path, {}, recordingLog().log)).toMatchObject({ mode: 'local', source: 'file' })
-  })
-
-  it('a mode chosen is saved for the next launch: no dialog, no restart (multi-runtime.md §7.2)', async () => {
-    const { path, s } = store()
-    // The page's "Next launch: <name>." with Restart says it; no notice.
-    expect(await s.set({ mode: 'local' })).toMatchObject({ ok: true, notices: [] })
-    expect(resolveBootBackend(path, {}, recordingLog().log).mode).toBe('local')
-    // The mode this launch runs, chosen again: saved, nothing to apply.
-    expect(await s.set({ mode: 'embedded' })).toMatchObject({ ok: true, notices: ['Saved.'] })
-    expect(JSON.parse(readFileSync(path, 'utf-8'))).toEqual({ v: 1, mode: 'embedded', keepDaemonRunning: false, remote: { url: null, token: null, allowInsecureHttp: false } })
-    // Unchanged: nothing written, nothing said.
-    expect(await s.set({ mode: 'embedded' })).toMatchObject({ ok: true, notices: [] })
-  })
-
-  it('there is no remote mode to choose (§7.1)', async () => {
-    const { path, s } = store()
-    await s.set({ remoteUrl: 'https://adf.example.com', remoteToken: TOKEN })
-    expect(await s.set({ mode: 'remote' as 'local' })).toEqual({ ok: false, code: 'invalid_mode', error: 'Remote mode is gone; use Add in Settings → Connections.' })
-    expect(resolveBootBackend(path, {}, recordingLog().log).config.mode).toBe('embedded')
-  })
-
-  it('always allows going back to embedded', async () => {
-    const path = tempConfigPath()
-    writeFileSync(path, JSON.stringify({ v: 1, mode: 'local' }))
-    const { s } = store({ path })
-    const result = await s.set({ mode: 'embedded' })
-    expect(result.ok && result.view.configured.mode).toBe('embedded')
-    expect(resolveBootBackend(path, {}, recordingLog().log).mode).toBe('embedded')
-  })
 
   it('persists keepDaemonRunning', async () => {
     const { path, s } = store()
@@ -271,7 +215,7 @@ describe('Settings → Connections store', () => {
     const { path, s } = store({ codec: fakeCodec(false) })
     const result = await s.set({ remoteUrl: 'https://adf.example.com', remoteToken: TOKEN })
     expect(result).toMatchObject({ ok: false, code: 'encryption_unavailable' })
-    expect(readFileSync(path, 'utf-8')).toBe(JSON.stringify({ v: 1, mode: 'embedded' }))
+    expect(readFileSync(path, 'utf-8')).toBe(JSON.stringify({ v: 1, mode: 'local' }))
   })
 
   it('refuses a token without a URL and a token with spaces', async () => {
@@ -345,7 +289,7 @@ describe('review fixes', () => {
     writeFileSync(path, JSON.stringify({ v: 1, mode: 'remote', remote: { url: 'http://192.168.1.5:7385', token: 'safe:abc' } }))
     const { lines, log } = recordingLog()
     const boot = resolveBootBackend(path, {}, log)
-    expect(boot.mode).toBe('local')
+    expect(boot.config.mode).toBe('remote')
     // Kept (Settings shows it, a save keeps it), never used.
     expect(boot.config.remote).toEqual({ url: 'http://192.168.1.5:7385', token: 'safe:abc', allowInsecureHttp: false })
     expect(readRemoteToken(boot.config, fakeCodec())).toBeNull()
@@ -354,15 +298,7 @@ describe('review fixes', () => {
     // W0-E follow-up: the refusal is visible in Settings → Connections; the slot's runtime fails with it.
     const view = createBackendSettingsStore({ boot, codec: fakeCodec(), log: recordingLog().log }).get()
     expect(view.remoteUrlProblem).toMatch(/not confirmed/)
-    expect(view.configured).toMatchObject({ mode: 'local', remoteUrl: 'http://192.168.1.5:7385', remoteTokenSaved: true, allowInsecureHttp: false })
-  })
-
-  it('ADF_STUDIO_BACKEND=remote is read as local, logged', () => {
-    const path = tempConfigPath()
-    writeFileSync(path, JSON.stringify({ v: 1, mode: 'local' }))
-    const { lines, log } = recordingLog()
-    expect(resolveBootBackend(path, { ADF_STUDIO_BACKEND: 'remote' }, log)).toMatchObject({ mode: 'local', source: 'env' })
-    expect(lines.some((l) => l.includes('ADF_STUDIO_BACKEND=remote is read as local'))).toBe(true)
+    expect(view.configured).toMatchObject({ remoteUrl: 'http://192.168.1.5:7385', remoteTokenSaved: true, allowInsecureHttp: false })
   })
 
   it('an unrelated save keeps the unconfirmed URL and the mode in the file', async () => {
@@ -378,7 +314,6 @@ describe('review fixes', () => {
     const path = tempConfigPath()
     writeFileSync(path, JSON.stringify({ v: 1, mode: 'local', remote: { url: 'ftp://adf.example.com' } }))
     const boot = resolveBootBackend(path, {}, recordingLog().log)
-    expect(boot.mode).toBe('local')
     const s = createBackendSettingsStore({ boot, codec: fakeCodec(), log: recordingLog().log })
     expect(s.get().active.notices.join(' ')).toMatch(/ignored the remote daemon URL/)
     const first = await s.set({ keepDaemonRunning: true })
@@ -400,15 +335,9 @@ describe('review fixes', () => {
     expect(again.ok && again.config.remote.allowInsecureHttp).toBe(true)
   })
 
-  it('never saves remote mode, whatever is saved (multi-runtime.md §7.1)', () => {
-    const ready: StudioBackendConfig = { ...defaultBackendConfig(), remote: { url: 'https://adf.example.com', token: 'safe:abc', allowInsecureHttp: false } }
-    expect(applyBackendPatch(ready, { mode: 'remote' as 'local' }, opts)).toMatchObject({ ok: false, code: 'invalid_mode' })
-  })
-
   it('does not block unrelated saves on a stored unconfirmed URL', () => {
     const current: StudioBackendConfig = { ...defaultBackendConfig(), mode: 'local', remote: { url: 'http://192.168.1.5:7385', token: null, allowInsecureHttp: false } }
     expect(applyBackendPatch(current, { keepDaemonRunning: true }, opts).ok).toBe(true)
-    expect(applyBackendPatch(current, { mode: 'embedded' }, opts).ok).toBe(true)
     expect(applyBackendPatch(current, { remoteUrl: 'http://192.168.1.5:7385' }, opts)).toMatchObject({ ok: false, code: 'insecure_url_unconfirmed' })
   })
 
@@ -417,23 +346,17 @@ describe('review fixes', () => {
     mkdirSync(path) // a directory where the file should be: readFileSync fails with EISDIR
     const { lines, log } = recordingLog()
     const boot = resolveBootBackend(path, {}, log)
-    expect(boot).toMatchObject({ mode: 'local', source: 'file' })
+    expect(boot).toMatchObject({ source: 'file' })
     expect(boot.writeBlocked).toContain('could not be read')
     expect(lines.some((l) => l.includes('could not be read'))).toBe(true)
     const s = createBackendSettingsStore({ boot, codec, log })
     expect(await s.set({ keepDaemonRunning: true })).toMatchObject({ ok: false, code: 'file_unreadable' })
   })
 
-  it('accepts the override in any case', () => {
-    const path = tempConfigPath()
-    writeFileSync(path, JSON.stringify({ mode: 'local' }))
-    expect(resolveBootBackend(path, { ADF_STUDIO_BACKEND: ' EMBEDDED ' }, recordingLog().log)).toMatchObject({ mode: 'embedded', source: 'env' })
-  })
-
   it('parses a file with a UTF-8 BOM', () => {
     const path = tempConfigPath()
     writeFileSync(path, '﻿' + JSON.stringify({ mode: 'local' }))
-    expect(resolveBootBackend(path, {}, recordingLog().log)).toMatchObject({ mode: 'local', source: 'file' })
+    expect(resolveBootBackend(path, {}, recordingLog().log)).toMatchObject({ source: 'file', fileProblem: null })
   })
 
   it('rejects wrongly typed patch fields instead of throwing', () => {
@@ -441,7 +364,6 @@ describe('review fixes', () => {
     expect(applyBackendPatch(current, { remoteUrl: 5 } as never, opts)).toMatchObject({ ok: false, code: 'invalid_url' })
     expect(applyBackendPatch(current, { remoteToken: 5 } as never, opts)).toMatchObject({ ok: false, code: 'invalid_token' })
     expect(applyBackendPatch(current, { keepDaemonRunning: 'yes' } as never, opts)).toMatchObject({ ok: false, code: 'invalid_patch' })
-    expect(applyBackendPatch(current, { mode: 1 } as never, opts)).toMatchObject({ ok: false, code: 'invalid_mode' })
   })
 
   it('reports why encryption is unavailable', async () => {

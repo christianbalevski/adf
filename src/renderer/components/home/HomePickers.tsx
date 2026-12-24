@@ -11,6 +11,7 @@ import { catalogEntryForProvider } from '../../../shared/constants/provider-cata
 import { BrandMark } from '../common/BrandMark'
 import { Tooltip } from '../common/Tooltip'
 import { providerDotClass, providerStatusLabel } from '../providers/provider-status'
+import { keyProblem, shownStatus } from '../providers/provider-ready'
 import { useHomeProviders } from './HomeProviders'
 
 /* ------------------------------------------------------------------------ */
@@ -258,7 +259,7 @@ export function ProviderPickerChip({ runtime }: { runtime: RuntimeId }) {
 
   const entry = catalogEntryForProvider(selected)
   const label = selected.name || entry?.label || selected.type
-  const st = status[selected.id]
+  const st = shownStatus(selected, status[selected.id])
   const model = homeModelId ?? selected.defaultModel ?? null
 
   return (
@@ -290,6 +291,8 @@ export function ProviderPickerChip({ runtime }: { runtime: RuntimeId }) {
           const name = p.name || e?.label || p.type
           const isSelected = p.id === selectedId
           const expanded = p.id === expandedId
+          const shown = shownStatus(p, status[p.id])
+          const problem = keyProblem(p, status[p.id])
           const current = isSelected ? homeModelId ?? p.defaultModel ?? null : null
           return (
             <div key={p.id}>
@@ -306,7 +309,8 @@ export function ProviderPickerChip({ runtime }: { runtime: RuntimeId }) {
                   <span className="min-w-0 flex-1 truncate text-[11px] text-[var(--adf-ui-text-muted)]">· {current}</span>
                 )}
                 {!(isSelected && !expanded && current) && <span className="flex-1" />}
-                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${providerDotClass(status[p.id])}`} aria-hidden />
+                {problem && <span className="shrink-0 text-[11px] text-[var(--adf-ui-warning)]">{providerStatusLabel(shown)}</span>}
+                <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${providerDotClass(shown)}`} aria-hidden />
                 <span className={`transition-transform ${expanded ? '' : 'rotate-180'}`}><Caret /></span>
               </button>
               {expanded && (

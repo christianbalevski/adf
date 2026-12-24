@@ -193,8 +193,8 @@ describe('Studio save → loop fan-out', () => {
 })
 
 /**
- * The host fan-out is what reaches Studio: main's IPC layer turns
- * `onConfigChanged` into the DOC_AGENT_CONFIG_CHANGED push that refreshes the
+ * The host fan-out is what reaches Studio: `onConfigChanged` becomes the
+ * DOC_AGENT_CONFIG_CHANGED push (over the daemon) that refreshes the
  * renderer's agent store (loop tab strip, config panel's Loops section).
  *
  * A loop the AGENT creates must fire it. Before this, only sys_update_config

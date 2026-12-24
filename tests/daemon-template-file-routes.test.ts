@@ -105,7 +105,7 @@ describe('PUT /templates/:id/files/raw (W3-A)', () => {
 
   it('refuses what the Studio picker refuses, an unknown template, a missing name and JSON bodies', async () => {
     const { server } = makeDaemon()
-    // Without the owner identity too, as embedded Studio (W5-D2).
+    // Without the owner identity too (W5-D2).
     expect((await putRaw(server, '/templates/standard/files/raw?name=a.txt', Buffer.from('x'))).status).toBe(200)
     await call(server, 'POST', '/identity/create', {})
     await call(server, 'POST', '/templates', { name: 'Refusals' })

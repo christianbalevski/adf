@@ -106,13 +106,12 @@ browser limitations and authentication.
 
 ## Studio and the CLI
 
-ADF Studio in **Local** mode and the CLI are clients of
-the same daemon. They share settings, owner identity and agents on this
-computer and can run side by side.
+ADF Studio and the CLI are clients of the same daemon. They share settings,
+owner identity and agents on this computer and can run side by side.
 
-With **Inside Studio (legacy)**, Studio runs agents in its own process.
-`adf` refuses to start a daemon while that Studio runs on the same settings.
-Switch Studio to Local mode or quit it first. See
+An older Studio (0.7.x, or 0.8.x set to Inside Studio) runs agents in its own
+process. `adf` refuses to start a daemon while it runs on the same settings:
+update Studio or quit it first. See
 [Studio backend](../guides/studio-backend.md) and
 [Studio at the same time](troubleshooting.md#studio-at-the-same-time).
 

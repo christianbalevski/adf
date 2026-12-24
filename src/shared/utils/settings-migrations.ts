@@ -1,9 +1,8 @@
 import { repairPolicy, validatePolicy } from './compute-policy'
 /**
- * Settings store migrations, shared by SettingsService (Studio) and
- * FileSettingsStore (daemon). Electron-free — pure functions over the
- * plain settings object, so BOTH processes apply identical backfills and
- * a store loaded by the daemon can never keep stale values (e.g. a
+ * Settings store migrations (FileSettingsStore; Studio's client settings run
+ * the ones for their keys). Electron-free — pure functions over the plain
+ * settings object, so a loaded store can never keep stale values (e.g. a
  * pre-existing partial compute.containerPackages missing VNC packages).
  *
  * Each migration mutates `data` in place and reports which top-level keys
@@ -60,7 +59,7 @@ export function applySettingsMigrations(data: Record<string, unknown>): Settings
 
 /**
  * The migrations of client keys (§4.1 of docs/design/daemon-backend.md) only.
- * In daemon mode Studio runs these on studio-client-settings.json, the one
+ * Studio runs these on studio-client-settings.json, the one
  * file that holds client keys; the daemon's file never sees them. Same
  * contract as applySettingsMigrations.
  */

@@ -1,14 +1,14 @@
 import { existsSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import { IPC } from '../../src/shared/constants/ipc-channels'
-import { embeddedBackend, type ParityBackend } from './harness/backend'
+import type { ParityBackend } from './harness/backend'
 import { DAEMON_BUNDLE, daemonBackend } from './harness/daemon-backend'
 import { runScenario, type ParityScenario } from './harness/scenario'
 
 /**
  * Kill is guaranteed: what the owner does while a Kill runs cannot bring an
- * agent back. Both races run against embedded Studio and Studio on the
- * daemon (when out/main/daemon.js is built). No recording: the assertions
+ * agent back. Both races run on the local and the
+ * remote daemon (when out/main/daemon.js is built). No recording: the assertions
  * are on what the runtime answers once the Kill is done.
  */
 
@@ -65,15 +65,14 @@ function startDuringKill(seen: { start?: Start; status?: Status }): ParityScenar
   }
 }
 
-const backends: Array<[string, ParityBackend, boolean]> = [
-  ['embedded', embeddedBackend, true],
-  ['daemon', daemonBackend(), existsSync(DAEMON_BUNDLE)],
+const backends: Array<[string, ParityBackend]> = [
+  ['local', daemonBackend()],
   // The reported case: Studio on a remote runtime.
-  ['remote', daemonBackend({ remote: true }), existsSync(DAEMON_BUNDLE)],
+  ['remote', daemonBackend({ remote: true })],
 ]
 
-for (const [name, backend, available] of backends) {
-  describe.skipIf(!available)(`Kill races: ${name}`, () => {
+for (const [name, backend] of backends) {
+  describe.skipIf(!existsSync(DAEMON_BUNDLE))(`Kill races: ${name}`, () => {
     it('a background agent opened while the Kill runs does not survive it', async () => {
       const seen: { status?: Status; background?: Background; reattach?: Start | null } = {}
       await runScenario(foregroundDuringKill(seen), backend, { tolerant: true })

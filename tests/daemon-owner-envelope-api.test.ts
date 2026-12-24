@@ -28,17 +28,17 @@ import { MockLLMProvider } from '../src/main/runtime/headless'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
 import { readAttestations, readEnvelopeStatus } from '../src/main/services/envelope-actions'
 import { identityDrafts } from '../src/main/services/identity-drafts'
-import { SettingsService } from '../src/main/services/settings.service'
+import { LegacyStudioSettings } from './helpers/legacy-studio-settings'
 
 let root: string
-let settings: SettingsService
+let settings: LegacyStudioSettings
 const cleanups: Array<() => Promise<unknown> | unknown> = []
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'adf-daemon-owner-env-'))
   h.userDataDir = join(root, 'userData')
   mkdirSync(h.userDataDir, { recursive: true })
-  settings = new SettingsService()
+  settings = new LegacyStudioSettings()
   settings.getOwnerIdentity().ensureIdentity()
   const svc = settings.getOwnerIdentity()
   setWorkspaceIdentityHooks({ ensureIdentity: (ws) => { svc.ensureWorkspaceIdentity(ws) }, unlockEnvelopes: (ws) => svc.unlockWorkspaceEnvelopes(ws) })

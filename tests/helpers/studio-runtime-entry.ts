@@ -29,7 +29,7 @@ export function fakeKeychain() {
   return { store, backend, shared }
 }
 
-/** The slice of Studio's SettingsService the entry is built from. */
+/** The slice of Studio's settings the entry is built from. */
 export interface StudioRuntimeSource {
   get(key: string): unknown
   getSecret(key: string): string | null

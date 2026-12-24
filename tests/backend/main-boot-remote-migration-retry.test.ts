@@ -24,16 +24,16 @@ vi.mock('../../src/main/utils/atomic-json', async (importOriginal) => {
     },
   }
 })
-vi.mock('../../src/main/ipc/index', async () => {
+vi.mock('../../src/main/runtime/runtime-service', async () => {
   const { h } = await import('./main-boot-harness')
-  h.calls.push('load ipc/index')
+  h.calls.push('load runtime-service')
   return {}
 })
 vi.mock('../../src/main/services/podman.service', async () => {
   const { h } = await import('./main-boot-harness')
   return { PodmanService: class { constructor() { h.calls.push('new PodmanService') } } }
 })
-vi.mock('../../src/main/ipc/orbital-cache', () => ({ registerOrbitalCacheHandlers: () => {} }))
+vi.mock('../../src/main/backend/orbital-cache', () => ({ registerOrbitalCacheHandlers: () => {} }))
 vi.mock('../../src/main/backend/edit-recovery', () => ({ registerEditRecoveryHandlers: () => {} }))
 vi.mock('../../src/main/utils/main-log-file', () => ({ installMainLogFile: () => null }))
 vi.mock('../../src/main/utils/stall-monitor', () => ({ startStallMonitor: () => null, stopStallMonitor: () => {} }))
@@ -43,7 +43,6 @@ vi.mock('../../src/main/services/app-updater.service', async () => {
   return { initAppUpdater: () => { h.calls.push('initAppUpdater') } }
 })
 vi.mock('../../src/main/services/spellcheck-dictionaries.service', () => ({ initSpellcheckDictionaries: () => {} }))
-vi.mock('../../src/main/runtime/sandbox-host', () => ({ shutdownSandboxHosts: () => {} }))
 vi.mock('../../src/main/backend/daemon-mode/connectors', () => ({
   localDaemonConnector: () => Object.assign(() => new Promise(() => {}), { logFile: null }),
   remoteDaemonConnector: () => Object.assign(() => new Promise(() => {}), { logFile: null }),
@@ -63,7 +62,6 @@ import { bootMain, h } from './main-boot-harness'
 h.state.userData = mkdtempSync(join(tmpdir(), 'adf-main-boot-'))
 process.env.ADF_USER_DATA_DIR = h.state.userData
 process.env.ADF_KEYCHAIN = '0'
-delete process.env.ADF_STUDIO_BACKEND
 delete process.env.ADF_INSTANCE
 const AGENT_2 = '0d9e8f7a-6b5c-4d3e-9f21-0a9b8c7d6e5f'
 const BACKEND = JSON.stringify({ v: 1, mode: 'remote', keepDaemonRunning: false, remote: { url: null, token: null, allowInsecureHttp: false, name: 'host-1' } })

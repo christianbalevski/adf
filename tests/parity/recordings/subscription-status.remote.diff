@@ -1,0 +1,40 @@
+--- local
++++ remote
+@@ line 154 @@
+          -
+            type: "separator"
+          -
+-           enabled: true
++           enabled: false
+            label: "Open Daemon Log"
+          -
+            enabled: false
+-           label: "ADF daemon: connecting…"
++           label: "ADF daemon: Connecting to the remote ADF daemon at http://127.0.0.1:<REMOTE_PROXY_PORT>…"
+  #2 Menu.setApplicationMenu:
+    -
+      -
+  …
+          -
+            type: "separator"
+          -
+-           enabled: true
++           enabled: false
+            label: "Open Daemon Log"
+  
+  ## llm requests (0)
+  …
+  
+  ## state: leases/clients/<pid:this-process>.json
+  clients/<pid:this-process>.json:
+-   controlUrl: "http://127.0.0.1:<DAEMON_PORT>"
++   controlUrl: "http://127.0.0.1:<REMOTE_PROXY_PORT>"
+    endpoint: "<lease-endpoint:studio-client>"
+    hostname: "<hostname>"
+    kind: "studio-client"
+    machineId: "<machine-id>"
+-   mode: "local"
++   mode: "remote"
+    pid: "<pid:this-process>"
+    runtimeId: "<lease-runtime-id:studio-client>"
+    settingsPath: "<ROOT>/user-data/adf-settings.json"

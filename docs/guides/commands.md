@@ -52,7 +52,7 @@ Only a standalone `!authorize` token grants authority. It can appear anywhere in
 
 Each invocation has an ephemeral sandbox that is destroyed when the command finishes, including its retained closures, timers and module state. The owner grants authority to the code as it exists at that moment. A locked registration prevents changes to the command definition; it does not prevent edits to its lambda file.
 
-Embedded Studio, the TUI, and the local or remote daemon support commands. A paired remote device may send `authorize: true` to `POST /agents/:id/commands/:name/run`, using its authenticated device token. Ordinary chat, channel messages and agent tool calls cannot grant this per-invocation authority.
+Studio and the terminal app support commands, on the local or a remote daemon. A paired remote device may send `authorize: true` to `POST /agents/:id/commands/:name/run`, using its authenticated device token. Ordinary chat, channel messages and agent tool calls cannot grant this per-invocation authority.
 
 ## Terminal app
 

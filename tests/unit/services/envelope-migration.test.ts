@@ -16,7 +16,7 @@ vi.mock('electron', () => ({
   dialog: {}
 }))
 
-import { SettingsService } from '../../../src/main/services/settings.service'
+import { LegacyStudioSettings } from '../../helpers/legacy-studio-settings'
 import { describeEnvelopeSweep } from '../../../src/main/services/owner-identity.service'
 import { AgentLeaseRegistry, openHereOrLeasedElsewhere } from '../../../src/main/runtime/agent-lease'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
@@ -29,8 +29,8 @@ import { writeV2Adf, writeV31Adf } from '../../helpers/old-schema-adf'
 let rootDir: string
 let trackedDir: string
 
-function makeSettings(): SettingsService {
-  const settings = new SettingsService()
+function makeSettings(): LegacyStudioSettings {
+  const settings = new LegacyStudioSettings()
   settings.set('trackedDirectories', [trackedDir])
   settings.getOwnerIdentity().ensureIdentity()
   return settings
@@ -267,7 +267,7 @@ describe('sweepEnvelopeMigration: files another runtime runs (W5-G)', () => {
   })
 
   it('does nothing without an owner identity (no envelope recipients)', async () => {
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     settings.set('trackedDirectories', [trackedDir])
     const ws = AdfWorkspace.create(join(trackedDir, 'agent-1.adf'), { name: 'agent-1' })
     settings.set('reviewedAgents', { [ws.getAgentConfig().id]: 'accepted' })
@@ -313,7 +313,7 @@ describe('sweepEnvelopeMigration never migrates (W5-H)', () => {
     const log = vi.spyOn(console, 'log')
     const provisioned: string[] = []
 
-    // Embedded's recipe (ensureWorkspaceIdentity) and the daemon's (`provision`) alike.
+    // The default recipe (ensureWorkspaceIdentity) and a caller's own (`provision`, as the daemon passes) alike.
     for (const provision of [undefined, (w: AdfWorkspace, busy: { busyTimeoutMs: number }) => {
       provisioned.push(w.getFilePath())
       return svc.ensureWorkspaceIdentity(w, busy)
@@ -360,7 +360,7 @@ describe('sweepEnvelopeMigration read-only peek (W5-H review)', () => {
   })
 })
 
-describe('the sweep skip rule (openHereOrLeasedElsewhere, both modes)', () => {
+describe('the sweep skip rule (openHereOrLeasedElsewhere)', () => {
   it('skips a file open here, one this process holds the lease of, and one another live runtime leases; not the others', async () => {
     const leases = new AgentLeaseRegistry({ dir: join(rootDir, 'leases'), kind: 'daemon', settingsPath: join(rootDir, 's.json'), sweepDeadEntries: false })
     const other = new AgentLeaseRegistry({ dir: join(rootDir, 'leases'), kind: 'studio-embedded', settingsPath: join(rootDir, 'o.json'), sweepDeadEntries: false })
@@ -542,7 +542,7 @@ describe('review gating (mintKeys) + claimWorkspace (spec D11)', () => {
     const recipientUserData = h.userDataDir
     h.userDataDir = join(rootDir, 'userDataSender')
     mkdirSync(h.userDataDir, { recursive: true })
-    const sender = new SettingsService()
+    const sender = new LegacyStudioSettings()
     sender.getOwnerIdentity().ensureIdentity()
     const senderWs = AdfWorkspace.create(filePath, { name: 'gift' })
     let foreignDid: string
@@ -592,7 +592,7 @@ describe('review gating (mintKeys) + claimWorkspace (spec D11)', () => {
     const recipientUserData = h.userDataDir
     h.userDataDir = join(rootDir, 'userDataSenderPw')
     mkdirSync(h.userDataDir, { recursive: true })
-    const sender = new SettingsService()
+    const sender = new LegacyStudioSettings()
     sender.getOwnerIdentity().ensureIdentity()
     const senderWs = AdfWorkspace.create(filePath, { name: 'gift-pw' })
     try {
@@ -636,7 +636,7 @@ describe('review gating (mintKeys) + claimWorkspace (spec D11)', () => {
     const recipientUserData = h.userDataDir
     h.userDataDir = join(rootDir, 'userDataSenderEmpty')
     mkdirSync(h.userDataDir, { recursive: true })
-    const sender = new SettingsService()
+    const sender = new LegacyStudioSettings()
     sender.getOwnerIdentity().ensureIdentity()
     const senderWs = AdfWorkspace.create(filePath, { name: 'gift-empty' })
     try {
@@ -666,7 +666,7 @@ describe('review gating (mintKeys) + claimWorkspace (spec D11)', () => {
     const recipientUserData = h.userDataDir
     h.userDataDir = join(rootDir, 'userDataSenderPre')
     mkdirSync(h.userDataDir, { recursive: true })
-    const sender = new SettingsService()
+    const sender = new LegacyStudioSettings()
     sender.getOwnerIdentity().ensureIdentity()
     const senderWs = AdfWorkspace.create(filePath, { name: 'preclaimed' })
     try {
@@ -737,7 +737,7 @@ describe('cross-machine recovery (spec D10 owner slot)', () => {
     const mnemonic = settings.getSecret('ownerMnemonic')!
     h.userDataDir = join(rootDir, 'userDataB')
     mkdirSync(h.userDataDir, { recursive: true })
-    const settingsB = new SettingsService()
+    const settingsB = new LegacyStudioSettings()
     const svcB = settingsB.getOwnerIdentity()
     svcB.ensureIdentity() // fresh mint: own runtime keys, throwaway owner
     svcB.importMnemonic(mnemonic) // adopt machine A's owner; runtime keys kept

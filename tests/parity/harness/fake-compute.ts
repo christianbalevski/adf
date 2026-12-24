@@ -4,8 +4,7 @@ import { EventEmitter } from 'node:events'
  * Container compute for the parity harness: a machine without Podman.
  *
  * Safety, not convenience: the real PodmanService's shutdown path
- * (`stopAll`, reached from Studio's cleanupAllProcesses and the daemon's
- * stop) stops EVERY running adf-* container on the machine, including the
+ * (`stopAll`, reached from the daemon's stop) stops EVERY running adf-* container on the machine, including the
  * owner's. So the harness never constructs it: `FakePodmanService` replaces
  * the class. The second fence, refusing any podman/wsl spawn, is fence.cjs.
  *
@@ -24,7 +23,7 @@ export function createComputeLog(): ComputeLog {
 
 const NOT_INSTALLED = 'Podman not found on this system.'
 
-/** The members Studio main and the background manager call, answered as a Podman-less machine does. */
+/** The PodmanService members a runtime calls, answered as a Podman-less machine does. */
 export function createFakePodmanServiceClass(log: ComputeLog): new () => EventEmitter {
   return class FakePodmanService extends EventEmitter {
     constructor() {

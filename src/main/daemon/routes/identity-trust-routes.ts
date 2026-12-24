@@ -6,12 +6,13 @@
 //
 // Both are explicit owner actions (`adf identity trust-daemon`,
 // `adf identity untrust-daemon`), never automatic. Local callers only, and
-// always with this run's local proof, as owner import: a trusted key lets
-// ADF Studio wrap every agent's credentials to the daemon's key file. Trust
-// is refused when the daemon reads the OS keychain and without the owner key.
+// always with this run's local proof, as owner import: a trusted key gets a
+// credentials slot on the agents opened with the owner key. Trust is refused
+// when the daemon reads the OS keychain and without the owner key. What it
+// changes and what not: DaemonIdentity.trustDaemon.
 // The grant is an entry in the settings file (`trustedDaemonEncKeys`), not a
 // signed statement. Loaded agents get (or lose) their slot at once; other
-// agents when this daemon or Studio next opens them. Untrust also rotates the
+// agents when this daemon next opens them. Untrust also rotates the
 // daemon's key (the old one is no longer used) and sweeps the tracked
 // folders in the background for slots of the revoked key.
 
@@ -29,8 +30,10 @@ const PROOF_REFUSAL = 'Trusting or revoking this daemon\'s key needs this machin
 /** What trusting means, for the confirm (CLI) and the refusal without it. */
 export const TRUST_DAEMON_CONSEQUENCE =
   'Trusting this daemon adds its key (the runtime-enc-key file next to the daemon settings) to trustedDaemonEncKeys. ' +
-  'ADF Studio then wraps every agent\'s credentials to that key, so anyone who can read that file, or write the settings file, can unlock them ' +
-  'without the owner passphrase. The grant is an entry in the settings file, not a signed statement. Revoke it with adf identity untrust-daemon.'
+  'Each agent this daemon opens with the owner key then gets a credentials slot for that key, so anyone who can read that file can unlock them ' +
+  'without the owner passphrase. An agent this daemon never opened with the owner key stays locked. ' +
+  'An older ADF Studio (0.8.x) on the same settings file wraps every agent it opens to the keys listed there, so for it anyone who can write that file can add a key. ' +
+  'The grant is an entry in the settings file, not a signed statement. Revoke it with adf identity untrust-daemon.'
 
 export function registerIdentityTrustRoutes(server: FastifyInstance, ctx: DaemonRouteContext): void {
   const applyToLoaded = (): number => {

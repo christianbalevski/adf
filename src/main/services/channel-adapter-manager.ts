@@ -464,31 +464,6 @@ export class ChannelAdapterManager extends EventEmitter {
   }
 
   /**
-   * Get the state of a specific adapter.
-   */
-  getState(type: string): AdapterState | null {
-    const managed = this.adapters.get(type)
-    if (!managed) return null
-    this.syncConnected(managed)
-    return {
-      type: managed.type,
-      status: managed.status,
-      error: managed.error,
-      connectedAt: managed.connectedAt,
-      restartCount: managed.restartCount,
-      logs: [...managed.logs],
-      ...pairingOf(managed.adapter)
-    }
-  }
-
-  /**
-   * Get logs for a specific adapter.
-   */
-  getLogs(type: string): AdapterLogEntry[] {
-    return [...(this.adapters.get(type)?.logs ?? [])]
-  }
-
-  /**
    * Restart a specific adapter.
    */
   async restart(type: string): Promise<boolean> {

@@ -18,7 +18,7 @@ vi.mock('electron', () => ({
 import { AdfWorkspace } from '../../src/main/adf/adf-workspace'
 import { AgentRuntimeBuilder } from '../../src/main/runtime/agent-runtime-builder'
 import { MockLLMProvider } from '../../src/main/runtime/headless/mock-provider'
-import { SettingsService } from '../../src/main/services/settings.service'
+import { LegacyStudioSettings } from '../helpers/legacy-studio-settings'
 import { getTokenCounterService } from '../../src/main/services/token-counter.service'
 
 /**
@@ -111,7 +111,7 @@ describe.skipIf(!RUN)('boot bench', () => {
   it('sweeps 20 already provisioned agents', async () => {
     const tracked = join(root, 'tracked')
     mkdirSync(tracked)
-    const settings = new SettingsService()
+    const settings = new LegacyStudioSettings()
     settings.set('trackedDirectories', [tracked])
     const owner = settings.getOwnerIdentity()
     owner.ensureIdentity()

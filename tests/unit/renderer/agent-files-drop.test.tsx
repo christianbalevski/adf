@@ -38,7 +38,7 @@ beforeEach(() => {
   ws = AdfWorkspace.create(join(dir, 'fixture.adf'), { name: 'drop-fixture' })
   recorder.api = createAdfApi({
     runtimeId: 'local',
-    // Exercise the public upload adapter and the embedded handler's existing
+    // Exercise the public upload adapter and DOC_UPLOAD_FILE's
     // unique-vs-replace dispatch against a real, disposable VFS.
     invoke: async (channel, ...args) => {
       if (channel === IPC.DOC_GET_FILES) return { files: ws.listFiles() }

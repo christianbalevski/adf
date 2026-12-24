@@ -34,7 +34,7 @@ describe('ChannelAdapterManager with a channel this runtime cannot load', () => 
       workspace,
       resolveFactory: async () => null,
     })
-    const state = manager.getState('whatsapp_agent')
+    const state = manager.getStates().find((s) => s.type === 'whatsapp_agent')
     expect(state?.status).toBe('error')
     expect(state?.error).toMatch(/no "whatsapp_agent" channel/)
     expect(state?.error).toMatch(/update ADF where the agent runs/i)

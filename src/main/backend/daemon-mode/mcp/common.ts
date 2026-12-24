@@ -4,9 +4,9 @@ import type { InstallChannel, InstallEnd } from './install-progress'
 import { awaitDaemonJob, startDaemonJob } from './jobs'
 
 /**
- * Pieces the W3-C handlers share: error text in the embedded handlers'
- * words, the path-addressed agent-file routes, and installs run as daemon
- * jobs with their progress pushes.
+ * Pieces the MCP, adapter and registry handlers share: error text, the
+ * path-addressed agent-file routes, and installs run as daemon jobs with
+ * their progress pushes.
  */
 
 /**
@@ -87,9 +87,8 @@ export function placeholderWrite(value: string, stored: boolean, envKey: string)
 }
 
 /**
- * Embedded handlers answer `String(error)` for a failure ("Error: <message>").
- * The daemon's answer carries the message; the prefix is the one an Error
- * gets, which is what the embedded installers and workspace calls throw.
+ * A failure as `String(error)` gives it: "Error: <message>". The daemon's
+ * answer carries the message without the prefix.
  */
 export function errorText(err: unknown): string {
   if (err instanceof DaemonError) return `Error: ${err.message}`
@@ -98,8 +97,8 @@ export function errorText(err: unknown): string {
 
 /**
  * A credential write's failure: a refusal (409, e.g. a credentials envelope
- * this daemon cannot open) reads as embedded's refusals do, without the
- * Error prefix; anything else as `errorText`.
+ * this daemon cannot open) is the daemon's sentence without the Error
+ * prefix; anything else as `errorText`.
  */
 export function refusalText(err: unknown): string {
   return err instanceof DaemonError && err.status === 409 ? err.message : errorText(err)
@@ -134,8 +133,8 @@ export interface InstallJobSpec<R> {
 }
 
 /**
- * Start the install job, follow it to its end and answer its result (the
- * embedded handler's answer). The progress pushes come from the client
+ * Start the install job, follow it to its end and answer its result. The
+ * progress pushes come from the client
  * stream's install topics; the relay sends only an end the stream lost. A
  * wait that ends without the job's end reports the reason as the install's
  * error and its end push.

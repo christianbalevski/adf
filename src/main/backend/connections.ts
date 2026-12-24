@@ -1,13 +1,13 @@
 import { watch, type FSWatcher } from 'node:fs'
 import { basename, dirname, join } from 'node:path'
 import { checkRemoteDaemonUrl, remoteUrlOrigin } from '../../shared/utils/remote-backend-url'
-import type { BackendDaemonStatus, StudioRunMode } from '../../shared/types/backend.types'
+import type { BackendDaemonStatus } from '../../shared/types/backend.types'
 import type { ConnectionCurrent, ConnectionRow, ConnectionsView } from '../../shared/types/connection.types'
 import type { RemoteDiscoveryUpdate } from '../../shared/types/remote-access-ipc.types'
 import { forgetRemote, loadRemotes, readRemotesAsync, readRemoteToken, remoteNameFor, remotesFilePath, RemotesUnreadableError, storeRemoteToken, updateRemotes, type SavedRemote, type TokenStoreChoice } from '../cli/remotes'
 import { helloRefusal, rateLimitedSentence, verifyHello } from '../services/remote-hello'
 import { awaitKeychainAccess } from './daemon-secrets'
-import { runMode, type BackendSettingsStore, type BootBackend, type SecretCodec, type StudioBackendConfig } from './backend-config'
+import { backendFileContents, type BackendSettingsStore, type BootBackend, type SecretCodec, type StudioBackendConfig } from './backend-config'
 import { writeJsonAtomicAsync } from '../utils/atomic-json'
 import { PinMismatchError } from './daemon-mode/connection'
 import { runtimeOrder, SLOT_RUNTIME } from './daemon-mode/runtime-manager'
@@ -275,7 +275,7 @@ export async function saveConnection(env: NodeJS.ProcessEnv, input: SaveConnecti
  * it (`adf remotes forget`) leaves no slot to come back. Returns the saved
  * name, or null. Nothing moves while cli-remotes.json cannot be read.
  */
-export async function migratePairedSlot(boot: Pick<BootBackend, 'config' | 'configPath' | 'writeBlocked'>, codec: SecretCodec, env: NodeJS.ProcessEnv, log: Pick<Console, 'log' | 'warn'> = console): Promise<string | null> {
+export async function migratePairedSlot(boot: Pick<BootBackend, 'config' | 'configPath' | 'writeBlocked' | 'handoverPending' | 'wasEmbedded'>, codec: SecretCodec, env: NodeJS.ProcessEnv, log: Pick<Console, 'log' | 'warn'> = console): Promise<string | null> {
   const slot = boot.config.remote
   if (boot.writeBlocked || !slot.url || !slot.paired) return null
   const read = await readRemotesAsync(env)
@@ -306,7 +306,7 @@ export async function migratePairedSlot(boot: Pick<BootBackend, 'config' | 'conf
     remote: { url: null, token: null, allowInsecureHttp: false, ...(boot.config.mode === 'remote' && !slot.name ? { name } : slot.name ? { name: slot.name } : {}) },
     ...(slot.allowInsecureHttp && origin ? { insecureHttpOrigins: [...new Set([...(boot.config.insecureHttpOrigins ?? []), origin])] } : {}),
   }
-  await writeJsonAtomicAsync(boot.configPath, next)
+  await writeJsonAtomicAsync(boot.configPath, backendFileContents(boot, next))
   boot.config = next
   log.log(twin
     ? `[Connection] Removed the paired remote URL ${slot.url} of studio-backend.json: it is the saved connection "${name}" (${slot.paired.fingerprint}), which keeps its own token`
@@ -405,65 +405,51 @@ export const LINK_STATE: Record<BackendDaemonStatus['connection'], ConnectionCur
 }
 
 export interface ConnectionsViewInput {
-  /** The mode this launch runs. */
-  active: { mode: StudioRunMode }
-  /** What studio-backend.json holds now (the next launch). */
+  /** What studio-backend.json holds now. */
   configured: StudioBackendConfig
   daemon: BackendDaemonStatus | null
   saved: Record<string, SavedRemote>
   discovery: RemoteDiscoveryUpdate | null
   /**
-   * This computer's launch: the state of each runtime of the set, by id
-   * (multi-runtime.md §6.5). A saved connection not in it yet is connecting.
-   * Absent (Inside Studio): the runtime set is not loaded, and saved
-   * connections are listed with no state (§7.2).
+   * The state of each runtime of the set, by id (multi-runtime.md §6.5). A
+   * saved connection not in it yet is connecting.
    */
-  runtimeStates?: Record<string, ConnectionCurrent['state']>
+  runtimeStates: Record<string, ConnectionCurrent['state']>
   /** The ADF version each runtime's daemon reported, by id; a runtime not in it shows none. */
   runtimeVersions?: Record<string, string>
   /** The local runtime's name, `<name> (Local)` (shared/runtime-name.ts); default "Local". */
   localName?: string
 }
 
-/** The connection this launch uses (settings-scopes.md §4.1, §5.4): the local runtime, `<name> (Local)`, or Inside Studio. */
-export function currentConnection(input: Pick<ConnectionsViewInput, 'active' | 'daemon' | 'localName'>): ConnectionCurrent {
-  if (input.active.mode === 'embedded') return { id: 'embedded', kind: 'embedded', name: 'Inside Studio', url: null, state: 'connected' }
+/** The connection this launch uses (settings-scopes.md §4.1, §5.4): the local runtime, `<name> (Local)`. */
+export function currentConnection(input: Pick<ConnectionsViewInput, 'daemon' | 'localName'>): ConnectionCurrent {
   return { id: 'local', kind: 'local', name: input.localName || LOCAL_LABEL, url: null, state: input.daemon ? LINK_STATE[input.daemon.connection] : 'connecting' }
 }
 
 /**
- * The Connection page's rows (multi-runtime.md §6.5): This computer; Inside
- * Studio while it runs or is saved; each saved connection, with its state
- * and Remove; each computer found whose fingerprint is not saved, with Add.
+ * The Connection page's rows (multi-runtime.md §6.5): This computer; each
+ * saved connection, with its state and Remove; each computer found whose fingerprint is not saved, with Add.
  * A found computer whose fingerprint is saved is that saved row (never a
  * second row).
  */
 export function buildConnectionsView(input: ConnectionsViewInput): ConnectionsView {
   const current = currentConnection(input)
-  const configuredId = runMode(input.configured.mode)
-  const inUse = (id: string) => current.id === id
-  const plain = (id: string, kind: 'local' | 'embedded', name: string): ConnectionRow => ({
-    id, kind, name,
-    state: inUse(id) ? current.state : null,
-    // Saved for the next launch (§7.2).
-    action: inUse(id) ? null : 'connect',
-    url: null, address: null, fingerprint: null, encrypted: true, pairingOpen: false, removable: false,
-  })
-  const localName = input.localName || LOCAL_LABEL
-  const rows: ConnectionRow[] = [plain('local', 'local', localName)]
-  if (current.kind === 'embedded' || configuredId === 'embedded') rows.push(plain('embedded', 'embedded', 'Inside Studio (legacy)'))
+  const rows: ConnectionRow[] = [{
+    id: current.id, kind: 'local', name: current.name, state: current.state,
+    action: null, url: null, address: null, fingerprint: null, encrypted: true, pairingOpen: false, removable: false,
+  }]
 
   const saved: ConnectionRow[] = []
   const states = input.runtimeStates
   const savedRow = (id: string, name: string, url: string | null, fingerprint: string | null): ConnectionRow => ({
     id, kind: 'saved', name,
-    // Saving connects (§12 item 2): a saved connection not in the set yet is connecting. Inside Studio: no state.
-    state: states ? states[id] ?? 'connecting' : null,
+    // Saving connects (§12 item 2): a saved connection not in the set yet is connecting.
+    state: states[id] ?? 'connecting',
     action: null,
     url, address: hostOf(url), fingerprint, encrypted: encryptedUrl(url), pairingOpen: false,
     removable: true,
     // Only while connected: a version from before a disconnect may no longer be what runs there.
-    ...(states?.[id] === 'connected' && input.runtimeVersions?.[id] ? { version: input.runtimeVersions[id] } : {}),
+    ...(states[id] === 'connected' && input.runtimeVersions?.[id] ? { version: input.runtimeVersions[id] } : {}),
   })
   // The remote URL of studio-backend.json: one row, unless its paired fingerprint is a saved connection (runtimeSlot).
   const slot = runtimeSlot(input.configured, input.saved)
@@ -491,7 +477,6 @@ export function buildConnectionsView(input: ConnectionsViewInput): ConnectionsVi
   }
   return {
     current,
-    next: configuredId !== current.id ? { id: configuredId, name: configuredId === 'local' ? localName : 'Inside Studio (legacy)' } : null,
     rows: [...rows, ...saved, ...found],
     discovery: input.discovery ? { browsing: input.discovery.browsing, problem: input.discovery.problem } : null,
   }

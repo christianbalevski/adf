@@ -24,7 +24,7 @@ export interface RelayTarget {
   headers(extra?: Record<string, string>): Record<string, string>
 }
 
-export const IDLE_MS = 10 * 60_000
+const IDLE_MS = 10 * 60_000
 
 interface Relay {
   server: Server

@@ -50,7 +50,7 @@ function fakeWorkspace(onDisk: AgentConfig) {
 function register(mesh: MeshManager, filePath: string, config: AgentConfig, workspace: unknown): void {
   const registry = new ToolRegistry()
   registerBuiltInTools(registry)
-  mesh.registerAgent(filePath, config, registry, workspace as never, {} as never, {} as never, true, null, null, null, null)
+  mesh.registerAgent(filePath, config, registry, workspace as never, {} as never, null, null, null, null)
 }
 
 describe('mesh defaults persistence', () => {

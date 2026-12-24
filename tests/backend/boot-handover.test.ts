@@ -1,8 +1,6 @@
 /**
- * What the boot keeps of the backend switch (boot-handover.ts; tracker W4-A
- * review fixes): the session-only embedded flag and the version-mismatch
- * dialog (names a daemon Studio did not start and the connected clients).
- * The switch-and-restart flow is gone (docs/design/multi-runtime.md §7.1).
+ * The version-mismatch dialog (boot-handover.ts; tracker W4-A review fixes):
+ * it names a daemon Studio did not start and the connected clients.
  */
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -64,10 +62,7 @@ process.env.ADF_KEYCHAIN = '0'
 
 const {
   askVersionMismatch,
-  SESSION_BACKEND_ARG,
-  sessionBackendEnv,
 } = await import('../../src/main/backend/boot-handover')
-const { resolveBootBackend } = await import('../../src/main/backend/backend-config')
 const { dismissBootDialogs, noteMainWindowClosed } = await import('../../src/main/utils/boot-window')
 import type { DaemonVersionInfo } from '../../src/main/daemon/routes/meta-routes'
 
@@ -87,30 +82,17 @@ const running = (over: Partial<DaemonVersionInfo> = {}): DaemonVersionInfo => ({
 })
 const mismatch = { kind: 'version-mismatch' as const, daemonVersion: '0.8.0', daemonClientApiVersion: 99, message: 'The running ADF daemon (version 0.8.0, client API 99) does not match this Studio (client API 1).' }
 
-describe('the session-only embedded flag (§8.2)', () => {
-  it('boots embedded for this launch, as source "session", without touching the configured mode', () => {
-    const path = join(dir, 'studio-backend.json')
-    writeFileSync(path, JSON.stringify({ v: 1, mode: 'local' }))
-    const { env, session } = sessionBackendEnv(['studio.exe', SESSION_BACKEND_ARG], {})
-    expect(session).toBe(true)
-    const boot = resolveBootBackend(path, env, { log: () => {}, warn: () => {} })
-    expect(boot).toMatchObject({ mode: 'embedded', config: { mode: 'local' } })
-    expect(sessionBackendEnv(['studio.exe'], {})).toEqual({ env: {}, session: false })
-  })
-})
-
 describe('version mismatch dialog (§8.2 step 3)', () => {
-  it('a daemon the CLI started, with the terminal app connected: named, "Restart It Anyway", embedded is the default', async () => {
+  it('a daemon the CLI started, with the terminal app connected: named, "Restart It Anyway", and Quit Studio is the default', async () => {
     h.responses.push(1)
     const choice = await askVersionMismatch(mismatch, running({ startedBy: 'cli' }), [{ client: 'tui', version: '0.8.0' }], () => null)
-    expect(choice).toBe('embedded')
+    expect(choice).toBe('quit')
     const shown = h.dialogs[0]
-    expect(shown.buttons).toEqual(['Restart It Anyway', 'Run Inside Studio for This Session'])
+    expect(shown.buttons).toEqual(['Restart It Anyway', 'Quit Studio'])
     expect(shown.defaultId).toBe(1)
     expect(shown.detail).toMatch(/started by the ADF CLI/)
     expect(shown.detail).toMatch(/Connected to it now: tui 0\.8\.0/)
-    expect(shown.detail).toMatch(/sign-ins as they are/)
-    expect(h.relaunches).toEqual([{ args: expect.arrayContaining([SESSION_BACKEND_ARG]) }])
+    expect(h.relaunches).toEqual([])
     expect(h.quits).toBe(1)
   })
 

@@ -518,8 +518,8 @@ export interface AiSdkProviderOptions {
 
 /**
  * Single LLM provider adapter that wraps any Vercel AI SDK LanguageModel.
- * Implements the ADF LLMProvider interface so all call sites (agent-executor,
- * background-agent-manager, ipc/index) remain unchanged.
+ * Implements the ADF LLMProvider interface so all call sites (agent-executor)
+ * remain unchanged.
  */
 export class AiSdkProvider implements LLMProvider {
   readonly name: string

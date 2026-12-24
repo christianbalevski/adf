@@ -1,5 +1,4 @@
-// The daemon's boot envelope sweep (spec §8), as Studio runs it from
-// registerAllIpcHandlers: 2 s after boot, every reviewed agent in the tracked
+// The daemon's boot envelope sweep (spec §8): 2 s after boot, every reviewed agent in the tracked
 // folders that has no keys is provisioned (keys, DID, owner and operator
 // attestations) and plain secret rows are sealed. Same sweep
 // (OwnerIdentityService.sweepEnvelopeMigration), same skip rule and log line.
