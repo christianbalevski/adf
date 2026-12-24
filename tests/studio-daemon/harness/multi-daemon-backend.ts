@@ -155,6 +155,8 @@ export interface RemoteProxy {
   port: number
   /** Requests that carried a local proof (a leak: Studio never sends one remotely). */
   proofsSeen: string[]
+  /** Path, headers and body of every request. */
+  sent: unknown[]
   /** Requests that carried an Authorization header, in order. */
   authorized: string[]
   /** The daemon the proxy forwards to (another computer at the same address: another port). */
@@ -180,7 +182,7 @@ export interface RemoteProxy {
 }
 
 async function startProxy(upstream: number, hello: RemoteProxy['hello'], forwardHello = false, issued: RemoteProxy['issued'] = null): Promise<RemoteProxy> {
-  const proxy: RemoteProxy = { server: null as unknown as Server, port: 0, proofsSeen: [], authorized: [], upstream, hello, issued, refuse: false, blackhole: false, refuseConnections: false, gateway: false, forwardHello }
+  const proxy: RemoteProxy = { server: null as unknown as Server, port: 0, proofsSeen: [], sent: [], authorized: [], upstream, hello, issued, refuse: false, blackhole: false, refuseConnections: false, gateway: false, forwardHello }
   proxy.server = createHttpServer(async (req, res) => {
     const path = (req.url ?? '').split('?')[0]
     const headers = { ...req.headers }
@@ -188,6 +190,9 @@ async function startProxy(upstream: number, hello: RemoteProxy['hello'], forward
       proxy.proofsSeen.push(`${req.method} ${req.url}`)
       delete headers['x-adf-local-proof']
     }
+    const request = { path: req.url, headers: { ...headers }, body: '' }
+    proxy.sent.push(request)
+    req.on('data', (chunk: Buffer) => { request.body += chunk })
     if (proxy.blackhole) { req.resume(); return }
     if (headers.authorization) proxy.authorized.push(`${proxy.upstream} ${req.method} ${path}`)
     if (proxy.gateway && path !== '/health') {
@@ -486,6 +491,8 @@ export function multiDaemonBackend(options: MultiDaemonOptions = {}): MultiBacke
       let leaks: string[] = []
       return {
         handle,
+        tokens: { 'the daemon token': localToken, 'the remote daemon token': remoteToken, 'the device token': savedToken },
+        sent: proxy.sent,
         electron,
         remoteId,
         remoteName,

@@ -1,7 +1,7 @@
 import { expect } from 'vitest'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
 import { appSettings, storedKeys } from '../harness/checks'
-import { IDENTITY } from '../harness/fixtures'
+import { IDENTITY, LEGACY_SECRET } from '../harness/fixtures'
 import type { Scenario } from '../harness/scenario'
 import { OWNER_PHRASE } from '../harness/secrets'
 
@@ -34,6 +34,7 @@ export const ownerIdentityScenario: Scenario = {
   description: 'Settings → Identity: status, back up the seed phrase, confirm, status again; the agent panel with no file open.',
   fixtures: [],
   quietMs: 500,
+  reveals: (remote) => (remote ? [] : [[IPC.IDENTITY_OWNER_REVEAL_MNEMONIC, OWNER_PHRASE]]),
   async run(ctx) {
     const { ownerDid, runtimeDid } = IDENTITY
     expect(await ctx.invoke(IPC.IDENTITY_OWNER_STATUS)).toMatchObject({ ownerDid, runtimeDid, hasMnemonic: !ctx.remote, mnemonicLocked: false, restoreRequired: false, backupConfirmed: false })
@@ -68,6 +69,7 @@ export const agentKeystoreScenario: Scenario = {
   description: 'Open and start agent-1 (start_in_state idle: no startup turn); in its Identity panel add app:token, reveal, replace, code access, list, delete.',
   fixtures: [{ name: 'agent-1' }],
   quietMs: 1000,
+  reveals: (remote) => (remote ? [] : [[IPC.IDENTITY_REVEAL, 'token-1'], [IPC.IDENTITY_GET, 'token-2']]),
   held: ['agent-1'],
   async run(ctx) {
     const { filePath } = ctx.agent('agent-1')
@@ -105,6 +107,7 @@ export const legacyPasswordUnlockScenario: Scenario = {
   description: 'Open agent-1 (legacy whole-file password), unlock with a wrong then the right password: converted to envelopes.',
   fixtures: [{ name: 'agent-1', legacyPassword: 'legacy-pw-1' }],
   quietMs: 500,
+  reveals: (remote) => (remote ? [] : [[IPC.IDENTITY_REVEAL, LEGACY_SECRET]]),
   async run(ctx) {
     const { filePath } = ctx.agent('agent-1')
     expect(await ctx.invoke(IPC.FILE_OPEN, { filePath })).toMatchObject({ needsPassword: true })
@@ -153,6 +156,7 @@ export const agentClaimScenario: Scenario = {
   description: 'Open and start agent-1; claim it; store app:token and reveal it; DID and attestations.',
   fixtures: [{ name: 'agent-1' }],
   quietMs: 1000,
+  reveals: (remote) => (remote ? [] : [[IPC.IDENTITY_REVEAL, 'after-claim']]),
   held: ['agent-1'],
   async run(ctx) {
     const { filePath } = ctx.agent('agent-1')

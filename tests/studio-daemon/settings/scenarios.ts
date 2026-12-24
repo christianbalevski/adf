@@ -42,10 +42,11 @@ export const providerRoundTripScenario: Scenario = {
   description: 'Add a provider with a key, edit another, save the list back with the keys as read, list models, change the theme.',
   fixtures: [],
   quietMs: 500,
+  reveals: (remote) => (remote ? [] : [[IPC.SETTINGS_GET, APP_API_KEY], [IPC.SETTINGS_GET, 'sk-second']]),
   async run(ctx) {
     const providers = await appProviders(ctx)
     expect(providers).toMatchObject([{ id: MOCK_PROVIDER_ID, name: 'Mock LLM', apiKey: shownKey(ctx, APP_API_KEY) }])
-    const added: Provider = { id: SECOND_ID, type: 'openai-compatible', preset: 'custom', name: 'Second LLM', baseUrl: ctx.llm.baseUrl, apiKey: 'sk-second', defaultModel: '', params: [] }
+    const added: Provider = { id: SECOND_ID, type: 'openai-compatible', preset: 'custom', name: 'Second LLM', baseUrl: ctx.llm.baseUrl, apiKey: 'sk-second', defaultModel: 'second-model', params: [{ key: 'temperature', value: '0.3' }] }
     // pick(): persist the new entry right away.
     await ctx.invoke(IPC.SETTINGS_SET, { providers: [...providers, added], defaultProviderId: MOCK_PROVIDER_ID })
     // The form edits the first provider's name; the debounced save writes the list as the renderer holds it.
@@ -79,11 +80,12 @@ export const agentProviderKeyScenario: Scenario = {
   description: 'On agent-1 (not open): attach a provider copy, set and replace its key, copy the app key, read it back, detach it.',
   fixtures: [{ name: 'agent-1' }],
   quietMs: 500,
+  reveals: (remote) => (remote ? [] : [[IPC.SETTINGS_GET, APP_API_KEY], ...[APP_API_KEY, 'sk-agent-1', 'sk-agent-2'].map((key) => [IPC.PROVIDER_CREDENTIAL_GET, key] as const)]),
   async run(ctx) {
     const { filePath } = ctx.agent('agent-1')
     const providerId = MOCK_PROVIDER_ID
     const app = (await appProviders(ctx)).find((p) => p.id === providerId)!
-    const copy = { id: providerId, type: 'openai-compatible', name: 'Mock LLM', baseUrl: ctx.llm.baseUrl, defaultModel: MOCK_MODEL_ID }
+    const copy = { id: providerId, type: 'openai-compatible', name: 'Mock LLM', baseUrl: ctx.llm.baseUrl, defaultModel: MOCK_MODEL_ID, params: [{ key: 'top_p', value: '0.9' }] }
     const keySource = async () => (await ctx.invoke<{ sources: Record<string, string> }>(IPC.PROVIDER_AGENT_KEY_SOURCES, { filePath, providers: [{ id: providerId, type: 'openai-compatible', baseUrl: ctx.llm.baseUrl }] })).sources[providerId]
     await ctx.invoke(IPC.PROVIDER_ATTACH, { filePath, provider: copy })
     expect(await keySource()).toBe('app')
@@ -152,6 +154,7 @@ export const lockedCredentialsScenario: Scenario = {
   description: 'agent-1 with credentials sealed to another owner (not open): replace the sealed provider key, add a key for another provider.',
   fixtures: [{ name: 'agent-1', lockedCredentials: { sharePassword: 'share-pw-1' } }],
   quietMs: 500,
+  reveals: (remote) => (remote ? [] : [[IPC.PROVIDER_CREDENTIAL_GET, 'sk-new'], [IPC.PROVIDER_CREDENTIAL_GET, 'sk-other']]),
   warnings: ['agent-1 credential_replaced', 'agent-1 credential_replaced'],
   shows: () => ['dialog.showMessageBox', 'dialog.showMessageBox'],
   async run(ctx) {

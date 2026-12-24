@@ -39,8 +39,16 @@ Write a `Scenario` in `<domain>/scenarios.ts` and run it with `scenarioTests('<d
 - `run(ctx)` makes the renderer's calls. Assert each answer that matters where it is made. `ctx.refused` is a call that must be refused. `ctx.remote` says which daemon the run is on: assert what differs. Wait with `ctx.waitForPush` for every push the flow produces, and set `quietMs`.
 - `check(run)` asserts what the run left: `agentEvents` and `backgroundEvents` (the events in order), `pushed`, `storedChat`, `storedFiles`, `storedConfig`, `rows` (`harness/checks.ts`).
 - `warnings`, `shows` and `held` declare the warnings agents log, the dialogs and pages Studio opens, and the agents still running at the end; `repeats` the channels on which an equal push may come again (`check` then asserts the list).
+- `reveals` declares where a secret is shown on purpose (the place and the value), `paths` where another computer's folder is, `secrets` what the scenario's own servers issue.
 
-Assert the behaviour the scenario exists for, with `toMatchObject`, so that a new field breaks nothing. The exception is an answer a secret could leak through (the keystore list): compare that exactly. `expectCleanRun` runs after every scenario and fails on anything undeclared: a refused call, an error event, a repeated event or push, a tool result that differs from the stored one or lacks its row number, Studio's own config save pushed back to it, an agent file still held, a warning or error in an agent's log, a dialog, an opened page, a runtime tag, an invalid attestation signature, leftover files, a private key sent to Studio, and any stored secret that a remote daemon sent (`harness/secrets.ts`).
+Assert the behaviour the scenario exists for, with `toMatchObject`, so that a new field breaks nothing. The exception is an answer a secret could leak through (the keystore list): compare that exactly. `expectCleanRun` runs after every scenario and fails on anything undeclared: a refused call, an error event, a repeated event or push, Studio's own config save pushed back to it, an agent file still held, a warning or error in an agent's log, a dialog, an opened page, a runtime tag, an invalid attestation signature, and leftover files.
+
+`harness/rules.ts` runs in every `runScenario`, on every backend. It knows no scenario; it compares what Studio showed with what the model sent and the agents stored:
+
+- **Secrets.** Every key, credential, password and token of the run, in any encoding, appears in no answer, push, native call, model request, agent table, log or other file.
+- **Saves.** The stored settings, configs and keystores are read before and after each save (`harness/saves.ts`): what was sent is stored, everything else is unchanged, a refused save changes nothing. A new channel that saves goes into the table there.
+- **Content.** Tool names, inputs, results, reply text, usage, approvals, agent names, handles and ids equal the scripted model's reply and the stored rows of that agent.
+- **Folders.** Nothing a remote daemon answers, pushes or is sent names a folder of this computer, and none of its folders goes into this computer's own settings or native calls.
 
 A machine that needs setting up before the backend boots (a loopback server whose port the child's fence must allow) wraps the backend with the `backend` option, as `mcp/mcp.test.ts` does.
 

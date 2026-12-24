@@ -5,7 +5,7 @@ import { expect } from 'vitest'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
 import { agentEvents, pushed, storedChat, storedConfig, storedKeys } from '../harness/checks'
 import type { Scenario, ScenarioContext } from '../harness/scenario'
-import { FAKE_MCP_TOOL } from './fake-mcp-server'
+import { FAKE_MCP_TOOL, FAKE_SECRETS } from './fake-mcp-server'
 
 /**
  * Settings → MCP, channel adapters, sandbox packages: the renderer's call
@@ -66,6 +66,7 @@ export const mcpAttachCredentialsScenario: Scenario = {
   description: 'Attach an npm MCP server to a stopped agent, store and read its credential, list the files using it, check sign-in state, then detach it.',
   fixtures: [{ name: 'agent-1' }, { name: 'agent-2' }],
   quietMs: 500,
+  reveals: (remote) => (remote ? [] : [[IPC.MCP_CREDENTIAL_GET, 'mcp-secret']]),
   async run(ctx) {
     const { filePath } = ctx.agent('agent-2')
     const serverName = 'acme'
@@ -74,6 +75,8 @@ export const mcpAttachCredentialsScenario: Scenario = {
     expect(await ctx.invoke(IPC.MCP_ATTACH_SERVER, { filePath, serverConfig })).toMatchObject({ alreadyAttached: false })
     expect(await ctx.invoke(IPC.MCP_ATTACH_SERVER, { filePath, serverConfig })).toMatchObject({ alreadyAttached: true })
     expect(await ctx.refused(IPC.MCP_ATTACH_SERVER, { filePath, serverConfig: { name: '' } })).toMatchObject({ error: expect.stringMatching(/^Invalid arguments: /) })
+    // A second credential on the same agent, which neither save nor detach may touch.
+    await ctx.invoke(IPC.MCP_CREDENTIAL_SET, { filePath, serverName: 'other', envKey: 'KEY', value: 'other-secret' })
     await ctx.invoke(IPC.MCP_CREDENTIAL_SET, { filePath, serverName, envKey: 'API_KEY', value: 'mcp-secret' })
     expect(await ctx.invoke(IPC.MCP_CREDENTIAL_GET, { filePath, serverName })).toMatchObject({ credentials: { API_KEY: ctx.remote ? '__redacted__' : 'mcp-secret' } })
     expect(await ctx.invoke(IPC.MCP_CREDENTIAL_LIST_FILES, { serverName })).toMatchObject({ files: [{ filePath, hasCredentials: true, populatedKeys: ['API_KEY'] }] })
@@ -90,7 +93,7 @@ export const mcpAttachCredentialsScenario: Scenario = {
   },
   check(run) {
     expect((storedConfig(run, 'agent-2').mcp as Mcp | undefined)?.servers ?? []).toEqual([])
-    expect(storedKeys(run, 'agent-2')).toEqual({})
+    expect(Object.keys(storedKeys(run, 'agent-2'))).toEqual(['mcp:other:KEY'])
     expect(storedKeys(run, 'agent-1')).toEqual({})
   },
 }
@@ -111,6 +114,7 @@ export const adapterTelegramScenario: Scenario = {
   description: 'Connect Telegram to a stopped agent with a fake bot token (no network), read it back, attach again, restart and logs while stopped, then detach.',
   fixtures: [{ name: 'agent-1' }, { name: 'agent-2' }],
   quietMs: 500,
+  reveals: (remote) => (remote ? [] : [[IPC.ADAPTER_CREDENTIAL_GET, '123456:fake-token']]),
   async run(ctx) {
     const { filePath } = ctx.agent('agent-2')
     const adapterType = 'telegram'
@@ -190,6 +194,7 @@ export function oauthConnectScenario(serverUrl: () => string): Scenario {
     description: 'Sign in to an OAuth MCP server from Settings → MCP: the authorization page opens, the token is stored app-wide, sign-out clears it.',
     fixtures: [],
     quietMs: 500,
+    secrets: FAKE_SECRETS,
     shows: oauthShows,
     async run(ctx) {
       const url = serverUrl()
@@ -230,6 +235,7 @@ export function agentOAuthSignInScenario(serverUrl: () => string): Scenario {
       return { toolCalls: [{ name: 'mcp_restart', arguments: { name: 'docs' } }] }
     },
     quietMs: 1000,
+    secrets: FAKE_SECRETS,
     held: ['agent-1'],
     // It connects twice, the first time signed out; `check` has the exact list.
     repeats: [IPC.MCP_SERVER_STATUS_CHANGED],

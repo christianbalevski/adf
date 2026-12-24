@@ -120,6 +120,7 @@ export const reviewAcceptForeignScenario: Scenario = {
     expect(await ctx.invoke(IPC.FILE_CHECK_REVIEW)).toMatchObject({ needsReview: false })
     expect(await ctx.invoke(IPC.DOC_GET_AGENT_CONFIG)).toMatchObject({ name: 'agent-2' })
     expect(await ctx.invoke(IPC.FILE_GET_CURRENT)).toMatchObject({ filePath: movedTo, agentRunning: false })
+    await ctx.waitForPush(IPC.TRACKED_DIRS_CHANGED, 'the folder changed', () => true)
   },
   check(run, ctx) {
     const { filePath } = ctx.agent('agent-2')
@@ -138,6 +139,8 @@ export const templateCreateScenario: Scenario = {
   description: 'List the templates, create one, and list them again once the change settled.',
   fixtures: [],
   quietMs: 1000,
+  // The daemon's own templates folder; here both computers' user data is one folder.
+  paths: (remote) => (remote ? [IPC.TEMPLATES_LIST, IPC.TEMPLATE_CREATE] : []),
   async run(ctx) {
     type Templates = { templates: Array<{ id: string; name: string }> }
     const shipped = (await ctx.invoke<Templates>(IPC.TEMPLATES_LIST)).templates

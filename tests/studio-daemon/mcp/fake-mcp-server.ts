@@ -30,7 +30,9 @@ export interface FakeMcpServer {
 
 export const FAKE_MCP_TOOL = { name: 'echo', description: 'Echo the text back.', inputSchema: { type: 'object', properties: { text: { type: 'string' } } } }
 export const FAKE_ACCESS_TOKEN = 'fake-access-token'
+const FAKE_REFRESH_TOKEN = 'fake-refresh-token'
 export const FAKE_AUTH_CODE = 'fake-auth-code'
+export const FAKE_SECRETS = [FAKE_ACCESS_TOKEN, FAKE_REFRESH_TOKEN, FAKE_AUTH_CODE]
 
 async function readBody(req: IncomingMessage): Promise<string> {
   const chunks: Buffer[] = []
@@ -83,7 +85,7 @@ export async function startFakeMcpServer(): Promise<FakeMcpServer> {
         const form = new URLSearchParams(await readBody(req))
         methods.push(`POST token ${form.get('grant_type')}`)
         if (form.get('grant_type') === 'authorization_code' && form.get('code') !== FAKE_AUTH_CODE) return json(res, 400, { error: 'invalid_grant' })
-        return json(res, 200, { access_token: FAKE_ACCESS_TOKEN, token_type: 'Bearer', expires_in: 3600, refresh_token: 'fake-refresh-token' })
+        return json(res, 200, { access_token: FAKE_ACCESS_TOKEN, token_type: 'Bearer', expires_in: 3600, refresh_token: FAKE_REFRESH_TOKEN })
       }
       // --- MCP ---
       if (path === '/oauth-mcp' && req.headers.authorization !== `Bearer ${FAKE_ACCESS_TOKEN}`) {

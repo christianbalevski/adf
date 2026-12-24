@@ -215,14 +215,18 @@ export const REMOTE_PROXY_HOST = 'adf-remote.studio.test'
  * both ways (the client event stream is SSE), as a reverse proxy on another
  * host would. Records the requests that carried a local proof.
  */
-async function startRemoteProxy(daemonPort: number): Promise<{ server: Server; port: number; proofsSeen: string[] }> {
+async function startRemoteProxy(daemonPort: number): Promise<{ server: Server; port: number; proofsSeen: string[]; sent: unknown[] }> {
   const proofsSeen: string[] = []
+  const sent: unknown[] = []
   const server = createHttpServer((req, res) => {
     const headers = { ...req.headers }
     if (headers[LOCAL_PROOF] !== undefined) {
       proofsSeen.push(`${req.method} ${req.url}`)
       delete headers[LOCAL_PROOF]
     }
+    const request = { path: req.url, headers: { ...headers }, body: '' }
+    sent.push(request)
+    req.on('data', (chunk: Buffer) => { request.body += chunk })
     headers.host = REMOTE_PROXY_HOST
     headers['x-forwarded-for'] = '198.51.100.7'
     const upstream = httpRequest({ host: '127.0.0.1', port: daemonPort, method: req.method, path: req.url, headers }, (answer) => {
@@ -245,7 +249,7 @@ async function startRemoteProxy(daemonPort: number): Promise<{ server: Server; p
     req.pipe(upstream)
     res.on('close', () => upstream.destroy())
   })
-  return { server, port: await listenOnNewPort(server), proofsSeen }
+  return { server, port: await listenOnNewPort(server), proofsSeen, sent }
 }
 
 /** The daemon backend's booted form: also lets a test kill and restart the daemon child. */
@@ -435,6 +439,8 @@ export function daemonBackend(options: DaemonBackendOptions = {}): DaemonBackend
       let leaks: string[] = []
       return {
         handle,
+        tokens: { 'the daemon token': token },
+        sent: proxy?.sent,
         daemonPid: () => daemon.child.pid,
         async killDaemon() {
           await killTree(daemon.child, daemon.exited)

@@ -1,102 +1,135 @@
-import { existsSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync } from 'node:fs'
+import { basename, join } from 'node:path'
 import Database from 'better-sqlite3'
 import { envelopeFromAlgo, openKeySlot, openWithDek, type EnvelopeName, type EnvelopeSlot } from '../../../src/main/crypto/envelope-crypto'
+import type { TestEnv } from './env'
 import { APP_API_KEY, LEGACY_SECRET, SEALED_KEY, type FixtureSpec } from './fixtures'
 import identityFixture from './identity.fixture.json'
-import type { StepRecord } from './run-record'
 
 /**
- * The secrets of a run, for the check that none of them reaches a Studio that
- * must not have it (checks.ts).
+ * Every secret of a run by name, and the search for them in what the run
+ * answered, pushed, logged and left on disk (rules.ts).
  */
-export interface RunSecrets {
-  /** Private keys: the owner's machine keys and every agent's. Shown in no mode. */
-  keys: string[]
-  /** Seed phrase, provider keys, tokens, passwords. A remote daemon never sends them back. */
-  values: string[]
-}
+export type Secrets = Map<string, Buffer>
 
 /** A value of the identity fixture (its `safe:` encoding, electron-fake.ts). */
 const unsafe = (value: string) => Buffer.from(value.replace(/^safe:/, ''), 'base64').toString('utf-8').slice('fake-safe:'.length)
 
 /** The fixture owner's seed phrase. */
 export const OWNER_PHRASE = unsafe(identityFixture.ownerMnemonic)
-const RUNTIME_ENC_KEY = unsafe(identityFixture.runtimeEncPrivateKey)
+const RUNTIME_ENC_KEY = Buffer.from(unsafe(identityFixture.runtimeEncPrivateKey), 'base64')
 
-/** What the fixtures store, some of it readable only with a password. */
-export function fixtureSecrets(specs: readonly FixtureSpec[]): RunSecrets {
-  return {
-    keys: [unsafe(identityFixture.runtimePrivateKey), RUNTIME_ENC_KEY],
-    values: [OWNER_PHRASE, APP_API_KEY, ...specs.flatMap((s) => [
-      ...(s.legacyPassword ? [s.legacyPassword, LEGACY_SECRET] : []),
-      ...(s.lockedCredentials ? [s.lockedCredentials.sharePassword, SEALED_KEY] : []),
-      ...(s.ownerSealedKey ? [s.ownerSealedKey] : []),
-    ])],
+export function fixtureSecrets(specs: readonly FixtureSpec[]): Secrets {
+  const out: Secrets = new Map([
+    ['the owner phrase', Buffer.from(OWNER_PHRASE)], ['the app provider key', Buffer.from(APP_API_KEY)],
+    ['the runtime signing key', Buffer.from(unsafe(identityFixture.runtimePrivateKey), 'base64')], ['the runtime encryption key', RUNTIME_ENC_KEY],
+  ])
+  for (const s of specs) {
+    if (s.legacyPassword) out.set(`${s.name} password`, Buffer.from(s.legacyPassword)).set(`${s.name} legacy value`, Buffer.from(LEGACY_SECRET))
+    if (s.lockedCredentials) out.set(`${s.name} share password`, Buffer.from(s.lockedCredentials.sharePassword)).set(`${s.name} sealed key`, Buffer.from(SEALED_KEY))
+    if (s.ownerSealedKey) out.set(`${s.name} sealed key`, Buffer.from(s.ownerSealedKey))
+  }
+  return out
+}
+
+/** The secret fields of a call's arguments or of a stored JSON value, at any depth. */
+export function secretFields(value: unknown, names = /token$|secret|verifier|password|apiKey|mnemonic|^value$/i): Array<[string, string]> {
+  if (!value || typeof value !== 'object') return []
+  return Object.entries(value).flatMap(([key, v]) => (typeof v !== 'string' ? secretFields(v, names) : v && v !== '__redacted__' && names.test(key) ? [[key, v] as [string, string]] : []))
+}
+
+export interface KeystoreRow { value: Buffer | null; sealed: string; code_access: boolean }
+
+/** An agent file as stored now: its config and its keystore, sealed values opened with this machine's key (null: another key's). */
+export function readAgent(file: string, readonly = true): { config: Record<string, unknown>; keys: Record<string, KeystoreRow> } | null {
+  const db = new Database(file, { readonly, fileMustExist: true })
+  try {
+    // A file of an older schema has no keystore yet.
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'adf_identity'").get()) return null
+    const stored = db.prepare('SELECT purpose, value, encryption_algo AS algo, code_access FROM adf_identity').all() as Array<{ purpose: string; value: Buffer; algo: string; code_access: number }>
+    const dek = (envelope: EnvelopeName): Buffer | null => {
+      const descriptor = stored.find((r) => r.purpose === `crypto:envelope:${envelope}`)
+      const slots = descriptor ? (JSON.parse(descriptor.value.toString('utf-8')) as { slots: EnvelopeSlot[] }).slots : []
+      return slots.reduce<Buffer | null>((opened, slot) => opened ?? (slot.type === 'runtime' ? openKeySlot(slot, envelope, RUNTIME_ENC_KEY) : null), null)
+    }
+    const keys = Object.fromEntries(stored.map((r) => {
+      const envelope = envelopeFromAlgo(r.algo)
+      const key = envelope && dek(envelope)
+      return [r.purpose, { value: r.algo === 'plain' ? Buffer.from(r.value) : key ? openWithDek(r.value, key) : null, sealed: r.algo, code_access: r.code_access === 1 }]
+    }))
+    const config = JSON.parse((db.prepare('SELECT config_json FROM adf_config').get() as { config_json: string }).config_json) as Record<string, unknown>
+    return { config, keys }
+  } finally {
+    db.close()
   }
 }
 
-/** Every value in the agents' keystores as they are now, sealed ones opened with this machine's key. Public keys and envelope slots are no secrets. */
-export function storedSecrets(files: readonly string[]): RunSecrets {
-  const out: RunSecrets = { keys: [], values: [] }
-  for (const file of files) {
-    if (!existsSync(file)) continue
-    const db = new Database(file, { readonly: true, fileMustExist: true })
+/** The secrets of an agent's keystore; public keys and envelope descriptors are none. */
+export function keystoreSecrets(agent: string, keys: Record<string, KeystoreRow>): Secrets {
+  const out: Secrets = new Map()
+  for (const [purpose, { value }] of Object.entries(keys)) {
+    if (!value || (purpose.startsWith('crypto:') && !purpose.includes('private'))) continue
+    out.set(`${agent} ${purpose}`, value)
     try {
-      // A file of an older schema has no keystore yet.
-      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'adf_identity'").get()) continue
-      const rows = db.prepare('SELECT purpose, value, encryption_algo AS algo FROM adf_identity').all() as Array<{ purpose: string; value: Buffer; algo: string }>
-      const dek = (envelope: EnvelopeName): Buffer | null => {
-        const descriptor = rows.find((r) => r.purpose === `crypto:envelope:${envelope}`)
-        const slots = descriptor ? (JSON.parse(descriptor.value.toString('utf-8')) as { slots: EnvelopeSlot[] }).slots : []
-        for (const slot of slots) {
-          const opened = slot.type === 'runtime' ? openKeySlot(slot, envelope, Buffer.from(RUNTIME_ENC_KEY, 'base64')) : null
-          if (opened) return opened
-        }
-        return null
-      }
-      for (const { purpose, value, algo } of rows) {
-        if (purpose.startsWith('crypto:') && !purpose.includes('private')) continue
-        const envelope = envelopeFromAlgo(algo)
-        const key = envelope && dek(envelope)
-        const text = algo === 'plain' ? value.toString('utf-8') : key ? openWithDek(value, key)?.toString('utf-8') : null
-        if (text) (purpose.startsWith('crypto:') ? out.keys : out.values).push(...secretsIn(text))
-      }
-    } finally {
-      db.close()
+      for (const [field, v] of secretFields(JSON.parse(value.toString('utf-8')))) out.set(`${agent} ${purpose} ${field}`, Buffer.from(v))
+    } catch { /* a plain value */ }
+  }
+  return out
+}
+
+/** Base64 of bytes at each of the three offsets they can have in a longer value, without the characters the neighbours change. */
+const base64Of = (bytes: Buffer) => [0, 2, 3].map((skip, pad) => Buffer.concat([Buffer.alloc(pad), bytes]).toString('base64').slice(skip, Math.floor(((pad + bytes.length) * 8) / 6)))
+
+/** Every form a secret can take in text. */
+function forms(secret: Buffer): string[] {
+  const text = secret.toString('utf-8')
+  const isText = Buffer.from(text, 'utf-8').equals(secret)
+  const decoded = Buffer.from(text, 'base64')
+  // A key is also known by its raw 32 bytes, and one stored as base64 by the bytes it stands for.
+  const raw = [secret, ...(isText && decoded.length >= 32 && decoded.toString('base64') === text ? [decoded] : [])].flatMap((b) => (b.length === 48 ? [b, b.subarray(16)] : [b]))
+  const escaped = JSON.stringify(text).slice(1, -1)
+  return [...new Set([
+    ...(isText ? [text, escaped, JSON.stringify(escaped).slice(1, -1), encodeURIComponent(text)] : []),
+    ...raw.flatMap((b) => [b.toString('hex'), b.toString('hex').toUpperCase(), [...b].join(','), ...base64Of(b), ...base64Of(b).map((s) => s.replace(/\+/g, '-').replace(/\//g, '_'))]),
+  ])]
+}
+
+/** A value as searchable text: bytes as hex, everything else as JSON. */
+const textOf = (value: unknown): string => (typeof value === 'string' ? value : JSON.stringify(value, (_key, v: unknown) => (v instanceof Uint8Array ? Buffer.from(v).toString('hex') : v)) ?? '')
+
+/** The secrets found, as `<place>: <secret>`. */
+export function findSecrets(places: ReadonlyArray<[place: string, value: unknown]>, secrets: Secrets): Array<{ place: string; name: string; value: string }> {
+  const texts = places.map(([place, value]) => [place, textOf(value)] as const)
+  const seen = new Set<string>()
+  return [...secrets].flatMap(([name, value]) => {
+    const key = value.toString('base64')
+    if (value.length < 5 || seen.has(key)) return []
+    seen.add(key)
+    const all = forms(value)
+    return texts.filter(([, text]) => all.some((form) => text.includes(form))).map(([place]) => ({ place, name, value: value.toString('utf-8') }))
+  })
+}
+
+/** Where a secret is stored on purpose: the settings, the daemon's token and keychain files, the agents, the saved connections. */
+const STORES = /^(adf-settings\.json|keychain\.json|daemon-local-proof.*|.*\.adf(-wal|-shm)?|cli-remote.*|.*secrets?\.json|daemon-token)$/
+
+/** Every other file the run wrote, logs included. */
+export function writtenFiles(env: TestEnv): Array<[string, string]> {
+  const out: Array<[string, string]> = []
+  for (const root of [env.root, ...env.directories]) {
+    if (!existsSync(root)) continue
+    for (const entry of readdirSync(root, { recursive: true, withFileTypes: true })) {
+      if (!entry.isFile() || STORES.test(entry.name)) continue
+      try { out.push([`file ${entry.name}`, readFileSync(join(entry.parentPath, entry.name), 'latin1')]) } catch { /* gone meanwhile */ }
     }
   }
   return out
 }
 
-/** The value itself, or the secret fields of a JSON one (an OAuth session). */
-function secretsIn(text: string): string[] {
-  try {
-    const parsed: unknown = JSON.parse(text)
-    if (parsed && typeof parsed === 'object') return [text, ...fields(parsed, /token$|secret|verifier/i)]
-  } catch { /* a plain value */ }
-  return [text]
+/** The agent files in every agents folder of the run. */
+export function agentFiles(env: TestEnv): string[] {
+  return [env.agentsDir, ...env.directories.map((d) => join(d, 'agents'))].filter((d) => existsSync(d))
+    .flatMap((d) => readdirSync(d).filter((f) => f.endsWith('.adf')).map((f) => join(d, f)))
 }
 
-function fields(value: unknown, name: RegExp): string[] {
-  if (!value || typeof value !== 'object') return []
-  return Object.entries(value).flatMap(([key, v]) => (typeof v === 'string' ? (name.test(key) ? [v] : []) : fields(v, name)))
-}
-
-/** What the scenario typed into Studio's credential, password and key fields. */
-function typedSecrets(steps: readonly StepRecord[]): string[] {
-  return steps.flatMap((s) => (s.kind === 'invoke' && /credential|identity|settings/.test(s.channel) ? fields(s.args, /^(value|password|apiKey)$/) : []))
-    .filter((v) => v && v !== '__redacted__')
-}
-
-/** A secret as text and in the other forms it could travel in: base64 of it, and a base64 key's own bytes. */
-function forms(secret: string): string[] {
-  const seed = Buffer.from(secret, 'base64').subarray(-32)
-  const key = seed.length === 32 && Buffer.from(secret, 'base64').toString('base64') === secret ? [seed.toString('base64').replace(/=+$/, ''), seed.toString('hex')] : []
-  return [secret, JSON.stringify(secret).slice(1, -1), Buffer.from(secret).toString('base64').replace(/=+$/, ''), ...key]
-}
-
-/** Which secrets `received` shows that Studio must not have, as a short description each. */
-export function shownSecrets(received: string, secrets: RunSecrets, steps: readonly StepRecord[], remote: boolean): string[] {
-  const hidden = [...secrets.keys, ...(remote ? [...secrets.values, ...typedSecrets(steps)] : [])]
-  return [...new Set(hidden)].filter((s) => forms(s).some((form) => received.includes(form))).map((s) => `${s.slice(0, 12)}… (${s.length} characters)`)
-}
+export const agentName = (filePath: unknown) => basename(String(filePath).replace(/\\/g, '/'), '.adf')

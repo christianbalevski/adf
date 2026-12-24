@@ -48,6 +48,8 @@ export interface TestEnv {
   readonly violationsLog: string
   /** Allocate a fresh harness-control directory outside backend state. */
   createIsolatedDirectory(label: string): string
+  /** The directories allocated that way. */
+  readonly directories: readonly string[]
   /** Electron `app.getPath(name)` for this run. */
   appPath(name: string): string
   /** Let the fence accept connections to one more loopback port (a backend's own server). */
@@ -417,6 +419,7 @@ export async function createTestEnv(label: string, options: { realState?: { file
     meshPort,
     startedAt,
     violationsLog,
+    directories: outsideDirectories,
     createIsolatedDirectory(label: string): string {
       // Allocation is harness-owned; expose only a freshly minted directory.
       // The fence offers this primitive so arbitrary existing roots cannot be allowed.

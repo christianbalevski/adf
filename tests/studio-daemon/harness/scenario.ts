@@ -1,4 +1,3 @@
-import { join } from 'node:path'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
 import type { NotificationsSnapshot } from '../../../src/shared/types/ipc.types'
 import type { BootedBackend, Backend } from './backend'
@@ -6,8 +5,11 @@ import { createFakeElectron, type DialogScript, type PushRecord } from './electr
 import { createTestEnv, writeSettingsFile, type TestEnv } from './env'
 import { baseSettings, createFixtureAgents, type FixtureAgent, type FixtureName, type FixtureSpec } from './fixtures'
 import { defaultScript, startMockLlm, type LlmRequestView, type LlmScript, type MockLlm, type StreamTiming } from './mock-llm'
-import { isCoalescedHint, type RunRecord, type StepRecord } from './run-record'
-import { fixtureSecrets, storedSecrets } from './secrets'
+import { isCoalescedHint, refusalOf, type RunRecord, type StepRecord } from './run-record'
+import { readDisk, ruleProblems } from './rules'
+import { isSave, readStored, saveProblems, type Stored } from './saves'
+import { agentName, fixtureSecrets, keystoreSecrets, secretFields, type Secrets } from './secrets'
+import { inspect } from 'node:util'
 import { dumpPersistedState } from './state-dump'
 
 /**
@@ -56,6 +58,15 @@ export interface Scenario {
   shows?: (remote: boolean) => readonly string[]
   /** The agents still held at the end, by name: running, or held by another app; default none (checks.ts). */
   held?: readonly string[]
+  /**
+   * Where the run shows a secret on purpose: the channel (`push <channel>`,
+   * `native <api>`, `<agent> <table>`) and the secret; default nowhere (rules.ts).
+   */
+  reveals?: (remote: boolean) => ReadonlyArray<readonly [place: string, secret: string]>
+  /** Secrets the scenario's own servers issue, e.g. an OAuth token. */
+  secrets?: readonly string[]
+  /** Where a path of the other computer is meant to be, as rules.ts names the place; default nowhere. */
+  paths?: (remote: boolean) => readonly string[]
   /** Channels on which an equal push may come again, e.g. a second connect; default none (checks.ts). Assert how often. */
   repeats?: readonly string[]
   run(ctx: ScenarioContext): Promise<void>
@@ -122,6 +133,17 @@ function describeHandle(h: object): string {
   return name
 }
 
+/** What Studio logs during the run; still printed. */
+function recordConsole(): { text(): string; stop(): void } {
+  const lines: string[] = []
+  const undo = (['log', 'info', 'warn', 'error', 'debug'] as const).map((level) => {
+    const original = console[level]
+    console[level] = (...args: unknown[]) => { lines.push(args.map((a) => (typeof a === 'string' ? a : inspect(a, { depth: 8 }))).join(' ')); original(...args) }
+    return () => { console[level] = original }
+  })
+  return { text: () => lines.join('\n'), stop: () => undo.forEach((f) => f()) }
+}
+
 /** Handles opened during the run that are still open: give closing sockets a moment, then report. */
 async function leakedHandles(before: Set<object>): Promise<string[]> {
   let left: object[] = []
@@ -144,11 +166,25 @@ export async function runScenario(scenario: Scenario, backend: Backend, opts: Ru
   const electron = createFakeElectron(env)
   const steps: StepRecord[] = []
   const problems: string[] = []
+  const saves: string[] = []
   let booted: BootedBackend | null = null
+  const secrets: Secrets = fixtureSecrets(scenario.fixtures)
+  scenario.secrets?.forEach((value, i) => secrets.set(`secret ${i + 1} of the scenario`, Buffer.from(value)))
+  const stored: Stored[] = []
+  const readAll = (boot = false) => {
+    const now = readStored(env, boot)
+    stored.push(now)
+    for (const [file, keys] of Object.entries(now.keys)) for (const [name, value] of keystoreSecrets(agentName(file), keys)) secrets.set(`${name} #${stored.length}`, value)
+    return now
+  }
+  let openFile: string | null = null
+  const log = recordConsole()
   try {
     const agents = createFixtureAgents(env, scenario.fixtures)
     writeSettingsFile(env, baseSettings(env, llm, agents, typeof scenario.settings === 'function' ? scenario.settings(env) : scenario.settings))
+    readAll(true)
     booted = await backend.boot(env, electron)
+    for (const [name, value] of Object.entries(booted.tokens ?? {})) secrets.set(name, Buffer.from(value))
 
     const waitCursor = new Map<string, number>()
     // A real invoke answers the renderer, and the renderer's next invoke
@@ -160,8 +196,19 @@ export async function runScenario(scenario: Scenario, backend: Backend, opts: Ru
       const handler = electron.handlers.get(channel)
       if (!handler) throw new Error(`no handler registered for ${channel}`)
       const before = electron.pushes.length
+      if (/credential|identity|settings/.test(channel)) for (const [field, value] of secretFields(args)) secrets.set(`${field} ${value.length} of ${channel}`, Buffer.from(value))
+      const was = isSave(channel) ? readAll() : null
+      const checkSave = async (result: unknown, refused: boolean) => {
+        const problems = () => (was ? saveProblems(channel, args[0], openFile, result, refused, was, readAll()) : [])
+        let found = problems()
+        // Studio's own settings file is written after the answer.
+        for (let i = 0; i < 20 && found.length > 0; i++) { await sleep(50); found = problems() }
+        saves.push(...found)
+      }
       try {
-        const result = await handler(electron.ipcEvent(), ...args)
+        const result = await handler(electron.ipcEvent(), ...structuredClone(args)) // copies, as over IPC
+        await checkSave(result, refusalOf(result) !== null)
+        if (channel === IPC.FILE_OPEN && refusalOf(result) === null) openFile = (args[0] as { filePath?: string }).filePath ?? openFile
         steps.push({
           kind: 'invoke', channel, args,
           result: result === undefined ? result : structuredClone(result),
@@ -171,6 +218,7 @@ export async function runScenario(scenario: Scenario, backend: Backend, opts: Ru
         await ipcTurn()
         return result
       } catch (err) {
+        await checkSave(null, true)
         const e = err as { name?: unknown; message?: unknown; code?: unknown }
         steps.push({
           kind: 'invoke-error', channel, args,
@@ -242,7 +290,8 @@ export async function runScenario(scenario: Scenario, backend: Backend, opts: Ru
     // Token usage is flushed on a 5 s debounce: the dump waits for that flush.
     await booted.usageOnDisk()
     const state = dumpPersistedState(env, fixtureFiles)
-    const secrets = [fixtureSecrets(scenario.fixtures), storedSecrets(Object.keys(state.adf).map((file) => join(env.root, file)))]
+    readAll()
+    const disk = readDisk(env)
 
     // Teardown with the window open, as on quit: its pushes are part of the run.
     const before = electron.pushes.length
@@ -265,6 +314,7 @@ export async function runScenario(scenario: Scenario, backend: Backend, opts: Ru
     env.assertRealStateUntouched()
     if (problems.length) throw new Error(`studio-daemon harness: ${scenario.name}:\n${problems.join('\n')}`)
 
+    const remote = ctx.remote
     const run: RunRecord = {
       scenario: scenario.name,
       steps,
@@ -272,12 +322,14 @@ export async function runScenario(scenario: Scenario, backend: Backend, opts: Ru
       local: [...electron.localCalls],
       llm: [...llm.requests],
       state,
-      secrets: { keys: secrets.flatMap((s) => s.keys), values: secrets.flatMap((s) => s.values) },
       streams: [...llm.streams],
     }
+    const broken = [...saves, ...ruleProblems({ env, scenario, run, remote, secrets, log: log.text(), sent: running.sent ?? [], stored, disk })]
+    if (broken.length) throw new Error(`${scenario.name} breaks the general rules (rules.ts):\n${broken.join('\n')}`)
     scenario.check?.(run, ctx)
     return { run, ctx }
   } finally {
+    log.stop()
     if (booted) await booted.shutdown().catch(() => {})
     if (llmOpen) await llm.close().catch(() => {})
     env.dispose()

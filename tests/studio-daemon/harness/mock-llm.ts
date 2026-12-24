@@ -53,6 +53,8 @@ export interface LlmRequestView {
   isPreflight: boolean
   /** The last non-system message. */
   last: LlmMessageView | undefined
+  /** What the model answered, once it did (rules.ts compares what Studio shows with it). */
+  reply?: { text: string; toolCalls: Array<{ id: string; name: string; input: unknown }>; usage: { input: number; output: number } }
 }
 
 export type LlmScript = (request: LlmRequestView) => LlmReply
@@ -163,6 +165,11 @@ async function respond(
     type: 'function' as const,
     function: { name: call.name, arguments: JSON.stringify(call.arguments) },
   }))
+  view.reply = {
+    text: reply.text ?? '',
+    toolCalls: toolCalls.map((c, i) => ({ id: c.id, name: c.function.name, input: reply.toolCalls![i].arguments })),
+    usage: { input: usage.prompt_tokens, output: usage.completion_tokens },
+  }
   const finish = toolCalls.length > 0 ? 'tool_calls' : 'stop'
 
   if (!view.stream) {

@@ -41,6 +41,10 @@ export interface BootedBackend {
   usageOnDisk(): Promise<void>
   /** Set when Studio is on a daemon of another computer: its `host:port`, as Studio names it. */
   readonly remoteAddress?: string
+  /** The tokens of its daemons, by name: none may reach the window, a log or an agent (rules.ts). */
+  readonly tokens?: Readonly<Record<string, string>>
+  /** What its proxy forwarded to the remote daemon: path, headers and body of each request. */
+  readonly sent?: readonly unknown[]
 }
 
 const REPO = resolve(__dirname, '../../..')

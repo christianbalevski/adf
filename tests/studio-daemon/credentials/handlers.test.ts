@@ -55,7 +55,7 @@ const providerAndLists: Scenario = {
     expect(['ok', 'failed']).toContain(forced.status)
     expect(await ctx.invoke<Res>(IPC.PROVIDER_TEST, { providerId: 'missing' })).toEqual({ status: 'unconfigured' })
 
-    // The open file comes first, then the tracked folder; values never.
+    // The open file comes first, then the tracked folder; no values (harness/rules.ts).
     const sources = { knownFiles: [agent1.filePath], trackedDirs: [ctx.env.agentsDir] }
     const mcp = await ctx.invoke<Res>(IPC.MCP_CREDENTIAL_LIST_FILES, { serverName: 'acme' })
     expect(mcp).toEqual(await listMcpCredentialFiles({ serverName: 'acme' }, sources))
@@ -66,7 +66,6 @@ const providerAndLists: Scenario = {
     const providers = await ctx.invoke<Res>(IPC.PROVIDER_CREDENTIAL_LIST_FILES, { providerId: MOCK_PROVIDER_ID })
     expect(providers).toEqual(await listProviderCredentialFiles(MOCK_PROVIDER_ID, sources))
     expect((providers.files as Array<{ fileName: string }>).map((f) => f.fileName).sort()).toEqual(['agent-2.adf'])
-    expect(JSON.stringify([mcp, adapters, providers])).not.toMatch(/secret/)
     expect(await ctx.invoke<Res>(IPC.MCP_CREDENTIAL_LIST_FILES, { serverName: '' })).toEqual({ files: [] })
 
     // Bring a bundled registry agent home: into agentsFolder, no identity, the app default provider.
