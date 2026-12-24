@@ -486,6 +486,14 @@ describe('copy input', () => {
     expect(failureReason('docker', 1, stderr)).toContain('is not of the same kind')
   })
 
+  it('says that sh or tar is missing, also when Podman adds a connection error', () => {
+    // Printed by Podman 5.8.2 with crun.
+    const crun = 'Error: crun: executable file `sh` not found in $PATH: No such file or directory: OCI runtime attempted to invoke a command that was not found\n'
+      + 'Error: read unixpacket @->/proc/self/fd/14/attach: read: connection reset by peer\n'
+    const runc = 'OCI runtime exec failed: exec failed: unable to start container process: exec: "sh": executable file not found in $PATH: unknown'
+    for (const stderr of [crun, runc]) expect(failureReason('podman', 127, stderr)).toBe('the container has no sh or tar program')
+  })
+
   it('shows only messages of programs on the target, without addresses and users', () => {
     for (const text of ['odd thing on buildbox happened', 'Banner of buildbox', '/home/me/.ssh/config line 3: Bad option']) {
       expect(failureReason('docker', 7, text)).toBe('docker exited with code 7')

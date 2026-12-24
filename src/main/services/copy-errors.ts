@@ -45,13 +45,14 @@ const DENIED = 'the target denied access'
 
 /** What went wrong between this computer and the engine, or in the engine itself. */
 const ENGINE_FAILURES: Array<[RegExp, (engine: string) => string]> = [
+  // First: Podman adds a `connection reset` line to this one. crun puts the program's name in the middle.
+  [/executable file .{0,200}not found/i, () => 'the container has no sh or tar program'],
   [/\b(?:context|connection) ["'][^"']{1,200}["'].{0,40}(?:not found|does not exist)/i, (engine) => `${engine} has no saved connection with the name in this target`],
   [/permission denied.{0,80}(?:docker (?:api|daemon)|\.sock)|\.sock\b.{0,200}permission denied/i, (engine) => `the user of this computer may not use ${engine}`],
   [/(?:cannot|unable to|failed to) connect|docker daemon socket|error during connect|dial-stdio|\b(?:dial|read|write) (?:tcp|udp|unix)\b/i, unreachable],
   [/connection (?:refused|reset|closed|timed out)|i\/o timeout|no such host|could not resolve|handshake|no route to host|network is unreachable|\(publickey|host key/i, unreachable],
   [/no such container|no container with/i, () => 'the container does not exist'],
   [/is not running|container state improper/i, () => 'the container is not running'],
-  [/executable file not found/i, () => 'the container has no sh or tar program'],
 ]
 
 function unreachable(engine: string): string {
