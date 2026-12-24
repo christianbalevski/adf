@@ -7,7 +7,7 @@ import type { AgentConfig, AgentTemplate, TemplateDetail } from '../api/types'
 import type { AgentConfigSummary, AgentTemplateContents, ReviewComputeTarget } from '../../../shared/types/ipc.types'
 import { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, routesHost } from '../../../shared/utils/compute-policy'
 import { activeTargetIds } from '../../../shared/utils/compute-targets'
-import { mcpServerPlace } from '../../../shared/utils/review-mcp'
+import { mcpServerNote, mcpServerPlace } from '../../../shared/utils/review-mcp'
 import { cleanText, shownList, shownProse, shownSummary, shownText } from '../../../shared/utils/review-text'
 import type { Line, Segment } from '../views/inspect/format'
 
@@ -117,6 +117,7 @@ export function computeGrants(config: AgentConfig): string[] {
     ...(external ? [`${external} external target${external === 1 ? '' : 's'}`] : []),
     ...(c?.host_access ? [routesHost(c) ? 'host access' : 'host access (MCP servers only)'] : []),
     ...(config.stream_bind?.host_process_bind ? ['host programs (stream_bind)'] : []),
+    ...(config.stream_bind?.container_shared_bind || config.stream_bind?.container_isolated_bind ? ['container programs (stream_bind)'] : []),
   ]
 }
 
@@ -249,7 +250,7 @@ export function reviewLines(raw: AgentConfigSummary, width: number): Line[] {
   const enabledTools = summary.tools.filter(t => t.enabled)
   const notable = enabledTools.filter(t => t.notable)
   cap('Tools', notable.length ? `${enabledTools.length} enabled: ${notable.map(t => t.name).join(', ')}` : `${enabledTools.length} enabled`, notable.length > 0)
-  cap('MCP', summary.mcpServers.map(s => `${s.name} (${mcpServerPlace(s)})`).join(', '), summary.mcpServers.some(s => mcpServerPlace(s) === 'host'))
+  cap('MCP', summary.mcpServers.map(s => `${s.name} (${mcpServerNote(s)})`).join(', '), summary.mcpServers.some(s => mcpServerPlace(s) === 'host'))
   cap('Triggers', summary.triggers.filter(t => t.enabled).map(t => t.type).join(', '))
   if (summary.codeExecution) cap('Code', 'Code execution enabled', true)
   cap('Messaging', summary.messaging.mode)

@@ -9,7 +9,7 @@ import { migrateOpenTabs } from '../../utils/editor-tab-persistence'
 import { OrbitalAvatar, useAgentAvatarMode } from '../orbital/OrbitalAvatar'
 import { agentAvatarEmoji } from '../orbital/agent-avatar'
 import type { AgentConfigSummary, ProviderKeyStatus, ReviewIdentitySummary } from '../../../shared/types/ipc.types'
-import { mcpServerPlace } from '../../../shared/utils/review-mcp'
+import { mcpServerNote, mcpServerPlace } from '../../../shared/utils/review-mcp'
 import { shownSummary, shownText } from '../../../shared/utils/review-text'
 import { Button, Select, TextInput } from '../ui'
 import { appProviderLabel } from '../agent/AgentProviders'
@@ -139,7 +139,7 @@ export function ReviewContent({ summary: raw }: { summary: AgentConfigSummary })
   // Surface each server's boundary at adoption time: host = runs on this
   // machine with the user's access, driven by the agent.
   const mcpSummary = summary.mcpServers.length > 0
-    ? summary.mcpServers.map((s) => `${s.name} (${mcpServerPlace(s)})`).join(', ')
+    ? summary.mcpServers.map((s) => `${s.name} (${mcpServerNote(s)})`).join(', ')
     : ''
 
   // Triggers summary

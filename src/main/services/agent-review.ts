@@ -1,11 +1,13 @@
 import type { AgentConfig, McpServerConfig } from '../../shared/types/adf-v02.types'
 import type {
   AgentConfigSummary,
+  McpServerRegistration,
   ReviewComputeTarget,
   ReviewEnvelopeState,
   ReviewIdentitySummary,
 } from '../../shared/types/ipc.types'
 import { activeTargetIds, targetRegistration } from '../../shared/utils/compute-targets'
+import { pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
 import { fileText } from '../../shared/utils/review-text'
 import { buildComputeCapabilities } from '../tools/built-in/compute-capabilities'
 import { availableTargets } from '../tools/built-in/compute-target'
@@ -134,6 +136,25 @@ function routingSettings(value: unknown): ComputeSettings {
   }
 }
 
+/** What the review shows from the runtime's settings. Undefined only when there are no settings at all. */
+export interface ReviewRuntimeSettings {
+  /** The `compute` setting. */
+  compute: unknown
+  /** The `mcpServers` setting: the servers the owner registered. */
+  mcpServers: unknown
+}
+
+/** The file's servers as the runtime connects them: a registration with the same name replaces the file's entry (AgentRuntimeBuilder). */
+function effectiveServers(config: AgentConfig, registrations: unknown): Array<{ server: McpServerConfig; registered: boolean }> {
+  const registered = Array.isArray(registrations) ? registrations as McpServerRegistration[] : []
+  return (config.mcp?.servers ?? []).map((server) => {
+    const registration = registered.find((r) => r?.name === server.name)
+    return registration
+      ? { server: pinServerConfigToRegistration(server, registration), registered: true }
+      : { server, registered: false }
+  })
+}
+
 /** Where the runtime would run this server. */
 function serverRunsOn(server: McpServerConfig, config: AgentConfig, settings: ComputeSettings): 'host' | 'container' | 'remote' {
   if (server.transport === 'http') return 'remote'
@@ -146,7 +167,7 @@ function serverRunsOn(server: McpServerConfig, config: AgentConfig, settings: Co
  * other ways to run something on this computer (MCP servers, stream_bind).
  * Podman is assumed to run: whether it does is not a property of the file.
  */
-function reviewCompute(config: AgentConfig, computeSettings: unknown): Pick<AgentConfigSummary, 'computeTier' | 'computeTargets'> {
+function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: McpServerConfig[]): Pick<AgentConfigSummary, 'computeTier' | 'computeTargets'> {
   const checked = computeSettings !== undefined
   const routing = routingSettings(computeSettings)
   const capabilities = (runtimeHostAllowed: boolean) => buildComputeCapabilities(config, {
@@ -172,12 +193,19 @@ function reviewCompute(config: AgentConfig, computeSettings: unknown): Pick<Agen
     // The owner's settings can put MCP servers here without the agent's own
     // host access. The plain server stands for one the agent installs later.
     const plain: McpServerConfig = { name: '', transport: 'stdio' }
-    if ([...(config.mcp?.servers ?? []), plain].some((server) => serverRunsOn(server, config, routing) === 'host')) {
+    if ([...servers, plain].some((server) => serverRunsOn(server, config, routing) === 'host')) {
       targets.push({ name: 'host', kind: 'host', status: 'available', detail: 'This computer, for MCP servers only, because of your compute settings' })
     }
   }
   if (config.stream_bind?.host_process_bind) {
     targets.push({ name: 'host', kind: 'host', status: 'available', detail: 'Programs on this computer through stream_bind. This file turns it on, and the host access settings do not block it' })
+  }
+
+  if (config.stream_bind?.container_shared_bind) {
+    targets.push({ name: 'shared', kind: 'shared', status: 'available', detail: 'Programs in the container shared with other agents, through stream_bind. This file turns it on, and the list of allowed targets does not block it' })
+  }
+  if (config.stream_bind?.container_isolated_bind) {
+    targets.push({ name: 'isolated', kind: 'isolated', status: 'available', detail: 'Programs in new containers from an image the agent chooses, through stream_bind. This file turns it on, and the list of allowed targets does not block it' })
   }
 
   const external = caps.externalTargets ?? {}
@@ -219,13 +247,13 @@ function reviewCompute(config: AgentConfig, computeSettings: unknown): Pick<Agen
  * FILE_CHECK_REVIEW handler — probing provider credentials is async and
  * needs app settings, which this pure builder deliberately has no access to.
  *
- * `computeSettings` is the runtime's `compute` settings. Pass undefined only
- * when there are no runtime settings at all: targets are then "not checked".
+ * Pass undefined `settings` only when there are no runtime settings at all:
+ * targets are then "not checked".
  */
 export function buildConfigSummary(
   config: AgentConfig,
   identity: ReviewIdentitySummary,
-  computeSettings: unknown,
+  settings: ReviewRuntimeSettings | undefined,
 ): Omit<AgentConfigSummary, 'provider'> {
   // Tools
   const tools = (config.tools ?? []).map((t) => ({
@@ -235,11 +263,13 @@ export function buildConfigSummary(
   }))
 
   // MCP servers
-  const routing = computeSettings === undefined ? undefined : routingSettings(computeSettings)
-  const mcpServers = (config.mcp?.servers ?? []).map((s) => ({
+  const computeSettings = settings && (settings.compute ?? {})
+  const routing = settings && routingSettings(computeSettings)
+  const servers = effectiveServers(config, settings?.mcpServers)
+  const mcpServers = servers.map(({ server: s, registered }) => ({
     name: s.name,
-    npmPackage: s.npm_package,
-    pypiPackage: s.pypi_package,
+    // Of a registered server only its name and place are shown, not what it runs.
+    ...(registered ? { registered: true as const } : { npmPackage: s.npm_package, pypiPackage: s.pypi_package }),
     transport: s.transport,
     runLocation: s.run_location ?? (s.host_requested ? 'host' : undefined),
     ...(routing ? { runsOn: serverRunsOn(s, config, routing) } : {}),
@@ -288,7 +318,7 @@ export function buildConfigSummary(
     description: config.description,
     icon: config.icon,
     identity,
-    ...reviewCompute(config, computeSettings),
+    ...reviewCompute(config, computeSettings, servers.map(({ server }) => server)),
     autostart: config.autostart ?? false,
     tools,
     mcpServers,

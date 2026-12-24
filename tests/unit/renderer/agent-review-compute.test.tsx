@@ -34,6 +34,7 @@ describe('compute targets in the review dialog', () => {
 
   it('names the servers that run on this computer', () => {
     expect(html({ mcpServers: [{ name: 'gh', transport: 'stdio', runsOn: 'host' }, { name: 'web', transport: 'http', runsOn: 'remote' }] })).toContain('gh (host), web (remote)')
+    expect(html({ mcpServers: [{ name: 'gh', runsOn: 'host', registered: true }] })).toContain('gh (host, your registered server instead of the file&#x27;s)')
   })
 
   it('filters file text and tells look-alike names apart', () => {

@@ -1219,7 +1219,7 @@ export interface AgentConfigSummary {
   computeTargets?: ReviewComputeTarget[]
   autostart: boolean
   tools: { name: string; enabled: boolean; notable: boolean }[]
-  mcpServers: { name: string; npmPackage?: string; pypiPackage?: string; transport?: 'stdio' | 'http'; runLocation?: 'host' | 'shared'; /** Where it runs with this runtime's settings; absent when not checked. */ runsOn?: 'host' | 'container' | 'remote' }[]
+  mcpServers: { name: string; npmPackage?: string; pypiPackage?: string; transport?: 'stdio' | 'http'; runLocation?: 'host' | 'shared'; /** Where it runs with this runtime's settings; absent when not checked. */ runsOn?: 'host' | 'container' | 'remote'; /** The owner registered a server with this name: it runs instead of the file's. */ registered?: true }[]
   triggers: { type: string; enabled: boolean; targetCount: number }[]
   codeExecution: boolean
   messaging: { mode: string }

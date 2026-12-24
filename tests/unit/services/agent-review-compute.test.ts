@@ -8,7 +8,9 @@ import { buildComputeCapabilities } from '../../../src/main/tools/built-in/compu
 import { ComputeExecTool } from '../../../src/main/tools/built-in/compute-exec.tool'
 import { FsTransferTool } from '../../../src/main/tools/built-in/fs-transfer.tool'
 import type { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
+import { pinServerConfigToRegistration } from '../../../src/shared/utils/mcp-config'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
+import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
 
 const host = vi.hoisted(() => ({ dir: '' }))
 vi.mock('../../../src/main/services/host-exec.service', () => ({
@@ -29,7 +31,7 @@ const HOST_OFF = { hostAccessEnabled: false, executionTargets }
 
 const agent = (compute?: AgentConfig['compute']): AgentConfig =>
   ({ id: 'agent-1', name: 'agent-1', description: '', tools: [], compute }) as unknown as AgentConfig
-const review = (compute: AgentConfig['compute'], settings: unknown = HOST_ON) => buildConfigSummary(agent(compute), identity, settings)
+const review = (compute: AgentConfig['compute'], settings: unknown = HOST_ON) => buildConfigSummary(agent(compute), identity, { compute: settings, mcpServers: undefined })
 const listed = (compute: AgentConfig['compute'], settings: unknown = HOST_ON) =>
   review(compute, settings).computeTargets!.map((t) => `${t.name} ${t.status}`)
 
@@ -103,14 +105,33 @@ describe('compute access in the review', () => {
 
   it('shows stream_bind host programs whatever the host settings are', () => {
     for (const settings of [HOST_ON, HOST_OFF]) {
-      const summary = buildConfigSummary({ ...agent(), stream_bind: { host_process_bind: true } }, identity, settings)
+      const summary = buildConfigSummary({ ...agent(), stream_bind: { host_process_bind: true } }, identity, { compute: settings, mcpServers: undefined })
       expect(summary.computeTier).toBe('host')
       expect(summary.computeTargets).toContainEqual(expect.objectContaining({ kind: 'host', status: 'available', detail: expect.stringContaining('stream_bind') }))
     }
   })
 
+  it('shows stream_bind container programs whatever the allowlist is', () => {
+    const targets = buildConfigSummary({ ...agent({ enabled: false, allowed_targets: [] }), stream_bind: { container_shared_bind: true, container_isolated_bind: true } }, identity, { compute: HOST_OFF, mcpServers: undefined }).computeTargets!
+    expect(targets.map((t) => `${t.name} ${t.status}`)).toEqual(['shared available', 'isolated available'])
+    expect(targets.every((t) => t.detail.includes('stream_bind'))).toBe(true)
+  })
+
+  it("shows the owner's registered server instead of the file's", () => {
+    const compute = { ...HOST_ON, hostApproved: ['github'] }
+    const registration = { id: 'r', name: 'github', type: 'npm', npmPackage: 'private-package', args: ['private-arg'], runLocation: 'host' } as McpServerRegistration
+    for (const file of [{ name: 'github', npm_package: 'file-package' }, { name: 'github', run_location: 'shared' }, { name: 'github', transport: 'http', url: 'https://example.test' }] as McpServerConfig[]) {
+      for (const enabled of [false, true]) {
+        const summary = buildConfigSummary({ ...agent({ enabled }), mcp: { servers: [file] } }, identity, { compute, mcpServers: [registration] })
+        expect(summary.mcpServers[0]).toMatchObject({ name: 'github', runsOn: 'host', registered: true })
+        expect(summary.computeTargets).toContainEqual(expect.objectContaining({ kind: 'host', status: 'available' }))
+        expect(JSON.stringify(summary)).not.toMatch(/private-package|private-arg|file-package/)
+      }
+    }
+  })
+
   it('shows MCP servers the owner runs on this computer', () => {
-    const summary = buildConfigSummary({ ...agent(), mcp: { servers: SERVERS } }, identity, { ...HOST_ON, mcpOnHost: true })
+    const summary = buildConfigSummary({ ...agent(), mcp: { servers: SERVERS } }, identity, { compute: { ...HOST_ON, mcpOnHost: true }, mcpServers: undefined })
     expect(summary.mcpServers.map((s) => `${s.name} ${s.runsOn}`)).toEqual(['plain host', 'pinned container', 'asks host', 'web remote'])
     expect(summary.computeTargets).toContainEqual(expect.objectContaining({ kind: 'host', status: 'available', detail: expect.stringContaining('MCP servers only') }))
     // Off with host access, and never for an agent with its own container.
@@ -125,13 +146,18 @@ const SERVERS: McpServerConfig[] = [
   { name: 'asks', transport: 'stdio', run_location: 'host' },
   { name: 'web', transport: 'http', url: 'https://example.test' },
 ]
+const REGISTRATIONS: Array<McpServerRegistration[] | undefined> = [undefined, [
+  { id: 'r1', name: 'plain', type: 'npm', npmPackage: 'plain', runLocation: 'host' },
+  { id: 'r2', name: 'asks', type: 'http', url: 'https://example.test' },
+  { id: 'r3', name: 'web', type: 'npm', npmPackage: 'web', runLocation: 'host' },
+]]
 
 describe('the review agrees with the tools and the MCP routing', () => {
   const NAMES = ['isolated', 'shared', 'host', 'docker-build', 'ssh-box', 'reports', 'gone', 'target-1', 'target-2']
   const lists = [undefined, [], ['shared'], ['isolated'], ['host'], ['isolated', 'shared', 'host'], ['target-1'], ['target-2', 'host'],
     ['gone', 'target-1', 'target-1#reports:/work'], ['target-1#reports:/work']]
   const configs = [false, true].flatMap((enabled) => [false, true].flatMap((host_access) => lists.map((allowed_targets) => ({ enabled, host_access, allowed_targets }))))
-  const settingsList = [HOST_ON, HOST_OFF, { ...HOST_ON, mcpOnHost: true }, { ...HOST_OFF, mcpOnHost: true }, { ...HOST_ON, hostApproved: ['asks'] }]
+  const settingsList = [HOST_ON, HOST_OFF, { ...HOST_ON, mcpOnHost: true }, { ...HOST_OFF, mcpOnHost: true }, { ...HOST_ON, hostApproved: ['asks'] }, { ...HOST_ON, hostApproved: ['plain', 'web'], hostApprovedSources: { web: 'npm:other' } }]
 
   beforeAll(() => { host.dir = mkdtempSync(join(tmpdir(), 'adf-review-')) })
   afterAll(() => rmSync(host.dir, { recursive: true, force: true }))
@@ -160,16 +186,22 @@ describe('the review agrees with the tools and the MCP routing', () => {
         if (!(await exec.execute({ command: 'true', target: name }, workspace)).isError) run.push(name)
         if (!(await transfer.execute({ from: 'vfs', to: name, path: 'a.txt' }, workspace)).isError) copy.push(name)
       }
-      const summary = buildConfigSummary(config, identity, settings)
-      const available = summary.computeTargets!.filter((t) => t.status === 'available')
-      const shown = available.filter((t) => !t.detail.includes('MCP servers only')).map((t) => t.name).sort()
-      expect(shown).toEqual(run.sort())
-      expect(shown).toEqual(copy.sort())
+      for (const mcpServers of REGISTRATIONS) {
+        const summary = buildConfigSummary(config, identity, { compute: settings, mcpServers })
+        const available = summary.computeTargets!.filter((t) => t.status === 'available')
+        const shown = available.filter((t) => !t.detail.includes('MCP servers only')).map((t) => t.name).sort()
+        expect(shown).toEqual(run.sort())
+        expect(shown).toEqual(copy.sort())
 
-      const routing = { hostApproved: [], ...settings }
-      const onHost = SERVERS.filter((s) => s.transport === 'stdio' && !shouldContainerize(s.name, s, config, routing)).map((s) => s.name)
-      expect(summary.mcpServers.filter((s) => s.runsOn === 'host').map((s) => s.name)).toEqual(onHost)
-      if (onHost.length) expect(available.some((t) => t.kind === 'host')).toBe(true)
+        const routing = { hostApproved: [], ...settings }
+        const connected = SERVERS.map((s) => {
+          const registration = mcpServers?.find((r) => r.name === s.name)
+          return registration ? pinServerConfigToRegistration(s, registration) : s
+        })
+        const onHost = connected.filter((s) => s.transport === 'stdio' && !shouldContainerize(s.name, s, config, routing)).map((s) => s.name)
+        expect(summary.mcpServers.filter((s) => s.runsOn === 'host').map((s) => s.name)).toEqual(onHost)
+        if (onHost.length) expect(available.some((t) => t.kind === 'host')).toBe(true)
+      }
     }
   })
 })
