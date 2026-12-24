@@ -29,7 +29,7 @@ export class ContainerRun {
   /** The display daemons, within that bring-up. */
   stackStarting?: Promise<void>
   stackStarted = false
-  relay?: { close(): void; signal: AbortSignal }
+  relay?: Awaited<ReturnType<typeof import('./network-relay').startNetworkRelay>>
   /** Loopback tunnel for a VM or a network-restricted container. */
   desktopTunnel?: { port: number | null; close(): void }
   /** Chromium's renderer passed the runtime probe. */

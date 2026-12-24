@@ -1198,14 +1198,16 @@ export class PodmanService extends EventEmitter {
     if (!this.computeUsers.own().has(name) || run.stackStarted || run.stackStarting) return false
     const bin = await this.requirePodman()
     const vm = isFirecracker(name)
-    const top = await this.execStatus(bin, vm ? ['exec', name, ...vmClient, 'idle'] : ['top', name, 'pid', 'comm', 'args'])
+    const relay = run.relay
+    if (relay?.busy) return false
+    const top = await this.execStatus(bin, vm ? ['exec', name, ...vmClient, 'idle', ...(relay ? [String(relay.pid)] : [])] : ['top', name, 'pid', 'comm', 'args'])
     if (top.code !== 0) {
       this.noteContainerExec(name, top)
       return false
     }
-    if (vm ? top.stdout !== 'idle' : !onlyKeepalive(top.stdout)) return false
+    if (vm ? top.stdout !== 'idle' : !onlyKeepalive(top.stdout, relay?.pid)) return false
     const others = await this.computeUsers.others()
-    return !others.unreadable.length && !others.claims.has(name)
+    return !relay?.busy && !others.unreadable.length && !others.claims.has(name)
   }
 
   /** Protect the complete operation, including file staging and setup, from idle shutdown. */
@@ -2165,8 +2167,12 @@ export class PodmanService extends EventEmitter {
 
       const pkgs = cfg.containerPackages?.length ? cfg.containerPackages : DEFAULT_SETTINGS.containerPackages
       // SME hosts need the compiler before the guest loses internet access.
-      const recipe = environmentRecipe(image, rule && compatibility.maskSme
-        ? [...pkgs, 'gcc', image.includes('alpine') ? 'musl-dev' : 'libc6-dev'] : pkgs)
+      const alpine = image.includes('alpine')
+      const recipe = environmentRecipe(image, [
+        ...pkgs,
+        ...(rule && compatibility.maskSme ? ['gcc', alpine ? 'musl-dev' : 'libc6-dev'] : []),
+        ...(rule?.mode === 'allowlist' ? ['openssl', 'ca-certificates', alpine ? 'nss-tools' : 'libnss3-tools'] : []),
+      ])
       this.setPhase(containerName, 'provisioning', 'Preparing the local environment image', agentId)
       const prepared = await this.images.prepare((args, timeout) => this.exec0(bin, args, timeout), image, recipe, record.rebuilding)
         .catch(err => {

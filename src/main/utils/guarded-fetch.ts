@@ -395,7 +395,7 @@ export function isFetchFailure(result: GuardedFetchResult): result is GuardedFet
 }
 
 /** Read a response body, aborting the moment it crosses `maxBytes`. */
-export async function readCapped(
+async function readCapped(
   response: Response,
   maxBytes: number
 ): Promise<Buffer | GuardedFetchFailure> {

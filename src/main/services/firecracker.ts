@@ -61,6 +61,11 @@ export function containerExec(name: string, command: string[], opts: {
   if (opts.envFile) args.push('--env-file', opts.envFile)
   args.push(name)
   if (vm) args.push(...vmClient, 'exec', opts.cwd || '/', String(opts.timeout ?? 0))
+  if (restrictedName(name)) {
+    // These paths live in the guest, never the VM supervisor or host.
+    const bundle = '/etc/ssl/certs/ca-certificates.crt'
+    args.push('env', 'NODE_EXTRA_CA_CERTS=' + bundle, 'PIP_CERT=' + bundle, 'REQUESTS_CA_BUNDLE=' + bundle, 'UV_NATIVE_TLS=true')
+  }
   return [...args, ...command]
 }
 

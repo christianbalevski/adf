@@ -134,6 +134,10 @@ describe('isolated lifecycle', () => {
     others.unreadable.length = 0
     await vi.advanceTimersByTimeAsync(minute)
     expect(fake.stopped()).toEqual([name])
+    const relay = idle.trimEnd() + '\n29 adf-https adf-https'
+    expect(onlyKeepalive(relay, 29)).toBe(true)
+    expect(onlyKeepalive(relay, 30)).toBe(false)
+    expect(onlyKeepalive(relay + '\n30 node node worker.js', 29)).toBe(false)
     expect(onlyKeepalive(idle.replaceAll('\n', '\r\n'))).toBe(true)
   })
 

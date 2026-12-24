@@ -56,7 +56,7 @@ export function AgentNetworkEditor({ template, saved, inherited, active, save }:
         {edit && <p>After runtime restart · {describeNetwork(next)}</p>}
       </>}
       {next && <p>Private workspace only. Shared MCP, host, external targets and direct network connections are blocked.</p>}
-      {next?.mode === 'allowlist' && <p>Use sys_fetch for public HTTPS or fetch from the workspace with <code>curl http://127.0.0.1:17861/https://{next.domains[0]}/</code>.</p>}
+      {next?.mode === 'allowlist' && <p>Use normal HTTPS URLs in browsers and tools. Include each required site, including download and redirect domains. A workspace-only certificate enables filtering.</p>}
       {!template && changed && <p>Restart the runtime to apply. Changing access selects a separate workspace. The previous disk is retained.</p>}
     </div>
     {dialog}

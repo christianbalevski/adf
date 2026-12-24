@@ -19,7 +19,7 @@ try {
   if (vmm !== '--qemu') await copyFile(vmm, join(context, 'bin', 'firecracker'))
   if (jailer) await copyFile(jailer, join(context, 'bin', 'jailer'))
   await copyFile(kernel, join(context, 'bin', 'kernel'))
-  const packages = [...DEFAULT_COMPUTE_SETTINGS.containerPackages, 'dbus-x11', 'desktop-file-utils', 'x11-xserver-utils', 'socat',
+  const packages = [...DEFAULT_COMPUTE_SETTINGS.containerPackages, 'libnss3-tools', 'openssl', 'dbus-x11', 'desktop-file-utils', 'x11-xserver-utils', 'socat',
     'libegl-mesa0', 'libgl1-mesa-dri', 'libgles2', 'python3-websocket', 'python3-oauthlib', 'python3-requests-oauthlib']
   await writeFile(join(context, 'packages'), packages.join('\n') + '\n')
   const tag = 'localhost/adf-firecracker:local'
