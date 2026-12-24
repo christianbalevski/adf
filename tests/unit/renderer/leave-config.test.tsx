@@ -46,6 +46,8 @@ let file: ReturnType<typeof useAdfFile>
 let fire: (event: string) => boolean
 /** Main's answer to a save, when it refuses it. */
 let refusal: string | null
+/** Main's sentence when it saves, but the running agent keeps its old model. */
+let notInEffect: string | undefined
 let writes: Array<[string | null, AgentConfig]>
 let uploads: Array<[string | null, string]>
 /** A's config in main. */
@@ -71,6 +73,7 @@ beforeEach(async () => {
   revision = 1
   stored = config
   refusal = null
+  notInEffect = undefined
   /** What main has open: a write names no agent. */
   let open: string | null = A
   fire = stubPanelWindow({
@@ -92,7 +95,7 @@ beforeEach(async () => {
         return { success: false, conflict: { config: open === at ? stored : null, revision: now, writer: null } }
       }
       stored = next
-      return { success: true, revision: ++revision }
+      return { success: true, revision: ++revision, notInEffect }
     },
     uploadFile: async (path: string) => { const at = open; await new Promise((r) => setTimeout(r, 10)); uploads.push([at, path]); return { success: true } },
     getInternalFiles: async () => ({ files: [] }), listLocalTables: async () => ({ tables: [] }), getTimers: async () => ({ timers: [] }),
@@ -240,6 +243,49 @@ describe('a refused save', () => {
   it('holds a closed window', async () => {
     await refuseSave()
     expect(fire('beforeunload')).toBe(false)
+  })
+})
+
+describe('a save that is not in effect', () => {
+  const SENTENCE = 'Saved, but requests still go to p/old, not p/new: no key.'
+  beforeEach(async () => {
+    useAgentStore.setState({ state: 'idle' })
+    notInEffect = SENTENCE
+    await settle()
+    await type(allowlist(), 'typed.example:2')
+  })
+  const shown = async () => {
+    await (allowlist().props.onBlur as (e: unknown) => unknown)({ target: { value: 'typed.example:2' } })
+    await vi.waitFor(() => expect(shell.text()).toContain(SENTENCE), 3000)
+  }
+
+  it('is shown until the agent is turned off, and then not said', async () => {
+    await shown()
+    expect(shell.text()).not.toContain('Not saved')
+    useAgentStore.setState({ state: 'off' })
+    await settle()
+    expect(shell.text()).not.toContain(SENTENCE)
+    useAppStore.getState().toggleRightPanel()
+    await settle()
+    expect(notices()).toEqual([])
+  })
+
+  it('is said once when Config is left', async () => {
+    await shown()
+    useAppStore.getState().toggleRightPanel()
+    await settle()
+    expect(notices()).toEqual([`a: ${SENTENCE}`])
+  })
+
+  it.each<[string, () => unknown]>([
+    ['another panel', () => useAppStore.getState().setRightPanel('inbox')],
+    ['another agent', () => file.openFile(B)],
+    ['Close Agent', () => file.closeFile()],
+  ])('is said, not asked about, when the answer comes while leaving for %s', async (_, go) => {
+    await go()
+    await vi.waitFor(() => expect(notices()).toEqual([`a: ${SENTENCE}`]), 3000)
+    expect(writes).toEqual(saved)
+    expect(confirm).not.toHaveBeenCalled()
   })
 })
 
