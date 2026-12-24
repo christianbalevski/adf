@@ -370,6 +370,8 @@ export class MeshServer {
       log: (line) => console.log(`[MeshServer] ${line}`),
       ...(this.lanBindAddress ? { bindAddress: this.lanBindAddress } : {}),
     })
+    // A check still running for listeners since closed would be returned as this one.
+    if (this.lanSyncing) await this.lanSyncing
     await this.syncLan(true)
     this.lanTimer = setInterval(() => { void this.syncLan(false) }, LAN_CHECK_MS)
     this.lanTimer.unref?.()

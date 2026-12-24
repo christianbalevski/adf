@@ -430,6 +430,49 @@ describe('a saved messaging.visibility switches LAN reach on the running server'
     }
   })
 
+  it.skipIf(process.platform === 'darwin')('back to localhost while an address check is opening listeners leaves none open; back to lan opens them', async () => {
+    const port = await freePort()
+    const server = meshServer(port, false)
+    let tier = 'lan'
+    let listenable: string[] = []
+    let onBind = () => {}
+    server.setMeshManager({
+      hasAnyReachableAgent: () => true,
+      hasAgentOfTier: (t: string) => t === tier,
+      setMeshServerAddress: () => {},
+      getServableAgents: () => [],
+    } as never)
+    server.setLanReach({ snapshot: async () => ({ addresses: [], listenable, networks: [], tailscale: 'absent' }) } as unknown as LanReach, {
+      bindAddress: (address) => { onBind(); return address },
+    })
+    try {
+      await server.start()
+      listenable = ['127.0.0.2', '127.0.0.3']
+      let off: Promise<void> | undefined
+      let on: Promise<void> | undefined
+      onBind = () => {
+        onBind = () => {}
+        tier = 'localhost'
+        off = server.syncBindMode()
+      }
+      await server.syncLan(true)
+      await off
+      expect(server.getBindMode()).toBe('loopback')
+      expect([await health('127.0.0.2', port), await health('127.0.0.3', port)]).toEqual([0, 0])
+      // And on again while a check that began before is still running.
+      let release!: () => void
+      const slow = new Promise<void>((r) => { release = r })
+      ;(server as unknown as { lanSyncing: Promise<void> | null }).lanSyncing = slow.then(() => { (server as unknown as { lanSyncing: null }).lanSyncing = null })
+      tier = 'lan'
+      on = server.syncBindMode()
+      release()
+      await on
+      expect([await health('127.0.0.2', port), await health('127.0.0.3', port)]).toEqual([200, 200])
+    } finally {
+      await server.stop()
+    }
+  })
+
   it('MESH_HOST never switches', async () => {
     const port = await freePort()
     vi.stubEnv('MESH_HOST', '127.0.0.1')

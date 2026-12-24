@@ -114,6 +114,8 @@ export interface LanListenersOptions {
 /** One http.Server per address, same port, same handler. */
 export class LanListeners {
   private readonly listeners = new Map<string, { server: Server; sockets: Set<Socket> }>()
+  private closed = false
+  private syncing: Promise<unknown> = Promise.resolve()
 
   constructor(private readonly opts: LanListenersOptions) {}
 
@@ -122,11 +124,18 @@ export class LanListeners {
   }
 
   /** Listen on exactly `wanted`; a failed bind is returned per address and retried at the next sync. */
-  async sync(wanted: readonly string[]): Promise<Map<string, string>> {
+  sync(wanted: readonly string[]): Promise<Map<string, string>> {
+    const run = this.syncNow(wanted)
+    this.syncing = run.catch(() => {})
+    return run
+  }
+
+  private async syncNow(wanted: readonly string[]): Promise<Map<string, string>> {
     const problems = new Map<string, string>()
     const want = new Set(wanted)
     for (const address of [...this.listeners.keys()]) if (!want.has(address)) await this.close(address)
     for (const address of want) {
+      if (this.closed) break
       if (this.listeners.has(address)) continue
       try {
         await this.open(address)
@@ -169,7 +178,10 @@ export class LanListeners {
     this.opts.log?.(`stopped listening on ${address}:${this.opts.port}`)
   }
 
+  /** For good: a sync still opening listeners stops, and its last one closes too. */
   async closeAll(): Promise<void> {
+    this.closed = true
+    await this.syncing
     for (const address of [...this.listeners.keys()]) await this.close(address)
   }
 }
