@@ -186,7 +186,7 @@ Under **Advanced → External targets**, use a local engine or a saved Docker co
 Direct execution on the host operating system. Requires both `compute.host_access` on the agent config AND **Host access** in Settings > Compute > Advanced (the Settings side is owner-only — not agent-writable; ask your principal).
 
 - **Scope:** Full host access with the user's OS privileges
-- **Workspace:** `~/.adf-studio/workspaces/{agentId}/` (default working directory for `compute_exec`)
+- **Workspace:** `workspaces/{agentId}/` inside ADF Studio's app-data folder (default working directory for `compute_exec`). The app-data folder is `%APPDATA%\ADF Studio` on Windows, `~/Library/Application Support/ADF Studio` on macOS and `~/.config/ADF Studio` on Linux. Development builds use `adf-studio` instead of `ADF Studio`.
 - **Use case:** Agents that need access to host resources, local services, or hardware
 - **Risk level:** **High** — see [Security Considerations](#security-considerations)
 - **Two-level gate:** If either the agent or runtime setting is off, host is unavailable. ADF never silently falls back from an unavailable default.
@@ -369,7 +369,7 @@ Code running from an authorized file can call `compute_exec` directly without HI
 
 - **Config self-modification:** The agent can read and modify its own `.adf` file directly on the host filesystem, bypassing all config locks, tool restrictions, and policy controls. `locked_fields`, `restricted` flags, and disabled tools are only enforced by the runtime — direct file access circumvents them entirely.
 - **Cross-agent access:** The agent can read and modify any other `.adf` file on disk, injecting tools, triggers, or instructions into other agents.
-- **Credential access:** The agent can read `~/.adf-studio/` settings files, potentially accessing stored API keys and MCP credentials.
+- **Credential access:** The agent can read the settings files in ADF Studio's app-data folder (see [Host Machine](#host-machine)), potentially accessing stored API keys and MCP credentials.
 - **System access:** Full OS-level access with the user's privileges — filesystem, network, processes, installed software.
 - **MCP escape hatch:** Even without `compute_exec`, an agent with `mcp_install` and host access can install a bash/shell MCP server and achieve the same level of access.
 
@@ -404,8 +404,11 @@ This is peer isolation on a shared bridge, not separate networks, and it does no
 
 The shared container's filesystem provides a natural channel for agents to exchange large files without encoding them into messages:
 
-1. Agent A stages a file: `fs_transfer({ path: "report.pdf", direction: "stage", target: "shared" })`
-2. Agent A notifies Agent B via `msg_send` with the path
-3. Agent B ingests the file: `fs_transfer({ path: "report.pdf", direction: "ingest", target: "shared" })`
+1. Agent A copies the file to its own folder in the shared container: `fs_transfer({ from: "vfs", to: "shared", path: "report.pdf" })`
+2. Agent A sends Agent B the full path with `msg_send`: `/workspace/{agentA-id}/report.pdf`. An agent's ID is the `id` field in `sys_get_config`.
+3. Agent B copies the file into its own folder: `compute_exec({ target: "shared", command: "cp /workspace/{agentA-id}/report.pdf report.pdf" })`
+4. Agent B brings it into its own files: `fs_transfer({ from: "shared", to: "vfs", path: "report.pdf" })`
+
+Step 3 is needed because `fs_transfer` only reaches the calling agent's own folder. Agent B must have `shared` among its compute targets.
 
 This avoids the size and encoding overhead of passing binary data through the messaging system.
