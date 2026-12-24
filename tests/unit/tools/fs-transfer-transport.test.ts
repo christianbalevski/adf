@@ -72,7 +72,7 @@ it('copies from an SSH server into the agent files', async () => {
   mkdirSync(at('src'))
   writeFileSync(at('src/x.txt'), 'X')
   const parts: Buffer[] = []
-  for await (const part of packTar((await listForCopy(at('src'), 'src')).items.map((i) => (i.name === 'src' ? i : { ...i, name: `src/${i.name}` })))) parts.push(part)
+  for await (const part of packTar((await listForCopy(at('src'), 'src')).files.map((f) => ({ ...f, name: `src/${f.name}` })))) parts.push(part)
   writeFileSync(at('sent.tar'), Buffer.concat(parts))
   fake({ send: at('sent.tar') })
   const result = await new FsTransferTool(null, caps(false)).execute({ from: 'lab', to: 'vfs', path: 'src', save_as: 'in' }, workspace)

@@ -173,7 +173,7 @@ export function AgentComputeEnvironments({ config, name, targets, api, machine, 
   const missing = allowed.filter((id) => !options.some((o) => o.id === id))
 
   /** Every edit is saved here, so none moves the default unseen, or to the host unless the owner chose it. */
-  const commit = async (next: ComputeConfig, chosen?: string) => {
+  const saveCompute = async (next: ComputeConfig, chosen?: string) => {
     const { refused, ask } = reviewEdit({ name, compute: config.compute }, next, runtime, chosen)
     if (refused) { setError(refused); return }
     if (ask && !await confirm({
@@ -191,14 +191,14 @@ export function AgentComputeEnvironments({ config, name, targets, api, machine, 
     const hostChange = allowed.includes('host') !== next.includes('host')
     if (inherits && hostChange) {
       // The host grant is independent of the runtime default. Keep following it.
-      void commit({ ...(config.compute ?? { enabled: false }), host_access: next.includes('host') })
+      void saveCompute({ ...(config.compute ?? { enabled: false }), host_access: next.includes('host') })
       return
     }
     if (next.length > 20) { setError("Choose up to 20 targets."); return }
     const changed = allowOnly(config.compute, next, runtime)
     if (!changed) { setError(HOST_NOT_CHOSEN); return }
     if (!hostChange) changed.host_access = config.compute?.host_access
-    void commit(changed)
+    void saveCompute(changed)
   }
   const changeWorkspace = async (choice: typeof workspace) => {
     try {
@@ -209,13 +209,13 @@ export function AgentComputeEnvironments({ config, name, targets, api, machine, 
         body: 'This agent’s host access covers MCP servers only. Following the runtime default also lets it run commands directly on the host.',
       })) return
       if (!alive.current) return
-      await commit(next)
+      await saveCompute(next)
     } catch (err) { setError(err instanceof Error ? err.message : String(err)) }
   }
   const act = async (id: string, status: EnvironmentStatus) => {
     if (status.action === 'agent') {
       const enabled = allowOnly(config.compute, allowed, runtime)
-      if (enabled) await commit(enabled)
+      if (enabled) await saveCompute(enabled)
       else setError(HOST_NOT_CHOSEN)
       return
     }
@@ -301,7 +301,7 @@ export function AgentComputeEnvironments({ config, name, targets, api, machine, 
       <div className="space-y-1 border-t border-neutral-200 p-2 dark:border-neutral-700">{managed.filter(t => !template && !allowed.includes(t.id)).map(renderOption)}{external.map(renderOption)}<p className="px-1 text-[11px] text-[var(--adf-ui-text-subtle)]">External targets are registered in Settings &gt; Compute and remain user-managed.</p></div>
     </details>}
     <label className="block"><span className="mb-1 block text-[10px] font-medium text-neutral-600 dark:text-neutral-400">Default environment<InfoHint tip="compute_exec uses the default when no target is specified. With multiple environments, the agent may select only from this allowlist." /></span>
-      <select value={defaultTarget} disabled={pending} onChange={e => void commit({
+      <select value={defaultTarget} disabled={pending} onChange={e => void saveCompute({
         ...withAllowedEnvironments(config.compute, allowed, e.target.value),
         enabled: isolated,
         host_access: config.compute?.host_access,
