@@ -5,6 +5,8 @@
 
 import { PERMISSION_LABELS, PERMISSION_TIPS, mcpStatusView, saveStatusText, type ConfigSaveStatus, type PermissionKind } from './config-panel-model'
 import type { McpServerStatus } from '../../../shared/types/adf-v02.types'
+import { modelNotInEffectText } from '../../../shared/utils/model-not-in-effect'
+import { useAgentStore } from '../../stores/agent.store'
 
 type IconProps = { size?: number; filled?: boolean; className?: string }
 
@@ -153,20 +155,30 @@ export function McpStatusChip({ status }: { status: McpServerStatus | undefined 
   )
 }
 
-/** The panel header's save line: Saving…, Saved, Saved but not in effect, or Not saved: reason with Retry. */
+/** Under the panel header: the loops that do not run their saved model. `onRetry` saves the config again, which applies it again. */
+export function ModelNotInEffectLine({ onRetry }: { onRetry: () => void }) {
+  const states = useAgentStore((s) => (s.state === 'off' ? undefined : s.modelNotInEffect))
+  if (!states) return null
+  return (
+    <div role="alert" className="flex items-center gap-1.5 px-3 pb-2 text-[10px] text-[var(--adf-ui-danger)]">
+      <span className="min-w-0 flex-1 break-words">{states.map(modelNotInEffectText).join(' ')}</span>
+      <button type="button" onClick={onRetry} className="shrink-0 font-medium text-blue-500 hover:underline dark:text-blue-400">Try again</button>
+    </div>
+  )
+}
+
+/** The panel header's save line: Saving…, Saved, or Not saved: reason with Retry. */
 export function SaveStatusLine({ status, onRetry, onDiscard }: { status: ConfigSaveStatus; onRetry: () => void; onDiscard: () => void }) {
   if (status.kind === 'idle') return null
   const text = saveStatusText(status)
-  if (status.kind === 'saving' || (status.kind === 'saved' && !status.notInEffect)) {
+  if (status.kind !== 'error') {
     return <span role="status" className="shrink-0 px-2 text-[10px] text-[var(--adf-ui-text-subtle)]">{text}</span>
   }
   return (
-    <span role="alert" className="flex w-full items-center gap-1.5 px-3 pb-2 text-[10px] text-[var(--adf-ui-danger)]">
-      <span className="min-w-0 flex-1 break-words">{text}</span>
-      {status.kind === 'error' && <>
-        <button type="button" onClick={onRetry} className="shrink-0 font-medium text-blue-500 hover:underline dark:text-blue-400">Retry</button>
-        <button type="button" onClick={onDiscard} className="shrink-0 text-neutral-500 hover:underline dark:text-neutral-400">Discard</button>
-      </>}
+    <span role="alert" className="flex min-w-0 items-center gap-1.5 px-2 text-[10px] text-[var(--adf-ui-danger)]">
+      <span className="min-w-0 truncate" title={text}>{text}</span>
+      <button type="button" onClick={onRetry} className="shrink-0 font-medium text-blue-500 hover:underline dark:text-blue-400">Retry</button>
+      <button type="button" onClick={onDiscard} className="shrink-0 text-neutral-500 hover:underline dark:text-neutral-400">Discard</button>
     </span>
   )
 }

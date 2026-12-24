@@ -216,10 +216,12 @@ describe('writes outside the editors', () => {
   })
 
   it('a one-shot config change that is saved but not in effect is taken, with a notice', async () => {
+    const modelNotInEffect = [{ loop: 'main', reason: 'no key', inUse: { provider: 'p', model_id: 'old' }, saved: { provider: 'p', model_id: 'new' } }]
     api.getAgentConfigWithRevision = vi.fn(async () => ({ config: { name: 'agent-1' }, revision: 1 }))
-    api.setAgentConfig = vi.fn(async () => ({ success: true, revision: 2, notInEffect: 'Saved, but requests still go to model-old.' }))
+    api.setAgentConfig = vi.fn(async () => ({ success: true, revision: 2, modelNotInEffect }))
     expect(await changeAgentConfig<{ name: string }>((c) => ({ ...c, name: 'agent-2' }))).toEqual({ name: 'agent-2' })
-    expect(useFailureNoticesStore.getState().notices.map((n) => n.text)).toEqual(['agent-1: Saved, but requests still go to model-old.'])
+    expect(useFailureNoticesStore.getState().notices.map((n) => n.text)).toEqual(['agent-1: Requests still go to p/old, not p/new: no key. The next config save or a restart tries again.'])
+    expect(useAgentStore.getState().modelNotInEffect).toEqual(modelNotInEffect)
   })
 
   it('skills-state.json: written over the revision read; a refusal merges again on their version', async () => {

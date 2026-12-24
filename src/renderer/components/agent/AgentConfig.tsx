@@ -47,7 +47,7 @@ import {
   approvalRemoved, restoreApproval, approvalRemovedMessage, saveFailureReason, type ConfigSaveStatus,
 } from './config-panel-model'
 import {
-  ApprovalIcon, ShieldIcon, LockIcon, EyeIcon, PERMISSION_ON_CLASS, PermissionLegend, LockBadge, RowWarning, McpStatusChip, SaveStatusLine, UndoToast,
+  ApprovalIcon, ShieldIcon, LockIcon, EyeIcon, PERMISSION_ON_CLASS, PermissionLegend, LockBadge, RowWarning, McpStatusChip, ModelNotInEffectLine, SaveStatusLine, UndoToast,
   GroupDivider, SectionAddButton, SectionEmpty,
 } from './config-panel-parts'
 
@@ -813,13 +813,6 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
   const setConfigConflict = useAgentStore((s) => s.setConfigConflict)
   /** Header save line. A refused save keeps the draft and offers Retry. */
   const [saveStatus, setSaveStatus] = useState<ConfigSaveStatus>({ kind: 'idle' })
-  /** Why the last save is not in effect, until the next one starts. Said in a notice when the form is left. */
-  const notInEffectRef = useRef<string | undefined>(undefined)
-  // It is about this run: the next start builds the saved model.
-  if (!agentRunning && saveStatus.kind === 'saved' && saveStatus.notInEffect) {
-    notInEffectRef.current = undefined
-    setSaveStatus({ kind: 'idle' })
-  }
   /** The refused save Retry sends again; a later edit takes over its base. */
   const failedSaveRef = useRef<{ config: AgentConfigType; baseRevision?: number; baseConfig: AgentConfigType | null; error: string } | null>(null)
   /** Write order: a later write carries the whole config, so an older refusal it outran is moot. */
@@ -1029,9 +1022,9 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
 
   /** Show the backend's config again, with its revision, so the next save is based on it. */
   const reloadConfig = useCallback(() => {
-    void openApi()?.getAgentConfigWithRevision().then(({ config: authoritative, revision }) => {
+    void openApi()?.getAgentConfigWithRevision().then(({ config: authoritative, ...answer }) => {
       if (!authoritative || !isOpen(openDocument)) return
-      useAgentStore.getState().setConfigRevision(revision)
+      useAgentStore.getState().applyConfigAnswer(answer)
       setConfig(authoritative as AgentConfigType)
     })
   }, [openDocument, setConfig])
@@ -1046,7 +1039,6 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
   /** The header's save line; a refused save counts as unsaved from now on, not from the next render. */
   const showSave = useCallback((status: ConfigSaveStatus) => {
     setSaveStatus(status)
-    notInEffectRef.current = status.kind === 'saved' ? status.notInEffect : undefined
     if (refusedRef.current) Object.assign(refusedRef.current, { what: status.kind === 'error' ? 'settings' : null, settled: false })
   }, [])
 
@@ -1070,7 +1062,6 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
       // On failure the draft stays and the header says "Not saved" (Retry,
       // Discard), so the edit is neither lost nor passed off as saved.
       const seq = ++saveSeqRef.current
-      notInEffectRef.current = undefined
       if (isAgentSwitching()) { failSave('Another agent is being opened.'); return }
       writeRef.current = Promise.resolve(openApi()?.setAgentConfig(updated, baseRevision !== undefined ? { baseRevision } : undefined))
         .then((res) => {
@@ -1103,17 +1094,16 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
           // a save: take its revision. Treating it as refused left the panel
           // on a stale base, so Retry was refused the same way forever.
           const refused = !res?.conflict && res?.success === false
-          // A newer write speaks for itself: an older answer changes neither the line nor what is said on leaving.
-          const latest = seq === saveSeqRef.current
-          if (outcome.notInEffect && latest && leftRef.current) reportFailure(agent, outcome.notInEffect)
           if (!refused && isOpen(openDocument)) {
-            if (outcome.revision !== undefined) useAgentStore.getState().setConfigRevision(outcome.revision)
+            // A conflict answer has only the revision: the other save's own frame said the rest.
+            if (res?.conflict) useAgentStore.getState().setConfigRevision(outcome.revision)
+            else useAgentStore.getState().applyConfigAnswer(res)
             // A later edit saved over the current config: an older notice no longer applies.
             setConfigConflict(null)
             lastSavedSeqRef.current = Math.max(lastSavedSeqRef.current, seq)
-            if (latest) failedSaveRef.current = null
+            failedSaveRef.current = null
             // Still "Saving…" while a later edit waits for its own write.
-            if (latest && !pendingSaveRef.current) showSave(outcome)
+            if (!pendingSaveRef.current) showSave({ kind: 'saved' })
           }
           if (refused) failSave(res)
         })
@@ -1303,7 +1293,6 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
       flushSaveRef.current()
       const failed = failedSaveRef.current
       if (failed && !wasDiscarded(refused)) reportLost(drafts.agent, failed.error)
-      if (notInEffectRef.current) reportFailure(drafts.agent, notInEffectRef.current)
     }
   }, [drafts, openDocument, refused, reportLost])
 
@@ -1478,7 +1467,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
         enabled={!template}
         scrollRef={scrollRef}
         status={<SaveStatusLine status={saveStatus} onRetry={retrySave} onDiscard={discardFailedSave} />}
-        notice={configConflict && configConflict.owner === filePath ? (
+        notice={<><ModelNotInEffectLine onRetry={() => save(local)} />{configConflict && configConflict.owner === filePath ? (
           <ChangedElsewhereNotice
             what="The config"
             writer={configConflict.writer}
@@ -1502,7 +1491,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
               persistConfig(mine, revision)
             }}
           />
-        ) : null}
+        ) : null}</>}
       >
       <div className={template ? 'space-y-4' : 'p-3 space-y-4'}>
         {/* Identity */}

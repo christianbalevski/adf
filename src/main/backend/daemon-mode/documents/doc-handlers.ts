@@ -2,7 +2,7 @@ import { BrowserWindow, dialog } from '../platform'
 import { readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { IPC } from '../../../../shared/constants/ipc-channels'
-import { DaemonError, type DaemonClient } from '../../../../shared/daemon-client'
+import { DaemonError, type AgentConfigSaved, type DaemonClient } from '../../../../shared/daemon-client'
 import type { AgentConfig, InboxCounts, InboxMessage, OutboxMessage, TaskEntry, Timer } from '../../../../shared/types/adf-v02.types'
 import { matchesInboxSearch, matchesOutboxSearch } from '../../../../shared/utils/inbox-search'
 import type { Inbox, InboxQuery, OutboxQuery } from '../../../../shared/types/adf.types'
@@ -210,10 +210,10 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
     }
   }),
 
-  // W3-F: `withRevision` answers { config, revision }.
+  // W3-F: `withRevision` answers { config, revision, modelNotInEffect }.
   [IPC.DOC_GET_AGENT_CONFIG]: (ctx, _event, opts?: { withRevision?: boolean }) => onOpenFile<unknown>(ctx, 'Reading the open agent\'s config', opts?.withRevision ? { config: null } : null, async (client, id) => {
-    const read = await client.request<{ config: AgentConfig; revision?: number }>('GET', `/agents/${enc(id)}/config`)
-    return opts?.withRevision ? { config: read.config, revision: read.revision } : read.config
+    const { agentId: _id, ...read } = await client.config(id)
+    return opts?.withRevision ? read : read.config
   }),
 
   /**
@@ -231,21 +231,16 @@ export const DOC_HANDLERS: DaemonHandlerTable = {
     }
     // W3-F: a save over a stale revision is refused (409 stale_revision) with the current config.
     const baseRevision = baseRevisionArg(opts?.baseRevision)
-    let saved: { filePath?: string; renameDeferred?: boolean; revision?: number; notInEffect?: string }
+    let saved: AgentConfigSaved
     try {
-      saved = await client.request<typeof saved>('PUT', `/agents/${enc(id)}/config`, { body: config, ...(baseRevision !== undefined ? { query: { baseRevision } } : {}) })
+      saved = await client.putConfig(id, config, baseRevision)
     } catch (err) {
       const stale = staleRevisionOf(err)
-      if (stale) {
-        const now = await client.request<{ config: AgentConfig }>('GET', `/agents/${enc(id)}/config`).catch(() => null)
-        return conflictAnswer({ resource: 'config', ...stale, config: now?.config ?? null })
-      }
-      // The config is saved: the panel shows the reason, not a failed save.
-      const body = err instanceof DaemonError ? err.body as typeof saved & { code?: unknown } | null : null
-      if (body?.code !== 'saved_not_in_effect') throw err
-      saved = body
+      if (!stale) throw err
+      const now = await client.request<{ config: AgentConfig }>('GET', `/agents/${enc(id)}/config`).catch(() => null)
+      return conflictAnswer({ resource: 'config', ...stale, config: now?.config ?? null })
     }
-    const answer = { success: true as const, revision: saved.revision, ...(saved.notInEffect ? { notInEffect: saved.notInEffect } : {}) }
+    const answer = { success: true as const, revision: saved.revision, ...(saved.modelNotInEffect ? { modelNotInEffect: saved.modelNotInEffect } : {}) }
     const filePath = ctx.session.filePath
     if (!filePath || config.name === previous.name) return answer
     if (saved.filePath) {

@@ -135,10 +135,6 @@ describe('save status', () => {
     expect(html).toContain('Not saved: No workspace open')
     expect(html).toContain('role="alert"')
     expect(html).toContain('>Retry<')
-    const saved = renderToStaticMarkup(<SaveStatusLine status={{ kind: 'saved', notInEffect: 'Saved, but requests still go to model-old.' }} onRetry={() => {}} onDiscard={() => {}} />)
-    expect(saved).toContain('>Saved, but requests still go to model-old.<')
-    expect(saved).toContain('role="alert"')
-    expect(saved).not.toContain('<button')
     expect(renderToStaticMarkup(<SaveStatusLine status={{ kind: 'idle' }} onRetry={() => {}} onDiscard={() => {}} />)).toBe('')
   })
 

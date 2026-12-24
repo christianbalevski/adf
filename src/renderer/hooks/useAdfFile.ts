@@ -212,7 +212,7 @@ export function useAdfFile() {
     const t1 = performance.now()
     // W3-F: the revisions the README tab and the config panel save over.
     setDocumentContent(batch.document, { revision: batch.documentRevision, writer: null })
-    useAgentStore.getState().setConfigRevision(batch.configRevision)
+    useAgentStore.setState({ configRevision: batch.configRevision, modelNotInEffect: batch.modelNotInEffect })
     setConfig(batch.agentConfig)
     setStatusText(batch.statusText ?? '')
     setDirty(false)

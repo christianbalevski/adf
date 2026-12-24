@@ -11,6 +11,7 @@ import '../../../src/renderer/components/agent/AgentFiles'
 import { AppShell } from '../../../src/renderer/components/layout/AppShell'
 import { agentFileMoved } from '../../../src/renderer/utils/agent-file-moved'
 import { useAdfFile } from '../../../src/renderer/hooks/useAdfFile'
+import { useAgentEvents } from '../../../src/renderer/hooks/useAgent'
 import { letWindowUnload } from '../../../src/renderer/hooks/useDraft'
 import { useAgentStore } from '../../../src/renderer/stores/agent.store'
 import { useAppStore } from '../../../src/renderer/stores/app.store'
@@ -18,6 +19,7 @@ import { useDocumentStore } from '../../../src/renderer/stores/document.store'
 import { useFailureNoticesStore } from '../../../src/renderer/stores/failure-notices.store'
 import { DEFAULT_AGENT_CONFIG } from '../../../src/shared/constants/adf-defaults'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
+import type { ModelNotInEffect } from '../../../src/shared/utils/model-not-in-effect'
 import { mount, type HostNode, type Mounted } from './support/host-render'
 import { stubPanelWindow } from './support/panel-window'
 
@@ -46,12 +48,12 @@ let file: ReturnType<typeof useAdfFile>
 let fire: (event: string) => boolean
 /** Main's answer to a save, when it refuses it. */
 let refusal: string | null
-/** Main's sentence when it saves, but the running agent keeps its old model. */
-let notInEffect: string | undefined
+/** What main says with a save, while the running agent keeps its old model. */
+let notInEffect: ModelNotInEffect[] | undefined
+/** Main's push: another client, or the agent, changed the config. */
+let configChanged: (data: { filePath: string; config: AgentConfig; revision?: number; modelNotInEffect?: ModelNotInEffect[] }) => void
 /** Main answers a save made meanwhile only after this. */
 let held: Promise<void> | undefined
-/** Saves main was asked for, answered or not. */
-let asked: number
 let writes: Array<[string | null, AgentConfig]>
 let uploads: Array<[string | null, string]>
 /** New files that would replace one with the same name. */
@@ -71,7 +73,7 @@ const section = async (title: string) => {
   if (header.parent!.children.length === 1) { (header.props.onClick as () => void)(); await settle() }
 }
 
-function Files() { file = useAdfFile(); return null }
+function Files() { file = useAdfFile(); useAgentEvents(); return null }
 
 beforeEach(async () => {
   writes = []
@@ -82,20 +84,19 @@ beforeEach(async () => {
   refusal = null
   notInEffect = undefined
   held = undefined
-  asked = 0
   /** What main has open: a write names no agent. */
   let open: string | null = A
   fire = stubPanelWindow({
     openFile: async (path: string) => { open = path; return { success: true, filePath: path } },
     closeFile: async () => { open = null; return { success: true } },
     getBatch: async () => ({ document: '', agentConfig: config, chatHistory: null, configRevision: 1 }),
+    onAgentConfigChanged: (callback: typeof configChanged) => { configChanged = callback; return () => {} },
     readInternalFile: async () => null,
     checkAgentReview: async () => ({ needsReview: false }),
     // As the daemon: a stopped agent's file is closed at once, and a save over an older revision is refused.
     setAgentConfig: async (next: AgentConfig, opts?: { baseRevision?: number }) => {
       const at = open
-      const sentence = notInEffect
-      asked++
+      const said = notInEffect
       await Promise.all([held, new Promise((r) => setTimeout(r, 10))])
       if (!at || open !== at) return { success: false, error: 'No file open' }
       writes.push([at, next])
@@ -106,7 +107,7 @@ beforeEach(async () => {
         return { success: false, conflict: { config: open === at ? stored : null, revision: now, writer: null } }
       }
       stored = next
-      return { success: true, revision: ++revision, notInEffect: sentence }
+      return { success: true, revision: ++revision, modelNotInEffect: said }
     },
     uploadFile: async (path: string, data: Uint8Array, _type: unknown, options?: { unique?: boolean }) => { const at = open; await new Promise((r) => setTimeout(r, 10)); uploads.push([at, path]); if (data.length === 0 && !options?.unique) overwrites.push(path); return { success: true } },
     getInternalFiles: async () => ({ files: [] }), listLocalTables: async () => ({ tables: [] }), getTimers: async () => ({ timers: [] }),
@@ -257,75 +258,83 @@ describe('a refused save', () => {
   })
 })
 
-describe('a save that is not in effect', () => {
-  const SENTENCE = 'Saved, but requests still go to p/old, not p/new: no key.'
+describe('a saved model that is not in effect', () => {
+  const STATE = [{ loop: 'main', reason: 'no key', inUse: { provider: 'p', model_id: 'old' }, saved: { provider: 'p', model_id: 'new' } }]
+  const SENTENCE = 'Requests still go to p/old, not p/new: no key.'
+  const save = async (value: string) => {
+    await type(allowlist(), value)
+    void (allowlist().props.onBlur as (e: unknown) => unknown)({ target: { value } })
+  }
+  const leaveAndReturn = async (go: () => void, back: () => void) => { go(); await settle(); expect(configIsShown()).toBe(false); back(); await vi.waitFor(() => expect(shell.find((n) => n.type === 'h4').length).toBeGreaterThan(0), 3000) }
+  /** What another client did, as the daemon tells this one. */
+  const frame = async (answer: { revision: number; modelNotInEffect?: ModelNotInEffect[] }) => { configChanged({ filePath: A, config: stored, ...answer }); await settle() }
   beforeEach(async () => {
     useAgentStore.setState({ state: 'idle' })
-    notInEffect = SENTENCE
+    notInEffect = STATE
     await settle()
-    await type(allowlist(), 'typed.example:2')
   })
   const shown = async () => {
-    await (allowlist().props.onBlur as (e: unknown) => unknown)({ target: { value: 'typed.example:2' } })
+    await save('typed.example:2')
     await vi.waitFor(() => expect(shell.text()).toContain(SENTENCE), 3000)
   }
 
-  it('is shown until the agent is turned off, and then not said', async () => {
+  it('fixed by another client: the line goes, and leaving Config says nothing', async () => {
     await shown()
     expect(shell.text()).not.toContain('Not saved')
-    useAgentStore.setState({ state: 'off' })
-    await settle()
+    await frame({ revision: revision + 1 })
     expect(shell.text()).not.toContain(SENTENCE)
     useAppStore.getState().toggleRightPanel()
     await settle()
     expect(notices()).toEqual([])
   })
 
-  it('is said once when Config is left', async () => {
+  it('is still said after Settings was open, and leaving Config is no news', async () => {
     await shown()
-    useAppStore.getState().toggleRightPanel()
-    await settle()
-    expect(notices()).toEqual([`a: ${SENTENCE}`])
+    await leaveAndReturn(() => useAppStore.getState().setShowSettings(true), () => useAppStore.getState().setShowSettings(false))
+    expect(shell.text()).toContain(SENTENCE)
+    expect(notices()).toEqual([])
   })
 
-  it('is not said when an edit made just before leaving puts it right', async () => {
+  it('an answer that comes after a newer one does not bring it back', async () => {
+    let answer = () => {}
+    held = new Promise((r) => { answer = r })
+    await save('typed.example:2')
+    await leaveAndReturn(() => useAppStore.getState().toggleRightPanel(), () => useAppStore.getState().toggleRightPanel())
+    // The save of the working model is answered before the one made first.
+    await frame({ revision: revision + 5 })
+    answer()
+    await vi.waitFor(() => expect(writes).toHaveLength(1), 3000)
+    await settle()
+    expect(shell.text()).not.toContain(SENTENCE)
+    expect(notices()).toEqual([])
+  })
+
+  it('Try again saves the same config, and the line goes when that applies it', async () => {
     await shown()
     notInEffect = undefined
-    await type(allowlist(), 'other.example:3')
-    useAppStore.getState().toggleRightPanel()
+    const button = node((n) => n.type === 'button' && n.children.some((c) => c.text === 'Try again'))
+    ;(button.props.onClick as () => void)()
     await vi.waitFor(() => expect(writes).toHaveLength(2), 3000)
     await settle()
-    expect(notices()).toEqual([])
+    expect({ ...writes[1][1], metadata: null }).toEqual({ ...writes[0][1], metadata: null })
+    expect(shell.text()).not.toContain(SENTENCE)
   })
 
-  it.each(['before', 'after'])('is not said when Config is left %s the answer, with a newer save under way', async (when) => {
-    let answerFirst = () => {}, answerSecond = () => {}
-    held = new Promise((r) => { answerFirst = r })
-    await (allowlist().props.onBlur as (e: unknown) => unknown)({ target: { value: 'typed.example:2' } })
-    await vi.waitFor(() => expect(asked).toBe(1), 3000)
-    held = new Promise((r) => { answerSecond = r })
-    notInEffect = undefined
-    await type(allowlist(), 'other.example:3')
-    await (allowlist().props.onBlur as (e: unknown) => unknown)({ target: { value: 'other.example:3' } })
-    await vi.waitFor(() => expect(asked).toBe(2), 3000)
-    if (when === 'after') { answerFirst(); await vi.waitFor(() => expect(writes).toHaveLength(1), 3000); await settle() }
-    useAppStore.getState().toggleRightPanel()
-    answerFirst()
-    answerSecond()
-    await vi.waitFor(() => expect(stored.stream_bind?.tcp_allowlist).toEqual([{ host: 'other.example', port: 3 }]), 3000)
+  it('is gone when the agent stops, and a start does not bring it back', async () => {
+    await shown()
+    useAgentStore.getState().setState('off')
     await settle()
-    expect(notices()).toEqual([])
+    expect(shell.text()).not.toContain(SENTENCE)
+    useAgentStore.getState().setState('idle')
+    await settle()
+    expect(shell.text()).not.toContain(SENTENCE)
   })
 
-  it.each<[string, () => unknown]>([
-    ['another panel', () => useAppStore.getState().setRightPanel('inbox')],
-    ['another agent', () => file.openFile(B)],
-    ['Close Agent', () => file.closeFile()],
-  ])('is said, not asked about, when the answer comes while leaving for %s', async (_, go) => {
-    await go()
-    await vi.waitFor(() => expect(notices()).toEqual([`a: ${SENTENCE}`]), 3000)
-    expect(writes).toEqual(saved)
-    expect(confirm).not.toHaveBeenCalled()
+  it('comes with the agent that is opened', async () => {
+    Object.assign(window.adfApi, { getBatch: async () => ({ document: '', agentConfig: config, chatHistory: null, configRevision: 1, modelNotInEffect: STATE }) })
+    await file.openFile(B)
+    await settle()
+    expect(useAgentStore.getState().modelNotInEffect).toEqual(STATE)
   })
 })
 

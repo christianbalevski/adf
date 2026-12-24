@@ -135,6 +135,32 @@ describe('daemon CLI', () => {
     })
   })
 
+  it('status and config say which saved model is not in effect; config retry saves the config again', async () => {
+    const modelNotInEffect = [{ loop: 'main', reason: 'no key', inUse: { provider: 'p', model_id: 'old' }, saved: { provider: 'p', model_id: 'new' } }]
+    const sentence = 'Requests still go to p/old, not p/new: no key. The next config save or a restart tries again.'
+    const config = { name: 'agent-1', model: { provider: 'p', model_id: 'new' } }
+    let state: typeof modelNotInEffect | undefined = modelNotInEffect
+    const saved: Array<[string, unknown]> = []
+    const io = () => fakeIo(async (url, init) => {
+      if (init?.method === 'PUT') saved.push([url, JSON.parse(String(init.body))])
+      return jsonResponse(url.endsWith('/status') ? { handle: 'agent-1', runtimeState: 'idle', modelNotInEffect: state } : { agentId: 'a', config, revision: 4, modelNotInEffect: state })
+    })
+    const run = async (...args: string[]) => { const i = io(); return { code: await runCli(args, i), out: i.output(), err: i.errorOutput() } }
+
+    expect(await run('status', 'agent-1')).toMatchObject({ code: 0, out: expect.stringContaining(sentence) })
+    const shown = await run('config', 'agent-1')
+    expect(JSON.parse(shown.out)).toMatchObject({ config, modelNotInEffect })
+    expect(shown).toMatchObject({ code: 0, err: `${sentence} Fix the provider, then: adf config agent-1 retry\n` })
+    expect(saved).toEqual([])
+
+    expect(await run('config', 'agent-1', 'retry')).toMatchObject({ code: 1, out: '', err: expect.stringContaining(sentence) })
+    expect(saved).toEqual([['http://127.0.0.1:7385/agents/agent-1/config?baseRevision=4', config]])
+    state = undefined
+    expect(await run('config', 'agent-1', 'retry')).toEqual({ code: 0, out: 'Saved again. No loop of this agent is on an old model.\n', err: '' })
+    expect(await run('status', 'agent-1')).toMatchObject({ out: expect.not.stringContaining('Requests still go') })
+    expect((await run('config', 'agent-1', 'bogus')).code).toBe(2)
+  })
+
   it('prints global provider diagnostics', async () => {
     const io = fakeIo(async (url) => {
       expect(url).toBe('http://127.0.0.1:7385/runtime/providers')

@@ -57,6 +57,11 @@ compacts the selected loop now. What fills the context: [Context](context.md).
 loop it sets that loop's override (`/model inherit` clears it). See
 [Models and providers](models-and-providers.md).
 
+A saved model whose provider can't be used (no API key, say) is not in effect:
+requests still go to the old model. The app says so after each save, in the
+picker and in Inspect › Config. The status bar names the model in use. Fix the
+provider, then `/model retry`.
+
 ## Config
 
 Inspect › Config (`/config`) shows the full agent config as a tree, or JSON
@@ -64,7 +69,8 @@ with `/json on`. `e` (or `/config edit`) opens it in your external editor;
 on save it is validated against the schema and the changed keys are shown for
 you to confirm.
 
-One-shot: `adf config <agent>` prints it.
+One-shot: `adf config <agent>` prints it. When a saved model is not in effect,
+it and `adf status <agent>` say so; `adf config <agent> retry` tries again.
 
 ## Other Inspect tabs
 

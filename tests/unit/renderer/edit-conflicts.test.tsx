@@ -214,6 +214,5 @@ describe('classifying answers', () => {
     expect(classifyConfigSave(answer({ ...mine, metadata: { ...mine.metadata, updated_at: 'u3' } }), base, mine)).toEqual({ kind: 'saved', revision: 7 })
     expect(classifyConfigSave(answer({ ...base, description: 'theirs' }), base, mine)).toEqual({ kind: 'conflict', conflict: { theirs: { ...base, description: 'theirs' }, revision: 7, writer: { kind: 'agent' } } })
     expect(classifyConfigSave(answer({ ...base }), null, mine).kind).toBe('conflict')
-    expect(classifyConfigSave({ success: true, revision: 8, notInEffect: 'Saved, but' }, base, mine)).toEqual({ kind: 'saved', revision: 8, notInEffect: 'Saved, but' })
   })
 })

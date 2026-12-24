@@ -214,7 +214,7 @@ describe('a model change whose provider cannot be built', () => {
     expect(workspace.getAgentConfig().model.model_id).toBe('model-broken')
     const result = updateCalls(requests[1]).results[0]
     expect(result.is_error).toBe(true)
-    expect(result.content).toContain('Saved model.model_id, but requests still go to anthropic/model-old, not anthropic/model-broken: no API key is configured for anthropic')
+    expect(result.content).toContain('Saved model.model_id, but it is not in effect. Requests still go to anthropic/model-old, not anthropic/model-broken: no API key is configured for anthropic')
   })
 })
 
@@ -234,7 +234,7 @@ describe('a failed build result with keys set', () => {
     await turn('switch', 2)
     const result = updateCalls(requests[1]).results[0]
     expect(result.is_error).toBe(true)
-    expect(String(result.content)).toContain('requests still go to anthropic/model-old, not nowhere/model-old: Provider "nowhere" not found')
+    expect(String(result.content)).toContain('Requests still go to anthropic/model-old, not nowhere/model-old: Provider "nowhere" not found')
     expect(JSON.stringify(result)).not.toContain(appKey)
     expect(JSON.stringify(result)).not.toContain(fileKey)
     expect(JSON.stringify(result)).not.toMatch(/sk-ant-/)
@@ -288,8 +288,8 @@ describe('owner saves through the choke point', () => {
   it('return the build error, leaving the old provider in place', async () => {
     unbuildable.add('model-broken')
     const { agent, ownerSave } = await startAgent()
-    const error = ownerSave(c => { c.model = { ...c.model, model_id: 'model-broken' } })
-    expect(error?.message).toContain('not anthropic/model-broken: no API key is configured for anthropic')
+    const failed = ownerSave(c => { c.model = { ...c.model, model_id: 'model-broken' } })
+    expect(failed).toMatchObject({ loop: 'main', reason: 'no API key is configured for anthropic', saved: { provider: 'anthropic', model_id: 'model-broken' } })
     expect(agent.executor.getProvider()!.modelId).toBe('model-old')
   })
 })

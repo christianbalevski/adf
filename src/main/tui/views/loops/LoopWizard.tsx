@@ -221,6 +221,7 @@ export function LoopWizard({ overlay, close, width, height }: OverlayProps) {
       lines.push({ level: 'info', text: 'Timer skipped because the loop was not saved' })
     }
     await actions.refreshLoops(agentId)
+    if (loopOk) await actions.checkModel(agentId)
     bumpLoopsData(actions, store.getState())
     const failed = lines.some(l => l.level === 'error')
     actions.toast(lines.filter(l => l.level !== 'info').map(l => l.text).join(' · ') || 'Done', failed ? 'error' : 'success')

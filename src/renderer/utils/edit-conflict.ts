@@ -2,6 +2,7 @@ import { useEditorTabsStore, type TabConflict } from '../stores/editor-tabs.stor
 import { useAgentStore } from '../stores/agent.store'
 import { describeWriter, type ResourceConflict, type ResourceWriter } from '../../shared/types/resource-revision.types'
 import { agentNameOf, reportFailure } from '../stores/failure-notices.store'
+import { modelNotInEffectText, type ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 import { openApi } from './runtime-api'
 import { unsavedDrafts } from '../hooks/useDraft'
 import { agentIsSettled, captureAgentView, isCurrentAgentView } from './agent-view'
@@ -18,7 +19,7 @@ import { agentIsSettled, captureAgentView, isCurrentAgentView } from './agent-vi
  */
 
 /** What setDocument / writeInternalFile / setAgentConfig answer (preload). */
-export type SaveAnswer = { success?: boolean; error?: string; revision?: number; notInEffect?: string; conflict?: ResourceConflict } | null | undefined
+export type SaveAnswer = { success?: boolean; error?: string; revision?: number; modelNotInEffect?: ModelNotInEffect[]; conflict?: ResourceConflict } | null | undefined
 
 /** What a save is based on: the revision and text of the file when the edit began. */
 export interface SaveBase {
@@ -112,7 +113,7 @@ export interface ConfigConflict {
 }
 
 export type ConfigSaveOutcome =
-  | { kind: 'saved'; revision?: number; notInEffect?: string }
+  | { kind: 'saved'; revision?: number }
   /** `name`: the agent was renamed meanwhile, and nothing else changed. */
   | { kind: 'retry'; baseRevision: number; name?: string }
   | { kind: 'conflict'; conflict: ConfigConflict }
@@ -124,7 +125,7 @@ export type ConfigSaveOutcome =
  */
 export function classifyConfigSave(answer: SaveAnswer, baseConfig: unknown, sent: unknown): ConfigSaveOutcome {
   const conflict = answer?.conflict
-  if (!conflict) return { kind: 'saved', revision: answer?.revision, notInEffect: answer?.notInEffect }
+  if (!conflict) return { kind: 'saved', revision: answer?.revision }
   const theirs = conflict.config
   if (theirs != null && configFingerprint(theirs) === configFingerprint(sent)) return { kind: 'saved', revision: conflict.revision }
   if (theirs != null && baseConfig != null && configFingerprint(theirs) === configFingerprint(baseConfig)) return { kind: 'retry', baseRevision: conflict.revision }
@@ -199,11 +200,11 @@ export async function changeAgentConfig<C extends object>(change: (config: C) =>
       continue
     }
     if (saved && saved.success === false) return null
-    if (saved?.notInEffect) reportFailure(agentNameOf(view.filePath ?? 'Settings'), saved.notInEffect)
+    for (const state of saved?.modelNotInEffect ?? []) reportFailure(agentNameOf(view.filePath ?? 'Settings'), modelNotInEffectText(state))
     if (!isCurrentAgentView(view)) return updated
     const store = useAgentStore.getState()
     store.setConfig(updated as never)
-    if (saved?.revision !== undefined) store.setConfigRevision(saved.revision)
+    store.applyConfigAnswer(saved)
     return updated
   }
   return null

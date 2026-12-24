@@ -7,6 +7,7 @@
 // folder (tests/daemon-client/portable.test.ts).
 
 import type { AskQuestion } from '../utils/ask-form'
+import type { ModelNotInEffect } from '../utils/model-not-in-effect'
 import type {
   RuntimeAgentLoopInfo,
   RuntimeAgentLoopPage,
@@ -157,8 +158,16 @@ export interface ChatHistory {
 export interface AgentConfigResult {
   agentId: string
   config: AgentConfig
-  /** A save only: it is saved, but requests still go to the old model (why, as a sentence). */
-  notInEffect?: string
+  revision?: number
+  /** A running agent's loops whose requests still go to the model before the saved one. */
+  modelNotInEffect?: ModelNotInEffect[]
+}
+
+export interface AgentConfigSaved extends AgentConfigResult {
+  success: true
+  /** An open document whose name changed: the file moved here, or moves when a start in progress ends. */
+  filePath?: string
+  renameDeferred?: boolean
 }
 
 /** GET /agents/:id/tools: one catalog entry (same shape sys_get_config gives the agent). */

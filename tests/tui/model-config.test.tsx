@@ -81,14 +81,20 @@ describe('/model', () => {
     await tui.waitFor(f => f.split('\n').at(-1)!.includes('mock-large'))
   })
 
-  it('says a saved model is not in effect instead of that it runs', async () => {
-    const put = vi.spyOn(DaemonClient.prototype, 'putConfig')
-      .mockResolvedValue({ agentId: AGENT_1_ID, success: true, config: {} as never, notInEffect: 'Saved, but requests still go to model-old.' })
+  it('a saved model that is not in effect: said instead of that it runs, in Inspect › Config too; the status bar keeps the old model', async () => {
+    const modelNotInEffect = [{ loop: 'main', reason: 'no key', inUse: { provider: 'mock', model_id: 'mock-model' }, saved: { provider: 'mock', model_id: 'mock-large' } }]
+    const read = DaemonClient.prototype.config
+    vi.spyOn(DaemonClient.prototype, 'config').mockImplementation(async function (this: DaemonClient, id) { return { ...await read.call(this, id), modelNotInEffect } })
     const tui = await mount()
     await slash(tui, '/model mock/mock-large')
-    const frame = await tui.waitFor('Saved, but requests still go to model-old.')
+    let frame = await tui.waitFor('Requests still go to mock/mock-model')
     expect(frame).not.toContain('now runs')
-    put.mockRestore()
+    expect(frame.split('\n').at(-1)).toContain('mock-model')
+    for (const toast of store.getState().toasts) store.actions.dismissToast(toast.id)
+    await slash(tui, '/config')
+    frame = await tui.waitFor(f => f.includes('e edit in $EDITOR') && f.includes('Requests still go to mock/mock-model, not mock/mock-large: no key.'))
+    expect(frame).toContain('/model retry')
+    vi.restoreAllMocks()
   })
 
   it('no argument opens the picker: provider (access shown, current marked), then model with type-to-filter', async () => {

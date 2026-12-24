@@ -17,6 +17,7 @@ import * as catalogNs from '../../../../shared/constants/provider-catalog'
 import { cjs } from '../../interop'
 import type { TuiStore } from '../../state/store'
 import type { TuiState } from '../../state/types'
+import { modelInUse, notInEffect, notInEffectText } from '../../state/model'
 import type { OverlayProps } from '../types'
 
 const { catalogEntryForProvider } = cjs(catalogNs)
@@ -77,18 +78,33 @@ export function currentModel(state: TuiState, agentId: string, loop: string): { 
   return { provider: m?.provider, model: m?.model_id, inherited: loop !== MAIN_LOOP && !own }
 }
 
-const label = (state: TuiState, agentId: string) => state.agents[agentId]?.summary.handle || state.agents[agentId]?.summary.name || agentId
+const label = (state: TuiState, agentId: string, loop = MAIN_LOOP) =>
+  (state.agents[agentId]?.summary.handle || state.agents[agentId]?.summary.name || agentId) + (loop === MAIN_LOOP ? '' : ` › ${loop}`)
+
+/** After a save: the model runs (said here), or it does not (checkModel said why). */
+function toastRuns({ getState, actions }: TuiStore, agentId: string, loop: string): boolean {
+  const agent = getState().agents[agentId]
+  const model = modelInUse(agent, loop)
+  if (!notInEffect(agent, loop)) actions.toast(`${label(getState(), agentId, loop)} now runs ${[model?.provider, model?.model_id].filter(Boolean).join('/')}`, 'success')
+  return true
+}
+
+/** Try the saved models again, after their provider was fixed: saving the same config applies it. */
+export async function retryModel(store: TuiStore, agentId: string, loop: string): Promise<boolean> {
+  const fresh = await store.actions.run('Model', c => c.config(agentId))
+  if (!fresh || !await store.actions.saveConfig('Model', agentId, fresh.config)) return false
+  return toastRuns(store, agentId, loop)
+}
 
 /** Apply a model to (agent, loop); toasts the result. `model: null` = an inner loop inherits again. */
 export async function applyModel(store: TuiStore, agentId: string, loop: string, choice: { provider: string; model: string } | null): Promise<boolean> {
   const { actions } = store
-  const who = `${label(store.getState(), agentId)}${loop === MAIN_LOOP ? '' : ` › ${loop}`}`
   if (loop !== MAIN_LOOP) {
     if (!choice) {
       const result = await actions.run('Model', c => c.updateLoop(agentId, loop, { model: null }))
       if (!result) return false
       await actions.refreshLoops(agentId)
-      actions.toast(`${who} inherits the agent’s model again`, 'success')
+      actions.toast(`${label(store.getState(), agentId, loop)} inherits the agent’s model again`, 'success')
       return true
     }
     const state = store.getState()
@@ -96,20 +112,16 @@ export async function applyModel(store: TuiStore, agentId: string, loop: string,
     const result = await actions.run('Model', c => c.updateLoop(agentId, loop, { model: { ...(base ?? {}), provider: choice.provider, model_id: choice.model } as NonNullable<typeof base> }))
     if (!result) return false
     await actions.refreshLoops(agentId)
-    actions.toast(`${who} now runs ${choice.provider}/${choice.model}`, 'success')
-    return true
+    await actions.checkModel(agentId)
+    return toastRuns(store, agentId, loop)
   }
   if (!choice) { actions.toast('main always has a model: pick one', 'warn'); return false }
   // Re-read right before writing so a concurrent config change is not undone; only the model moves.
   const fresh = await actions.run('Model', c => c.config(agentId))
   if (!fresh) return false
   const next = { ...fresh.config, model: { ...fresh.config.model, provider: choice.provider, model_id: choice.model } }
-  const saved = await actions.run('Model', c => c.putConfig(agentId, next))
-  if (!saved) return false
-  await actions.loadConfig(agentId)
-  if (saved.notInEffect) actions.toast(saved.notInEffect, 'warn')
-  else actions.toast(`${who} now runs ${choice.provider}/${choice.model}`, 'success')
-  return true
+  if (!await actions.saveConfig('Model', agentId, next)) return false
+  return toastRuns(store, agentId, loop)
 }
 
 type Step = { kind: 'provider' } | { kind: 'model'; provider: ProviderChoice }
@@ -185,13 +197,14 @@ export function ModelOverlay({ overlay, close, width }: OverlayProps) {
 
   const dialogWidth = Math.max(36, Math.min(width - 4, 80))
   const inner = dialogWidth - 4
-  const who = `${label(store.getState(), agentId)}${loop === MAIN_LOOP ? '' : ` › ${loop}`}`
+  const failed = notInEffect(store.getState().agents[agentId], loop)
   const now = current.model ? `${current.provider ?? '?'}/${current.model}${current.inherited ? ' (inherited)' : ''}` : 'none'
 
   if (step.kind === 'provider') {
     return (
-      <Modal title={`Model ${theme.glyph.sep} ${who}`} width={dialogWidth} hints={[{ keys: 'up down', label: 'move' }, { keys: 'enter', label: 'choose' }, { keys: 'esc', label: 'cancel' }]}>
+      <Modal title={`Model ${theme.glyph.sep} ${label(store.getState(), agentId, loop)}`} width={dialogWidth} hints={[{ keys: 'up down', label: 'move' }, { keys: 'enter', label: 'choose' }, { keys: 'esc', label: 'cancel' }]}>
         <Text color={theme.color.muted} wrap="truncate-end">now {now} {theme.glyph.sep} pick a provider</Text>
+        {failed ? <Text color={theme.color.warn} wrap="wrap">{notInEffectText(failed)}</Text> : null}
         {error ? <Text color={theme.color.error} wrap="wrap">Providers: {error}</Text> : null}
         {!providers && !error ? <Text color={theme.color.dim}>Loading providers…</Text> : (
           <List
@@ -220,7 +233,7 @@ export function ModelOverlay({ overlay, close, width }: OverlayProps) {
   }
 
   return (
-    <Modal title={`Model ${theme.glyph.sep} ${who} ${theme.glyph.sep} ${step.provider.name}`} width={dialogWidth} hints={[{ keys: 'up down', label: 'move' }, { keys: 'enter', label: 'use' }, { keys: 'a-z', label: 'filter' }, { keys: 'esc', label: 'back' }]}>
+    <Modal title={`Model ${theme.glyph.sep} ${label(store.getState(), agentId, loop)} ${theme.glyph.sep} ${step.provider.name}`} width={dialogWidth} hints={[{ keys: 'up down', label: 'move' }, { keys: 'enter', label: 'use' }, { keys: 'a-z', label: 'filter' }, { keys: 'esc', label: 'back' }]}>
       <Text wrap="truncate-end">
         <Text color={theme.color.muted}>filter </Text>
         <Text color={theme.color.text}>{query}</Text>

@@ -193,7 +193,7 @@ function ConfigNavBar({ scrollRef, entries, layoutTick, status, notice }: {
 
   return (
     <div ref={barRef} className="sticky top-0 z-20 border-b border-hairline bg-surface-0">
-      <div className="flex flex-wrap items-center">
+      <div className="flex items-center">
       <button
         type="button"
         onClick={() => (open ? close() : setOpen(true))}

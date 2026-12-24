@@ -53,6 +53,7 @@ import type {
 } from '../../shared/types/adf-v02.types'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
 import { providerSelectionChanged } from '../providers/provider-selection'
+import { modelNotInEffectText, type ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 import type { AdapterInstanceConfig, AdapterState } from '../../shared/types/channel-adapter.types'
 import type { AgentConfigSummary, AgentExecutionEvent, AgentState as DisplayAgentState, ProviderConfig } from '../../shared/types/ipc.types'
 import type { AgentState } from './agent-executor'
@@ -70,7 +71,7 @@ import {
   type HeadlessAgent,
 } from './headless'
 import { CREDENTIALS_UNLOCK_HINT, detectLockedEnvelopes, type AgentRuntimePrompts, type AgentRuntimeBuilder } from './agent-runtime-builder'
-import { emitAgentDerivedKeyChanged } from './agent-runtime-signals'
+import { emitAgentConfigChanged, emitAgentDerivedKeyChanged } from './agent-runtime-signals'
 import { applyBackgroundEvent, type BackgroundMappingState } from './background-event-mapping'
 import { deriveHandle } from '../utils/handle'
 import { toDisplayState } from '../../shared/utils/display-state'
@@ -326,6 +327,7 @@ export interface RuntimeAgentBatch extends RuntimeAgentHeader {
   /** W3-F: the revisions of `agentConfig` and `document`, the base of the client's next save (a file switch reads them; the header, read every turn end, does not hash). */
   configRevision: number
   documentRevision: number
+  modelNotInEffect?: ModelNotInEffect[]
   lastTokens: LoopTokenUsage | undefined
   contextBaseline: unknown
   chat: { version: number; uiLog: unknown[]; llmMessages: unknown[]; earlierCount: number; total: number }
@@ -473,6 +475,7 @@ export interface RuntimeAgentStatus extends RuntimeAgentSummary {
   loopCount: number
   /** Set when the agent loaded but cannot function fully (e.g. envelope-sealed credentials remain locked). */
   degraded?: string
+  modelNotInEffect?: ModelNotInEffect[]
 }
 
 export interface RuntimeAgentStartResult {
@@ -1115,8 +1118,8 @@ export class RuntimeService extends EventEmitter {
       if (doc && doc.configWrites !== writesBefore) {
         const fresh = workspace.getAgentConfig() as AgentConfig
         console.log(`[RuntimeService] ${fresh.name}: adopting the config written while it was starting`)
-        const providerError = built.applyConfigChange(fresh)
-        if (providerError) console.warn(`[RuntimeService] ${fresh.name}: ${providerError.message}`)
+        const failed = built.applyConfigChange(fresh)
+        if (failed) console.warn(`[RuntimeService] ${fresh.name}: ${modelNotInEffectText(failed)}`)
         config = fresh
       }
       const ref = this.registerAgent(built, canonicalPath, config, undefined, keyCell)
@@ -2518,6 +2521,7 @@ export class RuntimeService extends EventEmitter {
       ...this.getAgentHeader(target.id),
       configRevision: configRevision(workspace).revision,
       documentRevision: documentRevision(workspace).revision,
+      modelNotInEffect: target.managed?.agent.modelNotInEffect(),
       // lastTokens is the newest assistant row's billing breakdown; the gauge
       // shows contextBaseline (after a compaction the two disagree, and the
       // baseline wins), as Studio's DOC_GET_BATCH.
@@ -2747,13 +2751,13 @@ export class RuntimeService extends EventEmitter {
     }
   }
 
-  getAgentConfig(agentId: string): { agentId: string; config: AgentConfig; revision: number } {
+  getAgentConfig(agentId: string): { agentId: string; config: AgentConfig; revision: number; modelNotInEffect?: ModelNotInEffect[] } {
     const target = this.requireTarget(agentId)
     if (target.managed) {
       // One read: the revision is that of the content handed out, so a save
       // with it as baseRevision never lands over a change it did not see.
       const config = this.syncManagedConfig(target.managed, { reread: true })
-      return { agentId: target.id, config, revision: configRevisionOf(target.workspace, config).revision }
+      return { agentId: target.id, config, revision: configRevisionOf(target.workspace, config).revision, modelNotInEffect: target.managed.agent.modelNotInEffect() }
     }
     const revision = configRevision(target.workspace).revision
     // An open document's config is the file's (another handle may have written it).
@@ -2773,7 +2777,7 @@ export class RuntimeService extends EventEmitter {
    * other current revision refuses the save with `409 stale_revision`.
    * Without it the save replaces whatever is there (last write wins).
    */
-  async setAgentConfig(agentId: string, config: AgentConfig, opts: { baseRevision?: number } = {}): Promise<{ agentId: string; success: true; config: AgentConfig; revision: number; filePath?: string; renameDeferred?: boolean; renameError?: string; notInEffect?: string }> {
+  async setAgentConfig(agentId: string, config: AgentConfig, opts: { baseRevision?: number } = {}): Promise<{ agentId: string; success: true; config: AgentConfig; revision: number; filePath?: string; renameDeferred?: boolean; renameError?: string; modelNotInEffect?: ModelNotInEffect[] }> {
     const target = this.requireTarget(agentId)
     this.assertBaseRevision('config', configRevision(target.workspace), opts.baseRevision, null)
     if (!target.managed) {
@@ -2820,12 +2824,14 @@ export class RuntimeService extends EventEmitter {
     // selection, else (any other change, or the same config again) a success
     // that says so. 422, not 500: a client that retries a 5xx would repeat the
     // save and read that success.
-    const providerError = managed.agent.applyConfigChange(config)
-    if (!providerError) return { agentId: managed.id, success: true, config, revision }
-    const notInEffect = `Saved, but ${providerError.message}`
-    console.warn(`[RuntimeService] ${config.name}: ${notInEffect}`)
-    if (providerSelectionChanged(before, config)) throw new RuntimeLoopError(notInEffect, 422, 'saved_not_in_effect', { revision, notInEffect })
-    return { agentId: managed.id, success: true, config, revision, notInEffect }
+    const failed = managed.agent.applyConfigChange(config)
+    const modelNotInEffect = managed.agent.modelNotInEffect()
+    if (failed) {
+      const message = `Saved, but not in effect. ${modelNotInEffectText(failed)}`
+      console.warn(`[RuntimeService] ${config.name}: ${message}`)
+      if (providerSelectionChanged(before, config)) throw new RuntimeLoopError(message, 422, 'saved_not_in_effect', { revision, modelNotInEffect })
+    }
+    return { agentId: managed.id, success: true, config, revision, modelNotInEffect }
   }
 
   /**
@@ -3525,6 +3531,7 @@ export class RuntimeService extends EventEmitter {
   private rebuildProviderAfterUnlock(managed: ManagedRuntimeAgent): void {
     if (!this.providerFactory) return
     const config = managed.config
+    const before = managed.agent.modelNotInEffect()
     void this.agentProvider(config, managed.filePath, managed.agent.workspace, managed.derivedKey).then(
       (provider) => {
         const replacesStub = lockedKeyProviders.has(managed.agent.executor.getProvider() as LLMProvider)
@@ -3534,12 +3541,14 @@ export class RuntimeService extends EventEmitter {
         }
       },
       err => console.warn(`[RuntimeService] Provider rebuild after unlock failed for ${managed.id}:`, err),
-    ).then(() => this.refreshLoopProviders(managed))
+    ).then(() => this.refreshLoopProviders(managed, before))
   }
 
   /** After an unlock: loops on main's provider take its new one, and a loop's own locked provider is rebuilt. */
-  private refreshLoopProviders(managed: ManagedRuntimeAgent): void {
+  private refreshLoopProviders(managed: ManagedRuntimeAgent, before = managed.agent.modelNotInEffect()): void {
     managed.agent.loopPool.refreshProviders(provider => lockedKeyProviders.has(provider))
+    // No save tells the clients that the saved model is in effect now.
+    if (JSON.stringify(managed.agent.modelNotInEffect()) !== JSON.stringify(before)) emitAgentConfigChanged(managed.agent.workspace, managed.config)
   }
 
   /** @deprecated Whole-file password creation is removed; the method stays so daemon callers fail loudly. */
@@ -4681,6 +4690,7 @@ export class RuntimeService extends EventEmitter {
       targetState: managed.agent.executor.getLastTargetState(),
       loopCount: managed.agent.workspace.getLoopCount(),
       ...(managed.degraded ? { degraded: managed.degraded } : {}),
+      modelNotInEffect: managed.agent.modelNotInEffect(),
     }
   }
 

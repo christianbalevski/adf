@@ -34,6 +34,7 @@ import {
 } from '../../shared/types/adf-event.types'
 import type { LLMProvider } from '../providers/provider.interface'
 import { providerSelectionChanged } from '../providers/provider-selection'
+import { modelNotInEffectText, type ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { ToolRegistry } from '../tools/tool-registry'
 import type { McpClientManager } from '../services/mcp-client-manager'
@@ -205,8 +206,8 @@ export class LoopRuntime {
   /** The derived config this loop's provider was built for (a model override
    *  only). Null: it runs main's provider, or its own is still to be built. */
   providerBuiltFor: AgentConfig | null = null
-  /** The last failed provider build, logged once until it changes or succeeds. */
-  providerError: string | null = null
+  /** Set while it does not run its own saved model; a failed build is logged once until its reason changes. */
+  notInEffect: ModelNotInEffect | null = null
   readonly workspace: AdfWorkspace
   readonly session: AgentSession
   readonly executor: AgentExecutor
@@ -1245,6 +1246,8 @@ export class LoopPool implements LoopPoolApi {
    * failure is logged, and the next config change tries again.
    */
   private syncProvider(runtime: LoopRuntime, derived: AgentConfig): void {
+    const failed = runtime.notInEffect
+    runtime.notInEffect = null
     const use = (provider: LLMProvider): void => {
       if (runtime.executor.getProvider() !== provider) runtime.executor.updateProvider(provider)
     }
@@ -1252,26 +1255,36 @@ export class LoopPool implements LoopPoolApi {
     if (!runtime.config.model) {
       use(this.deps.getProvider())
       runtime.providerBuiltFor = null
-      runtime.providerError = null
       return
     }
     // An override (even main's own model): a new provider only on main's
     // rule (providerSelectionChanged), so it keeps its instance when main moves.
     if (runtime.providerBuiltFor && !providerSelectionChanged(runtime.providerBuiltFor, derived)) return
     try {
-      const { provider, settled } = this.providerFor(derived, runtime.name)
+      const { provider, settled, notInEffect } = this.providerFor(derived, runtime.name)
       use(provider)
       runtime.providerBuiltFor = settled ? derived : null
-      runtime.providerError = null
+      runtime.notInEffect = notInEffect ?? null
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
+      const { provider, model_id } = (runtime.providerBuiltFor ?? this.deps.getProviderConfig?.() ?? this.deps.getHostConfig()).model
       runtime.providerBuiltFor = null
-      if (runtime.providerError === message) return
-      runtime.providerError = message
-      const current = runtime.executor.getProvider()?.modelId ?? 'its old model'
-      console.error(`[LoopPool] ${message}`)
-      this.logLoop('error', 'loop_provider_failed', runtime.name, `${message} Its requests still go to ${current}.`)
+      runtime.notInEffect = {
+        loop: runtime.name,
+        reason: error instanceof Error ? error.message : String(error),
+        // A failure leaves the provider as it was, so what an earlier one named still holds.
+        inUse: failed?.inUse ?? { provider, model_id: runtime.executor.getProvider()?.modelId ?? model_id },
+        saved: { provider: derived.model.provider, model_id: derived.model.model_id },
+      }
+      if (failed?.reason === runtime.notInEffect.reason) return
+      const text = modelNotInEffectText(runtime.notInEffect)
+      console.error(`[LoopPool] ${text}`)
+      this.logLoop('error', 'loop_provider_failed', runtime.name, text)
     }
+  }
+
+  /** The running loops that do not run their own saved model. */
+  modelsNotInEffect(): ModelNotInEffect[] {
+    return [...this.runtimes.values()].flatMap(runtime => (!runtime.closed && runtime.notInEffect) || [])
   }
 
   /**
@@ -1311,7 +1324,7 @@ export class LoopPool implements LoopPoolApi {
 
       const callHandler = this.deps.adfCallHandler?.forLoop(workspace, derived, registry) ?? null
 
-      const { provider, settled } = this.providerFor(derived, loop.name)
+      const { provider, settled, notInEffect } = this.providerFor(derived, loop.name)
       // The root config can gain pre_llm_hook after this side-loop runtime
       // exists. Keep its loop-bound runner available so the next re-derived
       // config applies it without reconstructing the executor.
@@ -1338,6 +1351,7 @@ export class LoopPool implements LoopPoolApi {
         name: loop.name, config: loop, derived, workspace, session, executor, registry, callHandler,
       })
       if (loop.model && settled) runtime.providerBuiltFor = derived
+      runtime.notInEffect = notInEffect ?? null
 
       this.rebindBoundTools(runtime)
 
@@ -1418,7 +1432,7 @@ export class LoopPool implements LoopPoolApi {
    * `settled` false: main's provider stands in for now, so ask again at the
    * next config change.
    */
-  private providerFor(derived: AgentConfig, loopName: string): { provider: LLMProvider; settled: boolean } {
+  private providerFor(derived: AgentConfig, loopName: string): { provider: LLMProvider; settled: boolean; notInEffect?: ModelNotInEffect } {
     const hostProvider = this.deps.getProvider()
     const hostConfig = this.deps.getHostConfig()
     const runningConfig = this.deps.getProviderConfig?.() ?? hostConfig
@@ -1441,13 +1455,17 @@ export class LoopPool implements LoopPoolApi {
     } catch (error) {
       reason = error instanceof Error ? error.message : String(error)
     }
-    if (crossProvider) throw new Error(`Loop "${loopName}" cannot use provider "${providerId}": ${reason}`)
+    if (crossProvider) throw new Error(`provider "${providerId}" cannot be used: ${reason}`)
     if (!this.modelFallbackWarned.has(loopName)) {
       this.modelFallbackWarned.add(loopName)
       this.logLoop('warn', 'loop_model_override_ignored', loopName,
         `Loop "${loopName}" declares model "${modelId}" and runs on the agent's model instead: ${reason}`)
     }
-    return { provider: hostProvider, settled: false }
+    return {
+      provider: hostProvider,
+      settled: false,
+      notInEffect: { loop: loopName, reason, inUse: { provider: running.provider, model_id: hostProvider.modelId }, saved: { provider: providerId, model_id: modelId } },
+    }
   }
 
   /**

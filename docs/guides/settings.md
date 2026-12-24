@@ -298,6 +298,8 @@ Per-ADF provider configs are managed from:
 - **Settings > Providers** — Open a provider and use **Agent overrides** to add an agent and set its API key, default model, request delay, and custom parameters.
 - **Agent → Config** — The agent's configuration panel shows which provider is being used and whether it has an override.
 
+When you save a model whose provider can't be used (no API key, say), a running agent stays on its old model. **Agent → Config** says so until the saved model is in effect. Fix the provider, then click **Try again**.
+
 Credentials are stored in the ADF's `adf_identity` table (encrypted at rest), mirroring the pattern used for MCP server and channel adapter credentials. ADF files with stored provider configurations will continue to work independently, even if the provider is not listed in the app-wide settings.
 
 ## MCP Servers

@@ -973,9 +973,9 @@ export class EventBridge {
         }
       })
       await this.resyncStep('focused config', async () => {
-        const { config, revision } = await client.request<{ config: unknown; revision?: number }>('GET', `/agents/${encodeURIComponent(focusedId)}/config`)
+        const { agentId: _id, ...read } = await client.config(focusedId)
         // W3-F: the revision the config panel saves over from now on (a resync names no writer).
-        this.deps.output.send(IPC.DOC_AGENT_CONFIG_CHANGED, { filePath: focusedPath, config, ...(revision !== undefined ? { revision } : {}) })
+        this.deps.output.send(IPC.DOC_AGENT_CONFIG_CHANGED, { filePath: focusedPath, ...read })
       })
     } else if (focusedPath) {
       this.log.warn('[Backend] Resync: the open file has no agent id in the daemon; its chat and config are read when it opens again')

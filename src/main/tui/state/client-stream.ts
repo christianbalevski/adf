@@ -49,6 +49,8 @@ export interface ClientFrameEffects {
   /** Reload this transcript from history. */
   reload?: { agentId: string; loop: string }
   refreshTracked?: boolean
+  /** This agent's config changed, or whether its saved models are in effect (which no umbilical event says). */
+  configChanged?: string
   /** Something to tell the user (a toast). */
   notice?: { text: string; level: 'info' | 'warn' }
 }
@@ -65,6 +67,7 @@ export function clientFrameEffects(frame: ClientFrame): ClientFrameEffects {
   if (frame.kind === 'push' && (frame.topic === 'tracked_dirs' || frame.topic === 'file_renamed' || frame.topic === 'autostart_overflow')) {
     return { frames: [], refreshTracked: true }
   }
+  if (frame.kind === 'push' && frame.topic === 'config_changed' && frame.agentId) return { frames: [], configChanged: frame.agentId }
   if (frame.kind !== 'executor') return NONE
   const { event, agentId } = frame
   const loop = frame.loop ?? event.loop ?? MAIN

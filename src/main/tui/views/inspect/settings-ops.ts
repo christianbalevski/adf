@@ -27,9 +27,7 @@ export function applyChange(actions: TuiActions, agentId: string, change: (fresh
     const result = change(fresh.config)
     if (!result.ok) { actions.toast(result.error, 'warn'); return false }
     if (same(result.config, fresh.config)) { actions.toast('Already set, nothing saved', 'info', 2000); return false }
-    const saved = await actions.run(label, c => c.putConfig(agentId, result.config))
-    if (!saved) return false
-    await actions.loadConfig(agentId)
+    if (!await actions.saveConfig(label, agentId, result.config)) return false
     actions.toast(result.message, 'success', 2500)
     return true
   })

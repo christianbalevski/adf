@@ -136,13 +136,13 @@ export function mcpStatusView(status: McpServerStatus | undefined): { label: str
 export type ConfigSaveStatus =
   | { kind: 'idle' }
   | { kind: 'saving' }
-  | { kind: 'saved'; notInEffect?: string }
+  | { kind: 'saved' }
   | { kind: 'error'; error: string }
 
 export function saveStatusText(status: ConfigSaveStatus): string {
   switch (status.kind) {
     case 'saving': return 'Saving…'
-    case 'saved': return status.notInEffect ?? 'Saved'
+    case 'saved': return 'Saved'
     case 'error': return `Not saved: ${status.error}`
     default: return ''
   }
