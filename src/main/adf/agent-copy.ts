@@ -1,13 +1,15 @@
 /**
- * Writes copies of an agent off the main thread: a shared copy
- * (AdfDatabase.snapshotForSend), a clone (clone-fixup.ts), an export and an
- * agent made from a template.
+ * The one way to copy an agent's file, for a clone (clone-fixup.ts), a shared
+ * copy (AdfDatabase.snapshotForSend), an export (snapshotToTemp in file-ops.ts)
+ * and an agent made from a template (agent-templates.ts):
  *
- * Copying, emptying the history tables and VACUUM INTO read and write the
- * whole file, which would stop every agent of the daemon for seconds. The main
- * thread decides what to change (recordWrites), and a worker makes the changes
- * and writes the copy. The worker gets SQL only: no keys, and no copy of the
- * rules to drift from the ones the main thread uses.
+ *   1. copyAgentFile copies the file, which may be in use (AdfDatabase.copyTo).
+ *   2. If something is to be left out, the caller records what to change
+ *      (recordWrites), and writeCopy writes a new file from what is left.
+ *
+ * Both steps read and write the whole file, which would stop every agent of
+ * the daemon for seconds, so a worker does them. It gets SQL only: no keys,
+ * and no copy of the rules to drift from the ones the main thread uses.
  */
 
 import { createRequire } from 'node:module'

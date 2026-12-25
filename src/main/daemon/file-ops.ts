@@ -36,7 +36,7 @@ import { nanoid } from 'nanoid'
 import { AdfDatabase } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
 import { cloneAdfFile, removeSqliteFiles, UNFINISHED_CLONE } from '../adf/clone-fixup'
-import { copiesDone, recordWrites, writeCopy, type RecordedWrites } from '../adf/share-copy-writer'
+import { copiesDone, recordWrites, writeCopy, type RecordedWrites } from '../adf/agent-copy'
 import { isConfigReviewed, markConfigReviewed } from '../services/agent-review'
 import { HostBindingGrants } from '../services/host-binding-grants'
 import { ensureWorkspaceIdentity } from '../runtime/identity-provisioner'
@@ -223,7 +223,7 @@ export async function removeAdfFiles(filePath: string): Promise<void> {
   }
 }
 
-/** Wait for a clone copying `filePath`: Windows neither moves nor deletes a file that is being read. */
+/** Wait for the copies being made of `filePath`: Windows neither moves nor deletes a file that is being read. */
 function fileCopied(filePath: string): Promise<void> {
   return copiesDone(AdfDatabase.canonicalPathKey(filePath))
 }

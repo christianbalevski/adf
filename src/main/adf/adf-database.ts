@@ -24,7 +24,7 @@ import type { ShareContents } from '../../shared/types/ipc.types'
 import { stripHistory } from './agent-history'
 import { omitShareTables } from './share-tables'
 import { vecExtensionPath } from './vec-extension'
-import { copyAgentFile, copyInFlight, interruptCopies, recordWrites, writeCopy, type RecordedWrites } from './share-copy-writer'
+import { copyAgentFile, copyInFlight, interruptCopies, recordWrites, writeCopy, type RecordedWrites } from './agent-copy'
 import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
 import { dbReadInFlight, readElsewhere, stopDbReaders, tryElsewhere, type DbReadOptions, type DbReadOutcome } from './db-reader'
@@ -2814,7 +2814,7 @@ export class AdfDatabase {
    *
    * This thread only reads the working copy: it signs, and records what to
    * change. A worker makes the changes and writes `destPath`
-   * (share-copy-writer.ts).
+   * (agent-copy.ts).
    *
    * The copy is one file in rollback-journal mode. adf_clean_close says
    * it passed an integrity check (copyAgentFile); without that marker the
@@ -5493,7 +5493,7 @@ export class AdfDatabase {
     // starts over once its process is gone.
     const file = AdfDatabase.canonicalKey(this.filePath)
     if (dbReadInFlight(file)) stopDbReaders(file)
-    // Nor wait for a clone being copied: what is left in the WAL is folded in
+    // Nor wait for a copy being made: what is left in the WAL is folded in
     // by the next checkpoint, or by close(), which interrupts the copy.
     if (copyInFlight(file)) return this.checkpointPassive()
     this.db.pragma('wal_checkpoint(TRUNCATE)')
