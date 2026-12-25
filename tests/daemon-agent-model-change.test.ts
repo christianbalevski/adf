@@ -199,6 +199,15 @@ describe('daemon: model changes on a running agent', () => {
     expect((await put({ providers, model: { ...config.model, provider: 'custom:gone', model_id: '' } }))[0].text).toMatch(/^The saved model default \(Beta\) is not in use: /)
   })
 
+  it('a model without a provider is said not to be in use, as any other', async () => {
+    const { runtime, ref, server } = await daemon()
+    const { config } = runtime.getAgentConfig(ref.id)
+    unbuildable.add('model-broken')
+    const res = await server.inject({ method: 'PUT', url: `/agents/${ref.id}/config`, payload: { ...config, model: { ...config.model, provider: undefined, model_id: 'model-broken' } } })
+    expect(res.statusCode).toBe(422)
+    expect(res.json().error).toMatch(/^The saved model model-broken is not in use: /)
+  })
+
   it('the same unbuildable save made again builds again, keeps the old provider and succeeds, saying so', async () => {
     unbuildable.add('model-broken')
     const { executor, putModel } = await daemon()
@@ -337,6 +346,19 @@ describe('daemon: a loop with its own model that cannot be built', () => {
     expect(await said({ model: null })).toBeUndefined()
     expect(await said({ model })).toEqual([LOOP])
     expect(await said({ enabled: false })).toBeUndefined()
+  })
+
+  it('switched off and on at once, it is said when the loop starts again', async () => {
+    const { runtime, ref } = await daemon(c => { c.loops = [innerLoop()] })
+    const { agent } = runtime.getLoadedAgent(ref.id)!
+    const save = (loop: object) => runtime.setAgentConfig(ref.id, { ...runtime.getAgentConfig(ref.id).config, loops: [innerLoop(loop)] as never })
+    const sent: unknown[] = []
+    const stop = subscribeAgentRuntimeSignals(agent.workspace, { onConfigChanged: () => { sent.push(runtime.getAgentConfig(ref.id).modelNotInEffect) } })
+    cleanups.push(async () => stop())
+    unbuildable.add('model-broken')
+    await Promise.all([save({ enabled: false }), save({ model: { provider: 'anthropic', model_id: 'model-broken' } })])
+    await waitFor(() => !!agent.loopPool.getRuntime('inner'))
+    expect(sent.at(-1)).toEqual([LOOP])
   })
 
   it('with another provider that does not exist, the loop does not start and is said to be so until it does or is removed', async () => {

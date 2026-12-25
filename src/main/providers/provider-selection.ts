@@ -32,7 +32,7 @@ export class ProviderNotFoundError extends Error {
 
 /** What the clients show when no provider could be built for `config.model` of `loop`. Requests still go to `current`; without it the loop does not run. */
 export function modelNotInEffect(loop: string, config: AgentConfig, error: unknown, current?: LLMProvider | null): ModelNotInEffect {
-  const { provider, model_id } = config.model
+  const { provider = '', model_id } = config.model
   const inUse = current ? { provider: current.providerId ?? current.name, model_id: current.modelId } : undefined
   const same = inUse?.provider === provider
   const name = config.providers?.find(p => p.id === provider)?.name || (error as { providerName?: string } | undefined)?.providerName ||

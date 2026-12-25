@@ -35,6 +35,7 @@ import {
 import type { LLMProvider } from '../providers/provider.interface'
 import { modelNotInEffect, providerSelectionChanged } from '../providers/provider-selection'
 import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
+import { emitAgentConfigChanged } from './agent-runtime-signals'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { ToolRegistry } from '../tools/tool-registry'
 import type { McpClientManager } from '../services/mcp-client-manager'
@@ -1036,7 +1037,10 @@ export class LoopPool implements LoopPoolApi {
     if (this.disposed || this.runtimes.has(name)) return
     const host = this.deps.getHostConfig()
     const declared = (host.loops ?? []).find(l => l.name === name)
-    if (declared && declared.enabled !== false) this.createRuntime(host, declared)
+    if (!declared || declared.enabled === false) return
+    this.createRuntime(host, declared)
+    // The save that switched it on was answered before this.
+    if (this.notInEffect.has(name)) emitAgentConfigChanged(this.deps.workspace, host)
   }
 
   /**
