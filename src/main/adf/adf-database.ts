@@ -29,7 +29,7 @@ import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
 import { dbReadInFlight, readElsewhere, stopDbReaders, tryElsewhere, type DbReadOptions, type DbReadOutcome } from './db-reader'
 import { createTrialDir, MAX_GROWTH_BYTES, MAX_MEMORY_BYTES, REPEAT_WITHIN_MS, removeTrialDir, type DbTrialResult } from './db-trial'
-import { isQuick, type Opcode, type TableSize } from './statement-cost'
+import { estimateMs, type Opcode, type TableSize } from './statement-cost'
 import type {
   AdfProviderConfig,
   AgentConfig,
@@ -495,6 +495,9 @@ function readsSchema(sql: string, { reads, schema }: StatementAnalysis): boolean
   return [sql, ...views.map((row) => row.sql)].some((text) =>
     /sqlite_(sequence|stat)|dbstat|pragma_(?!(table_x?info|index_x?info|index_list|foreign_key_list)\b)/i.test(text!))
 }
+
+/** A write estimated to take longer is tried out elsewhere first: estimates can be wrong, and 300 ms are noticed. */
+const MAX_IN_PLACE_MS = 150
 
 /** What became of a write that ran outside this process first (AdfDatabase.executeElsewhere). */
 export type DbWriteOutcome = { status: 'ok'; changes: number } | Exclude<DbReadOutcome, { status: 'ok' }>
@@ -5369,55 +5372,47 @@ export class AdfDatabase {
     }
   }
 
-  /** Whether executeSQL(sql) is certain to be done in no noticeable time (see statement-cost.ts). */
-  isQuickWrite(sql: string, params: unknown[] | undefined, { program, schema, reads, writes }: StatementAnalysis): boolean {
-    const own = schema.filter((row) => !row.tbl_name.startsWith('adf_'))
-    const touched = ({ tbl_name: name }: SchemaRow): boolean => reads.has(name.toLowerCase()) || writes.has(name.toLowerCase())
-    const fires = new Set(program.filter((op) => op.opcode === 'Init').map((op) => op.p4))
-    const sizes = new Map<string, TableSize>()
-    return isQuick(program, {
-      sql,
-      params: params ?? [],
-      ddl: own.filter((row) => row.type === 'view' || (row.type !== 'trigger' && (!row.rootpage || touched(row)))).map((row) => row.sql ?? '').join('\n'),
-      triggers: own.filter((row) => row.type === 'trigger' && fires.has(`-- TRIGGER ${row.name}`)).map((row) => row.sql ?? ''),
-      virtualTables: own.filter((row) => row.type === 'table' && !row.rootpage).map((row) => row.name),
-      table: (rootPage) => {
-        const row = rootPage === 1 ? { type: 'table', tbl_name: 'sqlite_master' } : schema.find((r) => r.rootpage === rootPage)
-        const size = (name: string): TableSize => {
-          if (!sizes.has(name)) sizes.set(name, this.tableSize(name))
-          return sizes.get(name)!
-        }
-        return row ? {
-          name: row.tbl_name,
-          own: row.type === 'table',
-          columns: () => (this.db.pragma(`table_info("${row.tbl_name.replace(/"/g, '""')}")`) as unknown[]).length,
-          size: () => size(row.tbl_name),
-        } : null
-      },
-    })
+  /** Whether executeSQL(sql) holds up the event loop for no more than MAX_IN_PLACE_MS, as far as that can be told (see statement-cost.ts). */
+  isQuickWrite(sql: string, params: unknown[] | undefined, analysis: StatementAnalysis): boolean {
+    return this.estimateWrite(sql, params, analysis) <= MAX_IN_PLACE_MS
   }
 
-  /** Bounds that take no time to find: exact for a small table, otherwise from what its rowids span and the size of the file. */
+  /** estimateMs() for a write to this file. With `rows`: of the triggers and foreign keys it sets off alone. */
+  private estimateWrite(sql: string, params: unknown[] | undefined, { program, schema, reads, writes }: StatementAnalysis, rows?: number): number {
+    const fires = new Set(program.filter((op) => op.opcode === 'Init').map((op) => op.p4))
+    const involved = schema.filter((row) => !row.tbl_name.startsWith('adf_') && (row.type === 'trigger' ? fires.has(`-- TRIGGER ${row.name}`)
+      : row.type === 'view' || reads.has(row.tbl_name.toLowerCase()) || writes.has(row.tbl_name.toLowerCase())))
+    const sizes = new Map<string, TableSize>()
+    return estimateMs(program, {
+      text: [sql, ...involved.map((row) => row.sql ?? '')].join('\n'),
+      params: params ?? [],
+      table: (rootPage) => {
+        const name = rootPage === 1 ? 'sqlite_master' : schema.find((row) => row.rootpage === rootPage)?.tbl_name
+        if (name && !sizes.has(name)) sizes.set(name, this.tableSize(name))
+        return name ? sizes.get(name)! : null
+      },
+    }, rows)
+  }
+
+  /** Upper bounds that take no time to find: exact for a small table, otherwise from what its rowids span and the size of the file. */
   private tableSize(table: string): TableSize {
     const name = `"${table.replace(/"/g, '""')}"`
-    const columns = (this.db.pragma(`table_info(${name})`) as Array<{ name: string }>).map((c) => c.name)
-    const small = 2000
+    const small = 20_000
     const rows = this.db.prepare(`SELECT count(*) FROM (SELECT 1 FROM ${name} LIMIT ${small + 1})`).pluck().get() as number
+    const bytes = (this.db.pragma('page_count', { simple: true }) as number) * (this.db.pragma('page_size', { simple: true }) as number)
+    const columns = (this.db.pragma(`table_info(${name})`) as Array<{ name: string }>).map((c) => c.name)
     if (rows <= small) {
-      // octet_length() of a stored value reads its size, not the value.
+      if (bytes < 32 * 1024 * 1024) return { rows, bytes }
+      // octet_length() of a stored value reads its size, not the value. Of a row, the file also stores a header.
       const row = columns.map((c) => `ifnull(octet_length("${c.replace(/"/g, '""')}"), 0)`).join(' + ')
-      const [bytes, largestRow] = this.db.prepare(`SELECT ifnull(sum(b), 0), ifnull(max(b), 0) FROM (SELECT ${row} AS b FROM ${name})`).raw().get() as number[]
-      // Of a row, the file also stores a header.
-      return { rows, bytes: bytes + rows * (16 + 9 * columns.length), largestRow }
+      return { rows, bytes: this.db.prepare(`SELECT ifnull(sum(16 + ${9 * columns.length} + ${row}), 0) FROM ${name}`).pluck().get() as number }
     }
-    const fileBytes = (this.db.pragma('page_count', { simple: true }) as number) * (this.db.pragma('page_size', { simple: true }) as number)
-    let span = Infinity
-    if (!columns.some((c) => c.toLowerCase() === '_rowid_')) {
-      try {
-        span = this.db.prepare(`SELECT (SELECT max(_rowid_) FROM ${name}) - (SELECT min(_rowid_) FROM ${name}) + 1`).pluck().get() as number
-      } catch { /* WITHOUT ROWID */ }
+    if (columns.some((c) => c.toLowerCase() === '_rowid_')) return { rows: Infinity, bytes }
+    try {
+      return { rows: this.db.prepare(`SELECT (SELECT max(_rowid_) FROM ${name}) - (SELECT min(_rowid_) FROM ${name}) + 1`).pluck().get() as number, bytes }
+    } catch {
+      return { rows: Infinity, bytes } // WITHOUT ROWID
     }
-    return { rows: span, bytes: fileBytes, largestRow: null }
   }
 
   /**
