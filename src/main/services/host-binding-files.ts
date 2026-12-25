@@ -22,14 +22,24 @@ export function hostBindingContext(
   agent: { agentId: string; filePath: string },
   resolveWs: HostBindingContext['resolveWs'],
 ): HostBindingContext {
-  return { resolveWs, resolveFolder: hostBindingFolder, inspect: (command, cwd) => inspectHostProcess(command, hostBindingFolder(cwd), agent) }
+  return { resolveWs, resolveFolder: hostBindingFolder, inspect: (command, cwd, withNotes) => inspectHostProcess(command, hostBindingFolder(cwd), withNotes ? agent : null) }
 }
 
 /** Opening a UNC path sends this computer's sign-in to a server the agent file names. */
 const isRemote = (path: string): boolean => WINDOWS && /^[\\/]{2}/.test(path)
 const realPath = (path: string): string => (isRemote(path) ? path : canonicalizePath(path))
 
-function inspectHostProcess(command: readonly string[], folder: string, agent: { agentId: string; filePath: string }): HostProcessFacts {
+/** Always looked up anew. The notes are for the owner to read only, so without `agent` they are left out. */
+function inspectHostProcess(command: readonly string[], folder: string, agent: { agentId: string; filePath: string } | null): HostProcessFacts {
+  const program = findProgram(command[0] ?? '', folder)
+  return {
+    folder: realPath(folder),
+    program: program && { ...program, real: realPath(program.path) },
+    ...(agent ? { notes: pathNotes(command, folder, program?.path, agent) } : {}),
+  }
+}
+
+function pathNotes(command: readonly string[], folder: string, program: string | undefined, agent: { agentId: string; filePath: string }): HostPathNote[] {
   const places = [
     { place: 'workspace', path: canonicalizePath(hostWorkspacePath(agent.agentId)) },
     { place: 'agent_folder', path: canonicalizePath(dirname(agent.filePath)) },
@@ -43,13 +53,12 @@ function inspectHostProcess(command: readonly string[], folder: string, agent: {
     if (isThroughLink(path)) notes.push({ what, path, linkTo: real })
   }
 
-  const program = findProgram(command[0] ?? '', folder)
-  if (program) check('program', program.path)
+  if (program) check('program', program)
   for (const path of new Set(command.slice(1).flatMap(argument => pathsIn(argument, folder)))) {
     if (path !== folder && (isRemote(path) || existsSync(path))) check('argument', path)
   }
   check('folder', folder)
-  return { folder: realPath(folder), program: program && { ...program, real: realPath(program.path) }, notes }
+  return notes
 }
 
 /** The files an argument can name: `script.js`, `--require=./x.js`, `file:///x.js`. */
