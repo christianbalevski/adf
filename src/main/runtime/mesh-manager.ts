@@ -44,7 +44,7 @@ import { currentAgentDerivedKey, subscribeAgentRuntimeSignals } from './agent-ru
 import { isUrlRecipient, urlRecipientError } from '../utils/message-recipient'
 import { egressFetch, readCapped } from '../utils/guarded-fetch'
 import { PEER_EGRESS } from '../services/peer-fetch'
-import { DELIVERY_RESPONSE_MAX_BYTES, MAX_INLINE_ATTACHMENT_BYTES, MESH_INBOX_BODY_LIMIT, mib } from '../services/mesh-limits'
+import { DELIVERY_RESPONSE_MAX_BYTES, MAX_INLINE_ATTACHMENT_BYTES, attachmentsLimit, mib, wireLimit, type MessageRoute } from '../services/mesh-limits'
 import type { FetchGuardOptions } from '../utils/ssrf-guard'
 
 /**
@@ -137,15 +137,24 @@ const DELIVERY_TIMEOUT_MS = 10 * 60_000
 
 /** What the sender can do about a failed HTTP delivery, or ''. Without a `statusCode` there was no answer. */
 function deliveryHint(body: string, recipientNeedsUpdate: boolean, statusCode?: number): string {
-  const size = Buffer.byteLength(body)
-  // A server may close the connection on a body that is too large before its 413 is read.
-  if (statusCode === 413 || (statusCode === undefined && size > MESH_INBOX_BODY_LIMIT)) {
-    return `. The message is ${mib(size)}; an ADF inbox accepts up to ${mib(MESH_INBOX_BODY_LIMIT)} over HTTP. Send smaller attachments, or split them over several messages.`
+  if (statusCode === 413) {
+    return `. The message is ${mib(Buffer.byteLength(body))}, more than this server accepts. Send smaller attachments, or split them over several messages.`
   }
   if (statusCode === undefined && recipientNeedsUpdate) {
     return `. The recipient runs an older ADF version, which cannot receive this message over its WebSocket connection. Update ADF on the recipient's computer to the version used here.`
   }
   return ''
+}
+
+/** Why a message is too large to send, or null. Exact, where `attachmentsLimit` leaves out the text and the envelope. */
+function tooLarge(body: string, route: 'http' | 'ws'): string | null {
+  const size = Buffer.byteLength(body)
+  if (size <= wireLimit(route)) return null
+  return `Message not sent. It is ${size} bytes (${mib(size)}) as sent, over the limit of ${mib(wireLimit(route))} for one message ${ROUTE_NAME[route]}. Send smaller attachments, or split them over several messages.`
+}
+
+const ROUTE_NAME: Record<MessageRoute, string> = {
+  http: 'over HTTP', ws: 'over a WebSocket connection', local: 'to an agent on this runtime', channel: 'to a channel'
 }
 
 const RESERVED_IMPORT_ALIASES = new Set(['owner', 'system', 'user'])
@@ -1012,7 +1021,9 @@ export class MeshManager extends EventEmitter {
     }
 
     // The wire message, the outbox audit, and the local copy share these bytes.
-    const read = this.readAttachments(senderReg.workspace, attachments, MAX_INLINE_ATTACHMENT_BYTES)
+    const route = recipientLocal ? 'local' : this.wsConnectionManager?.findConnectionByDid(fromFilePath, recipient) ? 'ws' : 'http'
+    const encrypted = (senderConfig.security?.level ?? 0) >= 2 && recipient.startsWith('did:')
+    const read = this.readAttachments(senderReg.workspace, attachments, route, encrypted)
     if ('error' in read) return { success: false, error: read.error }
     const files = read.files.map(({ data, ...file }) => ({
       data,
@@ -1090,6 +1101,11 @@ export class MeshManager extends EventEmitter {
       return { success: false, error: `Egress pipeline rejected: ${pipelineResult.rejected.reason}` }
     }
     message = pipelineResult.data
+
+    const { method } = egressCtx.transport
+    const body = method === 'local' ? '' : JSON.stringify(message)
+    const oversized = method === 'local' ? null : tooLarge(body, method)
+    if (oversized) return { success: false, error: oversized }
 
     // Audit: capture full outbox message with inline attachment data before tombstoning
     try {
@@ -1250,7 +1266,6 @@ export class MeshManager extends EventEmitter {
       }
     }
 
-    const body = JSON.stringify(message)
     const needsUpdate = this.wsConnectionManager?.needsUpdate(fromFilePath, recipient) ?? false
 
     // WebSocket delivery
@@ -1268,7 +1283,11 @@ export class MeshManager extends EventEmitter {
       } catch { /* fall through to HTTP */ }
       // WS delivery failed — fall through to HTTP
       console.warn(`[Mesh] WS delivery failed, falling back to HTTP`)
-      egressCtx.transport.method = 'http'
+      const oversizedForHttp = tooLarge(body, 'http')
+      if (oversizedForHttp) {
+        senderReg.workspace.updateOutboxStatus(outboxId, 'failed')
+        return { success: false, error: `The WebSocket connection to the recipient failed. ${oversizedForHttp}` }
+      }
     }
 
     // HTTP delivery for remote agents — POST full ALF message. The sender's
@@ -1884,21 +1903,36 @@ export class MeshManager extends EventEmitter {
 
   /**
    * The files a message carries, or why it is not sent: a message goes out
-   * with all its attachments or not at all.
+   * with all its attachments or not at all. The stored sizes are checked
+   * before a file is read, so what is refused never takes memory.
    */
   private readAttachments(
-    workspace: AdfWorkspace, paths: string[] = [], maxBytes = Infinity
+    workspace: AdfWorkspace, paths: string[] = [], route: MessageRoute, encrypted = false
   ): { files: Array<ChannelAttachment & { data: Buffer }> } | { error: string } {
-    const files: Array<ChannelAttachment & { data: Buffer }> = []
+    const refuse = (reason: string) => ({ error: `Message not sent. ${reason}.` })
+    const maxBytes = MAX_INLINE_ATTACHMENT_BYTES
     const problems: string[] = []
+    let total = 0
+    for (const path of paths) {
+      const size = workspace.getFileMeta(path)?.size
+      if (size === undefined) problems.push(`"${path}" is not in this agent's files`)
+      else if (route !== 'channel' && size > maxBytes) problems.push(`"${path}" is ${size} bytes, over the limit of ${maxBytes} bytes (${mib(maxBytes)}) per attachment that an ADF agent accepts; no setting raises it, so split the file or send a link to it`)
+      total += size ?? 0
+    }
+    if (problems.length > 0) return refuse(`Attachments that cannot be sent: ${problems.join('. ')}`)
+    const maxTotal = attachmentsLimit(route, encrypted)
+    if (total > maxTotal) {
+      return refuse(`The attachments are ${total} bytes (${mib(total)}) together, over the limit of ${maxTotal} bytes (${mib(maxTotal)}) for one ${encrypted ? 'encrypted ' : ''}message ${ROUTE_NAME[route]}. Split them over several messages, or send links`)
+    }
+
+    const files: Array<ChannelAttachment & { data: Buffer }> = []
     for (const path of paths) {
       const data = workspace.readFileBuffer(path)
+      if (!data) return refuse(`"${path}" could not be read`)
       const filename = basename(path)
-      if (!data) problems.push(`"${path}" is not in this agent's files`)
-      else if (data.length > maxBytes) problems.push(`"${path}" is ${data.length} bytes, over the limit of ${maxBytes} bytes (${mib(maxBytes)}) per attachment that an ADF agent accepts; no setting raises it, so split the file or send a link to it`)
-      else files.push({ path, filename, mimeType: this.getMimeType(filename), size: data.length, data })
+      files.push({ path, filename, mimeType: this.getMimeType(filename), size: data.length, data })
     }
-    return problems.length > 0 ? { error: `Message not sent. Attachments that cannot be sent: ${problems.join('. ')}.` } : { files }
+    return { files }
   }
 
   // --- Adapter delivery helper ---
@@ -1922,8 +1956,8 @@ export class MeshManager extends EventEmitter {
     const senderDid = senderReg.workspace.getDid() || senderReg.handle
     const timestamp = Date.now()
 
-    // Each platform has its own size limits, which its adapter reports.
-    const read = this.readAttachments(senderReg.workspace, attachments)
+    // Each platform has its own, mostly lower, size limits, which its adapter reports.
+    const read = this.readAttachments(senderReg.workspace, attachments, 'channel')
     if ('error' in read) return { success: false, error: read.error }
 
     // Write outbox row

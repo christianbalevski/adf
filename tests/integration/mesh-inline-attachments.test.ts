@@ -244,7 +244,59 @@ describe('a message goes out with all its attachments or not at all', () => {
     } finally { await agent.dispose() }
   })
 
-  it('encrypted: arrives, or fails with the size of the message and the limit of the inbox', async () => {
+  it('checks the total from the stored sizes, before a file is read, for every route', async () => {
+    const recipient = await standUp('recv-total', 38961)
+    const sender = await standUp('send-total', 38962)
+    const sealed = await standUp('send-sealed', 38963, { level: 2 })
+    try {
+      for (const from of [sender, sealed]) {
+        from.agent.workspace.writeFileBuffer('f.bin', Buffer.alloc(10 * MIB))
+        const read = vi.spyOn(from.agent.workspace, 'readFileBuffer')
+        const times = (n: number) => Array<string>(n).fill('f.bin')
+        from.mesh.setAdapterManager(from.filePath, { isConnected: () => true } as never)
+        const [http, httpMib] = from === sealed ? [2, '19.1'] : [3, '25.5']
+        const results = [
+          [await send(from, recipient, times(http)), new RegExp(`${http}0 MiB\\) together, over the limit of .*\\(${httpMib} MiB\\) for one (encrypted )?message over HTTP`)],
+          [await send(from, from, times(11)), /110 MiB\) together, over the limit of .*\(100 MiB\).*to an agent on this runtime/],
+          [await from.mesh.sendMessage(from.filePath, 'telegram:1', undefined, 'hi', undefined, undefined, undefined, times(11)), /\(100 MiB\).*to a channel/]
+        ] as const
+        for (const [result, reason] of results) expect(result).toMatchObject({ success: false, error: expect.stringMatching(reason) })
+        expect(read).not.toHaveBeenCalled()
+        expect(from.agent.workspace.getOutbox()).toEqual([])
+      }
+    } finally {
+      for (const agent of [sealed, sender, recipient]) await agent.dispose()
+    }
+  }, 30_000)
+
+  it.each(['a local agent', 'another runtime'])('stores all files and the message, or nothing, when a write fails: %s', async (where) => {
+    const sender = await standUp('send-undo', where === 'a local agent' ? 38964 : 38965)
+    const recipient = where === 'a local agent' ? sender : await standUp('recv-undo', 38966)
+    try {
+      for (const name of ['a.txt', 'b.txt']) sender.agent.workspace.writeFileBuffer(name, Buffer.from(name))
+      const { workspace } = recipient.agent
+      const changes: string[] = []
+      workspace.setOnDataChangeCallback((scope) => { changes.push(scope) })
+      const write = workspace.writeFileBuffer.bind(workspace)
+      vi.spyOn(workspace, 'writeFileBuffer').mockImplementationOnce(write).mockImplementationOnce(() => { throw new Error('disk full') })
+      expect(await send(sender, recipient, ['a.txt', 'b.txt'])).toMatchObject({ success: false })
+      const stored = () => workspace.listFiles().map(f => f.path).filter(p => p.startsWith('imported/')).sort()
+      expect(stored()).toEqual([])
+      expect(workspace.getInbox()).toEqual([])
+      expect(changes.filter(c => c !== 'outbox')).toEqual([])
+      expect(sender.agent.workspace.getOutbox().map(m => m.status)).toEqual(['failed'])
+
+      expect((await send(sender, recipient, ['a.txt', 'b.txt'])).success).toBe(true)
+      expect(stored()).toEqual(['imported/send-undo/a.txt', 'imported/send-undo/b.txt'])
+      expect(workspace.getInbox()).toHaveLength(1)
+      expect(changes).toEqual(expect.arrayContaining(['files', 'inbox']))
+    } finally {
+      await sender.dispose()
+      if (recipient !== sender) await recipient.dispose()
+    }
+  }, 30_000)
+
+  it('encrypted: arrives, or fails with the total and the limit', async () => {
     const recipient = await standUp('recv-enc', 38956)
     const sender = await standUp('send-enc', 38957, { level: 2 })
     try {
@@ -255,8 +307,8 @@ describe('a message goes out with all its attachments or not at all', () => {
       expect(row.meta).toMatchObject({ payload_encrypted: true })
       expect(row.attachments![0]).toMatchObject({ transfer: 'imported', size_bytes: 10 * MIB })
       const failed = await send(sender, recipient, ['b.bin'])
-      expect(failed).toMatchObject({ success: false, error: expect.stringMatching(/The message is 42\.\d MiB; an ADF inbox accepts up to 34 MiB/) })
-      expect(sender.agent.workspace.getOutbox().map(m => m.status).sort()).toEqual(['delivered', 'failed'])
+      expect(failed).toMatchObject({ success: false, error: expect.stringMatching(/\(24 MiB\) together, over the limit of .*\(19\.1 MiB\) for one encrypted message over HTTP/) })
+      expect(sender.agent.workspace.getOutbox().map(m => m.status)).toEqual(['delivered'])
     } finally {
       await sender.dispose()
       await recipient.dispose()
