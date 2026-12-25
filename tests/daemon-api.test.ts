@@ -1840,12 +1840,13 @@ describe('daemon HTTP API', () => {
       provider: new MockLLMProvider(),
     })
     const agentId = created.workspace.getAgentConfig().id
+    created.workspace.setMeta('adf_owner_did', 'did:key:owner-1')
     created.dispose()
 
     const settings = {
       reviewedAgents: [] as string[],
       get(key: string): unknown {
-        return key === 'reviewedAgents' ? this.reviewedAgents : undefined
+        return key === 'ownerDid' ? 'did:key:owner-1' : key === 'reviewedAgents' ? this.reviewedAgents : undefined
       },
       set(key: string, value: unknown): void {
         if (key === 'reviewedAgents') this.reviewedAgents = value as string[]

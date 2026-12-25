@@ -175,11 +175,14 @@ describe('daemon tracked folders API', () => {
     const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'adf-tracked-agents-')))
     const readyId = seedAgent(root, 'agent-1')
     seedAgent(root, 'agent-2') // autostart, never reviewed
+    const own = AdfDatabase.open(join(root, 'agent-2.adf'))
+    own.setMeta('adf_owner_did', 'did:key:owner-1')
+    own.close()
     const manualId = seedAgent(root, 'agent-3', false) // reviewed, not autostart
     const failingId = seedAgent(root, 'agent-4') // reviewed, its provider fails to build
     writeFileSync(join(root, 'broken.adf'), 'not a sqlite file')
 
-    const settings = memorySettings({ reviewedAgents: [readyId, manualId, failingId] })
+    const settings = memorySettings({ reviewedAgents: [readyId, manualId, failingId], ownerDid: 'did:key:owner-1' })
     const runtime = new RuntimeService({ networks: new AgentNetworks(),
       settings: settings.store,
       providerFactory: (config: { name?: string }) => {
