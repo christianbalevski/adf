@@ -47,6 +47,7 @@ export function RightDock({ reserveWindowControls = false, compact = false, prev
   // Mobile navigation never rewrites desktop dock placement, tabs or widths.
   const compactPanel = useCompactNavigationStore(s => s.rightPanel)
   const compactSubTab = useCompactNavigationStore(s => s.agentSubTab)
+  const drawerOpen = useCompactNavigationStore(s => s.panel === 'details')
   const selectedPanel = compact ? compactPanel : storedPanel
   const rightPanel = chatInCenter && selectedPanel === 'loop' ? 'overview' : selectedPanel
   const showPreview = previewOverview && rightPanel !== 'overview'
@@ -160,7 +161,7 @@ export function RightDock({ reserveWindowControls = false, compact = false, prev
               the virtualised stream re-measures at the new panel width. */}
           {rightPanel === 'overview' && <AgentOverview key={agentKey} compact={compact} preview={previewOverview} />}
           {rightPanel === 'loop' && <AgentLoop key={`side:${openDocument}`} />}
-          {rightPanel === 'inbox' && <InboxPanel key={openDocument} />}
+          {rightPanel === 'inbox' && <InboxPanel key={openDocument} visible={!compact || drawerOpen} />}
           {rightPanel === 'files' && <AgentFiles key={openDocument} />}
           {rightPanel === 'agent' && agentSubTab === 'config' && <AgentConfig />}
           {rightPanel === 'agent' && agentSubTab === 'timers' && <AgentTimers key={openDocument} />}

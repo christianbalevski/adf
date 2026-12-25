@@ -368,7 +368,8 @@ function useStableMap<V>(entries: [string, V][]): Map<string, V> {
   return mapRef.current!
 }
 
-export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; onNavigate?: () => void }) {
+/** `preview`: the phone's list during an edge swipe that may still be cancelled. */
+export function Sidebar({ overlay = false, preview = false, onNavigate }: { overlay?: boolean; preview?: boolean; onNavigate?: () => void }) {
   const storedCollapsed = useAppStore((s) => s.sidebarCollapsed)
   const collapsed = !overlay && storedCollapsed
   const toggleSidebar = useAppStore((s) => s.toggleSidebar)
@@ -386,15 +387,17 @@ export function Sidebar({ overlay = false, onNavigate }: { overlay?: boolean; on
   const { openFile, createFile, closeFile } = useAdfFile()
   // Which agents have their own window (daemon mode), for the row marker.
   useTrackAgentWindows()
-  const { loadDirectories, rescanDirectory, removeDirectory, addDirectory } = useTrackedDirs()
+  const { loadDirectories, refreshDirectories, rescanDirectory, removeDirectory, addDirectory } = useTrackedDirs()
   const directories = useTrackedDirsStore((s) => s.directories)
   const filesByDir = useTrackedDirsStore((s) => s.filesByDir)
 
   useAutoRefresh()
 
+  // The phone's list mounts on every open; the desktop sidebar once.
   useEffect(() => {
-    loadDirectories()
-  }, [])
+    if (preview) return
+    void (overlay ? refreshDirectories() : loadDirectories())
+  }, [overlay, preview, refreshDirectories, loadDirectories])
 
   const foregroundAgentState = useAgentStore((s) => s.state)
 
