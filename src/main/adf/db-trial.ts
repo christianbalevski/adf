@@ -17,6 +17,9 @@
  *
  * A statement that turned out to be quick, or quicker than bringing over that
  * many rows, simply runs again on the file itself.
+ *
+ * A DELETE or UPDATE of one table first runs without its writes, which needs
+ * no copy: see withoutWrites.
  */
 
 import { existsSync } from 'node:fs'
@@ -169,15 +172,77 @@ function reachable(schema, job) {
 }
 
 /** How to address the rows of a table: its stored columns and what identifies a row. */
-function shape(s, name) {
-  const columns = s.pragma('main.table_xinfo(' + quote(name) + ')')
+function shape(s, name, db = 'main') {
+  const columns = s.pragma(db + '.table_xinfo(' + quote(name) + ')')
   const stored = columns.filter((c) => c.hidden === 0).map((c) => quote(c.name))
-  const { wr } = s.pragma('main.table_list').find((t) => t.schema === 'main' && t.name === name)
+  const { wr } = s.pragma('table_list').find((t) => t.schema === db && t.name === name)
   if (wr) return { stored, key: columns.filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk).map((c) => quote(c.name)), all: stored }
   const names = columns.map((c) => c.name.toLowerCase())
   const rowid = ['_rowid_', 'rowid', 'oid'].find((alias) => !names.includes(alias))
   if (!rowid) throw new Error('table ' + name + ' hides its rowid')
   return { stored, key: [rowid], all: [rowid, ...stored] }
+}
+
+/** Views, triggers and foreign keys look for other tables in the copy only. */
+function standsAlone(rows) {
+  return !rows.some((row) => row.type === 'view' || row.type === 'trigger' || row.rootpage === 0 || /references/i.test(row.sql || ''))
+}
+
+/** For AdfDatabase.applyTrial, which sets the counters of the agent's connection as setCounters does. */
+function storeCounters(s, counters) {
+  s.exec('CREATE TABLE main.adf_many (x); CREATE TABLE main.adf_one (x)')
+  s.prepare('INSERT INTO main.adf_many' + FILL).run(counters[0])
+}
+
+/**
+ * Finds the rows a DELETE or UPDATE is about, in the agent's file itself: its
+ * table is a view here, with triggers that only note the key of each row. That
+ * is all there is to a DELETE. An UPDATE has to be quick or without rows, or
+ * else it still needs the copy. Null: it does, or this is not possible.
+ */
+function withoutWrites(s, job) {
+  const verb = /^\\s*(delete|update)\\b/i.exec(job.sql)
+  const [table] = job.writes
+  // Named twice, it could notice that rows are missing, or the extra column.
+  if (!verb || job.writes.length !== 1 || job.sql.toLowerCase().split(table).length !== 2 || /\\breturning\\b/i.test(job.sql)) return null
+  if (s.pragma('src.schema_version', { simple: true }) !== job.schemaVersion) return { status: 'retry' }
+  const schema = s.prepare('SELECT type, name, tbl_name, rootpage, sql FROM src.sqlite_master').all()
+  const found = reachable(schema, job)
+  if (!standsAlone(schema.filter((row) => found.has(row.tbl_name.toLowerCase())))) return null
+  const { name } = schema.find((row) => row.type === 'table' && row.name.toLowerCase() === table)
+  const { key, stored } = shape(s, name, 'src')
+  const bytes = (list) => list.map((c) => 'ifnull(octet_length(' + c + '), 0)').join(' + ') || '0'
+  // Not the others: the view would load them for each row.
+  const used = s.pragma('src.table_xinfo(' + quote(name) + ')').filter((c) => job.sql.toLowerCase().includes(c.name.toLowerCase())).map((c) => quote(c.name))
+  let stmt, program
+  try {
+    s.exec('CREATE TABLE main.adf_old0 (' + names('k', key) + ', bytes)')
+    s.exec('CREATE TEMP VIEW ' + quote(name) + ' AS SELECT ' + [...used, ...key.map((k, i) => k + ' AS adf_k' + i)].join(', ') + ' FROM src.' + quote(name))
+    for (const event of ['DELETE', 'UPDATE']) {
+      s.exec('CREATE TEMP TRIGGER adf_' + event + ' INSTEAD OF ' + event + ' ON ' + quote(name)
+        + ' BEGIN INSERT INTO adf_old0 VALUES (' + names('old.adf_k', key) + ', ' + (event === 'DELETE' ? '0' : bytes(used.map((c) => 'new.' + c))) + '); END')
+    }
+    stmt = s.prepare(job.sql)
+    program = s.prepare('EXPLAIN ' + job.sql).all(...(job.params || []))
+  } catch {
+    return null // For one, a view has no rowid and no indexes to name.
+  }
+  setCounters(s, job.counters)
+  process.send({ t: 'running' })
+  const started = performance.now()
+  try { stmt.run(...(job.params || [])) } catch { return null }
+  const ms = performance.now() - started
+  process.send({ t: 'ran' })
+  const changes = s.prepare('SELECT count(*) FROM main.adf_old0').pluck().get()
+  if (changes > 0 && changes <= 1000 && ms < job.repeatWithinMs && repeatable(s, program)) {
+    const size = s.prepare('SELECT (SELECT sum(bytes) FROM main.adf_old0) + (SELECT sum(' + bytes(stored) + ') FROM src.' + quote(name) + ' WHERE (' + key.join(', ') + ') IN (SELECT ' + names('k', key) + ' FROM main.adf_old0))').pluck().get()
+    if (size <= 8 * 1048576) return { status: 'ran', result: null }
+  }
+  if (changes > 0 && verb[1].toLowerCase() === 'update') return null
+  const counters = [BigInt(changes), job.counters[1]]
+  storeCounters(s, counters)
+  const steps = changes > 0 ? [deleteOld(quote(name), key, 0)] : []
+  return { status: 'ran', result: { file: s.name, steps, changes, counters, error: null } }
 }
 
 /** Build the copy. False when the schema is no longer the one the statement was checked against. */
@@ -191,8 +256,7 @@ function copyTables(s, job, alone) {
     const found = reachable(schema, job)
     let mine = schema.filter((row) => found.has(row.tbl_name.toLowerCase()))
     if (alone) {
-      // Views, triggers and foreign keys look for other tables in the copy only.
-      if (mine.some((row) => row.type === 'view' || row.type === 'trigger' || row.rootpage === 0 || /references/i.test(row.sql || ''))) return null
+      if (!standsAlone(mine)) return null
       mine = mine.filter((row) => job.writes.includes(row.tbl_name.toLowerCase()))
     }
     const tables = mine.filter((row) => row.type === 'table' && row.rootpage > 0)
@@ -218,11 +282,17 @@ function copyTables(s, job, alone) {
   return ok
 }
 
+const names = (prefix, list) => list.map((_, i) => prefix + i).join(', ')
+
+/** SQL that deletes the rows with the keys in adf_old<n>. */
+function deleteOld(table, key, n) {
+  return 'DELETE FROM main.' + table + ' WHERE (' + key.map((k) => k + ' COLLATE BINARY').join(', ') + ') IN (SELECT ' + names('k', key) + ' FROM trial.adf_old' + n + ')'
+}
+
 /** SQL that turns src.<table> into main.<table>, with this database attached as "trial". */
 function difference(s, name, n) {
   const { stored, key, all } = shape(s, name)
   const t = quote(name)
-  const names = (prefix, list) => list.map((_, i) => prefix + i).join(', ')
   const of = (table, list) => list.map((c) => table + '.' + c).join(', ')
   const matches = (x, y) => key.map((k) => x + '.' + k + ' = ' + y + '.' + k + ' COLLATE BINARY').join(' AND ')
   const same = stored.map((c) => '(a.' + c + ' IS b.' + c + ' COLLATE BINARY AND typeof(a.' + c + ') = typeof(b.' + c + '))').join(' AND ')
@@ -236,9 +306,7 @@ function difference(s, name, n) {
   const any = (table) => s.prepare('SELECT 1 FROM main.' + table).get() !== undefined
   const steps = []
   if (any('adf_old' + n)) {
-    steps.push('DELETE FROM main.' + t + (any(t)
-      ? ' WHERE (' + key.map((k) => k + ' COLLATE BINARY').join(', ') + ') IN (SELECT ' + names('k', key) + ' FROM trial.adf_old' + n + ')'
-      : ''))
+    steps.push(any(t) ? deleteOld(t, key, n) : 'DELETE FROM main.' + t)
   }
   // Replaces the row with the same key. And a row it takes a unique value over
   // from: that one has another value now, so it is in this list too.
@@ -309,9 +377,10 @@ function repeatable(s, program) {
   })
 }
 
-/** One run on a copy: of the written tables \`alone\`, or of all in reach. Null when alone is not enough. */
-function attempt(job, alone) {
-  const file = job.dir + (alone ? '/alone.db' : '/copy.db')
+/** One run: without its writes, on a copy of the written tables 'alone', or of 'all' in reach. Null when that is not enough. */
+function attempt(job, kind) {
+  const alone = kind === 'alone'
+  const file = job.dir + '/' + kind + '.db'
   const s = new Database(file)
   try {
     s.unsafeMode(true)
@@ -322,6 +391,7 @@ function attempt(job, alone) {
     s.pragma('temp_store = MEMORY')
     s.loadExtension(job.vecPath)
     s.prepare('ATTACH ? AS src').run(job.path)
+    if (kind === 'none') return withoutWrites(s, job)
     const copied = copyTables(s, job, alone)
     if (copied === null) return null
     if (!copied) return { status: 'retry' }
@@ -364,9 +434,7 @@ function attempt(job, alone) {
     if (ms < job.repeatWithinMs + (total.get() - totalBefore) / 1000 && repeatable(s, program)) return { status: 'ran', result: null }
     const steps = s.transaction(() => {
       const list = collect(s, job, before)
-      // For AdfDatabase.applyTrial, which sets the counters of the agent's connection in the same way.
-      s.exec('CREATE TABLE main.adf_many (x); CREATE TABLE main.adf_one (x)')
-      s.prepare('INSERT INTO main.adf_many' + FILL).run(counters[0])
+      storeCounters(s, counters)
       return list
     })()
     return { status: 'ran', result: { file, steps, changes, counters, error } }
@@ -380,7 +448,7 @@ function trial(job) {
   try {
     // "If not exists" has to see everything there is.
     const alone = !job.usesVirtualTable && !/\\bif\\s+not\\s+exists\\b/i.test(job.sql)
-    return (alone && attempt(job, true)) || attempt(job, false)
+    return (alone && (attempt(job, 'none') || attempt(job, 'alone'))) || attempt(job, 'all')
   } finally {
     memoryWatch.postMessage({ limit: Infinity, note: '' })
   }

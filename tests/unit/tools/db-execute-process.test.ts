@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vitest'
-import { mkdtempSync, readdirSync, rmSync } from 'fs'
+import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll, vi } from 'vitest'
+import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import Database from 'better-sqlite3'
@@ -104,14 +104,34 @@ describe('db_execute on a copy does what it does directly', () => {
     run("INSERT INTO local_vecname (name, e) VALUES ('p', '[1, 0]')")
     run('CREATE VIRTUAL TABLE local_box USING rtree(id, x0, x1)')
     run('INSERT INTO local_box VALUES (1, 0, 1), (2, 5, 6)')
+    // An index kept in sync by triggers, one that writes to its own table, and one that sets off others
+    run('CREATE TABLE local_notes (id INTEGER PRIMARY KEY, topic INTEGER REFERENCES local_topics ON DELETE CASCADE, body TEXT, at)')
+    run('CREATE TABLE local_topics (id INTEGER PRIMARY KEY, up INTEGER REFERENCES local_topics ON DELETE CASCADE, n DEFAULT 0)')
+    run('CREATE INDEX local_notes_topic ON local_notes (topic)')
+    run("CREATE VIRTUAL TABLE local_search USING fts5(body, content='local_notes', content_rowid='id')")
+    run('CREATE TRIGGER local_notes_ai AFTER INSERT ON local_notes BEGIN INSERT INTO local_search(rowid, body) VALUES (new.id, new.body); UPDATE local_topics SET n = n + 1 WHERE id = new.topic; END')
+    run("CREATE TRIGGER local_notes_ad AFTER DELETE ON local_notes BEGIN INSERT INTO local_search(local_search, rowid, body) VALUES ('delete', old.id, old.body); UPDATE local_topics SET n = n - 1 WHERE id = old.topic; END")
+    run("CREATE TRIGGER local_notes_au AFTER UPDATE OF body ON local_notes BEGIN INSERT INTO local_search(local_search, rowid, body) VALUES ('delete', old.id, old.body); INSERT INTO local_search(rowid, body) VALUES (new.id, new.body); UPDATE local_notes SET at = coalesce(at, 0) + 1 WHERE id = new.id; END")
+    run("CREATE TRIGGER local_topics_au AFTER UPDATE ON local_topics BEGIN INSERT INTO local_log (what, c, l) VALUES ('topic ' || new.id || ': ' || new.n, changes(), last_insert_rowid()); END")
+    run('INSERT INTO local_topics (id, up) VALUES (1, NULL), (2, 1), (3, 2), (4, NULL)')
+    run("INSERT INTO local_notes (topic, body) VALUES (1, 'red fox'), (2, 'blue fox'), (3, 'grey wolf'), (4, 'green hen'), (4, 'fox hole')")
   }
+
+  let seeded: string
+  beforeAll(() => {
+    seeded = mkdtempSync(join(tmpdir(), 'adf-dbwrite-'))
+    const w = AdfWorkspace.create(join(seeded, 'seed.adf'), { name: 'agent-1' })
+    seed(w)
+    w.close()
+  })
+  afterAll(() => rmSync(seeded, { recursive: true }))
 
   /** Everything the statement could have touched, with types, and how the connection's counters stand. */
   function state(w: AdfWorkspace): unknown {
     const db = raw(w)
     const counters = db.prepare('SELECT changes() AS c, last_insert_rowid() AS l').safeIntegers().get()
     const schema = db.prepare("SELECT type, name, tbl_name, rootpage = 0 AS virtual, sql FROM sqlite_master WHERE tbl_name NOT LIKE 'adf\\_%' ESCAPE '\\' ORDER BY type, name").all() as Array<{ type: string; name: string; virtual: number }>
-    const triggers = db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name LIKE 'local%' ORDER BY rowid").pluck().all()
+    const triggers = db.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND tbl_name LIKE 'local%' ORDER BY tbl_name, rowid").pluck().all()
     const rows: Record<string, unknown> = {}
     for (const { name, virtual } of schema.filter((o) => o.type === 'table' && o.name !== 'sqlite_sequence')) {
       const q = `"${name.replaceAll('"', '""')}"`
@@ -121,12 +141,13 @@ describe('db_execute on a copy does what it does directly', () => {
       try { db.prepare(`SELECT _rowid_ FROM ${q}`) } catch { id = '' }
       // Without the hidden columns: they belong to a search.
       const all = virtual ? `SELECT rowid, * FROM ${q}` : `SELECT ${id}${columns.join(', ')}, ${types} FROM ${q}`
-      try { rows[name] = db.prepare(all).safeIntegers().raw().all() } catch (err) { rows[name] = String(err) }
+      try { rows[name] = (db.prepare(all).safeIntegers().raw().all() as unknown[][]).map((row) => row.map((v) => (Buffer.isBuffer(v) ? `x'${v.toString('hex')}'` : v))) } catch (err) { rows[name] = String(err) }
     }
     return {
       counters, schema, triggers, rows,
       sequence: db.prepare("SELECT * FROM sqlite_sequence WHERE name NOT LIKE 'adf%' ORDER BY name").all(),
       fts: db.prepare("SELECT rowid, body FROM local_fts WHERE local_fts MATCH 'fox' ORDER BY rowid").all(),
+      search: db.prepare("SELECT rowid FROM local_search WHERE local_search MATCH 'fox' ORDER BY rowid").all(),
       idx: db.prepare("SELECT rowid FROM local_idx WHERE local_idx MATCH 'fox' ORDER BY rowid").all(),
       vec: db.prepare("SELECT rowid, distance FROM local_vec WHERE embedding MATCH '[1, 0.1]' AND k = 5").all(),
       check: db.pragma('integrity_check'),
@@ -189,6 +210,16 @@ describe('db_execute on a copy does what it does directly', () => {
     ["INSERT INTO local_watched (v) VALUES ('n1'), ('n2')"],
     ["UPDATE local_watched SET v = CASE id WHEN 2 THEN 'stop' ELSE 'ok' END"],
     ['DELETE FROM local_watched WHERE id = 1'],
+    ["INSERT INTO local_notes (topic, body) VALUES (3, 'arctic fox'), (4, 'hen')"],
+    ["INSERT INTO local_notes (topic, body) VALUES (99, 'no such topic')"],
+    ["UPDATE local_notes SET body = 'brown fox' WHERE id = 3"],
+    ["UPDATE local_notes SET body = body || ' den' WHERE topic = 4"],
+    ["INSERT INTO local_notes (id, topic, body) VALUES (1, 1, 'x') ON CONFLICT (id) DO UPDATE SET body = excluded.body"],
+    ["INSERT OR REPLACE INTO local_notes (id, topic, body) VALUES (2, 2, 'white fox')"],
+    ['DELETE FROM local_notes WHERE id = 5'],
+    ['DELETE FROM local_notes'],
+    ['DELETE FROM local_topics WHERE id = 4'],
+    ['DELETE FROM local_topics WHERE id = 1'],
     // Virtual tables
     ["INSERT INTO local_fts VALUES ('arctic fox'), ('a hen')"],
     ["UPDATE local_fts SET body = 'grey wolf' WHERE rowid = 1"],
@@ -219,10 +250,13 @@ describe('db_execute on a copy does what it does directly', () => {
   ]
 
   it.each(cases)('%s', async (sql, params) => {
-    const direct = create('agent-1')
-    const copied = create('agent-2')
-    const repeated = create('agent-3')
-    for (const w of [direct, copied, repeated]) seed(w)
+    const [direct, copied, repeated] = ['agent-1', 'agent-2', 'agent-3'].map((name) => {
+      copyFileSync(join(seeded, 'seed.adf'), join(dir, `${name}.adf`))
+      const w = AdfWorkspace.open(join(dir, `${name}.adf`))
+      open.push(w)
+      w.executeSQL("INSERT INTO local_plain VALUES ('a', 1), ('b', 2)") // For changes() and last_insert_rowid().
+      return w
+    })
     vi.spyOn(direct.getDatabase(), 'isQuickWrite').mockReturnValue(true)
     const expected = await execute(direct, sql, params)
 
@@ -277,9 +311,18 @@ describe('db_execute can be stopped', () => {
     ['UPDATE', 'UPDATE local_big SET v = (SELECT count(*) FROM local_big a, local_big b, local_big c WHERE a.v + b.v < c.v)'],
     ['DELETE', 'DELETE FROM local_big WHERE id IN (SELECT a.id FROM local_big a, local_big b, local_big c WHERE a.v + b.v + c.v < 0)'],
     ['CREATE TABLE', `CREATE TABLE local_new AS ${ENDLESS}`],
+    ['trigger', 'INSERT INTO local_fires (v) VALUES (1)'],
+    ['foreign-key action', 'DELETE FROM local_top WHERE id = 1'],
   ])('an endless %s, at execution_timeout_ms, while the runtime writes to the same agent', async (_name, sql) => {
     const w = create('agent-1', 700)
     numbers(w, 5000)
+    w.executeSQL('CREATE TABLE local_fires (id INTEGER PRIMARY KEY, v)')
+    w.executeSQL(`CREATE TRIGGER local_fires_t AFTER INSERT ON local_fires BEGIN INSERT INTO local_big (v) ${ENDLESS}; END`)
+    w.executeSQL('CREATE TABLE local_top (id INTEGER PRIMARY KEY)')
+    w.executeSQL('CREATE TABLE local_sub (id INTEGER PRIMARY KEY, t INTEGER REFERENCES local_top ON DELETE CASCADE)')
+    w.executeSQL('CREATE TRIGGER local_sub_t AFTER DELETE ON local_sub BEGIN UPDATE local_big SET v = (SELECT count(*) FROM local_big a, local_big b, local_big c WHERE a.v + b.v < c.v); END')
+    w.executeSQL('INSERT INTO local_top VALUES (1)')
+    w.executeSQL('INSERT INTO local_sub VALUES (1, 1)')
     await execute(w, "DELETE FROM local_big WHERE v LIKE 'warm up'")
     const before = raw(w).prepare('SELECT * FROM local_big').all()
     const { result, stall, write } = await alongside(w, () => execute(w, sql))
@@ -288,6 +331,7 @@ describe('db_execute can be stopped', () => {
     expect(stall).toBeLessThan(500)
     expect(write).toBeLessThan(500)
     expect(raw(w).prepare('SELECT * FROM local_big').all()).toEqual(before)
+    expect(w.querySQL('SELECT (SELECT count(*) FROM local_fires) AS fires, (SELECT count(*) FROM local_sub) AS subs')).toEqual([{ fires: 0, subs: 1 }])
     expect(w.listLocalTables().map((t) => t.name)).not.toContain('local_new')
     await vi.waitFor(() => expect(leftovers()).toEqual([]), 5000)
     expect((await execute(w, 'INSERT INTO local_big (v) VALUES (1)')).content).toBe('{"changes":1}')
@@ -410,6 +454,36 @@ describe('db_execute on a copy, while something else happens', () => {
     w.setAgentConfig({ ...config, security: { ...config.security, table_protections: { local_out: 'append_only' } } })
     expect((await locked).content).toContain('append-only')
     expect(w.querySQL('SELECT * FROM local_out')).toEqual([])
+  }, 30_000)
+
+  it.each<[string, { copy: boolean; changes?: number; steps?: number }]>([
+    ["DELETE FROM local_a WHERE body LIKE 'x1%'", { copy: false, changes: 112, steps: 1 }],
+    ["DELETE FROM local_a WHERE body = 'none'", { copy: false, changes: 0, steps: 0 }],
+    ["UPDATE local_a SET n = 1 WHERE body = 'none'", { copy: false, changes: 0, steps: 0 }],
+    ['DELETE FROM local_a WHERE n IN (SELECT n FROM local_b)', { copy: false, changes: 1, steps: 1 }],
+    ["UPDATE local_a SET n = 1 WHERE body = 'x1'", { copy: true, changes: 1 }],
+    // A view answers these differently, or not at all.
+    ['DELETE FROM local_a WHERE rowid = 1', { copy: true, changes: 1 }],
+    ['DELETE FROM local_a WHERE n = (SELECT max(n) FROM local_a)', { copy: true, changes: 1 }],
+    ['DELETE FROM local_parent WHERE n = 1', { copy: true, changes: 1 }],
+  ])('needs a copy or not: %s', async (sql, { copy, changes, steps }) => {
+    const w = create('agent-1')
+    w.executeSQL('CREATE TABLE local_a (n, body)')
+    w.executeSQL("INSERT INTO local_a WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000) SELECT x, 'x' || x FROM c")
+    w.executeSQL('CREATE TABLE local_b AS SELECT 7 AS n')
+    w.executeSQL('CREATE TABLE local_parent (id INTEGER PRIMARY KEY, n)')
+    w.executeSQL('CREATE TABLE local_child (p REFERENCES local_parent)')
+    w.executeSQL('INSERT INTO local_parent (n) VALUES (1)')
+    const outcome = await tryElsewhere(w.getFilePath(), {
+      path: w.getFilePath(), dir, sql, params: undefined, writes: [...w.analyzeSQL(sql).writes], usesVirtualTable: false,
+      schemaVersion: w.schemaVersion(), encoding: 'UTF-8', pageSize: 4096,
+      counters: [0n, 0n], vecPath: vecExtensionPath(), maxGrowthBytes: 1e8, maxMemoryBytes: 1e9, repeatWithinMs: NEVER_REPEAT,
+    })
+    if (outcome.status !== 'ran' || !outcome.result) throw new Error(JSON.stringify(outcome))
+    expect(readdirSync(dir).some((name) => /^(alone|all)\.db/.test(name))).toBe(copy)
+    expect(outcome.result.changes).toBe(changes)
+    if (steps !== undefined) expect(outcome.result.steps).toHaveLength(steps)
+    await sleep(400)
   }, 30_000)
 
   it('copies a file with another text encoding and page size', async () => {

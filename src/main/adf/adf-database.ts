@@ -27,7 +27,7 @@ import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
 import { dbReadInFlight, readElsewhere, stopDbReaders, tryElsewhere, type DbReadOptions, type DbReadOutcome } from './db-reader'
 import { createTrialDir, MAX_GROWTH_BYTES, MAX_MEMORY_BYTES, REPEAT_WITHIN_MS, removeTrialDir, type DbTrialResult } from './db-trial'
-import { isQuick, type Opcode } from './statement-cost'
+import { isQuick, type Opcode, type TableSize } from './statement-cost'
 import type {
   AdfProviderConfig,
   AgentConfig,
@@ -461,6 +461,8 @@ function filePrefixUpperBound(prefix: string): string | undefined {
 // =============================================================================
 
 interface SchemaRow {
+  type: string
+  name: string
   tbl_name: string
   rootpage: number | null
   sql: string | null
@@ -5200,7 +5202,7 @@ export class AdfDatabase {
     // Map every known b-tree root page to its owning table name.
     const rootToTable = new Map<number, string>()
     rootToTable.set(1, 'sqlite_master')
-    const schema = this.db.prepare('SELECT tbl_name, rootpage, sql FROM sqlite_master').all() as SchemaRow[]
+    const schema = this.db.prepare('SELECT type, name, tbl_name, rootpage, sql FROM sqlite_master').all() as SchemaRow[]
     for (const row of schema) {
       if (row.rootpage) rootToTable.set(row.rootpage, row.tbl_name)
     }
@@ -5341,37 +5343,52 @@ export class AdfDatabase {
   /** Whether executeSQL(sql) is certain to be done in no noticeable time (see statement-cost.ts). */
   isQuickWrite(sql: string, params: unknown[] | undefined, { program, schema, reads, writes }: StatementAnalysis): boolean {
     const own = schema.filter((row) => !row.tbl_name.startsWith('adf_'))
-    const fileBytes = (this.db.pragma('page_count', { simple: true }) as number) * (this.db.pragma('page_size', { simple: true }) as number)
-    const scans = new Map<number, { rows: number; bytes: number } | null>()
+    const touched = ({ tbl_name: name }: SchemaRow): boolean => reads.has(name.toLowerCase()) || writes.has(name.toLowerCase())
+    const fires = new Set(program.filter((op) => op.opcode === 'Init').map((op) => op.p4))
+    const sizes = new Map<string, TableSize>()
     return isQuick(program, {
       sql,
       params: params ?? [],
-      ddl: own.filter(({ tbl_name: name, rootpage }) => !rootpage || reads.has(name.toLowerCase()) || writes.has(name.toLowerCase()))
-        .map((row) => row.sql ?? '').join('\n'),
-      virtualTables: own.filter((row) => !row.rootpage && /^create\s+virtual/i.test(row.sql ?? '')).map((row) => row.tbl_name),
-      scan: (rootPage) => {
-        let scan = scans.get(rootPage)
-        if (scan === undefined) {
-          const name = rootPage === 1 ? 'sqlite_master' : schema.find((row) => row.rootpage === rootPage)?.tbl_name
-          const rows = name === undefined ? null : this.maxRows(name)
-          scan = rows === null ? null : { rows, bytes: name!.startsWith('sqlite_') ? 0 : fileBytes }
-          scans.set(rootPage, scan)
+      ddl: own.filter((row) => row.type === 'view' || (row.type !== 'trigger' && (!row.rootpage || touched(row)))).map((row) => row.sql ?? '').join('\n'),
+      triggers: own.filter((row) => row.type === 'trigger' && fires.has(`-- TRIGGER ${row.name}`)).map((row) => row.sql ?? ''),
+      virtualTables: own.filter((row) => row.type === 'table' && !row.rootpage).map((row) => row.name),
+      table: (rootPage) => {
+        const row = rootPage === 1 ? { type: 'table', tbl_name: 'sqlite_master' } : schema.find((r) => r.rootpage === rootPage)
+        const size = (name: string): TableSize => {
+          if (!sizes.has(name)) sizes.set(name, this.tableSize(name))
+          return sizes.get(name)!
         }
-        return scan
+        return row ? {
+          name: row.tbl_name,
+          own: row.type === 'table',
+          columns: () => (this.db.pragma(`table_info("${row.tbl_name.replace(/"/g, '""')}")`) as unknown[]).length,
+          size: () => size(row.tbl_name),
+        } : null
       },
     })
   }
 
-  /** No table has more rows than its rowids span. Null without a rowid. */
-  private maxRows(table: string): number | null {
+  /** Bounds that take no time to find: exact for a small table, otherwise from what its rowids span and the size of the file. */
+  private tableSize(table: string): TableSize {
     const name = `"${table.replace(/"/g, '""')}"`
-    const columns = (this.db.pragma(`table_info(${name})`) as Array<{ name: string }>).map((c) => c.name.toLowerCase())
-    if (columns.includes('_rowid_')) return null
-    try {
-      return this.db.prepare(`SELECT ifnull((SELECT max(_rowid_) FROM ${name}) - (SELECT min(_rowid_) FROM ${name}) + 1, 0)`).pluck().get() as number
-    } catch {
-      return null
+    const columns = (this.db.pragma(`table_info(${name})`) as Array<{ name: string }>).map((c) => c.name)
+    const small = 2000
+    const rows = this.db.prepare(`SELECT count(*) FROM (SELECT 1 FROM ${name} LIMIT ${small + 1})`).pluck().get() as number
+    if (rows <= small) {
+      // octet_length() of a stored value reads its size, not the value.
+      const row = columns.map((c) => `ifnull(octet_length("${c.replace(/"/g, '""')}"), 0)`).join(' + ')
+      const [bytes, largestRow] = this.db.prepare(`SELECT ifnull(sum(b), 0), ifnull(max(b), 0) FROM (SELECT ${row} AS b FROM ${name})`).raw().get() as number[]
+      // Of a row, the file also stores a header.
+      return { rows, bytes: bytes + rows * (16 + 9 * columns.length), largestRow }
     }
+    const fileBytes = (this.db.pragma('page_count', { simple: true }) as number) * (this.db.pragma('page_size', { simple: true }) as number)
+    let span = Infinity
+    if (!columns.some((c) => c.toLowerCase() === '_rowid_')) {
+      try {
+        span = this.db.prepare(`SELECT (SELECT max(_rowid_) FROM ${name}) - (SELECT min(_rowid_) FROM ${name}) + 1`).pluck().get() as number
+      } catch { /* WITHOUT ROWID */ }
+    }
+    return { rows: span, bytes: fileBytes, largestRow: null }
   }
 
   /**
