@@ -59,7 +59,7 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 | `adf answer <agent> <requestId> [--loop <name>] <answer>` | Answer a pending one-question ask |
 | `adf answer <agent> <requestId> [--loop <name>] --answers '<json>'` | Answer an ask form: a JSON array with one entry per question, in order: text or an option label, an array of labels for a multi-pick question, or null to skip |
 | `adf identities <agent>` | List identity metadata without secret values |
-| `adf mcp [agent]` | Show daemon MCP registrations or agent MCP state |
+| `adf mcp [agent] [restart <server>]` | Show daemon MCP registrations or agent MCP state; restart: connect one of the agent's servers anew |
 | `adf adapters [agent]` | Show daemon adapter registrations or agent adapter state |
 | `adf events [agent]` | Follow daemon SSE events |
 | `adf chat <agent> [--loop <name>] [--attach <file>]... <message>` | Send chat (to main, or an inner loop) and print the accepted turn id. --attach uploads a file to the agent's loop-upload/ folder and attaches it |

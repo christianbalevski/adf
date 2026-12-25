@@ -33,7 +33,7 @@ tools start restricted: the agent asks before using them.
 ## Manage servers
 
 `/mcp` lists the selected agent's servers with state (`● connected`,
-`✗ error`, `not running`), tool count and where each runs. `Enter` opens one:
+`✗ error`, `idle`, `not running`), tool count and where each runs. `Enter` opens one:
 
 | Key | Action |
 |---|---|
@@ -48,7 +48,12 @@ tools need approval, are shown or locked: `/tools` ([Agent
 settings](agent-settings.md)).
 
 One-shot: `adf mcp <agent>` (configured and live state), `adf mcp` (servers
-registered on the daemon).
+registered on the daemon), `adf mcp <agent> restart <server>` (connects it anew
+and prints its tool count, or the error with its last log lines; exit code 1
+when it did not connect).
+
+`idle` means that the server starts with the first call to one of its tools
+([When a server starts](../guides/mcp-integration.md#when-a-server-starts)).
 
 ## Not in the terminal app
 

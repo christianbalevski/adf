@@ -6,6 +6,8 @@ import { readFileSync } from 'fs'
 import { basename } from 'path'
 import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
+import type { McpServerState } from '../../shared/types/adf-v02.types'
+import { mcpStatusText } from '../../shared/utils/mcp-config'
 import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 import { withoutSecretEnv } from '../../shared/utils/host-stream-bindings'
 import { writeOut } from '../../shared/utils/review-text'
@@ -328,7 +330,7 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
         return await withAgent(args, io, async agent => printGet(io, options, `/agents/${enc(agent)}/runtime`, formatJsonPretty))
       case 'mcp':
         if (!args[0]) return await printGet(io, options, '/runtime/mcp', formatGlobalMcp)
-        return await withAgent(args, io, async agent => printGet(io, options, `/agents/${enc(agent)}/runtime/mcp`, formatMcp))
+        return await agentMcp(io, options, args)
       case 'adapters':
         if (!args[0]) return await printGet(io, options, '/runtime/adapters', formatGlobalAdapters)
         return await withAgent(args, io, async agent => printGet(io, options, `/agents/${enc(agent)}/runtime/adapters`, formatAdapters))
@@ -451,6 +453,27 @@ function notInEffectLines(value: JsonValue, agent: string): string[] {
   const fixes = { retry: ` Fix the provider, then: adf config ${agent} retry`, provider: ' Choose a provider again with /model in adf tui.' }
   const states = isRecord(value) && Array.isArray(value.modelNotInEffect) ? value.modelNotInEffect as unknown as ModelNotInEffect[] : []
   return states.map(({ text, fix }) => printable(text) + (fix ? fixes[fix] : ''))
+}
+
+async function agentMcp(io: CliIo, options: CliOptions, [agent, action, server, ...extra]: string[]): Promise<number> {
+  if (!action) return printGet(io, options, `/agents/${enc(agent)}/runtime/mcp`, formatMcp)
+  if (action !== 'restart' || !server || extra.length) {
+    io.stderr('Usage: adf mcp [agent] [restart <server>]\n')
+    return 2
+  }
+  const data = await requestJson(io, options, `/agents/${enc(agent)}/mcp/servers/${enc(server)}/restart`, { method: 'POST' })
+  const result = isRecord(data) ? data : {}
+  const name = printable(server)
+  if (options.json) io.stdout(formatJsonPretty(data))
+  else {
+    if (result.success) io.stdout(`${name} is connected: ${result.toolsDiscovered} tools, runs in: ${result.location ?? 'unknown'}.\n`)
+    else {
+      io.stderr(`${name} did not connect: ${printable(String(result.error ?? 'It reported no tools.'))}\n`)
+      for (const line of Array.isArray(result.stderrTail) ? result.stderrTail : []) io.stderr(`  ${printable(String(line))}\n`)
+    }
+    if (result.hostDenied) io.stderr(`${name} is not on the host: ${printable(String(result.hostDenied))}\n`)
+  }
+  return result.success ? 0 : 1
 }
 
 /** Resolved per request: an auto-started daemon writes its token file on first start. */
@@ -1597,7 +1620,7 @@ function formatMcp(value: JsonValue): string {
     ? 'Runtime MCP: none\n'
     : `Runtime MCP:\n${table(['name', 'status', 'tools', 'error'], states.map(state => [
       String(state.name ?? ''),
-      String(state.status ?? ''),
+      mcpStatusText(state.status as McpServerState['status']),
       String(state.toolCount ?? ''),
       truncate(String(state.error ?? ''), 80),
     ]))}`
@@ -1798,7 +1821,7 @@ Commands:
                                   option label, an array of labels for a
                                   multi-pick question, or null to skip
   identities <agent>             List identity metadata without secret values
-  mcp [agent]                    Show daemon MCP registrations or agent MCP state
+  mcp [agent] [restart <server>] Show daemon MCP registrations or agent MCP state; restart: connect one of the agent's servers anew
   adapters [agent]               Show daemon adapter registrations or agent adapter state
   events [agent]                 Follow daemon SSE events
   chat <agent> [--loop <name>] [--attach <file>]... <message>

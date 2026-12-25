@@ -332,7 +332,8 @@ agent's `on_inbox` trigger: inbound messages wake it only with an enabled
 agent-scope target.
 
 **MCP tools are missing.** `adf mcp <agent>` shows each server's state and
-error. Check the registration or source, credentials, package install, `uvx`,
+error; `adf mcp <agent> restart <server>` connects one anew. Check the
+registration or source, credentials, package install, `uvx`,
 and container routing in the log.
 
 **`Unable to read ADF boot status` (source checkout).** Start through

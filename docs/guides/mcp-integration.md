@@ -175,7 +175,7 @@ The `mcp_install`, `mcp_restart`, and `mcp_uninstall` tools are **disabled by de
 
 A server that runs on the host does not start with its agent when its tools are already known. The agent is offered the tools stored in `available_tools`, and the first call to one of them starts the server, waits for it, and then runs. That first call is slower. Calls made meanwhile wait for the same start.
 
-- The status is **Idle** (`stopped` in the API) until then. That is not an error. **Restart** or `mcp_restart` starts it at once.
+- The status is **Idle** (`stopped` in the API) until then. That is not an error. **Restart** (`/mcp restart <name>` in the terminal app, `adf mcp <agent> restart <server>` in a shell) or the agent's `mcp_restart` starts it at once.
 - The call waits at most its timeout (`tool_call_timeout_ms`, default 60 s) and stops waiting when the turn is interrupted. The start goes on for the next call.
 - When the server does not start, ADF retries as it does at load, then the call returns the reason. The next call tries again.
 - When the server reports another definition of the tool being called, the call is not run. The tool is turned off for [review](#tool-lifecycle-and-review), as after any discovery.

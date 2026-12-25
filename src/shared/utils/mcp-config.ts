@@ -1,7 +1,12 @@
-import type { McpEnvKeySchema, McpHeaderEnvSchema, McpServerConfig } from '../types/adf-v02.types'
+import type { McpEnvKeySchema, McpHeaderEnvSchema, McpServerConfig, McpServerState } from '../types/adf-v02.types'
 import type { McpServerRegistration } from '../types/ipc.types'
 
 type McpCredentialSource = Pick<McpServerConfig, 'name'>
+
+/** A server's status as the terminal app and the CLI show it. `stopped`: it starts with the first call to one of its tools. */
+export function mcpStatusText(status: McpServerState['status']): string {
+  return status === 'stopped' ? 'idle' : status
+}
 
 /** How a remote OAuth server's client is chosen at sign-in. */
 export interface McpHttpOAuthClientOpts {

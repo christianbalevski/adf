@@ -58,6 +58,47 @@ describe('daemon access token', () => {
     expect(io.output()).not.toContain('other is not')
   })
 
+  it('adf mcp calls a server that waits for its first call idle; --json keeps the API status', async () => {
+    const io = () => fakeIo(async () => jsonResponse({ configured: [], states: [{ name: 'files', status: 'stopped', toolCount: 2 }] }))
+    const table = io()
+    expect(await runCli(['mcp', 'a'], table)).toBe(0)
+    expect(table.output()).toMatch(/files\s+idle\s+2/)
+    expect(table.output()).not.toContain('stopped')
+    const json = io()
+    expect(await runCli(['--json', 'mcp', 'a'], json)).toBe(0)
+    expect(JSON.parse(json.output()).states[0].status).toBe('stopped')
+  })
+
+  it('adf mcp <agent> restart <server> restarts it and says what came of it', async () => {
+    const seen: string[] = []
+    const answering = (body: unknown, status = 200) => fakeIo(async (url, init) => { seen.push(`${init?.method} ${url}`); return jsonResponse(body, status) })
+    const connected = answering({ agentId: 'a', serverName: 'my files', success: true, toolsDiscovered: 2, location: 'host' })
+    expect(await runCli(['mcp', 'a', 'restart', 'my files'], connected)).toBe(0)
+    expect(seen).toEqual(['POST http://127.0.0.1:7385/agents/a/mcp/servers/my%20files/restart'])
+    expect(connected.output()).toBe('my files is connected: 2 tools, runs in: host.\n')
+
+    const result = { agentId: 'a', serverName: 'files', success: false, toolsDiscovered: 0, error: 'Connection closed', stderrTail: ['no licence'], hostDenied: 'Host access is off.' }
+    const failed = answering(result)
+    expect(await runCli(['mcp', 'a', 'restart', 'files'], failed)).toBe(1)
+    expect(failed.output()).toBe('')
+    expect(failed.errorOutput()).toBe('files did not connect: Connection closed\n  no licence\nfiles is not on the host: Host access is off.\n')
+    const json = answering(result)
+    expect(await runCli(['--json', 'mcp', 'a', 'restart', 'files'], json)).toBe(1)
+    expect(JSON.parse(json.output())).toEqual(result)
+
+    const unknown = answering({ error: 'Agent has no MCP server "x".' }, 404)
+    expect(await runCli(['mcp', 'a', 'restart', 'x'], unknown)).toBe(1)
+    expect(unknown.errorOutput()).toContain('Agent has no MCP server "x".')
+  })
+
+  it('adf mcp refuses an unknown action without a request', async () => {
+    for (const args of [['restart'], ['start', 'files'], ['restart', 'files', 'extra']]) {
+      const io = fakeIo(async () => { throw new Error('no request expected') })
+      expect(await runCli(['mcp', 'a', ...args], io)).toBe(2)
+      expect(io.errorOutput()).toBe('Usage: adf mcp [agent] [restart <server>]\n')
+    }
+  })
+
   it('--token is a one-shot option, not a TUI flag', async () => {
     const launched: string[][] = []
     const io = { ...fakeIo(async () => jsonResponse([])), launchTui: async (argv: string[]) => { launched.push(argv); return 0 } }

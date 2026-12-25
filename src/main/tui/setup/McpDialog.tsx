@@ -25,6 +25,7 @@ import {
   envKeysOf,
   joinArgs,
   mcpSourceRows,
+  mcpStatusText,
   packageToInstall,
   parseAddTarget,
   runsOnText,
@@ -389,9 +390,6 @@ export function McpDialog({ overlay, close, width, height }: OverlayProps) {
   const statusGlyph = (s: McpState | undefined) => (s?.status === 'connected' ? theme.glyph.dot : s?.status === 'error' ? theme.glyph.cross : theme.glyph.ring)
   const statusColor = (s: McpState | undefined) => (s?.status === 'connected' ? theme.color.success : s?.status === 'error' ? theme.color.error : s && s.status !== 'stopped' ? theme.color.warn : theme.color.dim)
 
-  /** `stopped` with a live agent: the server starts with the first call to one of its tools. */
-  const statusText = (s: McpState): string => (s.status === 'stopped' ? 'idle' : s.status)
-
   if (step.kind === 'list') {
     const rows = servers
     const selected = rows[Math.min(index, rows.length - 1)]
@@ -425,7 +423,7 @@ export function McpDialog({ overlay, close, width, height }: OverlayProps) {
                 <Text wrap="truncate-end" inverse={theme.mono && current}>
                   <Text color={current ? theme.color.accent : theme.color.dim}>{current ? theme.glyph.pointer : ' '} </Text>
                   <Text bold={current} color={current ? theme.color.accent : theme.color.text}>{truncate(s.name, 22).padEnd(23)}</Text>
-                  <Text color={statusColor(live)}>{`${statusGlyph(live)} ${live ? statusText(live) : 'not running'}`.padEnd(15)}</Text>
+                  <Text color={statusColor(live)}>{`${statusGlyph(live)} ${live ? mcpStatusText(live.status) : 'not running'}`.padEnd(15)}</Text>
                   <Text color={theme.color.muted}>{`${live?.toolCount ?? s.available_tools?.length ?? 0} tools`.padEnd(10)}</Text>
                   <Text color={theme.color.dim}>{runsOnText(s)}{live?.hostDenied ? ' (not allowed: enter shows why)' : ''}{live?.error ? `  ${live.error}` : ''}</Text>
                 </Text>
@@ -641,7 +639,7 @@ export function McpDialog({ overlay, close, width, height }: OverlayProps) {
     <Modal title={`${name} ${theme.glyph.sep} ${who}`} width={dialogWidth} hints={[{ keys: 'r', label: 'restart' }, { keys: 't', label: 'tools' }, { keys: 'e', label: 'credentials' }, { keys: 'l', label: 'logs' }, { keys: 'd', label: 'remove' }, { keys: 'esc', label: direct ? 'close' : 'back' }]}>
       {!server ? <Text color={theme.color.warn}>{who} has no server named {name}.</Text> : (
         <>
-          <Text wrap="truncate-end"><Text color={theme.color.muted}>{'state   '}</Text><Text color={statusColor(live)}>{statusGlyph(live)} {live?.status === 'stopped' ? 'idle (starts when a tool of it is called; r starts it now)' : live?.status ?? 'not running (starts with the agent; r connects it now)'}</Text>{live?.restartCount ? <Text color={theme.color.dim}>{`  ${live.restartCount} restarts`}</Text> : null}</Text>
+          <Text wrap="truncate-end"><Text color={theme.color.muted}>{'state   '}</Text><Text color={statusColor(live)}>{statusGlyph(live)} {live ? mcpStatusText(live.status) : 'not running (starts with the agent; r connects it now)'}{live?.status === 'stopped' ? ' (starts when a tool of it is called; r starts it now)' : ''}</Text>{live?.restartCount ? <Text color={theme.color.dim}>{`  ${live.restartCount} restarts`}</Text> : null}</Text>
           {live?.error ? <Text wrap="wrap" color={theme.color.error}>{'        '}{live.error}</Text> : null}
           {live?.hostDenied && !live.error?.includes(live.hostDenied) ? <Text wrap="wrap" color={theme.color.warn}>{'        Not on the host: '}{live.hostDenied}</Text> : null}
           <Text wrap="truncate-end"><Text color={theme.color.muted}>{'source  '}</Text><Text>{source || '-'}</Text></Text>
