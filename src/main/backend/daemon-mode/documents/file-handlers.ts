@@ -204,9 +204,6 @@ export function reviewSummaryKeys<T>(summary: T): T {
   return summary
 }
 
-/** The renderer's claim refusal names a template; the daemon's names the agent. */
-const CLAIM_KEYS_UNAVAILABLE = 'Owner and runtime encryption keys are unavailable (keystore locked?), so the template cannot be claimed securely.'
-
 /** Re-key the client key recentFiles (remoteRecentFiles in remote mode) and the session after the open file moved. */
 function noteMoved(ctx: DaemonModeContext, oldPath: string, newPath: string): void {
   ctx.session.rekey(oldPath, newPath)
@@ -498,9 +495,8 @@ export const FILE_HANDLERS: DaemonHandlerTable = {
       })
     } catch (err) {
       const code = daemonCode(err)
-      if (code === 'identity_not_ready' && args.claim) return { success: false, error: CLAIM_KEYS_UNAVAILABLE }
-      // These two refusals answer the daemon's plain sentence; anything else answers String(err).
-      if (code === 'provider_unknown' || code === 'password_required') return { success: false, error: errorMessage(err) }
+      // These refusals answer the daemon's plain sentence; anything else answers String(err).
+      if (code === 'provider_unknown' || code === 'password_required' || code === 'identity_not_ready') return { success: false, error: errorMessage(err) }
       ctx.log.warn('[IPC] FILE_REVIEW_ACCEPT error:', err)
       return { success: false, error: errorString(err) }
     }

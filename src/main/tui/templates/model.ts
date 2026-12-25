@@ -17,7 +17,7 @@ const { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, routesHost } = cjs(c
 const { activeTargetIds } = cjs(computeTargetsNs)
 const { HOST_BINDING_OFF, hostCommands, mcpServerNote, mcpServerPlace } = cjs(reviewMcpNs)
 const { summarizeNetwork } = cjs(agentNetworkNs)
-const { cleanText, shownList, shownProse, shownSummary, shownText } = cjs(reviewTextNs)
+const { claimLines, cleanText, shownList, shownProse, shownSummary, shownText } = cjs(reviewTextNs)
 
 // The wire types of the /templates routes live with the shared daemon client.
 export type { TemplateDetail, TemplateReview, TemplateWriteResult } from '../api/types'
@@ -296,6 +296,6 @@ export function reviewLines(raw: AgentConfigSummary, width: number): Line[] {
     cap('Tables', summary.security.tableProtections.map(p => `${p.table}: ${p.protection === 'append_only' ? 'append-only' : 'authorized only'}`).join(', '), true)
   }
   lines.push([])
-  wrap('Claiming gives this template a fresh identity under your ownership. Agents you create from it never carry its identity or history.', w).forEach(l => lines.push([seg(l, 'muted')]))
+  claimLines(identity, true).flatMap(text => wrap(text, w)).forEach(l => lines.push([seg(l, 'muted')]))
   return lines
 }

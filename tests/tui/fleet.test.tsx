@@ -244,6 +244,19 @@ describe('fleet view', () => {
     expect(fleetMock.calls.filter(c => c === 'POST /agents/load').length).toBe(2)
   }, 10000)
 
+  it('says what claiming does before it accepts, and loads nothing when the daemon refuses', async () => {
+    const file = join(tmpdir(), 'agent-3.adf')
+    const reviewIdentity = { scenario: 'foreign', needsClaim: true, credentialsLocked: true, sharePasswordSet: false }
+    const tui = await mount({ unreviewed: [file], reviewIdentity, refuseAccept: 'Set up your owner identity first.' })
+    await typePrompt(tui, `/load ${file} --review`)
+    const plain = (f: string) => f.replace(/[│\s]+/g, ' ')
+    await until(tui, f => plain(f).includes('Claiming gives this agent a fresh identity under your ownership.') && plain(f).includes('claiming clears them'))
+    await tui.press('y')
+    await until(tui, f => plain(f).includes('Set up your owner identity first.'))
+    expect(fleetMock.reviewed.has(file)).toBe(false)
+    expect(fleetMock.calls.filter(c => c === 'POST /agents/load').length).toBe(1)
+  }, 10000)
+
   it('switches to an agent loop with /switch (fuzzy) and runs autostart from tracked directories', async () => {
     const tui = await mount({ trackedDirectories: ['/agents'] })
     await typePrompt(tui, '/switch ag1/consolidator')

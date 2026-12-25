@@ -224,15 +224,35 @@ describe('accepting a review never vouches for keys the sender holds', () => {
     expect(claimed.body.did).not.toBe(did)
   })
 
-  it('accepted before an owner identity exists: it stays reviewed and gets no owner attestation later', async () => {
-    const { runtime, call, review } = await makeDaemon({ owner: false })
+  it('accepts nothing while a claim is not possible, and says what to do', async () => {
+    const { settings, call, review } = await makeDaemon({ owner: false })
     const filePath = file('agent-1')
-    expect((await call('POST', '/agents/review/accept', { filePath })).status).toBe(200)
+    const did = read(filePath, ws => ws.getDid())
+    expect(await call('POST', '/agents/review/accept', { filePath })).toMatchObject({ status: 409, body: { code: 'claim_required' } })
+    expect(await call('POST', '/agents/review/accept', { filePath, claim: true })).toMatchObject({
+      status: 409, body: { code: 'identity_not_ready', error: expect.stringContaining('Set up or unlock your owner identity') },
+    })
     await call('POST', '/identity/create', {})
-    await runtime.openDocument(filePath, { holder: HOLDER })
-    runtime.closeDocument(filePath, 'released')
-    expect((await review(filePath)).reviewed).toBe(true)
-    expect(ownerCerts(filePath)).toEqual([])
+    vi.spyOn(AdfWorkspace.prototype, 'isPasswordProtected').mockReturnValue(true)
+    expect(await call('POST', '/agents/review/accept', { filePath })).toMatchObject({ status: 409, body: { code: 'claim_required' } })
+    expect(await call('POST', '/agents/review/accept', { filePath, claim: true })).toMatchObject({
+      status: 409, body: { code: 'password_required', error: expect.stringContaining('enter its password') },
+    })
+    vi.restoreAllMocks()
+    expect(settings.get('reviewedAgents') ?? []).toEqual([])
+    expect((await review(filePath)).reviewed).toBe(false)
+    expect(read(filePath, ws => ws.getDid())).toBe(did)
+    expect((await call('POST', '/agents/review/accept', { filePath, claim: true })).status).toBe(200)
+    expect(ownerCerts(filePath)).toHaveLength(1)
+  })
+
+  it('counts no claimed agent as reviewed while nothing can check its identity', async () => {
+    const { call, review } = await makeDaemon()
+    const filePath = file('agent-1')
+    expect((await call('POST', '/agents/review/accept', { filePath, claim: true })).status).toBe(200)
+    clearPeekCache()
+    setWorkspaceIdentityHooks({ ensureIdentity: () => {}, unlockEnvelopes: () => {} })
+    expect((await review(filePath)).reviewed).toBe(false)
   })
 
   it('a file that names this owner, with an identity the owner key does not open or a key of another DID, is not the owner\'s', async () => {

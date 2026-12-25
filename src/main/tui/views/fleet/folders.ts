@@ -130,31 +130,19 @@ export function folderAgentsSummary(agents: FolderAgent[]): string {
 
 export type FolderLoadOutcome = { ok: true; agentId: string } | { ok: false; error: string }
 
-/** Refusals of a claim that cannot be made now: the review is accepted without one. */
-const CLAIM_NOT_POSSIBLE = new Set(['identity_not_ready', 'password_required'])
-
-/** Accept a review, claiming the agent when its summary says so (`review`: the summary the owner saw, else read now). */
-export async function acceptReview(store: TuiStore, filePath: string, review: ReviewInfo | null): Promise<ReviewInfo> {
-  const info = review ?? await store.client.review(filePath)
-  if (info.summary.identity?.needsClaim) {
-    try {
-      return await store.client.acceptReview(filePath, { claim: true })
-    } catch (err) {
-      const code = err instanceof DaemonError ? (err.body as { code?: unknown } | null)?.code : undefined
-      if (typeof code !== 'string' || !CLAIM_NOT_POSSIBLE.has(code)) throw err
-    }
-  }
-  return store.client.acceptReview(filePath)
+/** Accept the review the owner saw, claiming the agent when it says so. A claim the daemon refuses is not accepted. */
+export function acceptReview(store: TuiStore, filePath: string, review: ReviewInfo): Promise<ReviewInfo> {
+  return store.client.acceptReview(filePath, { claim: review.summary.identity?.needsClaim === true })
 }
 
 /**
- * Load one agent of a tracked folder: accept its review first when asked
- * (the owner saw the summary), load with the review gate on, and start it
+ * Load one agent of a tracked folder: accept its review first when given
+ * (the summary the owner saw), load with the review gate on, and start it
  * when it is set to autostart (what tracking does for reviewed agents).
  */
-export async function loadFolderAgent(store: TuiStore, agent: FolderAgent, options: { accept?: boolean; review?: ReviewInfo | null } = {}): Promise<FolderLoadOutcome> {
+export async function loadFolderAgent(store: TuiStore, agent: FolderAgent, review: ReviewInfo | null = null): Promise<FolderLoadOutcome> {
   try {
-    const accepted = options.accept ? await acceptReview(store, agent.filePath, options.review ?? null) : null
+    const accepted = review ? await acceptReview(store, agent.filePath, review) : null
     const ref = await store.client.load(agent.filePath, true)
     const name = ref.config?.handle || ref.config?.name || agent.name
     let started = ''
@@ -166,7 +154,7 @@ export async function loadFolderAgent(store: TuiStore, agent: FolderAgent, optio
         started = ` (start failed: ${err instanceof Error ? err.message : String(err)})`
       }
     }
-    store.actions.toast(`${options.accept ? 'Reviewed and loaded' : 'Loaded'} ${name}${started}${lockedNote(accepted?.lockedFields)}`, started.startsWith(' (') ? 'warn' : 'success', 6000)
+    store.actions.toast(`${review ? 'Reviewed and loaded' : 'Loaded'} ${name}${started}${lockedNote(accepted?.lockedFields)}`, started.startsWith(' (') ? 'warn' : 'success', 6000)
     writeFolders(store, {}, true)
     await store.actions.refreshAgents()
     void store.actions.refreshTracked()

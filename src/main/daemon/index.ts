@@ -41,7 +41,7 @@ import { DaemonIdentity, readBootPassphrase, SecretStoreSelectionError } from '.
 import { DaemonAgentFactory } from './daemon-agent-factory'
 import { setWorkspaceIdentityHooks } from '../runtime/identity-provisioner'
 import { setChildTrustRegistrar } from '../runtime/child-trust'
-import { markConfigReviewed } from '../services/agent-review'
+import { AgentReviews } from '../services/agent-review'
 import { withSource } from '../runtime/execution-context'
 import { registerDaemonEventBus, emitUmbilicalEvent } from '../runtime/emit-umbilical'
 import { getLanAddresses } from '../utils/network'
@@ -216,9 +216,7 @@ settings.setProviderKeyVault(ownerIdentity.providerKeys)
 // §5.3), then the daemon's own runtime-enc-key, then the owner key.
 setWorkspaceIdentityHooks(ownerIdentity.workspaceHooks())
 // Children spawned via sys_create_adf are trusted (see child-trust.ts). RuntimeService also wires the per-agent hook.
-setChildTrustRegistrar((childConfig) => {
-  settings.set('reviewedAgents', markConfigReviewed(settings.get('reviewedAgents'), childConfig))
-})
+setChildTrustRegistrar((childConfig) => new AgentReviews(settings).accept(childConfig))
 // Seed + persist the set of OpenRouter models that mandate reasoning (they 400
 // on an explicit disable). Persisting means a model fails at most once, ever.
 seedMandatoryReasoningModels((settings.get('openrouterMandatoryReasoningModels') as string[] | undefined) ?? [])

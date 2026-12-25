@@ -20,7 +20,7 @@ import { canProvisionWorkspaceIdentity, ensureWorkspaceIdentity, unlockWorkspace
 import { encrypt } from '../crypto/identity-crypto'
 import { envelopeFromAlgo } from '../crypto/envelope-crypto'
 import { lockedCredentialWrite, replaceLockedCredential, type LockedCredential } from '../services/locked-credential'
-import { buildConfigSummary, deriveReviewIdentity, isFileReviewed, markConfigReviewed, unlistedFileProviders } from '../services/agent-review'
+import { AgentReviews, unlistedFileProviders } from '../services/agent-review'
 import { withDeadline } from '../utils/concurrency'
 import type { LLMProvider } from '../providers/provider.interface'
 import {
@@ -91,7 +91,7 @@ import { KILL_IN_PROGRESS_ERROR, RuntimeGate } from './runtime-gate'
 import { currentAgentId, currentTurnId, withSource } from './execution-context'
 import { emitUmbilicalEvent } from './emit-umbilical'
 import { getUmbilicalReplayBuffer } from './umbilical-replay-buffer'
-import { issueOwnerAttestation, readAdfAttestations, verifyAttestation } from '../services/attestation.service'
+import { issueOwnerAttestation } from '../services/attestation.service'
 import { mapWithConcurrency } from '../utils/concurrency'
 import { buildToolDiscovery, type ToolDiscoveryEntry } from '../tools/built-in/sys-get-config.tool'
 import { AGENT_LEASED_CODE, processAgentLeases, type AgentLeaseRegistry } from './agent-lease'
@@ -857,6 +857,7 @@ const IDLE_MEMORY_THRESHOLD_MS = 5 * 60_000
 export class RuntimeService extends EventEmitter {
   readonly networks: AgentNetworks
   private readonly settings?: RuntimeSettingsStore
+  private readonly reviews: AgentReviews
   private readonly providerFactory?: RuntimeProviderFactory
   private readonly basePrompt: string
   private readonly toolPrompts: Record<string, string>
@@ -900,6 +901,7 @@ export class RuntimeService extends EventEmitter {
   constructor(opts: RuntimeServiceOptions) {
     super()
     this.settings = opts.settings
+    this.reviews = new AgentReviews(opts.settings)
     this.networks = opts.networks
     this.providerFactory = opts.providerFactory
     this.basePrompt = opts.basePrompt ?? ''
@@ -1831,7 +1833,7 @@ export class RuntimeService extends EventEmitter {
 
       // Review check happens exactly once, from the config the boot peek
       // already parsed in the same readonly open.
-      const reviewed = bootResult.config && isFileReviewed(this.settings?.get('reviewedAgents'), bootResult.config, filePath)
+      const reviewed = bootResult.config && this.reviews.covers(bootResult.config, filePath)
       if (!reviewed) {
         return { kind: 'skipped', entry: { filePath, name, reason: 'unreviewed', agentId: boot.agentId } }
       }
@@ -1887,58 +1889,6 @@ export class RuntimeService extends EventEmitter {
     }
 
     return report
-  }
-
-  private buildReviewSummary(workspace: AdfWorkspace, config: AgentConfig): AgentConfigSummary {
-    const owner = this.settings?.getOwnerIdentity?.()
-    const settingsDid = (key: string): string => {
-      const value = this.settings?.get(key)
-      return typeof value === 'string' ? value : ''
-    }
-    const agentDid = workspace.getDid()
-    const ownerAttestation = readAdfAttestations(workspace)
-      .find((attestation) => attestation.role === 'owner' && verifyAttestation(attestation, agentDid ? { expectedSubject: agentDid } : undefined))
-    return buildConfigSummary(config, deriveReviewIdentity({
-      agentDid,
-      fileOwnerDid: ownerAttestation?.issuer ?? workspace.getMeta('adf_owner_did') ?? null,
-      fileRuntimeDid: workspace.getMeta('adf_runtime_did') ?? null,
-      localOwnerDid: owner?.getOwnerDid() ?? settingsDid('ownerDid'),
-      localRuntimeDid: owner?.getRuntimeDid() ?? settingsDid('runtimeDid'),
-      identityEnvelope: workspace.getEnvelopeState('identity'),
-      credentialsEnvelope: workspace.getEnvelopeState('credentials'),
-      sharePasswordSet: (workspace.readEnvelopeSlots('credentials') ?? []).some((slot) => slot.type === 'password'),
-      filePasswordProtected: workspace.isPasswordProtected(),
-      ownerKeyAvailable: owner?.hasOwnerKey?.() ?? false,
-    }), this.settings && { compute: this.settings.get('compute'), mcpServers: this.settings.get('mcpServers'),
-      network: this.networks.peek(config.id, workspace.readFile(NETWORK_FILE)).active })
-  }
-
-  getReviewInfo(filePath: string): RuntimeReviewInfo {
-    return this.withAgentFile(filePath, (workspace, canonicalPath) => {
-      const config = workspace.getAgentConfig() as AgentConfig
-      return {
-        agentId: config.id,
-        filePath: canonicalPath,
-        reviewed: isFileReviewed(this.settings?.get('reviewedAgents'), config, canonicalPath),
-        summary: this.buildReviewSummary(workspace, config),
-      }
-    })
-  }
-
-  acceptReview(filePath: string): RuntimeReviewInfo {
-    if (!this.settings?.set) {
-      throw new Error('RuntimeService: settings store is read-only; cannot accept agent review.')
-    }
-    return this.withAgentFile(filePath, (workspace, canonicalPath) => {
-      const config = workspace.getAgentConfig() as AgentConfig
-      this.settings!.set!('reviewedAgents', markConfigReviewed(this.settings!.get('reviewedAgents'), config))
-      return {
-        agentId: config.id,
-        filePath: canonicalPath,
-        reviewed: true,
-        summary: this.buildReviewSummary(workspace, config),
-      }
-    })
   }
 
   /**
@@ -2125,7 +2075,7 @@ export class RuntimeService extends EventEmitter {
     unlockWorkspaceEnvelopes(workspace)
     const config = workspace.getAgentConfig() as AgentConfig
     this.assertNoDuplicateId(config.id, canonicalPath)
-    const reviewed = isFileReviewed(this.settings?.get('reviewedAgents'), config, canonicalPath)
+    const reviewed = this.reviews.covers(config, canonicalPath)
     try {
       this.documentOpenHooks.onOpen?.(workspace, { filePath: canonicalPath, reviewed })
     } catch (err) {
@@ -3609,11 +3559,10 @@ export class RuntimeService extends EventEmitter {
 
   wipeAgentIdentity(agentId: string): { agentId: string; success: true } {
     const target = this.requireTarget(agentId)
-    const reviewedAgents = this.settings?.get('reviewedAgents')
-    const reviewed = target.filePath !== null && isFileReviewed(reviewedAgents, target.config, target.filePath)
+    const reviewed = target.filePath !== null && this.reviews.covers(target.config, target.filePath)
     target.workspace.wipeAllIdentity()
     // The owner's own act: a claimed agent stays reviewed without the identity its claim gave it.
-    if (reviewed) this.settings?.set?.('reviewedAgents', markConfigReviewed(reviewedAgents, target.config))
+    if (reviewed) this.reviews.accept(target.config)
     this.dropDerivedKey(target)
     return { agentId: target.id, success: true }
   }
@@ -4584,10 +4533,7 @@ export class RuntimeService extends EventEmitter {
     } | undefined
     if (!createAdfTool) return
 
-    createAdfTool.onChildCreated = (_childPath, childConfig) => {
-      if (!this.settings?.set) return
-      this.settings.set('reviewedAgents', markConfigReviewed(this.settings.get('reviewedAgents'), childConfig))
-    }
+    createAdfTool.onChildCreated = (_childPath, childConfig) => this.reviews.accept(childConfig)
     createAdfTool.onAutostartChild = async (childPath) => this.startCreatedChildAgent(childPath)
     createAdfTool.getDefaultProvider = () => {
       const providers = (this.settings?.get('providers') as ProviderConfig[] | undefined) ?? []
@@ -4836,7 +4782,7 @@ export class RuntimeService extends EventEmitter {
 
   /** Refuses the config of an opened file whose review was never accepted. */
   private assertConfigReviewed(config: AgentConfig, filePath: string, enforce: boolean): void {
-    if (enforce && !isFileReviewed(this.settings?.get('reviewedAgents'), config, filePath)) {
+    if (enforce && !this.reviews.covers(config, filePath)) {
       throw new RuntimeReviewRequiredError(config.id, filePath)
     }
   }
@@ -4860,7 +4806,7 @@ export class RuntimeService extends EventEmitter {
     const workspace = AdfWorkspace.open(filePath)
     try {
       const config = workspace.getAgentConfig() as AgentConfig
-      return isFileReviewed(this.settings?.get('reviewedAgents'), config, filePath)
+      return this.reviews.covers(config, filePath)
     } finally {
       workspace.dispose()
     }

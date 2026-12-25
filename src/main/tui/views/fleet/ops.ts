@@ -13,7 +13,7 @@ import { agentName, describeAgent, lockedNote } from './model'
 import { refreshFleetData } from './data'
 import { acceptReview } from './folders'
 
-const { cleanText, shownProse } = cjs(reviewTextNs)
+const { claimLines, cleanText, shownProse } = cjs(reviewTextNs)
 const { summarizeNetwork } = cjs(agentNetworkNs)
 
 function labelOf(store: TuiStore, agentId: string): string {
@@ -177,17 +177,17 @@ function isReviewRequired(body: unknown): boolean {
 }
 
 async function reviewAndAccept(store: TuiStore, filePath: string): Promise<boolean> {
-  let summary = ''
-  let info: ReviewInfo | null = null
+  let info: ReviewInfo
   try {
     info = await store.client.review(filePath)
-    const s = info.summary as unknown as Record<string, unknown>
-    const bits = [s?.name, s?.description].filter((v): v is string => typeof v === 'string' && v !== '').map(shownProse).join(' — ')
-    const limit = info.summary?.network?.limit
-    summary = (bits ? `\n${bits}` : '') + (limit ? `\nNetwork limit: ${summarizeNetwork(limit)}` : '')
-  } catch {
-    // The confirm still names the file.
+  } catch (err) {
+    failure(store, null, `Review ${filePath}`, err)
+    return false
   }
+  const { name, description, network, identity } = info.summary
+  const about = [name, description].filter(Boolean).map(shownProse).join(' — ')
+  const limit = network?.limit
+  const summary = [about, limit ? `Network limit: ${summarizeNetwork(limit)}` : '', ...claimLines(identity)].filter(Boolean).map(line => `\n${line}`).join('')
   const ok = await store.actions.confirm({
     title: 'Review required',
     message: `${cleanText(filePath)} has not been reviewed on this daemon.${summary}\nAccept the review and load it? Accepting also locks its security-sensitive settings against the agent's own edits, as Studio does.`,

@@ -23,7 +23,7 @@ import { generateEd25519KeyPair, extractRawPublicKey, publicKeyToDid } from '../
 import { generateMnemonic, validateMnemonic, deriveOwnerIdentity, deriveOwnerEncryptionKey } from '../crypto/mnemonic-identity'
 import { envelopeForPurpose, generateX25519KeyPair, extractRawX25519PublicKey, openKeySlot, type KeySlotRecord } from '../crypto/envelope-crypto'
 import { appendAdfAttestation, createAttestation, issueOwnerAttestation, readAdfAttestations, upgradeOwnAttestations, verifyAttestation } from './attestation.service'
-import { acceptedUnclaimed, claimedReview, isFileReviewed } from './agent-review'
+import { AgentReviews, claimedReview } from './agent-review'
 import { openIdentityDek, readSigningIdentity } from '../adf/share-lineage'
 
 /** `locked`: a value is stored but cannot be decrypted here (keychain denied or changed). */
@@ -672,7 +672,6 @@ export class OwnerIdentityService {
         signingRow.encryption_algo === 'plain' &&
         workspace.getDid() &&
         !workspace.getMeta('adf_owner_did') &&
-        !acceptedUnclaimed(this.settings.get('reviewedAgents'), workspace.getAgentConfig()) &&
         this.getOwnerSigningKey()
       ) {
         // A plain key minted where no owner key was available (a headless
@@ -808,7 +807,7 @@ export class OwnerIdentityService {
       }
     }
 
-    const reviewedAgents = this.settings.get('reviewedAgents')
+    const reviews = new AgentReviews(this.settings)
 
     for (const filePath of files) {
       await new Promise<void>((resolve) => setImmediate(resolve))
@@ -829,7 +828,7 @@ export class OwnerIdentityService {
         }
         if (
           !(status.schemaVersion !== null && status.schemaVersion >= ADF_LATEST_SCHEMA_VERSION) ||
-          !status.agentId || !isFileReviewed(reviewedAgents, { id: status.agentId }, filePath)
+          !status.agentId || !reviews.covers({ id: status.agentId }, filePath)
         ) {
           result.needUpgradeOrReview.push(filePath)
           continue
@@ -893,7 +892,7 @@ export class OwnerIdentityService {
       }
       try {
         const { config } = AdfDatabase.peekBootStatusDetailed(filePath)
-        if (config && !isFileReviewed(this.settings.get('reviewedAgents'), config, filePath) && !this.vouchesFor(filePath)) continue
+        if (config && !new AgentReviews(this.settings).covers(config, filePath) && !this.vouchesFor(filePath)) continue
         const workspace = AdfWorkspace.open(filePath)
         try {
           const { restamped, attested } = this.restampAndAttest(workspace)

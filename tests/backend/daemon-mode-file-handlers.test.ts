@@ -221,7 +221,7 @@ describe('review of the open file', () => {
     await ctx.session.openFile(agent1, async () => null)
     daemon.routes.set('POST /agents/review/accept', () => ({ status: 409, body: { error: 'Owner and runtime encryption keys are unavailable (keystore locked?), so the agent cannot be claimed securely.', code: 'identity_not_ready' } }))
     expect(await call(IPC.FILE_REVIEW_ACCEPT, { expectedPath: agent1, claim: true })).toEqual({
-      success: false, error: 'Owner and runtime encryption keys are unavailable (keystore locked?), so the template cannot be claimed securely.',
+      success: false, error: 'Owner and runtime encryption keys are unavailable (keystore locked?), so the agent cannot be claimed securely.',
     })
     daemon.routes.set('POST /agents/review/accept', () => ({ status: 400, body: { error: 'Provider "x" is not configured in Settings', code: 'provider_unknown' } }))
     expect(await call(IPC.FILE_REVIEW_ACCEPT, { expectedPath: agent1, model: { provider: 'x', model_id: 'm' } })).toEqual({ success: false, error: 'Provider "x" is not configured in Settings' })

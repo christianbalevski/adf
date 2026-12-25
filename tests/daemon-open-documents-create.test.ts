@@ -260,7 +260,8 @@ describe('MODELS_LIST for a file, discovery force', () => {
     expect((await call(server, 'GET', '/runtime/models?provider=own&filePath=relative.adf')).status).toBe(400)
     // Accepting its review surfaces its own provider in settings, keyless, stored in the agent.
     expect((settings.get('providers') as unknown[] | undefined) ?? []).toEqual([])
-    expect((await call(server, 'POST', '/agents/review/accept', { filePath })).status).toBe(200)
+    await call(server, 'POST', '/identity/create', {})
+    expect((await call(server, 'POST', '/agents/review/accept', { filePath, claim: true })).status).toBe(200)
     expect((settings.get('providers') as Array<Record<string, unknown>>).find(p => p.id === 'own')).toMatchObject({ apiKey: '', credentialStorage: 'agent' })
   })
 

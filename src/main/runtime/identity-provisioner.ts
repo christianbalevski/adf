@@ -52,9 +52,9 @@ export function ensureWorkspaceIdentity(workspace: AdfWorkspace): void {
   }
 }
 
-/** Whether the file still holds the identity a claim gave it. True when the host cannot tell. */
+/** Whether the file still holds the identity a claim gave it. False when no host is registered to check it. */
 export function opensClaimedIdentity(filePath: string, review: string): boolean {
-  return hooks?.opensClaimedIdentity?.(filePath, review) ?? true
+  return hooks?.opensClaimedIdentity?.(filePath, review) ?? false
 }
 
 export function unlockWorkspaceEnvelopes(workspace: AdfWorkspace): void {

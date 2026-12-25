@@ -1,13 +1,18 @@
 /**
- * The schema objects an .adf file may bring along.
+ * The schema an .adf file may bring along.
  *
  * The runtime creates tables and indexes only, and db_execute creates local_*
  * tables. A trigger, view or virtual table that acts on the built-in adf_*
  * tables comes from outside, and would change or stand in for what the runtime
- * reads and writes. Every connection that writes to a file removes them first.
+ * reads and writes: it is removed. A built-in table that is itself declared so
+ * that SQLite changes its rows cannot be repaired: the file is refused.
+ *
+ * openAdfForWrite is the way to a read-write connection. Only AdfDatabase
+ * opens files itself, and calls enforceAdfSchema before its first write.
  */
 
-import type Database from 'better-sqlite3'
+import { basename } from 'path'
+import Database from 'better-sqlite3'
 
 interface SchemaRow { name: string; sql: string }
 
@@ -45,12 +50,60 @@ function foreignObjects(db: Database.Database): SchemaRow[] {
 }
 
 /**
- * Remove the triggers, views and virtual tables that act on adf_* tables. Call
- * it on every read-write connection to an .adf file before the first write.
- * Costs one schema query when there is nothing to remove, and then writes
- * nothing. Throws when an object cannot be removed: the file must not be used.
+ * Built-in tables declared as no ADF version declares them, in a way that lets
+ * SQLite change, drop or misread their rows: a foreign key, a generated column,
+ * a unique key besides the primary key, a conflict clause, a collation, or a
+ * yes/no column kept as text. Other local differences (an extra column, another
+ * order, the columns of an older version) are fine. A local_* table may
+ * reference a built-in one: its foreign key only changes its own rows.
+ *
+ * SQLite answers for what it loaded. It does not list conflict clauses and
+ * collations, which no table can have without the keyword.
  */
-export function removeForeignSchemaObjects(db: Database.Database, label: string): void {
+const ALTERED_TABLES = `
+  SELECT t.name FROM pragma_table_list t JOIN sqlite_schema s ON s.type = 'table' AND s.name = t.name
+  WHERE t.schema = 'main' AND t.type = 'table' AND t.name LIKE 'adf\\_%' ESCAPE '\\' AND (
+    s.sql LIKE '%CONFLICT%' OR s.sql LIKE '%COLLATE%'
+    OR EXISTS (SELECT 1 FROM pragma_foreign_key_list(t.name))
+    OR EXISTS (SELECT 1 FROM pragma_index_list(t.name) WHERE "unique" AND origin <> 'pk')
+    OR EXISTS (SELECT 1 FROM pragma_table_xinfo(t.name) WHERE hidden <> 0 OR (type NOT LIKE '%INT%' AND lower(name) IN
+      ('authorized', 'code_access', 'requires_authorization', 'executor_managed', 'locked', 'warm', 'expired')))
+  )`
+
+/** The file's own tables are not declared as ADF declares them. It was not changed. */
+export class AdfSchemaAlteredError extends Error {
+  readonly code = 'schema_altered'
+  constructor(label: string, tables: string[]) {
+    super(
+      `${label} cannot be opened. Its built-in ${tables.length === 1 ? 'table' : 'tables'} ${tables.join(', ')} ` +
+      `${tables.length === 1 ? 'has' : 'have'} rules that ADF never adds, which could change the agent after you review it. ` +
+      'Ask whoever gave you the file for a copy made with ADF.'
+    )
+    this.name = 'AdfSchemaAlteredError'
+  }
+}
+
+/** A read-write connection to an existing .adf file, its schema enforced. `label` names the file in messages. */
+export function openAdfForWrite(filePath: string, label = basename(filePath)): Database.Database {
+  const db = new Database(filePath, { fileMustExist: true })
+  try {
+    enforceAdfSchema(db, label)
+    return db
+  } catch (err) {
+    db.close()
+    throw err
+  }
+}
+
+/**
+ * Refuse a file whose built-in tables are altered, and remove the triggers,
+ * views and virtual tables that act on them. Costs two schema queries when
+ * there is nothing to do, and then writes nothing. Throws when an object cannot
+ * be removed: the file must not be used.
+ */
+export function enforceAdfSchema(db: Database.Database, label: string): void {
+  const altered = db.prepare(ALTERED_TABLES).pluck().all() as string[]
+  if (altered.length > 0) throw new AdfSchemaAlteredError(label, altered)
   const found = foreignObjects(db)
   if (found.length === 0) return
   db.transaction(() => {
