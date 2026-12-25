@@ -119,7 +119,7 @@ interface ManagedConnection {
   /** The remote proved `remoteDid` with a version 2 handshake. */
   identityVerified: boolean
   /** Inbound: the challenge sent to this client; its proof is checked against it, once. */
-  challenge?: Omit<WsAuthTranscript, 'timestamp'>
+  challenge?: WsAuthTranscript
   /**
    * Outbound: the server's agent requires signatures. Where it does not, the
    * server may pass on messages of others, and mail for it goes to its inbox.
@@ -1119,11 +1119,11 @@ export class WsConnectionManager {
         if (expectedDid && serverDid !== expectedDid) {
           throw new Error(`Server DID mismatch: expected ${expectedDid}, got ${serverDid}`)
         }
-        transcript = { clientDid, serverDid, clientNonce, serverNonce, timestamp: Date.now() }
+        transcript = { clientDid, serverDid, clientNonce, serverNonce }
         conn.peerRequiresSignature = msg.signature_required === true
         conn.socket.send(JSON.stringify({
           type: 'auth', version: WS_AUTH_VERSION, did: clientDid, nonce: clientNonce, server_nonce: serverNonce,
-          timestamp: transcript.timestamp, signature: signTranscript('client', transcript, privateKey)
+          signature: signTranscript('client', transcript, privateKey)
         }))
         return false
       }
@@ -1187,7 +1187,6 @@ export class WsConnectionManager {
       this.closeConnection(conn.id, 4001, 'Auth failed')
     }
     try {
-      const signatureRequired = !conn.authenticated
       const challenge = conn.challenge
       if (!challenge) {
         if (!this.canChallenge(conn, authMsg)) {
@@ -1204,7 +1203,7 @@ export class WsConnectionManager {
         }
         this.sendAuthMessage(conn, {
           type: 'auth_challenge', version: WS_AUTH_VERSION, server_did: conn.challenge.serverDid,
-          nonce: conn.challenge.serverNonce, client_nonce: conn.challenge.clientNonce, signature_required: signatureRequired
+          nonce: conn.challenge.serverNonce, client_nonce: conn.challenge.clientNonce, signature_required: !conn.authenticated
         })
         return
       }
@@ -1214,18 +1213,7 @@ export class WsConnectionManager {
         refuse('The auth message does not answer the challenge')
         return
       }
-      const transcript: WsAuthTranscript = { ...challenge, timestamp: authMsg.timestamp as number }
-      if (!Number.isSafeInteger(transcript.timestamp)) {
-        refuse('Invalid timestamp')
-        return
-      }
-      // The challenge already makes the proof fresh. Where no signature is
-      // required, a client with a wrong clock connects as it always has.
-      if (signatureRequired && Math.abs(Date.now() - transcript.timestamp) > AUTH_TIMEOUT_MS) {
-        refuse('Timestamp out of range')
-        return
-      }
-      if (!verifyTranscript('client', transcript, authMsg.signature)) {
+      if (!verifyTranscript('client', challenge, authMsg.signature)) {
         refuse('Invalid signature')
         return
       }
@@ -1237,7 +1225,7 @@ export class WsConnectionManager {
       const privateKey = this.delegate.getPrivateKey(conn.agentFilePath)
       this.sendAuthMessage(conn, {
         type: 'auth_result', version: WS_AUTH_VERSION, success: true, server_did: challenge.serverDid,
-        signature: privateKey ? signTranscript('server', transcript, privateKey) : undefined
+        signature: privateKey ? signTranscript('server', challenge, privateKey) : undefined
       })
 
       if (conn.authTimeout) {

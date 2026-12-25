@@ -12,14 +12,16 @@ export const WS_AUTH_VERSION = 2
 const WS_AUTH_DOMAIN = 'alf-ws-auth-v2'
 const NONCE = /^[0-9a-f]{64}$/
 
-/** Both sides of one handshake. Each signs all of it, under its own role. */
+/**
+ * Both sides of one handshake. Each signs all of it, under its own role. The
+ * nonces make a signature good for this handshake only, so it holds no time:
+ * the clocks of the two computers do not have to agree.
+ */
 export interface WsAuthTranscript {
   clientDid: string
   serverDid: string
   clientNonce: string
   serverNonce: string
-  /** ms since epoch, the client's clock. */
-  timestamp: number
 }
 
 export function newAuthNonce(): string {
@@ -31,9 +33,9 @@ export const isAuthNonce = (value: unknown): value is string => typeof value ===
 /** A did:key this runtime can check a signature against. Its alphabet has no line break. */
 export const isKeyDid = (value: unknown): value is string => typeof value === 'string' && value.length < 200 && didToPublicKey(value) !== null
 
-/** One value per line; no value can hold a line break (isKeyDid, isAuthNonce, a safe integer). */
+/** One value per line; no value can hold a line break (isKeyDid, isAuthNonce). */
 function transcriptBytes(role: 'client' | 'server', t: WsAuthTranscript): Buffer {
-  return Buffer.from([WS_AUTH_DOMAIN, role, t.clientDid, t.serverDid, t.clientNonce, t.serverNonce, String(t.timestamp)].join('\n'), 'utf-8')
+  return Buffer.from([WS_AUTH_DOMAIN, role, t.clientDid, t.serverDid, t.clientNonce, t.serverNonce].join('\n'), 'utf-8')
 }
 
 export function signTranscript(role: 'client' | 'server', transcript: WsAuthTranscript, privateKey: Buffer): string {
@@ -43,7 +45,7 @@ export function signTranscript(role: 'client' | 'server', transcript: WsAuthTran
 /** True when the side named by `role` signed exactly this handshake with the key of its DID. */
 export function verifyTranscript(role: 'client' | 'server', transcript: WsAuthTranscript, signature: unknown): boolean {
   if (typeof signature !== 'string' || !signature.startsWith('ed25519:')) return false
-  if (!isAuthNonce(transcript.clientNonce) || !isAuthNonce(transcript.serverNonce) || !Number.isSafeInteger(transcript.timestamp)) return false
+  if (!isAuthNonce(transcript.clientNonce) || !isAuthNonce(transcript.serverNonce)) return false
   if (!isKeyDid(transcript.clientDid) || !isKeyDid(transcript.serverDid)) return false
   const rawKey = didToPublicKey(role === 'client' ? transcript.clientDid : transcript.serverDid)
   return rawKey !== null && verifyEd25519(transcriptBytes(role, transcript), signature.slice('ed25519:'.length), rawPublicKeyToSpki(rawKey))

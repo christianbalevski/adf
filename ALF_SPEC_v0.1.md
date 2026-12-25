@@ -811,14 +811,14 @@ A client that has a DID opens the connection with an `auth` message. Both sides 
 1. **Client names itself**: `{ type: "auth", version: 2, did, nonce: <client nonce> }`. It carries no signature.
 2. **Server sends a challenge**: `{ type: "auth_challenge", version: 2, server_did, nonce: <server nonce>, client_nonce: <client nonce>, signature_required }`.
 3. **Client checks the challenge**: `client_nonce` MUST equal its own nonce. If the client was configured with an expected DID and `server_did` differs, it MUST close without signing.
-4. **Client signs**: `{ type: "auth", version: 2, did, nonce: <client nonce>, server_nonce: <server nonce>, timestamp, signature: "ed25519:<base64>" }`.
-5. **Server verifies** that `did`, `nonce` and `server_nonce` answer its challenge, and the signature under the public key in `did`. A challenge MUST be accepted once at most. On a route that requires a signature, `timestamp` MUST be within 30s of the server's clock. On failure the server sends `{ type: "auth_result", success: false, error }` and closes with code `4001`.
+4. **Client signs**: `{ type: "auth", version: 2, did, nonce: <client nonce>, server_nonce: <server nonce>, signature: "ed25519:<base64>" }`.
+5. **Server verifies** that `did`, `nonce` and `server_nonce` answer its challenge, and the signature under the public key in `did`. A challenge MUST be accepted once at most. On failure the server sends `{ type: "auth_result", success: false, error }` and closes with code `4001`.
 6. **Server answers**: `{ type: "auth_result", version: 2, success: true, server_did, signature: "ed25519:<base64>" }`.
 7. **Client verifies** the server's signature under the public key in the challenge's `server_did`, and closes if it is invalid.
 
-A nonce is 32 random bytes as 64 lower-case hex characters. `timestamp` is an integer, milliseconds since the Unix epoch. `did` and `server_did` are `did:key` values. A handshake message is at most 4096 bytes. `signature_required` is `true` when the server's agent accepts only authenticated clients.
+A nonce is 32 random bytes as 64 lower-case hex characters. `did` and `server_did` are `did:key` values. A handshake message is at most 4096 bytes. `signature_required` is `true` when the server's agent accepts only authenticated clients.
 
-Each signature covers these seven values as UTF-8 text, joined with a line feed (`\n`), with no line feed at the end:
+Each signature covers these six values as UTF-8 text, joined with a line feed (`\n`), with no line feed at the end:
 
 ```
 alf-ws-auth-v2
@@ -827,7 +827,6 @@ alf-ws-auth-v2
 <server DID>
 <client nonce>
 <server nonce>
-<timestamp, decimal>
 ```
 
 A side whose signature was verified has a **verified identity** on that connection. No other exchange gives one. The client signs for the DID the server states, so a client without an expected DID learns which DID answered; it does not learn whether the address it dialed belongs to that DID.

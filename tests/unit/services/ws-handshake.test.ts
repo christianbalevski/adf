@@ -146,14 +146,13 @@ describe('two current runtimes', () => {
 
 describe('the proof is for one side, one peer and one connection', () => {
   const [a, b] = [identity(), identity()]
-  const transcript = { clientDid: a.did, serverDid: b.did, clientNonce: newAuthNonce(), serverNonce: newAuthNonce(), timestamp: 1 }
+  const transcript = { clientDid: a.did, serverDid: b.did, clientNonce: newAuthNonce(), serverNonce: newAuthNonce() }
 
   it('every value and the role are covered; malformed values never verify', () => {
     const signature = signTranscript('client', transcript, a.privateKey)
     expect(verifyTranscript('client', transcript, signature)).toBe(true)
     for (const changed of [
-      { serverDid: identity().did }, { clientNonce: newAuthNonce() }, { serverNonce: newAuthNonce() }, { timestamp: 2 },
-      { timestamp: NaN }, { timestamp: '1' as never }, { clientNonce: `${transcript.clientNonce}\n` },
+      { serverDid: identity().did }, { clientNonce: newAuthNonce() }, { serverNonce: newAuthNonce() }, { clientNonce: `${transcript.clientNonce}\n` },
     ]) expect(verifyTranscript('client', { ...transcript, ...changed }, signature)).toBe(false)
     // The same agent on both ends: its client signature is not a server's.
     const self = { ...transcript, serverDid: a.did }
@@ -171,17 +170,16 @@ describe('the proof is for one side, one peer and one connection', () => {
     await waitFor(() => client.messages.length === 2)
     return { server, client, result: client.messages[1] }
   }
-  const proof = (challenge: Record<string, unknown>, nonce: string, timestamp: unknown = Date.now(), serverDid = b.did) => ({
-    type: 'auth', version: 2, did: a.did, nonce, server_nonce: challenge.nonce, timestamp,
-    signature: signTranscript('client', { clientDid: a.did, serverDid, clientNonce: nonce, serverNonce: challenge.nonce as string, timestamp: timestamp as number }, a.privateKey),
+  const proof = (challenge: Record<string, unknown>, nonce: string, serverDid = b.did) => ({
+    type: 'auth', version: 2, did: a.did, nonce, server_nonce: challenge.nonce,
+    signature: signTranscript('client', { clientDid: a.did, serverDid, clientNonce: nonce, serverNonce: challenge.nonce as string }, a.privateKey),
   })
 
-  it('a proof made for another server, for another challenge, or without a usable time is refused', async () => {
+  it('a proof made for another server, or for another challenge is refused', async () => {
     for (const requireSignature of [true, false]) {
       for (const answer of [
-        (c: Record<string, unknown>, n: string) => proof(c, n, Date.now(), identity().did),
+        (c: Record<string, unknown>, n: string) => proof(c, n, identity().did),
         (_c: Record<string, unknown>, n: string) => proof({ nonce: newAuthNonce() }, n),
-        (c: Record<string, unknown>, n: string) => proof(c, n, 'soon'),
         (c: Record<string, unknown>, n: string) => ({ ...proof(c, n), did: identity().did }),
       ]) {
         const { server, client, result } = await prove(answer, requireSignature)
@@ -192,10 +190,18 @@ describe('the proof is for one side, one peer and one connection', () => {
     }
   })
 
-  it('a time out of range is refused only where a signature is required', async () => {
-    const late = (c: Record<string, unknown>, n: string) => proof(c, n, Date.now() - 3_600_000)
-    expect((await prove(late)).result).toMatchObject({ success: false, error: 'Timestamp out of range' })
-    expect((await prove(late, false)).result).toMatchObject({ success: true })
+  it('a proof holds no time, so the clocks of the two sides do not have to agree', async () => {
+    for (const requireSignature of [true, false]) {
+      expect((await prove((c, n) => proof(c, n), requireSignature)).result).toMatchObject({ success: true, server_did: b.did })
+    }
+    const sent: string[] = []
+    const server = agent(b, { requireSignature: true })
+    const url = await listen(socket => {
+      socket.on('message', data => sent.push(data.toString()))
+      server.manager.handleInboundUpgrade(FILE, socket, { method: 'WS', path: '/ws', lambda: 'ws.ts:onEvent' } as ServingApiRoute)
+    })
+    expect((await connect(agent(a).manager, url)).error).toBeUndefined()
+    expect(sent.map(m => Object.keys(JSON.parse(m)))).toEqual([['type', 'version', 'did', 'nonce'], ['type', 'version', 'did', 'nonce', 'server_nonce', 'signature']])
   })
 })
 
@@ -302,7 +308,7 @@ describe('a pinned DID', () => {
           socket.send(JSON.stringify({ type: 'auth_challenge', version: 2, server_did: b.did, nonce: newAuthNonce(), client_nonce: hello.nonce, signature_required: true }))
           return
         }
-        const transcript = { clientDid: msg.did, serverDid: b.did, clientNonce: msg.nonce, serverNonce: msg.server_nonce, timestamp: msg.timestamp }
+        const transcript = { clientDid: msg.did, serverDid: b.did, clientNonce: msg.nonce, serverNonce: msg.server_nonce }
         socket.send(JSON.stringify({ type: 'auth_result', version: 2, success: true, server_did: b.did, signature: sign ? signTranscript('server', transcript, impostor.privateKey) : undefined }))
       }))
       const client = agent(identity())
@@ -329,8 +335,7 @@ describe('memory', () => {
     client.send({ type: 'auth', version: 2, did: a.did, nonce })
     await waitFor(() => client.messages.length === 1)
     const serverNonce = client.messages[0].nonce as string
-    const timestamp = Date.now()
-    client.send({ type: 'auth', version: 2, did: a.did, nonce, server_nonce: serverNonce, timestamp, signature: signTranscript('client', { clientDid: a.did, serverDid: b.did, clientNonce: nonce, serverNonce, timestamp }, a.privateKey) })
+    client.send({ type: 'auth', version: 2, did: a.did, nonce, server_nonce: serverNonce, signature: signTranscript('client', { clientDid: a.did, serverDid: b.did, clientNonce: nonce, serverNonce }, a.privateKey) })
     await waitFor(() => server.lambda.filter(e => e.type === 'message').length === 3)
     await sleep(50)
     const messages = server.lambda.filter(e => e.type === 'message')
