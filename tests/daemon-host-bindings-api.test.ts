@@ -2,12 +2,14 @@
 import { randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { AdfDatabase } from '../src/main/adf/adf-database'
 import { AdfWorkspace } from '../src/main/adf/adf-workspace'
 import { runHostBindings } from '../src/main/cli/host-bindings'
 import { FileSettingsStore } from '../src/main/daemon/file-settings-store'
 import { createDaemonHttpApi, type DaemonHttpApiOptions } from '../src/main/daemon/http-api'
+import { clearPeekCache } from '../src/main/daemon/tracked-dirs'
 import { AgentRuntimeBuilder } from '../src/main/runtime/agent-runtime-builder'
 import { CodeSandboxService } from '../src/main/runtime/code-sandbox'
 import { createHeadlessAgent, MockLLMProvider } from '../src/main/runtime/headless'
@@ -146,6 +148,37 @@ describe('the host bindings routes', () => {
     }
     for (const file of [alpha, imported, claims]) expect((await t.list(file.filePath)).map(r => r.filePath)).toEqual([file.filePath])
     t.runtime.closeDocument(imported.filePath, 'released')
+  })
+
+  it('read only the file that a path names', async () => {
+    const t = setup()
+    const alpha = t.file('alpha', [t.binding('one')])
+    const live = t.file('live', [t.binding('two')])
+    const broken = join(t.dir, 'broken.adf')
+    writeFileSync(broken, 'not a database')
+    const outside = join(mkdtempSync(join(tmpdir(), 'adf-host-bindings-outside-')), 'alpha.adf')
+    cleanups.push(() => rmSync(dirname(outside), { recursive: true, force: true }))
+    copyFileSync(alpha.filePath, outside)
+    await t.runtime.loadAgent(live.filePath)
+    const all = (await t.get()).json() as HostBindingList
+    clearPeekCache()
+    const peeked = vi.spyOn(AdfDatabase, 'peekBootStatusDetailed')
+    const answer = async (path: string) => {
+      peeked.mockClear()
+      const res = await t.get(`?agent=${encodeURIComponent(path)}`)
+      return { status: res.statusCode, body: res.json(), read: peeked.mock.calls.map(c => c[0]) }
+    }
+    expect(await answer(alpha.filePath)).toEqual({ status: 200, read: [alpha.filePath], body: { bindings: all.bindings.filter(r => r.filePath === alpha.filePath), unchecked: [] } })
+    // Another spelling of the same path.
+    expect((await answer(join(t.dir, 'x', '..', 'alpha.adf').replace('alpha', `.${sep}alpha`))).body.bindings).toHaveLength(1)
+    expect(await answer(live.filePath)).toEqual({ status: 200, read: [], body: { bindings: all.bindings.filter(r => r.filePath === live.filePath), unchecked: [] } })
+    expect(await answer(broken)).toEqual({ status: 200, read: [broken], body: { bindings: [], unchecked: all.unchecked } })
+    expect(await answer(outside)).toMatchObject({ status: 404, read: [] })
+    // A switch too.
+    clearPeekCache()
+    peeked.mockClear()
+    expect((await t.change(all.bindings.find(r => r.filePath === alpha.filePath)!, true)).json().binding).toMatchObject({ allowed: true })
+    expect(peeked.mock.calls.map(c => c[0])).toEqual([alpha.filePath])
   })
 
   it('name the agent files that could not be read', async () => {

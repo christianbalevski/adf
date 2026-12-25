@@ -24,7 +24,8 @@ export interface CreateMessageOptions {
   providerParams?: Record<string, unknown>
   /** Stable id of the conversation this request continues (agent + loop).
    *  OpenAI and ChatGPT send it as `prompt_cache_key`, Grok as the
-   *  `x-grok-conv-id` header, so requests that share a prefix reach the same cache. */
+   *  `x-grok-conv-id` header, so requests that share a prefix reach the same cache.
+   *  The Claude subscription ends the loop's older sessions by it. */
   promptCacheKey?: string
   /** A request whose prefix is not sent again (compaction summary,
    *  model_invoke). It gets no cache breakpoints or cache key: a cache write

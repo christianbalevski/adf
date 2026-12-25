@@ -16,6 +16,7 @@ import {
   stopDaemon,
   studioConflict,
   tailLines,
+  waitHealthy,
 } from '../src/main/cli/daemon-control'
 
 const dirs: string[] = []
@@ -28,6 +29,24 @@ function tempDir(): string {
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 const down = async () => { throw new TypeError('fetch failed') }
+
+describe('waiting for a daemon to come up', () => {
+  it('looks every 50 ms for ten seconds, then every 250 ms', async () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: 0 })
+    try {
+      const sleeps: Array<[at: number, ms: number]> = []
+      const up = await waitHealthy('http://127.0.0.1:7385', async () => (Date.now() < 11_000 ? down() : json({})), 60_000, () => true, async (ms) => {
+        sleeps.push([Date.now(), ms])
+        vi.setSystemTime(Date.now() + ms)
+      })
+      expect(up).toBe(true)
+      expect(sleeps.filter(([at]) => at < 10_000).every(([, ms]) => ms === 50)).toBe(true)
+      expect(sleeps.filter(([at]) => at >= 10_000).map(([, ms]) => ms)).toEqual([250, 250, 250, 250])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
 
 describe('daemon target and paths', () => {
   it('only treats loopback URLs as startable', () => {

@@ -28,15 +28,15 @@ const MAX_SESSIONS = Math.max(8, Math.floor(totalmem() / 2 ** 31))
 const IDLE_TTL_MS = 10 * 60_000
 /** Waiting on ADF (tools, approvals) is not idleness. */
 const AWAITING_TTL_MS = 60 * 60_000
-/** Sessions never continued (compaction, model_invoke, superseded) go fast. */
+/** A one-shot closes with its turn; this ends one whose turn never does. */
 const ONE_SHOT_TTL_MS = 60_000
 
 const pool = new Set<ClaudeCodeSession>()
 const inUse = new WeakSet<ClaudeCodeSession>()
 
 function ttl(s: ClaudeCodeSession): number {
-  if (s.isAwaitingTools) return AWAITING_TTL_MS
-  return s.continuations === 0 ? ONE_SHOT_TTL_MS : IDLE_TTL_MS
+  if (s.oneShot) return ONE_SHOT_TTL_MS
+  return s.isAwaitingTools ? AWAITING_TTL_MS : IDLE_TTL_MS
 }
 
 function reap(): void {
@@ -63,15 +63,15 @@ function admit(session: ClaudeCodeSession): void {
   if (victim) { victim.close('evicted'); pool.delete(victim) }
 }
 
-type EvictionCandidate = Pick<ClaudeCodeSession, 'continuations' | 'isAwaitingTools' | 'idleForMs'>
+type EvictionCandidate = Pick<ClaudeCodeSession, 'oneShot' | 'isAwaitingTools' | 'idleForMs'>
 
 /**
- * The session to close when the pool is full: one never continued
- * (compaction, model_invoke, superseded) first, one an agent is mid-way
- * through (waiting on its tools) last, the least recently used within each.
+ * The session to close when the pool is full: a one-shot (compaction,
+ * model_invoke) first, one an agent is mid-way through (waiting on its tools)
+ * last, the least recently used within each.
  */
 export function evictionVictim<T extends EvictionCandidate>(candidates: T[]): T | undefined {
-  const rank = (s: T) => (s.isAwaitingTools ? 2 : s.continuations === 0 ? 0 : 1)
+  const rank = (s: T) => (s.oneShot ? 0 : s.isAwaitingTools ? 2 : 1)
   return candidates.sort((a, b) => rank(a) - rank(b) || b.idleForMs - a.idleForMs)[0]
 }
 
@@ -205,12 +205,20 @@ function planContinuation(key: string, messages: LLMMessage[], fps: string[]): P
   return null
 }
 
-/** A cold start replaces any session still holding this conversation's past. */
-function retireSuperseded(key: string, fps: string[]): void {
+/**
+ * A cold start replaces any session still holding this conversation's past:
+ * the loop's own (after a compaction it matches nothing any more, and one left
+ * waiting on tools would stay an hour), or one with the same history.
+ */
+function retireSuperseded(key: string, loopKey: string | undefined, fps: string[]): void {
   for (const s of pool) {
-    if (inUse.has(s) || s.configKey !== key || s.fingerprints.length === 0) continue
+    if (inUse.has(s)) continue
     const known = s.fingerprints
-    if (known.length <= fps.length && known.every((fp, i) => fp === fps[i])) { s.close('superseded'); pool.delete(s) }
+    if ((loopKey !== undefined && s.loopKey === loopKey)
+      || (s.configKey === key && known.length > 0 && known.length <= fps.length && known.every((fp, i) => fp === fps[i]))) {
+      s.close('superseded')
+      pool.delete(s)
+    }
   }
 }
 
@@ -241,7 +249,9 @@ export class ClaudeSubscriptionProvider implements LLMProvider {
     const fps = options.messages.map(cachedFingerprint)
     const callbacks = { onTextDelta: options.onTextDelta, onThinkingDelta: options.onThinkingDelta }
 
-    const plan = planContinuation(key, options.messages, fps)
+    const oneShot = options.oneShot === true
+    // A one-shot neither continues nor replaces a conversation.
+    const plan = oneShot ? null : planContinuation(key, options.messages, fps)
     // Logged before anything that can wait on Claude Code, so a stalled call
     // still shows which path it took.
     const path = !plan ? 'new session' : plan.kind === 'tools' ? 'continue (tool results)' : 'continue (user message)'
@@ -252,14 +262,15 @@ export class ClaudeSubscriptionProvider implements LLMProvider {
       if (plan) {
         session = plan.session
         inUse.add(session)
-        session.continuations++
         turn = plan.kind === 'tools'
           ? session.sendToolResults(plan.results, options.dynamicInstructions, plan.followUp, callbacks, options.signal)
           : session.sendUser(plan.content, options.dynamicInstructions, callbacks, options.signal)
       } else {
-        retireSuperseded(key, fps)
+        if (!oneShot) retireSuperseded(key, options.promptCacheKey, fps)
         const { history, prompt } = splitForColdStart(options.messages)
         session = await ClaudeCodeSession.start(config, key, (sessionId, cwd) => buildTranscript(history, sessionId, cwd, this.modelId))
+        session.oneShot = oneShot
+        if (!oneShot) session.loopKey = options.promptCacheKey
         inUse.add(session)
         admit(session)
         if (prompt === CONTINUE_PROMPT) {
@@ -269,12 +280,16 @@ export class ClaudeSubscriptionProvider implements LLMProvider {
       }
 
       const result = await turn
-      session.fingerprints.splice(0, session.fingerprints.length, ...fps, cachedFingerprint({ role: 'assistant', content: result.content }))
+      // Without fingerprints nothing continues a one-shot.
+      if (!oneShot) session.fingerprints.splice(0, session.fingerprints.length, ...fps, cachedFingerprint({ role: 'assistant', content: result.content }))
       return this.toResponse(result)
     } catch (err) {
       throw toProviderError(err)
     } finally {
-      if (session) inUse.delete(session)
+      if (session) {
+        inUse.delete(session)
+        if (oneShot) session.finish()
+      }
     }
   }
 

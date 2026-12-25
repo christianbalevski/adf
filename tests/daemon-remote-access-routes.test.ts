@@ -100,7 +100,7 @@ interface Harness {
   logs: string[]
   requestShutdown: ReturnType<typeof vi.fn>
   /** The fake network: eth0's address, its gateway identity, what the OS says (shown only), and the slow OS read (after `gate`, if set). */
-  network: { osCategory?: 'private' | 'public'; addr: string; gateway: string; gate: Promise<void> | null; reads: number; down?: boolean; onBind?: () => void }
+  network: { meshLan?: boolean; osCategory?: 'private' | 'public'; addr: string; gateway: string; gate: Promise<void> | null; reads: number; down?: boolean; onBind?: () => void }
   dir: string
   sessions(): ClientSessionRegistry
   whoisCalls: string[]
@@ -172,6 +172,7 @@ async function harness(opts: { allowed?: boolean; osCategory?: 'private' | 'publ
     // As daemon/index.ts wires it: the client push topic.
     emit: (event) => { events.push(event); sessions().publishPush('remote_access', event) },
     sessions,
+    meshLan: () => network.meshLan ?? false,
     ...(opts.alias ? { runtimeAlias: { get: () => opts.alias!.value, set: (name: string) => { opts.alias!.value = name } } } : {}),
   })
   const requestShutdown = vi.fn()
@@ -778,7 +779,11 @@ describe('quit with devices connected (§3.6, owner decision O3)', () => {
     const h = await harness()
     const reads = h.network.reads
     const status = await h.server.inject({ method: 'GET', url: '/remote-access?refresh=0', headers: managed })
-    expect(status.json()).toMatchObject({ enabled: false, devices: [] })
+    expect(status.json()).toMatchObject({ enabled: false, meshLan: false, devices: [] })
+    // Studio's idle check asks this way whether the mesh waits for a network.
+    h.network.meshLan = true
+    const mesh = await h.server.inject({ method: 'GET', url: '/remote-access?refresh=0', headers: managed })
+    expect(mesh.json()).toMatchObject({ enabled: false, meshLan: true })
     expect(h.network.reads).toBe(reads)
 
     const settings = await h.server.inject({ method: 'GET', url: '/remote-access', headers: managed })

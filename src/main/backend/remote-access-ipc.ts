@@ -399,6 +399,8 @@ export function registerRemoteAccessHandlers(deps: RemoteAccessIpcDeps): RemoteA
 
   const consentPrompt = new NetworkConsentPrompt({
     read: async () => {
+      // With both off nothing waits for a network: do not look the networks up.
+      if (!await host.usesNetworks()) return { active: false, networks: [] }
       const status = (await host.get()).status
       return status ? { active: status.enabled || status.meshLan, networks: status.networks, services: { remoteAccess: status.enabled, mesh: status.meshLan } } : null
     },
