@@ -60,6 +60,7 @@ import { createDaemonClientSessions } from './client-wiring'
 import { wireRuntimeToMesh } from './runtime-mesh-wiring'
 import { processAgentLeases } from '../runtime/agent-lease'
 import { createBootEnvelopeSweep } from './boot-envelope-sweep'
+import { sweepMcpSignIns } from './mcp-sign-in-sweep'
 import { prewarmSharedContainer } from './shared-container-prewarm'
 import { testSeamsAllowed } from '../utils/test-seams'
 import { sweepStaleSnapshots } from './file-ops'
@@ -643,9 +644,10 @@ withSource('system:daemon', () => {
   bootEnvelopeSweep.then(() => daemon.start())
     .then(address => {
       // Only the daemon that claimed its PID file and listening port may
-      // recover pending receipts. A refused second start must not rewrite
-      // the running daemon's notification history.
+      // recover pending receipts or remove old sign-ins. A refused second
+      // start must not rewrite the running daemon's notification history.
       approvalHub.initializePersistence(`${settingsPath}.notifications.json`)
+      sweepMcpSignIns({ store: ownerIdentity.mcpOAuth, settings, onReady: (listener) => ownerIdentity.onReady(listener) })
       console.log(`[ADF Daemon] Listening on http://${address.host}:${address.port}`)
       // Stale scratch belongs to dead processes; it does not gate readiness.
       void purgeStaleProcessDirs().catch(err => console.warn('[ADF Daemon] Stale scratch purge failed:', err))

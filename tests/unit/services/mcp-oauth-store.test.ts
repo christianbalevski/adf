@@ -175,11 +175,11 @@ describe('AgentKeystoreOAuthStore', () => {
     expect(ks.codeAccess.get('mcp:linear:oauth')).toBe(false)
   })
 
-  it('get() REFUSES a token minted for a different url (URL binding)', async () => {
+  it('get() reads a token minted for a different url as signed out (URL binding)', async () => {
     const ks = memKeystore()
     const store = new AgentKeystoreOAuthStore(ks, 'linear')
     await store.save(URL_A, record({ serverUrl: URL_A }))
-    await expect(store.get('https://evil.example.com/sse')).rejects.toThrow(/refusing to send credentials/i)
+    expect(await store.get('https://evil.example.com/sse')).toBeUndefined()
   })
 
   it('get() returns the record when the requested url matches the pinned one', async () => {

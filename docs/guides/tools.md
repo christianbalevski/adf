@@ -495,7 +495,7 @@ Reconnect an MCP server already configured on this agent and refresh its discove
 
 **Parameters:** `name`
 
-Remove an MCP server from this agent — deletes the server configuration and all associated `mcp_<name>_*` tool declarations.
+Remove an MCP server from this agent — deletes the server configuration, all associated `mcp_<name>_*` tool declarations and this agent's browser sign-in to it (`mcp:<name>:oauth`), so a server added again asks to sign in. Other stored credentials (`mcp:<name>:<key>`) stay.
 
 ## HTTP Fetch Tool
 
