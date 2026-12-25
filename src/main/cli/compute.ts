@@ -1,10 +1,10 @@
 import { NETWORK_FILE, NETWORK_LIMIT_NOTE, describeNetwork, effectiveNetwork, networkGain, networkLabel, networkSites, summarizeNetwork, type NetworkEdit, type NetworkRule } from '../../shared/utils/agent-network'
 import { randomUUID } from 'node:crypto'
-import type { AgentConfig, ToolDeclaration } from '../../shared/types/adf-v02.types'
+import type { AgentConfig, ComputeConfig, ToolDeclaration } from '../../shared/types/adf-v02.types'
 import { COMPUTE_TABS, BUILT_IN_COMPUTE_TARGETS, type BrowserSessionInfo, type ComputeAgent, type ComputeAppSettings, type ComputeInventory, type ComputePolicy, type ComputeSetupResult, type ExecutionTarget, type ExecutionTargetProbeResult } from '../../shared/types/compute.types'
 import { effectiveContainerMemoryMb } from '../../shared/constants/compute-defaults'
 import { commandTargets, inheritsWorkspace, POLICY_DEFAULTS, privateWorkspace, routesHost, validatePolicy, withWorkspace } from '../../shared/utils/compute-policy'
-import { assignedTargets, isExecutionTarget, nextExecutionTargetAlias, registeredEndpoint, registeredName, resolveExecutionTargetAliases, targetRegistration, withRegistrationBases } from '../../shared/utils/compute-targets'
+import { assignedTargets, configuredTargetIds, isExecutionTarget, nextExecutionTargetAlias, registeredEndpoint, registeredName, resolveExecutionTargetAliases, targetRegistration, withRegistrationBases } from '../../shared/utils/compute-targets'
 import { approveCommand, approvedExactly, describeHostCommand, digestCovers, hostApprovalDigest, hostApprovalsNotSaved, hostApprovalWrite, type HostApprovalChange } from '../../shared/utils/mcp-host-approval'
 import { allowHostPatch } from '../../shared/utils/mcp-host-placement'
 import { environmentRows, environmentSearch, matchesInventory } from '../../shared/utils/compute-inventory'
@@ -99,6 +99,12 @@ function fields(args: string[]): Record<string, string> {
 function whole(key: string, value: string): number {
   if (!/^\d+$/.test(value.trim())) throw new Error(key + ' must be a whole number.')
   return Number(value)
+}
+/** An agent file can hold any value as allowed_targets: say so when it is not what the setting takes. */
+function targetsNote(compute: ComputeConfig | undefined): { note?: string } {
+  const listed: unknown = compute?.allowed_targets ?? []
+  if (Array.isArray(listed) && listed.every(id => typeof id === 'string')) return {}
+  return { note: 'allowed_targets in the agent file is not a list of target IDs. What is not a target ID in it is not usable. Set it with adf compute agent ID targets=ALIAS,... or workspace=inherit|shared|private.' }
 }
 /** The change that adf compute network was given. The runtime checks the sites. */
 function networkEdit([word, sites, ...extra]: string[]): NetworkEdit {
@@ -570,7 +576,7 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     }
     if (!action) {
       const { config } = await agentConfig(id)
-      return { id: config.id, workdirs: registered(config.compute?.allowed_targets ?? []) }
+      return { id: config.id, workdirs: registered(configuredTargetIds(config.compute) ?? []), ...targetsNote(config.compute) }
     }
     const words = action === 'add' ? more.splice(0, 2) : []
     const changes = fields(more)
@@ -626,7 +632,7 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
       if (w !== 'shared' && w !== 'private' && w !== 'inherit') throw new Error(COMPUTE_HELP)
       c = withWorkspace(c, w)
     }
-    const own = resolveExecutionTargetAliases(assignedTargets(targets, original?.allowed_targets ?? []))
+    const own = resolveExecutionTargetAliases(assignedTargets(targets, configuredTargetIds(original) ?? []))
     const resolve = (key: string, named = own) => {
       if (BUILT_IN_COMPUTE_TARGETS.some(t => t === key)) return key
       const listed = rows.filter(r => r.external && (r.id === key || r.name === key))
@@ -635,7 +641,9 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
       if (!target) throw new Error('Unknown target ' + key)
       return target.id
     }
-    if (changes.host !== undefined && changes.targets === undefined && changes.default === undefined && inheritsWorkspace(c)) {
+    // Without another target to keep, host=off only takes the access away and leaves the list.
+    if (changes.host !== undefined && changes.targets === undefined && changes.default === undefined
+      && (inheritsWorkspace(c) || (!toggle(changes.host) && configuredTargetIds(c)?.every(t => t === 'host')))) {
       c.host_access = toggle(changes.host)
     } else if (editTargets || changes.targets !== undefined || changes.default !== undefined || changes.host !== undefined) {
       const { policy } = agentWorld()
@@ -664,12 +672,13 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
       if (pip.length > 100) throw new Error('Choose up to 100 Python packages.')
       c.packages = { ...c.packages, pip }
     }
-    if ((c.allowed_targets?.length ?? 0) > 20) throw new Error('Choose up to 20 targets.')
+    if ((configuredTargetIds(c)?.length ?? 0) > 20) throw new Error('Choose up to 20 targets.')
     // One check for every edit above: a new grant, or an MCP-only grant that now reaches commands.
-    if ((c.host_access && !original?.host_access) || (routesHost(c) && !routesHost(original))) ask()
+    const opened = [...(routesHost(c) && !routesHost(original) ? ['commands'] : []), ...(c.host_access && !original?.host_access ? ['MCP servers'] : [])]
+    if (opened.length) ask('This lets ' + shown(config.name) + ' run ' + opened.join(' and ') + ' on the host.')
     if (editing) await write({ ...config, compute: c }, changes.default === undefined ? undefined : c.default_target)
     const shared = editing ? [] : rows.filter(r => r.assigned.length > 1 && r.assigned.some(a => a.id === config.id))
-    return { id: config.id, compute: c,
+    return { id: config.id, compute: c, ...targetsNote(c),
       ...(restricted && { activeNetwork: restricted.activeNetwork, activeTargets: restricted.targets }),
       access: config.locked_fields?.includes('compute') ? 'locked' : 'self-managed',
       ...(shared.length && { alsoUsedBy: Object.fromEntries(shared.map(r => [shown(r.name), r.assigned.filter(a => a.id !== config.id).map(a => a.name)])) }) }

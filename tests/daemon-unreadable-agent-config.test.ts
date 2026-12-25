@@ -284,6 +284,51 @@ it('an agent whose compute target is not text can be reviewed, and the target is
   expect(text).not.toContain('Its own container')
 })
 
+describe('compute.enabled and compute.host_access that are not true or false', () => {
+  const odd = { enabled: 'yes', host_access: 'yes' }
+
+  it.each([['yes'], ['false'], [1], [{}], [['host']]])('%j counts as not set, for every reader, and stays in the file', async value => {
+    const path = agent('odd')
+    const compute = { enabled: value, host_access: value }
+    rewriteConfig(path, edit(c => ({ ...c, compute })))
+    const { runtime, call } = daemon()
+    expect((await call('GET', '/compute/containers?inventory=1')).body.agents).toEqual([expect.objectContaining({ name: 'odd', targets: ['shared'], host: false, compute: { enabled: false } })])
+    expect(AdfDatabase.peekAgentMeta(path)).toMatchObject({ hostAccess: false })
+    expect(readTemplateFile(path).config.compute).toEqual({})
+    expect((await call('GET', `/files/agent/config?path=${encodeURIComponent(path)}`)).body.config.compute).toEqual({})
+    const { agentId } = await runtime.openDocument(path, { holder: randomUUID() })
+    expect((await call('GET', `/agents/${agentId}/config`)).body.config.compute).toEqual({})
+    expect(JSON.parse(storedConfig(path)).compute).toEqual(compute)
+  })
+
+  // Opening a file without the newest built-in tools saves it with them: that keeps the values too.
+  it.each([['of this version', 1000], ['of an older version', 3]])('the review of a file %s says so', async (_what, tools) => {
+    const path = agent('odd')
+    rewriteConfig(path, edit(c => ({ ...c, tools: (c.tools as unknown[]).slice(0, tools), compute: odd })))
+    const { status, body } = await daemon({ compute: { hostAccessEnabled: true } }).call('GET', `/agents/review?filePath=${encodeURIComponent(path)}`)
+    expect(status, JSON.stringify(body)).toBe(200)
+    const unusable = { nameFromFile: true, kind: 'external', status: 'missing', detail: 'Not usable: not true or false, so it counts as not set' }
+    expect(body.summary).toMatchObject({ computeTier: 'shared', computeTargets: [
+      expect.objectContaining({ name: 'shared', status: 'available' }),
+      { name: 'compute.enabled: "yes"', ...unusable }, { name: 'compute.host_access: "yes"', ...unusable },
+    ] })
+  })
+
+  it('a saved config takes effect without them', async () => {
+    const { runtime, call } = daemon()
+    const path = join(dir, 'live.adf')
+    const { id } = runtime.createAgent({ name: 'live', filePath: path, provider: new MockLLMProvider() })
+    const { config } = (await call('GET', `/agents/${id}/config`)).body
+    const saved = await call('PUT', `/agents/${id}/config`, { ...config, compute: odd })
+    expect(saved).toMatchObject({ status: 200 })
+    expect(saved.body.config.compute).toEqual({})
+    expect(runtime.listLiveAgents()[0].getConfig().compute).toEqual({})
+    expect(JSON.parse(storedConfig(path)).compute).toEqual({})
+    await call('PUT', `/agents/${id}/config`, { ...config, compute: { enabled: true, host_access: true } })
+    expect(runtime.listLiveAgents()[0].getConfig().compute).toEqual({ enabled: true, host_access: true })
+  })
+})
+
 it('a loaded agent with compute settings of the wrong type is listed as unreadable, without targets', async () => {
   const { runtime, call } = daemon()
   const live = join(dir, 'live.adf')

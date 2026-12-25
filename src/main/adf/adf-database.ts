@@ -26,7 +26,7 @@ import { omitShareTables } from './share-tables'
 import { vecExtensionPath } from './vec-extension'
 import { copyAgentFile, copyInFlight, interruptCopies, recordWrites, writeCopy, type RecordedWrites } from './agent-copy'
 import { AdfSchemaAlteredError, checkAdfSchema, enforceAdfSchema, openAdfForWrite } from './schema-guard'
-import { AgentConfigUnreadableError, checkAgentConfig, parseAgentConfig, readAgentConfig, withoutUnusable } from './agent-config-read'
+import { AgentConfigUnreadableError, checkAgentConfig, parseAgentConfig, readAgentConfig, unusableSwitches, withoutUnusable } from './agent-config-read'
 import { hashContent } from './content-digest'
 import { ARCHIVE_MAX_SNAPSHOT_BYTES } from './archived-loop-page'
 import type { SignShareLineage } from './share-lineage'
@@ -3958,12 +3958,22 @@ export class AdfDatabase {
   // Agent Config
   // ===========================================================================
 
-  getConfig(): AgentConfig {
+  /** The config as the file holds it, with what getConfig leaves out. */
+  private storedConfig(): AgentConfig {
     const row = this.statement('getConfig').get() as { config_json: string } | undefined
     if (!row) {
       throw new Error('Agent config not found')
     }
-    const config = parseAgentConfig(row.config_json)
+    return parseAgentConfig(row.config_json)
+  }
+
+  /** What the file holds and getConfig leaves out of its compute settings, for the review. */
+  getUnusableSwitches(): ReturnType<typeof unusableSwitches> {
+    return unusableSwitches(this.storedConfig())
+  }
+
+  getConfig(): AgentConfig {
+    const config = this.storedConfig()
 
     // Backfill handle from adf_meta so the stored handle is always the source of truth.
     // config.handle is optional in the JSON — without this, the mesh re-derives from
@@ -4054,7 +4064,7 @@ export class AdfDatabase {
     // format version.
 
     if (added) {
-      this.setConfig(config)
+      this.writeConfig(config)
     }
 
     return withoutUnusable(config)
@@ -4094,8 +4104,13 @@ export class AdfDatabase {
     return `${this.dataVersion()}:${this.statement('getTotalChanges').get()}`
   }
 
+  /** `config` itself loses what no reader can use, so a caller that keeps it has what the file has. */
   setConfig(config: AgentConfig): void {
     checkAgentConfig(config)
+    this.writeConfig(withoutUnusable(config))
+  }
+
+  private writeConfig(config: AgentConfig): void {
     const now = new Date().toISOString()
     config.metadata.updated_at = now
     this.statement('setConfig').run(JSON.stringify(config), now)

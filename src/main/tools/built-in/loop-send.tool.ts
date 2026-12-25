@@ -105,19 +105,12 @@ export class LoopSendTool implements Tool {
       }
     }
 
-    // One listLoops() read serves both the unknown-target error and the
-    // enabled check below — a disabled loop is a real target (the row lands)
-    // but it never runs, so "it will read this on its next run" would be a lie.
-    const loops = pool.listLoops()
-
     if (!pool.hasLoop(to_loop)) {
       return {
-        content: `No loop named "${to_loop}". Loops on this agent: ${loops.map(l => l.name).join(', ') || '(none)'}.`,
+        content: `No loop named "${to_loop}". Loops on this agent: ${pool.listLoops().map(l => l.name).join(', ') || '(none)'}.`,
         isError: true
       }
     }
-
-    const targetDisabled = loops.find(l => l.name === to_loop)?.enabled === false
 
     try {
       const result = await pool.sendToLoop(from, to_loop, content, wake === true)
@@ -130,13 +123,9 @@ export class LoopSendTool implements Tool {
       }
 
       const parts = [`Delivered to loop "${to_loop}" (stamped [from loop:${from}]).`]
+      const blocked = pool.notRunning(to_loop)
       if (result.woke) parts.push('It is running a turn now.')
-      else if (targetDisabled) {
-        parts.push(
-          `That loop is DISABLED, so it will not run and will not read this — the message sits in its stream ` +
-          `and is only seen if the loop is re-enabled. Ask main to enable "${to_loop}" if it needs to act on this.`
-        )
-      }
+      else if (blocked) parts.push(`It will not read this for now: ${blocked.reason}. ${blocked.fix} The message waits in its stream.`)
       else if (wake === true) parts.push(`Not woken${result.reason ? ` — ${result.reason}` : ''}; it will read this on its next run.`)
       else parts.push('It will read this on its next run.')
 

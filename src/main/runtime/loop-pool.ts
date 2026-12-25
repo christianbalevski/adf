@@ -57,6 +57,7 @@ import type {
   LoopCreateResult,
   LoopDeleteResult,
   LoopInfo,
+  LoopNotRunning,
   LoopPoolApi,
   LoopSendResult,
   LoopStatus,
@@ -432,6 +433,12 @@ function summarizeMainGoal(instructions: string): string {
   return `${flat.slice(0, MAIN_GOAL_SUMMARY_CHARS - 1).trimEnd()}…`
 }
 
+/** `stopped` resolves once the loop's turn has settled and its runtime is gone. */
+interface LoopStop {
+  reason: 'being deleted' | 'being removed' | 'being disabled'
+  stopped: Promise<{ interrupted: boolean }>
+}
+
 export class LoopPool implements LoopPoolApi {
   private runtimes = new Map<string, LoopRuntime>()
   private deps: LoopPoolDeps
@@ -446,12 +453,13 @@ export class LoopPool implements LoopPoolApi {
    */
   private declaredNames = new Set<string>()
   /**
-   * Loops mid-stop (delete / disable / config-edit removal), by name → why.
+   * Loops mid-stop (delete / disable / config-edit removal), by name.
    * Set the tick the decision is made, lifted by `finishStop` once the stop
    * (and, for a removal, the archive) is over. The router refuses these by
-   * reason, and reconcile does not rebuild one until it is lifted.
+   * reason, and reconcile does not rebuild one until it is lifted. A later
+   * stop of the same loop replaces the entry, and only the current one lifts it.
    */
-  private stopping = new Map<string, string>()
+  private stopping = new Map<string, LoopStop>()
 
   /**
    * Main's equivalent of a LoopRuntime's `pendingWakes`. A `loop_send` to main
@@ -463,10 +471,10 @@ export class LoopPool implements LoopPoolApi {
    */
   private mainPendingWakes: PendingWake[] = []
 
-  /** A8: max stream rows a DISABLED loop may accumulate before sendToLoop
-   *  refuses. Bounds the invisible dead-drop a sender can pile into an
-   *  unwatched, session-less loop; re-enabling drains it. */
-  private static readonly DISABLED_LOOP_ROW_CAP = 100
+  /** A8: max stream rows a loop that does not run may accumulate before
+   *  sendToLoop refuses. Bounds the invisible dead-drop a sender can pile into
+   *  an unwatched, session-less loop; its next run drains it. */
+  private static readonly IDLE_STREAM_ROW_CAP = 100
 
   constructor(deps: LoopPoolDeps) {
     this.deps = deps
@@ -511,6 +519,46 @@ export class LoopPool implements LoopPoolApi {
   getLoop(name: string): LoopConfig | undefined {
     if (name === MAIN_LOOP) return undefined
     return this.declaredLoops().find(l => l.name === name)
+  }
+
+  notRunning(name: string): LoopNotRunning | undefined {
+    if (name === MAIN_LOOP) return undefined
+    const runtime = this.runtimes.get(name)
+    const loop = runtime?.config ?? this.getLoop(name)
+    const stopping = this.stopping.get(name)?.reason ?? runtime?.condemned
+    if (this.isBeingRemoved(name)) {
+      return { reason: `loop "${name}" is ${stopping}`, fix: stopping === 'being deleted' ? 'It takes no more work.' : 'Try again in a moment.' }
+    }
+    if (loop?.enabled === false) return { reason: `loop "${name}" is disabled`, fix: 'It has to be enabled first.' }
+    // Enabled again before the stop was over: finishStop starts it.
+    if (stopping) return { reason: `loop "${name}" is ${stopping}`, fix: 'It starts again in a moment.' }
+    if (!loop) return { reason: `no loop named "${name}" on this agent`, fix: 'Create it first.' }
+    if (runtime) {
+      // An owner's hard abort, or the loop's own switch to `off`: this executor runs nothing any more.
+      if (runtime.executor.getState() !== 'stopped') return undefined
+      return { reason: `loop "${name}" was stopped`, fix: 'Disable and enable it, or stop the agent and start it again.' }
+    }
+    if (this.disposed) return { reason: 'the agent is stopped', fix: 'Start it first.' }
+    const model = this.notInEffect.get(name)
+    if (model) {
+      return {
+        reason: model.text.replace(/\.$/, ''),
+        // No `fix`: this host cannot build a model for a loop (providerFor).
+        fix: model.fix ? 'It needs another model, or its provider fixed and the config saved again.' : 'Remove its own model, and it runs on the agent\'s.',
+      }
+    }
+    return { reason: `loop "${name}" could not start (the agent's log says why)`, fix: 'Restart the agent to try again.' }
+  }
+
+  /** `notRunning` as sentences, for an error message. */
+  notRunningText(name: string): string {
+    const state = this.notRunning(name)
+    return state ? `${state.reason[0].toUpperCase()}${state.reason.slice(1)}. ${state.fix}` : `Loop "${name}" is running.`
+  }
+
+  isBeingRemoved(name: string): boolean {
+    const reason = this.stopping.get(name)?.reason
+    return reason === 'being deleted' || reason === 'being removed'
   }
 
   /** Live runtimes. */
@@ -558,28 +606,20 @@ export class LoopPool implements LoopPoolApi {
    * prevent.
    */
   dispatchToLoop(name: string, value: AdfEventDispatch | AdfBatchDispatch): { ok: true; done: Promise<void> } | { ok: false; reason: string } {
-    // Stopping (delete / disable / config-edit removal): its turn is being
-    // aborted and, for a delete, its stream archived — a turn started now would
-    // have its writes wiped by that archive.
-    const stopping = this.stopping.get(name)
-    if (stopping) return { ok: false, reason: `loop "${name}" is ${stopping}` }
-    const runtime = this.runtimes.get(name)
-    if (!runtime) {
-      const declared = this.getLoop(name)
-      if (!declared) return { ok: false, reason: `no loop named "${name}" on this agent` }
-      return { ok: false, reason: `loop "${name}" is disabled` }
-    }
-    if (!runtime.enabled) return { ok: false, reason: `loop "${name}" is disabled` }
-    // Condemned but still in the Map (a test-driven stop, or a bypassed router).
-    if (runtime.condemned) return { ok: false, reason: `loop "${name}" is ${runtime.condemned}` }
     // suspend/off cascade (§6.3). Trigger-borne dispatches are already gated by
     // the evaluator's shouldFire (which reads main's display state), but a
     // loop_send wake and a direct invoke are not — and a suspended agent whose
     // side loops keep thinking is not suspended.
+    const runtime = this.runtimes.get(name)
     const mainState = this.deps.main.getState()
-    if (mainState === 'suspended' || mainState === 'off' || mainState === 'stopped') {
+    if (runtime && (mainState === 'suspended' || mainState === 'off' || mainState === 'stopped')) {
       return { ok: false, reason: `the agent is ${mainState}` }
     }
+    // Stopping counts as not running: a turn started now would have its writes
+    // wiped by the archive of a delete.
+    const blocked = this.notRunning(name)
+    if (blocked) return { ok: false, reason: blocked.reason }
+    if (!runtime) return { ok: false, reason: `"${name}" is not an inner loop` }
     return { ok: true, done: runtime.dispatch(value) }
   }
 
@@ -599,25 +639,22 @@ export class LoopPool implements LoopPoolApi {
       const blocks = stampContent(fromLoop, content)
       const target = this.deps.workspace.forLoop(toLoop)
 
-      const runtime = toLoop === MAIN_LOOP ? undefined : this.runtimes.get(toLoop)
-      const disabled = toLoop !== MAIN_LOOP && (this.getLoop(toLoop)?.enabled === false || !runtime)
+      if (this.isBeingRemoved(toLoop)) refuse(this.notRunningText(toLoop))
 
-      if (disabled) {
-        // A8: a disabled loop has no live session, so an appended row is an
-        // invisible dead-drop that surfaces only if the loop is re-enabled.
+      const blocked = this.notRunning(toLoop)
+      if (blocked) {
+        // A8: this loop has no live session, so an appended row is an
+        // invisible dead-drop that surfaces only once the loop runs again.
         // Hard-cap the stream length BEFORE appending so sys_code can't drive
         // thousands of 48KB rows into an unwatched tab. Existing rows (real
         // history from when it was enabled) count toward the cap; past it we
         // refuse the send rather than append.
         const buffered = target.getLoopCount()
-        if (buffered >= LoopPool.DISABLED_LOOP_ROW_CAP) {
-          refuse(
-            `Loop "${toLoop}" is disabled and its buffer is full (${buffered} rows). ` +
-            `Re-enable it to drain the backlog before sending more.`
-          )
+        if (buffered >= LoopPool.IDLE_STREAM_ROW_CAP) {
+          refuse(`${this.notRunningText(toLoop)} Its buffer is full (${buffered} rows), so it takes no more messages until it runs.`)
         }
         target.appendToLoop('user', blocks)
-        return { delivered: true, woke: false, reason: this.getLoop(toLoop)?.enabled === false ? 'loop disabled' : 'loop does not run' }
+        return { delivered: true, woke: false, reason: blocked.reason }
       }
 
       // Append-at-send (RT-F6): the row exists whether or not a wake runs, so
@@ -673,7 +710,7 @@ export class LoopPool implements LoopPoolApi {
       return { woke: true }
     }
     const runtime = this.runtimes.get(toLoop)
-    if (!runtime) return { woke: false, reason: `loop "${toLoop}" is not running` }
+    if (!runtime) return { woke: false, reason: this.notRunning(toLoop)?.reason }
     if (runtime.isBusy()) {
       // NOT a "skip if running" check: the executor self-schedules successor
       // turns, so reading busy at send time races the boundary and drops the kick.
@@ -696,9 +733,7 @@ export class LoopPool implements LoopPoolApi {
    */
   canReceive(name: string): boolean {
     if (name === MAIN_LOOP) return true
-    if (this.stopping.has(name)) return false
-    const runtime = this.runtimes.get(name)
-    return !!runtime && runtime.enabled && !runtime.condemned && runtime.executor.getState() !== 'stopped'
+    return !this.notRunning(name)
   }
 
   /** An inner loop's published gate facts (the same ones the UI's store holds). */
@@ -902,6 +937,8 @@ export class LoopPool implements LoopPoolApi {
       if (config.name === MAIN_LOOP) refuse('"main" is the implicit host loop and cannot be created.')
       // The pool decides duplicates, not the tool: the tool's hasLoop() check
       // is TOCTOU by construction.
+      // Refused, not awaited: the caller may be the very turn the stop waits for.
+      if (this.isBeingRemoved(config.name)) refuse(`The old loop "${config.name}" is still being removed. Try again in a moment.`)
       if (this.hasLoop(config.name)) refuse(`A loop named "${config.name}" already exists.`)
       const existing = host.loops ?? []
       if (existing.length >= MAX_SIDE_LOOPS) {
@@ -932,6 +969,7 @@ export class LoopPool implements LoopPoolApi {
       const loops = host.loops ?? []
       const index = loops.findIndex(l => l.name === name)
       if (index < 0) refuse(`No inner loop named "${name}".`)
+      if (this.stopping.get(name)?.reason === 'being deleted') refuse(this.notRunningText(name))
 
       const merged: LoopConfig = { ...loops[index], ...patch, name }
       this.assertToolsGrantable(host, merged.tools ?? [])
@@ -952,7 +990,7 @@ export class LoopPool implements LoopPoolApi {
 
   /**
    * Main has full authority over its loops: a delete lands whenever main says
-   * so, mid-turn included. A running loop is stopped first (`stopRuntime`:
+   * so, mid-turn included. A running loop is stopped first (`beginStop`:
    * condemn → abort → wait for the turn to settle and flush), THEN its stream
    * is archived, then the config entry goes. Nothing is refused for being
    * busy, and nothing the loop wrote is lost — the stream is write-through
@@ -960,7 +998,7 @@ export class LoopPool implements LoopPoolApi {
    * reads the rows.
    */
   async deleteLoop(name: string): Promise<LoopDeleteResult> {
-    let stopped = false
+    let stop: LoopStop | undefined
     try {
       if (name === MAIN_LOOP) refuse('main is the agent itself and cannot be deleted.')
       this.assertLoopsNotLocked(this.deps.getHostConfig())
@@ -971,8 +1009,8 @@ export class LoopPool implements LoopPoolApi {
       // Stop BEFORE the archive. Condemning happens synchronously inside, so
       // from this line on no timer, wake or invoke can start a turn whose
       // writes the multi-second `clearLoop` below would wipe.
-      const { interrupted } = await this.stopRuntime(name, 'being deleted')
-      stopped = true
+      stop = this.beginStop(name, 'being deleted')
+      const { interrupted } = await stop.stopped
 
       // Archive BEFORE dropping: the loop's stream is history and history is
       // not garbage. forceAudit because this wipe is unrecoverable — an
@@ -984,11 +1022,15 @@ export class LoopPool implements LoopPoolApi {
       // them is stale by however long the stop and archive took, and writing it
       // back would silently revert every config change made in that window.
       const freshHost = this.deps.getHostConfig()
-      // Already torn down here — the reconcile that `writeLoops` triggers must
-      // not tear it down a second time.
-      this.declaredNames.delete(name)
-      this.dropLoopTimers(name)
-      this.writeLoops(freshHost, (freshHost.loops ?? []).filter(l => l.name !== name))
+      // A config edit removed the loop meanwhile: a loop declared under this
+      // name now is a new one, and stays.
+      if (this.stopping.get(name)?.reason !== 'being removed') {
+        // Already torn down here — the reconcile that `writeLoops` triggers must
+        // not tear it down a second time.
+        this.declaredNames.delete(name)
+        this.dropLoopTimers(name)
+        this.writeLoops(freshHost, (freshHost.loops ?? []).filter(l => l.name !== name))
+      }
 
       return { archivedEntries, interruptedTurn: interrupted }
     } catch (error) {
@@ -997,25 +1039,30 @@ export class LoopPool implements LoopPoolApi {
       // Config written (or the delete failed): lift the stopping mark. On
       // failure the live config still declares the loop, so this rebuilds its
       // runtime — a failed delete must not leave a loop unable to take work.
-      if (stopped) this.finishStop(name)
+      if (stop) this.finishStop(name, stop)
     }
   }
 
   /**
-   * Stop a running loop on main's authority and drop its runtime. The Map
-   * entry goes synchronously (before the first await) so the router refuses
-   * new work from the very tick the decision is made; the stop then aborts and
-   * waits for the in-flight turn to settle so every write has flushed.
+   * Take a loop out of service on main's authority. Synchronous: out of the
+   * Map and into `stopping` in the same tick, so the router answers "is being
+   * deleted" (not "is disabled") for the whole stop + archive, and reconcile
+   * does not rebuild it until `finishStop`. A loop without a runtime is marked
+   * too: its stream is archived all the same, and an earlier stop may still be
+   * waiting for its turn, which this one then waits for as well.
    */
-  private async stopRuntime(name: string, reason: string): Promise<{ interrupted: boolean }> {
+  private beginStop(name: string, reason: LoopStop['reason']): LoopStop {
     const runtime = this.runtimes.get(name)
-    if (!runtime) return { interrupted: false }
-    runtime.condemned = reason
-    // Out of the Map and into `stopping` in the same tick: the router answers
-    // "is being deleted" (not "is disabled") for the whole stop + archive, and
-    // reconcile knows not to rebuild it until the caller says the stop is over.
+    const stop: LoopStop = { reason, stopped: this.stopping.get(name)?.stopped ?? Promise.resolve({ interrupted: false }) }
     this.runtimes.delete(name)
-    this.stopping.set(name, reason)
+    this.stopping.set(name, stop)
+    if (runtime) stop.stopped = this.stopRuntime(runtime, reason)
+    return stop
+  }
+
+  /** Abort the in-flight turn, wait for it to settle so every write has flushed, and dispose the runtime. */
+  private async stopRuntime(runtime: LoopRuntime, reason: string): Promise<{ interrupted: boolean }> {
+    const { name } = runtime
     const { interrupted, settled } = await runtime.stop(reason)
     if (interrupted) {
       this.logLoop(settled ? 'info' : 'warn', settled ? 'loop_turn_aborted' : 'loop_turn_abort_timeout', name,
@@ -1032,9 +1079,10 @@ export class LoopPool implements LoopPoolApi {
    * (or again) declares the loop enabled with no runtime behind it — the owner
    * re-enabled or re-added it while the stop ran — rebuild it. A delete calls
    * this only after its config write, so it never resurrects the loop it just
-   * removed.
+   * removed. A no-op when a later stop of the same loop took over.
    */
-  private finishStop(name: string): void {
+  private finishStop(name: string, stop: LoopStop): void {
+    if (this.stopping.get(name) !== stop) return
     this.stopping.delete(name)
     if (this.disposed || this.runtimes.has(name)) return
     const host = this.deps.getHostConfig()
@@ -1071,8 +1119,9 @@ export class LoopPool implements LoopPoolApi {
    * is already out of the Map by the time reconcile returns.
    */
   private async teardownRemoved(name: string): Promise<void> {
+    const stop = this.beginStop(name, 'being removed')
     try {
-      await this.stopRuntime(name, 'being removed')
+      await stop.stopped
       if (this.disposed) return
       await this.archiveStream(name, 'config')
     } catch (error) {
@@ -1080,19 +1129,20 @@ export class LoopPool implements LoopPoolApi {
       this.logLoop('error', 'loop_teardown_failed', name,
         `Teardown of removed loop "${name}" failed; its stream may still be in adf_loop: ${error instanceof Error ? error.message : String(error)}`)
     } finally {
-      this.finishStop(name)
+      this.finishStop(name, stop)
     }
   }
 
   /** `enabled: false` on a running loop: stop it now, then let a re-enable
    *  that landed meanwhile rebuild it. */
   private async disableRuntime(name: string): Promise<void> {
+    const stop = this.beginStop(name, 'being disabled')
     try {
-      await this.stopRuntime(name, 'being disabled')
+      await stop.stopped
     } catch (error) {
       console.error(`[LoopPool] Disabling loop "${name}" failed:`, error)
     } finally {
-      this.finishStop(name)
+      this.finishStop(name, stop)
     }
   }
 

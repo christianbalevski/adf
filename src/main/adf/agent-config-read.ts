@@ -5,7 +5,7 @@
  * shape and depth are checked here, before anything uses it.
  */
 
-import type { AgentConfig } from '../../shared/types/adf-v02.types'
+import type { AgentConfig, ComputeConfig } from '../../shared/types/adf-v02.types'
 import { CONFIG_UNREADABLE_TEXT } from '../../shared/utils/agent-config-problem'
 
 /** Far more than a config or a tool's JSON schema in it needs, far less than the stack holds. */
@@ -42,10 +42,17 @@ export function checkAgentConfig(config: unknown): asserts config is AgentConfig
   if (!Array.isArray((config as Partial<AgentConfig>).tools)) throw new AgentConfigUnreadableError('it has no list of tools')
 }
 
+/** The compute switches that are neither true nor false, with their values. They count as not set: only `true` grants access. */
+export function unusableSwitches(config: AgentConfig): Array<['enabled' | 'host_access', unknown]> {
+  return (['enabled', 'host_access'] as const)
+    .map((name): ['enabled' | 'host_access', unknown] => [name, config.compute?.[name]])
+    .filter(([, value]) => value != null && typeof value !== 'boolean')
+}
+
 /**
  * Takes out what no reader can use and no agent needs: an icon or handle that
- * is not text, and provider entries without a text id. Reading leaves them in
- * the file; the next save of the config drops them.
+ * is not text, provider entries without a text id, and unusableSwitches.
+ * Reading leaves them in the file; the next save of the config drops them.
  */
 export function withoutUnusable(config: AgentConfig): AgentConfig {
   const loose = config as { icon?: unknown; handle?: unknown; providers?: unknown }
@@ -54,6 +61,7 @@ export function withoutUnusable(config: AgentConfig): AgentConfig {
   if (loose.providers !== undefined) {
     loose.providers = Array.isArray(loose.providers) ? loose.providers.filter(entry => typeof entry?.id === 'string') : []
   }
+  for (const [name] of unusableSwitches(config)) delete (config.compute as Partial<ComputeConfig>)[name]
   return config
 }
 

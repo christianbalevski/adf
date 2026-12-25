@@ -47,13 +47,19 @@ export interface LoopInfo {
   isMain: boolean
 }
 
+/** Why a side loop takes no work now: a clause that names the loop, without a final period, and a sentence on what changes it. */
+export interface LoopNotRunning {
+  reason: string
+  fix: string
+}
+
 /** Outcome of a `loop_send`. */
 export interface LoopSendResult {
   /** The row was appended to the target loop's `adf_loop` stream. */
   delivered: boolean
   /** A turn was dispatched on the target loop's executor. */
   woke: boolean
-  /** Why a requested wake did not happen (loop disabled, already running, …). */
+  /** Why a requested wake did not happen (loop not running, already mid-turn, …). */
   reason?: string
 }
 
@@ -112,7 +118,7 @@ export interface LoopCreateResult {
  * - **`enabled: false` is a real, addressable loop, not a deleted one.**
  *   `listLoops()` includes it (with `enabled: false`), `hasLoop` is true,
  *   `getLoop` returns its config, `sendToLoop` APPENDS but never wakes and
- *   reports `reason: 'loop disabled'`, and `updateLoop({ enabled: false })` on
+ *   reports the reason `notRunning` gives, and `updateLoop({ enabled: false })` on
  *   a running loop stops it NOW — the in-flight turn is aborted and flushed,
  *   not finished first. Main has full authority over its loops.
  * - **Config changes apply immediately; revocations take effect at the next
@@ -155,6 +161,12 @@ export interface LoopPoolApi {
   /** Why a side loop does not run its own saved model now; `undefined` when it does or has none. */
   modelNotInEffect(name: string): ModelNotInEffect | undefined
 
+  /** Why a side loop takes no work now; `undefined` when it does, and for `main`. */
+  notRunning(name: string): LoopNotRunning | undefined
+
+  /** The loop's stream is about to be archived and cleared: a row added now would go with it. */
+  isBeingRemoved(name: string): boolean
+
   /**
    * Peer-to-peer inter-loop message. Appends `[from loop:<fromLoop>] <content>`
    * to `toLoop`'s stream; when `wake`, also dispatches a turn there. See the
@@ -169,8 +181,11 @@ export interface LoopPoolApi {
    *   self-schedules successor turns, so that read races the turn boundary and
    *   makes delivery nondeterministic. The row is appended at send time either
    *   way, so the tool's "it will read this on its next run" is literally true.
-   * - A disabled target appends and never wakes, with
-   *   `reason: 'loop disabled'` — the message waits for re-enablement.
+   * - A target that does not run (disabled, still stopping, stopped, failed start)
+   *   appends and never wakes, with the reason `notRunning` gives: the
+   *   message waits until the loop runs again.
+   * - A target that is being deleted or removed is refused: its stream is
+   *   archived and cleared, so the message would never be read.
    */
   sendToLoop(
     fromLoop: string,
@@ -194,6 +209,8 @@ export interface LoopPoolApi {
    *   the two leaves a config-declared loop with no runtime, which the next
    *   assemble reconciles by spinning it up. The reverse order would leave a
    *   live runtime nothing owns.
+   * - Refused while an earlier loop of the same name is still being removed:
+   *   its archive would take the new loop's first rows.
    * - Returns the EFFECTIVE tool set (see `LoopCreateResult`).
    */
   createLoop(config: LoopConfig): Promise<LoopCreateResult>

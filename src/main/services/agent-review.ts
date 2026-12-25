@@ -174,6 +174,12 @@ function folderFields(workdir: string): { folder: string; shortenedFrom?: number
   }
 }
 
+/** A value in the file that is no usable target, as text. */
+function unusableValue(value: string, status: 'missing' | 'unassigned' | 'unchecked', detail: string): ReviewComputeTarget {
+  const { text, shortenedFrom } = fileText(value)
+  return { name: text, nameFromFile: true, kind: 'external', status, detail, ...(shortenedFrom ? { shortenedFrom } : {}) }
+}
+
 /** An ID in the file that resolved to nothing. */
 function unresolved(id: string, status: 'missing' | 'unassigned' | 'unchecked', detail: string): ReviewComputeTarget {
   const [, base, alias, workdir] = FOLDER_ID.exec(id) ?? []
@@ -181,8 +187,7 @@ function unresolved(id: string, status: 'missing' | 'unassigned' | 'unchecked', 
     const { note, ...folder } = folderFields(workdir)
     return { name: fileText(`${base}#${alias}`).text, nameFromFile: true, kind: 'external', status, detail: `${detail}${note}`, ...folder }
   }
-  const { text, shortenedFrom } = fileText(id)
-  return { name: text, nameFromFile: true, kind: 'external', status, detail, ...(shortenedFrom ? { shortenedFrom } : {}) }
+  return unusableValue(id, status, detail)
 }
 
 /** What the review shows from the runtime's settings. Undefined only when there are no settings at all. */
@@ -230,7 +235,7 @@ function serverRunsOn({ server, registered }: ReviewedServer, config: AgentConfi
  * other ways to run something on this computer (MCP servers, stream_bind).
  * Podman is assumed to run: whether it does is not a property of the file.
  */
-function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: ReviewedServer[], network: NetworkRule | undefined): Pick<AgentConfigSummary, 'computeTier' | 'computeTargets'> {
+function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: ReviewedServer[], network: NetworkRule | undefined, unusable: Array<[string, unknown]>): Pick<AgentConfigSummary, 'computeTier' | 'computeTargets'> {
   const checked = computeSettings !== undefined
   const routing = computeRoutingSettings(computeSettings, network)
   const capabilities = (runtimeHostAllowed: boolean) => buildComputeCapabilities(config, {
@@ -271,12 +276,14 @@ function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: R
     targets.push({ name: 'isolated', kind: 'isolated', status: 'available', detail: 'Programs in new containers from an image the agent chooses, through stream_bind. This file turns it on, and the list of allowed targets does not block it' })
   }
 
+  for (const [name, value] of unusable) targets.push(unusableValue(`compute.${name}: ${JSON.stringify(value)}`, 'missing', 'Not usable: not true or false, so it counts as not set'))
+
   const external = caps.externalTargets ?? {}
   const aliasOf = new Map(Object.entries(external).map(([alias, target]) => [target.id, alias]))
   const { allowed_targets, target: single } = config.compute ?? {}
   const listed: unknown = allowed_targets ?? (single ? [single] : [])
   const odd = Array.isArray(listed) ? listed.filter(id => typeof id !== 'string') : [listed]
-  for (const value of odd) targets.push(unresolved(JSON.stringify(value), 'missing', 'Not usable: not the ID of a target'))
+  for (const value of odd) targets.push(unusableValue(JSON.stringify(value), 'missing', 'Not usable: not the ID of a target'))
   const ids = configuredTargetIds(config.compute) ?? []
   const active = new Set(activeTargetIds(ids))
   for (const id of new Set(ids)) {
@@ -317,11 +324,13 @@ function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: R
  *
  * Pass undefined `settings` only when there are no runtime settings at all:
  * targets are then "not checked".
+ * `unusable` are the compute switches that reading left out of `config`.
  */
 export function buildConfigSummary(
   config: AgentConfig,
   identity: ReviewIdentitySummary,
   settings: ReviewRuntimeSettings | undefined,
+  unusable: Array<[string, unknown]> = [],
 ): Omit<AgentConfigSummary, 'provider'> {
   // Tools
   const tools = (config.tools ?? []).map((t) => ({
@@ -397,7 +406,7 @@ export function buildConfigSummary(
     description: config.description,
     icon: config.icon,
     identity,
-    ...reviewCompute(config, computeSettings, servers, network),
+    ...reviewCompute(config, computeSettings, servers, network, unusable),
     autostart: config.autostart ?? false,
     tools,
     mcpServers,

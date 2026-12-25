@@ -2794,11 +2794,10 @@ export function createDaemonHttpApi(
     const loop = request.body?.loop
     if (loop !== undefined) {
       if (typeof loop !== 'string' || !loop) return badRequest(reply, 'loop must be a non-empty string')
-      // The turn runs after the 202, so refuse an unknown or disabled loop
-      // here rather than accepting a turn that can only fail in the log.
+      // The turn runs after the 202, so refuse a loop that is unknown or does
+      // not run here rather than accepting a turn that can only fail in the log.
       try {
-        const info = runtime.getAgentLoopInfo(request.params.id, loop)
-        if (!info.enabled) return conflict(reply, `Loop "${loop}" is disabled — enable it before chatting with it.`)
+        runtime.assertLoopRuns(request.params.id, loop)
       } catch (err) {
         return handleRuntimeError(reply, err)
       }

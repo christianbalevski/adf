@@ -160,7 +160,7 @@ function reviewIdentity(workspace: AdfWorkspace, filePath: string, deps: ReviewD
 function summaryBase(workspace: AdfWorkspace, filePath: string, deps: ReviewDeps): SummaryParts['base'] {
   const config = workspace.getAgentConfig()
   return buildConfigSummary(config, reviewIdentity(workspace, filePath, deps), deps.settings && { compute: deps.settings.get('compute'), mcpServers: deps.settings.get('mcpServers'),
-    network: deps.networks.peek(config.id, workspace.readFile(NETWORK_FILE)).active })
+    network: deps.networks.peek(config.id, workspace.readFile(NETWORK_FILE)).active }, workspace.getDatabase().getUnusableSwitches())
 }
 
 /** `open`: the file is an open document or runs, and the dialog offers its own providers as if settings listed them. */
