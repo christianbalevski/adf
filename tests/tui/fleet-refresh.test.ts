@@ -195,6 +195,27 @@ describe('fleet refresh', () => {
     await store.actions.refreshAgents(['id-3'])
     expect([...new Set(daemon.calls.map(c => c.split(' ')[1]).filter(Boolean))]).toEqual(['id-3'])
   })
+
+  it('drops what the previous daemon still answers after a switch', async () => {
+    setup(1)
+    const previous = daemon
+    previous.states['id-1'] = 'error'
+    previous.tasks['id-1'] = [task('old')]
+    previous.hold = () => true
+    const reads = [store.actions.refreshAgent('id-1'), store.background('id-1', 'extra', async client => {
+      await client.status('extra')
+      return { type: 'agent/error', agentId: 'id-1', error: 'from the previous daemon' }
+    })]
+    await until(() => previous.calls.includes('status extra'))
+    const next = fakeDaemon(1)
+    Object.assign(previous.client, { withBaseUrl: () => Object.assign(next.client, { baseUrl: 'http://127.0.0.1:47391' }) })
+    expect(await store.actions.setDaemonUrl('http://127.0.0.1:47391')).toBe(true)
+    previous.releaseAll()
+    await Promise.all(reads)
+    await tick(50)
+    expect(agent(1)).toMatchObject({ status: { runtimeState: 'idle' }, pendingTasks: [] })
+    expect(agent(1).error).toBeFalsy()
+  })
 })
 
 describe('refresh queue', () => {
