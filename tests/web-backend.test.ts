@@ -9,6 +9,7 @@ import { DaemonRequestGuard, daemonHostAllowList, type DeviceTokenAuthority } fr
 import { registerWebStudio, type WebStudioOptions } from '../src/main/daemon/web/routes'
 import type { WebTabOptions } from '../src/main/daemon/web/context'
 import type { NotificationsSnapshot } from '../src/shared/types/ipc.types'
+import { IPC } from '../src/shared/constants/ipc-channels'
 import { generateRequestDetails, generateVAPIDKeys } from 'web-push'
 
 const TOKEN = 'a'.repeat(43)
@@ -692,6 +693,24 @@ describe('browser Studio authentication and transport', () => {
       await vi.waitFor(() => expect(f.resync).toHaveBeenCalledTimes(1))
       await reader.cancel()
     })
+  })
+  it('gzips content answers of /web/invoke for a browser on another computer, never credentials', async () => {
+    const secret = 'line of text '.repeat(200)
+    const createTab = async (opts: WebTabOptions) => ({ ...await factory().createTab(opts), invoke: async () => ({ text: secret }) })
+    const { server, headers, login, scopeFor } = await start({ createTab })
+    const cookie = await login()
+    const invoke = (channel: string, extra: Record<string, string> = {}) => server.inject({ method: 'POST', url: '/web/invoke',
+      headers: { ...headers, cookie, 'accept-encoding': 'gzip, br', ...extra }, payload: { clientId: CLIENT, storageScope: scopeFor(cookie), channel, args: [] } })
+    const remote = { 'x-forwarded-for': '192.0.2.10' }
+    const local = await invoke(IPC.DOC_GET_CHAT)
+    expect(local.headers['content-encoding']).toBeUndefined()
+    const zipped = await invoke(IPC.DOC_GET_CHAT, remote)
+    expect(zipped.headers).toMatchObject({ 'content-encoding': 'gzip', vary: 'Accept-Encoding', 'cache-control': 'no-store' })
+    expect(gunzipSync(zipped.rawPayload).toString()).toBe(local.body)
+    expect((await invoke(IPC.DOC_GET_CHAT, { ...remote, 'accept-encoding': 'identity' })).body).toBe(local.body)
+    for (const channel of [IPC.SETTINGS_GET, IPC.IDENTITY_GET, IPC.IDENTITY_REVEAL, IPC.MCP_CREDENTIAL_GET, IPC.PROVIDER_CREDENTIAL_GET, IPC.GROK_AUTH_START]) {
+      expect((await invoke(channel, remote)).headers['content-encoding'], channel).toBeUndefined()
+    }
   })
   it('announces the tab generation before events and rejects mutations from an old generation', async () => {
     const f = factory()

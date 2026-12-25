@@ -1,18 +1,17 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { readFile, realpath } from 'node:fs/promises'
 import { dirname, extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
-import { promisify } from 'node:util'
-import { gzip } from 'node:zlib'
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import WebSocket from 'ws'
 import { pipeWebSockets } from '../../services/ws-pipe'
 import { isLoopbackName, type DaemonRequestGuard } from '../request-guard'
-import { hasProxyHeaders, isLoopbackAddress, LOCAL_PROOF_HEADER } from '../local-access'
+import { LOCAL_PROOF_HEADER } from '../local-access'
+import { acceptsGzip, gzipBytes, gzipJsonAnswer } from '../gzip-json'
 import { tokensEqual } from '../daemon-token'
 import { APPROVED_COLLECT_MS } from '../remote-access/pairing'
 import { cleanDisplayName } from '../remote-access/config'
 import type { RemoteAccessService } from '../remote-access/service'
-import { remoteListenerOf } from '../remote-access/listeners'
+import { isDirectLocal, remoteListenerOf } from '../remote-access/listeners'
 import { CHAT_BODY_LIMIT_BYTES } from '../../../shared/constants/chat-limits'
 import { IPC } from '../../../shared/constants/ipc-channels'
 import type { WebTab, WebTabOptions } from './context'
@@ -33,20 +32,26 @@ const MAX_SESSIONS = 128
 const MAX_TABS = 16
 /** Kept for a tab while it has no event stream. */
 const MAX_PENDING_BYTES = 1024 * 1024
+const GZIP_MIN_BYTES = 1024
+/**
+ * /web/invoke channels whose answers are gzipped: reads of agent, fleet and
+ * catalog content. Any other channel is sent uncompressed; credentials,
+ * identity, sign-in, settings, pairing and MCP server administration stay that
+ * way (see gzipJsonAnswer).
+ */
+const GZIP_CHANNELS = new Set<unknown>([
+  IPC.DOC_GET_DOCUMENT, IPC.DOC_GET_AGENT_CONFIG, IPC.DOC_GET_CHAT, IPC.DOC_GET_CHAT_OLDER, IPC.DOC_GET_CHAT_ARCHIVED,
+  IPC.DOC_GET_INBOX, IPC.DOC_GET_INBOX_MESSAGE, IPC.DOC_GET_OUTBOX, IPC.DOC_GET_BATCH, IPC.DOC_GET_HEADER,
+  IPC.DOC_GET_TIMERS, IPC.DOC_GET_FILES, IPC.DOC_READ_INTERNAL_FILE, IPC.DOC_GET_LOGS, IPC.DOC_GET_LOGS_AFTER, IPC.DOC_GET_TASKS,
+  IPC.DOC_LIST_LOCAL_TABLES, IPC.DOC_QUERY_LOCAL_TABLE, IPC.CONTEXT_BREAKDOWN_GET, IPC.AGENT_VITALS, IPC.AGENT_ACTIVITY,
+  IPC.APPROVALS_LIST, IPC.APPROVALS_HISTORY, IPC.APPROVALS_GET_INPUT,
+  IPC.TRACKED_DIRS_SCAN, IPC.REMOTE_FS_BROWSE, IPC.AGENT_REGISTRY_GET, IPC.BACKGROUND_AGENT_STATUS,
+  IPC.MESH_STATUS, IPC.MESH_FLEET_STATUS, IPC.MESH_MAP_POLL, IPC.MESH_TOKEN_BURN, IPC.MESH_GET_RECENT_TOOLS,
+  IPC.DASHBOARD_QUICK_STATS, IPC.DASHBOARD_AGENT_STATS, IPC.TOKEN_USAGE_GET, IPC.TOOLS_DESCRIPTIONS, IPC.MODELS_LIST,
+  IPC.TEMPLATES_LIST, IPC.TEMPLATE_GET_CONTENTS, IPC.SKILLS_CATALOG_GET, IPC.SKILLS_PACKAGE_GET, IPC.MCP_REGISTRY_GET,
+])
 const CLIENT_ID = /^[a-zA-Z0-9_-]{16,128}$/
 const BUILD_ASSET = /^assets\/[^/]+-[a-zA-Z0-9_-]{8}\.(?:js|css|wasm|woff2?)$/
-const gzipBytes = promisify(gzip)
-
-function acceptsGzip(header: string | undefined): boolean {
-  if (!header) return false
-  return header.split(',').some(value => {
-    const [encoding, ...params] = value.split(';')
-    if (encoding.trim().toLowerCase() !== 'gzip') return false
-    const quality = params.map(param => param.trim()).find(param => /^q\s*=/i.test(param))
-    return quality === undefined || Number(quality.slice(quality.indexOf('=') + 1)) > 0
-  })
-}
-
 interface TabEntry {
   generation: string
   tab: Promise<WebTab>
@@ -371,9 +376,6 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     if (++attempts.count > 20) { reply.header('Retry-After', '60'); reject(reply, 429, 'Too many sign-in attempts. Try again in one minute.', 'web_rate_limited'); return false }
     return true
   }
-  function directLocal(request: FastifyRequest): boolean {
-    return isLoopbackAddress(request.raw.socket.remoteAddress) && remoteListenerOf(request.raw.socket) === null && !hasProxyHeaders(request.headers)
-  }
   function createSession(request: FastifyRequest, reply: FastifyReply, token: string, remote: boolean, kind: 'launch' | 'paired' | 'remembered' = 'launch'): FastifyReply {
     const verdict = guard.authenticate('POST', '/web/invoke', { ...request.headers, authorization: `Bearer ${token}` }, { remoteListener: remote })
     if (verdict.rejection) return reject(reply, verdict.rejection.status, verdict.rejection.body.error, verdict.rejection.body.code)
@@ -405,7 +407,7 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     const verdict = guard.authenticate('POST', '/web/launch', request.headers, { remoteListener: remoteListenerOf(request.raw.socket) !== null })
     if (verdict.rejection) return reject(reply, verdict.rejection.status, verdict.rejection.body.error, verdict.rejection.body.code)
     const proof = request.headers[LOCAL_PROOF_HEADER]
-    if (verdict.auth.kind !== 'master' || !directLocal(request) || request.headers.origin !== undefined || typeof proof !== 'string' || !options.localProof || !tokensEqual(proof.trim(), options.localProof)) {
+    if (verdict.auth.kind !== 'master' || !isDirectLocal(request.raw) || request.headers.origin !== undefined || typeof proof !== 'string' || !options.localProof || !tokensEqual(proof.trim(), options.localProof)) {
       return reject(reply, 403, 'Open browser Studio from the desktop app on this computer.', 'loopback_only')
     }
     const origin = new URL(`http://${request.headers.host}`)
@@ -424,7 +426,7 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     if (typeof ticket !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(ticket)) return reject(reply, 400, 'Open Studio from the desktop app or pair this browser.', 'invalid_ticket')
     const launch = tickets.get(ticket)
     if (!launch || launch.expires <= Date.now()) { tickets.delete(ticket); return reject(reply, 401, 'This browser link expired or was already used. Open it again from Studio.', 'ticket_expired') }
-    if (!directLocal(request) || launch.authority !== (request.headers.host ?? '').toLowerCase()) return reject(reply, 403, 'This browser link belongs to another address.', 'ticket_origin_mismatch')
+    if (!isDirectLocal(request.raw) || launch.authority !== (request.headers.host ?? '').toLowerCase()) return reject(reply, 403, 'This browser link belongs to another address.', 'ticket_origin_mismatch')
     tickets.delete(ticket)
     return createSession(request, reply, launch.token, false)
   })
@@ -518,7 +520,14 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     if (pairId) pairs.delete(pairId)
     return reply.header('Set-Cookie', [cookie(request, '', 0), cookie(request, '', 0, DEVICE_COOKIE), cookie(request, '', 0, PAIR_COOKIE)]).send({ authenticated: false })
   })
-  server.post('/web/invoke', { bodyLimit: CHAT_BODY_LIMIT_BYTES }, async (request, reply) => {
+  server.post('/web/invoke', {
+    bodyLimit: CHAT_BODY_LIMIT_BYTES,
+    onSend: (request, reply, payload, done) => {
+      const channel = (request.body as { channel?: unknown } | null | undefined)?.channel
+      if (GZIP_CHANNELS.has(channel)) gzipJsonAnswer(request, reply, payload, GZIP_MIN_BYTES).then(body => done(null, body), done)
+      else done(null, payload)
+    },
+  }, async (request, reply) => {
     const session = authorize(request, reply, true)
     if (!session) return reply
     if (!takeRequest(session, reply)) return reply
