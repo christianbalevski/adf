@@ -698,6 +698,7 @@ export class TelegramAdapter implements ChannelAdapter {
       // explicit render) fail the delivery with a precise error — agents are
       // competent; a clear error beats a silently degraded message.
       if (msg.contentType === FORM_CONTENT_TYPE) {
+        if (msg.attachments?.length) throw new TypedContentError('Nothing was sent: a form on Telegram cannot carry attachments. Send the files in a separate message.')
         return await this.sendForm(chatId, parseFormJson(msg.payload), replyParams)
       }
 

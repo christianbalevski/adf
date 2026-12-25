@@ -14,7 +14,7 @@ import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import { UPDATABLE_STATES, RESERVED_AGENT_PATH_SEGMENTS } from '../../../shared/types/adf-v02.types'
 import type { AgentConfig, ComputeConfig } from '../../../shared/types/adf-v02.types'
-import { declarationKey, keepRestrictions, lostLock, restrictedOnceDeclared } from './config-restrictions'
+import { declarationKey, saveAgentChange } from './config-restrictions'
 import { currentSourceOrUnknown } from '../../runtime/execution-context'
 import { AgentConfigSchema } from '../../adf/adf-schema'
 import { selectsProvider } from '../../providers/provider-selection'
@@ -416,20 +416,6 @@ export class SysUpdateConfigTool implements Tool {
         return this.err(`Change rejected — it would make the configuration invalid: ${detail}`)
       }
 
-      let kept: string[] = []
-      if (!isAuthorized) {
-        const lock = isOverride ? null : lostLock(snapshot, config)
-        const restrictions = keepRestrictions(snapshot, config, isOverride && action === 'remove')
-        if (lock || restrictions.error) restoreConfig(config, snapshot)
-        if (restrictions.error) return this.err(restrictions.error)
-        if (lock) {
-          return this.errProtected(
-            { message: `'${lock}' is locked. Update individual fields instead.`, target: lock, level: 'locked' },
-            this.lockDescription(path, value, action))
-        }
-        kept = restrictions.kept
-      }
-
       if (segments[0] === 'compute') {
         const given = ownerGrants(snapshot.compute, config.compute, this.registeredEndpoints())
         const { grants, request, refused } = given
@@ -450,7 +436,13 @@ export class SysUpdateConfigTool implements Tool {
         }
       }
 
-      workspace.setAgentConfig(config)
+      const { error, lock, kept } = saveAgentChange(workspace, config, { authorized: isAuthorized, approved: isOverride, removes: action === 'remove' }, snapshot)
+      if (error) {
+        restoreConfig(config, snapshot)
+        return lock ? this.errProtected(
+          { message: `'${lock}' is locked. Update individual fields instead.`, target: lock, level: 'locked' },
+          this.lockDescription(path, value, action)) : this.err(error)
+      }
       const failed = this.onConfigChanged?.(config)
 
       // No Secrets: a locked setting changed by an authorized/human bypass must
@@ -739,12 +731,9 @@ export class SysUpdateConfigTool implements Tool {
    * Stops the "fresh declaration" self-de-restriction route. The path-segment
    * guard blocks `tools.sys_update_config.restricted`, but an
    * `append` of `{ name: 'sys_update_config', restricted: false }` contains no
-   * banned segment and would shadow the restricted entry. Two rules:
-   *
-   *  1. An appended (or newly set) declaration may not reuse the `name`/`id` of
-   *     an existing element in that array — duplicates are always shadowing.
-   *  2. A declaration may not carry `restricted: false` for a tool that is
-   *     restricted, or would be once declared (restrictedOnceDeclared).
+   * banned segment and would shadow the restricted entry. So an appended (or
+   * newly set) declaration may not reuse the `name`/`id` of an existing element
+   * in that array. What it says about `restricted` is saveAgentChange's part.
    */
   private checkDeclarationIntegrity(
     config: AgentConfig,
@@ -787,11 +776,6 @@ export class SysUpdateConfigTool implements Tool {
           `Update the existing entry instead of adding a duplicate.`
       }
       seen.add(key)
-
-      const decl = entry as Record<string, unknown>
-      if (normalized === 'tools' && decl.restricted === false && restrictedOnceDeclared(key, config)) {
-        return `Cannot declare '${key}' with restricted: false — it is a restricted tool.`
-      }
     }
     return null
   }

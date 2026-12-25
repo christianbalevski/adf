@@ -1,12 +1,33 @@
 /**
  * What of the owner's settings a config change by the agent must leave in
  * place: `restricted` and `restricted_methods` (keepRestrictions) and locked
- * items (lostLock). The owner's own changes do not come through here.
+ * items (lostLock). Every tool saves with saveAgentChange, which checks both.
+ * The owner's own changes do not come through here.
  */
 import { isDeepStrictEqual } from 'node:util'
-import { dedupeToolDeclarations, mcpServerIsRestricted, toolIsRestricted } from '../../../shared/utils/tool-declarations'
-import { CODE_EXECUTION_DEFAULTS, DEFAULT_TOOLS } from '../../../shared/types/adf-v02.types'
+import { mcpToolPrefix, restrictedMethods, restrictingMcpServer, toolIsRestricted } from '../../../shared/utils/tool-declarations'
+import { DEFAULT_TOOLS } from '../../../shared/types/adf-v02.types'
 import type { AgentConfig } from '../../../shared/types/adf-v02.types'
+import type { AdfWorkspace } from '../../adf/adf-workspace'
+
+/** Who made a change: code the owner authorized, or a call the owner approved. */
+export interface ChangeBy { authorized?: boolean; approved?: boolean; /** The call names what it removes. */ removes?: boolean }
+
+/**
+ * Saves a config that a call of the agent changed, or says why not: `error`
+ * for the agent, with the path of the locked item in `lock` when that is the
+ * reason. `kept` lists the restrictions put back into `after`.
+ */
+export function saveAgentChange(
+  workspace: Pick<AdfWorkspace, 'getAgentConfig' | 'setAgentConfig'>, after: AgentConfig, by: ChangeBy = {}, before = workspace.getAgentConfig(),
+): { error?: string; lock?: string; kept: string[] } {
+  const lock = by.authorized || by.approved ? null : lostLock(before, after)
+  const { error, kept } = keepRestrictions(before, after, !!by.authorized || (!!by.approved && !!by.removes))
+  if (error) return { error, kept }
+  if (lock) return { error: `'${lock}' is locked. Only the owner can change it: ask them to.`, lock, kept }
+  workspace.setAgentConfig(after)
+  return { kept }
+}
 
 export function declarationKey(value: unknown): string | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
@@ -25,47 +46,77 @@ export function restrictedOnceDeclared(name: string, config: AgentConfig): boole
     : DEFAULT_TOOLS.find((t) => t.name === name)?.restricted === true
 }
 
+/** Whether calls to every tool of a server need the owner. */
+const serverIsRestricted = (name: string, config: AgentConfig) => restrictingMcpServer(mcpToolPrefix(name), config) !== undefined
+
+/**
+ * Restricts each server and tool of `after` that `before` restricts, by its
+ * own flag or by the rule that decides about a call. `raised`
+ * lists them; `cleared` is the first one that now says false and did not before.
+ */
+function raiseRestrictions(before: AgentConfig, after: AgentConfig, inBefore: (tool: string, config: AgentConfig) => boolean): { raised: string[]; cleared?: string } {
+  const raised: string[] = []
+  let cleared: string | undefined
+  const keep = <T extends { name: string; restricted?: boolean }>(list: string, items: T[] = [], old: T[] = [], lowered: (name: string) => boolean) => {
+    for (const [i, item] of items.entries()) {
+      const was = old.filter((o) => o.name === item.name)
+      if (item.restricted === true || !(was.some((o) => o.restricted === true) || lowered(item.name))) continue
+      const field = `${list}.${item.name}.restricted`
+      if (item.restricted === false && was[0]?.restricted !== false) cleared ??= field
+      raised.push(field)
+      items[i] = { ...item, restricted: true }
+    }
+  }
+  // Servers first: whether a tool is restricted depends on its server.
+  keep('mcp.servers', after.mcp?.servers, before.mcp?.servers, (name) => serverIsRestricted(name, before) && !serverIsRestricted(name, after))
+  keep('tools', after.tools, before.tools, (name) => inBefore(name, before) && !toolIsRestricted(name, after))
+  return { raised, cleared }
+}
+
+/**
+ * What needs the owner in the agent that creates a child, or in the template,
+ * needs them in the child too. Returns the fields this restricted.
+ */
+export function inheritRestrictions(from: AgentConfig, child: AgentConfig): string[] {
+  const { raised } = raiseRestrictions(from, child, toolIsRestricted)
+  if (child.mcp?.new_tools_restricted === false && from.mcp?.new_tools_restricted !== false) {
+    delete child.mcp.new_tools_restricted
+    raised.push('mcp.new_tools_restricted')
+  }
+  const held = restrictedMethods(child)
+  const missing = restrictedMethods(from).filter((m) => !held.includes(m))
+  if (missing.length > 0) {
+    child.code_execution = { ...child.code_execution, restricted_methods: [...held, ...missing] } as AgentConfig['code_execution']
+    raised.push('code_execution.restricted_methods')
+  }
+  return raised
+}
+
 /**
  * Compares what is restricted before and after a change, whatever path it was
  * written to: a flag the new value leaves out is put back into `after`; a
  * change that clears one, or drops the entry that carries it, returns an
- * error. `removed` allows the entry to go: the owner approved that removal by
- * name.
+ * error. `removed` allows the entry to go.
  */
 export function keepRestrictions(before: AgentConfig, after: AgentConfig, removed: boolean): { error?: string; kept: string[] } {
-  const kept: string[] = []
-  const lost = (field: string) => ({ error: `This change would remove '${field}', which only the owner can change.`, kept })
+  const lost = (field: string) => ({ error: `This change would remove '${field}', which only the owner can change: ask them to.`, kept })
+  let kept: string[] = []
 
-  // Servers first: whether a tool is restricted depends on its server.
-  const servers = after.mcp?.servers ?? []
-  const gone = before.mcp?.servers?.find((old) => old.restricted === true && !servers.some((s) => s.name === old.name))
+  const gone = before.mcp?.servers?.find((old) => old.restricted === true && !after.mcp?.servers?.some((s) => s.name === old.name))
   if (gone && !removed) return lost(`mcp.servers.${gone.name}.restricted`)
-  for (const [i, server] of servers.entries()) {
-    // Also a server whose longer name takes over tools of a restricted one.
-    if (server.restricted === true || !mcpServerIsRestricted(`mcp_${server.name}_`, before)) continue
-    if (server.restricted === false) return lost(`mcp.servers.${server.name}.restricted`)
-    servers[i] = { ...server, restricted: true }
-    kept.push(`mcp.servers.${server.name}.restricted`)
-  }
-
-  const now = dedupeToolDeclarations(after.tools ?? []).deduped
-  const dropped = dedupeToolDeclarations(before.tools ?? []).deduped.find((old) => old.restricted === true && !now.some((t) => t.name === old.name))
+  const { raised, cleared } = raiseRestrictions(before, after, restrictedOnceDeclared)
+  if (cleared) return lost(cleared)
+  kept = raised
+  const dropped = before.tools?.find((old) => old.restricted === true && !after.tools?.some((t) => t.name === old.name))
   if (dropped && !removed) return lost(`tools.${dropped.name}.restricted`)
-  for (const tool of now) {
-    if (toolIsRestricted(tool.name, after) || !restrictedOnceDeclared(tool.name, before)) continue
-    if (tool.restricted === false) return lost(`tools.${tool.name}.restricted`)
-    const i = after.tools.findIndex((t) => t.name === tool.name)
-    after.tools[i] = { ...after.tools[i], restricted: true }
-    kept.push(`tools.${tool.name}.restricted`)
-  }
 
   const methods = before.code_execution?.restricted_methods
   if (methods && !after.code_execution?.restricted_methods) {
     after.code_execution = { ...after.code_execution, restricted_methods: methods } as AgentConfig['code_execution']
     kept.push('code_execution.restricted_methods')
   }
-  const held = after.code_execution?.restricted_methods ?? CODE_EXECUTION_DEFAULTS.restricted_methods ?? []
-  if ((methods ?? CODE_EXECUTION_DEFAULTS.restricted_methods ?? []).some((m) => !held.includes(m))) {
+  const held = restrictedMethods(after)
+  if (restrictedMethods(before).some((m) => !held.includes(m))) {
     return lost('code_execution.restricted_methods')
   }
   return { kept }

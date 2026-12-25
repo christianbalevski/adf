@@ -71,7 +71,8 @@ export function hashMcpToolInfo(tool: McpToolInfo): string {
  *
  * `restrictNew` is the agent's `mcp.new_tools_restricted` (default true): a
  * tool seen for the first time, or one coming back after being removed, starts
- * behind the HIL gate only when it is set. A tool whose schema changed since
+ * behind the HIL gate only when it is set. One that comes back restricted
+ * stays restricted: the setting is about tools the owner has not decided on. A tool whose schema changed since
  * it was last reviewed is disabled and restricted no matter what: that guards
  * against a server altering a tool the agent already trusts, which is a
  * different question from whether new tools are trusted.
@@ -112,7 +113,7 @@ function markToolDeclarationForDiscoveredTool(declaration: ToolDeclaration | und
         ...declaration,
         enabled: true,
         visible: true,
-        restricted: restrictNew,
+        restricted: declaration.restricted || restrictNew,
         mcp_tool_hash: hash,
         mcp_tool_status: 'new'
       }

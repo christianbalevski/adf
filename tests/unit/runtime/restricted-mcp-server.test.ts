@@ -9,6 +9,7 @@ import { createDaemonHttpApi } from '../../../src/main/daemon/http-api'
 import { evaluateToolNames } from '../../../src/main/tools/shell/executor/preflight'
 import { buildToolDiscovery } from '../../../src/main/tools/built-in/sys-get-config.tool'
 import { createDispatch, createEvent } from '../../../src/shared/types/adf-event.types'
+import { approvalText } from '../../../src/shared/utils/approval-text'
 import type { AgentConfig } from '../../../src/shared/types/adf-v02.types'
 import type { CreateMessageOptions } from '../../../src/main/providers/provider.interface'
 import type { AgentExecutionEvent } from '../../../src/shared/types/ipc.types'
@@ -18,7 +19,7 @@ const cleanups: Array<() => unknown> = []
 afterEach(async () => { for (const stop of cleanups.splice(0).reverse()) await stop() })
 
 /** An agent whose server is restricted and whose tool declares nothing itself. */
-function setup() {
+function setup(restricted = 'git_hub') {
   const ran: string[] = []
   const offered: string[][] = []
   let calls = 0
@@ -40,7 +41,7 @@ function setup() {
   } as never)
   const config = agent.workspace.getAgentConfig()
   config.tools.push({ name: TOOL, enabled: true, visible: true })
-  config.mcp = { servers: [{ name: 'git', transport: 'stdio' }, { name: 'git_hub', transport: 'stdio', restricted: true }] } as AgentConfig['mcp']
+  config.mcp = { servers: ['git', 'git_hub'].map((name) => ({ name, transport: 'stdio', restricted: name === restricted })) } as AgentConfig['mcp']
   agent.workspace.setAgentConfig(config)
   agent.executor.updateConfig(config)
   const code = new AdfCallHandler({ networks: new AgentNetworks(), toolRegistry: agent.registry, workspace: agent.workspace, config, provider })
@@ -48,8 +49,9 @@ function setup() {
 }
 
 describe('a tool of a restricted server', () => {
-  it('asks the owner in the turn, each time', async () => {
-    const { agent, ran, offered } = setup()
+  // `mcp_git_hub_x` can be a tool of either server.
+  it.each(['git_hub', 'git'])('asks the owner in the turn, each time (%s)', async (server) => {
+    const { agent, ran, offered } = setup(server)
     const asked: unknown[] = []
     agent.executor.on('event', (event: AgentExecutionEvent) => {
       if (event.type !== 'tool_approval_request') return
@@ -62,13 +64,14 @@ describe('a tool of a restricted server', () => {
       createEvent({ type: 'chat', source: 'test', data: { message: { seq: 0, role: 'user', content_json: [{ type: 'text', text: 'go' }], created_at: 0 } } }),
       { scope: 'agent' },
     ))
-    expect(asked).toEqual([expect.objectContaining({ name: TOOL, canAlwaysApprove: false, alwaysApproveBlockedReason: 'Its MCP server is restricted' })])
+    expect(asked).toEqual([expect.objectContaining({ name: TOOL, canAlwaysApprove: false, alwaysApproveBlockedReason: `The MCP server "${server}" needs approval as a whole` })])
+    expect(approvalText(asked[0])).toMatch(new RegExp(`^The MCP server "${server}" needs your approval as a whole, .*named mcp_${server}_… asks, .*Change it on the server: .*MCP Servers.*/tools.*adf mcp <agent> approval ${server} off\\.$`))
     expect(ran).toEqual([TOOL])
     expect(offered[0]).toContain('_async')
   })
 
-  it('is refused to code that is not authorized', async () => {
-    const { code, ran } = setup()
+  it.each(['git_hub', 'git'])('is refused to code that is not authorized (%s)', async (server) => {
+    const { code, ran } = setup(server)
     expect(code.getHilToolNames()).toContain(TOOL)
     expect((await code.handleCall(TOOL, {})).errorCode).toBe('REQUIRES_AUTHORIZED_CODE')
     expect(ran).toEqual([])

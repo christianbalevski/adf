@@ -87,27 +87,6 @@ export function addressCheck(target: URL, guard: FetchGuardOptions, kind: 'fetch
   }
 }
 
-/** One GET over node:http(s), connecting only to addresses `guardedLookup` checked. */
-function pinnedGet(url: string, signal: AbortSignal, guard: FetchGuardOptions, headers?: Record<string, string>): Promise<Response> {
-  const target = new URL(url)
-  const check = addressCheck(target, guard)
-  const send = target.protocol === 'https:' ? httpsRequest : httpRequest
-  return new Promise<Response>((resolve, reject) => {
-    const req = send(target, { method: 'GET', signal, lookup: guardedLookup(check), ...(headers ? { headers } : {}) }, (res: IncomingMessage) => {
-      const headers = new Headers()
-      for (const [name, value] of Object.entries(res.headers)) {
-        if (value === undefined) continue
-        for (const one of Array.isArray(value) ? value : [value]) headers.append(name, one)
-      }
-      const status = res.statusCode ?? 502
-      if (NULL_BODY.has(status)) res.resume()
-      resolve(new Response(NULL_BODY.has(status) ? null : (Readable.toWeb(res) as unknown as ReadableStream<Uint8Array>), { status, headers }))
-    })
-    req.on('error', reject)
-    req.end()
-  })
-}
-
 // --- pinnedFetch ----------------------------------------------------------------
 
 /** As fetch: credentials, and a caller's own Host, stay with the origin they were given for. Call for every redirect hop. */
@@ -135,10 +114,32 @@ export class RedirectRefusedError extends Error {
   }
 }
 
+/** One request of a redirect chain. */
+interface Hop { url: URL; method: string; headers: Headers; body: Buffer | null }
+
 /** Statuses a fetch with `redirect: 'follow'` follows. */
 const REDIRECTS = new Set([301, 302, 303, 307, 308])
 /** fetch's own redirect limit. */
 const MAX_FOLLOWED_REDIRECTS = 20
+
+/** What follows `response`, the answer to hop number `count` of `request`: the next hop, a refusal, or null when it is the final answer. */
+function afterRedirect(request: Request, hop: Hop, response: Response, count: number, opts: PinnedFetchOptions): Hop | Error | null {
+  const { status } = response
+  const location = response.headers.get('location')
+  if (!REDIRECTS.has(status) || !location || request.redirect === 'manual') return null
+  const url = new URL(location, hop.url)
+  const leaves = url.origin !== hop.url.origin && !isHttpsUpgrade(hop.url, url)
+  if (leaves && !opts.replayBody && !request.body && hop.url.protocol === 'https:' && url.protocol === 'http:') return null
+  if (request.redirect === 'error') return new TypeError('fetch failed', { cause: new Error(`unexpected redirect to ${location}`) })
+  if (count >= MAX_FOLLOWED_REDIRECTS) return new TypeError('fetch failed', { cause: new Error('redirect count exceeded') })
+  const becomesGet = status === 303 ? hop.method !== 'GET' && hop.method !== 'HEAD' : (status === 301 || status === 302) && hop.method === 'POST'
+  if (request.body && ((leaves && !opts.replayBody) || (becomesGet && opts.refuseBodyLoss))) return new RedirectRefusedError(request.url, url)
+  const headers = new Headers(hop.headers)
+  if (becomesGet) for (const name of ['content-type', 'content-length', 'content-encoding', 'content-language', 'content-location']) headers.delete(name)
+  dropCrossOriginCredentials(headers, hop.url, url)
+  if (leaves) for (const name of [...headers.keys()]) if (!CROSS_ORIGIN_HEADERS.has(name)) headers.delete(name)
+  return { url, headers, ...(becomesGet ? { method: 'GET', body: null } : { method: hop.method, body: hop.body }) }
+}
 
 /**
  * Keep-alive agents per policy: a pooled socket is reused only by requests
@@ -176,7 +177,7 @@ function abortReason(signal: AbortSignal): unknown {
 }
 
 /** One request over node:http(s) to an address `guardedLookup` checked; no redirect is followed. */
-function pinnedRequest(url: URL, method: string, headers: Headers, body: Buffer | null, signal: AbortSignal, guard: FetchGuardOptions, connectTimeoutMs?: number): Promise<Response> {
+function pinnedRequest({ url, method, headers, body }: Hop, signal: AbortSignal, guard: FetchGuardOptions, connectTimeoutMs?: number): Promise<Response> {
   const sent: Record<string, string> = {}
   headers.forEach((value, name) => { sent[name] = value })
   // The defaults Node's fetch sends.
@@ -255,7 +256,7 @@ function pinnedRequest(url: URL, method: string, headers: Headers, body: Buffer 
  * except its own https upgrade) carries only CROSS_ORIGIN_HEADERS, since any
  * other header may be a configured credential. A request with a body is not
  * redirected there (RedirectRefusedError), and none from https to http: that
- * 3xx is the answer. `replayBody` allows both. sys_fetch follows its own
+ * 3xx is the answer. `replayBody` allows both (afterRedirect). sys_fetch follows its own
  * redirects and documents its own rule. A hop that goes through an env proxy
  * (ssrf-guard envProxyFor) is checked the same way, then sent with Node's
  * fetch (the proxy connects, and resolves a name this machine cannot), one
@@ -274,51 +275,35 @@ export function pinnedFetch(guard: FetchGuardOptions | (() => FetchGuardOptions)
     // An abort is honoured at every step: before each send and after every await.
     const stopIfAborted = () => { if (signal.aborted) throw abortReason(signal) }
     stopIfAborted()
-    let url = new URL(request.url)
-    let method = request.method
     const headers = new Headers(request.headers)
     if (policy.siteRefusal) {
       for (const key of ['host', 'proxy-authorization', 'connection', 'transfer-encoding', 'content-length', 'upgrade']) headers.delete(key)
     }
-    let body: Buffer | null = request.body ? Buffer.from(await request.arrayBuffer()) : null
-    for (let hop = 0; ; hop++) {
+    let hop: Hop = { url: new URL(request.url), method: request.method, headers, body: request.body ? Buffer.from(await request.arrayBuffer()) : null }
+    for (let count = 0; ; count++) {
       stopIfAborted()
       // Every hop is checked first, literal addresses included, whoever connects.
-      const refusal = await checkFetchTarget(url.toString(), policy)
+      const refusal = await checkFetchTarget(hop.url.toString(), policy)
       stopIfAborted()
       if (refusal) throw new Error(refusal)
       // Behind the env proxy the proxy connects (a name this machine could
       // not look up is the proxy's to resolve); its redirects come back here
       // and are checked as every other hop.
       const replaced = opts.useReplacedFetch && globalThis.fetch !== NATIVE_FETCH ? globalThis.fetch : null
-      const viaFetch = policy.siteRefusal ? null : replaced ?? (envProxyFor(url) ? NATIVE_FETCH : null)
+      const viaFetch = policy.siteRefusal ? null : replaced ?? (envProxyFor(hop.url) ? NATIVE_FETCH : null)
       const response = viaFetch
-        ? await viaFetch(url, { method, headers, ...(body ? { body: body as unknown as BodyInit } : {}), signal, redirect: 'manual' })
-        : await pinnedRequest(url, method, headers, body, signal, policy, opts.connectTimeoutMs)
+        ? await viaFetch(hop.url, { method: hop.method, headers: hop.headers, ...(hop.body ? { body: hop.body as unknown as BodyInit } : {}), signal, redirect: 'manual' })
+        : await pinnedRequest(hop, signal, policy, opts.connectTimeoutMs)
       if (signal.aborted) {
         try { await response.body?.cancel() } catch { /* best effort */ }
         throw abortReason(signal)
       }
-      const location = response.headers.get('location')
-      if (!REDIRECTS.has(response.status) || !location || request.redirect === 'manual') return response
-      const next = new URL(location, url)
-      const leaves = next.origin !== url.origin && !isHttpsUpgrade(url, next)
-      if (leaves && !opts.replayBody && !request.body && url.protocol === 'https:' && next.protocol === 'http:') return response
+      const next = afterRedirect(request, hop, response, count, opts)
+      if (!next) return response
       try { await response.body?.cancel() } catch { /* best effort */ }
       stopIfAborted()
-      if (request.redirect === 'error') throw new TypeError('fetch failed', { cause: new Error(`unexpected redirect to ${location}`) })
-      if (hop >= MAX_FOLLOWED_REDIRECTS) throw new TypeError('fetch failed', { cause: new Error('redirect count exceeded') })
-      if (leaves && !opts.replayBody && request.body) throw new RedirectRefusedError(request.url, next)
-      if (response.status === 303 ? method !== 'GET' && method !== 'HEAD' : (response.status === 301 || response.status === 302) && method === 'POST') {
-        method = 'GET'
-        body = null
-        for (const name of ['content-type', 'content-length', 'content-encoding', 'content-language', 'content-location']) headers.delete(name)
-      }
-      dropCrossOriginCredentials(headers, url, next)
-      if (leaves) {
-        for (const name of [...headers.keys()]) if (!CROSS_ORIGIN_HEADERS.has(name)) headers.delete(name)
-      }
-      url = next
+      if (next instanceof Error) throw next
+      hop = next
     }
   }) as typeof fetch
 }
@@ -326,6 +311,8 @@ export function pinnedFetch(guard: FetchGuardOptions | (() => FetchGuardOptions)
 export interface PinnedFetchOptions {
   /** Follow any redirect to another origin as fetch does, with the request body and to plain http too. Default false. */
   replayBody?: boolean
+  /** Refuse (RedirectRefusedError) a redirect that makes a request with a body a GET without it, as fetch does for 301, 302 and 303. Default false. */
+  refuseBodyLoss?: boolean
   /** Give up on a connection not made in this time (Node's fetch: 10 s). Default: the system's own limit. */
   connectTimeoutMs?: number
   /**
@@ -367,6 +354,9 @@ export function daemonGuardPort(): number {
  * daemon control API (read per request: the daemon port can change).
  */
 export const MCP_HTTP_EGRESS = (): FetchGuardOptions => ({ allowLocal: true, allowLinkLocal: true, daemonPort: daemonGuardPort() })
+
+/** The fetch for an MCP HTTP server and its sign-in. Neither has a use for a POST that arrives as a GET. */
+export const mcpHttpFetch = (): typeof fetch => egressFetch(MCP_HTTP_EGRESS, { refuseBodyLoss: true })
 
 export interface GuardedFetchBody {
   bytes: Buffer
@@ -513,7 +503,7 @@ export async function guardedFetch(
 
       // Behind an env proxy the proxy resolves the host (ssrf-guard envProxyFor): nothing to pin.
       const response = globalThis.fetch === NATIVE_FETCH && !envProxyFor(current)
-        ? await pinnedGet(current, controller.signal, guard, headers)
+        ? await pinnedRequest({ url: new URL(current), method: 'GET', headers: new Headers(headers), body: null }, controller.signal, guard)
         : await fetch(current, { signal: controller.signal, redirect: 'manual', ...(headers ? { headers } : {}) })
       if (response.status >= 300 && response.status <= 399) {
         const location = response.headers.get('location')
@@ -551,7 +541,9 @@ export async function guardedFetch(
       return { bytes, contentType: response.headers.get('content-type') ?? '' }
     }
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err)
+    // fetch and pinnedRequest say "fetch failed" and give the reason as its cause.
+    const reason = err instanceof Error && err.cause instanceof Error ? err.cause : err
+    const message = reason instanceof Error ? reason.message : String(reason)
     const timedOut = err instanceof Error && err.name === 'AbortError'
     return { error: timedOut ? `request timed out after ${timeoutMs}ms` : message }
   } finally {

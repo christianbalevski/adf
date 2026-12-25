@@ -1316,6 +1316,9 @@ export class WsConnectionManager {
     this.delegate.processIngressMessage(conn.agentFilePath, message, {
       identityVerified: fromVerified,
       remoteDid: conn.remoteDid
+    }).then(({ error }) => {
+      // ALF has no answer to a message on a WebSocket: this log is the only trace.
+      if (error) this.log(conn.agentFilePath, 'warn', 'ws_cold_path', null, `Refused a message from ${message.from}: ${error}`)
     }).catch(err => {
       console.error(`[WS] Cold-path ingress error for ${conn.id}:`, err)
     })

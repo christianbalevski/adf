@@ -21,7 +21,7 @@ import { contextInjectedEvent, type AgentSession, type QueuedContextInjection } 
 import type { AgentExecutionEvent } from '../../shared/types/ipc.types'
 import { currentSourceOrUnknown } from './execution-context'
 import { LOOP_RESET_TOOLS, TURN_ONLY_TOOLS, loopResetRefusal } from '../tools/built-in/loop-reset-tools'
-import { dedupeToolDeclarations, toolIsRestricted } from '../../shared/utils/tool-declarations'
+import { dedupeToolDeclarations, restrictedMethods, toolIsRestricted } from '../../shared/utils/tool-declarations'
 import { authorizedCodeIn } from './authorized-code-binding'
 
 /** Raw message from sandbox input — supports system role unlike LLMMessage. */
@@ -264,10 +264,7 @@ export class AdfCallHandler {
       // Restricted code execution methods — check before CE dispatch. An
       // explicit per-agent list replaces the default (which restricts
       // attestation_issue — signing certs is a deliberate trust act).
-      const restrictedMethods = new Set(
-        this.config.code_execution?.restricted_methods ?? CODE_EXECUTION_DEFAULTS.restricted_methods ?? []
-      )
-      if (restrictedMethods.has(method) && !authorized) {
+      if (restrictedMethods(this.config).includes(method) && !authorized) {
         this.logCall('warn', 'call_rejected', method, `"${method}" requires authorized code`)
         return {
           error: `"${method}" can only be called from authorized code. Ask the owner to authorize the source file.`,

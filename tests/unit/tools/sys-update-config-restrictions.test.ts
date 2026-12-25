@@ -67,7 +67,17 @@ describe('restricted tools', () => {
     const h = setup({ tools: DEFAULT_TOOLS.filter(t => t.name !== 'sys_create_adf') })
     expect((await h.run({ path: 'tools', action: 'append', value: { name: 'sys_create_adf', enabled: true, visible: true } })).isError).toBe(false)
     expect(h.decl('sys_create_adf')?.restricted).toBe(true)
-    expect((await h.run({ path: 'tools', action: 'append', value: { name: 'mcp_box_new', enabled: true, visible: true, restricted: false } })).isError).toBe(true)
+    expect((await h.run({ path: 'tools', action: 'append', value: { name: 'mcp_box_new', enabled: true, visible: true, restricted: false } })).isError).toBe(false)
+    expect(toolIsRestricted('mcp_box_new', h.config), 'its server decides').toBe(true)
+  })
+
+  it('authorized code may remove one, and changes no restriction of what stays', async () => {
+    const h = setup()
+    expect((await h.run({ path: `tools.${SELF}`, value: { name: SELF, enabled: true, visible: true, restricted: false }, _authorized: true })).isError).toBe(true)
+    h.unchanged()
+    expect((await h.run({ path: 'tools', action: 'remove', index: h.index(SELF), _authorized: true })).isError).toBe(false)
+    expect((await h.run({ path: 'mcp', value: { servers: [{ name: 'box', transport: 'stdio', command: 'z' }] }, _authorized: true })).isError).toBe(false)
+    expect(h.config.mcp!.servers[0].restricted).toBe(true)
   })
 
   it('leaves unrestricted tools, and one whose flag the owner cleared, alone', async () => {
@@ -141,20 +151,13 @@ describe('tools of restricted MCP servers', () => {
 
   it.each<[string, Record<string, unknown>]>([
     ['an added', { path: 'mcp.servers', action: 'append', value: wider }],
+    ['an added, unrestricted', { path: 'mcp.servers', action: 'append', value: { ...wider, restricted: false } }],
     ['a renamed', { path: 'mcp.servers.open.name', value: 'box_two' }],
-  ])('%s server that takes over a tool is restricted too', async (_name, input) => {
+  ])('%s server with a longer name leaves the tool restricted', async (_name, input) => {
     const h = setup({ tools })
-    const r = await h.run(input)
-    expect(r).toMatchObject({ isError: false, content: expect.stringContaining('Kept mcp.servers.box_two.restricted') })
-    expect(h.config.mcp!.servers.find(s => s.name === 'box_two')?.restricted).toBe(true)
+    expect((await h.run(input)).isError).toBe(false)
+    expect(h.config.mcp!.servers.map(s => s.name)).toContain('box_two')
     expect(toolIsRestricted('mcp_box_two_run', h.config)).toBe(true)
-  })
-
-  it('refuses one that says it is not', async () => {
-    const h = setup({ tools })
-    expect(await h.run({ path: 'mcp.servers', action: 'append', value: { ...wider, restricted: false } }))
-      .toMatchObject({ isError: true, content: expect.stringContaining('mcp.servers.box_two.restricted') })
-    h.unchanged()
   })
 
   it('when the owner approves removing a locked server, its tools stay restricted', async () => {

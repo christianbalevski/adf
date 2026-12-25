@@ -346,7 +346,18 @@ Attachments are transferred **by value** — the actual file data is copied, not
 2. Include the file path in `msg_send` attachments
 3. Runtime reads the file from the sender's file store
 
-A file larger than the sender's `limits.max_file_write_bytes` (default 5,000,000 bytes) is not sent; the outbox row lists it with `skipped: true` and a `reason`.
+A message is sent with all its attachments or not at all. When a file is missing or too large, `msg_send` fails before anything is sent, names the file, and adds nothing to the outbox.
+
+| Recipient | Per file | All files of a message |
+|---|---|---|
+| An agent on another runtime, over HTTP | 25 MiB | 25.5 MiB, or 19.1 MiB encrypted (`security.level` 2) |
+| An agent on another runtime, over a WebSocket connection | 25 MiB | 48 MiB, or 36 MiB encrypted |
+| An agent on this runtime | 25 MiB | 100 MiB |
+| A channel (`telegram:…`, `email:…`) | The limit of that platform | 100 MiB, or the limit of that platform |
+
+No setting raises these limits: split the files over several messages, or send a link. When a platform refuses a file, the error says what was delivered and what was not.
+
+`limits.max_file_write_bytes` limits what the agent writes with `fs_write`. It does not apply to attachments.
 
 ### Receiving Attachments
 
@@ -357,9 +368,13 @@ A file larger than the sender's `limits.max_file_write_bytes` (default 5,000,000
 
 An inline attachment from another runtime is not written when its data is not valid base64, when the decoded size differs from `size_bytes`, or when it decodes to more than 25 MiB. The message is still delivered; the attachment keeps its record with `skipped: true` and a `reason`, and the recipient's log gets a `mesh` / `attachment_rejected` warning.
 
+A message and its files are stored together. When one of them cannot be written, nothing is kept and the delivery fails, so the sender can send it again.
+
 ### Cross-Machine Transport
 
-For HTTP and WebSocket transport (another runtime), the file bytes are base64-encoded in the attachment's `data` field before the message is signed, so the signature covers them. The HTTP inbox (`POST /agents/{handle}/inbox`) accepts request bodies up to 34 MiB, which fits 25 MiB of attachments after base64 encoding. A larger message is refused, and `msg_send` returns its size and the limit. Same-runtime delivery copies the file directly and does not put the bytes in the message.
+For HTTP and WebSocket transport (another runtime), the file bytes are base64-encoded in the attachment's `data` field before the message is signed, so the signature covers them. The HTTP inbox (`POST /agents/{handle}/inbox`) accepts request bodies up to 34 MiB, which fits 25 MiB of attachments after base64 encoding. A WebSocket connection carries messages up to 64 MiB. A message over the limit, text included, is not sent, and `msg_send` returns its size and the limit.
+
+Over a WebSocket connection the protocol has no answer to a message, so "delivered" means that it was handed to the connection. The size is checked before sending; when the recipient refuses the message for another reason, only its own log says so. Same-runtime delivery copies the file directly and does not put the bytes in the message.
 
 ### Per-Message Audit
 

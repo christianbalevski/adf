@@ -280,6 +280,7 @@ email unsupported — recipients are in `source_context.to`/`cc`).
 ## Attachments
 
 `attachments: ["path/in/my/files.pdf"]` on `msg_send` uploads from your file
-store (per-platform size caps apply; WAV audio becomes a voice note on
+store (a missing file fails the send, all files of a message may be 100 MiB
+together, and per-platform size caps apply; WAV audio becomes a voice note on
 telegram/whatsapp when ffmpeg is available). Inbound attachments land in
 `imported/{adapter}/...` in your file store, listed on the inbox row.

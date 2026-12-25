@@ -22,10 +22,8 @@ vi.mock('../../src/main/utils/guarded-fetch', async (original) => ({
 import { createHeadlessAgent, MockLLMProvider } from '../../src/main/runtime/headless'
 import { MeshManager } from '../../src/main/runtime/mesh-manager'
 import { AgentNetworks } from '../../src/main/services/agent-network'
-import { CodeSandboxService } from '../../src/main/runtime/code-sandbox'
-import { MeshServer } from '../../src/main/services/mesh-server'
 import { WsConnectionManager } from '../../src/main/services/ws-connection-manager'
-import { MAX_WS_PAYLOAD_BYTES, MESH_INBOX_BODY_LIMIT } from '../../src/main/services/mesh-limits'
+import { MAX_INLINE_ATTACHMENT_BYTES, MAX_WS_PAYLOAD_BYTES, MESH_INBOX_BODY_LIMIT } from '../../src/main/services/mesh-limits'
 import { extractRawPublicKey, generateEd25519KeyPair, publicKeyToDid } from '../../src/main/crypto/identity-crypto'
 import WebSocket, { WebSocketServer } from 'ws'
 
@@ -76,18 +74,19 @@ async function connectedPeer(opts: { requireSignature?: boolean } = {}) {
   const keys = generateEd25519KeyPair()
   const did = publicKeyToDid(extractRawPublicKey(keys.publicKey))
   const received: string[] = []
+  const peerLog: unknown[][] = []
   const peer = new WsConnectionManager({
     getAgentDid: () => did,
     getPrivateKey: () => keys.privateKey,
-    processIngressMessage: async (_file: string, message: { payload: { content: string } }) => { received.push(message.payload.content); return {} },
-    getWorkspace: () => ({ getAgentConfig: () => ({ id: 'peer-1' }), insertLog: () => {} }),
+    processIngressMessage: async (_file: string, message: { payload: { content: string } }) => { received.push(message.payload.content); return message.payload.content === 'refuse me' ? { error: 'Blocked' } : {} },
+    getWorkspace: () => ({ getAgentConfig: () => ({ id: 'peer-1' }), insertLog: (...entry: unknown[]) => { peerLog.push(entry) } }),
   } as never, new AgentNetworks())
   cleanups.push(() => peer.stopAll())
   const url = `ws://127.0.0.1:${(server.address() as { port: number }).port}`
   expect((await peer.connectOutbound('peer.adf', { id: 'a', url, enabled: true, auto_reconnect: false })).error).toBeUndefined()
   const send = (address: string, content: string) => local.mesh.sendMessage(local.filePath, did, address, content)
   const outbox = () => local.agent.workspace.getOutbox().map(m => m.status).sort()
-  return { received, send, outbox, url, local, connections }
+  return { received, send, outbox, url, local, connections, did, peerLog }
 }
 
 describe('msg_send delivery to another runtime', () => {
@@ -134,44 +133,58 @@ describe('msg_send delivery to another runtime', () => {
   })
 })
 
-it('a delivery that ends without an answer names the limit when the message is over it', async () => {
-  const peer = await listen((req) => { req.socket.destroy() })
-  const { mesh, filePath } = meshAgent()
+it('a message over the HTTP limit is not sent and names its size; a server with a lower limit is named as the cause', async () => {
+  let requests = 0
+  const peer = await listen((req, res) => { requests++; req.resume(); req.on('end', () => { res.writeHead(413); res.end() }) })
+  const { mesh, filePath, agent } = meshAgent()
   const send = (content: string) => mesh.sendMessage(filePath, 'did:key:zPeer', `${peer.url}/inbox`, content)
-  expect((await send('x'.repeat(MESH_INBOX_BODY_LIMIT))).error).toMatch(/an ADF inbox accepts up to 34 MiB/)
-  expect((await send('x')).error).not.toMatch(/34 MiB/)
+  expect((await send('x'.repeat(MESH_INBOX_BODY_LIMIT))).error).toMatch(/not sent.*\(34 MiB\) as sent, over the limit of 34 MiB for one message over HTTP/)
+  expect(requests).toBe(0)
+  expect(agent.workspace.getOutbox()).toEqual([])
+  expect((await send('x'.repeat(1024 * 1024))).error).toMatch(/HTTP 413\. The message is 1 MiB, more than this server accepts/)
 }, 30_000)
 
 describe('msg_send to a peer connected over a WebSocket', () => {
   const large = 'x'.repeat(MAX_WS_PAYLOAD_BYTES)
 
-  it('goes over HTTP when the message is over the WebSocket limit, and the connection stays', async () => {
-    const sizes: number[] = []
-    const inbox = await listen((req, res) => {
-      let size = 0
-      req.on('data', (c: Buffer) => { size += c.length })
-      req.on('end', () => { sizes.push(size); res.writeHead(202); res.end('{}') })
-    })
-    const peer = await connectedPeer()
-    expect(await peer.send(`${inbox.url}/inbox`, large)).toMatchObject({ success: true, statusCode: 202 })
-    expect(sizes).toEqual([expect.any(Number)])
-    expect(sizes[0]).toBeGreaterThan(large.length)
-    expect((await peer.send(`${inbox.url}/inbox`, 'small')).success).toBe(true)
-    await vi.waitFor(() => expect(peer.received).toEqual(['small']))
-    expect(sizes).toHaveLength(1)
+  it('is not sent when the message is over the WebSocket limit, and the connection stays', async () => {
+    const { received, send, outbox } = await connectedPeer()
+    expect(await send('http://127.0.0.1:1/inbox', large)).toMatchObject({ success: false, error: expect.stringMatching(/not sent.*limit of 64 MiB for one message over a WebSocket/) })
+    expect(outbox()).toEqual([])
+    expect((await send('http://127.0.0.1:1/inbox', 'small')).success).toBe(true)
+    await vi.waitFor(() => expect(received).toEqual(['small']))
   }, 60_000)
 
-  it('fails with the limit when the ADF inbox does not take it either', async () => {
-    const home = meshAgent()
-    const server = new MeshServer(new CodeSandboxService(), { get: (key) => (key === 'meshPort' ? 38931 : undefined) })
-    server.setMeshManager(home.mesh)
-    await server.start()
-    cleanups.push(() => server.stop())
-    const peer = await connectedPeer()
-    const result = await peer.send(`http://127.0.0.1:${server.getPort()}/agents/agent-1/inbox`, large)
-    expect(result).toMatchObject({ success: false, error: expect.stringMatching(/The message is 64 MiB; an ADF inbox accepts up to 34 MiB/) })
-    expect(peer.outbox()).toEqual(['failed'])
+  it('goes over HTTP when the connection fails, unless it is over the HTTP limit', async () => {
+    const bodies: number[] = []
+    const inbox = await listen((req, res) => { req.resume(); req.on('end', () => { bodies.push(1); res.writeHead(202); res.end('{}') }) })
+    const { send, connections, outbox } = await connectedPeer()
+    vi.spyOn(connections, 'send').mockResolvedValue({ success: false, error: 'closed' })
+    expect(await send(`${inbox.url}/inbox`, 'small')).toMatchObject({ success: true, statusCode: 202 })
+    expect(await send(`${inbox.url}/inbox`, 'x'.repeat(40 * 1024 * 1024))).toMatchObject({ success: false, error: expect.stringMatching(/connection to the recipient failed.*limit of 34 MiB/) })
+    expect(bodies).toHaveLength(1)
+    expect(outbox()).toEqual(['delivered', 'failed'])
   }, 60_000)
+
+  it('a message that the recipient refuses is in the log of the recipient', async () => {
+    const { send, peerLog } = await connectedPeer()
+    await send('http://127.0.0.1:1/inbox', 'refuse me')
+    await vi.waitFor(() => expect(peerLog.flat()).toContainEqual(expect.stringMatching(/^Refused a message from did:key:.*: Blocked$/)))
+  })
+
+  it('sends an attachment up to the attachment limit, and nothing with a larger one', async () => {
+    const { local, send, outbox, received, did } = await connectedPeer()
+    const attach = (size: number) => {
+      local.agent.workspace.writeFileBuffer('f.bin', Buffer.alloc(size))
+      return local.mesh.sendMessage(local.filePath, did, 'http://127.0.0.1:1/inbox', `file of ${size}`, undefined, undefined, undefined, ['f.bin'])
+    }
+    expect(await attach(40 * 1024 * 1024)).toMatchObject({ success: false, error: expect.stringMatching(/"f\.bin" is 41943040 bytes, over the limit of 26214400 bytes/) })
+    expect(outbox()).toEqual([])
+    expect((await attach(MAX_INLINE_ATTACHMENT_BYTES)).success).toBe(true)
+    expect((await send('http://127.0.0.1:1/inbox', 'last')).success).toBe(true)
+    await vi.waitFor(() => expect(received).toEqual([`file of ${MAX_INLINE_ATTACHMENT_BYTES}`, 'last']), 10_000)
+  }, 60_000)
+
   it('an unreachable inbox of a peer with an older ADF version: the error and the log say to update it', async () => {
     const unreachable = 'http://127.0.0.1:1/inbox'
     for (const requireSignature of [false, true]) {

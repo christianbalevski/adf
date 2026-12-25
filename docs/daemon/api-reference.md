@@ -7139,7 +7139,8 @@ Example 200 (`application/json`):
       "args": [
         "string"
       ],
-      "toolCount": 0
+      "toolCount": 0,
+      "restricted": true
     }
   ],
   "states": [
@@ -7199,7 +7200,8 @@ Example 200 (`application/json`):
       "args": [
         "string"
       ],
-      "toolCount": 0
+      "toolCount": 0,
+      "restricted": true
     }
   ],
   "states": [
@@ -11797,7 +11799,8 @@ Example 200 (`application/json`):
         "args": [
           "string"
         ],
-        "toolCount": 0
+        "toolCount": 0,
+        "restricted": true
       }
     ],
     "states": [
@@ -20104,6 +20107,7 @@ Type: [AgentSummary](#schema-agentsummary)[]
 | `configured[].command` | string |  |  |
 | `configured[].args` | string[] |  |  |
 | `configured[].toolCount` | integer | yes |  |
+| `configured[].restricted` | boolean |  | The server needs approval as a whole: each call of its tools waits for the owner, whatever the tool's own setting is |
 | `states` | [McpServerState](#schema-mcpserverstate)[] | yes |  |
 
 <a id="schema-agentproviderconfig"></a>

@@ -1,10 +1,10 @@
 // Redirects of a remote MCP server and its sign-in, through the MCP SDK's own transport and discovery.
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from 'node:http'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { runMcpHttpOAuthFlow } from '../../../src/main/services/mcp-http-oauth'
+import { refusedRedirectAdvice, runMcpHttpOAuthFlow } from '../../../src/main/services/mcp-http-oauth'
 import { buildOAuthProviderFactory } from '../../../src/main/services/mcp-oauth-connect'
 import { McpClientManager } from '../../../src/main/services/mcp-client-manager'
-import { daemonGuardPort, egressFetch, pinnedFetch } from '../../../src/main/utils/guarded-fetch'
+import { daemonGuardPort, egressFetch, pinnedFetch, RedirectRefusedError } from '../../../src/main/utils/guarded-fetch'
 import type { McpOAuthRecord, McpOAuthStore } from '../../../src/main/services/mcp-oauth.types'
 import type { McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 
@@ -110,6 +110,33 @@ describe('connecting to an MCP server', () => {
     expect(other.hits).toEqual([])
   })
 
+  it.each([301, 302, 303])('a %i to another path of the same server, which would drop the request, names the address to set', async (status) => {
+    const server = await listen({ '/mcp/': json({}), '/mcp': redirect('/mcp/x', status) })
+    const { state } = await connect({ url: `${server.url}/mcp` })
+    expect(state).toMatchObject({ status: 'error', error: expect.stringContaining(`has moved to ${server.url}/mcp/x. Nothing was sent there. If you trust that address, set it`) })
+    expect(server.hits.map((h) => h.path)).toEqual(['/mcp'])
+  })
+
+  it.each([
+    ['http://host/mcp/', 'Set https://host/mcp/ as the server\'s URL instead.'],
+    ['http://host/mcp', 'Its provider has to correct the redirect.'],
+    ['http://host:8080/mcp/', 'Its provider has to correct the redirect.'],
+    ['http://other/mcp', 'Its provider has to correct the redirect.'],
+  ])('an https server that redirects to %s is not to be reached there', (target, advice) => {
+    const said = refusedRedirectAdvice(new RedirectRefusedError('https://host/mcp', new URL(target)), 'https://host/mcp')
+    expect(said).toBe(`This MCP server has moved to ${target}. Nothing was sent there. That address is not encrypted: do not use it. ${advice}`)
+    expect(refusedRedirectAdvice(new RedirectRefusedError('https://host/mcp', new URL('https://host/v2')), 'https://host/mcp')).toContain('set it as the server\'s URL')
+  })
+
+  it('says that the query of the present URL has to be kept, without showing it', () => {
+    const advice = (target: string) => refusedRedirectAdvice(new RedirectRefusedError('https://host/mcp?key=K1', new URL(target)), 'https://host/mcp?key=K1')
+    const keep = 'Keep the part of the present URL from "?" on.'
+    expect(advice('https://host/v2?key=K1')).toMatch(/has moved to https:\/\/host\/v2\. .*set it as the server's URL\. Keep/)
+    expect(advice('http://host/mcp/?key=K1')).toContain(`Set https://host/mcp/ as the server's URL instead. ${keep}`)
+    expect(advice('http://host/mcp?key=K1')).toMatch(/Its provider has to correct the redirect\.$/)
+    for (const target of ['https://host/v2?key=K1', 'http://host/mcp/?key=K1', 'http://host/mcp?key=K1']) expect(advice(target)).not.toContain('K1')
+  })
+
   it('a silent refresh finds the token endpoint through redirected discovery', async () => {
     const auth = await listen({ '/token': json({ access_token: 'fresh', token_type: 'Bearer' }) })
     auth.routes[WELL_KNOWN] = json(metadata(auth.url))
@@ -146,6 +173,13 @@ describe('pinnedFetch', () => {
     expect(other.hits).toEqual([])
     expect((await send(true)).status).toBe(200)
     expect(other.hits.map((h) => h.body)).toEqual(['text'])
+  })
+
+  it('as fetch: a 302 of a POST is followed as a GET without its body', async () => {
+    const server = await listen({ '/there': json({ ok: true }), '/': redirect('/there') })
+    expect((await pinnedFetch({ allowLocal: true })(server.url, { method: 'POST', body: 'text' })).status).toBe(200)
+    expect(server.hits.map(({ method, path, body, headers }) => [method, path, body, headers['content-type']])).toEqual([
+      ['POST', '/', 'text', 'text/plain;charset=UTF-8'], ['GET', '/there', '', undefined]])
   })
 
   it('does not follow a redirect from https to plain http', async () => {

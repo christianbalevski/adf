@@ -32,7 +32,7 @@ import type {
 } from '../../shared/types/ipc.types'
 import type { ChannelAdapterManager } from '../services/channel-adapter-manager'
 import type { CodeSandboxService } from './code-sandbox'
-import type { OutboundMessage } from '../../shared/types/channel-adapter.types'
+import type { Attachment as ChannelAttachment, OutboundMessage } from '../../shared/types/channel-adapter.types'
 import { executeMiddlewareChain } from '../services/middleware-executor'
 import { resolveTransport } from '../services/transport-resolve'
 import type { WsConnectionManager, WsManagerDelegate } from '../services/ws-connection-manager'
@@ -44,7 +44,7 @@ import { currentAgentDerivedKey, subscribeAgentRuntimeSignals } from './agent-ru
 import { isUrlRecipient, urlRecipientError } from '../utils/message-recipient'
 import { egressFetch, readCapped } from '../utils/guarded-fetch'
 import { PEER_EGRESS } from '../services/peer-fetch'
-import { DELIVERY_RESPONSE_MAX_BYTES, MAX_INLINE_ATTACHMENT_BYTES, MESH_INBOX_BODY_LIMIT, mib } from '../services/mesh-limits'
+import { DELIVERY_RESPONSE_MAX_BYTES, MAX_INLINE_ATTACHMENT_BYTES, attachmentsLimit, mib, wireLimit, type MessageRoute } from '../services/mesh-limits'
 import type { FetchGuardOptions } from '../utils/ssrf-guard'
 
 /**
@@ -137,15 +137,24 @@ const DELIVERY_TIMEOUT_MS = 10 * 60_000
 
 /** What the sender can do about a failed HTTP delivery, or ''. Without a `statusCode` there was no answer. */
 function deliveryHint(body: string, recipientNeedsUpdate: boolean, statusCode?: number): string {
-  const size = Buffer.byteLength(body)
-  // A server may close the connection on a body that is too large before its 413 is read.
-  if (statusCode === 413 || (statusCode === undefined && size > MESH_INBOX_BODY_LIMIT)) {
-    return `. The message is ${mib(size)}; an ADF inbox accepts up to ${mib(MESH_INBOX_BODY_LIMIT)} over HTTP. Send smaller attachments, or split them over several messages.`
+  if (statusCode === 413) {
+    return `. The message is ${mib(Buffer.byteLength(body))}, more than this server accepts. Send smaller attachments, or split them over several messages.`
   }
   if (statusCode === undefined && recipientNeedsUpdate) {
     return `. The recipient runs an older ADF version, which cannot receive this message over its WebSocket connection. Update ADF on the recipient's computer to the version used here.`
   }
   return ''
+}
+
+/** Why a message is too large to send, or null. Exact, where `attachmentsLimit` leaves out the text and the envelope. */
+function tooLarge(body: string, route: 'http' | 'ws'): string | null {
+  const size = Buffer.byteLength(body)
+  if (size <= wireLimit(route)) return null
+  return `Message not sent. It is ${size} bytes (${mib(size)}) as sent, over the limit of ${mib(wireLimit(route))} for one message ${ROUTE_NAME[route]}. Send smaller attachments, or split them over several messages.`
+}
+
+const ROUTE_NAME: Record<MessageRoute, string> = {
+  http: 'over HTTP', ws: 'over a WebSocket connection', local: 'to an agent on this runtime', channel: 'to a channel'
 }
 
 const RESERVED_IMPORT_ALIASES = new Set(['owner', 'system', 'user'])
@@ -858,10 +867,14 @@ export class MeshManager extends EventEmitter {
       const flattened = flattenMessageToInbox(message, receivedAt)
       if (returnPath) flattened.return_path = returnPath
       // Inline files become workspace files; the inbox row keeps only the path.
-      if (message.payload.attachments?.length) {
-        flattened.attachments = this.importInlineAttachments(recipientReg.workspace, message)
-      }
-      const inboxId = recipientReg.workspace.addToInbox(flattened)
+      // All are stored or none: a failed write fails the message, and the sender can retry.
+      const received = message
+      const inboxId = recipientReg.workspace.atomically(() => {
+        if (received.payload.attachments?.length) {
+          flattened.attachments = this.importInlineAttachments(recipientReg.workspace, received)
+        }
+        return recipientReg.workspace.addToInbox(flattened)
+      })
 
       // Fire on_inbox trigger
       const content = typeof message.payload.content === 'string'
@@ -1002,34 +1015,22 @@ export class MeshManager extends EventEmitter {
       }
     }
 
-    // Resolve attachments from sender's file store. The bytes are kept so the
-    // wire message, the outbox audit, and the local copy read each file once.
-    const resolvedAttachments: StoredAttachment[] = []
-    const attachmentBytes = new Map<StoredAttachment, Buffer>()
-    if (attachments && attachments.length > 0) {
-      const maxBytes = senderConfig.limits?.max_file_write_bytes ?? 5000000
-      for (const fp of attachments) {
-        const fileContent = senderReg.workspace.readFileBuffer(fp)
-        if (!fileContent) {
-          resolvedAttachments.push({ filename: basename(fp), content_type: 'application/octet-stream', transfer: 'inline', skipped: true, reason: 'File not found' })
-          continue
-        }
-        if (fileContent.length > maxBytes) {
-          resolvedAttachments.push({ filename: basename(fp), content_type: 'application/octet-stream', transfer: 'inline', size_bytes: fileContent.length, skipped: true, reason: `Exceeds max_file_write_bytes (${maxBytes} bytes)` })
-          continue
-        }
-        const resolved: StoredAttachment = { path: fp, filename: basename(fp), content_type: this.getMimeType(basename(fp)), transfer: 'inline', size_bytes: fileContent.length }
-        resolvedAttachments.push(resolved)
-        attachmentBytes.set(resolved, fileContent)
-      }
-    }
-
-    const timestamp = Date.now()
-
     // For mesh delivery, address is required
     if (!address) {
       return { success: false, error: 'Delivery address is required for mesh recipients' }
     }
+
+    // The wire message, the outbox audit, and the local copy share these bytes.
+    const route = recipientLocal ? 'local' : this.wsConnectionManager?.findConnectionByDid(fromFilePath, recipient) ? 'ws' : 'http'
+    const encrypted = (senderConfig.security?.level ?? 0) >= 2 && recipient.startsWith('did:')
+    const read = this.readAttachments(senderReg.workspace, attachments, route, encrypted)
+    if ('error' in read) return { success: false, error: read.error }
+    const files = read.files.map(({ data, ...file }) => ({
+      data,
+      record: { path: file.path, filename: file.filename, content_type: file.mimeType, transfer: 'inline', size_bytes: file.size } satisfies StoredAttachment
+    }))
+
+    const timestamp = Date.now()
 
     // Build ALF message (card is the URL to sender's card endpoint)
     const senderCardUrl = this.agentUrl(senderReg.handle, 'card')
@@ -1051,16 +1052,8 @@ export class MeshManager extends EventEmitter {
       // sends carry them inline (ALF spec, Attachments: `data` is required for
       // `transfer: 'inline'`). They go in before signing so the signature
       // covers them. Same-runtime delivery copies the file directly instead.
-      attachments: resolvedAttachments.filter(a => !a.skipped).map(a => {
-        const bytes = attachmentBytes.get(a)
-        return {
-          filename: a.filename,
-          content_type: a.content_type,
-          transfer: a.transfer,
-          ...(!recipientLocal && bytes && { data: bytes.toString('base64') }),
-          size_bytes: a.size_bytes
-        }
-      })
+      attachments: files.map(({ data, record: { path: _path, ...wire } }) =>
+        recipientLocal ? wire : { ...wire, data: data.toString('base64') })
     })
 
     // Create EgressContext for outbox middleware — default to HTTP
@@ -1109,18 +1102,18 @@ export class MeshManager extends EventEmitter {
     }
     message = pipelineResult.data
 
+    const { method } = egressCtx.transport
+    const body = method === 'local' ? '' : JSON.stringify(message)
+    const oversized = method === 'local' ? null : tooLarge(body, method)
+    if (oversized) return { success: false, error: oversized }
+
     // Audit: capture full outbox message with inline attachment data before tombstoning
     try {
       const auditMsg = {
         ...message,
         payload: {
           ...message.payload,
-          attachments: resolvedAttachments.filter(a => !a.skipped).map(a => {
-            const buf = attachmentBytes.get(a)
-            return buf
-              ? { filename: a.filename, content_type: a.content_type, transfer: 'inline' as const, data: buf.toString('base64'), size_bytes: a.size_bytes }
-              : { filename: a.filename, content_type: a.content_type, transfer: a.transfer, size_bytes: a.size_bytes }
-          })
+          attachments: files.map(({ data, record: { path: _path, ...wire } }) => ({ ...wire, data: data.toString('base64') }))
         }
       }
       senderReg.workspace.auditMessage('outbox', JSON.stringify(auditMsg), message.id)
@@ -1139,7 +1132,7 @@ export class MeshManager extends EventEmitter {
       content,
       content_type: contentType,
       meta,
-      attachments: resolvedAttachments.length > 0 ? resolvedAttachments : undefined,
+      attachments: files.length > 0 ? files.map(f => f.record) : undefined,
       message_id: message.id,
       owner: message.meta?.owner as string | undefined,
       card: message.meta?.card as string | undefined,
@@ -1193,22 +1186,22 @@ export class MeshManager extends EventEmitter {
           }
         }
 
-        // Copy non-skipped attachments to recipient's imported/<sender>/ directory
-        const importedAttachments: StoredAttachment[] = []
-        const attachmentBuffers: Map<string, Buffer> = new Map()
-        for (const att of resolvedAttachments) {
-          if (att.skipped) { importedAttachments.push(att); continue }
-          const fileContent = attachmentBytes.get(att)
-          if (!fileContent) { importedAttachments.push({ ...att, path: undefined, skipped: true, reason: 'Read failed' }); continue }
-          attachmentBuffers.set(att.filename, fileContent)
-          const importDir = `imported/${senderHandle}`
-          const destPath = this.resolveUniqueImportPath(recipientLocal.workspace, importDir, att.filename)
-          recipientLocal.workspace.writeFileBuffer(destPath, fileContent, att.content_type)
-          importedAttachments.push({ ...att, path: destPath, transfer: 'imported' })
-        }
+        // The inbox row and the files, copied to imported/<sender>/, arrive together or not at all.
+        const delivered = message
+        const inboxId = recipientLocal.workspace.atomically(() => {
+          const row = flattenMessageToInbox(delivered, timestamp)
+          const imported = files.map(({ data, record }): StoredAttachment => {
+            const path = this.resolveUniqueImportPath(recipientLocal.workspace, `imported/${senderHandle}`, record.filename)
+            recipientLocal.workspace.writeFileBuffer(path, data, record.content_type)
+            return { ...record, path, transfer: 'imported' }
+          })
+          if (imported.length > 0) row.attachments = imported
+          return recipientLocal.workspace.addToInbox(row)
+        })
 
         // Audit: capture full message with inline attachment data before stripping
         try {
+          const attachmentBuffers = new Map(files.map(({ data, record }) => [record.filename, data]))
           const auditMsg = {
             ...message,
             payload: {
@@ -1221,13 +1214,6 @@ export class MeshManager extends EventEmitter {
           }
           recipientLocal.workspace.auditMessage('inbox', JSON.stringify(auditMsg), message.id)
         } catch { /* audit is best-effort */ }
-
-        const inboxFlattened = flattenMessageToInbox(message, timestamp)
-        // Override attachments with local import paths
-        if (importedAttachments.length > 0) {
-          inboxFlattened.attachments = importedAttachments
-        }
-        const inboxId = recipientLocal.workspace.addToInbox(inboxFlattened)
 
         // Update outbox: delivered (local, no status_code)
         senderReg.workspace.updateOutboxStatus(outboxId, 'delivered', Date.now())
@@ -1280,7 +1266,6 @@ export class MeshManager extends EventEmitter {
       }
     }
 
-    const body = JSON.stringify(message)
     const needsUpdate = this.wsConnectionManager?.needsUpdate(fromFilePath, recipient) ?? false
 
     // WebSocket delivery
@@ -1298,7 +1283,11 @@ export class MeshManager extends EventEmitter {
       } catch { /* fall through to HTTP */ }
       // WS delivery failed — fall through to HTTP
       console.warn(`[Mesh] WS delivery failed, falling back to HTTP`)
-      egressCtx.transport.method = 'http'
+      const oversizedForHttp = tooLarge(body, 'http')
+      if (oversizedForHttp) {
+        senderReg.workspace.updateOutboxStatus(outboxId, 'failed')
+        return { success: false, error: `The WebSocket connection to the recipient failed. ${oversizedForHttp}` }
+      }
     }
 
     // HTTP delivery for remote agents — POST full ALF message. The sender's
@@ -1912,6 +1901,40 @@ export class MeshManager extends EventEmitter {
     return result
   }
 
+  /**
+   * The files a message carries, or why it is not sent: a message goes out
+   * with all its attachments or not at all. The stored sizes are checked
+   * before a file is read, so what is refused never takes memory.
+   */
+  private readAttachments(
+    workspace: AdfWorkspace, paths: string[] = [], route: MessageRoute, encrypted = false
+  ): { files: Array<ChannelAttachment & { data: Buffer }> } | { error: string } {
+    const refuse = (reason: string) => ({ error: `Message not sent. ${reason}.` })
+    const maxBytes = MAX_INLINE_ATTACHMENT_BYTES
+    const problems: string[] = []
+    let total = 0
+    for (const path of paths) {
+      const size = workspace.getFileMeta(path)?.size
+      if (size === undefined) problems.push(`"${path}" is not in this agent's files`)
+      else if (route !== 'channel' && size > maxBytes) problems.push(`"${path}" is ${size} bytes, over the limit of ${maxBytes} bytes (${mib(maxBytes)}) per attachment that an ADF agent accepts; no setting raises it, so split the file or send a link to it`)
+      total += size ?? 0
+    }
+    if (problems.length > 0) return refuse(`Attachments that cannot be sent: ${problems.join('. ')}`)
+    const maxTotal = attachmentsLimit(route, encrypted)
+    if (total > maxTotal) {
+      return refuse(`The attachments are ${total} bytes (${mib(total)}) together, over the limit of ${maxTotal} bytes (${mib(maxTotal)}) for one ${encrypted ? 'encrypted ' : ''}message ${ROUTE_NAME[route]}. Split them over several messages, or send links`)
+    }
+
+    const files: Array<ChannelAttachment & { data: Buffer }> = []
+    for (const path of paths) {
+      const data = workspace.readFileBuffer(path)
+      if (!data) return refuse(`"${path}" could not be read`)
+      const filename = basename(path)
+      files.push({ path, filename, mimeType: this.getMimeType(filename), size: data.length, data })
+    }
+    return { files }
+  }
+
   // --- Adapter delivery helper ---
 
   private async sendViaAdapter(
@@ -1928,29 +1951,14 @@ export class MeshManager extends EventEmitter {
     messageMeta?: Record<string, unknown>,
     contentType?: string
   ): Promise<{ success: boolean; messageId?: string; statusCode?: number; error?: string }> {
-    const senderConfig = senderReg.config
     // Identity is opt-in: fall back to handle when the agent has no DID.
     // Use `||` not `??` — getDid() can return an empty string.
     const senderDid = senderReg.workspace.getDid() || senderReg.handle
     const timestamp = Date.now()
 
-    // Resolve attachments for adapter delivery
-    const adapterAttachments: import('../../shared/types/channel-adapter.types').Attachment[] = []
-    if (attachments && attachments.length > 0) {
-      const maxBytes = senderConfig.limits?.max_file_write_bytes ?? 5000000
-      for (const fp of attachments) {
-        const fileContent = senderReg.workspace.readFileBuffer(fp)
-        if (!fileContent) continue
-        if (fileContent.length > maxBytes) continue
-        adapterAttachments.push({
-          path: fp,
-          filename: basename(fp),
-          mimeType: this.getMimeType(basename(fp)),
-          size: fileContent.length,
-          data: fileContent
-        })
-      }
-    }
+    // Each platform has its own, mostly lower, size limits, which its adapter reports.
+    const read = this.readAttachments(senderReg.workspace, attachments, 'channel')
+    if ('error' in read) return { success: false, error: read.error }
 
     // Write outbox row
     const outboxId = senderReg.workspace.addToOutbox({
@@ -1975,7 +1983,7 @@ export class MeshManager extends EventEmitter {
       subject,
       payload: content,
       contentType,
-      attachments: adapterAttachments.length > 0 ? adapterAttachments : undefined
+      attachments: read.files.length > 0 ? read.files : undefined
     }
 
     // Copy source_context from parent inbox message for reply threading.
@@ -2413,9 +2421,9 @@ export class MeshManager extends EventEmitter {
    * recipient's files under `imported/<sender>/` and return the attachment
    * records for the inbox row (ALF spec, Attachments: Imported). Each written
    * file is recorded with `transfer: 'imported'` and its `path`; the base64
-   * `data` is never kept in the row. A file that cannot be imported keeps its
+   * `data` is never kept in the row. A file whose data is not valid keeps its
    * record with `skipped: true` and a `reason`, and the message is still
-   * delivered. Wire-supplied `path` values are dropped.
+   * delivered. Throws when a file cannot be written. Wire-supplied `path` values are dropped.
    */
   private importInlineAttachments(workspace: AdfWorkspace, message: AlfMessage): StoredAttachment[] {
     const importDir = `imported/${importDirName(message)}`
@@ -2434,10 +2442,10 @@ export class MeshManager extends EventEmitter {
         result.push({ ...record, skipped: true, reason })
         try { workspace.insertLog('warn', 'mesh', 'attachment_rejected', from, `Attachment "${att.filename}" not imported: ${reason}`) } catch { /* non-fatal */ }
       }
-      if (typeof data !== 'string' || data.length === 0) { reject('No inline data'); continue }
+      if (typeof data !== 'string' || (data.length === 0 && att.size_bytes !== 0)) { reject('No inline data'); continue }
       const b64 = data.replace(/\s+/g, '')
       if (!/^[A-Za-z0-9+/]*={0,2}$/.test(b64) || b64.length % 4 === 1) { reject('Inline data is not valid base64'); continue }
-      if (Math.floor(b64.length * 3 / 4) > MAX_INLINE_ATTACHMENT_BYTES) {
+      if (Buffer.byteLength(b64, 'base64') > MAX_INLINE_ATTACHMENT_BYTES) {
         reject(`Exceeds the ${MAX_INLINE_ATTACHMENT_BYTES}-byte inline attachment limit`)
         continue
       }
@@ -2446,13 +2454,9 @@ export class MeshManager extends EventEmitter {
         reject(`Decoded size ${bytes.length} bytes does not match size_bytes ${att.size_bytes}`)
         continue
       }
-      try {
-        const destPath = this.resolveUniqueImportPath(workspace, importDir, safeAttachmentFilename(att.filename))
-        workspace.writeFileBuffer(destPath, bytes, att.content_type)
-        result.push({ ...record, transfer: 'imported', path: destPath, size_bytes: bytes.length })
-      } catch (err) {
-        reject(`Write failed: ${String(err).slice(0, 200)}`)
-      }
+      const destPath = this.resolveUniqueImportPath(workspace, importDir, safeAttachmentFilename(att.filename))
+      workspace.writeFileBuffer(destPath, bytes, att.content_type)
+      result.push({ ...record, transfer: 'imported', path: destPath, size_bytes: bytes.length })
     }
     return result
   }

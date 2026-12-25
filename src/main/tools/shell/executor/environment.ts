@@ -9,6 +9,7 @@
 import type { AdfWorkspace } from '../../../adf/adf-workspace'
 import type { AgentConfig } from '@shared/types/adf-v02.types'
 import { CODE_EXECUTION_DEFAULTS } from '../../../../shared/types/adf-v02.types'
+import { restrictedMethods } from '../../../../shared/utils/tool-declarations'
 import type { AdfEventDispatch } from '@shared/types/adf-event.types'
 import type {
   InboxEventData, TimerEventData, TaskCreateEventData, TaskCompleteEventData,
@@ -110,10 +111,9 @@ export class EnvironmentResolver {
   /** The rule adf.get_identity gets: enabled in code_execution, and only for
    *  authorized code when it is a restricted method. */
   private mayReadIdentity(): boolean {
-    const ce = this.getConfig().code_execution
-    if (!(ce?.get_identity ?? CODE_EXECUTION_DEFAULTS.get_identity)) return false
-    const restricted = ce?.restricted_methods ?? CODE_EXECUTION_DEFAULTS.restricted_methods ?? []
-    return this.authorized || !restricted.includes('get_identity')
+    const config = this.getConfig()
+    if (!(config.code_execution?.get_identity ?? CODE_EXECUTION_DEFAULTS.get_identity)) return false
+    return this.authorized || !restrictedMethods(config).includes('get_identity')
   }
 
   /** Whether a variable is set — distinct from empty (`${VAR-def}` semantics) */

@@ -13,6 +13,7 @@ import { scanAdfFiles } from '../utils/adf-file-scan'
 import { atomicBatchFailure, commitFileBatch, type AgentFileBatchResult } from './file-batch'
 import { readArchivedChatPage, type ArchivedChatPage } from '../adf/archived-loop-page'
 import { mcpEnvCredentialsOnly } from '../../shared/utils/mcp-config'
+import { mcpToolPrefix, restrictingMcpServer } from '../../shared/utils/tool-declarations'
 import { removeMcpServerHome } from '../services/mcp-server-home'
 import { teardownRemovedLoopsOffline } from '../adf/loop-teardown'
 import { resolveDefaultProvider } from '../adf/apply-default-provider'
@@ -700,7 +701,7 @@ export interface RuntimeAgentAdaptersDiagnostics {
 
 export interface RuntimeAgentMcpDiagnostics {
   agentId: string
-  configured: Array<{ name: string; transport?: string; command?: string; args?: string[]; toolCount: number }>
+  configured: Array<{ name: string; transport?: string; command?: string; args?: string[]; toolCount: number; restricted?: boolean }>
   states: McpServerState[]
 }
 
@@ -3876,6 +3877,7 @@ export class RuntimeService extends EventEmitter {
         command: server.command,
         args: server.args,
         toolCount: server.available_tools?.length ?? 0,
+        restricted: restrictingMcpServer(mcpToolPrefix(server.name), target.config) !== undefined,
       })),
       states: target.managed?.agent.mcpManager?.getServerStates() ?? [],
     }

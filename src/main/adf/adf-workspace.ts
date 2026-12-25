@@ -1316,6 +1316,7 @@ export class AdfWorkspace {
 
   /** Emit an umbilical event from a workspace choke point. Never throws. */
   private emitUmbilical(eventType: string, payload: Record<string, unknown>): void {
+    if (this.heldEvents) { this.heldEvents.push(() => this.emitUmbilical(eventType, payload)); return }
     try {
       // A forLoop() view stamps its loop: owner actions (clear, compact,
       // loop delete) run with no loop in the async context.
@@ -2320,6 +2321,30 @@ export class AdfWorkspace {
     }
   }
 
+  /** Events of the `atomically` call that runs, sent after its commit. */
+  private heldEvents: Array<() => void> | null = null
+
+  /**
+   * Run `fn` as ONE transaction: a throw undoes every write in it and nothing
+   * is announced. The events of its writes follow the commit; a listener that
+   * throws then is logged and does not undo it. `fn` must be synchronous.
+   */
+  atomically<T>(fn: () => T): T {
+    if (this.heldEvents) return fn()
+    const events: Array<() => void> = []
+    this.heldEvents = events
+    let result: T
+    try {
+      result = this.db.immediateTransaction(fn)
+    } finally {
+      this.heldEvents = null
+    }
+    for (const emit of events) {
+      try { emit() } catch (err) { console.error('[AdfWorkspace] a change listener failed after the commit', err) }
+    }
+    return result
+  }
+
   /** File metadata for a change event — skipped entirely when no sink is registered. */
   private fileChangeMeta(path: string): WorkspaceFileChange['metadata'] {
     return this.onFileChangeCallback ? this.getFileMeta(path) : null
@@ -2504,6 +2529,7 @@ export class AdfWorkspace {
   }
 
   private emitDataChange(scope: WorkspaceDataScope): void {
+    if (this.heldEvents) { this.heldEvents.push(() => this.emitDataChange(scope)); return }
     try {
       this.onDataChangeCallback?.(scope)
     } catch { /* notification is best-effort — never fail the write */ }
@@ -2553,6 +2579,7 @@ export class AdfWorkspace {
     previousContent: Buffer | undefined,
     metadata: WorkspaceFileChange['metadata'],
   ): void {
+    if (this.heldEvents) { this.heldEvents.push(() => this.emitFileChange(path, operation, content, previousContent, metadata)); return }
     // Loaded media for this path no longer matches the file.
     this.db.getFileRefRegistry().invalidate(path)
     // Ahead of the callback guard: skill indexing must happen for every writer
