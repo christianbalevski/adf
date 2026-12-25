@@ -19,7 +19,8 @@ export const STATUS_COLORS: Record<string, string> = {
   stopped: 'bg-neutral-400',
   installing: 'bg-blue-500 animate-pulse',
   needs_sign_in: 'bg-amber-500',
-  needs_compute: 'bg-amber-500'
+  needs_compute: 'bg-amber-500',
+  needs_approval: 'bg-amber-500'
 }
 
 export const STATUS_LABELS: Record<string, string> = {
@@ -29,7 +30,8 @@ export const STATUS_LABELS: Record<string, string> = {
   stopped: 'Stopped',
   installing: 'Installing...',
   needs_sign_in: 'Sign in needed',
-  needs_compute: 'Compute unavailable'
+  needs_compute: 'Compute unavailable',
+  needs_approval: 'Not allowed'
 }
 
 /**

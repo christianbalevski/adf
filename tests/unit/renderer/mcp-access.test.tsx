@@ -1,0 +1,73 @@
+/** Allowing an agent to use an MCP server of the settings, in Studio. */
+import React from 'react'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { AgentMcpAccess } from '../../../src/renderer/components/mcp/McpAccess'
+import type { McpAccessRow } from '../../../src/shared/types/mcp-access.types'
+import { ELEMENT_METHODS, mount, type HostNode, type Mounted } from './support/host-render'
+
+;(globalThis as { React?: typeof React }).React = React
+
+const settle = async () => { for (let i = 0; i < 20; i++) await Promise.resolve(); await new Promise(resolve => setTimeout(resolve, 0)) }
+const row: McpAccessRow = {
+  agentId: 'id-1', agentName: 'agent', filePath: '/a/agent.adf', server: 'tracker', state: 'off', needed: true, hasVariables: true,
+  details: [{ label: 'Server', value: 'tracker' }, { label: 'The agent sets', value: 'TRACKER_API_URL=https://a.example' }], revision: 'rev-1',
+}
+let mounted: Mounted | undefined
+const element = ELEMENT_METHODS as unknown as Record<string, unknown>
+beforeEach(() => {
+  vi.stubGlobal('document', { hidden: false, activeElement: null, body: {}, addEventListener: () => {}, removeEventListener: () => {} })
+  vi.stubGlobal('window', { innerHeight: 800, innerWidth: 1200, addEventListener() {}, removeEventListener() {} })
+  for (const name of ['Element', 'HTMLElement', 'Node']) vi.stubGlobal(name, class {})
+  Object.assign(element, { clientHeight: 500, scrollTop: 0, scrollHeight: 400 })
+})
+afterEach(() => { mounted?.unmount(); mounted = undefined; for (const k of ['clientHeight', 'scrollTop', 'scrollHeight']) delete element[k]; vi.unstubAllGlobals() })
+
+const textOf = (n: HostNode): string => (n.type === '#text' ? n.text ?? '' : n.children.map(textOf).join(''))
+const button = (label: string) => mounted!.find(n => n.type === 'button' && textOf(n) === label)[0]
+const press = async (label: string) => { (button(label).props.onClick as () => void)(); await settle() }
+const api = (first: McpAccessRow, error?: string) => {
+  let now = first
+  return {
+    listMcpAccess: vi.fn(async () => ({ servers: [now], unchecked: [] })),
+    setMcpAccess: vi.fn(async (change: { allowed: boolean }) => {
+      if (error) return { success: false, error }
+      now = { ...now, state: change.allowed ? 'allowed' : 'off' }
+      return { success: true }
+    }),
+  }
+}
+const show = async (runtime: ReturnType<typeof api>) => {
+  mounted = mount(<AgentMcpAccess server="tracker" filePath="/a/agent.adf" api={runtime as never} />)
+  await settle()
+}
+
+it('shows the variables, asks, allows the revision shown, and revokes', async () => {
+  const runtime = api(row)
+  await show(runtime)
+  expect(mounted!.text()).toContain('TRACKER_API_URL=https://a.example')
+  expect(mounted!.text()).toContain('Off until you allow it.')
+  await press('Allow…')
+  expect(runtime.setMcpAccess).not.toHaveBeenCalled()
+  expect(mounted!.text()).toContain('Allow this agent to use your MCP server')
+  await press('Allow')
+  expect(runtime.setMcpAccess).toHaveBeenCalledWith({ agentId: 'id-1', filePath: '/a/agent.adf', server: 'tracker', allowed: true, revision: 'rev-1' })
+  await press('Revoke')
+  expect(runtime.setMcpAccess).toHaveBeenLastCalledWith({ agentId: 'id-1', filePath: '/a/agent.adf', server: 'tracker', allowed: false })
+  expect(mounted!.errors).toEqual([])
+})
+
+it('Cancel allows nothing, and a refusal is shown', async () => {
+  const runtime = api(row, 'This changed since it was shown.')
+  await show(runtime)
+  await press('Allow…')
+  await press('Cancel')
+  expect(runtime.setMcpAccess).not.toHaveBeenCalled()
+  await press('Allow…')
+  await press('Allow')
+  expect(mounted!.text()).toContain('This changed since it was shown.')
+})
+
+it('shows nothing for a server that needs no approval', async () => {
+  await show(api({ ...row, needed: false }))
+  expect(mounted!.text()).toBe('')
+})

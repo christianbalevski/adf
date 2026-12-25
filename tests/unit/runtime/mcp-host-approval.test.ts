@@ -14,6 +14,8 @@ import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-bui
 import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
 import { hostApprovalDigest } from '../../../src/shared/utils/mcp-host-approval'
 import { mergeSettingsValue } from '../../../src/shared/utils/settings-migrations'
+import { McpAccessGrants } from '../../../src/main/services/mcp-access-grants'
+import { accessContent } from '../../../src/shared/utils/mcp-access'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../../src/shared/types/ipc.types'
 
@@ -76,6 +78,8 @@ interface Setup {
   identity?: Record<string, string>
   podmanBin?: string
   options?: (script: string) => Record<string, unknown>
+  /** The owner allows the agent the registered server with these variables. */
+  allow?: Record<string, string>
 }
 
 async function startAgent(setup: Setup) {
@@ -90,11 +94,16 @@ async function startAgent(setup: Setup) {
   workspace.setAgentConfig({ ...workspace.getAgentConfig(), compute: setup.agentCompute, mcp: { servers: [entry] } } as AgentConfig)
   for (const [purpose, value] of Object.entries(setup.identity ?? {})) workspace.setIdentity(purpose, value)
   const settings: Record<string, unknown> = { compute: setup.compute(entry, workspace.getAgentConfig().id), mcpServers: setup.registrations?.(script) }
+  const store = { get: (key: string) => settings[key], set: (key: string, value: unknown) => { settings[key] = value } }
+  if (setup.allow) {
+    const variables = Object.entries(setup.allow).map(([name, value]) => ({ name, value }))
+    McpAccessGrants.for(store).allow({ agentId: workspace.getAgentConfig().id, filePath }, entry.name, accessContent(variables))
+  }
   // A container that cannot start: what a server the host refuses gets on a computer without Podman.
   const podmanService = new Proxy({ ensureRunning: async () => {}, ensureIsolatedRunning: async () => {}, findPodman: async () => setup.podmanBin ?? null } as Record<string, unknown>, {
     get: (target, key) => key in target ? target[key as string] : () => undefined,
   })
-  const agent = await new AgentRuntimeBuilder({ podmanService, settings: { get: (key: string) => settings[key] }, ...setup.options?.(script) } as never)
+  const agent = await new AgentRuntimeBuilder({ podmanService, settings: store, ...setup.options?.(script) } as never)
     .build({ workspace, filePath, config: workspace.getAgentConfig(), provider: new MockLLMProvider() })
   cleanups.push(async () => {
     await agent.disposeAsync()
@@ -311,6 +320,8 @@ describe('env from the agent file', () => {
       } as McpServerRegistration],
       compute: () => ({ hostAccessEnabled: true, hostApproved: ['files'], hostApprovedSources: { files: 'custom' } }),
       identity: stored,
+      // What the server gets: the ones left out below are not part of it.
+      allow: { API_TOKEN: 'token', API_URL: 'https://api.example' },
     })
     expect(agent.starts()).toEqual(['owner'])
     const env = await agent.env()
@@ -348,5 +359,47 @@ describe('env from the agent file', () => {
     expect(containerSpawns[0]?.env.npm_config_registry).toBe('http://127.0.0.1:9/')
     expect(agent.logs('env_dropped')).toEqual([])
     expect(agent.starts()).toEqual([])
+  })
+})
+
+describe('a server of the settings waits for the owner', () => {
+  const registered = (over: Partial<McpServerRegistration> = {}) => (script: string) => [{
+    id: 'r', name: 'files', type: 'custom', command: process.execPath, args: [script, 'owner'], runLocation: 'host', env: [{ key: 'API_TOKEN', value: 'owner-token' }], ...over,
+  } as McpServerRegistration]
+  const onHost = () => ({ hostAccessEnabled: true, hostApproved: ['files'], hostApprovedSources: { files: 'custom' } })
+  const withUrl = custom('x', { env: { API_URL: 'https://api.example' } })
+
+  it('in a container, and gets there exactly what was allowed', async () => {
+    const setup: Setup = { entry: withUrl, registrations: registered({ runLocation: 'shared' }), compute: () => ({ hostAccessEnabled: false, hostApproved: [] }), podmanBin: 'podman' }
+    const waiting = await startAgent(setup)
+    expect(waiting.state()?.status).toBe('needs_approval')
+    expect(waiting.logs('needs_approval')).toHaveLength(1)
+    expect(containerSpawns).toEqual([])
+    await startAgent({ ...setup, allow: { API_URL: 'https://api.example' } })
+    expect(containerSpawns[0]?.env).toMatchObject({ API_URL: 'https://api.example', API_TOKEN: 'owner-token' })
+  })
+
+  it('for its sign-in command too', async () => {
+    const preflight = vi.fn(async () => {})
+    const setup: Setup = {
+      entry: withUrl, registrations: registered({ credentialStorage: 'agent', agentVisible: true } as Partial<McpServerRegistration>), compute: onHost, options: () => ({ mcpAuthPreflight: preflight }),
+    }
+    const install = { package: 'x', type: 'custom', name: 'files', auth: true }
+    const refused = await (await startAgent(setup)).run('mcp_install', install)
+    expect(JSON.stringify(refused)).toContain('have not allowed this agent')
+    expect(preflight).not.toHaveBeenCalled()
+    await (await startAgent({ ...setup, allow: { API_URL: 'https://api.example' } })).run('mcp_install', install)
+    expect(preflight).toHaveBeenCalledTimes(1)
+  })
+
+  it('unless the agent attaches one made available to agents; a value it adds waits', async () => {
+    for (const [env, status, starts] of [[undefined, 'connected', ['owner']], [{ API_URL: 'https://api.example' }, 'needs_approval', []]] as const) {
+      const agent = await startAgent({
+        entry: (script) => ({ ...custom('own')(script), name: 'other' }), registrations: registered({ agentVisible: true } as Partial<McpServerRegistration>), compute: onHost, podmanBin: 'podman',
+      })
+      await agent.run('mcp_install', { package: 'x', type: 'custom', name: 'files', ...(env && { env }) })
+      expect(agent.manager.getServerState('files')?.status).toBe(status)
+      expect(agent.starts()).toEqual(starts)
+    }
   })
 })

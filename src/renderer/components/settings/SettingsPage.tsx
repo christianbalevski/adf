@@ -1,6 +1,7 @@
 import { ComputeDefaults } from './ComputeDefaults'
 import { ComputeFleet } from './ComputeFleet'
 import { HostBindingsSettings } from '../common/HostBindings'
+import { McpAccessSettings } from '../mcp/McpAccess'
 import { environmentRows, type Environment } from '../../../shared/utils/compute-inventory'
 import { POLICY_DEFAULTS } from '../../../shared/utils/compute-policy'
 import type { ComputeInventory, ComputePolicy } from '../../../shared/types/compute.types'
@@ -2000,6 +2001,7 @@ function SettingsPageBody({ runtimeId, onPick, activeTab, setActiveTab, settings
               onAcceptMcpOnHost={acceptMcpOnHostNow}
             />
           )}
+          {activeTab === 'mcps' && <McpAccessSettings />}
 
           {/* Skills tab */}
           {activeTab === 'skills' && <SkillsTab />}

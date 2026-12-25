@@ -42,12 +42,13 @@ import type { AdapterInstanceConfig } from '../../shared/types/channel-adapter.t
 import type { ProviderConfig } from '../../shared/types/ipc.types'
 import { FileOpError, type AgentFileOps } from './file-ops'
 import type { TrackedDirsSettings } from './tracked-dirs'
+import { withOwnerChange, type OwnerChange } from './mcp-access-owner'
 
 export type PathAgentRuntime = Pick<RuntimeService,
   | 'setAgentProviderCredential' | 'getAgentProviderCredentials' | 'attachAgentProvider' | 'detachAgentProvider'
   | 'setAgentMcpCredential' | 'getAgentMcpCredentials' | 'attachAgentMcpServer' | 'detachAgentMcpServer'
   | 'setAgentAdapterCredential' | 'getAgentAdapterCredentials' | 'attachAgentAdapter' | 'detachAgentAdapter' | 'getAgentConfig' | 'setAgentConfig'>
-  & Partial<Pick<RuntimeService, 'waitForLoad'>>
+  & Partial<Pick<RuntimeService, 'waitForLoad' | 'getAgentWorkspaceByPath'>>
 
 /** How long a path-addressed write waits for a load of its file in flight. */
 export const LOAD_WAIT_MS = 30_000
@@ -117,6 +118,12 @@ function describeRow(row: IdentityRowPeek): RuntimeIdentityMeta {
 }
 
 /** Config and credential metadata of a closed file under one exact purpose prefix (no LIKE wildcards). */
+/** The config with the server attached; as it is when it has one by that name. */
+export function withMcpServer(config: AgentConfig, entry: McpServerConfig): AgentConfig {
+  const servers = config.mcp?.servers ?? []
+  return { ...config, mcp: { ...(config.mcp ?? {}), servers: servers.some(s => s.name === entry.name) ? servers : [...servers, entry] } }
+}
+
 function peekCredentials(filePath: string, prefix: string): { config: AgentConfig; credentials: Record<string, RuntimeIdentityMeta> } {
   return AdfDatabase.peek(filePath, db => {
     const configRow = db.prepare('SELECT config_json FROM adf_config WHERE id = 1').get() as { config_json: string } | undefined
@@ -230,6 +237,12 @@ export class PathAgentOps {
     const open = this.files.openDocumentAt(filePath)
     if (open && write) await this.files.assertNotLeasedElsewhere(filePath)
     return { filePath, loadedId: open?.agentId ?? null, running: false }
+  }
+
+  /** An owner's change of the agent's MCP servers or their stored values (withOwnerChange). */
+  private changeMcp<T>(t: Target, next: (config: AgentConfig) => OwnerChange, change: () => T | Promise<T>): Promise<T> {
+    const config = t.loadedId ? this.runtime.getAgentConfig(t.loadedId).config : peekCredentials(t.filePath, 'mcp:').config
+    return withOwnerChange({ runtime: this.runtime, settings: this.settings }, { config, filePath: t.filePath }, next(config), change)
   }
 
   /** Write to a file that is not loaded here: refused (409 agent_leased) while another runtime runs it. */
@@ -352,10 +365,13 @@ export class PathAgentOps {
     if (typeof envKey !== 'string') throw new FileOpError('envKey is required', 400, 'bad_request')
     if (typeof value !== 'string') throw new FileOpError('value is required', 400, 'bad_request')
     const replace = isRecord(body) && body.replace === true
-    if (t.loadedId) return { ...this.runtime.setAgentMcpCredential(t.loadedId, serverName, envKey, value, { replace }), filePath: t.filePath, loaded: true }
-    return this.writeClosed(t, ws => {
-      const replaced = setCredentialIn(ws, `mcp:${serverName}:${envKey}`, value, { replace })
-      return { agentId: ws.getAgentConfig().id, serverName, envKey, success: true as const, ...(replaced ? { replaced } : {}), filePath: t.filePath, loaded: false }
+    const purpose = `mcp:${serverName}:${envKey}`
+    return this.changeMcp(t, () => ({ stored: p => (p === purpose ? value : undefined) }), async () => {
+      if (t.loadedId) return { ...this.runtime.setAgentMcpCredential(t.loadedId, serverName, envKey, value, { replace }), filePath: t.filePath, loaded: true }
+      return this.writeClosed(t, ws => {
+        const replaced = setCredentialIn(ws, purpose, value, { replace })
+        return { agentId: ws.getAgentConfig().id, serverName, envKey, success: true as const, ...(replaced ? { replaced } : {}), filePath: t.filePath, loaded: false }
+      })
     })
   }
 
@@ -376,15 +392,15 @@ export class PathAgentOps {
       throw new FileOpError('server with name and transport is required', 400, 'bad_request')
     }
     const entry = server as unknown as McpServerConfig
-    if (t.loadedId) return { ...(await this.runtime.attachAgentMcpServer(t.loadedId, entry)), filePath: t.filePath, loaded: true }
-    return this.writeClosed(t, ws => {
-      const config = ws.getAgentConfig()
-      const servers = [...(config.mcp?.servers ?? [])]
-      const alreadyAttached = servers.some(s => s.name === entry.name)
-      if (!alreadyAttached) servers.push(entry)
-      const next = { ...config, mcp: { ...(config.mcp ?? {}), servers } }
-      writeConfig(ws, next)
-      return { agentId: config.id, serverName: entry.name, success: true as const, alreadyAttached, config: next, filePath: t.filePath, loaded: false }
+    return this.changeMcp(t, config => ({ config: withMcpServer(config, entry) }), async () => {
+      if (t.loadedId) return { ...(await this.runtime.attachAgentMcpServer(t.loadedId, entry)), filePath: t.filePath, loaded: true }
+      return this.writeClosed(t, ws => {
+        const config = ws.getAgentConfig()
+        const alreadyAttached = (config.mcp?.servers ?? []).some(s => s.name === entry.name)
+        const next = withMcpServer(config, entry)
+        writeConfig(ws, next)
+        return { agentId: config.id, serverName: entry.name, success: true as const, alreadyAttached, config: next, filePath: t.filePath, loaded: false }
+      })
     })
   }
 
@@ -395,18 +411,20 @@ export class PathAgentOps {
       ...config,
       mcp: { ...(config.mcp ?? {}), servers: (config.mcp?.servers ?? []).filter(s => s.name !== serverName) },
     })
-    // A loaded agent's removal also removes the server's host folder.
-    if (t.loadedId) return { ...(await this.runtime.detachAgentMcpServer(t.loadedId, serverName)), filePath: t.filePath, loaded: true }
-    const result = await this.writeClosed(t, ws => {
-      const config = ws.getAgentConfig()
-      const next = without(config)
-      writeConfig(ws, next)
-      const deletedCredentials = deleteCredentialsExact(ws, prefix)
-      return { agentId: config.id, serverName, success: true as const, deletedCredentials, config: next, filePath: t.filePath, loaded: false }
+    return this.changeMcp(t, config => ({ config: without(config) }), async () => {
+      // A loaded agent's removal also removes the server's host folder.
+      if (t.loadedId) return { ...(await this.runtime.detachAgentMcpServer(t.loadedId, serverName)), filePath: t.filePath, loaded: true }
+      const result = await this.writeClosed(t, ws => {
+        const config = ws.getAgentConfig()
+        const next = without(config)
+        writeConfig(ws, next)
+        const deletedCredentials = deleteCredentialsExact(ws, prefix)
+        return { agentId: config.id, serverName, success: true as const, deletedCredentials, config: next, filePath: t.filePath, loaded: false }
+      })
+      // The server's host folder is a runtime copy of what was just deleted.
+      removeMcpServerHome(serverName, { kind: 'agent', agentId: result.agentId })
+      return result
     })
-    // The server's host folder is a runtime copy of what was just deleted.
-    removeMcpServerHome(serverName, { kind: 'agent', agentId: result.agentId })
-    return result
   }
 
   // --- adapters ---

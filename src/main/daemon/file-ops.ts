@@ -38,6 +38,7 @@ import { AdfWorkspace } from '../adf/adf-workspace'
 import { cloneAdfFile } from '../adf/clone-fixup'
 import { isConfigReviewed, markConfigReviewed } from '../services/agent-review'
 import { HostBindingGrants } from '../services/host-binding-grants'
+import { McpAccessGrants } from '../services/mcp-access-grants'
 import { ensureWorkspaceIdentity } from '../runtime/identity-provisioner'
 import { canonicalizePath, containsPath, isSameOrSubPath } from '../utils/tracked-paths'
 import { scanAdfFiles } from '../utils/adf-file-scan'
@@ -1039,9 +1040,12 @@ export class AgentFileOps {
     return { success: true, filePath: newPath, renameDeferred: false, agentId }
   }
 
-  /** A file this module moved: the owner's host binding switches follow it, and the runtime's path indexes and lease if it holds the path (W1-A). */
+  /** A file this module moved: the owner's host binding switches and MCP server approvals follow it, and the runtime's path indexes and lease if it holds the path (W1-A). */
   private async rekey(oldPath: string, newPath: string): Promise<void> {
-    if (this.deps.settings) HostBindingGrants.for(this.deps.settings).moved(oldPath, newPath)
+    if (this.deps.settings) {
+      HostBindingGrants.for(this.deps.settings).moved(oldPath, newPath)
+      McpAccessGrants.for(this.deps.settings).moved(oldPath, newPath)
+    }
     try {
       await this.runtime.rekeyAgentPath(oldPath, newPath)
     } catch (err) {

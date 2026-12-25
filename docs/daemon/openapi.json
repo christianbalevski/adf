@@ -16391,6 +16391,152 @@
         }
       }
     },
+    "/mcp-access": {
+      "get": {
+        "tags": [
+          "Compute"
+        ],
+        "summary": "List agents that use a local MCP server of the settings",
+        "description": "Every agent (running agents, open documents and .adf files in tracked folders) that lists a local server of the runtime's `mcpServers`, with whether the owner allowed it. Remote HTTP servers are not listed. Agent files that could not be read are named in `unchecked`. `details` says what the agent gets and which variables it sets, with invisible characters written out; values whose name looks like a secret are hidden.",
+        "operationId": "listMcpAccess",
+        "parameters": [
+          {
+            "name": "agent",
+            "in": "query",
+            "required": false,
+            "description": "Only this agent: its id, name or full file path. 409 `ambiguous_agent` when more than one file answers to it; the error lists them",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Agents and servers",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "servers",
+                    "unchecked"
+                  ],
+                  "properties": {
+                    "servers": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/McpAccess"
+                      }
+                    },
+                    "unchecked": {
+                      "type": "array",
+                      "description": "Agent files that could not be read",
+                      "items": {
+                        "type": "object",
+                        "required": [
+                          "filePath",
+                          "reason"
+                        ],
+                        "properties": {
+                          "filePath": {
+                            "type": "string"
+                          },
+                          "reason": {
+                            "type": "string"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "Compute"
+        ],
+        "summary": "Allow or revoke an agent's use of an MCP server of the settings",
+        "description": "Allow: the agent may use the server with exactly the variables the list showed; it starts at once when the agent runs. `revision` must be the one the list showed, so that variables that changed since are refused with 409 `access_changed` (the answer carries the row as `server`). 409 `not_checkable`: its stored variables cannot be read now. When the variables change later, the server is off for the agent at its next connect until it is allowed again. Revoke: the server ends for this agent. The choice is saved in the runtime's settings under `mcpServerAccess`, which the settings routes neither show nor write. It applies to this agent id at this file path: a copy of the file has none.",
+        "operationId": "setMcpAccess",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/McpAccessChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The row after the change",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "server"
+                  ],
+                  "properties": {
+                    "server": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/McpAccess"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "description": "As it is now; null when the agent no longer lists the server"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "409": {
+            "$ref": "#/components/responses/Conflict"
+          },
+          "500": {
+            "$ref": "#/components/responses/ServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/Unavailable"
+          }
+        }
+      }
+    },
     "/compute/users": {
       "get": {
         "tags": [
@@ -25204,9 +25350,10 @@
               "error",
               "installing",
               "needs_sign_in",
-              "needs_compute"
+              "needs_compute",
+              "needs_approval"
             ],
-            "description": "`needs_compute`: a containerized server that can't start because the compute environment (Podman, its prerequisites or its machine) is not set up; restart it once compute is ready."
+            "description": "`needs_compute`: a containerized server that can't start because the compute environment (Podman, its prerequisites or its machine) is not set up; restart it once compute is ready. `needs_approval`: a server of the settings that the owner has not allowed for this agent (`GET /mcp-access`)."
           },
           "error": {
             "type": "string"
@@ -31368,6 +31515,109 @@
             "type": "string"
           },
           "bindingId": {
+            "type": "string"
+          },
+          "allowed": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "string",
+            "description": "Required to allow"
+          }
+        }
+      },
+      "McpAccess": {
+        "type": "object",
+        "description": "One agent that uses a local MCP server of the settings",
+        "required": [
+          "agentId",
+          "agentName",
+          "filePath",
+          "server",
+          "state",
+          "needed",
+          "hasVariables",
+          "details",
+          "revision"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "agentName": {
+            "type": "string"
+          },
+          "filePath": {
+            "type": "string"
+          },
+          "server": {
+            "type": "string",
+            "description": "The server's name"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "allowed",
+              "off",
+              "changed"
+            ],
+            "description": "`changed`: allowed once, with other variables than now"
+          },
+          "needed": {
+            "type": "boolean",
+            "description": "False: the server holds nothing of the owner and runs in a container, so it starts without being allowed"
+          },
+          "hasVariables": {
+            "type": "boolean",
+            "description": "The agent supplies variables of its own for this server"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Why it cannot be allowed now"
+          },
+          "details": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "label",
+                "value"
+              ],
+              "properties": {
+                "label": {
+                  "type": "string"
+                },
+                "value": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "revision": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Names exactly what `details` shows. Changes when that changes or the runtime restarts"
+          }
+        }
+      },
+      "McpAccessChange": {
+        "type": "object",
+        "required": [
+          "agentId",
+          "filePath",
+          "server",
+          "allowed"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "filePath": {
+            "type": "string"
+          },
+          "server": {
             "type": "string"
           },
           "allowed": {

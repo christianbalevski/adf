@@ -289,6 +289,9 @@ export const IPC = {
   // Stream bindings that run a program on the runtime's computer
   HOST_BINDINGS_LIST: 'adf:host-bindings:list',
   HOST_BINDINGS_SET: 'adf:host-bindings:set',
+  // Agents that use an MCP server of the runtime's settings
+  MCP_ACCESS_LIST: 'adf:mcp-access:list',
+  MCP_ACCESS_SET: 'adf:mcp-access:set',
 
   // Sandbox packages
   SANDBOX_CHECK_MISSING: 'adf:sandbox:check-missing',

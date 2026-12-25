@@ -28,6 +28,8 @@ import { createUmbilicalResources } from './umbilical-lifecycle'
 import { isolatedContainerName, containerWorkspacePath, containerAgentHome } from '../services/podman.service'
 import { resolveHostEnv } from '../services/host-exec.service'
 import { HostBindingGrants } from '../services/host-binding-grants'
+import { McpAccessGrants } from '../services/mcp-access-grants'
+import { accessProblem, adoptExisting, agentServerUses, NO_VARIABLES, serverUse, type AgentIdentity } from '../services/mcp-access'
 import type { WsConnectionManager } from '../services/ws-connection-manager'
 import type { PodmanService } from '../services/podman.service'
 import type { CodeSandboxService } from './code-sandbox'
@@ -312,7 +314,7 @@ export class AgentRuntimeBuilder {
     // runtime. On boot only, let network I/O overlap the rest of the fleet.
     const pending: Promise<unknown>[] | undefined = opts.autostart ? [] : undefined
     const [mcpStartup, adapterStartup] = await Promise.allSettled([
-      this.registerMcpTools(registry, workspace, config, label, adfCallHandler, () => assembled ?? null, keyRef, pending),
+      this.registerMcpTools(registry, workspace, config, label, !!filePath, adfCallHandler, () => assembled ?? null, keyRef, pending),
       this.registerChannelAdapters(workspace, config, keyRef, pending),
     ])
 
@@ -629,6 +631,7 @@ export class AgentRuntimeBuilder {
     workspace: AdfWorkspace,
     config: AgentConfig,
     filePathOrId: string,
+    hasFile: boolean,
     adfCallHandler: AdfCallHandler | null,
     getAssembled: () => AssembledAgent<'daemon'> | null,
     keyRef: DerivedKeyRef,
@@ -690,6 +693,15 @@ export class AgentRuntimeBuilder {
       envelopeLockedHint: this.credentialEnvelopeLockedHint,
     })
 
+    // The owner's approval per agent and Settings server (mcp-access-grants.ts).
+    // `accessAgent` keeps its identity: a move of the file updates its path.
+    const access = this.settings && hasFile ? McpAccessGrants.for(this.settings) : null
+    const accessAgent = { agentId: config.id, filePath: filePathOrId }
+    const identity: AgentIdentity = {
+      has: purpose => workspace.getIdentityRow(purpose) !== null,
+      read: purpose => workspace.getIdentityDecrypted(purpose, keyRef.current),
+    }
+
     // Where a server runs, for its entry as the runtime uses it (`cfg`: the
     // registration's, or a copy of the agent file's before its env is
     // resolved: the approval is for that entry).
@@ -701,6 +713,7 @@ export class AgentRuntimeBuilder {
       const envApproved = !registration && approvedExactly(cfg.name, cfg, settings, agentConfig.id)
       return {
         willContainerize,
+        onHost,
         hostDenied: hostDenialReason(cfg.name, cfg, agentConfig, settings) ?? undefined,
         byApproval: !willContainerize && needsHostApproval(cfg, agentConfig, settings),
         /** Asked again right before a host process starts: the owner may have revoked it since. */
@@ -723,6 +736,18 @@ export class AgentRuntimeBuilder {
           return safe.env
         },
       }
+    }
+
+    // What the agent supplies to a server's environment: its file's `env` and
+    // its stored values. The connect and the sign-in both take it from here, so
+    // what the owner allowed is what the server gets. `problem`: not allowed.
+    const agentEnvironment = (cfg: McpServerConfig, registration: McpServerRegistration | undefined, placement: ReturnType<typeof placeServer>) => {
+      const file = placement.agentEnv(cfg.env ?? {}, true)
+      const stored = placement.agentEnv(resolveMcpEnvVars(cfg, identity.read), false)
+      const problem = registration && cfg.transport !== 'http'
+        ? accessProblem(serverUse(cfg, registration, placement.onHost, file, stored, identity), access, accessAgent)
+        : null
+      return { file, stored, problem }
     }
 
     // Connect ONE already-configured server, sync its discovered tools, persist,
@@ -797,7 +822,17 @@ export class AgentRuntimeBuilder {
       const placement = placeServer(structuredClone(connCfg), registration, freshConfig)
       const { willContainerize } = placement
       manager.setHostDenied(serverName, connCfg.transport !== 'http' && placement.hostDenied || null)
-      if (connCfg.env) connCfg.env = placement.agentEnv(connCfg.env, true)
+      const { file: fileEnv, stored: resolvedEnv, problem: notAllowed } = agentEnvironment(connCfg, registration, placement)
+      if (notAllowed) {
+        // Also ends one that still runs with what was allowed before.
+        await manager.disconnect(serverName)
+        if (signal.aborted) return stopped
+        manager.markFailed(serverCfg, notAllowed, 'needs_approval')
+        console.warn(`[AgentRuntimeBuilder][MCP] ${notAllowed}`)
+        try { workspace.insertLog('warn', 'mcp', 'needs_approval', serverName, notAllowed) } catch { /* non-fatal */ }
+        return { toolsDiscovered: 0, error: notAllowed }
+      }
+      if (connCfg.env) connCfg.env = fileEnv
       // Whose credentials it uses decides where they live (mcp-server-home.ts).
       const { owner, files: credFiles } = mcpServerCredentials(connCfg, registration, freshConfig.id, agentCredentialStore())
 
@@ -805,7 +840,6 @@ export class AgentRuntimeBuilder {
       const appEnvKeys = Object.keys(appEnv)
       if (appEnvKeys.length) connCfg.env = { ...connCfg.env, ...appEnv }
 
-      const resolvedEnv = placement.agentEnv(resolveMcpEnvVars(connCfg, key => workspace.getIdentityDecrypted(key, keyRef.current)), false)
       const agentEnvKeys = Object.keys(resolvedEnv)
       if (agentEnvKeys.length) {
         connCfg.env = { ...connCfg.env, ...resolvedEnv }
@@ -1058,6 +1092,21 @@ export class AgentRuntimeBuilder {
 
     const connectCurrent = (serverName: string, reason: string, opts: McpConnectOpts): Promise<McpConnectOutcome> =>
       signal.aborted ? Promise.resolve(stopped) : connectOneServer(workspace.getAgentConfig(), serverName, reason, opts)
+    // The owner allowed or revoked a server for this agent: it starts or ends now.
+    const detachAccess = access?.attach(accessAgent, {
+      changed: (serverName, allowed) => {
+        const entry = workspace.getAgentConfig().mcp?.servers?.find(s => s.name === serverName)
+        if (signal.aborted || !entry) return
+        const failed = (err: unknown): void => {
+          const message = err instanceof Error ? err.message : String(err)
+          console.error(`[AgentRuntimeBuilder][MCP] "${serverName}" after the owner's change:`, message)
+          if (!(err instanceof ComputeUnavailableError)) manager.markFailed(entry, message)
+        }
+        if (!allowed) cancelConnects(serverName)
+        // Revoked: the connect finds that out, ends the server and says why.
+        connectCurrent(serverName, allowed ? 'Allowed by the owner' : 'Revoked by the owner', { interactive: false }).catch(failed)
+      },
+    })
     const runtime: McpRuntime = {
       initialConnections,
       manager,
@@ -1066,6 +1115,7 @@ export class AgentRuntimeBuilder {
       reconcile,
       cancelPending: () => {
         lifecycle.abort()
+        detachAccess?.()
         for (const pending of initialConnections.values()) pending.abort()
         initialConnections.clear()
         for (const controller of signIns) controller.abort()
@@ -1124,9 +1174,10 @@ export class AgentRuntimeBuilder {
         if (placement.byApproval && installOptions.authArgs?.length && JSON.stringify(installOptions.authArgs) !== JSON.stringify(authReg?.authArgs)) {
           throw new Error(`"${serverName}" runs on the host by your principal's approval, which does not cover these sign-in arguments. Ask your principal to set them on the server in ADF Studio → Settings → MCP servers.`)
         }
-        const cfg = { ...pinned, env: { ...placement.agentEnv(pinned.env ?? {}, true), ...registrationAppEnv(authReg) } }
+        const { file: fileEnv, stored: resolvedEnv, problem: notAllowed } = agentEnvironment(pinned, authReg, placement)
+        if (notAllowed) throw new Error(notAllowed)
+        const cfg = { ...pinned, env: { ...fileEnv, ...registrationAppEnv(authReg) } }
         const authCfg = { ...cfg }
-        const resolvedEnv = placement.agentEnv(resolveMcpEnvVars(cfg, key => workspace.getIdentityDecrypted(key, keyRef.current)), false)
         let uvBinPath: string | undefined
         if (!(willContainerize && this.podmanService) && (cfg.pypi_package || cfg.command === 'uvx')) {
           try { uvBinPath = await this.uvManager?.ensureUv() } catch { /* uv not available */ }
@@ -1181,7 +1232,10 @@ export class AgentRuntimeBuilder {
         if (credTarget && credCapture) await writeBackCredentialFiles(credCapture, cfg, credTarget, new Date().toISOString(), (m) => { console.log(m); try { workspace.insertLog('info', 'mcp', 'credential_writeback', cfg.name, m.slice(0, 500)) } catch { /* non-fatal */ } })
       }
       return connectOneServer(freshConfig, serverName, 'Hot-load', { interactive: true })
-    }, () => this.getMcpRegistrations()))
+    }, () => this.getMcpRegistrations(), (serverName) => {
+      // The owner made the server available to agents. Variables the agent adds still wait.
+      access?.allow(accessAgent, serverName, NO_VARIABLES, { tell: false })
+    }))
     registry.register(new McpRestartTool(async (serverName) => {
       return connectCurrent(serverName, 'Agent reconnect', { interactive: true })
     }))
@@ -1192,6 +1246,7 @@ export class AgentRuntimeBuilder {
     }))
 
     if (!config.mcp?.servers?.length) return runtime
+    if (access) adoptExisting(access, accessAgent, () => agentServerUses(config, this.getMcpRegistrations(), this.settings?.get('compute'), identity))
 
     try {
       const registrations = new Map(this.getMcpRegistrations().map(r => [r.name, r]))

@@ -105,6 +105,7 @@ export const BACKEND_SETTINGS_KEYS = [
   'maxDirectoryScanDepth',
   'reviewedAgents',
   'hostStreamBindings',
+  'mcpServerAccess',
   // Mesh and discovery
   'meshEnabled',
   'meshLan',

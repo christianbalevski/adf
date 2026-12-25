@@ -227,7 +227,7 @@ export function resolveMcpSpawnConfig(
  * Collect the set of env keys this server expects to source from the agent's
  * identity keystore. Merges env_schema (scope='agent') with legacy env_keys.
  */
-function agentScopedEnvKeys(serverCfg: McpServerConfig): string[] {
+export function agentScopedEnvKeys(serverCfg: McpServerConfig): string[] {
   const keys = new Set<string>()
   if (serverCfg.env_schema?.length) {
     for (const entry of serverCfg.env_schema) {

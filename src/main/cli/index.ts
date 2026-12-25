@@ -8,6 +8,7 @@ import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
 import { computeJson, formatCompute, runCompute } from './compute'
 import { runHostBindings } from './host-bindings'
+import { runMcpAccess } from './mcp-access'
 import { withoutSecretEnv } from '../../shared/utils/host-stream-bindings'
 import { writeOut } from '../../shared/utils/review-text'
 import { printable } from '../services/peer-text'
@@ -280,6 +281,13 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
       }
       case 'host-bindings': {
         const result = await runHostBindings(args, (method, path, body) => requestJson(io, options, path, {
+          method, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
+        }), undefined, process.stdout.columns)
+        io.stdout((options.json ? JSON.stringify(result.data, null, 2) : result.text) + '\n')
+        return result.unconfirmed ? 1 : 0
+      }
+      case 'mcp-access': {
+        const result = await runMcpAccess(args, (method, path, body) => requestJson(io, options, path, {
           method, ...(body !== undefined && { body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' } }),
         }), undefined, process.stdout.columns)
         io.stdout((options.json ? JSON.stringify(result.data, null, 2) : result.text) + '\n')
@@ -1745,6 +1753,9 @@ Commands:
                                   List stream bindings that run a program on this computer
   host-bindings on|off <agent> <binding> [<revision> --yes]
                                   Allow or stop one; on shows it first, with the command that allows it
+  mcp-access [agent]             List agents that use an MCP server of your settings
+  mcp-access allow|revoke <agent> <server> [<revision> --yes]
+                                  Allow or end it; allow shows it first, with the command that allows it
   network                        Show mesh and WebSocket diagnostics
   network mesh [enable|disable]  Control daemon mesh registration
   network server [start|stop|restart]

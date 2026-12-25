@@ -14,6 +14,7 @@ import type { TrackedDirEntry } from '../../../shared/types/ipc.types'
 import { formatTokenCount as formatTokens } from '../../utils/token-estimate'
 import type { DashboardData } from './useDashboardData'
 import { HostBindingsWaiting } from '../common/HostBindings'
+import { McpAccessWaiting } from '../mcp/McpAccess'
 
 function trackedFilePaths(filesByDir: Record<string, TrackedDirEntry[]>): Set<string> {
   const out = new Set<string>()
@@ -146,6 +147,7 @@ export function HomeStatusLine({ data }: { data: DashboardData }) {
           </>
         )}
         <HostBindingsWaiting onOpen={() => openSettingsAt('compute')} />
+        <McpAccessWaiting onOpen={() => openSettingsAt('mcps')} />
         <span className="flex-1" />
         <button
           type="button"

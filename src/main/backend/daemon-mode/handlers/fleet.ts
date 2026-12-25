@@ -1,6 +1,7 @@
 import type { DaemonHandlerTable } from '../context'
 import { COMPUTE_HANDLERS } from './compute'
 import { HOST_BINDING_HANDLERS } from './host-bindings'
+import { MCP_ACCESS_HANDLERS } from './mcp-access'
 import { MESH_HANDLERS } from './mesh'
 import { USAGE_HANDLERS } from './usage'
 
@@ -13,4 +14,5 @@ export const FLEET_HANDLERS: DaemonHandlerTable = {
   ...USAGE_HANDLERS,
   ...COMPUTE_HANDLERS,
   ...HOST_BINDING_HANDLERS,
+  ...MCP_ACCESS_HANDLERS,
 }

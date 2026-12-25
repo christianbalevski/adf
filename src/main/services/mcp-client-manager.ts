@@ -871,7 +871,7 @@ export class McpClientManager extends EventEmitter {
    * `needs_compute` marks a failure because the compute environment is
    * missing (ComputeUnavailableError), which Studio offers to fix.
    */
-  markFailed(config: McpServerConfig, message: string, status: 'error' | 'needs_compute' = 'error'): void {
+  markFailed(config: McpServerConfig, message: string, status: 'error' | 'needs_compute' | 'needs_approval' = 'error'): void {
     let managed = this.servers.get(config.name)
     if (managed?.status === 'connected' || managed?.status === 'connecting') return
     if (!managed) {

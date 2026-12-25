@@ -40,6 +40,8 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 | `adf compute [help]` | Environments, agents, file copies, targets, tools, policy and lifecycle |
 | `adf host-bindings [agent] [--show-env]` | List stream bindings that run a program on this computer |
 | `adf host-bindings on\|off <agent> <binding> [<revision> --yes]` | Allow or stop one; on shows it first, with the command that allows it |
+| `adf mcp-access [agent]` | List agents that use an MCP server of your settings |
+| `adf mcp-access allow\|revoke <agent> <server> [<revision> --yes]` | Allow or end it; allow shows it first, with the command that allows it |
 | `adf network` | Show mesh and WebSocket diagnostics |
 | `adf network mesh [enable\|disable]` | Control daemon mesh registration |
 | `adf network server [start\|stop\|restart]` | Control the mesh HTTP server |
@@ -344,6 +346,7 @@ The selected agent’s registered lambda commands also appear in completion, hel
 | `/network` |  | Mesh, LAN and WebSocket status; mesh and server on/off (Runtime › Network) |
 | `/compute [help\|list\|agents\|status\|show\|cp\|agent\|workdir\|tools\|desktop\|settings\|approve\|targets\|add\|edit\|test\|forget\|setup\|start\|stop\|restart\|rebuild\|remove]` |  | Compute environments and agent access (Runtime › Compute) |
 | `/host-bindings [agent] [--show-env] \| on\|off <agent> <binding>` |  | Stream bindings that run a program on the runtime’s computer: list them, switch one on or off (Runtime › Compute) |
+| `/mcp-access [agent \| allow\|revoke <agent> <server>]` |  | Agents that use an MCP server of your settings: list them, allow or revoke one (Runtime › Compute) |
 | `/settings` |  | Daemon settings (secrets redacted) (Runtime › Settings) |
 | `/events [type-filter…] [--agent] [--loop] [--all]` |  | Every agent’s live umbilical events (tail -f), e.g. /events tool. -turn.delta --agent (Runtime › Events) |
 

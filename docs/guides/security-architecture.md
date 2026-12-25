@@ -175,6 +175,8 @@ Contrast this with the agent's own **capability toggles** — `code_execution.*`
 
 A stream binding that runs a program on the owner's computer is not decided by the agent file at all. `stream_bind.host_process_bind` only says that the agent wants it. The owner allows each declared binding in the runtime's settings, or approves each `stream_bind` call, and authorized code is no exception. See [Host bindings](tools.md#host-bindings).
 
+A local MCP server of the owner's settings is not given to an agent because its file lists it. The owner allows it per agent, together with the variables the agent supplies. See [Allowing an agent to use a Settings server](mcp-integration.md#allowing-an-agent-to-use-a-settings-server).
+
 Additionally, these tools are **excluded from code execution** entirely:
 - `say` — prevents code from monopolizing chat output
 - `ask` — prevents code from bypassing human-in-the-loop

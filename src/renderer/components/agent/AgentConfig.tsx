@@ -3,6 +3,7 @@ import { AgentComputeEnvironments } from './AgentComputeEnvironments'
 import { requestSettingsRuntime } from '../../stores/settings-runtime.store'
 import { AgentCommandsSection } from './AgentCommandsSection'
 import { HostBindingToggle } from '../common/HostBindings'
+import { AgentMcpAccess } from '../mcp/McpAccess'
 import { AGENT_COMMANDS_SECTION_LOCK, agentCommandsSaveError } from './agent-commands-config'
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef, createContext, useContext } from 'react'
 import { shallow } from 'zustand/shallow'
@@ -3206,6 +3207,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                           <button type="button" className="underline font-medium" onClick={() => openComputeSetup(filePath, [srv.name])}>Set up</button>
                         </p>
                       )}
+                      {!template && registeredNames.has(srv.name) && <AgentMcpAccess server={srv.name} filePath={filePath} api={openApi()} />}
                       {mcpLogsFor === srv.name && (
                         <McpServerLogs serverName={srv.name} logs={mcpLogs} onClose={() => setMcpLogsFor(null)} />
                       )}

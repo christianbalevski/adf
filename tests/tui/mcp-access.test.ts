@@ -1,0 +1,32 @@
+/** /mcp-access in the terminal app: the CLI's runner over the TUI's client. */
+import { expect, it, vi } from 'vitest'
+import { runtimeCommands } from '../../src/main/tui/views/runtime/commands'
+import { readRuntimeState } from '../../src/main/tui/views/runtime/state'
+import type { TuiState } from '../../src/main/tui/state/types'
+import type { McpAccessRow } from '../../src/shared/types/mcp-access.types'
+
+it('lists, shows before it allows, allows by revision and revokes', async () => {
+  const row: McpAccessRow = {
+    agentId: 'id-1', agentName: 'agent', filePath: '/a/agent.adf', server: 'tracker', state: 'off', needed: true, hasVariables: true,
+    details: [{ label: 'Server', value: 'tracker' }, { label: 'The agent sets', value: 'TRACKER_API_URL=https://a.example' }], revision: 'abc123',
+  }
+  let state: McpAccessRow['state'] = 'off'
+  const tui = { viewState: {} } as TuiState
+  const request = vi.fn(async (method: string, _path: string, opts: { body?: { allowed: boolean } }) => {
+    if (method === 'PUT') { state = opts.body!.allowed ? 'allowed' : 'off'; return { server: { ...row, state } } }
+    return { servers: [{ ...row, state }], unchecked: [] }
+  })
+  const actions = { setView: () => {}, setViewState: (view: string, value: unknown) => { tui.viewState = { ...tui.viewState, [view]: value } } }
+  const command = runtimeCommands.commands!.find(c => c.name === 'mcp-access')!
+  const run = async (...args: string[]) => {
+    await command.run({ args, actions, client: { request }, state: () => tui } as never)
+    return readRuntimeState(tui).computeOutput ?? ''
+  }
+  expect(await run('my agent')).toContain('TRACKER_API_URL=https://a.example')
+  expect(request).toHaveBeenLastCalledWith('GET', '/mcp-access', { body: undefined, query: { agent: 'my agent' } })
+  expect(await run('allow', 'agent', 'tracker')).toMatch(/\/mcp-access allow abc123 --yes$/)
+  expect(request.mock.calls.some(([method]) => method === 'PUT')).toBe(false)
+  expect(await run('allow', 'abc123', '--yes')).toContain('Allowed: yes')
+  expect(request).toHaveBeenLastCalledWith('PUT', '/mcp-access', { body: { agentId: 'id-1', filePath: '/a/agent.adf', server: 'tracker', allowed: true, revision: 'abc123' }, query: {} })
+  expect(await run('revoke', 'agent', 'tracker')).toContain('Allowed: no')
+})

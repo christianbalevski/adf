@@ -132,6 +132,25 @@ When an agent installs a server with `mcp_install`, ADF connects it immediately 
 
 This makes installation useful in the same turn without silently trusting a new capability. If discovery returns no tools, `mcp_install` reports the connection error and recent server stderr; use `mcp_restart` after correcting credentials, arguments, or runtime placement.
 
+### Allowing an agent to use a Settings server
+
+A local server registered in Settings that runs on the host, or that holds a value, argument, credential file or sign-in of yours, starts for an agent only after you allow it for that agent. What you allow is exactly what is shown: the agent, its file, the server, and each variable the agent supplies from its file or its stored credentials. Values whose name looks like a secret are hidden.
+
+You are not asked when:
+
+- you attach the server to the agent, or store a credential for it, in Studio, the CLI or the terminal app
+- the agent attaches it with `mcp_install` while it is **Available to agents**
+- the variable is a key you set to **Per-agent** on the server in Settings
+- the server is a remote HTTP server, or runs in a container and holds nothing of yours
+
+Until you allow it, that server is off for the agent with the status **Not allowed** (`needs_approval`), and the rest of the agent runs. When a variable is added, removed or changed later, the server is off at its next connect until you allow it again. A copy of an agent file, or an agent created from a template, asks on its own.
+
+- **Studio** asks when the agent is open. The agent's **MCP Servers** has the button, and **Settings → MCP servers** lists all agents. The home page says how many are not allowed.
+- **CLI:** `adf mcp-access` lists them. `adf mcp-access allow AGENT SERVER` shows one and prints the command that allows exactly that; it allows nothing itself and exits with 1. `adf mcp-access revoke AGENT SERVER` ends it.
+- **Terminal app:** `/mcp-access` with the same arguments.
+
+After an update from a version without this approval, agents you had already accepted keep the servers for which they supply no variables. The others wait in the list. In a source checkout, `npx tsx --tsconfig tsconfig.node.json scripts/mcp-access-count.ts` counts them without changing anything.
+
 ### Browser sign-in for a remote HTTP server
 
 Choose **Remote HTTP server**, enter the provider's MCP URL, and enable
@@ -566,7 +585,7 @@ MCP server configurations cannot override security-sensitive environment variabl
 
 If a server config includes blocked variables, a warning is logged identifying which variables were filtered. The server still starts with the remaining environment.
 
-A server on the **host** also doesn't get variables from the agent (its file or its stored credentials) that decide which code runs or where it is downloaded from: `PATH` and the home and config folders, `npm_config_*`, `UV_*`, `PIP_*`, `NODE_PATH` and other `NODE_*` loader settings, `PYTHONPATH`, shell settings such as `SHELLOPTS` and `PS4`, most `GIT_*`, `JAVA_*`, `DOCKER_HOST`, `KUBECONFIG`, certificate files, and similar (the list is `src/shared/utils/mcp-host-env.ts`; upper or lower case makes no difference). The agent's log names the ones left out. Ordinary names such as `GITHUB_TOKEN` or `API_URL` arrive as before. If a server needs one of these, set it on the server in **Settings → MCP servers**, or keep it in the agent's own server entry (`env`) and approve that with **Allow**, which shows its value. No such list is complete, so the approval of an agent's own server covers every value its file sets. For a server registered in Settings, the list is the only check on the variables of the agent file. Servers in a container keep their whole environment.
+A server on the **host** also doesn't get variables from the agent (its file or its stored credentials) that decide which code runs or where it is downloaded from: `PATH` and the home and config folders, `npm_config_*`, `UV_*`, `PIP_*`, `NODE_PATH` and other `NODE_*` loader settings, `PYTHONPATH`, shell settings such as `SHELLOPTS` and `PS4`, most `GIT_*`, `JAVA_*`, `DOCKER_HOST`, `KUBECONFIG`, certificate files, and similar (the list is `src/shared/utils/mcp-host-env.ts`; upper or lower case makes no difference). The agent's log names the ones left out. Ordinary names such as `GITHUB_TOKEN` or `API_URL` arrive as before. If a server needs one of these, set it on the server in **Settings → MCP servers**, or keep it in the agent's own server entry (`env`) and approve that with **Allow**, which shows its value. No such list is complete, so the approval of an agent's own server covers every value its file sets. For a server registered in Settings, you allow the variables an agent supplies, see [Allowing an agent to use a Settings server](#allowing-an-agent-to-use-a-settings-server). Servers in a container keep their whole environment.
 
 ### Input Validation
 

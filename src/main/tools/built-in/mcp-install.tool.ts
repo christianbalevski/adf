@@ -98,6 +98,8 @@ export class McpInstallTool implements Tool {
     private onServerInstalled?: (name: string, options?: { auth?: boolean; authArgs?: string[]; authPort?: number }) => Promise<McpConnectOutcome | void> | McpConnectOutcome | void,
     /** Settings registrations for attach mode; absent = attach unavailable in this runtime. */
     private getRegistrations?: () => McpServerRegistration[],
+    /** A local registration was attached: the owner had made it available to agents. */
+    private onAttached?: (name: string) => void,
   ) {}
 
   /**
@@ -439,6 +441,14 @@ export class McpInstallTool implements Tool {
     // Append to config
     config.mcp.servers.push(serverConfig)
     workspace.setAgentConfig(config)
+    if (attachReg && serverConfig.transport !== 'http') {
+      try {
+        this.onAttached?.(serverName)
+      } catch (err) {
+        // The connect below then says that the server is not allowed.
+        console.error(`[mcp_install] "${serverName}":`, err instanceof Error ? err.message : err)
+      }
+    }
 
     // Connect the server and discover tools (awaited so tools are ready when we return)
     let discoveredTools = 0

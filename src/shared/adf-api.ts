@@ -196,6 +196,12 @@ export const createAdfApi = (ipcRenderer: RuntimeIpc, platform: AdfApiPlatform):
   setHostBinding: (change) =>
     ipcRenderer.invoke(IPC.HOST_BINDINGS_SET, change),
 
+  // Agents that use an MCP server of the runtime's settings
+  listMcpAccess: (args) =>
+    ipcRenderer.invoke(IPC.MCP_ACCESS_LIST, args),
+  setMcpAccess: (change) =>
+    ipcRenderer.invoke(IPC.MCP_ACCESS_SET, change),
+
   // Tracked directories
   getTrackedDirectories: () => ipcRenderer.invoke(IPC.TRACKED_DIRS_GET),
   addTrackedDirectory: () => ipcRenderer.invoke(IPC.TRACKED_DIRS_ADD),

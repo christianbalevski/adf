@@ -62,7 +62,10 @@ export function slashEnterAction(value: string, command: SlashCommand): { run: s
     return command.args?.includes('<') && !hasCommandArguments(parseSlash(value)?.rest ?? '') ? { insert: `${value} ` } : { run: value }
   }
   if (/[\\/]$/.test(value)) return { insert: value }
-  const required = command.args?.match(/<[^>]+>/g)?.length ?? 0
+  // What stands in [brackets] is optional, `<args>` in it too.
+  let usage = command.args ?? ''
+  for (let inner = ''; inner !== usage;) { inner = usage; usage = usage.replace(/\[[^[\]]*\]/g, '') }
+  const required = usage.match(/<[^>]+>/g)?.length ?? 0
   const given = parseSlash(value)?.args.length ?? 0
   return given >= required ? { run: value } : { insert: `${value} ` }
 }
