@@ -449,7 +449,7 @@ Like built-in tools, each MCP tool can be individually enabled or disabled in th
 
 Each MCP server header also provides bulk controls for all of its discovered tools:
 
-- Shield: add or remove the HIL gate.
+- Shield: add or remove the HIL gate. Off also lifts it from the server itself (see [Tools](tools.md#mcp-servers)).
 - Eye: show or hide all enabled tools from the model.
 - Checkbox: enable or disable all tools.
 

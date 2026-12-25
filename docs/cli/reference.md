@@ -60,6 +60,7 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 | `adf answer <agent> <requestId> [--loop <name>] --answers '<json>'` | Answer an ask form: a JSON array with one entry per question, in order: text or an option label, an array of labels for a multi-pick question, or null to skip |
 | `adf identities <agent>` | List identity metadata without secret values |
 | `adf mcp [agent]` | Show daemon MCP registrations or agent MCP state |
+| `adf mcp <agent> approval <server> on\|off` | Whether an MCP server needs approval as a whole: each call of its tools then waits for you, whatever the tool's own setting is |
 | `adf adapters [agent]` | Show daemon adapter registrations or agent adapter state |
 | `adf events [agent]` | Follow daemon SSE events |
 | `adf chat <agent> [--loop <name>] [--attach <file>]... <message>` | Send chat (to main, or an inner loop) and print the accepted turn id. --attach uploads a file to the agent's loop-upload/ folder and attaches it |
@@ -731,6 +732,7 @@ Tools dialog (/tools [filter]):
 | `Space` `Enter` | Enable / disable (on a group header: the whole group, locked tools skipped) |
 | `v` | Show / hide in the agent’s tool list (hidden tools stay callable from code) |
 | `r` | Require approval (restricted): an LLM call waits for you |
+| `s` | Require approval for the whole MCP server of the row, whatever its tools’ own setting is |
 | `l` | Lock / unlock a built-in tool for the agent (locked: enable and show are fixed until unlocked) |
 | `/` | Filter by name or description (Enter keeps it, Esc clears) |
 

@@ -20882,6 +20882,10 @@
                 },
                 "toolCount": {
                   "type": "integer"
+                },
+                "restricted": {
+                  "type": "boolean",
+                  "description": "The server needs approval as a whole: each call of its tools waits for the owner, whatever the tool's own setting is"
                 }
               }
             }
