@@ -71,7 +71,7 @@ export function BrowserViewer({ meta, reloadNonce }: Props) {
     const { containerName, hostPort, streamPath } = state
     return (
       <Suspense fallback={null}>
-        <Desktop {...{ containerName, hostPort, streamPath, reloadNonce }}onUnreachable={fetchPort} />
+        <Desktop {...{ containerName, hostPort, streamPath, reloadNonce }} onUnreachable={fetchPort} />
       </Suspense>
     )
   }
