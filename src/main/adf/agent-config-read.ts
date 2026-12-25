@@ -39,6 +39,7 @@ export function checkAgentConfig(config: unknown): asserts config is AgentConfig
     const value = (config as Partial<AgentConfig>)[field]
     if (value != null && typeof value !== 'string') throw new AgentConfigUnreadableError(`its ${field} is not text`)
   }
+  if (!Array.isArray((config as Partial<AgentConfig>).tools)) throw new AgentConfigUnreadableError('it has no list of tools')
 }
 
 /**

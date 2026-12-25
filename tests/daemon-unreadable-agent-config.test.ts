@@ -209,6 +209,7 @@ describe('a running agent whose file another program made unreadable', () => {
   const broken: Array<[string, (json: string) => string, string]> = [
     ['nested too deep', nest(300), TOO_DEEP],
     ['invalid JSON', json => json.slice(0, -1), "This agent's config can't be read: it is not valid JSON."],
+    ['no list of tools', edit(c => ({ ...c, tools: null })), "This agent's config can't be read: it has no list of tools."],
   ]
   function live() {
     const { runtime, call } = daemon()
