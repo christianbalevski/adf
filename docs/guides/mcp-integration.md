@@ -134,22 +134,26 @@ This makes installation useful in the same turn without silently trusting a new 
 
 ### Allowing an agent to use a Settings server
 
-A local server registered in Settings that runs on the host, or that holds a value, argument, credential file or sign-in of yours, starts for an agent only after you allow it for that agent. What you allow is exactly what is shown: the agent, its file, the server, and each variable the agent supplies from its file or its stored credentials. Values whose name looks like a secret are hidden.
+A local server registered in Settings that runs on the host, or that holds a value, argument, credential file or sign-in of yours, starts for an agent only after you allow it for that agent. What you allow is exactly what is shown: the agent, its file, the server, and each variable the agent supplies from its file or its stored credentials. Stored values are always hidden, and so are values in the file whose name looks like a secret.
 
 You are not asked when:
 
 - you attach the server to the agent, or store a credential for it, in Studio, the CLI or the terminal app
-- the agent attaches it with `mcp_install` while it is **Available to agents**
+- the agent attaches it with `mcp_install` while it is **Available to agents**, unless you revoked it before
 - the variable is a key you set to **Per-agent** on the server in Settings
 - the server is a remote HTTP server, or runs in a container and holds nothing of yours
 
-Until you allow it, that server is off for the agent with the status **Not allowed** (`needs_approval`), and the rest of the agent runs. When a variable is added, removed or changed later, the server is off at its next connect until you allow it again. A copy of an agent file, or an agent created from a template, asks on its own.
+Until you allow it, that server is off for the agent with the status **Waiting for approval** (`needs_approval`), and the rest of the agent runs. When a variable is added, removed or changed later, the server is off at its next connect until you allow it again. The same happens when the server in Settings is replaced by another one, moves to the host, or holds something new of yours: a value for another key, arguments, a credential file or a sign-in. A new value for the same key does not ask. A copy of an agent file, or an agent created from a template, asks on its own. When ADF deletes or replaces an agent file, what you allowed it ends. A file you replace yourself, outside ADF, with one that has the same agent id keeps it.
 
-- **Studio** asks when the agent is open. The agent's **MCP Servers** has the button, and **Settings → MCP servers** lists all agents. The home page says how many are not allowed.
+What you revoke stays revoked until you allow it, or attach the server to the agent yourself.
+
+For a server of your settings, an agent cannot choose the sign-in arguments or port: `mcp_install` uses those of the registration.
+
+- **Studio** asks when the agent is open. The agent's **MCP Servers** has the button, and **Settings → MCP servers** lists all agents. The home page says how many wait.
 - **CLI:** `adf mcp-access` lists them. `adf mcp-access allow AGENT SERVER` shows one and prints the command that allows exactly that; it allows nothing itself and exits with 1. `adf mcp-access revoke AGENT SERVER` ends it.
 - **Terminal app:** `/mcp-access` with the same arguments.
 
-After an update from a version without this approval, agents you had already accepted keep the servers for which they supply no variables. The others wait in the list. In a source checkout, `npx tsx --tsconfig tsconfig.node.json scripts/mcp-access-count.ts` counts them without changing anything.
+After an update from a version without this approval, agents you had already accepted keep the servers for which they supply no variables. The others wait in the list. This is settled once, for the agent files in tracked folders at the first start: a file found later waits. When several files have the same agent id and the review recorded no identity key for it, none of them keeps a server. In a source checkout, `npx tsx --tsconfig tsconfig.node.json scripts/mcp-access-count.ts` counts them without changing anything.
 
 ### Browser sign-in for a remote HTTP server
 

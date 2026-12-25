@@ -50,6 +50,13 @@ describe('daemon access token', () => {
     ])
   })
 
+  it('adf mcp says in full how to allow a server that waits', async () => {
+    const error = `${'x'.repeat(120)} with "adf mcp-access"`
+    const io = fakeIo(async () => jsonResponse({ configured: [], states: [{ name: 'files', status: 'needs_approval', error }] }))
+    expect(await runCli(['mcp', 'a'], io)).toBe(0)
+    expect(io.output()).toContain(error)
+  })
+
   it('adf mcp says in full why a server is not on the host', async () => {
     const hostDenied = `${'x'.repeat(120)} adf compute approve a files`
     const io = fakeIo(async () => jsonResponse({ configured: [], states: [{ name: 'files', status: 'connected', hostDenied }, { name: 'other', status: 'connected' }] }))

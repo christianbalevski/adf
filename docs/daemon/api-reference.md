@@ -37,7 +37,7 @@ The daemon is a headless ADF runtime: it loads agents from .adf files, runs them
 - [Owner identity](#tag-owner-identity) (11)
 - [Credentials](#tag-credentials) (10)
 - [Channels](#tag-channels) (5)
-- [MCP](#tag-mcp) (15)
+- [MCP](#tag-mcp) (17)
 - [Providers & sign-in](#tag-providers-sign-in) (22)
 - [Tasks & approvals](#tag-tasks-approvals) (14)
 - [Timers](#tag-timers) (4)
@@ -45,7 +45,7 @@ The daemon is a headless ADF runtime: it loads agents from .adf files, runs them
 - [Tracked folders](#tag-tracked-folders) (6)
 - [Runtime](#tag-runtime) (18)
 - [Network](#tag-network) (15)
-- [Compute](#tag-compute) (22)
+- [Compute](#tag-compute) (20)
 - [Admin](#tag-admin) (16)
 - [Settings](#tag-settings) (4)
 - [Fleet](#tag-fleet) (13)
@@ -7104,6 +7104,8 @@ MCP servers attached to an agent, their live state, and the daemon-wide registra
 | GET | [`/admin/mcp/oauth/status`](#op-getmcpoauthstatus) | App-level MCP OAuth sign-in state |
 | POST | [`/admin/mcp/oauth/signout`](#op-signoutmcpoauth) | Sign out of an MCP OAuth remote |
 | POST | [`/admin/mcp/python-runtime`](#op-ensuremcppythonruntime) | Ensure uv and Python on the daemon host |
+| GET | [`/mcp-access`](#op-listmcpaccess) | List agents that use a local MCP server of the settings |
+| PUT | [`/mcp-access`](#op-setmcpaccess) | Allow or revoke an agent's use of an MCP server of the settings |
 
 <a id="op-getagentmcp"></a>
 
@@ -7951,6 +7953,130 @@ Example 202 (`application/json`):
       "uvPath": "string",
       "error": "string"
     }
+  }
+}
+```
+
+<a id="op-listmcpaccess"></a>
+
+### GET `/mcp-access`
+
+**List agents that use a local MCP server of the settings**
+
+Every agent (running agents, open documents and .adf files in tracked folders) that lists a local server of the runtime's `mcpServers`, with whether the owner allowed it. Remote HTTP servers are not listed. Agent files that could not be read are named in `unchecked`. `details` says what the agent gets and which variables it sets, with invisible characters written out; stored values are hidden, and others whose name looks like a secret.
+
+Operation `listMcpAccess` · bearer token
+
+**Parameters**
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `agent` | query | string |  | Only this agent: its id, name or full file path. 409 `ambiguous_agent` when more than one file answers to it; the error lists them |
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | object | Agents and servers |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+| 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
+| 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "servers": [
+    {
+      "agentId": "string",
+      "agentName": "string",
+      "filePath": "string",
+      "serverName": "string",
+      "state": "not_needed",
+      "hasVariables": true,
+      "reason": "string",
+      "details": [
+        {
+          "label": "string",
+          "value": "string"
+        }
+      ],
+      "revision": "string"
+    }
+  ],
+  "unchecked": [
+    {
+      "filePath": "string",
+      "reason": "string"
+    }
+  ]
+}
+```
+
+<a id="op-setmcpaccess"></a>
+
+### PUT `/mcp-access`
+
+**Allow or revoke an agent's use of an MCP server of the settings**
+
+Allow: the agent may use the server with exactly the variables the list showed; it starts at once when the agent runs. `revision` must be the one the list showed, so that variables that changed since are refused with 409 `access_changed` (the answer carries the row as `server`). 409 `not_checkable`: its stored variables cannot be read now. When the variables change later, or the server is another one or holds more of the owner, it is off for the agent at its next connect until it is allowed again. Allowing what is allowed changes nothing. Revoke: the server ends for this agent and stays off until the owner allows it or attaches it. The choice is saved in the runtime's settings under `mcpServerAccess`, which the settings routes neither show nor write. It applies to this agent id at this file path: a copy of the file has none.
+
+Operation `setMcpAccess` · bearer token
+
+**Request body** (required): [McpAccessChange](#schema-mcpaccesschange)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `agentId` | string | yes |  |
+| `filePath` | string | yes |  |
+| `serverName` | string | yes |  |
+| `allowed` | boolean | yes |  |
+| `revision` | string |  | Required to allow |
+
+```json
+{
+  "agentId": "string",
+  "filePath": "string",
+  "serverName": "string",
+  "allowed": true,
+  "revision": "string"
+}
+```
+
+**Responses**
+
+| Status | Body | Description |
+|---|---|---|
+| 200 | object | The row after the change |
+| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
+| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
+| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+| 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
+| 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
+| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
+| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
+
+Example 200 (`application/json`):
+
+```json
+{
+  "server": {
+    "agentId": "string",
+    "agentName": "string",
+    "filePath": "string",
+    "serverName": "string",
+    "state": "not_needed",
+    "hasVariables": true,
+    "reason": "string",
+    "details": [
+      {
+        "label": "string",
+        "value": "string"
+      }
+    ],
+    "revision": "string"
   }
 }
 ```
@@ -13038,8 +13164,6 @@ The Podman compute environment and its containers.
 | POST | [`/compute/shared/stop`](#op-stopsharedcomputecontainer) | Stop the shared container |
 | GET | [`/host-bindings`](#op-listhostbindings) | List stream bindings that run a program on this computer |
 | PUT | [`/host-bindings`](#op-sethostbinding) | Allow or stop one host binding |
-| GET | [`/mcp-access`](#op-listmcpaccess) | List agents that use a local MCP server of the settings |
-| PUT | [`/mcp-access`](#op-setmcpaccess) | Allow or revoke an agent's use of an MCP server of the settings |
 | GET | [`/compute/users`](#op-getcomputeusers) | Other runtimes using containers |
 
 <a id="op-getcomputestatus"></a>
@@ -13791,132 +13915,6 @@ Example 200 (`application/json`):
       }
     ],
     "environment": [
-      {
-        "label": "string",
-        "value": "string"
-      }
-    ],
-    "revision": "string"
-  }
-}
-```
-
-<a id="op-listmcpaccess"></a>
-
-### GET `/mcp-access`
-
-**List agents that use a local MCP server of the settings**
-
-Every agent (running agents, open documents and .adf files in tracked folders) that lists a local server of the runtime's `mcpServers`, with whether the owner allowed it. Remote HTTP servers are not listed. Agent files that could not be read are named in `unchecked`. `details` says what the agent gets and which variables it sets, with invisible characters written out; values whose name looks like a secret are hidden.
-
-Operation `listMcpAccess` · bearer token
-
-**Parameters**
-
-| Name | In | Type | Required | Description |
-|---|---|---|---|---|
-| `agent` | query | string |  | Only this agent: its id, name or full file path. 409 `ambiguous_agent` when more than one file answers to it; the error lists them |
-
-**Responses**
-
-| Status | Body | Description |
-|---|---|---|
-| 200 | object | Agents and servers |
-| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
-| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
-| 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
-| 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
-| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
-
-Example 200 (`application/json`):
-
-```json
-{
-  "servers": [
-    {
-      "agentId": "string",
-      "agentName": "string",
-      "filePath": "string",
-      "server": "string",
-      "state": "allowed",
-      "needed": true,
-      "hasVariables": true,
-      "reason": "string",
-      "details": [
-        {
-          "label": "string",
-          "value": "string"
-        }
-      ],
-      "revision": "string"
-    }
-  ],
-  "unchecked": [
-    {
-      "filePath": "string",
-      "reason": "string"
-    }
-  ]
-}
-```
-
-<a id="op-setmcpaccess"></a>
-
-### PUT `/mcp-access`
-
-**Allow or revoke an agent's use of an MCP server of the settings**
-
-Allow: the agent may use the server with exactly the variables the list showed; it starts at once when the agent runs. `revision` must be the one the list showed, so that variables that changed since are refused with 409 `access_changed` (the answer carries the row as `server`). 409 `not_checkable`: its stored variables cannot be read now. When the variables change later, the server is off for the agent at its next connect until it is allowed again. Revoke: the server ends for this agent. The choice is saved in the runtime's settings under `mcpServerAccess`, which the settings routes neither show nor write. It applies to this agent id at this file path: a copy of the file has none.
-
-Operation `setMcpAccess` · bearer token
-
-**Request body** (required): [McpAccessChange](#schema-mcpaccesschange)
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `agentId` | string | yes |  |
-| `filePath` | string | yes |  |
-| `server` | string | yes |  |
-| `allowed` | boolean | yes |  |
-| `revision` | string |  | Required to allow |
-
-```json
-{
-  "agentId": "string",
-  "filePath": "string",
-  "server": "string",
-  "allowed": true,
-  "revision": "string"
-}
-```
-
-**Responses**
-
-| Status | Body | Description |
-|---|---|---|
-| 200 | object | The row after the change |
-| 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
-| 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
-| 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
-| 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
-| 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
-| 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
-| 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
-
-Example 200 (`application/json`):
-
-```json
-{
-  "server": {
-    "agentId": "string",
-    "agentName": "string",
-    "filePath": "string",
-    "server": "string",
-    "state": "allowed",
-    "needed": true,
-    "hasVariables": true,
-    "reason": "string",
-    "details": [
       {
         "label": "string",
         "value": "string"
@@ -24003,9 +24001,8 @@ One agent that uses a local MCP server of the settings
 | `agentId` | string | yes |  |
 | `agentName` | string | yes |  |
 | `filePath` | string | yes |  |
-| `server` | string | yes | The server's name |
-| `state` | `"allowed"` \| `"off"` \| `"changed"` | yes | `changed`: allowed once, with other variables than now |
-| `needed` | boolean | yes | False: the server holds nothing of the owner and runs in a container, so it starts without being allowed |
+| `serverName` | string | yes | The server's name |
+| `state` | `"not_needed"` \| `"allowed"` \| `"off"` \| `"changed"` \| `"revoked"` | yes | `not_needed`: the server holds nothing of the owner and runs in a container, so it starts without being allowed. `off`: never allowed. `changed`: allowed once, with other variables, or for a server that was another one or held less of the owner. `revoked`: by the owner |
 | `hasVariables` | boolean | yes | The agent supplies variables of its own for this server |
 | `reason` | string |  | Why it cannot be allowed now |
 | `details` | object[] | yes |  |
@@ -24021,7 +24018,7 @@ One agent that uses a local MCP server of the settings
 |---|---|---|---|
 | `agentId` | string | yes |  |
 | `filePath` | string | yes |  |
-| `server` | string | yes |  |
+| `serverName` | string | yes |  |
 | `allowed` | boolean | yes |  |
 | `revision` | string |  | Required to allow |
 

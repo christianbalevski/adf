@@ -222,7 +222,7 @@ The daemon passes `compute` settings to `PodmanService`.
 
 ## MCP Server Access
 
-`mcpServerAccess` holds which agent may use which [server of the settings](../guides/mcp-integration.md#allowing-an-agent-to-use-a-settings-server): agent id, file path, server name, and a keyed digest of the variables the agent supplies. It is changed only through `PUT /mcp-access` (Studio, `adf mcp-access`, `/mcp-access`). The settings routes neither show nor write it. An entry that is damaged or edited by hand allows nothing.
+`mcpServerAccess` holds which agent may use which [server of the settings](../guides/mcp-integration.md#allowing-an-agent-to-use-a-settings-server): agent id, file path, server name, which things of the owner the server held (names, no values), and a keyed digest of the variables the agent supplies; and what the owner revoked. It is changed only through `PUT /mcp-access` (Studio, `adf mcp-access`, `/mcp-access`). The settings routes neither show nor write it. An entry that is damaged or edited by hand allows nothing.
 
 Agents can request isolated compute from their own `.adf` config. The daemon settings define the shared environment defaults and host access policy.
 

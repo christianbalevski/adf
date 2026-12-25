@@ -31,7 +31,7 @@ export const STATUS_LABELS: Record<string, string> = {
   installing: 'Installing...',
   needs_sign_in: 'Sign in needed',
   needs_compute: 'Compute unavailable',
-  needs_approval: 'Not allowed'
+  needs_approval: 'Waiting for approval'
 }
 
 /**

@@ -1,8 +1,7 @@
 import { useState } from 'react'
 import type { AdfApi } from '../../../preload/api'
 import type { McpAccessList, McpAccessRow } from '../../../shared/types/mcp-access.types'
-import { hostBindingView } from '../../../shared/utils/approval-text'
-import { accessWaits } from '../../../shared/utils/mcp-access'
+import { accessWaits, hostBindingView } from '../../../shared/utils/approval-text'
 import { cleanText } from '../../../shared/utils/review-text'
 import { usePollWhenVisible } from '../../hooks/usePollWhenVisible'
 import { reportFailure } from '../../stores/failure-notices.store'
@@ -25,15 +24,16 @@ type McpAccessApi = Pick<AdfApi, 'listMcpAccess' | 'setMcpAccess'>
 export function accessStatus(row: McpAccessRow): string {
   if (row.reason) return cleanText(row.reason)
   if (row.state === 'allowed') return row.hasVariables ? 'Allowed, with the variables shown.' : 'Allowed'
-  return row.state === 'changed' ? 'Off: its variables are not the ones you allowed.' : 'Off until you allow it.'
+  if (row.state === 'changed') return 'Off: its variables, or what the server holds of yours, are not what you allowed.'
+  return row.state === 'revoked' ? 'Off: you revoked it.' : 'Off until you allow it.'
 }
 
 export function accessQuestion(row: McpAccessRow): ConfirmOptions {
   return {
     title: 'Allow this agent to use your MCP server',
     body: row.hasVariables
-      ? 'The agent can use the server with what you set up for it. It also sets variables of its own.'
-      : 'The agent can use the server with what you set up for it.',
+      ? 'The agent can call this server\'s tools. The server uses your settings for it, and the variables below, which come from the agent.'
+      : 'The agent can call this server\'s tools. The server uses your settings for it.',
     hostCommands: [`Agent: ${cleanText(row.agentName)}`, `File: ${cleanText(row.filePath)}`, ...hostBindingView(row.details).rows.map(r => r.text)],
     confirmLabel: 'Allow',
     danger: row.hasVariables,
@@ -41,9 +41,9 @@ export function accessQuestion(row: McpAccessRow): ConfirmOptions {
 }
 
 async function setAccess(api: McpAccessApi, row: McpAccessRow, allowed: boolean): Promise<string | null> {
-  const { agentId, filePath, server, revision } = row
+  const { agentId, filePath, serverName, revision } = row
   try {
-    const result = await api.setMcpAccess({ agentId, filePath, server, allowed, ...(allowed && revision ? { revision } : {}) })
+    const result = await api.setMcpAccess({ agentId, filePath, serverName, allowed, ...(allowed && revision ? { revision } : {}) })
     return result.success ? null : result.error ?? 'The change was not saved.'
   } catch (err) {
     return err instanceof Error ? err.message : String(err)
@@ -72,11 +72,11 @@ export function McpAccessItem({ row, api, onChanged, named }: { row: McpAccessRo
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [confirmDialog, confirm] = useConfirm()
-  const waits = accessWaits(row)
+  const off = row.state !== 'allowed'
   const change = async (): Promise<void> => {
-    if (waits && !await confirm(accessQuestion(row))) return
+    if (off && !await confirm(accessQuestion(row))) return
     setBusy(true)
-    setError(await setAccess(api, row, waits))
+    setError(await setAccess(api, row, off))
     setBusy(false)
     onChanged()
   }
@@ -84,7 +84,7 @@ export function McpAccessItem({ row, api, onChanged, named }: { row: McpAccessRo
     <div className="space-y-1 text-xs text-[var(--adf-ui-text)]">
       {named && (
         <div className="break-all">
-          <strong className="font-semibold">{cleanText(row.agentName)}</strong> · <span className="font-mono">{cleanText(row.server)}</span>
+          <strong className="font-semibold">{cleanText(row.agentName)}</strong> · <span className="font-mono">{cleanText(row.serverName)}</span>
           <div dir="ltr" className="font-mono text-[var(--adf-ui-text-muted)]">{cleanText(row.filePath)}</div>
         </div>
       )}
@@ -92,8 +92,8 @@ export function McpAccessItem({ row, api, onChanged, named }: { row: McpAccessRo
         <div key={i} dir="ltr" className="whitespace-pre-wrap break-all text-[var(--adf-ui-text-muted)] [unicode-bidi:isolate]">{line.text}</div>
       ))}
       <div className="flex items-center gap-2">
-        <span className={waits ? 'text-[var(--adf-ui-warning)]' : 'text-[var(--adf-ui-text-muted)]'}>{accessStatus(row)}</span>
-        <Button size="compact" disabled={busy || (waits && row.revision === null)} onClick={() => { void change() }}>{waits ? 'Allow…' : 'Revoke'}</Button>
+        <span className={accessWaits(row) ? 'text-[var(--adf-ui-warning)]' : 'text-[var(--adf-ui-text-muted)]'}>{accessStatus(row)}</span>
+        <Button size="compact" disabled={busy || (off && row.revision === null)} onClick={() => { void change() }}>{off ? 'Allow…' : 'Revoke'}</Button>
       </div>
       {confirmDialog}
       {error && <p role="alert" className="break-words text-[var(--adf-ui-danger)]">{error}</p>}
@@ -103,9 +103,10 @@ export function McpAccessItem({ row, api, onChanged, named }: { row: McpAccessRo
 
 /** In the agent's MCP Servers, for a server of the runtime's settings. Nothing when it needs no approval. */
 export function AgentMcpAccess({ server, filePath, api }: { server: string; filePath: string | null | undefined; api: McpAccessApi | undefined }) {
-  const { rows, error, load } = useMcpAccess(api, filePath ?? undefined, POLL_MS, !!filePath)
+  const { rows, unchecked, error: failed, load } = useMcpAccess(api, filePath ?? undefined, POLL_MS, !!filePath)
+  const error = failed ?? unchecked[0]?.reason
   if (error) return <p role="alert" className="break-words text-xs text-[var(--adf-ui-danger)]">Whether this agent may use the server could not be read: {error}</p>
-  const row = rows?.find(r => r.server === server && r.needed)
+  const row = rows?.find(r => r.serverName === server && r.state !== 'not_needed')
   return row && api ? <McpAccessItem row={row} api={api} onChanged={() => { void load() }} /> : null
 }
 
@@ -113,14 +114,14 @@ export function AgentMcpAccess({ server, filePath, api }: { server: string; file
 export function McpAccessSettings() {
   const api = useSettingsApi()
   const { rows, unchecked, error, load } = useMcpAccess(api, undefined, POLL_MS)
-  const shown = (rows ?? []).filter(r => r.needed)
+  const shown = (rows ?? []).filter(r => r.state !== 'not_needed')
   if (!error && shown.length === 0 && unchecked.length === 0) return null
   return (
     <SettingsGroup title="Agents that use these servers" description="An agent uses a server here only after you allow it, and only with the variables you saw.">
       <div className="space-y-4 px-4 pb-4">
         {error && <p role="alert" className="break-words text-xs text-[var(--adf-ui-danger)]">{error}</p>}
         {[...shown.filter(accessWaits), ...shown.filter(r => !accessWaits(r))].map(row => (
-          <McpAccessItem key={JSON.stringify([row.filePath, row.server])} named row={row} api={api!} onChanged={() => { void load() }} />
+          <McpAccessItem key={JSON.stringify([row.filePath, row.serverName])} named row={row} api={api!} onChanged={() => { void load() }} />
         ))}
         {unchecked.length > 0 && (
           <div className="text-xs text-[var(--adf-ui-text)]">
@@ -140,7 +141,7 @@ export function McpAccessWaiting({ onOpen }: { onOpen: () => void }) {
   if (waiting === 0) return null
   return (
     <button type="button" onClick={onOpen} className="rounded px-1 text-[var(--adf-ui-warning)] hover:underline">
-      {waiting} MCP server{waiting === 1 ? '' : 's'} not allowed
+      {waiting} MCP server{waiting === 1 ? '' : 's'} waiting for approval
     </button>
   )
 }
@@ -154,14 +155,14 @@ export function McpAccessPrompt({ filePath, waiting }: { filePath: string; waiti
   const api = openApi()
   const { rows, load } = useMcpAccess(api, filePath, POLL_MS, waiting.length > 0)
   const [answered, setAnswered] = useState<string[]>([])
-  const keyOf = (row: McpAccessRow): string => JSON.stringify([row.server, row.revision])
-  const row = rows?.find(r => accessWaits(r) && r.revision !== null && waiting.includes(r.server) && !answered.includes(keyOf(r)))
+  const keyOf = (row: McpAccessRow): string => JSON.stringify([row.serverName, row.revision])
+  const row = rows?.find(r => accessWaits(r) && r.revision !== null && waiting.includes(r.serverName) && !answered.includes(keyOf(r)))
   const answer = async (allowed: boolean): Promise<void> => {
     if (!row || !api) return
     setAnswered(before => [...before, keyOf(row)])
     if (!allowed) return
     const error = await setAccess(api, row, true)
-    if (error) reportFailure(`${cleanText(row.server)} was not allowed`, new Error(error))
+    if (error) reportFailure(`${cleanText(row.serverName)} was not allowed`, new Error(error))
     await load()
   }
   return <ConfirmDialog options={row ? accessQuestion(row) : null} onAnswer={(allowed) => { void answer(allowed) }} />

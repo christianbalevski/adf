@@ -4,7 +4,7 @@ import type { McpServerRegistration } from '../../../shared/types/ipc.types'
 import { reconcileHostApprovedRegistrations, sameExecutableIdentity } from '../../../shared/utils/mcp-config'
 import { hostApprovalWrite } from '../../../shared/utils/mcp-host-approval'
 import { usedServerPlacement, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
-import { accessWaits } from '../../../shared/utils/mcp-access'
+import { accessWaits } from '../../../shared/utils/approval-text'
 import { shownText } from '../../../shared/utils/review-text'
 import { agentNameOf, reportFailure } from '../../stores/failure-notices.store'
 import { invalidateConfigCaches } from '../../utils/config-caches'
@@ -305,10 +305,10 @@ export async function addAgentServerToRuntime(api: AdfApi, srv: McpServerConfig,
  */
 async function allowForSource(api: AdfApi, filePath: string, server: string): Promise<void> {
   try {
-    const row = (await api.listMcpAccess({ agent: filePath })).servers.find((r) => r.server === server)
+    const row = (await api.listMcpAccess({ agent: filePath })).servers.find((r) => r.serverName === server)
     if (!row?.revision || row.hasVariables || !accessWaits(row)) return
     const { agentId, revision } = row
-    const result = await api.setMcpAccess({ agentId, filePath: row.filePath, server, allowed: true, revision })
+    const result = await api.setMcpAccess({ agentId, filePath: row.filePath, serverName: server, allowed: true, revision })
     if (!result.success) throw new Error(result.error)
   } catch (err) {
     reportFailure(`${shownText(server)} was added to the runtime, but is not allowed for its agent yet. Allow it in the agent's MCP Servers.`, err)

@@ -1688,11 +1688,12 @@ function formatMcp(value: JsonValue): string {
       String(state.name ?? ''),
       mcpStatusText(state.status as McpServerState['status']),
       String(state.toolCount ?? ''),
-      truncate(String(state.error ?? ''), 80),
+      state.status === 'needs_approval' ? 'see below' : truncate(String(state.error ?? ''), 80),
     ]))}`
   // In full: the reason ends with how to allow it.
+  const waiting = states.filter(state => state.status === 'needs_approval').map(state => `\n${String(state.error ?? '')}\n`)
   const denied = states.filter(state => state.hostDenied).map(state => `\n${String(state.name ?? '')} is not on the host: ${String(state.hostDenied)}\n`)
-  return `${configuredTable}\n${stateTable}${denied.join('')}`
+  return `${configuredTable}\n${stateTable}${waiting.join('')}${denied.join('')}`
 }
 
 function formatGlobalMcp(value: JsonValue): string {
@@ -1867,7 +1868,7 @@ Commands:
                                   Allow or stop one; on shows it first, with the command that allows it
   mcp-access [agent]             List agents that use an MCP server of your settings
   mcp-access allow|revoke <agent> <server> [<revision> --yes]
-                                  Allow or end it; allow shows it first, with the command that allows it
+                                  Allow or revoke it; allow shows it first, with the command that allows it
   network                        Show mesh and WebSocket diagnostics
   network mesh [enable|disable]  Control daemon mesh registration
   network server [start|stop|restart]
