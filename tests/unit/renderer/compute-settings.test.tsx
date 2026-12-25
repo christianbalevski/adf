@@ -2,6 +2,7 @@
  * Settings → Compute (inventory, defaults, external targets) and the agent's
  * Compute form, mounted with effects running (support/host-render.ts).
  */
+import { NETWORK_LIMIT_NOTE } from '../../../src/shared/utils/agent-network'
 import React from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_AGENT_CONFIG } from '../../../src/shared/constants/adf-defaults'
@@ -253,7 +254,7 @@ describe('A setting that moves where agents run commands', () => {
     await change(field('Network limit'), mode)
     if (mode === 'allowlist') await change(field('Allowed sites'), 'a.org b.org')
     expect(mounted!.text()).toContain(shown)
-    if (mode === 'allowlist') expect(mounted!.text()).toContain('messages through the channels and model providers that you connected')
+    if (mode === 'allowlist') expect(mounted!.text()).toContain(NETWORK_LIMIT_NOTE)
     await click('Save limit')
     expect(mounted!.text()).toContain(mode === 'allowlist' ? 'will be able to open a.org, b.org' : 'will have no network limit. This opens any address')
     await click(mode === 'allowlist' ? 'Save' : 'Lift limit')
