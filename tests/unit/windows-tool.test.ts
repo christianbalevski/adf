@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { existsSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { buildDaemonEnv } from '../../src/main/backend/daemon-process'
-import { skipCurrentFolderLookup, windowsTool } from '../../src/main/utils/windows-tool'
+import { findOnPathCommand, skipCurrentFolderLookup, windowsTool } from '../../src/main/utils/windows-tool'
 
 const KEY = 'NoDefaultCurrentDirectoryInExePath'
 const daemonEnv = (base: NodeJS.ProcessEnv) => buildDaemonEnv(base, { settingsPath: 's', pidFile: 'p', port: 1 })
@@ -13,7 +16,24 @@ describe('windowsTool', () => {
   })
 
   it.runIf(process.platform === 'win32')('every tool in use exists there', () => {
-    for (const name of ['icacls', 'taskkill', 'tasklist', 'route', 'arp', 'reg', 'rundll32', 'clip', 'powershell']) expect(existsSync(windowsTool(name)), name).toBe(true)
+    for (const name of ['icacls', 'taskkill', 'tasklist', 'route', 'arp', 'reg', 'rundll32', 'clip', 'where', 'cmd', 'powershell']) expect(existsSync(windowsTool(name)), name).toBe(true)
+  })
+})
+
+describe('findOnPathCommand', () => {
+  it('uses the tool of Windows, and `which` elsewhere', () => {
+    expect(findOnPathCommand('podman', 'win32')).toEqual([windowsTool('where'), ['$PATH:podman']])
+    expect(findOnPathCommand('podman', 'linux')).toEqual(['which', ['podman']])
+  })
+
+  it.runIf(process.platform === 'win32')('finds a program on PATH, not one in the current folder', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'adf-lookup-'))
+    try {
+      copyFileSync(windowsTool('where'), join(dir, 'adf-probe.exe'))
+      const find = (PATH: string) => execFileSync(...findOnPathCommand('adf-probe'), { cwd: dir, env: { ...process.env, PATH }, encoding: 'utf-8', stdio: 'pipe', windowsHide: true }).trim()
+      expect(find(dir).toLowerCase()).toContain('adf-probe.exe')
+      expect(() => find(tmpdir())).toThrow()
+    } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 })
 

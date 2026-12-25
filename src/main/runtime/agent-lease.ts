@@ -75,6 +75,7 @@ import { homedir, hostname as osHostname, tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { getUserDataPath } from '../utils/user-data-path'
 import { testSeamsAllowed } from '../utils/test-seams'
+import { windowsTool } from '../utils/windows-tool'
 
 export const AGENT_LEASED_CODE = 'agent_leased'
 
@@ -425,9 +426,7 @@ async function readMachineId(timeoutMs: number): Promise<string | null> {
     return /"IOPlatformUUID"\s*=\s*"([^"]+)"/.exec(await run('ioreg', ['-rd1', '-c', 'IOPlatformExpertDevice'], timeoutMs))?.[1] ?? null
   }
   if (process.platform === 'win32') {
-    // By full path: never a reg.exe found first on PATH.
-    const reg = join(process.env.SystemRoot ?? 'C:\\Windows', 'System32', 'reg.exe')
-    return /MachineGuid\s+REG_SZ\s+(\S+)/i.exec(await run(reg, ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'], timeoutMs))?.[1] ?? null
+    return /MachineGuid\s+REG_SZ\s+(\S+)/i.exec(await run(windowsTool('reg'), ['query', 'HKLM\\SOFTWARE\\Microsoft\\Cryptography', '/v', 'MachineGuid'], timeoutMs))?.[1] ?? null
   }
   return null
 }

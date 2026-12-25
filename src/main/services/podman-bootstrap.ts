@@ -10,6 +10,7 @@ import { execFile } from 'child_process'
 import { platform } from 'os'
 import { accessSync, constants as fsConstants, existsSync, statSync } from 'fs'
 import { posix } from 'path'
+import { findOnPathCommand, windowsTool } from '../utils/windows-tool'
 
 export interface InstallMethod {
   /** Shell command to run (e.g. 'brew install podman'). Empty for a `url` method. */
@@ -95,7 +96,7 @@ async function checkWslInstalled(): Promise<boolean> {
   // `wsl --status` prints install/version info when WSL is present, and
   // "The Windows Subsystem for Linux is not installed." otherwise.
   // It returns exit 0 when installed, non-zero when missing.
-  const result = await exec('wsl.exe', ['--status'])
+  const result = await exec(windowsTool('wsl'), ['--status'])
   if (result.code !== 0) return false
   // Some Windows installs have a wsl.exe stub that exits 0 but prints the
   // "not installed" message. Double-check the output (wsl.exe prints UTF-16,
@@ -107,9 +108,9 @@ async function checkWslInstalled(): Promise<boolean> {
 
 async function findPodmanBin(): Promise<string | null> {
   // Try PATH first
-  const which = await exec(platform() === 'win32' ? 'where' : 'which', ['podman'])
+  const which = await exec(...findOnPathCommand('podman', platform()))
   if (which.code === 0 && which.stdout) {
-    return which.stdout.split('\n')[0]
+    return which.stdout.split(/\r?\n/)[0]
   }
 
   // Check well-known locations
