@@ -9,7 +9,8 @@
 import { useEffect } from 'react'
 import { useStore, useTuiSelector } from '../../state/store'
 import { eventsAfter } from '../../state/hooks'
-import type { Refreshed, TuiStore } from '../../state/store'
+import type { Refreshed } from '../../state/agent-reads'
+import type { TuiStore } from '../../state/store'
 import type { DaemonClient } from '../../api/client'
 import type { RuntimeOverview, Timer } from '../../api/types'
 

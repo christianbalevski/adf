@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useCallback, useState } from 'react'
+import { useEffect, useRef, useCallback, useState } from 'react'
 import { useEditorTabsStore, isAgentSwitching } from '../../stores/editor-tabs.store'
 import { useDocumentStore } from '../../stores/document.store'
 import { useAppStore, selectChatInCenter, type AppState } from '../../stores/app.store'
@@ -11,6 +11,7 @@ import { TabBar } from './TabBar'
 import { SourceEditor } from './SourceEditor'
 import { BinaryFilePlaceholder } from './BinaryFilePlaceholder'
 import { BrowserViewer } from './BrowserViewer'
+import { LoadBoundary, LoadFailed, onDemand } from '../common/on-demand'
 import { SelectionCommentArea, type SelectionGetter } from './SelectionCommentLayer'
 import { ImageViewer } from './ImageViewer'
 import { resolveImageMime } from '../../../shared/utils/image-files'
@@ -28,7 +29,7 @@ import { adfFileUrl } from '../../../shared/utils/file-ref'
 import { CORE_FILES, deleteAgentFile, downloadAgentFile, duplicateAgentFile, renameAgentFile } from '../../utils/agent-file-actions'
 
 // The chat shares this chunk: it must not wait for the rich-text editor.
-const MarkdownEditor = lazy(() => import('./MarkdownEditor').then((m) => ({ default: m.MarkdownEditor })))
+const MarkdownEditor = onDemand(() => import('./MarkdownEditor').then((m) => m.MarkdownEditor))
 
 const MD_EXTENSIONS = new Set(['md', 'markdown'])
 
@@ -485,7 +486,11 @@ export function EditorPanel() {
         ) : activeTab.isBinary ? (
           <BinaryFilePlaceholder filePath={activeTab.path} />
         ) : isMarkdown ? (
-          <Suspense fallback={<div className="h-full bg-white dark:bg-neutral-900" />}>
+          <LoadBoundary
+            reload={MarkdownEditor.reload}
+            loading={<div className="h-full bg-white dark:bg-neutral-900" />}
+            failed={(retry) => <div className="flex h-full items-center justify-center p-4"><LoadFailed what="The editor" retry={retry} /></div>}
+          >
             <MarkdownEditor
               key={activeTab.path}
               mobileActions={mobileMarkdown ? markdownActions : undefined}
@@ -495,7 +500,7 @@ export function EditorPanel() {
               selectionRef={editorSelectionRef}
               onChange={(content) => handleChange(activeTab.path, content)}
             />
-          </Suspense>
+          </LoadBoundary>
         ) : (
           <div className="relative h-full">
             <SourceEditor

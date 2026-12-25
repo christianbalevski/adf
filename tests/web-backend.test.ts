@@ -1,5 +1,5 @@
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, symlinkSync } from 'node:fs'
-import { get as httpGet } from 'node:http'
+import { get as httpGet, type IncomingMessage } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { gunzipSync } from 'node:zlib'
@@ -656,6 +656,21 @@ describe('browser Studio authentication and transport', () => {
       expect(text).toContain(JSON.stringify(chat('main')))
       await f.opened[0].drained!()
       await reader.cancel()
+    })
+    it('tells the tab when the browser took every frame so far', async () => {
+      const f = factory()
+      const { url, cookie } = await openTab(f)
+      const response = await new Promise<IncomingMessage>((resolve, reject) => { httpGet(url, { headers: { cookie } }, resolve).on('error', reject) })
+      response.pause()
+      // More than the kernel buffers on the way hold, less than the bound that cuts the stream.
+      for (let n = 0; n < 5; n++) f.opened[0].send('changed', chat('main'))
+      let taken = false
+      const drained = f.opened[0].drained!().then(() => { taken = true })
+      await new Promise(resolve => setTimeout(resolve, 200))
+      expect(taken).toBe(false)
+      response.resume()
+      await drained
+      response.destroy()
     })
     it('converges in one resync when several loops each send a large chat back to back', async () => {
       const f = factory()

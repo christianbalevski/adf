@@ -86,13 +86,20 @@ it('the overview: no read while closed, one of each when opened, fresh after a t
   expect(polls).toEqual([])
   await turn()
   changed.forEach((cb) => cb({ scope: 'tasks' }))
-  useAgentStore.getState().setConfig({ ...config, description: 'new' })
   await settle(300)
   expect(reads()).toEqual([])
 
   await drawer(true)
   expect(reads()).toEqual(['activity fresh', 'tasks', 'vitals fresh'])
   expect(polls).toHaveLength(3)
+
+  // The config alone changed while it was closed.
+  await drawer(false)
+  useAgentStore.getState().setConfig({ ...config, description: 'new' })
+  await settle(300)
+  expect(reads()).toEqual([])
+  await drawer(true)
+  expect(reads()).toEqual(['activity fresh', 'tasks', 'vitals fresh'])
   expect(dock.text()).toContain('new')
 
   // Nothing happened while it was closed: the cached read.

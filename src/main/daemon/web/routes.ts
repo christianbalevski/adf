@@ -283,7 +283,8 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     if (entry.closed) return
     const data = `data: ${JSON.stringify({ channel, args })}\n\n`
     if (entry.streams.size > 0) {
-      for (const stream of entry.streams) if (!stream.write(data)) entry.needsResync = true
+      // A stream cut here loses the frame; its close makes the next one resynchronize.
+      for (const stream of entry.streams) stream.write(data)
     } else {
       const bytes = Buffer.byteLength(data)
       if (entry.bytes + bytes > MAX_PENDING_BYTES) { entry.pending = []; entry.bytes = 0; entry.needsResync = true }

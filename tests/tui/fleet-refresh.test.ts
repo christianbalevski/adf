@@ -23,6 +23,8 @@ function fakeDaemon(count: number) {
   let peak = 0
   /** Requests for which this returns true wait for `release`. */
   let hold: (call: string) => boolean = () => false
+  /** Requests for which this returns true fail. */
+  let fail: (call: string) => boolean = () => false
   const held = new Map<string, () => void>()
   let onEvent: (frame: DaemonEventFrame) => void = () => {}
   let cursor = 0
@@ -37,6 +39,7 @@ function fakeDaemon(count: number) {
     peak = Math.max(peak, open.size)
     await (hold(call) ? new Promise<void>(resolve => held.set(call, resolve)) : tick(1))
     open.delete(call)
+    if (fail(call)) throw new Error('timed out')
     return result
   }
   const client = {
@@ -64,6 +67,7 @@ function fakeDaemon(count: number) {
     client, calls, states, tasks,
     get peak() { return peak },
     set hold(value: typeof hold) { hold = value },
+    set fail(value: typeof fail) { fail = value },
     release(call: string) { const resolve = held.get(call); held.delete(call); resolve?.() },
     releaseAll() { hold = () => false; for (const resolve of held.values()) resolve(); held.clear() },
     emit(event_type: string, agent_id: string, payload: Record<string, unknown> = {}, loop?: string) {
@@ -194,6 +198,57 @@ describe('fleet refresh', () => {
     daemon.calls.length = 0
     await store.actions.refreshAgents(['id-3'])
     expect([...new Set(daemon.calls.map(c => c.split(' ')[1]).filter(Boolean))]).toEqual(['id-3'])
+  })
+
+  it.each(['status', 'loops', 'tasks', 'asks', 'config'])('reads an agent whose %s could not be read again when another agent loads', async what => {
+    setup(3)
+    daemon.tasks['id-2'] = [task('t1')]
+    daemon.fail = call => call === `${what} id-2`
+    await store.start()
+    const readsOf = (n: number) => daemon.calls.filter(c => c === `${what} id-${n}`).length
+    expect([readsOf(1), readsOf(2), readsOf(3)]).toEqual([1, 1, 1])
+    // It fails once more, then answers, then is not asked for any more.
+    await store.actions.refreshAgents(['id-3'])
+    expect([readsOf(1), readsOf(2), readsOf(3)]).toEqual([1, 2, 2])
+    daemon.fail = () => false
+    await store.actions.refreshAgents(['id-3'])
+    expect(agent(2)).toMatchObject({ status: { id: 'id-2' }, config: { name: 'id-2' }, pendingTasks: [{ id: 't1' }] })
+    expect(agent(2).loops).toHaveLength(2)
+    expect(agent(2).error ?? agent(2).loopsError).toBeFalsy()
+    await store.actions.refreshAgents(['id-3'])
+    expect([readsOf(1), readsOf(2), readsOf(3)]).toEqual([1, 3, 4])
+  })
+
+  it('reads an agent again whose approvals failed after they had been read', async () => {
+    setup(2)
+    await store.start()
+    daemon.tasks['id-1'] = [task('t1')]
+    daemon.fail = call => call === 'tasks id-1'
+    await store.actions.refreshHil('id-1')
+    daemon.fail = () => false
+    await store.actions.refreshAgents(['id-2'])
+    expect(agent(1).pendingTasks.map(t => t.id)).toEqual(['t1'])
+  })
+
+  it('drops what the previous daemon still answers after a switch', async () => {
+    setup(1)
+    const previous = daemon
+    previous.states['id-1'] = 'error'
+    previous.tasks['id-1'] = [task('old')]
+    previous.hold = () => true
+    const reads = [store.actions.refreshAgent('id-1'), store.background('id-1', 'extra', async client => {
+      await client.status('extra')
+      return { type: 'agent/error', agentId: 'id-1', error: 'from the previous daemon' }
+    })]
+    await until(() => previous.calls.includes('status extra'))
+    const next = fakeDaemon(1)
+    Object.assign(previous.client, { withBaseUrl: () => Object.assign(next.client, { baseUrl: 'http://127.0.0.1:47391' }) })
+    expect(await store.actions.setDaemonUrl('http://127.0.0.1:47391')).toBe(true)
+    previous.releaseAll()
+    await Promise.all(reads)
+    await tick(50)
+    expect(agent(1)).toMatchObject({ status: { runtimeState: 'idle' }, pendingTasks: [] })
+    expect(agent(1).error).toBeFalsy()
   })
 })
 

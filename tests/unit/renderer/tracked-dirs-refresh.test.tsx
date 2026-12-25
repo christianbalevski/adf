@@ -1,7 +1,6 @@
 /**
  * The phone's agent list mounts on every open and on every edge swipe. It
- * reads the folders only for an open, and not again right after a read unless
- * a folder changed.
+ * reads the folders for each open, not for a swipe that was cancelled.
  */
 import React from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -14,7 +13,6 @@ const DIR = '/agents'
 const files = () => [{ filePath: '/agents/agent-1.adf', fileName: 'agent-1.adf', agentName: 'agent-1' }]
 const settle = () => new Promise((r) => setTimeout(r, 20))
 let reads: string[]
-let changed: Array<(event: { dirPath: string }) => void>
 
 async function load() {
   vi.resetModules()
@@ -35,11 +33,10 @@ async function load() {
 
 beforeEach(() => {
   reads = []
-  changed = []
   stubPanelWindow({
     getTrackedDirectories: async () => { reads.push('list'); return { directories: [DIR] } },
     scanTrackedDirectory: async (dir: string) => { reads.push(dir); return { files: files() } },
-    onTrackedDirsChanged: (cb: (event: { dirPath: string }) => void) => { changed.push(cb); return () => { changed = changed.filter((c) => c !== cb) } },
+    onTrackedDirsChanged: () => () => {},
   })
 })
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals() })
@@ -58,32 +55,16 @@ it('reads for an open, not for a swipe that was cancelled', async () => {
   list.unmount()
 }, 30_000)
 
-it('an open within 30 s of a read skips it; a later one, or one after a folder change, does not', async () => {
-  const { open } = await load()
-  const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+it('every open reads again: not every change of the folders is announced', async () => {
+  const { open, store } = await load()
   expect(await open()).toEqual(['list', DIR])
-  now.mockReturnValue(1_000_000 + 29_000)
-  expect(await open()).toEqual([])
-  // Reported while the list is closed: nothing reads it then, the next open does.
-  expect(changed).toHaveLength(1)
-  changed.forEach((cb) => cb({ dirPath: DIR }))
-  await settle()
-  expect(reads).toEqual([])
+  // Another client stopped tracking a folder, or the watcher missed a new file.
+  Object.assign(window.adfApi, { scanTrackedDirectory: async (dir: string) => {
+    reads.push(dir)
+    return { files: [...files(), { filePath: '/agents/agent-2.adf', fileName: 'agent-2.adf', agentName: 'agent-2' }] }
+  } })
   expect(await open()).toEqual(['list', DIR])
-  now.mockReturnValue(1_000_000 + 29_000 + 30_000)
-  expect(await open()).toEqual(['list', DIR])
-  // One listener stays, however often the folders were read.
-  expect(changed).toHaveLength(1)
-}, 30_000)
-
-it('a failed read is not remembered', async () => {
-  const { open, actions } = await load()
-  Object.assign(window.adfApi, { scanTrackedDirectory: async () => { throw new Error('daemon away') } })
-  await expect(actions.loadDirectories()).rejects.toThrow('daemon away')
-  expect(changed).toEqual([])
-  reads = []
-  Object.assign(window.adfApi, { scanTrackedDirectory: async (dir: string) => { reads.push(dir); return { files: files() } } })
-  expect(await open()).toEqual(['list', DIR])
+  expect(store.getState().filesByDir[DIR]).toHaveLength(2)
 }, 30_000)
 
 it('the desktop sidebar reads on every mount', async () => {

@@ -31,8 +31,12 @@ async function page() {
   vi.resetModules()
   let arrive!: () => void
   let fail!: () => void
-  const network = new Promise<void>((resolve, reject) => { arrive = resolve; fail = () => reject(new Error('Failed to fetch dynamically imported module')) })
-  network.catch(() => {})
+  let network!: Promise<void>
+  const connect = () => {
+    network = new Promise<void>((resolve, reject) => { arrive = resolve; fail = () => reject(new Error('Failed to fetch dynamically imported module')) })
+    network.catch(() => {})
+  }
+  connect()
   for (const name of NAMES) {
     vi.doMock(`${COMMON}/${name}`, async (importOriginal) => { asked.push(name); await network; return importOriginal() })
   }
@@ -41,7 +45,7 @@ async function page() {
   const { useDocumentStore } = await import('../../../src/renderer/stores/document.store')
   useDocumentStore.getState().setFilePath('/agents/agent-1.adf', 'local')
   ui = mount(<OnDemandDialogs />)
-  return { app: useAppStore, doc: useDocumentStore, arrive, fail }
+  return { app: useAppStore, doc: useDocumentStore, arrive: () => arrive(), fail: () => fail(), connect }
 }
 const dialogs = () => ui.find((n) => n.type === 'dialog')
 const close = (dialog: HostNode) => (dialog.props.onClose as () => void)()
@@ -100,10 +104,10 @@ it('accepts and starts nothing when the review cannot load', async () => {
   const { app, fail } = await page()
   fail()
   app.getState().setAgentReviewDialog(true, summary)
-  await vi.waitFor(() => expect(ui.text()).toContain('Could not load'))
+  await vi.waitFor(() => expect(ui.text()).toContain('could not load'))
   expect(dialogs()).toHaveLength(1)
-  // The dialog's own close is the only control there is.
-  expect(ui.find((n) => n.type === 'button').map((n) => n.props['aria-label'])).toEqual(['Close'])
+  // Closing it and loading it again are the only controls there are.
+  expect(ui.find((n) => n.type === 'button').map((n) => n.props['aria-label'] ?? textOf(n))).toEqual(['Close', 'Retry'])
   close(dialogs()[0])
   await settle()
   expect(app.getState()).toMatchObject({ agentReviewDialogOpen: false, agentNeedsReview: true })
@@ -111,7 +115,7 @@ it('accepts and starts nothing when the review cannot load', async () => {
   const done = vi.fn()
   app.getState().openTemplateReview('template-1', summary, done)
   await settle()
-  expect(ui.text()).toContain('Could not load')
+  expect(ui.text()).toContain('could not load')
   close(dialogs()[0])
   // The element's close event after the store closed it.
   close(dialogs()[0])
@@ -123,7 +127,7 @@ it('an owner question and a provider request that cannot load end as a cancel', 
   const { app, fail } = await page()
   fail()
   app.getState().setOwnerMismatchDialogOpen(true, 'did:key:other')
-  await vi.waitFor(() => expect(ui.text()).toContain('Could not load'))
+  await vi.waitFor(() => expect(ui.text()).toContain('could not load'))
   close(dialogs()[0])
   close(dialogs()[0])
   await vi.waitFor(() => expect(calls).toEqual(['close']))
@@ -134,4 +138,21 @@ it('an owner question and a provider request that cannot load end as a cancel', 
   close(dialogs()[1])
   expect(await provider).toBeNull()
   expect(calls).toEqual(['close'])
+}, 30_000)
+
+it('a review that could not load loads on Retry, and only then can be accepted', async () => {
+  const { app, arrive, fail, connect } = await page()
+  fail()
+  app.getState().setAgentReviewDialog(true, summary)
+  await vi.waitFor(() => expect(ui.text()).toContain('could not load'))
+  connect()
+  ;(button('Retry').props.onClick as () => void)()
+  await vi.waitFor(() => expect(ui.text()).toContain('Loading…'))
+  expect(button('Accept')).toBeUndefined()
+  arrive()
+  await vi.waitFor(() => expect(ui.text()).toContain('Reject & Close'), 10_000)
+  expect(calls).toEqual([])
+  ;(button('Accept').props.onClick as () => void)()
+  await vi.waitFor(() => expect(accepted).toHaveLength(1))
+  expect(accepted[0]).toMatchObject({ expectedPath: '/agents/agent-1.adf' })
 }, 30_000)
