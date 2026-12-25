@@ -1,190 +1,117 @@
 /**
- * Estimates from its bytecode how long a write statement can take, so
- * db_execute runs it on the event loop unless it may hold that up. What gets
- * no estimate is tried out elsewhere first (see db-trial.ts), which costs time
- * and is never wrong.
+ * Decides from its bytecode whether db_execute runs a write statement right
+ * here, on the event loop. When in doubt it does not: the statement is then
+ * tried out in another process (db-trial.ts), which takes some 20 ms and the
+ * time to copy its tables, and measures instead of guessing. The rules:
  *
- * Bytecode without a loop is quick whatever the size of the tables: VALUES,
- * upserts, writes by primary key, and the triggers most files have. A loop
- * goes over a table, and takes as long as that has rows, or over something the
- * statement has put together before, in other loops. Anything else has no
- * bound: a recursion.
+ * 1. Without a loop a statement is quick, however large its tables: VALUES,
+ *    upserts, and writes by primary key.
+ * 2. No loop may be inside another, and what they all go over must be small.
+ *    The rows with one key of an index, or a range of keys, count as a tenth
+ *    of the table.
+ * 3. The same holds for the triggers and foreign-key actions it sets off, where
+ *    one key counts as nothing: the children of one parent. If they are set off
+ *    in a loop, they must have no other loop.
  *
- * Triggers and foreign-key actions are programs of their own. EXPLAIN lists
- * each of them once, after the first.
- *
- * Not covered, as limits for it would also hit ordinary statements: text made
- * to be slow to search, or that doubles itself again and again (SQLite stops
- * that at 1 GB), and long JSON taken apart by position.
+ * Not covered, and as slow as SQLite is: text made to be slow to search or that
+ * doubles itself, a very long JSON column, a parent with very many children.
  */
 
-export interface Opcode {
-  addr: number
-  opcode: string
-  p1: number
-  p2: number
-  p4: string | null
-  p5: number
-}
-
+export interface Opcode { addr: number; opcode: string; p1: number; p2: number; p4: string | null; p5: number }
 export interface TableSize { rows: number; bytes: number }
-
-export interface CostInputs {
+export interface StatementInputs {
   /** The statement, and the SQL of the tables, views and triggers it involves. */
   text: string
   params: unknown[]
-  /** The size of the table with this root page, or of this index. Null: unknown. */
+  /** Size of the table with this root page, or with this index. Null for the tables of SQLite itself. */
   table: (rootPage: number) => TableSize | null
+  fileBytes: number
 }
 
-/** Milliseconds: some three times what a desktop takes with the file in memory. */
-const PER_STEP = 20e-6
-const PER_BYTE = 0.25e-6
-/** In steps: one row written to a table or index, to an FTS or vector table, and starting a trigger. */
-const STEPS: Record<string, number> = { Insert: 25, IdxInsert: 25, Delete: 25, IdxDelete: 25, VUpdate: 2000, Program: 20 }
-/** How often each byte is gone through again, for each of these in the program. */
-const WORK: Record<string, number> = { Insert: 1, VUpdate: 50, Function: 2, PureFunc: 2, AggStep: 2, Concat: 2 }
-/** Rows with the same key in an index, such as the children of one parent: a guess, */
-const SAME_KEY_ROWS = 1000
-/** so not for a table that takes too long if they all have it. */
-const GUESS_WITHIN_ROWS = 250_000
-/** Rows a statement may add when its triggers go through a table: it can be the one that grows. */
-const ADDED_ROWS = 1000
+/** What a statement may go over: some 100 ms. */
+export const MAX_ROWS = 100_000
+export const MAX_BYTES = 64 * 1024 * 1024
+/** Rows, if each of them sets off triggers or changes an FTS or vector table. */
+const MAX_ROWS_WITH_TRIGGERS = 2000
+const MAX_JSON_BYTES = 256 * 1024
 
-const words = (list: string): Set<string> => new Set(list.trim().split(/\s+/))
-/** Advance a cursor and go back to the top of its loop. */
-const ADVANCES = words('Next Prev SorterNext VNext')
-/** P2 is where these go. */
-const JUMPS = words(`DecrJumpZero ElseEq Eq Filter FkIfZero Found Ge Goto Gt IdxGE IdxGT IdxLE IdxLT If IfEmpty IfNoHope IfNot IfNotOpen
-  IfNotZero IfNullRow IfPos IfSizeBetween Init InitCoroutine IsNull IsType Jump Last Le Lt MustBeInt Ne NoConflict NotExists NotFound NotNull
-  Once Program Rewind RowSetRead RowSetTest SeekGE SeekGT SeekLE SeekLT SeekRowid Sort SorterCompare SorterSort VFilter VInitIn Yield`)
+/** Functions that make a value of any size out of a number, and those that check the whole file. */
+const SLOW_FUNCTION = /\b(randomblob|zeroblob)\b(?!\s*\(\s*\d{1,5}\s*\))|\b(printf|format)\b[^]*%[^a-z%]*(\*|\d{5})|pragma_\w+_check/i
 /** Commands to an FTS table that go through all of it. */
 const FTS_COMMAND = /^(rebuild|optimize|integrity-check|delete-all|merge(=.*)?)$/i
 
-/**
- * The longest `program` (the rows of EXPLAIN) is likely to take, in
- * milliseconds. With `rows`: only what its triggers and foreign-key actions
- * take, for that many changed rows. Infinity: there is no telling.
- */
-export function estimateMs(program: Opcode[], { text, params, table }: CostInputs, rows?: number): number {
-  // These make a value of any size out of a number, so that has to be a small one.
-  if (/\b(randomblob|zeroblob)\b(?!\s*\(\s*\d{1,5}\s*\))/i.test(text)) return Infinity
-  const given = params.flatMap((p) => (p && typeof p === 'object' && !ArrayBuffer.isView(p) ? Object.values(p) : [p]))
-  const strings = [...given, ...program.map((op) => (op.opcode === 'String8' ? op.p4 : null))].filter((v) => typeof v === 'string')
-  if (/\b(printf|format)\b/i.test(text) && [text, ...strings].some((s) => /%[^a-z%]*(\*|\d{5})/i.test(s))) return Infinity
-  if (program.some((op) => op.opcode === 'VUpdate') && strings.some((s) => FTS_COMMAND.test(s))) return Infinity
-  // A search in a virtual table: only for a row by its id, or json_each over a value.
-  const searches = program.filter((op) => op.opcode === 'VFilter' && !isPointLookup(op)).length
-  if (searches > (text.match(/\bjson_(each|tree)\b/gi)?.length ?? 0)) return Infinity
+export function runsInPlace(program: Opcode[], { text, params, table, fileBytes }: StatementInputs): boolean {
+  const values = params.flatMap((p) => (p && typeof p === 'object' && !ArrayBuffer.isView(p) ? Object.values(p) : [p]))
+  for (const op of program) if (op.opcode === 'String8') values.push(op.p4)
+  let given = 0
+  for (const v of values) given += typeof v === 'string' ? v.length : ArrayBuffer.isView(v) ? v.byteLength : 0
+  const isCommand = program.some((op) => op.opcode === 'VUpdate') && values.some((v) => typeof v === 'string' && FTS_COMMAND.test(v))
+  if (isCommand || SLOW_FUNCTION.test(text)) return false
 
-  const isJson = (s: string): boolean => searches > 0 && /^\s*[[{]/.test(s)
-  const json = strings.filter(isJson).reduce((sum, s) => ({ rows: sum.rows + s.split(',').length, bytes: sum.bytes + s.length }), { rows: 1, bytes: 0 })
-  const blobs = given.filter((v) => ArrayBuffer.isView(v))
-  const value = (program.filter((op) => op.opcode === 'Concat').length + 1)
-    * (strings.reduce((sum, s) => sum + (isJson(s) ? 0 : s.length), 0) + blobs.reduce((sum, v) => sum + v.byteLength, 0))
+  const readsJson = /\bjson_(each|tree)\b/i.test(text)
+  // How many rows a search in an FTS or vector table finds is not known.
+  const virtualTable = (plan: string | null): TableSize =>
+    readsJson && !plan ? { rows: 0, bytes: given <= MAX_JSON_BYTES ? 0 : Infinity } : { rows: MAX_ROWS / 2, bytes: 2 * fileBytes }
+  const loops: Loop[] = []
+  for (const [i, ops] of programs(program).entries()) {
+    const found = findLoops(ops, table, virtualTable)
+    if (!found || found.some((a) => found.some((b) => a !== b && a.from <= b.from && a.to >= b.to))) return false
+    for (const loop of found) loops.push(i > 0 && loop.oneKey ? { ...loop, over: NOTHING } : { ...loop, scansInTrigger: i > 0 })
+  }
+  const setsOffOthers = loops.some((loop) => loop.body.includes('Program'))
+  if (setsOffOthers && loops.some((loop) => loop.scansInTrigger)) return false
+  const maxRows = setsOffOthers || loops.some((loop) => loop.body.includes('VUpdate')) ? MAX_ROWS_WITH_TRIGGERS : MAX_ROWS
+  const total = (of: keyof TableSize): number => loops.reduce((sum, loop) => sum + loop.over[of] / (loop.oneKey ? 10 : 1), 0)
+  const rows = total('rows')
+  return rows <= maxRows && total('bytes') <= MAX_BYTES && (rows === 0 || rows * given <= MAX_BYTES)
+}
 
+/** The statement, then each trigger and foreign-key action: EXPLAIN lists them one after the other, each from address 0. */
+function programs(program: Opcode[]): Opcode[][] {
   const parts: Opcode[][] = []
   for (const op of program) {
     if (op.addr === 0) parts.push([])
-    parts.at(-1)!.push(op)
+    parts[parts.length - 1].push(op)
   }
-  const size = (root: number): TableSize => table(root) ?? { rows: Infinity, bytes: Infinity }
-  const frames = parts.map((part) => readFrame(part, size, json))
-  if (frames.includes(null)) return Infinity
-
-  // How often a part can run: as often as all others call one. None runs again
-  // inside itself, but for a foreign-key action: once for each row at most.
-  const calls = frames.map((frame, i) => (i === 0 && rows !== undefined ? rows : Math.max(1, frame!.count('Program'))))
-  const actions = parts.slice(1).filter((part) => !part[0].p4).length
-  if (program.filter((op) => op.opcode === 'Program' && !op.p5).length > actions) {
-    calls.push(Math.max(...program.filter((op) => op.opcode === 'OpenWrite').map((op) => size(op.p2).rows)))
-  }
-  const work = program.reduce((sum, op) => sum + (WORK[op.opcode] ?? 0), 1)
-
-  let steps = 0
-  let bytes = 0
-  let inserts = 0
-  frames.forEach((frame, i) => {
-    if (i === 0 && rows !== undefined) return
-    const entered = i === 0 ? 1 : calls.reduce((n, c, j) => (i === j ? n : n * c), 1)
-    const most = Math.max(...parts[i].map((op) => frame!.runs(op.addr)))
-    steps += entered * parts[i].reduce((sum, op) => sum + frame!.runs(op.addr) * (STEPS[op.opcode] ?? 1), 0)
-    bytes += entered * (frame!.read() + most * value) * work
-    inserts += entered * frame!.count('Insert')
-  })
-  if (inserts > ADDED_ROWS && frames.some((frame, i) => i > 0 && frame!.read() > 0)) return Infinity
-  return steps * PER_STEP + bytes * PER_BYTE
+  return parts
 }
 
-interface Loop { from: number; to: number; top: Opcode }
+/** `over`: what it goes through. `oneKey`: only the rows with one key of an index. */
+interface Loop { from: number; to: number; body: string[]; over: TableSize; oneKey: boolean; scansInTrigger?: boolean }
+const NOTHING: TableSize = { rows: 0, bytes: 0 }
 
-/** One program: how often its instructions run at most, for one run of it. Null: that is not known. */
-function readFrame(part: Opcode[], size: (rootPage: number) => TableSize, json: TableSize) {
+/** The loops of one program, which are where its code goes back. Null when this cannot tell. */
+function findLoops(ops: Opcode[], table: StatementInputs['table'], virtualTable: (plan: string | null) => TableSize): Loop[] | null {
   const loops: Loop[] = []
-  for (const op of part) {
-    if (op.p2 > op.addr || !(op.opcode === 'Goto' || ADVANCES.has(op.opcode))) continue
-    if (op.opcode === 'Goto') {
-      const top = part[op.p2]
-      if (['Yield', 'RowSetRead'].includes(top.opcode)) loops.push({ from: op.p2, to: op.addr, top })
-      // The last instruction goes back to the first, once.
-      else if (op.addr !== part.length - 1 || op.p2 !== 1) return null
-      // max(rowid) looks at one row: it leaves its loop before the end of it.
-    } else if (part[op.addr - 1].opcode !== 'Goto' || part.some((o) => o.p2 === op.addr && JUMPS.has(o.opcode))) {
-      loops.push({ from: op.p2, to: op.addr, top: op })
-    }
+  const add = (from: number, to: number, over: TableSize | null, oneKey = false): void => {
+    if (over) loops.push({ from, to, body: ops.slice(from, to).map((op) => op.opcode), over, oneKey })
   }
-  const onces = part.filter((op) => op.opcode === 'Once')
-  const around = (addr: number): Loop[] => loops.filter((l) => addr >= l.from && addr <= l.to
-    && !onces.some((once) => once.addr >= l.from && once.addr <= l.to && addr > once.addr && addr < once.p2))
-
-  const known = new Map<Loop, TableSize>()
-  /** What a loop goes over. */
-  const source = (loop: Loop): TableSize => {
-    if (!known.has(loop)) {
-      known.set(loop, { rows: Infinity, bytes: Infinity }) // While it is worked out: a loop that feeds itself is a recursion.
-      known.set(loop, find(loop))
+  for (const { opcode, addr, p1, p2 } of ops) {
+    if (opcode === 'Gosub') return null
+    if (opcode === 'Count') add(addr, addr, table(ops.find((op) => op.opcode === 'OpenRead' && op.p1 === p1)!.p2))
+    if (opcode === 'Goto' && p2 < addr) {
+      // Over rows put together before. The last instruction goes back to the first, once. Anything else is a recursion.
+      if (/^(Yield|RowSetRead)$/.test(ops[p2].opcode)) add(p2, addr, NOTHING)
+      else if (addr !== ops.length - 1 || p2 !== 1) return null
     }
-    return known.get(loop)!
+    if (!/^(Next|Prev|SorterNext|VNext)$/.test(opcode) || neverRepeats(ops, p2, addr)) continue
+    const uses = ops.filter((op) => op.p1 === p1 && /^(Open|SorterOpen|VFilter|IdxG[TE]$)/.test(op.opcode))
+    if (opcode === 'VNext') {
+      const plan = uses.find((op) => op.opcode === 'VFilter')!.p4
+      if (plan !== '=' && !plan?.startsWith('2!')) add(p2, addr, virtualTable(plan)) // These look for one row, in FTS5 and vec0.
+      continue
+    }
+    // Numbers of cursors are used again: it is the one opened last before the loop, or at the end, where Init goes first.
+    const opens = uses.filter((op) => op.opcode.includes('Open'))
+    const open = opens.filter((op) => op.addr < p2).pop() ?? opens.pop()
+    const isTable = open?.opcode === 'OpenRead' || open?.opcode === 'OpenWrite'
+    add(p2, addr, isTable ? table(open.p2) : NOTHING, uses.some((op) => op.opcode.startsWith('IdxG') && op.addr >= p2 && op.addr < addr))
   }
-  const subroutines = part.filter((op) => op.opcode === 'Gosub')
-    .map((op) => ({ at: op.addr, from: op.p2, to: part.filter((o) => o.addr > op.p2 && o.opcode === 'Return' && o.p1 === op.p1).at(-1)?.addr ?? Infinity }))
-  if (subroutines.some((s) => s.at >= s.from && s.at <= s.to)) return null
-  const runs = (addr: number): number => around(addr).reduce((n, loop) => n * (1 + source(loop).rows), 1)
-    * subroutines.reduce((n, s) => (addr >= s.from && addr <= s.to ? Math.max(n, runs(s.at)) : n), 1)
-  const total = (opcodes: string[], p1?: number, from = 0, to = Infinity): number => part.reduce((n, op) =>
-    (opcodes.includes(op.opcode) && (p1 === undefined || op.p1 === p1) && op.addr >= from && op.addr <= to ? n + runs(op.addr) : n), 0)
-  const find = ({ from, to, top }: Loop): TableSize => {
-    if (top.opcode === 'RowSetRead') return { rows: total(['RowSetAdd'], top.p1), bytes: 0 }
-    if (top.opcode === 'Yield') {
-      const body = part.find((op) => op.opcode === 'InitCoroutine' && op.p1 === top.p1)
-      return { rows: body ? total(['Yield'], top.p1, body.addr, body.p2 - 1) : Infinity, bytes: 0 }
-    }
-    if (top.opcode === 'VNext') {
-      return part.some((op) => op.opcode === 'VFilter' && op.p1 === top.p1 && !isPointLookup(op)) ? json : { rows: 1, bytes: 0 }
-    }
-    // A cursor can be opened again on another table: the last before the loop
-    // counts, and before all of those what comes after it, where Init goes first.
-    const opens = part.filter((op) => op.p1 === top.p1 && /^(Open|Reopen|SorterOpen)/.test(op.opcode))
-    const open = opens.filter((op) => op.addr < from).at(-1) ?? opens.at(-1)
-    if (/^(OpenEphemeral|OpenAutoindex|SorterOpen)$/.test(open?.opcode ?? '')) {
-      return { rows: total(['Insert', 'IdxInsert', 'SorterInsert'], top.p1), bytes: 0 }
-    }
-    if (open?.opcode !== 'OpenRead' && open?.opcode !== 'OpenWrite') return { rows: Infinity, bytes: Infinity }
-    const all = size(open.p2)
-    const oneKey = part.slice(from, to).some((op) => (op.opcode === 'IdxGT' || op.opcode === 'IdxGE') && op.p1 === top.p1)
-    return oneKey && all.rows > SAME_KEY_ROWS && all.rows <= GUESS_WITHIN_ROWS ? { rows: SAME_KEY_ROWS, bytes: (all.bytes / all.rows) * SAME_KEY_ROWS } : all
-  }
-  /** Bytes its loops go through. */
-  const read = (): number => loops.reduce((sum, loop) => sum + (source(loop).bytes && (runs(loop.to) / (1 + source(loop).rows)) * source(loop).bytes), 0)
-    + part.filter((op) => op.opcode === 'Count').reduce((sum, op) => sum + countedBytes(op), 0)
-  const countedBytes = (op: Opcode): number => {
-    const open = part.filter((o) => o.addr < op.addr && o.p1 === op.p1 && o.opcode === 'OpenRead').at(-1)
-    return open ? runs(op.addr) * size(open.p2).bytes : Infinity
-  }
-  return { runs, read, count: (opcode: string) => total([opcode]) }
+  return loops
 }
 
-/** By rowid or primary key: what FTS5 and vec0 call that plan. */
-function isPointLookup(op: Opcode): boolean {
-  return op.p4 === '=' || /^2!/.test(op.p4 ?? '')
+/** max(id) leaves at the first row, and the children of a new parent are only looked at while a foreign key is violated. */
+function neverRepeats(ops: Opcode[], from: number, to: number): boolean {
+  const leaves = ops[to - 1].opcode === 'Goto' && !ops.slice(from, to).some((op) => op.p2 === to && !/^(Rowid|Column|AggStep)$/.test(op.opcode))
+  return leaves || ops.some((op) => op.opcode === 'FkIfZero' && op.addr < from && op.p2 > to)
 }

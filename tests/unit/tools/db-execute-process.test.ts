@@ -423,6 +423,38 @@ describe('db_execute gets large and unusual statements right:', () => {
     expect(result.content).toBe('{"changes":666667}')
   }, 60_000)
 
+  it('runs a statement with more values than a function can have arguments', async () => {
+    const w = create('agent-1')
+    w.executeSQL('CREATE TABLE local_ten (a, b, c, d, e, f, g, h, i, j)')
+    const rows = Array.from({ length: 12_000 }, (_, i) => `(${i}, 1, 2, 3, 4, 5, 6, 7, 8, 9)`).join(', ')
+    expect((await execute(w, `INSERT INTO local_ten VALUES ${rows}`)).content).toBe('{"changes":12000}')
+  }, 30_000)
+
+  it('works on a table of 1200 columns', async () => {
+    const [direct, copied] = ['agent-1', 'agent-2'].map((name) => create(name))
+    const columns = Array.from({ length: 1200 }, (_, i) => `c${i}`)
+    trial.repeatWithinMs = NEVER_REPEAT
+    vi.spyOn(copied.getDatabase(), 'isQuickWrite').mockReturnValue(false)
+    for (const w of [direct, copied]) {
+      w.executeSQL(`CREATE TABLE local_wide (${columns.join(', ')})`)
+      w.executeSQL(`INSERT INTO local_wide (c0, c1) VALUES (1, 'a'), (2, 'B'), (3, NULL)`)
+      expect((await execute(w, "UPDATE local_wide SET c1199 = c0 || 'x', c1 = 1.0 WHERE c0 > 1")).content).toBe('{"changes":2}')
+    }
+    const all = 'SELECT c0, c1, typeof(c1), c1199 FROM local_wide'
+    expect(copied.querySQL(all)).toEqual(direct.querySQL(all))
+  }, 30_000)
+
+  it('tries a statement out elsewhere when it cannot tell how long it takes', async () => {
+    const w = create('agent-1')
+    w.executeSQL('CREATE TABLE local_a (n)')
+    w.executeSQL('INSERT INTO local_a VALUES (1)')
+    const logged = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.spyOn(w.getDatabase() as unknown as { tableSize: () => unknown }, 'tableSize').mockImplementation(() => { throw new RangeError('Maximum call stack size exceeded') })
+    const elsewhere = vi.spyOn(w.getDatabase(), 'executeElsewhere')
+    expect((await execute(w, 'UPDATE local_a SET n = 2')).content).toBe('{"changes":1}')
+    expect(elsewhere).toHaveBeenCalledTimes(1)
+    expect(logged.mock.calls.flat().join(' ')).toContain('Could not tell')
+  }, 30_000)
 })
 
 describe('db_execute can be stopped', () => {

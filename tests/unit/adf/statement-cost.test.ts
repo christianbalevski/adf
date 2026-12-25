@@ -108,7 +108,7 @@ describe('quick', () => {
     ['UPDATE local_kv SET v = 1 WHERE k = ?', ['a']],
     ['UPDATE local_small SET n = 2 WHERE n = 1'],
     ['UPDATE local_small SET n = (SELECT max(n) + 1 FROM local_small) WHERE id = 4'],
-    ['INSERT INTO local_large (id) VALUES ((SELECT coalesce(max(id), 0) + 1 FROM local_large))'],
+    ['INSERT INTO local_huge (id) VALUES ((SELECT coalesce(max(id), 0) + 1 FROM local_huge))'],
     ['DELETE FROM local_large WHERE id = ?', [7]],
     ['DELETE FROM local_large WHERE id IN (1, 2, 3)'],
     ['DELETE FROM local_child WHERE id = 1'],
@@ -130,20 +130,19 @@ describe('quick', () => {
     ["INSERT INTO local_counts (v) VALUES ('x'), ('y')"],
     ['INSERT INTO local_watched VALUES (1)'],
     ['DELETE FROM local_parent WHERE id = 1'],
-    ['DELETE FROM local_a1 WHERE id = 1'],
     ['DELETE FROM local_b1 WHERE id = 1'],
     ['DELETE FROM local_owner WHERE id = 1'],
     ["UPDATE local_c1 SET body = datetime('now') WHERE b = 1"],
     ['DELETE FROM local_c1 WHERE b = ?', [1]],
     ['DELETE FROM local_owner2 WHERE id = 1'],
     ['DELETE FROM local_c1 WHERE b = 1 AND n % 2'],
-    ['DELETE FROM local_tree WHERE id = 1'],
-    ['DROP TABLE local_parent'],
+    ['UPDATE local_d1 SET n = 1 WHERE b = 1'],
+    ['INSERT INTO local_b0 VALUES (1), (2)'], // Its children, without an index, only matter when a foreign key is violated.
+    ["INSERT INTO local_chain1 (v) VALUES ('x'), ('y')"], // Ends in a table with AUTOINCREMENT.
+    ['DELETE FROM local_fts WHERE rowid IN (SELECT value FROM json_each(?))', ['[1, 2]']],
     // Scans
     ['UPDATE local_large SET n = 2 WHERE n = 1'],
     ['INSERT INTO local_small (n) SELECT n FROM local_large'],
-    ['INSERT INTO local_small (n) SELECT count(*) FROM local_large GROUP BY n'],
-    ['DELETE FROM local_small WHERE id NOT IN (SELECT id FROM local_small ORDER BY id DESC LIMIT 100)'],
     ['INSERT INTO local_small (n) SELECT json FROM json_each(?)', ['[1,2,3]']],
     ["UPDATE local_small SET n = 1 WHERE body LIKE 'body 1%'"],
     ["UPDATE local_small SET n = 1 WHERE body LIKE '%' || ? || '%' AND n > 2", ['1']],
@@ -160,9 +159,25 @@ describe('quick', () => {
     ['DROP TABLE IF EXISTS local_none'],
   ])('%s', (sql, params) => expect(quick(sql, params)).toBe(true))
 
+  it('a search in an FTS or vector table, while the file is small', () => {
+    const small = AdfDatabase.create(join(dir, 'agent-2.adf'), { name: 'agent-2' })
+    small.executeSQL('CREATE TABLE local_small (n)')
+    small.executeSQL('CREATE VIRTUAL TABLE local_fts USING fts5(body)')
+    small.executeSQL('CREATE VIRTUAL TABLE local_vec USING vec0(embedding float[2])')
+    const searches = ["INSERT INTO local_small (n) SELECT rowid FROM local_fts WHERE local_fts MATCH 'fox'", "INSERT INTO local_small (n) SELECT rowid FROM local_vec WHERE embedding MATCH '[1, 2]' AND k = 3"]
+    for (const sql of searches) expect(small.isQuickWrite(sql, undefined, small.analyzeStatement(sql)), sql).toBe(true)
+    small.close()
+    for (const sql of searches) expect(quick(sql), sql).toBe(false)
+  })
+
   it('many rows of values', () => {
     const rows = (n: number) => Array.from({ length: n }, (_, i) => `(${i})`).join(', ')
     expect(quick(`INSERT INTO local_large (n) VALUES ${rows(2000)}`)).toBe(true)
+    // More of them than a function can have arguments.
+    const literals = Array.from({ length: 12_000 }, (_, i) => `(${i}, 1, 2, 3, 4, 5, 6, 7, 8, 9)`).join(', ')
+    db.executeSQL('CREATE TABLE local_ten (a, b, c, d, e, f, g, h, i, j)')
+    expect(quick(`INSERT INTO local_ten VALUES ${literals}`)).toBe(true)
+    expect(quick(`INSERT INTO local_small (body) VALUES ${Array.from({ length: 1500 }, () => `('${'x'.repeat(500)}')`).join(', ')}`)).toBe(true)
   })
 })
 
@@ -180,7 +195,20 @@ describe('possibly slow', () => {
     ['UPDATE local_small SET n = (SELECT count(*) FROM local_small a, local_large b WHERE a.n < b.n) WHERE id = 1'],
     ['WITH m AS MATERIALIZED (SELECT * FROM local_small) INSERT INTO local_small (n) SELECT a.n FROM m a, m b, m c'],
     ['INSERT INTO local_small (n) SELECT a.value FROM json_each(@j) a, json_each(@j) b, json_each(@j) c', [{ j: JSON.stringify(Array.from({ length: 300 }, () => 1)) }]],
+    // Small, but one loop in another
+    ['DELETE FROM local_a1 WHERE id = 1'],
+    ['DELETE FROM local_tree WHERE id = 1'],
+    ['DROP TABLE local_parent'],
+    ['INSERT INTO local_small (n) SELECT count(*) FROM local_small GROUP BY n'],
+    ['DELETE FROM local_small WHERE id NOT IN (SELECT id FROM local_small ORDER BY id DESC LIMIT 100)'],
+    ['INSERT INTO local_watched SELECT 1 FROM local_small'],
+    ['INSERT INTO local_small (n) SELECT * FROM pragma_integrity_check'],
+    // Many rows, each with a trigger or a change to an index
+    ["DELETE FROM local_docs WHERE body LIKE '%7'"],
+    ['INSERT INTO local_fts (body) SELECT body FROM local_large'],
     // Much to read
+    [`UPDATE local_small SET n = 1 WHERE n > (SELECT count(*) FROM local_huge)`],
+    [`INSERT INTO local_small (n) VALUES (${Array.from({ length: 10 }, (_, i) => `(SELECT sum(n) FROM local_large WHERE id > ${i})`).join(' + ')})`],
     ['UPDATE local_huge SET n = 2 WHERE n = 1'],
     ['INSERT INTO local_small (n) SELECT n FROM local_huge'],
     ['INSERT INTO local_small (n) SELECT count(*) FROM local_huge GROUP BY n'],
@@ -199,7 +227,6 @@ describe('possibly slow', () => {
     ['INSERT INTO local_ping (v) SELECT 1 FROM local_small'],
     ['DELETE FROM local_b0 WHERE id = 1'], // No index: reads all of local_b2.
     ['UPDATE local_c1 SET n = (SELECT count(*) FROM local_large WHERE n = local_c1.n) WHERE b = 1'],
-    ['UPDATE local_d1 SET n = 1 WHERE b = 1'],
     ['UPDATE local_c1 SET body = ? WHERE b = 1', ['x'.repeat(1_000_000)]],
     ['UPDATE local_small SET body = ? WHERE id > 2', ['x'.repeat(1_000_000)]],
     ['INSERT INTO local_rebuild (v) VALUES (1)'],
@@ -211,10 +238,8 @@ describe('possibly slow', () => {
     [`INSERT INTO local_fts ("local_fts") VALUES ('optimize')`],
     ["DELETE FROM local_fts WHERE local_fts MATCH 'fox'"],
     ["DELETE FROM local_fts WHERE body = 'fox'"],
-    ["INSERT INTO local_small (n) SELECT rowid FROM local_vec WHERE embedding MATCH '[1, 2]' AND k = 3"],
     ['DELETE FROM local_vec'],
-    ['INSERT INTO local_small (n) SELECT name FROM dbstat'],
-    ['INSERT INTO local_small (n) SELECT * FROM pragma_integrity_check'],
+    ['DELETE FROM local_vec WHERE rowid IN (1, 2, 3)'], // vec0 goes through all of it for this.
   ])('%s', (sql, params) => {
     if (sql.startsWith('WITH')) sql = sql.replace(/^(WITH .*\)) (INSERT INTO local_small \(n\)) /, '$2 $1 ')
     expect(quick(sql, params)).toBe(false)

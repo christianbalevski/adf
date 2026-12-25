@@ -30,7 +30,7 @@ import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
 import { dbReadInFlight, readElsewhere, stopDbReaders, tryElsewhere, type DbReadOptions, type DbReadOutcome } from './db-reader'
 import { previewRows } from './db-preview'
 import { createTrialDir, MAX_GROWTH_BYTES, MAX_MEMORY_BYTES, maxCopyBytes, memoryNote, REPEAT_WITHIN_MS, removeTrialDir, type DbTrialResult } from './db-trial'
-import { estimateMs, type Opcode, type TableSize } from './statement-cost'
+import { MAX_BYTES, runsInPlace, type Opcode, type TableSize } from './statement-cost'
 import { WalMark } from './wal-mark'
 import type {
   AdfProviderConfig,
@@ -489,9 +489,6 @@ function readsSchema(sql: string, { reads, schema }: StatementAnalysis): boolean
   return [sql, ...views.map((row) => row.sql)].some((text) =>
     /sqlite_(sequence|stat)|dbstat|pragma_(?!(table_x?info|index_x?info|index_list|foreign_key_list)\b)/i.test(text!))
 }
-
-/** A write estimated to take longer is tried out elsewhere first: half of REPEAT_WITHIN_MS, as estimates can be wrong. */
-const MAX_IN_PLACE_MS = 150
 
 /** What became of a write that ran outside this process first (AdfDatabase.executeElsewhere). */
 export type DbWriteOutcome = { status: 'ok'; changes: number } | Exclude<DbReadOutcome, { status: 'ok' }>
@@ -5279,46 +5276,46 @@ export class AdfDatabase {
     }
   }
 
-  /** Whether executeSQL(sql) holds up the event loop for no more than MAX_IN_PLACE_MS, as far as that can be told (see statement-cost.ts). */
-  isQuickWrite(sql: string, params: unknown[] | undefined, analysis: StatementAnalysis): boolean {
-    return this.estimateWrite(sql, params, analysis) <= MAX_IN_PLACE_MS
-  }
-
-  /** estimateMs() for a write to this file. With `rows`: of the triggers and foreign keys it sets off alone. */
-  private estimateWrite(sql: string, params: unknown[] | undefined, { program, schema, reads, writes }: StatementAnalysis, rows?: number): number {
-    const fires = new Set(program.filter((op) => op.opcode === 'Init').map((op) => op.p4))
-    const involved = schema.filter((row) => !row.tbl_name.startsWith('adf_') && (row.type === 'trigger' ? fires.has(`-- TRIGGER ${row.name}`)
-      : row.type === 'view' || reads.has(row.tbl_name.toLowerCase()) || writes.has(row.tbl_name.toLowerCase())))
-    const sizes = new Map<string, TableSize>()
-    return estimateMs(program, {
-      text: [sql, ...involved.map((row) => row.sql ?? '')].join('\n'),
-      params: params ?? [],
-      table: (rootPage) => {
-        const name = rootPage === 1 ? 'sqlite_master' : schema.find((row) => row.rootpage === rootPage)?.tbl_name
-        if (name && !sizes.has(name)) sizes.set(name, this.tableSize(name))
-        return name ? sizes.get(name)! : null
-      },
-    }, rows)
+  /** Whether executeSQL(sql) holds up the event loop only briefly, as far as that can be told (see statement-cost.ts). */
+  isQuickWrite(sql: string, params: unknown[] | undefined, { program, schema, reads, writes }: StatementAnalysis): boolean {
+    try {
+      const fires = new Set(program.filter((op) => op.opcode === 'Init').map((op) => op.p4))
+      const involved = schema.filter((row) => !row.tbl_name.startsWith('adf_') && (row.type === 'trigger' ? fires.has(`-- TRIGGER ${row.name}`)
+        : row.type === 'view' || reads.has(row.tbl_name.toLowerCase()) || writes.has(row.tbl_name.toLowerCase())))
+      const fileBytes = (this.db.pragma('page_count', { simple: true }) as number) * (this.db.pragma('page_size', { simple: true }) as number)
+      return runsInPlace(program, {
+        text: [sql, ...involved.map((row) => row.sql ?? '')].join('\n'),
+        params: params ?? [],
+        fileBytes,
+        table: (rootPage) => {
+          const name = schema.find((row) => row.rootpage === rootPage)?.tbl_name
+          return !name || name.startsWith('sqlite_') ? null : this.tableSize(name, fileBytes)
+        },
+      })
+    } catch (err) {
+      console.warn('[AdfDatabase] Could not tell how long a statement takes:', err)
+      return false
+    }
   }
 
   /** Upper bounds that take no time to find: exact for a small table, otherwise from what its rowids span and the size of the file. */
-  private tableSize(table: string): TableSize {
+  private tableSize(table: string, fileBytes: number): TableSize {
     const name = `"${table.replace(/"/g, '""')}"`
     const small = 20_000
     const rows = this.db.prepare(`SELECT count(*) FROM (SELECT 1 FROM ${name} LIMIT ${small + 1})`).pluck().get() as number
-    const bytes = (this.db.pragma('page_count', { simple: true }) as number) * (this.db.pragma('page_size', { simple: true }) as number)
     const columns = (this.db.pragma(`table_info(${name})`) as Array<{ name: string }>).map((c) => c.name)
     if (rows <= small) {
-      if (bytes < 32 * 1024 * 1024) return { rows, bytes }
+      if (fileBytes <= MAX_BYTES / 10) return { rows, bytes: fileBytes }
       // octet_length() of a stored value reads its size, not the value. Of a row, the file also stores a header.
-      const row = columns.map((c) => `ifnull(octet_length("${c.replace(/"/g, '""')}"), 0)`).join(' + ')
-      return { rows, bytes: this.db.prepare(`SELECT ifnull(sum(16 + ${9 * columns.length} + ${row}), 0) FROM ${name}`).pluck().get() as number }
+      const sums = columns.map((c) => `sum(octet_length("${c.replace(/"/g, '""')}"))`).join(', ')
+      const bytes = this.db.prepare(`SELECT ${sums} FROM ${name}`).raw().get() as Array<number | null>
+      return { rows, bytes: bytes.reduce<number>((total, n) => total + (n ?? 0), rows * (16 + 9 * columns.length)) }
     }
-    if (columns.some((c) => c.toLowerCase() === '_rowid_')) return { rows: Infinity, bytes }
+    if (columns.some((c) => c.toLowerCase() === '_rowid_')) return { rows: Infinity, bytes: fileBytes }
     try {
-      return { rows: this.db.prepare(`SELECT (SELECT max(_rowid_) FROM ${name}) - (SELECT min(_rowid_) FROM ${name}) + 1`).pluck().get() as number, bytes }
+      return { rows: this.db.prepare(`SELECT (SELECT max(_rowid_) FROM ${name}) - (SELECT min(_rowid_) FROM ${name}) + 1`).pluck().get() as number, bytes: fileBytes }
     } catch {
-      return { rows: Infinity, bytes } // WITHOUT ROWID
+      return { rows: Infinity, bytes: fileBytes } // WITHOUT ROWID
     }
   }
 
