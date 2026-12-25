@@ -134,11 +134,16 @@ export function dbReadInFlight(file: string): boolean {
 }
 
 /**
- * Take `file` away from every reader that may hold it. Their queries settle
- * with 'retry'. True when there was one: its handles go when the killed
- * process is gone, a moment after this returns.
+ * Take `file` away from every reader that may hold it, and from the queries
+ * waiting for one, which would open it again. They all settle with 'retry'.
+ * True when a reader held it: its handles go when the killed process is gone,
+ * a moment after this returns.
  */
 export function stopDbReaders(file: string): boolean {
+  for (const job of waiting.filter((job) => job.file === file)) {
+    waiting.splice(waiting.indexOf(job), 1)
+    job.settle({ status: 'retry' })
+  }
   const holding = [...readers].filter((r) => r.file === file)
   for (const reader of holding) kill(reader, { status: 'retry' })
   return holding.length > 0

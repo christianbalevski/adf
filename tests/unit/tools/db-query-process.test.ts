@@ -254,4 +254,18 @@ describe('db_query leaves the file alone', () => {
     ac.abort()
     expect((await slow).content).toContain('the query was stopped')
   }, 30_000)
+
+  it('starts no waiting query once the agent has closed', async () => {
+    const w = create('agent-2')
+    const file = w.getFilePath()
+    // As many as run at once for one file, and those after them wait.
+    const pending = Array.from({ length: 6 }, () => query(ENDLESS, undefined, w))
+    await sleep(300)
+    w.close()
+    // Time for one to start.
+    await sleep(1000)
+    expect(sidecars(file)).toEqual([])
+    unlinkSync(file)
+    for (const result of await Promise.all(pending)) expect(result.isError).toBe(true)
+  }, 30_000)
 })
