@@ -366,6 +366,7 @@ export function buildConfigSummary(
       wsConnections,
       serving,
       adapters,
+      ...(network && { limit: network }),
     },
     security: {
       tableProtections,

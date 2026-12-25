@@ -5,6 +5,7 @@ import type { AdapterRegistration, AdapterState, AdapterInstallProgress, Adapter
 import type { ProviderType } from '../constants/adf-defaults'
 import type { ComputeAppSettings } from './compute.types'
 import type { ProtectionDenial } from './tool.types'
+import type { NetworkRule } from '../utils/agent-network'
 import type { AskQuestion } from '../utils/ask-form'
 
 export interface AgentExecutionEvent {
@@ -1240,6 +1241,8 @@ export interface AgentConfigSummary {
     wsConnections: { url: string; did?: string; id: string }[]
     serving: { routeCount: number } | null
     adapters: string[]
+    /** The network limit, when the agent has one. */
+    limit?: NetworkRule
   }
   security: {
     tableProtections: { table: string; protection: 'append_only' | 'authorized' }[]

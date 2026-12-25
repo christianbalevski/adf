@@ -7,11 +7,13 @@ import { transcriptKey, type AgentEntry, type ToastLevel } from '../../state/typ
 import type { TuiStore } from '../../state/store'
 import { cjs } from '../../interop'
 import * as reviewTextNs from '../../../../shared/utils/review-text'
+import * as agentNetworkNs from '../../../../shared/utils/agent-network'
 import { findTracked, isTrackedKey } from '../../state/tracked'
 import { agentName, describeAgent, lockedNote } from './model'
 import { refreshFleetData } from './data'
 
 const { cleanText, shownProse } = cjs(reviewTextNs)
+const { describeNetwork } = cjs(agentNetworkNs)
 
 function labelOf(store: TuiStore, agentId: string): string {
   const agent = store.getState().agents[agentId]
@@ -179,7 +181,8 @@ async function reviewAndAccept(store: TuiStore, filePath: string): Promise<boole
     const info = await store.client.review(filePath)
     const s = info.summary as unknown as Record<string, unknown>
     const bits = [s?.name, s?.description].filter((v): v is string => typeof v === 'string' && v !== '').map(shownProse).join(' — ')
-    summary = bits ? `\n${bits}` : ''
+    const limit = info.summary?.network?.limit
+    summary = (bits ? `\n${bits}` : '') + (limit ? `\nNetwork limit: ${describeNetwork(limit)}` : '')
   } catch {
     // The confirm still names the file.
   }
