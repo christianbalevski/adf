@@ -1,8 +1,8 @@
 // The page of the Computer tab's frame (shared/desktop-frame.ts): one desktop,
 // told what to do by the Studio page around it.
+import './quiet'
 import { connectDesktop } from './client'
-import type { DesktopClient } from '../shared/desktop-frame'
-import type { FromDesktopFrame, ToDesktopFrame } from '../shared/desktop-frame'
+import type { DesktopClient, FromDesktopFrame, ToDesktopFrame } from '../shared/desktop-frame'
 
 // Only Studio's page can hold this one (frame-ancestors, main/desktop-frame.ts).
 const say = (message: FromDesktopFrame) => window.parent.postMessage(message, '*')
@@ -20,7 +20,7 @@ window.addEventListener('message', (e: MessageEvent<ToDesktopFrame>) => {
       break
     case 'matchTab': desktop?.setMatchTab(m.on); break
     case 'paste': desktop?.paste(m.text); break
-    case 'copy': void desktop?.copied().then((copied) => say({ type: 'copied', ...copied })); break
+    case 'copy': void desktop?.copied().then((copied) => { if (copied) say({ type: 'copied', ...copied }) }); break
     case 'ping': say({ type: 'pong' }); break
   }
 })

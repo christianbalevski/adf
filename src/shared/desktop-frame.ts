@@ -26,8 +26,8 @@ export interface DesktopClient {
   setMatchTab(on: boolean): void
   /** To the desktop's clipboard. */
   paste(text: string): void
-  /** What was last copied in the desktop. */
-  copied(): Promise<ClipboardText>
+  /** What was last copied in the desktop; null when it does not answer in time. */
+  copied(): Promise<ClipboardText | null>
   focus(): void
   close(): void
 }

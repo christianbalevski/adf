@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { desktopFrameHandler } from '../../../src/main/desktop-frame'
-import { openDesktopFrame, PING_MS } from '../../../src/renderer/utils/desktop-frame'
+import { COPY_MS, openDesktopFrame, PING_MS } from '../../../src/renderer/utils/desktop-frame'
 import { CLIPBOARD_LIMIT, fromDesktopFrame } from '../../../src/shared/desktop-frame'
 
 describe('the scheme', () => {
@@ -48,6 +48,26 @@ describe('messages from the frame', () => {
   it('cuts a text that is too long', () => {
     const message = fromDesktopFrame({ type: 'copied', text: 'x'.repeat(CLIPBOARD_LIMIT + 1), cut: false })
     expect(message).toEqual({ type: 'copied', text: 'x'.repeat(CLIPBOARD_LIMIT), cut: true })
+  })
+})
+
+describe('its page', () => {
+  it('logs nothing of what noVNC says', async () => {
+    const logged = vi.fn()
+    vi.stubGlobal('console', { warn: logged, error: logged })
+    vi.stubGlobal('window', Object.assign(new EventTarget(), { parent: { postMessage() {} } }))
+    vi.stubGlobal('location', { ancestorOrigins: ['file://'] })
+    // Bound when it loads, as noVNC's own logging does.
+    vi.doMock('@novnc/novnc', () => { const bound = [console.warn.bind(console), console.error.bind(console)]; return { default: () => bound.forEach((log) => log('x')) } })
+    await import('../../../src/desktop-frame/viewer')
+    const { default: log } = await import('@novnc/novnc') as unknown as { default: () => void }
+    log()
+    expect(logged).not.toHaveBeenCalled()
+    const failure = new Event('error', { cancelable: true })
+    window.dispatchEvent(failure)
+    expect(failure.defaultPrevented).toBe(true)
+    vi.unstubAllGlobals()
+    vi.doUnmock('@novnc/novnc')
   })
 })
 
@@ -95,6 +115,21 @@ describe('the frame', () => {
     const copied = client.copied()
     say({ type: 'copied', text: 'asked', cut: false })
     expect(await copied).toMatchObject({ text: 'asked', cut: false })
+    client.close()
+  })
+
+  it('a late answer to Copy counts for nothing, also when the frame stalled meanwhile', async () => {
+    const client = start()
+    const late = client.copied()
+    vi.advanceTimersByTime(COPY_MS)
+    say({ type: 'copied', text: 'after the click', cut: false })
+    expect(await late).toBeNull()
+    vi.advanceTimersByTime(PING_MS - COPY_MS + PING_MS - 1)
+    const asked = client.copied()
+    vi.advanceTimersByTime(1)
+    expect(states).toEqual(['stalled'])
+    say({ type: 'copied', text: 'after the click', cut: false })
+    expect(await asked).toBeNull()
     client.close()
   })
 

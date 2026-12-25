@@ -667,9 +667,7 @@ function prepareStudioWindow(win: BrowserWindow): void {
     // Chromium levels: 0 verbose, 1 info, 2 warning, 3 error
     if (!verboseRendererLog && level < 2) return
     const levelStr = ['VERBOSE', 'INFO', 'WARNING', 'ERROR'][level] ?? 'LOG'
-    // noVNC repeats what the container sent, at any length.
-    const text = sourceId.startsWith(`${DESKTOP_FRAME_SCHEME}:`) ? message.slice(0, 300).replace(/[\x00-\x1f\x7f]+/g, ' ') : message
-    console.log(`[Renderer ${levelStr}] ${text} (${sourceId}:${line})`)
+    console.log(`[Renderer ${levelStr}] ${message} (${sourceId}:${line})`)
   })
 }
 

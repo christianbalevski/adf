@@ -8,7 +8,6 @@ import WebSocket, { WebSocketServer } from 'ws'
 import { createDaemonHttpApi } from '../src/main/daemon/http-api'
 import { RuntimeService } from '../src/main/runtime/runtime-service'
 import { DesktopRelays } from '../src/main/backend/daemon-mode/remote/desktop-relay'
-import { desktopStream } from '../src/renderer/utils/desktop-stream'
 
 const cleanups: Array<() => Promise<unknown> | unknown> = []
 afterEach(async () => { for (const fn of cleanups.splice(0).reverse()) await fn() })
@@ -47,8 +46,7 @@ describe('remote Computer tab relay', () => {
       expect((await fetch(`http://127.0.0.1:${stream.hostPort}${path}`)).status).toBe(404)
     }
 
-    const { url } = desktopStream({ containerName: 'adf-agent-1-3f1c9a2e', ...stream })
-    const ws = new WebSocket(url, ['binary'], { origin: 'file://' })
+    const ws = new WebSocket(`ws://127.0.0.1:${stream.hostPort}${stream.streamPath}`, ['binary'], { origin: 'file://' })
     const reply = await new Promise<string>((resolve, reject) => {
       ws.on('open', () => ws.send(Buffer.from('hi')))
       ws.on('message', (data) => resolve(String(data)))

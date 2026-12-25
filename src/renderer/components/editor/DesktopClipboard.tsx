@@ -45,8 +45,10 @@ export function useDesktopClipboard() {
     const copy = async () => {
       setBox(null)
       setNotice(null)
-      const { text, cut } = await client.copied()
+      const copied = await client.copied()
       if (desktop.current !== client) return
+      if (!copied) { setNotice('The desktop did not answer. Nothing was copied.'); return }
+      const { text, cut } = copied
       if (!text) { setNotice('Nothing was copied in the desktop yet.'); return }
       const done = await Promise.resolve().then(() => navigator.clipboard.writeText(text)).then(() => true, () => false)
       setNotice(cut ? onlyFirst('copied') : done ? 'Copied from the desktop.' : null)

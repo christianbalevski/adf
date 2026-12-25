@@ -6,7 +6,7 @@ import { takeLaunchTicket, readBrowserSession, redeemLaunchTicket, startBrowserP
 import { browserMediaUrl } from './media-url'
 import { claimBrowserClient, readStored } from './browser-storage'
 import { setMediaUrlResolver } from '../renderer/utils/media-url'
-import { setDesktopOpener } from '../renderer/utils/desktop-opener'
+import { setDesktopOpener } from '../renderer/utils/desktop-frame'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { createAdfApi } from '../shared/adf-api'

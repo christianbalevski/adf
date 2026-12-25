@@ -181,7 +181,7 @@ describe('a display that does not answer', () => {
   const fake: OpenDesktop = (_target, stream, _matchTab, onState) => {
     const desktop = { onState, closed: false, focuses: 0, port: stream.hostPort }
     opened.push(desktop)
-    return { setMatchTab() {}, paste() {}, copied: async () => ({ text: '', cut: false }), focus: () => { desktop.focuses++ }, close: () => { desktop.closed = true } }
+    return { setMatchTab() {}, paste() {}, copied: async () => null, focus: () => { desktop.focuses++ }, close: () => { desktop.closed = true } }
   }
   const last = () => opened[opened.length - 1]
   const say = (state: DesktopState) => act(() => last().onState(state))
@@ -198,6 +198,14 @@ describe('a display that does not answer', () => {
     expect([opened.length, opened[0].closed]).toEqual([2, true])
     say('connected')
     expect([view.text(), last().focuses]).toEqual(['', 1])
+    view.unmount()
+  })
+
+  it('Copy without an answer in time says that nothing was copied', async () => {
+    const view = mount(<DesktopView {...view0} open={fake} />)
+    say('connected')
+    await act(async () => { await useDesktopClipboardActions.getState().actions!.copy() })
+    expect(view.text()).toBe('The desktop did not answer. Nothing was copied.')
     view.unmount()
   })
 

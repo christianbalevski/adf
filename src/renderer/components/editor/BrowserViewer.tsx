@@ -3,7 +3,7 @@ import { useAppStore } from '../../stores/app.store'
 import type { BrowserTabMeta } from '../../stores/editor-tabs.store'
 import type { BrowserSessionInfo, ContainerPhaseEvent } from '../../../shared/types/compute.types'
 import { openApi, useOpenRuntime } from '../../utils/runtime-api'
-import { desktopOpener } from '../../utils/desktop-opener'
+import { desktopOpener } from '../../utils/desktop-frame'
 import DesktopView from './DesktopView'
 
 const Desktop = lazy(async () => {
@@ -36,20 +36,17 @@ function sessionOf({ containerName, hostPort, streamPath, phase, detail }: Brows
 export function BrowserViewer({ meta, reloadNonce }: Props) {
   const [state, setState] = useState(() => sessionOf(meta))
 
-  // Re-query the port when the container becomes ready: the phase event does
-  // not carry it, and the browser stack bring-up is awaited by the query.
-  const query = useCallback(() => openApi()?.getBrowserSessionInfo({ agentName: meta.agentName, agentId: meta.agentId }).catch(() => null), [meta.agentName, meta.agentId])
+  // Asked when the container becomes ready (the phase event does not carry the
+  // port, and the query awaits the browser stack), and when the display does
+  // not answer: a relay to a remote runtime closes when idle, and the next one
+  // has another port.
   const fetchPort = useCallback(async () => {
     // A failed query leaves the placeholder up, with Check again.
-    const info = await query()
-    if (info) setState(info)
-  }, [query])
-  // The display does not answer: its port may be another by now (a relay to a
-  // remote runtime closes when idle). No port leaves the display retrying.
-  const findPort = useCallback(async () => {
-    const info = await query()
-    if (info?.hostPort != null) setState(info)
-  }, [query])
+    const info = await openApi()?.getBrowserSessionInfo({ agentName: meta.agentName, agentId: meta.agentId }).catch(() => null)
+    if (!info) return
+    // Ready without a port: a display that is up goes on trying the old one.
+    setState((s) => (info.phase === 'ready' && info.hostPort == null && s.hostPort != null ? s : info))
+  }, [meta.agentName, meta.agentId])
 
   useEffect(() => {
     setState(sessionOf(meta))
@@ -74,7 +71,7 @@ export function BrowserViewer({ meta, reloadNonce }: Props) {
     const { containerName, hostPort, streamPath } = state
     return (
       <Suspense fallback={null}>
-        <Desktop {...{ containerName, hostPort, streamPath, reloadNonce }} onUnreachable={findPort} />
+        <Desktop {...{ containerName, hostPort, streamPath, reloadNonce }}onUnreachable={fetchPort} />
       </Suspense>
     )
   }
