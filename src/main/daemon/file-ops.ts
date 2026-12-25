@@ -37,6 +37,7 @@ import { AdfDatabase } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
 import { cloneAdfFile } from '../adf/clone-fixup'
 import { isConfigReviewed, markConfigReviewed } from '../services/agent-review'
+import { AgentNetworks } from '../services/agent-network'
 import { HostBindingGrants } from '../services/host-binding-grants'
 import { ensureWorkspaceIdentity } from '../runtime/identity-provisioner'
 import { canonicalizePath, containsPath, isSameOrSubPath } from '../utils/tracked-paths'
@@ -1084,6 +1085,8 @@ export class AgentFileOps {
         if (svc) svc.ensureWorkspaceIdentity(ws)
         else ensureWorkspaceIdentity(ws)
       },
+      // As saved now, so a limit set since the last restart counts too.
+      network: (id, file) => new AgentNetworks(this.deps.settings?.get('compute')).peek(id, file).active,
       onCreated: (fp) => this.fileCreated(fp),
     })
     this.markReviewed(result.config)

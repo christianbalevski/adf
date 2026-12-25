@@ -19,6 +19,9 @@ import {
   verifyAttestation
 } from '../../../src/main/services/attestation.service'
 import { generateEd25519KeyPair, extractRawPublicKey, publicKeyToDid } from '../../../src/main/crypto/identity-crypto'
+import { AgentNetworks } from '../../../src/main/services/agent-network'
+import { NETWORK_FILE } from '../../../src/shared/utils/agent-network'
+import { writeNetworkFile } from '../../../src/main/adf/network-file'
 import { generateX25519KeyPair, extractRawX25519PublicKey } from '../../../src/main/crypto/envelope-crypto'
 
 function makeIdentity() {
@@ -115,6 +118,30 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
     return { ws, source, result }
   }
 
+  it.each([[['adf_files']], [[]]])('a clone keeps the limit in force, with %j deselected', (deselected: string[]) => {
+    const { path } = makeSource()
+    const source = AdfWorkspace.open(path)
+    const { id } = source.getAgentConfig()
+    const offline = { mode: 'offline' } as const
+    const saved = (rule: unknown) => ({ network: (id: string, file: string | null) => new AgentNetworks({ networks: { [id]: rule } }).peek(id, file).active })
+    const limitOf = (overrides = {}) => {
+      const { ws, result } = cloneVia(path, deselected, overrides)
+      expect(result.config.id).not.toBe(id)
+      const file = ws.readFile(NETWORK_FILE)
+      if (file) expect(ws.getFileProtection(NETWORK_FILE)).toBe('read_only')
+      return file && JSON.parse(file)
+    }
+    source.close()
+    expect(limitOf()).toBeNull()
+    // From Settings, which know only the source's id.
+    expect(limitOf(saved(offline))).toEqual(offline)
+    const again = AdfWorkspace.open(path)
+    writeNetworkFile(again.getDatabase(), offline)
+    again.close()
+    expect(limitOf()).toEqual(offline)
+    expect(limitOf(saved({ mode: 'unlimited' }))).toBeNull()
+  })
+
   /** The real FILE_CLONE body (temp copy → … → rename into place). */
   function cloneVia(sourcePath: string, deselected: string[], overrides: Partial<Parameters<typeof cloneAdfFile>[2]> = {}) {
     const probe = AdfWorkspace.open(sourcePath)
@@ -125,6 +152,7 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       keys,
       provisionFreshIdentity,
       onCreated: (p) => created.push(p),
+      network: (id, file) => new AgentNetworks().peek(id, file).active,
       ...overrides
     })
     // Directory contents as the handler leaves them (before this test reopens the clone)
