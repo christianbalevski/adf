@@ -88,7 +88,7 @@ export function missingMcpTool(name: string, config: AgentConfig, registry: Tool
   if (!name.startsWith('mcp_') || registry.get(name) || DEFAULT_TOOLS.some(t => t.name === name)) return null
   const server = mcpToolServer(name, config.mcp?.servers ?? [])?.name
   return server
-    ? `Tool "${name}" did not run, and nobody was asked to approve it: its MCP server "${server}" is not started, or does not have this tool. If it is starting now, call the tool again later. If not, it can be restarted ${restartWays(config, server)}.`
+    ? `Tool "${name}" did not run, and nobody was asked to approve it: its MCP server "${server}" is not started, or does not have this tool. If it is starting now, call the tool again later. If not, ${restartWays(config, server)}`
     : `Tool "${name}" did not run, and nobody was asked to approve it: this agent has no MCP server for it.`
 }
 

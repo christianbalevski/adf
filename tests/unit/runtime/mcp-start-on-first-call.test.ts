@@ -442,8 +442,8 @@ describe('a local server whose tools are known', () => {
     const server = (env.manager as unknown as { servers: Map<string, { transport: { close(): Promise<void> } }> }).servers.get('one')!
     await server.transport.close()
     const { content } = await env.call()
-    expect(content).toContain('(shared container, not host). Restart it in ADF Studio, with /mcp in the terminal app')
-    expect(content).toMatch(/"adf mcp \S+ restart one"/)
+    // The agent installed it: its next start puts the server where it belongs.
+    expect(content).toMatch(/\(shared container, not host\)\. To move it, the owner can start it with \/mcp in the terminal app or with "adf mcp \S+ restart one"\. In ADF Studio, the owner stops and starts the agent\./)
     expect(content.includes('tool mcp_restart')).toBe(enabled)
     expect(file.starts()).toEqual(['one'])
   })
@@ -870,7 +870,7 @@ describe('a server that is not set up: its entry was written by hand, or its reg
     const { chat, asked, answers } = model(env, file)
     await chat()
     expect(asked).toEqual([])
-    expect(answers).toEqual([expect.stringMatching(/its MCP server "one" is not started, or does not have this tool\..* can be restarted in ADF Studio, with \/mcp in the terminal app or with "adf mcp \S+ restart one"/)])
+    expect(answers).toEqual([expect.stringMatching(/its MCP server "one" is not started, or does not have this tool\. If it is starting now, call the tool again later\. If not, the owner can start it with \/mcp in the terminal app or with "adf mcp \S+ restart one"\. In ADF Studio, the owner chooses "Add to runtime" in the server's menu, if it is there, and then stops and starts the agent\.$/)])
     await mcpConnectorFor(env.manager)!('one')
     await chat()
     expect(asked).toEqual([{ name: 'mcp_one_who', ran: [] }])

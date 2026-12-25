@@ -4,7 +4,7 @@
 // behaviour to it (answering asks, Esc to interrupt, queued sends).
 
 import { useEffect, useRef, useState } from 'react'
-import { findTracked } from '../../state/tracked'
+import { cannotStartPlaceholder, findTracked } from '../../state/tracked'
 import { modelInUse } from '../../state/model'
 import { StoppedAgentPanel } from '../fleet/stopped'
 import { Box, Text, type DOMElement } from 'ink'
@@ -595,7 +595,7 @@ function placeholder(scope: CommandScope): string {
   const state = scope.state()
   const agent = scope.agentId ? state.agents[scope.agentId] : undefined
   const stopped = scope.stoppedKey ? findTracked(state, scope.stoppedKey) : undefined
-  if (stopped) return stopped.agent.status === 'needs_review' ? `${stopped.agent.name} is stopped and needs review · Shift+Tab, then s reviews it` : `${stopped.agent.name} is stopped · a message starts it, then sends · or Shift+Tab, then s`
+  if (stopped) return cannotStartPlaceholder(stopped.agent) ?? (stopped.agent.status === 'needs_review' ? `${stopped.agent.name} is stopped and needs review · Shift+Tab, then s reviews it` : `${stopped.agent.name} is stopped · a message starts it, then sends · or Shift+Tab, then s`)
   if (!agent || !scope.agentId) return 'Select an agent (Tab → sidebar) or type /help'
   const label = agentLabel(agent)
   const target = scope.loop === MAIN_LOOP ? label : `${label} › ${scope.loop}`

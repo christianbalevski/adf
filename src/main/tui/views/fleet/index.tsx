@@ -11,7 +11,7 @@ import { KeyHints, type KeyHintSpec } from '../../ui/KeyHint'
 import { useKeys } from '../../app/keys'
 import { useStore } from '../../state/store'
 import { useAgents, useConnection, useIdentity, useSelectedAgent, useSelectedAgentId, useSelectedLoop, useTracked, useViewState } from '../../state/hooks'
-import { cannotLoad, cannotLoadText, stoppedError, stoppedLabel, type TrackedAgent } from '../../state/tracked'
+import { cannotLoad, stoppedError, stoppedLabel, type TrackedAgent } from '../../state/tracked'
 import { setAgentsFilter, startStopped, stoppedAction, stoppedGlyph, useAgentsFilter } from './stopped'
 import { IDENTITY_BANNER_KEY } from '../../identity/model'
 import { authNeedOf, authNeedText } from '../../auth/model'
@@ -385,11 +385,11 @@ function StoppedDetails({ entry, errors, busy, width }: { entry: TrackedAgent; e
     : a.status === 'password_protected'
       ? FILE_PASSWORD_TEXT
       : cannotLoad(a)
-        ? a.status === 'owner_locked' ? null : cannotLoadText(a)
+        ? null
         : `Not running. s (or Enter) loads it into the daemon and starts it.`
   return (
     <Box flexDirection="column" width={width}>
-      {/* The name and path stay when a long reason needs more rows than there are. */}
+      {/* A long reason is cut when it needs more rows than there are; the other lines stay. */}
       <Box flexShrink={0}>
         <Text wrap="truncate-end">
           <Text bold color={theme.color.text}>{a.name}</Text>
@@ -397,9 +397,11 @@ function StoppedDetails({ entry, errors, busy, width }: { entry: TrackedAgent; e
           <Text color={theme.color.dim}>  {meta}</Text>
         </Text>
       </Box>
-      {error ? <Text color={theme.color.error} wrap={cannotLoad(a) ? 'wrap' : 'truncate-end'}>{cannotLoad(a) ? '' : 'last load failed: '}{error}</Text> : null}
-      {busy ? <Spinner label={`${busy === 'starting' ? 'Starting' : 'Loading'} ${a.name}…`} /> : next && <Text color={action ? theme.color.info : theme.color.muted} wrap="truncate-end">{next}</Text>}
-      <Text color={theme.color.dim} wrap="truncate-end">tracked folder {entry.folder}</Text>
+      {error ? <Box overflow="hidden"><Text color={theme.color.error} wrap={cannotLoad(a) ? 'wrap' : 'truncate-end'}>{cannotLoad(a) ? '' : 'last load failed: '}{error}</Text></Box> : null}
+      <Box flexDirection="column" flexShrink={0}>
+        {busy ? <Spinner label={`${busy === 'starting' ? 'Starting' : 'Loading'} ${a.name}…`} /> : next && <Text color={action ? theme.color.info : theme.color.muted} wrap="truncate-end">{next}</Text>}
+        <Text color={theme.color.dim} wrap="truncate-end">tracked folder {entry.folder}</Text>
+      </Box>
     </Box>
   )
 }

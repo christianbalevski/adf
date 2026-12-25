@@ -146,7 +146,7 @@ export function createMcpServerStart({ workspace, filePath, manager, scratchDir,
   const movedFrom = (place: McpLocation, serverName: string, { location, hostDenied }: ReturnType<typeof placeServer>): string | null => {
     if (location === place) return null
     if (place === 'host' && hostDenied) return hostDenied
-    return `"${serverName}" is now set to run elsewhere (${location}, not ${place}). Restart it ${restartWays(workspace.getAgentConfig(), serverName)} to start it there.`
+    return `"${serverName}" is now set to run elsewhere (${location}, not ${place}). To move it, ${restartWays(workspace.getAgentConfig(), serverName)}`
   }
   /** What the owner and the agent can edit of a server, comparable, without what only Settings shows. */
   const setupOf = ({ entry, registration }: Pick<ReturnType<typeof resolveServer>, 'entry' | 'registration'>): string =>

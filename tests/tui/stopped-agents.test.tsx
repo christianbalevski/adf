@@ -93,7 +93,9 @@ describe('stopped tracked agents', () => {
     store.actions.selectAgent(trackedKey(`${LAB}/agent-6.adf`))
     for (const [view, mark] of [['fleet', `${LAB}/agent-6.adf`], ['chat', 'Tracked folder']] as const) {
       store.actions.setView(view)
-      const frame = await tui.waitFor(f => f.includes("can't open") && f.includes("ADF can't open this file.") && f.includes('Not a readable .adf') && f.includes(mark))
+      const frame = await tui.waitFor(f => f.includes("can't open") && f.includes('Not a readable .adf') && f.includes(mark))
+      // Next to the label and the reason, the dashboard does not say it a third time.
+      expect(frame.includes("ADF can't open this file."), view).toBe(view === 'chat')
       expect(frame, view).not.toMatch(/not reviewed/i)
     }
   })
@@ -126,6 +128,39 @@ describe('stopped tracked agents', () => {
       store.actions.selectAgent(trackedKey(`${LAB}/${name}.adf`))
       const frame = await tui.waitFor(f => new RegExp(`${name}\\s+waits for unlock\\s+${LAB}`).test(f.replace(/…/g, '')) && f.includes(start))
       expect(frame).toBeTruthy()
+    }
+  })
+
+  it.each([[80, 24], [60, 24]])('cuts a long reason and draws no line over it on a %i x %i terminal', async (columns, rows) => {
+    const reason = `agent-6.adf cannot be opened. Its built-in table ${'adf_'.padEnd(60, 'x')} has rules that ADF never adds, which could change the agent after you review it. Ask whoever gave you the file for a copy made with ADF.`
+    mock.folderFiles.push({ filePath: `${LAB}/agent-6.adf`, name: 'agent-6', autostart: false, reviewed: false, unreadable: reason })
+    const tui = await mount(columns, rows)
+    store.actions.selectAgent(trackedKey(`${LAB}/agent-6.adf`))
+    const details = (frame: string) => {
+      const lines = frame.split('\n').map(line => line.replace(/^[^│]*│/, '').replace(/│.*$/, '').trim())
+      const from = lines.findIndex(line => line.startsWith("agent-6  can't open  /"))
+      return lines.slice(from + 1, lines.findIndex(line => line.startsWith('tracked folder')))
+    }
+    const flat = (text: string) => text.replace(/\s/g, '')
+    const frame = await tui.waitFor(f => f.includes('tracked folder'))
+    expect(flat(details(frame).join(''))).not.toBe('')
+    expect(flat(reason).startsWith(flat(details(frame).join(''))), details(frame).join('\n')).toBe(true)
+    expect(frame).toContain(`tracked folder ${LAB}`)
+  })
+
+  it('the message box does not promise to start an agent that cannot start', async () => {
+    mock.folderFiles.push(
+      { filePath: `${LAB}/agent-6.adf`, name: 'agent-6', autostart: false, reviewed: false, unreadable: true },
+      { filePath: `${LAB}/agent-7.adf`, name: 'agent-7', autostart: true, reviewed: true, ownerLocked: OWNER_LOCKED_TEXT },
+    )
+    const tui = await mount()
+    for (const view of ['fleet', 'chat', 'files']) {
+      store.actions.setView(view)
+      for (const name of ['agent-6', 'agent-7']) {
+        store.actions.selectAgent(trackedKey(`${LAB}/${name}.adf`))
+        const frame = await tui.waitFor(f => f.includes(`${name} can't start · / for commands`))
+        expect(frame, view).not.toContain('a message starts it')
+      }
     }
   })
 

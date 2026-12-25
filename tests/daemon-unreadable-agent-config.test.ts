@@ -274,6 +274,16 @@ it.each([false, true])('a file with an unreadable config is not renamed (open he
   expect(existsSync(join(dir, 'other.adf'))).toBe(false)
 })
 
+it('an agent whose compute target is not text can be reviewed, and the target is not usable', async () => {
+  const path = agent('odd')
+  rewriteConfig(path, edit(c => ({ ...c, compute: { enabled: true, host_access: true, target: 5 } })))
+  const { status, body } = await daemon().call('GET', `/agents/review?filePath=${encodeURIComponent(path)}`)
+  expect(status, JSON.stringify(body)).toBe(200)
+  const text = JSON.stringify(body)
+  expect(text).toContain('{"name":"5","nameFromFile":true,"kind":"external","status":"missing","detail":"Not usable: not the ID of a target"}')
+  expect(text).not.toContain('Its own container')
+})
+
 it('a loaded agent with compute settings of the wrong type is listed as unreadable, without targets', async () => {
   const { runtime, call } = daemon()
   const live = join(dir, 'live.adf')

@@ -9,14 +9,16 @@
 
 import * as registryNs from '../../../shared/constants/mcp-registry'
 import * as mcpConfigNs from '../../../shared/utils/mcp-config'
+import * as toolDeclarationsNs from '../../../shared/utils/tool-declarations'
 import type { McpRegistryEntry } from '../../../shared/constants/mcp-registry'
 import type { McpServerRegistration } from '../../../shared/types/ipc.types'
-import type { McpServerConfig } from '../api/types'
+import type { AgentConfig, McpServerConfig } from '../api/types'
 import { cjs } from '../interop'
 
 const { MCP_REGISTRY, registrationFromRegistryEntry, hasUnresolvedPlaceholderArgs, REGISTRY_ARG_PLACEHOLDER_RE } = cjs(registryNs)
 const { buildMcpServerConfigFromRegistration } = cjs(mcpConfigNs)
 export const { mcpStatusText } = cjs(mcpConfigNs)
+const { toolIsRestricted } = cjs(toolDeclarationsNs)
 
 export type McpSourceKind = 'catalog' | 'npm' | 'python' | 'http'
 
@@ -206,8 +208,11 @@ export function runsOnText(server: Pick<McpServerConfig, 'transport' | 'run_loca
 
 export const PLACEHOLDER_RE = REGISTRY_ARG_PLACEHOLDER_RE
 
-/** The agent's MCP tool declarations for one server (`mcp_<server>_<tool>`). */
-export function serverToolDecls(tools: Array<{ name: string; enabled?: boolean }> | undefined, server: string): Array<{ name: string; tool: string; enabled: boolean }> {
+/** The agent's MCP tool declarations for one server (`mcp_<server>_<tool>`). `needsApproval`: a call of a tool that is on asks the owner. */
+export function serverToolDecls(config: AgentConfig | null, server: string): Array<{ name: string; tool: string; enabled: boolean; needsApproval: boolean }> {
   const prefix = `mcp_${server}_`
-  return (tools ?? []).filter(t => t.name.startsWith(prefix)).map(t => ({ name: t.name, tool: t.name.slice(prefix.length), enabled: t.enabled !== false }))
+  return (config?.tools ?? []).filter(t => t.name.startsWith(prefix)).map(t => {
+    const enabled = t.enabled !== false
+    return { name: t.name, tool: t.name.slice(prefix.length), enabled, needsApproval: enabled && toolIsRestricted(t.name, config!) }
+  })
 }

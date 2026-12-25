@@ -10,11 +10,13 @@ import type { AgentConfig, AgentToolEntry, LoopEntry } from '../../api/types'
 import * as computeDefaultsNs from '../../../../shared/utils/compute-defaults'
 import type { ComputeWorld } from '../../../../shared/utils/compute-defaults'
 import * as computeNs from '../../../cli/compute'
+import * as computeTargetsNs from '../../../../shared/utils/compute-targets'
 import * as toolDeclarationsNs from '../../../../shared/utils/tool-declarations'
 import { cjs } from '../../interop'
 
 const { defaultChanges, describeDefaultChanges, standingDefault } = cjs(computeDefaultsNs)
 const { printableResult } = cjs(computeNs)
+const { configuredTargetIds } = cjs(computeTargetsNs)
 const { mcpServerApprovalText, mcpToolPrefix, restrictingMcpServer, toolIsRestricted, withMcpServerRestricted } = cjs(toolDeclarationsNs)
 
 type ToolDecl = AgentConfig['tools'][number]
@@ -499,9 +501,7 @@ export function setSendMode(config: AgentConfig, mode: SendMode): Change {
 /** Compute targets as Studio reads them (allowed_targets, else the legacy flags). */
 export function allowedTargets(config: AgentConfig): string[] {
   const c = config.compute
-  if (c?.allowed_targets) return [...c.allowed_targets]
-  if (c?.target) return [c.target]
-  return [...(c?.enabled ? ['isolated'] : []), 'shared', ...(c?.host_access ? ['host'] : [])]
+  return configuredTargetIds(c) ?? [...(c?.enabled ? ['isolated'] : []), 'shared', ...(c?.host_access ? ['host'] : [])]
 }
 
 export function hasHostAccess(config: AgentConfig): boolean {

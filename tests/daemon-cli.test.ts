@@ -253,7 +253,7 @@ describe('adf start with a name the daemon does not know', () => {
     expect(await runCli(['start', 'helper'], io)).toBe(1)
     expect(io.errorOutput()).toContain([
       HOW,
-      'Matching agent files:',
+      'Agent files with this or a similar name:',
       '  my-helper  /agents/my-helper.adf',
       '  Bot  /agents/Helper Bot.adf',
       '  helper  /agents/helper.adf  Not a readable .adf: file is not a database',
@@ -265,13 +265,13 @@ describe('adf start with a name the daemon does not know', () => {
     const io = daemon([], null)
     expect(await runCli(['start', 'helper'], io)).toBe(1)
     expect(io.errorOutput()).toContain(HOW)
-    expect(io.errorOutput()).not.toContain('Matching')
+    expect(io.errorOutput()).not.toContain('similar name')
   })
 
   it('for a path, says that no file is there', async () => {
     const io = daemon([], [{ path: '/agents', agents: [{ filePath: '/agents/helper.adf', name: 'helper', status: 'stopped' }] }])
     expect(await runCli(['start', '/old/helper.adf'], io)).toBe(1)
-    expect(io.errorOutput()).toContain("No agent file at this path on the daemon's computer.\nMatching agent files:\n  helper  /agents/helper.adf")
+    expect(io.errorOutput()).toContain("The daemon found no agent file at this path. Use the full path.\nAgent files with this or a similar name:\n  helper  /agents/helper.adf")
     expect(io.errorOutput()).not.toContain('Unknown agent')
   })
 })

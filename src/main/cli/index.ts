@@ -793,7 +793,7 @@ async function controlAgent(
   } catch (err) {
     if (action !== 'start' || !(err instanceof DaemonRequestError) || err.status !== 404) throw err
     const problem = agent.endsWith('.adf')
-      ? "No agent file at this path on the daemon's computer."
+      ? 'The daemon found no agent file at this path. Use the full path.'
       : `${err.message}. Pass the id, handle or name of an agent that is loaded (adf agents) or in a tracked folder, or the full path of its .adf file.`
     throw new Error(problem + await similarAgents(io, options, agent))
   }
@@ -814,7 +814,7 @@ async function similarAgents(io: CliIo, options: CliOptions, wanted: string): Pr
   const name = plain(fileName(wanted))
   const lines = [...byPath].filter(([path, a]) => [a.name, a.handle, fileName(path)].some(n => near(plain(n), name)))
     .slice(0, 5).map(([path, a]) => `\n  ${[a.name, path, a.error].filter(Boolean).map(v => printable(String(v)).replace(/\s+/g, ' ')).join('  ')}`)
-  return lines.length ? `\nMatching agent files:${lines.join('')}` : ''
+  return lines.length ? `\nAgent files with this or a similar name:${lines.join('')}` : ''
 }
 
 /** Test seams and the daemon transport for the shared sign-in flows (./auth-flow). */

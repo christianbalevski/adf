@@ -97,6 +97,11 @@ export function cannotLoadText(a: FolderAgent): string {
     : "ADF can't open this file."
 }
 
+/** The message box for an agent that a message cannot start, or null. */
+export function cannotStartPlaceholder(a: FolderAgent): string | null {
+  return cannotLoad(a) || a.status === 'password_protected' ? `${a.name} can't start · / for commands` : null
+}
+
 /** Where a not-loaded agent stands, in two words (sidebar / table state column). */
 export function stoppedLabel(entry: TrackedAgent, errors: Record<string, string> = {}): string {
   const a = entry.agent
