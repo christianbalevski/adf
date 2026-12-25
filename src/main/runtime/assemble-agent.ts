@@ -39,6 +39,7 @@ import { killHostExecsFor } from '../services/host-exec.service'
 import { buildEffectiveRuntime, recordEffectiveRuntime, type EffectiveRuntimeSources } from './effective-runtime'
 // Read-only: used purely to describe config drift in the log, never to gate load.
 import { AgentConfigSchema } from '../adf/adf-schema'
+import { afterDelivery } from './after-delivery'
 import { applyConfigSection } from './config-apply'
 import {
   SKILL_INDEX_SOURCE,
@@ -517,11 +518,11 @@ export function assembleAgent<P extends AgentProfileName>(
           if (!prev || row.received_at > prev.received_at) newestByOrigin.set(key, row)
         }
         for (const row of newestByOrigin.values()) {
-          triggerEvaluator.onInbox(row.from, row.content, {
+          afterDelivery(workspace, row.id)('on_inbox', () => triggerEvaluator.onInbox(row.from, row.content, {
             source: row.source,
             messageId: row.id,
             skipSystemScope: true,
-          })
+          }))
         }
       }
     }
@@ -953,14 +954,15 @@ export function assembleAgent<P extends AgentProfileName>(
 
   const onAdapterInbound: ChannelAdapterManagerEvents['inbound'] = (adapterType, message, inboundMeta) => {
     const adapterMessage = message
-    triggerEvaluator.onInbox(`${adapterType}:${adapterMessage.sender ?? ''}`, adapterMessage.payload, {
+    // A throw would reach the adapter as a message that was not taken in.
+    afterDelivery(workspace, inboundMeta.inboxId)('on_inbox', () => triggerEvaluator.onInbox(`${adapterType}:${adapterMessage.sender ?? ''}`, adapterMessage.payload, {
       source: adapterType,
       messageId: inboundMeta.inboxId,
       parentId: inboundMeta.parentId,
       sourceMeta: adapterMessage.sourceMeta,
       // Catch-up drain: only the last message of the backlog wakes the agent.
       skipAgentScope: inboundMeta.agentWake === false,
-    })
+    }))
   }
   if (adapterManager) {
     adapterManager.on('inbound', onAdapterInbound)

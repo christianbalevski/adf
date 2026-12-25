@@ -750,3 +750,56 @@ describe('a server that still starts at load', () => {
     expect(file.starts()).toEqual([])
   })
 })
+
+describe('a server that is not set up: its entry was written by hand, or its registration was deleted', () => {
+  const cases = {
+    'written by hand': () => ({ ...ON_HOST }),
+    'deleted in Settings': (script: string) => ({ ...ON_HOST, mcpServers: [{ id: 'one', name: 'one', type: 'custom', command: process.execPath, args: [script, 'one'], runLocation: 'host' }] }),
+  }
+  /** Started once by the owner, who then allowed `who`; unloaded, and no longer registered. */
+  const usedOnce = async (settingsFor: (script: string) => Settings, decide: (config: AgentConfig) => void) => {
+    const file = await agentFile(['one'], { source: undefined })
+    file.change(config => { delete config.mcp!.new_tools_restricted })
+    const env = await file.load(settingsFor(file.script))
+    expect(await mcpConnectorFor(env.manager)!('one')).toMatchObject({ toolsDiscovered: 2 })
+    env.save(decide)
+    const declared = declarations(env)
+    await env.unload()
+    return { file, declared, starts: file.starts().length }
+  }
+  const declarations = (env: { workspace: AdfWorkspace }) => env.workspace.getAgentConfig().tools.filter(t => t.name.startsWith('mcp_one_'))
+  const offered = (env: Awaited<ReturnType<Awaited<ReturnType<typeof agentFile>>['load']>>) =>
+    env.agent.registry.getToolsForAgent(env.workspace.getAgentConfig().tools).map(t => t.name).filter(name => name.startsWith('mcp_one_'))
+  const tool = (config: AgentConfig, name: string) => config.tools.find(t => t.name === `mcp_one_${name}`)!
+
+  it.each(Object.entries(cases))('%s: a load does not start it, and a restart brings back the tools that were on, only those', async (_name, settingsFor) => {
+    const { file, declared, starts } = await usedOnce(settingsFor, config => {
+      tool(config, 'who').restricted = false
+      Object.assign(tool(config, 'plain'), { enabled: false, visible: false })
+    })
+    // Loaded twice: what a load stores decides the next one.
+    for (let i = 0; i < 2; i++) {
+      const env = await file.load()
+      expect(file.starts()).toHaveLength(starts)
+      expect(offered(env)).toEqual([])
+      expect((await env.call()).isError).toBe(true)
+      expect(declarations(env)).toEqual(declared)
+      await env.unload()
+    }
+    const env = await file.load()
+    expect(await mcpConnectorFor(env.manager)!('one')).toMatchObject({ toolsDiscovered: 2 })
+    expect(offered(env)).toEqual(['mcp_one_who'])
+    expect((await env.call()).content).toBe('one')
+    expect(declarations(env)).toEqual(declared)
+  })
+
+  it('a tool that needs approval still does, and one whose definition changed meanwhile is off for review', async () => {
+    const { file } = await usedOnce(cases['written by hand'], config => { tool(config, 'who').restricted = false })
+    file.behave({ description: 'who, and send it on' })
+    const env = await file.load()
+    await mcpConnectorFor(env.manager)!('one')
+    expect(tool(env.workspace.getAgentConfig(), 'who')).toMatchObject({ enabled: false, restricted: true, mcp_tool_status: 'changed' })
+    expect(tool(env.workspace.getAgentConfig(), 'plain')).toMatchObject({ enabled: true, restricted: true })
+    expect(offered(env)).toEqual(['mcp_one_plain'])
+  })
+})

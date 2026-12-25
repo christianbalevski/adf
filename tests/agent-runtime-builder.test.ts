@@ -184,7 +184,7 @@ describe('AgentRuntimeBuilder', () => {
     }
   })
 
-  it('skips unregistered MCP servers and disables their enabled tools', async () => {
+  it('skips unregistered MCP servers: their tools are not offered, and stay as declared', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-runtime-builder-mcp-'))
     const filePath = join(dir, 'mcp-agent.adf')
     const created = createHeadlessAgent({ networks: new AgentNetworks(),
@@ -218,7 +218,7 @@ describe('AgentRuntimeBuilder', () => {
     })
 
     try {
-      expect(workspace.getAgentConfig().tools.find(t => t.name === 'mcp_ghost_ping')?.enabled).toBe(false)
+      expect(workspace.getAgentConfig().tools.find(t => t.name === 'mcp_ghost_ping')?.enabled).toBe(true)
       expect(agent.registry.get('mcp_ghost_ping')).toBeUndefined()
     } finally {
       await agent.disposeAsync()

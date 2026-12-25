@@ -186,7 +186,7 @@ ADF cannot see that a script of your own, or a package that `npx` or `uvx` fetch
 
 A connected server that exits is restarted up to three times, after 2, 4 and 8 seconds. The count starts again once the server has stayed connected for a minute. If it exits again after the third restart, its status is **Error** and it is not restarted by itself any more. The next call to one of its tools starts it once more, and so does **Restart**.
 
-Every start reads the server as it is set up at that moment: its entry in the agent, its registration in Settings, the host approval, the network limit and the credentials. This holds for a load, a first call, a retry, an automatic restart and **Restart**. A server that was removed does not start. A server that is neither registered in Settings nor installed by the agent (its entry has no `source`), or whose registration was removed, starts only with **Restart** or `mcp_restart`; until it is restarted, its tools are off. Then it runs in a container unless its own approval, or the settings for host access, allow the host. A load, a first call and **Restart** start it where it belongs now: in a container, for example, when its host approval was revoked. A server that has already run stays where it ran: when it belongs elsewhere now, a retry, an automatic restart or a later call is refused, and the status and the call say why.
+Every start reads the server as it is set up at that moment: its entry in the agent, its registration in Settings, the host approval, the network limit and the credentials. This holds for a load, a first call, a retry, an automatic restart and **Restart**. A server that was removed does not start. A server that is neither registered in Settings nor installed by the agent (its entry has no `source`), or whose registration was removed, starts only with **Restart** or `mcp_restart`; until it is restarted, its tools are not offered. A restart brings back the tools that were on. Then it runs in a container unless its own approval, or the settings for host access, allow the host. A load, a first call and **Restart** start it where it belongs now: in a container, for example, when its host approval was revoked. A server that has already run stays where it ran: when it belongs elsewhere now, a retry, an automatic restart or a later call is refused, and the status and the call say why.
 
 ### Adding, removing or editing a server applies at once
 
@@ -416,7 +416,7 @@ After registering a server globally, you attach it to individual agents in their
 - **Remove** button (for unregistered servers) includes a confirmation dialog warning about credential deletion
 - Unregistered server blocks are collapsible (collapsed by default) with a count indicator
 
-Only servers registered in Settings are connected during agent start. Servers referenced in an agent's config but not installed globally have their tool declarations disabled to prevent sending unavailable tools to the LLM.
+Only servers registered in Settings, or installed by the agent (the entry has a `source`), are connected during agent start. The tools of any other server in an agent's config, such as one whose entry you wrote by hand, are not offered to the LLM until you **Restart** the server. Their declarations stay as they are: a tool that you turned off, or that needs approval, is still off or needs approval after the restart.
 
 ## Using MCP Tools
 
@@ -484,7 +484,7 @@ If an agent attempts to call a tool that is not in its enabled set (including di
 
 ### Unavailable Servers
 
-If an MCP server is unavailable (failed to start, crashed, not installed), its tools are **silently disabled**. The agent won't see them in its available tools and won't attempt to call them.
+If an MCP server is unavailable (failed to start, crashed, not installed), its tools are **not offered**. The agent won't see them in its available tools and won't attempt to call them.
 
 ### Media and Resource Content
 
