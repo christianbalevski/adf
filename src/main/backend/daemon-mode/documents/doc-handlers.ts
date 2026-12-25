@@ -67,9 +67,9 @@ async function timerRefusal(args: TimerArgs): Promise<string | null> {
     }
     case 'cron': {
       if (!args.cron) return 'Cron expression required'
-      const { CronExpressionParser } = await import('cron-parser')
+      const { parseCron } = await import('../../../utils/cron')
       try {
-        CronExpressionParser.parse(args.cron, { currentDate: new Date(now) })
+        parseCron(args.cron, now)
         return null
       } catch (err) {
         return `Invalid cron: ${String(err)}`

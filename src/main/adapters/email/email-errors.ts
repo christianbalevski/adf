@@ -124,6 +124,17 @@ export function describeEmailError(err: unknown, ctx: EmailErrorContext): string
     )
   }
 
+  // --- No encryption ---------------------------------------------------------
+  if (/STARTTLS/i.test(e.message ?? '')) {
+    return withSetupGuide(
+      'email',
+      `${where} did not offer an encrypted connection (${detail}), so the login was not sent. ` +
+      'Set the "smtp" port in the channel config to 465, or use a server that supports STARTTLS, then restart the adapter. ' +
+      'For a mail server on your own network, turn on TLS on that server, or set the "smtp" host to its private IP address, for example 192.168.1.20. ' +
+      'The login is then sent without encryption on your network.'
+    )
+  }
+
   // --- Message too large ----------------------------------------------------
   if (e.responseCode === 552 || /\b552\b|message size exceeds|exceeds .{0,30}size limit|too large|too big/i.test(haystack)) {
     return withSetupGuide(

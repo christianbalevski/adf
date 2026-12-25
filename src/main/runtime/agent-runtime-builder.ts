@@ -1222,7 +1222,7 @@ export class AgentRuntimeBuilder {
       const disabled = new Set<string>()
       for (const declaration of config.tools) {
         if (!declaration.name.startsWith('mcp_')) continue
-        const serverName = mcpToolServer(declaration.name, config.mcp.servers)
+        const serverName = mcpToolServer(declaration.name, config.mcp.servers)?.name
         if (serverName && !attempted.has(serverName) && declaration.enabled) {
           declaration.enabled = false
           disabled.add(declaration.name)

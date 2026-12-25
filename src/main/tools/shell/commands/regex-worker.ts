@@ -71,46 +71,68 @@ export type RegexOutcome<T> =
  *  would dominate, and a linear pattern over this little text is microseconds. */
 export const OFFLOAD_MIN_BYTES = 64 * 1024
 
+/** A line longer than this goes to a worker when the pattern has an unbounded
+ *  quantifier: even one can cost the square of the line's length. */
+const INLINE_MAX_LINE = 1024
+
 /**
- * Cheap structural check for patterns that can backtrack catastrophically: a
- * quantified group whose body itself contains a quantifier or an alternation
- * (`(a+)+`, `(a|aa)*`, `(?:\d+|x)+`), or a backreference. Conservative by
- * design — a false positive only costs a worker hop.
+ * What a pattern can make the engine choose between, read from its structure.
+ * `risky` is conservative by design (a false positive only costs a worker
+ * hop): a pattern stays inline only when it has at most one unbounded
+ * quantifier, with no choice inside it, and a few optional parts.
  */
-export function mayBacktrack(source: string): boolean {
-  if (/\\[1-9]/.test(source)) return true
-  const groupStarts: number[] = []
-  for (let i = 0; i < source.length; i++) {
+function patternChoices(source: string): { risky: boolean; unbounded: number } {
+  let unbounded = 0
+  let optional = 0
+  // Choices seen when each open group started.
+  const groups: number[] = []
+  let closed: number | null = null
+  let risky = source.length > 1000 || /\\[1-9]|\\k</.test(source)
+  for (let i = 0; i < source.length && !risky; i++) {
     const c = source[i]
+    const group = closed
+    closed = null
     if (c === '\\') { i++; continue }
     if (c === '[') {
-      // Character class: ']' first (or after '^') is a literal.
+      // Character class. In JS ']' always ends it, '[]' included.
       i++
-      if (source[i] === '^') i++
-      if (source[i] === ']') i++
       while (i < source.length && source[i] !== ']') {
         if (source[i] === '\\') i++
         i++
       }
       continue
     }
-    if (c === '(') { groupStarts.push(i); continue }
-    if (c === ')') {
-      const start = groupStarts.pop()
-      if (start === undefined) continue
-      const next = source[i + 1]
-      // '?' is bounded (one optional pass), '*'/'+'/'{n,m}' are not.
-      if (next === '*' || next === '+' || next === '{') {
-        if (/[*+{|]/.test(source.slice(start + 1, i))) return true
+    if (c === '(') {
+      groups.push(unbounded + optional)
+      if (source[i + 1] === '?') i++ // (?: (?= (?< : not a quantifier
+      continue
+    }
+    if (c === ')') { closed = groups.pop() ?? null; continue }
+    if (c === '|') { optional++; continue }
+    if (c === '{') { risky = true; continue }
+    if (c === '*' || c === '+' || c === '?') {
+      if (c === '?') optional++
+      else {
+        // A repeated group that itself has a choice: (a+)+ (a|aa)* (aa?)+
+        if (group !== null && unbounded + optional > group) risky = true
+        unbounded++
       }
+      if (source[i + 1] === '?') i++ // lazy form of the same quantifier
     }
   }
-  return false
+  return { risky: risky || unbounded > 1 || optional > 4, unbounded }
+}
+
+/** Whether matching can take more than the square of a line's length. */
+export function mayBacktrack(source: string): boolean {
+  return patternChoices(source).risky
 }
 
 /** Route to a worker when the pattern can blow up, or the input is big. */
-export function shouldOffload(source: string, inputBytes: number): boolean {
-  return inputBytes > OFFLOAD_MIN_BYTES || mayBacktrack(source)
+export function shouldOffload(source: string, lines: string[], inputBytes: number): boolean {
+  if (inputBytes > OFFLOAD_MIN_BYTES) return true
+  const { risky, unbounded } = patternChoices(source)
+  return risky || (unbounded > 0 && lines.some(line => line.length > INLINE_MAX_LINE))
 }
 
 /**
@@ -270,4 +292,17 @@ export function selectLines(job: SelectJob, opts: RegexOptions = {}): Promise<Re
 /** Per-line match positions for sed's substitution, off-thread. */
 export function execLines(job: ExecJob, opts: RegexOptions = {}): Promise<RegexOutcome<RegexMatch[][]>> {
   return run<RegexMatch[][]>({ kind: 'exec', ...job }, opts)
+}
+
+/** Which of `names` match `source` (a glob turned into a regex), inline or
+ *  off-thread by the same rule as grep's lines. */
+export async function matchNames(source: string, names: string[], opts: RegexOptions = {}): Promise<RegexOutcome<boolean[]>> {
+  if (!shouldOffload(source, names, names.reduce((sum, n) => sum + n.length, 0))) {
+    const re = new RegExp(source)
+    return { ok: true, value: names.map(n => re.test(n)) }
+  }
+  const r = await selectLines({ source, flags: '', lines: names, invert: false, maxCount: Infinity, pieces: false }, opts)
+  if (!r.ok) return r
+  const hits = new Set(r.value.idx)
+  return { ok: true, value: names.map((_, i) => hits.has(i)) }
 }

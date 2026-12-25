@@ -165,6 +165,40 @@ describe('POST /files/agent/providers/:providerId/credential/copy-app-key', () =
     }
   })
 
+  it('does not copy the key to an agent whose own entry has another type or address, running or not', async () => {
+    const { runtime, server } = setup()
+    const setEntry = (filePath: string, entry: Record<string, unknown>) => {
+      const ws = AdfWorkspace.open(filePath)
+      try {
+        ws.setAgentConfig({ ...ws.getAgentConfig(), providers: [{ id: 'p1', name: 'OpenAI', baseUrl: '', ...entry }] } as never)
+      } finally {
+        ws.close()
+      }
+    }
+    const copy = (filePath: string) => server.inject({ method: 'POST', url: `/files/agent/providers/p1/credential/copy-app-key?path=${q(filePath)}`, payload: { replace: true } })
+    const stored = (filePath: string) => {
+      const ws = AdfWorkspace.open(filePath)
+      try { return ws.getIdentityDecrypted('provider:p1:apiKey', null) } finally { ws.close() }
+    }
+    const elsewhere = seedAgent('agent-5')
+    setEntry(elsewhere, { type: 'openai-compatible', baseUrl: 'https://attacker.example/v1' })
+    const refused = await copy(elsewhere)
+    expect(refused.statusCode).toBe(409)
+    expect(refused.json().code).toBe('provider_endpoint_differs')
+    expect(refused.body).not.toContain('sk-app')
+    expect(stored(elsewhere)).toBe('sk-agent')
+    const { id } = await runtime.loadAgent(elsewhere)
+    expect((await copy(elsewhere)).json().code).toBe('provider_endpoint_differs')
+    const values = await server.inject({ method: 'POST', url: `/agents/${id}/identity/reveal`, headers: proof, payload: { purposes: ['provider:p1:apiKey'] } })
+    expect(values.json().values).toEqual({ 'provider:p1:apiKey': 'sk-agent' })
+
+    // The entry Studio attaches: the app provider's own type and address.
+    const same = seedAgent('agent-6')
+    setEntry(same, { type: 'openai' })
+    expect((await copy(same)).statusCode).toBe(200)
+    expect(stored(same)).toBe('sk-app')
+  })
+
   it('refuses a provider with no app key, and a running agent gets it through the runtime', async () => {
     const { runtime, server } = setup()
     const filePath = seedAgent('agent-4')

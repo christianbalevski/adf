@@ -1,3 +1,4 @@
+import { saveAgentChange } from './config-restrictions'
 import { CODE_EXECUTION_DEFAULTS } from '../../../shared/types/adf-v02.types'
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
@@ -50,7 +51,7 @@ export class NpmUninstallTool implements Tool {
 
     // Remove from config
     const updated = packages.filter((p) => p.name !== name)
-    workspace.setAgentConfig({
+    const saved = saveAgentChange(workspace, {
       ...config,
       code_execution: {
         ...CODE_EXECUTION_DEFAULTS,
@@ -58,6 +59,7 @@ export class NpmUninstallTool implements Tool {
         packages: updated
       }
     })
+    if (saved.error) return { content: JSON.stringify({ success: false, name, error: saved.error }), isError: true }
 
     // Notify IPC to refresh sandbox module set
     this.onPackageRemoved?.(name)

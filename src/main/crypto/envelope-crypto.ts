@@ -42,6 +42,11 @@ export interface ScryptParams {
 /** N=2^17: ~134 MB, interactive-unlock grade. */
 export const DEFAULT_SCRYPT_PARAMS: ScryptParams = { N: 131072, r: 8, p: 1 }
 const SCRYPT_MAXMEM = 512 * 1024 * 1024
+/**
+ * Upper limits for scrypt parameters read from a file: the derivation blocks.
+ * Every ADF version wrote DEFAULT_SCRYPT_PARAMS.
+ */
+const MAX_SCRYPT_PARAMS: ScryptParams = { N: 262144, r: 8, p: 2 }
 const PASSWORD_SALT_LENGTH = 32
 
 /** DEK wrapped to an X25519 public key. All buffers base64. */
@@ -187,14 +192,16 @@ export function createPasswordSlot(
   }
 }
 
-/** Unwrap a password slot. Returns null on wrong password or malformed record. */
+/**
+ * Unwrap a password slot. Returns null on wrong password, malformed record or
+ * parameters above MAX_SCRYPT_PARAMS.
+ */
 export function openPasswordSlot(slot: PasswordSlotRecord, password: string): Buffer | null {
   try {
     if (slot.kdf !== 'scrypt') return null
-    const wrapKey = scryptSync(password, Buffer.from(slot.salt, 'base64'), DEK_LENGTH, {
-      ...slot.kdf_params,
-      maxmem: SCRYPT_MAXMEM
-    })
+    const { N, r, p } = slot.kdf_params
+    if (!(N <= MAX_SCRYPT_PARAMS.N && r <= MAX_SCRYPT_PARAMS.r && p <= MAX_SCRYPT_PARAMS.p)) return null
+    const wrapKey = scryptSync(password, Buffer.from(slot.salt, 'base64'), DEK_LENGTH, { N, r, p, maxmem: SCRYPT_MAXMEM })
     const dek = decrypt(Buffer.from(slot.wrapped_dek, 'base64'), wrapKey, Buffer.from(slot.iv, 'base64'))
     return dek.length === DEK_LENGTH ? dek : null
   } catch {

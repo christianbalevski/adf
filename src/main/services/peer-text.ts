@@ -25,6 +25,42 @@ export function printable(text: string): string {
     .join('\n')
 }
 
+/** Controls (tab and newline kept) and the marks that reorder the text after them. */
+const TERMINAL_CONTROLS = '[\\u0000-\\u0008\\u000b-\\u001f\\u007f-\\u009f]'
+const REORDERING_MARKS = '[\\u202a-\\u202e\\u2066-\\u2069]'
+// One pass over sequences and lone controls: what is left never joins into a new sequence.
+const TERMINAL_TEXT = new RegExp(`${TERMINAL_SEQUENCES.source}|${TERMINAL_CONTROLS}|${REORDERING_MARKS}`, 'g')
+const STYLED_TEXT = new RegExp(`${TERMINAL_SEQUENCES.source}|${TERMINAL_CONTROLS}`, 'g')
+
+/**
+ * Agent- or sender-written text for a terminal: no sequences, controls or
+ * reordering marks. Unlike `printable`, the joiners that scripts and emoji
+ * need stay, as do tabs and newlines.
+ */
+export function terminalText(text: string): string {
+  return text.replace(TERMINAL_TEXT, '')
+}
+
+/** As `terminalText`, but colours and text styles (SGR) stay, except "conceal", and so do bidi marks. */
+export function styledTerminalText(text: string): string {
+  return text.replace(STYLED_TEXT, (sequence) => {
+    const style = /^(?:\u001b\[|\u009b)([\d:;]*)m$/.exec(sequence)
+    return style ? withoutConceal(style[1]) : ''
+  })
+}
+
+function withoutConceal(parameters: string): string {
+  const codes = parameters.split(';')
+  const kept: string[] = []
+  for (let i = 0; i < codes.length; i++) {
+    // An extended colour takes its arguments with it: 38;5;8 is a colour, not conceal.
+    const taken = /^0*[345]8$/.test(codes[i]) ? { 5: 2, 2: 4 }[Number(codes[i + 1])] ?? 0 : 0
+    if (taken) { kept.push(...codes.slice(i, i + taken + 1)); i += taken; continue }
+    if (Number(codes[i].split(':')[0]) !== 8) kept.push(codes[i])
+  }
+  return kept.length ? `\u001b[${kept.join(';')}m` : ''
+}
+
 /**
  * A name from another computer: sequences and unsafe characters dropped,
  * whitespace collapsed, cut to `max` characters, then cleanDisplayName.

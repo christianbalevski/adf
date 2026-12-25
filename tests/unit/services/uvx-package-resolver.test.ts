@@ -102,4 +102,13 @@ describe('UvxPackageResolver entry-point validation', () => {
     const onDisk = JSON.parse(readFileSync(join(dataDir, MANIFEST), 'utf-8'))
     expect(onDisk.packages['arxiv-mcp-server'].command).toBe(venvDir)
   })
+
+  it('refuses an option or a path as a package before uv is used', async () => {
+    let used = 0
+    const resolver = new UvxPackageResolver(stubUvManager({ ensureUv: async () => { used++; return '/fake/uv' } }))
+    for (const pkg of ['--with', '..', '/tmp/pkg']) {
+      await expect(resolver.install(pkg), pkg).rejects.toThrow('Invalid Python package name')
+    }
+    expect(used).toBe(0)
+  })
 })

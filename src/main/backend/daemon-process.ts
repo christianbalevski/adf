@@ -35,6 +35,7 @@ import { daemonTokenPath } from '../daemon/daemon-token'
 import { rotateLogFile } from '../utils/log-rotation'
 import type { ClientQuitResult } from '../daemon/routes/client-lifecycle-routes'
 import { isLocalOnlyRoute, LOCAL_PROOF_HEADER, readLocalProof } from '../daemon/local-access'
+import { isStudioLookupSetting } from '../utils/windows-tool'
 import {
   CLIENT_API_VERSION,
   DAEMON_STARTED_BY_ENV,
@@ -170,6 +171,7 @@ export function buildDaemonEnv(base: NodeJS.ProcessEnv, opts: {
     if (value === undefined) continue
     if (/^ELECTRON_/i.test(key)) continue
     if (/^NODE_OPTIONS$/i.test(key)) continue
+    if (isStudioLookupSetting(key, value)) continue
     if (/^ADF_DAEMON_(PORT|HOST|SETTINGS|PIDFILE|STARTED_BY)$/i.test(key)) continue
     env[key] = value
   }

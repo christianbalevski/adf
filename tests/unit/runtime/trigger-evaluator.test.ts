@@ -981,6 +981,27 @@ describe('TriggerEvaluator', () => {
       }
     }
 
+    it.each([
+      ['reschedules a cron timer whose long expression lists its values', `${Array.from({ length: 60 }, (_, i) => i).join(',')} ${Array.from({ length: 24 }, (_, i) => i).join(',')} ${Array.from({ length: 31 }, (_, i) => i + 1).join(',')} * *`, false],
+      ['logs a cron timer that has no next run, and keeps its row as expired', '0 0 31 2 *', true],
+      ['logs a cron timer whose expression is invalid, and keeps its row as expired', 'not a cron', true],
+    ])('%s', (_name, cron, ends) => {
+      const evaluator = new TriggerEvaluator(makeConfig({ on_timer: makeTriggerConfig([makeTarget('agent')]) }))
+      evaluator.setDisplayState('active')
+      const events: unknown[] = []
+      const ws = makeWorkspaceMock([{ id: 9, schedule: { mode: 'cron', cron }, payload: 'p', scope: ['agent'], run_count: 3, created_at: 0 }])
+      evaluator.setTimerReceiver(stubReceiver(ws, events))
+      evaluator.startTimerPolling(ws)
+      vi.advanceTimersByTime(5000)
+      evaluator.dispose()
+
+      expect(events).toHaveLength(1)
+      expect(ws.claimTimer).toHaveBeenCalledWith(9, undefined, 3, ends ? null : expect.any(Number), expect.any(Number))
+      const logs = ws.insertLog.mock.calls.filter((c: unknown[]) => c[2] === 'unschedulable')
+      expect(logs).toHaveLength(ends ? 1 : 0)
+      if (ends) expect(logs[0]).toEqual(['error', 'timer', 'unschedulable', null, expect.stringContaining('Timer #9'), { timer_id: 9, schedule: { mode: 'cron', cron } }])
+    })
+
     it('fires expired timer with agent scope', () => {
       const config = makeConfig({
         on_timer: makeTriggerConfig([makeTarget('agent')])

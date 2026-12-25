@@ -28,7 +28,6 @@ import {
   unlinkSync
 } from 'fs'
 import { basename, extname, join } from 'path'
-import Database from 'better-sqlite3'
 import { nanoid } from 'nanoid'
 import { watch as watchPaths, type FSWatcher } from 'chokidar'
 import type {
@@ -64,9 +63,11 @@ import { AdfDatabase } from './adf-database'
 import { AgentConfigSchema } from './adf-schema'
 import { AdfWorkspace } from './adf-workspace'
 import { stripHistory } from './agent-history'
+import { openAdfForWrite } from './schema-guard'
 import { agentTemplateFilesDir } from './agent-template-files'
 import { applyDefaultProviderToOptions, resolveDefaultProvider } from './apply-default-provider'
-import { deriveReviewIdentity, isConfigReviewed, markConfigReviewed } from '../services/agent-review'
+import { AgentReviews, deriveReviewIdentity } from '../services/agent-review'
+import type { FileOwnership } from '../services/owner-identity.service'
 import { ensureWorkspaceIdentity } from '../runtime/identity-provisioner'
 
 /**
@@ -197,9 +198,8 @@ export async function instantiateTemplateFile(args: InstantiateFileArgs): Promis
     // envelope and the rows it protects stay (see the rule above).
     AdfDatabase.stripIdentity(partial)
 
-    const db = new Database(partial, { fileMustExist: true })
+    const db = openAdfForWrite(partial, basename(destPath))
     try {
-      db.pragma('busy_timeout = 5000')
       stripHistory(db)
 
       // --- config ---
@@ -315,6 +315,8 @@ export interface AgentTemplatesDeps {
   settings: TemplatesSettings
   /** Local owner DID, for classifying a template's identity (own / foreign / unclaimed). */
   getOwnerDid: () => string
+  /** What a template file proves about its owner (OwnerIdentityService.ownershipOf). */
+  ownershipOf?: (filePath: string) => FileOwnership
   /** Push IPC.TEMPLATES_CHANGED to the renderer. */
   notifyChanged: () => void
   /**
@@ -523,7 +525,7 @@ export class AgentTemplatesService {
         workspace.setMeta(TEMPLATE_DESCRIPTION_META_KEY, shipped.description, 'readonly')
         if (shipped.warning) workspace.setMeta(TEMPLATE_WARNING_META_KEY, shipped.warning, 'readonly')
         else workspace.deleteMeta(TEMPLATE_WARNING_META_KEY)
-        this.markReviewed(workspace.getAgentConfig())
+        this.markReviewed(workspace)
       } finally {
         workspace.close()
       }
@@ -625,7 +627,8 @@ export class AgentTemplatesService {
         ownerKeyAvailable: true
       })
       const reviewed =
-        !identity.needsClaim || isConfigReviewed(this.deps.settings.get('reviewedAgents'), peeked.config)
+        new AgentReviews(this.deps.settings).covers(peeked.config, filePath) ||
+        (!identity.needsClaim && this.isOwnFile(filePath))
 
       return {
         id,
@@ -645,7 +648,7 @@ export class AgentTemplatesService {
         hasHistory: peeked.hasHistory
       }
     } catch (err) {
-      console.warn(`[Templates] Could not read ${basename(filePath)}:`, err)
+      console.warn(`[Templates] Could not read ${basename(filePath)}: ${err instanceof Error ? err.message : String(err)}`)
       return null
     }
   }
@@ -655,7 +658,8 @@ export class AgentTemplatesService {
   /**
    * A new template: blank from the code defaults, or a duplicate of `fromId`.
    * A duplicate is a template, not a received file, so it starts clean by the
-   * same rule instances do: no identity, no history.
+   * same rule instances do: no identity, no history. A duplicate of a template
+   * that needs review needs it too, so it gets no identity of this owner.
    */
   async create(args: { name: string; fromId?: string }): Promise<{ success: boolean; id?: string; error?: string }> {
     const name = (args?.name ?? '').trim()
@@ -674,6 +678,7 @@ export class AgentTemplatesService {
     mkdirSync(templatesDir(), { recursive: true })
     try {
       if (source) {
+        const sourceReviewed = this.summarize(source)?.reviewed === true
         const appProviders = this.appProviders()
         await instantiateTemplateFile({
           templateFile: source,
@@ -687,10 +692,10 @@ export class AgentTemplatesService {
         const notes = readTemplateNotes(source)
         const workspace = AdfWorkspace.open(path)
         try {
-          ensureWorkspaceIdentity(workspace)
+          if (sourceReviewed) ensureWorkspaceIdentity(workspace)
           if (notes.description) workspace.setMeta(TEMPLATE_DESCRIPTION_META_KEY, notes.description, 'readonly')
           if (notes.warning) workspace.setMeta(TEMPLATE_WARNING_META_KEY, notes.warning, 'readonly')
-          this.markReviewed(workspace.getAgentConfig())
+          if (sourceReviewed) this.markReviewed(workspace)
         } finally {
           workspace.close()
         }
@@ -698,7 +703,7 @@ export class AgentTemplatesService {
         const workspace = AdfWorkspace.create(path, { name })
         try {
           ensureWorkspaceIdentity(workspace)
-          this.markReviewed(workspace.getAgentConfig())
+          this.markReviewed(workspace)
         } finally {
           workspace.close()
         }
@@ -1117,7 +1122,7 @@ export class AgentTemplatesService {
         // must not describe themselves as a migrated settings snapshot.
         workspace.setMeta(TEMPLATE_DESCRIPTION_META_KEY, MIGRATED_TEMPLATE_NOTE, 'readonly')
         ensureWorkspaceIdentity(workspace)
-        this.markReviewed(workspace.getAgentConfig())
+        this.markReviewed(workspace)
       } finally {
         workspace.close()
       }
@@ -1238,8 +1243,14 @@ export class AgentTemplatesService {
     return resolveDefaultProvider(appProviders, this.deps.settings.get('defaultProviderId') as string | undefined)
   }
 
-  markReviewed(config: AgentConfig): void {
-    this.deps.settings.set('reviewedAgents', markConfigReviewed(this.deps.settings.get('reviewedAgents'), config))
+  /** Not contradicted by the file: when ownership cannot be checked here, the owner DID it names stands. */
+  private isOwnFile(filePath: string): boolean {
+    const ownership = this.deps.ownershipOf?.(filePath) ?? 'unknown'
+    return ownership === 'held' || ownership === 'unknown'
+  }
+
+  markReviewed(workspace: AdfWorkspace): void {
+    new AgentReviews(this.deps.settings).accept(workspace.getAgentConfig(), workspace.getFilePath())
   }
 }
 

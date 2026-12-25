@@ -233,15 +233,41 @@ describe('fleet view', () => {
     await until(tui, f => f.includes('Fleet  3 agents'))
   }, 10000)
 
-  it('asks before accepting a review when loading with --review', async () => {
+  it('asks before accepting a review when loading', async () => {
     const file = join(tmpdir(), 'agent-3.adf')
     const tui = await mount({ unreviewed: [file] })
-    await typePrompt(tui, `/load ${file} --review`)
+    await typePrompt(tui, `/load ${file}`)
     await until(tui, 'Review required')
     await tui.press('y')
     await until(tui, 'Loaded agent-3')
     expect(fleetMock.reviewed.has(file)).toBe(true)
     expect(fleetMock.calls.filter(c => c === 'POST /agents/load').length).toBe(2)
+  }, 10000)
+
+  it('shows the review again when the file changed, and accepts only that one', async () => {
+    const file = join(tmpdir(), 'agent-3.adf')
+    const reviewIdentity = { scenario: 'foreign', needsClaim: true, filePasswordProtected: true }
+    const tui = await mount({ unreviewed: [file], changesOnce: true, reviewIdentity })
+    await typePrompt(tui, `/load ${file}`)
+    await until(tui, f => f.includes('Version 1') && f.includes('It is protected with a file password. Open it in ADF'))
+    await tui.press('y')
+    await until(tui, f => f.includes('Version 2') && f.includes('after you saw its review'))
+    expect(fleetMock.reviewed.has(file)).toBe(false)
+    await tui.press('y')
+    await until(tui, 'Loaded agent-3')
+  }, 10000)
+
+  it('says what claiming does before it accepts, and loads nothing when the daemon refuses', async () => {
+    const file = join(tmpdir(), 'agent-3.adf')
+    const reviewIdentity = { scenario: 'foreign', needsClaim: true, credentialsLocked: true, sharePasswordSet: false }
+    const tui = await mount({ unreviewed: [file], reviewIdentity, refuseAccept: 'Set up your owner identity first.' })
+    await typePrompt(tui, `/load ${file}`)
+    const plain = (f: string) => f.replace(/[│\s]+/g, ' ')
+    await until(tui, f => plain(f).includes('Claiming gives this agent a fresh identity under your ownership.') && plain(f).includes('claiming clears them'))
+    await tui.press('y')
+    await until(tui, f => plain(f).includes('Set up your owner identity first.'))
+    expect(fleetMock.reviewed.has(file)).toBe(false)
+    expect(fleetMock.calls.filter(c => c === 'POST /agents/load').length).toBe(1)
   }, 10000)
 
   it('switches to an agent loop with /switch (fuzzy) and runs autostart from tracked directories', async () => {

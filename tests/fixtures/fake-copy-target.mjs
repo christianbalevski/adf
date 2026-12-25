@@ -28,7 +28,7 @@ if (fake.leftover && step === 'copy') {
   appendFileSync(fake.log, JSON.stringify({ program: 'leftover', args: [], pid: child.pid }) + '\n')
 }
 
-if (program === 'which' || program === 'where') console.log(args[0])
+if (program === 'which' || program.endsWith('\\where.exe')) console.log(args[0].replace('$PATH:', ''))
 else if (fake.hangAt === step) setInterval(() => undefined, 1000)
 else if (args.includes('inspect')) {
   if (fake.inspectError) fail(fake.inspectError, 125)

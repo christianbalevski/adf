@@ -42,7 +42,7 @@ import { parseLoopToDisplay, formatTurnErrorRow, providerContextCategory } from 
 // Shared with deriveLoopConfig — both enforcement points must read a duplicated
 // declaration the same way, or a side loop inherits an un-gated copy of a tool
 // the executor treats as restricted.
-import { dedupeToolDeclarations } from '../../shared/utils/tool-declarations'
+import { dedupeToolDeclarations, mcpToolPrefix, restrictingMcpServer, toolIsRestricted } from '../../shared/utils/tool-declarations'
 // Config derivation + the host-loop name + main's loops prompt section; the
 // module imports only shared types, so no runtime cycle.
 import { MAIN_LOOP, buildMainLoopsSection } from '../adf/derive-loop-config'
@@ -240,7 +240,6 @@ interface TurnCheckpointRecord {
 interface ToolSnapshot {
   schemas: ToolProviderFormat[]
   enabledNames: Set<string>
-  declarations: Map<string, NonNullable<AgentConfig['tools']>[number]>
 }
 
 /** Coarse human-readable span used in crash-recovery notices, e.g. `3h 12m`. */
@@ -1362,7 +1361,8 @@ export class AgentExecutor extends EventEmitter {
   /**
    * Why an approval prompt is shown and whether "Always approve" is allowed.
    * Always-approve persists {enabled, restricted:false} on the declaration, so
-   * it is refused when the declaration is locked or when the approval is a
+   * it is refused when the declaration is locked, when the tool's MCP server is
+   * restricted (the declaration does not lift that), when the approval is a
    * protection override (the lock lives on the target, not the tool), or
    * when the call runs authorized code (the next such call asks regardless).
    */
@@ -1377,6 +1377,15 @@ export class AgentExecutor extends EventEmitter {
     }
     if (authorizedCodeIn(name, input, this.session.getWorkspace()) !== null) {
       return { reason: 'restricted', canAlwaysApprove: false, alwaysApproveBlockedReason: 'Runs authorized code' }
+    }
+    const server = restrictingMcpServer(name, this.config)
+    if (server) {
+      return {
+        reason: 'restricted',
+        canAlwaysApprove: false,
+        alwaysApproveBlockedReason: `The MCP server "${server}" needs approval as a whole`,
+        description: `The MCP server "${server}" needs your approval as a whole, so each call of a tool named ${mcpToolPrefix(server)}… asks, whatever the tool's own setting is. Change it on the server: in the agent's config under MCP Servers, in the terminal app with /tools, or with adf mcp <agent> approval ${server} off.`,
+      }
     }
     if (this.config.tools.find(t => t.name === name)?.locked === true) {
       return { reason: 'restricted', canAlwaysApprove: false, alwaysApproveBlockedReason: 'Tool declaration is locked' }
@@ -1611,15 +1620,12 @@ export class AgentExecutor extends EventEmitter {
     // absorption token-savings (e.g. small-context/local models), toggle the
     // shell-absorbable tools' `visible` flag off — see isAbsorbedByShell for the
     // canonical set. Shell can still call them by name regardless of visibility.
-    const declarations = new Map(activeDeclarations.map(d => [d.name, d]))
     const tools = this.toolRegistry.getToolsForAgent(activeDeclarations)
     const schemas = tools.map(t => {
       const schema = t.toProviderFormat()
       const props = (schema.input_schema.properties ?? {}) as Record<string, unknown>
       props._reason = { type: 'string', description: 'Why you are calling this tool in ~10 words or less.' }
-      const decl = declarations.get(t.name)
-      const restricted = decl ? !!(decl.enabled && decl.restricted) : this.mcpServerIsRestricted(t.name)
-      if (offersAsync(t.name, { mcp: t instanceof McpTool, restricted })) {
+      if (offersAsync(t.name, { mcp: t instanceof McpTool, restricted: toolIsRestricted(t.name, this.config) })) {
         props._async = { type: 'boolean', default: false, description: 'Run in background as a task. Returns a task_id immediately.' }
       }
       schema.input_schema.properties = props
@@ -1634,7 +1640,6 @@ export class AgentExecutor extends EventEmitter {
       // guard set from the full enabled declaration list instead.
       schemas,
       enabledNames: new Set(activeDeclarations.filter(d => d.enabled).map(d => d.name)),
-      declarations,
     }
     // Include the final _reason/_async fields. The enclosing array only
     // increases the byte bound. Never cache a second copy of the payload.
@@ -2852,7 +2857,7 @@ export class AgentExecutor extends EventEmitter {
         const turnId = 'event' in dispatch ? dispatch.event.id : dispatch.events[0]?.id
         // This snapshot is authoritative for the execution phase below. A hook
         // may alter the provider-facing schema (including exposing another
-        // catalog tool), but it can never widen enabledNames/declarations/HIL.
+        // catalog tool), but it can never widen enabledNames/HIL.
         const toolSnapshot = this.buildToolSnapshot()
         const baseRequest: PreLlmHookRequest = {
           system: systemPrompt,
@@ -3115,12 +3120,10 @@ export class AgentExecutor extends EventEmitter {
             }
 
             // Determine restriction status
-            const toolDecl = toolSnapshot.declarations.get(toolBlock.name)
-            const mcpRestricted = !toolDecl && this.mcpServerIsRestricted(toolBlock.name)
             // Running or scheduling authorized code (sys_lambda, a timer's or a
             // WebSocket's lambda) is the owner's call, like a restricted tool.
             const runsAuthorizedCode = authorizedCodeIn(toolBlock.name, toolBlock.input, this.session.getWorkspace()) !== null
-            const isRestricted = (toolDecl?.enabled && toolDecl?.restricted) || mcpRestricted || runsAuthorizedCode
+            const isRestricted = toolIsRestricted(toolBlock.name, this.config) || runsAuthorizedCode
 
             // _async check BEFORE HIL — async restricted tools create a pending_approval task
             // and return immediately instead of blocking the loop
@@ -4639,16 +4642,6 @@ export class AgentExecutor extends EventEmitter {
     if (reason) this.emitRuntimeEvent('provider.retry_cancelled', { reason })
   }
 
-  /** Check if an MCP tool's server is restricted */
-  private mcpServerIsRestricted(toolName: string): boolean {
-    if (!toolName.startsWith('mcp_')) return false
-    const parts = toolName.split('_')
-    if (parts.length < 3) return false
-    const serverName = parts[1]
-    const server = this.config.mcp?.servers?.find(s => s.name === serverName)
-    return server?.restricted === true
-  }
-
   /**
    * Return a transformed normal-turn request when this stream is selected.
    * `preLlmHookApplies` also validates a present config, so malformed hook
@@ -5389,7 +5382,7 @@ export class AgentExecutor extends EventEmitter {
     const declaration = (name: string) => this.config.tools.find(t => t.name === name)
     if (toolName === 'sys_code' || toolName === 'sys_lambda') return NARROW_RESULT
     if (!declaration('sys_code')?.enabled || !this.toolRegistry.get('sys_code')) return NARROW_RESULT
-    if (this.config.tools.some(t => t.name === toolName && t.restricted)) return NARROW_RESULT
+    if (toolIsRestricted(toolName, this.config)) return NARROW_RESULT
     return `Calls made from code are not capped: if running it again is safe, try it from sys_code (\`await adf[${JSON.stringify(toolName)}]({...})\` with the same arguments, without \`_async\`) and return only the part you need.`
   }
 

@@ -2,6 +2,7 @@
 // the daemon convention `{ error, code }` (docs/daemon/openapi.json).
 
 import type { FastifyReply } from 'fastify'
+import { AdfSchemaAlteredError } from '../../adf/schema-guard'
 import type { RuntimeAgentRef, RuntimeService } from '../../runtime/runtime-service'
 
 export function badRequest(reply: FastifyReply, error: string) {
@@ -16,7 +17,12 @@ export function unavailable(reply: FastifyReply, error: string) {
   return reply.code(503).send({ error, code: 'unavailable' })
 }
 
+/** The answer to an error that no route knows. An agent file that cannot be used is the file's fault, not the daemon's. */
 export function serverError(reply: FastifyReply, err: unknown) {
+  if (err instanceof AdfSchemaAlteredError) {
+    console.warn(`[ADF Daemon] ${err.message}`)
+    return reply.code(422).send({ error: err.message, code: err.code })
+  }
   return reply.code(500).send({ error: err instanceof Error ? err.message : String(err), code: 'internal_error' })
 }
 

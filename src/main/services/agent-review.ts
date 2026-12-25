@@ -6,6 +6,7 @@ import type {
   ReviewEnvelopeState,
   ReviewIdentitySummary,
   HostProgramVariable,
+  ProviderConfig,
 } from '../../shared/types/ipc.types'
 import { activeTargetIds, registeredEndpoint } from '../../shared/utils/compute-targets'
 import { pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
@@ -17,45 +18,83 @@ import { buildComputeCapabilities } from '../tools/built-in/compute-capabilities
 import { availableTargets } from '../tools/built-in/compute-target'
 import { computeRoutingSettings, needsHostApproval, shouldContainerize, type ComputeSettings } from './container-routing'
 import type { PodmanService } from './podman.service'
+import { readFileIdentity } from '../runtime/identity-provisioner'
 import type { NetworkRule } from '../../shared/utils/agent-network'
 
-type ReviewedAgentMap = Record<string, string>
+/**
+ * How a review was accepted, kept as the map's value: the DID of the agent.
+ * An id is no secret, so it then counts only in a file that holds that DID's
+ * private key, or whose identity is sealed to this install.
+ * Any other value (a hash from an old build, the array form) reads as
+ * 'accepted': the agent had no such identity yet. Its id alone counts until a
+ * file with that id opens with this machine's key, which settles the record.
+ */
+const namesAgent = (record: string): boolean => record.startsWith('did:')
+
+/** 'owner_locked': reviewed, but only the owner key, which is not readable now, can tell whether this file is that agent. */
+export type ReviewState = 'reviewed' | 'unreviewed' | 'owner_locked'
+
+/** Configs whose file was already checked against a record: folder listings reuse a peek while its file is unchanged. */
+const checked = new WeakMap<object, string>()
 
 /**
- * Read reviewedAgents from settings, handling both the array form and the
- * legacy Record<string, string> form (values were previously config hashes).
+ * The reviews the owner accepted, in the `reviewedAgents` setting (a map, or
+ * the older list of ids). Accepting an agent once is enough: later config
+ * changes ask for no new review.
  */
-export function getReviewedIds(raw: unknown): string[] {
-  if (Array.isArray(raw)) return raw as string[]
-  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-    return Object.keys(raw as ReviewedAgentMap)
+export class AgentReviews {
+  constructor(private readonly settings: { get(key: string): unknown; set?(key: string, value: unknown): void } | undefined) {}
+
+  /** How the agent with this id was accepted, or null. It says nothing about a file: ask `covers`. */
+  recordOf(id: string): string | null {
+    const raw = this.settings?.get('reviewedAgents')
+    if (Array.isArray(raw)) return raw.includes(id) ? 'accepted' : null
+    // Inherited and non-enumerable properties never grant review.
+    if (!raw || typeof raw !== 'object' || typeof id !== 'string' || !Object.prototype.propertyIsEnumerable.call(raw, id)) return null
+    return String((raw as Record<string, unknown>)[id])
   }
-  return []
+
+  /** Whether the file at `filePath`, whose config was just read, is a reviewed agent. */
+  covers(config: Pick<AgentConfig, 'id'>, filePath: string): boolean {
+    return this.stateOf(config, filePath) === 'reviewed'
+  }
+
+  /** Where the file at `filePath`, whose config was just read, stands. */
+  stateOf(config: Pick<AgentConfig, 'id'>, filePath: string): ReviewState {
+    const record = this.recordOf(config.id)
+    if (record === null) return 'unreviewed'
+    if (checked.get(config) === record) return 'reviewed'
+    const identity = readFileIdentity(filePath)
+    if (namesAgent(record)) {
+      const isAgent = !!identity && (identity.opensWith !== null || identity.did === record)
+      if (!isAgent) return identity?.ownerKeyMissing ? 'owner_locked' : 'unreviewed'
+    } else if (identity?.opensWith === 'machine' && identity.did) {
+      // Only then can a later start without the owner key check it too.
+      this.record(config.id, identity.did)
+    }
+    checked.set(config, this.recordOf(config.id) ?? record)
+    return 'reviewed'
+  }
+
+  /** Record the owner's review of this agent, held by the file at `filePath`. */
+  accept(config: Pick<AgentConfig, 'id'>, filePath: string): void {
+    const identity = readFileIdentity(filePath)
+    this.record(config.id, (identity?.opensWith !== 'owner' && identity?.did) || 'accepted')
+  }
+
+  /** Nothing is kept in a read-only store. */
+  private record(id: string, how: string): void {
+    const raw = this.settings?.get('reviewedAgents')
+    const existing = Array.isArray(raw) ? Object.fromEntries(raw.map((id) => [String(id), 'accepted'])) : raw
+    this.settings?.set?.('reviewedAgents', { ...(existing as object | undefined), [id]: how })
+  }
 }
 
-/**
- * An agent is reviewed if the user has ever accepted its review. Subsequent
- * config changes do not re-trigger review — accepting a foreign ADF once is
- * enough.
- */
-export function isConfigReviewed(raw: unknown, config: AgentConfig): boolean {
-  if (Array.isArray(raw)) return raw.includes(config.id)
-  // Preserve Object.keys membership without allocating the whole roster
-  // for each file. Inherited and non-enumerable properties never grant review.
-  return raw !== null && typeof raw === 'object' && typeof config.id === 'string' &&
-    Object.prototype.propertyIsEnumerable.call(raw, config.id)
-}
-
-export function markConfigReviewed(raw: unknown, config: AgentConfig): ReviewedAgentMap {
-  const existing = Array.isArray(raw)
-    ? Object.fromEntries(raw.map((id) => [String(id), 'accepted']))
-    : raw && typeof raw === 'object' && !Array.isArray(raw)
-      ? raw as ReviewedAgentMap
-      : {}
-  return {
-    ...existing,
-    [config.id]: 'accepted',
-  }
+/** The file's own providers that app settings do not list, as app settings would hold them: no key, it stays in the agent. */
+export function unlistedFileProviders(config: AgentConfig, appProviders: ProviderConfig[]): ProviderConfig[] {
+  const known = new Set(appProviders.map((p) => p.id))
+  return (config.providers ?? []).filter((p) => !known.has(p.id))
+    .map((entry) => ({ ...(entry as unknown as ProviderConfig), apiKey: '', credentialStorage: 'agent' }))
 }
 
 export interface ReviewIdentityInput {

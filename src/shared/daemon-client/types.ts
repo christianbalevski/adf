@@ -567,9 +567,18 @@ export class DaemonError extends Error {
 
 /** 409 `credentials_locked`: the agent's credentials envelope is locked here (saving needs unlock or an explicit replace). */
 export function isCredentialsLocked(err: unknown): boolean {
+  return isConflict(err, 'credentials_locked')
+}
+
+/** 409 `review_changed`: the file is not the one whose review was shown; nothing was accepted. */
+export function isReviewChanged(err: unknown): boolean {
+  return isConflict(err, 'review_changed')
+}
+
+function isConflict(err: unknown, code: string): boolean {
   if (!(err instanceof DaemonError) || err.status !== 409) return false
   const body = err.body as { code?: unknown } | null
-  return !!body && typeof body === 'object' && body.code === 'credentials_locked'
+  return !!body && typeof body === 'object' && body.code === code
 }
 
 /** One stored credential as the daemon describes it: never its value. */

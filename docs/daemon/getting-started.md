@@ -147,6 +147,7 @@ curl -s $ADF/health                                    # {"ok":true}, no token n
 curl -s -H "$H" $ADF/identity                          # owner identity status
 curl -s -H "$H" $ADF/agents                            # loaded agents
 curl -s -H "$H" $ADF/tracked-dirs/agents/all           # every agent in tracked folders, loaded or not
+# a file you have not reviewed yet is refused: review it in Studio or the terminal app first
 curl -s -H "$H" -X POST $ADF/agents/load \
   -H 'Content-Type: application/json' -d '{"filePath":"/abs/path/agent-1.adf"}'
 curl -s -H "$H" -X POST $ADF/agents/agent-1/chat \

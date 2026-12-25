@@ -419,7 +419,7 @@ When a server is (re)discovered, each `mcp_<server>_<tool>` declaration is recon
 
 - **New** tools are added **enabled, visible, and restricted** (HIL-gated) — usable immediately but never silently trusted. Set `mcp.new_tools_restricted: false` to have them start unrestricted instead (see [Approval for new tools](#approval-for-new-tools)).
 - **Changed** tools (schema or description differs from the last reviewed hash) are set **disabled and restricted** until reviewed, so a server can't silently alter a tool the agent already trusts.
-- **Removed** tools are disabled, hidden, and marked accordingly.
+- **Removed** tools are disabled, hidden, and marked accordingly. One that is listed again is enabled again, and stays restricted if it was.
 
 ### Approval for new tools
 
@@ -449,7 +449,7 @@ Like built-in tools, each MCP tool can be individually enabled or disabled in th
 
 Each MCP server header also provides bulk controls for all of its discovered tools:
 
-- Shield: add or remove the HIL gate.
+- Shield: add or remove the HIL gate. Off also lifts it from the server itself (see [Tools](tools.md#mcp-servers)).
 - Eye: show or hide all enabled tools from the model.
 - Checkbox: enable or disable all tools.
 

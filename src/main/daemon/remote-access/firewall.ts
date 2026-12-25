@@ -7,6 +7,7 @@
 
 import type { RemoteAccessStatus } from '../../../shared/types/remote-access.types'
 import { defaultExec, type Exec } from './network-category'
+import { windowsTool } from '../../utils/windows-tool'
 
 export type FirewallView = RemoteAccessStatus['firewall']
 
@@ -37,7 +38,7 @@ export async function probeFirewall(input: FirewallProbeInput): Promise<Firewall
   const program = input.program ?? process.execPath
   try {
     if (platform === 'win32') {
-      const count = Number((await exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', windowsBlockQuery(program)], { timeoutMs: 15_000 })).trim())
+      const count = Number((await exec(windowsTool('powershell'), ['-NoProfile', '-NonInteractive', '-Command', windowsBlockQuery(program)], { timeoutMs: 15_000 })).trim())
       if (count > 0) {
         return {
           state: 'blocked',

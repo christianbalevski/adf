@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { zodToJsonSchema } from 'zod-to-json-schema'
-import { CronExpressionParser } from 'cron-parser'
+import { parseCron } from '../../utils/cron'
 import type { Tool } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
@@ -116,8 +116,7 @@ export class SetTimerTool implements Tool {
         }
         case 'cron': {
           try {
-            const interval = CronExpressionParser.parse(sched.cron, { currentDate: new Date(now) })
-            nextWakeAt = interval.next().getTime()
+            nextWakeAt = parseCron(sched.cron, now).next().getTime()
           } catch (err) {
             return { content: `Invalid cron expression: ${String(err)}`, isError: true }
           }

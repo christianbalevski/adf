@@ -14,6 +14,7 @@
 import { execFileSync } from 'node:child_process'
 import { chmodSync } from 'node:fs'
 import { userInfo } from 'node:os'
+import { windowsTool } from './windows-tool'
 
 /**
  * Windows: the file's own ACL, granting full control to the current user
@@ -25,7 +26,7 @@ export function restrictToCurrentUserWindows(path: string, run: (file: string, a
   const user = process.env.USERDOMAIN && process.env.USERNAME
     ? `${process.env.USERDOMAIN}\\${process.env.USERNAME}`
     : userInfo().username
-  run('icacls', [path, '/inheritance:r', '/grant:r', `${user}:F`])
+  run(windowsTool('icacls'), [path, '/inheritance:r', '/grant:r', `${user}:F`])
 }
 
 /**

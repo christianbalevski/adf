@@ -47,8 +47,9 @@ Also `/mcp restart <name>`, `/mcp logs <name>`, `/mcp remove <name>`. Which
 tools need approval, are shown or locked: `/tools` ([Agent
 settings](agent-settings.md)).
 
-One-shot: `adf mcp <agent>` (configured and live state), `adf mcp` (servers
-registered on the daemon).
+One-shot: `adf mcp <agent>` (configured and live state, and whether each call
+needs approval), `adf mcp <agent> approval <server> on|off` (approval for the
+whole server), `adf mcp` (servers registered on the daemon).
 
 ## Not in the terminal app
 

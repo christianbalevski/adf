@@ -289,11 +289,11 @@ export const TEMPLATE_HANDLERS: DaemonHandlerTable = {
     }
   },
 
-  [IPC.TEMPLATE_REVIEW_ACCEPT]: async (ctx, _event, args?: { id?: string; password?: string }) => {
+  [IPC.TEMPLATE_REVIEW_ACCEPT]: async (ctx, _event, args?: { id?: string; digest?: string; password?: string }) => {
     if (!args?.id) return { success: false, error: 'That template is not in the templates folder any more.' }
     try {
       const client = await ctx.ready()
-      await client.request('POST', `/templates/${enc(args.id)}/review/accept`, { body: args.password !== undefined ? { password: args.password } : {} })
+      await client.request('POST', `/templates/${enc(args.id)}/review/accept`, { body: { digest: args.digest, password: args.password } })
       return { success: true }
     } catch (err) {
       if (daemonStatus(err) === 404 && daemonCode(err) === 'template_missing') {

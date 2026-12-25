@@ -21,7 +21,7 @@ vi.mock('node:child_process', async (importOriginal) => {
       command === 'adf-no-such-program' ? real.spawn(command, args, options) : real.spawn(process.execPath, [FAKE, command, ...args], options),
     execFile: (command: string, args: string[], options: object, callback: () => void) =>
       // killTree runs the real taskkill on Windows.
-      command === 'taskkill'
+      command.endsWith('\\taskkill.exe')
         ? real.execFile(command, args, options, callback)
         : real.execFile(process.execPath, [FAKE, command, ...args], options, callback),
   }

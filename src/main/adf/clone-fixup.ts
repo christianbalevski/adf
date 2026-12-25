@@ -27,7 +27,7 @@ import { constants, copyFileSync, existsSync, renameSync, unlinkSync } from 'fs'
 import { basename, dirname, join } from 'path'
 import { nanoid } from 'nanoid'
 import { AdfWorkspace } from './adf-workspace'
-import { ADF_LATEST_SCHEMA_VERSION } from './adf-database'
+import { ADF_LATEST_SCHEMA_VERSION, AdfDatabase } from './adf-database'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import { NETWORK_FILE, type NetworkRule } from '../../shared/utils/agent-network'
 import { writeNetworkFile } from './network-file'
@@ -93,7 +93,7 @@ export interface CloneFixupResult {
  * the private key is sealed. Null for password-protected rows (aes-256-gcm)
  * or a malformed key.
  */
-function didFromPublicKeyRow(workspace: AdfWorkspace): string | null {
+export function didFromPublicKeyRow(workspace: AdfWorkspace): string | null {
   const row = workspace.getDatabase().getIdentityRaw('crypto:signing:public_key')
   if (!row || row.encryption_algo !== 'plain') return null
   try {
@@ -315,6 +315,10 @@ function removeSqliteFiles(path: string, opts: { keepMain?: boolean; strict?: bo
  * watcher and autostart filter on the `.adf` suffix, so a half-built clone is
  * never picked up as an agent, and the final rename is atomic on the same
  * volume. Any failure removes the partial (plus -wal/-shm) and rethrows.
+ *
+ * The copy is edited with `secure_delete` on, so what is cleared here is zeroed
+ * in the file. Rows the source had already deleted may still be in its free
+ * pages, and so in the clone's.
  */
 export function cloneAdfFile(sourcePath: string, selectedTables: string[], deps: CloneAdfDeps): CloneAdfResult {
   const dir = dirname(sourcePath)
@@ -328,6 +332,8 @@ export function cloneAdfFile(sourcePath: string, selectedTables: string[], deps:
     counter++
   }
   const tempPath = `${finalPath}.partial`
+  // A source that ADF refuses is refused under its own name, before the copy.
+  AdfDatabase.peek(sourcePath, () => undefined)
 
   // A stale partial from a crashed run must not leak into this copy: fail
   // rather than copy over anything we could not remove.
@@ -339,6 +345,7 @@ export function cloneAdfFile(sourcePath: string, selectedTables: string[], deps:
   let workspace: AdfWorkspace | null = null
   try {
     workspace = AdfWorkspace.open(tempPath)
+    workspace.querySQL('PRAGMA secure_delete = ON')
     // The copy is still byte-identical: read the SOURCE's lineage reference
     // (DID, else config.id) before any table is cleared.
     const source = snapshotCloneSource(workspace)

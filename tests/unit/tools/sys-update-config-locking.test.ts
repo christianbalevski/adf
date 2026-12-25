@@ -480,7 +480,7 @@ describe('sys_update_config (path-based)', () => {
         value: { name: 'sys_update_config', enabled: true, visible: true, restricted: false }
       }, ws)
       expect(result.isError).toBe(true)
-      expect(result.content).toContain('restricted: false')
+      expect(result.content).toContain('tools.sys_update_config.restricted')
       expect(config.tools.some(t => t.name === 'sys_update_config')).toBe(false)
     })
 

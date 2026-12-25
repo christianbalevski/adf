@@ -14,6 +14,7 @@ vi.mock('node:dns/promises', async (importOriginal) => {
     const answers = dnsScript.get(host)
     if (!answers || answers.length === 0) return real.lookup(host, opts as never)
     const address = answers.length > 1 ? answers.shift()! : answers[0]
+    if (address === 'no answer') return new Promise<never>(() => {})
     const family = address.includes(':') ? 6 : 4
     return (opts as { all?: boolean } | undefined)?.all ? [{ address, family }] : { address, family }
   }) as typeof real.lookup
@@ -206,6 +207,19 @@ describe('sys_fetch: the connection uses the addresses the guard checked', () =>
     expect(JSON.parse(r.content).error).toMatch(/daemon control API/)
     expect(hits).toEqual([])
   }, 20000)
+})
+
+describe('connectTimeoutMs', () => {
+  it('ends a connection that is not made in time, not one that is slow to answer', async () => {
+    // The check gets an address; the connection's own lookup never does.
+    dnsScript.set('stalled.adf-test.invalid', ['127.0.0.1', 'no answer'])
+    const f = pinnedFetch({ daemonPort: 1 }, { connectTimeoutMs: 50 })
+    await expect(f('http://stalled.adf-test.invalid:9/', { signal: AbortSignal.timeout(3_000) })).rejects.toMatchObject({ cause: { message: 'Connect timeout (50ms)' } })
+    const slow: Server = createServer((_req, res) => { setTimeout(() => res.end('late'), 200) })
+    servers.push(slow)
+    await new Promise<void>((done) => slow.listen(0, '127.0.0.1', () => done()))
+    expect(await (await f(`http://127.0.0.1:${(slow.address() as { port: number }).port}/`)).text()).toBe('late')
+  })
 })
 
 describe('egressFetch over a replaced global fetch', () => {

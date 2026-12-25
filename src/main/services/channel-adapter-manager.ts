@@ -17,6 +17,7 @@ import type {
   AdaptersConfig
 } from '../../shared/types/channel-adapter.types'
 import type { AdfWorkspace } from '../adf/adf-workspace'
+import { sanitizeSenderAlias } from '../utils/alf-message'
 import { backoffDelay } from '../utils/backoff'
 import { getEnabledAgentAdapterConfig, withAgentEnabledAdapterRegistrations } from '../../shared/constants/adapter-registry'
 
@@ -657,7 +658,7 @@ export class ChannelAdapterManager extends EventEmitter {
           parent_id: parentId,
           subject: msg.subject,
           message_id: msg.messageId,
-          sender_alias: msg.senderName,
+          sender_alias: sanitizeSenderAlias(msg.senderName),
           return_path: msg.returnPath,
           content: msg.payload,
           attachments: msg.attachments?.map(a => ({

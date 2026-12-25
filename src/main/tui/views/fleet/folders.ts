@@ -6,14 +6,16 @@
 // listed with where each stands: loaded, needs review (review + accept + load
 // from the list), not autostart, or not loaded with the daemon's error.
 
-import { DaemonError, type FolderAgent, type TrackDirResult, type TrackedDirEntry, type UntrackDirResult } from '../../api/types'
+import { DaemonError, isReviewChanged, type FolderAgent, type ReviewInfo, type TrackDirResult, type TrackedDirEntry, type UntrackDirResult } from '../../api/types'
 import type { TuiStore } from '../../state/store'
 import type { TuiState } from '../../state/types'
 import { completePath, lockedNote, type PathCompletionOptions } from './model'
 import { cjs } from '../../interop'
 import * as autostartTextNs from '../../../../shared/constants/autostart-text'
+import * as reviewTextNs from '../../../../shared/utils/review-text'
 
 const { NOT_AUTOSTART_TEXT } = cjs(autostartTextNs)
+export const { FILE_PASSWORD_TEXT } = cjs(reviewTextNs)
 
 export const TRACK_OVERLAY = 'fleet.track'
 export const UNTRACK_OVERLAY = 'fleet.untrack'
@@ -99,6 +101,7 @@ export function folderAgentLabel(agent: FolderAgent): string {
   switch (agent.status) {
     case 'loaded': return 'loaded'
     case 'needs_review': return 'needs review'
+    case 'owner_locked': return 'waits for unlock'
     case 'not_autostart': return agent.error ? 'failed to load' : 'not autostart'
     case 'stopped': return agent.error ? 'failed to load' : 'not loaded'
     case 'password_protected': return 'password-protected'
@@ -113,8 +116,9 @@ export function folderAgentNextStep(agent: FolderAgent): string {
     case 'needs_review': return `Not reviewed on this daemon yet, so it was not loaded${agent.autostart ? ' (it is set to autostart)' : ''}. Enter reviews it: see what it can do, then accept and load it.`
     case 'not_autostart': return `${NOT_AUTOSTART_TEXT} Enter loads it now.`
     case 'stopped': return agent.error ? 'Enter tries to load it again.' : 'Set to autostart but not loaded (stopped). Enter loads and starts it.'
-    case 'password_protected': return 'Its identity is password-protected, so autostart skips it. Load it with /load <file> and unlock it.'
+    case 'password_protected': return FILE_PASSWORD_TEXT
     case 'unreadable': return 'Not a loadable agent file.'
+    case 'owner_locked': return 'Reviewed, but it cannot run yet.'
   }
 }
 
@@ -123,21 +127,27 @@ export function folderAgentsSummary(agents: FolderAgent[]): string {
   if (agents.length === 0) return 'No agent files (.adf) in this folder.'
   const counts = new Map<string, number>()
   for (const a of agents) counts.set(folderAgentLabel(a), (counts.get(folderAgentLabel(a)) ?? 0) + 1)
-  const order = ['loaded', 'needs review', 'failed to load', 'not loaded', 'not autostart', 'password-protected', 'unreadable']
+  const order = ['loaded', 'needs review', 'waits for unlock', 'failed to load', 'not loaded', 'not autostart', 'password-protected', 'unreadable']
   const parts = order.filter(l => counts.get(l)).map(l => `${counts.get(l)} ${l}`)
   return `${plural(agents.length, 'agent')}: ${parts.join(' · ')}`
 }
 
-export type FolderLoadOutcome = { ok: true; agentId: string } | { ok: false; error: string }
+/** `reviewChanged`: the file is not the one whose review was shown; show it again. */
+export type FolderLoadOutcome = { ok: true; agentId: string } | { ok: false; error: string; reviewChanged: boolean }
+
+/** Accept exactly the review the owner saw, claiming the agent when it says so. A claim the daemon refuses is not accepted. */
+export function acceptReview(store: TuiStore, filePath: string, review: ReviewInfo): Promise<ReviewInfo> {
+  return store.client.acceptReview(filePath, { digest: review.summary.digest, claim: review.summary.identity?.needsClaim === true })
+}
 
 /**
- * Load one agent of a tracked folder: accept its review first when asked
- * (the owner saw the summary), load with the review gate on, and start it
+ * Load one agent of a tracked folder: accept its review first when given
+ * (the summary the owner saw), load with the review gate on, and start it
  * when it is set to autostart (what tracking does for reviewed agents).
  */
-export async function loadFolderAgent(store: TuiStore, agent: FolderAgent, options: { accept?: boolean } = {}): Promise<FolderLoadOutcome> {
+export async function loadFolderAgent(store: TuiStore, agent: FolderAgent, review: ReviewInfo | null = null): Promise<FolderLoadOutcome> {
   try {
-    const accepted = options.accept ? await store.client.acceptReview(agent.filePath) : null
+    const accepted = review ? await acceptReview(store, agent.filePath, review) : null
     const ref = await store.client.load(agent.filePath, true)
     const name = ref.config?.handle || ref.config?.name || agent.name
     let started = ''
@@ -149,7 +159,7 @@ export async function loadFolderAgent(store: TuiStore, agent: FolderAgent, optio
         started = ` (start failed: ${err instanceof Error ? err.message : String(err)})`
       }
     }
-    store.actions.toast(`${options.accept ? 'Reviewed and loaded' : 'Loaded'} ${name}${started}${lockedNote(accepted?.lockedFields)}`, started.startsWith(' (') ? 'warn' : 'success', 6000)
+    store.actions.toast(`${review ? 'Reviewed and loaded' : 'Loaded'} ${name}${started}${lockedNote(accepted?.lockedFields)}`, started.startsWith(' (') ? 'warn' : 'success', 6000)
     writeFolders(store, {}, true)
     await store.actions.refreshAgents()
     void store.actions.refreshTracked()
@@ -159,7 +169,7 @@ export async function loadFolderAgent(store: TuiStore, agent: FolderAgent, optio
     const reviewRequired = err instanceof DaemonError && err.status === 403
     const error = reviewRequired ? 'It needs review first.' : err instanceof Error ? err.message : String(err)
     store.actions.toast(`Load ${agent.name}: ${error}`, 'error', 6000)
-    return { ok: false, error }
+    return { ok: false, error, reviewChanged: isReviewChanged(err) }
   }
 }
 

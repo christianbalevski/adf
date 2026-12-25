@@ -1,5 +1,9 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest'
+
+vi.mock('node:dns/promises', () => ({ lookup: async () => [{ address: '192.168.1.30', family: 4 }] }))
+
 import { DirectoryFetchCache } from '../../../src/main/services/directory-fetch-cache'
+import { daemonGuardPort } from '../../../src/main/utils/guarded-fetch'
 
 const PEER_URL = 'http://host-b.local:7295'
 
@@ -43,8 +47,8 @@ describe('DirectoryFetchCache', () => {
     expect(result[0].handle).toBe('sage')
     expect(fetchSpy).toHaveBeenCalledTimes(1)
     // Ensure the URL was constructed correctly
-    const arg = (fetchSpy.mock.calls[0] as [string])[0]
-    expect(arg).toBe(`${PEER_URL}/agents`)
+    const arg = (fetchSpy.mock.calls[0] as [string | URL])[0]
+    expect(String(arg)).toBe(`${PEER_URL}/agents`)
   })
 
   it('returns null on non-2xx without throwing', async () => {
@@ -84,7 +88,7 @@ describe('DirectoryFetchCache', () => {
     const p2 = cache.fetch(PEER_URL)
     const p3 = cache.fetch(PEER_URL)
 
-    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    await vi.waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1))
 
     resolveResponse(new Response(JSON.stringify([cardFixture('sage')]), {
       status: 200,
@@ -95,6 +99,16 @@ describe('DirectoryFetchCache', () => {
     expect(a).toEqual(b)
     expect(b).toEqual(c)
     expect(a).toHaveLength(1)
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('checks every redirect: the daemon control API and cloud metadata are never asked', async () => {
+    for (const target of [`http://127.0.0.1:${daemonGuardPort()}/agents`, 'http://169.254.169.254/latest/meta-data']) {
+      fetchSpy.mockReset()
+      fetchSpy.mockResolvedValue(new Response(null, { status: 302, headers: { location: target } }) as never)
+      expect(await new DirectoryFetchCache().fetch(PEER_URL)).toBeNull()
+      expect(fetchSpy.mock.calls.map((c: unknown[]) => String(c[0]))).toEqual([`${PEER_URL}/agents`])
+    }
   })
 
   it('resolves to null when the fetch aborts via AbortSignal.timeout', async () => {

@@ -8,10 +8,12 @@ import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
 import { computeJson, formatCompute, runCompute } from './compute'
 import { runHostBindings } from './host-bindings'
+import { mcpServerApprovalText, withMcpServerRestricted } from '../../shared/utils/tool-declarations'
+import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 import { withoutSecretEnv } from '../../shared/utils/host-stream-bindings'
 import { writeOut } from '../../shared/utils/review-text'
-import { printable } from '../services/peer-text'
+import { printable, styledTerminalText, terminalText } from '../services/peer-text'
 import { approvalView, wrapRows, type ApprovalView } from '../../shared/utils/approval-text'
 import { stdinPrompt, type LinePrompt } from './prompt'
 import { DEFAULT_DAEMON_URL, isLocalDaemonUrl, localProofHeaders, loopbackPort, resolveDaemonToken, resolveDaemonUrl, tunnelTokenHint } from './daemon-url'
@@ -240,6 +242,14 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
     options.ensureReady = () => ready ??= prepare()
   }
 
+  // Answers hold text that agents and senders wrote: none of it reaches the terminal as a sequence. JSON on stdout stays exact.
+  const raw = io
+  io = {
+    ...io,
+    ...(options.json ? {} : { stdout: (text: string) => raw.stdout(terminalText(text)) }),
+    stderr: text => raw.stderr(terminalText(text)),
+  }
+
   try {
     switch (command) {
       case 'help':
@@ -298,7 +308,10 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
         return await withAgentAndValue(args, 'file path', io, async (agent, path) => {
           const data = await requestJson(io, options, `/agents/${enc(agent)}/files/content?path=${enc(path)}`)
           if (options.json) io.stdout(`${JSON.stringify(data, null, 2)}\n`)
-          else if (isRecord(data) && data.encoding === 'utf-8' && typeof data.content === 'string') io.stdout(data.content)
+          else if (isRecord(data) && data.encoding === 'utf-8' && typeof data.content === 'string') {
+            // Exact in a pipe or a file; in a terminal, its colours only.
+            raw.stdout(process.stdout.isTTY ? styledTerminalText(data.content) : data.content)
+          }
           else if (isRecord(data) && typeof data.content_base64 === 'string') io.stdout(`${data.content_base64}\n`)
           else io.stdout(`${JSON.stringify(data, null, 2)}\n`)
           return 0
@@ -328,6 +341,7 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
         return await withAgent(args, io, async agent => printGet(io, options, `/agents/${enc(agent)}/runtime`, formatJsonPretty))
       case 'mcp':
         if (!args[0]) return await printGet(io, options, '/runtime/mcp', formatGlobalMcp)
+        if (args.length > 1) return await mcpApproval(io, options, args)
         return await withAgent(args, io, async agent => printGet(io, options, `/agents/${enc(agent)}/runtime/mcp`, formatMcp))
       case 'adapters':
         if (!args[0]) return await printGet(io, options, '/runtime/adapters', formatGlobalAdapters)
@@ -436,15 +450,37 @@ async function showConfig(io: CliIo, options: CliOptions, agent: string, action?
   }
   const path = `/agents/${enc(agent)}/config`
   let data = await requestJson(io, options, path)
-  if (action && isRecord(data)) {
-    data = await requestJson(io, options, `${path}?baseRevision=${data.revision}`, { method: 'PUT', body: JSON.stringify(data.config), headers: { 'Content-Type': 'application/json' } })
-      .catch(err => { throw err instanceof DaemonRequestError && err.apiCode === 'stale_revision' ? new Error('Not saved: someone else changed the config just now. Try again.') : err })
-  }
+  if (action && isRecord(data)) data = await putConfig(io, options, path, data.revision, data.config)
   const failed = action ? notInEffectLines(data, agent) : []
   if (!action || options.json) io.stdout(formatJsonPretty(data))
   else if (failed.length === 0) io.stdout('The saved models are in use.\n')
   for (const line of failed) io.stderr(`${line}\n`)
   return failed.length > 0 ? 1 : 0
+}
+
+/** Saves a config read at `revision`. */
+async function putConfig(io: CliIo, options: CliOptions, path: string, revision: JsonValue, config: JsonValue): Promise<JsonValue> {
+  return await requestJson(io, options, `${path}?baseRevision=${revision}`, { method: 'PUT', body: JSON.stringify(config), headers: { 'Content-Type': 'application/json' } })
+    .catch(err => { throw err instanceof DaemonRequestError && err.apiCode === 'stale_revision' ? new Error('Not saved: someone else changed the config just now. Try again.') : err })
+}
+
+/** adf mcp <agent> approval <server> on|off: whether an MCP server needs approval as a whole. */
+async function mcpApproval(io: CliIo, options: CliOptions, [agent, verb, name, value]: string[]): Promise<number> {
+  if (verb !== 'approval' || !name || (value !== 'on' && value !== 'off')) {
+    io.stderr('Usage: adf mcp <agent> approval <server> on|off\n')
+    return 2
+  }
+  const path = `/agents/${enc(agent)}/config`
+  const data = await requestJson(io, options, path)
+  const config = (isRecord(data) ? data.config : null) as unknown as AgentConfig | null
+  const servers = config?.mcp?.servers ?? []
+  if (!config || !servers.some(server => server.name === name)) {
+    throw new Error(`${agent} has no MCP server "${name}". ${servers.length ? `It has: ${servers.map(server => server.name).join(', ')}.` : 'It has none.'}`)
+  }
+  const next = withMcpServerRestricted(config, name, value === 'on')
+  const saved = await putConfig(io, options, path, (data as { revision: JsonValue }).revision, next as unknown as JsonValue)
+  io.stdout(options.json ? formatJsonPretty(saved) : `${mcpServerApprovalText(next, name)}\n`)
+  return 0
 }
 
 function notInEffectLines(value: JsonValue, agent: string): string[] {
@@ -639,7 +675,7 @@ function formatLoops(value: JsonValue): string {
 }
 
 function truncateCell(text: string, max: number): string {
-  const line = text.replace(/\s+/g, ' ').trim()
+  const line = terminalText(text).replace(/\s+/g, ' ').trim()
   return line.length > max ? `${line.slice(0, max - 1)}…` : line
 }
 
@@ -1588,10 +1624,11 @@ function formatMcp(value: JsonValue): string {
   const states = Array.isArray(value.states) ? value.states.filter(isRecord) : []
   const configuredTable = configured.length === 0
     ? 'Configured MCP: none\n'
-    : `Configured MCP:\n${table(['name', 'transport', 'tools'], configured.map(server => [
+    : `Configured MCP:\n${table(['name', 'transport', 'tools', 'approval'], configured.map(server => [
       String(server.name ?? ''),
       String(server.transport ?? ''),
       String(server.toolCount ?? ''),
+      server.restricted === true ? 'each call' : 'per tool',
     ]))}`
   const stateTable = states.length === 0
     ? 'Runtime MCP: none\n'
@@ -1695,17 +1732,22 @@ function formatEvent(value: JsonValue): string {
   return `[${seq}] ${type}${agent}${detail ? ` ${detail}` : ''}`
 }
 
+/** JSON.stringify leaves these as they are; escaped, the JSON still holds the same value. */
+const RAW_IN_JSON = /[\u007f-\u009f\u202a-\u202e\u2066-\u2069]/g
+
 function formatJsonPretty(value: JsonValue): string {
-  return `${JSON.stringify(value, null, 2)}\n`
+  return `${JSON.stringify(value, null, 2).replace(RAW_IN_JSON, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)}\n`
 }
 
-function table(headers: string[], rows: string[][]): string {
+function table(headers: string[], cells: string[][]): string {
+  const rows = cells.map(row => row.map(terminalText))
   const widths = headers.map((header, i) => Math.max(header.length, ...rows.map(row => (row[i] ?? '').length)))
   const renderRow = (row: string[]) => row.map((cell, i) => cell.padEnd(widths[i])).join('  ')
   return `${renderRow(headers)}\n${widths.map(width => '-'.repeat(width)).join('  ')}\n${rows.map(renderRow).join('\n')}\n`
 }
 
-function truncate(value: string, max: number): string {
+function truncate(text: string, max: number): string {
+  const value = terminalText(text)
   return value.length <= max ? value : `${value.slice(0, max - 3)}...`
 }
 
@@ -1799,6 +1841,10 @@ Commands:
                                   multi-pick question, or null to skip
   identities <agent>             List identity metadata without secret values
   mcp [agent]                    Show daemon MCP registrations or agent MCP state
+  mcp <agent> approval <server> on|off
+                                  Whether an MCP server needs approval as a
+                                  whole: each call of its tools then waits
+                                  for you, whatever the tool's own setting is
   adapters [agent]               Show daemon adapter registrations or agent adapter state
   events [agent]                 Follow daemon SSE events
   chat <agent> [--loop <name>] [--attach <file>]... <message>

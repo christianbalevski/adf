@@ -11,13 +11,14 @@ import { isLoopbackName, type DaemonRequestGuard } from '../request-guard'
 import { hasProxyHeaders, isLoopbackAddress, LOCAL_PROOF_HEADER } from '../local-access'
 import { tokensEqual } from '../daemon-token'
 import { APPROVED_COLLECT_MS } from '../remote-access/pairing'
+import { BROWSER_REMEMBER_MS } from '../remote-access/device-store'
 import { cleanDisplayName } from '../remote-access/config'
 import type { RemoteAccessService } from '../remote-access/service'
 import { remoteListenerOf } from '../remote-access/listeners'
 import { CHAT_BODY_LIMIT_BYTES } from '../../../shared/constants/chat-limits'
 import { IPC } from '../../../shared/constants/ipc-channels'
 import type { WebTab, WebTabOptions } from './context'
-import { findWebRoot } from './assets'
+import { findWebRoot, isWebAssetPath } from './assets'
 import { BrowserPush, type PushOptions } from './push'
 import { approvalHub } from '../../runtime/approval-hub'
 export { findWebRoot } from './assets'
@@ -26,7 +27,7 @@ const COOKIE = 'adf_web_session'
 const TICKET_MS = 60_000
 const PAIR_COOKIE = 'adf_web_pair'
 const DEVICE_COOKIE = 'adf_web_device'
-const DEVICE_COOKIE_SECONDS = 30 * 24 * 60 * 60
+const DEVICE_COOKIE_SECONDS = BROWSER_REMEMBER_MS / 1000
 const SESSION_MS = 8 * 60 * 60_000
 const TAB_IDLE_MS = 5 * 60_000
 const MAX_SESSIONS = 128
@@ -131,7 +132,7 @@ const MIME: Record<string, string> = {
   '.ico': 'image/x-icon', '.woff': 'font/woff', '.woff2': 'font/woff2', '.webp': 'image/webp', '.wasm': 'application/wasm',
 }
 
-/** Master tokens stay server-side. Paired device credentials use HttpOnly cookies only. */
+/** Master and device tokens stay server-side: cookies hold values only this module resolves. */
 export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestGuard, options: WebStudioOptions = {}): void {
   if (options.enabled === false) return
   const sessions = new Map<string, BrowserSession>()
@@ -139,6 +140,7 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
   // after the browser clears its cookie. Keep logout tombstones for its full
   // cookie lifetime and invalidate all sessions renewed from that principal.
   // This is browser logout only, not revocation of the daemon's device token.
+  // The device store keeps it across restarts (forgetBrowser).
   const signedOutDevices = new Map<string, number>()
   const deviceSignedOut = (id: string | null): boolean => id !== null && (signedOutDevices.get(id) ?? 0) > Date.now()
   let pairClaimsInFlight = 0
@@ -341,7 +343,7 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     reply.header('Content-Security-Policy', "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:; media-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'self'; form-action 'self'")
     if (!root) return reject(reply, 503, 'Browser Studio has not been built. Run npm run build:web and restart the daemon.', 'web_build_missing')
     const path = (request.params as { '*': string })['*'] || 'index.html'
-    if (path.includes('\0') || path.includes('\\') || path.split('/').includes('..')) return reject(reply, 404, 'Not found.', 'not_found')
+    if (!isWebAssetPath(path)) return reject(reply, 404, 'Not found.', 'not_found')
     try {
       const rootPath = await realpath(root)
       const file = await realpath(resolve(rootPath, path))
@@ -375,10 +377,14 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     if (++attempts.count > 20) { reply.header('Retry-After', '60'); reject(reply, 429, 'Too many sign-in attempts. Try again in one minute.', 'web_rate_limited'); return false }
     return true
   }
+  /** The cookie value that remembers this device's browser; null when it cannot be stored (the sign-in still works). */
+  function rememberBrowser(token: string): string | null {
+    try { return store?.rememberBrowser(token) ?? null } catch { console.warn('[Studio] Could not remember the paired browser.'); return null }
+  }
   function directLocal(request: FastifyRequest): boolean {
     return isLoopbackAddress(request.raw.socket.remoteAddress) && remoteListenerOf(request.raw.socket) === null && !hasProxyHeaders(request.headers)
   }
-  function createSession(request: FastifyRequest, reply: FastifyReply, token: string, remote: boolean, kind: 'launch' | 'paired' | 'remembered' = 'launch'): FastifyReply {
+  function createSession(request: FastifyRequest, reply: FastifyReply, token: string, remote: boolean, kind: 'launch' | 'paired' | 'remembered' = 'launch', replaceCookie = kind === 'paired'): FastifyReply {
     const verdict = guard.authenticate('POST', '/web/invoke', { ...request.headers, authorization: `Bearer ${token}` }, { remoteListener: remote })
     if (verdict.rejection) return reject(reply, verdict.rejection.status, verdict.rejection.body.error, verdict.rejection.body.code)
     if (kind !== 'launch' && verdict.auth.kind !== 'device') return reject(reply, 401, 'Pair this browser with Studio again.', 'invalid_device')
@@ -401,8 +407,11 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     sessions.set(id, { deviceId, storageScope, recoveryScope, token, expires: Date.now() + SESSION_MS, remote, tabs: new Map(), settings: push?.preferences(deviceId) ?? {}, requests: { remaining: 120, at: Date.now() }, inFlight: 0, desktops: new Set() })
     const existing = reply.getHeader('Set-Cookie')
     const cookies = existing === undefined ? [] : Array.isArray(existing) ? existing.map(String) : [String(existing)]
-    if (kind === 'paired') cookies.push(cookie(request, token, DEVICE_COOKIE_SECONDS, DEVICE_COOKIE))
-    else if (kind === 'launch') cookies.push(cookie(request, '', 0, DEVICE_COOKIE))
+    const remembered = replaceCookie ? rememberBrowser(token) : null
+    if (remembered) {
+      const left = kind === 'paired' || !deviceId ? DEVICE_COOKIE_SECONDS : Math.ceil(((store?.browserExpiry(deviceId) ?? 0) - Date.now()) / 1000)
+      cookies.push(cookie(request, remembered, Math.max(1, left), DEVICE_COOKIE))
+    } else if (kind === 'launch') cookies.push(cookie(request, '', 0, DEVICE_COOKIE))
     return reply.header('Set-Cookie', [...cookies, cookie(request, id, SESSION_MS / 1000)]).send({ state: 'approved', authenticated: true, storageScope, recoveryScope })
   }
   server.post('/web/launch', { bodyLimit: 1024 }, async (request, reply) => {
@@ -488,11 +497,15 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     const current = id ? sessions.get(id) : undefined
     if (!current || current.expires <= Date.now()) {
       if (id) endSession(id)
-      const token = cookieValue(request, DEVICE_COOKIE)
-      if (token) {
-        const remote = remoteListenerOf(request.raw.socket) !== null
-        const verdict = guard.authenticate('POST', '/web/invoke', { ...request.headers, authorization: `Bearer ${token}` }, { remoteListener: remote })
-        if (!verdict.rejection && verdict.auth.kind === 'device') return createSession(request, reply, token, remote, 'remembered')
+      const value = cookieValue(request, DEVICE_COOKIE)
+      if (value) {
+        const remembered = store?.resolveBrowser(value)
+        if (remembered) {
+          const remote = remoteListenerOf(request.raw.socket) !== null
+          const verdict = guard.authenticate('POST', '/web/invoke', { ...request.headers, authorization: `Bearer ${remembered.token}` }, { remoteListener: remote })
+          // A cookie from before the opaque form holds the token itself: it signs in and is replaced.
+          if (!verdict.rejection && verdict.auth.kind === 'device') return createSession(request, reply, remembered.token, remote, 'remembered', remembered.legacy)
+        }
         reply.header('Set-Cookie', cookie(request, '', 0, DEVICE_COOKIE))
       }
     }
@@ -507,13 +520,11 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     const deviceIds = new Set<string>()
     const current = id ? sessions.get(id) : undefined
     if (current?.deviceId) deviceIds.add(current.deviceId)
-    const remembered = cookieValue(request, DEVICE_COOKIE)
-    if (remembered) {
-      const verdict = guard.authenticate('POST', '/web/invoke', { ...request.headers, authorization: `Bearer ${remembered}` }, { remoteListener: remoteListenerOf(request.raw.socket) !== null })
-      if (!verdict.rejection && verdict.auth.kind === 'device') deviceIds.add(verdict.auth.deviceId)
-    }
+    const remembered = store?.resolveBrowser(cookieValue(request, DEVICE_COOKIE) ?? '')
+    if (remembered) deviceIds.add(remembered.deviceId)
     for (const deviceId of deviceIds) {
       signedOutDevices.set(deviceId, Date.now() + DEVICE_COOKIE_SECONDS * 1000)
+      try { store?.forgetBrowser(deviceId) } catch { console.warn('[Studio] Could not persist browser sign-out.') }
       try { push?.remove(deviceId) } catch { console.warn('[Studio] Could not persist push sign-out.') }
     }
     if (id) endSession(id)

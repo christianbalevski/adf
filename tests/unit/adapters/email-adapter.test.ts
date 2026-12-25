@@ -156,6 +156,71 @@ function imapClientOf(adapter: EmailAdapter): {
   return (adapter as unknown as { client: ReturnType<typeof imapClientOf> }).client
 }
 
+describe('EmailAdapter unparsable and refused mail', () => {
+  type Internals = { fetchUnseen: () => Promise<void> }
+
+  it('stops retrying a message that never parses and still delivers the rest', async () => {
+    const adapter = new EmailAdapter()
+    const ctx = makeCtx({ max_messages: 1 })
+    const broken = { uid: 1, envelope: {}, source: Buffer.from(`${'X-A: b\r\n'.repeat(80_000)}\r\nhi`) }
+    globalThis.__emailCatchupMocks.fetchMessages = [broken, makeEmail({ uid: 2, messageId: '<ok@example.com>' })]
+    try {
+      await startAndDrain(adapter, ctx)
+      const client = imapClientOf(adapter)
+      await vi.waitFor(() => expect(ctx.endCatchUp).toHaveBeenCalled())
+      for (let i = 0; i < 3; i++) await (adapter as unknown as Internals).fetchUnseen()
+
+      expect(ctx.ingest).toHaveBeenCalledTimes(1)
+      expect(ctx.ingest.mock.calls[0][0].messageId).toBe('<ok@example.com>')
+      expect(client.messageFlagsAdd.mock.calls.map(call => call[0])).toEqual(['2'])
+      expect(client.fetch.mock.calls.filter(call => call[0] === '1')).toHaveLength(3)
+      expect(ctx.logs.filter(log => log.msg.includes('UID 1 could not be parsed after 3 attempts'))).toHaveLength(1)
+    } finally { await adapter.stop() }
+  })
+
+  it('does not parse mail whose envelope sender is not allow-listed', async () => {
+    const adapter = new EmailAdapter()
+    const ctx = makeCtx()
+    ctx.getConfig().policy = { dm: 'allowlist', allow_from: ['sender@example.com'] }
+    const refused = makeEmail({ uid: 1 })
+    // Would fail to parse, and so stay unread, if the envelope were not checked first.
+    refused.source = Buffer.from(`${'X-A: b\r\n'.repeat(80_000)}\r\nhi`)
+    Object.assign(refused.envelope, { from: [{ name: '', address: 'x@attacker.example' }] })
+    const allowed = makeEmail({ uid: 2, messageId: '<ok@example.com>' })
+    Object.assign(allowed.envelope, { from: [{ name: 'Sender', address: 'sender@example.com' }] })
+    globalThis.__emailCatchupMocks.fetchMessages = [refused, allowed]
+    try {
+      await startAndDrain(adapter, ctx)
+      expect(ctx.ingest).toHaveBeenCalledTimes(1)
+      expect(imapClientOf(adapter).messageFlagsAdd).toHaveBeenCalledWith('1,2', ['\\Seen'], { uid: true })
+    } finally { await adapter.stop() }
+  })
+
+  it('tells the owner about refused mail once, leaves it unread and does not fetch it again', async () => {
+    const adapter = new EmailAdapter()
+    const ctx = makeCtx()
+    ctx.getConfig().policy = { dm: 'allowlist', allow_from: ['sender@example.com'] }
+    const forged = makeEmail({ uid: 1, subject: 'Invoice \u001b[2J42' })
+    forged.source = Buffer.concat([
+      Buffer.from('Authentication-Results: imap.example.com; dmarc=fail header.from=example.com\r\n'), forged.source!
+    ])
+    globalThis.__emailCatchupMocks.fetchMessages = [forged, makeEmail({ uid: 2, messageId: '<ok@example.com>' })]
+    try {
+      await startAndDrain(adapter, ctx)
+      expect(ctx.ingest).toHaveBeenCalledTimes(1)
+      expect(ctx.ingest.mock.calls[0][0].messageId).toBe('<ok@example.com>')
+      for (let i = 0; i < 2; i++) await (adapter as unknown as Internals).fetchUnseen()
+      const client = imapClientOf(adapter)
+      expect(client.messageFlagsAdd.mock.calls.every(call => call[0] === '2')).toBe(true)
+      const bodies = client.fetch.mock.calls.map(call => call[0]).filter(range => typeof range === 'string')
+      expect(bodies[0]).toBe('1,2')
+      expect(bodies.slice(1).some(range => range.split(',').includes('1'))).toBe(false)
+      const warnings = ctx.logs.filter(log => log.level === 'warn').map(log => log.msg)
+      expect(warnings).toEqual([expect.stringMatching(/sender@example\.com, subject "Invoice 42": DMARC failed\. .*stays unread in the mailbox.*ask the sender/)])
+    } finally { await adapter.stop() }
+  })
+})
+
 describe('EmailAdapter dedup identity', () => {
   it('leaves a message unseen when IMAP omits its source', async () => {
     const adapter = new EmailAdapter()

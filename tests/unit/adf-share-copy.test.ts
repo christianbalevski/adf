@@ -147,6 +147,18 @@ describe('AdfDatabase.snapshotForSend: contents', () => {
     }
   })
 
+  it.each(['agent', 'full'] as const)('%s: the copy is another agent: it has its own config id', async (contents) => {
+    const { dest, bytes } = await share(contents)
+    const idOf = (path: string) => {
+      const db = AdfDatabase.open(path)
+      try { return db.getConfig().id } finally { db.close() }
+    }
+    const source = idOf(join(dirs.at(-1)!, 'agent-1.adf'))
+    expect(idOf(dest)).toMatch(/^[\w-]{12}$/)
+    expect(idOf(dest)).not.toBe(source)
+    expect(bytes.includes(source)).toBe(false)
+  })
+
   it('agent: drops the history of every loop, from the rows and from the raw bytes', async () => {
     const { dest, bytes } = await share('agent')
     expect(Object.values(HISTORY).filter((marker) => bytes.includes(marker))).toEqual([])

@@ -605,7 +605,10 @@ describe('owner-supplied OAuth client (authorization server without dynamic regi
     expect(as.hits.grants).toEqual(['authorization_code'])
     expect(as.hits.withSecret).toEqual([true])
     expect(store.map.get(as.origin)?.tokens?.access_token).toBe('access-1')
-    expect(store.map.get(as.origin)?.clientInformation).toEqual({ client_id: client.id, client_secret: client.secret })
+    // Client and tokens are bound to the authorization server that accepted them.
+    const issuer = expect.stringContaining(as.origin)
+    expect(store.map.get(as.origin)?.clientInformation).toEqual({ client_id: client.id, client_secret: client.secret, issuer })
+    expect(store.map.get(as.origin)?.tokens).toMatchObject({ issuer })
   })
 
   it('a server that requires a client file: with none stored (after sign out) the flow asks for it and never opens the browser', async () => {

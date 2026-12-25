@@ -110,13 +110,14 @@ export const reviewAcceptForeignScenario: Scenario = {
     const { filePath } = ctx.agent('agent-2')
     const movedTo = join(dirname(filePath), 'agent-2 (2).adf')
     await openAgent(ctx, filePath)
-    expect(await ctx.invoke(IPC.FILE_CHECK_REVIEW)).toMatchObject({
+    const review = await ctx.invoke(IPC.FILE_CHECK_REVIEW) as { configSummary: { digest: string } }
+    expect(review).toMatchObject({
       needsReview: true,
       configSummary: { name: 'agent-2', identity: { agentDid: null, fileOwnerDid: null, ownerIsYou: false, scenario: 'unclaimed', needsClaim: true } },
     })
     expect(await ctx.refused(IPC.FILE_REVIEW_ACCEPT, { claim: true, expectedPath: join(dirname(filePath), 'agent-1.adf') }))
       .toMatchObject({ error: 'The open file changed while the review dialog was up — review the current file again' })
-    expect(await ctx.invoke(IPC.FILE_REVIEW_ACCEPT, { claim: true, expectedPath: filePath })).toMatchObject({ movedTo })
+    expect(await ctx.invoke(IPC.FILE_REVIEW_ACCEPT, { digest: review.configSummary.digest, claim: true, expectedPath: filePath })).toMatchObject({ movedTo })
     expect(await ctx.invoke(IPC.FILE_CHECK_REVIEW)).toMatchObject({ needsReview: false })
     expect(await ctx.invoke(IPC.DOC_GET_AGENT_CONFIG)).toMatchObject({ name: 'agent-2' })
     expect(await ctx.invoke(IPC.FILE_GET_CURRENT)).toMatchObject({ filePath: movedTo, agentRunning: false })

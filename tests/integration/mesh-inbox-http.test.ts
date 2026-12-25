@@ -153,4 +153,61 @@ describe('HTTP mesh inbox (POST /agents/:handle/inbox)', () => {
       await recipient.dispose()
     }
   })
+
+  it('refuses a signed message addressed to another agent; one addressed to an earlier DID of this agent arrives', async () => {
+    const recipient = await standUp('recv-to', 38917)
+    const sender = await standUp('send-to', 38918)
+    try {
+      const replyTo = `http://127.0.0.1:${sender.port}/send-to/inbox`
+      const elsewhere = await buildWireMessage(sender.agent.workspace, sender.did, 'did:key:zAnotherAgent', 'not for you', 1, replyTo)
+      expect((await post(recipient.port, recipient.handle, elsewhere)).status).toBe(403)
+      expect(recipient.agent.workspace.getInbox()).toHaveLength(0)
+
+      vi.spyOn(recipient.agent.workspace, 'getDidHistory').mockReturnValue(['did:key:zEarlier'])
+      const earlier = await buildWireMessage(sender.agent.workspace, sender.did, 'did:key:zEarlier', 'to the old DID', 1, replyTo)
+      expect((await post(recipient.port, recipient.handle, earlier)).status).toBe(202)
+      expect(recipient.agent.workspace.getInbox()).toHaveLength(1)
+    } finally {
+      await sender.dispose()
+      await recipient.dispose()
+    }
+  })
+
+  it('stores a repeated signed message once and answers the retry as the first; the same id from another sender is its own message', async () => {
+    const recipient = await standUp('recv-rep', 38919)
+    const sender = await standUp('send-rep', 38920)
+    const other = await standUp('send-rep2', 38921)
+    try {
+      const wire = await buildWireMessage(sender.agent.workspace, sender.did, recipient.did, 'only once', 1, `http://127.0.0.1:${sender.port}/send-rep/inbox`)
+      const first = await post(recipient.port, recipient.handle, wire)
+      const again = await post(recipient.port, recipient.handle, wire)
+      expect(again).toEqual(first)
+      expect(first.status).toBe(202)
+      expect(recipient.agent.workspace.getInbox()).toHaveLength(1)
+
+      const theirs = await buildWireMessage(other.agent.workspace, other.did, recipient.did, 'only once', 1, `http://127.0.0.1:${other.port}/send-rep2/inbox`)
+      expect(theirs.id).toBe(wire.id)
+      expect((await post(recipient.port, recipient.handle, theirs)).status).toBe(202)
+      expect(recipient.agent.workspace.getInbox()).toHaveLength(2)
+    } finally {
+      await other.dispose()
+      await sender.dispose()
+      await recipient.dispose()
+    }
+  })
+})
+
+it('the WebSocket server limits the size of a message', async () => {
+  const { default: WebSocket } = await import('ws')
+  const { MAX_WS_PAYLOAD_BYTES } = await import('../../src/main/services/mesh-limits')
+  const agent = await standUp('ws-limit', 0)
+  try {
+    const { websocketServer } = (agent.server as unknown as { server: { websocketServer: { options: { maxPayload: number } } } }).server
+    expect(websocketServer.options.maxPayload).toBe(MAX_WS_PAYLOAD_BYTES)
+    const socket = new WebSocket(`ws://127.0.0.1:${agent.server.getPort()}/agents/ws-limit/none`)
+    // Upgraded as before: a path without a WS route answers with its own code.
+    expect(await new Promise(resolve => socket.on('close', resolve))).toBe(4004)
+  } finally {
+    await agent.dispose()
+  }
 })

@@ -1,5 +1,5 @@
 import { EventEmitter } from 'events'
-import { CronExpressionParser } from 'cron-parser'
+import { parseCron } from '../utils/cron'
 import type {
   AgentConfig,
   TriggerScopeV3,
@@ -836,20 +836,15 @@ export class TriggerEvaluator extends EventEmitter {
   // Timer polling
   // ===========================================================================
 
-  private calculateNextWake(schedule: TimerSchedule, now: number): number | null {
+  /** Throws when the cron expression is invalid or never occurs again. */
+  private calculateNextWake(schedule: TimerSchedule, now: number): number {
     switch (schedule.mode) {
       case 'once':
         return schedule.at
       case 'interval':
         return now + schedule.every_ms
-      case 'cron': {
-        try {
-          const interval = CronExpressionParser.parse(schedule.cron, { currentDate: new Date(now) })
-          return interval.next().getTime()
-        } catch {
-          return null
-        }
-      }
+      case 'cron':
+        return parseCron(schedule.cron, now).next().getTime()
     }
   }
 
@@ -949,7 +944,13 @@ export class TriggerEvaluator extends EventEmitter {
       if (lambdaDispatch && !this.timerReceiver!.systemLaneHasRoom(lambdaDispatch, reserved.get(timer.lambda!) ?? 0)) return
     }
 
-    const nextWake = this.nextRenewal(timer, now)
+    let nextWake: number | null = null
+    let unschedulable: unknown
+    try {
+      nextWake = this.nextRenewal(timer, now)
+    } catch (error) {
+      unschedulable = error
+    }
     try {
       const claimed = agentPart
         ? this.timerReceiver!.deliver(timer, nextWake, now, event)
@@ -957,6 +958,14 @@ export class TriggerEvaluator extends EventEmitter {
       if (!claimed) return
       if (plan.recovery) attempted.add(loop)
       if (lambdaDispatch) reserved.set(timer.lambda!, (reserved.get(timer.lambda!) ?? 0) + 1)
+      if (unschedulable) {
+        const reason = unschedulable instanceof Error ? unschedulable.message : String(unschedulable)
+        try {
+          this.workspace?.insertLog('error', 'timer', 'unschedulable', null,
+            `Timer #${timer.id} fired for the last time and is kept as expired: its schedule gives no next run (${reason})`,
+            { timer_id: timer.id, schedule: timer.schedule })
+        } catch { /* observability is never fatal */ }
+      }
       if (orphaned) {
         try {
           this.workspace?.insertLog('warn', 'runtime', 'loop_dispatch_dropped', loop,
@@ -1064,7 +1073,6 @@ export class TriggerEvaluator extends EventEmitter {
     if (timer.schedule.max_runs !== undefined && newRunCount >= timer.schedule.max_runs) return null
 
     const nextWake = this.calculateNextWake(timer.schedule, now)
-    if (nextWake === null) return null
     if (timer.schedule.end_at !== undefined && nextWake > timer.schedule.end_at) return null
 
     return nextWake

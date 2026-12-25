@@ -5,6 +5,7 @@ import { useSyncExternalStore } from 'react'
 import type { HighlighterCore, LanguageRegistration } from 'shiki/core'
 import { createIncrementalRenderer } from './markdown-split'
 import { MarkdownHighlightCache } from './markdown-highlight-cache'
+import { fileUrlLeavesComputer } from '../../shared/utils/file-url'
 
 /**
  * The one sanitized markdown → HTML path in the renderer.
@@ -229,9 +230,38 @@ marked.use({
   },
 })
 
-export function renderMarkdownToSafeHtml(source: string, options: { linkFileImages?: boolean } = {}): string {
+/** Attributes that load a file as soon as the element exists. */
+const LOADING_ATTRIBUTES = new Set(['src', 'srcset', 'poster', 'background'])
+
+/** The sources in a srcset, among other parts of it: its sizes ("2x") resolve to harmless names. */
+const srcsetParts = (value: string): string[] =>
+  value.split(/\s+/).flatMap((part) => (/^data:/i.test(part) ? [] : part.split(',')))
+
+/** Whether a source, resolved against the page at `base`, is a file on another computer. Only a file: page can load one. */
+export function sourceLeavesComputer(source: string, base: string): boolean {
+  if (!/^file:/i.test(base)) return false
+  try {
+    return fileUrlLeavesComputer(new URL(source, base).href, new URL('.', base).href)
+  } catch {
+    return false
+  }
+}
+
+// Absent where there is no DOM (tests).
+DOMPurify.addHook?.('uponSanitizeAttribute', (node, data) => {
+  const loads = LOADING_ATTRIBUTES.has(data.attrName) || (/^(?:xlink:)?href$/.test(data.attrName) && !/^a(?:rea)?$/i.test(node.nodeName))
+  if (!loads) return
+  const sources = data.attrName === 'srcset' ? srcsetParts(data.attrValue) : [data.attrValue]
+  if (sources.some((source) => sourceLeavesComputer(source, document.baseURI))) data.keepAttr = false
+})
+
+/**
+ * `escaped`: the caller escaped the raw HTML in `source`, so all markup is marked's own.
+ * Its task-list checkboxes then stay, and code blocks stay plain.
+ */
+export function renderMarkdownToSafeHtml(source: string, options: { linkFileImages?: boolean; escaped?: boolean } = {}): string {
   const blocks: string[] = []
-  pendingBlocks = blocks
+  pendingBlocks = options.escaped ? null : blocks
   placeholderNonce = `adf-code-${randomToken()}`
   let raw: string
   try {
@@ -241,7 +271,7 @@ export function renderMarkdownToSafeHtml(source: string, options: { linkFileImag
   }
   const policy = {
     ALLOWED_URI_REGEXP: /^(?:(?:https?|mailto|tel|adf-file):|[^a-z]|[a-z+.-]+(?:[^a-z+.:-]|$))/i,
-    FORBID_TAGS: ['style', 'form', 'input', 'textarea', 'select'],
+    FORBID_TAGS: ['style', 'form', ...(options.escaped ? [] : ['input']), 'textarea', 'select'],
     FORBID_ATTR: ['style'],
   }
   let html: string

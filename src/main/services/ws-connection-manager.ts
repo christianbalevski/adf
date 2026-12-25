@@ -16,7 +16,6 @@ import { Agent as HttpsAgent } from 'node:https'
 import { isDeepStrictEqual } from 'node:util'
 import { permits, type Scope } from '../runtime/scope-resolver'
 import WebSocket from 'ws'
-import { randomBytes } from 'crypto'
 import { nanoid } from 'nanoid'
 import type { StreamWsTarget } from '../../shared/utils/host-stream-bindings'
 import type {
@@ -30,12 +29,16 @@ import type {
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { CodeSandboxService } from '../runtime/code-sandbox'
 import type { AdfCallHandler } from '../runtime/adf-call-handler'
+import { MAX_AUTH_FRAME_BYTES, MAX_BUFFERED_BYTES, MAX_PENDING_BYTES, MAX_PENDING_MESSAGES, MAX_WS_PAYLOAD_BYTES, mib } from './mesh-limits'
 import {
-  signEd25519,
-  verifyEd25519,
-  didToPublicKey,
-  rawPublicKeyToSpki
-} from '../crypto/identity-crypto'
+  WS_AUTH_VERSION,
+  isAuthNonce,
+  isKeyDid,
+  newAuthNonce,
+  signTranscript,
+  verifyTranscript,
+  type WsAuthTranscript
+} from './ws-handshake'
 import { withSource } from '../runtime/execution-context'
 import { emitUmbilicalEvent } from '../runtime/emit-umbilical'
 import { withAuthorization } from '../runtime/authorization-context'
@@ -55,7 +58,7 @@ export interface WsManagerDelegate {
   processIngressMessage(
     agentFilePath: string,
     message: AlfMessage,
-    /** Transport-verified identity — stamped into meta by the ingress path, never read from the wire. */
+    /** The DID of the handshake, and whether `from` is that DID. The ingress path checks the message's own signature. */
     transport?: { identityVerified?: boolean; remoteDid?: string }
   ): Promise<{ messageId?: string; error?: string }>
   getCodeSandbox(agentFilePath: string): CodeSandboxService | null
@@ -113,7 +116,15 @@ interface ManagedConnection {
   routePath?: string
   /** Ends the raw stream binding as soon as this side closes. */
   endRawBinding?: (reason: string) => void
+  /** `remoteDid` completed a version 2 handshake. Not who sent a message: see ws-handshake. */
   identityVerified: boolean
+  /** Inbound: the challenge sent to this client; its proof is checked against it, once. */
+  challenge?: WsAuthTranscript
+  /**
+   * Outbound: the server's agent requires signatures. Where it does not, the
+   * server may pass on messages of others, and mail for it goes to its inbox.
+   */
+  peerRequiresSignature?: boolean
   authTimeout?: ReturnType<typeof setTimeout>
   highWaterMarkBytes: number
   urlParams?: Record<string, string>
@@ -160,25 +171,13 @@ export interface WsRawBindingCallbacks {
   onError(error: Error): void | Promise<void>
 }
 
-// Auth message types
-interface AuthMessage {
-  type: 'auth'
-  did: string
-  nonce: string
-  signature: string
-  timestamp: number
-}
-
-interface AuthResultMessage {
-  type: 'auth_result'
-  success: boolean
-  server_did?: string
-  nonce?: string
-  signature?: string
-  error?: string
-}
+/** An `auth` message as it arrived: every field is wire data. */
+type AuthMessage = { type: 'auth' } & Record<string, unknown>
 
 const AUTH_TIMEOUT_MS = 30_000
+/** Older peers remembered. A client can claim any DID, so the list is bounded. */
+const MAX_OLDER_PEERS = 1000
+const OWN_DID = "The other side uses this agent's own DID"
 const DEFAULT_KEEPALIVE_MS = 30_000
 const DEFAULT_RECONNECT_DELAY_MS = 5_000
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000
@@ -214,6 +213,8 @@ export class WsConnectionManager {
   private stopCount = 0
   /** key = `${agentFilePath}\u0000${lambdaFilePath}` → transpiled source + expiry. */
   private lambdaSourceCache = new Map<string, { code: string; expiresAt: number }>()
+  /** `${agentFilePath}\u0000${did}` of peers that last used version 1 of the handshake, oldest first. */
+  private olderPeers = new Set<string>()
   private delegate: WsManagerDelegate
 
   constructor(delegate: WsManagerDelegate, private readonly networks: AgentNetworks) {
@@ -399,6 +400,7 @@ export class WsConnectionManager {
       const socket = new WebSocket(target.href, {
         lookup: guardedLookup(addressCheck(target, pinnedTo, 'connect')),
         followRedirects: false,
+        maxPayload: MAX_WS_PAYLOAD_BYTES,
         ...(pinnedTo.siteRefusal && { agent: new HttpsAgent(), servername: target.hostname, rejectUnauthorized: true }),
       } as WebSocket.ClientOptions)
       const conn: ManagedConnection = {
@@ -461,9 +463,10 @@ export class WsConnectionManager {
 
         // 'required' -> always auth (fail if no key)
         // 'none' -> never auth
-        // 'auto' -> auth if privateKey is available (regardless of require_signature)
+        // 'auto' -> auth if privateKey is available (regardless of require_signature),
+        //           and always when `did` is set: it is checked in the handshake
         const shouldAuth = authMode === 'required'
-          || (authMode === 'auto' && privateKey != null)
+          || (authMode === 'auto' && (privateKey != null || !!config.did))
 
         if (shouldAuth) {
           if (!privateKey) {
@@ -474,7 +477,7 @@ export class WsConnectionManager {
             return
           }
           try {
-            await this.runClientAuth(conn, config.did)
+            await this.runClientAuth(conn, config.did, authMode === 'required')
             conn.reconnectAttempts = 0
             this.log(agentFilePath, 'info', 'ws_auth', config.id, `Authenticated outbound ${connectionId} → ${conn.remoteDid ?? config.url}`)
           } catch (err) {
@@ -650,7 +653,7 @@ export class WsConnectionManager {
     // auth-timeout path (both declared/armed below) can detach it. Without this
     // it was only removed on the success path and leaked on every socket that
     // connected but never authenticated.
-    let pendingAuthHandler: ((data: Buffer | string) => void) | null = null
+    let pendingAuthHandler: ((data: Buffer | string, isBinary?: boolean) => void) | null = null
     const detachAuthHandler = (): void => {
       if (!pendingAuthHandler) return
       socket.removeListener('message', pendingAuthHandler)
@@ -705,39 +708,40 @@ export class WsConnectionManager {
       }, AUTH_TIMEOUT_MS)
 
       // Wait for client auth message, buffering non-auth messages for replay
-      const MAX_PENDING_MESSAGES = 100
-      const pendingMessages: string[] = []
+      const pendingMessages: Array<{ data: Buffer | string; isBinary?: boolean }> = []
+      let pendingBytes = 0
 
-      const authHandler = (data: Buffer | string) => {
+      const authHandler = (data: Buffer | string, isBinary?: boolean) => {
         if (conn.closed) return
-        const text = typeof data === 'string' ? data : data.toString('utf-8')
-        try {
-          const msg = JSON.parse(text)
-          if (msg.type === 'auth') {
-            this.handleServerAuth(conn, msg as AuthMessage, () => {
-              detachAuthHandler()
-              this.wireInboundEvents(conn)
-              // Replay buffered messages (per-message try/catch so one bad message doesn't kill the rest)
-              for (const pending of pendingMessages) {
-                try {
-                  socket.emit('message', Buffer.from(pending))
-                } catch (err) {
-                  this.log(conn.agentFilePath, 'warn', 'ws_replay', null,
-                    `Failed to replay buffered message for ${conn.id}: ${err}`)
-                }
+        const msg = parseAuthMessage(data)
+        if (msg) {
+          this.handleServerAuth(conn, msg, () => {
+            detachAuthHandler()
+            this.wireInboundEvents(conn)
+            // Replay buffered messages (per-message try/catch so one bad message doesn't kill the rest)
+            for (const pending of pendingMessages) {
+              try {
+                socket.emit('message', pending.data, pending.isBinary)
+              } catch (err) {
+                this.log(conn.agentFilePath, 'warn', 'ws_replay', null,
+                  `Failed to replay buffered message for ${conn.id}: ${err}`)
               }
-              pendingMessages.length = 0
-            })
-            return
-          }
-        } catch { /* not JSON */ }
-        // Non-auth message during auth — buffer for replay (capped to prevent DoS)
-        if (pendingMessages.length < MAX_PENDING_MESSAGES) {
-          pendingMessages.push(text)
-        } else {
-          this.log(agentFilePath, 'warn', 'ws_auth', null,
-            `Dropped message during auth for ${conn.id}: buffer full (${MAX_PENDING_MESSAGES})`)
+            }
+            pendingMessages.length = 0
+          })
+          return
         }
+        // Non-auth message during auth — buffer for replay. Over the cap the
+        // client is disconnected: it would take a dropped message for sent.
+        pendingBytes += Buffer.byteLength(data)
+        if (pendingMessages.length >= MAX_PENDING_MESSAGES || pendingBytes > MAX_PENDING_BYTES) {
+          pendingMessages.length = 0
+          this.log(agentFilePath, 'warn', 'ws_auth', null,
+            `Closed ${conn.id}: more than ${MAX_PENDING_MESSAGES} messages or ${mib(MAX_PENDING_BYTES)} sent before authentication`)
+          this.closeConnection(conn.id, 1008, 'Too much sent before authentication', REFUSED_CLOSE_GRACE_MS)
+          return
+        }
+        pendingMessages.push({ data, isBinary })
       }
       pendingAuthHandler = authHandler
       socket.on('message', authHandler)
@@ -791,19 +795,27 @@ export class WsConnectionManager {
       // One-shot: check if first message is an auth frame from the client
       if (!authFrameHandled) {
         authFrameHandled = true
-        try {
-          const msg = JSON.parse(text)
-          if (msg.type === 'auth' && msg.did) {
-            // Accept the claimed DID without verification, send auth_result success
-            conn.remoteDid = msg.did
-            const serverDid = this.delegate.getAgentDid(conn.agentFilePath)
-            const result: AuthResultMessage = { type: 'auth_result', success: true, server_did: serverDid ?? undefined }
-            try { conn.socket.send(JSON.stringify(result)) } catch { /* best-effort */ }
-            this.log(conn.agentFilePath, 'info', 'ws_auth', null,
-              `Inbound ${conn.id} accepted DID (unsigned)`, { remote_did: conn.remoteDid })
-            return // Don't forward auth frame to lambda
-          }
-        } catch { /* not JSON — proceed as normal message */ }
+        const msg = parseAuthMessage(data)
+        if (msg && (this.canChallenge(conn, msg) || this.isOwnDid(conn, msg))) {
+          this.handleServerAuth(conn, msg)
+          return
+        }
+        if (msg && typeof msg.did === 'string' && msg.did) {
+          // Accept the claimed DID without verification, send auth_result success.
+          // Never signed: the client chose every byte a signature would cover.
+          conn.remoteDid = msg.did
+          if (msg.version === undefined) this.noteOlderPeer(conn.agentFilePath, msg.did)
+          this.sendAuthMessage(conn, { type: 'auth_result', success: true, server_did: this.delegate.getAgentDid(conn.agentFilePath) ?? undefined })
+          this.log(conn.agentFilePath, 'info', 'ws_auth', null,
+            `Inbound ${conn.id} accepted DID (unsigned)`, { remote_did: conn.remoteDid })
+          return // Don't forward auth frame to lambda
+        }
+      } else if (conn.challenge) {
+        const msg = parseAuthMessage(data)
+        if (msg) {
+          this.handleServerAuth(conn, msg)
+          return
+        }
       }
 
       // Inbound WS always has lambda (schema enforces this)
@@ -827,6 +839,7 @@ export class WsConnectionManager {
     return conn?.agentFilePath === agentFilePath ? conn : undefined
   }
 
+  /** `success` means that the peer accepts a message of this size and that it was handed to the socket. */
   async send(connectionId: string, data: string | Uint8Array | Buffer, agentFilePath: string): Promise<{ success: boolean; error?: string }> {
     const conn = this.ownedConnection(connectionId, agentFilePath)
     if (!conn) return { success: false, error: 'Connection not found' }
@@ -839,16 +852,26 @@ export class WsConnectionManager {
     const payload: string | Buffer = typeof data === 'string'
       ? data
       : (Buffer.isBuffer(data) ? data : Buffer.from(data.buffer, data.byteOffset, data.byteLength))
+    const size = Buffer.byteLength(payload)
+    if (size > MAX_WS_PAYLOAD_BYTES) {
+      return { success: false, error: `Not sent: the message is ${mib(size)}, and a WebSocket message may be up to ${mib(MAX_WS_PAYLOAD_BYTES)}` }
+    }
 
     try {
       const bufferedBefore = (conn.socket as unknown as { bufferedAmount?: number }).bufferedAmount ?? 0
+      if (bufferedBefore > Math.max(MAX_BUFFERED_BYTES, conn.highWaterMarkBytes)) {
+        this.log(conn.agentFilePath, 'warn', 'ws_send', conn.configId ?? null,
+          `Closed ${conn.id}: ${bufferedBefore} bytes unsent, the peer is not reading`)
+        this.closeConnection(conn.id, 1008, 'Send buffer full', REFUSED_CLOSE_GRACE_MS)
+        return { success: false, error: 'Connection closed: the peer is not reading' }
+      }
       // Send; the `ws` library buffers if the TCP write cannot drain immediately.
       conn.socket.send(payload)
       conn.lastMessageAt = Date.now()
 
       // Backpressure: if buffered bytes now exceed the high-water mark, await drain.
       const hwm = conn.highWaterMarkBytes
-      const currentBuffered = bufferedBefore + (typeof payload === 'string' ? Buffer.byteLength(payload) : payload.byteLength)
+      const currentBuffered = bufferedBefore + size
       if (currentBuffered >= hwm) {
         const drain = await this.waitForDrain(conn)
         if (!drain.ok) {
@@ -1018,6 +1041,11 @@ export class WsConnectionManager {
     return results
   }
 
+  /**
+   * The connection msg_send may use for mail to `remoteDid`: one whose remote
+   * proved that DID. A DID the remote only claimed is never matched; a reply
+   * to it goes through ws_send, which names the connection itself.
+   */
   findConnectionByDid(agentFilePath: string, remoteDid: string): string | null {
     const connIds = this.agentConnections.get(agentFilePath)
     if (!connIds) return null
@@ -1026,13 +1054,31 @@ export class WsConnectionManager {
     for (const connId of connIds) {
       const conn = this.connections.get(connId)
       if (!conn || conn.closed || !conn.authenticated) continue
-      if (conn.remoteDid !== remoteDid) continue
+      if (!conn.identityVerified || conn.remoteDid !== remoteDid) continue
+      if (conn.direction === 'outbound' && !conn.peerRequiresSignature) continue
       if (conn.socket.readyState !== WebSocket.OPEN) continue
       if (!best || conn.lastMessageAt > best.lastMessageAt) {
         best = conn
       }
     }
     return best?.id ?? null
+  }
+
+  /** True when `remoteDid` last used version 1 of the handshake here, which msg_send cannot use. */
+  needsUpdate(agentFilePath: string, remoteDid: string): boolean {
+    return this.olderPeers.has(`${agentFilePath}\u0000${remoteDid}`)
+  }
+
+  private noteOlderPeer(agentFilePath: string, did: unknown): void {
+    if (!isKeyDid(did)) return
+    this.olderPeers.add(`${agentFilePath}\u0000${did}`)
+    if (this.olderPeers.size > MAX_OLDER_PEERS) this.olderPeers.delete(this.olderPeers.values().next().value!)
+  }
+
+  private setVerified(conn: ManagedConnection, did: string): void {
+    conn.remoteDid = did
+    conn.identityVerified = true
+    this.olderPeers.delete(`${conn.agentFilePath}\u0000${did}`)
   }
 
   stopAll(): void {
@@ -1072,143 +1118,147 @@ export class WsConnectionManager {
   // ===========================================================================
 
   /**
-   * Client-side auth: send auth message, wait for auth_result.
+   * Client-side auth. The client names itself, the server answers with a
+   * challenge that states the server's DID, and only then does the client
+   * sign: for that DID and that challenge. A server without version 2 accepts
+   * the unsigned claim (the connection is then unverified) or refuses it.
    */
-  private async runClientAuth(conn: ManagedConnection, expectedDid?: string): Promise<void> {
-    const agentDid = this.delegate.getAgentDid(conn.agentFilePath)
+  private runClientAuth(conn: ManagedConnection, expectedDid: string | undefined, proofRequired: boolean): Promise<void> {
+    const clientDid = this.delegate.getAgentDid(conn.agentFilePath)
     const privateKey = this.delegate.getPrivateKey(conn.agentFilePath)
-    if (!agentDid || !privateKey) throw new Error('Agent DID or private key not available')
+    if (!clientDid || !privateKey) throw new Error('Agent DID or private key not available')
 
-    const nonce = randomBytes(32).toString('hex')
-    const timestamp = Date.now()
-    const dataToSign = Buffer.from(`${agentDid}${nonce}${timestamp}`)
-    const signature = signEd25519(dataToSign, privateKey)
+    const clientNonce = newAuthNonce()
+    let transcript: WsAuthTranscript | null = null
 
-    const authMsg: AuthMessage = {
-      type: 'auth',
-      did: agentDid,
-      nonce,
-      signature: `ed25519:${signature}`,
-      timestamp
+    /** One handshake message; true when the handshake is complete. Throws to refuse. */
+    const step = (msg: Record<string, unknown>): boolean => {
+      if (msg.type === 'auth_challenge') {
+        if (transcript) throw new Error('Unexpected second challenge')
+        const { server_did: serverDid, nonce: serverNonce, client_nonce: echoed } = msg
+        if (msg.version !== WS_AUTH_VERSION || !isKeyDid(serverDid) || !isAuthNonce(serverNonce) || echoed !== clientNonce) {
+          throw new Error('Invalid challenge')
+        }
+        if (serverDid === clientDid) throw new Error(OWN_DID)
+        if (expectedDid && serverDid !== expectedDid) {
+          throw new Error(`Server DID mismatch: expected ${expectedDid}, got ${serverDid}`)
+        }
+        transcript = { clientDid, serverDid, clientNonce, serverNonce }
+        conn.peerRequiresSignature = msg.signature_required === true
+        conn.socket.send(JSON.stringify({
+          type: 'auth', version: WS_AUTH_VERSION, did: clientDid, nonce: clientNonce, server_nonce: serverNonce,
+          signature: signTranscript('client', transcript, privateKey)
+        }))
+        return false
+      }
+      if (msg.type !== 'auth_result') return false
+      if (!transcript) this.noteOlderPeer(conn.agentFilePath, msg.success === true ? msg.server_did : expectedDid)
+      if (msg.success !== true) {
+        const reason = typeof msg.error === 'string' ? msg.error : 'Auth rejected'
+        throw new Error(transcript ? reason
+          : `${reason}. The server sent no version ${WS_AUTH_VERSION} challenge; if it runs an older ADF, update it`)
+      }
+      if (transcript && msg.signature !== undefined) {
+        if (!verifyTranscript('server', transcript, msg.signature)) throw new Error('Invalid server signature')
+        this.setVerified(conn, transcript.serverDid)
+      } else if (expectedDid || proofRequired) {
+        throw new Error('The server did not prove its identity')
+      }
+      return true
     }
 
-    conn.socket.send(JSON.stringify(authMsg))
-
-    // Wait for auth_result
     return new Promise<void>((resolve, reject) => {
-      conn.authTimeout = setTimeout(() => {
+      const finish = (error?: unknown): void => {
+        clearTimeout(conn.authTimeout)
         conn.authTimeout = undefined
         conn.socket.removeListener('message', handler)
-        reject(new Error('Auth timeout'))
-      }, AUTH_TIMEOUT_MS)
-
+        if (error !== undefined) { reject(error); return }
+        conn.authenticated = true
+        resolve()
+      }
       const handler = (data: Buffer | string) => {
+        if (conn.closed) return
+        const msg = parseJsonFrame(data)
+        if (!msg) return
         try {
-          const text = typeof data === 'string' ? data : data.toString('utf-8')
-          const msg = JSON.parse(text)
-          if (msg.type !== 'auth_result') return
-
-          clearTimeout(conn.authTimeout)
-          conn.authTimeout = undefined
-          conn.socket.removeListener('message', handler)
-
-          if (!msg.success) {
-            reject(new Error(msg.error ?? 'Auth rejected'))
-            return
-          }
-
-          // Verify server's signature
-          if (msg.server_did && msg.signature && msg.nonce === nonce) {
-            const rawPubKey = didToPublicKey(msg.server_did)
-            if (!rawPubKey) { reject(new Error('Invalid server DID')); return }
-            const spkiKey = rawPublicKeyToSpki(rawPubKey)
-            const serverDataToSign = Buffer.from(`${msg.server_did}${nonce}${timestamp}`)
-            const sigParts = (msg.signature as string).split(':')
-            if (sigParts.length < 2 || sigParts[0] !== 'ed25519') { reject(new Error('Invalid server signature format')); return }
-            const valid = verifyEd25519(serverDataToSign, sigParts.slice(1).join(':'), spkiKey)
-            if (!valid) { reject(new Error('Invalid server signature')); return }
-
-            if (expectedDid && msg.server_did !== expectedDid) {
-              reject(new Error(`Server DID mismatch: expected ${expectedDid}, got ${msg.server_did}`))
-              return
-            }
-
-            conn.remoteDid = msg.server_did
-            conn.identityVerified = true
-          }
-
-          conn.authenticated = true
-          resolve()
+          if (step(msg)) finish()
         } catch (err) {
-          // Not valid JSON or unexpected shape — skip
+          finish(err)
         }
       }
-
+      conn.authTimeout = setTimeout(() => finish(new Error('Auth timeout')), AUTH_TIMEOUT_MS)
       conn.socket.on('message', handler)
+      conn.socket.send(JSON.stringify({ type: 'auth', version: WS_AUTH_VERSION, did: clientDid, nonce: clientNonce }))
     })
   }
 
+  /** The client asked for version 2 (or later: this side answers with its own) and there is an identity to answer with. */
+  private canChallenge(conn: ManagedConnection, msg: AuthMessage): boolean {
+    return Number.isSafeInteger(msg.version) && (msg.version as number) >= WS_AUTH_VERSION
+      && isKeyDid(msg.did) && isAuthNonce(msg.nonce)
+      && isKeyDid(this.delegate.getAgentDid(conn.agentFilePath))
+  }
+
+  private isOwnDid(conn: ManagedConnection, msg: AuthMessage): boolean {
+    return typeof msg.did === 'string' && msg.did === this.delegate.getAgentDid(conn.agentFilePath)
+  }
+
   /**
-   * Server-side auth: verify client auth message, send auth_result.
+   * Server-side auth: the first message gets a challenge, the second is
+   * checked against it. The challenge is used once, so a signature is good for
+   * this connection only.
    */
   private handleServerAuth(conn: ManagedConnection, authMsg: AuthMessage, onAuthenticated?: () => void): void {
+    const refuse = (reason: string): void => {
+      this.log(conn.agentFilePath, 'warn', 'ws_auth', null, `Inbound ${conn.id} auth failed: ${reason}`, { client_did: authMsg.did })
+      this.sendAuthMessage(conn, { type: 'auth_result', success: false, error: reason })
+      this.closeConnection(conn.id, 4001, 'Auth failed')
+    }
     try {
-      // Verify timestamp is within 30s
-      if (Math.abs(Date.now() - authMsg.timestamp) > AUTH_TIMEOUT_MS) {
-        this.log(conn.agentFilePath, 'warn', 'ws_auth', null, `Inbound ${conn.id} auth failed: timestamp out of range`, { client_did: authMsg.did })
-        this.sendAuthResult(conn, false, 'Timestamp out of range')
-        this.closeConnection(conn.id, 4001, 'Auth failed')
-        return
-      }
-
-      // Verify client signature
-      const rawPubKey = didToPublicKey(authMsg.did)
-      if (!rawPubKey) {
-        this.log(conn.agentFilePath, 'warn', 'ws_auth', null, `Inbound ${conn.id} auth failed: invalid client DID`, { client_did: authMsg.did })
-        this.sendAuthResult(conn, false, 'Invalid client DID')
-        this.closeConnection(conn.id, 4001, 'Auth failed')
-        return
-      }
-      const spkiKey = rawPublicKeyToSpki(rawPubKey)
-      const dataToVerify = Buffer.from(`${authMsg.did}${authMsg.nonce}${authMsg.timestamp}`)
-      const sigParts = authMsg.signature.split(':')
-      if (sigParts.length < 2 || sigParts[0] !== 'ed25519') {
-        this.log(conn.agentFilePath, 'warn', 'ws_auth', null, `Inbound ${conn.id} auth failed: unsupported signature algorithm`, { client_did: authMsg.did })
-        this.sendAuthResult(conn, false, 'Unsupported signature algorithm')
-        this.closeConnection(conn.id, 4001, 'Auth failed')
-        return
-      }
-      const valid = verifyEd25519(dataToVerify, sigParts.slice(1).join(':'), spkiKey)
-      if (!valid) {
-        this.log(conn.agentFilePath, 'warn', 'ws_auth', null, `Inbound ${conn.id} auth failed: invalid signature`, { client_did: authMsg.did })
-        this.sendAuthResult(conn, false, 'Invalid signature')
-        this.closeConnection(conn.id, 4001, 'Auth failed')
-        return
-      }
-
-      conn.remoteDid = authMsg.did
-      conn.identityVerified = true
-
-      // Send auth_result with server signature
-      const serverDid = this.delegate.getAgentDid(conn.agentFilePath)
-      const privateKey = this.delegate.getPrivateKey(conn.agentFilePath)
-
-      if (serverDid && privateKey) {
-        const serverDataToSign = Buffer.from(`${serverDid}${authMsg.nonce}${authMsg.timestamp}`)
-        const serverSig = signEd25519(serverDataToSign, privateKey)
-
-        const result: AuthResultMessage = {
-          type: 'auth_result',
-          success: true,
-          server_did: serverDid,
-          nonce: authMsg.nonce,
-          signature: `ed25519:${serverSig}`
+      const challenge = conn.challenge
+      if (!challenge) {
+        if (this.isOwnDid(conn, authMsg)) {
+          refuse(OWN_DID)
+          return
         }
-        conn.socket.send(JSON.stringify(result))
-      } else {
-        // No server identity — send success without mutual auth
-        this.sendAuthResult(conn, true)
+        if (!this.canChallenge(conn, authMsg)) {
+          if (authMsg.version === undefined) this.noteOlderPeer(conn.agentFilePath, authMsg.did)
+          refuse(authMsg.version === undefined
+            ? `This agent requires a signature, and version 1 of the WebSocket handshake is not accepted for it. Update the connecting runtime`
+            : 'Invalid auth message')
+          return
+        }
+        conn.challenge = {
+          clientDid: authMsg.did as string,
+          serverDid: this.delegate.getAgentDid(conn.agentFilePath)!,
+          clientNonce: authMsg.nonce as string,
+          serverNonce: newAuthNonce()
+        }
+        this.sendAuthMessage(conn, {
+          type: 'auth_challenge', version: WS_AUTH_VERSION, server_did: conn.challenge.serverDid,
+          nonce: conn.challenge.serverNonce, client_nonce: conn.challenge.clientNonce, signature_required: !conn.authenticated
+        })
+        return
       }
+
+      conn.challenge = undefined
+      if (authMsg.did !== challenge.clientDid || authMsg.nonce !== challenge.clientNonce || authMsg.server_nonce !== challenge.serverNonce) {
+        refuse('The auth message does not answer the challenge')
+        return
+      }
+      if (!verifyTranscript('client', challenge, authMsg.signature)) {
+        refuse('Invalid signature')
+        return
+      }
+
+      this.setVerified(conn, challenge.clientDid)
+
+      // Without a readable key the client learns that this side is unproven.
+      const privateKey = this.delegate.getPrivateKey(conn.agentFilePath)
+      this.sendAuthMessage(conn, {
+        type: 'auth_result', version: WS_AUTH_VERSION, success: true, server_did: challenge.serverDid,
+        signature: privateKey ? signTranscript('server', challenge, privateKey) : undefined
+      })
 
       if (conn.authTimeout) {
         clearTimeout(conn.authTimeout)
@@ -1219,16 +1269,13 @@ export class WsConnectionManager {
       if (onAuthenticated) onAuthenticated()
     } catch (err) {
       console.error(`[WS] Server auth error:`, err)
-      this.log(conn.agentFilePath, 'error', 'ws_auth', null, `Inbound ${conn.id} auth error: ${err}`)
-      this.sendAuthResult(conn, false, 'Internal error')
-      this.closeConnection(conn.id, 4001, 'Auth failed')
+      refuse('Internal error')
     }
   }
 
-  private sendAuthResult(conn: ManagedConnection, success: boolean, error?: string): void {
+  private sendAuthMessage(conn: ManagedConnection, message: Record<string, unknown>): void {
     try {
-      const msg: AuthResultMessage = { type: 'auth_result', success, error }
-      conn.socket.send(JSON.stringify(msg))
+      conn.socket.send(JSON.stringify(message))
     } catch { /* socket may already be closed */ }
   }
 
@@ -1251,8 +1298,11 @@ export class WsConnectionManager {
       return
     }
 
-    // Reject forged from when identity is cryptographically verified
-    if (conn.identityVerified && conn.remoteDid && message.from !== conn.remoteDid) {
+    // Reject forged from when identity is cryptographically verified. A server
+    // that takes unsigned connections may pass on messages of others: those
+    // are not from the verified identity, and are stamped so.
+    const fromVerified = conn.identityVerified && message.from === conn.remoteDid
+    if (conn.identityVerified && conn.peerRequiresSignature && !fromVerified) {
       this.log(conn.agentFilePath, 'warn', 'ws_cold_path', null,
         `Rejected message: from=${message.from} does not match authenticated DID=${conn.remoteDid}`)
       this.closeConnection(conn.id, 4003, 'From field mismatch')
@@ -1264,8 +1314,11 @@ export class WsConnectionManager {
     // ingress crypto tier would invalidate every signed frame. The ingress path
     // strips any wire-supplied stamp and re-stamps from these values.
     this.delegate.processIngressMessage(conn.agentFilePath, message, {
-      identityVerified: conn.identityVerified,
+      identityVerified: fromVerified,
       remoteDid: conn.remoteDid
+    }).then(({ error }) => {
+      // ALF has no answer to a message on a WebSocket: this log is the only trace.
+      if (error) this.log(conn.agentFilePath, 'warn', 'ws_cold_path', null, `Refused a message from ${message.from}: ${error}`)
     }).catch(err => {
       console.error(`[WS] Cold-path ingress error for ${conn.id}:`, err)
     })
@@ -1678,6 +1731,22 @@ export class WsConnectionManager {
     if (conn.authTimeout) { clearTimeout(conn.authTimeout); conn.authTimeout = undefined }
     if (conn.closeTimer) { clearTimeout(conn.closeTimer); conn.closeTimer = undefined }
   }
+}
+
+/** The JSON object in a text frame short enough to be a handshake message, else null. */
+function parseJsonFrame(data: Buffer | string): Record<string, unknown> | null {
+  if (Buffer.byteLength(data) > MAX_AUTH_FRAME_BYTES) return null
+  try {
+    const value: unknown = JSON.parse(data.toString())
+    return value && typeof value === 'object' ? value as Record<string, unknown> : null
+  } catch {
+    return null
+  }
+}
+
+function parseAuthMessage(data: Buffer | string): AuthMessage | null {
+  const msg = parseJsonFrame(data)
+  return msg?.type === 'auth' ? msg as AuthMessage : null
 }
 
 /**

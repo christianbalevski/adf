@@ -5,6 +5,7 @@ import { rm } from 'node:fs/promises'
 import { platform } from 'node:os'
 import { posix } from 'node:path'
 import { killedByTimeout } from '../utils/exec-timeout'
+import { findOnPathCommand } from '../utils/windows-tool'
 import { addSkipped, listForCopy, packTar, unpackTar, type CopyReport } from './copy-archive'
 import { CopyError, EngineError, failureReason, specialFilesLeftOut, type FailedStep } from './copy-errors'
 import { COPIED, otherKindError, PREPARE_SCRIPT, prepareInput, shellQuote } from './copy-prepare'
@@ -259,7 +260,7 @@ export class ExternalExecutionService {
     const cached = this.binaryCache.get(engine)
     if (cached) return cached
 
-    const which = await run(platform() === 'win32' ? 'where' : 'which', [engine], 5_000, signal)
+    const which = await run(...findOnPathCommand(engine, platform()), 5_000, signal)
     const discovered = which.code === 0 ? which.stdout.split(/\r?\n/)[0]?.trim() : ''
     if (discovered) {
       this.binaryCache.set(engine, discovered)

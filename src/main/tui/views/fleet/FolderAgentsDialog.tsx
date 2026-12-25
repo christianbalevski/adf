@@ -19,18 +19,20 @@ import { openChat } from './ops'
 import { computeTargetText, hostCommandTexts } from '../../templates/model'
 import { cjs } from '../../interop'
 import * as reviewMcpNs from '../../../../shared/utils/review-mcp'
+import { cannotLoad } from '../../state/tracked'
 import * as reviewTextNs from '../../../../shared/utils/review-text'
 import * as agentNetworkNs from '../../../../shared/utils/agent-network'
 
 const { mcpServerNote } = cjs(reviewMcpNs)
 const { summarizeNetwork } = cjs(agentNetworkNs)
-const { cleanText, shownNames, shownSummary, shownText } = cjs(reviewTextNs)
+const { claimLines, cleanText, shownNames, shownSummary, shownText } = cjs(reviewTextNs)
 
 type Mode =
   | { kind: 'list' }
-  | { kind: 'review'; agent: FolderAgent; info: ReviewInfo | null; error?: string }
+  | { kind: 'review'; agent: FolderAgent; info: ReviewInfo | null; error?: string; notice?: string }
 
 function glyphOf(theme: Theme, agent: FolderAgent): { glyph: string; color: string | undefined } {
+  if (agent.status === 'owner_locked') return { glyph: theme.glyph.warn, color: theme.color.warn }
   if (agent.error || agent.status === 'unreadable') return { glyph: theme.glyph.cross, color: theme.color.error }
   switch (agent.status) {
     case 'loaded': return { glyph: theme.glyph.dot, color: theme.color.live }
@@ -47,7 +49,7 @@ export function reviewLines(info: ReviewInfo): string[] {
   const owner = s.identity?.scenario === 'mine' || s.identity?.scenario === 'recognized'
     ? 'yours'
     : s.identity?.scenario === 'foreign' ? 'someone else’s' : 'no owner (unclaimed)'
-  lines.push(`Owner: ${owner}${s.identity?.needsClaim ? '; accepting claims it for you' : ''}`)
+  lines.push(`Owner: ${owner}${s.identity?.needsClaim ? '; accepting claims it for you' : ''}`, ...claimLines(s.identity))
   lines.push(`Autostart: ${s.autostart ? 'yes, loads at every daemon start' : 'no'}`)
   if (s.computeTargets?.length) for (const t of s.computeTargets) lines.push(...computeTargetText(t).map((text, i) => i === 0 ? `Compute: ${text}` : text))
   else if (s.computeTargets) lines.push('Compute: no target')
@@ -83,7 +85,7 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
   // Load errors seen in this dialog (the track's autostart pass, or a load
   // here): a re-read only knows the file is not loaded, so they are kept.
   const [errors, setErrors] = useState<Record<string, string>>(() =>
-    Object.fromEntries((props.result?.agents ?? []).filter(a => a.error && a.status !== 'unreadable').map(a => [a.filePath, a.error as string])))
+    Object.fromEntries((props.result?.agents ?? []).filter(a => a.error && !cannotLoad(a)).map(a => [a.filePath, a.error as string])))
   const dialogWidth = Math.max(44, Math.min(width - 4, 100))
   const inner = dialogWidth - 4
 
@@ -111,12 +113,13 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
     if (rows[index].status === 'needs_review') openReview(rows[index])
   }, [agents, pendingReview])
 
-  const act = (agent: FolderAgent, accept: boolean) => {
+  const act = (agent: FolderAgent, review: ReviewInfo | null = null) => {
     const name = shownText(agent.name)
-    setBusy(accept ? `Accepting the review and loading ${name}…` : `Loading ${name}…`)
+    setBusy(review ? `Accepting the review and loading ${name}…` : `Loading ${name}…`)
     setNote(null)
-    void loadFolderAgent(store, agent, { accept }).then(outcome => {
+    void loadFolderAgent(store, agent, review).then(outcome => {
       setBusy(null)
+      if (!outcome.ok && outcome.reviewChanged) { openReview(agent, outcome.error); return }
       setMode({ kind: 'list' })
       setNote(outcome.ok ? { text: `${name} is loaded.`, error: false } : { text: `${name}: ${outcome.error}`, error: true })
       setErrors(prev => {
@@ -129,8 +132,8 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
     })
   }
 
-  const openReview = (agent: FolderAgent) => {
-    setMode({ kind: 'review', agent, info: null })
+  const openReview = (agent: FolderAgent, notice?: string) => {
+    setMode({ kind: 'review', agent, info: null, notice })
     store.client.review(agent.filePath).then(
       info => setMode(m => (m.kind === 'review' && m.agent.filePath === agent.filePath ? { ...m, info } : m)),
       err => setMode(m => (m.kind === 'review' && m.agent.filePath === agent.filePath ? { ...m, error: err instanceof Error ? err.message : String(err) } : m)),
@@ -141,7 +144,7 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
     if (busy) return true
     if (mode.kind === 'review') {
       if (key.escape || input === 'n' || input === 'N') { setMode({ kind: 'list' }); return true }
-      if ((key.return || input === 'y' || input === 'Y') && !mode.error) { act(mode.agent, true); return true }
+      if ((key.return || input === 'y' || input === 'Y') && mode.info) { act(mode.agent, mode.info); return true }
       return true
     }
     if (key.escape || input === 'q' || (key.ctrl && input === 'c')) { close(); return true }
@@ -155,7 +158,7 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
           return true
         case 'needs_review': openReview(selected); return true
         case 'not_autostart':
-        case 'stopped': act(selected, false); return true
+        case 'stopped': act(selected); return true
         default: return true
       }
     }
@@ -172,6 +175,7 @@ export function FolderAgentsDialog({ overlay, close, width, height }: OverlayPro
       >
         <Text color={theme.color.muted} wrap="truncate-middle">{cleanText(mode.agent.filePath)}</Text>
         <Text color={theme.color.muted} wrap="wrap">Not reviewed on this daemon yet. Check what it can do before it runs here.</Text>
+        {mode.notice ? <Text color={theme.color.warn} wrap="wrap">{mode.notice}</Text> : null}
         <Text> </Text>
         {mode.error
           ? <Text color={theme.color.error} wrap="wrap">Could not read it: {mode.error}</Text>

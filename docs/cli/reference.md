@@ -60,6 +60,7 @@ With no command, `adf` opens the terminal app. Commands that talk to the daemon 
 | `adf answer <agent> <requestId> [--loop <name>] --answers '<json>'` | Answer an ask form: a JSON array with one entry per question, in order: text or an option label, an array of labels for a multi-pick question, or null to skip |
 | `adf identities <agent>` | List identity metadata without secret values |
 | `adf mcp [agent]` | Show daemon MCP registrations or agent MCP state |
+| `adf mcp <agent> approval <server> on\|off` | Whether an MCP server needs approval as a whole: each call of its tools then waits for you, whatever the tool's own setting is |
 | `adf adapters [agent]` | Show daemon adapter registrations or agent adapter state |
 | `adf events [agent]` | Follow daemon SSE events |
 | `adf chat <agent> [--loop <name>] [--attach <file>]... <message>` | Send chat (to main, or an inner loop) and print the accepted turn id. --attach uploads a file to the agent's loop-upload/ folder and attaches it |
@@ -327,7 +328,7 @@ The selected agent’s registered lambda commands also appear in completion, hel
 | `/agents [running\|all \| interrupt\|abort <agent> [loop] \| refresh]` |  | Fleet overview; running/all: hide or show stopped tracked agents (remembered); interrupt an agent's running turns (abort = hard stop until reload); refresh |
 | `/start [agent]` |  | Start an agent (runs its startup turn when it starts active); a stopped tracked agent is loaded first |
 | `/stop [agent]` | `/unload` | Stop and unload an agent and all its loops (asks first) |
-| `/load [path.adf] [--review] [--start]` |  | Load an .adf into the daemon (no path: file picker with Tab completion) |
+| `/load [path.adf] [--start]` |  | Load an .adf into the daemon, after its review (no path: file picker with Tab completion) |
 | `/switch <agent>[/loop]` | `/sw` | Jump to an agent (fuzzy) or one of its loops and open the chat |
 | `/autostart [dir…]` |  | Scan tracked directories and start every reviewed autostart agent (asks first) |
 | `/track [dir]` |  | Track a folder of agents (its reviewed autostart agents load now and at every daemon start); no dir: folder picker |
@@ -731,6 +732,7 @@ Tools dialog (/tools [filter]):
 | `Space` `Enter` | Enable / disable (on a group header: the whole group, locked tools skipped) |
 | `v` | Show / hide in the agent’s tool list (hidden tools stay callable from code) |
 | `r` | Require approval (restricted): an LLM call waits for you |
+| `s` | Require approval for the whole MCP server of the row, whatever its tools’ own setting is |
 | `l` | Lock / unlock a built-in tool for the agent (locked: enable and show are fixed until unlocked) |
 | `/` | Filter by name or description (Enter keeps it, Esc clears) |
 
@@ -795,7 +797,7 @@ Events (this agent’s live umbilical events; every agent: Runtime › Events):
 | `a` | Interrupt the turns running now (asks) |
 | `w` | Open the agent’s website (starts the web server if it is stopped) |
 | `W` | Copy the agent’s website URL |
-| `o` | Load an .adf (Tab completes, ^R require review, ^S start after load) |
+| `o` | Load an .adf (Tab completes, ^S start after load) |
 | `f` | Track a folder of agents (Tab completes folders): its reviewed autostart agents load now and at every daemon start · /untrack <dir> stops |
 | `A` | Autostart: scan tracked directories (asks) |
 | `r` | Refresh agents, timers, inbox and the daemon line |

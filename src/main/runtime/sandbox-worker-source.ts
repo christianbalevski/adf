@@ -18,8 +18,11 @@
  *   3. Worker-realm hardening: the Function-family '.constructor' links are
  *      replaced with inert stand-ins, the global 'require' is removed, network
  *      primitives (net/tls/dgram/dns/http/https/http2, fetch, WebSocket) throw,
- *      fd-level fs I/O is limited to fds this worker opened itself,
- *      process.kill/_linkedBinding are gone and process.env is empty.
+ *      starting workers or processes and module.register throw, fd-level fs I/O
+ *      is limited to fds this worker opened itself, process.kill/_linkedBinding
+ *      are gone and process.env is empty. The locks sit on the builtin modules'
+ *      own exports, so require, createRequire, getBuiltinModule and ESM import
+ *      all see them. The worker also drops its own permission to start workers.
  *   4. Process: the host process runs with --permission (no fs writes, fs reads
  *      only of the package directories, no child processes, no native addons,
  *      no WASI, no inspector) and a minimal environment.
@@ -106,24 +109,38 @@ const ALLOWED_MODULES = new Set([
     STAND_INS.push([real, standIn]);
   }
 
+  // The host needs --allow-worker to start this worker; nothing in here does.
+  // Dropping it is final and affects this worker only. On a Node version
+  // without drop(), the locks below refuse on their own.
+  if (process.permission && typeof process.permission.drop === 'function') process.permission.drop('worker');
+
   delete globalThis.require;
   for (const k of ['fetch', 'Request', 'Response', 'Headers', 'WebSocket', 'EventSource']) {
     try { delete globalThis[k]; } catch (e) { /* ignore */ }
   }
 
-  function deny(what) {
+  function denyWith(message, code) {
     return function () {
-      const err = new Error(what + ' is not available in the sandbox — use adf.sys_fetch({url}) for network access');
-      err.code = 'ERR_SANDBOX_NETWORK';
+      const err = new Error(message);
+      err.code = code;
       throw err;
     };
   }
-  function lock(obj, key, value) {
-    try { ObjectDefine(obj, key, { value: value, writable: false, configurable: false, enumerable: false }); } catch (e) { /* ignore */ }
+  function deny(what) {
+    return denyWith(what + ' is not available in the sandbox — use adf.sys_fetch({url}) for network access', 'ERR_SANDBOX_NETWORK');
   }
-  function lockAll(obj, keys, label) {
+  function denyThread(what) {
+    return denyWith(what + ' is not available in the sandbox — packages cannot start workers or processes', 'ERR_SANDBOX_WORKER');
+  }
+  // Enumerable stays as it was, so a package that copies a module's exports
+  // (compiled ESM interop does) copies the refusing function too.
+  function lock(obj, key, value) {
+    const prior = ReflectGetOwnPropertyDescriptor(obj, key);
+    try { ObjectDefine(obj, key, { value: value, writable: false, configurable: false, enumerable: !!(prior && prior.enumerable) }); } catch (e) { /* ignore */ }
+  }
+  function lockAll(obj, keys, label, denial) {
     if (!obj) return;
-    for (const k of keys) if (k in obj) lock(obj, k, deny(label + '.' + k));
+    for (const k of keys) if (k in obj) lock(obj, k, (denial || deny)(label + '.' + k));
   }
   const net = nodeRequire('net');
   lockAll(net, ['connect', 'createConnection', 'createServer'], 'net');
@@ -147,6 +164,20 @@ const ALLOWED_MODULES = new Set([
     lockAll(mod, ['request', 'get', 'createServer'], m);
   }
   lockAll(nodeRequire('http2'), ['connect', 'createServer', 'createSecureServer'], 'http2');
+
+  // Threads and processes. The modules still load, so a package that requires
+  // one of them optionally keeps working until it tries to use it.
+  // module.register runs its hooks on a thread of their own.
+  lockAll(nodeRequire('worker_threads'), ['Worker'], 'worker_threads', denyThread);
+  const childProcess = nodeRequire('child_process');
+  lockAll(childProcess, ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork', '_forkChild'],
+    'child_process', denyThread);
+  lockAll(childProcess.ChildProcess.prototype, ['spawn'], 'child_process.ChildProcess', denyThread);
+  lockAll(nodeRequire('cluster'), ['fork', 'setupPrimary', 'setupMaster'], 'cluster', denyThread);
+  lockAll(nodeRequire('module'), ['register'], 'module', denyThread);
+  // Load both before locking either: the second extends the first's Session.
+  const inspectors = [nodeRequire('inspector'), nodeRequire('inspector/promises')];
+  for (const mod of inspectors) lockAll(mod, ['Session', 'open'], 'inspector', denyThread);
 
   // fd-level fs I/O bypasses the permission model, and the host's IPC pipe is
   // an fd in this process. Only fds this worker opened itself are usable.
@@ -194,10 +225,14 @@ const ALLOWED_MODULES = new Set([
     return ReflectApply(close, this, arguments);
   });
 
-  for (const k of ['kill', '_linkedBinding', 'dlopen', 'binding', 'reallyExit', 'abort', 'chdir', 'setuid', 'setgid',
+  for (const k of ['kill', '_kill', 'execve', '_debugProcess', '_linkedBinding', 'dlopen', 'binding', 'reallyExit', 'abort', 'chdir', 'setuid', 'setgid',
     'seteuid', 'setegid', 'setgroups', 'initgroups']) {
     try { lock(process, k, function () { throw new Error('process.' + k + ' is not available in the sandbox'); }); } catch (e) { /* ignore */ }
   }
+
+  // ESM named imports of a builtin are copies of its exports taken when it was
+  // first loaded. Refresh them, or they would still be the unlocked functions.
+  nodeRequire('module').syncBuiltinESMExports();
 })();
 
 // =====================================================================

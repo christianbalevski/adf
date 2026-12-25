@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from 'react'
+import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { Dialog } from './Dialog'
 import { useAppStore } from '../../stores/app.store'
 import { useDocumentStore } from '../../stores/document.store'
@@ -11,12 +11,13 @@ import { agentAvatarEmoji } from '../orbital/agent-avatar'
 import type { AgentConfigSummary, ProviderKeyStatus, ReviewIdentitySummary } from '../../../shared/types/ipc.types'
 import { hostCommands, mcpServerNote, mcpServerPlace } from '../../../shared/utils/review-mcp'
 import { summarizeNetwork } from '../../../shared/utils/agent-network'
-import { shownSummary, shownText } from '../../../shared/utils/review-text'
+import { claimCredentialsEffect, claimEffect, shownSummary, shownText } from '../../../shared/utils/review-text'
 import { Button, Select, TextInput } from '../ui'
 import { appProviderLabel } from '../agent/AgentProviders'
 import { keyProblem, keyProblemText } from '../providers/provider-ready'
 import { apiFor, openApi, openSliceRuntime } from '../../utils/runtime-api'
 import { agentFileMoved } from '../../utils/agent-file-moved'
+import type { RuntimeId } from '../../../shared/runtime-tag'
 
 const TIER_STYLES = {
   shared: {
@@ -90,14 +91,22 @@ function CapabilityRow({ label, value, amber }: { label: string; value: string; 
   )
 }
 
-type PickerProvider = { id: string; name: string; label: string; defaultModel?: string; keyProblem: ProviderKeyStatus | null }
+type PickerProvider = { id: string; name: string; label: string; defaultModel?: string; keyProblem: ProviderKeyStatus | null; fromFile?: true }
+
+/** The configured providers, then those the reviewed file brings that settings do not list yet. */
+export function withFileProviders(configured: PickerProvider[], fromFile: NonNullable<AgentConfigSummary['provider']>['fromFile'] = []): PickerProvider[] {
+  return [...configured, ...fromFile.filter((f) => !configured.some((p) => p.id === f.id)).map((p) => ({
+    id: p.id, name: p.name || p.id, label: p.name || p.baseUrl || p.id, defaultModel: p.defaultModel, keyProblem: null, fromFile: true as const,
+  }))]
+}
 
 /**
- * Providers configured in app settings; null until settings answer. Two
+ * Providers configured in app settings, then those the reviewed file brings
+ * (`fromFile`, which settings list once the review is accepted); null until settings answer. Two
  * places need the count, not just the picker: with no provider at all there
  * is nothing to pick between, and the review has to say what happens instead.
  */
-function useConfiguredProviders(): PickerProvider[] | null {
+function useConfiguredProviders(provider: AgentConfigSummary['provider']): PickerProvider[] | null {
   const [providers, setProviders] = useState<PickerProvider[] | null>(null)
   useEffect(() => {
     let cancelled = false
@@ -109,7 +118,8 @@ function useConfiguredProviders(): PickerProvider[] | null {
       .catch(() => { if (!cancelled) setProviders([]) })
     return () => { cancelled = true }
   }, [])
-  return providers
+  const fromFile = provider?.fromFile
+  return useMemo(() => providers && withFileProviders(providers, fromFile), [providers, fromFile])
 }
 
 /** Text from the reviewed file, set apart from ADF's own wording. */
@@ -124,7 +134,7 @@ function FileText({ text, shortenedFrom }: { text: string; shortenedFrom?: numbe
 
 export function ReviewContent({ summary: raw }: { summary: AgentConfigSummary }) {
   const summary = shownSummary(raw)
-  const providers = useConfiguredProviders()
+  const providers = useConfiguredProviders(raw.provider)
   const tier = TIER_STYLES[summary.computeTier]
   const computeTargets = summary.computeTargets
   const identity = summary.identity
@@ -384,7 +394,7 @@ function ModelPicker({ configuredLabel, providers, selected, onSelect }: {
     setModelsError(null)
     setCustom(false)
     try {
-      const { models: list, error } = await openApi().listModels(id)
+      const { models: list, error } = await (prov?.fromFile ? openApi().listModels(id, useDocumentStore.getState().filePath ?? undefined) : openApi().listModels(id))
       setModels(list ?? [])
       if (error) setModelsError(error)
       if (!list?.length) setCustom(true)
@@ -496,7 +506,7 @@ export function ClaimContent({
   const identity = summary.identity
   const showPassword = identity.sharePasswordSet && identity.credentialsLocked
   const provider = summary.provider
-  const providers = useConfiguredProviders()
+  const providers = useConfiguredProviders(provider)
   // What the file says it runs on, as the picker's first option: the
   // provider's name when this computer knows it, its id otherwise. A file
   // may name a model with no provider at all (registry agents do).
@@ -516,11 +526,7 @@ export function ClaimContent({
           Claim {name}
         </h3>
         <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1 max-w-sm">
-          {templateMode
-            ? 'Claiming gives this template a fresh identity under your ownership. Agents you create from it never carry its identity or history.'
-            : identity.scenario === 'unclaimed'
-              ? 'Claiming mints a brand-new identity for this agent under your ownership. Its files and memory come along as they are.'
-              : 'Claiming gives this agent a fresh identity under your ownership. Its files, memory, and history are kept, and its previous identity is recorded as provenance.'}
+          {claimEffect(identity, templateMode)}
         </p>
         {!templateMode && summary.willRelocate && (
           <p className="text-[11px] text-[var(--adf-ui-text-subtle)] mt-1">
@@ -537,8 +543,7 @@ export function ClaimContent({
                 Claim without password
               </p>
               <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mb-2">
-                Its stored credentials stay locked until you enter the sender's password
-                in the Identity panel. Everything else becomes yours now.
+                {claimCredentialsEffect(identity)} Everything else becomes yours now.
               </p>
               <button
                 type="button"
@@ -598,9 +603,7 @@ export function ClaimContent({
 
       {!identity.sharePasswordSet && identity.credentialsLocked && (
         <p className="rounded-[var(--adf-ui-control-radius)] border border-[var(--adf-ui-border)] bg-[var(--adf-ui-canvas)] px-3 py-2 text-[11px] text-[var(--adf-ui-text-muted)]">
-          Any stored credentials are sealed to the previous owner without a share
-          password, so they can't be recovered — claiming clears them. Re-enter API
-          keys afterward if the agent needs them.
+          {claimCredentialsEffect(identity)}
         </p>
       )}
 
@@ -618,6 +621,24 @@ export function ClaimContent({
       )}
     </div>
   )
+}
+
+/** The runtime that holds the reviewed template. */
+const templateApi = (review: { runtimeId?: RuntimeId | null }) => (review.runtimeId ? apiFor(review.runtimeId) : openApi())
+
+/** Show what the reviewed file is now. True when it is not the one shown before. */
+export async function refreshShownReview(): Promise<boolean> {
+  const shown = useAppStore.getState()
+  const template = shown.templateReview
+  try {
+    const review = await (template ? templateApi(template).checkTemplateReview(template.id) : openApi().checkAgentReview())
+    if (!review.needsReview || !review.configSummary || useAppStore.getState().templateReview !== template) return false
+    if (template) shown.openTemplateReview(template.id, review.configSummary, template.onDone, template.runtimeId)
+    else shown.setAgentReviewDialog(true, review.configSummary)
+    return review.configSummary.digest !== (template ? template.summary : shown.agentReviewSummary)?.digest
+  } catch {
+    return false // keep the summary we have
+  }
 }
 
 export function AgentReviewDialog() {
@@ -673,14 +694,9 @@ export function AgentReviewDialog() {
     if (templateReviewId) resetSteps()
   }, [templateReviewId, resetSteps])
 
-  /** Re-pull the summary after a failed accept/claim so the retry reflects main's current view. */
+  /** After a failed accept: the retry starts from what the file is now, and a changed file from its review. */
   const refreshSummary = useCallback(async () => {
-    try {
-      const review = await openApi().checkAgentReview()
-      if (review.needsReview && review.configSummary) {
-        useAppStore.getState().setAgentReviewDialog(true, review.configSummary)
-      }
-    } catch { /* keep the summary we have */ }
+    if (await refreshShownReview()) setStep('review')
   }, [])
 
   /** Same path as every Start control, minus the pre-start review check (we just accepted). */
@@ -694,6 +710,7 @@ export function AgentReviewDialog() {
     const reviewedPath = reviewedPathRef.current
     try {
       const result = await openApi().acceptAgentReview({
+        digest: agentSummary?.digest,
         claim: claim || undefined,
         expectedPath: reviewedPath ?? '',
         model: model ?? undefined
@@ -744,7 +761,7 @@ export function AgentReviewDialog() {
     } finally {
       setLoading(false)
     }
-  }, [setDialog, loadFileContents, resetSteps, model, refreshSummary, startAgentNow])
+  }, [setDialog, loadFileContents, resetSteps, model, agentSummary, refreshSummary, startAgentNow])
 
   const handleAccept = useCallback(() => finishAccept(false), [finishAccept])
 
@@ -760,9 +777,10 @@ export function AgentReviewDialog() {
     setLoading(true)
     setAcceptError(null)
     try {
-      const result = await (review.runtimeId ? apiFor(review.runtimeId) : openApi()).acceptTemplateReview({ id: review.id, password: pw || undefined })
+      const result = await templateApi(review).acceptTemplateReview({ id: review.id, digest: review.summary.digest, password: pw || undefined })
       if (!result.success) {
         setAcceptError(result.error || 'Claim failed.')
+        await refreshSummary()
         return
       }
       successRef.current = true
@@ -774,7 +792,7 @@ export function AgentReviewDialog() {
     } finally {
       setLoading(false)
     }
-  }, [password, requiresPassword, skipPassword, resetSteps])
+  }, [password, requiresPassword, skipPassword, resetSteps, refreshSummary])
 
   const handleClaim = useCallback(async (startAfter: boolean) => {
     const pw = password.trim()

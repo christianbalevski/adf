@@ -94,7 +94,7 @@ Full guide: ${DOCS_GUIDES_URL}/tools.md`
     this.workspace = workspace
     this.getConfig = typeof config === 'function' ? config : () => config
     this.mcpClientManager = mcpClientManager ?? null
-    this.env = new EnvironmentResolver(this.getConfig(), workspace)
+    this.env = new EnvironmentResolver(this.getConfig(), workspace, () => this.getConfig())
   }
 
   /** Set trigger context for current turn (called per-turn by executor) */

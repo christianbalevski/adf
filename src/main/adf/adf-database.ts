@@ -15,7 +15,7 @@ import { nanoid as _nanoid } from 'nanoid'
 const nanoid = () => _nanoid(10)
 import { existsSync, unlinkSync, renameSync, copyFileSync, readdirSync, readFileSync, openSync, closeSync, lstatSync, fstatSync, fsyncSync, statSync, mkdtempSync, rmSync, promises as fsp } from 'fs'
 import { tmpdir } from 'os'
-import { createHash } from 'crypto'
+import { createHash, type Hash } from 'crypto'
 import { brotliDecompressSync } from 'zlib'
 import { assertSafeBrotliRuntime } from '../utils/brotli-runtime-guard'
 import { basename, dirname, join, resolve, sep } from 'path'
@@ -24,6 +24,9 @@ import type { MailboxQuery, OutboxQuery } from '../../shared/types/adf.types'
 import type { ShareContents } from '../../shared/types/ipc.types'
 import { stripHistory } from './agent-history'
 import { omitShareTables } from './share-tables'
+import { AdfSchemaAlteredError, checkAdfSchema, enforceAdfSchema, openAdfForWrite } from './schema-guard'
+import { hashContent } from './content-digest'
+import { ARCHIVE_MAX_SNAPSHOT_BYTES } from './archived-loop-page'
 import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
 import type {
@@ -122,8 +125,10 @@ export type AdfBootStatusResult =
       /** The file holds a sign-in of its own for a model provider. */
       providerKey: boolean
       error?: undefined
+      refused?: undefined
     }
-  | { status: null; config?: undefined; error: string }
+  /** `refused`: no open accepts the file (AdfSchemaAlteredError). */
+  | { status: null; config?: undefined; error: string; refused?: true }
 
 export interface AdfOpenOptions {
   /**
@@ -181,6 +186,12 @@ const CLEAN_CLOSE_META_KEY = 'adf_clean_close'
  * into a plain, actionable error instead of a hang.
  */
 const SNAPSHOT_DEADLINE_MS = 30_000
+
+/**
+ * Longest the v28 migration spends decoding audit blobs, which come with the
+ * file. Rows left over keep NULL columns, as an unreadable blob does.
+ */
+const AUDIT_BACKFILL_BUDGET_MS = 5_000
 
 /** SQLite VDBE P5 flag: OpenRead/OpenWrite P2 is a register, not a root page. */
 const OPFLAG_P2ISREG = 0x10
@@ -1227,6 +1238,14 @@ export class AdfDatabase {
         throw new AdfSchemaTooOldError(filePath, refused, { unchanged: !walExistedBeforeOpen && !repaired })
       }
 
+      // Before the first write: nothing in the file may act on the runtime's writes.
+      try {
+        enforceAdfSchema(db, basename(filePath))
+      } catch (err) {
+        if (AdfDatabase.isBusyError(err)) throw AdfDatabase.lockedError(filePath)
+        throw err
+      }
+
       // File is healthy — clear the clean-close marker so a crash from here on
       // is detected as an unclean shutdown by the next open. close() re-writes
       // the marker as its final write.
@@ -2133,18 +2152,28 @@ export class AdfDatabase {
             // (seq-carrying); `inbox_message`/`outbox_message` blobs are one
             // ALF message object (ref = its id); `file` blobs are one snapshot
             // object (ref = its path). Legacy batch `inbox`/`outbox` rows stay
-            // NULL — those sources are legacy-read-only from v28 on.
-            const backfillRows = db.prepare('SELECT id, source, data FROM adf_audit').all() as Array<{ id: number; source: string; data: Buffer }>
+            // NULL — those sources are legacy-read-only from v28 on. Newest
+            // first: they are the rows to have when the budget runs out.
+            const backfillRows = db.prepare(
+              "SELECT id, source FROM adf_audit WHERE source IN ('loop', 'inbox_message', 'outbox_message', 'file') ORDER BY id DESC"
+            ).all() as Array<{ id: number; source: string }>
+            const readBlob = db.prepare('SELECT data FROM adf_audit WHERE id = ?')
             const setSeqRange = db.prepare('UPDATE adf_audit SET start_seq = ?, end_seq = ? WHERE id = ?')
             const setRef = db.prepare('UPDATE adf_audit SET ref = ? WHERE id = ?')
             // Outside the per-row try/catch: the blobs may come from an
             // imported file, and a vulnerable decoder must fail the migration
             // rather than be fed them.
             if (backfillRows.length > 0) assertSafeBrotliRuntime()
+            const backfillDeadline = Date.now() + AUDIT_BACKFILL_BUDGET_MS
             for (const row of backfillRows) {
+              if (Date.now() > backfillDeadline) {
+                console.warn(`[AdfDatabase] Stopped the audit backfill of ${basename(filePath)} after ${AUDIT_BACKFILL_BUDGET_MS} ms; the remaining rows keep empty seq/ref columns`)
+                break
+              }
               try {
-                const buf = Buffer.isBuffer(row.data) ? row.data : Buffer.from(row.data)
-                const obj = JSON.parse(brotliDecompressSync(buf).toString('utf-8')) as unknown
+                const { data } = readBlob.get(row.id) as { data: Buffer }
+                const buf = Buffer.isBuffer(data) ? data : Buffer.from(data)
+                const obj = JSON.parse(brotliDecompressSync(buf, { maxOutputLength: ARCHIVE_MAX_SNAPSHOT_BYTES }).toString('utf-8')) as unknown
                 if (row.source === 'loop' && Array.isArray(obj) && obj.length > 0) {
                   const first = obj[0] as { seq?: number }
                   const last = obj[obj.length - 1] as { seq?: number }
@@ -2158,7 +2187,7 @@ export class AdfDatabase {
                   const path = (obj as { path?: unknown }).path
                   if (typeof path === 'string' && path) setRef.run(path, row.id)
                 }
-              } catch { /* corrupt blob → columns stay NULL */ }
+              } catch { /* corrupt or oversized blob → columns stay NULL */ }
             }
           }
 
@@ -2661,7 +2690,8 @@ export class AdfDatabase {
    * break the "only open databases have sidecars" invariant. Sidecars that
    * already existed before the peek are either live (another connection) or
    * crash leftovers owned by the sweeps — left untouched here. Errors from
-   * `fn` (and the open) propagate to the caller's existing catch.
+   * `fn` (and the open) propagate to the caller's existing catch, as does the
+   * refusal of a file that no open would accept (AdfSchemaAlteredError).
    */
   private static peekReadonly<T>(filePath: string, fn: (db: Database.Database) => T, busyTimeoutMs?: number): T {
     const hadSidecars = existsSync(`${filePath}-wal`) || existsSync(`${filePath}-shm`)
@@ -2669,6 +2699,7 @@ export class AdfDatabase {
     try {
       db = new Database(filePath, { readonly: true })
       if (busyTimeoutMs !== undefined) db.pragma(`busy_timeout = ${Math.max(0, Math.floor(busyTimeoutMs))}`)
+      checkAdfSchema(db, basename(filePath))
       return fn(db)
     } finally {
       try { db?.close() } catch { /* ignore */ }
@@ -2760,9 +2791,9 @@ export class AdfDatabase {
    * copy this install sends out, and a registry file it brings home.
    */
   static stripIdentity(filePath: string): void {
-    const db = new Database(filePath, { fileMustExist: true })
+    const db = openAdfForWrite(filePath)
     try {
-      db.pragma('busy_timeout = 5000')
+      db.pragma('secure_delete = ON')
       AdfDatabase.stripIdentityRows(db)
       try { db.pragma('wal_checkpoint(TRUNCATE)') } catch { /* best-effort */ }
     } finally {
@@ -2802,7 +2833,10 @@ export class AdfDatabase {
    * set a share password, which is the one route by which a receiver can open
    * those secrets. Without it every remaining row is deleted: owner-sealed
    * rows are unusable to a receiver (and cleared on claim anyway), and plain
-   * rows must never leave this machine.
+   * rows must never leave this machine. With the slot, a credential stored
+   * plain (written while the envelope was locked) is left out as well: the
+   * password does not protect it. The owner and runtime slots stay, so the
+   * owner's own copy opens on their machines without the password.
    *
    * `contents` 'agent' also leaves out the agent's history (stripHistory);
    * 'full' keeps it.
@@ -2813,6 +2847,10 @@ export class AdfDatabase {
    * names no parent at all. Returns whether lineage was signed.
    *
    * `omit` names tables to leave out as well (share-tables.ts).
+   *
+   * The copy is another agent, so it gets its own config.id: a review accepted
+   * for the source's id never covers a file somebody else can edit. Nothing
+   * else in the copy refers to the old id.
    *
    * The rows are removed from a working copy, and `destPath` (which must not
    * exist) is written from the rows that are left, so it holds live rows only.
@@ -2831,10 +2869,11 @@ export class AdfDatabase {
     const working = join(dir, 'working.adf')
     try {
       await AdfDatabase.snapshotTo(filePath, working)
-      const db = new Database(working, { fileMustExist: true })
+      const db = openAdfForWrite(working, basename(filePath))
       try {
         const lineage = signLineage?.(db) ?? null
         AdfDatabase.stripIdentityRows(db)
+        db.prepare("UPDATE adf_config SET config_json = json_set(config_json, '$.id', ?) WHERE id = 1").run(_nanoid(12))
         // The strip keeps this one, which names the source's own parent.
         if (db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'adf_meta'").get()) {
           db.prepare("DELETE FROM adf_meta WHERE key = 'adf_parent_did'").run()
@@ -2849,6 +2888,9 @@ export class AdfDatabase {
         }
         if (!AdfDatabase.hasSharePasswordSlot(db)) {
           db.prepare('DELETE FROM adf_identity').run()
+        } else {
+          // Plain `crypto:*` rows are public or wrapped material (envelopeForPurpose).
+          db.prepare("DELETE FROM adf_identity WHERE COALESCE(encryption_algo, 'plain') = 'plain' AND substr(purpose, 1, 7) != 'crypto:'").run()
         }
         if (contents === 'agent') stripHistory(db)
         omitShareTables(db, omit)
@@ -2989,6 +3031,7 @@ export class AdfDatabase {
       return {
         status: null,
         error: err instanceof Error ? err.message : String(err),
+        ...(err instanceof AdfSchemaAlteredError ? { refused: true } : {}),
       }
     }
   }
@@ -3278,7 +3321,7 @@ export class AdfDatabase {
       'SELECT config_json FROM adf_config WHERE id = 1'
     ),
     setConfig: db => db.prepare(
-      'INSERT OR REPLACE INTO adf_config (id, config_json, updated_at) VALUES (1, ?, ?)'
+      'INSERT INTO adf_config (id, config_json, updated_at) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET config_json = excluded.config_json, updated_at = excluded.updated_at'
     ),
 
     // Loop. seq is stable identity; ord (nullable) is a position override used
@@ -3358,6 +3401,8 @@ export class AdfDatabase {
       "SELECT MIN(received_at) as oldest FROM adf_inbox WHERE status = 'unread'"
     ),
     hasInboxMessage: db => db.prepare('SELECT 1 FROM adf_inbox WHERE source = ? AND message_id = ? LIMIT 1'),
+    // `+"from"`: seek by message_id (idx_adf_inbox_message_id), never by a busy sender's rows.
+    findInboxMessage: db => db.prepare('SELECT id FROM adf_inbox WHERE message_id = ? AND +"from" = ? LIMIT 1'),
     archiveAllInbox: db => db.prepare(
       "UPDATE adf_inbox SET status = 'archived' WHERE status != 'archived'"
     ),
@@ -3443,8 +3488,8 @@ export class AdfDatabase {
       'SELECT CASE WHEN length(content) = ? THEN content = ? ELSE 0 END AS same FROM adf_files WHERE path = ?'
     ),
     writeFile: db => db.prepare(`
-      INSERT INTO adf_files (path, content, mime_type, size, protection, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO adf_files (path, content, mime_type, size, protection, authorized, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, 0, ?, ?)
     `),
     updateFile: db => db.prepare(`
       UPDATE adf_files SET content = ?, mime_type = ?, size = ?, authorized = 0, updated_at = ? WHERE path = ?
@@ -3516,7 +3561,7 @@ export class AdfDatabase {
       "SELECT 1 FROM adf_identity WHERE encryption_algo != 'plain' AND encryption_algo NOT LIKE 'env:%' LIMIT 1"
     ),
     setIdentityRaw: db => db.prepare(
-      'INSERT INTO adf_identity (purpose, value, encryption_algo, salt, kdf_params) VALUES (?, ?, ?, ?, ?) ON CONFLICT(purpose) DO UPDATE SET value = excluded.value, encryption_algo = excluded.encryption_algo, salt = excluded.salt, kdf_params = excluded.kdf_params'
+      'INSERT INTO adf_identity (purpose, value, encryption_algo, salt, kdf_params, code_access) VALUES (?, ?, ?, ?, ?, 0) ON CONFLICT(purpose) DO UPDATE SET value = excluded.value, encryption_algo = excluded.encryption_algo, salt = excluded.salt, kdf_params = excluded.kdf_params'
     ),
     listAllIdentityPurposes: db => db.prepare('SELECT purpose FROM adf_identity'),
     getIdentityRow: db => db.prepare(
@@ -3691,8 +3736,8 @@ export class AdfDatabase {
   }
 
   deleteIdentity(purpose: string): boolean {
-    const result = this.statement('deleteIdentity').run(purpose)
-    return result.changes > 0
+    if (!this.getIdentityRow(purpose)) return false
+    return this.scrubbed(() => this.statement('deleteIdentity').run(purpose).changes > 0)
   }
 
   /**
@@ -3701,9 +3746,9 @@ export class AdfDatabase {
    * ignored, so detaching one server deleted another's credentials.
    */
   deleteIdentityByPrefix(prefix: string): number {
+    if (this.listIdentityPurposes(prefix).length === 0) return 0
     const stmt = this.db.prepare("DELETE FROM adf_identity WHERE substr(purpose, 1, length(?)) = ?")
-    const result = stmt.run(prefix, prefix)
-    return result.changes
+    return this.scrubbed(() => stmt.run(prefix, prefix).changes)
   }
 
   listIdentityPurposes(prefix?: string): string[] {
@@ -3713,6 +3758,42 @@ export class AdfDatabase {
     }
     const rows = this.statement('listAllIdentityPurposes').all() as { purpose: string }[]
     return rows.map((r) => r.purpose)
+  }
+
+  /**
+   * Run identity writes that remove or replace a secret, in one transaction,
+   * so that the old value does not stay in the file: `secure_delete` zeroes
+   * what the writes free, and the WAL is emptied after the commit. An older
+   * copy of a row in space that was already free is not reached; only a
+   * VACUUM removes that.
+   */
+  scrubbed<T>(fn: () => T): T {
+    const before = this.db.pragma('secure_delete', { simple: true }) as number
+    if (before !== 1) this.db.pragma('secure_delete = ON')
+    try {
+      return this.immediateTransaction(() => {
+        this.walScrubPending = true
+        return fn()
+      })
+    } finally {
+      if (before !== 1) this.db.pragma(`secure_delete = ${before === 2 ? 'FAST' : 'OFF'}`)
+    }
+  }
+
+  /** Set by scrubbed(): the WAL still holds the old values, and is emptied once no transaction is open. */
+  private walScrubPending = false
+
+  /** Best-effort and short: a WAL another connection is reading is emptied when the file closes. */
+  private scrubWal(): void {
+    if (!this.walScrubPending || this.db.inTransaction) return
+    this.walScrubPending = false
+    const before = this.db.pragma('busy_timeout', { simple: true }) as number
+    try {
+      this.db.pragma('busy_timeout = 100')
+      this.checkpoint()
+    } catch { /* emptied at close */ } finally {
+      this.db.pragma(`busy_timeout = ${before}`)
+    }
   }
 
   // --- Encrypted identity methods ---
@@ -3746,7 +3827,10 @@ export class AdfDatabase {
     salt: Buffer | null,
     kdf_params: string | null
   ): void {
-    this.statement('setIdentityRaw').run(purpose, value, encryption_algo, salt ?? null, kdf_params ?? null)
+    const write = () => { this.statement('setIdentityRaw').run(purpose, value, encryption_algo, salt ?? null, kdf_params ?? null) }
+    // Encrypting a row that was stored plain: its plaintext must not stay behind.
+    if (encryption_algo !== 'plain' && this.getIdentityRow(purpose)?.encryption_algo === 'plain') this.scrubbed(write)
+    else write()
   }
 
   getIdentityDecrypted(purpose: string, derivedKey: Buffer | null): string | null {
@@ -3868,7 +3952,7 @@ export class AdfDatabase {
   }
 
   deleteAllIdentity(): void {
-    this.db.prepare('DELETE FROM adf_identity').run()
+    this.scrubbed(() => { this.db.prepare('DELETE FROM adf_identity').run() })
   }
 
   // ===========================================================================
@@ -4398,8 +4482,22 @@ export class AdfDatabase {
     return (this.txnFn ??= this.db.transaction((body: () => unknown) => body()))
   }
 
+  /** Whether SQLite finds the file whole. Opening skips this check for a file whose last close was clean. */
+  isIntact(): boolean {
+    return this.db.pragma('integrity_check(1)', { simple: true }) === 'ok'
+  }
+
+  /** Feed `hash` with everything the file holds (hashContent). */
+  hashContent(hash: Hash): void {
+    this.transaction(() => hashContent(this.db, hash))
+  }
+
   transaction<T>(fn: () => T): T {
-    return this.txn(fn) as T
+    try {
+      return this.txn(fn) as T
+    } finally {
+      this.scrubWal()
+    }
   }
 
   /**
@@ -4411,6 +4509,14 @@ export class AdfDatabase {
    * own busy_timeout, 5 s, otherwise).
    */
   immediateTransaction<T>(fn: () => T, busyTimeoutMs?: number): T {
+    try {
+      return this.runImmediate(fn, busyTimeoutMs)
+    } finally {
+      this.scrubWal()
+    }
+  }
+
+  private runImmediate<T>(fn: () => T, busyTimeoutMs?: number): T {
     if (busyTimeoutMs === undefined || this.db.inTransaction) return this.txn.immediate(fn) as T
     const before = this.db.pragma('busy_timeout', { simple: true }) as number
     this.db.pragma(`busy_timeout = ${Math.max(0, Math.floor(busyTimeoutMs))}`)
@@ -4565,6 +4671,11 @@ export class AdfDatabase {
   /** True when an inbox row from this source already carries this platform message_id (dedup guard for redelivery/backfill overlap). */
   hasInboxMessage(source: string, messageId: string): boolean {
     return this.statement('hasInboxMessage').get(source, messageId) !== undefined
+  }
+
+  /** The inbox row holding this sender's message with this ALF id, or null. */
+  findInboxMessage(from: string, messageId: string): string | null {
+    return (this.statement('findInboxMessage').get(messageId, from) as { id: string } | undefined)?.id ?? null
   }
 
   addInboxMessage(msg: Omit<InboxMessage, 'id'>): string {

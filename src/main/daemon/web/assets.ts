@@ -1,5 +1,16 @@
 import { existsSync } from 'node:fs'
 import { basename, dirname, resolve } from 'node:path'
+import { isWindowsDeviceName } from '../../../shared/utils/agent-file-name'
+
+/**
+ * Whether a requested path names a file below the web root. Decided on the
+ * text alone, before any file system call: on Windows, resolving an absolute,
+ * drive, UNC or device path can reach another machine.
+ */
+export function isWebAssetPath(path: string): boolean {
+  if (/[\\:]|\p{Cc}/u.test(path)) return false
+  return path.split('/').every(segment => segment !== '' && segment !== '.' && segment !== '..' && !isWindowsDeviceName(segment))
+}
 
 /** Locate built assets in source checkouts, Electron bundles and npm installs. */
 export function findWebRoot(explicit?: string, moduleDirectory = __dirname, cwd = process.cwd()): string | null {

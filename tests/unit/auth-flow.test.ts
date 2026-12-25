@@ -10,7 +10,7 @@ describe('openBrowser', () => {
       platform: 'win32',
       spawn: (command, args) => { spawned.push({ command, args }); return { on: () => undefined, unref: () => {} } },
     })
-    expect(spawned).toEqual([{ command: 'rundll32', args: ['url.dll,FileProtocolHandler', OAUTH_URL] }])
+    expect(spawned).toEqual([{ command: expect.stringMatching(/\\System32\\rundll32\.exe$/i), args: ['url.dll,FileProtocolHandler', OAUTH_URL] }])
     expect(spawned[0].args[1].split('&')).toHaveLength(OAUTH_URL.split('&').length)
     expect(spawned[0].command).not.toMatch(/cmd/i)
   })

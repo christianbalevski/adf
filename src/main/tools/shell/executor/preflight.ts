@@ -17,10 +17,10 @@
  */
 
 import type { AgentConfig, ToolDeclaration } from '@shared/types/adf-v02.types'
-import { dedupeToolDeclarations } from '../../../../shared/utils/tool-declarations'
+import { dedupeToolDeclarations, toolIsRestricted } from '../../../../shared/utils/tool-declarations'
 import type { AdfWorkspace } from '../../../adf/adf-workspace'
 import type { ShellNode, PipelineNode, CommandNode } from '../parser/ast'
-import type { CommandResult, ShellGate } from '../commands/types'
+import type { CommandGrant, CommandResult, ShellGate } from '../commands/types'
 import { EXIT } from '../commands/types'
 import { getCommand } from '../commands/index'
 
@@ -114,22 +114,18 @@ export function evaluateToolNames(toolNames: string[], config: AgentConfig): Com
   const intercepted: string[] = []
   for (const toolName of toolNames) {
     const decl = findDeclaration(toolName, config)
-    // Server-level MCP restriction applies REGARDLESS of a per-tool
-    // declaration: synced MCP tools get enabled declarations, so checking this
-    // only when `!decl` (as before) let a restricted server's tools run
-    // ungated once discovered.
-    const serverRestricted = mcpServerIsRestricted(toolName, config)
+    const restricted = toolIsRestricted(toolName, config)
     // Observation is independent of the permission outcome: the direct
     // tool-call path notifies on_tool_call observers for restricted tools too
     // (after approval) and on denial. Only tools that never run go unreported,
     // which falls out of notifying post-execution.
     if (matchesToolCallTrigger(toolName, config)) intercepted.push(toolName)
     if (!decl) {
-      if (serverRestricted) approvalRequired.push(toolName)
+      if (restricted) approvalRequired.push(toolName)
       continue
     }
     if (!decl.enabled) { disabled.push(toolName); continue }
-    if (decl.restricted || serverRestricted) approvalRequired.push(toolName)
+    if (restricted) approvalRequired.push(toolName)
   }
   return {
     disabled: [...new Set(disabled)],
@@ -184,6 +180,30 @@ export async function enforceToolGate(
 }
 
 /**
+ * The same gate at the call itself: settles `tool` for this command unless
+ * `grant` already holds it. `ownerAsked`: the call has its own question to the
+ * owner (authorized code), which covers the approval but not a disabled tool.
+ */
+export async function gateToolCall(
+  tool: string,
+  grant: CommandGrant,
+  gate: ShellGate,
+  snapshot: AgentConfig,
+  command: string,
+  ownerAsked: boolean,
+): Promise<CommandResult | null> {
+  if (grant.refused) return grant.refused.result
+  if (gate.authorized || grant.cleared.has(tool)) return null
+  const config = gate.getConfig?.() ?? snapshot
+  if (!Array.isArray(config.tools)) return null
+  const evalr = evaluateToolNames([tool], config)
+  const result = await enforceToolGate(ownerAsked ? { ...evalr, approvalRequired: [] } : evalr, gate, config, command)
+  if (result) grant.refused = { tool, result }
+  else if (!ownerAsked) grant.cleared.add(tool)
+  return result
+}
+
+/**
  * Fire on_tool_call observers for the tools a command actually ran. Called
  * AFTER execution (the direct tool-call path in agent-executor does the same),
  * never blocking and never creating a task: the trigger's targets are the
@@ -212,25 +232,6 @@ export function notifyToolCallObservers(
  *  (first wins, restricted/locked sticky). */
 function findDeclaration(name: string, config: AgentConfig): ToolDeclaration | undefined {
   return dedupeToolDeclarations(config.tools).deduped.find(t => t.name === name)
-}
-
-/** Check if an MCP tool's server is restricted. Match by the `mcp_<server>_`
- *  PREFIX against each configured server name — a plain split('_')[1] mis-parses
- *  server names that themselves contain underscores (e.g. `git_hub`), letting a
- *  restricted server slip through. */
-function mcpServerIsRestricted(toolName: string, config: AgentConfig): boolean {
-  if (!toolName.startsWith('mcp_')) return false
-  // A tool name can prefix-match more than one server (`mcp_git_hub_x` matches
-  // both `git` and `git_hub`). The real owner is the LONGEST matching name, so
-  // pick that and use its restricted flag — avoids mis-attributing a sibling
-  // server's restriction (over- or under-restricting).
-  let owner: { name: string; restricted?: boolean } | undefined
-  for (const server of config.mcp?.servers ?? []) {
-    if (toolName.startsWith(`mcp_${server.name}_`) && (!owner || server.name.length > owner.name.length)) {
-      owner = server
-    }
-  }
-  return owner?.restricted === true
 }
 
 /** Check if a tool name matches any on_tool_call trigger filter */

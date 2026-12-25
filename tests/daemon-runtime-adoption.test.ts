@@ -45,7 +45,7 @@ import { FileSecretBackend, OWNER_MNEMONIC_ACCOUNT, type SecretBackend, type Sha
 import { settingsScope } from '../src/main/services/provider-key-store'
 import { DaemonAppOAuthStore, SECRET_CHUNK_CHARS, daemonAppOAuthAccount, splitOnCodePoints } from '../src/main/services/mcp-oauth-store'
 import { createAttestation, readAdfAttestations, verifyAttestation } from '../src/main/services/attestation.service'
-import { deriveReviewIdentity, markConfigReviewed } from '../src/main/services/agent-review'
+import { AgentReviews, deriveReviewIdentity } from '../src/main/services/agent-review'
 import { AgentLeaseRegistry } from '../src/main/runtime/agent-lease'
 import { deriveOwnerIdentity, generateMnemonic } from '../src/main/crypto/mnemonic-identity'
 import { generateEd25519KeyPair } from '../src/main/crypto/identity-crypto'
@@ -703,7 +703,7 @@ describe('POST /identity/import', () => {
     const file = join(agentsDir, 'agent-1.adf')
     studioAgent(s.svc, file)
     const cfg = AdfWorkspace.open(file)
-    settings.set('reviewedAgents', markConfigReviewed(settings.get('reviewedAgents'), cfg.getAgentConfig()))
+    new AgentReviews(settings).accept(cfg.getAgentConfig())
     cfg.close()
     await runtime.loadAgent(file)
     const log = vi.spyOn(console, 'log')
@@ -915,7 +915,7 @@ describe('owner switch from the CLI with no Studio running', () => {
     const daemon = makeDaemon(keychain.backend)
     daemon.settings.set('trackedDirectories', [agentsDir])
     const cfg = AdfWorkspace.open(file)
-    daemon.settings.set('reviewedAgents', markConfigReviewed(daemon.settings.get('reviewedAgents'), cfg.getAgentConfig()))
+    new AgentReviews(daemon.settings).accept(cfg.getAgentConfig())
     cfg.close()
     await daemon.runtime.loadAgent(file)
     expect(daemon.runtime.listAgents()[0].degraded).toBeUndefined()

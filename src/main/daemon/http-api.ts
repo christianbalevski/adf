@@ -48,6 +48,8 @@ import { DaemonRequestGuard, type DaemonRequestGuardOptions } from './request-gu
 import { isWebStudioRoute, registerWebStudio, type WebStudioOptions } from './web/routes'
 import fastifyWebsocket from '@fastify/websocket'
 import { remoteListenerOf } from './remote-access/listeners'
+import type { IncomingMessage } from 'node:http'
+import type { Socket } from 'node:net'
 import { setRequestAuth } from './remote-access/request-auth'
 import { registerTemplateRoutes } from './template-routes'
 import { registerProviderRoutes } from './provider-routes'
@@ -69,6 +71,7 @@ import { ProviderKeyVaultLockedError, SECRET_STORE_KEY_STORAGE } from './provide
 import { HOST_BINDING_GRANTS_KEY } from '../services/host-binding-grants'
 import { SECRET_STORAGE_POLICY_KEY, SETTINGS_SECRET_KEYS, isSecretSettingsKey } from '../services/secret-storage-policy'
 import { decodeArchiveCursor } from '../adf/archived-loop-page'
+import { serverError } from './routes/route-helpers'
 
 export interface DaemonHttpApiOptions {
   /** The shared Studio renderer served at /studio/. Disable with enabled: false. */
@@ -635,6 +638,8 @@ interface ReviewQuery {
 
 interface ReviewAcceptBody {
   filePath?: string
+  /** `summary.digest` of the review the owner was shown. */
+  digest?: string
   /** Claim & Open: a fresh identity under this owner (Studio's FILE_REVIEW_ACCEPT claim). */
   claim?: boolean
   /** The model chosen in the review dialog: { provider, model_id }. */
@@ -670,6 +675,9 @@ const SETTINGS_WRITE_DENY_KEYS = [
   'daemonRuntimeDelegation',
   // A forged "seed-derived" flag would stop Studio's legacy migration.
   'ownerDidSeedDerived',
+  // Set by the owner's confirmation (/identity/confirm-backup); a switch of owner relies on it.
+  'ownerSeedBackupConfirmed',
+  'daemonLegacyRuntimeDids',
 ]
 
 // Placeholder returned in place of providers[].apiKey on GET; writes that echo
@@ -779,6 +787,19 @@ export function createDaemonHttpApi(
       try { raw.destroy() } catch { /* already gone */ }
     }
     sseClients.clear()
+    done()
+  })
+
+  // A WebSocket upgrade refused by a hook below: Node hands an upgraded socket
+  // over for good (no error listener, no close after the answer), and
+  // @fastify/websocket sees only the requests that pass the hooks.
+  const upgradedSocket = (raw: IncomingMessage): Socket | null => (raw as { upgrade?: boolean }).upgrade ? raw.socket : null
+  server.addHook('onRequest', (request, _reply, done) => {
+    upgradedSocket(request.raw)?.on('error', () => { /* the client went away; 'close' follows */ })
+    done()
+  })
+  server.addHook('onResponse', (request, _reply, done) => {
+    upgradedSocket(request.raw)?.destroySoon()
     done()
   })
 
@@ -2507,7 +2528,7 @@ export function createDaemonHttpApi(
       // A load is a deliberate start: reopen the runtime gate an emergency
       // stop closed, as POST /agents/:id/start does (RuntimeService.startAgent).
       RuntimeGate.resume()
-      return await runtime.loadAgent(filePath, { enforceReviewGate: request.body?.requireReview === true })
+      return await runtime.loadAgent(filePath, { enforceReviewGate: request.body?.requireReview !== false })
     } catch (err) {
       return handleRuntimeError(reply, err)
     }
@@ -2532,12 +2553,14 @@ export function createDaemonHttpApi(
     const filePath = request.body?.filePath
     if (!filePath) return badRequest(reply, 'filePath is required')
     if (request.body.claim !== undefined && typeof request.body.claim !== 'boolean') return badRequest(reply, 'claim must be a boolean')
+    if (request.body.digest !== undefined && typeof request.body.digest !== 'string') return badRequest(reply, 'digest must be a string')
     const model = request.body.model
     if (model !== undefined && (!isRecord(model) || typeof model.provider !== 'string' || typeof model.model_id !== 'string')) {
       return badRequest(reply, 'model needs provider and model_id strings')
     }
     try {
       const accepted = await acceptAgentReview(runtime, filePath, {
+        digest: request.body.digest,
         claim: request.body.claim === true,
         ...(model ? { model: { provider: model.provider as string, model_id: model.model_id as string } } : {}),
       }, reviewDeps)
@@ -2814,8 +2837,9 @@ const LEASE_CHECK_EXEMPT = new Set(['/agents/:id/start', '/agents/:id/stop', '/a
  * Open documents (design D4) in the HTTP layer:
  *
  * - Studio's FILE_OPEN identity steps run for each newly opened document:
- *   the lazy legacy-DID restamp and ensureWorkspaceIdentity, keys minted only
- *   for a reviewed file (unlock-only while the owner identity is not ready).
+ *   the lazy legacy-DID restamp (a reviewed file, or one that is provably the
+ *   owner's) and ensureWorkspaceIdentity, keys minted only for a reviewed file
+ *   (unlock-only while the owner identity is not ready).
  * - A write through an open document that is not running is refused (409
  *   agent_leased, naming the holder) while another live runtime holds the
  *   file's agent lease: an open document takes no lease (opening is not
@@ -2828,7 +2852,7 @@ function registerOpenDocumentGuards(server: FastifyInstance, runtime: RuntimeSer
     ...(identity ? {
       onOpen: (workspace, { filePath, reviewed }) => {
         if (!identity.isReady()) return // the open already ran the envelope unlock
-        const { restamped } = identity.service.restampAndAttest(workspace)
+        const restamped = (reviewed || identity.service.vouchesFor(filePath)) && identity.service.restampAndAttest(workspace).restamped
         if (restamped) console.log(`[ADF Daemon] Restamped the legacy owner DID of ${filePath} on open`)
         identity.service.ensureWorkspaceIdentity(workspace, { mintKeys: reviewed })
       },
@@ -3492,9 +3516,7 @@ function handleRuntimeError(reply: FastifyReply, err: unknown) {
     })
   }
 
-  return reply.code(500).send({
-    error: err instanceof Error ? err.message : String(err),
-  })
+  return serverError(reply, err)
 }
 
 function single(value: string | string[] | undefined): string | undefined {

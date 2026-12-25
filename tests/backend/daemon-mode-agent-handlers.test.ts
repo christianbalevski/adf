@@ -402,7 +402,7 @@ describe('background agents and folders', () => {
     daemon.routes.set('POST /agents/id-5/start', () => ({ success: true }))
     expect(await call(IPC.DIRECTORY_START_ALL, { dirPath: dir })).toEqual({ success: true, failures: [{ file: file6, error: 'Failed to start agent' }] })
     expect(daemon.requests.filter((r) => r.path === '/agents/load').map((r) => (r.body as { filePath: string; requireReview: boolean }))).toEqual(expect.arrayContaining([
-      { filePath: file5, requireReview: false }, { filePath: file6, requireReview: false },
+      { filePath: file5, requireReview: true }, { filePath: file6, requireReview: true },
     ]))
     expect(daemon.requests.some((r) => r.path === '/agents/load' && (r.body as { filePath: string }).filePath === file1)).toBe(false)
   })

@@ -10,7 +10,8 @@ import { AdfWorkspace } from '../../adf/adf-workspace'
 import { ensureWorkspaceIdentity } from '../../runtime/identity-provisioner'
 import { markChildTrusted } from '../../runtime/child-trust'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
-import type { CreateAgentOptions } from '../../../shared/types/adf-v02.types'
+import { inheritRestrictions, saveAgentChange } from './config-restrictions'
+import type { AgentConfig, CreateAgentOptions } from '../../../shared/types/adf-v02.types'
 import type { ProviderConfig } from '../../../shared/types/ipc.types'
 import { readTemplate, readTemplateFile, mergeTemplateWithOverrides, type TemplateData } from '../../adf/adf-template'
 import { applyDefaultProviderToOptions } from '../../adf/apply-default-provider'
@@ -359,6 +360,22 @@ function childNetwork(parent: NetworkRule | undefined, template: TemplateData | 
 }
 
 /**
+ * A child asks the owner wherever its parent or its template does. The template
+ * that the owner picked for children decides for what it declares, instead of
+ * the parent.
+ */
+function childRestrictions(parent: AgentConfig, child: AgentConfig, template: TemplateData | null, ownersTemplate: boolean): string[] {
+  const own = template?.config
+  const from = own && ownersTemplate ? {
+    ...parent,
+    tools: [...own.tools, ...parent.tools.filter(t => !own.tools.some(o => o.name === t.name))],
+    mcp: own.mcp ?? parent.mcp,
+    code_execution: own.code_execution ?? parent.code_execution,
+  } : parent
+  return [...new Set([...inheritRestrictions(from, child), ...(own ? inheritRestrictions(own, child) : [])])]
+}
+
+/**
  * Create a new ADF file.
  * This tool should require approval since it creates files on disk.
  */
@@ -465,6 +482,9 @@ export class CreateAdfTool implements Tool {
       const newWorkspace = AdfWorkspace.create(newPath, options)
 
       try {
+        const child = newWorkspace.getAgentConfig()
+        const kept = (input as { _authorized?: boolean })._authorized === true ? [] : childRestrictions(workspace.getAgentConfig(), child, templateData, !template)
+        if (kept.length > 0) saveAgentChange(newWorkspace, child)
         if (network) writeNetworkFile(newWorkspace.getDatabase(), network)
         // D1: provision identity — envelopes, sealed keys, stamps, attestations
         ensureWorkspaceIdentity(newWorkspace)
@@ -558,7 +578,7 @@ export class CreateAdfTool implements Tool {
         // A spawned child is trusted by construction (the HIL gate was on this
         // tool call). Host-independent registrar first; the optional per-host
         // hook remains for hosts that keep their own review store.
-        markChildTrusted(newConfig)
+        markChildTrusted(newConfig, newPath)
         if (this.onChildCreated) {
           try {
             this.onChildCreated(newPath, newConfig)
@@ -581,6 +601,7 @@ export class CreateAdfTool implements Tool {
         else result += '\nDID: none — this host has no owner identity set up, so the child was created without identity keys (it gets them once the owner identity is available here, e.g. `adf identity` on a daemon).'
         if (template) result += `\nTemplate: ${template}`
         if (files?.length) result += `\nFiles injected: ${files.length}`
+        if (kept.length) result += `\nRestricted as in this agent or the template: ${kept.join(', ')}. Only the owner can change it.`
         result += `\nAutostarted: ${autostarted}`
 
         return { content: result, isError: false }
