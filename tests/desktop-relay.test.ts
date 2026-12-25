@@ -1,7 +1,7 @@
 // The Computer tab on a remote runtime, end to end on loopback: a stand-in
 // noVNC server (page + websockify echo), the daemon's desktop routes in front
 // of it, and Studio's loopback relay in front of the daemon.
-import { createServer, request as httpRequest, type Server } from 'node:http'
+import { createServer, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import WebSocket, { WebSocketServer } from 'ws'
@@ -38,16 +38,15 @@ async function setup() {
 }
 
 describe('remote Computer tab relay', () => {
-  it('serves the noVNC page and relays the VNC stream through the daemon', async () => {
+  it('relays the VNC stream through the daemon, and never the container\'s page', async () => {
     const { relays } = await setup()
-    const port = await relays.portFor('adf-agent-1-3f1c9a2e')
-    expect(await relays.portFor('adf-agent-1-3f1c9a2e')).toBe(port)
+    const stream = await relays.streamFor('adf-agent-1-3f1c9a2e')
+    expect(await relays.streamFor('adf-agent-1-3f1c9a2e')).toEqual(stream)
+    for (const path of ['/vnc.html', stream.streamPath, `${stream.streamPath}/vnc.html`]) {
+      expect((await fetch(`http://127.0.0.1:${stream.hostPort}${path}`)).status).toBe(404)
+    }
 
-    const page = await fetch(`http://127.0.0.1:${port}/vnc.html?autoconnect=1`)
-    expect(page.status).toBe(200)
-    expect(await page.text()).toBe('<html>noVNC</html>')
-
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/websockify`, ['binary'], { origin: `http://127.0.0.1:${port}` })
+    const ws = new WebSocket(`ws://127.0.0.1:${stream.hostPort}${stream.streamPath}`, ['binary'], { origin: 'file://' })
     const reply = await new Promise<string>((resolve, reject) => {
       ws.on('open', () => ws.send(Buffer.from('hi')))
       ws.on('message', (data) => resolve(String(data)))
@@ -58,26 +57,19 @@ describe('remote Computer tab relay', () => {
     ws.close()
   })
 
-  it.each(['https://untrusted.example', 'null', undefined, 'http://127.0.0.1:1'])('refuses WebSocket origin %s before obtaining daemon credentials', async (origin) => {
+  it.each(['/websockify', '/', '/OTHER', '/OTHER/websockify', '/SELF?x', '/SELF/'])('refuses the path %s before obtaining daemon credentials', async (shape) => {
     const target = vi.fn(async () => ({ url: (p: string) => `http://127.0.0.1:1${p}`, headers: () => ({ Authorization: 'Bearer test-token' }) }))
     const relays = new DesktopRelays(target)
     cleanups.push(() => relays.closeAll())
-    const port = await relays.portFor('adf-agent-1-3f1c9a2e')
-    const ws = new WebSocket(`ws://127.0.0.1:${port}/websockify`, origin === undefined ? {} : { origin })
+    const { hostPort, streamPath } = await relays.streamFor('adf-agent-1-3f1c9a2e')
+    const other = await relays.streamFor('adf-agent-2-3f1c9a2e')
+    const path = shape.replace('/OTHER', other.streamPath).replace('/SELF', streamPath)
+    const ws = new WebSocket(`ws://127.0.0.1:${hostPort}${path}`, { origin: 'file://' })
     const opened = vi.fn()
     ws.on('open', opened)
     await new Promise<void>((resolve) => { ws.on('error', () => {}); ws.on('close', () => resolve()) })
     expect(opened).not.toHaveBeenCalled()
     expect(target).not.toHaveBeenCalled()
-  })
-
-  it('refuses another Host (DNS rebinding) and paths that climb', async () => {
-    const { relays } = await setup()
-    const port = await relays.portFor('adf-agent-1-3f1c9a2e')
-    const status = await new Promise<number>((resolve, reject) => {
-      httpRequest({ host: '127.0.0.1', port, path: '/vnc.html', headers: { host: `evil.example:${port}` } }, (res) => { res.resume(); resolve(res.statusCode ?? 0) }).on('error', reject).end()
-    })
-    expect(status).toBe(403)
   })
 
   it('the daemon relays only containers with a desktop', async () => {

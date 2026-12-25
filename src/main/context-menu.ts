@@ -75,7 +75,7 @@ export function contextMenuTemplate(params: ContextMenuInput, actions: ContextMe
   return groups.flatMap((group, i) => (i === 0 ? group : [{ type: 'separator' as const }, ...group]))
 }
 
-/** Give a window's page the text context menu. Not for webview guests: noVNC sends right-clicks to the remote desktop. */
+/** Give a window's page the text context menu. Not over the Computer tab: noVNC sends right-clicks to the remote desktop. */
 export function attachContextMenu(contents: WebContents): void {
   contents.on('context-menu', (_event, params) => {
     const template = contextMenuTemplate(params, {

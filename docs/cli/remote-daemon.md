@@ -315,8 +315,7 @@ Studio and `adf` share `cli-remotes.json` and the keychain. Details and every me
 - MCP OAuth sign-in: Studio asks before it opens the page, takes the
   browser's callback on this computer and hands it to the daemon
   (`POST /oauth/relay`). No port needs to be tunnelled.
-- Owner identity, stored credential values and the agent browser viewer
-  stay on the server; Studio says so where you ask for them.
+- Owner identity and stored credential values stay on the server; Studio says so where you ask for them.
 
 ## Sign in to ChatGPT
 
@@ -349,6 +348,6 @@ and signed in on the server, not your laptop.
 - `adf daemon logs`, `status` details (data dir, log) and `token` read the
   local machine: run them on the server.
 - ADF Studio, on a connection to the server, picks paths on the server, offers files of your
-  laptop as uploads, and keeps owner identity, stored credential values and
-  the agent browser viewer on the server. See
+  laptop as uploads, and keeps owner identity and stored credential values on
+  the server. See
   [Studio backend › Remote computer](../guides/studio-backend.md#remote-computer).
