@@ -2386,7 +2386,7 @@ hosts/<pid:daemon>.json:
   id: 2
   level: "info"
   loop: "main"
-  message: "OAuth sign-in for \"docs\" complete — token sealed into the agent."
+  message: "OAuth sign-in for \"docs\" complete."
   origin: "mcp"
   target: "docs"
 #3:
