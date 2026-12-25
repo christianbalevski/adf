@@ -16,6 +16,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Socket } from 'node:net'
 import type { Duplex } from 'node:stream'
+import { hasProxyHeaders, isLoopbackAddress } from '../local-access'
 
 const REMOTE_SOCKET = Symbol.for('adf.remoteListenerAddress')
 
@@ -24,6 +25,11 @@ export function remoteListenerOf(socket: Socket | null | undefined): string | nu
   if (!socket) return null
   const value = (socket as unknown as Record<symbol, unknown>)[REMOTE_SOCKET]
   return typeof value === 'string' ? value : null
+}
+
+/** A request from this computer: neither through a remote listener nor through a proxy. */
+export function isDirectLocal(request: IncomingMessage): boolean {
+  return isLoopbackAddress(request.socket.remoteAddress) && remoteListenerOf(request.socket) === null && !hasProxyHeaders(request.headers)
 }
 
 export type RequestHandler = (req: IncomingMessage, res: ServerResponse) => void
