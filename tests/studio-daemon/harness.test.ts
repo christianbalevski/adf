@@ -6,15 +6,18 @@ import { createServer, connect } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { Backend } from './harness/backend'
+import Database from 'better-sqlite3'
+import { IPC } from '../../src/shared/constants/ipc-channels'
+import type { Backend, BootedBackend } from './harness/backend'
 import { waitForLog, waitHealthy } from './harness/daemon-child'
 import { createFakeElectron } from './harness/electron-fake'
-import { createTestEnv, removeTreeWithoutLinks } from './harness/env'
+import { createTestEnv, removeTreeWithoutLinks, type TestEnv } from './harness/env'
 import { createComputeLog, createFakePodmanServiceClass } from './harness/fake-compute'
 import { freePort, listenOnNewPort } from './harness/ports'
 import { runScenario, SLICE_DELTA_BOUND_MS, streamingProblems, streamingReport, type Scenario } from './harness/scenario'
 import { verifySignatures } from './harness/signatures'
-import { IDENTITY } from './harness/fixtures'
+import { APP_API_KEY, IDENTITY } from './harness/fixtures'
+import { isSave, SAVE_CHANNELS, savesByRoute } from './harness/saves'
 import type { PushRecord } from './harness/electron-fake'
 
 /** Self-tests of the harness: isolation and fences, the checks on a run, and the runner. */
@@ -296,21 +299,24 @@ describe('studio-daemon harness: fences', () => {
 describe('studio-daemon harness: runner', () => {
   // A minimal backend: one handler that answers and pushes once, 50 ms later;
   // shutdown pushes a goodbye while the window is still open.
-  const toyBackend = (): Backend => ({
+  type Toy = { env: TestEnv; handle(channel: string, answer: (...args: any[]) => unknown): void; push(channel: string, payload: unknown): void }
+  const toyBackend = (more: (toy: Toy) => Partial<BootedBackend> | void = () => {}): Backend => ({
     name: 'toy',
-    async boot(_env, electron) {
+    async boot(env, electron) {
       const ipcMain = electron.module.ipcMain as { handle(c: string, f: (...a: unknown[]) => unknown): void }
       const BrowserWindow = electron.module.BrowserWindow as { getAllWindows(): { webContents: { send(c: string, p: unknown): void } }[] }
-      const send = (c: string, p: unknown) => BrowserWindow.getAllWindows()[0]?.webContents.send(c, p)
+      const push = (c: string, p: unknown) => BrowserWindow.getAllWindows()[0]?.webContents.send(c, p)
       ipcMain.handle('toy:ping', () => {
-        setTimeout(() => send('toy:late', { n: 1 }), 50)
+        setTimeout(() => push('toy:late', { n: 1 }), 50)
         return 'pong'
       })
+      const booted = more({ env, push, handle: (channel, answer) => ipcMain.handle(channel, (_event, ...args) => answer(...args)) })
       electron.openWindow()
       return {
-        async shutdown() { send('toy:bye', { n: 2 }) },
+        async shutdown() { push('toy:bye', { n: 2 }) },
         leaks: () => [],
         usageOnDisk: async () => {},
+        ...booted,
       }
     },
   })
@@ -338,5 +344,43 @@ describe('studio-daemon harness: runner', () => {
       async run(ctx) { await ctx.invoke('toy:ping') },
     }
     await expect(runScenario(scenario, toyBackend())).rejects.toThrow(/was done but the backend kept going[\s\S]*toy:late/)
+  })
+
+  // --- the general rules (rules.ts, saves.ts): one bad run for each ---
+  const agentFile = (env: TestEnv) => join(env.agentsDir, 'agent-1.adf')
+  const sql = (env: TestEnv, statement: string) => {
+    const db = new Database(agentFile(env))
+    try { db.exec(statement) } finally { db.close() }
+  }
+  const event = (toy: Toy, type: string, payload: unknown) => toy.push(IPC.AGENT_EVENT, { type, payload, timestamp: 1 })
+  const BAD: Array<[rule: string, channel: string, bad: (toy: Toy) => unknown, problem: RegExp, more?: Partial<BootedBackend>]> = [
+    ['a secret in an answer', 'toy:bad', () => ({ key: Buffer.from(APP_API_KEY).toString('base64') }), /secret: the app provider key in toy:bad/],
+    ['a key the agent\'s code may read', 'toy:bad', ({ env }) => sql(env, "INSERT INTO adf_identity (purpose, value, encryption_algo, code_access) VALUES ('app:token', x'01', 'plain', 1)"), /the agent's code may read agent-1 app:token/],
+    ['a save that changes something else', IPC.SETTINGS_SET, ({ env }) => {
+      const file = join(env.userDataDir, 'adf-settings.json')
+      writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf-8')) as object, theme: 'dark', logLevel: 'odd' }))
+    }, /set changed settings\.logLevel from undefined to "odd"/],
+    ['a stored usage no reply had', 'toy:bad', ({ env }) => sql(env, `INSERT INTO adf_loop (role, content_json, model, tokens, created_at) VALUES ('assistant', '[]', 'mock', '{"input":7,"output":7}', 1)`), /agent-1 row \d+ has the usage \{"input":7,"output":7\} of "mock", which no reply had/],
+    ['a turn the model did not say', 'toy:bad', (toy) => event(toy, 'turn_complete', { content: 'made up' }), /a turn ended with "made up", which the model did not say/],
+    ['a tool call the model did not make', 'toy:bad', (toy) => event(toy, 'tool_call_start', { id: 'call-1', name: 'fs_write', input: {} }), /the call call-1 shown is /],
+    ['a tool result that is not stored', 'toy:bad', (toy) => event(toy, 'tool_call_result', { id: 'call-1', name: 'fs_write', result: { content: 'ok' } }), /the tool result call-1 is not in the stored chat/],
+    ['another agent\'s handle', 'toy:bad', ({ env }) => ({ filePath: agentFile(env), handle: 'agent-9' }), /toy:bad calls agent-1 handle "agent-9"/],
+    ['a folder of this computer from a remote daemon', 'toy:bad', ({ env }) => join(env.userDataDir, 'x'), /toy:bad names .*user-data.*, a folder of the other computer/, { remoteAddress: '127.0.0.1:1' }],
+  ]
+  it.each(BAD)('reports %s', async (_rule, channel, bad, problem, more) => {
+    const scenario: Scenario = {
+      name: 'toy', description: 'toy', fixtures: [{ name: 'agent-1' }], quietMs: 0,
+      async run(ctx) { await ctx.invoke(channel, { theme: 'dark' }) },
+    }
+    const run = runScenario(scenario, toyBackend((toy) => { toy.handle(channel, () => bad(toy)); return more }))
+    await expect(run).rejects.toThrow(problem)
+    // And nothing else: the other rules hold on this run.
+    await run.catch((err: Error) => expect(err.message.split('\n')).toHaveLength(2))
+  })
+
+  it('knows every channel that saves by its daemon routes', () => {
+    expect(SAVE_CHANNELS.filter((channel) => !savesByRoute(channel))).toEqual([])
+    expect(isSave(IPC.SETTINGS_GET)).toBe(false)
+    expect(() => isSave(IPC.IDENTITY_WIPE_ALL)).toThrow(/wipe-all saves/)
   })
 })

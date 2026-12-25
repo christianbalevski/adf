@@ -78,12 +78,22 @@ function codeAccessProblems({ run, stored }: RuleInput): string[] {
 
 function contentProblems({ run, stored, disk: { tables } }: RuleInput): string[] {
   const out: string[] = []
-  const same = (what: string, shown: unknown, expected: unknown) => {
+  const same: Same = (what, shown, expected) => {
     if (!isDeepStrictEqual(shown, expected)) out.push(`${what} is ${short(shown)}, not ${short(expected)}`)
   }
+  const agents = agentsOf(stored)
+  const chat = checkStoredChats(run, tables, agents, same, out)
+  checkEvents(run, agents, chat, same, out)
+  checkNames(run, agents, same, out)
+  return out
+}
 
-  // --- the agents, as stored at any time of the run ---
-  const agents = new Map<string, { id: unknown; names: Set<unknown> }>()
+type Same = (what: string, shown: unknown, expected: unknown) => void
+type Agents = Map<string, { id: unknown; names: Set<unknown> }>
+
+/** The agents' ids and names, as stored at any time of the run. */
+function agentsOf(stored: Stored[]): Agents {
+  const agents = new Map() as Agents
   for (const { fields } of stored) {
     for (const [path, value] of fields) {
       const [, file, field] = /^(.*\.adf)\.config\.(id|name|handle)$/.exec(path) ?? []
@@ -94,8 +104,12 @@ function contentProblems({ run, stored, disk: { tables } }: RuleInput): string[]
       else agent.names.add(value)
     }
   }
-  const idOf = (file: unknown) => agents.get(String(file))?.id
-  const checkNames = (where: string, value: unknown): void => {
+  return agents
+}
+
+/** A name, handle or id shown beside an agent's file is that agent's. */
+function checkNames(run: RunRecord, agents: Agents, same: Same, out: string[]): void {
+  const check = (where: string, value: unknown): void => {
     if (!value || typeof value !== 'object') return
     const v = value as Record<string, unknown>
     const agent = agents.get(String(v.filePath))
@@ -103,10 +117,15 @@ function contentProblems({ run, stored, disk: { tables } }: RuleInput): string[]
       for (const field of ['handle', 'agentName', 'agentHandle']) if (typeof v[field] === 'string' && !agent.names.has(v[field])) out.push(`${where} calls ${agentName(v.filePath)} ${field} ${short(v[field])}`)
       if (typeof v.agentId === 'string') same(`${where} agentId of ${agentName(v.filePath)}`, v.agentId, agent.id)
     }
-    for (const child of Object.values(v)) checkNames(where, child)
+    for (const child of Object.values(v)) check(where, child)
   }
+  for (const push of run.pushes) check(`push ${push.channel}`, untagged(push.args).args)
+  for (const step of run.steps) check(step.kind === 'shutdown' ? step.kind : step.channel, answer(step))
+}
 
-  // --- what the model asked and what the agents stored ---
+/** What the agents stored is what the model said and asked; answers it for checkEvents. */
+function checkStoredChats(run: RunRecord, tables: RuleInput['disk']['tables'], agents: Agents, same: Same, out: string[]) {
+  const idOf = (file: unknown) => agents.get(String(file))?.id
   const replies = run.llm.flatMap((r) => (r.reply && !r.isPreflight ? [{ model: r.model, ...r.reply }] : []))
   const calls = new Map(replies.flatMap((r) => r.toolCalls.map((c) => [c.id, c] as const)))
   const uses = new Map<unknown, unknown>()
@@ -130,19 +149,23 @@ function contentProblems({ run, stored, disk: { tables } }: RuleInput): string[]
     const asked = [...calls.values()].filter((c) => c.name === task.tool)
     if (asked.length && !asked.some((c) => isDeepStrictEqual(c.input, task.input))) out.push(`the task ${id} has the input ${short(task.input)}, which the model did not send`)
   }
+  return { replies, calls, results, tasks, checkUsage }
+}
 
-  // --- what Studio was shown ---
-  /** The open file's agent when a push came; while a file opens, either. */
-  const openAt = (seq: number, remote: boolean): unknown[] => {
-    const opens = run.steps.flatMap((s) => (s.kind === 'invoke' && s.channel === IPC.FILE_OPEN && untagged(s.args).remote === remote ? [{ ...s.pushes, id: idOf((untagged(s.args).args[0] as { filePath: string }).filePath) }] : []))
-    const [last, previous] = opens.filter((o) => o.before <= seq).reverse()
-    return !last ? [] : seq <= last.after ? [last.id, previous?.id] : [last.id]
-  }
+/** The open agent's and the background agents' events, and the approvals, show what checkStoredChats read. */
+function checkEvents(run: RunRecord, agents: Agents, { replies, calls, results, tasks, checkUsage }: ReturnType<typeof checkStoredChats>, same: Same, out: string[]): void {
+  const idOf = (file: unknown) => agents.get(String(file))?.id
   const approval = (where: string, id: string, name: unknown, input: unknown) => {
     const task = tasks.get(id)
     if (!task) return void out.push(`${where} is about no stored task`)
     same(`${where}: the tool`, name, task.tool)
     if (input !== undefined || where.startsWith('the approval event')) same(`${where}: the input`, input, task.input)
+  }
+  /** The open file's agent when a push came; while a file opens, either. */
+  const openAt = (seq: number, remote: boolean): unknown[] => {
+    const opens = run.steps.flatMap((s) => (s.kind === 'invoke' && s.channel === IPC.FILE_OPEN && untagged(s.args).remote === remote ? [{ ...s.pushes, id: idOf((untagged(s.args).args[0] as { filePath: string }).filePath) }] : []))
+    const [last, previous] = opens.filter((o) => o.before <= seq).reverse()
+    return !last ? [] : seq <= last.after ? [last.id, previous?.id] : [last.id]
   }
   const asked = new Map<string, Record<string, unknown>>()
   const text = new Map<string, string>()
@@ -177,11 +200,8 @@ function contentProblems({ run, stored, disk: { tables } }: RuleInput): string[]
     same(`the loop_seq of ${id}`, events.slice(i).filter((e) => e.event.type === 'loop_seq' && (e.p.toolUseIds as string[]).includes(id)).map((e) => e.p.seq), [row.seq])
   })
   type Entry = Record<string, unknown> & { requestId: string; kind: string; filePath: string; toolName?: string; input?: unknown; preview: string }
-  const shown = [...run.pushes.map((p) => [`push ${p.channel}`, untagged(p.args).args] as const), ...run.steps.map((s) => [s.kind === 'shutdown' ? s.kind : s.channel, answer(s)] as const)]
-  for (const [where, value] of shown) {
-    checkNames(where, value)
-    if (where !== `push ${IPC.APPROVALS_CHANGED}`) continue
-    const { pending = [], history = [] } = ((value as unknown[])[0] ?? {}) as { pending?: Entry[]; history?: Entry[] }
+  for (const push of run.pushes.filter((p) => p.channel === IPC.APPROVALS_CHANGED)) {
+    const { pending = [], history = [] } = (untagged(push.args).args[0] ?? {}) as { pending?: Entry[]; history?: Entry[] }
     for (const entry of [...pending, ...history].filter((e) => e.kind === 'approval')) {
       approval(`the pending approval ${entry.requestId}`, entry.requestId, entry.toolName, entry.input)
       const event = asked.get(entry.requestId)
@@ -191,7 +211,6 @@ function contentProblems({ run, stored, disk: { tables } }: RuleInput): string[]
       for (const name of Object.keys(task?.input ?? {})) if (!entry.preview.includes(name) && !entry.preview.endsWith('…')) out.push(`the preview ${short(entry.preview)} leaves out ${name}`)
     }
   }
-  return out
 }
 
 function pathProblems({ env, scenario, run, remote, sent }: RuleInput): string[] {

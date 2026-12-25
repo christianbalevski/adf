@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { CHANNEL_MAP } from '../../../src/main/backend/channel-map'
 import { IPC } from '../../../src/shared/constants/ipc-channels'
 import type { TestEnv } from './env'
 import { agentFiles, agentName, readAgent, type KeystoreRow } from './secrets'
@@ -65,7 +66,21 @@ const SAVES: Record<string, (args: Args, result: { alreadyAttached?: boolean }) 
   [IPC.IDENTITY_DELETE]: (a) => ({ sent: { [`${a.filePath}.keys.${a.purpose}`]: undefined } }),
   [IPC.IDENTITY_SET_CODE_ACCESS]: (a) => ({ sent: { [`${a.filePath}.keys.${a.purpose}`]: { code_access: a.codeAccess } } }),
 }
-export const isSave = (channel: string) => channel in SAVES
+/** Saves whose stored result does not follow from what was sent; their scenarios assert it. */
+const ASSERTED: readonly string[] = [
+  IPC.FILE_OPEN, // the recent files, and a file moved out of the temp folder
+  IPC.IDENTITY_PASSWORD_UNLOCK, IPC.IDENTITY_CLAIM, // the keystore is sealed again
+  IPC.IDENTITY_ENVELOPE_SHARE_SET_PASSWORD, IPC.IDENTITY_ENVELOPE_SHARE_REMOVE_PASSWORD, IPC.IDENTITY_ENVELOPE_UNLOCK_PASSWORD, // key slots
+]
+const SAVE_ROUTE = /^(PUT|PATCH|POST|DELETE) (\/settings$|\/agents\/:id\/(config|identity|envelope|claim)|\/files\/agent\/(config|model|providers|mcp|adapters))(?!.*\/reveal$)/
+/** Whether the daemon routes of a channel save settings, an agent's config or its keystore. */
+export const savesByRoute = (channel: string) => !!(CHANNEL_MAP as Record<string, { routes: readonly string[] } | undefined>)[channel]?.routes.some((route) => SAVE_ROUTE.test(route))
+export const SAVE_CHANNELS = [...Object.keys(SAVES), ...ASSERTED]
+
+export function isSave(channel: string): boolean {
+  if (savesByRoute(channel) && !SAVE_CHANNELS.includes(channel)) throw new Error(`studio-daemon harness: ${channel} saves (channel-map.ts); say in SAVES (saves.ts) what it stores`)
+  return channel in SAVES
+}
 
 /** What a save changed that it was not sent, or was sent and did not store. `refused`: nothing may change. */
 export function saveProblems(channel: string, args: unknown, openFile: string | null, result: unknown, refused: boolean, before: Stored, after: Stored): string[] {

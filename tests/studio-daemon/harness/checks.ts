@@ -202,7 +202,8 @@ export function expectCleanRun(scenario: Scenario, run: RunRecord, ctx: Scenario
     if (saves.includes(push.revision)) problems.push(`Studio's own config save ${push.revision} was pushed back to it`)
   }
   for (const [signature, valid] of verifySignatures(run)) if (!valid) problems.push(`an attestation is not signed by its issuer: ${signature}`)
-  for (const file of run.state.tree) if (/\.(bak|tmp)$|-journal$/.test(file)) problems.push(`left on disk: ${file}`)
+  // The usage counters keep the previous file beside the new one, from their second write on.
+  for (const file of run.state.tree) if (/\.(bak|tmp)$|-journal$/.test(file) && file !== 'f user-data/token-usage.json.bak') problems.push(`left on disk: ${file}`)
   expect(problems, scenario.name).toEqual([])
 
   const warnings = Object.keys(run.state.adf).filter((file) => run.state.adf[file].tables.adf_logs).flatMap((file) =>
