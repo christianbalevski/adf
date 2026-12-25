@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'fs'
+import { copyFileSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import Database from 'better-sqlite3'
+import * as sqliteVec from 'sqlite-vec'
 import { AdfDatabase } from '../../src/main/adf/adf-database'
 import { readTemplateFile } from '../../src/main/adf/adf-template'
 import { actsOnSystemTables, enforceAdfSchema, openAdfForWrite } from '../../src/main/adf/schema-guard'
@@ -76,8 +77,7 @@ describe('schema objects in an .adf', () => {
       CREATE TRIGGER local_note AFTER INSERT ON local_notes BEGIN DELETE FROM [ADF_config]; END;
       CREATE TRIGGER local_seq AFTER INSERT ON local_notes BEGIN UPDATE sqlite_sequence SET seq = 1; END;
       CREATE VIRTUAL TABLE local_fts USING fts5(value, content='adf_identity');
-      CREATE VIRTUAL TABLE local_fts_short USING fts5(value, conten="adf_identity");
-      CREATE VIRTUAL TABLE adf_extra USING fts5(a);`)
+      CREATE VIRTUAL TABLE local_fts_short USING fts5(value, conten="adf_identity");`)
     AdfDatabase.open(filePath).close()
     expect(objects()).toEqual([])
   })
@@ -222,6 +222,154 @@ describe('schema objects in an .adf', () => {
     db.writeFile('lib/a.ts', Buffer.from('1'), 'text/plain')
     expect(db.querySQL("SELECT authorized FROM adf_files WHERE path = 'lib/a.ts'")).toEqual([{ authorized: 0 }])
     db.close()
+  })
+
+  /** Edit the schema table itself. */
+  function editSchema(change: (db: Database.Database) => void, file = filePath): void {
+    const db = new Database(file)
+    try {
+      db.unsafeMode(true)
+      db.pragma('writable_schema = ON')
+      change(db)
+    } finally { db.close() }
+  }
+  const page = (db: Database.Database, name: string) => db.prepare('SELECT rootpage FROM sqlite_master WHERE name = ?').pluck().get(name) as number
+  const addRow = (type: string, name: unknown, table: unknown, root: unknown, sql: unknown) => (db: Database.Database) => {
+    db.prepare('INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql) VALUES (?, ?, ?, ?, ?)').run(type, name, table, root, sql)
+  }
+  const setRow = (set: string, where = "name = 'adf_files'") => (db: Database.Database) => { db.exec(`UPDATE sqlite_master SET ${set} WHERE ${where}`) }
+
+  it.each<[string, (db: Database.Database) => void]>([
+    ['a name spelled differently in the row', setRow("name = 'adf_Files', tbl_name = 'adf_Files'")],
+    ['a table name spelled differently in the row', setRow("tbl_name = 'ADF_files'")],
+    ['a kind spelled differently', setRow("type = 'TABLE'")],
+    ['a name that is not text', setRow('name = CAST(name AS BLOB)')],
+    ['a table name that is not text', setRow('tbl_name = CAST(tbl_name AS BLOB)')],
+    ['a kind that is not text', setRow('type = CAST(type AS BLOB)')],
+    ['SQL that is not text', setRow('sql = CAST(sql AS BLOB)')],
+    ['no SQL', setRow('sql = NULL')],
+    ['no SQL for a named index', setRow('sql = NULL', "name = 'idx_adf_tasks_status'")],
+    ['SQL with another start', setRow("sql = 'create' || substr(sql, 7)")],
+    ['a zero byte in the SQL', setRow("sql = sql || char(0) || ' x'")],
+    ['a zero byte in a name', addRow('table', 'adf_files\0', 'adf_files\0', 0, 'CREATE TABLE local_x (a)')],
+    ['a page number that is not a number', (db) => { db.prepare("UPDATE sqlite_master SET rootpage = ? WHERE name = 'adf_files'").run(Buffer.from(String(page(db, 'adf_files')))) }],
+    ['two tables on one page', (db) => addRow('table', 'local_x', 'local_x', page(db, 'adf_files'), 'CREATE TABLE local_x (path, content)')(db)],
+    ['a table on the page of an index', (db) => addRow('table', 'local_x', 'local_x', page(db, 'idx_adf_tasks_status'), 'CREATE TABLE local_x (a)')(db)],
+    ['a table on the schema page', addRow('table', 'local_x', 'local_x', 1, 'CREATE TABLE local_x (type, name, tbl_name, rootpage, sql)')],
+    ['two rows for one table', (db) => {
+      db.exec('CREATE TABLE local_x (a)')
+      addRow('table', 'adf_files', 'adf_files', page(db, 'local_x'), 'CREATE TABLE IF NOT EXISTS adf_files (path)')(db)
+      db.exec("DELETE FROM sqlite_master WHERE name = 'local_x'")
+    }],
+    ['an automatic index row of another table', setRow("tbl_name = 'adf_tasks'", "name = 'sqlite_autoindex_adf_files_1'")],
+    ['two rows for one index', (db) => {
+      db.exec('CREATE TABLE local_x (a); CREATE INDEX local_i ON local_x (a)')
+      setRow("name = 'idx_adf_tasks_status', tbl_name = 'adf_tasks', sql = 'CREATE INDEX IF NOT EXISTS idx_adf_tasks_status ON adf_tasks(status)'", "name = 'local_i'")(db)
+    }],
+    ['an automatic index row that no table has', (db) => {
+      db.exec('CREATE TABLE local_x (a); CREATE INDEX local_i ON local_x (a)')
+      setRow("name = 'sqlite_autoindex_local_x_9', sql = NULL", "name = 'local_i'")(db)
+    }],
+    ['a table named as a pragma function', (db) => { db.exec("CREATE TABLE pragma_table_list (schema, name, type); INSERT INTO pragma_table_list VALUES ('main', 'adf_files', 'table')") }],
+    ['a view named as a pragma function', (db) => { db.exec("CREATE VIEW Pragma_Foreign_Key_List AS SELECT 1 WHERE 0") }],
+    ['a table named as the schema table', (db) => {
+      db.exec('CREATE TABLE local_x (type, name, tbl_name, rootpage, sql)')
+      setRow("name = 'sqlite_schema', tbl_name = 'sqlite_schema', sql = 'CREATE TABLE sqlite_schema (type, name, tbl_name, rootpage, sql)'", "name = 'local_x'")(db)
+    }],
+    ['a virtual table that owns the built-in tables', addRow('table', 'adf', 'adf', 0, 'CREATE VIRTUAL TABLE adf USING fts5(a)')],
+    ['a virtual table with a built-in name', (db) => { db.exec('CREATE VIRTUAL TABLE adf_extra USING fts5(a)') }],
+    ['a built-in table in capitals', (db) => { db.exec('CREATE TABLE ADF_extra (a)') }],
+  ])('refuses a file whose schema has %s', (_what, change) => {
+    editSchema(change)
+    for (const use of [() => AdfDatabase.open(filePath), () => openAdfForWrite(filePath), () => AdfDatabase.stripIdentity(filePath)]) {
+      expect(use).toThrow(/cannot be opened|malformed|corrupt/)
+    }
+  })
+
+  it.each([
+    ['a kind SQLite does not know', addRow('note', 'local_x', 'local_x', 0, 'CREATE TABLE local_x (a)')],
+    ['an index row of another table', setRow("tbl_name = 'adf_files'", "name = 'idx_adf_tasks_status'")],
+  ])('writes to no file whose schema has %s: opening it repairs it first', (_what, change) => {
+    editSchema(change)
+    expect(() => openAdfForWrite(filePath)).toThrow(/cannot be opened|malformed/)
+    AdfDatabase.open(filePath).close()
+    const db = openAdfForWrite(filePath)
+    expect(db.prepare("SELECT count(*) FROM sqlite_master WHERE type = 'note' OR (name = 'idx_adf_tasks_status' AND tbl_name <> 'adf_tasks')").pluck().get()).toBe(0)
+    db.close()
+  })
+
+  it('judges what the write-ahead log beside the file adds', () => {
+    const copy = join(dir, 'agent-2.adf')
+    const db = new Database(filePath)
+    db.pragma('journal_mode = WAL')
+    db.pragma('wal_checkpoint(TRUNCATE)')
+    db.exec('CREATE TABLE ADF_extra (a)')
+    for (const suffix of ['', '-wal']) copyFileSync(filePath + suffix, copy + suffix)
+    db.close()
+    expect(readFileSync(copy).includes('ADF_extra')).toBe(false)
+    expect(() => openAdfForWrite(copy)).toThrow(/cannot be opened/)
+    expect(() => AdfDatabase.open(copy)).toThrow(/cannot be opened/)
+  })
+
+  it('opens a file with every kind of local object, also after VACUUM, ANALYZE and a restore from a dump', () => {
+    const raw = new Database(filePath)
+    sqliteVec.load(raw)
+    raw.exec(`CREATE TABLE "local_Notes" (id INTEGER PRIMARY KEY AUTOINCREMENT, "a b" TEXT COLLATE NOCASE UNIQUE ON CONFLICT REPLACE, up TEXT GENERATED ALWAYS AS (upper("a b")) STORED);
+      CREATE TABLE [local_pairs] (a TEXT, b INT, PRIMARY KEY (a, b)) WITHOUT ROWID, STRICT;
+      create table if not exists local_lower (a, foreign key (a) references adf_files(path));
+      CREATE TABLE "local_ÄÖ" (a); CREATE TABLE "local_äö" (a);
+      CREATE TABLE plain_name AS SELECT 1 AS n;
+      CREATE INDEX local_i1 ON LOCAL_notes ("a b") WHERE "a b" IS NOT NULL;
+      CREATE UNIQUE INDEX local_i2 ON local_lower (lower(a));
+      CREATE VIEW local_v AS SELECT * FROM local_notes;
+      CREATE TRIGGER local_v INSTEAD OF INSERT ON LOCAL_V BEGIN INSERT INTO local_lower VALUES (NULL); END;
+      CREATE TRIGGER local_t AFTER INSERT ON "LOCAL_Notes" BEGIN SELECT 1; END;
+      CREATE VIRTUAL TABLE local_fts USING fts5(body);
+      CREATE VIRTUAL TABLE local_fts4 USING fts4(body);
+      CREATE VIRTUAL TABLE local_box USING rtree(id, a, b);
+      CREATE VIRTUAL TABLE local_vec USING vec0(embedding float[2]);
+      ALTER TABLE local_lower RENAME TO "local_Renamed";
+      ALTER TABLE local_renamed ADD COLUMN c DEFAULT 1;
+      ALTER TABLE plain_name RENAME COLUMN n TO m;
+      INSERT INTO local_notes ("a b") VALUES ('x');
+      INSERT INTO local_fts VALUES ('hello');`)
+    const names = raw.prepare('SELECT count(*) FROM sqlite_master').pluck()
+    const before = names.get() as number
+    raw.close()
+    const reopen = (file: string) => {
+      openAdfForWrite(file).close()
+      const db = AdfDatabase.open(file)
+      expect(db.querySQL('SELECT "a b", up FROM local_v')).toEqual([{ 'a b': 'x', up: 'X' }])
+      expect(db.querySQL("SELECT body FROM local_fts WHERE local_fts MATCH 'hello'")).toEqual([{ body: 'hello' }])
+      db.close()
+    }
+    reopen(filePath)
+    const again = new Database(filePath)
+    sqliteVec.load(again)
+    again.exec('ANALYZE; VACUUM')
+    expect(again.prepare('SELECT count(*) FROM sqlite_master').pluck().get()).toBeGreaterThanOrEqual(before)
+    // What `.dump` prints, run into a new file: tables with their rows, then the rest.
+    const restored = join(dir, 'restored.adf')
+    const out = new Database(restored)
+    out.unsafeMode(true)
+    out.pragma('foreign_keys = OFF')
+    const rows = again.prepare("SELECT type, name, tbl_name, sql FROM sqlite_master WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY type = 'table' DESC, rowid").all() as Array<{ type: string; name: string; tbl_name: string; sql: string }>
+    for (const row of rows) {
+      if (!row.sql.startsWith('CREATE VIRTUAL TABLE')) { out.exec(row.sql.replace(/^CREATE TABLE /, 'CREATE TABLE IF NOT EXISTS ')); if (row.type !== 'table') continue }
+      else {
+        out.pragma('writable_schema = ON')
+        addRow('table', row.name, row.name, 0, row.sql)(out)
+        out.pragma('writable_schema = OFF')
+        continue
+      }
+      const columns = (again.pragma(`table_xinfo("${row.name}")`) as Array<{ name: string; hidden: number }>).filter((c) => c.hidden === 0).map((c) => `"${c.name}"`)
+      const insert = out.prepare(`INSERT INTO "${row.name}" (${columns.join()}) VALUES (${columns.map(() => '?').join()})`)
+      for (const values of again.prepare(`SELECT ${columns.join()} FROM "${row.name}"`).raw().all() as unknown[][]) insert.run(...values)
+    }
+    out.close()
+    again.close()
+    reopen(filePath)
+    reopen(restored)
   })
 
   it('only AdfDatabase and openAdfForWrite open files for writing', () => {
