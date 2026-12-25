@@ -8,7 +8,9 @@ import {
   type AdfEventDispatch,
 } from '../../shared/types/adf-event.types'
 import type { LLMProvider } from '../providers/provider.interface'
-import { providerSelectionChanged } from '../providers/provider-selection'
+import { modelNotInEffect as describeNotInEffect, providerSelectionChanged } from '../providers/provider-selection'
+import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
+import { emitAgentConfigChanged } from './agent-runtime-signals'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import type { ToolRegistry } from '../tools/tool-registry'
 import type { Tool } from '../tools/tool.interface'
@@ -207,16 +209,18 @@ export interface AssembledAgentBase<P extends AgentProfileName> {
    * provider here, for every path alike, and swaps it in at once
    * (AgentExecutor.updateProvider): the next model request uses it, even
    * inside the turn that made the change. If it cannot be built, main keeps
-   * its provider and the error is returned (the config is saved either way):
-   * sys_update_config tells the agent, the daemon's save rejects with it.
-   * Undefined when nothing failed.
+   * its provider and its modelNotInEffect is returned (the config is saved
+   * either way): sys_update_config tells the agent, the daemon's save rejects
+   * with it.
    *
    * The caller has already persisted the config (this only fans out). Pass
    * `notifyHost: false` when the caller performs the host-level side effects
    * (mesh update, file rename, MCP/adapter reconcile) itself, so they don't run
    * twice.
    */
-  applyConfigChange(config: AgentConfig, options?: { notifyHost?: boolean }): Error | undefined
+  applyConfigChange(config: AgentConfig, options?: { notifyHost?: boolean }): ModelNotInEffect | undefined
+  /** The loops whose saved model could not be applied, main included; undefined when every loop runs the saved one. */
+  modelNotInEffect(): ModelNotInEffect[] | undefined
   /**
    * Replace main's provider without a config change (its key was unlocked).
    * `builtFor` is the config it was built for: the next config change is
@@ -730,9 +734,15 @@ export function assembleAgent<P extends AgentProfileName>(
    *  it as it was, so the same change is tried (and reported) again. No caller
    *  edits a config's model or providers after handing it over. */
   let providerBuiltFor: AgentConfig = config
+  let mainNotInEffect: ModelNotInEffect | undefined
   const replaceProvider = (next: LLMProvider, builtFor: AgentConfig): void => {
     executor.updateProvider(next)
     providerBuiltFor = builtFor
+    mainNotInEffect = undefined
+  }
+  const modelNotInEffect = (): ModelNotInEffect[] | undefined => {
+    const all = [...(mainNotInEffect ? [mainNotInEffect] : []), ...loopPool.modelsNotInEffect()]
+    return all.length > 0 ? all : undefined
   }
   const loopPool = new LoopPool({
     workspace,
@@ -853,7 +863,7 @@ export function assembleAgent<P extends AgentProfileName>(
   const applyConfigChange = (
     updatedConfig: AgentConfig,
     configOptions?: { notifyHost?: boolean },
-  ): Error | undefined => {
+  ): ModelNotInEffect | undefined => {
     // The raw host config never reaches a loop: the pool re-derives per loop
     // and pushes the DERIVED config to each loop's executor and call handler.
     // Handing a side loop this object would be total attenuation loss (D6b).
@@ -871,15 +881,13 @@ export function assembleAgent<P extends AgentProfileName>(
     registry.syncDeclared(updatedConfig.tools ?? [])
     // Main's provider before the pool re-derives: an inheriting loop then
     // takes main's new provider, a pinned loop keeps its own.
-    let providerError: Error | undefined
+    const notInEffectBefore = JSON.stringify(modelNotInEffect())
+    mainNotInEffect = undefined
     if (options.createProvider && providerSelectionChanged(providerBuiltFor, updatedConfig)) {
       try {
         replaceProvider(options.createProvider(updatedConfig), updatedConfig)
       } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error)
-        const { provider: providerId, model_id: modelId } = updatedConfig.model
-        providerError = new Error(`Requests still go to ${mainProvider().modelId}: ` +
-          `the provider for ${providerId}/${modelId} could not be built (${reason}).`)
+        mainNotInEffect = describeNotInEffect(MAIN_LOOP, updatedConfig, error, mainProvider())
       }
     }
     loopPool.reconcile(updatedConfig)
@@ -889,10 +897,13 @@ export function assembleAgent<P extends AgentProfileName>(
     refreshEffectiveRuntime()
     if (configOptions?.notifyHost !== false) {
       for (const bindings of hostBindings()) void bindings.onConfigChanged?.(updatedConfig)
+    } else if (JSON.stringify(modelNotInEffect()) !== notInEffectBefore) {
+      // An MCP server's reconnect gets here too: no save tells the clients.
+      emitAgentConfigChanged(workspace, updatedConfig)
     }
-    return providerError
+    return mainNotInEffect
   }
-  const sysUpdateOnConfigChanged = (updatedConfig: AgentConfig): Error | undefined => applyConfigChange(updatedConfig)
+  const sysUpdateOnConfigChanged = (updatedConfig: AgentConfig): ModelNotInEffect | undefined => applyConfigChange(updatedConfig)
   if (sysUpdateTool) {
     sysUpdateTool.onConfigChanged = sysUpdateOnConfigChanged
   }
@@ -1167,6 +1178,7 @@ export function assembleAgent<P extends AgentProfileName>(
     dispatchTo,
     dispatchStartup,
     applyConfigChange,
+    modelNotInEffect,
     replaceProvider,
     start,
     stop,

@@ -5,6 +5,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { findTracked } from '../../state/tracked'
+import { modelInUse } from '../../state/model'
 import { StoppedAgentPanel } from '../fleet/stopped'
 import { Box, Text, type DOMElement } from 'ink'
 import { useTheme } from '../../app/theme'
@@ -475,7 +476,7 @@ function ChatView({ width: paneWidth, height, focused }: ViewProps) {
     width,
     displayWidth(` ${g.sep} `),
   )
-  const model = loop?.info.config?.model?.model_id ?? agent.config?.model?.model_id ?? agent.lastModel
+  const model = modelInUse(agent, loopName)?.model_id ?? agent.lastModel
   const visible = items.slice(win.start, win.end + 1)
   // The selection shows while the transcript or the composer drives it.
   const showSelection = focused || focusZone === 'input'

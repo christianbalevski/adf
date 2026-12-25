@@ -15,6 +15,7 @@ import type { AdapterState, AdapterAgentStatus, AdapterLogEntry, AdapterInstallP
 import type { ChatHistory, ChatHistoryEntry, Inbox, InboxMessage, InboxQuery, OutboxQuery, RendererOutboxMessage } from '../shared/types/adf.types'
 import type { ContentBlock, ProviderModelCatalog } from '../shared/types/provider.types'
 import type { ResourceConflict, ResourceWriter } from '../shared/types/resource-revision.types'
+import type { ModelNotInEffect } from '../shared/utils/model-not-in-effect'
 import type { BrowserSessionEvent, BrowserSessionInfo, ComputeSetupResult, ContainerPhaseEvent, ExecutionTargetProbeResult, ExecutionTarget } from '../shared/types/compute.types'
 import type { DiscoveredSkillSource, SkillCatalogEntry } from '../shared/schemas/skills-catalog.schema'
 import type { ManifestImport } from '../shared/utils/skill-import'
@@ -84,10 +85,10 @@ export interface AdfApi {
    */
   setDocument: (content: string, opts?: { baseRevision?: number }) => Promise<{ success: boolean; revision?: number; error?: string; conflict?: ResourceConflict }>
   getAgentConfig: () => Promise<AgentConfig | null>
-  /** W3-F: the config and the revision a save over it passes as `baseRevision` (null config: no file open). */
-  getAgentConfigWithRevision: () => Promise<{ config: AgentConfig | null; revision?: number }>
+  /** W3-F: the config, the revision a save over it passes as `baseRevision`, and the loops that do not run their saved model (null config: no file open). */
+  getAgentConfigWithRevision: () => Promise<{ config: AgentConfig | null; revision?: number; modelNotInEffect?: ModelNotInEffect[] }>
   /** W3-F: `baseRevision` as setDocument; a refusal's `conflict.config` is the config now. */
-  setAgentConfig: (config: unknown, opts?: { baseRevision?: number }) => Promise<{ success: boolean; revision?: number; error?: string; conflict?: ResourceConflict }>
+  setAgentConfig: (config: unknown, opts?: { baseRevision?: number }) => Promise<{ success: boolean; revision?: number; modelNotInEffect?: ModelNotInEffect[]; error?: string; conflict?: ResourceConflict }>
   /**
    * The runtime changed the open agent's config on its own — `sys_update_config`,
    * `loop_manage` (inner loops added/removed), or any other write that goes
@@ -95,7 +96,7 @@ export interface AdfApi {
    * window's own `setAgentConfig` save, so subscribers can apply the payload
    * directly. `filePath` identifies the agent the config belongs to.
    */
-  onAgentConfigChanged: (callback: (data: { filePath: string; config: AgentConfig; revision?: number; writer?: ResourceWriter | null }) => void) => () => void
+  onAgentConfigChanged: (callback: (data: { filePath: string; config: AgentConfig; revision?: number; writer?: ResourceWriter | null; modelNotInEffect?: ModelNotInEffect[] }) => void) => () => void
   /** `loop` selects which loop's stream to read; omitted/'main' = the host loop. */
   getChat: (loop?: string) => Promise<{ chatHistory: ChatHistory | null }>
   getChatOlder: (beforeSeq: number, limit?: number, loop?: string) => Promise<{ uiLog: ChatHistoryEntry[]; earlierCount: number }>
@@ -119,6 +120,7 @@ export interface AdfApi {
     /** W3-F: the revisions the config panel and the document tab save over. */
     configRevision?: number
     documentRevision?: number
+    modelNotInEffect?: ModelNotInEffect[]
     chat: ChatHistory | null
     statusText?: string
     /** Newest assistant row's billing breakdown (breakdown modal). */

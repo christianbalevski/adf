@@ -64,6 +64,7 @@ describe('Home with an agent open', () => {
 describe('failure notices', () => {
   it('the reason without Electron\'s wrapper', () => {
     expect(failureReason(new Error("Error invoking remote method 'adf:agent:stop': Error: the ADF daemon did not answer"))).toBe('the ADF daemon did not answer')
+    expect(failureReason(new Error("Error invoking remote method 'adf:doc:set-agent-config': DaemonError: disk full"))).toBe('disk full')
     expect(failureReason('provider missing')).toBe('provider missing')
     expect(failureReason(undefined)).toBe('')
   })

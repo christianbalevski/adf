@@ -33,7 +33,9 @@ import {
   type ChatEventData,
 } from '../../shared/types/adf-event.types'
 import type { LLMProvider } from '../providers/provider.interface'
-import { providerSelectionChanged } from '../providers/provider-selection'
+import { modelNotInEffect, providerSelectionChanged } from '../providers/provider-selection'
+import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
+import { emitAgentConfigChanged } from './agent-runtime-signals'
 import type { AdfWorkspace } from '../adf/adf-workspace'
 import { ToolRegistry } from '../tools/tool-registry'
 import type { McpClientManager } from '../services/mcp-client-manager'
@@ -205,8 +207,6 @@ export class LoopRuntime {
   /** The derived config this loop's provider was built for (a model override
    *  only). Null: it runs main's provider, or its own is still to be built. */
   providerBuiltFor: AgentConfig | null = null
-  /** The last failed provider build, logged once until it changes or succeeds. */
-  providerError: string | null = null
   readonly workspace: AdfWorkspace
   readonly session: AgentSession
   readonly executor: AgentExecutor
@@ -434,8 +434,8 @@ export class LoopPool implements LoopPoolApi {
   private runtimes = new Map<string, LoopRuntime>()
   private deps: LoopPoolDeps
   private disposed = false
-  /** Loops already warned about an unhonourable model override — once each. */
-  private modelFallbackWarned = new Set<string>()
+  /** The enabled loops that do not run their own saved model, by name; those that could not start for it included. */
+  private readonly notInEffect = new Map<string, ModelNotInEffect>()
   /**
    * The loop names the LAST reconcile saw declared. A loop dropped from the
    * config must have its timers dropped too, and a loop that was disabled (so
@@ -1037,7 +1037,10 @@ export class LoopPool implements LoopPoolApi {
     if (this.disposed || this.runtimes.has(name)) return
     const host = this.deps.getHostConfig()
     const declared = (host.loops ?? []).find(l => l.name === name)
-    if (declared && declared.enabled !== false) this.createRuntime(host, declared)
+    if (!declared || declared.enabled === false) return
+    this.createRuntime(host, declared)
+    // The save that switched it on was answered before this.
+    if (this.notInEffect.has(name)) emitAgentConfigChanged(this.deps.workspace, host)
   }
 
   /**
@@ -1186,7 +1189,6 @@ export class LoopPool implements LoopPoolApi {
     for (const name of this.declaredNames) {
       if (names.has(name)) continue
       this.dropLoopTimers(name)
-      this.modelFallbackWarned.delete(name)
       // Same teardown as loop_manage delete: stop now (mid-turn included),
       // archive the stream to adf_audit, and only then forget it.
       void this.teardownRemoved(name)
@@ -1201,9 +1203,11 @@ export class LoopPool implements LoopPoolApi {
       void this.teardownRemoved(name)
     }
 
+    for (const loop of this.notInEffect.keys()) if (!names.has(loop)) this.notInEffect.delete(loop)
     for (const loop of declared) {
       const runtime = this.runtimes.get(loop.name)
       const enabled = loop.enabled !== false
+      if (!enabled) this.notInEffect.delete(loop.name)
       if (!runtime) {
         // A loop mid-stop is rebuilt by finishStop once the stop is over, not
         // here — its old executor may still be settling on the same stream.
@@ -1239,10 +1243,9 @@ export class LoopPool implements LoopPoolApi {
   }
 
   /**
-   * Put a loop on the provider its derived config selects. Never throws: a
-   * provider that cannot be built must not hold back the rest of the config
-   * (a revoked tool above all). The loop then keeps the provider it has, the
-   * failure is logged, and the next config change tries again.
+   * Put a loop on the provider its derived config selects. One that cannot be
+   * built must not hold back the rest of the config (a revoked tool above
+   * all): the loop keeps a provider, and the next config change tries again.
    */
   private syncProvider(runtime: LoopRuntime, derived: AgentConfig): void {
     const use = (provider: LLMProvider): void => {
@@ -1250,28 +1253,21 @@ export class LoopPool implements LoopPoolApi {
     }
     // No model override: the loop runs main's provider, whatever it held.
     if (!runtime.config.model) {
+      this.notInEffect.delete(runtime.name)
       use(this.deps.getProvider())
       runtime.providerBuiltFor = null
-      runtime.providerError = null
       return
     }
     // An override (even main's own model): a new provider only on main's
     // rule (providerSelectionChanged), so it keeps its instance when main moves.
     if (runtime.providerBuiltFor && !providerSelectionChanged(runtime.providerBuiltFor, derived)) return
-    try {
-      const { provider, settled } = this.providerFor(derived, runtime.name)
-      use(provider)
-      runtime.providerBuiltFor = settled ? derived : null
-      runtime.providerError = null
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      runtime.providerBuiltFor = null
-      if (runtime.providerError === message) return
-      runtime.providerError = message
-      const current = runtime.executor.getProvider()?.modelId ?? 'its old model'
-      console.error(`[LoopPool] ${message}`)
-      this.logLoop('error', 'loop_provider_failed', runtime.name, `${message} Its requests still go to ${current}.`)
-    }
+    const { provider, settled } = this.providerFor(derived, runtime.name, runtime.executor.getProvider())
+    use(provider)
+    runtime.providerBuiltFor = settled ? derived : null
+  }
+
+  modelsNotInEffect(): ModelNotInEffect[] {
+    return [...this.notInEffect.values()]
   }
 
   /**
@@ -1399,15 +1395,16 @@ export class LoopPool implements LoopPoolApi {
    * one (sys_code/sys_lambda enabled) gets per-loop models. A host that did NOT
    * falls back to main's provider — the loop still runs, but on the agent's
    * model while its system prompt claims the override, so the fallback is
-   * logged once per loop instead of happening silently (review M4a/M4b).
+   * kept in `notInEffect` and logged (once until its text changes) instead of
+   * happening silently (review M4a/M4b).
    *
    * A cross-provider override is honoured: the factory resolves credentials
    * by the override's provider id (app settings or the ADF's own providers
    * list), never by the host's. It is NEVER silently downgraded — a loop that
    * asks for another provider and cannot get it must not run through the
    * host's client with a foreign model id (that produced 400s like "'grok-4.6'
-   * is not supported when using Codex with a ChatGPT account"), so those
-   * failures throw and the loop does not start.
+   * is not supported when using Codex with a ChatGPT account"), so a
+   * running loop keeps `current` and one without it does not start (throws).
    *
    * `getProvider()` is read on every call, never captured: a host model change
    * must reach every non-overriding loop (review M4d).
@@ -1418,7 +1415,9 @@ export class LoopPool implements LoopPoolApi {
    * `settled` false: main's provider stands in for now, so ask again at the
    * next config change.
    */
-  private providerFor(derived: AgentConfig, loopName: string): { provider: LLMProvider; settled: boolean } {
+  private providerFor(derived: AgentConfig, loopName: string, current?: LLMProvider | null): { provider: LLMProvider; settled: boolean } {
+    const before = this.notInEffect.get(loopName)
+    this.notInEffect.delete(loopName)
     const hostProvider = this.deps.getProvider()
     const hostConfig = this.deps.getHostConfig()
     const runningConfig = this.deps.getProviderConfig?.() ?? hostConfig
@@ -1432,22 +1431,23 @@ export class LoopPool implements LoopPoolApi {
       return { provider: hostProvider, settled: !providerSelectionChanged(runningConfig, hostConfig) }
     }
 
-    let reason: string
+    let error: unknown
     try {
       const forModel = this.deps.adfCallHandler?.providerForModel({ ...model, provider: providerId })
       if (forModel) return { provider: forModel, settled: true }
-      reason = 'this agent has no model factory (sys_code/sys_lambda are not enabled). ' +
-        'Enable code execution or drop the loop\'s model override.'
-    } catch (error) {
-      reason = error instanceof Error ? error.message : String(error)
+    } catch (err) {
+      error = err
     }
-    if (crossProvider) throw new Error(`Loop "${loopName}" cannot use provider "${providerId}": ${reason}`)
-    if (!this.modelFallbackWarned.has(loopName)) {
-      this.modelFallbackWarned.add(loopName)
-      this.logLoop('warn', 'loop_model_override_ignored', loopName,
-        `Loop "${loopName}" declares model "${modelId}" and runs on the agent's model instead: ${reason}`)
+    const standIn = crossProvider ? current : hostProvider
+    const state = modelNotInEffect(loopName, { ...derived, model: { ...model, provider: providerId } }, error ?? 'its own model needs code execution, which is off', standIn)
+    // Without code execution a repeat changes nothing.
+    this.notInEffect.set(loopName, error ? state : { ...state, fix: undefined })
+    if (!standIn) throw new Error(state.text)
+    if (before?.text !== state.text) {
+      if (crossProvider) this.logLoop('error', 'loop_provider_failed', loopName, state.text)
+      else this.logLoop('warn', 'loop_model_override_ignored', loopName, state.text)
     }
-    return { provider: hostProvider, settled: false }
+    return { provider: standIn, settled: false }
   }
 
   /**

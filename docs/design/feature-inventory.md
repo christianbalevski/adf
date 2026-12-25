@@ -1197,7 +1197,7 @@ Grouped by area, then category.
 - **Binary file placeholder** — non-renderable files show an icon + filename instead of content.
 - **Live file sync** — editor tabs auto-update when an agent writes a file via `fs_write`.
 - **Comment on selection** — select text, Comment (⌘⌥M / Ctrl+Alt+M) adds the quote with path and lines as a chip in the composer; sent as plain text, nothing stored in the file. Rich markdown selections are mapped back to source lines.
-- **Browser/webview viewer tab** — embeds a noVNC session for an agent's isolated desktop/browser via `<webview>`; browser Studio draws the same desktop with its bundled noVNC client over `/web/desktop`.
+- **Computer viewer tab** — draws an agent's isolated desktop with Studio's bundled noVNC client, never the container's own page: in the desktop app in a frame with its own process (`adf-desktop:`), from the container's loopback port; in browser Studio over `/web/desktop`.
 - **Local database tables view** — lists custom SQLite tables in the `.adf` with row counts, query/drop support.
 - **Meta keys viewer** — view/set/delete `adf_meta` keys with protection-level cycling.
 
@@ -1554,7 +1554,7 @@ Grouped by area, then category.
 
 ### Security Architecture — Trust Boundaries
 
-- **Renderer-to-main isolation** — `contextIsolation`, `sandbox`, `nodeIntegration:false`, strict CSP (`script-src 'self'`, `connect-src` localhost-only, `frame-src`/`object-src 'none'`), DOMPurify on LLM/message markdown, `will-navigate` blocked, `shell.openExternal` protocol allowlist.
+- **Renderer-to-main isolation** — `contextIsolation`, `sandbox`, `nodeIntegration:false`, strict CSP (`script-src 'self'`, `connect-src` localhost-only, `frame-src` for the Computer tab's display page only, `object-src 'none'`), DOMPurify on LLM/message markdown, `will-navigate` blocked, `shell.openExternal` protocol allowlist.
 - **Sandbox-to-main (code execution)** — Worker Thread + V8 VM context; realm membrane, frozen built-in prototypes, deleted `fetch`/`Request`/etc. (only reachable via `adf.sys_fetch`), module allowlist, execution timeout (default 60s, ceiling `min(configured,300s)`, 10s bare fallback), RPC-bridge tool-call validation.
 - **Network boundary** — mesh server binds `127.0.0.1` by default (`meshLan` opt-in), Ed25519 envelope/payload signature verification, configurable `allow_unsigned`, DID allow/block lists, inbox middleware pipeline.
 - **External process boundary (MCP/packages)** — blocked env vars (`ELECTRON_RUN_AS_NODE`, `NODE_OPTIONS`, `LD_PRELOAD`, etc.), health-check auto-restart (60s/10s), 120s connect timeout, native-addon-install blocking (`binding.gyp`/`node-gyp`/`gypfile` scan), per-package 50MB / total 200MB size limits.

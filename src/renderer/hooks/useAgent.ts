@@ -722,7 +722,7 @@ export function useAgentEvents() {
     // cannot clobber an edit the user has in flight. The filePath check is the
     // second guard: a change emitted just before a file switch must not land on
     // the incoming agent.
-    const unsubConfig = api.onAgentConfigChanged?.((data: { filePath: string; config: AgentConfig; revision?: number; writer?: ResourceWriter | null }) => {
+    const unsubConfig = api.onAgentConfigChanged?.((data) => {
       const openPath = useDocumentStore.getState().filePath
       if (openPath && data.filePath && openPath !== data.filePath) return
       if (!data.config) return
@@ -738,7 +738,7 @@ export function useAgentEvents() {
       }
       // W3-F: the config panel saves over this revision from now on; a save
       // still based on the one before is refused and shows the notice.
-      if (data.revision !== undefined) store.setConfigRevision(data.revision)
+      store.applyConfigAnswer(data)
       store.setConfig(data.config)
     })
 

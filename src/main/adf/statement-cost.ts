@@ -410,7 +410,7 @@ function isPointLookup(op: Opcode): boolean {
   return op.p4 === '=' || /^2!/.test(op.p4 ?? '')
 }
 
-/** Length of the longest pattern for LIKE and GLOB: written there or given, or else unknown, so as long as any value. */
+/** Length of the longest pattern for LIKE and GLOB: written there or given. Unknown: the length of the largest value. */
 function patternBytes(text: string, params: unknown[], valueBytes: number): number {
   const term = `((?:'[^']*')+|[?@:$]\\w*)`
   const written = [...text.matchAll(new RegExp(`\\b(?:like|glob)\\s*(${term}(?:\\s*\\|\\|\\s*${term})*)\\s*(?=$|[);,]|(?:and|or|escape|then|when|else|end|begin|returning|order|group|limit)\\b)`, 'g'))]

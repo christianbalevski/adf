@@ -6,6 +6,7 @@ import { readFileSync } from 'fs'
 import { basename } from 'path'
 import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
+import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 import { withoutSecretEnv } from '../../shared/utils/host-stream-bindings'
 import { writeOut } from '../../shared/utils/review-text'
 import { printable } from '../services/peer-text'
@@ -260,7 +261,7 @@ export async function runCli(argv = process.argv.slice(2), io: CliIo = defaultIo
       case 'loops':
         return await withAgent(args, io, async agent => printGet(io, options, `/agents/${enc(agent)}/loops`, formatLoops))
       case 'config':
-        return await withAgent(args, io, async agent => printGet(io, options, `/agents/${enc(agent)}/config`, formatJsonPretty))
+        return await withAgent(args, io, agent => showConfig(io, options, agent, args[1]))
       case 'providers':
         return await printGet(io, options, '/runtime/providers', formatProviders)
       case 'auth':
@@ -425,6 +426,31 @@ async function printGet(
   const data = await requestJson(io, options, path)
   io.stdout(options.json ? `${JSON.stringify(data, null, 2)}\n` : formatter(data))
   return 0
+}
+
+/** The config as JSON. `retry` saves it again, which applies the saved models again, and says what came of it. */
+async function showConfig(io: CliIo, options: CliOptions, agent: string, action?: string): Promise<number> {
+  if (action && action !== 'retry') {
+    io.stderr('Usage: adf config <agent> [retry]\n')
+    return 2
+  }
+  const path = `/agents/${enc(agent)}/config`
+  let data = await requestJson(io, options, path)
+  if (action && isRecord(data)) {
+    data = await requestJson(io, options, `${path}?baseRevision=${data.revision}`, { method: 'PUT', body: JSON.stringify(data.config), headers: { 'Content-Type': 'application/json' } })
+      .catch(err => { throw err instanceof DaemonRequestError && err.apiCode === 'stale_revision' ? new Error('Not saved: someone else changed the config just now. Try again.') : err })
+  }
+  const failed = action ? notInEffectLines(data, agent) : []
+  if (!action || options.json) io.stdout(formatJsonPretty(data))
+  else if (failed.length === 0) io.stdout('The saved models are in use.\n')
+  for (const line of failed) io.stderr(`${line}\n`)
+  return failed.length > 0 ? 1 : 0
+}
+
+function notInEffectLines(value: JsonValue, agent: string): string[] {
+  const fixes = { retry: ` Fix the provider, then: adf config ${agent} retry`, provider: ' Choose a provider again with /model in adf tui.' }
+  const states = isRecord(value) && Array.isArray(value.modelNotInEffect) ? value.modelNotInEffect as unknown as ModelNotInEffect[] : []
+  return states.map(({ text, fix }) => printable(text) + (fix ? fixes[fix] : ''))
 }
 
 /** Resolved per request: an auto-started daemon writes its token file on first start. */
@@ -1337,7 +1363,7 @@ function formatStatus(value: JsonValue): string {
     ['targetState', String(value.targetState ?? '')],
     ['loopCount', String(value.loopCount ?? '')],
     ['filePath', String(value.filePath ?? '')],
-  ])
+  ]) + notInEffectLines(value, String(value.handle ?? value.id ?? '')).map(line => `${line}\n`).join('')
 }
 
 function formatFiles(value: JsonValue): string {
@@ -1751,7 +1777,7 @@ Commands:
                                   Control the mesh HTTP server
   network tools|lan|runtimes     Show mesh tools, LAN addresses, or peers
   usage [agent]                  Show runtime or agent token usage
-  config <agent>                 Show agent config
+  config <agent> [retry]         Show agent config; retry: apply the saved model again
   files <agent>                  List agent files
   file <agent> <path>            Print one agent file
   inbox <agent>                  List inbox messages

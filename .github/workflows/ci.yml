@@ -77,10 +77,10 @@ jobs:
         run: python3 -B -m unittest discover -s scripts/firecracker
 
       # Includes lifecycle conformance, route coverage, and the ADF format
-      # contract. The dedicated parity job runs tests/parity under Electron.
+      # contract. The studio-daemon job runs tests/studio-daemon under Electron.
       - name: Test
         env:
-          PARITY_EXCLUDE: '1'
+          STUDIO_DAEMON_EXCLUDE: '1'
         run: npm test
 
       # Vitest excludes these node:test suites, which use the skill packages'
@@ -105,14 +105,14 @@ jobs:
           node node_modules/electron/install.js
           xvfb-run -a npm run bench:studio -- --no-sandbox
 
-  # Build on each target OS and compare the bundled daemon with the committed
-  # recordings. It runs under Electron-as-Node, as in packaged Studio, and
+  # Build on each target OS and drive Studio's main process against the bundled
+  # daemon. It runs under Electron-as-Node, as in packaged Studio, and
   # loads better-sqlite3 under Electron's Node runtime. The harness
   # uses a test keychain. The release workflow explains the Windows runner pin.
   # macOS also runs the full Node suite and packaged smoke test on this runner,
   # sharing the build and avoiding a second macOS runner allocation.
-  daemon-parity:
-    name: daemon-parity (${{ matrix.os == 'macos-15' && github.event_name == 'pull_request' && 'macos-15-intel' || matrix.os }})
+  studio-daemon:
+    name: studio-daemon (${{ matrix.os == 'macos-15' && github.event_name == 'pull_request' && 'macos-15-intel' || matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -153,7 +153,7 @@ jobs:
       - name: Node tests (macOS)
         if: runner.os == 'macOS'
         env:
-          PARITY_EXCLUDE: '1'
+          STUDIO_DAEMON_EXCLUDE: '1'
         run: |
           if [[ "$RUNNER_ARCH" == X64 ]]; then
             npm test -- --maxWorkers=1 --testTimeout=30000 --hookTimeout=30000
@@ -190,26 +190,26 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.electron-node.outcome == 'success' }}
         run: npx vitest run tests/unit/services/bundled-mcp-servers-smoke.test.ts --reporter=verbose
 
-      - name: Parity, daemon side required
+      - name: Studio on the built daemon
         if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.electron-node.outcome == 'success' }}
         shell: bash
         env:
-          PARITY_REQUIRE_DAEMON: '1'
+          STUDIO_DAEMON_REQUIRE_BUNDLE: '1'
           # Windows runners scan every file write in real time.
-          PARITY_SLICE_BOUND_MS: '600'
-          PARITY_DAEMON_LOG_DIR: ${{ runner.temp }}/parity-daemon-logs
-        run: ELECTRON_RUN_AS_NODE=1 "$ELECTRON" node_modules/vitest/vitest.mjs run tests/parity --reporter=verbose --testTimeout=240000 --hookTimeout=120000
+          STUDIO_DAEMON_SLICE_BOUND_MS: '600'
+          STUDIO_DAEMON_LOG_DIR: ${{ runner.temp }}/studio-daemon-logs
+        run: ELECTRON_RUN_AS_NODE=1 "$ELECTRON" node_modules/vitest/vitest.mjs run tests/studio-daemon --reporter=verbose --testTimeout=240000 --hookTimeout=120000
 
       - name: Daemon logs
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: parity-daemon-logs-${{ matrix.os }}
-          path: ${{ runner.temp }}/parity-daemon-logs
+          name: studio-daemon-logs-${{ matrix.os }}
+          path: ${{ runner.temp }}/studio-daemon-logs
           if-no-files-found: ignore
 
       # The packaged app exercises macOS window recreation, login-shell PATH,
-      # and clean quit. Package last so the parity suite uses the npm install.
+      # and clean quit. Package last so the studio-daemon suite uses the npm install.
       - name: Package the app (unsigned macOS)
         id: package
         if: ${{ !cancelled() && runner.os == 'macOS' && steps.build.outcome == 'success' }}

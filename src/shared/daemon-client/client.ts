@@ -22,6 +22,7 @@ import {
   type AdfEventDispatch,
   type AgentConfig,
   type AgentConfigResult,
+  type AgentConfigSaved,
   type AgentRef,
   type AgentRuntimeDiagnostics,
   type AgentStatus,
@@ -735,8 +736,15 @@ export class DaemonClient {
     return this.get(`/agents/${enc(agentId)}/config`)
   }
 
-  putConfig(agentId: string, config: AgentConfig): Promise<AgentConfigResult & { success: true }> {
-    return this.put(`/agents/${enc(agentId)}/config`, config)
+  /** `422 saved_not_in_effect` is a save too: it answers with `modelNotInEffect`. */
+  async putConfig(agentId: string, config: AgentConfig, baseRevision?: number): Promise<AgentConfigSaved> {
+    try {
+      return await this.put(`/agents/${enc(agentId)}/config`, config, { baseRevision })
+    } catch (err) {
+      const body = err instanceof DaemonError ? err.body as Partial<AgentConfigSaved> & { code?: unknown } | null : null
+      if (body?.code !== 'saved_not_in_effect') throw err
+      return { agentId, success: true, config, revision: body.revision, modelNotInEffect: body.modelNotInEffect }
+    }
   }
 
   document(agentId: string): Promise<ContentResult> {

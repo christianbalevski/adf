@@ -16,7 +16,8 @@ import { setAgentsFilter, startStopped, stoppedAction, stoppedGlyph, useAgentsFi
 import { IDENTITY_BANNER_KEY } from '../../identity/model'
 import { authNeedOf, authNeedText } from '../../auth/model'
 import { shallowEqual, useTuiSelector } from '../../state/store'
-import type { SubscriptionProvider } from '../../api/types'
+import { MAIN_LOOP, type SubscriptionProvider } from '../../api/types'
+import { modelInUse } from '../../state/model'
 import { IdentityBanner, IdentityOnboarding, bannerKeyOf, identityKey, needsAttention, openNewAgent } from '../../identity/Onboarding'
 import { Table, type TableColumn } from '../../ui/Table'
 import { Spinner } from '../../ui/Spinner'
@@ -307,7 +308,7 @@ function agentColumnsFor(width: number, theme: Theme, data: FleetData, lastActiv
 }
 
 function modelOf(a: AgentEntry): string {
-  const model = a.config?.model
+  const model = modelInUse(a, MAIN_LOOP)
   if (model?.model_id) return model.provider ? `${model.provider}/${model.model_id}` : model.model_id
   return a.lastModel ?? '—'
 }

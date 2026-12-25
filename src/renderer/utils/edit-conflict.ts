@@ -1,6 +1,8 @@
 import { useEditorTabsStore, type TabConflict } from '../stores/editor-tabs.store'
 import { useAgentStore } from '../stores/agent.store'
 import { describeWriter, type ResourceConflict, type ResourceWriter } from '../../shared/types/resource-revision.types'
+import { agentNameOf, reportFailure } from '../stores/failure-notices.store'
+import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 import { openApi } from './runtime-api'
 import { unsavedDrafts } from '../hooks/useDraft'
 import { agentIsSettled, captureAgentView, isCurrentAgentView } from './agent-view'
@@ -17,7 +19,7 @@ import { agentIsSettled, captureAgentView, isCurrentAgentView } from './agent-vi
  */
 
 /** What setDocument / writeInternalFile / setAgentConfig answer (preload). */
-export type SaveAnswer = { success?: boolean; error?: string; revision?: number; conflict?: ResourceConflict } | null | undefined
+export type SaveAnswer = { success?: boolean; error?: string; revision?: number; modelNotInEffect?: ModelNotInEffect[]; conflict?: ResourceConflict } | null | undefined
 
 /** What a save is based on: the revision and text of the file when the edit began. */
 export interface SaveBase {
@@ -198,10 +200,12 @@ export async function changeAgentConfig<C extends object>(change: (config: C) =>
       continue
     }
     if (saved && saved.success === false) return null
+    const known = useAgentStore.getState().modelNotInEffect?.map((state) => state.text) ?? []
+    for (const { text } of saved?.modelNotInEffect ?? []) if (!known.includes(text)) reportFailure(agentNameOf(view.filePath ?? 'Settings'), text)
     if (!isCurrentAgentView(view)) return updated
     const store = useAgentStore.getState()
     store.setConfig(updated as never)
-    if (saved?.revision !== undefined) store.setConfigRevision(saved.revision)
+    store.applyConfigAnswer(saved)
     return updated
   }
   return null

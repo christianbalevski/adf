@@ -140,7 +140,7 @@ describe('save status', () => {
 
   it('takes the reason from the refusal or the error', () => {
     expect(saveFailureReason({ success: false, error: 'No workspace open' })).toBe('No workspace open')
-    expect(saveFailureReason(new Error('IPC timed out'))).toBe('IPC timed out')
+    expect(saveFailureReason('IPC timed out')).toBe('IPC timed out')
     expect(saveFailureReason({ success: false })).toBe('The save was refused')
   })
 })

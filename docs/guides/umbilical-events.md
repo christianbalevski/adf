@@ -190,8 +190,7 @@ were held by the locked-credentials stub are restarted, and
 connected without them (restart the agent to reconnect those).
 
 `agent.loaded` / `agent.unloaded` come from the shared lifecycle resource in
-`src/main/runtime/umbilical-lifecycle.ts`, so the daemon, Studio background,
-and Studio foreground all announce agents identically. `agent.loaded` fires
+`src/main/runtime/umbilical-lifecycle.ts`. `agent.loaded` fires
 *after* the agent's umbilical taps register, so a tap sees its own agent's
 load event; `agent.unloaded` fires *before* the per-agent bus is destroyed.
 

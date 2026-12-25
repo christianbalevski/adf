@@ -105,7 +105,7 @@ describe('removing the selected provider deletes its stored key', () => {
       await runtime.unloadAgent(ref.id, { mode: 'immediate' })
       const after = reopen(filePath)
       expect(res.statusCode).toBeGreaterThanOrEqual(400)
-      expect(res.json().error).toMatch(/Provider "acme" not found/)
+      expect(res.json().error).toMatch(/the provider does not exist\. Requests still go to m \(acme\)\./)
       expect(after.providers).toEqual(['acme-2', 'other'])
       expect(after.keys).toEqual(['provider:acme-2:apiKey', 'provider:other:apiKey'])
     })

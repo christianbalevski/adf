@@ -22,7 +22,7 @@ import type { AdfApi } from '../../../src/preload/api'
  * files, the real batch decoder and writeFilesAtomic, the real indexer. The
  * stand-in backend answers each runtime the way Studio main does: it writes
  * to ITS foreground file, and DOC_WRITE_INTERNAL_FILES compares the named
- * file with it in the same turn. The parity scenario tests/parity/file-batch
+ * file with it in the same turn. The scenario in tests/studio-daemon/file-batch
  * records the same flow on the real daemon.
  */
 

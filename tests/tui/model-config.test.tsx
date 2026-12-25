@@ -3,7 +3,7 @@
 // line (host access, status line, schedule without timer ids, priorities).
 
 import React from 'react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { App } from '../../src/main/tui/app/App'
 import { createTheme } from '../../src/main/tui/app/theme'
 import { DaemonClient } from '../../src/main/tui/api/client'
@@ -26,6 +26,7 @@ beforeEach(async () => {
 })
 
 afterEach(async () => {
+  vi.restoreAllMocks()
   ui?.unmount()
   ui = null
   store.stop()
@@ -79,6 +80,26 @@ describe('/model', () => {
     // Only the model moved: the rest of the config (serving) is intact.
     expect(mock.agents.get(AGENT_1_ID)!.serving?.public?.enabled).toBe(true)
     await tui.waitFor(f => f.split('\n').at(-1)!.includes('mock-large'))
+  })
+
+  it('a saved model that is not in effect: said instead of that it runs, in Inspect › Config too; the status bar keeps the old model', async () => {
+    const modelNotInEffect = [{ loop: 'main', text: 'The saved model mock-large (Mock) is not in use: no key. Requests still go to mock-model (Mock).', fix: 'retry' as const, inUse: { provider: 'mock', model_id: 'mock-model' } }]
+    const read = DaemonClient.prototype.config
+    vi.spyOn(DaemonClient.prototype, 'config').mockImplementation(async function (this: DaemonClient, id) { return { ...await read.call(this, id), modelNotInEffect } })
+    const tui = await mount()
+    await slash(tui, '/model mock/mock-large')
+    // Wider than the screen: the notification wraps, so the way out is there too.
+    let frame = await tui.waitFor(f => f.includes('is not in use: no key.') && f.includes('/model retry.'))
+    expect(frame).not.toContain('now runs')
+    expect(frame.split('\n').at(-1)).toContain('mock-model')
+    for (const toast of store.getState().toasts) store.actions.dismissToast(toast.id)
+    await slash(tui, '/model')
+    // The picker, too, names the model in use as the current one.
+    await tui.waitFor(f => f.includes('now mock/mock-model · pick a provider') && f.includes('is not in use: no key.'))
+    await tui.press(KEY.esc)
+    await slash(tui, '/config')
+    frame = await tui.waitFor(f => f.includes('e edit in $EDITOR') && f.includes(modelNotInEffect[0].text.slice(0, 60)))
+    expect(frame.split('\n').map(line => line.split('│')[1] ?? '').join(' ').replace(/\s+/g, ' ')).toContain(`${modelNotInEffect[0].text} Fix the provider with /provider, then /model retry.`)
   })
 
   it('no argument opens the picker: provider (access shown, current marked), then model with type-to-filter', async () => {

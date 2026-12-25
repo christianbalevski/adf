@@ -135,7 +135,7 @@ export interface OAuthRelayDeps {
   bindHost?: string
   /** Tests: host-name resolution for the page check. */
   resolve?: HostResolver
-  /** Tests (parity harness): a page exempt from the public-address rule (https and the rest still apply). */
+  /** Tests (studio-daemon suite): a page exempt from the public-address rule (https and the rest still apply). */
   allowPage?: (url: URL) => boolean
   timeoutMs?: number
   now?: () => number

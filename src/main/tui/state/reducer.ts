@@ -2,6 +2,7 @@
 // store.tsx; this file only turns actions into the next state.
 
 import type { ConnectionInfo } from '../api/sse'
+import type { ModelNotInEffect } from '../../../shared/utils/model-not-in-effect'
 import {
   MAIN_LOOP,
   type AgentConfig,
@@ -57,7 +58,7 @@ export type TuiAction =
   | { type: 'agents/loaded'; agents: AgentSummary[]; initialSelection?: { agentId: string; loop?: string } }
   /** `keepState`: an event changed main's executor state after this status was asked for; the event's state stands. */
   | { type: 'agent/status'; agentId: string; status: AgentStatus; keepState?: boolean }
-  | { type: 'agent/config'; agentId: string; config: AgentConfig }
+  | { type: 'agent/config'; agentId: string; config: AgentConfig; modelNotInEffect?: ModelNotInEffect[] }
   | { type: 'agent/error'; agentId: string; error: string | undefined }
   | { type: 'agent/removed'; agentId: string }
   | { type: 'loops/loaded'; agentId: string; loops: LoopInfo[] }
@@ -230,11 +231,12 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
       return patchAgent(state, action.agentId, agent => ({
         ...agent,
         status: action.status,
+        modelNotInEffect: action.status.modelNotInEffect,
         executorState: action.keepState ? agent.executorState : action.status.runtimeState as ExecutorState,
         error: undefined,
       }))
     case 'agent/config':
-      return patchAgent(state, action.agentId, agent => ({ ...agent, config: action.config }))
+      return patchAgent(state, action.agentId, agent => ({ ...agent, config: action.config, modelNotInEffect: action.modelNotInEffect }))
     case 'agent/error':
       return patchAgent(state, action.agentId, agent => ({ ...agent, error: action.error }))
     case 'agent/removed': {
@@ -295,7 +297,7 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
       return { ...state, overlays }
     }
     case 'toast/add':
-      return { ...state, toasts: [...state.toasts.slice(-4), action.toast] }
+      return { ...state, toasts: [...state.toasts.filter(t => t.text !== action.toast.text).slice(-4), action.toast] }
     case 'toast/dismiss':
       return { ...state, toasts: state.toasts.filter(t => t.id !== action.id) }
     case 'transcript/loading':
