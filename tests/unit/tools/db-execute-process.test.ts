@@ -58,7 +58,7 @@ const leftovers = () => readdirSync(copies())
 const request = (path: string, sql: string, writes: string[], more: Partial<DbTrialRequest> = {}): DbTrialRequest => ({
   path, dir, sql, params: undefined, writes, target: writes[0], usesVirtualTable: false, schemaVersion: 0, encoding: 'UTF-8', pageSize: 4096,
   counters: [0n, 0n], vecPath: vecExtensionPath(), maxCopyBytes: 1e9, maxGrowthBytes: 1e8, maxMemoryBytes: 1e9, memoryNote: memoryNote(dir),
-  repeatWithinMs: NEVER_REPEAT, ...more,
+  repeatWithinMs: NEVER_REPEAT, wantPages: false, ...more,
 })
 
 beforeEach(() => {
@@ -624,6 +624,27 @@ describe('db_execute on a copy, while something else happens', () => {
     const timer = setInterval(() => statement.run(), 2)
     return { attempts: vi.spyOn(w.getDatabase(), 'executeElsewhere'), stop: () => { clearInterval(timer); other.close() } }
   }
+
+  it('is not disturbed by writes to other tables, whoever makes them', async () => {
+    const w = create('agent-1')
+    w.executeSQL('CREATE TABLE local_a (id INTEGER PRIMARY KEY AUTOINCREMENT, n)')
+    w.executeSQL('INSERT INTO local_a (n) VALUES (1), (2)')
+    w.executeSQL('CREATE TABLE local_other (id INTEGER PRIMARY KEY AUTOINCREMENT, n)')
+    slow(w)
+    const { attempts, stop } = busy(w, "INSERT INTO adf_meta (key, value) VALUES ('beat', '1') ON CONFLICT (key) DO UPDATE SET value = value + 1")
+    const mine = setInterval(() => w.executeSQL('INSERT INTO local_other (n) VALUES (1)'), 20)
+    try {
+      for (const sql of ['UPDATE local_a SET n = n + 1', 'INSERT INTO local_a (n) SELECT n FROM local_a', 'DELETE FROM local_a WHERE n = 3']) {
+        attempts.mockClear()
+        expect((await execute(w, sql)).isError, sql).toBe(false)
+        expect(attempts.mock.calls.length, sql).toBeLessThanOrEqual(2)
+      }
+    } finally {
+      clearInterval(mine)
+      stop()
+    }
+    expect(w.querySQL('SELECT id, n FROM local_a')).toEqual([{ id: 1, n: 2 }, { id: 3, n: 2 }])
+  }, 30_000)
 
   it('runs in place when its tables change all the time', async () => {
     const w = create('agent-1')

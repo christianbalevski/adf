@@ -207,7 +207,7 @@ export class DbExecuteTool implements Tool {
       const schemaVersion = workspace.schemaVersion()
       const access = check()
       if ('denied' in access) return access.denied
-      const write = await workspace.executeElsewhere(sql, params, access.analysis, schemaVersion, () => !('denied' in check()), {
+      const write = await workspace.executeElsewhere(sql, params, access.analysis, schemaVersion, () => !('denied' in check()), attempt, {
         timeoutMs: liveExecutionTimeout(workspace)(),
         signal,
       })

@@ -116,14 +116,14 @@ function attempt(job: DbTrialRequest, kind: 'none' | 'alone' | 'all', send: (mes
     })
     const counters = s.prepare('SELECT changes(), last_insert_rowid()').safeIntegers().raw().get() as bigint[]
     const written = (total.get() as number) - totalBefore
-    if (full || (error !== null && written === 0)) return { status: 'ran', result: { file: s.name, steps: [], changes, counters, error } }
+    if (full || (error !== null && written === 0)) return { status: 'ran', result: { file: s.name, steps: [], changes, counters, error, pages: null } }
     if (ms < job.repeatWithinMs + written / 1000) return { status: 'ran', result: null }
     s.pragma(`max_page_count = ${maxPages}`)
     if (kind === 'all') attach()
     return { status: 'ran', result: s.transaction((): DbTrialResult => {
       const steps = collect(s, job, before)
       storeCounters(s, counters)
-      return { file: s.name, steps, changes, counters, error }
+      return { file: s.name, steps, changes, counters, error, pages: pagesOf(s, job, copied) }
     })() }
   } catch (err) {
     if ((err as { code?: string }).code !== 'SQLITE_FULL') throw err
@@ -225,7 +225,7 @@ function withoutWrites(s: Db, job: DbTrialRequest, timed: (run: () => void) => n
   const counters = [BigInt(changes), job.counters[1]]
   storeCounters(s, counters)
   const steps = changes > 0 ? [deleteOld(quote(name), key, 0)] : []
-  return { status: 'ran', result: { file: s.name, steps, changes, counters, error: null } }
+  return { status: 'ran', result: { file: s.name, steps, changes, counters, error: null, pages: pagesOf(s, job, mine) } }
 }
 
 /** Build the copy, and return what is in it. 'retry' when the schema is no longer the one the statement was checked against. */
@@ -323,6 +323,17 @@ function collect(s: Db, job: DbTrialRequest, before: SchemaRow[]): string[] {
       `INSERT INTO main.sqlite_sequence (name, seq) SELECT name, seq FROM trial.sqlite_sequence WHERE name IN (${names})`)
   }
   return steps
+}
+
+/**
+ * The pages of these tables in the agent's file, when asked for: whoever writes
+ * to a table writes at least one of them. sqlite_sequence is not among them, as
+ * every AUTOINCREMENT table shares it and only changes it with its own rows.
+ */
+function pagesOf(s: Db, job: DbTrialRequest, rows: SchemaRow[]): number[] | null {
+  if (!job.wantPages) return null
+  const pages = s.prepare("SELECT pageno FROM dbstat('src') WHERE name = ?").pluck()
+  return rows.filter((row) => row.rootpage > 0).flatMap((row) => pages.all(row.name) as number[])
 }
 
 const FILL = 'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT NULL FROM n LIMIT ?'

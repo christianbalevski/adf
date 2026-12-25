@@ -58,6 +58,8 @@ export interface DbTrialRequest {
   memoryNote: string
   /** A statement that took no longer than this runs again in place. */
   repeatWithinMs: number
+  /** Return the pages of its tables too. */
+  wantPages: boolean
 }
 
 export interface DbTrialResult {
@@ -70,6 +72,8 @@ export interface DbTrialResult {
   counters: bigint[]
   /** Set when it failed: it can still have changed rows (OR FAIL). */
   error: string | null
+  /** Numbers of the pages its tables have in the agent's file, if asked for. */
+  pages: number[] | null
 }
 
 /** `ran`: to completion, or to an error of its own (result.error). Without a result: quick enough to run in place. */

@@ -2863,9 +2863,9 @@ export class AdfWorkspace {
   /** Off the event loop, for a statement that may be slow: see AdfDatabase.executeElsewhere. */
   async executeElsewhere(
     sql: string, params: unknown[] | undefined, analysis: StatementAnalysis, schemaVersion: number,
-    confirm: () => boolean, opts?: DbReadOptions,
+    confirm: () => boolean, attempt: number, opts?: DbReadOptions,
   ): Promise<DbWriteOutcome> {
-    const outcome = await this.db.executeElsewhere(sql, params, analysis, schemaVersion, confirm, opts)
+    const outcome = await this.db.executeElsewhere(sql, params, analysis, schemaVersion, confirm, attempt, opts)
     if (outcome.status === 'ok') this.emitDataChange('tables')
     return outcome
   }

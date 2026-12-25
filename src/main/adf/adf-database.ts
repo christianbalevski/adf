@@ -31,6 +31,7 @@ import { dbReadInFlight, readElsewhere, stopDbReaders, tryElsewhere, type DbRead
 import { previewRows } from './db-preview'
 import { createTrialDir, MAX_GROWTH_BYTES, MAX_MEMORY_BYTES, maxCopyBytes, memoryNote, REPEAT_WITHIN_MS, removeTrialDir, type DbTrialResult } from './db-trial'
 import { estimateMs, type Opcode, type TableSize } from './statement-cost'
+import { WalMark } from './wal-mark'
 import type {
   AdfProviderConfig,
   AgentConfig,
@@ -5392,19 +5393,22 @@ export class AdfDatabase {
    * on a copy of its tables, and only the changed rows are written here (see
    * db-trial.ts). The caller has checked `sql` against `schemaVersion`, with
    * `analysis` as the result, and that canReadElsewhere(). `confirm` is asked
-   * again right before the rows go in. 'retry': check and start over.
+   * again right before the rows go in. 'retry': check and start over, with
+   * the next `attempt`.
    */
   async executeElsewhere(
     sql: string, params: unknown[] | undefined, analysis: StatementAnalysis, schemaVersion: number,
-    confirm: () => boolean, opts: DbReadOptions = {},
+    confirm: () => boolean, attempt: number, opts: DbReadOptions = {},
   ): Promise<DbWriteOutcome> {
     if (readsSchema(sql, analysis)) {
       return { status: 'error', message: 'this statement may be slow, and reads the schema (sqlite_master, dbstat or a pragma) as well. First put what it needs from there into a local_* table, with a statement of its own.' }
     }
-    const seen = { dataVersion: this.dataVersion(), localWrites: this.localWrites }
+    // The tables changed during the first attempt, or something else in the file did: from now on, look which.
+    const busy = attempt > 0
+    const seen = { dataVersion: this.dataVersion(), localWrites: this.localWrites, wal: busy ? WalMark.take(this.db, this.filePath) : null }
     const allowed = (): boolean => !this.closed && this.schemaVersion() === schemaVersion && confirm()
-    const unchanged = (): boolean => !this.closed && this.schemaVersion() === schemaVersion
-      && this.dataVersion() === seen.dataVersion && this.localWrites === seen.localWrites
+    const unchanged = (pages: number[] | null): boolean => !this.closed && this.schemaVersion() === schemaVersion
+      && ((this.dataVersion() === seen.dataVersion && this.localWrites === seen.localWrites) || (pages !== null && seen.wal?.wrote(pages) === false))
     const target = analysis.program.find((op) => op.opcode === 'OpenWrite' && !(op.p5 & OPFLAG_P2ISREG))
     const request = {
       path: this.filePath, sql, params, writes: [...analysis.writes], usesVirtualTable: analysis.usesVirtualTable, schemaVersion,
@@ -5414,7 +5418,7 @@ export class AdfDatabase {
       pageSize: this.db.pragma('page_size', { simple: true }) as number,
       counters: this.db.prepare('SELECT changes(), last_insert_rowid()').safeIntegers().raw().get() as bigint[],
       vecPath: vecExtensionPath(), maxGrowthBytes: MAX_GROWTH_BYTES, maxMemoryBytes: MAX_MEMORY_BYTES,
-      repeatWithinMs: REPEAT_WITHIN_MS,
+      repeatWithinMs: REPEAT_WITHIN_MS, wantPages: busy,
     }
     const dir = await createTrialDir()
     try {
@@ -5427,10 +5431,10 @@ export class AdfDatabase {
         if (opts.signal?.aborted) return { status: 'error', message: 'the statement was stopped' }
         if (!allowed()) return { status: 'retry' }
         if (trial.result === null) return { status: 'ok', changes: this.executeSQL(sql, params).changes }
-        const { error, changes } = trial.result
+        const { pages, error, changes } = trial.result
         // Also when it failed: that may have been about data which is gone.
-        if (!unchanged()) return { status: 'retry' }
-        const applied = this.applyTrial(trial.result, unchanged)
+        if (!unchanged(pages)) return { status: 'retry' }
+        const applied = this.applyTrial(trial.result, () => unchanged(pages))
         if (applied === 'busy' && Date.now() < deadline) continue
         if (applied === 'busy') return { status: 'error', message: 'SqliteError: database is locked' }
         if (applied === 'stale') return { status: 'retry' }
