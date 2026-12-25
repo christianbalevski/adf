@@ -1583,6 +1583,13 @@ export class RuntimeService extends EventEmitter {
     if (error) throw new RuntimeLoopError(error, 400, 'media_unsupported')
   }
 
+  /** Refuse work for a loop that does not exist (404) or does not run (409), with the reason. */
+  assertLoopRuns(agentId: string, loop: string): void {
+    const managed = this.requireAgent(agentId)
+    const { loopPool } = managed.agent
+    if (loopPool.notRunning(this.requireLoopName(managed, loop))) throw new RuntimeLoopError(loopPool.notRunningText(loop), 409)
+  }
+
   async sendChat(agentId: string, text: string, loop = 'main', opts: { turnId?: string; content?: ContentBlock[]; echoOrigin?: string } = {}): Promise<void> {
     const contentJson: ContentBlock[] = opts.content && opts.content.length > 0 ? opts.content : [{ type: 'text', text }]
     const dispatch = createDispatch(
@@ -1756,7 +1763,7 @@ export class RuntimeService extends EventEmitter {
       return
     }
     const runtime = managed.agent.loopPool.getRuntime(loopName)
-    if (!runtime) throw new RuntimeLoopError(`Loop "${loopName}" has no running executor (it is disabled or stopping).`, 409)
+    if (!runtime) throw new RuntimeLoopError(managed.agent.loopPool.notRunningText(loopName), 409)
     runtime.executor.abort()
   }
 
@@ -3296,7 +3303,7 @@ export class RuntimeService extends EventEmitter {
     if (loop !== undefined) {
       const loopName = this.requireLoopName(managed, loop)
       targets = executors.filter(entry => entry.loop === loopName)
-      if (targets.length === 0) throw new RuntimeLoopError(`Loop "${loopName}" has no running executor (it is disabled or stopping).`, 409)
+      if (targets.length === 0) throw new RuntimeLoopError(managed.agent.loopPool.notRunningText(loopName), 409)
     }
     let approved = 0
     let skippedProtection = 0
@@ -3414,7 +3421,7 @@ export class RuntimeService extends EventEmitter {
     const managed = this.requireAgent(agentId)
     const loopName = this.requireLoopName(managed, loop)
     const executor = loopName === MAIN_LOOP ? managed.agent.executor : managed.agent.loopPool.getRuntime(loopName)?.executor
-    if (!executor) throw new RuntimeLoopError(`Loop "${loopName}" has no running executor (it is disabled or stopping).`, 409)
+    if (!executor) throw new RuntimeLoopError(managed.agent.loopPool.notRunningText(loopName), 409)
     const result = await executor.compactNow(`manual: owner /compact${loopName === MAIN_LOOP ? '' : ` (${loopName})`}`)
     if (!result.success) {
       const error = result.error ?? 'Compaction failed.'

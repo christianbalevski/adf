@@ -346,7 +346,7 @@ describe('LoopPool — sendToLoop (RT-F6 delivery)', () => {
   it('appends for a disabled loop but never wakes it, and says which it was', async () => {
     await pool.updateLoop('reflector', { enabled: false })
     const result = await pool.sendToLoop('main', 'reflector', 'still listening?', true)
-    expect(result).toEqual({ delivered: true, woke: false, reason: 'loop disabled' })
+    expect(result).toEqual({ delivered: true, woke: false, reason: 'loop "reflector" is disabled' })
     expect(ws.forLoop('reflector').getLoop()).toHaveLength(1)
   })
 
@@ -910,12 +910,12 @@ describe('LoopPool — A8 disabled-loop dead-drop cap', () => {
 
     // Under the cap: accepted and appended (surfaces if the loop is re-enabled).
     const ok = await pool.sendToLoop('main', 'reflector', 'one more', false)
-    expect(ok).toMatchObject({ delivered: true, woke: false, reason: 'loop disabled' })
+    expect(ok).toMatchObject({ delivered: true, woke: false, reason: 'loop "reflector" is disabled' })
     expect(target.getLoop()).toHaveLength(100)
 
     // At the cap: refused, and crucially the row is NOT appended.
     await expect(pool.sendToLoop('main', 'reflector', 'over the line', false))
-      .rejects.toThrow(/disabled and its buffer is full/i)
+      .rejects.toThrow(/is disabled\. .*buffer is full/)
     expect(target.getLoop()).toHaveLength(100)
   })
 })

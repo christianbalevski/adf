@@ -677,7 +677,7 @@ Delivery is exactly-once: the kick never re-inlines the content, so the model re
 
 **Cost note:** `wake: true` into a busy target can cost one extra model turn. Leave `wake` off for anything that does not have to be acted on promptly.
 
-A message to a **disabled** loop is delivered (the row lands) but never read, because a disabled loop does not run; the tool says so in its result.
+A message to a **disabled** loop is delivered (the row lands) but never read, because a disabled loop does not run; the tool says so in its result. The same goes for a loop that could not start, for example because its own model's provider does not exist. A message to a loop that is being deleted is refused.
 
 ### loop_list
 

@@ -252,7 +252,7 @@ describe('LoopPool — updateLoop against a running turn', () => {
     expect(pool.dispatchToLoop('reflector', chatDispatch('e2'))).toMatchObject({ ok: false })
     // Still a real, addressable loop: appends land, wakes do not.
     expect(await pool.sendToLoop('main', 'reflector', 'later', true))
-      .toEqual({ delivered: true, woke: false, reason: 'loop disabled' })
+      .toEqual({ delivered: true, woke: false, reason: 'loop "reflector" is disabled' })
 
     await running
     await settle()
@@ -383,6 +383,131 @@ describe('LoopPool — deleteLoop under concurrency', () => {
     expect(rebuilt).toBeDefined()
     expect(rebuilt).not.toBe(runtime)
     expect(pool.dispatchToLoop('reflector', chatDispatch('e2'))).toMatchObject({ ok: true })
+  })
+})
+
+// ===========================================================================
+// A loop that takes no work: stopping, removed, disabled or not started
+// ===========================================================================
+
+describe('LoopPool — a loop that takes no work', () => {
+  const texts = (name = 'reflector') => JSON.stringify(ws.forLoop(name).getLoop())
+  /** Save the config with these loops, as Studio or sys_update_config does. */
+  const saveLoops = (...loops: LoopConfig[]) => (pool as unknown as { deps: { saveConfig: (c: AgentConfig) => void } })
+    .deps.saveConfig({ ...ws.getAgentConfig(), loops })
+
+  /** Hold every stream clear until the returned function runs. */
+  function holdArchive(): () => void {
+    let release: () => void = () => {}
+    const held = new Promise<void>(resolve => { release = resolve })
+    const clearLoop = AdfWorkspace.prototype.clearLoop
+    vi.spyOn(AdfWorkspace.prototype, 'clearLoop').mockImplementation(async function (this: AdfWorkspace, opts) {
+      await held
+      return clearLoop.call(this, opts)
+    })
+    return release
+  }
+
+  /** Start a turn on `reflector` that ends only when the returned function runs, whatever aborts it. */
+  function holdTurn(): () => void {
+    const runtime = pool.getRuntime('reflector')!
+    let release: () => void = () => {}
+    vi.spyOn(runtime.executor, 'executeTurn').mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve }))
+    vi.spyOn(runtime.executor, 'abort').mockImplementation(() => {})
+    void runtime.dispatch(chatDispatch('held'))
+    return () => release()
+  }
+
+  it.each([true, false])('refuses a message to a loop that is being deleted (enabled: %s)', async (enabled) => {
+    await pool.createLoop(loop({ enabled }))
+    const release = holdArchive()
+    const deleting = pool.deleteLoop('reflector')
+
+    await expect(pool.sendToLoop('main', 'reflector', 'lost', true)).rejects.toThrow('Loop "reflector" is being deleted.')
+    await expect(pool.updateLoop('reflector', { goal: 'Other.' })).rejects.toThrow('Loop "reflector" is being deleted.')
+    release()
+    expect((await deleting).archivedEntries).toBe(0)
+  })
+
+  it('refuses a message to a loop removed and added again while its old stream is archived', async () => {
+    await pool.createLoop(loop())
+    const release = holdArchive()
+    saveLoops()
+    saveLoops(loop())
+
+    await expect(pool.sendToLoop('main', 'reflector', 'lost', true)).rejects.toThrow('Loop "reflector" is being removed. Try again in a moment.')
+    release()
+    await waitFor(() => !!pool.getRuntime('reflector'))
+    vi.spyOn(pool.getRuntime('reflector')!.executor, 'executeTurn').mockResolvedValue()
+    expect(await pool.sendToLoop('main', 'reflector', 'kept', true)).toEqual({ delivered: true, woke: true })
+  })
+
+  it('keeps a message to a loop that is being disabled', async () => {
+    await pool.createLoop(loop())
+    const release = holdTurn()
+    await pool.updateLoop('reflector', { enabled: false })
+    expect(await pool.sendToLoop('main', 'reflector', 'first', true))
+      .toEqual({ delivered: true, woke: false, reason: 'loop "reflector" is disabled' })
+    await pool.updateLoop('reflector', { enabled: true })
+    expect(await pool.sendToLoop('main', 'reflector', 'second', true))
+      .toEqual({ delivered: true, woke: false, reason: 'loop "reflector" is being disabled' })
+    expect(pool.notRunningText('reflector')).toBe('Loop "reflector" is being disabled. It starts again in a moment.')
+    release()
+    await waitFor(() => !pool.notRunning('reflector'))
+    expect(texts()).toMatch(/first.*second/)
+  })
+
+  it.each([true, false])('refuses to create a loop while the one of that name is being removed (enabled: %s)', async (enabled) => {
+    await pool.createLoop(loop({ enabled }))
+    ws.forLoop('reflector').appendToLoop('user', [{ type: 'text', text: 'old' }])
+    const release = holdArchive()
+    saveLoops()
+
+    await expect(pool.createLoop(loop())).rejects.toThrow('The old loop "reflector" is still being removed. Try again in a moment.')
+    release()
+    await waitFor(() => !texts().includes('old'))
+    await settle()
+    await pool.createLoop(loop())
+    vi.spyOn(pool.getRuntime('reflector')!.executor, 'executeTurn').mockResolvedValue()
+    expect(await pool.sendToLoop('main', 'reflector', 'kickoff', true)).toEqual({ delivered: true, woke: true })
+    await settle()
+    expect(texts()).toContain('kickoff')
+  })
+
+  it('a delete waits for the turn that a disable is still stopping', async () => {
+    await pool.createLoop(loop())
+    const release = holdTurn()
+    await pool.updateLoop('reflector', { enabled: false })
+    let deleted = false
+    const deleting = pool.deleteLoop('reflector').then(result => { deleted = true; return result })
+    await new Promise(resolve => setTimeout(resolve, 200))
+    expect(deleted).toBe(false)
+    await expect(pool.sendToLoop('main', 'reflector', 'lost', true)).rejects.toThrow(/being deleted/)
+
+    ws.forLoop('reflector').appendToLoop('assistant', [{ type: 'text', text: 'last words' }])
+    release()
+    expect(await deleting).toEqual({ archivedEntries: 1, interruptedTurn: true })
+    await pool.createLoop(loop())
+    expect(pool.notRunning('reflector')).toBeUndefined()
+  })
+
+  it('names the cause: disabled, its model, or a failed start', async () => {
+    await pool.createLoop(loop({ enabled: false }))
+    expect(pool.notRunningText('reflector')).toBe('Loop "reflector" is disabled. It has to be enabled first.')
+    await pool.createLoop(loop({ name: 'critic', model: { provider: 'openai', model_id: 'gpt' } as never }))
+    const byModel = pool.notRunningText('critic')
+    expect(byModel).toMatch(/^The saved model gpt .*of loop critic is not in use: .* The loop does not run\. /)
+    expect(byModel).not.toContain('disabled')
+    expect(pool.dispatchToLoop('critic', chatDispatch('e1'))).toMatchObject({ ok: false, reason: expect.stringContaining('The loop does not run') })
+    expect(await pool.sendToLoop('main', 'critic', 'hi', false)).toMatchObject({ delivered: true, reason: expect.stringContaining('The loop does not run') })
+    for (let i = 0; i < 100; i++) ws.forLoop('critic').appendToLoop('user', [{ type: 'text', text: 'x' }])
+    const full = await pool.sendToLoop('main', 'critic', 'hi', false).then(() => '', (e: Error) => e.message)
+    expect(full).toMatch(/buffer is full/)
+    expect(full).not.toMatch(/disabled|Re-enable/)
+
+    vi.spyOn(ToolRegistry.prototype, 'getAll').mockImplementation(() => { throw new Error('boom') })
+    await pool.createLoop(loop({ name: 'broken' }))
+    expect(pool.notRunningText('broken')).toBe('Loop "broken" could not start (the agent\'s log says why). Restart the agent to try again.')
   })
 })
 

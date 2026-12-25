@@ -364,12 +364,18 @@ describe('daemon: a loop with its own model that cannot be built', () => {
 
   it('with another provider that does not exist, the loop does not start and is said to be so until it does or is removed', async () => {
     const model = { provider: 'custom:gone', model_id: 'loop-model' }
-    const { runtime, ref } = await daemon(c => { c.loops = [innerLoop({ model })] })
+    const { runtime, ref, server } = await daemon(c => { c.loops = [innerLoop({ model })] })
     const said = () => runtime.getAgentConfig(ref.id).modelNotInEffect
     const save = (loops: unknown[]) => runtime.setAgentConfig(ref.id, { ...runtime.getAgentConfig(ref.id).config, loops: loops as never })
     const DOWN = [{ loop: 'inner', fix: 'provider', text: 'The saved model loop-model of loop inner is not in use: the provider does not exist. The loop does not run.' }]
     expect(runtime.getLoadedAgent(ref.id)!.agent.loopPool.getRuntime('inner')).toBeUndefined()
     expect(said()).toEqual(DOWN)
+    const refused = `${DOWN[0].text} It needs another model, or its provider fixed and the config saved again.`
+    for (const path of ['interrupt?loop=inner', 'abort?loop=inner', 'compact?loop=inner', 'tasks/approve-all?loop=inner', 'chat']) {
+      const res = await server.inject({ method: 'POST', url: `/agents/${ref.id}/${path}`, payload: path === 'chat' ? { text: 'hi', loop: 'inner' } : {} })
+      expect([path, res.statusCode, res.json()]).toEqual([path, 409, { error: refused, code: 'conflict' }])
+    }
+    await expect(runtime.runAgentCommand(ref.id, 'any', { args: '', loop: 'inner' })).rejects.toThrow(refused)
     await save([innerLoop({ model: { ...model, provider: 'anthropic' } })])
     expect(runtime.getLoadedAgent(ref.id)!.agent.loopPool.getRuntime('inner')).toBeDefined()
     expect(said()).toBeUndefined()
@@ -572,7 +578,8 @@ describe('daemon: the loop tools say when a loop does not run its saved model', 
       `${notInUse('m', 'second', DOWN)} Its kickoff message waits: once it has a model that works, wake it with loop_send.`)
     expect(loopPool.getRuntime('second')).toBeUndefined()
     expect(workspace.forLoop('second').getLoopCount()).toBe(1)
-    expect(await call('loop_send', { to_loop: 'second', content: 'Go.', wake: true })).toContain('loop does not run')
+    expect(await call('loop_send', { to_loop: 'second', content: 'Go.', wake: true })).toMatch(/The loop does not run\. It needs another model, .* The message waits in its stream\.$/)
+    expect(await call('loop_send', { to_loop: 'second', content: 'Go.' })).not.toContain('next run')
     await call('loop_manage', { action: 'update', name: 'second', config: own('model-ok') })
     expect(await call('loop_send', { to_loop: 'second', content: 'Go.', wake: true })).not.toContain('Not woken')
   })

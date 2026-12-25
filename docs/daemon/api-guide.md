@@ -302,9 +302,9 @@ e.g. a `consolidator` that tidies memory every hour. Design:
 
 Loop changes go through the same checks as the agent's own `loop_manage` tool:
 an owner lock on `loops` (`409`), unknown or never-grantable tools (`400`), the
-loop cap. Chatting to a disabled loop is refused (`409`) before anything is
-queued. Events from an inner loop carry `event.loop`; events from `main` have
-no `loop` field.
+loop cap. Chatting to a loop that does not run (e.g. disabled) is refused
+(`409`) before anything is queued. Events from an inner loop carry `event.loop`;
+events from `main` have no `loop` field.
 
 ## Chat turns and reading results
 
