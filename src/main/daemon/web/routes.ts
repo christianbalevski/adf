@@ -283,7 +283,7 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     if (entry.closed) return
     const data = `data: ${JSON.stringify({ channel, args })}\n\n`
     if (entry.streams.size > 0) {
-      for (const stream of entry.streams) if (!stream.send(data)) entry.needsResync = true
+      for (const stream of entry.streams) if (!stream.write(data)) entry.needsResync = true
     } else {
       const bytes = Buffer.byteLength(data)
       if (entry.bytes + bytes > MAX_PENDING_BYTES) { entry.pending = []; entry.bytes = 0; entry.needsResync = true }
@@ -655,9 +655,9 @@ export function registerWebStudio(server: FastifyInstance, guard: DaemonRequestG
     const stream = new TabStream(reply.raw)
     entry.streams.add(stream)
     streamTab.setConnected?.(true)
-    stream.send(': connected\n\n')
-    stream.send(`data: ${JSON.stringify({ channel: 'web:tab-generation', args: [entry.generation] })}\n\n`)
-    for (const pending of entry.pending) stream.send(pending)
+    stream.write(': connected\n\n')
+    stream.write(`data: ${JSON.stringify({ channel: 'web:tab-generation', args: [entry.generation] })}\n\n`)
+    for (const pending of entry.pending) stream.write(pending)
     entry.pending = []; entry.bytes = 0
     request.raw.on('close', () => {
       // A successful write only queues bytes: the last frames may never have

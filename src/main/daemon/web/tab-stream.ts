@@ -35,7 +35,7 @@ export class TabStream {
   }
 
   /** False: the backlog bound was passed, the connection was cut and the frame is lost. */
-  send(data: string): boolean {
+  write(data: string): boolean {
     if (this.closed) return false
     const frame = Buffer.from(data)
     if (this.frames.length > 0) {
@@ -50,7 +50,7 @@ export class TabStream {
   /** Keeps an idle connection open; cuts one that stopped taking a large backlog. */
   heartbeat(): void {
     if (this.closed) return
-    if (!this.blocked) { this.send(': heartbeat\n\n'); return }
+    if (!this.blocked) { this.write(': heartbeat\n\n'); return }
     const backlog = this.waitingBytes + (this.frames[0]?.length ?? 0) - this.offset
     if (backlog > MAX_STALLED_BYTES && Date.now() - this.progressAt >= STALL_MS) this.cut()
   }

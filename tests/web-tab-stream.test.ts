@@ -27,8 +27,8 @@ describe('browser tab stream', () => {
   it('hands a frame of any size to an idle socket piece by piece, unchanged and in order', async () => {
     const { response, stream } = open()
     const frame = 'é'.repeat(6 * MIB)
-    expect(stream.send(frame)).toBe(true)
-    expect(stream.send('after')).toBe(true)
+    expect(stream.write(frame)).toBe(true)
+    expect(stream.write('after')).toBe(true)
     // Only one piece is in the socket until it drains.
     expect(response.written).toHaveLength(1)
     expect(response.written[0].length).toBeLessThanOrEqual(64 * 1024)
@@ -47,10 +47,10 @@ describe('browser tab stream', () => {
     const { response, stream } = open()
     const frame = 'x'.repeat(MIB)
     let accepted = 0
-    while (accepted < 100 && stream.send(frame)) accepted++
+    while (accepted < 100 && stream.write(frame)) accepted++
     expect(accepted).toBe(1 + MAX_WAITING_BYTES / MIB)
     expect(response.destroyed).toBe(true)
-    expect(stream.send('late')).toBe(false)
+    expect(stream.write('late')).toBe(false)
     await stream.drained()
   })
 
@@ -59,9 +59,9 @@ describe('browser tab stream', () => {
     const stalled = open()
     const slow = open()
     const small = open()
-    stalled.stream.send('x'.repeat(2 * MIB))
-    slow.stream.send('x'.repeat(2 * MIB))
-    small.stream.send('x'.repeat(MIB / 2))
+    stalled.stream.write('x'.repeat(2 * MIB))
+    slow.stream.write('x'.repeat(2 * MIB))
+    small.stream.write('x'.repeat(MIB / 2))
     for (let beat = 0; beat < 4; beat++) {
       vi.advanceTimersByTime(14_000)
       slow.response.drain(1)
