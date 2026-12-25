@@ -61,8 +61,8 @@ An inner loop holds `loop_manage` only when its own `tools` list names it. The r
 | Action | Effect |
 |--------|--------|
 | `create` | Define a new inner loop and start it. `config.autostart` defaults to `true`: the calling loop immediately sends it a kickoff message with `wake: true`, so it runs its first turn on its goal right away, and it gets the same kickoff every time the agent starts. Pass `autostart: false` for a loop that should only run when a trigger, timer, or `loop_send` targets it. The goal is optional, but autostart needs one: a create with no goal must pass `autostart: false`, or it fails with `add a goal or turn autostart off`. |
-| `get` | Return one loop's full definition. (Use `loop_list` to enumerate them.) |
-| `update` | Patch a loop's fields; the loop is re-derived and restarted. Loops cannot be renamed — the name binds the executor to its stream. `enabled: false` stops the loop **now**: an in-flight turn is aborted, not finished first. |
+| `get` | Return one loop's full definition, and why its saved model is not in use if it is not. (Use `loop_list` to enumerate them.) |
+| `update` | Patch a loop's fields; the loop is re-derived. Loops cannot be renamed — the name binds the executor to its stream. `enabled: false` stops the loop **now**: an in-flight turn is aborted, not finished first. |
 | `delete` | **Stop** the loop (mid-turn included), **archive** its stream to the audit log (under `loop:<name>`), then remove it. The history is retained in the audit log rather than dropped, so a deletion is auditable after the fact. Timers stamped to the deleted loop go with it — **except `locked` ones**, which are preserved and logged (see below). |
 
 **A stop is never refused because the loop is busy.** A stop — by `delete`, by `enabled: false`, or by editing the loop out of the config — is never refused because the loop is busy. The runtime is condemned the moment the decision is made (no new turn can start on it), its in-flight turn is aborted, and the pool waits for that turn to settle before touching the stream. Nothing the loop wrote is lost: the stream is write-through on every step, and the settled turn flushes its retry buffer before any archive reads the rows. The tool's reply says when a turn was interrupted.
@@ -79,7 +79,7 @@ An agent may declare up to **16** inner loops (`MAX_SIDE_LOOPS`) — a structura
 |------|--------------|--------------|
 | `loop_manage` | `main`, and any loop that lists it | Create / get / update / delete inner loops (see above). On and ungated on `main` by default; honours `locked_fields` on the `loops` path. A loop cannot update or delete itself. |
 | `loop_send` | any loop that lists it | Send a message, insight, or request from one loop to another (or to `main`) by name. The content is appended to the target's stream stamped `[from loop:<sender>]`. `wake` controls *when it is read* — see [Delivery: what `wake` actually does](#delivery-what-wake-actually-does). Peer-to-peer — any loop may address any other; `main` is not a bus. Interior signalling only; it never leaves the agent. |
-| `loop_list` | any loop that lists it | Read-only roster of the agent's loops — name, goal, whether each is enabled, and whether it is running right now. Marks which loop you are. Discovery for `loop_send`. |
+| `loop_list` | any loop that lists it | Read-only roster of the agent's loops — name, goal, whether each is enabled, whether it is running right now, and why its own saved model is not in use if it is not. Marks which loop you are. Discovery for `loop_send`. |
 | `loop_compact` | every loop (default-on) | Compact this loop's own history. |
 | `loop_clear` | every loop (default-on) | Clear this loop's own history. |
 

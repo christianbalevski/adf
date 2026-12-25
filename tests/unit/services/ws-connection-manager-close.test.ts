@@ -176,7 +176,13 @@ describe('inbound connections the saved config no longer accepts', () => {
     const state = { closed: false, closeCode: 0 }
     peer.on('error', () => {})
     peer.on('close', () => { state.closed = true })
-    peer.on('data', data => { if (data[0] === 0x88) state.closeCode = data.readUInt16BE(2) })
+    // The close frame can arrive in one chunk with the handshake reply before it.
+    let bytes = Buffer.alloc(0)
+    peer.on('data', data => {
+      bytes = Buffer.concat([bytes, data])
+      const at = bytes.indexOf(0x88)
+      if (at >= 0 && bytes.length >= at + 4) state.closeCode = bytes.readUInt16BE(at + 2)
+    })
     peer.write('GET / HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n')
     await waitFor(() => accepted)
     const send = (text: string) => {

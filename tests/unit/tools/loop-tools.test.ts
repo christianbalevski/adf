@@ -97,6 +97,7 @@ function fakePool(options: FakePoolOptions = {}): LoopPoolApi & {
     getLoop(name: string): LoopConfig | undefined {
       return loops.find(l => l.name === name)
     },
+    modelNotInEffect: () => undefined,
     async sendToLoop(from, to, content, wake): Promise<LoopSendResult> {
       calls.send.push([from, to, content, wake])
       return options.sendResult ?? { delivered: true, woke: wake }

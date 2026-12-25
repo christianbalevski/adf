@@ -16,6 +16,7 @@
  */
 
 import type { LoopConfig } from '../../shared/types/adf-v02.types'
+import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 
 /**
  * What an `autostart` loop is woken with — by `loop_manage create` the moment
@@ -151,6 +152,9 @@ export interface LoopPoolApi {
   /** The declaration for a side loop. `undefined` for `main` (it has none). */
   getLoop(name: string): LoopConfig | undefined
 
+  /** Why a side loop does not run its own saved model now; `undefined` when it does or has none. */
+  modelNotInEffect(name: string): ModelNotInEffect | undefined
+
   /**
    * Peer-to-peer inter-loop message. Appends `[from loop:<fromLoop>] <content>`
    * to `toLoop`'s stream; when `wake`, also dispatches a turn there. See the
@@ -195,7 +199,7 @@ export interface LoopPoolApi {
   createLoop(config: LoopConfig): Promise<LoopCreateResult>
 
   /**
-   * Merge `patch` into the named side loop, re-derive, and rebuild its runtime.
+   * Merge `patch` into the named side loop, and re-derive it in place.
    *
    * Contract:
    * - `patch` is a partial: absent keys are left as they are, present keys

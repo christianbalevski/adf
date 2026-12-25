@@ -425,7 +425,7 @@
           "update",
           "delete"
         ],
-        "description": "create — define a new inner loop and start it (with config.autostart, the default, it runs its first turn right away). get — one loop's full definition (use loop_list to enumerate them). update — patch an inner loop (re-derives and restarts it; enabled:false stops it immediately). delete — stop it (mid-turn included), archive its stream to the audit log, then remove it."
+        "description": "create — define a new inner loop and start it (with config.autostart, the default, it runs its first turn right away). get — one loop's full definition (use loop_list to enumerate them). update — patch an inner loop (re-derives it; enabled:false stops it immediately). delete — stop it (mid-turn included), archive its stream to the audit log, then remove it."
       },
       "name": {
         "type": "string",
