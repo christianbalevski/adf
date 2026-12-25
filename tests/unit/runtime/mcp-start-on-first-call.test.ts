@@ -115,6 +115,9 @@ async function agentFile(names: string[], extra: Partial<McpServerConfig> = {}) 
   return { script, starts, behave, change, load, known }
 }
 
+/** A first load starts its servers at once, so their tools are in the order in which they connected. */
+const byName = (offered: string) => (JSON.parse(offered) as Array<{ name: string }>).sort((a, b) => a.name.localeCompare(b.name))
+
 async function waitFor(predicate: () => boolean, ms = 15_000): Promise<void> {
   const started = Date.now()
   while (Date.now() - started < ms) {
@@ -131,7 +134,7 @@ describe('a local server whose tools are known', () => {
     const env = await file.load()
     await new Promise(resolve => setTimeout(resolve, 300))
     expect(file.starts()).toEqual([])
-    expect(env.offered()).toBe(offered)
+    expect(byName(env.offered())).toEqual(byName(offered))
     expect(env.state()).toMatchObject({ status: 'stopped', toolCount: 2, restartCount: 0 })
     expect(env.state()?.error).toBeUndefined()
     // A save that does not touch it does not start it either.
@@ -144,9 +147,11 @@ describe('a local server whose tools are known', () => {
 
   it('the first calls share one start, and the tools stay byte for byte the same', async () => {
     const file = await agentFile(['one', 'two'])
-    const offered = await file.known()
+    const known = await file.known()
     file.behave({ delayMs: 300 })
     const env = await file.load()
+    const offered = env.offered()
+    expect(byName(offered)).toEqual(byName(known))
     const config = JSON.stringify(env.workspace.getAgentConfig())
     const statuses = new Set<string>()
     env.manager.on('status-changed', (_name, status) => { statuses.add(status) })
