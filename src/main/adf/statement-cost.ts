@@ -87,7 +87,7 @@ function addUp(ops: Opcode[], isTrigger: boolean, table: StatementInputs['table'
   let before = { rows: 1, bytes: 0 } // What one instruction can have put together in the loops so far.
   for (const loop of loops.sort((a, b) => a.from - b.from)) {
     const adds = ops.filter((op) => op.addr < loop.from && /^(Yield|RowSetAdd|(Idx|Sorter)?Insert)$/.test(op.opcode)).length
-    loop.size ??= { rows: adds * before.rows, bytes: adds * before.bytes }
+    loop.size ??= adds > 0 ? { rows: adds * before.rows, bytes: adds * before.bytes } : UNKNOWN
     const chain = [loop, ...around(loop)]
     const rows = runs(chain)
     const bytes = chain.reduce((n, { size }) => n + (size ?? UNKNOWN).bytes * (rows / ((size ?? UNKNOWN).rows + 1)), 0)
@@ -110,15 +110,15 @@ function findLoops(ops: Opcode[], isTrigger: boolean, table: StatementInputs['ta
     if (!overGathered && /^(Goto|If|IsNull$|NotNull$|Eq$|Ne$|L[te]$|G[te]$|Jump$)/.test(opcode)) return null // A recursion, for one.
     if (!overGathered && (!/^(Next|Prev|SorterNext|VNext|Count)$/.test(opcode) || neverRepeats(ops, from, addr))) continue
     const loop: Loop = { from, to: addr, size: null, alone: NOTHING }
-    const uses = ops.filter((op) => !overGathered && op.p1 === p1 && /^(Open|SorterOpen|VFilter|IdxG[TE]$)/.test(op.opcode))
+    const uses = ops.filter((op) => !overGathered && op.p1 === p1 && /open|^VFilter$|^IdxG[TE]$/i.test(op.opcode))
     // Numbers of cursors are used again: it is the one opened last before the loop, or at the end, where Init goes first.
-    const opens = uses.filter((op) => op.opcode.includes('Open'))
+    const opens = uses.filter((op) => /open/i.test(op.opcode))
     const open = opens.filter((op) => op.addr <= from).pop() ?? opens.pop()
     if (opcode === 'VNext') {
       const plan = uses.find((op) => op.opcode === 'VFilter')!.p4
       if (plan === '=' || plan?.startsWith('2!')) continue // For one row, in FTS5 and vec0.
       Object.assign(loop, { size: UNKNOWN, alone: virtualTable(plan) })
-    } else if (open?.opcode === 'OpenRead' || open?.opcode === 'OpenWrite') {
+    } else if (open && /^(OpenRead|OpenWrite|ReopenIdx)$/.test(open.opcode)) {
       const { ofSqlite, rows, bytes } = table(open.p2)
       const oneKey = uses.some((op) => op.opcode.startsWith('IdxG') && op.addr >= from && op.addr < addr)
       const part = ofSqlite || (oneKey && isTrigger) ? 0 : oneKey ? 0.1 : 1

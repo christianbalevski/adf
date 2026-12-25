@@ -214,6 +214,7 @@ describe('possibly slow', () => {
     ['INSERT INTO local_small (n) SELECT count(*) FROM local_huge GROUP BY n % 3'],
     ['INSERT INTO local_watched SELECT 1 FROM local_small'],
     ['INSERT INTO local_small (n) SELECT * FROM pragma_integrity_check'],
+    ['INSERT INTO local_auto (v) SELECT count(*) FROM local_small a LEFT JOIN local_d1 d ON 1 WHERE d.b < 48 OR d.id = a.id'], // One index for each side of the OR.
     // Many rows, each with a trigger or a change to an index
     ["DELETE FROM local_docs WHERE body LIKE '%7'"],
     ['INSERT INTO local_fts (body) SELECT body FROM local_large'],
