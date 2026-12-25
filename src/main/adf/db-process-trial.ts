@@ -13,12 +13,6 @@ import type { DbTrialOutcome, DbTrialRequest, DbTrialResult } from './db-trial'
 type Db = Database.Database
 interface SchemaRow { type: string; name: string; tbl_name: string; rootpage: number; sql: string | null }
 
-/** Rows of a statement that may run again in place because it was quick without its writes, and the bytes in them. */
-const REPEAT_ROWS = 1000
-const REPEAT_BYTES = 8 * 1024 * 1024
-/** Up to here a table is copied about as fast as an INSERT into it is tried without the copy. */
-const SMALL_TABLE_ROWS = 20_000
-
 const quote = (name: string): string => `"${name.replaceAll('"', '""')}"`
 const text = (value: string): string => `'${value.replaceAll("'", "''")}'`
 const numbered = (prefix: string, list: string[]): string => list.map((_, i) => prefix + i).join(', ')
@@ -44,30 +38,20 @@ export function runTrial(job: DbTrialRequest, send: (message: ReaderMessage) => 
   try {
     // "If not exists" has to see everything there is.
     const alone = !job.usesVirtualTable && !/\bif\s+not\s+exists\b/i.test(job.sql)
-    return attempt(job, 'none', send) ?? (alone ? attempt(job, 'alone', send) : null) ?? attempt(job, 'all', send)!
+    return (alone ? attempt(job, 'alone', send) : null) ?? attempt(job, 'all', send)!
   } finally {
     watchMemory(Infinity, '')
   }
 }
 
-/** One run: without its writes, on a copy of the written tables 'alone', or of 'all' in reach. Null when that is not enough. */
-function attempt(job: DbTrialRequest, kind: 'none' | 'alone' | 'all', send: (message: ReaderMessage) => void): DbTrialOutcome | null {
-  if (kind === 'none' && !job.target) return null
+/** One run, on a copy of the written tables 'alone', or of 'all' in reach. Null when the first is not enough. */
+function attempt(job: DbTrialRequest, kind: 'alone' | 'all', send: (message: ReaderMessage) => void): DbTrialOutcome | null {
   // An ATTACH opens files the way the first was opened. So nothing is created
   // when the agent has been closed and its file moved meanwhile.
   const file = join(job.dir, `${kind}.db`)
   writeFileSync(file, '')
   const s = new Database(file, { fileMustExist: true })
   const attach = (): void => { s.prepare('ATTACH ? AS src').run(job.path) }
-  /** Milliseconds it took. The time limit of the statement holds between the two messages. */
-  const timed = (run: () => void): number => {
-    send({ t: 'running' })
-    const started = performance.now()
-    run()
-    const ms = performance.now() - started
-    send({ t: 'ran' })
-    return ms
-  }
   try {
     s.unsafeMode(true)
     s.pragma(`encoding = "${job.encoding}"`)
@@ -80,8 +64,6 @@ function attempt(job: DbTrialRequest, kind: 'none' | 'alone' | 'all', send: (mes
     s.loadExtension(job.vecPath)
     attach()
     if (s.pragma('src.schema_version', { simple: true }) !== job.schemaVersion) return { status: 'retry' }
-    if (kind === 'none') return withoutWrites(s, job, timed)
-
     const copied = copyTables(s, job, kind === 'alone')
     if (copied === null) return null
     if (copied === 'retry') return { status: 'retry' }
@@ -106,14 +88,17 @@ function attempt(job: DbTrialRequest, kind: 'none' | 'alone' | 'all', send: (mes
     let changes = 0
     let error: string | null = null
     let full = false
-    const ms = timed(() => {
-      try {
-        changes = stmt.run(...(job.params ?? [])).changes
-      } catch (err) {
-        full = (err as { code?: string }).code === 'SQLITE_FULL'
-        error = full ? `the statement needs more than ${Math.round(job.maxGrowthBytes / 1048576)} MB of new space, or the disk is full` : String(err)
-      }
-    })
+    // The time limit of the statement holds between the two messages.
+    send({ t: 'running' })
+    const started = performance.now()
+    try {
+      changes = stmt.run(...(job.params ?? [])).changes
+    } catch (err) {
+      full = (err as { code?: string }).code === 'SQLITE_FULL'
+      error = full ? `the statement needs more than ${Math.round(job.maxGrowthBytes / 1048576)} MB of new space, or the disk is full` : String(err)
+    }
+    const ms = performance.now() - started
+    send({ t: 'ran' })
     const counters = s.prepare('SELECT changes(), last_insert_rowid()').safeIntegers().raw().get() as bigint[]
     const written = (total.get() as number) - totalBefore
     if (full || (error !== null && written === 0)) return { status: 'ran', result: { file: s.name, steps: [], changes, counters, error, pages: null } }
@@ -165,10 +150,10 @@ function reachable(schema: SchemaRow[], job: DbTrialRequest): SchemaRow[] {
 }
 
 /** How to address the rows of a table: its stored columns and what identifies a row. */
-function shape(s: Db, name: string, db = 'main'): { stored: string[]; key: string[]; all: string[] } {
-  const columns = s.pragma(`${db}.table_xinfo(${quote(name)})`) as Array<{ name: string; pk: number; hidden: number }>
+function shape(s: Db, name: string): { stored: string[]; key: string[]; all: string[] } {
+  const columns = s.pragma(`main.table_xinfo(${quote(name)})`) as Array<{ name: string; pk: number; hidden: number }>
   const stored = columns.filter((c) => c.hidden === 0).map((c) => quote(c.name))
-  const { wr } = (s.pragma('table_list') as Array<{ schema: string; name: string; wr: number }>).find((t) => t.schema === db && t.name === name)!
+  const { wr } = (s.pragma('table_list') as Array<{ schema: string; name: string; wr: number }>).find((t) => t.schema === 'main' && t.name === name)!
   if (wr) return { stored, key: columns.filter((c) => c.pk > 0).sort((a, b) => a.pk - b.pk).map((c) => quote(c.name)), all: stored }
   const names = columns.map((c) => c.name.toLowerCase())
   const rowid = ['_rowid_', 'rowid', 'oid'].find((alias) => !names.includes(alias))
@@ -179,53 +164,6 @@ function shape(s: Db, name: string, db = 'main'): { stored: string[]; key: strin
 /** Views, triggers and foreign keys look for other tables in the copy only. */
 function standsAlone(rows: SchemaRow[]): boolean {
   return !rows.some((row) => row.type === 'view' || row.type === 'trigger' || row.rootpage === 0 || /references/i.test(row.sql ?? ''))
-}
-
-/**
- * Finds the rows the statement is about, in the agent's file itself: its
- * table is a view here, with a trigger that only notes the key and size of
- * each row. Enough when that was quick, as the statement then runs in place,
- * when there are no such rows, and for a plain DELETE. Null otherwise, or when
- * this is not possible.
- */
-function withoutWrites(s: Db, job: DbTrialRequest, timed: (run: () => void) => number): DbTrialOutcome | null {
-  const event = /^\s*(insert|update|delete)\b/i.exec(job.sql)?.[1].toLowerCase()
-  const mine = reachable(readSchema(s), job)
-  const name = mine.find((row) => row.type === 'table' && row.name.toLowerCase() === job.target)?.name
-  if (!event || !name) return null
-  const src = `src.${quote(name)}`
-  if (event === 'insert' && !s.prepare(`SELECT 1 FROM ${src} LIMIT 1 OFFSET ${SMALL_TABLE_ROWS}`).get()) return null
-  const { key, stored } = shape(s, name, 'src')
-  const bytes = (list: string[]): string => list.map((c) => `ifnull(octet_length(${c}), 0)`).join(' + ') || '0'
-  // Not the others: the view would load them for each row.
-  const used = (s.pragma(`src.table_xinfo(${quote(name)})`) as Array<{ name: string }>).map((c) => c.name)
-    .filter((c) => job.sql.toLowerCase().includes(c.toLowerCase())).map(quote)
-  const isInsert = event === 'insert'
-  const columns = isInsert ? stored : [...used, ...key.map((k, i) => `${k} AS adf_k${i}`), `${bytes(stored)} AS adf_bytes`]
-  let stmt: Database.Statement
-  try {
-    s.exec(`CREATE TABLE main.adf_old0 (${numbered('k', key)}, bytes)`)
-    s.exec(`CREATE TEMP VIEW ${quote(name)} AS SELECT ${columns.join(', ')} FROM ${src}`)
-    const noted = isInsert ? key.map(() => 'NULL').join(', ') : numbered('old.adf_k', key)
-    const size = [...(isInsert ? [] : ['old.adf_bytes']), ...(event === 'delete' ? [] : [bytes((isInsert ? stored : used).map((c) => `new.${c}`))])]
-    s.exec(`CREATE TEMP TRIGGER adf_note INSTEAD OF ${event} ON ${quote(name)} BEGIN INSERT INTO adf_old0 VALUES (${noted}, ${size.join(' + ')}); END`)
-    stmt = s.prepare(job.sql)
-  } catch {
-    return null // For one, a view has no rowid, no indexes to name and no upsert.
-  }
-  setCounters(s, job.counters)
-  let failed = false
-  const ms = timed(() => { try { stmt.run(...(job.params ?? [])) } catch { failed = true } })
-  if (failed) return null
-  const { changes, size } = s.prepare('SELECT count(*) AS changes, ifnull(sum(bytes), 0) AS size FROM main.adf_old0').get() as { changes: number; size: number }
-  if (changes <= REPEAT_ROWS && ms < job.repeatWithinMs && size <= REPEAT_BYTES) return { status: 'ran', result: null }
-  // Named twice, it could notice that rows are missing.
-  const plainDelete = event === 'delete' && standsAlone(mine) && job.sql.toLowerCase().split(name.toLowerCase()).length === 2
-  if (changes > 0 && !plainDelete) return null
-  const counters = [BigInt(changes), job.counters[1]]
-  storeCounters(s, counters)
-  const steps = changes > 0 ? [deleteOld(quote(name), key, 0)] : []
-  return { status: 'ran', result: { file: s.name, steps, changes, counters, error: null, pages: pagesOf(s, job, mine) } }
 }
 
 /** Build the copy, and return what is in it. 'retry' when the schema is no longer the one the statement was checked against. */
@@ -260,11 +198,6 @@ function copyTables(s: Db, job: DbTrialRequest, alone: boolean): SchemaRow[] | '
   return copied
 }
 
-/** SQL that deletes the rows with the keys in adf_old<n>. */
-function deleteOld(table: string, key: string[], n: number): string {
-  return `DELETE FROM main.${table} WHERE (${key.map((k) => `${k} COLLATE BINARY`).join(', ')}) IN (SELECT ${numbered('k', key)} FROM trial.adf_old${n})`
-}
-
 /** SQL that turns src.<table> into main.<table>, with this database attached as "trial". */
 function difference(s: Db, name: string, n: number): string[] {
   const { stored, key, all } = shape(s, name)
@@ -279,7 +212,9 @@ function difference(s: Db, name: string, n: number): string[] {
   s.exec(`INSERT INTO main.adf_new${n} SELECT ${of('b', all)} FROM main.${t} b LEFT JOIN src.${t} a ON ${matches('a', 'b')} WHERE a.${key[0]} IS NULL OR NOT (${same})`)
   const any = (table: string): boolean => s.prepare(`SELECT 1 FROM main.${table}`).get() !== undefined
   const steps: string[] = []
-  if (any(`adf_old${n}`)) steps.push(any(t) ? deleteOld(t, key, n) : `DELETE FROM main.${t}`)
+  if (any(`adf_old${n}`)) steps.push(any(t)
+    ? `DELETE FROM main.${t} WHERE (${key.map((k) => `${k} COLLATE BINARY`).join(', ')}) IN (SELECT ${numbered('k', key)} FROM trial.adf_old${n})`
+    : `DELETE FROM main.${t}`)
   // Replaces the row with the same key. And a row it takes a unique value over
   // from: that one has another value now, so it is in this list too.
   if (any(`adf_new${n}`)) steps.push(`INSERT OR REPLACE INTO main.${t} (${all.join(', ')}) SELECT ${numbered('c', all)} FROM trial.adf_new${n}`)

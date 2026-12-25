@@ -16,9 +16,7 @@
  * time of the copy, which holds as long as nobody wrote to those tables since:
  * AdfDatabase.applyTrial checks that and otherwise the trial starts over.
  *
- * Most statements never get that far. They first run without their writes,
- * which needs no copy, and one that was quick, there or on the copy, simply
- * runs again on the file itself.
+ * A statement that was quick on the copy simply runs again on the file itself.
  */
 
 import { execFile } from 'node:child_process'
@@ -39,8 +37,6 @@ export interface DbTrialRequest {
   params: unknown[] | undefined
   /** Tables the statement writes to, triggers and foreign keys included. */
   writes: string[]
-  /** The one it names, when it can run without its writes: what else they set off is quick. */
-  target: string | null
   usesVirtualTable: boolean
   schemaVersion: number
   encoding: string

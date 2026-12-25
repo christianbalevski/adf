@@ -56,7 +56,7 @@ const leftovers = () => readdirSync(copies())
 
 /** A trial of `sql` that always brings its rows over. */
 const request = (path: string, sql: string, writes: string[], more: Partial<DbTrialRequest> = {}): DbTrialRequest => ({
-  path, dir, sql, params: undefined, writes, target: writes[0], usesVirtualTable: false, schemaVersion: 0, encoding: 'UTF-8', pageSize: 4096,
+  path, dir, sql, params: undefined, writes, usesVirtualTable: false, schemaVersion: 0, encoding: 'UTF-8', pageSize: 4096,
   counters: [0n, 0n], vecPath: vecExtensionPath(), maxCopyBytes: 1e9, maxGrowthBytes: 1e8, maxMemoryBytes: 1e9, memoryNote: memoryNote(dir),
   repeatWithinMs: NEVER_REPEAT, wantPages: false, ...more,
 })
@@ -359,6 +359,70 @@ describe('db_execute on a copy does what it does directly', () => {
     }
     expect(worked).toBeGreaterThan(75)
   }, 60_000)
+
+  it('statements that depend on which columns two tables have', async () => {
+    const [direct, copied] = ['agent-1', 'agent-2'].map((name) => {
+      copyFileSync(join(seeded, 'seed.adf'), join(dir, `${name}.adf`))
+      const w = AdfWorkspace.open(join(dir, `${name}.adf`))
+      open.push(w)
+      const run = (sql: string) => w.executeSQL(sql)
+      run('CREATE TABLE local_l (id INTEGER PRIMARY KEY, k TEXT COLLATE NOCASE, "order" INT, n REAL, twice AS (n * 2), "select" AS (k || n) STORED)')
+      run('CREATE TABLE local_r (id INTEGER, k TEXT, "order" TEXT, m, twice AS (m + 1), PRIMARY KEY (k, id)) WITHOUT ROWID')
+      run('CREATE TABLE local_ids (id INTEGER)')
+      run('CREATE VIEW local_both AS SELECT * FROM local_l NATURAL JOIN local_r')
+      run('CREATE TABLE local_seen (what, n)')
+      run("CREATE TRIGGER local_r_ad AFTER DELETE ON local_r BEGIN INSERT INTO local_seen SELECT 'left', count(*) FROM local_l NATURAL JOIN local_r; END")
+      return w
+    })
+    vi.spyOn(direct.getDatabase(), 'isQuickWrite').mockReturnValue(true)
+    vi.spyOn(copied.getDatabase(), 'isQuickWrite').mockReturnValue(false)
+    trial.repeatWithinMs = NEVER_REPEAT
+    const joins = ['local_l NATURAL JOIN local_r', 'local_l NATURAL LEFT JOIN local_r', 'local_l NATURAL FULL JOIN local_r', 'local_l JOIN local_r USING (id)', 'local_l RIGHT JOIN local_r USING (id, k)',
+      'local_l JOIN local_r ON local_l.k = local_r.k', 'local_l LEFT JOIN local_r ON local_l."order" = local_r."order"', 'local_l CROSS JOIN local_r', 'local_l, local_r', 'local_l JOIN local_l AS local_r USING (k)', 'local_both']
+    const forms = [
+      (from: string) => `DELETE FROM local_l WHERE id NOT IN (SELECT id FROM (SELECT * FROM ${from}) WHERE id IS NOT NULL)`,
+      (from: string) => `DELETE FROM local_r WHERE (SELECT count(*) FROM ${from}) > id * 3`,
+      (from: string) => `UPDATE local_l SET n = (SELECT count(*) FROM ${from}) WHERE id < 5`,
+      (from: string) => `INSERT INTO local_plain SELECT count(*), sum("twice") FROM (SELECT * FROM ${from})`,
+      (from: string) => `CREATE TABLE local_made AS SELECT * FROM ${from}`,
+    ]
+    const others = [
+      'DELETE FROM local_l WHERE id IN local_ids', 'DELETE FROM local_ids WHERE id IN (SELECT id FROM local_l INTERSECT SELECT id FROM local_r)', 'DELETE FROM local_l WHERE (id, k) IN (SELECT id, k FROM local_r)',
+      'DELETE FROM local_ids WHERE EXISTS (SELECT local_l.* FROM local_l EXCEPT SELECT * FROM local_l WHERE id > 2)', 'UPDATE local_l SET "order" = "select" WHERE "order" > 1', "UPDATE local_l SET n = 1 WHERE \"nothing\" = 'nothing'",
+      "UPDATE local_l SET n = n + 1 WHERE k = 'B'", 'UPDATE local_l SET n = m FROM local_r WHERE local_l.id = local_r.id', 'DELETE FROM local_l WHERE rowid = 2 OR _rowid_ = 3', 'DELETE FROM local_l WHERE twice IN (SELECT twice FROM local_r) RETURNING *',
+      'INSERT INTO local_r (id, k, "order", m) SELECT id + 50, k, "order", n FROM local_l WHERE true ON CONFLICT DO NOTHING', 'DELETE FROM local_l WHERE id IN (SELECT l.id FROM local_l l, local_l x WHERE l."order" < x."order")',
+    ]
+    let changed = 0
+    for (const sql of [...joins.flatMap((from) => forms.map((form) => form(from))), ...others]) {
+      for (const w of [direct, copied]) {
+        for (const table of ['local_l', 'local_r', 'local_ids', 'local_seen']) w.executeSQL(`DELETE FROM ${table}`)
+        w.executeSQL('DROP TABLE IF EXISTS local_made')
+        w.executeSQL("INSERT INTO local_l (id, k, \"order\", n) VALUES (1, 'a', 1, 1), (2, 'B', 2, 2.5), (3, 'c', '2', NULL), (4, 'b', 3, 4), (7, NULL, NULL, 7)")
+        w.executeSQL("INSERT INTO local_r (id, k, \"order\", m) VALUES (1, 'a', '1', 1), (2, 'b', '2', 4), (3, 'c', '2', 'x'), (4, 'x', 3, 2), (5, 'B', 3, 2), (6, 'd', NULL, NULL), (7, 'y', 7, 7)")
+        w.executeSQL('INSERT INTO local_ids VALUES (1), (3), (6)')
+      }
+      const expected = await execute(direct, sql)
+      if (!expected.isError && expected.content !== '{"changes":0}') changed++
+      expect(await execute(copied, sql), sql).toEqual(expected)
+      const [a, b] = [state(direct), state(copied)] as Array<{ counters: unknown }>
+      if (expected.isError) b.counters = a.counters
+      expect(b, sql).toEqual(a)
+    }
+    expect(changed).toBeGreaterThan(40)
+  }, 60_000)
+})
+
+describe('db_execute gets large and unusual statements right:', () => {
+  it('deletes what a NATURAL JOIN does not find', async () => {
+    const w = create('agent-1')
+    for (const table of ['local_a', 'local_b']) w.executeSQL(`CREATE TABLE ${table} (id INTEGER PRIMARY KEY, kind)`)
+    const rows = 'WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000000) SELECT x, '
+    w.executeSQL(`INSERT INTO local_a ${rows} x % 3 FROM c`)
+    w.executeSQL(`INSERT INTO local_b ${rows} 0 FROM c`)
+    const result = await execute(w, 'DELETE FROM local_a WHERE id NOT IN (SELECT id FROM local_a NATURAL JOIN local_b)')
+    expect(result.content).toBe('{"changes":666667}')
+  }, 60_000)
+
 })
 
 describe('db_execute can be stopped', () => {
@@ -536,33 +600,6 @@ describe('db_execute on a copy, while something else happens', () => {
     w.setAgentConfig({ ...config, security: { ...config.security, table_protections: { local_out: 'append_only' } } })
     expect((await locked).content).toContain('append-only')
     expect(w.querySQL('SELECT * FROM local_out')).toEqual([])
-  }, 30_000)
-
-  it.each<[string, { copy: boolean; changes?: number; steps?: number }]>([
-    ["DELETE FROM local_a WHERE body LIKE 'x1%'", { copy: false, changes: 112, steps: 1 }],
-    ["DELETE FROM local_a WHERE body = 'none'", { copy: false, changes: 0, steps: 0 }],
-    ["UPDATE local_a SET n = 1 WHERE body = 'none'", { copy: false, changes: 0, steps: 0 }],
-    ['DELETE FROM local_a WHERE n IN (SELECT n FROM local_b)', { copy: false, changes: 1, steps: 1 }],
-    ["UPDATE local_a SET n = 1 WHERE body = 'x1'", { copy: true, changes: 1 }],
-    // A view answers these differently, or not at all.
-    ['DELETE FROM local_a WHERE rowid = 1', { copy: true, changes: 1 }],
-    ['DELETE FROM local_a WHERE n = (SELECT max(n) FROM local_a)', { copy: true, changes: 1 }],
-    ['DELETE FROM local_parent WHERE n = 1', { copy: true, changes: 1 }],
-  ])('needs a copy or not: %s', async (sql, { copy, changes, steps }) => {
-    const w = create('agent-1')
-    w.executeSQL('CREATE TABLE local_a (n, body)')
-    w.executeSQL("INSERT INTO local_a WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 1000) SELECT x, 'x' || x FROM c")
-    w.executeSQL('CREATE TABLE local_b AS SELECT 7 AS n')
-    w.executeSQL('CREATE TABLE local_parent (id INTEGER PRIMARY KEY, n)')
-    w.executeSQL('CREATE TABLE local_child (p REFERENCES local_parent)')
-    w.executeSQL('INSERT INTO local_parent (n) VALUES (1)')
-    const writes = [...w.analyzeSQL(sql).writes]
-    const outcome = await tryElsewhere(w.getFilePath(), request(w.getFilePath(), sql, writes, { schemaVersion: w.schemaVersion() }))
-    if (outcome.status !== 'ran' || !outcome.result) throw new Error(JSON.stringify(outcome))
-    expect(readdirSync(dir).some((name) => /^(alone|all)\.db/.test(name))).toBe(copy)
-    expect(outcome.result.changes).toBe(changes)
-    if (steps !== undefined) expect(outcome.result.steps).toHaveLength(steps)
-    await sleep(400)
   }, 30_000)
 
   it('copies a file with another text encoding and page size', async () => {

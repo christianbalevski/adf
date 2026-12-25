@@ -5343,11 +5343,8 @@ export class AdfDatabase {
     const allowed = (): boolean => !this.closed && this.schemaVersion() === schemaVersion && confirm()
     const unchanged = (pages: number[] | null): boolean => !this.closed && this.schemaVersion() === schemaVersion
       && ((this.dataVersion() === seen.dataVersion && this.localWrites === seen.localWrites) || (pages !== null && seen.wal?.wrote(pages) === false))
-    const target = analysis.program.find((op) => op.opcode === 'OpenWrite' && !(op.p5 & OPFLAG_P2ISREG))
     const request = {
       path: this.filePath, sql, params, writes: [...analysis.writes], usesVirtualTable: analysis.usesVirtualTable, schemaVersion,
-      target: this.estimateWrite(sql, params, analysis, 1000) <= MAX_IN_PLACE_MS
-        ? analysis.schema.find((row) => row.rootpage === target?.p2)?.tbl_name.toLowerCase() ?? null : null,
       encoding: this.db.pragma('encoding', { simple: true }) as string,
       pageSize: this.db.pragma('page_size', { simple: true }) as number,
       counters: this.db.prepare('SELECT changes(), last_insert_rowid()').safeIntegers().raw().get() as bigint[],
