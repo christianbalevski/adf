@@ -115,7 +115,8 @@ export default defineConfig(({ mode }): UserConfig => {
           // Studio's main build already wrote out/main.
           emptyOutDir: false,
           rollupOptions: {
-            input: { daemon: resolve(__dirname, 'src/main/daemon/entry.ts') },
+            // And the process that runs agents' SQL, for the daemon and for Studio (src/main/adf/db-reader.ts).
+            input: { daemon: resolve(__dirname, 'src/main/daemon/entry.ts'), 'db-process': resolve(__dirname, 'src/main/adf/db-process.ts') },
             output: { chunkFileNames: appChunkNames(resolve(__dirname, 'src/main/daemon/index.ts'), 'daemon-main.js', 'daemon-chunks/[name]-[hash].js') }
           }
         }

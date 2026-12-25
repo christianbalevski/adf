@@ -28,7 +28,8 @@ import { copyAgentFile, copyInFlight, interruptCopies, recordWrites, writeShareC
 import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
 import { dbReadInFlight, readElsewhere, stopDbReaders, tryElsewhere, type DbReadOptions, type DbReadOutcome } from './db-reader'
-import { createTrialDir, MAX_GROWTH_BYTES, MAX_MEMORY_BYTES, REPEAT_WITHIN_MS, removeTrialDir, type DbTrialResult } from './db-trial'
+import { previewRows } from './db-preview'
+import { createTrialDir, MAX_GROWTH_BYTES, MAX_MEMORY_BYTES, maxCopyBytes, memoryNote, REPEAT_WITHIN_MS, removeTrialDir, type DbTrialResult } from './db-trial'
 import { estimateMs, type Opcode, type TableSize } from './statement-cost'
 import type {
   AdfProviderConfig,
@@ -496,7 +497,7 @@ function readsSchema(sql: string, { reads, schema }: StatementAnalysis): boolean
     /sqlite_(sequence|stat)|dbstat|pragma_(?!(table_x?info|index_x?info|index_list|foreign_key_list)\b)/i.test(text!))
 }
 
-/** A write estimated to take longer is tried out elsewhere first: estimates can be wrong, and 300 ms are noticed. */
+/** A write estimated to take longer is tried out elsewhere first: half of REPEAT_WITHIN_MS, as estimates can be wrong. */
 const MAX_IN_PLACE_MS = 150
 
 /** What became of a write that ran outside this process first (AdfDatabase.executeElsewhere). */
@@ -5284,18 +5285,7 @@ export class AdfDatabase {
   querySQLPreview(sql: string, params: unknown[] | undefined, limit: number): { rows: unknown[]; total: number } {
     const stmt = this.db.prepare(sql)
     if (!stmt.readonly) throw new Error('Query preview requires a read-only statement')
-    const args = params ?? []
-    return this.transaction(() => {
-      const count = this.streamingCount(sql, args)
-      const rows: unknown[] = []
-      let total = 0
-      for (const row of stmt.iterate(...args)) {
-        if (total === limit && count) break
-        if (total < limit) rows.push(row)
-        total++
-      }
-      return { rows, total: count && total === limit ? count.get(...args) as number : total }
-    })
+    return this.transaction(() => previewRows(this.db, sql, params ?? [], limit))
   }
 
   /** Changes with every schema change, by any connection. */
@@ -5324,24 +5314,6 @@ export class AdfDatabase {
     return readElsewhere(AdfDatabase.canonicalKey(this.filePath), {
       path: this.filePath, sql, params, limit, schemaVersion, counters, vecPath: vecExtensionPath(),
     }, opts)
-  }
-
-  /**
-   * `count(*)` over a read query whose rows stream, which counts them without
-   * reading each one. null when the query cannot be wrapped (EXPLAIN), or
-   * sorts or materializes its rows (a sorter or ephemeral table in its plan):
-   * that work is done before its first row, and reading on costs less.
-   */
-  private streamingCount(sql: string, args: unknown[]): Database.Statement | null {
-    try {
-      const plan = this.db.prepare(`EXPLAIN ${sql}`).all(...args) as Array<{ opcode: string }>
-      if (plan.some((op) => op.opcode === 'SorterOpen' || op.opcode === 'OpenEphemeral')) return null
-      let end = sql.length
-      while (end > 0 && (sql[end - 1] === ';' || sql[end - 1].trim() === '')) end--
-      return this.db.prepare(`SELECT count(*) FROM (${sql.slice(0, end)}\n)`).pluck()
-    } catch {
-      return null
-    }
   }
 
   /**
@@ -5426,36 +5398,43 @@ export class AdfDatabase {
     sql: string, params: unknown[] | undefined, analysis: StatementAnalysis, schemaVersion: number,
     confirm: () => boolean, opts: DbReadOptions = {},
   ): Promise<DbWriteOutcome> {
-    const seen = { dataVersion: this.dataVersion(), localWrites: this.localWrites }
-    const unchanged = (): boolean => !this.closed && this.dataVersion() === seen.dataVersion
-      && this.localWrites === seen.localWrites && this.schemaVersion() === schemaVersion
     if (readsSchema(sql, analysis)) {
       return { status: 'error', message: 'this statement may be slow, and reads the schema (sqlite_master, dbstat or a pragma) as well. First put what it needs from there into a local_* table, with a statement of its own.' }
     }
+    const seen = { dataVersion: this.dataVersion(), localWrites: this.localWrites }
+    const allowed = (): boolean => !this.closed && this.schemaVersion() === schemaVersion && confirm()
+    const unchanged = (): boolean => !this.closed && this.schemaVersion() === schemaVersion
+      && this.dataVersion() === seen.dataVersion && this.localWrites === seen.localWrites
+    const target = analysis.program.find((op) => op.opcode === 'OpenWrite' && !(op.p5 & OPFLAG_P2ISREG))
     const request = {
       path: this.filePath, sql, params, writes: [...analysis.writes], usesVirtualTable: analysis.usesVirtualTable, schemaVersion,
+      target: this.estimateWrite(sql, params, analysis, 1000) <= MAX_IN_PLACE_MS
+        ? analysis.schema.find((row) => row.rootpage === target?.p2)?.tbl_name.toLowerCase() ?? null : null,
       encoding: this.db.pragma('encoding', { simple: true }) as string,
       pageSize: this.db.pragma('page_size', { simple: true }) as number,
       counters: this.db.prepare('SELECT changes(), last_insert_rowid()').safeIntegers().raw().get() as bigint[],
-      vecPath: vecExtensionPath(), maxGrowthBytes: MAX_GROWTH_BYTES, maxMemoryBytes: MAX_MEMORY_BYTES, repeatWithinMs: REPEAT_WITHIN_MS,
+      vecPath: vecExtensionPath(), maxGrowthBytes: MAX_GROWTH_BYTES, maxMemoryBytes: MAX_MEMORY_BYTES,
+      repeatWithinMs: REPEAT_WITHIN_MS,
     }
     const dir = await createTrialDir()
     try {
+      const space = await maxCopyBytes(dir)
       if (this.closed) return { status: 'retry' }
-      const trial = await tryElsewhere(AdfDatabase.canonicalKey(this.filePath), { ...request, dir }, opts)
+      const trial = await tryElsewhere(AdfDatabase.canonicalKey(this.filePath), { ...request, dir, memoryNote: memoryNote(dir), maxCopyBytes: space }, opts)
       if (trial.status !== 'ran') return trial
       // Another program can hold the write lock: wait for it as busy_timeout would, but not on the event loop.
       for (const deadline = Date.now() + 5000; ; await new Promise((resolve) => setTimeout(resolve, 20))) {
         if (opts.signal?.aborted) return { status: 'error', message: 'the statement was stopped' }
-        // Also when it failed: that may have been about data which is gone.
-        if (!unchanged() || !confirm()) return { status: 'retry' }
+        if (!allowed()) return { status: 'retry' }
         if (trial.result === null) return { status: 'ok', changes: this.executeSQL(sql, params).changes }
+        const { error, changes } = trial.result
+        // Also when it failed: that may have been about data which is gone.
+        if (!unchanged()) return { status: 'retry' }
         const applied = this.applyTrial(trial.result, unchanged)
         if (applied === 'busy' && Date.now() < deadline) continue
         if (applied === 'busy') return { status: 'error', message: 'SqliteError: database is locked' }
         if (applied === 'stale') return { status: 'retry' }
-        if (trial.result.error !== null) return { status: 'error', message: trial.result.error }
-        return { status: 'ok', changes: trial.result.changes }
+        return error !== null ? { status: 'error', message: error } : { status: 'ok', changes }
       }
     } finally {
       void removeTrialDir(dir)

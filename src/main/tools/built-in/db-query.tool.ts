@@ -6,6 +6,7 @@ import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.
 import { sanitizeSQL } from './sql-sanitizer'
 import { emitUmbilicalEvent } from '../../runtime/emit-umbilical'
 import { liveExecutionTimeout } from '../../runtime/live-execution-timeout'
+import { blobReplacer } from '../../adf/db-preview'
 
 const InputSchema = z.object({
   sql: z.string().describe(
@@ -16,14 +17,6 @@ const InputSchema = z.object({
   ),
   params: z.array(z.unknown()).optional().describe('Bind parameters for the query.')
 })
-
-/** JSON.stringify replacer: encode BLOBs as base64 strings instead of {type:"Buffer",data:[...]} */
-function blobReplacer(_key: string, value: unknown): unknown {
-  if (value && typeof value === 'object' && (value as Record<string, unknown>).type === 'Buffer' && Array.isArray((value as Record<string, unknown>).data)) {
-    return 'base64:' + Buffer.from((value as { data: number[] }).data).toString('base64')
-  }
-  return value
-}
 
 /** Allowed table prefixes for read-only queries */
 const ALLOWED_PREFIXES = ['adf_loop', 'adf_inbox', 'adf_outbox', 'adf_timers', 'adf_files', 'adf_audit', 'adf_logs', 'adf_tasks', 'local_']

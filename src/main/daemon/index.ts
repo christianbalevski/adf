@@ -65,6 +65,7 @@ import { trackedLimits } from '../services/compute-inventory'
 import { prewarmSharedContainer } from './shared-container-prewarm'
 import { testSeamsAllowed } from '../utils/test-seams'
 import { sweepStaleSnapshots } from './file-ops'
+import { removeTrialLeftovers } from '../adf/db-trial'
 
 // Defined by the builds that ship the daemon (electron.vite.config.ts for
 // out/main/daemon.js, scripts/build-npm.mjs for the npm package).
@@ -454,6 +455,8 @@ agentFactory.startTemplatesWatcher()
 void sweepStaleSnapshots().then((removed) => {
   if (removed.length > 0) console.log(`[ADF Daemon] Removed ${removed.length} leftover snapshot folder(s) from the temp dir: ${removed.join(', ')}`)
 }).catch((err) => console.warn('[ADF Daemon] Leftover snapshot sweep failed:', err instanceof Error ? err.message : err))
+// Copies of agents' tables a previous run left behind (killed during a slow db_execute).
+void removeTrialLeftovers()
 
 // `adf compute cp`: the owner's copy, with the agent's own compute capabilities.
 const computeTransfer = createComputeTransfer({ runtime, podmanService, settings })

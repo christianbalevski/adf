@@ -1,21 +1,24 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach, afterAll, vi } from 'vitest'
-import { copyFileSync, mkdtempSync, readdirSync, rmSync } from 'fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'fs'
 import { join } from 'path'
-import { tmpdir } from 'os'
+import { hostname, tmpdir } from 'os'
 import Database from 'better-sqlite3'
 import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
 import { shutdownDbReaders, tryElsewhere } from '../../../src/main/adf/db-reader'
+import { memoryNote, removeTrialLeftovers, type DbTrialRequest } from '../../../src/main/adf/db-trial'
 import { DbExecuteTool } from '../../../src/main/tools/built-in/db-execute.tool'
 import { DbQueryTool } from '../../../src/main/tools/built-in/db-query.tool'
 import { ToolRegistry } from '../../../src/main/tools/tool-registry'
 import { vecExtensionPath } from '../../../src/main/adf/vec-extension'
+import { getUserDataPath } from '../../../src/main/utils/user-data-path'
 
-const trial = vi.hoisted(() => ({ repeatWithinMs: 30, maxGrowth: 0, maxMemory: 0 }))
+const trial = vi.hoisted(() => ({ repeatWithinMs: 300, maxCopy: 0, maxGrowth: 0, maxMemory: 0 }))
 vi.mock('../../../src/main/adf/db-trial', async (original) => {
   const real = await original<typeof import('../../../src/main/adf/db-trial')>()
   return {
     ...real,
     get REPEAT_WITHIN_MS() { return trial.repeatWithinMs },
+    maxCopyBytes: (dir: string) => trial.maxCopy || real.maxCopyBytes(dir),
     get MAX_GROWTH_BYTES() { return trial.maxGrowth || real.MAX_GROWTH_BYTES },
     get MAX_MEMORY_BYTES() { return trial.maxMemory || real.MAX_MEMORY_BYTES },
   }
@@ -48,7 +51,15 @@ const execute = (w: AdfWorkspace, sql: string, params?: unknown[], extra: Record
   registry.executeTool('db_execute', { sql, ...(params ? { params } : {}), ...extra }, w, { signal })
 const raw = (w: AdfWorkspace) => (w.getDatabase() as unknown as { db: Database.Database }).db
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
-const leftovers = () => readdirSync(tmpdir()).filter((name) => name.startsWith(`adf-db-write-${process.pid}-`))
+const copies = () => join(getUserDataPath(), 'db-write')
+const leftovers = () => readdirSync(copies())
+
+/** A trial of `sql` that always brings its rows over. */
+const request = (path: string, sql: string, writes: string[], more: Partial<DbTrialRequest> = {}): DbTrialRequest => ({
+  path, dir, sql, params: undefined, writes, target: writes[0], usesVirtualTable: false, schemaVersion: 0, encoding: 'UTF-8', pageSize: 4096,
+  counters: [0n, 0n], vecPath: vecExtensionPath(), maxCopyBytes: 1e9, maxGrowthBytes: 1e8, maxMemoryBytes: 1e9, memoryNote: memoryNote(dir),
+  repeatWithinMs: NEVER_REPEAT, ...more,
+})
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'adf-dbwrite-'))
@@ -56,7 +67,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks()
-  Object.assign(trial, { repeatWithinMs: 30, maxGrowth: 0, maxMemory: 0 })
+  Object.assign(trial, { repeatWithinMs: 300, maxCopy: 0, maxGrowth: 0, maxMemory: 0 })
   for (const w of open.splice(0)) w.close()
   rmSync(dir, { recursive: true })
 })
@@ -250,7 +261,7 @@ describe('db_execute on a copy does what it does directly', () => {
   ]
 
   it.each(cases)('%s', async (sql, params) => {
-    const [direct, copied, repeated] = ['agent-1', 'agent-2', 'agent-3'].map((name) => {
+    const [direct, copied] = ['agent-1', 'agent-2'].map((name) => {
       copyFileSync(join(seeded, 'seed.adf'), join(dir, `${name}.adf`))
       const w = AdfWorkspace.open(join(dir, `${name}.adf`))
       open.push(w)
@@ -260,23 +271,94 @@ describe('db_execute on a copy does what it does directly', () => {
     vi.spyOn(direct.getDatabase(), 'isQuickWrite').mockReturnValue(true)
     const expected = await execute(direct, sql, params)
 
-    for (const w of [copied, repeated]) {
-      trial.repeatWithinMs = w === copied ? NEVER_REPEAT : 1000
-      vi.spyOn(w.getDatabase(), 'isQuickWrite').mockReturnValue(false)
-      const inPlace = vi.spyOn(w.getDatabase(), 'executeSQL')
-      expect(await execute(w, sql, params)).toEqual(expected)
-      if (w === copied) expect(inPlace).not.toHaveBeenCalled()
-      const [a, b] = [state(direct), state(w)] as Array<{ counters: unknown }>
-      if (expected.isError) b.counters = a.counters
-      expect(b).toEqual(a)
-    }
+    trial.repeatWithinMs = NEVER_REPEAT
+    vi.spyOn(copied.getDatabase(), 'isQuickWrite').mockReturnValue(false)
+    const inPlace = vi.spyOn(copied.getDatabase(), 'executeSQL')
+    expect(await execute(copied, sql, params)).toEqual(expected)
+    expect(inPlace).not.toHaveBeenCalled()
+    const [a, b] = [state(direct), state(copied)] as Array<{ counters: unknown }>
+    if (expected.isError) b.counters = a.counters
+    expect(b).toEqual(a)
     // And they go on alike.
     for (const next of ["INSERT INTO local_watched (v) VALUES ('later')", "INSERT INTO local_auto (v) VALUES ('later')", "INSERT INTO local_vec (rowid, embedding, tag) VALUES (2900, '[3, 3]', 'l')", "INSERT INTO local_fts VALUES ('later fox')"]) {
       for (const w of open) w.executeSQL(next)
     }
     expect(state(copied)).toEqual(state(direct))
-    expect(state(repeated)).toEqual(state(direct))
   }, 30_000)
+
+  /** Statements put together at random, the same ones in every run. */
+  function* generated(count: number): Generator<string> {
+    let seed = 417
+    const random = (n: number): number => {
+      seed = (seed + 0x6d2b79f5) | 0
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+      return ((t ^ (t >>> 14)) >>> 0) % n
+    }
+    const pick = <T>(list: T[]): T => list[random(list.length)]
+    /** `[table, key, columns and values, unique columns]` */
+    const word = () => pick(["'red fox'", "'hen'", "'Red'", "'a'", "'b'", "''", 'NULL', "x'01'", "'blue ' || " + random(5)])
+    const number = () => pick([`${random(12)}`, `${random(12)}`, '-1', '2.5', 'NULL', '9007199254740993'])
+    const tables: Array<{ name: string; key: string; columns: Record<string, () => string>; unique: string }> = [
+      { name: 'local_types', key: 'id', columns: { i: number, r: number, t: word, x: word }, unique: 'id' },
+      { name: 'local_plain', key: 'rowid', columns: { a: word, b: number }, unique: '' },
+      { name: 'local_auto', key: 'id', columns: { v: word, at: number }, unique: 'v' },
+      { name: 'local_words', key: 'k', columns: { w: word, k: number, n: () => `${random(1100)}` }, unique: 'w, k' },
+      { name: 'local_gen', key: 'a', columns: { a: number, u: number }, unique: 'u' },
+      { name: 'local_parent', key: 'id', columns: { id: number, name: word }, unique: 'id' },
+      { name: 'local_child', key: 'id', columns: { id: number, p: () => `${1 + random(5)}`, q: () => `${1 + random(5)}` }, unique: 'id' },
+      { name: 'local_watched', key: 'id', columns: { v: word }, unique: 'id' },
+      { name: 'local_notes', key: 'id', columns: { id: number, topic: () => `${1 + random(5)}`, body: () => pick(["'red fox'", "'hen ' || " + random(9)]) }, unique: 'id' },
+      { name: 'local_topics', key: 'id', columns: { up: () => pick(['NULL', '1', '2']), n: number }, unique: 'id' },
+    ]
+    for (let i = 0; i < count; i++) {
+      const { name, key, columns, unique } = pick(tables)
+      const names = Object.keys(columns)
+      const changed = pick(names)
+      const where = pick([` WHERE ${key} = ${1 + random(5)}`, ` WHERE ${key} > ${random(6)}`, ` WHERE ${changed} IS NOT NULL`,
+        ` WHERE ${key} IN (SELECT id FROM local_child WHERE p < ${random(5)})`, ` WHERE ${changed} = (SELECT max(${changed}) FROM ${name})`, ''])
+      const or = pick(['', '', '', ' OR REPLACE', ' OR IGNORE', ' OR FAIL', ' OR ABORT'])
+      const returning = random(4) === 0 ? ` RETURNING ${changed}` : ''
+      const row = () => `(${names.map((c) => columns[c]()).join(', ')})`
+      const set = () => pick([columns[changed](), `${changed} || ${random(3)}`, `${changed} + 1`])
+      yield pick([
+        () => {
+          const conflict = unique && !or ? pick(['', ` ON CONFLICT (${unique}) DO UPDATE SET ${changed} = ${pick([`excluded.${changed}`, set()])}`, ' ON CONFLICT DO NOTHING']) : ''
+          return `INSERT${or} INTO ${name} (${names.join(', ')}) VALUES ${Array.from({ length: 1 + random(4) }, row).join(', ')}${conflict}${returning}`
+        },
+        () => `INSERT${or} INTO ${name} (${names.join(', ')}) SELECT ${names.join(', ')} FROM ${name}${where}${returning}`,
+        () => `UPDATE${or} ${name} SET ${changed} = ${set()}${where}${returning}`,
+        () => `DELETE FROM ${name}${where}${returning}`,
+      ])()
+    }
+  }
+
+  it('generated statements, one after the other', async () => {
+    const [direct, copied, repeated] = ['agent-1', 'agent-2', 'agent-3'].map((name) => {
+      copyFileSync(join(seeded, 'seed.adf'), join(dir, `${name}.adf`))
+      const w = AdfWorkspace.open(join(dir, `${name}.adf`))
+      open.push(w)
+      return w
+    })
+    vi.spyOn(direct.getDatabase(), 'isQuickWrite').mockReturnValue(true)
+    for (const w of [copied, repeated]) vi.spyOn(w.getDatabase(), 'isQuickWrite').mockReturnValue(false)
+    let worked = 0
+    for (const sql of generated(150)) {
+      // After an error, the counters differ.
+      for (const w of [direct, copied, repeated]) w.executeSQL('INSERT INTO local_plain VALUES (0, 0)')
+      const expected = await execute(direct, sql)
+      const a = state(direct) as { counters: unknown }
+      if (!expected.isError) worked++
+      for (const w of [copied, repeated]) {
+        trial.repeatWithinMs = w === copied ? NEVER_REPEAT : 1000
+        expect(await execute(w, sql), sql).toEqual(expected)
+        const b = state(w) as { counters: unknown }
+        if (expected.isError) b.counters = a.counters
+        expect(b, sql).toEqual(a)
+      }
+    }
+    expect(worked).toBeGreaterThan(75)
+  }, 60_000)
 })
 
 describe('db_execute can be stopped', () => {
@@ -474,11 +556,8 @@ describe('db_execute on a copy, while something else happens', () => {
     w.executeSQL('CREATE TABLE local_parent (id INTEGER PRIMARY KEY, n)')
     w.executeSQL('CREATE TABLE local_child (p REFERENCES local_parent)')
     w.executeSQL('INSERT INTO local_parent (n) VALUES (1)')
-    const outcome = await tryElsewhere(w.getFilePath(), {
-      path: w.getFilePath(), dir, sql, params: undefined, writes: [...w.analyzeSQL(sql).writes], usesVirtualTable: false,
-      schemaVersion: w.schemaVersion(), encoding: 'UTF-8', pageSize: 4096,
-      counters: [0n, 0n], vecPath: vecExtensionPath(), maxGrowthBytes: 1e8, maxMemoryBytes: 1e9, repeatWithinMs: NEVER_REPEAT,
-    })
+    const writes = [...w.analyzeSQL(sql).writes]
+    const outcome = await tryElsewhere(w.getFilePath(), request(w.getFilePath(), sql, writes, { schemaVersion: w.schemaVersion() }))
     if (outcome.status !== 'ran' || !outcome.result) throw new Error(JSON.stringify(outcome))
     expect(readdirSync(dir).some((name) => /^(alone|all)\.db/.test(name))).toBe(copy)
     expect(outcome.result.changes).toBe(changes)
@@ -493,17 +572,21 @@ describe('db_execute on a copy, while something else happens', () => {
     db.pragma('page_size = 16384')
     db.pragma('journal_mode = WAL')
     db.exec("CREATE TABLE local_a (t TEXT); INSERT INTO local_a VALUES ('é\u{1F600}'), ('b')")
-    const outcome = await tryElsewhere(path, {
-      path, dir, sql: "UPDATE local_a SET t = t || '!'", params: undefined, writes: ['local_a'], usesVirtualTable: false,
+    const outcome = await tryElsewhere(path, request(path, "UPDATE local_a SET t = t || '!'", ['local_a'], {
       schemaVersion: db.pragma('schema_version', { simple: true }) as number, encoding: db.pragma('encoding', { simple: true }) as string, pageSize: 16384,
-      counters: [0n, 0n], vecPath: vecExtensionPath(), maxGrowthBytes: 1e8, maxMemoryBytes: 1e9, repeatWithinMs: NEVER_REPEAT,
-    })
+    }))
     if (outcome.status !== 'ran' || !outcome.result) throw new Error(JSON.stringify(outcome))
     db.prepare('ATTACH ? AS trial').run(outcome.result.file)
     for (const step of outcome.result.steps) db.exec(step)
     expect(db.prepare('SELECT t FROM local_a').pluck().all()).toEqual(['é\u{1F600}!', 'b!'])
     db.close()
     await sleep(400) // The process closes the file FILE_IDLE_MS after its last use.
+  }, 30_000)
+
+  it('never creates a file that is gone', async () => {
+    const path = join(dir, 'gone.adf')
+    expect((await tryElsewhere(path, request(path, 'UPDATE local_a SET n = 1', ['local_a']))).status).toBe('error')
+    expect(existsSync(path)).toBe(false)
   }, 30_000)
 
   it('refuses what a copy cannot answer', async () => {
@@ -533,4 +616,74 @@ describe('db_execute on a copy, while something else happens', () => {
     expect(w.querySQL('SELECT n FROM local_a ORDER BY n')).toEqual([{ n: 1 }, { n: 2 }, { n: 3 }, { n: 4 }])
     expect(elsewhere).not.toHaveBeenCalled()
   }, 30_000)
+
+  /** Another program that keeps writing to the open file. */
+  function busy(w: AdfWorkspace, sql: string): { attempts: ReturnType<typeof vi.spyOn>; stop: () => void } {
+    const other = new Database(w.getFilePath())
+    const statement = other.prepare(sql)
+    const timer = setInterval(() => statement.run(), 2)
+    return { attempts: vi.spyOn(w.getDatabase(), 'executeElsewhere'), stop: () => { clearInterval(timer); other.close() } }
+  }
+
+  it('runs in place when its tables change all the time', async () => {
+    const w = create('agent-1')
+    w.executeSQL('CREATE TABLE local_a (id INTEGER PRIMARY KEY, n)')
+    w.executeSQL('INSERT INTO local_a VALUES (1, 0), (2, 0)')
+    vi.spyOn(w.getDatabase(), 'isQuickWrite').mockReturnValue(false)
+    const { stop } = busy(w, 'UPDATE local_a SET n = n + 1 WHERE id = 1')
+    try {
+      for (const sql of ['UPDATE local_a SET n = 7 WHERE id = 2', 'INSERT INTO local_a (n) SELECT max(n) FROM local_a', 'DELETE FROM local_a WHERE rowid = 2']) {
+        expect((await execute(w, sql)).content, sql).toBe('{"changes":1}')
+      }
+    } finally {
+      stop()
+    }
+  }, 30_000)
+})
+
+describe('the copy', () => {
+  it('may not take more than the free space allows', async () => {
+    const w = create('agent-1')
+    w.executeSQL('CREATE TABLE local_a (n)')
+    w.executeSQL('INSERT INTO local_a WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 3000) SELECT randomblob(1000) FROM c')
+    vi.spyOn(w.getDatabase(), 'isQuickWrite').mockReturnValue(false)
+    Object.assign(trial, { repeatWithinMs: NEVER_REPEAT, maxCopy: 1024 * 1024 })
+    expect((await execute(w, 'UPDATE local_a SET n = 1')).content)
+      .toBe('SQL error: the statement may be slow, and a copy of its tables to try it on takes more than 1 MB, half of the free disk space')
+    expect(w.querySQL('SELECT count(*) AS n FROM local_a WHERE n = 1')).toEqual([{ n: 0 }])
+  }, 30_000)
+
+  it('is in a folder of the runtime, only for this user, and without the tables that hold keys', async () => {
+    const w = create('agent-1')
+    w.setIdentity('crypto:signing:private_key', 'TOP-SECRET')
+    w.executeSQL("CREATE TABLE local_a AS SELECT 1 AS n, 'PLAIN-ROW' AS v")
+    w.executeSQL('CREATE TRIGGER local_t AFTER DELETE ON local_a BEGIN SELECT 1; END') // Copies everything in reach.
+    vi.spyOn(w.getDatabase(), 'isQuickWrite').mockReturnValue(false)
+    trial.repeatWithinMs = NEVER_REPEAT
+    const running = execute(w, `UPDATE local_a SET n = (${ENDLESS_SCAN.replace('FROM local_r)', 'FROM local_r WHERE n < 3000000)')})`)
+    await vi.waitFor(() => expect(leftovers()).toHaveLength(1), 5000)
+    if (process.platform !== 'win32') expect(statSync(copies()).mode & 0o777).toBe(0o700)
+    expect((await running).isError).toBe(false)
+
+    const sql = "UPDATE local_a SET v = v || '!', n = 'adf_identity'"
+    const outcome = await tryElsewhere(w.getFilePath(), request(w.getFilePath(), sql, ['local_a'], { schemaVersion: w.schemaVersion() }))
+    if (outcome.status !== 'ran' || !outcome.result) throw new Error(JSON.stringify(outcome))
+    const bytes = readFileSync(outcome.result.file, 'latin1')
+    expect(bytes).toContain('PLAIN-ROW!')
+    expect(bytes).not.toContain('TOP-SECRET')
+    expect(bytes).not.toMatch(/CREATE TABLE adf_(identity|meta)/)
+    await sleep(400)
+  }, 30_000)
+
+  it('is removed later when the runtime died, not when it may still run', async () => {
+    const host = encodeURIComponent(hostname())
+    const names = { dead: `${host}-999999999-abc123`, alive: `${host}-${process.pid}-abc123`, elsewhere: 'another%20host-999999999-abc123', other: 'notes' }
+    for (const name of Object.values(names)) mkdirSync(join(copies(), name), { recursive: true })
+    await removeTrialLeftovers()
+    expect(existsSync(join(copies(), names.dead))).toBe(false)
+    for (const name of [names.alive, names.elsewhere, names.other]) {
+      expect(existsSync(join(copies(), name)), name).toBe(true)
+      rmSync(join(copies(), name), { recursive: true })
+    }
+  })
 })
