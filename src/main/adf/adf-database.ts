@@ -25,7 +25,9 @@ import { vecExtensionPath } from './vec-extension'
 import { recordWrites, writeShareCopy, type RecordedWrites } from './share-copy-writer'
 import type { SignShareLineage } from './share-lineage'
 import { fileRefRegistry, type FileRefRegistry } from './file-ref-registry'
-import { dbReadInFlight, readElsewhere, stopDbReaders, type DbReadOptions, type DbReadOutcome } from './db-reader'
+import { dbReadInFlight, readElsewhere, stopDbReaders, tryElsewhere, type DbReadOptions, type DbReadOutcome } from './db-reader'
+import { createTrialDir, MAX_GROWTH_BYTES, MAX_MEMORY_BYTES, REPEAT_WITHIN_MS, removeTrialDir, type DbTrialResult } from './db-trial'
+import { isQuick, type Opcode } from './statement-cost'
 import type {
   AdfProviderConfig,
   AgentConfig,
@@ -457,6 +459,35 @@ function filePrefixUpperBound(prefix: string): string | undefined {
 // =============================================================================
 // AdfDatabase Class
 // =============================================================================
+
+interface SchemaRow {
+  tbl_name: string
+  rootpage: number | null
+  sql: string | null
+}
+
+/** What a statement resolves to (AdfDatabase.analyzeStatement). */
+export interface StatementAnalysis {
+  readonly: boolean
+  reads: Set<string>
+  writes: Set<string>
+  usesVirtualTable: boolean
+  /** Its bytecode, and the schema it was compiled against. */
+  program: Opcode[]
+  schema: SchemaRow[]
+}
+
+/** Whether a write reads what a copy of its tables answers differently: other tables' definitions and sizes. */
+function readsSchema(sql: string, { reads, schema }: StatementAnalysis): boolean {
+  // DROP reads sqlite_master by itself.
+  if (reads.has('sqlite_master') && !/^\s*drop\b/i.test(sql)) return true
+  const views = schema.filter((row) => !row.rootpage && row.sql && sql.toLowerCase().includes(row.tbl_name.toLowerCase()))
+  return [sql, ...views.map((row) => row.sql)].some((text) =>
+    /sqlite_(sequence|stat)|dbstat|pragma_(?!(table_x?info|index_x?info|index_list|foreign_key_list)\b)/i.test(text!))
+}
+
+/** What became of a write that ran outside this process first (AdfDatabase.executeElsewhere). */
+export type DbWriteOutcome = { status: 'ok'; changes: number } | Exclude<DbReadOutcome, { status: 'ok' }>
 
 export class AdfDatabase {
   private db: Database.Database
@@ -5130,6 +5161,7 @@ export class AdfDatabase {
    */
   dropLocalTable(name: string): boolean {
     if (!name.startsWith('local_') || /[^a-zA-Z0-9_]/.test(name)) return false
+    this.localWrites++
     this.db.prepare(`DROP TABLE IF EXISTS "${name}"`).run()
     return true
   }
@@ -5155,7 +5187,7 @@ export class AdfDatabase {
   analyzeStatement(
     sql: string,
     params?: unknown[]
-  ): { readonly: boolean; reads: Set<string>; writes: Set<string>; usesVirtualTable: boolean } {
+  ): StatementAnalysis {
     const stmt = this.db.prepare(sql)
     const readonly = stmt.readonly
 
@@ -5168,10 +5200,9 @@ export class AdfDatabase {
     // Map every known b-tree root page to its owning table name.
     const rootToTable = new Map<number, string>()
     rootToTable.set(1, 'sqlite_master')
-    for (const row of this.db
-      .prepare("SELECT tbl_name, rootpage FROM sqlite_master WHERE rootpage IS NOT NULL AND rootpage > 0")
-      .all() as Array<{ tbl_name: string; rootpage: number }>) {
-      rootToTable.set(row.rootpage, row.tbl_name)
+    const schema = this.db.prepare('SELECT tbl_name, rootpage, sql FROM sqlite_master').all() as SchemaRow[]
+    for (const row of schema) {
+      if (row.rootpage) rootToTable.set(row.rootpage, row.tbl_name)
     }
 
     const reads = new Set<string>()
@@ -5181,22 +5212,22 @@ export class AdfDatabase {
     // EXPLAIN opcodes are independent of bind values, but the EXPLAINed
     // statement inherits the inner statement's parameters, so bind them.
     const explain = this.db.prepare('EXPLAIN ' + core)
-    const opcodes = (params && params.length ? explain.all(...params) : explain.all()) as Array<{
-      opcode: string
-      p2: number
-      p5: number
-    }>
-    for (const op of opcodes) {
+    const program = (params && params.length ? explain.all(...params) : explain.all()) as Opcode[]
+    for (const op of program) {
       if (op.opcode === 'OpenRead' || op.opcode === 'OpenWrite') {
         if (op.p5 & OPFLAG_P2ISREG) continue
         const name = rootToTable.get(op.p2)
         if (name) (op.opcode === 'OpenWrite' ? writes : reads).add(name.toLowerCase())
+      } else if (op.opcode === 'Clear' || op.opcode === 'Destroy') {
+        // DELETE without a WHERE and DROP never open the table.
+        const name = rootToTable.get(op.p1)
+        if (name) writes.add(name.toLowerCase())
       } else if (op.opcode === 'VOpen' || op.opcode === 'VFilter' || op.opcode === 'VUpdate') {
         usesVirtualTable = true
       }
     }
 
-    return { readonly, reads, writes, usesVirtualTable }
+    return { readonly, reads, writes, usesVirtualTable, program, schema }
   }
 
   /**
@@ -5205,7 +5236,10 @@ export class AdfDatabase {
   querySQL(sql: string, params?: unknown[]): unknown[] {
     const stmt = this.db.prepare(sql)
     // Callers normally restrict this to SELECT, but RETURNING can write too.
-    if (!stmt.readonly) this.assistantTokenCache = null
+    if (!stmt.readonly) {
+      this.assistantTokenCache = null
+      this.localWrites++
+    }
     return params ? stmt.all(...params) : stmt.all()
   }
 
@@ -5283,8 +5317,165 @@ export class AdfDatabase {
     const stmt = this.db.prepare(sql)
     // This public low-level path can bypass the typed loop mutation helpers.
     this.assistantTokenCache = null
+    this.localWrites++
     const result = params ? stmt.run(...params) : stmt.run()
     return { changes: result.changes }
+  }
+
+  /** Writes to local_* tables through this connection: with dataVersion(), whether those tables may have changed. */
+  private localWrites = 0
+
+  /** Set while one runs. The writes asked for after it wait for this, so they land in the order they were asked for. */
+  slowWrite: Promise<void> | null = null
+
+  async asSlowWrite<T>(run: () => Promise<T>): Promise<T> {
+    const running = run()
+    this.slowWrite = running.then(() => {}, () => {})
+    try {
+      return await running
+    } finally {
+      this.slowWrite = null
+    }
+  }
+
+  /** Whether executeSQL(sql) is certain to be done in no noticeable time (see statement-cost.ts). */
+  isQuickWrite(sql: string, params: unknown[] | undefined, { program, schema, reads, writes }: StatementAnalysis): boolean {
+    const own = schema.filter((row) => !row.tbl_name.startsWith('adf_'))
+    const fileBytes = (this.db.pragma('page_count', { simple: true }) as number) * (this.db.pragma('page_size', { simple: true }) as number)
+    const scans = new Map<number, { rows: number; bytes: number } | null>()
+    return isQuick(program, {
+      sql,
+      params: params ?? [],
+      ddl: own.filter(({ tbl_name: name, rootpage }) => !rootpage || reads.has(name.toLowerCase()) || writes.has(name.toLowerCase()))
+        .map((row) => row.sql ?? '').join('\n'),
+      virtualTables: own.filter((row) => !row.rootpage && /^create\s+virtual/i.test(row.sql ?? '')).map((row) => row.tbl_name),
+      scan: (rootPage) => {
+        let scan = scans.get(rootPage)
+        if (scan === undefined) {
+          const name = rootPage === 1 ? 'sqlite_master' : schema.find((row) => row.rootpage === rootPage)?.tbl_name
+          const rows = name === undefined ? null : this.maxRows(name)
+          scan = rows === null ? null : { rows, bytes: name!.startsWith('sqlite_') ? 0 : fileBytes }
+          scans.set(rootPage, scan)
+        }
+        return scan
+      },
+    })
+  }
+
+  /** No table has more rows than its rowids span. Null without a rowid. */
+  private maxRows(table: string): number | null {
+    const name = `"${table.replace(/"/g, '""')}"`
+    const columns = (this.db.pragma(`table_info(${name})`) as Array<{ name: string }>).map((c) => c.name.toLowerCase())
+    if (columns.includes('_rowid_')) return null
+    try {
+      return this.db.prepare(`SELECT ifnull((SELECT max(_rowid_) FROM ${name}) - (SELECT min(_rowid_) FROM ${name}) + 1, 0)`).pluck().get() as number
+    } catch {
+      return null
+    }
+  }
+
+  /**
+   * executeSQL for a statement that may be slow: it runs in a separate process
+   * on a copy of its tables, and only the changed rows are written here (see
+   * db-trial.ts). The caller has checked `sql` against `schemaVersion`, with
+   * `analysis` as the result, and that canReadElsewhere(). `confirm` is asked
+   * again right before the rows go in. 'retry': check and start over.
+   */
+  async executeElsewhere(
+    sql: string, params: unknown[] | undefined, analysis: StatementAnalysis, schemaVersion: number,
+    confirm: () => boolean, opts: DbReadOptions = {},
+  ): Promise<DbWriteOutcome> {
+    const seen = { dataVersion: this.dataVersion(), localWrites: this.localWrites }
+    const unchanged = (): boolean => !this.closed && this.dataVersion() === seen.dataVersion
+      && this.localWrites === seen.localWrites && this.schemaVersion() === schemaVersion
+    if (readsSchema(sql, analysis)) {
+      return { status: 'error', message: 'this statement may be slow, and reads the schema (sqlite_master, dbstat or a pragma) as well. First put what it needs from there into a local_* table, with a statement of its own.' }
+    }
+    const request = {
+      path: this.filePath, sql, params, writes: [...analysis.writes], usesVirtualTable: analysis.usesVirtualTable, schemaVersion,
+      encoding: this.db.pragma('encoding', { simple: true }) as string,
+      pageSize: this.db.pragma('page_size', { simple: true }) as number,
+      counters: this.db.prepare('SELECT changes(), last_insert_rowid()').safeIntegers().raw().get() as bigint[],
+      vecPath: vecExtensionPath(), maxGrowthBytes: MAX_GROWTH_BYTES, maxMemoryBytes: MAX_MEMORY_BYTES, repeatWithinMs: REPEAT_WITHIN_MS,
+    }
+    const dir = await createTrialDir()
+    try {
+      if (this.closed) return { status: 'retry' }
+      const trial = await tryElsewhere(AdfDatabase.canonicalKey(this.filePath), { ...request, dir }, opts)
+      if (trial.status !== 'ran') return trial
+      // Another program can hold the write lock: wait for it as busy_timeout would, but not on the event loop.
+      for (const deadline = Date.now() + 5000; ; await new Promise((resolve) => setTimeout(resolve, 20))) {
+        if (opts.signal?.aborted) return { status: 'error', message: 'the statement was stopped' }
+        // Also when it failed: that may have been about data which is gone.
+        if (!unchanged() || !confirm()) return { status: 'retry' }
+        if (trial.result === null) return { status: 'ok', changes: this.executeSQL(sql, params).changes }
+        const applied = this.applyTrial(trial.result, unchanged)
+        if (applied === 'busy' && Date.now() < deadline) continue
+        if (applied === 'busy') return { status: 'error', message: 'SqliteError: database is locked' }
+        if (applied === 'stale') return { status: 'retry' }
+        if (trial.result.error !== null) return { status: 'error', message: trial.result.error }
+        return { status: 'ok', changes: trial.result.changes }
+      }
+    } finally {
+      void removeTrialDir(dir)
+    }
+  }
+
+  /**
+   * Bring the rows a trial changed into this file, in one transaction. On a
+   * connection of its own: it writes the storage of FTS and vector tables
+   * directly, and their modules notice that only when another connection did it.
+   */
+  private applyTrial(trial: DbTrialResult, unchanged: () => boolean): 'applied' | 'stale' | 'busy' {
+    if (trial.steps.length > 0) {
+      const db = new Database(this.filePath, { fileMustExist: true })
+      try {
+        db.unsafeMode(true)
+        db.pragma('busy_timeout = 0')
+        db.pragma('synchronous = NORMAL')
+        db.pragma('cache_size = -65536')
+        db.pragma('temp_store = MEMORY')
+        // The checkpoint is left to the next commit, so as not to add to this one.
+        db.pragma('wal_autocheckpoint = 0')
+        // The trial has enforced both; the rows below are its outcome.
+        db.pragma('foreign_keys = OFF')
+        db.pragma('ignore_check_constraints = ON')
+        db.loadExtension(vecExtensionPath())
+        db.prepare('ATTACH ? AS trial').run(trial.file)
+        try {
+          db.exec('BEGIN IMMEDIATE')
+        } catch (err) {
+          if ((err as { code?: string }).code?.startsWith('SQLITE_BUSY')) return 'busy'
+          throw err
+        }
+        // From here on nobody else can write.
+        if (!unchanged()) return 'stale'
+        for (const step of trial.steps) db.prepare(step).run()
+        db.exec('COMMIT')
+      } finally {
+        db.close()
+      }
+    }
+    this.assistantTokenCache = null
+    this.localWrites++
+    if (trial.error === null || trial.steps.length > 0) this.setCounters(trial)
+    return 'applied'
+  }
+
+  /** Make changes() and last_insert_rowid() on this connection return what the trial's do. */
+  private setCounters(trial: DbTrialResult): void {
+    try {
+      this.db.prepare('ATTACH ? AS adf_trial').run(trial.file)
+      try {
+        this.db.prepare('INSERT INTO adf_trial.adf_one (rowid) VALUES (?)').run(trial.counters[1])
+        this.db.exec('DELETE FROM adf_trial.adf_many')
+      } finally {
+        this.db.exec('DETACH adf_trial')
+      }
+    } catch (err) {
+      // The write itself is done.
+      console.warn('[AdfDatabase] Could not set changes() after a write:', err)
+    }
   }
 
   // ===========================================================================

@@ -30,7 +30,7 @@ import type {
   TaskEntry,
   TaskStatus
 } from '@shared/types/adf-v02.types'
-import { AdfDatabase, type LoopEntryRow } from './adf-database'
+import { AdfDatabase, type DbWriteOutcome, type LoopEntryRow, type StatementAnalysis } from './adf-database'
 import type { DbReadOptions, DbReadOutcome } from './db-reader'
 import { SkillIndexer, skillsRegistryRefusal, type SkillIndexResult, type SkillIndexRunResult } from './skill-indexer'
 import { existsAlready, fileRevision, staleRevision, staleRevisionMessage } from '../runtime/resource-revisions'
@@ -2829,7 +2829,7 @@ export class AdfWorkspace {
   analyzeSQL(
     sql: string,
     params?: unknown[]
-  ): { readonly: boolean; reads: Set<string>; writes: Set<string>; usesVirtualTable: boolean } {
+  ): StatementAnalysis {
     return this.db.analyzeStatement(sql, params)
   }
 
@@ -2838,6 +2838,29 @@ export class AdfWorkspace {
     // DDL (CREATE/DROP/ALTER) reports 0 changes but still mutates — emit unconditionally.
     this.emitDataChange('tables')
     return result
+  }
+
+  /** The slow write in progress on this file, if any (see AdfDatabase.asSlowWrite). */
+  slowWrite(): Promise<void> | null {
+    return this.db.slowWrite
+  }
+
+  asSlowWrite<T>(run: () => Promise<T>): Promise<T> {
+    return this.db.asSlowWrite(run)
+  }
+
+  isQuickWrite(sql: string, params: unknown[] | undefined, analysis: StatementAnalysis): boolean {
+    return this.db.isQuickWrite(sql, params, analysis)
+  }
+
+  /** Off the event loop, for a statement that may be slow: see AdfDatabase.executeElsewhere. */
+  async executeElsewhere(
+    sql: string, params: unknown[] | undefined, analysis: StatementAnalysis, schemaVersion: number,
+    confirm: () => boolean, opts?: DbReadOptions,
+  ): Promise<DbWriteOutcome> {
+    const outcome = await this.db.executeElsewhere(sql, params, analysis, schemaVersion, confirm, opts)
+    if (outcome.status === 'ok') this.emitDataChange('tables')
+    return outcome
   }
 
   // ===========================================================================
