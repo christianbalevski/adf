@@ -25,11 +25,11 @@ export interface McpOAuthRecord {
   /**
    * Canonical (query/fragment-stripped, host-lowercased) URL the grant was
    * MINTED for. Stamped at mint (runMcpHttpOAuthFlow → provider writes) and at
-   * capture into an agent (AgentRuntimeBuilder). The stores REFUSE to hand a record back for
-   * a different endpoint (see AgentKeystoreOAuthStore.get / DaemonAppOAuthStore),
-   * so a tampered `.adf` that keeps the server name but swaps the URL cannot
-   * redirect a sealed token to an attacker origin. Absent on legacy records
-   * written before URL pinning — those still return (with a warning).
+   * capture into an agent (AgentRuntimeBuilder). For a different
+   * endpoint the stores return nothing (signed out), so a tampered `.adf` that
+   * keeps the server name but swaps the URL cannot redirect a sealed token to
+   * an attacker origin. Absent on legacy records written before URL pinning:
+   * those still return.
    */
   serverUrl?: string
   /** Epoch millis of the last write (freshness / audit). */
@@ -58,7 +58,7 @@ export type McpOAuthInvalidateScope = 'all' | 'tokens' | 'client'
 /**
  * One server's OAuth material. Every store keys it by the server's NAME (so
  * two servers on one URL keep separate sign-ins) and binds it to the URL it
- * was minted for: `get` refuses a record for any other endpoint, so a
+ * was minted for: `get` returns nothing for any other endpoint, so a
  * tampered `.adf` can't redirect a stored token. Implementations seal at
  * rest and never expose values to renderer/agent-reachable surfaces.
  */
