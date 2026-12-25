@@ -1444,6 +1444,7 @@ export class RuntimeService extends EventEmitter {
         }
       }
       const mcpRestartNeeded = mcpServersWithSealedCredentials(workspace)
+        .filter(name => !managed.agent.mcpManager?.awaitsFirstCall(name))
       const message = `Credentials unlocked for ${managed.config.name} (${reason}); degraded cleared.` +
         (adaptersRestarted.length ? ` Restarted adapters: ${adaptersRestarted.join(', ')}.` : '') +
         (mcpRestartNeeded.length

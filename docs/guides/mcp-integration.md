@@ -158,6 +158,20 @@ The `mcp_install` `type` selects the source: **`npm | pypi | custom | http`**. F
 
 The `mcp_install`, `mcp_restart`, and `mcp_uninstall` tools are **disabled by default** in the tool set; the owner must enable them before an agent can manage its own servers. Agents can request this via [`sys_update_config`](tools.md#sys_update_config) (`tools.mcp_install.enabled`, HIL-gated: your principal approves).
 
+### When a server starts
+
+A server that runs on the host does not start with its agent when its tools are already known. The agent is offered the tools stored in `available_tools`, and the first call to one of them starts the server, waits for it, and then runs. That first call is slower. Calls made meanwhile wait for the same start.
+
+- The status is **Idle** (`stopped` in the API) until then. That is not an error. **Restart** or `mcp_restart` starts it at once.
+- The call waits at most its timeout (`tool_call_timeout_ms`, default 60 s) and stops waiting when the turn is interrupted. The start goes on for the next call.
+- When the server does not start, ADF retries as it does at load, then the call returns the reason. The next call tries again.
+- When the server reports another definition of the tool being called, the call is not run. The tool is turned off for [review](#tool-lifecycle-and-review), as after any discovery.
+- Host approval and credentials are checked when the server starts, not when the agent loads.
+
+These servers still start with the agent: a server with no stored tools, one whose entry (or registration in Settings) changed since its tools were read, one with a tool that has no declaration yet, a server in a container, and a remote (`http`) server. ADF records which entry the tools were read with in `adf_meta['mcp_tools_read_with']`; an agent last run by a version without that record starts its servers once more.
+
+A connected server that exits is restarted up to three times, after 2, 4 and 8 seconds. The count starts again once the server has stayed connected for a minute. If it exits again after the third restart, its status is **Error** until it is restarted.
+
 ### Adding, removing or editing a server applies at once
 
 Adding or removing a whole entry in `mcp.servers` — whether from the Agents screen or by the agent's own `sys_update_config` — reconciles a **running** agent live. A newly-added server connects immediately through the same pipeline as `mcp_install` (its tools surface [HIL-protected](#tool-lifecycle-and-review), no agent restart); a removed server is disconnected and its `mcp_{name}_*` tools are dropped from the live tool set at once, also while another server is still connecting. This extends to direct config edits the side effect `mcp_install` / `mcp_uninstall` already had. The reconcile is fire-and-forget, so saving config never blocks on a connect, and one server failing to connect just logs — it doesn't fail the save or the others.
@@ -551,7 +565,7 @@ The scratch directory is purely internal — it is not exposed to the agent or c
 
 ### Background Agents
 
-Background agents have full MCP support. When an agent with MCP servers configured is started from the sidebar, mesh, or directory start-all, its MCP servers are connected using the same logic as foreground agents. MCP managers and scratch directories move between foreground and background when switching files, and disconnect cleanly on agent stop or shutdown.
+Background agents have full MCP support. When an agent with MCP servers configured is started from the sidebar, mesh, or directory start-all, its MCP servers start by the [same rules](#when-a-server-starts) as those of foreground agents. MCP managers and scratch directories move between foreground and background when switching files, and disconnect cleanly on agent stop or shutdown.
 
 ## Security
 

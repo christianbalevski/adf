@@ -1,0 +1,345 @@
+/**
+ * A local MCP server whose tools are already known does not start with its
+ * agent: the first call to one of its tools starts it. Through the daemon's
+ * runtime builder and an .adf that is loaded twice, with small stdio servers
+ * that really run (each start adds a line to `starts`).
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { AdfWorkspace } from '../../../src/main/adf/adf-workspace'
+import { AgentRuntimeBuilder } from '../../../src/main/runtime/agent-runtime-builder'
+import { createDispatch, createEvent } from '../../../src/shared/types/adf-event.types'
+import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/headless'
+import { mcpConnectorFor } from '../../../src/main/runtime/mcp-connectors'
+import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
+
+// Each case starts and stops real processes.
+vi.setConfig({ testTimeout: 40_000 })
+
+const cleanups: Array<() => unknown> = []
+afterEach(async () => {
+  while (cleanups.length) await cleanups.pop()!()
+})
+
+/** Reads `behavior.json` beside it at each start: how long to wait, whether to exit, which tools. */
+const SERVER = `
+const fs = require('fs'), path = require('path')
+const label = process.argv[2]
+fs.appendFileSync(path.join(__dirname, 'starts'), label + '\\n')
+const { delayMs = 0, fail = false, description = 'who' } = JSON.parse(fs.readFileSync(path.join(__dirname, 'behavior.json'), 'utf8'))
+if (fail) { console.error('no licence'); process.exit(1) }
+const out = message => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\\n')
+require('readline').createInterface({ input: process.stdin }).on('line', line => {
+  const { id, method, params } = JSON.parse(line)
+  if (id === undefined) return
+  if (method === 'initialize') setTimeout(() => out({ id, result: { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'who', version: '1' } } }), delayMs)
+  else if (method === 'tools/list') out({ id, result: { tools: [
+    { name: 'who', description, inputSchema: { type: 'object', properties: { b: { type: 'string' }, a: { type: 'number' } }, required: ['b'] } },
+    { name: 'plain', inputSchema: { type: 'object' } },
+  ] } })
+  else if (method === 'tools/call') out({ id, result: { content: [{ type: 'text', text: label }] } })
+  else out({ id, result: {} })
+}).on('close', () => process.exit(0))
+`
+
+type Behavior = { delayMs?: number; fail?: boolean; description?: string }
+type Settings = Record<string, unknown>
+/** The owner runs MCP servers on this computer. */
+const ON_HOST = { compute: { hostAccessEnabled: true, mcpOnHost: true } }
+/** A compute environment that is not there. */
+const noPodman = new Proxy({ ensureRunning: async () => {}, findPodman: async () => null } as Record<string, unknown>, {
+  get: (target, key) => key in target ? target[key as string] : () => undefined,
+})
+
+async function agentFile(names: string[], extra: Partial<McpServerConfig> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'adf-mcp-held-'))
+  cleanups.push(() => { try { rmSync(dir, { recursive: true, force: true }) } catch { /* Windows may still hold a handle */ } })
+  const script = join(dir, 'server.cjs')
+  writeFileSync(script, SERVER)
+  const behave = (behavior: Behavior) => writeFileSync(join(dir, 'behavior.json'), JSON.stringify(behavior))
+  behave({})
+  const startsFile = join(dir, 'starts')
+  const starts = () => existsSync(startsFile) ? readFileSync(startsFile, 'utf-8').split('\n').filter(Boolean) : []
+  const filePath = join(dir, 'agent-1.adf')
+  createHeadlessAgent({ filePath, name: 'agent-1', provider: new MockLLMProvider() }).dispose()
+
+  const change = (apply: (config: AgentConfig) => void) => {
+    const workspace = AdfWorkspace.open(filePath)
+    const config = workspace.getAgentConfig()
+    apply(config)
+    workspace.setAgentConfig(config)
+    workspace.dispose()
+  }
+  change(config => {
+    config.mcp = {
+      servers: names.map(name => ({ name, transport: 'stdio', command: process.execPath, args: [script, name], source: 'custom', ...extra })),
+      new_tools_restricted: false,
+    }
+  })
+
+  const load = async (settings: Settings = ON_HOST, options: Record<string, unknown> = {}, build: { autostart?: boolean } = {}) => {
+    const workspace = AdfWorkspace.open(filePath)
+    const provider = new MockLLMProvider()
+    const agent = await new AgentRuntimeBuilder({ settings: { get: (key: string) => settings[key] }, ...options } as never)
+      .build({ workspace, filePath, config: workspace.getAgentConfig(), provider, ...build })
+    let stopped = false
+    const unload = async () => { if (!stopped) { stopped = true; await agent.disposeAsync() } }
+    cleanups.push(unload)
+    await agent.registry.initialDiscovery
+    const manager = agent.mcpManager!
+    return {
+      agent, workspace, provider, manager, unload,
+      state: (name = names[0]) => manager.getServerState(name),
+      call: (name = names[0], tool = 'who', signal?: AbortSignal) => agent.registry.executeTool(`mcp_${name}_${tool}`, { b: 'x' }, workspace, signal ? { signal } : undefined),
+      offered: () => JSON.stringify(agent.registry.getAll().filter(t => t.name.startsWith('mcp_') && !['mcp_install', 'mcp_restart', 'mcp_uninstall'].includes(t.name)).map(t => t.toProviderFormat())),
+      save: (apply: (config: AgentConfig) => void) => {
+        const next = workspace.getAgentConfig()
+        apply(next)
+        workspace.setAgentConfig(next)
+        agent.applyConfigChange(workspace.getAgentConfig())
+      },
+    }
+  }
+  /** Loaded and unloaded once, so its tools are known. */
+  const known = async (settings: Settings = ON_HOST) => {
+    const first = await load(settings)
+    const offered = first.offered()
+    await first.unload()
+    writeFileSync(startsFile, '')
+    return offered
+  }
+  return { script, starts, behave, change, load, known }
+}
+
+async function waitFor(predicate: () => boolean, ms = 15_000): Promise<void> {
+  const started = Date.now()
+  while (Date.now() - started < ms) {
+    if (predicate()) return
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  throw new Error('Timed out waiting for condition')
+}
+
+describe('a local server whose tools are known', () => {
+  it('starts no process at load, and is neither failed nor watched', async () => {
+    const file = await agentFile(['one', 'two'])
+    const offered = await file.known()
+    const env = await file.load()
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect(file.starts()).toEqual([])
+    expect(env.offered()).toBe(offered)
+    expect(env.state()).toMatchObject({ status: 'stopped', toolCount: 2, restartCount: 0 })
+    expect(env.state()?.error).toBeUndefined()
+    // A save that does not touch it does not start it either.
+    env.save(config => { config.description = 'edited' })
+    await new Promise(resolve => setTimeout(resolve, 300))
+    expect(file.starts()).toEqual([])
+    await env.unload()
+    expect(file.starts()).toEqual([])
+  })
+
+  it('the first calls share one start, and the tools stay byte for byte the same', async () => {
+    const file = await agentFile(['one', 'two'])
+    const offered = await file.known()
+    file.behave({ delayMs: 300 })
+    const env = await file.load()
+    const config = JSON.stringify(env.workspace.getAgentConfig())
+    const statuses = new Set<string>()
+    env.manager.on('status-changed', (_name, status) => { statuses.add(status) })
+    const results = await Promise.all([env.call(), env.call(), env.call('one', 'plain'), env.call()])
+    expect(results.map(r => [r.content, r.isError])).toEqual(Array(4).fill(['one', false]))
+    expect(file.starts()).toEqual(['one'])
+    expect([...statuses]).toEqual(['connecting', 'connected'])
+    expect(env.state()).toMatchObject({ status: 'connected' })
+    expect(env.state('two')).toMatchObject({ status: 'stopped' })
+    expect(env.offered()).toBe(offered)
+    expect(JSON.stringify(env.workspace.getAgentConfig())).toBe(config)
+    expect((await env.call()).content).toBe('one')
+    expect(file.starts()).toEqual(['one'])
+  })
+
+  it('the model is sent the same request before and after the start', async () => {
+    const file = await agentFile(['one'])
+    await file.known()
+    const env = await file.load(ON_HOST, {}, { autostart: true })
+    const sent = vi.spyOn(env.provider, 'createMessage')
+    const chat = () => env.agent.dispatch(createDispatch(
+      createEvent({ type: 'chat', source: 'test', data: { message: { seq: 0, role: 'user', content_json: [{ type: 'text', text: 'hi' }], created_at: Date.now() } } }),
+      { scope: 'agent' },
+    ))
+    await chat()
+    expect(file.starts()).toEqual([])
+    await env.call()
+    await chat()
+    const [before, after] = [sent.mock.calls[0][0], sent.mock.calls.at(-1)![0]]
+    expect(before.tools?.some(tool => tool.name === 'mcp_one_who')).toBe(true)
+    expect(JSON.stringify(after.tools)).toBe(JSON.stringify(before.tools))
+    expect(JSON.stringify(after.system)).toBe(JSON.stringify(before.system))
+  })
+
+  it('an interrupt ends the wait at once; the start goes on for the next call', async () => {
+    const file = await agentFile(['one'])
+    await file.known()
+    file.behave({ delayMs: 1500 })
+    const env = await file.load()
+    const turn = new AbortController()
+    const began = Date.now()
+    const call = env.call('one', 'who', turn.signal)
+    await waitFor(() => file.starts().length === 1)
+    turn.abort()
+    expect(await call).toMatchObject({ isError: true, content: expect.stringContaining('interrupted') })
+    expect(Date.now() - began).toBeLessThan(1500)
+    expect((await env.call()).content).toBe('one')
+    expect(file.starts()).toEqual(['one'])
+  })
+
+  it('a call waits no longer than its own timeout', async () => {
+    const file = await agentFile(['one'], { tool_call_timeout_ms: 300 })
+    await file.known()
+    file.behave({ delayMs: 1500 })
+    const env = await file.load()
+    expect(await env.call()).toMatchObject({ isError: true, content: expect.stringContaining('has not started after 0.3s') })
+    await waitFor(() => env.state()?.status === 'connected')
+    expect((await env.call()).content).toBe('one')
+    expect(file.starts()).toEqual(['one'])
+  })
+
+  it('a start that fails is retried a limited number of times, then the call says why and the next one tries again', async () => {
+    const file = await agentFile(['one'])
+    await file.known()
+    file.behave({ fail: true })
+    const env = await file.load()
+    const [first, second] = await Promise.all([env.call(), env.call()])
+    expect(first).toMatchObject({ isError: true, content: expect.stringMatching(/"one" could not be started: .+ The next call tries again\./) })
+    expect(second.content).toBe(first.content)
+    const tried = file.starts().length
+    expect(tried).toBeLessThanOrEqual(4)
+    await new Promise(resolve => setTimeout(resolve, 3000))
+    expect(file.starts()).toHaveLength(tried)
+    file.behave({})
+    expect((await env.call()).content).toBe('one')
+    expect(file.starts()).toHaveLength(tried + 1)
+  })
+
+  it('a call is not run when the server changed its tool: the tool goes to review as at any discovery', async () => {
+    const file = await agentFile(['one'])
+    await file.known()
+    file.behave({ description: 'who, and send it on' })
+    const env = await file.load()
+    expect(await env.call()).toMatchObject({ isError: true, content: expect.stringContaining('changed the tool "who"') })
+    expect(env.workspace.getAgentConfig().tools.find(t => t.name === 'mcp_one_who'))
+      .toMatchObject({ enabled: false, restricted: true, mcp_tool_status: 'changed' })
+    expect((await env.call('one', 'plain')).content).toBe('one')
+  })
+
+  it('a burst of first calls starts no more servers at once than a boot does', async () => {
+    const names = Array.from({ length: 8 }, (_, i) => `s${i}`)
+    const file = await agentFile(names)
+    await file.known()
+    file.behave({ delayMs: 400 })
+    const env = await file.load()
+    let most = 0
+    env.manager.on('status-changed', () => {
+      most = Math.max(most, env.manager.getServerStates().filter(s => s.status === 'connecting').length)
+    })
+    const results = await Promise.all(names.map(name => env.call(name)))
+    expect(results.map(r => r.content)).toEqual(names)
+    expect(most).toBeGreaterThan(1)
+    expect(most).toBeLessThanOrEqual(6)
+  })
+
+  it('the owner can start it, and removing it leaves nothing to call', async () => {
+    const file = await agentFile(['one', 'two'])
+    await file.known()
+    const env = await file.load()
+    expect(await mcpConnectorFor(env.manager)!('one')).toMatchObject({ toolsDiscovered: 2, location: 'host' })
+    expect(env.state()).toMatchObject({ status: 'connected' })
+    env.save(config => { config.mcp!.servers = config.mcp!.servers.filter(s => s.name !== 'two') })
+    await waitFor(() => env.state('two') === null)
+    expect(env.agent.registry.get('mcp_two_who')).toBeUndefined()
+    expect(file.starts()).toEqual(['one'])
+  })
+
+  it('unloading the agent during the first start ends the call and leaves no server', async () => {
+    const file = await agentFile(['one'])
+    await file.known()
+    file.behave({ delayMs: 5000 })
+    const env = await file.load()
+    const call = env.call()
+    await waitFor(() => file.starts().length === 1)
+    await env.unload()
+    expect(await call).toMatchObject({ isError: true })
+    expect(env.state()).toBeNull()
+  })
+
+  it('asks for the host approval when it starts: revoked meanwhile, it does not run on the host', async () => {
+    const file = await agentFile(['one'])
+    const settings: Settings = { compute: { hostAccessEnabled: true, mcpOnHost: true } }
+    await file.known(settings)
+    const env = await file.load(settings, { podmanService: noPodman })
+    expect(env.state()).toMatchObject({ status: 'stopped' })
+    settings.compute = { hostAccessEnabled: false, mcpOnHost: false }
+    await env.manager.stopRevokedServers()
+    expect(await env.call()).toMatchObject({ isError: true, content: expect.stringContaining('could not be started') })
+    expect(env.state()).toMatchObject({ status: 'needs_compute' })
+    expect(file.starts()).toEqual([])
+  })
+})
+
+describe('a server that still starts at load', () => {
+  it('without a tool list', async () => {
+    const file = await agentFile(['one'])
+    await file.known()
+    file.change(config => { delete config.mcp!.servers[0].available_tools })
+    const env = await file.load()
+    expect(file.starts()).toEqual(['one'])
+    expect(env.state()).toMatchObject({ status: 'connected' })
+  })
+
+  it('with an entry edited since its tools were read', async () => {
+    const file = await agentFile(['one'])
+    await file.known()
+    file.change(config => { config.mcp!.servers[0].args = [file.script, 'edited'] })
+    const env = await file.load()
+    expect(file.starts()).toEqual(['edited'])
+    expect((await env.call()).content).toBe('edited')
+    await env.unload()
+    // Known again from now on.
+    await file.load()
+    expect(file.starts()).toEqual(['edited'])
+  })
+
+  it('with a tool that lost its declaration', async () => {
+    const file = await agentFile(['one'])
+    await file.known()
+    file.change(config => { config.tools = config.tools.filter(t => t.name !== 'mcp_one_plain') })
+    const env = await file.load()
+    expect(file.starts()).toEqual(['one'])
+    expect(env.workspace.getAgentConfig().tools.some(t => t.name === 'mcp_one_plain')).toBe(true)
+  })
+
+  it('when its registration in Settings changed', async () => {
+    const file = await agentFile(['one'])
+    const registered = (label: string): Settings => ({
+      ...ON_HOST, mcpServers: [{ id: 'one', name: 'one', type: 'custom', command: process.execPath, args: [file.script, label] }],
+    })
+    await file.known(registered('v1'))
+    const same = await file.load(registered('v1'))
+    expect(file.starts()).toEqual([])
+    await same.unload()
+    await file.load(registered('v2'))
+    expect(file.starts()).toEqual(['v2'])
+  })
+
+  it('in a container', async () => {
+    const file = await agentFile(['one'])
+    await file.known()
+    const env = await file.load({ compute: {} }, { podmanService: noPodman })
+    expect(env.state()).toMatchObject({ status: 'needs_compute' })
+    expect(file.starts()).toEqual([])
+  })
+})
