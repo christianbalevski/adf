@@ -1467,7 +1467,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
         enabled={!template}
         scrollRef={scrollRef}
         status={<SaveStatusLine status={saveStatus} onRetry={retrySave} onDiscard={discardFailedSave} />}
-        notice={<><ModelNotInEffectLine onRetry={() => save(local)} />{configConflict && configConflict.owner === filePath ? (
+        notice={<><ModelNotInEffectLine onRetry={configConflict ? undefined : () => save(local)} />{configConflict && configConflict.owner === filePath ? (
           <ChangedElsewhereNotice
             what="The config"
             writer={configConflict.writer}

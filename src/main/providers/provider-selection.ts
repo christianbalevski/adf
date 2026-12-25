@@ -1,4 +1,7 @@
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
+import { MAIN_LOOP } from '../adf/derive-loop-config'
+import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
+import type { LLMProvider } from './provider.interface'
 
 /** The fields of `model` that select a provider; the rest (temperature, ...) is read per request. */
 const SELECTING_FIELDS: ReadonlyArray<keyof AgentConfig['model']> = ['provider', 'model_id', 'params']
@@ -18,4 +21,29 @@ export function providerSelectionChanged(previous: AgentConfig, next: AgentConfi
 /** Whether a config path (`['model', 'params', '0']`) is `model` or one of its selecting fields. */
 export function selectsProvider([root, field]: ReadonlyArray<string | number>): boolean {
   return root === 'model' && (field === undefined || (SELECTING_FIELDS as ReadonlyArray<string | number>).includes(field))
+}
+
+/** The provider id a config names is neither in the agent nor in the app's settings. Added again, a provider gets another id. */
+export class ProviderNotFoundError extends Error {
+  constructor(id: string) {
+    super(`Provider "${id}" not found. Configure it in Settings → Providers.`)
+  }
+}
+
+/** What the clients show when no provider could be built for `config.model` of `loop`. Requests still go to `current`; without it the loop does not run. */
+export function modelNotInEffect(loop: string, config: AgentConfig, error: unknown, current?: LLMProvider | null): ModelNotInEffect {
+  const { provider, model_id } = config.model
+  const inUse = current ? { provider: current.providerId ?? current.name, model_id: current.modelId } : undefined
+  const same = inUse?.provider === provider
+  const name = config.providers?.find(p => p.id === provider)?.name || (same && current?.name) || provider
+  const missing = error instanceof ProviderNotFoundError
+  const reason = missing ? 'the provider does not exist' : (error instanceof Error ? error.message : String(error)).replace(/\s+/g, ' ').replace(/\.$/, '')
+  const what = same && (!model_id || model_id === inUse?.model_id) ? 'changed model settings' : `saved model ${model_id || 'default'} (${name})`
+  return {
+    loop,
+    text: `The ${what}${loop === MAIN_LOOP ? '' : ` of loop ${loop}`} ${what.startsWith('saved') ? 'is' : 'are'} not in use: ${reason}. ` +
+      (current ? `Requests still go to ${current.modelId} (${current.name}).` : 'The loop does not run.'),
+    fix: missing ? 'provider' : 'retry',
+    inUse,
+  }
 }

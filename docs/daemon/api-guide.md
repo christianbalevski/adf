@@ -901,23 +901,26 @@ whatever is there, as before. `mustNotExist` (or `If-None-Match: *`) on
 
 ## Saved models that are not in effect
 
-A config can name a model whose provider cannot be used, for example without an
-API key. The config is saved, but a running agent keeps the model it had. As
+A config can name a model whose provider cannot be used, for example because it
+was deleted. The config is saved, but a running agent keeps the model it had. As
 long as that is so, `GET` and `PUT /agents/:id/config`, `/status`, `/batch` and
 the client stream's `config_changed` carry `modelNotInEffect`, one entry per
 loop:
 
 ```json
-{ "modelNotInEffect": [{ "loop": "main", "reason": "…",
-  "inUse": { "provider": "p", "model_id": "old" },
-  "saved": { "provider": "p", "model_id": "new" } }] }
+{ "modelNotInEffect": [{ "loop": "main", "fix": "retry",
+  "text": "The saved model new (P) is not in use: … Requests still go to old (P).",
+  "inUse": { "provider": "p", "model_id": "old" } }] }
 ```
 
-`loop` is `main` or a loop with its own model. The field is absent when every
-loop runs its saved model, and when the agent stops. The save that caused it
+`loop` is `main` or a loop with its own model; `text` is ready to show. Without
+`inUse` the loop does not run. The field is absent when every loop runs its
+saved model, and when the agent stops. The save that caused it
 answers `422 saved_not_in_effect` with the same field and the new `revision`;
-later saves answer 200 and still carry it. After you fix the provider, save the
-same config again: that builds the provider again for main and every loop.
+later saves answer 200 and still carry it. With `fix: "retry"`, fix the provider
+and save the same config again: that builds the provider again for main and
+every loop. With `fix: "provider"` the saved provider does not exist: save
+another one.
 
 ## Versioning and compatibility
 

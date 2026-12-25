@@ -216,12 +216,16 @@ describe('writes outside the editors', () => {
   })
 
   it('a one-shot config change that is saved but not in effect is taken, with a notice', async () => {
-    const modelNotInEffect = [{ loop: 'main', reason: 'no key', inUse: { provider: 'p', model_id: 'old' }, saved: { provider: 'p', model_id: 'new' } }]
+    const modelNotInEffect = [{ loop: 'main', text: 'The saved model new (P) is not in use: no key. Requests still go to old (P).', fix: 'retry' as const, inUse: { provider: 'p', model_id: 'old' } }]
     api.getAgentConfigWithRevision = vi.fn(async () => ({ config: { name: 'agent-1' }, revision: 1 }))
     api.setAgentConfig = vi.fn(async () => ({ success: true, revision: 2, modelNotInEffect }))
     expect(await changeAgentConfig<{ name: string }>((c) => ({ ...c, name: 'agent-2' }))).toEqual({ name: 'agent-2' })
-    expect(useFailureNoticesStore.getState().notices.map((n) => n.text)).toEqual(['agent-1: Requests still go to p/old, not p/new: no key. The next config save or a restart tries again.'])
+    expect(useFailureNoticesStore.getState().notices.map((n) => n.text)).toEqual([`agent-1: ${modelNotInEffect[0].text}`])
     expect(useAgentStore.getState().modelNotInEffect).toEqual(modelNotInEffect)
+    // Known now: another change, such as switching a loop off, is no news of it.
+    useFailureNoticesStore.setState({ notices: [] })
+    await changeAgentConfig<{ name: string }>((c) => ({ ...c, name: 'agent-3' }))
+    expect(useFailureNoticesStore.getState().notices).toEqual([])
   })
 
   it('skills-state.json: written over the revision read; a refusal merges again on their version', async () => {

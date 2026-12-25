@@ -53,7 +53,7 @@ import type {
 } from '../../shared/types/adf-v02.types'
 import { resolveStartInState } from '../../shared/types/adf-v02.types'
 import { providerSelectionChanged } from '../providers/provider-selection'
-import { modelNotInEffectText, type ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
+import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 import type { AdapterInstanceConfig, AdapterState } from '../../shared/types/channel-adapter.types'
 import type { AgentConfigSummary, AgentExecutionEvent, AgentState as DisplayAgentState, ProviderConfig } from '../../shared/types/ipc.types'
 import type { AgentState } from './agent-executor'
@@ -1119,7 +1119,7 @@ export class RuntimeService extends EventEmitter {
         const fresh = workspace.getAgentConfig() as AgentConfig
         console.log(`[RuntimeService] ${fresh.name}: adopting the config written while it was starting`)
         const failed = built.applyConfigChange(fresh)
-        if (failed) console.warn(`[RuntimeService] ${fresh.name}: ${modelNotInEffectText(failed)}`)
+        if (failed) console.warn(`[RuntimeService] ${fresh.name}: ${failed.text}`)
         config = fresh
       }
       const ref = this.registerAgent(built, canonicalPath, config, undefined, keyCell)
@@ -2827,9 +2827,8 @@ export class RuntimeService extends EventEmitter {
     const failed = managed.agent.applyConfigChange(config)
     const modelNotInEffect = managed.agent.modelNotInEffect()
     if (failed) {
-      const message = `Saved, but not in effect. ${modelNotInEffectText(failed)}`
-      console.warn(`[RuntimeService] ${config.name}: ${message}`)
-      if (providerSelectionChanged(before, config)) throw new RuntimeLoopError(message, 422, 'saved_not_in_effect', { revision, modelNotInEffect })
+      console.warn(`[RuntimeService] ${config.name}: ${failed.text}`)
+      if (providerSelectionChanged(before, config)) throw new RuntimeLoopError(failed.text, 422, 'saved_not_in_effect', { revision, modelNotInEffect })
     }
     return { agentId: managed.id, success: true, config, revision, modelNotInEffect }
   }
@@ -3531,7 +3530,6 @@ export class RuntimeService extends EventEmitter {
   private rebuildProviderAfterUnlock(managed: ManagedRuntimeAgent): void {
     if (!this.providerFactory) return
     const config = managed.config
-    const before = managed.agent.modelNotInEffect()
     void this.agentProvider(config, managed.filePath, managed.agent.workspace, managed.derivedKey).then(
       (provider) => {
         const replacesStub = lockedKeyProviders.has(managed.agent.executor.getProvider() as LLMProvider)
@@ -3541,14 +3539,14 @@ export class RuntimeService extends EventEmitter {
         }
       },
       err => console.warn(`[RuntimeService] Provider rebuild after unlock failed for ${managed.id}:`, err),
-    ).then(() => this.refreshLoopProviders(managed, before))
+    ).then(() => this.refreshLoopProviders(managed))
   }
 
   /** After an unlock: loops on main's provider take its new one, and a loop's own locked provider is rebuilt. */
-  private refreshLoopProviders(managed: ManagedRuntimeAgent, before = managed.agent.modelNotInEffect()): void {
+  private refreshLoopProviders(managed: ManagedRuntimeAgent): void {
     managed.agent.loopPool.refreshProviders(provider => lockedKeyProviders.has(provider))
-    // No save tells the clients that the saved model is in effect now.
-    if (JSON.stringify(managed.agent.modelNotInEffect()) !== JSON.stringify(before)) emitAgentConfigChanged(managed.agent.workspace, managed.config)
+    // No save tells the clients of it, and the models may be in effect now.
+    emitAgentConfigChanged(managed.agent.workspace, managed.config)
   }
 
   /** @deprecated Whole-file password creation is removed; the method stays so daemon callers fail loudly. */

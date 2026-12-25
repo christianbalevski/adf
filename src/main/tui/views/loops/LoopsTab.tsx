@@ -7,11 +7,12 @@ import { useTheme } from '../../app/theme'
 import { useActions, useStore } from '../../state/store'
 import { useAgent, useLoops, useSelectedLoop } from '../../state/hooks'
 import { List } from '../../ui/List'
-import { formatAgo, truncate } from '../../ui/text'
+import { formatAgo, truncate, wrapText } from '../../ui/text'
 import type { Timer } from '../../api/types'
 import type { Key } from '../../app/keys'
 import type { LoopState } from '../../state/types'
-import { notInEffect, notInEffectText } from '../../state/model'
+import { modelInUse, notInEffect, notInEffectText } from '../../state/model'
+import { NotInEffectLine } from '../../ui/NotInEffectLine'
 import { TabBar, cells, fitColumns, loopStatusColor, loopStatusWord, row, type ColumnSpec, type LoopsViewState } from './common'
 import { useAgentTimers, useAsyncData, useEventTick, useLoopsRev, useNow } from './hooks'
 import { describeTimer, formatRelative, formatWhen, timersForLoop, triggersForLoop } from './model'
@@ -68,7 +69,7 @@ export function LoopsTab({ agentId, width, height, focused, setView, tabKeys }: 
     const src = l.info.isMain ? { autonomous: config?.autonomous, autostart: config?.autostart } : l.info.config ?? {}
     return [src.autonomous ? 'auton' : '', src.autostart ? 'start' : ''].filter(Boolean).join(' ') || '-'
   }
-  const model = (l: LoopState) => (l.info.isMain ? config?.model?.model_id ?? '' : l.info.config?.model?.model_id ?? 'inherit')
+  const model = (l: LoopState) => (l.info.isMain || l.info.config?.model ? modelInUse(agent, l.info.name)?.model_id ?? '' : 'inherit')
   const tools = (l: LoopState) => (l.info.isMain ? '' : String(l.info.effectiveTools?.length ?? l.info.config?.tools?.length ?? 0))
   const wakes = (l: LoopState) => {
     const ts = timers.data ? timersForLoop(timers.data, l.info.name) : []
@@ -170,11 +171,12 @@ function LoopDetail({ loop, agentId, width, rows, now, lastAt, timers }: { loop:
   const ts = timersForLoop(timers, info.name)
   const trig = triggersForLoop(config?.triggers, info.name)
   const failed = notInEffect(agent, info.name)
+  const model = modelInUse(agent, info.name)
   const goal = info.goal.replace(/\s+/g, ' ').trim()
   const toolList = info.isMain ? 'all of the agent\'s enabled tools' : (info.effectiveTools ?? info.config?.tools ?? []).join(', ') || '(none: only thinks)'
   const lines: Array<[string, string, string | undefined]> = [
     ['goal', goal || '(empty)', undefined],
-    ['model', failed ? notInEffectText(failed) : info.isMain ? `${config?.model?.provider ?? '?'} / ${config?.model?.model_id ?? '?'}` : info.config?.model ? `${info.config.model.provider} / ${info.config.model.model_id}` : `inherit (${config?.model?.model_id ?? 'host model'})`, failed && theme.color.warn],
+    ['model', info.isMain || info.config?.model ? `${model?.provider ?? '?'} / ${model?.model_id ?? '?'}` : `inherit (${model?.model_id ?? 'host model'})`, undefined],
     ['flags', info.isMain
       ? `${config?.autonomous ? 'autonomous' : 'turn-based'}${config?.autostart ? ', autostart' : ''}`
       : `${info.enabled ? 'enabled' : 'disabled'}, ${info.config?.autonomous ? 'autonomous' : 'ends turn on text reply'}, ${info.config?.autostart ? 'autostart' : 'no autostart'}${info.config?.compact_threshold ? `, compacts at ${info.config.compact_threshold}` : ''}`, undefined],
@@ -185,7 +187,8 @@ function LoopDetail({ loop, agentId, width, rows, now, lastAt, timers }: { loop:
   ]
   return (
     <Box flexDirection="column" width={width} height={rows} borderStyle={theme.ascii ? 'classic' : 'single'} borderColor={theme.color.border} borderLeft={false} borderRight={false} borderBottom={false}>
-      {lines.slice(0, rows - 1).map(([k, v, color]) => (
+      <NotInEffectLine state={failed} />
+      {lines.slice(0, rows - 1 - (failed ? wrapText(notInEffectText(failed), width).length : 0)).map(([k, v, color]) => (
         <Text key={k} wrap="truncate-end">
           <Text color={theme.color.muted}>{k.padEnd(13)}</Text>
           <Text color={color ?? theme.color.text}>{truncate(v, Math.max(1, width - 13))}</Text>

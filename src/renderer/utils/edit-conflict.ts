@@ -2,7 +2,7 @@ import { useEditorTabsStore, type TabConflict } from '../stores/editor-tabs.stor
 import { useAgentStore } from '../stores/agent.store'
 import { describeWriter, type ResourceConflict, type ResourceWriter } from '../../shared/types/resource-revision.types'
 import { agentNameOf, reportFailure } from '../stores/failure-notices.store'
-import { modelNotInEffectText, type ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
+import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 import { openApi } from './runtime-api'
 import { unsavedDrafts } from '../hooks/useDraft'
 import { agentIsSettled, captureAgentView, isCurrentAgentView } from './agent-view'
@@ -200,7 +200,8 @@ export async function changeAgentConfig<C extends object>(change: (config: C) =>
       continue
     }
     if (saved && saved.success === false) return null
-    for (const state of saved?.modelNotInEffect ?? []) reportFailure(agentNameOf(view.filePath ?? 'Settings'), modelNotInEffectText(state))
+    const known = useAgentStore.getState().modelNotInEffect?.map((state) => state.text) ?? []
+    for (const { text } of saved?.modelNotInEffect ?? []) if (!known.includes(text)) reportFailure(agentNameOf(view.filePath ?? 'Settings'), text)
     if (!isCurrentAgentView(view)) return updated
     const store = useAgentStore.getState()
     store.setConfig(updated as never)

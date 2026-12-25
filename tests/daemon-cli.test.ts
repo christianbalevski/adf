@@ -135,13 +135,15 @@ describe('daemon CLI', () => {
     })
   })
 
-  it('status and config say which saved model is not in effect; config retry saves the config again', async () => {
-    const modelNotInEffect = [{ loop: 'main', reason: 'no key', inUse: { provider: 'p', model_id: 'old' }, saved: { provider: 'p', model_id: 'new' } }]
-    const sentence = 'Requests still go to p/old, not p/new: no key. The next config save or a restart tries again.'
+  it('status says which saved model is not in use; config retry saves the config again, never over someone else\'s change', async () => {
+    const modelNotInEffect = [{ loop: 'main', text: 'The saved model new (P) is not in use: no key. Requests still go to old (P).', fix: 'retry', inUse: { provider: 'p', model_id: 'old' } }]
+    const sentence = `${modelNotInEffect[0].text} Fix the provider, then: adf config agent-1 retry\n`
     const config = { name: 'agent-1', model: { provider: 'p', model_id: 'new' } }
-    let state: typeof modelNotInEffect | undefined = modelNotInEffect
+    let state: unknown[] | undefined = modelNotInEffect
+    let stale = false
     const saved: Array<[string, unknown]> = []
     const io = () => fakeIo(async (url, init) => {
+      if (init?.method === 'PUT' && stale) return jsonResponse({ error: 'revision 5', code: 'stale_revision', revision: 5 }, 409)
       if (init?.method === 'PUT') saved.push([url, JSON.parse(String(init.body))])
       return jsonResponse(url.endsWith('/status') ? { handle: 'agent-1', runtimeState: 'idle', modelNotInEffect: state } : { agentId: 'a', config, revision: 4, modelNotInEffect: state })
     })
@@ -150,14 +152,21 @@ describe('daemon CLI', () => {
     expect(await run('status', 'agent-1')).toMatchObject({ code: 0, out: expect.stringContaining(sentence) })
     const shown = await run('config', 'agent-1')
     expect(JSON.parse(shown.out)).toMatchObject({ config, modelNotInEffect })
-    expect(shown).toMatchObject({ code: 0, err: `${sentence} Fix the provider, then: adf config agent-1 retry\n` })
+    expect(shown).toMatchObject({ code: 0, err: '' })
     expect(saved).toEqual([])
 
-    expect(await run('config', 'agent-1', 'retry')).toMatchObject({ code: 1, out: '', err: expect.stringContaining(sentence) })
+    expect(await run('config', 'agent-1', 'retry')).toEqual({ code: 1, out: '', err: sentence })
     expect(saved).toEqual([['http://127.0.0.1:7385/agents/agent-1/config?baseRevision=4', config]])
+    state = [{ loop: 'main', text: 'The provider does not exist.', fix: 'provider' }]
+    expect((await run('config', 'agent-1', 'retry')).err).toBe('The provider does not exist. Choose a provider again with /model in adf tui.\n')
+    stale = true
+    const refused = await run('config', 'agent-1', 'retry')
+    expect(refused).toMatchObject({ code: 1, out: '' })
+    expect(refused.err).toContain('Not saved: someone else changed the config just now. Try again.')
+    stale = false
     state = undefined
-    expect(await run('config', 'agent-1', 'retry')).toEqual({ code: 0, out: 'Saved again. No loop of this agent is on an old model.\n', err: '' })
-    expect(await run('status', 'agent-1')).toMatchObject({ out: expect.not.stringContaining('Requests still go') })
+    expect(await run('config', 'agent-1', 'retry')).toEqual({ code: 0, out: 'The saved models are in use.\n', err: '' })
+    expect(await run('status', 'agent-1')).toMatchObject({ out: expect.not.stringContaining('The saved model') })
     expect((await run('config', 'agent-1', 'bogus')).code).toBe(2)
   })
 

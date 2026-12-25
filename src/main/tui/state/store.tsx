@@ -80,10 +80,8 @@ export interface TuiActions {
   refreshLoops(agentId: string): Promise<void>
   refreshHil(agentId: string): Promise<void>
   loadConfig(agentId: string): Promise<AgentConfig | undefined>
-  /** Every config save: PUT, reload, checkModel. `stale`: someone saved after `baseRevision`; undefined: failed, already said. */
+  /** Every config save: PUT, reload, and say which models it put out of effect. `stale`: someone saved after `baseRevision`; undefined: failed, already said. */
   saveConfig(label: string, agentId: string, config: AgentConfig, baseRevision?: number): Promise<{ ok: AgentConfigSaved } | { stale: StaleRevision } | undefined>
-  /** After a save: reload the config and say which saved models are not in effect. */
-  checkModel(agentId: string): Promise<void>
   startAgent(agentId: string): Promise<void>
   stopAgent(agentId: string): Promise<void>
   /** End a loop's running turn and leave it idle (default: the selected agent + its selected loop). Esc in chat. */
@@ -477,14 +475,12 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
     },
 
     async saveConfig(label, agentId, config, baseRevision) {
+      const known = state.agents[agentId]?.modelNotInEffect?.map(model => model.text) ?? []
       const saved = await run(label, c => writeOver(() => c.putConfig(agentId, config, baseRevision)))
-      if (saved && 'ok' in saved) await actions.checkModel(agentId)
-      return saved
-    },
-
-    async checkModel(agentId) {
+      if (!saved || 'stale' in saved) return saved
       await actions.loadConfig(agentId)
-      for (const model of state.agents[agentId]?.modelNotInEffect ?? []) toast(`Saved, but not in effect. ${notInEffectText(model)}`, 'warn', 12_000)
+      for (const model of saved.ok.modelNotInEffect ?? []) if (!known.includes(model.text)) toast(notInEffectText(model), 'warn', 12_000)
+      return saved
     },
 
     async startAgent(agentId) {

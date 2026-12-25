@@ -19694,7 +19694,7 @@
         }
       },
       "SavedNotInEffect": {
-        "description": "`saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's. To try again after the provider is fixed, save the same config again.",
+        "description": "`saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's.",
         "content": {
           "application/json": {
             "schema": {
@@ -20524,33 +20524,38 @@
       },
       "ModelNotInEffect": {
         "type": "object",
-        "description": "A loop of a running agent whose saved model could not be applied: its requests still go to the model before it.",
+        "description": "A loop of a running agent that does not run its saved model.",
         "required": [
           "loop",
-          "reason",
-          "inUse",
-          "saved"
+          "text"
         ],
         "properties": {
           "loop": {
             "type": "string",
             "description": "`main`, or a loop with its own model"
           },
-          "reason": {
+          "text": {
             "type": "string",
-            "description": "Why the saved model cannot be used"
+            "description": "What is saved, why it is not in use, and where requests go now",
+            "example": "The saved model beta-2 (Beta) is not in use: the provider does not exist. Requests still go to beta-1 (Beta)."
+          },
+          "fix": {
+            "type": "string",
+            "enum": [
+              "retry",
+              "provider"
+            ],
+            "description": "`retry`: after the provider is fixed, save the same config again. `provider`: the saved provider does not exist, so save another one. Absent when neither helps"
           },
           "inUse": {
-            "$ref": "#/components/schemas/ModelRef"
-          },
-          "saved": {
-            "$ref": "#/components/schemas/ModelRef"
+            "$ref": "#/components/schemas/ModelRef",
+            "description": "Where requests go now. Absent when the loop does not run"
           }
         }
       },
       "ModelRef": {
         "type": "object",
-        "description": "A model of a provider. In `saved`, an empty `model_id` is the provider's default model, and the same model as `inUse` means that only the params or the provider's settings differ.",
+        "description": "A model of a provider.",
         "required": [
           "provider",
           "model_id"

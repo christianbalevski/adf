@@ -217,8 +217,8 @@ describe('DOC_* on the open file', () => {
       daemon.routes.set(`PUT /agents/${AGENT}/config`, () => answer as never)
       return call(IPC.DOC_SET_AGENT_CONFIG, { id: AGENT, name: 'agent-1' })
     }
-    const modelNotInEffect = [{ loop: 'main', reason: 'no key', inUse: { provider: 'p', model_id: 'old' }, saved: { provider: 'p', model_id: 'new' } }]
-    expect(await put({ status: 422, body: { error: 'Saved, but not in effect.', code: 'saved_not_in_effect', revision: 8, modelNotInEffect } })).toEqual({ success: true, revision: 8, modelNotInEffect })
+    const modelNotInEffect = [{ loop: 'main', text: 'The saved model new (P) is not in use: no key. Requests still go to old (P).', fix: 'retry' as const, inUse: { provider: 'p', model_id: 'old' } }]
+    expect(await put({ status: 422, body: { error: 'The saved model new (P) is not in use.', code: 'saved_not_in_effect', revision: 8, modelNotInEffect } })).toEqual({ success: true, revision: 8, modelNotInEffect })
     expect(await put({ agentId: AGENT, success: true, revision: 9, modelNotInEffect })).toEqual({ success: true, revision: 9, modelNotInEffect })
     daemon.routes.set(`GET /agents/${AGENT}/config`, () => ({ agentId: AGENT, config: { id: AGENT }, revision: 9, modelNotInEffect }))
     expect(await call(IPC.DOC_GET_AGENT_CONFIG, { withRevision: true })).toEqual({ config: { id: AGENT }, revision: 9, modelNotInEffect })

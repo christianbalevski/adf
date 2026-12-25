@@ -16,7 +16,7 @@ import type { AgentConfig, ComputeConfig, ToolDeclaration } from '../../../share
 import { currentSourceOrUnknown } from '../../runtime/execution-context'
 import { AgentConfigSchema } from '../../adf/adf-schema'
 import { selectsProvider } from '../../providers/provider-selection'
-import { modelNotInEffectText, type ModelNotInEffect } from '../../../shared/utils/model-not-in-effect'
+import type { ModelNotInEffect } from '../../../shared/utils/model-not-in-effect'
 
 // Fields agents can never modify, regardless of locks
 const DENIED_PATHS = ['adf_version', 'id', 'metadata', 'locked_fields', 'providers'] as const
@@ -458,12 +458,12 @@ export class SysUpdateConfigTool implements Tool {
       // so it succeeds and says first where requests still go: a retried
       // append would add its item twice.
       if (failed && action === 'set' && selectsProvider(segments)) {
-        return this.err(`Saved ${path}, but it is not in effect. ${modelNotInEffectText(failed)}${marker}`)
+        return this.err(`Saved ${path}. ${failed.text}${marker}`)
       }
       const done = action === 'append' ? `Appended to ${path}.`
         : action === 'remove' ? `Removed index ${index} from ${path}.`
           : `Updated ${path}.`
-      return { content: `${failed ? `Model change not in effect. ${modelNotInEffectText(failed)} ` : ''}${done}${marker}`, isError: false }
+      return { content: `${failed ? `${failed.text} ` : ''}${done}${marker}`, isError: false }
     } catch (error) {
       return this.err(`Failed to update config: ${String(error)}`)
     }

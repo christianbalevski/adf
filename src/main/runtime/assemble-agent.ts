@@ -8,7 +8,7 @@ import {
   type AdfEventDispatch,
 } from '../../shared/types/adf-event.types'
 import type { LLMProvider } from '../providers/provider.interface'
-import { providerSelectionChanged } from '../providers/provider-selection'
+import { modelNotInEffect as describeNotInEffect, providerSelectionChanged } from '../providers/provider-selection'
 import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 import { emitAgentConfigChanged } from './agent-runtime-signals'
 import type { AdfWorkspace } from '../adf/adf-workspace'
@@ -864,7 +864,6 @@ export function assembleAgent<P extends AgentProfileName>(
     updatedConfig: AgentConfig,
     configOptions?: { notifyHost?: boolean },
   ): ModelNotInEffect | undefined => {
-    const notInEffectBefore = JSON.stringify(modelNotInEffect())
     // The raw host config never reaches a loop: the pool re-derives per loop
     // and pushes the DERIVED config to each loop's executor and call handler.
     // Handing a side loop this object would be total attenuation loss (D6b).
@@ -887,14 +886,7 @@ export function assembleAgent<P extends AgentProfileName>(
       try {
         replaceProvider(options.createProvider(updatedConfig), updatedConfig)
       } catch (error) {
-        const [was, now] = [providerBuiltFor.model, updatedConfig.model]
-        const inUse = { provider: was.provider, model_id: mainProvider().modelId }
-        mainNotInEffect = {
-          loop: MAIN_LOOP,
-          reason: error instanceof Error ? error.message : String(error),
-          inUse,
-          saved: now.provider === was.provider && now.model_id === was.model_id ? inUse : { provider: now.provider, model_id: now.model_id },
-        }
+        mainNotInEffect = describeNotInEffect(MAIN_LOOP, updatedConfig, error, mainProvider())
       }
     }
     loopPool.reconcile(updatedConfig)
@@ -904,8 +896,8 @@ export function assembleAgent<P extends AgentProfileName>(
     refreshEffectiveRuntime()
     if (configOptions?.notifyHost !== false) {
       for (const bindings of hostBindings()) void bindings.onConfigChanged?.(updatedConfig)
-    } else if (JSON.stringify(modelNotInEffect()) !== notInEffectBefore) {
-      // No save to tell the clients of, but where requests go changed.
+    } else {
+      // No save tells the clients of it, and the models may be in effect now.
       emitAgentConfigChanged(workspace, updatedConfig)
     }
     return mainNotInEffect

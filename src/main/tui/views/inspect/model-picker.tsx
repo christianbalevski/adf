@@ -17,7 +17,10 @@ import * as catalogNs from '../../../../shared/constants/provider-catalog'
 import { cjs } from '../../interop'
 import type { TuiStore } from '../../state/store'
 import type { TuiState } from '../../state/types'
+import type { AgentConfig } from '../../api/types'
 import { modelInUse, notInEffect, notInEffectText } from '../../state/model'
+import { NotInEffectLine } from '../../ui/NotInEffectLine'
+import { changedBy } from '../../util/revisions'
 import type { OverlayProps } from '../types'
 
 const { catalogEntryForProvider } = cjs(catalogNs)
@@ -81,20 +84,27 @@ export function currentModel(state: TuiState, agentId: string, loop: string): { 
 const label = (state: TuiState, agentId: string, loop = MAIN_LOOP) =>
   (state.agents[agentId]?.summary.handle || state.agents[agentId]?.summary.name || agentId) + (loop === MAIN_LOOP ? '' : ` › ${loop}`)
 
-/** After a save: the model runs (said here), or it does not (checkModel said why). */
-function toastRuns({ getState, actions }: TuiStore, agentId: string, loop: string): boolean {
+/** After a change of (agent, loop)'s model: say what it runs, or why it does not run the saved one. */
+function toastModel({ getState, actions }: TuiStore, agentId: string, loop: string): true {
   const agent = getState().agents[agentId]
+  const failed = notInEffect(agent, loop)
   const model = modelInUse(agent, loop)
-  if (!notInEffect(agent, loop)) actions.toast(`${label(getState(), agentId, loop)} now runs ${[model?.provider, model?.model_id].filter(Boolean).join('/')}`, 'success')
+  if (failed) actions.toast(notInEffectText(failed), 'warn', 12_000)
+  else actions.toast(`${label(getState(), agentId, loop)} now runs ${[model?.provider, model?.model_id].filter(Boolean).join('/')}`, 'success')
   return true
 }
 
-/** Try the saved models again, after their provider was fixed: saving the same config applies it. */
-export async function retryModel(store: TuiStore, agentId: string, loop: string): Promise<boolean> {
-  const fresh = await store.actions.run('Model', c => c.config(agentId))
-  if (!fresh || !await store.actions.saveConfig('Model', agentId, fresh.config)) return false
-  return toastRuns(store, agentId, loop)
+/** Save `change` of the config as it is now; a save by someone else in between is never undone. */
+async function saveModel(store: TuiStore, agentId: string, loop: string, change: (config: AgentConfig) => AgentConfig): Promise<boolean> {
+  const { actions } = store
+  const fresh = await actions.run('Model', c => c.config(agentId))
+  const saved = fresh && await actions.saveConfig('Model', agentId, change(fresh.config), fresh.revision)
+  if (saved && 'stale' in saved) actions.toast(`Not saved: the config was ${changedBy(saved.stale)} just now. Try again.`, 'warn', 8000)
+  return !!saved && 'ok' in saved && toastModel(store, agentId, loop)
 }
+
+/** Try the saved models again, after their provider was fixed: saving the same config applies it. */
+export const retryModel = (store: TuiStore, agentId: string, loop: string) => saveModel(store, agentId, loop, config => config)
 
 /** Apply a model to (agent, loop); toasts the result. `model: null` = an inner loop inherits again. */
 export async function applyModel(store: TuiStore, agentId: string, loop: string, choice: { provider: string; model: string } | null): Promise<boolean> {
@@ -111,17 +121,11 @@ export async function applyModel(store: TuiStore, agentId: string, loop: string,
     const base = state.agents[agentId]?.loops?.find(l => l.info.name === loop)?.info.config?.model ?? state.agents[agentId]?.config?.model
     const result = await actions.run('Model', c => c.updateLoop(agentId, loop, { model: { ...(base ?? {}), provider: choice.provider, model_id: choice.model } as NonNullable<typeof base> }))
     if (!result) return false
-    await actions.refreshLoops(agentId)
-    await actions.checkModel(agentId)
-    return toastRuns(store, agentId, loop)
+    await Promise.all([actions.refreshLoops(agentId), actions.loadConfig(agentId)])
+    return toastModel(store, agentId, loop)
   }
   if (!choice) { actions.toast('main always has a model: pick one', 'warn'); return false }
-  // Re-read right before writing so a concurrent config change is not undone; only the model moves.
-  const fresh = await actions.run('Model', c => c.config(agentId))
-  if (!fresh) return false
-  const next = { ...fresh.config, model: { ...fresh.config.model, provider: choice.provider, model_id: choice.model } }
-  if (!await actions.saveConfig('Model', agentId, next)) return false
-  return toastRuns(store, agentId, loop)
+  return saveModel(store, agentId, loop, config => ({ ...config, model: { ...config.model, provider: choice.provider, model_id: choice.model } }))
 }
 
 type Step = { kind: 'provider' } | { kind: 'model'; provider: ProviderChoice }
@@ -197,14 +201,13 @@ export function ModelOverlay({ overlay, close, width }: OverlayProps) {
 
   const dialogWidth = Math.max(36, Math.min(width - 4, 80))
   const inner = dialogWidth - 4
-  const failed = notInEffect(store.getState().agents[agentId], loop)
   const now = current.model ? `${current.provider ?? '?'}/${current.model}${current.inherited ? ' (inherited)' : ''}` : 'none'
 
   if (step.kind === 'provider') {
     return (
       <Modal title={`Model ${theme.glyph.sep} ${label(store.getState(), agentId, loop)}`} width={dialogWidth} hints={[{ keys: 'up down', label: 'move' }, { keys: 'enter', label: 'choose' }, { keys: 'esc', label: 'cancel' }]}>
         <Text color={theme.color.muted} wrap="truncate-end">now {now} {theme.glyph.sep} pick a provider</Text>
-        {failed ? <Text color={theme.color.warn} wrap="wrap">{notInEffectText(failed)}</Text> : null}
+        <NotInEffectLine state={notInEffect(store.getState().agents[agentId], loop)} />
         {error ? <Text color={theme.color.error} wrap="wrap">Providers: {error}</Text> : null}
         {!providers && !error ? <Text color={theme.color.dim}>Loading providers…</Text> : (
           <List

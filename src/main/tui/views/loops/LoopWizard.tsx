@@ -8,6 +8,7 @@ import { useTheme } from '../../app/theme'
 import { useKeys } from '../../app/keys'
 import { useActions, useStore } from '../../state/store'
 import { useAgent, useLoops } from '../../state/hooks'
+import { notInEffect, notInEffectText } from '../../state/model'
 import { List, ListRow } from '../../ui/List'
 import { Modal } from '../../ui/Modal'
 import { truncate } from '../../ui/text'
@@ -220,8 +221,9 @@ export function LoopWizard({ overlay, close, width, height }: OverlayProps) {
     } else if (!loopOk && schedule.input) {
       lines.push({ level: 'info', text: 'Timer skipped because the loop was not saved' })
     }
-    await actions.refreshLoops(agentId)
-    if (loopOk) await actions.checkModel(agentId)
+    await Promise.all([actions.refreshLoops(agentId), actions.loadConfig(agentId)])
+    const model = loopOk ? notInEffect(store.getState().agents[agentId], name) : undefined
+    if (model) lines.push({ level: 'warn', text: notInEffectText(model) })
     bumpLoopsData(actions, store.getState())
     const failed = lines.some(l => l.level === 'error')
     actions.toast(lines.filter(l => l.level !== 'info').map(l => l.text).join(' · ') || 'Done', failed ? 'error' : 'success')

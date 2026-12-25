@@ -280,7 +280,7 @@ describe('a saved model that is not in effect', () => {
       provider: (config) => {
         if (config.model.model_id === 'new' && !fixed) throw new Error('no key')
         const provider = new MockLLMProvider()
-        Object.defineProperty(provider, 'modelId', { value: config.model.model_id })
+        for (const [key, value] of Object.entries({ modelId: config.model.model_id, providerId: 'p', name: 'P' })) Object.defineProperty(provider, key, { value })
         return provider
       },
     })
@@ -296,21 +296,21 @@ describe('a saved model that is not in effect', () => {
     return { ...d, id, store, toasts, clear, pick, agent: () => store.getState().agents[id], fix: () => { fixed = true } }
   }
 
-  it('/model, then a save of any setting, say it; /model retry applies it', async () => {
+  const SENTENCE = 'The saved model new (P) is not in use: no key. Requests still go to old (P). Fix the provider with /provider, then /model retry.'
+
+  it('/model says it once; a save of any other setting does not; /model retry says it again, then applies it', async () => {
     const t = await broken()
     await t.pick('main')
-    const sentence = 'Requests still go to p/old, not p/new: no key.'
-    expect(t.toasts().join(' ')).toContain(sentence)
-    expect(t.toasts().join(' ')).not.toContain('now runs')
+    expect(t.toasts()).toEqual([SENTENCE])
     expect(modelInUse(t.agent(), 'main')?.model_id).toBe('old')
 
     t.clear()
     expect(await applyChange(t.store.actions, t.id, fresh => ({ ok: true, config: { ...fresh, description: 'edited' }, message: 'saved' }) as never)).toBe(true)
-    expect(t.toasts().join(' ')).toContain(sentence)
+    expect(t.toasts()).toEqual(['saved'])
 
     t.clear()
     await retryModel(t.store, t.id, 'main')
-    expect(t.toasts().join(' ')).toContain(sentence)
+    expect(t.toasts()).toEqual([SENTENCE])
 
     t.fix()
     t.clear()
@@ -319,14 +319,35 @@ describe('a saved model that is not in effect', () => {
     expect(modelInUse(t.agent(), 'main')?.model_id).toBe('new')
   })
 
+  it('a save that breaks the model without /model says it too', async () => {
+    const t = await broken()
+    const { config } = t.runtime.getAgentConfig(t.id)
+    await t.store.actions.saveConfig('Save config', t.id, { ...config, model: { ...config.model, model_id: 'new' } })
+    expect(t.toasts()).toEqual([SENTENCE])
+  })
+
+  it('/model retry does not save over what another client saved in between', async () => {
+    const t = await broken()
+    await t.pick('main')
+    t.clear()
+    const read = t.store.client.config.bind(t.store.client)
+    vi.spyOn(t.store.client, 'config').mockImplementationOnce(async (id) => {
+      const answer = await read(id)
+      await t.runtime.setAgentConfig(id, { ...answer.config, description: 'theirs' })
+      return answer
+    })
+    expect(await retryModel(t.store, t.id, 'main')).toBe(false)
+    expect(t.runtime.getAgentConfig(t.id).config.description).toBe('theirs')
+    expect(t.toasts()).toEqual([expect.stringMatching(/^Not saved: the config was changed by .* just now\. Try again\.$/)])
+  })
+
   it('a loop with its own model: said, and never that it runs', async () => {
     const t = await broken()
     const { config } = t.runtime.getAgentConfig(t.id)
     await t.runtime.setAgentConfig(t.id, { ...config, loops: [{ name: 'inner', goal: 'Work.', enabled: true, autostart: false, tools: [] }] } as never)
     await t.store.actions.refreshLoops(t.id)
     await t.pick('inner')
-    expect(t.toasts().join(' ')).toContain('Requests of loop "inner" still go to p/old, not p/new: no key.')
-    expect(t.toasts().join(' ')).not.toContain('now runs')
+    expect(t.toasts()).toEqual([SENTENCE.replace(' is not', ' of loop inner is not')])
     expect(modelInUse(t.agent(), 'inner')).toEqual({ provider: 'p', model_id: 'old' })
     t.fix()
     t.clear()
@@ -362,6 +383,24 @@ describe('a saved model that is not in effect', () => {
     await waitFor(() => t.agent().modelNotInEffect === undefined, 10_000, 'the state to end')
   })
 
+  it('ended by a change the runtime applies itself, such as a late MCP server: the clients are told', async () => {
+    const t = await broken()
+    await t.pick('main')
+    await new Promise(r => setTimeout(r, 1500))
+    t.fix()
+    t.runtime.getLoadedAgent(t.id)!.agent.applyConfigChange(t.runtime.getAgentConfig(t.id).config, { notifyHost: false })
+    await waitFor(() => t.agent().modelNotInEffect === undefined, 10_000, 'the state to end')
+  })
+
+  it('a loop that cannot start for its provider: /model retry never says that it runs', async () => {
+    const t = await broken()
+    const { config } = t.runtime.getAgentConfig(t.id)
+    await t.runtime.setAgentConfig(t.id, { ...config, loops: [{ name: 'inner', goal: 'Work.', enabled: true, autostart: false, tools: [], model: { provider: 'other', model_id: 'new' } }] } as never)
+    await t.store.actions.refreshLoops(t.id)
+    await retryModel(t.store, t.id, 'inner')
+    expect(t.toasts()).toEqual(['The saved model new (other) of loop inner is not in use: no key. The loop does not run. Fix the provider with /provider, then /model retry.'])
+  })
+
   it('a loop that starts on main\'s model: the clients are told with the start', async () => {
     const t = await broken()
     const { config } = t.runtime.getAgentConfig(t.id)
@@ -370,6 +409,6 @@ describe('a saved model that is not in effect', () => {
     const pushes = vi.spyOn(t.sessions, 'publishPush')
     await t.runtime.loadAgent(t.one.filePath)
     const told = pushes.mock.calls.filter(([topic]) => topic === 'config_changed').map(([, payload]) => payload)
-    expect(told).toMatchObject([{ revision: expect.any(Number), modelNotInEffect: [{ loop: 'inner', saved: { model_id: 'new' } }] }])
+    expect(told).toMatchObject([{ revision: expect.any(Number), modelNotInEffect: [{ loop: 'inner', inUse: { model_id: 'old' } }] }])
   })
 })

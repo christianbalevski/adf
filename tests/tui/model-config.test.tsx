@@ -83,17 +83,18 @@ describe('/model', () => {
   })
 
   it('a saved model that is not in effect: said instead of that it runs, in Inspect › Config too; the status bar keeps the old model', async () => {
-    const modelNotInEffect = [{ loop: 'main', reason: 'no key', inUse: { provider: 'mock', model_id: 'mock-model' }, saved: { provider: 'mock', model_id: 'mock-large' } }]
+    const modelNotInEffect = [{ loop: 'main', text: 'The saved model mock-large (Mock) is not in use: no key. Requests still go to mock-model (Mock).', fix: 'retry' as const, inUse: { provider: 'mock', model_id: 'mock-model' } }]
     const read = DaemonClient.prototype.config
     vi.spyOn(DaemonClient.prototype, 'config').mockImplementation(async function (this: DaemonClient, id) { return { ...await read.call(this, id), modelNotInEffect } })
     const tui = await mount()
     await slash(tui, '/model mock/mock-large')
-    let frame = await tui.waitFor('Requests still go to mock/mock-model')
+    // Wider than the screen: the notification wraps, so the way out is there too.
+    let frame = await tui.waitFor(f => f.includes('is not in use: no key.') && f.includes('/model retry.'))
     expect(frame).not.toContain('now runs')
     expect(frame.split('\n').at(-1)).toContain('mock-model')
     for (const toast of store.getState().toasts) store.actions.dismissToast(toast.id)
     await slash(tui, '/config')
-    frame = await tui.waitFor(f => f.includes('e edit in $EDITOR') && f.includes('Requests still go to mock/mock-model, not mock/mock-large: no key.'))
+    frame = await tui.waitFor(f => f.includes('e edit in $EDITOR') && f.includes(modelNotInEffect[0].text.slice(0, 60)))
     expect(frame).toContain('/model retry')
   })
 

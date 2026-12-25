@@ -1745,12 +1745,9 @@ Example 200 (`application/json`):
   "modelNotInEffect": [
     {
       "loop": "string",
-      "reason": "string",
+      "text": "The saved model beta-2 (Beta) is not in use: the provider does not exist. Requests still go to beta-1 (Beta).",
+      "fix": "retry",
       "inUse": {
-        "provider": "string",
-        "model_id": "string"
-      },
-      "saved": {
         "provider": "string",
         "model_id": "string"
       }
@@ -1901,7 +1898,7 @@ Operation `setAgentConfig` · bearer token
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
 | 409 | [StaleRevisionError](#schema-stalerevisionerror) | W3-F: the resource changed since the write's base revision (`stale_revision`); nothing was written. A write to a document another runtime holds answers 409 `agent_leased` (or `file_moving` during a move) instead. |
-| 422 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's. To try again after the provider is fixed, save the same config again. |
+| 422 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's. |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -1990,12 +1987,9 @@ Example 200 (`application/json`):
   "modelNotInEffect": [
     {
       "loop": "string",
-      "reason": "string",
+      "text": "The saved model beta-2 (Beta) is not in use: the provider does not exist. Requests still go to beta-1 (Beta).",
+      "fix": "retry",
       "inUse": {
-        "provider": "string",
-        "model_id": "string"
-      },
-      "saved": {
         "provider": "string",
         "model_id": "string"
       }
@@ -2760,12 +2754,9 @@ Example 200 (`application/json`):
   "modelNotInEffect": [
     {
       "loop": "string",
-      "reason": "string",
+      "text": "The saved model beta-2 (Beta) is not in use: the provider does not exist. Requests still go to beta-1 (Beta).",
+      "fix": "retry",
       "inUse": {
-        "provider": "string",
-        "model_id": "string"
-      },
-      "saved": {
         "provider": "string",
         "model_id": "string"
       }
@@ -8695,7 +8686,7 @@ Operation `attachAgentProvider` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
-| 422 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's. To try again after the provider is fixed, save the same config again. |
+| 422 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's. |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -8808,7 +8799,7 @@ Operation `detachAgentProvider` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
-| 422 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's. To try again after the provider is fixed, save the same config again. |
+| 422 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's. |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -16695,7 +16686,7 @@ Operation `attachAgentFileProvider` · bearer token
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
 | 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
-| 422 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's. To try again after the provider is fixed, save the same config again. |
+| 422 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's. |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -16812,7 +16803,7 @@ Operation `detachAgentFileProvider` · bearer token
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
 | 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
-| 422 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's. To try again after the provider is fixed, save the same config again. |
+| 422 | [ErrorResponse](#schema-errorresponse) | `saved_not_in_effect`: the config is saved, but this save changed the model or its provider, and the provider can't be built. Requests still go to the old model or its old settings. `error` says why, `modelNotInEffect` is as in the config, and `revision` is the saved config's. |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -19941,20 +19932,20 @@ The agent's ADF v0.2 config (adf_config). Only the most used fields are listed; 
 
 ### ModelNotInEffect
 
-A loop of a running agent whose saved model could not be applied: its requests still go to the model before it.
+A loop of a running agent that does not run its saved model.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `loop` | string | yes | `main`, or a loop with its own model |
-| `reason` | string | yes | Why the saved model cannot be used |
-| `inUse` | [ModelRef](#schema-modelref) | yes |  |
-| `saved` | [ModelRef](#schema-modelref) | yes |  |
+| `text` | string | yes | What is saved, why it is not in use, and where requests go now |
+| `fix` | `"retry"` \| `"provider"` |  | `retry`: after the provider is fixed, save the same config again. `provider`: the saved provider does not exist, so save another one. Absent when neither helps |
+| `inUse` | [ModelRef](#schema-modelref) |  | Where requests go now. Absent when the loop does not run |
 
 <a id="schema-modelref"></a>
 
 ### ModelRef
 
-A model of a provider. In `saved`, an empty `model_id` is the provider's default model, and the same model as `inUse` means that only the params or the provider's settings differ.
+A model of a provider.
 
 | Field | Type | Required | Description |
 |---|---|---|---|

@@ -36,6 +36,7 @@ import { clearAllUmbilicalBuses } from '../src/main/runtime/umbilical-bus'
 import { subscribeAgentRuntimeSignals } from '../src/main/runtime/agent-runtime-signals'
 import type { ModelNotInEffect } from '../src/shared/utils/model-not-in-effect'
 import type { AgentConfig } from '../src/shared/types/adf-v02.types'
+import { ProviderNotFoundError } from '../src/main/providers/provider-selection'
 import type { CreateMessageOptions } from '../src/main/providers/provider.interface'
 import type { LLMResponse } from '../src/shared/types/provider.types'
 
@@ -55,7 +56,9 @@ class ModelMock extends MockLLMProvider {
   constructor(private readonly model: string) {
     super()
     Object.defineProperty(this, 'modelId', { value: model })
+    Object.defineProperty(this, 'name', { value: 'Anthropic' })
   }
+  readonly providerId = 'anthropic'
   override async createMessage(options: CreateMessageOptions): Promise<LLMResponse> {
     requests.push(this.model)
     toolResults = options.messages.flatMap(m => (Array.isArray(m.content) ? m.content : []))
@@ -106,7 +109,8 @@ async function daemon(edit: (config: AgentConfig) => void = () => {}) {
     providerFactory: (c: AgentConfig) => {
       built.push(c.model.model_id)
       configs.push(c)
-      if (unbuildable.has(c.model.model_id)) throw new Error(`Provider "${c.model.provider}" has no API key. Configure it in Settings → Providers.`)
+      if (c.model.provider.startsWith('custom:')) throw new ProviderNotFoundError(c.model.provider)
+      if (unbuildable.has(c.model.model_id)) throw new Error('no API key.')
       return new ModelMock(c.model.model_id || 'model-old')
     },
     agentRuntimeBuilder: new AgentRuntimeBuilder({ codeSandboxService: new CodeSandboxService(), sandboxPackagesService: {} as never }),
@@ -131,11 +135,10 @@ async function daemon(edit: (config: AgentConfig) => void = () => {}) {
   return { runtime, ref, server, executor, chat, putModel }
 }
 
-const NO_KEY = 'Provider "anthropic" has no API key. Configure it in Settings → Providers.'
 /** What the daemon says while main cannot switch from model-old to model-broken. */
 const BROKEN: ModelNotInEffect = {
-  loop: 'main', reason: NO_KEY,
-  inUse: { provider: 'anthropic', model_id: 'model-old' }, saved: { provider: 'anthropic', model_id: 'model-broken' },
+  loop: 'main', fix: 'retry', inUse: { provider: 'anthropic', model_id: 'model-old' },
+  text: 'The saved model model-broken (Anthropic) is not in use: no API key. Requests still go to model-old (Anthropic).',
 }
 
 describe('daemon: model changes on a running agent', () => {
@@ -164,7 +167,7 @@ describe('daemon: model changes on a running agent', () => {
     expect(res.statusCode).toBe(422)
     expect(res.json()).toMatchObject({
       code: 'saved_not_in_effect',
-      error: 'Saved, but not in effect. Requests still go to anthropic/model-old, not anthropic/model-broken: Provider "anthropic" has no API key. Configure it in Settings → Providers. The next config save or a restart tries again.',
+      error: BROKEN.text,
       revision: runtime.getAgentConfig(ref.id).revision,
       modelNotInEffect: [BROKEN],
     })
@@ -182,13 +185,18 @@ describe('daemon: model changes on a running agent', () => {
     unbuildable.add('model-old').add('')
     const res = await server.inject({ method: 'PUT', url: `/agents/${ref.id}/config`, payload: edit(runtime.getAgentConfig(ref.id).config) })
     expect(res.statusCode).toBe(422)
-    expect(res.json().error).toContain('Saved, but not in effect. Requests still go to anthropic/model-old with the old params and provider settings: Provider "anthropic" has no API key.')
+    expect(res.json().error).toBe('The changed model settings are not in use: no API key. Requests still go to model-old (Anthropic).')
   })
 
-  it('a switch to the default model that cannot be built names it as that', async () => {
-    unbuildable.add('')
-    const { putModel } = await daemon()
-    expect((await putModel('')).json().error).toContain('Requests still go to anthropic/model-old, not the default model of anthropic: ')
+  it('a provider that does not exist: named as the agent\'s config has it, or by its id, and another has to be chosen', async () => {
+    const { runtime, ref, server } = await daemon()
+    const { config } = runtime.getAgentConfig(ref.id)
+    const put = async (extra: Partial<AgentConfig>) => (await server.inject({ method: 'PUT', url: `/agents/${ref.id}/config`, payload: { ...config, ...extra } })).json().modelNotInEffect
+    expect(await put({ model: { ...config.model, provider: 'custom:gone', model_id: 'beta-2' } })).toEqual([{
+      ...BROKEN, fix: 'provider', text: 'The saved model beta-2 (custom:gone) is not in use: the provider does not exist. Requests still go to model-old (Anthropic).',
+    }])
+    const providers = [{ id: 'custom:gone', type: 'openai-compatible', name: 'Beta', baseUrl: 'http://127.0.0.1:9' }] as AgentConfig['providers']
+    expect((await put({ providers, model: { ...config.model, provider: 'custom:gone', model_id: '' } }))[0].text).toMatch(/^The saved model default \(Beta\) is not in use: /)
   })
 
   it('the same unbuildable save made again builds again, keeps the old provider and succeeds, saying so', async () => {
@@ -292,8 +300,7 @@ describe('daemon: modelNotInEffect says what is so now, to every client', () => 
 
 describe('daemon: a loop with its own model that cannot be built', () => {
   const LOOP: ModelNotInEffect = {
-    loop: 'inner', reason: NO_KEY,
-    inUse: { provider: 'anthropic', model_id: 'model-old' }, saved: { provider: 'anthropic', model_id: 'model-broken' },
+    ...BROKEN, loop: 'inner', text: BROKEN.text.replace(' is not', ' of loop inner is not'),
   }
 
   it('a loop change answers 200, and the config and status name the loop until a save applies it', async () => {
@@ -318,6 +325,39 @@ describe('daemon: a loop with its own model that cannot be built', () => {
     const { runtime, ref } = await daemon(c => { c.loops = [innerLoop({ model: { provider: 'anthropic', model_id: 'model-broken' } })] })
     expect(runtime.getAgentConfig(ref.id).modelNotInEffect).toEqual([LOOP])
   })
+
+  it('is gone once the loop runs main\'s model again, or is switched off', async () => {
+    unbuildable.add('model-broken')
+    const model = { provider: 'anthropic', model_id: 'model-broken' }
+    const { runtime, ref, server } = await daemon(c => { c.loops = [innerLoop({ model })] })
+    const said = async (payload: object) => {
+      expect((await server.inject({ method: 'PATCH', url: `/agents/${ref.id}/loops/inner`, payload })).statusCode).toBe(200)
+      return runtime.getAgentConfig(ref.id).modelNotInEffect
+    }
+    expect(await said({ model: null })).toBeUndefined()
+    expect(await said({ model })).toEqual([LOOP])
+    expect(await said({ enabled: false })).toBeUndefined()
+  })
+
+  it('with another provider that does not exist, the loop does not start and is said to be so until it does or is removed', async () => {
+    const model = { provider: 'custom:gone', model_id: 'loop-model' }
+    const { runtime, ref } = await daemon(c => { c.loops = [innerLoop({ model })] })
+    const said = () => runtime.getAgentConfig(ref.id).modelNotInEffect
+    const save = (loops: unknown[]) => runtime.setAgentConfig(ref.id, { ...runtime.getAgentConfig(ref.id).config, loops: loops as never })
+    const DOWN = [{ loop: 'inner', fix: 'provider', text: 'The saved model loop-model (custom:gone) of loop inner is not in use: the provider does not exist. The loop does not run.' }]
+    expect(runtime.getLoadedAgent(ref.id)!.agent.loopPool.getRuntime('inner')).toBeUndefined()
+    expect(said()).toEqual(DOWN)
+    await save([innerLoop({ model: { ...model, provider: 'anthropic' } })])
+    expect(runtime.getLoadedAgent(ref.id)!.agent.loopPool.getRuntime('inner')).toBeDefined()
+    expect(said()).toBeUndefined()
+    await save([])
+    await waitFor(() => !runtime.getLoadedAgent(ref.id)!.agent.loopPool.getRuntime('inner'))
+    await save([innerLoop({ model })])
+    await waitFor(() => !!said())
+    expect(said()).toEqual(DOWN)
+    await save([])
+    expect(said()).toBeUndefined()
+  })
 })
 
 describe('daemon: owner saves while the agent\'s own model cannot be built', () => {
@@ -341,7 +381,7 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     expect(d.runtime.getAgentConfig(d.ref.id).config.instructions).toBe('Own edit.')
     const last = toolResults.at(-1)!
     expect(last.is_error).toBe(false)
-    expect(String(last.content)).toMatch(/^Model change not in effect. Requests still go to anthropic\/model-old, not anthropic\/model-broken: .* Updated instructions\.$/)
+    expect(String(last.content)).toMatch(/^The saved model model-broken \(Anthropic\) is not in use: no API key\. Requests still go to model-old \(Anthropic\)\. Updated instructions\.$/)
   })
 
   it("the agent's append to a list succeeds once and reports where requests still go", async () => {
@@ -350,7 +390,7 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     await d.chat('tag', 4)
     const last = toolResults.at(-1)!
     expect(last.is_error).toBe(false)
-    expect(String(last.content)).toMatch(/^Model change not in effect. Requests still go to anthropic\/model-old, .* Appended to messaging\.block_list\.$/)
+    expect(String(last.content)).toMatch(/^The saved model .* Requests still go to model-old \(Anthropic\)\. Appended to messaging\.block_list\.$/)
     expect(d.runtime.getAgentConfig(d.ref.id).config.messaging.block_list?.filter(t => t === 'did:key:z6MkBlockedOnce')).toEqual(['did:key:z6MkBlockedOnce'])
   })
 
@@ -360,7 +400,7 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     await d.chat('param', 4)
     const last = toolResults.at(-1)!
     expect(last.is_error).toBe(false)
-    expect(String(last.content)).toMatch(/^Model change not in effect. Requests still go to anthropic\/model-old, .* Appended to model\.params\.$/)
+    expect(String(last.content)).toMatch(/^The saved model .* Requests still go to model-old \(Anthropic\)\. Appended to model\.params\.$/)
     expect(d.runtime.getAgentConfig(d.ref.id).config.model.params?.filter(p => p.key === 'seed')).toEqual([{ key: 'seed', value: '7' }])
   })
 
@@ -370,7 +410,7 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     await d.chat('temperature', 4)
     expect(d.runtime.getAgentConfig(d.ref.id).config.model.temperature).toBe(0.3)
     const last = toolResults.at(-1)!
-    expect(String(last.content)).toMatch(/^Model change not in effect. Requests still go to anthropic\/model-old, .* Updated model\.temperature\.$/)
+    expect(String(last.content)).toMatch(/^The saved model .* Requests still go to model-old \(Anthropic\)\. Updated model\.temperature\.$/)
     expect(last.is_error).toBe(false)
   })
 
@@ -383,19 +423,19 @@ describe('daemon: owner saves while the agent\'s own model cannot be built', () 
     await d.chat('set', 4)
     const last = toolResults.at(-1)!
     expect(last.is_error).toBe(true)
-    expect(String(last.content)).toContain(`Saved ${path}, but it is not in effect. Requests still go to anthropic/model-old`)
+    expect(String(last.content)).toContain(`Saved ${path}. The saved model model-broken (Anthropic) is not in use`)
   })
 
   it('setting the same unbuildable model again is an error both times', async () => {
     const d = await brokenByAgent()
     const first = toolResults.at(-1)!
     expect(first.is_error).toBe(true)
-    expect(String(first.content)).toContain('Saved model.model_id, but it is not in effect. Requests still go to anthropic/model-old')
+    expect(String(first.content)).toContain('Saved model.model_id. The saved model model-broken (Anthropic) is not in use')
     script = [toolUse('sys_update_config', { path: 'model.model_id', value: 'model-broken' })]
     await d.chat('again', 4)
     const again = toolResults.at(-1)!
     expect(again.is_error).toBe(true)
-    expect(String(again.content)).toContain('Saved model.model_id, but it is not in effect. Requests still go to anthropic/model-old')
+    expect(String(again.content)).toContain('Saved model.model_id. The saved model model-broken (Anthropic) is not in use')
   })
 
   it('a save of an unrelated field succeeds and says requests still go to model-old', async () => {
@@ -475,7 +515,7 @@ describe('daemon: a loop pinned to the model main could not switch to', () => {
     const { runtime, ref, executor, putModel } = await daemon(c => { c.loops = [innerLoop({ model: { provider: 'anthropic', model_id: 'loop-model' } })] })
     const { config } = runtime.getAgentConfig(ref.id)
     const model = { ...config.model, model_id: 'model-broken' }
-    await expect(runtime.setAgentConfig(ref.id, { ...config, model, loops: [innerLoop({ model })] })).rejects.toThrow('has no API key')
+    await expect(runtime.setAgentConfig(ref.id, { ...config, model, loops: [innerLoop({ model })] })).rejects.toThrow('no API key')
     const loop = runtime.getLoadedAgent(ref.id)!.agent.loopPool.getRuntime('inner')!
     unbuildable.clear()
     expect((await putModel('model-broken')).statusCode).toBe(200)

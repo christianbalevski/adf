@@ -10,6 +10,7 @@ import { catalogEntryForProvider } from '../../shared/constants/provider-catalog
 import { AiSdkProvider } from './ai-sdk-provider'
 import { ALL_MEDIA, IMAGE_ONLY_MEDIA } from './media-capabilities'
 import { recordProviderOrigin } from './provider-origin'
+import { ProviderNotFoundError } from './provider-selection'
 import { getTokenCounterService } from '../services/token-counter.service'
 import { getChatGptAuthManager } from './chatgpt-subscription/auth-manager'
 import { CHATGPT_SUBSCRIPTION_MEDIA, createChatGPTSubscriptionProvider } from './chatgpt-subscription'
@@ -239,9 +240,7 @@ export function createProvider(
   const cfg = resolveEffectiveProviderConfig(providerKey, settings, resolvedProvider)
 
   if (!cfg) {
-    throw new Error(
-      `Provider "${providerKey}" not found. Configure it in Settings → Providers.`
-    )
+    throw new ProviderNotFoundError(providerKey)
   }
 
   const provider = buildProvider(config, providerKey, cfg)

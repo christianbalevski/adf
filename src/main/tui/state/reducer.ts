@@ -296,7 +296,7 @@ export function tuiReducer(state: TuiState, action: TuiAction): TuiState {
       return { ...state, overlays }
     }
     case 'toast/add':
-      return { ...state, toasts: [...state.toasts.slice(-4), action.toast] }
+      return { ...state, toasts: [...state.toasts.filter(t => t.text !== action.toast.text).slice(-4), action.toast] }
     case 'toast/dismiss':
       return { ...state, toasts: state.toasts.filter(t => t.id !== action.id) }
     case 'transcript/loading':

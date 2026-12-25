@@ -259,8 +259,9 @@ describe('a refused save', () => {
 })
 
 describe('a saved model that is not in effect', () => {
-  const STATE = [{ loop: 'main', reason: 'no key', inUse: { provider: 'p', model_id: 'old' }, saved: { provider: 'p', model_id: 'new' } }]
-  const SENTENCE = 'Requests still go to p/old, not p/new: no key.'
+  const SENTENCE = 'The saved model new (P) is not in use: no key. Requests still go to old (P).'
+  const STATE: ModelNotInEffect[] = [{ loop: 'main', text: SENTENCE, fix: 'retry', inUse: { provider: 'p', model_id: 'old' } }]
+  const tryAgain = () => node((n) => n.type === 'button' && n.children.some((c) => c.text === 'Try again'))
   const save = async (value: string) => {
     await type(allowlist(), value)
     void (allowlist().props.onBlur as (e: unknown) => unknown)({ target: { value } })
@@ -312,12 +313,29 @@ describe('a saved model that is not in effect', () => {
   it('Try again saves the same config, and the line goes when that applies it', async () => {
     await shown()
     notInEffect = undefined
-    const button = node((n) => n.type === 'button' && n.children.some((c) => c.text === 'Try again'))
-    ;(button.props.onClick as () => void)()
+    ;(tryAgain().props.onClick as () => void)()
     await vi.waitFor(() => expect(writes).toHaveLength(2), 3000)
     await settle()
     expect({ ...writes[1][1], metadata: null }).toEqual({ ...writes[0][1], metadata: null })
     expect(shell.text()).not.toContain(SENTENCE)
+  })
+
+  it('no Try again while the "changed elsewhere" notice holds the refused edit', async () => {
+    await shown()
+    stored = { ...stored, description: 'theirs' }
+    revision += 1
+    await save('typed.example:3')
+    await vi.waitFor(() => expect(shell.text()).toContain('was changed by'), 3000)
+    expect(shell.text()).toContain(SENTENCE)
+    expect(tryAgain()).toBeUndefined()
+  })
+
+  it('a provider that does not exist: choose one again, where the loop\'s model is set; no Try again', async () => {
+    notInEffect = [{ ...STATE[0], fix: 'provider' }, { loop: 'inner', text: 'Loop.', fix: 'provider' }]
+    await shown()
+    expect(shell.text()).toContain(`${SENTENCE} Choose a provider again under Model.`)
+    expect(shell.text()).toContain('Loop. Choose a provider again under Loops.')
+    expect(tryAgain()).toBeUndefined()
   })
 
   it('is gone when the agent stops, and a start does not bring it back', async () => {

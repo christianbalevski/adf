@@ -637,7 +637,7 @@ describe('open documents: a model change written while the agent starts', () => 
     expect(agent.executor.getConfig().model.model_id).toBe('model-new')
     expect(agent.executor.getProvider()!.modelId).toBe(started)
     expect(warned.some(w => w.includes('Requests still go to') && w.includes('has no API key'))).toBe(true)
-    expect(runtime.getAgentConfig(agentId).modelNotInEffect).toMatchObject([{ loop: 'main', inUse: { model_id: started }, saved: { model_id: 'model-new' } }])
+    expect(runtime.getAgentConfig(agentId).modelNotInEffect).toMatchObject([{ loop: 'main', inUse: { model_id: started }, text: expect.stringContaining('The saved model model-new ') }])
   })
 })
 
