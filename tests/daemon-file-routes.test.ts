@@ -478,7 +478,7 @@ describe('daemon file routes: snapshots, export, save-as, import', () => {
       expect(rows['crypto:signing:private_key']).toBeUndefined()
       expect(rows['provider:p1:apiKey']).toBeUndefined()
       expect(rows['crypto:signing:public_key']).toBeDefined() // public material stays
-      // secure_delete + VACUUM: neither the removed value nor an older version of it is left in free pages.
+      // Written anew: neither the removed value nor an older version of it is left in free pages.
       expect(stripped.rawPayload.includes(Buffer.from('sk-plain-secret'))).toBe(false)
       expect(stripped.rawPayload.includes(Buffer.from('sk-older-value-of-the-key'))).toBe(false)
       const copy = join(tempDir('adf-export-'), 'vacuumed.adf')
@@ -493,6 +493,46 @@ describe('daemon file routes: snapshots, export, save-as, import', () => {
       expect(all['crypto:signing:private_key']).toBeDefined()
       expect(all['provider:p1:apiKey']).toBe('sk-plain-secret')
     }
+  })
+
+  it('an export without secrets is written by a worker, keeps rowids and leaves only the export in its folder', async () => {
+    const { filePath } = seedAgent(tempDir('adf-files-'), 'agent-1')
+    const db = AdfDatabase.open(filePath)
+    db.setIdentity('provider:p1:apiKey', 'MARK-OLDER-KEY '.repeat(1000))
+    db.setIdentity('provider:p1:apiKey', 'MARK-KEY')
+    db.executeSQL('CREATE TABLE local_facts (fact TEXT)')
+    db.executeSQL("CREATE VIRTUAL TABLE local_facts_fts USING fts5(fact, content='local_facts', content_rowid='rowid')")
+    db.executeSQL('CREATE VIRTUAL TABLE local_facts_vec USING vec0(embedding float[2])')
+    for (const [i, fact] of ['one', 'two', 'three'].entries()) {
+      db.executeSQL('INSERT INTO local_facts (rowid, fact) VALUES (?, ?)', [i + 1, fact])
+      db.executeSQL('INSERT INTO local_facts_fts (rowid, fact) VALUES (?, ?)', [i + 1, fact])
+      db.executeSQL('INSERT INTO local_facts_vec (rowid, embedding) VALUES (?, ?)', [BigInt(i + 1), `[${i}, 0]`])
+    }
+    // A gap in the rowids: a copy that renumbers them points the indexes at the wrong rows.
+    db.executeSQL('DELETE FROM local_facts WHERE rowid = 1')
+    db.close()
+    expect(readFileSync(filePath).includes('MARK-OLDER-KEY')).toBe(true)
+
+    const exec = vi.spyOn(Database.prototype, 'exec')
+    const snap = await snapshotToTemp(filePath, 'export')
+    try {
+      expect(exec.mock.calls.filter(([sql]) => /VACUUM/i.test(sql))).toEqual([])
+      expect(snap.secretsRemoved).toBeGreaterThan(0)
+      expect(readdirSync(dirname(snap.file))).toEqual(['agent-1.adf'])
+      const bytes = readFileSync(snap.file)
+      expect(['MARK-KEY', 'MARK-OLDER-KEY'].filter((mark) => bytes.includes(mark))).toEqual([])
+      const copy = AdfDatabase.open(snap.file)
+      try {
+        expect(copy.querySQL('SELECT rowid, fact FROM local_facts ORDER BY rowid')).toEqual([{ rowid: 2, fact: 'two' }, { rowid: 3, fact: 'three' }])
+        expect(copy.querySQL("SELECT l.fact FROM local_facts_fts f JOIN local_facts l ON l.rowid = f.rowid WHERE local_facts_fts MATCH 'three'")).toEqual([{ fact: 'three' }])
+        expect(copy.querySQL("SELECT rowid FROM local_facts_vec WHERE embedding MATCH '[2, 0]' ORDER BY distance LIMIT 1")).toEqual([{ rowid: 3 }])
+        expect(copy.querySQL('PRAGMA integrity_check')).toEqual([{ integrity_check: 'ok' }])
+      } finally { copy.close() }
+    } finally {
+      exec.mockRestore()
+      await snap.cleanup()
+    }
+    expect(existsSync(dirname(snap.file))).toBe(false)
   })
 
   it('serves an identity-free share snapshot and writes a copy with save-as (never over the source)', async () => {
