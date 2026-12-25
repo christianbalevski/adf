@@ -7,11 +7,8 @@ import { MeshTrafficBar } from './MeshTrafficBar'
 import { RightDock, RightDockIconBar } from './RightDock'
 import { HomeScreen } from '../home/HomeScreen'
 import { PasswordDialog } from '../common/PasswordDialog'
-import { OwnerMismatchDialog } from '../common/OwnerMismatchDialog'
-import { AgentReviewDialog } from '../common/AgentReviewDialog'
-import { ProviderSetupDialog } from '../common/ProviderSetupDialog'
+import { OnDemandDialogs } from '../common/OnDemandDialogs'
 import { ComputeSetupDialog } from '../common/ComputeSetupDialog'
-import { ShareAgentDialog } from '../common/ShareAgentDialog'
 import { AgentReviewBanner } from '../common/AgentReviewBanner'
 import { RecoveredEditsNotice } from '../common/RecoveredEditsNotice'
 import { IdentityRestoreBanner } from '../common/IdentityRestoreBanner'
@@ -285,11 +282,8 @@ export function AppShell() {
       {!isAgentWindow && <ApprovalToasts />}
       <FailureNotices />
       <PasswordDialog />
-      <OwnerMismatchDialog />
-      <AgentReviewDialog />
-      <ProviderSetupDialog />
+      <OnDemandDialogs />
       <ComputeSetupDialog />
-      <ShareAgentDialog />
       <ShutdownOverlay />
     </div>
   )
