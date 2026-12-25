@@ -16,7 +16,9 @@ import { minimalNodeEnv } from '../utils/child-env'
  *
  *   --permission                  fs, child processes, workers, addons, WASI
  *                                 and the inspector are denied by default
- *   --allow-worker                the host runs one worker thread per sandbox
+ *   --allow-worker                the host runs one worker thread per sandbox;
+ *                                 the worker script takes the right away from
+ *                                 the code it runs (sandbox-worker-source.ts)
  *   --allow-fs-read=<dir>         only the stdlib and user-package directories
  *                                 (the host's own script arrives over IPC)
  *

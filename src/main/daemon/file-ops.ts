@@ -23,7 +23,7 @@
 import { constants as fsConstants, createReadStream, createWriteStream, existsSync, rmSync, type ReadStream } from 'node:fs'
 import { copyFile, link, lstat, mkdir, mkdtemp, open, readdir, readFile, realpath, rename, rm, rmdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
-import { agentFileNameProblem } from '../../shared/utils/agent-file-name'
+import { agentFileNameProblem, isWindowsDeviceName } from '../../shared/utils/agent-file-name'
 import type { ShareContents } from '../../shared/types/ipc.types'
 import type { SignShareLineage } from '../adf/share-lineage'
 import { defaultAgentsFolderName } from '../utils/agents-folder-name'
@@ -31,13 +31,14 @@ import { homedir, tmpdir } from 'node:os'
 import { basename, delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { Readable } from 'node:stream'
-import Database from 'better-sqlite3'
 import { nanoid } from 'nanoid'
+import Database from 'better-sqlite3'
 import { AdfDatabase } from '../adf/adf-database'
 import { AdfWorkspace } from '../adf/adf-workspace'
 import { cloneAdfFile, removeSqliteFiles, UNFINISHED_CLONE } from '../adf/clone-fixup'
 import { copiesDone, recordWrites, writeCopy, type RecordedWrites } from '../adf/agent-copy'
-import { isConfigReviewed, markConfigReviewed } from '../services/agent-review'
+import { openAdfForWrite } from '../adf/schema-guard'
+import { AgentReviews } from '../services/agent-review'
 import { HostBindingGrants } from '../services/host-binding-grants'
 import { ensureWorkspaceIdentity } from '../runtime/identity-provisioner'
 import { canonicalizePath, containsPath, isSameOrSubPath } from '../utils/tracked-paths'
@@ -50,9 +51,11 @@ import {
   type AgentLeaseRegistry,
 } from '../runtime/agent-lease'
 import type { DaemonIdentity } from './daemon-identity'
+import { OWNER_LOCKED_TEXT } from '../../shared/utils/review-text'
+import { windowsTool } from '../utils/windows-tool'
 import { runAsClientWrite } from './client-sessions'
 import type { TrackedDirWatcher } from './dir-watcher'
-import { forgetTrackedFile, maxDepthOf, peekBootStatusCached, storedDirs, type TrackedDirsSettings } from './tracked-dirs'
+import { forgetTrackedFile, maxDepthOf, peekBootStatusCached, storedDirs, unusableReason, type TrackedDirsSettings } from './tracked-dirs'
 
 /** Caller-visible failure; `statusCode` is the HTTP status to answer with. */
 export class FileOpError extends Error {
@@ -110,8 +113,6 @@ export interface AdfPathOptions {
   uncRoots?: string[]
 }
 
-/** Windows reserved device names (with any extension). */
-const RESERVED_NAME = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])$/i
 const CASE_INSENSITIVE_FS = process.platform === 'win32' || process.platform === 'darwin'
 const BACKSLASH = '\\'
 const UNC_PREFIX = BACKSLASH + BACKSLASH
@@ -165,8 +166,7 @@ export async function requireAdfPath(input: unknown, opts: AdfPathOptions = {}):
     const colon = slashed.indexOf(':')
     if (colon !== -1 && (colon !== 1 || slashed.indexOf(':', 2) !== -1)) throw badPath(field, 'must not name an alternate data stream')
     for (const segment of slashed.split(BACKSLASH)) {
-      const stem = segment.split('.')[0].trim()
-      if (stem && RESERVED_NAME.test(stem)) throw badPath(field, `uses the reserved device name "${segment}"`)
+      if (isWindowsDeviceName(segment)) throw badPath(field, `uses the reserved device name "${segment}"`)
     }
     if (slashed.startsWith(UNC_PREFIX)) {
       const roots = opts.uncRoots ?? []
@@ -320,7 +320,7 @@ async function findDocumentsDir(): Promise<string> {
   const fallback = join(homedir(), 'Documents')
   if (process.platform === 'win32') {
     const value = await new Promise<string | null>((done) => {
-      execFile('reg', ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders', '/v', 'Personal'],
+      execFile(windowsTool('reg'), ['query', 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders', '/v', 'Personal'],
         { windowsHide: true, timeout: 3000 }, (err, stdout) => {
           if (err) return done(null)
           const match = /Personal\s+REG_(?:EXPAND_)?SZ\s+(.+)/i.exec(stdout)
@@ -832,7 +832,7 @@ export interface PathAgentInfo {
   tracked: boolean
   /** A rename waiting for the agent to stop. */
   pendingName?: string
-  /** Not loaded: whether its config id is in reviewedAgents (Studio's background-start review gate). */
+  /** Not loaded: whether it is a reviewed agent. Unset when that cannot be told (`error`). */
   reviewed?: boolean
   /** Not loaded: the file has a legacy whole-file password (Studio's background-start password gate). */
   passwordProtected?: boolean
@@ -901,6 +901,7 @@ export class AgentFileOps {
     const pendingName = this.pendingName(filePath)
     if (loaded) return { filePath, agentId: loaded.id, name: loaded.name, loaded: true, tracked, ...(pendingName ? { pendingName } : {}) }
     const peek = peekBootStatusCached(filePath)
+    const state = peek.config && new AgentReviews(this.deps.settings).stateOf(peek.config, filePath)
     return {
       filePath,
       agentId: peek.status?.agentId ?? null,
@@ -908,9 +909,9 @@ export class AgentFileOps {
       loaded: false,
       tracked,
       ...(pendingName ? { pendingName } : {}),
-      ...(peek.status
-        ? { reviewed: isConfigReviewed(this.deps.settings?.get('reviewedAgents'), peek.config), passwordProtected: peek.status.hasEncryptedIdentity }
-        : { error: peek.error ? `Not a readable .adf: ${peek.error}` : 'Not a readable .adf.' }),
+      ...(peek.status && peek.config
+        ? { passwordProtected: peek.status.hasEncryptedIdentity, ...(state === 'owner_locked' ? { error: OWNER_LOCKED_TEXT } : { reviewed: state === 'reviewed' }) }
+        : { error: unusableReason(peek) }),
     }
   }
 
@@ -1068,7 +1069,7 @@ export class AgentFileOps {
   /**
    * FILE_CLONE with clone-fixup: selected tables only, new config.id, fresh
    * identity unless adf_identity is kept, parented to the source. Marked
-   * reviewed (the owner made it); the folder is tracked if it was not.
+   * reviewed when the source is reviewed or the owner's; the folder is tracked if it was not.
    */
   async clone(input: unknown, selectedTables: unknown): Promise<CloneResult> {
     const filePath = await this.adfPath(input)
@@ -1084,6 +1085,7 @@ export class AgentFileOps {
     if (identityMissing) console.warn(`[FileOps] ${identityMissing}`)
     const svc = identity?.service
     const ownerDid = svc?.getOwnerDid() ?? (this.deps.settings?.get('ownerDid') as string | undefined) ?? ''
+    const reviews = new AgentReviews(this.deps.settings)
     const result = await cloneAdfFile(filePath, selectedTables as string[], {
       keys: {
         ownerDid,
@@ -1096,10 +1098,11 @@ export class AgentFileOps {
         else ensureWorkspaceIdentity(ws)
       },
       network: (id, file) => this.deps.runtime.networks.forCopy(id, file),
+      isTrusted: (config, copy) => reviews.covers(config, copy) || svc?.ownershipOf(copy) === 'held',
       onCreated: (fp) => this.fileCreated(fp),
     })
-    this.markReviewed(result.config)
-    console.log(`[FileOps] Cloned ${filePath} -> ${result.filePath}`)
+    if (result.trusted) reviews.accept(result.config, result.filePath)
+    console.log(`[FileOps] Cloned ${filePath} -> ${result.filePath}${result.trusted ? '' : '; it needs review, as its source does'}`)
     return {
       success: true,
       filePath: result.filePath,
@@ -1217,7 +1220,7 @@ export class AgentFileOps {
       }
       agentId = peek.status.agentId
       const did = AdfDatabase.peekMessagingConfig(partial)?.did ?? null
-      const reason = isConfigReviewed(this.deps.settings?.get('reviewedAgents'), peek.config) ? 'reviewed' : await this.knownAgent(agentId, did)
+      const reason = new AgentReviews(this.deps.settings).recordOf(agentId) !== null ? 'reviewed' : await this.knownAgent(agentId, did)
       if (reason) {
         const fresh = nanoid(12)
         AdfDatabase.stripIdentity(partial)
@@ -1362,19 +1365,12 @@ export class AgentFileOps {
     }
     this.deps.events.notifyPathChanged(filePath)
   }
-
-  private markReviewed(config: Parameters<typeof markConfigReviewed>[1]): void {
-    const settings = this.deps.settings
-    if (!settings?.set) return
-    settings.set('reviewedAgents', markConfigReviewed(settings.get('reviewedAgents'), config))
-  }
 }
 
 /** Give a closed .adf a new config.id in place (one plain connection, no migration). */
 function reassignConfigId(filePath: string, id: string): void {
-  const db = new Database(filePath, { fileMustExist: true })
+  const db = openAdfForWrite(filePath)
   try {
-    db.pragma('busy_timeout = 5000')
     db.prepare("UPDATE adf_config SET config_json = json_set(config_json, '$.id', ?) WHERE id = 1").run(id)
     try { db.pragma('wal_checkpoint(TRUNCATE)') } catch { /* best effort */ }
   } finally {

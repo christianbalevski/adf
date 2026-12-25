@@ -20,10 +20,10 @@ export function isValidAgentFileName(name: string): boolean {
 const DEVICE_NAME = /^(con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³])$/i
 
 /**
- * A Windows device name (CON, NUL, COM1, …, with any extension). The daemon
- * refuses an agent named so on every OS: Windows cannot reliably create or
- * open such a file, and
- * one made elsewhere cannot travel to a Windows machine (W5-D2, deliberate).
+ * A Windows device name (CON, NUL, COM1, …, with any extension): the one check
+ * for every kind of file, folder and path segment. The daemon refuses an agent
+ * named so on every OS: Windows cannot reliably create or open such a file,
+ * and one made elsewhere cannot travel to a Windows machine (W5-D2, deliberate).
  */
 export function isWindowsDeviceName(name: string): boolean {
   return DEVICE_NAME.test(name.split('.')[0].trim())

@@ -155,10 +155,10 @@ describe('Not reviewed', () => {
     return html.slice(start, end)
   }
 
-  async function sidebar(): Promise<string> {
+  async function sidebar(second: object = { reviewed: false }): Promise<string> {
     const p = await page([LOCAL])
     const { useTrackedDirsStore } = await import('../../../src/renderer/stores/tracked-dirs.store')
-    useTrackedDirsStore.getState().setFilesForDir(DIR, [entry(AGENT_1, ID_1), { ...entry(AGENT_2, ID_2), reviewed: false }])
+    useTrackedDirsStore.getState().setFilesForDir(DIR, [entry(AGENT_1, ID_1), { ...entry(AGENT_2, ID_2), ...second }])
     return p.sidebar()
   }
 
@@ -173,6 +173,12 @@ describe('Not reviewed', () => {
     expect(avatar).toBeTruthy()
     expect(row).not.toContain(avatar!)
     expect(html.match(/Not reviewed/g)).toHaveLength(1)
+  })
+
+  it('a file that cannot be used has the shield, with the reason as its label', async () => {
+    const row = rowOf(await sidebar({ problem: 'agent-2.adf cannot be opened.' }), 'agent-2')
+    expect(row).toContain('data-review-shield')
+    expect(row).toContain('role="img" aria-label="agent-2.adf cannot be opened." tabindex="0"')
   })
 
   it('a reviewed agent keeps its avatar', async () => {

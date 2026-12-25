@@ -31,7 +31,7 @@ import { remoteAccessTestProbes } from './remote-access/test-probes'
 import { isLoopbackName } from './request-guard'
 import { DaemonEventBus } from './event-bus'
 import { defaultSettingsPath, FileSettingsStore } from './file-settings-store'
-import { noteAutostartReport } from './tracked-dirs'
+import { autostartWaitingAgents, noteAutostartReport } from './tracked-dirs'
 import { TrackedDirWatcher } from './dir-watcher'
 import { createMeshControls, createMeshServerBinder } from './mesh-controls'
 import { ensureDaemonEncKey, type DaemonEncKey } from './daemon-enc-key'
@@ -41,7 +41,7 @@ import { DaemonIdentity, readBootPassphrase, SecretStoreSelectionError } from '.
 import { DaemonAgentFactory } from './daemon-agent-factory'
 import { setWorkspaceIdentityHooks } from '../runtime/identity-provisioner'
 import { setChildTrustRegistrar } from '../runtime/child-trust'
-import { markConfigReviewed } from '../services/agent-review'
+import { AgentReviews } from '../services/agent-review'
 import { withSource } from '../runtime/execution-context'
 import { registerDaemonEventBus, emitUmbilicalEvent } from '../runtime/emit-umbilical'
 import { getLanAddresses } from '../utils/network'
@@ -218,9 +218,7 @@ settings.setProviderKeyVault(ownerIdentity.providerKeys)
 // §5.3), then the daemon's own runtime-enc-key, then the owner key.
 setWorkspaceIdentityHooks(ownerIdentity.workspaceHooks())
 // Children spawned via sys_create_adf are trusted (see child-trust.ts). RuntimeService also wires the per-agent hook.
-setChildTrustRegistrar((childConfig) => {
-  settings.set('reviewedAgents', markConfigReviewed(settings.get('reviewedAgents'), childConfig))
-})
+setChildTrustRegistrar((childConfig, childPath) => new AgentReviews(settings).accept(childConfig, childPath))
 // Seed + persist the set of OpenRouter models that mandate reasoning (they 400
 // on an explicit disable). Persisting means a model fails at most once, ever.
 seedMandatoryReasoningModels((settings.get('openrouterMandatoryReasoningModels') as string[] | undefined) ?? [])
@@ -364,19 +362,21 @@ const runtime = new RuntimeService({
 ownerIdentity.onReady(() => {
   runtime.refreshAgentCredentials('owner identity ready')
     .catch(err => console.error('[ADF Daemon] Credential re-check failed:', err))
+  withSource('system:daemon', () => autostartWaitingAgents(runtime, settings))
+    .catch(err => console.error('[ADF Daemon] Autostart of the waiting agents failed:', err))
 })
 // Same when the daemon starts or stops using Studio's runtime identity.
 ownerIdentity.onRuntimeChange((adoption) => {
   runtime.refreshAgentCredentials(`runtime identity ${adoption.state}`)
     .catch(err => console.error('[ADF Daemon] Credential re-check failed:', err))
 })
-// While any agent is degraded, re-check once a minute: picks up a keychain
+// While any agent is degraded or waits for the owner key, re-check once a minute: picks up a keychain
 // phrase, a Studio runtime entry or a trusted-daemon slot Studio wrote, with
 // no daemon restart. Silent while nothing changes; every unlock is logged +
 // evented.
 const CREDENTIAL_RECHECK_MS = 60_000
 setInterval(() => {
-  if (!runtime.hasDegradedAgents()) return
+  if (!runtime.hasDegradedAgents() && !runtime.hasWaitingAgents()) return
   try {
     ownerIdentity.refresh() // a transition fires onReady / onRuntimeChange
   } catch (err) {

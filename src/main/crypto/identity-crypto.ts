@@ -12,6 +12,8 @@ import { randomBytes, pbkdf2Sync, createCipheriv, createDecipheriv, generateKeyP
 const PBKDF2_ITERATIONS = 100_000
 const PBKDF2_KEY_LENGTH = 32 // AES-256
 const PBKDF2_DIGEST = 'sha512'
+/** Upper limit for iteration counts read from a file. Every ADF version wrote PBKDF2_ITERATIONS. */
+const PBKDF2_MAX_ITERATIONS = 1_000_000
 const SALT_LENGTH = 32
 const IV_LENGTH = 12 // GCM nonce
 const AUTH_TAG_LENGTH = 16
@@ -29,10 +31,14 @@ const DEFAULT_KDF_PARAMS: KdfParams = {
 }
 
 /**
- * Derive an AES-256 key from a password using PBKDF2.
+ * Derive an AES-256 key from a password using PBKDF2. `params` may come from
+ * a file and the derivation blocks, so a cost above the limit is refused.
  */
 export function deriveKey(password: string, salt: Buffer, params?: KdfParams): Buffer {
   const p = params ?? DEFAULT_KDF_PARAMS
+  if (!(p.iterations <= PBKDF2_MAX_ITERATIONS) || p.keyLength !== PBKDF2_KEY_LENGTH) {
+    throw new Error('Unsupported password parameters')
+  }
   return pbkdf2Sync(password, salt, p.iterations, p.keyLength, p.digest)
 }
 

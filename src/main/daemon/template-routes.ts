@@ -17,7 +17,9 @@ import type { FastifyInstance, FastifyReply } from 'fastify'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import type { AgentTemplateSummary } from '../../shared/types/ipc.types'
 import { DaemonIdentityError } from './daemon-identity'
+import { ReviewError } from './review-ops'
 import { AgentCreateError, templatesTrashDir, type DaemonAgentFactory } from './daemon-agent-factory'
+import { serverError } from './routes/route-helpers'
 
 export interface TemplateRouteDeps {
   agentFactory?: DaemonAgentFactory
@@ -30,7 +32,8 @@ function sendError(reply: FastifyReply, err: unknown) {
   if (err instanceof AgentCreateError) {
     return reply.code(err.httpStatus).send({ error: err.message, code: err.code, ...(err.identity ? { identity: err.identity } : {}) })
   }
-  return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) })
+  if (err instanceof ReviewError) return reply.code(err.statusCode).send({ error: err.message, code: err.code })
+  return serverError(reply, err)
 }
 
 /** A service `{ success: false, error }` as a 400 (404 when the file is gone). */
@@ -171,12 +174,15 @@ export function registerTemplateRoutes(server: FastifyInstance, deps: TemplateRo
     }
   })
 
-  server.post<IdParams & { Body: { password?: unknown } | undefined }>('/templates/:id/review/accept', async (request, reply) => {
+  server.post<IdParams & { Body: { digest?: unknown; password?: unknown } | undefined }>('/templates/:id/review/accept', async (request, reply) => {
     const f = factory(reply)
     if (!f) return reply
-    const password = isObject(request.body) && typeof request.body.password === 'string' ? request.body.password : undefined
+    const text = (key: 'digest' | 'password') => {
+      const value = isObject(request.body) ? request.body[key] : undefined
+      return typeof value === 'string' ? value : undefined
+    }
     try {
-      f.acceptTemplateReview(request.params.id, password)
+      f.acceptTemplateReview(request.params.id, { digest: text('digest'), password: text('password') })
       return { id: request.params.id, reviewed: true, template: summaryOf(f, request.params.id) ?? null }
     } catch (err) {
       return sendError(reply, err)

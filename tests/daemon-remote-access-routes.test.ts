@@ -966,6 +966,22 @@ describe('security review item 3: forwarded headers name nobody', () => {
     expect(h.whoisCalls).toEqual([])
   })
 
+  it('whois runs only for a claim that an open window and the rate limits let through', async () => {
+    const h = await harness({ tailnet: true, allowed: false })
+    await turnOn(h)
+    expect((await h.server.inject({ method: 'POST', url: '/remote-access/networks', headers: managed, payload: { id: TAILNET } })).statusCode).toBe(200)
+    const claim = (code: string) => remote(h, 'POST', '/pair/claim', {}, { code, deviceName: 'agent-2 laptop', clientKind: 'cli' })
+    expect((await claim('123456')).json.code).toBe('pairing_closed')
+    expect((await claim('123456')).json.code).toBe('rate_limited')
+    expect(h.whoisCalls).toEqual([])
+    await new Promise(r => setTimeout(r, 2_050))
+    const code = (await h.server.inject({ method: 'POST', url: '/remote-access/pairing', headers: managed })).json().code as string
+    expect((await claim(code)).status).toBe(202)
+    expect(h.whoisCalls).toEqual(['127.0.0.1'])
+    expect((await claim(code)).json.code).toBe('rate_limited')
+    expect(h.whoisCalls).toHaveLength(1)
+  })
+
   it('without proxy mode the Tailscale-User-Login header is ignored', async () => {
     const h = await harness()
     await turnOn(h)

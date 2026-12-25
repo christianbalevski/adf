@@ -1,6 +1,7 @@
 import { execFile } from 'child_process'
 import { promisify } from 'util'
 import { getLanAddresses } from '../utils/network'
+import { windowsTool } from '../utils/windows-tool'
 
 const execFileAsync = promisify(execFile)
 
@@ -144,7 +145,7 @@ export async function checkLanFirewall(port: number): Promise<LanFirewallState> 
   if (platform === 'win32') {
     try {
       const { stdout } = await execFileAsync(
-        'powershell',
+        windowsTool('powershell'),
         ['-NoProfile', '-NonInteractive', '-Command', buildWindowsCheckScript()],
         { timeout: 15_000, windowsHide: true }
       )

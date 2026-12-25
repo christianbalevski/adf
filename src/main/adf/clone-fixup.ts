@@ -96,7 +96,7 @@ export interface CloneFixupResult {
  * the private key is sealed. Null for password-protected rows (aes-256-gcm)
  * or a malformed key.
  */
-function didFromPublicKeyRow(workspace: AdfWorkspace): string | null {
+export function didFromPublicKeyRow(workspace: AdfWorkspace): string | null {
   const row = workspace.getDatabase().getIdentityRaw('crypto:signing:public_key')
   if (!row || row.encryption_algo !== 'plain') return null
   try {
@@ -280,6 +280,8 @@ export interface CloneAdfDeps {
   provisionFreshIdentity: CloneFixupOptions['provisionFreshIdentity']
   /** The network limit of the source, from its ID and the text of its NETWORK_FILE. */
   network: (id: string, file: string | null) => NetworkRule | undefined
+  /** Whether the file at `path`, a copy of the source with this config, is an agent the owner trusts: the clone then needs no review of its own. */
+  isTrusted: (config: AgentConfig, path: string) => boolean
   /** Runs once the final .adf is in place (fleet refresh / directory tracking). */
   onCreated?: (filePath: string) => void
 }
@@ -287,8 +289,10 @@ export interface CloneAdfDeps {
 export interface CloneAdfResult {
   filePath: string
   name: string
-  /** Final config (new id + name) — the caller marks it reviewed */
+  /** Final config (new id + name) — the caller marks it reviewed when `trusted` */
   config: AgentConfig
+  /** What `isTrusted` said about the agent that was copied. */
+  trusted: boolean
   fixup: CloneFixupResult
 }
 
@@ -331,6 +335,11 @@ const claimed = new Set<string>()
  * watcher and autostart filter on the `.adf` suffix, so a half-built clone is
  * never picked up as an agent, and the final rename is atomic on the same
  * volume. Any failure removes the partial (plus -wal/-shm) and rethrows.
+ *
+ * A clone that leaves anything out is written anew, so it holds live rows only.
+ * What this thread replaces afterwards (keys, config) is zeroed with
+ * `secure_delete`. In a clone with everything selected, rows the source had
+ * already deleted may still be in the free pages, as in the source's.
  */
 export async function cloneAdfFile(sourcePath: string, selectedTables: string[], deps: CloneAdfDeps): Promise<CloneAdfResult> {
   const dir = dirname(sourcePath)
@@ -390,6 +399,7 @@ async function buildClone(sourcePath: string, newName: string, finalPath: string
 
   let fixup: CloneFixupResult
   let config: AgentConfig
+  let trusted: boolean
   let workspace: AdfWorkspace | null = null
   try {
     try {
@@ -401,9 +411,12 @@ async function buildClone(sourcePath: string, newName: string, finalPath: string
       await fsp.copyFile(sourcePath, tempPath, constants.COPYFILE_EXCL)
     }
     workspace = AdfWorkspace.open(tempPath, { disposable: true })
+    workspace.querySQL('PRAGMA secure_delete = ON')
     // The copy is still complete: read the SOURCE's lineage reference
     // (DID, else config.id) before any table is cleared.
     const source = snapshotCloneSource(workspace)
+    // Asked of what was copied: the source may be another file by now.
+    trusted = deps.isTrusted(workspace.getAgentConfig(), tempPath)
     const network = deps.network(workspace.getAgentConfig().id, workspace.readFile(NETWORK_FILE))
     const selectedSet = new Set(selectedTables)
     const clearing = recordClearing(tempPath, selectedSet)
@@ -417,6 +430,7 @@ async function buildClone(sourcePath: string, newName: string, finalPath: string
       // Not AdfWorkspace.open: it would write the skill catalog into the
       // adf_files table just cleared.
       workspace = new AdfWorkspace(AdfDatabase.open(tempPath, { disposable: true }), tempPath)
+      workspace.querySQL('PRAGMA secure_delete = ON')
     }
     if (workspace.getMeta('adf_schema_version') === null) {
       workspace.setMeta('adf_schema_version', String(ADF_LATEST_SCHEMA_VERSION), 'readonly')
@@ -462,5 +476,5 @@ async function buildClone(sourcePath: string, newName: string, finalPath: string
   } catch (error) {
     fixup.warnings.push(`Clone created, but the fleet was not notified: ${String(error)}`)
   }
-  return { filePath: finalPath, name: newName, config, fixup }
+  return { filePath: finalPath, name: newName, config, trusted, fixup }
 }

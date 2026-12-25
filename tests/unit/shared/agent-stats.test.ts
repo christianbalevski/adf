@@ -317,6 +317,9 @@ describe('Access', () => {
       }
     }))
     expect(s.factors.find((f) => f.id === 'mcp:github')?.gated).toBe(true)
+    const tool = { name: 'mcp_github_search', enabled: true, visible: true }
+    const mcp = (restricted?: boolean) => ({ tools: [tool], mcp: { servers: [{ name: 'github', transport: 'stdio' as const, restricted }] } })
+    expect([true, false].map((r) => powerInputsFromConfig(mcp(r), { ...NO_TABLES }).tools[0].restricted)).toEqual([true, false])
     expect(s.factors.find((f) => f.id === 'mcp:github:credentials')).toBeDefined()
     expect(s.factors.find((f) => f.id === 'mcp:files')?.gated).toBe(false)
     expect(s.factors.find((f) => f.id === 'mcp:files:credentials')).toBeUndefined()

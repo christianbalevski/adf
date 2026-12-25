@@ -18,6 +18,7 @@
 
 import { spawn as nodeSpawn } from 'child_process'
 import { startCallbackServer as startLocalCallbackServer } from '../providers/chatgpt-subscription/callback-server'
+import { windowsTool } from '../utils/windows-tool'
 
 export type AuthProvider = 'chatgpt' | 'grok' | 'claude'
 
@@ -70,7 +71,7 @@ export function daemonIsLocal(daemonUrl: string): boolean {
  * argv entry, untouched.
  */
 export function browserLaunchCommand(url: string, platform: NodeJS.Platform = process.platform): { command: string; args: string[] } {
-  if (platform === 'win32') return { command: 'rundll32', args: ['url.dll,FileProtocolHandler', url] }
+  if (platform === 'win32') return { command: windowsTool('rundll32'), args: ['url.dll,FileProtocolHandler', url] }
   if (platform === 'darwin') return { command: 'open', args: [url] }
   return { command: 'xdg-open', args: [url] }
 }

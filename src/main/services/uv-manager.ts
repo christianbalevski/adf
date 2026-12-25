@@ -1,17 +1,38 @@
 import { join } from 'path'
-import { existsSync, mkdirSync, chmodSync, createWriteStream, renameSync, statSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, chmodSync, createReadStream, createWriteStream, renameSync, statSync } from 'fs'
 import { execFile } from 'child_process'
+import { createHash } from 'crypto'
 import { promisify } from 'util'
 import { pipeline } from 'stream/promises'
 import { get as httpsGet } from 'https'
 import { IncomingMessage } from 'http'
 import { homedir, tmpdir } from 'os'
 import { getUserDataPath } from '../utils/user-data-path'
+import { assertPypiSpec } from '../utils/pypi-spec'
 import { compareVersions } from '../utils/version-compare'
+import { windowsTool } from '../utils/windows-tool'
 
 const execFileAsync = promisify(execFile)
 
 const MIN_UV_VERSION = '0.4.0'
+
+/** The uv release downloaded when no usable uv is installed. */
+const UV_VERSION = '0.14.0'
+
+/** SHA-256 of each UV_VERSION archive, from the release's published .sha256
+ *  files. Update together with UV_VERSION. */
+export const UV_ARCHIVE_SHA256: Record<string, string> = {
+  'uv-aarch64-apple-darwin.tar.gz': '9f29a3f22aff771cb5695eb5e3f77e359177e6d09ea0278b0aa3928ec6b63fb1',
+  'uv-x86_64-apple-darwin.tar.gz': '07fdb9ee2c47f75a690aa112499a47795d16f4d4c6003e1fb039d129a7f75f45',
+  'uv-x86_64-unknown-linux-gnu.tar.gz': '5ef099434875a9c9178db4c6d058b829f9b0619aaf9258ee38dec848acc216b9',
+  'uv-x86_64-pc-windows-msvc.zip': '4599e5fcab7f4eb1c1524c2ead0a95f825971b5d32015cdc22477193b4b7e27f'
+}
+
+async function sha256File(path: string): Promise<string> {
+  const hash = createHash('sha256')
+  await pipeline(createReadStream(path), hash)
+  return hash.digest('hex')
+}
 
 interface PlatformBinary {
   archive: string
@@ -139,15 +160,14 @@ export class UvManager {
 
   private async _downloadUv(): Promise<string> {
     const { archive, binaryName, isZip } = getPlatformBinary()
-    const url = `https://github.com/astral-sh/uv/releases/latest/download/${archive}`
+    const url = `https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/${archive}`
 
     if (!existsSync(this.binDir)) {
       mkdirSync(this.binDir, { recursive: true })
     }
 
     const targetPath = join(this.binDir, binaryName)
-    const tempDir = join(tmpdir(), `adf-uv-${Date.now()}`)
-    mkdirSync(tempDir, { recursive: true })
+    const tempDir = mkdtempSync(join(tmpdir(), 'adf-uv-'))
 
     try {
       const archivePath = join(tempDir, archive)
@@ -157,10 +177,15 @@ export class UvManager {
       const res = await followRedirects(url)
       await pipeline(res, createWriteStream(archivePath))
 
+      const actual = await sha256File(archivePath)
+      if (actual !== UV_ARCHIVE_SHA256[archive]) {
+        throw new Error(`Checksum mismatch for ${archive} (uv ${UV_VERSION}): got ${actual}`)
+      }
+
       // Extract
       if (isZip) {
         // Windows: use PowerShell to extract
-        await execFileAsync('powershell', [
+        await execFileAsync(windowsTool('powershell'), [
           '-NoProfile', '-Command',
           `Expand-Archive -Path '${archivePath}' -DestinationPath '${tempDir}' -Force`
         ], { timeout: 60_000, windowsHide: true })
@@ -246,6 +271,7 @@ export class UvManager {
     version?: string,
     onProgress?: (message: string) => void
   ): Promise<void> {
+    assertPypiSpec(pkg, version)
     const uv = await this.ensureUv()
     const spec = version ? `${pkg}@${version}` : pkg
     onProgress?.(`Installing ${spec} via uv...`)

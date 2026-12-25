@@ -450,6 +450,17 @@ describe('TelegramAdapter', () => {
       ]
     }
 
+    it('sends nothing when a form comes with attachments, and says so', async () => {
+      const adapter = new TelegramAdapter()
+      const bot = await startConnected(adapter, makeCtx())
+      const result = await adapter.send({
+        id: 'm1', recipientId: '555', payload: JSON.stringify(form), contentType: 'application/vnd.adf.form+json',
+        attachments: [{ path: 'a.txt', filename: 'a.txt', mimeType: 'text/plain', size: 1, data: Buffer.from('a') }]
+      } as OutboundMessage)
+      expect(result).toEqual({ success: false, error: expect.stringContaining('cannot carry attachments') })
+      expect(bot.api.sendMessage).not.toHaveBeenCalled()
+    })
+
     it('renders one message per question with inline keyboards and returns all message_ids', async () => {
       const adapter = new TelegramAdapter()
       const bot = await startConnected(adapter, makeCtx())

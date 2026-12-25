@@ -163,6 +163,18 @@ describe('AdfDatabase.snapshotForSend: contents', () => {
     }
   })
 
+  it.each(['agent', 'full'] as const)('%s: the copy is another agent: it has its own config id', async (contents) => {
+    const { dest, bytes } = await share(contents)
+    const idOf = (path: string) => {
+      const db = AdfDatabase.open(path)
+      try { return db.getConfig().id } finally { db.close() }
+    }
+    const source = idOf(join(dirs.at(-1)!, 'agent-1.adf'))
+    expect(idOf(dest)).toMatch(/^[\w-]{12}$/)
+    expect(idOf(dest)).not.toBe(source)
+    expect(bytes.includes(source)).toBe(false)
+  })
+
   it('agent: drops the history of every loop, from the rows and from the raw bytes', async () => {
     const { dest, bytes } = await share('agent')
     expect(Object.values(HISTORY).filter((marker) => bytes.includes(marker))).toEqual([])
@@ -237,7 +249,7 @@ function dump(path: string): Record<string, unknown[]> {
 }
 
 /** The copy as it was made on the main thread, on one writable connection. */
-async function shareInline(source: string, dest: string, contents: ShareContents, signLineage: SignShareLineage | undefined, omit: string[]): Promise<void> {
+async function shareInline(source: string, dest: string, id: string, contents: ShareContents, signLineage: SignShareLineage | undefined, omit: string[]): Promise<void> {
   const own = AdfDatabase as unknown as { stripIdentityRows(db: BetterSqlite3.Database): void; hasSharePasswordSlot(db: BetterSqlite3.Database): boolean }
   const working = `${dest}.working`
   await AdfDatabase.copyTo(source, working, () => {})
@@ -245,6 +257,7 @@ async function shareInline(source: string, dest: string, contents: ShareContents
   try {
     const lineage = signLineage?.(db) ?? null
     own.stripIdentityRows(db)
+    db.prepare("UPDATE adf_config SET config_json = json_set(config_json, '$.id', ?) WHERE id = 1").run(id)
     db.prepare("DELETE FROM adf_meta WHERE key = 'adf_parent_did'").run()
     if (lineage) {
       const setMeta = db.prepare("INSERT OR REPLACE INTO adf_meta (key, value, protection) VALUES (?, ?, 'readonly')")
@@ -255,6 +268,7 @@ async function shareInline(source: string, dest: string, contents: ShareContents
         .run(att.issuer, att.subject, att.role, att.issued_at, att.scope, att.signature, JSON.stringify(att))
     }
     if (!own.hasSharePasswordSlot(db)) db.prepare('DELETE FROM adf_identity').run()
+    else db.prepare("DELETE FROM adf_identity WHERE encryption_algo = 'plain' AND purpose NOT LIKE 'crypto:%'").run()
     if (contents === 'agent') stripHistory(db)
     omitShareTables(db, omit)
     db.prepare('VACUUM INTO ?').run(dest)
@@ -311,9 +325,10 @@ describe('AdfDatabase.snapshotForSend: written by a worker', () => {
       const inline = join(dir, `inline-${i}.adf`)
       const written = join(dir, `written-${i}.adf`)
       const sign = signed ? () => lineage : undefined
-      await shareInline(source, inline, contents, sign, omit)
       expect(await AdfDatabase.snapshotForSend(source, written, contents, sign, omit), label).toEqual({ lineage: signed })
       const copy = dump(written)
+      const { id } = JSON.parse((copy.adf_config[0] as { config_json: string }).config_json) as { id: string }
+      await shareInline(source, inline, id, contents, sign, omit)
       expect(copy, label).toEqual(dump(inline))
       expect(copy.adf_identity.length > 0, label).toBe(password)
       expect(JSON.stringify(copy.adf_identity), label).not.toContain('crypto:signing')
@@ -332,16 +347,19 @@ describe('AdfDatabase.snapshotForSend: written by a worker', () => {
       expect(written.length).toBeGreaterThan(0)
       expect(written.every(({ db }) => db.readonly)).toBe(true)
     } finally { prepare.mockRestore() }
-    expect(handed).toHaveLength(2)
+    expect(handed).toHaveLength(3)
     expect(JSON.stringify(handed)).toContain('did:key:zCopy')
     expect(JSON.stringify(handed)).not.toContain(KEY)
   })
 
   it('reports an error with its message and code, and leaves neither a copy nor its work folder', async () => {
-    setup((db) => { db.executeSQL("CREATE TRIGGER keep_logs BEFORE DELETE ON adf_logs BEGIN SELECT RAISE(ABORT, 'logs are kept'); END") })
+    setup((db) => {
+      db.executeSQL('CREATE TABLE local_seen (log INTEGER REFERENCES adf_logs(id))')
+      db.executeSQL('INSERT INTO local_seen SELECT id FROM adf_logs')
+    })
     const err = await AdfDatabase.snapshotForSend(source, dest, 'agent').catch((e: unknown) => e)
     expect(err).toBeInstanceOf(BetterSqlite3.SqliteError)
-    expect(err).toMatchObject({ message: 'logs are kept', code: 'SQLITE_CONSTRAINT_TRIGGER' })
+    expect(err).toMatchObject({ message: 'FOREIGN KEY constraint failed', code: 'SQLITE_CONSTRAINT_FOREIGNKEY' })
     expect(readdirSync(dir)).toEqual(['agent-1.adf'])
     expect(workFolders()).toEqual([])
   })
@@ -356,12 +374,12 @@ describe('AdfDatabase.snapshotForSend: written by a worker', () => {
     expect(sha(dest)).toBe(before)
   })
 
-  it.each([1, 2])('a worker that dies (number %i) fails the copy and leaves nothing behind', async (nth) => {
+  it.each([1, 2, 3])('a worker that dies (number %i) fails the copy and leaves nothing behind', async (nth) => {
     setup()
     let started = 0
     onWorker.fn = (worker) => {
       if (++started !== nth) return
-      if (nth === 2) writeFileSync(dest, 'half a copy')
+      if (nth === 3) writeFileSync(dest, 'half a copy')
       void worker.terminate()
     }
     await expect(AdfDatabase.snapshotForSend(source, dest, 'full')).rejects.toThrow('its worker stopped')
@@ -369,7 +387,7 @@ describe('AdfDatabase.snapshotForSend: written by a worker', () => {
     expect(workFolders()).toEqual([])
   })
 
-  it.each([1, 2])('a process that exits while worker %i runs stops it and removes the copy and the work folder', async (nth) => {
+  it.each([1, 2, 3])('a process that exits while worker %i runs stops it and removes the copy and the work folder', async (nth) => {
     setup()
     const listening = process.listeners('exit')
     let started = 0
@@ -408,6 +426,29 @@ describe('AdfDatabase.snapshotForSend: written by a worker', () => {
       expect(copy.prepare('SELECT COUNT(*) FROM local_blob').pluck().get()).toBe(400)
     } finally { copy.close() }
   }, 15_000)
+
+  it('a secret replaced during the copy leaves the write-ahead log at the next write after it', async () => {
+    setup()
+    const live = AdfDatabase.open(source)
+    const inLog = (text: string) => existsSync(`${source}-wal`) && readFileSync(`${source}-wal`).includes(text)
+    try {
+      live.setIdentity('provider:p2:apiKey', 'MARK-FIRST-KEY')
+      let during = false
+      onWorker.fn = () => {
+        onWorker.fn = null
+        queueMicrotask(() => {
+          live.setIdentity('provider:p2:apiKey', 'MARK-SECOND-KEY')
+          live.deleteIdentity('provider:p2:apiKey')
+          during = inLog('MARK-SECOND-KEY')
+        })
+      }
+      await AdfDatabase.snapshotForSend(source, dest, 'full')
+      expect(during).toBe(true)
+      live.transaction(() => live.setMeta('beat', '1'))
+      for (const key of ['MARK-FIRST-KEY', 'MARK-SECOND-KEY']) expect(inLog(key), key).toBe(false)
+    } finally { live.close() }
+    for (const key of ['MARK-FIRST-KEY', 'MARK-SECOND-KEY']) expect(readFileSync(source).includes(key), key).toBe(false)
+  })
 
   it('says so when the agent is closed and moved meanwhile', async () => {
     setup()

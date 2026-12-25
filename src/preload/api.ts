@@ -233,7 +233,7 @@ export interface AdfApi {
   /** Same summary shape as `checkAgentReview`, computed for the template file without opening it as the current agent. */
   checkTemplateReview: (id: string) => Promise<{ needsReview: boolean; configSummary?: AgentConfigSummary }>
   /** Claims the template file for the owner (fresh identity, credentials adopted or dropped). Instances need no claim. */
-  acceptTemplateReview: (args: { id: string; password?: string }) => Promise<{ success: boolean; error?: string }>
+  acceptTemplateReview: (args: { id: string; digest: string | undefined; password?: string }) => Promise<{ success: boolean; error?: string }>
   /** Whole-window zoom (1 = 100%). Menu zoomIn/zoomOut layer on top of it. */
   setZoomFactor: (factor: number) => void
 
@@ -741,9 +741,9 @@ export interface AdfApi {
   /** Save the same identity-free copy to a path the user picks (no drag). */
   saveShareCopy: (filePath: string, contents?: ShareContents, lineage?: boolean, omit?: string[]) => Promise<{ success: boolean; filePath?: string; lineage?: boolean; error?: string }>
 
-  // Agent review (file open flow)
+  // Agent review (file open flow). `digest`: configSummary.digest of the review shown; accept refuses another file.
   checkAgentReview: () => Promise<{ needsReview: boolean; configSummary?: AgentConfigSummary }>
-  acceptAgentReview: (args: { claim?: boolean; expectedPath: string; model?: { provider: string; model_id: string } }) => Promise<{ success: boolean; movedTo?: string; moveError?: string; error?: string }>
+  acceptAgentReview: (args: { digest: string | undefined; claim?: boolean; expectedPath: string; model?: { provider: string; model_id: string } }) => Promise<{ success: boolean; movedTo?: string; moveError?: string; error?: string }>
 
   // ChatGPT Subscription Auth
   chatgptAuthStart: () => Promise<{ success: boolean; error?: string }>

@@ -210,8 +210,8 @@ describe('review of the open file', () => {
     const moved = join(dir, 'agents', 'agent-1.adf')
     daemon.routes.set('POST /agents/review/accept', () => ({ agentId: AGENT_1, filePath: agent1, reviewed: true, claimed: true, did: 'did:key:z', config: {}, lockedFields: [], summary: {} }))
     daemon.routes.set('POST /files/relocate', () => ({ movedTo: moved }))
-    expect(await call(IPC.FILE_REVIEW_ACCEPT, { expectedPath: agent1, claim: true, model: { provider: 'p1', model_id: 'm1' } })).toEqual({ success: true, movedTo: moved })
-    expect(daemon.requests.find((r) => r.path === '/agents/review/accept')?.body).toEqual({ filePath: agent1, claim: true, model: { provider: 'p1', model_id: 'm1' } })
+    expect(await call(IPC.FILE_REVIEW_ACCEPT, { expectedPath: agent1, digest: 'd1', claim: true, model: { provider: 'p1', model_id: 'm1' } })).toEqual({ success: true, movedTo: moved })
+    expect(daemon.requests.find((r) => r.path === '/agents/review/accept')?.body).toEqual({ filePath: agent1, digest: 'd1', claim: true, model: { provider: 'p1', model_id: 'm1' } })
     expect(ctx.session.filePath).toBe(moved)
     expect(ctx.clientSettings.get('recentFiles')).toEqual([moved])
     expect(recent).toContain(moved)
@@ -221,10 +221,12 @@ describe('review of the open file', () => {
     await ctx.session.openFile(agent1, async () => null)
     daemon.routes.set('POST /agents/review/accept', () => ({ status: 409, body: { error: 'Owner and runtime encryption keys are unavailable (keystore locked?), so the agent cannot be claimed securely.', code: 'identity_not_ready' } }))
     expect(await call(IPC.FILE_REVIEW_ACCEPT, { expectedPath: agent1, claim: true })).toEqual({
-      success: false, error: 'Owner and runtime encryption keys are unavailable (keystore locked?), so the template cannot be claimed securely.',
+      success: false, error: 'Owner and runtime encryption keys are unavailable (keystore locked?), so the agent cannot be claimed securely.',
     })
     daemon.routes.set('POST /agents/review/accept', () => ({ status: 400, body: { error: 'Provider "x" is not configured in Settings', code: 'provider_unknown' } }))
     expect(await call(IPC.FILE_REVIEW_ACCEPT, { expectedPath: agent1, model: { provider: 'x', model_id: 'm' } })).toEqual({ success: false, error: 'Provider "x" is not configured in Settings' })
+    daemon.routes.set('POST /agents/review/accept', () => ({ status: 409, body: { error: 'The file changed.', code: 'review_changed' } }))
+    expect(await call(IPC.FILE_REVIEW_ACCEPT, { expectedPath: agent1, digest: 'd1' })).toEqual({ success: false, error: 'The file changed.' })
   })
 })
 

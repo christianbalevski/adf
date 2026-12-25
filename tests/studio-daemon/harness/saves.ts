@@ -16,6 +16,10 @@ export interface Stored { fields: Map<string, unknown>; keys: Record<string, Rec
 /** Written beside every save: the time of the last change, and a font default Studio adds once after its start. */
 const UNSENT = /\.metadata\.updated_at$|^settings\.uiFont/
 
+/** A start beside the save may settle a review from before agents had an identity: it then names the agent's DID (agent-review.ts). */
+const settlesReview = (path: string, was: unknown, is: unknown) =>
+  path.startsWith('settings.reviewedAgents.') && was === 'accepted' && typeof is === 'string' && is.startsWith('did:key:')
+
 const isObject = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object'
 const nameOf = (v: unknown) => (isObject(v) ? v.id ?? v.name ?? v.type ?? v.key : undefined)
 
@@ -96,6 +100,7 @@ export function saveProblems(channel: string, args: unknown, openFile: string | 
     const wanted = want.has(path) ? want.get(path) : place && (sent[place] === undefined || replace) ? undefined : was
     // A default the store adds beside what was sent is fine, a lost or other value is not.
     if (isDeepStrictEqual(is, wanted) || (place && was === undefined && !want.has(path) && sent[place] !== undefined)) continue
+    if (settlesReview(path, was, is)) continue
     out.push(`${channel} changed ${path.replace(/^.*[\\/](?=[^\\/]*\.adf)/, '')} from ${JSON.stringify(was)} to ${JSON.stringify(is)}${want.has(path) ? `, sent ${JSON.stringify(wanted)}` : ''}`)
   }
   return out

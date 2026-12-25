@@ -1,10 +1,11 @@
-import { describe, expect, it, beforeEach, afterEach } from 'vitest'
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
-import { brotliCompressSync, brotliDecompressSync } from 'zlib'
+import { brotliCompressSync, brotliDecompressSync, constants as zlibConstants } from 'zlib'
 import Database from 'better-sqlite3'
 import { AdfDatabase, ADF_LATEST_SCHEMA_VERSION } from '../../src/main/adf/adf-database'
+import { AdfWorkspace } from '../../src/main/adf/adf-workspace'
 import { DEFAULT_MIND_CONTENT, DEFAULT_MIND_LOG_CONTENT } from '../../src/shared/types/adf-v02.types'
 
 let rootDir: string
@@ -49,6 +50,48 @@ function downgradeToV27(adfPath: string, seed: (raw: InstanceType<typeof Databas
 }
 
 describe('adf_audit seq-addressing migration (v27 → v28)', () => {
+  const INSERT_V27 = 'INSERT INTO adf_audit (id, source, start_at, end_at, entry_count, size_bytes, data, created_at) VALUES (?, ?, 0, 0, 1, 1, ?, 1)'
+
+  it('skips a blob that decodes past the snapshot limit, as a corrupt one', () => {
+    const adfPath = join(rootDir, 'large.adf')
+    AdfDatabase.create(adfPath, { name: 'large' }).close()
+    // One valid loop snapshot of over 128 MB, a few KB compressed.
+    const large = brotliCompressSync(Buffer.concat([
+      Buffer.from('[{"seq":1}'), Buffer.alloc(129 * 1024 * 1024, ' '), Buffer.from(',{"seq":2}]')
+    ]), { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 1 } })
+    downgradeToV27(adfPath, (raw) => {
+      const ins = raw.prepare(INSERT_V27)
+      ins.run(1, 'loop', brotli([{ seq: 5 }, { seq: 6 }]))
+      ins.run(2, 'loop', large)
+    })
+    const db = AdfDatabase.open(adfPath)
+    expect(db.getAuditById(1)).toMatchObject({ start_seq: 5, end_seq: 6 })
+    expect(db.getAuditById(2)).toMatchObject({ start_seq: null, end_seq: null })
+    expect(db.getAuditById(2)!.data.length).toBe(large.length)
+    db.close()
+    const ws = AdfWorkspace.open(adfPath)
+    expect(() => ws.readAudit(2)).toThrow()
+    ws.dispose()
+  }, 30_000)
+
+  it('stops the backfill at its time budget, newest rows first, and still opens', () => {
+    const adfPath = join(rootDir, 'many.adf')
+    AdfDatabase.create(adfPath, { name: 'many' }).close()
+    downgradeToV27(adfPath, (raw) => {
+      const ins = raw.prepare(INSERT_V27)
+      for (let id = 1; id <= 50; id++) ins.run(id, 'loop', brotli([{ seq: id }]))
+    })
+    let now = 1_000_000
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => (now += 1_000))
+    let db: AdfDatabase
+    try { db = AdfDatabase.open(adfPath) } finally { clock.mockRestore() }
+    expect(db.getAuditById(50)).toMatchObject({ start_seq: 50 })
+    expect(db.getAuditById(1)).toMatchObject({ start_seq: null })
+    expect(db.listAudits()).toHaveLength(50)
+    expect(db.getMeta('adf_schema_version')).toBe(String(ADF_LATEST_SCHEMA_VERSION))
+    db.close()
+  })
+
   it('rebuilds adf_audit, backfills seq ranges/refs from real brotli blobs, and adds adf_loop.ord', () => {
     const adfPath = join(rootDir, 'legacy.adf')
     AdfDatabase.create(adfPath, { name: 'legacy' }).close()

@@ -1,7 +1,7 @@
 import React from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
-import { ClaimContent, ReviewContent } from '../../../src/renderer/components/common/AgentReviewDialog'
+import { ClaimContent, ReviewContent, withFileProviders } from '../../../src/renderer/components/common/AgentReviewDialog'
 import type { AgentConfigSummary } from '../../../src/shared/types/ipc.types'
 
 ;(globalThis as { React?: typeof React }).React = React
@@ -13,6 +13,17 @@ const summary: AgentConfigSummary = {
   network: { wsConnections: [], serving: null, adapters: [] }, security: { tableProtections: [] },
 }
 const html = (patch: Partial<AgentConfigSummary>) => renderToStaticMarkup(<ReviewContent summary={{ ...summary, ...patch }} />)
+
+describe('providers in the review dialog', () => {
+  it('offers the reviewed file\'s own after the configured ones', () => {
+    const configured = [{ id: 'app', name: 'App', label: 'App', keyProblem: null }]
+    expect(withFileProviders(configured)).toEqual(configured)
+    expect(withFileProviders(configured, [{ id: 'app', name: 'File' }, { id: 'own', baseUrl: 'http://192.0.2.1/v1', defaultModel: 'model-1' }])).toEqual([
+      ...configured,
+      { id: 'own', name: 'own', label: 'http://192.0.2.1/v1', defaultModel: 'model-1', keyProblem: null, fromFile: true },
+    ])
+  })
+})
 
 describe('compute targets in the review dialog', () => {
   it('lists each target and escapes text from the file', () => {

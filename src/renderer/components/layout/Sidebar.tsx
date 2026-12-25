@@ -1767,6 +1767,7 @@ const AgentFileRow = memo(function AgentFileRow({
         stopping={(toggling && isRunning) || isStopping}
         waiting={waiting}
         needsReview={needsReview}
+        problem={file.problem}
       />
 
       {/* The full path is the hint; a native title never renders in this
@@ -2009,7 +2010,8 @@ const AgentAvatar = memo(function AgentAvatar({
   starting,
   stopping,
   waiting = null,
-  needsReview = false
+  needsReview = false,
+  problem
 }: {
   name: string
   seed: string | null
@@ -2023,7 +2025,10 @@ const AgentAvatar = memo(function AgentAvatar({
   waiting?: 'approval' | 'ask' | null
   /** Not reviewed: an amber shield takes the avatar's place, with the same tip. */
   needsReview?: boolean
+  /** The file cannot be used: the same shield, with the reason as the tip. */
+  problem?: string
 }) {
+  const shield = needsReview || !!problem
   const busy = starting || stopping
   const showBadge = busy || state !== 'not_participating'
   const emoji = useAgentAvatarMode() === 'emoji'
@@ -2032,13 +2037,13 @@ const AgentAvatar = memo(function AgentAvatar({
     : `transition-opacity ${running || busy ? '' : 'opacity-70'}`
   const compact = useContext(CompactRows)
   const waitingTip = waitingLabel(waiting)
-  const tip = [needsReview ? 'Not reviewed' : null, waitingTip].filter(Boolean).join(' · ')
+  const tip = [problem ?? (needsReview ? 'Not reviewed' : null), waitingTip].filter(Boolean).join(' · ')
   const avatar = (
     <span data-agent-avatar={compact || undefined} className="relative shrink-0 w-4 h-4 flex items-center justify-center">
       {waitingTip && (
         <span className="absolute -inset-0.5 rounded-full ring-2 ring-amber-400 dark:ring-amber-400 animate-pulse" aria-hidden />
       )}
-      {needsReview ? (
+      {shield ? (
         // Full strength, never faded like a stopped avatar: it is a warning.
         <span data-review-shield="" className="flex text-[var(--adf-ui-warning)]">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -2073,8 +2078,8 @@ const AgentAvatar = memo(function AgentAvatar({
       <span
         role="img"
         aria-label={tip}
-        tabIndex={needsReview ? 0 : undefined}
-        className={needsReview ? 'flex rounded outline-none focus-visible:ring-1 focus-visible:ring-[var(--adf-ui-focus)]' : 'flex'}
+        tabIndex={shield ? 0 : undefined}
+        className={shield ? 'flex rounded outline-none focus-visible:ring-1 focus-visible:ring-[var(--adf-ui-focus)]' : 'flex'}
       >
         {avatar}
       </span>

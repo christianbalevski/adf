@@ -32,9 +32,9 @@ to the desktop app.
 An approved browser is an administrative client with agent-control and code
 execution authority. HttpOnly prevents JavaScript from reading its cookies;
 it does not make a compromised authenticated page harmless. Paired browsers
-remember a device credential in an HttpOnly, SameSite=Strict cookie for up to
-30 days; active sessions expire after eight hours. Host revocation invalidates
-the credential. Browser recovery drafts and queued text are stored locally in
+are remembered by an HttpOnly, SameSite=Strict cookie for up to 30 days, which
+only the browser routes accept and which does not hold the device token; active
+sessions expire after eight hours. Host revocation invalidates it. Browser recovery drafts and queued text are stored locally in
 the browser profile, without envelope encryption; their principal namespaces
 do not protect them from someone with access to that profile.
 
@@ -210,7 +210,7 @@ SQL input is sanitized before validation: comments stripped, string literals rep
 Shell commands go through a pre-flight AST analysis before execution:
 
 1. The command is tokenized and parsed into an AST
-2. Each resolved tool (including redirects like `>` mapping to `fs_write`) is checked against the agent's tool declarations
+2. Each resolved tool (including redirects like `>` mapping to `fs_write`) is checked against the agent's tool declarations. A tool that shows only when the command runs (from a variable, for example) is checked when it is called
 3. Disabled tools → rejection (exit 126)
 4. Restricted tools → HIL task creation, human approval prompt (exit 130)
 

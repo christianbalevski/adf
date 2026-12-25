@@ -218,6 +218,18 @@ describe('daemon HTTP API', () => {
     expect(set).not.toHaveBeenCalled()
     expect(data.secretStoragePolicy).toBeUndefined()
 
+    // Owner and daemon identity state that only the daemon's own code records.
+    for (const key of ['ownerSeedBackupConfirmed', 'daemonLegacyRuntimeDids']) {
+      const put = await server.inject({ method: 'PUT', url: `/settings/${key}`, payload: { value: true } })
+      const patch = await server.inject({ method: 'PATCH', url: '/settings', payload: { [key]: true } })
+      for (const refused of [put, patch]) {
+        expect(refused.statusCode, key).toBe(403)
+        expect(refused.json().code, key).toBe('setting_not_writable')
+      }
+    }
+    expect(set).not.toHaveBeenCalled()
+    expect(update).not.toHaveBeenCalled()
+
     // Bulk PATCH containing any denied key is rejected wholesale — no
     // partial application of the allowed keys.
     const bulk = await server.inject({
@@ -1778,7 +1790,7 @@ describe('daemon HTTP API', () => {
     expect(providerDetach.json()).toEqual(expect.objectContaining({ deletedCredentials: 1 }))
   })
 
-  it('loads directly by default but can enforce review for stricter clients', async () => {
+  it('loads only a reviewed file unless the caller says otherwise', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-api-load-'))
     const filePath = join(dir, 'unreviewed.adf')
     const created = createHeadlessAgent({ networks: new AgentNetworks(),
@@ -1799,7 +1811,7 @@ describe('daemon HTTP API', () => {
     const directLoad = await server.inject({
       method: 'POST',
       url: '/agents/load',
-      payload: { filePath },
+      payload: { filePath, requireReview: false },
     })
     expect(directLoad.statusCode).toBe(200)
     expect(directLoad.json()).toEqual(expect.objectContaining({ id: agentId }))
@@ -1809,7 +1821,7 @@ describe('daemon HTTP API', () => {
     const strictLoad = await server.inject({
       method: 'POST',
       url: '/agents/load',
-      payload: { filePath, requireReview: true },
+      payload: { filePath },
     })
 
     expect(strictLoad.statusCode).toBe(403)
@@ -1828,12 +1840,13 @@ describe('daemon HTTP API', () => {
       provider: new MockLLMProvider(),
     })
     const agentId = created.workspace.getAgentConfig().id
+    created.workspace.setMeta('adf_owner_did', 'did:key:owner-1')
     created.dispose()
 
     const settings = {
       reviewedAgents: [] as string[],
       get(key: string): unknown {
-        return key === 'reviewedAgents' ? this.reviewedAgents : undefined
+        return key === 'ownerDid' ? 'did:key:owner-1' : key === 'reviewedAgents' ? this.reviewedAgents : undefined
       },
       set(key: string, value: unknown): void {
         if (key === 'reviewedAgents') this.reviewedAgents = value as string[]
@@ -1860,7 +1873,7 @@ describe('daemon HTTP API', () => {
     const accepted = await server.inject({
       method: 'POST',
       url: '/agents/review/accept',
-      payload: { filePath },
+      payload: { filePath, digest: before.json().summary.digest },
     })
     expect(accepted.statusCode).toBe(200)
     expect(accepted.json()).toEqual(expect.objectContaining({ agentId, reviewed: true }))
@@ -1881,7 +1894,7 @@ describe('daemon HTTP API', () => {
     const dir = mkdtempSync(join(tmpdir(), 'adf-daemon-api-review-identity-'))
     const filePath = join(dir, 'owned.adf')
     const created = createHeadlessAgent({ networks: new AgentNetworks(), filePath, name: 'owned', provider: new MockLLMProvider() })
-    created.workspace.setMeta('adf_did', 'did:key:z6MkAgent')
+    const agentDid = created.workspace.getDid() ?? created.workspace.generateIdentityKeys(null).did
     created.workspace.setMeta('adf_owner_did', 'did:key:z6MkOwner')
     created.workspace.setMeta('adf_runtime_did', 'did:key:z6MkRuntime')
     created.dispose()
@@ -1903,7 +1916,7 @@ describe('daemon HTTP API', () => {
     }
 
     expect(await reviewVia({ identity: identityOf('did:key:z6MkOwner') })).toEqual(expect.objectContaining({
-      agentDid: 'did:key:z6MkAgent',
+      agentDid,
       fileOwnerDid: 'did:key:z6MkOwner',
       ownerIsYou: true,
       scenario: 'mine',

@@ -82,8 +82,8 @@ export function mcpLines(diag: AgentMcpDiagnostics, width = Infinity): Line[] {
   for (const s of diag.states) if (s.hostDenied) out.push(...hardWrap([plain(`  ${s.name} is not on the host: ${s.hostDenied}`, 'warn')], width))
   out.push(blank(), heading('Configured'))
   out.push(...tableLines(
-    ['server', 'transport', 'command', 'tools'],
-    diag.configured.map(c => [c.name, c.transport ?? '-', [c.command, ...(c.args ?? [])].filter(Boolean).join(' ') || '-', String(c.toolCount)]),
+    ['server', 'transport', 'command', 'tools', 'approval'],
+    diag.configured.map(c => [c.name, c.transport ?? '-', [c.command, ...(c.args ?? [])].filter(Boolean).join(' ') || '-', String(c.toolCount), c.restricted ? 'each call' : 'per tool']),
     { maxWidth: 50 },
   ).map(indent))
   for (const s of diag.states) {

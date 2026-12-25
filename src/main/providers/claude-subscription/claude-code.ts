@@ -3,6 +3,7 @@ import { access, readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { compareVersions } from '../../utils/version-compare'
+import { windowsTool } from '../../utils/windows-tool'
 
 /**
  * Locates the user's installed Claude Code executable.
@@ -165,7 +166,7 @@ export async function requireClaudeCode(): Promise<ClaudeCodeInstall> {
  * Fixed strings: nothing a caller sends reaches the shell.
  */
 const NATIVE_INSTALL: { cmd: string; args: string[] } = isWindows
-  ? { cmd: 'powershell.exe', args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://claude.ai/install.ps1 | iex'] }
+  ? { cmd: windowsTool('powershell'), args: ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', 'irm https://claude.ai/install.ps1 | iex'] }
   : { cmd: 'bash', args: ['-c', 'set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash'] }
 
 const INSTALL_TIMEOUT_MS = 10 * 60_000

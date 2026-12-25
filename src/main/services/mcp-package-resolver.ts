@@ -1,4 +1,4 @@
-import { join, dirname, resolve } from 'path'
+import { join, dirname, resolve, relative, isAbsolute, sep } from 'path'
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync, rmSync } from 'fs'
 import { execFile } from 'child_process'
 import { promisify } from 'util'
@@ -12,6 +12,12 @@ const NPM_BIN = IS_WIN ? 'npm.cmd' : 'npm'
 
 interface PackageManifest {
   packages: Record<string, McpInstalledPackage>
+}
+
+/** True when `path` lies below `base`. `base` itself does not count. */
+function isStrictlyInside(base: string, path: string): boolean {
+  const rel = relative(resolve(base), resolve(path))
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
 }
 
 /**
@@ -40,7 +46,7 @@ function resolveEntryFromPkgJson(pkgJsonPath: string, installDir: string, packag
 
   const safePath = (relative: string): string => {
     const resolved = resolve(pkgDir, relative)
-    if (!resolved.startsWith(resolve(installDir))) {
+    if (!isStrictlyInside(installDir, resolved)) {
       throw new Error(`Entry point "${relative}" in ${packageName} escapes install directory`)
     }
     return resolved
@@ -139,6 +145,9 @@ export class PackageResolver {
     // Each package gets its own subdirectory to avoid dependency conflicts
     const safeName = packageName.replace(/[/@]/g, '_')
     const installDir = join(baseDir, safeName)
+    if (!isStrictlyInside(baseDir, installDir)) {
+      throw new Error(`Invalid npm package name: ${packageName}`)
+    }
 
     if (!existsSync(installDir)) {
       mkdirSync(installDir, { recursive: true })
@@ -222,7 +231,7 @@ export class PackageResolver {
 
     // Remove the install directory — validate it's within the managed base dir
     const baseDir = this.getBaseDir()
-    if (!resolve(entry.installPath).startsWith(resolve(baseDir))) {
+    if (!isStrictlyInside(baseDir, entry.installPath)) {
       console.error(`[PackageResolver] Refusing to delete "${entry.installPath}" — outside managed directory`)
     } else {
       try {

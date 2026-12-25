@@ -11,7 +11,12 @@ import { mintLocalProof } from '../src/main/daemon/local-access'
 
 vi.mock('electron', () => { throw new Error('CLI browser launch must not import Electron') })
 const directories: string[] = []
-afterEach(() => { vi.useRealTimers(); for (const dir of directories.splice(0)) rmSync(dir, { recursive: true, force: true }) })
+afterEach(() => {
+  vi.useRealTimers()
+  for (const dir of directories.splice(0)) {
+    try { rmSync(dir, { recursive: true, force: true }) } catch { /* Windows can hold the new token file for a moment */ }
+  }
+})
 
 function harness(port = 7385) {
   const directory = mkdtempSync(join(tmpdir(), 'adf-cli-web-'))

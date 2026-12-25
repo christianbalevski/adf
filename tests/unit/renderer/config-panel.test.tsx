@@ -106,18 +106,26 @@ describe('approval-removal undo', () => {
 
   it('counts only tools that lost their approval gate', () => {
     const after = before.map((t) => ({ ...t, restricted: undefined }))
-    expect(approvalRemoved(before, after)).toEqual(['fs_write', 'fs_delete'])
+    expect(approvalRemoved({ tools: before }, { tools: after })).toEqual({ count: 2, tools: ['fs_write', 'fs_delete'], servers: [] })
     expect(approvalRemovedMessage(2)).toBe('Approval removed from 2 tools')
     expect(approvalRemovedMessage(1)).toBe('Approval removed from 1 tool')
-    expect(approvalRemoved(after, before)).toEqual([])
+    expect(approvalRemoved({ tools: after }, { tools: before })).toBeNull()
   })
 
   it('Undo puts the gate back and leaves every other field as it is now', () => {
     const after = before.map((t) => ({ ...t, restricted: undefined, enabled: t.name !== 'fs_delete' }))
-    const restored = restoreApproval(after, ['fs_write', 'fs_delete'])
-    expect(restored.map((t) => [t.name, !!t.restricted, t.enabled])).toEqual([
+    const restored = restoreApproval({ tools: after }, approvalRemoved({ tools: before }, { tools: after })!)
+    expect(restored.tools.map((t) => [t.name, !!t.restricted, t.enabled])).toEqual([
       ['fs_write', true, true], ['fs_delete', true, false], ['fs_read', false, true],
     ])
+  })
+
+  it('covers an MCP server: its tools count, and Undo restores its flag, not theirs', () => {
+    const own = tools({ name: 'mcp_box_a' }, { name: 'mcp_box_b' })
+    const mcp = (restricted?: boolean) => ({ servers: [{ name: 'box', transport: 'stdio' as const, restricted }] })
+    const removed = approvalRemoved({ tools: own, mcp: mcp(true) }, { tools: own, mcp: mcp() })!
+    expect(removed).toEqual({ count: 2, tools: [], servers: ['box'] })
+    expect(restoreApproval({ tools: own, mcp: mcp() }, removed)).toEqual({ tools: own, mcp: mcp(true) })
   })
 
   it('the toast names the count and offers Undo', () => {

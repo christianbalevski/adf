@@ -388,7 +388,7 @@ Example 200 (`application/json`):
 
 **Load an agent from an .adf file**
 
-Loading an already-loaded file returns its existing reference. Direct loads bypass the review gate unless `requireReview` is true. A load is a deliberate start: it reopens the runtime gate an emergency stop closed.
+Loading an already-loaded file returns its existing reference. An agent that is not reviewed here is refused (403), unless `requireReview` is false. A load is a deliberate start: it reopens the runtime gate an emergency stop closed.
 
 Operation `loadAgent` · bearer token
 
@@ -397,7 +397,7 @@ Operation `loadAgent` · bearer token
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `filePath` | string | yes | Absolute path of the .adf file |
-| `requireReview` | boolean |  | Enforce the review gate for this load (direct loads bypass it by default) |
+| `requireReview` | boolean |  | false loads a file that nobody reviewed on this machine. Default true |
 
 ```json
 {
@@ -413,7 +413,8 @@ Operation `loadAgent` · bearer token
 | 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ReviewRequiredResponse](#schema-reviewrequiredresponse) \| [ErrorResponse](#schema-errorresponse) | The .adf must be reviewed on this machine before it loads (`AGENT_REVIEW_REQUIRED`), or the request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
-| 409 | [ErrorResponse](#schema-errorresponse) | Not loaded: another process runs the agent (`agent_leased`, with `holder`), or another loaded file has the same agent id (`duplicate_agent_id`, with `agentId`, `filePath` and `loadedFilePath`; stop that agent, or clone this file and load the clone, which gets an id of its own) |
+| 409 | [ErrorResponse](#schema-errorresponse) | Not loaded: the review of the agent can only be checked with the owner key, which is locked (`owner_locked`), another process runs the agent (`agent_leased`, with `holder`), or another loaded file has the same agent id (`duplicate_agent_id`, with `agentId`, `filePath` and `loadedFilePath`; stop that agent, or clone this file and load the clone, which gets an id of its own) |
+| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -631,7 +632,7 @@ Example 200 (`application/json`):
 
 **Review information for an .adf file**
 
-Studio's FILE_CHECK_REVIEW: identity scenario, provider usability (the automatic provider check, honouring providerChecksEnabled), willRelocate and relocateTo. An open or running file is read through its own workspace.
+Studio's FILE_CHECK_REVIEW: identity scenario, provider usability (the automatic provider check, honouring providerChecksEnabled), willRelocate and relocateTo. An open or running file is read through its own workspace. 409 `file_damaged` when SQLite finds the file damaged.
 
 Operation `getAgentReview` · bearer token
 
@@ -649,6 +650,8 @@ Operation `getAgentReview` · bearer token
 | 400 | [ErrorResponse](#schema-errorresponse) | Invalid request: missing or malformed field, query parameter or body. A body Fastify cannot parse gets Fastify's own shape (`statusCode`, `code`, `error`, `message`). |
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
+| 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
+| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -659,6 +662,7 @@ Example 200 (`application/json`):
   "filePath": "string",
   "reviewed": true,
   "summary": {
+    "digest": "string",
     "name": "string",
     "description": "string",
     "icon": "string",
@@ -804,7 +808,7 @@ Example 200 (`application/json`):
 
 **Mark an .adf file's agent as reviewed**
 
-Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. Move an untracked file into the agents folder afterwards with POST /files/relocate. Refused with 409 `agent_leased` while another runtime runs the file.
+Studio's FILE_REVIEW_ACCEPT: optional model override, claim (or the identity provisioning deferred at open), auto-locked security fields, the reviewed mark. An agent that needs a claim (`identity.needsClaim`) is accepted only with `claim: true` (409 `claim_required`). Move an untracked file into the agents folder afterwards with POST /files/relocate. `digest` is `summary.digest` of the review the owner was shown: 409 `review_changed`, and nothing is accepted, when the file is not that one any more; show its review again. Refused with 409 `agent_leased` while another runtime runs the file.
 
 Operation `acceptAgentReview` · bearer token
 
@@ -813,14 +817,17 @@ Operation `acceptAgentReview` · bearer token
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `filePath` | string | yes |  |
+| `digest` | string |  | `summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more. |
 | `claim` | boolean |  | Claim & Open: a fresh identity under this owner. A legacy file password must be unlocked first (409 password_required). |
-| `model` | object |  | The model chosen in the review dialog (provider must be configured; 400 provider_unknown) |
+| `model` | object |  | The model chosen in the review dialog (the provider must be configured, or the open file's own; 400 provider_unknown) |
 | `model.provider` | string | yes |  |
 | `model.model_id` | string | yes |  |
 
 ```json
 {
-  "filePath": "/home/me/agents/agent-2.adf"
+  "filePath": "/home/me/agents/agent-2.adf",
+  "digest": "q1oN7VZs0b3kXn5u0m6mA3yqj2Zb9d8Lx1hYw4cKf2E",
+  "claim": true
 }
 ```
 
@@ -833,6 +840,7 @@ Operation `acceptAgentReview` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
+| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -843,6 +851,7 @@ Example 200 (`application/json`):
   "filePath": "string",
   "reviewed": true,
   "summary": {
+    "digest": "string",
     "name": "string",
     "description": "string",
     "icon": "string",
@@ -1397,7 +1406,8 @@ Operation `startAgent` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ReviewRequiredResponse](#schema-reviewrequiredresponse) \| [ErrorResponse](#schema-errorresponse) | The .adf must be reviewed on this machine before it loads (`AGENT_REVIEW_REQUIRED`), or the request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [ErrorResponse](#schema-errorresponse) | Unknown agent (or the named resource: loop, task, file, …) |
-| 409 | [AmbiguousAgentResponse](#schema-ambiguousagentresponse) \| [ErrorResponse](#schema-errorresponse) | The identifier matches several agent files (`ambiguous_agent`), the `preflight` provider check failed (`provider_missing`, `provider_unconfigured`, `provider_check_failed`), another process runs the agent (`agent_leased`), another loaded file has the same agent id (`duplicate_agent_id`) or the agent is being stopped while it starts (`agent_not_running`) |
+| 409 | [AmbiguousAgentResponse](#schema-ambiguousagentresponse) \| [ErrorResponse](#schema-errorresponse) | The identifier matches several agent files (`ambiguous_agent`), the `preflight` provider check failed (`provider_missing`, `provider_unconfigured`, `provider_check_failed`), its review can only be checked with the locked owner key (`owner_locked`), another process runs the agent (`agent_leased`), another loaded file has the same agent id (`duplicate_agent_id`) or the agent is being stopped while it starts (`agent_not_running`) |
+| 422 | [ErrorResponse](#schema-errorresponse) | ADF cannot use the file: its database structure is not one that ADF makes (`schema_altered`). Every route that opens an agent file can answer this |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 
 Example 200 (`application/json`):
@@ -7129,7 +7139,8 @@ Example 200 (`application/json`):
       "args": [
         "string"
       ],
-      "toolCount": 0
+      "toolCount": 0,
+      "restricted": true
     }
   ],
   "states": [
@@ -7189,7 +7200,8 @@ Example 200 (`application/json`):
       "args": [
         "string"
       ],
-      "toolCount": 0
+      "toolCount": 0,
+      "restricted": true
     }
   ],
   "states": [
@@ -10367,7 +10379,7 @@ Example 200 (`application/json`):
 
 **The review summary of a template**
 
-Studio's TEMPLATE_CHECK_REVIEW. While the owner identity is not ready: needsReview false, identityReady false, no summary.
+Studio's TEMPLATE_CHECK_REVIEW. While the owner identity is not ready: needsReview false, identityReady false, no summary. 409 `file_damaged` when SQLite finds the file damaged.
 
 Operation `getTemplateReview` · bearer token
 
@@ -10386,6 +10398,7 @@ Operation `getTemplateReview` · bearer token
 | 401 | [ErrorResponse](#schema-errorresponse) | Missing or wrong bearer token (`unauthorized`) |
 | 403 | [ErrorResponse](#schema-errorresponse) | The request guard refused it: Host header not allowed (`host_not_allowed`, DNS-rebinding protection) or a browser cross-site request (`cross_origin`) |
 | 404 | [AgentCreateErrorResponse](#schema-agentcreateerrorresponse) | Unknown template (`template_missing`) |
+| 409 | [ErrorResponse](#schema-errorresponse) | The resource is in a state that does not allow this now |
 | 500 | [ErrorResponse](#schema-errorresponse) | Unexpected runtime failure |
 | 503 | [ErrorResponse](#schema-errorresponse) | The subsystem is not configured on this daemon |
 
@@ -10397,6 +10410,7 @@ Example 200 (`application/json`):
   "needsReview": true,
   "reviewed": true,
   "summary": {
+    "digest": "string",
     "name": "string",
     "description": "string",
     "icon": "string",
@@ -10464,7 +10478,7 @@ Example 200 (`application/json`):
 
 **Accept a template: claim it under this owner and mark it reviewed**
 
-Claims the file with a fresh identity under this owner, auto-locks `compute` (and ws / adapters / table protections when set), marks it reviewed. `password` for a password-protected file (400 `password_required`, 403 `wrong_password`); 409 `identity_not_ready` when the owner keys are unavailable.
+Claims the file with a fresh identity under this owner, auto-locks `compute` (and ws / adapters / table protections when set), marks it reviewed. `password` for a password-protected file (400 `password_required`, 403 `wrong_password`); 409 `identity_not_ready` when the owner keys are unavailable. `digest` is `summary.digest` of the review the owner was shown: 409 `review_changed`, and nothing is accepted, when the file is not that one any more.
 
 Operation `acceptTemplateReview` · bearer token
 
@@ -10478,10 +10492,12 @@ Operation `acceptTemplateReview` · bearer token
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `digest` | string |  | `summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more. |
 | `password` | string |  | For a password-protected template file |
 
 ```json
 {
+  "digest": "string",
   "password": "string"
 }
 ```
@@ -11023,7 +11039,7 @@ Example 200 (`application/json`):
 
 **The agents of one tracked folder and what each needs**
 
-`status`: loaded; needs_review (never reviewed here: POST /agents/review/accept); not_autostart (reviewed, loads on request); stopped (should have loaded but did not: `error` has the load error when known); password_protected; unreadable (`error` says why).
+`status`: loaded; needs_review (never reviewed here: POST /agents/review/accept); owner_locked (reviewed, but only the locked owner key can check it: `error` says what to do); not_autostart (reviewed, loads on request); stopped (should have loaded but did not: `error` has the load error when known); password_protected; unreadable (`error` says why).
 
 Operation `listTrackedDirAgents` · bearer token
 
@@ -11151,6 +11167,8 @@ Example 200 (`application/json`):
       "agentId": "string",
       "icon": "string",
       "did": "string",
+      "reviewed": true,
+      "problem": "string",
       "isDirectory": true,
       "children": [
         {}
@@ -11781,7 +11799,8 @@ Example 200 (`application/json`):
         "args": [
           "string"
         ],
-        "toolCount": 0
+        "toolCount": 0,
+        "restricted": true
       }
     ],
     "states": [
@@ -16106,7 +16125,7 @@ Example 200 (`application/json`):
 
 **Clone an agent file**
 
-Copies the selected tables into `<name>_clone.adf` next to the source, with a new config.id, a fresh identity unless adf_identity is kept, and the source as parent (clone-fixup). The clone is marked reviewed; an untracked folder becomes tracked. 409 `identity_not_ready` while the owner identity is not set up.
+Copies the selected tables into `<name>_clone.adf` next to the source, with a new config.id, a fresh identity unless adf_identity is kept, and the source as parent (clone-fixup). The clone is marked reviewed when the source is reviewed or the owner's; an untracked folder becomes tracked. 409 `identity_not_ready` while the owner identity is not set up.
 
 Operation `cloneAgentFile` · bearer token
 
@@ -16588,7 +16607,7 @@ Example 200 (`application/json`):
 
 **Store the app provider's key as an agent file's provider key**
 
-Studio's "Copy app key": the app provider with this id (Settings → Providers) gives its API key, which a client only ever sees as `__redacted__`, and the daemon stores it as `provider:{providerId}:apiKey` in the file. Same locked-envelope rules as PUT /files/agent/providers/{providerId}/credential (409 `credentials_locked`, `replace: true`); a file that is not loaded is refused with 409 `agent_leased` while another runtime runs it. 409 `no_app_key` when the app provider is unknown or has no key.
+Studio's "Copy app key": the app provider with this id (Settings → Providers) gives its API key, which a client only ever sees as `__redacted__`, and the daemon stores it as `provider:{providerId}:apiKey` in the file. Same locked-envelope rules as PUT /files/agent/providers/{providerId}/credential (409 `credentials_locked`, `replace: true`); a file that is not loaded is refused with 409 `agent_leased` while another runtime runs it. 409 `no_app_key` when the app provider is unknown or has no key. 409 `provider_endpoint_differs`, and nothing is stored, when the file's own entry for the provider has another type or base URL than the app provider.
 
 Operation `copyAppProviderKeyToAgentFile` · bearer token
 
@@ -20088,6 +20107,7 @@ Type: [AgentSummary](#schema-agentsummary)[]
 | `configured[].command` | string |  |  |
 | `configured[].args` | string[] |  |  |
 | `configured[].toolCount` | integer | yes |  |
+| `configured[].restricted` | boolean |  | The server needs approval as a whole: each call of its tools waits for the owner, whatever the tool's own setting is |
 | `states` | [McpServerState](#schema-mcpserverstate)[] | yes |  |
 
 <a id="schema-agentproviderconfig"></a>
@@ -20352,9 +20372,9 @@ One question of an ask form. No `options` = free text; with `options` = one pick
 | `skipped` | object[] | yes |  |
 | `skipped[].filePath` | string | yes |  |
 | `skipped[].name` | string | yes |  |
-| `skipped[].reason` | `"already_loaded"` \| `"not_autostart"` \| `"password_protected"` \| `"unreviewed"` \| `"leased_elsewhere"` | yes |  |
+| `skipped[].reason` | `"already_loaded"` \| `"not_autostart"` \| `"password_protected"` \| `"unreviewed"` \| `"owner_locked"` \| `"leased_elsewhere"` | yes |  |
 | `skipped[].agentId` | string |  |  |
-| `skipped[].message` | string |  | leased_elsewhere: which process on this machine runs the agent and what to do. |
+| `skipped[].message` | string |  | leased_elsewhere: which process on this machine runs the agent and what to do. owner_locked: what it waits for; it starts by itself once the owner identity is unlocked. |
 | `failed` | object[] | yes |  |
 | `failed[].filePath` | string | yes |  |
 | `failed[].name` | string | yes |  |
@@ -20880,10 +20900,10 @@ One of content / content_base64 is required.
 | `filePath` | string | yes |  |
 | `name` | string | yes |  |
 | `agentId` | string |  |  |
-| `status` | `"loaded"` \| `"needs_review"` \| `"not_autostart"` \| `"stopped"` \| `"password_protected"` \| `"unreadable"` | yes |  |
+| `status` | `"loaded"` \| `"needs_review"` \| `"owner_locked"` \| `"not_autostart"` \| `"stopped"` \| `"password_protected"` \| `"unreadable"` | yes |  |
 | `autostart` | boolean | yes |  |
 | `reviewed` | boolean | yes |  |
-| `error` | string |  | Load error or why the file is unreadable |
+| `error` | string |  | Load error, or why the file is unreadable or waits |
 
 <a id="schema-folderagentslist"></a>
 
@@ -21276,7 +21296,7 @@ Whose runtime identity the daemon uses. `adopted`: ADF Studio's, from a verified
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `filePath` | string | yes | Absolute path of the .adf file |
-| `requireReview` | boolean |  | Enforce the review gate for this load (direct loads bypass it by default) |
+| `requireReview` | boolean |  | false loads a file that nobody reviewed on this machine. Default true |
 
 <a id="schema-logentry"></a>
 
@@ -22018,8 +22038,9 @@ An app-level provider as clients see it: never the key.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `filePath` | string | yes |  |
+| `digest` | string |  | `summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more. |
 | `claim` | boolean |  | Claim & Open: a fresh identity under this owner. A legacy file password must be unlocked first (409 password_required). |
-| `model` | object |  | The model chosen in the review dialog (provider must be configured; 400 provider_unknown) |
+| `model` | object |  | The model chosen in the review dialog (the provider must be configured, or the open file's own; 400 provider_unknown) |
 | `model.provider` | string | yes |  |
 | `model.model_id` | string | yes |  |
 
@@ -22060,6 +22081,7 @@ What the agent can do, as the review dialog shows it (Studio's AgentConfigSummar
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `digest` | string |  | Names exactly what this review is about: what it shows and all the file holds (for a running agent: its config). Send it back when accepting. Absent when the file is reviewed already. |
 | `name` | string | yes |  |
 | `description` | string | yes |  |
 | `icon` | string |  |  |
@@ -22567,6 +22589,7 @@ Type: `"pending"` \| `"pending_approval"` \| `"running"` \| `"completed"` \| `"f
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `digest` | string |  | `summary.digest` of the review the owner was shown. Required unless the file is reviewed already; 409 `review_changed` when it is missing or the file is not that one any more. |
 | `password` | string |  | For a password-protected template file |
 
 <a id="schema-templatereviewacceptresponse"></a>
@@ -23979,7 +24002,7 @@ The path → id rule. `loaded`: the /agents/{id} routes take `agentId` now. Not 
 | `loaded` | boolean | yes |  |
 | `tracked` | boolean | yes | Under a tracked folder |
 | `pendingName` | string |  | A rename waiting for the running agent to stop |
-| `reviewed` | boolean |  | Not loaded: the agent's id is in reviewedAgents (Studio's background-start review gate) |
+| `reviewed` | boolean |  | Not loaded: the agent was reviewed on this machine (Studio's background-start review gate) |
 | `passwordProtected` | boolean |  | Not loaded: the file has a legacy whole-file password (Studio's background-start password gate) |
 | `error` | string |  | Why the file could not be read |
 
@@ -24209,6 +24232,8 @@ The path → id rule. `loaded`: the /agents/{id} routes take `agentId` now. Not 
 | `agentId` | string |  |  |
 | `icon` | string |  |  |
 | `did` | string |  |  |
+| `reviewed` | boolean |  | Reviewed on this machine. Absent when the file has no readable config |
+| `problem` | string |  | Why the file cannot be used, when it cannot |
 | `isDirectory` | boolean | yes |  |
 | `children` | [TrackedTreeEntry](#schema-trackedtreeentry)[] |  |  |
 

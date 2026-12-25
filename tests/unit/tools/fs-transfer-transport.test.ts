@@ -14,7 +14,7 @@ vi.mock('node:child_process', async (importOriginal) => {
   return {
     ...real,
     spawn: (command: string, args: string[], options: object) => real.spawn(process.execPath, [FAKE, command, ...args], options),
-    execFile: (command: string, args: string[], options: object, callback: () => void) => command === 'taskkill'
+    execFile: (command: string, args: string[], options: object, callback: () => void) => command.endsWith('\\taskkill.exe')
       ? real.execFile(command, args, options, callback)
       : real.execFile(process.execPath, [FAKE, command, ...args], options, callback),
   }

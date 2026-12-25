@@ -14,7 +14,8 @@
  * while streaming, and both reads have a time budget.
  */
 
-import { guardedFetch } from '../utils/guarded-fetch'
+import { daemonGuardPort, guardedFetch } from '../utils/guarded-fetch'
+import type { FetchGuardOptions } from '../utils/ssrf-guard'
 
 /** Largest shared file the card viewer previews. */
 export const PEER_SHARED_FILE_MAX_BYTES = 2_000_000
@@ -25,7 +26,10 @@ const PEER_HEALTH_MAX_BYTES = 64 * 1024
  * (169.254.x.x, fe80::/10), and answer over http. Redirects: fetch's own
  * default of 20 hops, each re-checked by the guard.
  */
-const PEER_FETCH = { allowHttp: true, allowLocal: true, allowLinkLocal: true, maxRedirects: 20 } as const
+export const PEER_FETCH = { allowHttp: true, allowLocal: true, allowLinkLocal: true, maxRedirects: 20 } as const
+
+/** The same policy for `egressFetch` (message delivery); the daemon port is read per request. */
+export const PEER_EGRESS = (): FetchGuardOptions => ({ allowLocal: true, allowLinkLocal: true, daemonPort: daemonGuardPort() })
 
 /** Studio's wording for an error status (`HTTP 404`), from the guard's `HTTP 404 Not Found`. */
 function httpError(error: string): string | null {

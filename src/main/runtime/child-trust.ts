@@ -14,15 +14,15 @@
 
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 
-let registrar: ((config: AgentConfig) => void) | null = null
+let registrar: ((config: AgentConfig, filePath: string) => void) | null = null
 
-export function setChildTrustRegistrar(fn: ((config: AgentConfig) => void) | null): void {
+export function setChildTrustRegistrar(fn: ((config: AgentConfig, filePath: string) => void) | null): void {
   registrar = fn
 }
 
-export function markChildTrusted(config: AgentConfig): void {
+export function markChildTrusted(config: AgentConfig, filePath: string): void {
   try {
-    registrar?.(config)
+    registrar?.(config, filePath)
   } catch (err) {
     console.warn(`[ChildTrust] Failed to mark spawned child ${config.id} trusted:`, err)
   }

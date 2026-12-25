@@ -4,6 +4,8 @@
  * and an agent made from a template (agent-templates.ts):
  *
  *   1. copyAgentFile copies the file, which may be in use (AdfDatabase.copyTo).
+ *      Nothing is written to the copy, or read from it, before its schema is
+ *      enforced: foreign triggers and views are in no copy, and act on none.
  *   2. If something is to be left out, the caller records what to change
  *      (recordWrites), and writeCopy writes a new file from what is left.
  *
@@ -16,6 +18,8 @@ import { createRequire } from 'node:module'
 import { Worker } from 'node:worker_threads'
 import { existsSync, rmSync } from 'fs'
 import Database from 'better-sqlite3'
+import { basename } from 'path'
+import { openAdfForWrite } from './schema-guard'
 
 export interface RecordedWrites {
   statements: Array<{ sql: string; params: unknown[] }>
@@ -61,8 +65,9 @@ const COPY_DEADLINE_MS = 30_000
 
 /**
  * Worker body (CJS, run via `{ eval: true }`, so every build ships it as is).
- * Each part of the job is optional: copy `source` to `working`, vet it, run
- * the statements on it, write what is left to `destPath`.
+ * A job either copies `source` to `working`, or works on `working`, whose
+ * schema has been enforced by then: vet it, run the statements on it, write
+ * what is left to `destPath`, each if asked for.
  *
  * The copy reads from one open read transaction. In WAL mode that is a
  * snapshot, which writes to the source neither change nor wait for, so the
@@ -129,8 +134,7 @@ function vetCopy(db) {
 async function run() {
   proceed()
   const Database = require(driver)
-  if (source) await copySource(Database)
-  proceed()
+  if (source) return copySource(Database)
   const db = new Database(working, { fileMustExist: true })
   try {
     if (vet) {
@@ -165,7 +169,7 @@ run().then(() => ({ ok: true }), (e) => ({ ok: false, message: String((e && e.me
 type WorkerResult = { ok: true } | { ok: false; message: string; code?: string }
 
 interface CopyJob extends RecordedWrites {
-  /** Copied to `working` first; it may be open and written meanwhile. */
+  /** Copied to `working`, and that is all; it may be open and written meanwhile. */
   source?: string
   /** adf_meta key marking `working` as vetted, set once it passes an integrity check. */
   vet?: string
@@ -248,18 +252,26 @@ const LET_GO_WAIT_MS = 250
 /**
  * Copy the .adf at `source`, `file` being its canonicalPathKey, to `dest`,
  * which must not exist, as one consistent snapshot: the source may be open and
- * written meanwhile, and nothing waits for the copy. The copy is one file in
- * rollback-journal mode, vetted as AdfDatabase.open would (`vet`: its
- * clean-close key). `cleanUp` as in runCopyWorker.
+ * written meanwhile, and nothing waits for the copy. The copy's schema is
+ * enforced (a file that ADF refuses is refused under the source's name), and it
+ * is one file in rollback-journal mode, vetted as AdfDatabase.open would
+ * (`vet`: its clean-close key). `cleanUp` as in runCopyWorker.
  */
 export async function copyAgentFile(source: string, file: string, dest: string, vet: string, cleanUp: () => void): Promise<void> {
   const state = newState()
   Atomics.store(state, READING, NOT_STARTED)
   const copy: SourceCopy = { file, state, interrupted: 0, done: Promise.resolve() }
-  const copied = runCopyWorker({ source, working: dest, vet, statements: [], extensions: [] }, cleanUp, state)
+  const copied = runCopyWorker({ source, working: dest, statements: [], extensions: [] }, cleanUp, state)
   copy.done = copied.catch(() => { /* reported to the caller */ })
   sourceCopies.add(copy)
   try { await copied } finally { sourceCopies.delete(copy) }
+  try {
+    openAdfForWrite(dest, basename(source)).close()
+  } catch (err) {
+    try { cleanUp() } catch { /* best-effort */ }
+    throw err
+  }
+  await runCopyWorker({ working: dest, vet, statements: [], extensions: [] }, cleanUp)
 }
 
 /** Whether a copy is reading `file`: a checkpoint that waits for readers would wait for it. */

@@ -65,6 +65,7 @@ function json(status: number, body: unknown): Response {
   return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
 }
 
+const digestOf = (t: MockTemplate) => JSON.stringify(t.config)
 const slug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'template'
 
 export function createTemplatesFetch(options: TemplatesMockOptions = {}, next: typeof fetch = globalThis.fetch.bind(globalThis)): TemplatesMock {
@@ -167,6 +168,7 @@ export function createTemplatesFetch(options: TemplatesMockOptions = {}, next: t
         needsReview: !t.reviewed,
         reviewed: t.reviewed,
         summary: {
+          digest: digestOf(t),
           name: t.name,
           description: String(t.config.description ?? ''),
           identity: { agentDid: t.scenario === 'unclaimed' ? null : 'did:key:z6MkTemplate', fileOwnerDid: null, ownerIsYou: t.scenario === 'mine', scenario: t.scenario, needsClaim: t.scenario !== 'mine', sharePasswordSet: false, credentialsLocked: false, filePasswordProtected: (options.passwordProtected ?? []).includes(t.id), seedUnavailable: false },
@@ -184,6 +186,7 @@ export function createTemplatesFetch(options: TemplatesMockOptions = {}, next: t
       })
     }
     if (sub === 'review' && sub2 === 'accept' && method === 'POST') {
+      if (body.digest !== digestOf(t)) return fail(409, 'The file changed.', 'review_changed')
       if ((options.passwordProtected ?? []).includes(t.id)) {
         if (!body.password) return fail(400, 'This template is password-protected. Enter its password to accept it.', 'password_required')
         if (body.password !== 'pw') return fail(403, 'Wrong password', 'wrong_password')

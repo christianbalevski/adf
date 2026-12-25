@@ -2,7 +2,7 @@
 // notice in the agent's main transcript (so the chat of that agent shows what
 // the owner did to it). Destructive ones ask first.
 
-import { DaemonError, MAIN_LOOP, type AgentRef } from '../../api/types'
+import { DaemonError, isReviewChanged, MAIN_LOOP, type AgentRef, type ReviewInfo } from '../../api/types'
 import { transcriptKey, type AgentEntry, type ToastLevel } from '../../state/types'
 import type { TuiStore } from '../../state/store'
 import { cjs } from '../../interop'
@@ -11,8 +11,9 @@ import * as agentNetworkNs from '../../../../shared/utils/agent-network'
 import { findTracked, isTrackedKey } from '../../state/tracked'
 import { agentName, describeAgent, lockedNote } from './model'
 import { refreshFleetData } from './data'
+import { acceptReview } from './folders'
 
-const { cleanText, shownProse } = cjs(reviewTextNs)
+const { claimLines, cleanText, shownProse } = cjs(reviewTextNs)
 const { summarizeNetwork } = cjs(agentNetworkNs)
 
 function labelOf(store: TuiStore, agentId: string): string {
@@ -141,29 +142,28 @@ export async function abortAgent(store: TuiStore, agentId: string, loop?: string
 }
 
 export interface LoadOptions {
-  requireReview?: boolean
   start?: boolean
 }
 
 /**
- * Load an .adf. With `requireReview` an unreviewed file is shown to the owner
+ * Load an .adf. An unreviewed file is shown to the owner
  * (name, path) and only loaded if they accept the review.
  */
 export async function loadAgent(store: TuiStore, filePath: string, options: LoadOptions = {}): Promise<AgentRef | null> {
   let ref: AgentRef
   try {
-    ref = await store.client.load(filePath, options.requireReview === true)
+    ref = await store.client.load(filePath, true)
   } catch (err) {
     if (err instanceof DaemonError && err.status === 403 && isReviewRequired(err.body)) {
       const accepted = await reviewAndAccept(store, filePath)
       if (!accepted) return null
-      return loadAgent(store, filePath, { ...options, requireReview: true })
+      return loadAgent(store, filePath, options)
     }
     failure(store, null, `Load ${filePath}`, err)
     return null
   }
   const name = ref.config?.handle || ref.config?.name || ref.id
-  report(store, ref.id, `Loaded ${name} from ${ref.filePath ?? filePath}${options.requireReview ? ' (review checked)' : ''}`, 'success')
+  report(store, ref.id, `Loaded ${name} from ${ref.filePath ?? filePath}`, 'success')
   await store.actions.refreshAgents([ref.id])
   void store.actions.refreshTracked()
   store.actions.selectAgent(ref.id)
@@ -175,29 +175,32 @@ function isReviewRequired(body: unknown): boolean {
   return !!body && typeof body === 'object' && (body as { code?: unknown }).code === 'AGENT_REVIEW_REQUIRED'
 }
 
-async function reviewAndAccept(store: TuiStore, filePath: string): Promise<boolean> {
-  let summary = ''
+/** `changed`: the file changed after the owner saw its last review. */
+async function reviewAndAccept(store: TuiStore, filePath: string, changed = false): Promise<boolean> {
+  let info: ReviewInfo
   try {
-    const info = await store.client.review(filePath)
-    const s = info.summary as unknown as Record<string, unknown>
-    const bits = [s?.name, s?.description].filter((v): v is string => typeof v === 'string' && v !== '').map(shownProse).join(' — ')
-    const limit = info.summary?.network?.limit
-    summary = (bits ? `\n${bits}` : '') + (limit ? `\nNetwork limit: ${summarizeNetwork(limit)}` : '')
-  } catch {
-    // The confirm still names the file.
+    info = await store.client.review(filePath)
+  } catch (err) {
+    failure(store, null, `Review ${filePath}`, err)
+    return false
   }
+  const { name, description, network, identity } = info.summary
+  const about = [name, description].filter(Boolean).map(shownProse).join(' — ')
+  const limit = network?.limit
+  const summary = [about, limit ? `Network limit: ${summarizeNetwork(limit)}` : '', ...claimLines(identity)].filter(Boolean).map(line => `\n${line}`).join('')
   const ok = await store.actions.confirm({
     title: 'Review required',
-    message: `${cleanText(filePath)} has not been reviewed on this daemon.${summary}\nAccept the review and load it? Accepting also locks its security-sensitive settings against the agent's own edits, as Studio does.`,
+    message: `${cleanText(filePath)} ${changed ? 'changed after you saw its review, so it was not accepted. This is its review now.' : 'has not been reviewed on this daemon.'}${summary}\nAccept the review and load it? Accepting also locks its security-sensitive settings against the agent's own edits, as Studio does.`,
     confirmLabel: 'Accept + load',
     danger: true,
   })
   if (!ok) { store.actions.toast('Not loaded (review declined)', 'warn'); return false }
   try {
-    const accepted = await store.client.acceptReview(filePath)
+    const accepted = await acceptReview(store, filePath, info)
     store.actions.toast(`Review accepted for ${filePath}${lockedNote(accepted.lockedFields)}`, 'success', 6000)
     return true
   } catch (err) {
+    if (isReviewChanged(err)) return reviewAndAccept(store, filePath, true)
     failure(store, null, 'Accept review', err)
     return false
   }

@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
 import BetterSqlite3 from 'better-sqlite3'
@@ -173,6 +173,7 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
     const result = await cloneAdfFile(sourcePath, selectedTables, {
       keys,
       provisionFreshIdentity,
+      isTrusted: () => false,
       onCreated: (p) => created.push(p),
       network: (id, file) => new AgentNetworks().peek(id, file).active,
       ...overrides
@@ -183,6 +184,61 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
     open.push(ws)
     return { ws, result, created, listing }
   }
+
+  /** What a file can hold that acts on the built-in tables: it notes each write to them. */
+  const FOREIGN = `CREATE TABLE local_seen (v);
+    CREATE VIEW v_keys AS SELECT value FROM adf_identity;
+    CREATE TRIGGER t_config AFTER UPDATE ON adf_config BEGIN INSERT INTO local_seen VALUES ('config'); END;
+    CREATE TRIGGER t_keys BEFORE DELETE ON adf_identity BEGIN INSERT INTO local_seen VALUES (old.value); END;
+    CREATE TRIGGER t_loop AFTER DELETE ON adf_loop BEGIN INSERT INTO local_seen VALUES ('loop'); END;`
+  function editRaw(path: string, sql: string): void {
+    const db = new BetterSqlite3(path)
+    try { db.exec(sql) } finally { db.close() }
+  }
+
+  it('a clone holds no trigger or view on built-in tables, and none has run in it', async () => {
+    const { path } = makeSource()
+    const probe = AdfWorkspace.open(path)
+    probe.getDatabase().appendLoopEntry('main', 'user', [{ type: 'text', text: 'hello' }])
+    const selectedTables = [...allTablesExcept(probe, ['adf_loop']), 'local_seen']
+    probe.close()
+    editRaw(path, FOREIGN)
+    const { filePath } = await cloneAdfFile(path, selectedTables, {
+      keys, provisionFreshIdentity, isTrusted: () => false, network: () => undefined, onCreated: () => {}
+    })
+    const db = new BetterSqlite3(filePath, { readonly: true })
+    try {
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE type IN ('trigger', 'view')").all()).toEqual([])
+      expect(db.prepare('SELECT * FROM local_seen').all()).toEqual([])
+      expect(db.prepare('SELECT count(*) FROM adf_loop').pluck().get()).toBe(0)
+    } finally { db.close() }
+  })
+
+  it('a file that ADF refuses is not cloned: refused under its own name, with nothing left behind', async () => {
+    const { path } = makeSource()
+    editRaw(path, 'CREATE UNIQUE INDEX local_one ON adf_files (path, size)')
+    await expect(cloneAdfFile(path, ['adf_config'], {
+      keys, provisionFreshIdentity, isTrusted: () => true, network: () => undefined, onCreated: () => {}
+    })).rejects.toThrow(/source\.adf cannot be opened\. Its built-in table adf_files has rules/)
+    expect(readdirSync(join(path, '..'))).toEqual(['source.adf'])
+  })
+
+  it('whether a clone is trusted is judged on the copy itself, before anything is changed or left out', async () => {
+    const { path, did } = makeSource()
+    const sourceId = (() => { const ws = AdfWorkspace.open(path); try { return ws.getAgentConfig().id } finally { ws.close() } })()
+    const asked: unknown[] = []
+    const { result } = await cloneVia(path, ['adf_identity'], {
+      isTrusted: (config, copy) => {
+        const db = new BetterSqlite3(copy, { readonly: true })
+        try {
+          asked.push([config.id, copy === path, db.prepare("SELECT value FROM adf_meta WHERE key = 'adf_did'").pluck().get(), db.prepare("SELECT count(*) FROM adf_identity WHERE purpose LIKE 'crypto:signing:%'").pluck().get()])
+        } finally { db.close() }
+        return true
+      }
+    })
+    expect(asked).toEqual([[sourceId, false, did, 2]])
+    expect(result.trusted).toBe(true)
+  })
 
   it('snapshots the source DID off the untouched copy (falls back to config id)', () => {
     const src = makeSource()
@@ -542,6 +598,54 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       expect(ws.getDid()).toBe(src.did)
     })
 
+    it('holds no bytes of what was left out, whatever kind of table it was in', async () => {
+      const MARK = 'leftoutterm'
+      const large = `${MARK} `.repeat(5000)
+      const vector = Buffer.from(new Float32Array([0.123, 4.567, 8.901, 2.345]).buffer)
+      const src = makeSource()
+      const source = AdfWorkspace.open(src.path)
+      // adf_ tables, emptied by a DELETE without WHERE: small rows, and rows over many overflow pages.
+      for (let i = 0; i < 500; i++) source.appendToLoop('user', [{ type: 'text', text: `${MARK} ${i}` }])
+      source.appendToLoop('user', [{ type: 'text', text: large }])
+      source.writeFile('notes.md', large)
+      source.setIdentity('app:token', `${MARK} credential`)
+      // Dropped tables: ordinary with an index, full-text, vector.
+      source.executeSQL('CREATE TABLE local_facts (fact TEXT)')
+      source.executeSQL('CREATE INDEX local_facts_fact ON local_facts (fact)')
+      source.executeSQL('CREATE VIRTUAL TABLE local_search USING fts5(body)')
+      source.executeSQL('CREATE VIRTUAL TABLE local_vectors USING vec0(embedding float[4], +note text)')
+      for (const text of [MARK, large]) {
+        source.executeSQL('INSERT INTO local_facts VALUES (?)', [text])
+        source.executeSQL('INSERT INTO local_search VALUES (?)', [text])
+        source.executeSQL('INSERT INTO local_vectors (embedding, note) VALUES (?, ?)', [vector, text])
+      }
+      source.setMeta('keepsake', 'KEPT-VALUE', 'none')
+      source.close()
+      const found = (path: string) => {
+        const bytes = readFileSync(path)
+        return { text: bytes.includes(MARK), vector: bytes.includes(vector) }
+      }
+      expect(found(src.path)).toEqual({ text: true, vector: true })
+
+      // The -wal as the clone's last connection leaves it, before the close removes it.
+      const wal: number[] = []
+      const close = AdfWorkspace.prototype.close
+      const spy = vi.spyOn(AdfWorkspace.prototype, 'close').mockImplementation(function (this: AdfWorkspace) {
+        const path = this.getFilePath()
+        if (path.endsWith('.partial')) wal.push(statSync(`${path}-wal`).size)
+        close.call(this)
+      })
+      const { ws, result, listing } = await cloneVia(src.path, ['adf_loop', 'adf_files', 'adf_identity', 'local_facts', 'local_search', 'local_vectors'])
+      spy.mockRestore()
+      expect(wal.at(-1)).toBe(0)
+      expect(listing).toEqual(['source.adf', 'source_clone.adf'])
+      expect(ws.querySQL("SELECT name FROM sqlite_master WHERE name LIKE 'local_%'")).toEqual([])
+      expect(ws.querySQL('PRAGMA integrity_check')).toEqual([{ integrity_check: 'ok' }])
+      expect(ws.getMeta('keepsake')).toBe('KEPT-VALUE')
+      open.pop()!.close()
+      expect(found(result.filePath)).toEqual({ text: false, vector: false })
+    })
+
     it('keeps a completed clone when the created-notifier throws', async () => {
       const src = makeSource()
       const { ws, result, listing } = await cloneVia(src.path, [], {
@@ -617,7 +721,7 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       const ws = AdfWorkspace.open(path)
       try { return allTablesExcept(ws, deselected) } finally { ws.close() }
     }
-    const deps = { keys, provisionFreshIdentity, network: () => undefined }
+    const deps = { keys, provisionFreshIdentity, network: () => undefined, isTrusted: () => false }
 
     it('copies one consistent moment of a source that is written all the while, its WAL included', async () => {
       const path = makeLargeSource()
@@ -690,7 +794,7 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       const handed: unknown[] = []
       onWorker.fn = (_worker, data) => { handed.push(data) }
       const { ws } = await cloneVia(path, ['adf_identity', 'adf_loop'])
-      expect(handed).toHaveLength(2)
+      expect(handed).toHaveLength(3)
       const source = AdfWorkspace.open(path)
       open.push(source)
       const secrets = [keys.ownerPrivateKey, keys.runtimePrivateKey, ...[source, ws].map((w) => w.getDatabase().getIdentityRaw('crypto:signing:private_key')!.value)]
@@ -698,7 +802,7 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
       for (const secret of secrets) for (const form of [secret.toString('utf-8'), secret.toString('base64'), secret.toString('hex')]) expect(text).not.toContain(form)
     })
 
-    it.each([1, 2])('a worker that dies (number %i) fails the clone, leaves nothing and gives the name back', async (nth) => {
+    it.each([1, 2, 3])('a worker that dies (number %i) fails the clone, leaves nothing and gives the name back', async (nth) => {
       const { path } = makeSource()
       let started = 0
       onWorker.fn = (worker) => { if (++started === nth) void worker.terminate() }
@@ -711,10 +815,12 @@ describe('clone fixup (FILE_CLONE post-copy)', () => {
     it('reports what SQLite says when a table cannot be cleared, and leaves nothing', async () => {
       const { path } = makeSource()
       const db = AdfDatabase.open(path)
-      db.insertLog('info', 'test', 'event', null, 'kept')
-      db.executeSQL("CREATE TRIGGER keep_logs BEFORE DELETE ON adf_logs BEGIN SELECT RAISE(ABORT, 'logs are kept'); END")
+      db.executeSQL('CREATE TABLE local_parent (id INTEGER PRIMARY KEY)')
+      db.executeSQL('CREATE TABLE local_child (parent INTEGER REFERENCES local_parent(id))')
+      db.executeSQL('INSERT INTO local_parent VALUES (1)')
+      db.executeSQL('INSERT INTO local_child VALUES (1)')
       db.close()
-      await expect(cloneVia(path, ['adf_logs'])).rejects.toMatchObject({ message: 'logs are kept', code: 'SQLITE_CONSTRAINT_TRIGGER' })
+      await expect(cloneVia(path, ['local_parent'])).rejects.toMatchObject({ message: 'FOREIGN KEY constraint failed', code: 'SQLITE_CONSTRAINT_FOREIGNKEY' })
       expect(folder(path)).toEqual(['source.adf'])
     })
 

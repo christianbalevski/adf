@@ -234,7 +234,9 @@ Pick one:
   once the work is queued, not when it finishes. Watch [events](#the-event-stream).
 - **Secrets never come back.** Credential and API-key reads return metadata;
   provider keys in `GET /settings` read `"__redacted__"` (writing that
-  placeholder back keeps the stored key).
+  placeholder back keeps the stored key). Not covered: `GET /settings` returns
+  the `env` values and `headers` of `mcpServers` entries and the `params` of
+  providers as stored.
 
 ## Agents and files
 
@@ -252,14 +254,14 @@ has passed review on this machine.
 | Loaded agents | `GET /agents` (summaries), `GET /agents/:id/status` (`runtimeState`, `degraded`, …) |
 | Overview card (Studio's agent vitals) | `GET /agents/:id/vitals[?force=1]`: header facts (context, next wake, 7-day cost, model, age) and the Reach, Access, Autonomy and Experience stats. Works for a loaded agent and for a tracked agent that is not loaded (by agent id or handle). Cached; `force=1` rereads |
 | Overview activity (Studio's agent overview, lower sections) | `GET /agents/:id/activity[?force=1]`: the next three timer wakes, 14 local days of messages and cost per day (read from the file; compacted history estimated), and what the file holds (`mind/` files and skills with approximate tokens, `local_*` tables with rows). Resolves `:id` like `/vitals`. Cached; `force=1` rereads |
-| Every agent on disk, loaded or not | `GET /tracked-dirs/agents/all`: each tracked folder with its agents and a `status`: `loaded`, `stopped` (should run, did not: `error` says why), `not_autostart`, `needs_review`, `password_protected`, `unreadable` |
+| Every agent on disk, loaded or not | `GET /tracked-dirs/agents/all`: each tracked folder with its agents and a `status`: `loaded`, `stopped` (should run, did not: `error` says why), `not_autostart`, `needs_review`, `owner_locked` (reviewed, but only the locked owner key can check it: `error` says what to do), `password_protected`, `unreadable` |
 | Track / untrack a folder | `POST /tracked-dirs {path}` (loads its autostart agents at once; unreviewed ones come back in `needsReview`), `DELETE /tracked-dirs?path=…&unload=true` |
-| Load a file | `POST /agents/load {filePath}` (bypasses review unless `requireReview: true`) |
+| Load a file | `POST /agents/load {filePath}` (an unreviewed one is refused with 403, unless `requireReview: false`) |
 | Start | `POST /agents/:id/start`: loads the agent if needed (by id, handle or name found in tracked folders, or an `.adf` path), then fires its startup turn when `start_in_state` is `active`. Returns `{loaded, startupTriggered, agent}` |
 | Stop | `POST /agents/:id/stop` (alias `/unload`): unloads, with a five-second grace for in-flight work |
 | End a turn, keep working | `POST /agents/:id/interrupt[?loop=]`: the loop goes `idle` and keeps taking chats, timers and triggers. Use this for "Esc" |
 | Hard stop a turn | `POST /agents/:id/abort[?loop=]`: that loop's executor stays `stopped` until the agent is reloaded |
-| Review | `GET /agents/review?filePath=` (summary of what the agent can do), `POST /agents/review/accept {filePath}` |
+| Review | `GET /agents/review?filePath=` (summary of what the agent can do), `POST /agents/review/accept {filePath, digest, claim}` (`digest`: the `summary.digest` of the review you showed, else 409 `review_changed`: show the new review; `claim: true` when the summary's `identity.needsClaim` is set, else 409 `claim_required`) |
 
 Agents a folder scan skips are listed in the autostart report (`skipped` with
 a `reason`, `failed` with an `error`), and `GET /tracked-dirs/agents/all` keeps
@@ -782,7 +784,7 @@ Templates are ordinary `.adf` files in the daemon's templates folder, managed
 with `POST /templates`, `GET|PATCH|DELETE /templates/:id` and the
 `/templates/:id/{default,reset,review,review/accept,config,files}` routes
 (Studio's Settings > Agent templates). Someone else's template must be accepted
-(`POST /templates/:id/review/accept`) before agents can be made from it.
+(`POST /templates/:id/review/accept`, with the `summary.digest` of the review you showed) before agents can be made from it.
 
 ## Skills
 
@@ -863,8 +865,8 @@ from Fastify as `{statusCode, code, error, message}`.
 | `403` | Refused by a guard or policy | `host_not_allowed`, `cross_origin`, `loopback_only`, `setting_not_writable`, `wrong_passphrase`, `wrong_password`, `AGENT_REVIEW_REQUIRED` |
 | `404` | Unknown agent (or not loaded), loop, task, file, template, ask | `not_found`, `ask_not_found`, `template_missing` |
 | `405` | Read-only settings store, operation not available | `read_only`, `not_supported` |
-| `409` | Valid, but not in the current state | `credentials_locked` (also a legacy password-locked agent), `ambiguous_agent`, `identity_not_ready`, `identity_exists`, `owner_mismatch`, `name_taken`, `secret_store_locked`, `nothing_to_unlock`, `agent_leased` (another runtime on this machine runs the file), `stale_revision` (see [Concurrency](#concurrency)), `duplicate_agent_id` (another loaded file has the same agent id), `agent_not_running` (a runtime action on an open document), `file_moving`, and `conflict` for the rest: task not pending, loop mid-turn or disabled, loops locked by the owner |
-| `422` | Accepted input, but the result could not be produced | `template_unreviewed`, `load_failed`, `saved_not_in_effect` (a config save, also by adding or removing an agent's provider: saved, but the provider of its new model can't be built, so requests still go to the old model; see [Saved models that are not in effect](#saved-models-that-are-not-in-effect)) |
+| `409` | Valid, but not in the current state | `credentials_locked` (also a legacy password-locked agent), `ambiguous_agent`, `identity_not_ready`, `identity_exists`, `owner_mismatch`, `name_taken`, `secret_store_locked`, `nothing_to_unlock`, `agent_leased` (another runtime on this machine runs the file), `stale_revision` (see [Concurrency](#concurrency)), `duplicate_agent_id` (another loaded file has the same agent id), `agent_not_running` (a runtime action on an open document), `file_moving`, `owner_locked` (the agent waits for the owner identity: unlock it), `review_changed` (the file is not the one whose review was shown), `file_damaged` (no review of a damaged file), and `conflict` for the rest: task not pending, loop mid-turn or disabled, loops locked by the owner |
+| `422` | Accepted input, but the result could not be produced | `schema_altered` (an agent file whose database structure is not one that ADF makes), `template_unreviewed`, `load_failed`, `saved_not_in_effect` (a config save, also by adding or removing an agent's provider: saved, but the provider of its new model can't be built, so requests still go to the old model; see [Saved models that are not in effect](#saved-models-that-are-not-in-effect)) |
 | `502` | An upstream model call failed | (compaction) |
 | `503` | That service is not configured on this daemon | `unavailable` |
 | `500` | Unexpected runtime error | `internal_error` |

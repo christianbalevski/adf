@@ -53,6 +53,16 @@ function makeAdf(name: string, opts?: { ownerDid?: string; runtimeDid?: string; 
   return filePath
 }
 
+/** Only a reviewed file (or one that proves its owner) is restamped. */
+function idOf(filePath: string): string {
+  const ws = AdfWorkspace.open(filePath)
+  try {
+    return ws.getAgentConfig().id
+  } finally {
+    ws.close()
+  }
+}
+
 function readMeta(filePath: string, key: string): string | null {
   const ws = AdfWorkspace.open(filePath)
   try {
@@ -106,8 +116,8 @@ describe('OwnerIdentityService.ensureIdentity', () => {
   })
 
   it('upgrade: migrates legacy DIDs, restamps matching ADFs only, attests keyed files', () => {
-    seedSettings({ ownerDid: LEGACY_OWNER, runtimeDid: LEGACY_RUNTIME, trackedDirectories: [trackedDir] })
     const mine = makeAdf('mine', { ownerDid: LEGACY_OWNER, runtimeDid: LEGACY_RUNTIME, withKeys: true })
+    seedSettings({ ownerDid: LEGACY_OWNER, runtimeDid: LEGACY_RUNTIME, trackedDirectories: [trackedDir], reviewedAgents: [idOf(mine)] })
     const foreign = makeAdf('foreign', { ownerDid: 'did:key:zSomeoneElse', withKeys: true })
     const unstamped = makeAdf('unstamped', { withKeys: true })
 
@@ -138,8 +148,8 @@ describe('OwnerIdentityService.ensureIdentity', () => {
   })
 
   it('restamps password-locked files (attestations live in adf_meta, not the encrypted keystore)', () => {
-    seedSettings({ ownerDid: LEGACY_OWNER, trackedDirectories: [trackedDir] })
     const locked = makeAdf('locked', { ownerDid: LEGACY_OWNER, withKeys: true, password: 'hunter2' })
+    seedSettings({ ownerDid: LEGACY_OWNER, trackedDirectories: [trackedDir], reviewedAgents: [idOf(locked)] })
 
     const settings = new LegacyStudioSettings()
     const { ownerDid } = settings.getOwnerIdentity().ensureIdentity()
@@ -280,6 +290,7 @@ describe('OwnerIdentityService.importMnemonic', () => {
     const before = settings.getOwnerIdentity().ensureIdentity()
 
     const mine = makeAdf('mine', { ownerDid: before.ownerDid, withKeys: true })
+    settings.set('reviewedAgents', [idOf(mine)])
 
     // Import a "machine A" mnemonic
     const sharedMnemonic = generateMnemonic()

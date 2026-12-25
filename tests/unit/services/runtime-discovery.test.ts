@@ -216,6 +216,21 @@ describe('RuntimeDiscovery', () => {
     expect(unreachable[0].agent_count).toBeUndefined()
   })
 
+  it("a card's own claim of an attested owner is dropped", async () => {
+    const { discovery, services, cache } = setup()
+    stops.push(() => discovery.stop())
+    discovery.start()
+    await waitFor(() => services.length === 1)
+    services[0].runtimes = [{
+      runtime_id: 'peer-1', runtime_did: 'did:key:peer', proto: 'alf/0.2', directory_path: '/agents',
+      host: '10.0.0.2', port: 7295, url: 'http://10.0.0.2:7295', first_seen: 1, last_seen: 2,
+    }]
+    cache.cards = [{ handle: 'agent-2', attested_owner_did: 'did:key:owner', owner_attested: true, card_verified: true } as unknown as DirectoryEntry]
+    const [peer] = await discovery.getDiscoveredRuntimes()
+    expect(peer.agents?.[0]).toMatchObject({ handle: 'agent-2', card_verified: false, owner_attested: false })
+    expect(peer.agents?.[0].attested_owner_did).toBeUndefined()
+  })
+
   it('stop() sends the service down and nothing restarts it', async () => {
     const { discovery, services } = setup()
     discovery.start()

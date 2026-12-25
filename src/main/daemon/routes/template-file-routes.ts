@@ -22,6 +22,7 @@ import { AgentCreateError } from '../daemon-agent-factory'
 import { DaemonIdentityError } from '../daemon-identity'
 import { FileOpError, readCapped } from '../file-ops'
 import type { DaemonRouteContext } from './index'
+import { serverError } from './route-helpers'
 
 const OCTET_STREAM = 'application/octet-stream'
 
@@ -29,7 +30,7 @@ function sendError(reply: FastifyReply, err: unknown) {
   if (err instanceof DaemonIdentityError) return reply.code(err.httpStatus).send({ error: err.message, code: err.code })
   if (err instanceof AgentCreateError) return reply.code(err.httpStatus).send({ error: err.message, code: err.code })
   if (err instanceof FileOpError) return reply.code(err.statusCode).send({ ...(err.details ?? {}), error: err.message, code: err.code })
-  return reply.code(500).send({ error: err instanceof Error ? err.message : String(err) })
+  return serverError(reply, err)
 }
 
 function planItems(body: unknown): TemplateAddFileItem[] | null {

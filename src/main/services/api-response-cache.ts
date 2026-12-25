@@ -3,6 +3,8 @@
  * Uses Map insertion order for LRU eviction, lazy TTL expiry.
  */
 
+import { createHash } from 'node:crypto'
+
 interface CacheEntry {
   status: number
   headers: Record<string, string> | undefined
@@ -21,13 +23,19 @@ export class ApiResponseCache {
   /**
    * Build a normalized cache key from method, path, and query params.
    * Query params are sorted alphabetically so ?a=1&b=2 == ?b=2&a=1.
+   *
+   * `caller` holds what else the answer may depend on (credentials, what
+   * middleware set on the request): requests that differ in it never share an
+   * entry. Empty = the entry is shared by everyone. Only its hash is kept.
    */
-  buildKey(method: string, path: string, query: Record<string, string>): string {
+  buildKey(method: string, path: string, query: Record<string, string>, caller: Record<string, unknown> = {}): string {
     const keys = Object.keys(query).sort()
     const qs = keys.length > 0
-      ? '?' + keys.map(k => `${k}=${query[k]}`).join('&')
+      ? '?' + keys.map(k => `${encodeURIComponent(k)}=${encodeURIComponent(query[k])}`).join('&')
       : ''
-    return `${method} ${path}${qs}`
+    const own = Object.keys(caller).sort().map(k => [k, caller[k]])
+    const suffix = own.length > 0 ? '#' + createHash('sha256').update(JSON.stringify(own)).digest('hex') : ''
+    return `${method} ${path}${qs}${suffix}`
   }
 
   /**

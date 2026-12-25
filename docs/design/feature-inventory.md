@@ -1394,7 +1394,7 @@ Grouped by area, then category.
 - **AgentRuntimeBuilder** — assembles daemon-specific tools/services (MCP, adapters, compute, system scope, stream bindings) without Electron IPC.
 - **Canonical `daemon` capability profile** — same assembler as Studio; exhaustive profile enables timers, code/system scope, compute, MCP, adapters, mesh/WebSocket.
 - **DaemonEventBus** — monotonic transport cursor, bounded in-memory ring buffer, SSE replay via `since` cursor.
-- **Review gate** — autostart requires `reviewedAgents` membership; direct `/agents/load` bypasses unless `requireReview:true`.
+- **Review gate** — autostart and `/agents/load` require a review (`reviewedAgents`); a caller of `/agents/load` can say `requireReview: false`.
 - **Autostart scanner** — scans `trackedDirectories` up to `maxDirectoryScanDepth`, skips not-autostart/password-protected/unreviewed/already-loaded agents.
 - **Env-var configuration** — `ADF_DAEMON_HOST`, `ADF_DAEMON_PORT`, `ADF_DAEMON_SETTINGS`, `ADF_DAEMON_PIDFILE`, `ADF_USER_DATA_DIR`.
 - **PID file management** — optional pidfile write on boot, removed on `SIGINT`/`SIGTERM`.

@@ -47,6 +47,19 @@ export interface ShellGate {
   onToolCallIntercepted?: (tool: string, args: string, taskId: string, origin: string, systemScopeHandled?: boolean) => void
 }
 
+/**
+ * What the permission gate has settled for ONE command. The gate reads the
+ * command's text before it runs; a handler can still call a tool that text did
+ * not show (a variable, a file name), so the registry it gets checks every call
+ * against this and settles what is missing.
+ */
+export interface CommandGrant {
+  /** Tools that are enabled, and approved where that is needed. */
+  cleared: Set<string>
+  /** The first refusal. It ends the command: later calls get it too, unasked. */
+  refused?: { tool: string; result: CommandResult }
+}
+
 export interface CommandContext {
   /** Piped stdin from previous stage */
   stdin: string
@@ -64,6 +77,9 @@ export interface CommandContext {
   /** Permission gate, forwarded so command handlers that re-enter the executor
    *  (e.g. xargs) propagate gating to the sub-commands they spawn. */
   gate?: ShellGate
+  /** This command's settled permissions. A handler that asks the gate itself
+   *  (adf, mcp) records the tool here, so its call does not ask again. */
+  grant?: CommandGrant
   /** Abort signal (shell timeout/cancel) — forwarded to worker-backed applets
    *  so a cancelled shell terminates in-flight WASM. */
   signal?: AbortSignal

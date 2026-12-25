@@ -7,6 +7,7 @@ import Fastify, { type FastifyInstance } from 'fastify'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DaemonRequestGuard, daemonHostAllowList, type DeviceTokenAuthority } from '../src/main/daemon/request-guard'
 import { registerWebStudio, type WebStudioOptions } from '../src/main/daemon/web/routes'
+import { DeviceStore } from '../src/main/daemon/remote-access/device-store'
 import type { WebTabOptions } from '../src/main/daemon/web/context'
 import type { NotificationsSnapshot } from '../src/shared/types/ipc.types'
 import { IPC } from '../src/shared/constants/ipc-channels'
@@ -33,14 +34,37 @@ afterEach(async () => {
   await Promise.all(servers.splice(0).map(server => server.close()))
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
-async function start(options: WebStudioOptions = {}, deviceTokens?: DeviceTokenAuthority, listenPort = 0) {
+/** A paired browser in a real device store, and the guard's view of it. `reopen` reads the file again, as a daemon restart does. */
+function pairedBrowser() {
+  const dir = mkdtempSync(join(tmpdir(), 'adf-web-devices-'))
+  dirs.push(dir)
+  const open = () => {
+    const store = new DeviceStore(dir)
+    const authority: DeviceTokenAuthority = {
+      enabled: () => true, computerName: () => 'Host',
+      check: token => {
+        const result = store.check(token)
+        return result.kind === 'device' ? { kind: 'device', id: result.device.id, label: result.device.label }
+          : result.kind === 'revoked' ? { kind: 'revoked', label: result.tombstone.label, revokedAt: result.tombstone.revokedAt } : result
+      },
+    }
+    return { store, authority }
+  }
+  const first = open()
+  const { device, token } = first.store.create({ label: 'Browser', origin: 'paired', createdBy: 'studio' })
+  return { ...first, reopen: open, id: device.id, token }
+}
+function deviceCookie(reply: { headers: Record<string, unknown> }): string | undefined {
+  return ([reply.headers['set-cookie'] ?? []].flat() as string[]).find(value => value.startsWith('adf_web_device_'))
+}
+async function start(options: WebStudioOptions = {}, deviceTokens?: DeviceTokenAuthority, listenPort = 0, store?: DeviceStore) {
   const server = Fastify()
   servers.push(server)
   let port = 0
   const guard = new DaemonRequestGuard({ token: TOKEN, allowedHosts: () => daemonHostAllowList('127.0.0.1', port), deviceTokens })
   let pairToken = ''
   const pairing = {
-    enabled: true, wrongCodeDelayMs: 0,
+    enabled: true, wrongCodeDelayMs: 0, store,
     claim: vi.fn(async () => ({ claimId: 'test-claim', collectSecret: 'test-secret', expiresAt: new Date(Date.now() + 60_000).toISOString() })),
     poll: vi.fn(async () => ({ state: 'approved' as const, token: pairToken, device: { id: 'device', label: 'Browser' }, daemon: { name: 'Host', fingerprint: '', urls: [] } })),
   }
@@ -249,15 +273,11 @@ describe('browser Studio authentication and transport', () => {
     expect((await server.inject({ method: 'POST', url: '/web/session', headers, payload: { token: TOKEN } })).statusCode).toBe(400)
   })
   it('keeps pairing collection secrets server-side and uses the original requester for host approval', async () => {
-    const device = `adfd_${'b'.repeat(43)}`
-    const authority: DeviceTokenAuthority = {
-      enabled: () => true, computerName: () => 'Host',
-      check: token => token === device ? { kind: 'device', id: 'browser-device', label: 'Tablet' } : { kind: 'unknown' },
-    }
+    const { store, authority, token: device } = pairedBrowser()
     let state: 'pending' | 'denied' | 'approved' = 'pending'
     const claim = vi.fn(async () => ({ claimId: 'private-claim', collectSecret: 'private-secret', expiresAt: new Date(Date.now() + 60_000).toISOString() }))
     const poll = vi.fn(async () => state === 'approved' ? { state, token: device, device: { id: 'browser-device', label: 'Tablet' }, daemon: { name: 'Host', fingerprint: '', urls: [] } } : { state })
-    const { server, headers } = await start({ remoteAccess: { enabled: true, wrongCodeDelayMs: 0, claim, poll } }, authority)
+    const { server, headers } = await start({ remoteAccess: { enabled: true, wrongCodeDelayMs: 0, claim, poll, store } }, authority)
     const pending = await server.inject({ method: 'POST', url: '/web/pair', headers, remoteAddress: '198.51.100.7', payload: { code: '123456', deviceName: 'Tablet' } })
     expect(pending.statusCode).toBe(202)
     expect(pending.json().state).toBe('pending')
@@ -273,6 +293,13 @@ describe('browser Studio authentication and transport', () => {
     expect(approved.body).not.toContain(device)
     const remembered = ([approved.headers['set-cookie']].flat() as string[]).find(value => value.startsWith('adf_web_device_'))!
     expect(remembered).toContain('HttpOnly; SameSite=Strict; Max-Age=2592000')
+    // No cookie carries the device token, and what it carries is no bearer token.
+    expect(String(approved.headers['set-cookie'])).not.toContain('adfd_')
+    expect(String(approved.headers['set-cookie'])).not.toContain(device.slice(-43))
+    const value = remembered.split(';')[0].split('=')[1]
+    const guard = new DaemonRequestGuard({ token: TOKEN, deviceTokens: authority })
+    expect(guard.check('GET', '/agents', { authorization: `Bearer ${value}` })).toMatchObject({ status: 401 })
+    expect(guard.check('GET', '/agents', { authorization: `Bearer ${device}` })).toBeNull()
     expect((await server.inject({ url: '/web/session', headers: { ...headers, cookie: sessionCookie(approved) } })).statusCode).toBe(200)
     expect((await server.inject({ url: '/web/pair', headers: { ...headers, cookie: pairingCookie } })).statusCode).toBe(404)
   })
@@ -324,12 +351,8 @@ describe('browser Studio authentication and transport', () => {
     expect((await off.server.inject({ method: 'POST', url: '/web/pair', headers: off.headers, payload: { code: '123456', deviceName: 'Tablet' } })).statusCode).toBe(404)
   })
   it('invalidates late renewal cookies and prevents remembered re-login after sign-out', async () => {
-    const device = `adfd_${'e'.repeat(43)}`
-    const authority: DeviceTokenAuthority = {
-      enabled: () => true, computerName: () => 'Host',
-      check: token => token === device ? { kind: 'device', id: 'logout-device', label: 'Browser' } : { kind: 'unknown' },
-    }
-    const { server, headers, loginResponse } = await start({}, authority)
+    const { store, authority, token: device, reopen } = pairedBrowser()
+    const { server, headers, loginResponse, baseUrl } = await start({}, authority, 0, store)
     const approved = await loginResponse(device)
     const oldSession = sessionCookie(approved)
     const remembered = ([approved.headers['set-cookie']].flat() as string[]).find(value => value.startsWith('adf_web_device_'))!.split(';')[0]
@@ -345,7 +368,17 @@ describe('browser Studio authentication and transport', () => {
       expect((await server.inject({ url: '/web/session', headers: { ...headers, cookie } })).statusCode).toBe(401)
     }
     // An explicit new approval is allowed to authorize this browser again.
-    expect((await loginResponse(device)).statusCode).toBe(200)
+    const again = store.create({ label: 'Browser', origin: 'paired', createdBy: 'studio' })
+    expect((await loginResponse(again.token)).statusCode).toBe(200)
+    // The sign-out holds after a restart, for the cookie and for its older form.
+    await server.close()
+    const restarted = reopen()
+    const next = await start({}, restarted.authority, Number(new URL(baseUrl).port), restarted.store)
+    for (const cookie of [remembered, `${remembered.split('=')[0]}=${device}`]) {
+      const refused = await next.server.inject({ url: '/web/session', headers: { ...next.headers, cookie } })
+      expect(refused.statusCode).toBe(401)
+      expect(deviceCookie(refused)).toContain('Max-Age=0')
+    }
   })
   it('does not finish an in-flight pairing collection after browser logout', async () => {
     const device = `adfd_${'f'.repeat(43)}`
@@ -370,21 +403,15 @@ describe('browser Studio authentication and transport', () => {
     expect(rejected.headers['set-cookie']).toBeUndefined()
   })
   it('retains paired browser sign-in across daemon restart and rejects revoked credentials', async () => {
-    const device = `adfd_${'c'.repeat(43)}`
-    let revoked = false
-    const authority: DeviceTokenAuthority = {
-      enabled: () => true, computerName: () => 'Host',
-      check: token => token !== device ? { kind: 'unknown' } : revoked
-        ? { kind: 'revoked', label: 'Browser', revokedAt: '2026-10-29T00:00:00Z' }
-        : { kind: 'device', id: 'browser-device', label: 'Browser' },
-    }
-    const first = await start({}, authority)
+    const { store, authority, token: device, id, reopen } = pairedBrowser()
+    const first = await start({}, authority, 0, store)
     const approved = await first.loginResponse(device)
     const remembered = ([approved.headers['set-cookie']].flat() as string[]).find(value => value.startsWith('adf_web_device_'))!.split(';')[0]
     const oldScope = approved.json().storageScope
     const port = Number(new URL(first.baseUrl).port)
     await first.server.close()
-    const next = await start({}, authority, port)
+    const restarted = reopen()
+    const next = await start({}, restarted.authority, port, restarted.store)
     // A reverse proxy terminates HTTPS; same-origin GET need not carry Origin.
     const resumed = await next.server.inject({ url: '/web/session', headers: { host: next.headers.host, cookie: remembered, 'x-forwarded-proto': 'https' } })
     expect(resumed.statusCode).toBe(200)
@@ -392,12 +419,44 @@ describe('browser Studio authentication and transport', () => {
     expect(resumed.json().recoveryScope).toBe(approved.json().recoveryScope)
     expect(String(resumed.headers['set-cookie'])).toContain('; Secure')
     expect(resumed.body).not.toContain(device)
-    revoked = true
+    restarted.store.revoke(id)
     const refused = await next.server.inject({ url: '/web/session', headers: { ...next.headers, cookie: remembered } })
     expect(refused.statusCode).toBe(401)
     expect(String(refused.headers['set-cookie'])).toContain('Max-Age=0')
     const signedOut = await next.server.inject({ method: 'DELETE', url: '/web/session', headers: { ...next.headers, cookie: remembered } })
     expect(([signedOut.headers['set-cookie']].flat() as string[]).find(value => value.startsWith('adf_web_device_'))).toContain('Max-Age=0')
+  })
+  it('keeps a browser paired before the opaque cookie signed in, and replaces its cookie', async () => {
+    const { store, authority, token: device, reopen } = pairedBrowser()
+    const first = await start({}, authority, 0, store)
+    const name = deviceCookie(await first.loginResponse(device))!.split('=')[0]
+    const legacy = `${name}=${device}`
+    // Two tabs reload at once: both sign in and agree on the new cookie.
+    const replies = await Promise.all([1, 2].map(() => first.server.inject({ url: '/web/session', headers: { ...first.headers, cookie: legacy } })))
+    expect(replies.map(reply => reply.statusCode)).toEqual([200, 200])
+    const replaced = replies.map(reply => deviceCookie(reply)!)
+    expect(replaced[0].split(';')[0]).toBe(replaced[1].split(';')[0])
+    expect(replaced[0]).not.toContain('adfd_')
+    // It ends when the old one would have: 30 days after the pairing.
+    const maxAge = Number(/Max-Age=(\d+)/.exec(replaced[0])![1])
+    expect(maxAge).toBeGreaterThan(2592000 - 120)
+    expect(maxAge).toBeLessThanOrEqual(2592000)
+    await first.server.close()
+    const restarted = reopen()
+    const next = await start({}, restarted.authority, Number(new URL(first.baseUrl).port), restarted.store)
+    const resumed = await next.server.inject({ url: '/web/session', headers: { ...next.headers, cookie: replaced[0].split(';')[0] } })
+    expect(resumed.statusCode).toBe(200)
+    expect(deviceCookie(resumed)).toBeUndefined()
+  })
+  it('still signs a paired browser in when its cookie cannot be stored', async () => {
+    const { store, authority, token: device } = pairedBrowser()
+    vi.spyOn(store, 'rememberBrowser').mockImplementation(() => { throw new Error('disk full') })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const { loginResponse } = await start({}, authority, 0, store)
+    const approved = await loginResponse(device)
+    warn.mockRestore()
+    expect(approved.statusCode).toBe(200)
+    expect(deviceCookie(approved)).toBeUndefined()
   })
   it('provides an independent storage scope that persists only for the browser session', async () => {
     const { server, headers, loginResponse } = await start()

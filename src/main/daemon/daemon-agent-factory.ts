@@ -11,11 +11,11 @@ import { basename, isAbsolute, join, resolve } from 'path'
 import { agentFileBusy } from '../services/owner-identity.service'
 import { AdfWorkspace } from '../adf/adf-workspace'
 import { AgentTemplatesService, templateFilePath, templatesDir } from '../adf/agent-templates'
-import { autoLockFields, isConfigReviewed, markConfigReviewed } from '../services/agent-review'
+import { AgentReviews, autoLockFields } from '../services/agent-review'
 import { canonicalizePath, isSameOrSubPath } from '../utils/tracked-paths'
 import { generateAgentName } from '../../shared/utils/agent-names'
 import type { AgentConfigSummary, AgentTemplateListResult, ProviderConfig } from '../../shared/types/ipc.types'
-import { reviewSummaryFor } from './review-ops'
+import { acceptAtomically, requireShownReview, reviewSummaryFor, withBusyAsReviewError, type ReviewDeps } from './review-ops'
 import type { RuntimeOpenDocumentInfo } from '../runtime/runtime-service'
 import type { RuntimeService } from '../runtime/runtime-service'
 import { identityDrafts } from '../services/identity-drafts'
@@ -156,6 +156,7 @@ export class DaemonAgentFactory {
       this.templates = new AgentTemplatesService({
         settings: this.deps.settings,
         getOwnerDid: () => this.deps.identity.service.getOwnerDid(),
+        ownershipOf: (filePath) => this.deps.identity.service.ownershipOf(filePath),
         notifyChanged: () => { this.deps.notifyTemplatesChanged?.() },
         // No OS trash without Electron: deleted templates go to a folder of
         // their own next to the templates folder. Never a hard delete.
@@ -196,33 +197,39 @@ export class DaemonAgentFactory {
     const file = this.existingTemplateFile(id)
     const workspace = AdfWorkspace.open(file)
     try {
-      const reviewed = isConfigReviewed(this.deps.settings.get('reviewedAgents'), workspace.getAgentConfig())
-      const summary = await reviewSummaryFor(workspace, file, { networks: this.deps.runtime.networks, settings: this.deps.settings, identity: this.deps.identity }, { relocatable: false })
+      const reviewed = new AgentReviews(this.deps.settings).covers(workspace.getAgentConfig(), file)
+      const summary = await reviewSummaryFor(workspace, file, this.reviewDeps(), { relocatable: false, reviewed })
       return { needsReview: !reviewed, reviewed, summary }
     } finally {
       try { workspace.close() } catch { /* ignore */ }
     }
   }
 
+  private reviewDeps(): ReviewDeps {
+    return { networks: this.deps.runtime.networks, settings: this.deps.settings, identity: this.deps.identity }
+  }
+
   /**
    * Studio's TEMPLATE_REVIEW_ACCEPT: claim the FILE with a fresh identity
    * under this owner, auto-lock the security fields, mark it reviewed.
+   * `digest`: `summary.digest` of the review the owner was shown.
    */
-  acceptTemplateReview(id: string, password?: string): { reviewed: true } {
+  acceptTemplateReview(id: string, input: { digest?: string; password?: string } = {}): { reviewed: true } {
     // Studio pushes TEMPLATES_CHANGED after every accept, refused or not.
     try {
-      return this.acceptTemplateReviewOnce(id, password)
+      const file = this.existingTemplateFile(id)
+      return withBusyAsReviewError(file, () => this.acceptTemplateReviewOnce(file, input))
     } finally {
       this.templatesService().pushChanged()
     }
   }
 
-  private acceptTemplateReviewOnce(id: string, password?: string): { reviewed: true } {
+  private acceptTemplateReviewOnce(file: string, { digest, password }: { digest?: string; password?: string }): { reviewed: true } {
     this.requireIdentity()
-    const file = this.existingTemplateFile(id)
     const service = this.deps.identity.service
     const workspace = AdfWorkspace.open(file)
-    try {
+    const accept = () => {
+      requireShownReview(workspace, file, digest, this.reviewDeps())
       if (!service.getEnvelopeRecipients()) {
         throw new AgentCreateError('identity_not_ready', 'Owner and runtime encryption keys are unavailable (keystore locked?), so the template cannot be claimed securely.', 409, this.deps.identity.status())
       }
@@ -242,7 +249,11 @@ export class DaemonAgentFactory {
       for (const field of autoLockFields(config)) locked.add(field)
       config.locked_fields = [...locked]
       workspace.setAgentConfig(config)
-      this.deps.settings.set('reviewedAgents', markConfigReviewed(this.deps.settings.get('reviewedAgents'), config))
+      return config
+    }
+    try {
+      const config = acceptAtomically(workspace, accept)
+      new AgentReviews(this.deps.settings).accept(config, file)
       return { reviewed: true }
     } finally {
       try { workspace.close() } catch { /* ignore */ }
@@ -442,7 +453,7 @@ export class DaemonAgentFactory {
     }
 
     // --- bookkeeping: reviewed (the owner made it), directory tracked ---
-    this.deps.settings.set('reviewedAgents', markConfigReviewed(this.deps.settings.get('reviewedAgents'), config!))
+    new AgentReviews(this.deps.settings).accept(config!, filePath)
     const tracked = (this.deps.settings.get('trackedDirectories') as string[] | undefined) ?? []
     if (!tracked.some((d) => { try { return isSameOrSubPath(d, directory) } catch { return false } })) {
       this.deps.settings.set('trackedDirectories', [...tracked, canonicalizePath(directory)])

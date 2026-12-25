@@ -261,6 +261,41 @@ describe('K12: trust-daemon and untrust-daemon (owner actions)', () => {
     }
   })
 
+  it('a changed share password re-keys the credentials for Studio, the owner and the daemon, with the owner identity locked', async () => {
+    const s = makeStudio()
+    const file = studioAgent(s.studio, 'agent-1')
+    const d = makeDaemon()
+    d.identity.restore({ mnemonic: s.phrase, passphrase: PASSPHRASE })
+    d.identity.trustDaemon()
+    expect(daemonRead(d.identity, file)).toBe('value-of-agent-1')
+
+    const locked = makeDaemonApi()
+    expect(locked.identity.status().status).toBe('locked')
+    const ref = await locked.runtime.loadAgent(file)
+    const set = (password: string) => locked.server.inject({ method: 'PUT', url: `/agents/${ref.id}/envelope/share-password`, headers: withProof, payload: { password } })
+    const row = () => locked.runtime.getAgentWorkspace(ref.id)!.workspace.getDatabase().getIdentityRaw(SECRET)!.value
+    expect((await set('first-password')).json()).toEqual({ success: true })
+    const before = row()
+    expect((await set('second-password')).json()).toEqual({ success: true })
+    expect(row().equals(before)).toBe(false)
+    await locked.runtime.unloadAgent(ref.id, { mode: 'immediate' })
+
+    const keys = {
+      studio: { runtimeEncPrivateKey: s.svc.getRuntimeEncPrivateKey() },
+      owner: { ownerEncPrivateKey: s.svc.getOwnerEncPrivateKey() },
+      daemon: { runtimeEncPrivateKey: d.encKey.privateKeyPkcs8 },
+    }
+    for (const [who, key] of Object.entries(keys)) {
+      const ws = AdfWorkspace.open(file)
+      try {
+        ws.unlockEnvelopes(key)
+        expect(ws.getIdentity(SECRET), who).toBe('value-of-agent-1')
+      } finally {
+        ws.close()
+      }
+    }
+  }, 30_000)
+
   it('untrust revokes: the key leaves the list and is rotated, loaded and tracked agents lose the slot, an unloaded copy loses it when opened, and nothing is re-added', async () => {
     const s = makeStudio()
     const first = studioAgent(s.studio, 'agent-1')

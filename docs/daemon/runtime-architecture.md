@@ -60,7 +60,7 @@ Current responsibilities:
 - Credential methods write identity values (refusing with `credentials_locked` while the envelope is locked, unless `replace`) and return metadata only; `refreshAgentCredentials` unlocks degraded agents in place.
 - Task and human-in-the-loop methods expose tasks, resolve, always-approve and approve-all, pending asks and answers, and suspend responses, across `main` and running inner loops.
 - Diagnostics methods expose adapters, MCP, triggers, WebSocket state, tools and context breakdowns.
-- `getReviewInfo` and `acceptReview` implement the review/trust gate.
+- `AgentReviews` (`src/main/services/agent-review.ts`) answers whether a file's review was accepted; `loadAgent` refuses one it does not cover. `src/main/daemon/review-ops.ts` builds the review and accepts it.
 
 Runtime events:
 
@@ -159,9 +159,9 @@ Autostart checks:
 - The file can be scanned for boot status.
 - `autostart` is enabled.
 - The file is not password protected.
-- The agent has been reviewed on this machine (recorded in the `reviewedAgents` setting).
+- The agent has been reviewed on this machine (recorded in the `reviewedAgents` setting). The record holds the agent's DID once it has one. Its id then counts only in a file that holds that DID's private key, or whose identity this machine's or the owner's keys open. While only the locked owner key could tell, the agent waits (`owner_locked`) and starts by itself after `adf identity unlock`.
 
-Direct `/agents/load` calls bypass review by default because they are explicit local operator actions. Clients can set `requireReview: true` to enforce the same gate.
+`/agents/load` applies the same gate. A caller that wants to load a file nobody reviewed says so with `requireReview: false`.
 
 Review endpoints use `buildConfigSummary` so clients can show a concise review payload before accepting.
 

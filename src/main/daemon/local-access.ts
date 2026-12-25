@@ -32,7 +32,7 @@ export const LOCAL_PROOF_HEADER = 'x-adf-local-proof'
 export const BEHIND_PROXY_ENV = 'ADF_DAEMON_BEHIND_PROXY'
 
 /** Headers a reverse proxy adds; their presence means "not a local caller". */
-export const PROXY_HEADERS = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip', 'via'] as const
+const PROXY_HEADERS = ['forwarded', 'x-forwarded-for', 'x-forwarded-host', 'x-forwarded-proto', 'x-real-ip', 'via', 'cf-connecting-ip'] as const
 
 type HeaderValue = string | string[] | undefined
 

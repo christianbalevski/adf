@@ -278,13 +278,19 @@ export class PathAgentOps {
 
   // --- providers ---
 
-  async setProviderCredential(input: unknown, providerId: string, body: unknown) {
+  /** `checkEntry` sees the file's own provider entry (undefined = none) before anything is written; it throws to refuse. */
+  async setProviderCredential(input: unknown, providerId: string, body: unknown, checkEntry?: (entry: AdfProviderConfig | undefined) => void) {
     const t = await this.target(input, true)
     const value = isRecord(body) ? body.value : undefined
     if (typeof value !== 'string') throw new FileOpError('value is required', 400, 'bad_request')
     const replace = isRecord(body) && body.replace === true
-    if (t.loadedId) return { ...this.runtime.setAgentProviderCredential(t.loadedId, providerId, value, { replace }), filePath: t.filePath, loaded: true }
+    const check = (config: AgentConfig): void => checkEntry?.(config.providers?.find(p => p.id === providerId))
+    if (t.loadedId) {
+      if (checkEntry) check(this.runtime.getAgentConfig(t.loadedId).config)
+      return { ...this.runtime.setAgentProviderCredential(t.loadedId, providerId, value, { replace }), filePath: t.filePath, loaded: true }
+    }
     return this.writeClosed(t, ws => {
+      check(ws.getAgentConfig())
       const replaced = setCredentialIn(ws, `provider:${providerId}:apiKey`, value, { replace })
       return { agentId: ws.getAgentConfig().id, providerId, success: true as const, ...(replaced ? { replaced } : {}), filePath: t.filePath, loaded: false }
     })

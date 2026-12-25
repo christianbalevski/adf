@@ -8,9 +8,11 @@
 import { createContext, useContext, useRef, useSyncExternalStore, type ReactNode } from 'react'
 import { randomUUID } from 'node:crypto'
 import * as commandRulesNs from '../../../shared/utils/agent-commands'
+import * as reviewTextNs from '../../../shared/utils/review-text'
 import { cjs } from '../interop'
 import type { AskAnswer } from '../../../shared/utils/ask-form'
 const { parseAuthorizeToken } = cjs(commandRulesNs)
+const { FILE_PASSWORD_TEXT } = cjs(reviewTextNs)
 
 /**
  * The oldest client API whose sessions this app reads. Version 2 added turn
@@ -63,7 +65,7 @@ import {
   type WebState,
 } from './types'
 import { bindsAll, parseLan, parseMeshAgents, parseServer, serverText } from '../web/model'
-import { findTracked, isTrackedKey, loadedIdForPath, trackedPath } from './tracked'
+import { cannotLoad, findTracked, isTrackedKey, loadedIdForPath, trackedPath } from './tracked'
 
 export interface ConfirmOptions {
   title: string
@@ -94,7 +96,6 @@ export interface TuiActions {
   /** Hard abort: the daemon leaves that loop's executor stopped until the agent is reloaded. */
   abort(agentId?: string, loop?: string): Promise<void>
   setDisplayState(agentId: string, state: DisplayState): Promise<void>
-  loadAgentFile(filePath: string): Promise<void>
   /** Re-read the tracked folders' agents (GET /tracked-dirs/agents/all) into `state.tracked`. Quiet on failure (the state keeps the error). */
   refreshTracked(): Promise<void>
   /**
@@ -524,15 +525,6 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       await actions.refreshAgent(agentId)
     },
 
-    async loadAgentFile(filePath) {
-      const ref = await run('Load', c => c.load(filePath))
-      if (ref) {
-        toast(`Loaded ${ref.config?.name ?? filePath}`, 'success')
-        await actions.refreshAgents([ref.id])
-        actions.selectAgent(ref.id)
-      }
-    },
-
     refreshTracked() {
       return refreshTracked(true)
     },
@@ -548,12 +540,12 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       const { agent, folder } = entry
       const filePath = agent.filePath
       if (state.tracked?.busy[filePath]) return null
-      if (agent.status === 'unreadable') {
+      if (cannotLoad(agent)) {
         toast(`${agent.name}: ${agent.error ?? 'not a readable .adf'}`, 'error', 6000)
         return null
       }
       if (agent.status === 'password_protected') {
-        toast(`${agent.name}: its identity is password-protected. Load it with /load ${filePath} and unlock it`, 'warn', 8000)
+        toast(`${agent.name}: ${FILE_PASSWORD_TEXT}`, 'warn', 8000)
         return null
       }
       const review = () => {

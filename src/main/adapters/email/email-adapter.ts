@@ -1,14 +1,17 @@
 import { ImapFlow, FetchMessageObject, SearchObject } from 'imapflow'
 import nodemailer from 'nodemailer'
 import type { Transporter } from 'nodemailer'
-import { simpleParser, type AddressObject } from 'mailparser'
+import type { AddressObject } from 'mailparser'
 import { convert } from 'html-to-text'
 import { marked } from 'marked'
 import { buildGroupMeta } from '../group-meta'
 import { renderFormAsText, parseFormJson } from '../form-render'
 import { FORM_CONTENT_TYPE } from '../../../shared/types/form-hints.types'
 import { HTML_CONTENT_TYPE, htmlToPlainText } from '../shared/html-content'
+import { boundHtml, SkippedMail } from './email-parse'
+import { envelopeRefused, judgeSender, smtpNeedsTls } from './email-policy'
 import { withSetupGuide } from '../shared/error-hints'
+import { peerName } from '../../services/peer-text'
 import { describeEmailError } from './email-errors'
 import { buildStoredSource, type SavedAttachment } from './stored-source'
 import { backoffDelay } from '../../utils/backoff'
@@ -118,6 +121,7 @@ export class EmailAdapter implements ChannelAdapter {
   // Serializes fetchUnseen — the IDLE 'exists' handler and the 60s fallback
   // poll can fire concurrently and would double-ingest the same UNSEEN set.
   private fetchInFlight = false
+  private skipped = new SkippedMail()
   // catch_up.enabled=false: UIDs below this floor existed before connect and
   // are never ingested (they stay UNSEEN and unflagged in the mailbox).
   private uidFloor: number | null = null
@@ -194,6 +198,8 @@ export class EmailAdapter implements ChannelAdapter {
       host: this.emailConfig.smtp.host,
       port: this.emailConfig.smtp.port,
       secure: this.emailConfig.smtp.port === 465,
+      // On other ports: refuse to log in unless STARTTLS succeeds.
+      requireTLS: smtpNeedsTls(this.emailConfig.smtp.host),
       auth: { user: this.credentials.username, pass: this.credentials.password }
     })
 
@@ -307,6 +313,7 @@ export class EmailAdapter implements ChannelAdapter {
     this.clientEpoch++
     this.fetchInFlight = false
     this.uidFloor = null
+    this.skipped.clear()
     this.lastLimitSummary = ''
 
     this.ctx = null
@@ -587,8 +594,10 @@ export class EmailAdapter implements ChannelAdapter {
     let tooOld = found.tooOld
     let overflow = 0
     try {
-      for (let i = 0; i < found.uids.length; i += ENVELOPE_BATCH) {
-        const uids = found.uids.slice(i, i + ENVELOPE_BATCH).join(',')
+      // Mail that was refused stays unread, and is not looked at again.
+      const unread = found.uids.filter((uid) => !this.skipped.has(client.mailbox, uid))
+      for (let i = 0; i < unread.length; i += ENVELOPE_BATCH) {
+        const uids = unread.slice(i, i + ENVELOPE_BATCH).join(',')
         for await (const msg of client.fetch(uids, { envelope: true, uid: true }, { uid: true })) {
           // catch_up.enabled=false: pre-connect backlog is permanently out of scope
           if (this.uidFloor != null && msg.uid < this.uidFloor) continue
@@ -652,7 +661,8 @@ export class EmailAdapter implements ChannelAdapter {
           if (client !== this.client) return
           try {
             await this.processMessage(msg, policy, maxAttachmentSize)
-            processedUids.push(msg.uid)
+            processedCount++
+            if (!this.skipped.has(client.mailbox, msg.uid)) processedUids.push(msg.uid)
           } catch (err: any) {
             const stack = err?.stack ?? String(err)
             this.ctx?.log('error', `Error processing message UID ${msg.uid}: ${stack}`)
@@ -661,7 +671,6 @@ export class EmailAdapter implements ChannelAdapter {
         if (client !== this.client) return
 
         if (processedUids.length > 0) {
-          processedCount += processedUids.length
           try {
             const uidRange = processedUids.join(',')
             await client.messageFlagsAdd(uidRange, ['\\Seen'], { uid: true })
@@ -720,28 +729,35 @@ export class EmailAdapter implements ChannelAdapter {
     policy: { dm?: string; allow_from?: string[] },
     maxAttachmentSize: number
   ): Promise<void> {
-    if (!this.ctx) return
+    if (!this.ctx || !this.emailConfig) return
+    if (envelopeRefused(msg.envelope, policy)) return
     if (!msg.source) {
       // Leave this UID unseen so a later fetch can retry the incomplete result.
       throw new Error(`IMAP did not return the source for email UID ${msg.uid}`)
     }
 
-    const parsed = await simpleParser(msg.source)
+    const { emailConfig: account, ctx: { log } } = this
+    const parsed = await this.skipped.parse(this.client?.mailbox ?? false, msg.uid, msg.source, log)
 
     const senderAddress = parsed.from?.value?.[0]?.address
     if (!senderAddress) return
 
     // Policy check — email is always DM (no group concept)
-    const dmPolicy = policy.dm ?? 'all'
-    if (dmPolicy === 'none') return
-    if (dmPolicy === 'allowlist') {
-      const allowFrom = policy.allow_from ?? []
-      if (!allowFrom.includes(senderAddress)) return
+    const verdict = judgeSender(senderAddress, parsed, policy, account)
+    if (verdict === 'ignored') return
+    if (verdict !== 'admitted') {
+      this.skipped.add(this.client?.mailbox ?? false, msg.uid)
+      log('warn',
+        `Refused a message from allow-listed sender ${senderAddress}, subject "${peerName(parsed.subject?.slice(0, 1000), 120) ?? ''}": ${verdict.refused}. ` +
+        'The agent did not get it, and it stays unread in the mailbox. If you expected it, read it there and ask the sender ' +
+        'to write to this address directly: forwarded mail and mailing lists often fail this check.'
+      )
+      return
     }
 
     // Extract body — prefer plain text, fall back to stripped HTML
     const content = parsed.text
-      || (parsed.html ? convert(parsed.html, { wordwrap: false }) : '')
+      || (parsed.html ? convert(boundHtml(parsed.html), { wordwrap: false }) : '')
 
     if (!content && (!parsed.attachments || parsed.attachments.length === 0)) return
 
