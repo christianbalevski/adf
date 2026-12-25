@@ -193,6 +193,8 @@ interface McpConnectOpts {
   outsideTurn?: boolean
   /** Return on the first failure, keeping the normal retries in the background. */
   backgroundRetry?: boolean
+  /** A restart: end the old process or start before this one is prepared. */
+  endFirst?: boolean
 }
 
 /** Where a server runs, as an install or restart reports it. */
@@ -1005,10 +1007,16 @@ export class AgentRuntimeBuilder {
       const signInSignal = initial ? AbortSignal.any([initial.signal, lifecycle.signal]) : lifecycle.signal
       const signal = AbortSignal.any([signInSignal, attempt.signal])
       if (signal.aborted) return stopped
+      if (connectOpts.endFirst) {
+        await manager.endForRestart(serverName)
+        if (signal.aborted) return stopped
+        freshConfig = workspace.getAgentConfig()
+      }
       const entry = freshConfig.mcp?.servers?.find(s => s.name === serverName)
       if (entry) lastAttempted.set(serverName, structuredClone(entry))
-      const prepared = await prepareServer(freshConfig, serverName, connectOpts, signal, signInSignal).catch((err: unknown) => {
-        if (err instanceof ComputeUnavailableError) manager.markFailed({ name: serverName, transport: 'stdio' }, err)
+      const prepared = await prepareServer(freshConfig, serverName, connectOpts, signal, signInSignal).catch(async (err: unknown) => {
+        // Its status says why it did not start.
+        if (!signal.aborted) await (entry ? manager.markFailed(entry, err) : manager.disconnect(serverName))
         throw err
       })
       if (!prepared) return stopped
@@ -1029,7 +1037,7 @@ export class AgentRuntimeBuilder {
         }
         const state = manager.getServerState(serverName)
         const stderrTail = state?.logs.filter(l => l.stream === 'stderr').slice(-5).map(l => l.message)
-        return { toolsDiscovered: 0, location, hostDenied, error: state?.error || 'It did not connect.', stderrTail: stderrTail?.length ? stderrTail : undefined }
+        return { toolsDiscovered: 0, location, hostDenied, error: state?.error || `Another start of "${serverName}" replaced this one.`, stderrTail: stderrTail?.length ? stderrTail : undefined }
       }
       deferredSignIns.delete(serverName)
 
@@ -1119,10 +1127,7 @@ export class AgentRuntimeBuilder {
         } catch (err) {
           if (signal.aborted) return
           // One server's failure must not abort the others or the config save.
-          // Recorded on the manager, so the server's status says why.
           console.error(`[AgentRuntimeBuilder][MCP] Reconcile: connect failed for "${name}":`, err instanceof Error ? err.message : err)
-          // A needs_compute failure was already recorded where it was thrown.
-          if (!(err instanceof ComputeUnavailableError)) manager.markFailed(serverCfg, err)
         }
       }
     }
@@ -1175,12 +1180,10 @@ export class AgentRuntimeBuilder {
       },
     }
 
-    const restart = async (serverName: string, reason: string, opts: McpConnectOpts): Promise<McpConnectOutcome> => {
-      const started = manager.startForCallInProgress(serverName)
-      if (!started || !(await started)) return connectCurrent(serverName, reason, opts)
-      const { location } = resolveServer(serverName, workspace.getAgentConfig()).placement
-      return { toolsDiscovered: manager.getServerState(serverName)?.toolCount ?? 0, location }
-    }
+    // Ends what runs or starts, however far it is, and starts the server from
+    // its setup of now. Calls that waited for the old start wait for this one.
+    const restart = (serverName: string, reason: string, opts: McpConnectOpts): Promise<McpConnectOutcome> =>
+      connectCurrent(serverName, reason, { ...opts, endFirst: true })
 
     // The owner's restart / connect-after-attach (POST /agents/:id/mcp/servers/:name/restart).
     // Not interactive: the owner's restart reuses the stored connection and never prompts.
@@ -1317,7 +1320,6 @@ export class AgentRuntimeBuilder {
           } catch (err) {
             if (pending.signal.aborted) return
             console.error(`[AgentRuntimeBuilder][MCP] connect failed for "${server.name}":`, err)
-            if (!(err instanceof ComputeUnavailableError)) manager.markFailed(server, err)
           } finally {
             if (initialConnections.get(server.name) === pending) initialConnections.delete(server.name)
           }
