@@ -142,29 +142,28 @@ export async function abortAgent(store: TuiStore, agentId: string, loop?: string
 }
 
 export interface LoadOptions {
-  requireReview?: boolean
   start?: boolean
 }
 
 /**
- * Load an .adf. With `requireReview` an unreviewed file is shown to the owner
+ * Load an .adf. An unreviewed file is shown to the owner
  * (name, path) and only loaded if they accept the review.
  */
 export async function loadAgent(store: TuiStore, filePath: string, options: LoadOptions = {}): Promise<AgentRef | null> {
   let ref: AgentRef
   try {
-    ref = await store.client.load(filePath, options.requireReview === true)
+    ref = await store.client.load(filePath, true)
   } catch (err) {
     if (err instanceof DaemonError && err.status === 403 && isReviewRequired(err.body)) {
       const accepted = await reviewAndAccept(store, filePath)
       if (!accepted) return null
-      return loadAgent(store, filePath, { ...options, requireReview: true })
+      return loadAgent(store, filePath, options)
     }
     failure(store, null, `Load ${filePath}`, err)
     return null
   }
   const name = ref.config?.handle || ref.config?.name || ref.id
-  report(store, ref.id, `Loaded ${name} from ${ref.filePath ?? filePath}${options.requireReview ? ' (review checked)' : ''}`, 'success')
+  report(store, ref.id, `Loaded ${name} from ${ref.filePath ?? filePath}`, 'success')
   await store.actions.refreshAgents()
   void store.actions.refreshTracked()
   store.actions.selectAgent(ref.id)

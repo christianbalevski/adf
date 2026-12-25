@@ -842,7 +842,7 @@ interface AgentTarget {
 export class RuntimeReviewRequiredError extends Error {
   readonly code = 'AGENT_REVIEW_REQUIRED'
   constructor(readonly agentId: string, readonly filePath: string) {
-    super('Agent must be reviewed before loading into the runtime.')
+    super(`${basename(filePath)} has not been reviewed here yet, so it does not run. Review it in ADF Studio (open the file), or in the terminal app: run adf, then /load ${filePath}`)
     this.name = 'RuntimeReviewRequiredError'
   }
 }

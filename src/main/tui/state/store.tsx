@@ -91,7 +91,6 @@ export interface TuiActions {
   /** Hard abort: the daemon leaves that loop's executor stopped until the agent is reloaded. */
   abort(agentId?: string, loop?: string): Promise<void>
   setDisplayState(agentId: string, state: DisplayState): Promise<void>
-  loadAgentFile(filePath: string): Promise<void>
   /** Re-read the tracked folders' agents (GET /tracked-dirs/agents/all) into `state.tracked`. Quiet on failure (the state keeps the error). */
   refreshTracked(): Promise<void>
   /**
@@ -526,15 +525,6 @@ export function createTuiStore(options: CreateStoreOptions): TuiStore {
       const result = await run('State', c => c.setState(agentId, displayState))
       if (result) toast(`${agentLabel(agentId)} → ${displayState}`, 'success')
       await actions.refreshAgent(agentId)
-    },
-
-    async loadAgentFile(filePath) {
-      const ref = await run('Load', c => c.load(filePath))
-      if (ref) {
-        toast(`Loaded ${ref.config?.name ?? filePath}`, 'success')
-        await actions.refreshAgents()
-        actions.selectAgent(ref.id)
-      }
     },
 
     refreshTracked() {

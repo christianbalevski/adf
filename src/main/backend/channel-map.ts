@@ -274,7 +274,7 @@ export const CHANNEL_MAP = {
 
   // --- Directory bulk operations ---------------------------------------------
   [IPC.DIRECTORY_START_ALL]: proxied('invoke', ['POST /agents/load', 'GET /fs/browse'], {
-    note: 'The .adf files directly in dirPath (not recursive), skipping the open file, with requireReview: false.',
+    note: 'The .adf files directly in dirPath (not recursive), skipping the open file, with requireReview: true.',
   }),
   [IPC.DIRECTORY_STOP_ALL]: proxied('invoke', ['POST /agents/:id/stop', 'GET /fs/browse']),
 

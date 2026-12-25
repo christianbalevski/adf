@@ -214,7 +214,7 @@ at most every `ms`: firehose views like the event tail) · `useDaemonEvents(onEv
 
 Actions (`TuiActions`): `refreshAgents · refreshAgent · refreshLoops ·
 refreshHil · loadConfig · saveConfig(label, agentId, config, baseRevision?) (every config save goes through it) · startAgent · stopAgent · interrupt(agentId?, loop?) · abort(agentId?, loop?) ·
-setDisplayState · loadAgentFile · selectAgent · selectLoop · setView ·
+setDisplayState · selectAgent · selectLoop · setView ·
 setFocus · pushOverlay · popOverlay · confirm · toast · dismissToast ·
 setViewState · prefillPrompt · ensureTranscript · loadTranscript · loadOlder ·
 sendChat(text, {agentId?, loop?}) · clearLoopHistory · compactLoop ·

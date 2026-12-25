@@ -128,8 +128,8 @@ their state:
 | `stopped` | Load it into the daemon and start it |
 | `needs review` | Open its review (what it can do); `y` accepts, loads and starts it |
 | `load error` | Try again (the error is shown) |
-| `locked` | Password-protected: load it with `/load <file>` and unlock it |
-| `unreadable` | Not a loadable `.adf` |
+| `locked` | Password-protected: open it in ADF Studio and enter its password |
+| `unreadable` | ADF cannot use this file (the reason is shown) |
 
 A stopped agent can be selected like any other; sending it a chat message
 starts it first. `H` on the Fleet (or `/agents running|all`) hides or shows

@@ -439,7 +439,7 @@ const fleet: ViewDefinition = {
       { keys: 'a', label: 'Interrupt the turns running now (asks)' },
       { keys: 'w', label: 'Open the agent’s website (starts the web server if it is stopped)' },
       { keys: 'W', label: 'Copy the agent’s website URL' },
-      { keys: 'o', label: 'Load an .adf (Tab completes, ^R require review, ^S start after load)' },
+      { keys: 'o', label: 'Load an .adf (Tab completes, ^S start after load)' },
       { keys: 'f', label: 'Track a folder of agents (Tab completes folders): its reviewed autostart agents load now and at every daemon start · /untrack <dir> stops' },
       { keys: 'A', label: 'Autostart: scan tracked directories (asks)' },
       { keys: 'r', label: 'Refresh agents, timers, inbox and the daemon line' },

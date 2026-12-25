@@ -22,11 +22,10 @@ const MAX_CANDIDATES = 8
 export function LoadDialog({ overlay, close, width }: OverlayProps) {
   const theme = useTheme()
   const store = useStore()
-  const props = (overlay.props ?? {}) as { path?: string; requireReview?: boolean; start?: boolean }
+  const props = (overlay.props ?? {}) as { path?: string; start?: boolean }
   const [lastDir, setLastDir] = useViewState<string>(LAST_DIR_KEY, '')
   const [value, setValue] = useState(props.path ?? (lastDir || `${process.cwd()}${sep}`))
   const [candidates, setCandidates] = useState<string[]>([])
-  const [requireReview, setRequireReview] = useState(!!props.requireReview)
   const [start, setStart] = useState(!!props.start)
   const [problem, setProblem] = useState<string | null>(null)
   const [warned, setWarned] = useState<string | null>(null)
@@ -51,7 +50,7 @@ export function LoadDialog({ overlay, close, width }: OverlayProps) {
     const cut = Math.max(abs.lastIndexOf('/'), abs.lastIndexOf('\\'))
     if (cut > 0) setLastDir(abs.slice(0, cut + 1))
     close()
-    void loadAgent(store, abs, { requireReview, start })
+    void loadAgent(store, abs, { start })
     return true
   }
 
@@ -63,7 +62,6 @@ export function LoadDialog({ overlay, close, width }: OverlayProps) {
       hints={[
         { keys: 'tab', label: 'complete' },
         { keys: 'enter', label: 'load' },
-        { keys: 'ctrl+r', label: `review ${requireReview ? 'on' : 'off'}` },
         { keys: 'ctrl+s', label: `start ${start ? 'on' : 'off'}` },
         { keys: 'esc', label: 'cancel' },
       ]}
@@ -85,7 +83,6 @@ export function LoadDialog({ overlay, close, width }: OverlayProps) {
               if (result.candidates.length === 0) setProblem('No directory or .adf file matches')
               return true
             }
-            if (key.ctrl && input === 'r') { setRequireReview(v => !v); return true }
             if (key.ctrl && input === 's') { setStart(v => !v); return true }
             return false
           }}
@@ -100,8 +97,6 @@ export function LoadDialog({ overlay, close, width }: OverlayProps) {
         </Box>
       ) : null}
       <Text>
-        <Text color={requireReview ? theme.color.warn : theme.color.muted}>[{requireReview ? theme.glyph.check : ' '}] require review</Text>
-        <Text color={theme.color.dim}>  </Text>
         <Text color={start ? theme.color.success : theme.color.muted}>[{start ? theme.glyph.check : ' '}] start after load</Text>
       </Text>
       {problem ? <Text color={theme.color.warn} wrap="wrap">{problem}</Text> : null}
