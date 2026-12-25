@@ -62,6 +62,12 @@ export function mcpServerIsRestricted(toolName: string, config: RestrictionConfi
   return mcpToolServer(toolName, config.mcp?.servers ?? [])?.restricted === true
 }
 
+/** `config` with an MCP server restricted or not. Its tools keep their own flags. For the owner's switches. */
+export function withMcpServerRestricted<C extends RestrictionConfig>(config: C, server: string, restricted: boolean): C {
+  const servers = config.mcp?.servers?.map((s) => (s.name === server ? { ...s, restricted: restricted || undefined } : s))
+  return servers ? { ...config, mcp: { ...config.mcp, servers } } : config
+}
+
 /**
  * Whether calls to a tool need the owner: by any declaration of it, or by its
  * MCP server, which its own declaration cannot loosen. The turn, code calls,

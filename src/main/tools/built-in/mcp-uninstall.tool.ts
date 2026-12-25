@@ -11,7 +11,6 @@ import type { Tool } from '../tool.interface'
 import type { AdfWorkspace } from '../../adf/adf-workspace'
 import type { ToolResult, ToolProviderFormat } from '../../../shared/types/tool.types'
 import { mcpToolServer } from '../../../shared/utils/mcp-config'
-import { toolIsRestricted } from '../../../shared/utils/tool-declarations'
 import { saveAgentChange } from './config-restrictions'
 
 const InputSchema = z.object({
