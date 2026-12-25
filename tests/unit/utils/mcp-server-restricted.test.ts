@@ -1,12 +1,16 @@
 import { expect, it } from 'vitest'
-import { mcpServerIsRestricted, toolIsRestricted } from '../../../src/shared/utils/tool-declarations'
+import { restrictingMcpServer, toolIsRestricted } from '../../../src/shared/utils/tool-declarations'
 
-it('attributes a tool to the longest matching server name', () => {
-  const config = { mcp: { servers: [{ name: 'git' }, { name: 'git_hub', restricted: true }] } }
-  expect(mcpServerIsRestricted('mcp_git_hub_push', config)).toBe(true)
-  expect(mcpServerIsRestricted('mcp_git_push', config)).toBe(false)
-  expect(mcpServerIsRestricted('fs_read', config)).toBe(false)
-  expect(mcpServerIsRestricted('mcp_git_hub_push', {})).toBe(false)
+it('names a restricted server that covers a tool, also when a longer name of another server fits', () => {
+  const longer = { mcp: { servers: [{ name: 'git' }, { name: 'git_hub', restricted: true }] } }
+  expect(restrictingMcpServer('mcp_git_hub_push', longer)).toBe('git_hub')
+  expect(restrictingMcpServer('mcp_git_push', longer)).toBeUndefined()
+  expect(restrictingMcpServer('fs_read', longer)).toBeUndefined()
+  expect(restrictingMcpServer('mcp_git_hub_push', {})).toBeUndefined()
+
+  const shorter = { mcp: { servers: [{ name: 'git', restricted: true }, { name: 'git_hub' }] } }
+  expect(restrictingMcpServer('mcp_git_hub_push', shorter)).toBe('git')
+  expect(toolIsRestricted('mcp_git_hub_push', shorter)).toBe(true)
 })
 
 it('a tool is restricted by any declaration of it, or by its server whatever the tool declares', () => {
