@@ -348,10 +348,6 @@ const InputSchema = z.object({
   }).optional().describe('Metadata overrides. created_at and updated_at are always auto-set.')
 })
 
-/**
- * Create a new ADF file.
- * This tool should require approval since it creates files on disk.
- */
 /** A child keeps its own copy of its parent's limit, narrowed by its template's. */
 function childNetwork(parent: NetworkRule | undefined, template: TemplateData | null): NetworkRule | undefined {
   const file = template?.files.find(f => f.path === NETWORK_FILE)
@@ -362,6 +358,10 @@ function childNetwork(parent: NetworkRule | undefined, template: TemplateData | 
   return rule
 }
 
+/**
+ * Create a new ADF file.
+ * This tool should require approval since it creates files on disk.
+ */
 export class CreateAdfTool implements Tool {
   constructor(private readonly networks = new AgentNetworks()) {}
 
