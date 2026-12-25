@@ -9,6 +9,7 @@ import { McpInstallTool } from '../../../src/main/tools/built-in/mcp-install.too
 import { McpUninstallTool } from '../../../src/main/tools/built-in/mcp-uninstall.tool'
 import { CreateAdfTool } from '../../../src/main/tools/built-in/sys-create-adf.tool'
 import { hashMcpToolInfo, syncDiscoveredMcpTools } from '../../../src/main/services/mcp-tool-sync'
+import { keepRestrictions } from '../../../src/main/tools/built-in/config-restrictions'
 import { toolIsRestricted } from '../../../src/shared/utils/tool-declarations'
 import type { McpClientManager } from '../../../src/main/services/mcp-client-manager'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
@@ -73,13 +74,29 @@ describe('mcp_uninstall and mcp_install', () => {
     }
   })
 
-  it('a server whose name extends that of a restricted one is restricted too', async () => {
+  it('a restricted server covers a server whose name extends its own', async () => {
     change(c => { c.mcp!.servers[0].restricted = true })
     expect((await install('box_a')).message).toContain('human approval')
-    expect(ws.getAgentConfig().mcp!.servers.find(s => s.name === 'box_a')?.restricted).toBe(true)
     expect(toolIsRestricted('mcp_box_a_run', ws.getAgentConfig())).toBe(true)
     expect((await install('other')).message).not.toContain('human approval')
     expect(toolIsRestricted('mcp_other_run', ws.getAgentConfig())).toBe(false)
+  })
+
+  it('uninstalling a server leaves a tool that another one lists', async () => {
+    change(c => {
+      c.mcp!.servers = [server('box', { available_tools: [{ name: 'a_go' }] }), server('box_a')]
+      c.tools.push({ name: 'mcp_box_a_go', enabled: true, visible: true })
+    })
+    expect(await uninstall('box_a')).toMatchObject({ success: true })
+    expect(ws.getAgentConfig().tools.map(t => t.name)).toContain('mcp_box_a_go')
+  })
+
+  it('a flag of the owner stays also where another server restricts the same tools', () => {
+    const before = { ...ws.getAgentConfig(), tools: [mcpTool('box_a', true)], mcp: { servers: [server('box', { restricted: true }), server('box_a', { restricted: true })] } } as AgentConfig
+    const left = { ...before, tools: [{ ...mcpTool('box_a', true), restricted: undefined }], mcp: { servers: [server('box', { restricted: true }), server('box_a')] } } as AgentConfig
+    expect(keepRestrictions(before, left, false)).toEqual({ kept: ['mcp.servers.box_a.restricted', 'tools.mcp_box_a_run.restricted'] })
+    const cleared = { ...before, mcp: { servers: [server('box', { restricted: true }), server('box_a', { restricted: false })] } } as AgentConfig
+    expect(keepRestrictions(before, cleared, false).error).toContain('mcp.servers.box_a.restricted')
   })
 })
 

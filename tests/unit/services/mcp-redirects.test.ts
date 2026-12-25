@@ -128,6 +128,15 @@ describe('connecting to an MCP server', () => {
     expect(refusedRedirectAdvice(new RedirectRefusedError('https://host/mcp', new URL('https://host/v2')), 'https://host/mcp')).toContain('set it as the server\'s URL')
   })
 
+  it('says that the query of the present URL has to be kept, without showing it', () => {
+    const advice = (target: string) => refusedRedirectAdvice(new RedirectRefusedError('https://host/mcp?key=K1', new URL(target)), 'https://host/mcp?key=K1')
+    const keep = 'Keep the part of the present URL from "?" on.'
+    expect(advice('https://host/v2?key=K1')).toMatch(/has moved to https:\/\/host\/v2\. .*set it as the server's URL\. Keep/)
+    expect(advice('http://host/mcp/?key=K1')).toContain(`Set https://host/mcp/ as the server's URL instead. ${keep}`)
+    expect(advice('http://host/mcp?key=K1')).toMatch(/Its provider has to correct the redirect\.$/)
+    for (const target of ['https://host/v2?key=K1', 'http://host/mcp/?key=K1', 'http://host/mcp?key=K1']) expect(advice(target)).not.toContain('K1')
+  })
+
   it('a silent refresh finds the token endpoint through redirected discovery', async () => {
     const auth = await listen({ '/token': json({ access_token: 'fresh', token_type: 'Bearer' }) })
     auth.routes[WELL_KNOWN] = json(metadata(auth.url))

@@ -8,8 +8,7 @@ import type { PairIo } from './pair'
 import { pinnedRemoteRefusal, RemoteMalformedError, RemotesUnreadableError } from './remotes'
 import { computeJson, formatCompute, runCompute } from './compute'
 import { runHostBindings } from './host-bindings'
-import { mcpToolServer } from '../../shared/utils/mcp-config'
-import { withMcpServerRestricted } from '../../shared/utils/tool-declarations'
+import { mcpServerApprovalText, withMcpServerRestricted } from '../../shared/utils/tool-declarations'
 import type { AgentConfig } from '../../shared/types/adf-v02.types'
 import type { ModelNotInEffect } from '../../shared/utils/model-not-in-effect'
 import { withoutSecretEnv } from '../../shared/utils/host-stream-bindings'
@@ -478,11 +477,9 @@ async function mcpApproval(io: CliIo, options: CliOptions, [agent, verb, name, v
   if (!config || !servers.some(server => server.name === name)) {
     throw new Error(`${agent} has no MCP server "${name}". ${servers.length ? `It has: ${servers.map(server => server.name).join(', ')}.` : 'It has none.'}`)
   }
-  const saved = await putConfig(io, options, path, (data as { revision: JsonValue }).revision, withMcpServerRestricted(config, name, value === 'on') as unknown as JsonValue)
-  const own = config.tools.filter(tool => tool.restricted && mcpToolServer(tool.name, servers)?.name === name).length
-  io.stdout(options.json ? formatJsonPretty(saved) : value === 'on'
-    ? `MCP server ${name} needs approval as a whole: each call of its tools waits for you.\n`
-    : `MCP server ${name} no longer needs approval as a whole.${own ? ` ${own} of its tools still ${own === 1 ? 'does' : 'do'}, by ${own === 1 ? 'its' : 'their'} own setting (adf tui, /tools).` : ''}\n`)
+  const next = withMcpServerRestricted(config, name, value === 'on')
+  const saved = await putConfig(io, options, path, (data as { revision: JsonValue }).revision, next as unknown as JsonValue)
+  io.stdout(options.json ? formatJsonPretty(saved) : `${mcpServerApprovalText(next, name)}\n`)
   return 0
 }
 

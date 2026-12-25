@@ -59,7 +59,7 @@ describe('an MCP server that needs approval as a whole', () => {
     await start({ server: true })
     expect(form.text()).toContain(LINE)
     const tool = () => buttons('Needs approval').at(-1)!.props // the section of the servers comes after the built-in tools
-    expect(tool()).toMatchObject({ disabled: true, 'aria-pressed': true, title: expect.stringContaining('because its server does') })
+    expect(tool()).toMatchObject({ disabled: true, 'aria-pressed': true, title: expect.stringContaining('because the server box does') })
     await press(buttons('Turn off')[0])
     expect(saved()).toEqual([undefined, undefined])
     expect(form.text()).not.toContain(LINE)
@@ -102,6 +102,14 @@ describe('an MCP server that needs approval as a whole', () => {
     const { mcp, tools } = useAgentStore.getState().config!
     expect(mcp!.servers.map((s) => s.name)).toEqual(['box_a'])
     expect(tools.map((t) => t.name).filter((n) => n.startsWith('mcp_box'))).toEqual(['mcp_box_a_run'])
+  })
+
+  it('another server whose name begins its own covers it: the card says so, and its toggle cannot lift that', async () => {
+    await start({}, { servers: [{ name: 'bo', transport: 'stdio', command: 'y' }, { name: 'box_a', transport: 'stdio', command: 'y', available_tools: [{ name: 'run' }] }], tools: [{ name: 'mcp_box_a_run', enabled: true, visible: true }] })
+    expect(form.text()).not.toContain('because the server')
+    await press(buttons('Need approval for the whole server')[0])
+    expect(form.text().match(/because the server box needs approval: that covers every tool named mcp_box_/g)).toHaveLength(1)
+    expect(buttons(GROUP).map((b) => [b.props.disabled, String(b.props.className).includes('cursor-not-allowed')])).toEqual([[false, false], [true, true], [true, true]])
   })
 
   it('without it the toggle sets the tools only', async () => {

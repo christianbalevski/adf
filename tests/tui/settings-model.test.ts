@@ -94,22 +94,22 @@ describe('settings model: tools', () => {
 
     it('shows each of its tools as needing approval, and why', () => {
       const rows = buildToolRows(agent())
-      expect(rows.find(r => r.kind === 'group' && r.mcpServer === 'gh')).toMatchObject({ restricted: 'all', serverRestricted: true })
-      expect(rows.find(r => r.kind === 'tool' && r.name === 'mcp_gh_x')).toMatchObject({ restricted: true, serverRestricted: true })
-      expect(rows.find(r => r.kind === 'tool' && r.name === 'fs_read')).toMatchObject({ restricted: false, serverRestricted: false })
+      expect(rows.find(r => r.kind === 'group' && r.mcpServer === 'gh')).toMatchObject({ restricted: 'all', serverRestricted: true, restrictedBy: 'gh' })
+      expect(rows.find(r => r.kind === 'tool' && r.name === 'mcp_gh_x')).toMatchObject({ restricted: true, restrictedBy: 'gh' })
+      expect(rows.find(r => r.kind === 'tool' && r.name === 'fs_read')).toMatchObject({ restricted: false, restrictedBy: undefined })
     })
 
     it('a tool of it is not said to be free: the change belongs on the server', () => {
-      expect(toggleToolRestricted(agent(), 'mcp_gh_y')).toEqual({ ok: false, error: 'mcp_gh_y needs approval because its server does: press s on the row of MCP gh' })
+      expect(toggleToolRestricted(agent(), 'mcp_gh_y')).toEqual({ ok: false, error: 'mcp_gh_y needs approval because MCP server gh does: press s to change that' })
     })
 
     it('s switches the server alone and says which tools still ask', () => {
       const off = ok(toggleServerRestricted(agent(), 'gh'))
       expect(flags(off.config)).toEqual([undefined, undefined, true])
-      expect(off.message).toBe('MCP gh no longer needs approval as a whole; 1 of its tools still does')
+      expect(off.message).toBe('MCP server gh no longer needs approval as a whole; 1 of its tools still does (see /tools in the terminal app)')
       const on = ok(toggleServerRestricted(off.config, 'gh'))
       expect(flags(on.config)).toEqual([true, undefined, true])
-      expect(on.message).toBe('MCP gh now needs your approval for each call of its tools')
+      expect(on.message).toBe('MCP server gh needs approval as a whole: each call of its tools waits for you')
       expect(toggleServerRestricted(agent(), undefined)).toMatchObject({ ok: false })
     })
 
@@ -122,6 +122,17 @@ describe('settings model: tools', () => {
       locked.tools = locked.tools.map(t => ({ ...t, locked: true }))
       expect(flags(ok(toggleGroup(locked, 'mcp:gh', 'restricted')).config)).toEqual([undefined, undefined, true])
     })
+  })
+
+  it('an MCP server that needs approval covers a server whose name extends its own', () => {
+    const c = config({ mcp: { servers: [{ name: 'gh', transport: 'stdio', restricted: true }, { name: 'gh_a', transport: 'stdio', available_tools: [{ name: 'x' }] }] } as unknown as AgentConfig['mcp'] })
+    c.tools.push({ name: 'mcp_gh_a_x', enabled: true, visible: true })
+    const group = (of: AgentConfig) => buildToolRows(of).find(r => r.kind === 'group' && r.mcpServer === 'gh_a')
+    expect(group(c)).toMatchObject({ restricted: 'all', serverRestricted: false, restrictedBy: 'gh' })
+    expect(toggleGroup(c, 'mcp:gh_a', 'restricted')).toEqual({ ok: false, error: 'MCP gh_a needs approval because MCP server gh does (s on one of its tools changes that)' })
+    const both = ok(toggleServerRestricted(c, 'gh_a')).config
+    expect(ok(toggleGroup(both, 'mcp:gh_a', 'restricted')).message).toBe('MCP gh_a: 0 tools no longer need approval, the others still do because MCP server gh does (s on one of its tools changes that)')
+    expect(group(ok(toggleServerRestricted(c, 'gh')).config)).toMatchObject({ restricted: 'none', restrictedBy: undefined })
   })
 
   it('Messaging stays editable with the On inbox message trigger off (owner decision)', () => {

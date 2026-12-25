@@ -19,7 +19,7 @@ import type { AgentConfig as AgentConfigType, AdfProviderConfig, StartInState, T
 import { ReasoningLevelSelect, takesReasoningBudget } from './ReasoningLevelSelect'
 import { useProviderModels } from '../../hooks/useProviderModels'
 import { buildMcpServerConfigFromRegistration, mcpToolServer, registrationSourceIdentity } from '../../../shared/utils/mcp-config'
-import { mcpServerIsRestricted, toolIsRestricted, withMcpServerRestricted } from '../../../shared/utils/tool-declarations'
+import { mcpToolPrefix, restrictedMethods, restrictingMcpServer, toolIsRestricted, withMcpServerRestricted } from '../../../shared/utils/tool-declarations'
 import { usedServerPlacement, allowHostPatch, allowHostTip, type McpLocation, type RuntimeHostApproval } from '../../../shared/utils/mcp-host-placement'
 import { describeHostCommand, hostApprovalWrite } from '../../../shared/utils/mcp-host-approval'
 import { HOST_ACCESS_CONFIRM, useConfirm } from '../common/ConfirmDialog'
@@ -2644,8 +2644,8 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
               const ce = { ...CODE_EXECUTION_DEFAULTS, ...local.code_execution }
               const enabled = ce[method]
               // Mirror the runtime fallback: no explicit list means the defaults apply.
-              const restrictedMethods = local.code_execution?.restricted_methods ?? CODE_EXECUTION_DEFAULTS.restricted_methods ?? []
-              const isRestricted = restrictedMethods.includes(method)
+              const methodsRestricted = restrictedMethods(local)
+              const isRestricted = methodsRestricted.includes(method)
               return (
                 <div
                   key={method}
@@ -2666,8 +2666,8 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                       title={PERMISSION_TIPS.restricted}
                       onClick={() => {
                         const updated = isRestricted
-                          ? restrictedMethods.filter(m => m !== method)
-                          : [...restrictedMethods, method]
+                          ? methodsRestricted.filter(m => m !== method)
+                          : [...methodsRestricted, method]
                         // Always persist the array — undefined would fall back to the
                         // defaults at runtime, silently re-restricting attestation_issue.
                         save({
@@ -3088,9 +3088,11 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                   const enabledState = computeTriState(eligibleTools, tool => tool.enabled)
                   const visibleState = computeTriState(enabledTools, tool => !!tool.visible)
                   const serverRestricted = srv.restricted === true
-                  const restrictedState = serverRestricted ? 'all' : computeTriState(eligibleTools, tool => toolIsRestricted(tool.name, local))
+                  /** A restricted server covers every tool whose name begins with its own: this one, or another. */
+                  const restrictedBy = restrictingMcpServer(mcpToolPrefix(srv.name), local)
+                  const restrictedState = restrictedBy ? 'all' : computeTriState(eligibleTools, tool => toolIsRestricted(tool.name, local))
                   const bulkDisabled = eligibleTools.length === 0
-                  const restrictBulkDisabled = bulkDisabled && !serverRestricted
+                  const restrictBulkDisabled = !serverRestricted && eligibleTools.every(tool => restrictingMcpServer(tool.name, local))
                   const visibilityBulkDisabled = enabledTools.length === 0
                   /** Live status from the agent's MCP manager (absent while the agent is off). */
                   const live = template ? undefined : mcpStates[srv.name]
@@ -3206,6 +3208,11 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                           <button type="button" className="underline font-medium" onClick={() => setWholeServer(false)}>Turn off</button>
                         </p>
                       )}
+                      {restrictedBy && !serverRestricted && (
+                        <p className="text-[10px] text-violet-700 dark:text-violet-400">
+                          Each call of its tools waits for you, because the server {cleanText(restrictedBy)} needs approval: that covers every tool named {mcpToolPrefix(cleanText(restrictedBy))}…
+                        </p>
+                      )}
                       {!template && liveFailed && live?.error && (
                         <p className="text-[10px] text-red-500 dark:text-red-400 break-words" role="alert">Error: {live.error}</p>
                       )}
@@ -3257,7 +3264,7 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                             if (!toolDecl) return null
                             const ti = local.tools.findIndex((t) => t.name === toolName)
 
-                            const byServer = mcpServerIsRestricted(toolName, local)
+                            const byServer = restrictingMcpServer(toolName, local)
                             const mcpRestricted = toolIsRestricted(toolName, local)
                             const mcpLocked = toolDecl.locked ?? false
 
@@ -3280,11 +3287,11 @@ function AgentConfigForm({ template, document: openDocument }: { template?: Agen
                                   )}
                                   <button
                                     type="button"
-                                    disabled={byServer}
+                                    disabled={byServer !== undefined}
                                     aria-pressed={mcpRestricted}
                                     aria-label="Needs approval"
                                     className={`flex items-center justify-center rounded transition-colors ${mcpRestricted ? PERMISSION_ON_CLASS.approval : 'text-[var(--adf-ui-icon-muted)] hover:text-[var(--adf-ui-text-subtle)]'} ${byServer ? 'cursor-not-allowed opacity-50' : ''}`}
-                                    title={byServer ? 'Needs approval because its server does. Turn it off on the server.' : PERMISSION_TIPS.approval}
+                                    title={byServer ? `Needs approval because the server ${cleanText(byServer)} does. Turn it off on that server.` : PERMISSION_TIPS.approval}
                                     onClick={() => {
                                       const tools = [...local.tools]
                                       tools[ti] = { ...tools[ti], restricted: !mcpRestricted || undefined }

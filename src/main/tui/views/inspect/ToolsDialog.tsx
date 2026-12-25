@@ -25,7 +25,7 @@ import { applyChange } from './settings-ops'
 function stateWords(row: ToolRow): string {
   const parts = [row.enabled ? 'enabled' : 'disabled']
   if (row.enabled) parts.push(row.visible ? 'in the agent’s tool list' : 'hidden from the tool list (still callable from code)')
-  if (row.restricted) parts.push(row.serverRestricted ? 'its server needs your approval for each call (s changes it)' : row.enabled ? 'every LLM call waits for your approval' : 'needs approval when enabled')
+  if (row.restricted) parts.push(row.restrictedBy ? `MCP server ${row.restrictedBy} needs your approval for each call (s changes it)` : row.enabled ? 'every LLM call waits for your approval' : 'needs approval when enabled')
   if (row.locked) parts.push('locked: the agent cannot change it')
   if (row.status) parts.push(`MCP: ${row.status}${row.status === 'changed' ? ' (schema changed, review before enabling)' : ''}`)
   return parts.join(' · ')
@@ -94,7 +94,7 @@ export function ToolsOverlay({ overlay, close, width, height }: OverlayProps) {
     if (input === 'l') { act('locked'); return true }
     if (input === 's') {
       setBusy(n => n + 1)
-      void applyChange(actions, agentId, cfg => toggleServerRestricted(cfg, row?.mcpServer), 'Tools').finally(() => setBusy(n => n - 1))
+      void applyChange(actions, agentId, cfg => toggleServerRestricted(cfg, row?.kind === 'tool' && row.restrictedBy || row?.mcpServer), 'Tools').finally(() => setBusy(n => n - 1))
       return true
     }
     return false
@@ -147,7 +147,7 @@ export function ToolsOverlay({ overlay, close, width, height }: OverlayProps) {
                 <Text color={r.blocked ? theme.color.dim : theme.color.text}>{tri(r.blocked ? 'none' : r.enabled)} </Text>
                 <Text bold color={theme.color.accent}>{r.label}</Text>
                 <Text color={theme.color.muted}> {r.count.enabled}/{r.count.total}{liveState(r.mcpServer && r.mcpServer !== '?' ? r.mcpServer : undefined)}</Text>
-                {r.serverRestricted ? <Text color={theme.color.warn}> · server needs approval</Text> : null}
+                {r.restrictedBy ? <Text color={theme.color.warn}> · {r.serverRestricted ? 'server' : `MCP server ${r.restrictedBy}`} needs approval</Text> : null}
                 {r.blocked ? <Text color={theme.color.warn}> ({r.blocked})</Text> : r.note ? <Text color={theme.color.dim}> ({r.note})</Text> : null}
               </Text>
             )
@@ -175,7 +175,7 @@ export function ToolsOverlay({ overlay, close, width, height }: OverlayProps) {
         ) : row?.kind === 'group' ? (
           <>
             <Text wrap="truncate-end" color={theme.color.text}>{row.label}: <Text color={theme.color.muted}>Space / v / r act on all {row.tools.length} tools (locked ones are skipped)</Text></Text>
-            <Text wrap="truncate-end" color={theme.color.dim}>{row.blocked ? `Blocked: ${row.blocked}` : row.mcpServer && row.mcpServer !== '?' ? `s: approval for the whole server is ${row.serverRestricted ? 'on, each call of its tools waits for you, whatever their own setting is' : 'off, each tool has its own setting'}.` : 'Approval = restricted: authorized code may call it; an LLM call waits for you.'}</Text>
+            <Text wrap="truncate-end" color={theme.color.dim}>{row.blocked ? `Blocked: ${row.blocked}` : row.mcpServer && row.mcpServer !== '?' ? `s: approval for the whole server is ${row.serverRestricted ? 'on, each call of its tools waits for you, whatever their own setting is' : row.restrictedBy ? `off, but that of MCP server ${row.restrictedBy} is on and covers these tools too` : 'off, each tool has its own setting'}.` : 'Approval = restricted: authorized code may call it; an LLM call waits for you.'}</Text>
           </>
         ) : null}
       </Box>

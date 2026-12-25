@@ -70,15 +70,16 @@ describe('daemon access token', () => {
       return { code: await runCli(['mcp', 'a', ...args], io), out: io.output(), err: io.errorOutput() }
     }
     expect((await run()).out).toMatch(/box .*each call\s*\n.*box_a .*per tool/)
-    expect(await run('approval', 'box', 'off')).toMatchObject({ code: 0, out: 'MCP server box no longer needs approval as a whole. 1 of its tools still does, by its own setting (adf tui, /tools).\n' })
+    expect(await run('approval', 'box', 'off')).toMatchObject({ code: 0, out: 'MCP server box no longer needs approval as a whole; 1 of its tools still does (see /tools in the terminal app)\n' })
     expect(puts[0].url).toContain('/agents/a/config?baseRevision=7')
     expect(puts[0].body).toEqual({ ...config, mcp: { servers: [{ name: 'box' }, { name: 'box_a' }] } })
     expect((await run('approval', 'box_a', 'on')).out).toContain('each call of its tools waits for you')
     expect(puts[1].body.mcp.servers.map(s => s.restricted)).toEqual([true, true])
+    expect((await run('approval', 'box_a', 'off')).out).toBe('MCP server box_a no longer needs approval as a whole, but its tools still do: MCP server box does, which covers every tool named mcp_box_…\n')
     expect(await run('approval', 'nope', 'on')).toMatchObject({ code: 1, err: expect.stringContaining('It has: box, box_a.') })
     expect((await run('approval', 'box')).code).toBe(2)
     expect((await run('restart', 'box')).code).toBe(2)
-    expect(puts).toHaveLength(2)
+    expect(puts).toHaveLength(3)
   })
 
   it('--token is a one-shot option, not a TUI flag', async () => {

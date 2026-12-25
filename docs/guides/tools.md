@@ -995,7 +995,7 @@ Code execution methods can be individually restricted via `code_execution.restri
 
 #### MCP Servers
 
-MCP server tools use the same `restricted` flag. When an MCP tool has `restricted: true`, LLM loop calls require approval while authorized code can call freely. `restricted: true` on an entry of `mcp.servers` restricts every tool of that server, whatever the tool's own declaration says, and **Always approve** is not offered for them. The approval request names the server. Only the owner can turn it off:
+MCP server tools use the same `restricted` flag. When an MCP tool has `restricted: true`, LLM loop calls require approval while authorized code can call freely. `restricted: true` on an entry of `mcp.servers` restricts every tool whose name begins with `mcp_<server>_`, whatever the tool's own declaration says. With `box` restricted that includes the tools of a server `box_a`, since `mcp_box_a_run` can be of either. **Always approve** is not offered for these tools, and the approval request names the server. Only the owner can turn it off:
 
 - Studio: **Agent → Config → MCP Servers** shows it on the server, with **Turn off**; the server's menu turns it on.
 - Terminal app: `s` on a row of the server in `/tools`.
