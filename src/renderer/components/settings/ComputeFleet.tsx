@@ -172,17 +172,19 @@ export function ComputeFleet({ rows, agents, active, refresh, inspect, destroy, 
         return <div key={a.id} className={line}>
           <div className="min-w-28 flex-1"><strong className="block truncate font-medium" title={a.id}>{a.name}</strong><span className={muted}>{a.closed ? 'Closed · ' : ''}{a.locked ? 'Locked' : 'Self-managed'}{a.host ? ' · Host grant' : ''}</span></div>
           {status(workspace)}
-          <div className="flex min-w-36 flex-1 flex-wrap gap-1">
+          <div className="flex min-w-28 flex-1 flex-wrap gap-1">
             {[...new Set([a.workspace, ...a.targets.map(t => t === 'isolated' ? a.workspace : t === 'shared' ? 'adf-mcp' : t)])].map(key => {
               const target = managed.get(key) ?? rows.find(r => r.external?.id === key)
               return <button key={key} className={link + ' max-w-full truncate rounded bg-[var(--adf-ui-accent-subtle)] px-1.5 py-0.5'} disabled={!target} onClick={() => target && inspect(target.id)}>{names.get(key) ?? key}</button>
             })}
           </div>
-          <button className={link} aria-expanded={editing === a.id} aria-label={'Network limit for ' + a.name}
-            onClick={() => setEditing(editing === a.id ? '' : a.id)}>
-            Network · {networkLabel(a.activeNetwork)}{pending && ' · Restart pending'}
-          </button>
-          {a.filePath && <button className={link} aria-label={'Configure ' + a.name} onClick={() => configure(a.filePath!)}>Configure</button>}
+          <div className="flex gap-3 whitespace-nowrap">
+            <button className={link} aria-expanded={editing === a.id} aria-label={'Network limit for ' + a.name}
+              onClick={() => setEditing(editing === a.id ? '' : a.id)}>
+              Network · {networkLabel(a.activeNetwork)}{pending && ' · Restart pending'}
+            </button>
+            {a.filePath && <button className={link} aria-label={'Configure ' + a.name} onClick={() => configure(a.filePath!)}>Configure</button>}
+          </div>
           {editing === a.id && <AgentNetworkEditor key={JSON.stringify(a.savedNetwork)} active={a.activeNetwork}
             inherited={a.templateNetwork} saved={a.savedNetwork} save={async rule => {
               if (await commit({ compute: { networkEdit: { agentId: a.id, rule } } })) refresh()

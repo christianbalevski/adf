@@ -1,5 +1,5 @@
 import { AgentNetworks } from '../../services/agent-network'
-import { OWNER_FILE_ERROR, writeNetworkFile } from '../../adf/network-file'
+import { ownedFileRefusal, writeNetworkFile } from '../../adf/network-file'
 import { NETWORK_FILE, type NetworkRule } from '../../../shared/utils/agent-network'
 import { NETWORK_FILE_SITES, intersectNetwork, readNetworkFile } from '../../services/network-rules'
 import { z } from 'zod'
@@ -453,7 +453,7 @@ export class CreateAdfTool implements Tool {
 
       // Resolve limits before creating a file. A failed copy must never leave
       // a child on disk without its parent's restriction.
-      if (files?.some(file => file.child_path === NETWORK_FILE)) return { content: OWNER_FILE_ERROR, isError: true }
+      if (files?.some(file => file.child_path === NETWORK_FILE)) return { content: ownedFileRefusal(NETWORK_FILE, 'write')!, isError: true }
       const { id } = workspace.getAgentConfig()
       const network = childNetwork(this.networks.forCopy(id, workspace.readFile(NETWORK_FILE)), templateData)
       // What the owner's template connects stays; the agent adds no way out.

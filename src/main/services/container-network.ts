@@ -11,7 +11,7 @@ export const NETWORK_RULE_LABEL = 'io.adf.network-rule'
 
 /** A limit as a label: its mode and a digest of the agent and the whole rule. */
 export function networkRuleKey(agentId: string, rule: NetworkRule | undefined): string {
-  return rule ? rule.mode + ':' + createHash('sha256').update(JSON.stringify([agentId, rule])).digest('hex') : 'none'
+  return rule ? rule.mode + ':' + createHash('sha256').update(JSON.stringify([agentId, { ...rule, unreadable: undefined }])).digest('hex') : 'none'
 }
 
 /** The label as podman prints it. Containers from before limits have none. */

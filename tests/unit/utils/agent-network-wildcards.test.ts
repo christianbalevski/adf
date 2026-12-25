@@ -11,7 +11,7 @@ vi.mock('node:dns/promises', () => ({ lookup }))
 afterEach(() => { lookup.mockClear() })
 
 const allow = (...domains: string[]) => enteredNetwork({ mode: 'allowlist', domains })
-const guard = { allowsSite: (host: string) => matchesDomain(host, ['*.example.org']), allowLocal: true, allowLinkLocal: true }
+const guard = { siteRefusal: (host: string) => matchesDomain(host, ['*.example.org']) ? null : 'network limit', allowLocal: true, allowLinkLocal: true }
 
 it('accepts one leading wildcard and requires a registrable base, including private suffixes', () => {
   expect(allow(' *.Example.ORG ', '*.example.org', '*.abc.co.uk', '*.owner.github.io')).toEqual({
@@ -75,7 +75,7 @@ it('checks HTTPS and WSS names before DNS, then checks public addresses again on
   const ws = 'wss://a.example.org:443/socket'
   expect(checkLiteralConnectTarget(ws, guard)).toBeUndefined()
   expect(await checkConnectTarget(ws, guard)).toBeNull()
-  expect(await addressCheck(new URL(ws), guard, 'connect')('192.168.0.1')).toMatch(/public addresses/)
+  expect(await addressCheck(new URL(ws), guard, 'connect')('192.168.0.1')).toMatch(/not public/)
 })
 
 it('rejects mixed public and private answers in sys_fetch even on a matching subdomain', async () => {
@@ -84,7 +84,7 @@ it('rejects mixed public and private answers in sys_fetch even on a matching sub
   const result = await new SysFetchTool(new AgentNetworks(() => ({ networks: { a: allow('*.example.org') } }))).execute({ url: 'https://public.example.org' }, workspace)
   expect(lookup).toHaveBeenCalledOnce()
   expect(result.isError).toBe(true)
-  expect(result.content).toMatch(/public addresses/)
+  expect(result.content).toMatch(/not public/)
 })
 
 it('preserves both sides of a large intersection when inherited by a child', () => {

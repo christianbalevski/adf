@@ -1,4 +1,5 @@
 import { lookup } from 'node:dns/promises'
+import { networkRefusal } from '../../shared/utils/agent-network'
 import { isIP } from 'node:net'
 import { networkInterfaces } from 'node:os'
 
@@ -79,8 +80,8 @@ const ALLOWED_FETCH_PROTOCOLS = new Set(['http:', 'https:'])
 const ALLOWED_CONNECT_PROTOCOLS = new Set(['ws:', 'wss:', 'http:', 'https:'])
 
 export interface FetchGuardOptions {
-  /** An agent's network limit (AgentNetworks.egressGuard): the hosts it may reach, over HTTPS and WSS only. */
-  allowsSite?: (host: string) => boolean
+  /** An agent's network limit (AgentNetworks.egressGuard): why it may not reach a host, or null. HTTPS and WSS only. */
+  siteRefusal?: (host: string) => string | null
   publicOnly?: boolean
   /** security.allow_local_fetch; default false. Gates private/LAN/CGNAT only — loopback is allowed by default. */
   allowLocal?: boolean
@@ -450,9 +451,9 @@ function applyPolicy(
   overridableMessage: (target: string) => string
 ): string | null {
   // Tier 0 — cloud metadata / credential endpoints: never reachable.
-  if ((opts.publicOnly || opts.allowsSite) && (cls.anyLinkLocal || cls.anyLoopback ||
+  if ((opts.publicOnly || opts.siteRefusal) && (cls.anyLinkLocal || cls.anyLoopback ||
       cls.anyOwnAddress || cls.anyUnspecified || cls.anyNonLoopbackBlocked)) {
-    return 'A network limit allows public addresses only.'
+    return networkRefusal('open an address that is not public')
   }
   if (cls.anyMetadata) {
     return `Blocked: "${target}" is a link-local / cloud-metadata address, which is never fetchable (even with allow_local_fetch).`
@@ -488,12 +489,11 @@ function applyPolicy(
   return null
 }
 
-const LIMITED = 'The agent\'s network limit does not allow this address. It allows only HTTPS and WSS on port 443 to its allowed sites.'
-
 /** Why an agent's network limit does not allow this address, by its text alone, or null. */
-export function limitRefusal(url: URL, { allowsSite }: FetchGuardOptions, protocol: 'https:' | 'wss:'): string | null {
-  return allowsSite && (url.protocol !== protocol || url.username || url.password || url.port
-    || (protocol === 'wss:' && url.hash) || !allowsSite(url.hostname)) ? LIMITED : null
+export function limitRefusal(url: URL, { siteRefusal }: FetchGuardOptions, protocol: 'https:' | 'wss:'): string | null {
+  // No name at all is never an allowed site.
+  return siteRefusal?.(url.protocol !== protocol || url.username || url.password || url.port
+    || (protocol === 'wss:' && url.hash) ? '' : url.hostname) ?? null
 }
 
 /**
@@ -526,7 +526,7 @@ export async function checkFetchTarget(
 
   const cls = await classifyHost(host)
   if ('unresolved' in cls) {
-    if (!opts.allowsSite && PROXY_RESOLVES.has(cls.unresolved) && proxiedHostName(url, host)) return null
+    if (!opts.siteRefusal && PROXY_RESOLVES.has(cls.unresolved) && proxiedHostName(url, host)) return null
     return unresolvedMessage(url.hostname, cls.unresolved)
   }
   return applyPolicy(url.hostname, port, url.pathname, cls, opts, blockedMessage)

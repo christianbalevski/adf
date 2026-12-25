@@ -8,6 +8,7 @@ import { createTuiStore, type TuiStore } from '../../src/main/tui/state/store'
 import { readRuntimeState } from '../../src/main/tui/views/runtime/state'
 import { runtimeCommands } from '../../src/main/tui/views/runtime/commands'
 import { COMPUTE_COMMANDS, COMPUTE_HELP } from '../../src/main/cli/compute'
+import { enteredNetwork } from '../../src/main/services/network-rules'
 import { POLICY_DEFAULTS } from '../../src/shared/utils/compute-policy'
 import { AGENT_1_ID, startMockDaemon, type MockDaemon } from './fixtures/mock-daemon'
 import { createInspectFixture } from './fixtures/inspect-daemon'
@@ -43,6 +44,9 @@ beforeEach(async () => {
       const body = JSON.parse(String(init.body))
       writes.push({ path: pathname, body })
       return json(body)
+    }
+    if (pathname === '/compute/network/check') {
+      try { return json(enteredNetwork(JSON.parse(String(init!.body)))) } catch (err) { return new Response(JSON.stringify({ error: (err as Error).message }), { status: 400 }) }
     }
     if (init?.method === 'POST' && pathname.includes('/compute/')) {
       const body = JSON.parse(String(init.body)) as { step?: string }
@@ -81,6 +85,13 @@ describe('/compute', () => {
     expect(writes).toEqual([{ path: '/settings/compute', body: { value: { networkEdit: {
       agentId: AGENT_1_ID, rule: { mode: 'allowlist', domains: ['example.org'] },
     } } } }])
+  }, 15000)
+
+  it('names a wrong site before it asks for --yes', async () => {
+    await slash(`/compute network ${AGENT_1_ID} allowlist https://example.org`)
+    await tui.waitFor('is not a site')
+    expect(output()).not.toContain('--yes')
+    expect(writes).toEqual([])
   }, 15000)
 
   it('lifts a limit only after saying what that allows', async () => {

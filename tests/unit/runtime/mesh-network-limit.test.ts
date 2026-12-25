@@ -51,7 +51,7 @@ it('an agent without a limit sends to any address', async () => {
 
 it.each([{ mode: 'offline' }, { mode: 'allowlist', domains: ['allowed.org'] }])('a message leaves the runtime only within the sender’s limit: %o', async rule => {
   const { posts, send, sender, url } = await setup(rule)
-  expect(await send(url)).toMatchObject({ success: false, error: expect.stringContaining('network limit') })
+  expect(await send(url)).toMatchObject({ success: false, error: expect.stringContaining('Its owner can change the limit in Settings → Compute → Agents.') })
   expect(await send('https://other.org/inbox')).toMatchObject({ success: false, error: expect.stringContaining('network limit') })
   expect(lookup).not.toHaveBeenCalled()
   expect(posts).toEqual([])
@@ -59,7 +59,7 @@ it.each([{ mode: 'offline' }, { mode: 'allowlist', domains: ['allowed.org'] }])(
   // An allowed site is looked up, and its address is checked again.
   const allowed = await send('https://allowed.org/inbox')
   expect(lookup).toHaveBeenCalledTimes(rule.mode === 'offline' ? 0 : 1)
-  expect(allowed.error).toContain(rule.mode === 'offline' ? 'network limit' : 'public addresses only')
+  expect(allowed.error).toContain(rule.mode === 'offline' ? 'network limit' : 'not public. Its owner can change the limit')
   lookup.mockClear()
 })
 

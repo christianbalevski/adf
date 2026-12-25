@@ -173,8 +173,8 @@ describe('settings model: compaction, messaging, host, locks', () => {
     expect(unknown.config.compute).toMatchObject({ allowed_targets: ['shared', 'gone'], default_target: 'shared' })
     const turnedOn = set({ allowed_targets: ['shared'], default_target: 'host' }, true)
     expect(ok(turnedOn).config.compute).toMatchObject({ allowed_targets: ['shared', 'host'], default_target: 'shared' })
-    expect(turnedOn).toMatchObject({ moves: expect.stringContaining('agent-1: from no target (they fail now) to shared') })
-    expect(set({ host_access: true, allowed_targets: ['host', 'shared'], default_target: 'host' }, false)).toMatchObject({ moves: expect.stringContaining('agent-1: from host to shared') })
+    expect(turnedOn).toMatchObject({ moves: expect.stringContaining('agent-1: from no target (they fail now) to the shared container') })
+    expect(set({ host_access: true, allowed_targets: ['host', 'shared'], default_target: 'host' }, false)).toMatchObject({ moves: expect.stringContaining('agent-1: from the host to the shared container') })
     // Nothing moves: nothing to read.
     expect(set({ allowed_targets: ['shared'] }, true)).not.toHaveProperty('moves')
     // The host stays only where the owner had put it.

@@ -5,7 +5,7 @@ import { buildComputeCapabilities } from '../../../src/main/tools/built-in/compu
 import { availableTargets } from '../../../src/main/tools/built-in/compute-target'
 import { POLICY_DEFAULTS, withWorkspace } from '../../../src/shared/utils/compute-policy'
 import { digestCovers } from '../../../src/shared/utils/mcp-host-approval'
-import { applyNetworkEdit } from '../../../src/main/services/network-rules'
+import { applyNetworkEdit, enteredNetwork } from '../../../src/main/services/network-rules'
 import { mergeSettingsValue } from '../../../src/shared/utils/settings-migrations'
 import type { AgentConfig, ComputeConfig } from '../../../src/shared/types/adf-v02.types'
 import type { ComputeAgent, ComputeAppSettings, ExecutionTarget } from '../../../src/shared/types/compute.types'
@@ -27,6 +27,7 @@ function runtime(settings: Partial<ComputeAppSettings> = {}, compute?: ComputeCo
   }
   const request = async (method: string, path: string, body?: unknown): Promise<unknown> => {
     if (path.startsWith('/compute/containers')) return { containers, agents: inventory, policy: POLICY_DEFAULTS }
+    if (path === '/compute/network/check') return enteredNetwork(body)
     if (path === '/compute/execution-targets/test') { state.onProbe(); return { success: true, containerId: 'a'.repeat(64) } }
     if (path === '/settings/compute') {
       if (method === 'GET') return { value: structuredClone(state.settings) }
@@ -48,7 +49,7 @@ describe('network changes to command defaults', () => {
   const agent = agents[0]
   it('previews isolation before writing an individual rule', async () => {
     const r = runtime()
-    await expect(r.run('network', agent.id, 'offline')).rejects.toThrow(/researcher: from shared to isolated[\s\S]*--yes/)
+    await expect(r.run('network', agent.id, 'offline')).rejects.toThrow(/researcher: from the shared container to the private workspace[\s\S]*--yes/)
     expect(r.state.settingsWrites).toEqual([])
     await r.run('network', agent.id, 'offline', '--yes')
     expect(r.state.settingsWrites).toEqual([{ networkEdit: { agentId: agent.id, rule: { mode: 'offline' } } }])
@@ -60,14 +61,15 @@ describe('network changes to command defaults', () => {
     [['allowlist', 'https://a.org'], '"https://a.org" is not a site'], [['allowlist', '*.github.io'], 'sites of many owners'],
   ])('%j names the mistake', async (args, error) => {
     const r = runtime()
-    await expect(r.run('network', agent.id, ...args, '--yes')).rejects.toThrow(error)
+    // Before it asks for --yes.
+    await expect(r.run('network', agent.id, ...args)).rejects.toThrow(error)
     expect(r.state.settings.networks).toBeUndefined()
   })
 
   it('lifts a limit that the agent’s file carries, and says what that allows', async () => {
     const limit = { mode: 'allowlist' as const, domains: ['a.org'] }
     const r = runtime({}, undefined, [{ ...agent, templateNetwork: limit, activeNetwork: limit }])
-    expect(await r.run('network', agent.id)).toMatchObject({ network: 'Allowed sites: a.org', fromTemplate: 'Allowed sites: a.org', restartRequired: false })
+    expect(await r.run('network', agent.id)).toMatchObject({ network: 'Allowed sites: a.org', fromAgentFile: 'Allowed sites: a.org', restartRequired: false })
     await expect(r.run('network', agent.id, 'unlimited')).rejects.toThrow(/researcher will have no network limit. This opens any address[\s\S]*--yes/)
     await expect(r.run('network', agent.id, 'allowlist', 'a.org,b.org')).rejects.toThrow(/researcher will be able to open b.org\./)
     await r.run('network', agent.id, 'unlimited', '--yes')
@@ -98,7 +100,7 @@ describe('network changes to command defaults', () => {
         compute: { enabled: false, allowed_targets: ['host'], default_target: 'host', host_access: true } },
     ])
     const args = ['network', agent.id, 'inherit']
-    await expect(r.run(...args, '--yes')).rejects.toThrow(/researcher: from isolated to host[\s\S]*--restore-host --yes/)
+    await expect(r.run(...args, '--yes')).rejects.toThrow(/researcher: from the private workspace to the host[\s\S]*--restore-host --yes/)
     await expect(r.run(...args, '--restore-host')).rejects.toThrow(/--yes/)
     expect(r.state.settingsWrites).toEqual([])
     await r.run(...args, '--restore-host', '--yes')

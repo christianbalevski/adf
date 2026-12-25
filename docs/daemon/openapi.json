@@ -13043,6 +13043,66 @@
         }
       }
     },
+    "/compute/network/check": {
+      "post": {
+        "tags": [
+          "Compute"
+        ],
+        "summary": "Check a network limit",
+        "description": "What the runtime would save for a limit that the owner enters. Changes nothing.",
+        "operationId": "checkNetworkLimit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "mode"
+                ],
+                "properties": {
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "offline",
+                      "allowlist"
+                    ]
+                  },
+                  "domains": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The limit, with its sites sorted and in lower case.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": true
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/compute/browser-info": {
       "get": {
         "tags": [

@@ -818,7 +818,7 @@ exceptions: `setZoomFactor` and `platform` use no channel (renderer-local), and
 | `computeStop` | API-13 |
 | `computeListContainers`, `computeContainerDetail`, `computeExecLog` | COMP-02 |
 | `computeStopContainer`, `computeStartContainer`, `computeDestroyContainer`, `computeRebuildContainer`, `onContainerPhase` | COMP-03 |
-| `computeTestExecutionTarget` | COMP-04 |
+| `computeTestExecutionTarget`, `computeCheckNetwork` | COMP-04 |
 | `onBrowserSession`, `getBrowserSessionInfo` | COMP-06 |
 | `getTrackedDirectories`, `addTrackedDirectory`, `removeTrackedDirectory`, `scanTrackedDirectory` | FILE-19 |
 | `onTrackedDirsChanged` | FILE-20 |

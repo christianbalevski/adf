@@ -218,7 +218,7 @@ describe('pre-LLM hook review — network limit', () => {
     await started.agent.dispatch(chatDispatch())
     expect(started.provider.calls).toHaveLength(1)
     const sent = JSON.stringify(started.provider.calls[0].messages)
-    expect(sent).toContain('network limit does not allow this address')
+    expect(sent).toContain('it cannot open web addresses')
     expect(sent).not.toContain('secret')
   })
 

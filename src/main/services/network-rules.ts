@@ -65,11 +65,14 @@ export function enteredNetwork(value: unknown): NetworkRule {
   return rule
 }
 
+/** What a broken limit counts as. */
+export const UNREADABLE: NetworkRule = { mode: 'offline', unreadable: true }
+
 /** The rule in an agent file (NETWORK_FILE's text). A broken one is Offline, never no limit. */
 export function readNetworkFile(text: string | null | undefined): NetworkRule | undefined {
   if (typeof text !== 'string') return
-  if (text.length > NETWORK_FILE_MAX_CHARS) return { mode: 'offline' }
-  try { return parseNetwork(JSON.parse(text), NETWORK_FILE_SITES) } catch { return { mode: 'offline' } }
+  if (text.length > NETWORK_FILE_MAX_CHARS) return UNREADABLE
+  try { return parseNetwork(JSON.parse(text), NETWORK_FILE_SITES) } catch { return UNREADABLE }
 }
 
 export function intersectNetwork(a?: NetworkRule, b?: NetworkRule): NetworkRule | undefined {

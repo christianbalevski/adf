@@ -51,7 +51,7 @@ export const COMPUTE_HELP = [
   'adf compute network ID [unlimited|allowlist SITE,...|offline|inherit] [--yes]  (the agent’s network limit)',
   'adf compute network --template ID [unlimited|allowlist SITE,...|offline] [--yes]  (the limit its new agents start with)',
   '  unlimited: No limit. allowlist: Allowed sites, HTTPS and WSS on port 443. example.org is one site, *.example.org its subdomains.',
-  '  offline: Offline. inherit: From template, the limit that the agent’s file came with.',
+  '  offline: Offline. inherit: From the agent file, the limit that the file carries.',
   '  With a limit, commands run in the agent’s private workspace only. Restart the runtime to apply a change.',
   '  ' + NETWORK_LIMIT_NOTE,
   '  If lifting a limit makes the host the default again, add --restore-host.',
@@ -369,6 +369,7 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     if (restoreHost && (template || !edit || !['unlimited', 'inherit'].includes(edit.mode))) {
       throw new Error('Use --restore-host only with adf compute network ID unlimited or inherit.')
     }
+    if (edit?.mode === 'allowlist') await call('POST', '/compute/network/check', edit)
     if (template) {
       const path = '/templates/' + encodeURIComponent(id)
       const read = async () => (await call<{ contents: { network?: NetworkRule } }>('GET', path)).contents.network
@@ -399,7 +400,7 @@ async function dispatch(argv: string[], request: Request): Promise<unknown> {
     }
     const next = effectiveNetwork(agent.savedNetwork, agent.templateNetwork)
     return { id, network: describeNetwork(agent.activeNetwork), afterRestart: describeNetwork(next),
-      ...(agent.templateNetwork && { fromTemplate: describeNetwork(agent.templateNetwork) }),
+      ...(agent.templateNetwork && { fromAgentFile: describeNetwork(agent.templateNetwork) }),
       restartRequired: describeNetwork(next) !== describeNetwork(agent.activeNetwork), ...(note && { note }) }
   }
 

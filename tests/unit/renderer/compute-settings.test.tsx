@@ -33,6 +33,7 @@ const api = {
   computeSetup: async () => ({ success: true, availability }),
   computeRebuildContainer: vi.fn(),
   computeTestExecutionTarget: vi.fn(),
+  computeCheckNetwork: vi.fn(),
   onContainerPhase: () => () => {},
   getSettings: async () => ({ compute: structuredClone(stored) }),
   setSettings,
@@ -69,6 +70,7 @@ beforeEach(() => {
   openFile.mockReset()
   api.computeRebuildContainer.mockReset()
   api.computeTestExecutionTarget.mockReset()
+  api.computeCheckNetwork.mockReset()
   // The runtime merges compute keys, and policy keys within them.
   setSettings.mockReset().mockImplementation(async ({ compute }: { compute: { policy?: Partial<ComputePolicy> } }) => {
     stored = { ...stored, ...compute, policy: { ...stored.policy, ...compute.policy } }
@@ -227,6 +229,11 @@ describe('A setting that moves where agents run commands', () => {
     stored.executionTargets = [endpoint('web'), endpoint('lab')]
     inventory = async () => ({ containers: [shared], agents, uncheckedAgents, policy: stored.policy })
   })
+  // The page's own dialogs have a Cancel too. This one is mounted last.
+  const cancel = async () => {
+    ;(mounted!.find(n => n.type === 'button' && textOf(n) === 'Cancel').at(-1)!.props.onClick as () => void)()
+    await settle()
+  }
   const forgetWeb = async () => {
     await computeTab()
     await click('Advanced')
@@ -246,7 +253,7 @@ describe('A setting that moves where agents run commands', () => {
   const inherit = { networkEdit: { agentId: 'ada', rule: { mode: 'inherit' } } }
   const limited = (...ids: string[]) => ({ ...uses('ada', noDefault(...ids)), savedNetwork: { mode: 'offline' } })
 
-  it.each([['unlimited', 'From template · Offline'], ['allowlist', 'covers its subdomains']])('changes the limit from a template to %s', async (mode, shown) => {
+  it.each([['unlimited', 'From the agent file · Offline'], ['allowlist', 'covers its subdomains']])('changes the limit from a template to %s', async (mode, shown) => {
     agents = [{ ...uses('ada', noDefault('shared')), templateNetwork: { mode: 'offline' }, activeNetwork: { mode: 'offline' } }]
     await computeTab()
     await click('Agents (1)')
@@ -261,6 +268,38 @@ describe('A setting that moves where agents run commands', () => {
     expect(setSettings).toHaveBeenCalledExactlyOnceWith({ compute: { networkEdit: { agentId: 'ada', rule: mode === 'allowlist' ? { mode, domains: ['a.org', 'b.org'] } : { mode } } } })
   })
 
+  it('shows only what is saved as the limit after a restart, also after Cancel', async () => {
+    const domains = Array.from({ length: 200 }, (_, i) => i + '.org')
+    agents = [{ ...uses('ada', noDefault('shared')), templateNetwork: { mode: 'allowlist', domains }, activeNetwork: { mode: 'offline', unreadable: true } }]
+    await computeTab()
+    await click('Agents (1)')
+    await click('Network limit for ada')
+    const shown = 'Now · Offline, because the limit could not be read After the runtime restarts · Allowed sites: ' + domains.slice(0, 10).join(', ') + ' and 190 more'
+    expect(mounted!.text()).toContain(shown)
+    await change(field('Network limit'), 'unlimited')
+    await click('Save limit')
+    expect(mounted!.text()).toContain('Lift the network limit?')
+    await cancel()
+    expect(mounted!.text()).toContain(shown)
+    expect(mounted!.text()).not.toContain('11.org')
+    expect(setSettings).not.toHaveBeenCalled()
+  })
+
+  it('names a wrong site before it asks anything', async () => {
+    agents = [{ ...uses('ada', noDefault('shared')), templateNetwork: { mode: 'offline' } }]
+    api.computeCheckNetwork.mockRejectedValue(new Error('Error invoking remote method \'adf:compute:check-network\': DaemonError: "a" is not a site.'))
+    await computeTab()
+    await click('Agents (1)')
+    await click('Network limit for ada')
+    await change(field('Network limit'), 'allowlist')
+    await change(field('Allowed sites'), 'a')
+    await click('Save limit')
+    expect(api.computeCheckNetwork).toHaveBeenCalledExactlyOnceWith({ mode: 'allowlist', domains: ['a'] })
+    expect(textOf(mounted!.find(n => n.props.role === 'alert')[0])).toBe('"a" is not a site.')
+    expect(mounted!.text()).not.toContain('will be able to open')
+    expect(setSettings).not.toHaveBeenCalled()
+  })
+
   it('reviews network and host restoration once in the agent editor', async () => {
     stored.hostAccessEnabled = true
     agents = [limited('host')]
@@ -270,7 +309,7 @@ describe('A setting that moves where agents run commands', () => {
     await change(field('Network limit'), 'unlimited')
     await click('Save limit')
     expect(mounted!.text()).toContain('Lift the network limit?')
-    expect(mounted!.text()).toContain('"ada": from isolated to host')
+    expect(mounted!.text()).toContain('"ada": from the private workspace to the host')
     expect(setSettings).not.toHaveBeenCalled()
     await click('Lift and use the host')
     expect(setSettings).toHaveBeenCalledExactlyOnceWith({ compute: { networkEdit: { agentId: 'ada', rule: { mode: 'unlimited' } } } })
@@ -281,10 +320,10 @@ describe('A setting that moves where agents run commands', () => {
     agents = [limited('shared')]
     const result = write(inherit)
     await settle()
-    expect(mounted!.text()).toContain('from isolated to shared')
+    expect(mounted!.text()).toContain('from the private workspace to the shared container')
     agents = [limited('host')]
     await click('Lift limit')
-    expect(mounted!.text()).toContain('from isolated to host')
+    expect(mounted!.text()).toContain('from the private workspace to the host')
     await click('Cancel')
     expect(await result).toEqual({ ok: false, error: 'You canceled the change.' })
     expect(setSettings).not.toHaveBeenCalled()
@@ -332,7 +371,7 @@ describe('A setting that moves where agents run commands', () => {
     await forgetWeb()
     expect(names()).toEqual(['web', 'lab'])
     expect(mounted!.text()).toContain('Not saved: This would make the host the default of "ada".')
-    expect(mounted!.text()).toContain('"ada": from "web" (docker-web) to host')
+    expect(mounted!.text()).toContain('"ada": from "web" (docker-web) to the host')
     expect(mounted!.text()).not.toContain('"bob"')
   })
 
@@ -341,7 +380,7 @@ describe('A setting that moves where agents run commands', () => {
     agents = [uses('ada', noDefault('id-web', 'host')), uses('bob', noDefault('id-web', other))]
     await forgetWeb()
     expect(names()).toEqual(['web', 'lab'])
-    expect(mounted!.text()).toContain(`"bob": from "web" (docker-web) to ${other}`)
+    expect(mounted!.text()).toContain(`"bob": from "web" (docker-web) to the ${other === 'shared' ? 'shared container' : other}`)
     expect(mounted!.text()).toContain(`Choose another default environment for ${who} first.`)
   })
 
@@ -349,13 +388,11 @@ describe('A setting that moves where agents run commands', () => {
     agents = [uses('ada', noDefault('id-web', 'shared')), uses('eve', { ...noDefault('id-web', 'id-lab'), default_target: 'id-web' })]
     uncheckedAgents = 2
     await forgetWeb()
-    expect(mounted!.text()).toContain('"ada": from "web" (docker-web) to shared')
+    expect(mounted!.text()).toContain('"ada": from "web" (docker-web) to the shared container')
     expect(mounted!.text()).toContain('"eve": from "web" (docker-web) to no target (they would fail)')
     expect(mounted!.text()).toContain('2 agents could not be checked')
     expect(setSettings).not.toHaveBeenCalled()
-    // The page's own dialogs have a Cancel too. This one is mounted last.
-    ;(mounted!.find(n => n.type === 'button' && textOf(n) === 'Cancel').at(-1)!.props.onClick as () => void)()
-    await settle()
+    await cancel()
     expect(mounted!.text()).toContain('Not saved: You canceled the change.')
     expect(names()).toEqual(['web', 'lab'])
     await click('Remove')
@@ -370,7 +407,7 @@ describe('A setting that moves where agents run commands', () => {
     agents = [uses('ada', noDefault('host', 'id-web'))]
     const saved = write({ hostAccessEnabled: true })
     await settle()
-    expect(mounted!.text()).toContain('"ada": from "web" (docker-web) to host')
+    expect(mounted!.text()).toContain('"ada": from "web" (docker-web) to the host')
     expect(stored.hostAccessEnabled).toBe(false)
     await click('Save')
     expect(await saved).toEqual({ ok: true })
@@ -392,7 +429,7 @@ describe('A setting that moves where agents run commands', () => {
     await settle()
     agents = [...agents, uses('eve', noDefault('host', 'id-lab'))]
     await click('Save')
-    expect(mounted!.text()).toContain('"eve": from "lab" (docker-lab) to host')
+    expect(mounted!.text()).toContain('"eve": from "lab" (docker-lab) to the host')
     expect(setSettings).not.toHaveBeenCalled()
     stored.executionTargets = [endpoint('web')]
     await click('Save')
@@ -458,7 +495,7 @@ describe('The agent’s Compute form', () => {
   it('unticking the default asks, names both, and saves only after a yes', async () => {
     await form({ enabled: true, allowed_targets: ['isolated', 'shared'], default_target: 'isolated' })
     await change(checkbox('Private Podman container'), false)
-    expect(textOf(ask())).toContain('"Ada": from isolated to shared')
+    expect(textOf(ask())).toContain('"Ada": from the private workspace to the shared container')
     expect(onChange).not.toHaveBeenCalled()
     await click('Change default')
     expect(onChange.mock.calls[0][0]).toMatchObject({ allowed_targets: ['shared'], default_target: 'shared' })

@@ -1,10 +1,10 @@
 import type { ContentBlock } from '../../shared/types/provider.types'
 import { limitRefusal, type FetchGuardOptions } from '../utils/ssrf-guard'
 import { pinnedFetch } from '../utils/guarded-fetch'
-import { effectiveNetwork, networkLabel, type NetworkRule, type NetworkSetting } from '../../shared/utils/agent-network'
-import { intersectNetwork, matchesDomain, parseNetwork, readNetworkFile } from './network-rules'
+import { effectiveNetwork, networkRefusal, type NetworkRule, type NetworkSetting } from '../../shared/utils/agent-network'
+import { UNREADABLE, intersectNetwork, matchesDomain, parseNetwork, readNetworkFile } from './network-rules'
 
-/** What a network limit takes away, whichever sites it allows. Completes "This agent has a network limit, so it cannot …". */
+/** What a network limit takes away, whichever sites it allows. For networkRefusal. */
 const REFUSED = {
   hostPackages: 'install packages on this computer',
   remoteMcp: 'use MCP servers at a URL, on this computer or in the shared container. Local programs run in its own workspace',
@@ -35,14 +35,14 @@ export type UnloadedLimits = { id: string; text: string | null }[]
 /** What the owner saved for an agent. A broken entry never means no limit. */
 function savedNetwork(value: unknown): NetworkSetting {
   if ((value as { mode?: unknown } | null)?.mode === 'unlimited') return { mode: 'unlimited' }
-  try { return parseNetwork(value) } catch { return { mode: 'offline' } }
+  try { return parseNetwork(value) } catch { return UNREADABLE }
 }
 
 /** The owner's limits in the compute settings, by agent ID. */
 function ownerLimits(compute: unknown): (id: string) => NetworkSetting | undefined {
   const rules = (compute as { networks?: unknown } | null | undefined)?.networks
   if (rules === undefined) return () => undefined
-  if (!rules || typeof rules !== 'object' || Array.isArray(rules)) return () => ({ mode: 'offline' })
+  if (!rules || typeof rules !== 'object' || Array.isArray(rules)) return () => UNREADABLE
   const saved = new Map(Object.entries(rules).map(([id, rule]) => [id, savedNetwork(rule)]))
   return id => saved.get(id)
 }
@@ -117,7 +117,7 @@ export class AgentNetworks {
   /** Why the agent may not do this, or null. */
   refusal(id: string, action: keyof typeof REFUSED): string | null {
     const rule = this.get(id)
-    return rule ? `This agent has a network limit (${networkLabel(rule)}), so it cannot ${REFUSED[action]}. Its owner can change the limit in Settings → Compute → Agents.` : null
+    return rule ? networkRefusal(REFUSED[action], rule) : null
   }
 
   /** Why the agent may not make this change to its own config, or null. */
@@ -175,12 +175,13 @@ export class AgentNetworks {
    * the guard without a limit. An unknown agent reaches nothing. */
   egressGuard(id: string | undefined, open: FetchGuardOptions): FetchGuardOptions {
     const rule: NetworkRule | undefined = id ? this.get(id) : { mode: 'offline' }
-    return rule ? { allowsSite: host => rule.mode === 'allowlist' && matchesDomain(host, rule.domains) } : open
+    return rule ? { siteRefusal: host => rule.mode === 'offline' ? networkRefusal('open web addresses', rule)
+      : matchesDomain(host, rule.domains) ? null : networkRefusal('open this address, only its allowed sites by HTTPS or WSS on port 443', rule) } : open
   }
 
   /** fetch for an address that nothing else checks: plain without a limit. */
   fetchFor(id: string | undefined): typeof fetch {
     const guard = this.egressGuard(id, {})
-    return guard.allowsSite ? pinnedFetch(guard) : fetch
+    return guard.siteRefusal ? pinnedFetch(guard) : fetch
   }
 }

@@ -14,7 +14,7 @@ vi.mock('../../../src/main/services/network-relay', () => ({ ensureNetworkRelay:
 const id = '12345678-1111-4111-b111-123456789abc'
 const image = 'a'.repeat(64)
 const sites = (...domains: string[]) => ({ mode: 'allowlist', domains })
-const offline = { mode: 'offline' }
+const offline = { mode: 'offline' } as const
 let leases: string
 
 beforeEach(async () => {

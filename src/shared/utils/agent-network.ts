@@ -5,22 +5,28 @@
  * files, and never becomes an agent config key or a tool parameter. */
 export const NETWORK_FILE = 'adf/network-policy.json'
 
-/** A limit. No rule at all means no limit. */
-export type NetworkRule = { mode: 'offline' } | { mode: 'allowlist'; domains: string[] }
+/** A limit. No rule at all means no limit. `unreadable`: nobody chose Offline, the saved limit is broken. */
+export type NetworkRule = { mode: 'offline'; unreadable?: true } | { mode: 'allowlist'; domains: string[] }
 /** What the owner set for one agent. It replaces the limit in the agent's file; `unlimited` lifts it. */
 export type NetworkSetting = NetworkRule | { mode: 'unlimited' }
 export type NetworkRules = Record<string, NetworkSetting>
 /** `inherit` removes the setting, so the limit in the agent's file applies again. */
 export type NetworkEdit = NetworkSetting | { mode: 'inherit' }
 
-export const NETWORK_LABELS = { unlimited: 'No limit', allowlist: 'Allowed sites', offline: 'Offline', inherit: 'From template' } as const
+export const NETWORK_LABELS = { unlimited: 'No limit', allowlist: 'Allowed sites', offline: 'Offline', inherit: 'From the agent file' } as const
 
 export function networkLabel(rule?: NetworkEdit): string {
   return NETWORK_LABELS[rule?.mode ?? 'unlimited']
 }
 
-export function describeNetwork(rule?: NetworkEdit): string {
-  return networkLabel(rule) + (rule?.mode === 'allowlist' ? ': ' + rule.domains.join(', ') : '')
+export function describeNetwork(rule?: NetworkEdit, sites = (all: string[]) => all.join(', ')): string {
+  return networkLabel(rule) + (rule?.mode === 'allowlist' ? ': ' + sites(rule.domains)
+    : rule?.mode === 'offline' && rule.unreadable ? ', because the limit could not be read' : '')
+}
+
+/** What an agent is told when its limit refuses something. `what` completes "it cannot". */
+export function networkRefusal(what: string, rule?: NetworkRule): string {
+  return `This agent has a network limit${rule ? ` (${networkLabel(rule)})` : ''}, so it cannot ${what}. Its owner can change the limit in Settings → Compute → Agents.`
 }
 
 /** The first ten and how many more. */
@@ -28,7 +34,7 @@ const someSites = (sites: string[]): string => sites.slice(0, 10).join(', ') + (
 
 /** describeNetwork for a review, a question or a list. A list can have a thousand sites; adf compute network ID shows them all. */
 export function summarizeNetwork(rule?: NetworkEdit): string {
-  return networkLabel(rule) + (rule?.mode === 'allowlist' ? ': ' + someSites(rule.domains) : '')
+  return describeNetwork(rule, someSites)
 }
 
 /** What a limit leaves open. Clients show it where the owner sets one. */

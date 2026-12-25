@@ -20,13 +20,17 @@ import { createHeadlessAgentFromWorkspace, MockLLMProvider } from '../../../src/
 import { LoopManageTool } from '../../../src/main/tools/built-in/loop-manage.tool'
 import { withoutRefusedMedia } from '../../../src/main/runtime/message-media-projection'
 import { ToolRegistry } from '../../../src/main/tools/tool-registry'
+import type { Tool } from '../../../src/main/tools/tool.interface'
+import { FsDeleteTool } from '../../../src/main/tools/built-in/fs-delete.tool'
+import { FsWriteTool } from '../../../src/main/tools/built-in/fs-write.tool'
+import { filesystemHandlers } from '../../../src/main/tools/shell/commands/filesystem'
 import { SysFetchTool } from '../../../src/main/tools/built-in/sys-fetch.tool'
 import { checkFetchTarget } from '../../../src/main/utils/ssrf-guard'
 import { addressCheck } from '../../../src/main/utils/guarded-fetch'
 import { runCompute } from '../../../src/main/cli/compute'
 import { invalidateAdfFileScans } from '../../../src/main/utils/adf-file-scan'
-import { NETWORK_FILE, networkGain } from '../../../src/shared/utils/agent-network'
-import { applyNetworkEdit, enteredNetwork, readNetworkFile } from '../../../src/main/services/network-rules'
+import { NETWORK_FILE, describeNetwork, networkGain } from '../../../src/shared/utils/agent-network'
+import { UNREADABLE, applyNetworkEdit, enteredNetwork, readNetworkFile } from '../../../src/main/services/network-rules'
 import { mergeSettingsValue } from '../../../src/shared/utils/settings-migrations'
 
 const rule = { mode: 'allowlist', domains: ['example.org'] } as const
@@ -74,8 +78,8 @@ describe('AgentNetworks', () => {
   })
 
   it('reads broken settings as Offline', () => {
-    expect(saved('a', { mode: 'allowlist', domains: [] }).get('a')).toEqual({ mode: 'offline' })
-    for (const networks of [null, 'none', []]) expect(new AgentNetworks(() => ({ networks })).get('anyone')).toEqual({ mode: 'offline' })
+    expect(saved('a', { mode: 'allowlist', domains: [] }).get('a')).toEqual(UNREADABLE)
+    for (const networks of [null, 'none', []]) expect(new AgentNetworks(() => ({ networks })).get('anyone')).toEqual(UNREADABLE)
     expect(new AgentNetworks(() => ({})).get('anyone')).toBeUndefined()
   })
 
@@ -86,8 +90,8 @@ describe('AgentNetworks', () => {
     expect(networks.get('a')).toBeUndefined()
     expect(networks.refusal('a', 'remoteMcp')).toBeNull()
     expect(networks.get('b')).toEqual(settings.b)
-    expect(networks.get('c')).toEqual({ mode: 'offline' })
-    expect(networks.peek('a', offline)).toEqual({ active: undefined, inherited: { mode: 'offline' } })
+    expect(networks.get('c')).toEqual(UNREADABLE)
+    expect(networks.peek('a', offline)).toEqual({ active: undefined, inherited: UNREADABLE })
   })
 
   it('names the limit and the owner setting in a refusal, and refuses nothing without one', () => {
@@ -98,11 +102,12 @@ describe('AgentNetworks', () => {
   it('an unknown agent reaches nothing, and one without a limit keeps its own guard', () => {
     const open = { allowLocal: true }
     const nowhere = new AgentNetworks().egressGuard(undefined, open)
-    expect(nowhere.allowsSite?.('example.org')).toBe(false)
+    expect(nowhere.siteRefusal?.('example.org')).toContain('(Offline), so it cannot open web addresses. Its owner can change the limit in Settings → Compute → Agents.')
     expect(nowhere.allowLocal).toBeUndefined()
     expect(new AgentNetworks().egressGuard('a', open)).toBe(open)
     const limited = saved('a', rule).egressGuard('a', open)
-    expect(['example.org', 'other.org'].map(site => limited.allowsSite?.(site))).toEqual([true, false])
+    expect(limited.siteRefusal?.('example.org')).toBeNull()
+    expect(limited.siteRefusal?.('other.org')).toMatch(/\(Allowed sites\), so it cannot open this address, only its allowed sites .*Its owner can change the limit in Settings → Compute → Agents\.$/)
     expect(limited.allowLocal).toBeUndefined()
   })
 
@@ -168,6 +173,31 @@ describe('AgentNetworks', () => {
     workspace.close()
     expect(await list()).toEqual([expect.objectContaining({ id, ownModelSetup: true })])
   })
+})
+
+it('an agent cannot change the file with its limit, and its owner is not asked', async () => {
+  const { workspace } = parent()
+  try {
+    writeNetworkFile(workspace.getDatabase(), UNREADABLE)
+    expect(workspace.readFile(NETWORK_FILE)).toBe(offline)
+    const calls: [Tool, object][] = [
+      [new FsWriteTool(), { mode: 'write', path: NETWORK_FILE, content: '{}' }], [new FsWriteTool(), { mode: 'write', path: './' + NETWORK_FILE, content: '{}' }],
+      [new FsDeleteTool(), { path: NETWORK_FILE }],
+    ]
+    for (const [tool, input] of calls) {
+      const result = await tool.execute(input, workspace)
+      expect(result).toMatchObject({ isError: true, content: 'Only the owner can change the network limit, in Settings → Compute → Agents.' })
+      expect(result.protection).toBeUndefined()
+    }
+    const onProtectionBlocked = vi.fn()
+    for (const line of [['mv', NETWORK_FILE, 'x'], ['mv', 'mind.md', NETWORK_FILE], ['chmod', '-p', NETWORK_FILE]]) {
+      const command = filesystemHandlers.find(c => c.name === line[0])!
+      const result = await command.execute({ args: line.slice(1), flags: {}, workspace, gate: { onProtectionBlocked } } as never)
+      expect(result.stderr).toContain('Only the owner can change the network limit')
+    }
+    expect(onProtectionBlocked).not.toHaveBeenCalled()
+    expect(workspace.readFile(NETWORK_FILE)).toBe(offline)
+  } finally { workspace.close() }
 })
 
 describe('a child agent', () => {
@@ -346,7 +376,7 @@ describe('the model of an agent with a limit', () => {
     const messages = [{ role: 'user' as const, content: [block('https://other.org/v'), block('data:video/mp4;base64,AAAA')] }]
     const refusal = (networks: AgentNetworks) => (block: ContentBlock) => networks.mediaRefusal('a', block)
     expect(withoutRefusedMedia(messages, refusal(saved('a', rule)))).toEqual([{ role: 'user', content: [
-      { type: 'text', text: expect.stringContaining('network limit does not allow this address') }, block('data:video/mp4;base64,AAAA')] }])
+      { type: 'text', text: expect.stringContaining('it cannot open this address') }, block('data:video/mp4;base64,AAAA')] }])
     expect(withoutRefusedMedia(messages, refusal(new AgentNetworks()))).toBe(messages)
     const networks = saved('a', rule)
     const image = { url: 'data:image/png;base64,AA+/ =\n' }
@@ -409,7 +439,8 @@ describe('Owner network limits', () => {
       expect(() => enteredNetwork({ mode: 'allowlist', domains: [host] })).toThrow(/is not a site/)
     }
     expect(readNetworkFile(null)).toBeUndefined()
-    expect(readNetworkFile('{')).toEqual({ mode: 'offline' })
+    expect(describeNetwork(readNetworkFile('{'))).toBe('Offline, because the limit could not be read')
+    expect(describeNetwork(readNetworkFile(offline))).toBe('Offline')
   })
 
   it('the owner lifts, clears and replaces one agent’s limit; a broken list is never overwritten', () => {
@@ -448,7 +479,7 @@ describe('Owner network limits', () => {
   })
 
   it('blocks every non-approved origin and rechecks resolved addresses even with local fetch grants', async () => {
-    const opts = { allowsSite: (host: string) => host === 'example.org', allowLocal: true, allowLinkLocal: true }
+    const opts = { ...saved('a', rule).egressGuard('a', {}), allowLocal: true, allowLinkLocal: true }
     for (const url of ['http://example.org', 'https://example.org:444/', 'https://a.example.org', 'https://user@example.org', 'https://example.org.evil.org']) {
       expect(await checkFetchTarget(url, opts)).toMatch(/network limit/)
     }
@@ -456,7 +487,7 @@ describe('Owner network limits', () => {
     for (const ip of ['::1', '127.0.0.1', '192.168.0.2', '169.254.169.254', '::ffff:10.0.0.1']) expect(await check(ip)).toBeTruthy()
     expect(await check('8.8.8.8')).toBeNull()
     const result = await new SysFetchTool(saved(config.id, { mode: 'offline' })).execute({ url: 'https://example.org' }, { getAgentConfig: () => config } as AdfWorkspace)
-    expect(result).toMatchObject({ isError: true, content: expect.stringMatching(/network limit/) })
+    expect(result).toMatchObject({ isError: true, content: expect.stringMatching(/\(Offline\), so it cannot open web addresses\. Its owner can change/) })
   })
 
   it('saves a single agent through the CLI without clobbering peers, and uses template files for defaults', async () => {

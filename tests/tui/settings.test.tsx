@@ -141,7 +141,7 @@ describe('Inspect › Settings against the mock daemon', () => {
     })
     const row = { id: 'host', on: true } as never
     await actOnSetting(store.actions, AGENT_1_ID, row, config() as never)
-    expect(messages[0]).toContain('agent-1: from host to shared')
+    expect(messages[0]).toContain('agent-1: from the host to the shared container')
     expect(inspect.configPuts).toHaveLength(0)
     await actOnSetting(store.actions, AGENT_1_ID, row, config() as never)
     stop()

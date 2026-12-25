@@ -20,7 +20,7 @@ export interface ProviderSaveFailure {
 /** The daemon's (or main's) sentence, without Electron's "Error invoking remote method" wrapper. */
 export function saveErrorMessage(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err)
-  return raw.replace(/^Error invoking remote method '[^']*':\s*/, '').replace(/^Error:\s*/, '') || 'The settings could not be saved.'
+  return raw.replace(/^Error invoking remote method '[^']*':\s*/, '').replace(/^(Daemon)?Error:\s*/, '') || 'The settings could not be saved.'
 }
 
 /** Where a refused save shows; null when the providers part did not change (the failure is about something else). */

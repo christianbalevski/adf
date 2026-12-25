@@ -399,7 +399,7 @@ export class WsConnectionManager {
       const socket = new WebSocket(target.href, {
         lookup: guardedLookup(addressCheck(target, pinnedTo, 'connect')),
         followRedirects: false,
-        ...(pinnedTo.allowsSite && { agent: new HttpsAgent(), servername: target.hostname, rejectUnauthorized: true }),
+        ...(pinnedTo.siteRefusal && { agent: new HttpsAgent(), servername: target.hostname, rejectUnauthorized: true }),
       } as WebSocket.ClientOptions)
       const conn: ManagedConnection = {
         id: connectionId,

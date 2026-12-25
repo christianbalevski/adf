@@ -336,7 +336,7 @@ describe('ws_connect: the socket uses the addresses the guard checked', () => {
       expect(connect).not.toHaveBeenCalled()
       const result = await tool.execute({ url: 'wss://api.events.example.org/feed' }, workspace)
       expect(result.isError).toBe(true)
-      expect(result.content).toMatch(/public addresses only/)
+      expect(result.content).toMatch(/not public/)
       expect(connect).toHaveBeenCalledTimes(1)
     } finally {
       mgr.unregisterAgent('agent-1.adf')

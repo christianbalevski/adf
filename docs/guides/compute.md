@@ -183,9 +183,9 @@ An agent has **No limit**, **Allowed sites** or **Offline**. In Studio, open **S
 
 The terminal app takes the same commands as `/compute network`. Without `--yes` a command only says what the agent will be able to do.
 
-**Which limit applies.** A template puts its limit into each new agent's file (`adf/network-policy.json`). A later change of the template does not reach existing agents. A limit that you set for one agent replaces the one in its file, also a stricter or a broken one. **No limit** (`unlimited`) lifts it, and **From template** (`inherit`) goes back to it. Only the owner can do this: the agent cannot change the file or the setting. A file or setting that cannot be read counts as Offline.
+**Which limit applies.** A template puts its limit into each new agent's file (`adf/network-policy.json`). A later change of the template does not reach existing agents. A limit that you set for one agent replaces the one in its file, also a stricter or a broken one. **No limit** (`unlimited`) lifts it, and **From the agent file** (`inherit`) goes back to it. Only the owner can do this: a change that the agent tries is refused without asking you. A limit that cannot be read counts as Offline, and Studio says so.
 
-- An agent made with `sys_create_adf` keeps a copy of its parent's limit at that time, narrowed by its template's. Later changes of the parent do not reach it. Studio shows such a copy as **From template** too.
+- An agent made with `sys_create_adf` keeps a copy of its parent's limit at that time, narrowed by its template's. Later changes of the parent do not reach it.
 - A clone or a child gets the limit in force, narrowed by the one that you saved since the last restart. Which tables you select for a clone does not matter.
 - On another computer, only the limit in the file applies, and the owner there can lift it. A limit that you set for one agent is saved in this runtime's settings and does not travel with an exported file. Versions of ADF from before network limits ignore both; there, a container or VM made under a limit stays without network, and the disks remain.
 

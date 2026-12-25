@@ -3,6 +3,7 @@
 //
 //   POST /compute/containers/:name/rebuild         COMPUTE_REBUILD_CONTAINER
 //   POST /compute/execution-targets/test           COMPUTE_TEST_EXECUTION_TARGET (body: the target)
+//   POST /compute/network/check                    COMPUTE_CHECK_NETWORK (body: a network limit)
 //   GET  /compute/browser-info?agentName=&agentId= COMPUTE_BROWSER_INFO
 //
 // They call the daemon's compute service (PodmanService), as Studio's
@@ -12,6 +13,7 @@
 import type { FastifyInstance } from 'fastify'
 import { getComputeBrowserInfo, type BrowserInfoPodman } from '../../services/compute-browser-info'
 import { ExternalExecutionService } from '../../services/external-execution.service'
+import { enteredNetwork } from '../../services/network-rules'
 import { gapDeps } from './gap-deps'
 import type { DaemonRouteContext } from './index'
 import { badRequest, stringParam, unavailable } from './route-helpers'
@@ -41,6 +43,11 @@ export function registerComputeAdminRoutes(server: FastifyInstance, ctx: DaemonR
   server.post<{ Body: unknown }>('/compute/execution-targets/test', async (request) => {
     external ??= gapDeps(ctx).externalExecution ?? (new ExternalExecutionService() as unknown as { probe(target: unknown): Promise<unknown> })
     return external.probe(request.body)
+  })
+
+  // Clients check a limit before they ask the owner to confirm it.
+  server.post<{ Body: unknown }>('/compute/network/check', async (request, reply) => {
+    try { return enteredNetwork(request.body) } catch (err) { return badRequest(reply, (err as Error).message) }
   })
 
   server.get<{ Querystring: { agentName?: string; agentId?: string } }>('/compute/browser-info', async (request, reply) => {

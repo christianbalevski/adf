@@ -162,6 +162,13 @@ it.each(['PUT', 'PATCH'] as const)('a %s of the compute settings stops, in every
 })
 
 describe('Studio and terminal inventory', () => {
+  it('checks a network limit without saving it', async () => {
+    const server = setup()
+    const check = async (payload: object) => (await server.inject({ method: 'POST', url: '/compute/network/check', payload })).json()
+    expect(await check({ mode: 'allowlist', domains: ['B.org', 'a.org'] })).toEqual({ mode: 'allowlist', domains: ['a.org', 'b.org'] })
+    expect(await check({ mode: 'allowlist', domains: ['*.github.io'] })).toMatchObject({ error: expect.stringContaining('sites of many owners') })
+  })
+
   it('keeps the legacy response, serves policy on request and forwards the inspector tab', async () => {
     const getContainerDetail = vi.fn(async () => ({ processes: 'pid 1' }))
     const server = setup({ computeService: { ...fakeCompute(), getContainerDetail } })

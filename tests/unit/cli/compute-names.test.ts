@@ -37,7 +37,7 @@ describe('a working directory by its full name', () => {
     expect(state.config.compute?.default_target).toBe('id-box#logs:/var/log')
     await expect(run('agent', 'a1', 'default=logs')).rejects.toThrow('Unknown target logs')
     await expect(run('workdir', 'a1', 'remove', 'log')).rejects.toThrow('Registered: docker-box--logs')
-    await expect(run('workdir', 'a1', 'remove', 'docker-box--logs')).rejects.toThrow('researcher: from box / logs (docker-box--logs) to shared')
+    await expect(run('workdir', 'a1', 'remove', 'docker-box--logs')).rejects.toThrow('researcher: from box / logs (docker-box--logs) to the shared container')
     await run('workdir', 'a1', 'remove', 'docker-box--logs', '--yes')
     expect(state.config.compute?.allowed_targets).toEqual(['shared', 'id-box'])
   })

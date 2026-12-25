@@ -155,9 +155,11 @@ export function hostRefusal(changes: DefaultChange[], chosen: string | undefined
   return 'This would make ' + places.join(' or ') + ' the default of ' + toHost.map(c => name(c.name)).join(', ') + '.'
 }
 
+const BUILT_IN: Record<string, string> = { isolated: 'the private workspace', shared: 'the shared container', host: 'the host' }
+
 /** The owner's name first, then the one agents use. */
 const ownerName = (place: Pick<DefaultPlace, 'name' | 'alias'>, name: (text: string) => string) =>
-  place.name === undefined ? place.alias : name(place.name) + ' (' + place.alias + ')'
+  place.name === undefined ? BUILT_IN[place.alias] ?? place.alias : name(place.name) + ' (' + place.alias + ')'
 
 /** The names of the targets that a new list leaves out. */
 export function removedTargets(stored: PlaceSettings, patch: PlaceSettings, name: (text: string) => string): string[] {
