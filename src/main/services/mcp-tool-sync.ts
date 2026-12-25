@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util'
 import type { AgentConfig, McpServerConfig, McpToolInfo, ToolDeclaration } from '../../shared/types/adf-v02.types'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
 import { mcpToolServer, pinServerConfigToRegistration } from '../../shared/utils/mcp-config'
-import { McpTool } from '../tools/mcp-tool'
+import { McpTool, mcpToolName } from '../tools/mcp-tool'
 import type { ToolRegistry } from '../tools/tool-registry'
 import type { McpClientManager } from './mcp-client-manager'
 
@@ -171,9 +171,7 @@ export function resyncServerTools(opts: {
   const config = opts.getFreshConfig()
   const serverCfg = config.mcp?.servers?.find((server) => server.name === opts.serverName)
   if (!serverCfg) {
-    for (const toolInfo of opts.tools) {
-      opts.registry.register(new McpTool(opts.serverName, toolInfo, opts.manager))
-    }
+    registerMcpTools(opts.serverName, opts.tools, opts.registry, opts.manager)
     return
   }
   if (syncDiscoveredMcpTools(config, serverCfg, opts.tools, opts.registry, opts.manager)) {
@@ -184,27 +182,21 @@ export function resyncServerTools(opts: {
   opts.fanOut(config)
 }
 
-/**
- * Register the tools a server's entry already lists, for a server that has
- * not started. Only when a discovery of the same tools would change nothing:
- * false, with nothing registered, when there is no list or a tool still needs
- * its declaration (new, changed, removed).
- */
-export function registerCachedMcpTools(
-  config: AgentConfig,
-  serverCfg: McpServerConfig,
-  registry: ToolRegistry,
-  manager: McpClientManager
-): boolean {
-  const cached = serverCfg.available_tools
-  if (!cached?.length) return false
-  const found: McpTool[] = []
-  const probe = { register: (tool: McpTool) => { found.push(tool) } } as unknown as ToolRegistry
-  if (syncDiscoveredMcpTools({ ...config, tools: [...config.tools] }, { ...serverCfg }, cached, probe, manager)) return false
-  for (const tool of found) registry.register(tool)
-  return true
+export function registerMcpTools(serverName: string, tools: McpToolInfo[], registry: ToolRegistry, manager: McpClientManager): void {
+  for (const tool of tools) registry.register(new McpTool(serverName, tool, manager))
 }
 
+/**
+ * Whether a server's stored tools can be offered before it has started: there
+ * are some, and a discovery of the same ones would change nothing (no new,
+ * changed or removed tool is waiting for its declaration).
+ */
+export function storedMcpToolsAreCurrent(config: AgentConfig, serverCfg: McpServerConfig): boolean {
+  const stored = serverCfg.available_tools
+  return !!stored?.length && !applyDiscoveredTools({ ...config, tools: [...config.tools] }, { ...serverCfg }, stored)
+}
+
+/** Store and declare the tools a server reported, and register them. Whether `config` changed. */
 export function syncDiscoveredMcpTools(
   config: AgentConfig,
   serverCfg: McpServerConfig,
@@ -212,6 +204,13 @@ export function syncDiscoveredMcpTools(
   registry: ToolRegistry,
   manager: McpClientManager
 ): boolean {
+  const changed = applyDiscoveredTools(config, serverCfg, tools)
+  registerMcpTools(serverCfg.name, serverCfg.available_tools ?? tools, registry, manager)
+  return changed
+}
+
+/** Bring the stored list and the declarations in line with `tools`. Whether that changed anything. */
+function applyDiscoveredTools(config: AgentConfig, serverCfg: McpServerConfig, tools: McpToolInfo[]): boolean {
   const restrictNew = config.mcp?.new_tools_restricted !== false
   const servers = [serverCfg, ...(config.mcp?.servers ?? [])]
   const discoveredNames = new Set<string>()
@@ -225,18 +224,16 @@ export function syncDiscoveredMcpTools(
   // Equal lists can still differ in key order: keep the one the model has
   // already been sent, so its prompt cache holds.
   if (configChanged) serverCfg.available_tools = tools
-  else tools = serverCfg.available_tools ?? tools
 
   for (const toolInfo of tools) {
-    const mcpTool = new McpTool(serverCfg.name, toolInfo, manager)
-    registry.register(mcpTool)
-    discoveredNames.add(mcpTool.name)
+    const name = mcpToolName(serverCfg.name, toolInfo.name)
+    discoveredNames.add(name)
 
     const hash = hashMcpToolInfo(toolInfo)
-    const existingIndex = indices.get(mcpTool.name) ?? -1
+    const existingIndex = indices.get(name) ?? -1
     const existing = existingIndex >= 0 ? config.tools[existingIndex] : undefined
     const result = markToolDeclarationForDiscoveredTool(existing, hash, restrictNew)
-    result.declaration.name = mcpTool.name
+    result.declaration.name = name
 
     if (existingIndex >= 0) {
       if (result.changed) {
@@ -244,7 +241,7 @@ export function syncDiscoveredMcpTools(
         configChanged = true
       }
     } else {
-      indices.set(mcpTool.name, config.tools.length)
+      indices.set(name, config.tools.length)
       config.tools.push(result.declaration)
       configChanged = true
     }

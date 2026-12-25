@@ -53,7 +53,7 @@ import { prepareAgentMcpContainer, ComputeUnavailableError } from '../services/m
 import { containerLinkedFileReader, hostLinkedFileReader } from '../services/mcp-linked-files'
 import { computeRoutingSettings, shouldContainerize, shouldIsolate, isServerForceShared, hostDenialReason, needsHostApproval, type ComputeSettings } from '../services/container-routing'
 import { resolveContainerCommand } from '../services/container-command-resolver'
-import { syncDiscoveredMcpTools, registerCachedMcpTools, resyncServerTools, planMcpReconcile, isRoutableMcpServer, mcpConnectionHash, MCP_TOOLS_READ_WITH_META_KEY } from '../services/mcp-tool-sync'
+import { syncDiscoveredMcpTools, registerMcpTools, storedMcpToolsAreCurrent, resyncServerTools, planMcpReconcile, isRoutableMcpServer, mcpConnectionHash, MCP_TOOLS_READ_WITH_META_KEY } from '../services/mcp-tool-sync'
 import { McpTool } from '../tools/mcp-tool'
 import type { McpServerRegistration } from '../../shared/types/ipc.types'
 import { approvedExactly } from '../../shared/utils/mcp-host-approval'
@@ -1293,7 +1293,8 @@ export class AgentRuntimeBuilder {
           if (readWith[server.name] !== mcpConnectionHash(server, registration)) return false
           const pinned = structuredClone(registration ? pinServerConfigToRegistration(server, registration, shouldIsolate(config, network)) : server)
           if (pinned.transport !== 'stdio' || placeServer(pinned, registration, config).willContainerize) return false
-          if (!registerCachedMcpTools(config, server, registry, manager)) return false
+          if (!storedMcpToolsAreCurrent(config, server)) return false
+          registerMcpTools(server.name, server.available_tools!, registry, manager)
           manager.holdUntilCalled(pinned, server.available_tools!, () => start(server, 'First call', true))
           return true
         } catch {
