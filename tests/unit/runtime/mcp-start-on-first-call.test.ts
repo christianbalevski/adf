@@ -17,7 +17,7 @@ import { createHeadlessAgent, MockLLMProvider } from '../../../src/main/runtime/
 import { mcpConnectorFor } from '../../../src/main/runtime/mcp-connectors'
 import { AgentNetworks } from '../../../src/main/services/agent-network'
 import { PodmanStdioTransport } from '../../../src/main/services/podman-stdio-transport'
-import type { McpConnectOptions } from '../../../src/main/services/mcp-client-manager'
+import { McpClientManager, type McpConnectOptions } from '../../../src/main/services/mcp-client-manager'
 import type { AgentConfig, McpServerConfig } from '../../../src/shared/types/adf-v02.types'
 
 // Each case starts and stops real processes.
@@ -288,7 +288,7 @@ describe('a local server whose tools are known', () => {
     expect(file.starts()).toEqual(['one'])
   })
 
-  it.each(['the call', 'the restart'])('a first call together with the owner\'s restart starts one process, %s first', async (first) => {
+  it.each(['the call', 'the restart'])('a first call together with the owner\'s restart, %s first: the restart\'s process answers', async (first) => {
     const file = await agentFile(['one'])
     await file.known()
     file.behave({ delayMs: 300 })
@@ -304,10 +304,26 @@ describe('a local server whose tools are known', () => {
     else { restarted = restart(); call = env.call() }
     expect(await restarted).toMatchObject({ toolsDiscovered: 2, location: 'host' })
     expect(await call).toMatchObject({ content: 'one', isError: false })
-    expect(file.starts()).toEqual(['one'])
-    // Connected, a restart is a new process.
-    expect(await restart()).toMatchObject({ toolsDiscovered: 2 })
-    expect(file.starts()).toEqual(['one', 'one'])
+    expect(file.starts()).toEqual(first === 'the call' ? ['one', 'one'] : ['one'])
+    // A call right after a restart was asked for waits for it as well.
+    const again = restart()
+    expect(await env.call()).toMatchObject({ content: 'one', isError: false })
+    expect(await again).toMatchObject({ toolsDiscovered: 2 })
+    expect(file.starts()).toHaveLength(first === 'the call' ? 3 : 2)
+  })
+
+  it('of two restarts at once one server is left, and it answers', async () => {
+    const file = await agentFile(['one'])
+    await file.known()
+    file.behave({ delayMs: 300 })
+    const env = await file.load()
+    const call = env.call()
+    await waitFor(() => file.starts().length === 1)
+    const [earlier, later] = await Promise.all([1, 2].map(() => mcpConnectorFor(env.manager)!('one')))
+    expect(earlier).toMatchObject({ error: 'Another start of "one" replaced this one.' })
+    expect(later).toMatchObject({ toolsDiscovered: 2 })
+    expect(await call).toMatchObject({ content: 'one', isError: false })
+    expect(env.state()).toMatchObject({ status: 'connected' })
   })
 
   it('a restart does not wait for the retries of a first start that failed', async () => {
@@ -473,7 +489,35 @@ describe('every start uses what is set at that moment', () => {
       const said = await mcpConnectorFor(env.manager)!('one').then(outcome => outcome.error ?? '', (err: Error) => err.message)
       return { env, said }
     } },
+    'a restart during a start': { asked: true, start: async (setup, change) => {
+      const env = await setup.file.load(setup.settings, { networks: setup.networks, podmanService: noPodman })
+      setup.file.behave({ delayMs: 1000 })
+      const call = env.call()
+      await waitFor(() => setup.file.starts().length === 1)
+      change(env)
+      setup.file.behave({})
+      const said = await mcpConnectorFor(env.manager)!('one').then(outcome => outcome.error ?? '', (err: Error) => err.message)
+      // The call that waited gets what came of the restart.
+      expect(await call).toMatchObject(said ? { isError: true } : { isError: false, content: setup.file.starts().at(-1) })
+      return { env, said }
+    } },
   }
+
+  it.each(['the server deleted in Settings', 'its command edited', 'the server moved to the container'])('with %s between preparing and starting it', async (change) => {
+    const file = await agentFile(['one'], { source: undefined })
+    const settings: Settings = { compute: { hostAccessEnabled: true, hostApproved: ['one'] }, mcpServers: [registration(file, 'old')] }
+    const { apply, label, reason } = CHANGES[change]
+    const connect = McpClientManager.prototype.connect
+    const spy = vi.spyOn(McpClientManager.prototype, 'connect').mockImplementationOnce(function (this: McpClientManager, ...args) {
+      apply({ settings, networks: new AgentNetworks(), file, id: '' })
+      return connect.apply(this, args)
+    })
+    cleanups.push(() => spy.mockRestore())
+    const env = await file.load(settings, { podmanService: noPodman })
+    await env.manager.settled('one')
+    expect(file.starts()).toEqual(label ? [label] : [])
+    if (!label) expect(env.state()).toMatchObject({ status: 'error', error: expect.stringMatching(reason!) })
+  })
 
   it.each(Object.keys(CAUSES).flatMap(cause => Object.keys(CHANGES).map(change => [cause, change] as const)))('%s, with %s', async (cause, change) => {
     const file = await agentFile(['one'], { source: undefined })

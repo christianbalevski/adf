@@ -262,18 +262,17 @@ describe('a host approval covers the command', () => {
     let release!: () => void
     const gate = new Promise<void>(resolve => { release = resolve })
     let preparing = false
+    let compute!: Compute
     const starting = startAgent({
       entry: custom('late', { pypi_package: 'files', source: 'uvx:files' }),
-      compute: approved,
+      compute: (entry, agentId) => (compute = approved(entry, agentId)),
       options: () => ({ uvManager: { ensureUv: async () => { preparing = true; await gate; return process.execPath } } }),
     })
-    // The settings object is the one the builder reads: startAgent hands it out only once the start is over.
-    const get = vi.spyOn(AgentRuntimeBuilder.prototype as unknown as { getComputeRoutingSettings(): Compute }, 'getComputeRoutingSettings')
     await waitFor(() => preparing)
-    get.mockReturnValue({ hostAccessEnabled: true, hostApproved: [] })
+    compute.hostApproved = []
+    delete compute.hostApprovedCommands
     release()
     const agent = await starting
-    get.mockRestore()
     expect(agent.state()?.error).toContain('not host-approved')
     expect(agent.starts()).toEqual([])
   })

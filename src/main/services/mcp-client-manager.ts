@@ -88,6 +88,8 @@ export interface McpConnectOptions {
    * nothing starts, and the reason is the server's error.
    */
   hostStartProblem?: () => string | null
+  /** Throws when the setup changed since config and options were made of it: that attempt fails, and the next one uses the new. */
+  checkCurrent?: () => void
   /** The server runs on the host by its own approval: a revoke stops it (stopRevokedServers). */
   byApproval?: boolean
   /** Host servers: makes the working folder of each start. Default: the agent's scratch folder. */
@@ -126,13 +128,18 @@ interface McpManagedServer {
   stableTimer?: ReturnType<typeof setTimeout>
   /** Ends the pending handshake or discovery, and waits for its transport to close. */
   cancelAttempt?: () => Promise<void>
-  /** The first attempt of a start for a call, while it runs: whether it connected. */
-  callStart?: Promise<boolean>
   disconnecting?: boolean
   /** Whether the server should auto-restart on unexpected disconnection */
   autoRestart: boolean
   /** Preserved connect options for auto-restart with external transport. */
   connectOptions?: McpConnectOptions
+}
+
+/** The steps of a server's start that still run, and what ends the wait for them. */
+interface StartInProgress {
+  steps: number
+  settled: Promise<void>
+  settle: () => void
 }
 
 export interface McpClientManagerEvents {
@@ -165,8 +172,8 @@ export class McpClientManager extends EventEmitter {
   private scratchDir: string | undefined
   /** Server name → why it is not on the host, though it asks for it. */
   private hostDenials = new Map<string, string>()
-  /** Server name → its start in progress, from the first step to the last retry (see settled). */
-  private starting = new Map<string, Promise<void>>()
+  /** Server name → its start in progress, from the first step until it is connected or the last retry ended (see settled). */
+  private starting = new Map<string, StartInProgress>()
 
   constructor(
     scratchDir?: string,
@@ -258,16 +265,30 @@ export class McpClientManager extends EventEmitter {
 
   /** `work` starts the server, or is a part of that: settled() waits for it too. Returns `work`. */
   trackStart<T>(serverName: string, work: Promise<T>): Promise<T> {
-    const all = Promise.allSettled([this.starting.get(serverName), work]).then(() => {
-      if (this.starting.get(serverName) === all) this.starting.delete(serverName)
-    })
-    this.starting.set(serverName, all)
+    const start = this.starting.get(serverName) ?? this.beginStart(serverName)
+    start.steps++
+    const ended = (): void => { if (--start.steps === 0) start.settle() }
+    work.then(ended, ended)
     return work
   }
 
-  /** Resolves once no start of the server is in progress: it is connected, or its retries are used up. */
+  private beginStart(serverName: string): StartInProgress {
+    let resolve!: () => void
+    const start: StartInProgress = {
+      steps: 0,
+      settled: new Promise<void>((done) => { resolve = done }),
+      settle: () => {
+        if (this.starting.get(serverName) === start) this.starting.delete(serverName)
+        resolve()
+      },
+    }
+    this.starting.set(serverName, start)
+    return start
+  }
+
+  /** Resolves once the server is connected, or no start of it is in progress. */
   async settled(serverName: string): Promise<void> {
-    while (this.starting.has(serverName)) await this.starting.get(serverName)
+    while (this.starting.has(serverName)) await this.starting.get(serverName)!.settled
   }
 
   /** Attempts until the server is connected, no longer wanted or allowed, or `retries` are used up. */
@@ -379,6 +400,7 @@ export class McpClientManager extends EventEmitter {
       managed.status = 'connecting'
       this.emitStatusChange(managed)
       if (isStale()) return null
+      managed.connectOptions?.checkCurrent?.()
 
       if (managed.connectOptions?.externalTransport) {
         // Use pre-built transport (e.g. PodmanStdioTransport for container execution)
@@ -504,6 +526,7 @@ export class McpClientManager extends EventEmitter {
         managed.stableTimer.unref?.()
       }
       this.safeEmit('tools-discovered', managed.config.name, tools)
+      this.starting.get(managed.config.name)?.settle()
 
       // Listen for unexpected disconnection
       client.onclose = () => {
@@ -701,14 +724,6 @@ export class McpClientManager extends EventEmitter {
   }
 
   /**
-   * Whether the start that a call has just begun connects the server: its
-   * process is as new as a restart's. Undefined without such a start.
-   */
-  startForCallInProgress(serverName: string): Promise<boolean> | undefined {
-    return this.servers.get(serverName)?.callStart
-  }
-
-  /**
    * Wait for the start in progress, or start a server that is held or was
    * given up, up to the call's timeout or its interrupt. Neither stops the
    * start: other calls may wait for it. Returns why the call cannot run, or null.
@@ -717,14 +732,12 @@ export class McpClientManager extends EventEmitter {
     const interrupted = `MCP tool call failed: interrupted before "${name}" had started`
     if (signal?.aborted) return interrupted
     const before = this.servers.get(name)
-    if (!before || !this.startsOnCall(name)) return null
+    if (!before || !(this.starting.has(name) || this.startsOnCall(name))) return null
     const timeoutMs = before.config.tool_call_timeout_ms ?? TOOL_CALL_TIMEOUT_MS
     if (!this.starting.has(name)) {
       // One attempt for a server that was given up: its restarts are used up.
       const retries = this.awaitsFirstCall(name) ? CONNECT_RETRIES : []
-      const first = this.startAgain(before)
-      before.callStart = first.then(Boolean, () => false).finally(() => { before.callStart = undefined })
-      void this.trackStart(name, this.connectWithRetries(before, first, retries))
+      void this.trackStart(name, this.connectWithRetries(before, this.startAgain(before), retries))
     }
     let onAbort!: () => void
     const aborted = new Promise<void>((resolve) => { onAbort = resolve })
@@ -883,16 +896,36 @@ export class McpClientManager extends EventEmitter {
   async disconnect(serverName: string): Promise<void> {
     const managed = this.servers.get(serverName)
     if (managed) {
-      managed.disconnecting = true
-      managed.autoRestart = false
-      this.stopHealthCheck(managed)
-      await this.closeConnection(managed)
+      await this.stop(managed)
       if (this.servers.get(serverName) !== managed) return
       managed.status = 'stopped'
       this.emitStatusChange(managed)
       this.addLog(managed, 'system', 'Disconnected')
       this.servers.delete(serverName)
     }
+  }
+
+  private stop(managed: McpManagedServer): Promise<void> {
+    managed.disconnecting = true
+    managed.autoRestart = false
+    this.stopHealthCheck(managed)
+    return this.closeConnection(managed)
+  }
+
+  /**
+   * End what runs or starts under this name, for a restart. Its tools stay
+   * known, so that a call waits for the start that follows (trackStart).
+   */
+  async endForRestart(serverName: string): Promise<void> {
+    const old = this.servers.get(serverName)
+    if (!old) return
+    const ended = this.stop(old)
+    const { config, tools, logs } = old
+    // A disconnect meanwhile waits for the old process too.
+    const next: McpManagedServer = { config, client: null, transport: null, status: 'stopped', tools, logs, restartCount: 0, autoRestart: false, cancelAttempt: () => ended }
+    this.servers.set(serverName, next)
+    if (old.status !== 'stopped') this.emitStatusChange(next)
+    await ended
   }
 
   /**
