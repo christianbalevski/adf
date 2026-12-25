@@ -6,6 +6,7 @@ import { mcpToolServer, pinServerConfigToRegistration } from '../../shared/utils
 import { McpTool, mcpToolName } from '../tools/mcp-tool'
 import type { ToolRegistry } from '../tools/tool-registry'
 import type { McpClientManager } from './mcp-client-manager'
+import { installedMcpVersion, type McpInstalls } from './mcp-spawn-utils'
 
 function stableStringify(value: unknown): string {
   if (value === null || typeof value !== 'object') return JSON.stringify(value)
@@ -22,9 +23,14 @@ function stableStringify(value: unknown): string {
  */
 const NOT_CONNECTION_FIELDS = ['available_tools', 'env_schema', 'env_keys', 'restricted'] as const
 
-/** What a connect uses from `entry`: pinned to the Settings registration when there is one. */
+/** `entry` as a connect uses it: pinned to the Settings registration when there is one. */
+function connectedEntry(entry: McpServerConfig, registration: McpServerRegistration | undefined): McpServerConfig {
+  return registration ? pinServerConfigToRegistration(entry, registration) : entry
+}
+
+/** What a connect uses from `entry`, comparable. */
 function connectionView(entry: McpServerConfig, registration: McpServerRegistration | undefined): Record<string, unknown> {
-  const used = { ...(registration ? pinServerConfigToRegistration(entry, registration) : entry) } as Record<string, unknown>
+  const used = { ...connectedEntry(entry, registration) } as Record<string, unknown>
   for (const field of NOT_CONNECTION_FIELDS) delete used[field]
   for (const key of Object.keys(used)) if (used[key] === undefined) delete used[key]
   return used
@@ -37,9 +43,14 @@ function connectionView(entry: McpServerConfig, registration: McpServerRegistrat
  */
 export const MCP_TOOLS_READ_WITH_META_KEY = 'mcp_tools_read_with'
 
-/** One hash of what a connect uses from `entry`. */
-export function mcpConnectionHash(entry: McpServerConfig, registration: McpServerRegistration | undefined): string {
-  return createHash('sha256').update(stableStringify(connectionView(entry, registration))).digest('hex')
+/**
+ * One hash of what a connect uses from `entry`, and of the version of its
+ * installed package: an update can bring other tools.
+ */
+export function mcpConnectionHash(entry: McpServerConfig, registration: McpServerRegistration | undefined, installs: McpInstalls): string {
+  const used = connectionView(entry, registration)
+  const version = installedMcpVersion(connectedEntry(entry, registration), installs) ?? null
+  return createHash('sha256').update(stableStringify({ used, version })).digest('hex')
 }
 
 /** The one skip rule: a host can route a server registered in Settings or one with a `source`. */

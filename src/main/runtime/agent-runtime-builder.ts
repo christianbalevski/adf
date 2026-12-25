@@ -753,6 +753,7 @@ export class AgentRuntimeBuilder {
     // every attempt (also a failed one, so a broken entry is not retried at
     // each save). A copy: syncDiscoveredMcpTools changes the entry in place.
     const lastAttempted = new Map<string, McpServerConfig>()
+    const installs = { npmResolver: this.mcpPackageResolver, uvxResolver: this.uvxPackageResolver ?? undefined }
     // For the next load: which entry the tools just stored were read with.
     const connectedWith = new Map<string, string>()
     const toolsReadWith = (): Record<string, string> => {
@@ -813,7 +814,7 @@ export class AgentRuntimeBuilder {
 
       const registrations = this.getMcpRegistrations()
       const registration = registrations.find(r => r.name === serverCfg.name)
-      if (serverCfg.transport !== 'http') connectedWith.set(serverName, mcpConnectionHash(serverCfg, registration))
+      if (serverCfg.transport !== 'http') connectedWith.set(serverName, mcpConnectionHash(serverCfg, registration, installs))
       // SECURITY: for a Settings-registered server, the executable identity
       // (command/args/package/source/run_location/timeout/headers/...) comes
       // from the registration, never the agent-writable .adf copy — see
@@ -939,8 +940,7 @@ export class AgentRuntimeBuilder {
           )
         }
         const spawn = resolveMcpSpawnConfig(connCfg, {
-          npmResolver: this.mcpPackageResolver,
-          uvxResolver: this.uvxPackageResolver ?? undefined,
+          ...installs,
           uvBinPath,
         })
         if (spawn.command) connCfg.command = spawn.command
@@ -1290,7 +1290,7 @@ export class AgentRuntimeBuilder {
         if (network) return false
         try {
           const registration = registrations.get(server.name)
-          if (readWith[server.name] !== mcpConnectionHash(server, registration)) return false
+          if (readWith[server.name] !== mcpConnectionHash(server, registration, installs)) return false
           const pinned = structuredClone(registration ? pinServerConfigToRegistration(server, registration, shouldIsolate(config, network)) : server)
           if (pinned.transport !== 'stdio' || placeServer(pinned, registration, config).willContainerize) return false
           if (!storedMcpToolsAreCurrent(config, server)) return false

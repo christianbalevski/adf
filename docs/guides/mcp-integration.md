@@ -181,7 +181,9 @@ A server that runs on the host does not start with its agent when its tools are 
 - When the server reports another definition of the tool being called, the call is not run. The tool is turned off for [review](#tool-lifecycle-and-review), as after any discovery.
 - Host approval and credentials are checked when the server starts, not when the agent loads.
 
-These servers still start with the agent: a server with no stored tools, one whose entry (or registration in Settings) changed since its tools were read, one with a tool that has no declaration yet, a server in a container, and a remote (`http`) server. ADF records which entry the tools were read with in `adf_meta['mcp_tools_read_with']`; an agent last run by a version without that record starts its servers once more.
+These servers still start with the agent: a server with no stored tools, one whose entry (or registration in Settings) changed since its tools were read, one whose package ADF installed or ships has another version since, one with a tool that has no declaration yet, a server in a container, and a remote (`http`) server. ADF records which entry the tools were read with in `adf_meta['mcp_tools_read_with']`; an agent last run by a version without that record starts its servers once more.
+
+ADF cannot see that a script of your own, or a package that `npx` or `uvx` fetches at each start, has other tools now. After such a change, use **Restart** or `mcp_restart`: the agent is offered the new tools once the server has started.
 
 A connected server that exits is restarted up to three times, after 2, 4 and 8 seconds. The count starts again once the server has stayed connected for a minute. If it exits again after the third restart, its status is **Error** until it is restarted.
 

@@ -330,6 +330,20 @@ describe('a server that still starts at load', () => {
     expect(file.starts()).toEqual(['edited'])
   })
 
+  it('with another version of its package installed since', async () => {
+    const file = await agentFile(['one'], { command: undefined, npm_package: 'who-server', args: ['one'], source: 'npm:who-server' })
+    const installed = (version: string) => ({
+      mcpPackageResolver: { getInstalled: (pkg: string) => pkg === 'who-server' ? { package: pkg, version, command: file.script, installPath: '', installedAt: 0 } : undefined },
+    })
+    await (await file.load(ON_HOST, installed('1.0.0'))).unload()
+    await (await file.load(ON_HOST, installed('1.0.0'))).unload()
+    expect(file.starts()).toEqual(['one'])
+    await (await file.load(ON_HOST, installed('1.1.0'))).unload()
+    expect(file.starts()).toEqual(['one', 'one'])
+    await file.load(ON_HOST, installed('1.1.0'))
+    expect(file.starts()).toEqual(['one', 'one'])
+  })
+
   it('with a tool that lost its declaration', async () => {
     const file = await agentFile(['one'])
     await file.known()
