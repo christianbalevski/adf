@@ -3,6 +3,7 @@ import { cpus } from 'os'
 import { randomUUID } from 'crypto'
 import { AsyncResource } from 'node:async_hooks'
 import { clampTimerDelay } from '../utils/timer-delay'
+import { canonicalizePath } from '../utils/tracked-paths'
 import { withToolSignal } from '../tools/tool-registry'
 import { lambdaCallCode, transformCode, type LambdaCall } from './code-transform'
 
@@ -257,6 +258,8 @@ export class CodeSandboxService {
    *  instead of each building their own and the loser leaking. */
   private creating: Map<string, WorkerCreation> = new Map()
   private execCounter = 0
+  // Package roots at their real path: a sandbox host may read the roots only,
+  // not a link that leads to them.
   private stdlibBasePath: string | null = null
   private stdlibModules: string[] = []
   private userPkgBasePath: string | null = null
@@ -284,7 +287,7 @@ export class CodeSandboxService {
 
   /** Configure the standard library path and available module names for the sandbox. */
   setStdlib(basePath: string, modules: string[]): void {
-    this.stdlibBasePath = basePath
+    this.stdlibBasePath = canonicalizePath(basePath)
     this.stdlibModules = modules
     this.recycleForAllowlist()
   }
@@ -296,7 +299,7 @@ export class CodeSandboxService {
    * packages come on top of these, from setAgentPackageSource.
    */
   setUserPackages(basePath: string, modules: string[] | (() => string[])): void {
-    this.userPkgBasePath = basePath
+    this.userPkgBasePath = canonicalizePath(basePath)
     this.userPkgModules = modules
     this.recycleForAllowlist()
   }
