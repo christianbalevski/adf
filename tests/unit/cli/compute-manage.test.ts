@@ -275,6 +275,45 @@ describe('workdir', () => {
   })
 })
 
+describe('allowed_targets that is not a list of target IDs', () => {
+  const odd = (compute: object = {}) => runtime({ config: { compute: { enabled: false, allowed_targets: 'host', ...compute } } as never })
+  const note = expect.stringContaining('allowed_targets in the agent file is not a list of target IDs')
+
+  it.each([['host'], ['an endpoint with a long name'], [{ a: 1 }], [5], [['shared', 5]]])('is shown as not usable: %j', async (allowed_targets) => {
+    const r = odd({ allowed_targets })
+    await expect(r.run('agent', 'a1')).resolves.toMatchObject({ compute: { allowed_targets }, note })
+    await expect(r.run('workdir', 'a1')).resolves.toMatchObject({ workdirs: [], note })
+    expect(r.writes()).toEqual([])
+  })
+
+  it.each([
+    [['agent', 'a1', 'workspace=shared'], ['shared']],
+    [['agent', 'a1', 'workspace=private'], ['isolated']],
+    [['agent', 'a1', 'workspace=inherit'], undefined],
+    [['agent', 'a1', 'targets=shared'], ['shared']],
+    [['agent', 'a1', 'default=host', 'host=on'], ['host']],
+    [['workdir', 'a1', 'add', 'docker-box', 'logs', '/logs'], ['id-box', 'id-box#logs:/logs']],
+  ])('%j replaces it, after a confirmation', async (args, ids) => {
+    const r = odd()
+    await expect(r.run(...args)).rejects.toThrow('--yes')
+    expect(r.writes()).toEqual([])
+    await expect(r.run(...args, '--yes')).resolves.not.toHaveProperty('note')
+    expect(r.state.config.compute?.allowed_targets).toEqual(ids)
+  })
+
+  it('host=off takes the host away and leaves the rest', async () => {
+    const r = odd({ host_access: true })
+    await expect(r.run('agent', 'a1', 'host=off')).resolves.toMatchObject({ note })
+    expect(r.state.config.compute).toEqual({ enabled: false, allowed_targets: 'host', host_access: false })
+  })
+
+  it('workspace=inherit names the host when it opens it', async () => {
+    const r = odd({ host_access: true })
+    await expect(r.run('agent', 'a1', 'workspace=inherit')).rejects.toThrow(/This lets researcher run commands on the host\.[\s\S]*--yes/)
+    expect(r.writes()).toEqual([])
+  })
+})
+
 describe('tools', () => {
   const tool = (name: string, extra: object = {}) => ({ name, enabled: false, visible: false, ...extra })
 

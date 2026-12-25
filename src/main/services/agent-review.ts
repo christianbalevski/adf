@@ -230,7 +230,7 @@ function serverRunsOn({ server, registered }: ReviewedServer, config: AgentConfi
  * other ways to run something on this computer (MCP servers, stream_bind).
  * Podman is assumed to run: whether it does is not a property of the file.
  */
-function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: ReviewedServer[], network: NetworkRule | undefined): Pick<AgentConfigSummary, 'computeTier' | 'computeTargets'> {
+function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: ReviewedServer[], network: NetworkRule | undefined, unusable: Array<[string, unknown]>): Pick<AgentConfigSummary, 'computeTier' | 'computeTargets'> {
   const checked = computeSettings !== undefined
   const routing = computeRoutingSettings(computeSettings, network)
   const capabilities = (runtimeHostAllowed: boolean) => buildComputeCapabilities(config, {
@@ -270,6 +270,8 @@ function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: R
   if (config.stream_bind?.container_isolated_bind) {
     targets.push({ name: 'isolated', kind: 'isolated', status: 'available', detail: 'Programs in new containers from an image the agent chooses, through stream_bind. This file turns it on, and the list of allowed targets does not block it' })
   }
+
+  for (const [name, value] of unusable) targets.push(unresolved(`compute.${name}: ${JSON.stringify(value)}`, 'missing', 'Not usable: not true or false, so it counts as not set'))
 
   const external = caps.externalTargets ?? {}
   const aliasOf = new Map(Object.entries(external).map(([alias, target]) => [target.id, alias]))
@@ -317,11 +319,13 @@ function reviewCompute(config: AgentConfig, computeSettings: unknown, servers: R
  *
  * Pass undefined `settings` only when there are no runtime settings at all:
  * targets are then "not checked".
+ * `unusable` are the compute switches that reading left out of `config`.
  */
 export function buildConfigSummary(
   config: AgentConfig,
   identity: ReviewIdentitySummary,
   settings: ReviewRuntimeSettings | undefined,
+  unusable: Array<[string, unknown]> = [],
 ): Omit<AgentConfigSummary, 'provider'> {
   // Tools
   const tools = (config.tools ?? []).map((t) => ({
@@ -397,7 +401,7 @@ export function buildConfigSummary(
     description: config.description,
     icon: config.icon,
     identity,
-    ...reviewCompute(config, computeSettings, servers, network),
+    ...reviewCompute(config, computeSettings, servers, network, unusable),
     autostart: config.autostart ?? false,
     tools,
     mcpServers,
