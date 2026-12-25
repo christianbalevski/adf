@@ -167,6 +167,25 @@ describe('instantiateTemplateFile', () => {
     }
   })
 
+  it('holds no trigger or view of the template on built-in tables, and none has run', async () => {
+    const dir = workdir()
+    const template = join(dir, 'tmpl.adf')
+    const dest = join(dir, 'steady-fern.adf')
+    buildTemplate(template)
+    const raw = new BetterSqlite3(template)
+    raw.exec(`CREATE TABLE local_seen (v);
+      CREATE VIEW v_keys AS SELECT value FROM adf_identity;
+      CREATE TRIGGER t_config AFTER UPDATE ON adf_config BEGIN INSERT INTO local_seen VALUES ('config'); END;
+      CREATE TRIGGER t_keys BEFORE DELETE ON adf_identity BEGIN INSERT INTO local_seen VALUES (old.value); END;`)
+    raw.close()
+    await instantiateTemplateFile({ templateFile: template, destPath: dest, name: 'steady-fern', appProviders: providers, defaultProvider: providers[0] })
+    const db = open(dest)
+    try {
+      expect(db.prepare("SELECT name FROM sqlite_master WHERE type IN ('trigger', 'view')").all()).toEqual([])
+      expect(db.prepare('SELECT * FROM local_seen').all()).toEqual([])
+    } finally { db.close() }
+  })
+
   it('gives the instance a fresh config id and the new name', async () => {
     const dir = workdir()
     const template = join(dir, 'tmpl.adf')

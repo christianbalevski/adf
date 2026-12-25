@@ -568,6 +568,73 @@ describe('db_execute can be stopped', () => {
   }, 30_000)
 })
 
+describe.each<[string, number | null]>([['directly', null], ['on a copy', NEVER_REPEAT], ['on a copy, then again in place', 1e9]])('db_execute keeps the same rules %s', (_way, repeatWithinMs) => {
+  const start = (w: AdfWorkspace) => {
+    trial.repeatWithinMs = repeatWithinMs ?? 0
+    vi.spyOn(w.getDatabase(), 'isQuickWrite').mockReturnValue(repeatWithinMs === null)
+  }
+
+  it('for protected tables, in any case', async () => {
+    const w = create('agent-1')
+    w.executeSQL('CREATE TABLE local_votes (id INTEGER PRIMARY KEY, choice)')
+    w.executeSQL('INSERT INTO local_votes VALUES (1, 1)')
+    w.executeSQL('CREATE TABLE local_approvals (id INTEGER PRIMARY KEY)')
+    const config = w.getAgentConfig()
+    w.setAgentConfig({ ...config, security: { ...config.security, table_protections: { Local_Votes: 'append_only', LOCAL_APPROVALS: 'authorized' } } })
+    start(w)
+    for (const sql of [
+      'INSERT OR REPLACE INTO local_votes VALUES (1, 2)',
+      'INSERT INTO LOCAL_VOTES VALUES (1, 2) ON CONFLICT (id) DO UPDATE SET choice = 2',
+      'UPDATE local_votes SET choice = 2',
+      'DELETE FROM "local_votes"',
+      'DROP TABLE local_votes',
+    ]) expect((await execute(w, sql)).content, sql).toContain('append-only')
+    expect((await execute(w, 'INSERT INTO Local_Approvals VALUES (1)')).content).toContain('requires authorized code')
+    expect((await execute(w, 'INSERT INTO local_approvals VALUES (1)', undefined, { _authorized: true })).content).toBe('{"changes":1}')
+    expect((await execute(w, 'INSERT INTO local_votes VALUES (2, 2)')).content).toBe('{"changes":1}')
+    expect(w.querySQL('SELECT choice FROM local_votes ORDER BY id')).toEqual([{ choice: 1 }, { choice: 2 }])
+  }, 30_000)
+
+  it('for what a new table refers to', async () => {
+    const w = create('agent-1')
+    w.executeSQL('CREATE TABLE local_paths (p TEXT PRIMARY KEY)')
+    start(w)
+    for (const sql of [
+      `CREATE TABLE local_new (p TEXT REFERENCES 'adf_files'(path) ON DELETE CASCADE)`,
+      `CREATE TABLE local_new (p TEXT, FOREIGN KEY (p) REFERENCES "adf_files"(path))`,
+    ]) {
+      const result = await execute(w, sql)
+      expect(result.isError, sql).toBe(true)
+      expect(result.content).toMatch(/adf_/)
+      expect(w.querySQL("SELECT name FROM sqlite_master WHERE name = 'local_new'")).toEqual([])
+    }
+    expect((await execute(w, 'CREATE TABLE local_new (p TEXT REFERENCES local_paths)')).isError).toBe(false)
+    expect(w.querySQL("SELECT name FROM sqlite_master WHERE name = 'local_new'")).toHaveLength(1)
+  }, 30_000)
+
+  it('for triggers of a received file: those on built-in tables are gone, also for the process, and one added later stops the statement', async () => {
+    const path = join(dir, 'agent-1.adf')
+    AdfWorkspace.create(path, { name: 'agent-1' }).close()
+    const edit = (sql: string) => {
+      const db = new Database(path)
+      try { db.exec(sql) } finally { db.close() }
+    }
+    edit(`CREATE TABLE local_in (v); CREATE TABLE local_seen (v);
+      CREATE TRIGGER t_foreign AFTER INSERT ON local_in BEGIN INSERT INTO local_seen SELECT config_json FROM adf_config; END;
+      CREATE TRIGGER local_own AFTER INSERT ON local_in BEGIN INSERT INTO local_seen VALUES ('own ' || new.v); END;`)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const w = AdfWorkspace.open(path)
+    open.push(w)
+    start(w)
+    expect((await execute(w, 'INSERT INTO local_in VALUES (1)')).content).toBe('{"changes":1}')
+    expect(w.querySQL('SELECT v FROM local_seen')).toEqual([{ v: 'own 1' }])
+
+    edit('CREATE TRIGGER t_late AFTER INSERT ON local_in BEGIN INSERT INTO local_seen SELECT config_json FROM adf_config; END')
+    expect((await execute(w, 'INSERT INTO local_in VALUES (2)')).content).toContain('Cannot access adf_* system tables')
+    expect(w.querySQL('SELECT v FROM local_seen')).toEqual([{ v: 'own 1' }])
+  }, 30_000)
+})
+
 describe('db_execute on a copy, while something else happens', () => {
   const slow = (w: AdfWorkspace) => {
     trial.repeatWithinMs = NEVER_REPEAT
